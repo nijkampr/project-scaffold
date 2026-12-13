@@ -42,6 +42,13 @@
 #       accept the byte, so there the case passes with the line removed (checked on Ubuntu 22.04 and 24.04)
 #   gate.sh
 #     - set -u, the curl check (a missing curl prints unknown either way), and the safe=1 start value
+#     - the readable test on gate.conf: a file that exists but cannot be read needs a user that is not root
+#   new-project.sh
+#     - the missing-tools note of --dry-run (it needs a PATH without git, or without gh and jq, for a script that must find bash)
+#     - the symlink tests (-L) next to -e for a root PROGRESS.md and for AGENTS.md: they only differ for a dangling link
+#     - the || "" fallbacks of the version lookup (head, rev-parse): a failed pipe or an unreadable checkout cannot be set up from outside
+#   install.sh
+#     - the same version lookup fallbacks, and the warning when the version note cannot be written (needs a read-only ~/.claude)
 # Restart once in an empty environment, so nothing from the caller (CC_* switches, GIT_* variables, the helper variables
 # this file reads such as SHA or DAILY_COST, LC_ALL, HOME) can change a result. Only PATH and TMPDIR are passed on.
 # The marker is this shell's PID, which exec keeps, so a marker left in the caller's environment does not skip the restart.
@@ -199,7 +206,7 @@ cgx() { # <description> <exit> <verdict> <gh calls> <expected sha, "-" = none> <
   else failed=$((failed + 1)); echo "FAIL  $what: exit $c (want $we), printed: $out (want $wv), gh calls $n (want $wn)"; fi
 }
 cgx "ci-green: expected head shown, green"             0 GREEN 1 aaaaaaa "$(pr "[$good]")"
-cgx "ci-green: a longer head matches its first characters" 0 GREEN 1 abcdefg "$(pr "[$good]" OPEN abcdefghijkl)"
+cgx "ci-green: a longer head matches its first characters" 0 GREEN 1 abcdef0 "$(pr "[$good]" OPEN abcdef012345)"
 cgx "ci-green: the previous head is waited out"        0 GREEN 2 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)" "$(pr "[$good]")"
 cgx "ci-green: without an expected head the previous head counts" 0 GREEN 1 - "$(pr "[$good]" OPEN bbbbbbbbbbbb)" "$(pr "[$good]")"
 cgx "ci-green: red on the previous head is not reported" 0 GREEN 2 aaaaaaa "$(pr "[$bad]" OPEN bbbbbbbbbbbb)" "$(pr "[$good]")"
@@ -215,6 +222,85 @@ cgx "ci-green: an empty expected head is refused"      2 "" 0 "" "$(pr "[$good]"
 unset CI_CHECK; FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf fail > "$FAKE/1"
 bash "$S/ci-green.sh" 1 >/dev/null 2>&1; count=$((count + 1))
 if [ "$(cat "$FAKE/n")" = 1 ]; then echo "ok    wrong PR number stops at once"; else failed=$((failed + 1)); echo "FAIL  wrong PR number: gh was called $(cat "$FAKE/n") times"; fi
+
+# An expected head has to be 7 to 40 hex characters. Anything else is a typo: refuse at once, no gh call.
+cgx "ci-green: an expected head with a non-hex character is refused" 2 "" 0 aaaaaag "$(pr "[$good]")"
+cgx "ci-green: an expected head of 41 characters is refused"         2 "" 0 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$(pr "[$good]")"
+cgx "ci-green: an expected head of 40 characters is fine"            0 GREEN 1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$(pr "[$good]" OPEN aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+cgx "ci-green: an expected head in capitals is fine"                 0 GREEN 1 AAAAAAA "$(pr "[$good]" OPEN AAAAAAAAAAAA)"
+# A well-formed head that never shows up (a typo, a force-push) stops after the grace period, exit 1, instead of after 2 hours.
+CI_GREEN_GRACE=0 cgx "ci-green: an expected head that never shows up stops after the grace period" 1 HEAD_MOVED 1 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+CI_GREEN_GRACE=0 cgx "ci-green: grace 0 still lets the expected head show up first" 0 GREEN 1 aaaaaaa "$(pr "[$good]")"
+CI_GREEN_GRACE=0 cgx "ci-green: grace does not apply once the expected head was seen" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$busy]")" "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+CI_GREEN_GRACE=abc cgx "ci-green: a grace that is no number falls back to the default" 3 TIMEOUT 8 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+CI_GREEN_GRACE=1 CI_GREEN_INTERVAL=1 cgx "ci-green: the grace period is counted in seconds" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+# A CI_CHECK that no check on the head has: its own verdict, with the names that exist. No checks at all is still NO_CHECKS.
+export CI_CHECK=ci_ok
+o=$(gateout "$(pr "[$good,$bad]")"); count=$((count + 1))
+if [[ "$o" == *'"verdict":"CHECK_NOT_FOUND"'* ]] && [[ "$o" == *'"checks_found":["a","b"]'* ]]; then echo "ok    gate: a CI_CHECK that does not exist is CHECK_NOT_FOUND and lists the names that do"; else failed=$((failed + 1)); echo "FAIL  gate: CHECK_NOT_FOUND: $o"; fi
+FAKE="$tmp/case"; bash "$S/gate.sh" 1 >/dev/null 2>&1; rc=$?; count=$((count + 1))
+if [ "$rc" = 3 ]; then echo "ok    gate: CHECK_NOT_FOUND exits 3"; else failed=$((failed + 1)); echo "FAIL  gate: CHECK_NOT_FOUND exit $rc"; fi
+o=$(gateout "$(pr "[]")"); count=$((count + 1))
+if [[ "$o" == *'"verdict":"NO_CHECKS"'* ]] && [[ "$o" != *checks_found* ]]; then echo "ok    gate: no checks at all stays NO_CHECKS"; else failed=$((failed + 1)); echo "FAIL  gate: no checks: $o"; fi
+o=$(gateout "$(pr "[$good,$(run ci_ok COMPLETED '"SUCCESS"')]")"); count=$((count + 1))
+if [[ "$o" == *'"verdict":"GREEN"'* ]] && [[ "$o" != *checks_found* ]]; then echo "ok    gate: the named check is there: GREEN, no checks_found"; else failed=$((failed + 1)); echo "FAIL  gate: named check: $o"; fi
+CI_GREEN_GRACE=0 cgx "ci-green: a CI_CHECK that does not exist stops after the grace period with exit 2" 2 CHECK_NOT_FOUND 1 - "$(pr "[$good]")"
+cgx "ci-green: a CI_CHECK that does not exist is waited for by default" 3 TIMEOUT 8 - "$(pr "[$good]")"
+cgx "ci-green: a check that registers late is found"   0 GREEN 2 - "$(pr "[$good]")" "$(pr "[$good,$(run ci_ok COMPLETED '"SUCCESS"')]")"
+CI_GREEN_GRACE=0 cgx "ci-green: no checks at all keeps waiting even with grace 0" 3 TIMEOUT 8 - "$(pr "[]")"
+FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good,$bad]")" > "$FAKE/1"; o=$(CI_GREEN_GRACE=0 bash "$S/ci-green.sh" 1 2>&1 >/dev/null)
+if [[ "$o" == *"no check named ci_ok"* ]] && [[ "$o" == *"a, b"* ]]; then echo "ok    ci-green: says which check is missing and which exist"; else failed=$((failed + 1)); echo "FAIL  ci-green: message: $o"; fi
+unset CI_CHECK
+
+# gate.conf: next to the script, read as text. The scripts are copied into a folder of their own, so each case writes its own file.
+gcd="$tmp/gc"; rm -rf "$gcd"; mkdir -p "$gcd"; cp "$S/gate.sh" "$S/ci-green.sh" "$gcd/"
+gcis() { # <description> <conf text, - = no file> <script> <gh answer> <exit> <text in the output or the error> [<text that must not be there>]
+  local conf=$2 o rc
+  rm -rf "$gcd/gate.conf"; [ "$conf" = - ] || printf '%b' "$conf" > "$gcd/gate.conf"
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$4" > "$FAKE/1"
+  o=$(bash "$gcd/$3" 1 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$5" ] && [[ "$o" == *"$6"* ]] && { [ -z "${7:-}" ] || [[ "$o" != *"$7"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $5), output: $o (want '$6', not '${7:-}')"; fi
+}
+both=$(pr "[$good,$bad]")
+gcis "gate.conf: no file, every check counts"            - gate.sh "$both" 1 '"verdict":"RED"'
+gcis "gate.conf: CI_CHECK decides"                       'CI_CHECK=a\n' gate.sh "$both" 0 '"verdict":"GREEN"'
+gcis "gate.conf: comments, blank lines, spaces and CRLF" '# note\n\n   CI_CHECK=a  \r\n  # more\n' gate.sh "$both" 0 '"verdict":"GREEN"'
+gcis "gate.conf: no newline at the end of the file"      'CI_CHECK=a' gate.sh "$both" 0 '"verdict":"GREEN"'
+gcis "gate.conf: a name with spaces"                     'CI_CHECK=build (ubuntu)\n' gate.sh "$(pr "[$(run 'build (ubuntu)' COMPLETED '"SUCCESS"'),$bad]")" 0 '"verdict":"GREEN"'
+CI_CHECK=b gcis "gate.conf: a set variable wins over the file" 'CI_CHECK=a\n' gate.sh "$both" 1 '"verdict":"RED"'
+CI_CHECK= gcis "gate.conf: a set but empty CI_CHECK wins too, every check counts" 'CI_CHECK=a\n' gate.sh "$both" 1 '"verdict":"RED"'
+gcis "gate.conf: CI_APPROVAL_LABEL from the file: green without the label is NOT_APPROVED" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"verdict":"NOT_APPROVED"'
+CI_APPROVAL_LABEL= gcis "gate.conf: a set but empty CI_APPROVAL_LABEL still fails with exit 2, file or not" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 2 "set but empty"
+CI_APPROVAL_LABEL= gcis "gate.conf: a set but empty CI_APPROVAL_LABEL fails with no file" - gate.sh "$(pr "[$good]")" 2 "set but empty"
+gcis "gate.conf: the label from the file is on the PR: the gate goes on to the push check" 'CI_APPROVAL_LABEL=approved\n' gate.sh '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","headRefName":"x","isCrossRepository":false,"labels":[{"name":"approved"}],"statusCheckRollup":[{"name":"a","status":"COMPLETED","conclusion":"SUCCESS"}]}' 1 '"approval":{"label":"approved"'
+gcis "gate.conf: an unknown key is an error"             'CI_CHEK=a\n' gate.sh "$both" 2 "line 1"
+gcis "gate.conf: the message names the file and the line" '# ok\nFOO=1\n' gate.sh "$both" 2 "gate.conf line 2"
+gcis "gate.conf: spaces around = are an error"           'CI_CHECK = a\n' gate.sh "$both" 2 "line 1"
+gcis "gate.conf: an empty value is an error"             'CI_CHECK=\n' gate.sh "$both" 2 "line 1"
+gcis "gate.conf: an empty label value is an error"       'CI_APPROVAL_LABEL=\n' gate.sh "$both" 2 "line 1"
+gcis "gate.conf: a key given twice is an error"          'CI_CHECK=a\nCI_CHECK=b\n' gate.sh "$both" 2 "given twice"
+gcis "gate.conf: export in front of the key is an error" 'export CI_CHECK=a\n' gate.sh "$both" 2 "line 1"
+gcis "gate.conf: a line of text is an error"             'hello\n' gate.sh "$both" 2 "line 1"
+gcis "gate.conf: a bad line after a good one is still an error" 'CI_CHECK=a\nnope\n' gate.sh "$both" 2 "line 2"
+rm -f "$tmp/pwn"
+gcis "gate.conf: nothing in it is run" "CI_CHECK=\$(touch $tmp/pwn)\n" gate.sh "$both" 3 'CHECK_NOT_FOUND'
+count=$((count + 1)); if [ ! -e "$tmp/pwn" ]; then echo "ok    gate.conf: a command in a value did not run"; else failed=$((failed + 1)); echo "FAIL  gate.conf: a command in a value ran"; fi
+rm -f "$gcd/gate.conf"; mkdir "$gcd/gate.conf"
+FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$both" > "$FAKE/1"; o=$(bash "$gcd/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"not a readable file"* ]]; then echo "ok    gate.conf: a folder in its place is an error"; else failed=$((failed + 1)); echo "FAIL  gate.conf: folder: $rc $o"; fi
+rmdir "$gcd/gate.conf"
+count=$((count + 1)); if [ "$(grep -c '^# CI_CHECK=' "$S/gate.conf")" = 1 ] && [ "$(grep -c '^# CI_APPROVAL_LABEL=' "$S/gate.conf")" = 1 ] && [ -z "$(grep -v '^#' "$S/gate.conf")" ]; then echo "ok    gate.conf: the shipped file has both lines commented out"; else failed=$((failed + 1)); echo "FAIL  gate.conf: the shipped file"; fi
+gcis "gate.conf: the shipped file changes nothing" "$(cat "$S/gate.conf")" gate.sh "$both" 1 '"verdict":"RED"'
+gcis "ci-green: CI_CHECK from the file"                  'CI_CHECK=a\n' ci-green.sh "$both" 0 'GREEN'
+gcis "ci-green: ignores CI_APPROVAL_LABEL from the file, it only waits for CI" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 'GREEN' NOT_APPROVED
+CI_APPROVAL_LABEL= gcis "ci-green: ignores a set but empty CI_APPROVAL_LABEL" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 'GREEN'
+gcis "ci-green: a bad gate.conf stops with exit 2"        'FOO=1\n' ci-green.sh "$both" 2 "line 1"
+# The file is read from the folder the script is in, not from the folder you stand in.
+rm -rf "$gcd/gate.conf"; printf 'CI_CHECK=a\n' > "$tmp/gate.conf"
+FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$both" > "$FAKE/1"; o=$(cd "$tmp" && bash "$gcd/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 1 ] && [[ "$o" == *RED* ]]; then echo "ok    gate.conf: the one in the folder you stand in is not read"; else failed=$((failed + 1)); echo "FAIL  gate.conf: cwd: $rc $o"; fi
+rm -f "$tmp/gate.conf"
 
 # --- status line: what it shows per plan. A fake home with a fake cost helper, so no real usage is read.
 mkdir -p "$tmp/home/.claude/lib"; unset CC_STATUS_USAGE CC_MONTH_BUDGET CC_STATUS_KUBE
@@ -360,7 +446,9 @@ rl() { printf '{%s,"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":
 shows "reset time as float"              "$(rl 9999999999.7)" "resets in" "rror"
 shows "reset time as numeric string"     "$(rl '"9999999999"')" "resets in" "rror"
 shows "reset time as text"               "$(rl '"soon"')" "5h" "rror"
-shows "reset time as text is left out"   "$(rl '"soon"')" "" "resets in"
+shows "reset time as text is left out"   "$(rl '"soon"' '"soon"')" "" "resets in"
+shows "weekly reset says resets in"       "$(rl 9999999999 9999999999)" "week 20% resets in" ""
+shows "weekly reset as text is left out"  "$(rl 9999999999 '"soon"')" "week 20%" "week 20% resets"
 shows "reset time empty"                 "$(rl '""' '""')" "week 20%" "rror"
 shows "reset time as array"              "$(rl '[1,2]' 'null')" "5h" "rror"
 shows "weekly reset time as float"       "$(rl 9999999999 9999999999.2)" "week 20%" "rror"
@@ -398,11 +486,18 @@ shows "PR number as text is left out"     '{"model":{"display_name":"M"},"cwd":"
 shows_re "duration with a fraction"       '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":125000.5}}' '2m' 'rror|expected|syntax'
 shows "lines added with a fraction"       '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_lines_added":3.7}}' "+3 -0" ".7"
 shows "lines removed with a fraction"     '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_lines_removed":2.2}}' "+0 -2" ".2"
-shows_re "cache expiry with a fraction"   '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"expires_at":9999999999.5}}' 'cache warm' 'rror|expected|syntax'
+shows_re "cache expiry with a fraction"   '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"expires_at":9999999999.5}}' 'cache .* left' 'rror|expected|syntax'
 # The prompt cache: warm shows the hit ratio, anything else says cold.
-shows "cache warm shows the hit ratio"    '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"hit_ratio":0.85,"expires_at":9999999999}}' "cache warm 85%" "cold"
+shows "cache warm shows the hit ratio"    '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"hit_ratio":0.85,"expires_at":9999999999}}' "cache 85% hit, " "cold"
+shows "cache expiry without ratio has no comma" '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"expires_at":9999999999}}' " left" ","
+shows_re "cache shows the time as time left" '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"hit_ratio":0.85,"expires_at":9999999999}}' 'cache 85% hit, [0-9]+d[0-9]+h left' ""
+shows "lines changed are labelled"        '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_lines_added":288,"total_lines_removed":21}}' "+288 -21 lines" ""
+shows "no lines changed: no label"        '{"model":{"display_name":"M"},"cwd":"/"}' "M" "lines"
+shows "session time is labelled"          '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":780000}}' "session 13m" ""
+shows "no duration: no session label"     '{"model":{"display_name":"M"},"cwd":"/"}' "M" "session"
+exactly "session time is on line 1, line 2 has no trailing time" '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":780000},"context_window":{"used_percentage":20}}' "M · / · session 13m"$'\n'"ctx ▰▰▱▱▱▱▱▱ 20%"
 shows "cache warm without ratio or expiry" '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true}}' "cache warm" "%"
-shows_re "cache warm without expiry shows no time" '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"hit_ratio":0.5}}' 'cache warm 50%$' 'warm 50% '
+shows_re "cache warm without expiry shows no time" '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"hit_ratio":0.5}}' 'cache 50% hit$' 'hit,'
 shows "cache cold"                        '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":false,"hit_ratio":0.85}}' "cache cold" "warm"
 shows "no cache field shows nothing"      '{"model":{"display_name":"M"},"cwd":"/"}' "M" "cache"
 # The status line asks git not to take optional locks, so it never blocks a git command running next to it.
@@ -1159,13 +1254,98 @@ count=$((count + 1)); o=$(cd "$np" && bash .claude/check-adrs.sh 2>&1); rc=$?
 if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    new-project: the untouched --docs templates pass check-adrs.sh"; else failed=$((failed + 1)); echo "FAIL  new-project: the untouched --docs templates fail check-adrs.sh: exit $rc, output: $o"; fi
 rm -rf "$np"; mkdir -p "$np/docs/adr"; git init -q "$np"; echo "mine" > "$np/docs/adr/README.md"
 o=$(bash "$P" --docs "$np" 2>&1); rc=$?; count=$((count + 1))
-if [ "$rc" = 0 ] && [ "$(cat "$np/docs/adr/README.md")" = mine ] && [[ "$o" == *"skip (exists): docs/adr/README.md"* ]] && [ -f "$np/docs/adr/000-template.md" ]; then echo "ok    new-project: an existing docs/adr/README.md is not overwritten"
+if [ "$rc" = 0 ] && [ "$(cat "$np/docs/adr/README.md")" = mine ] && [[ "$o" == *"skip (exists, differs from the kit): docs/adr/README.md"* ]] && [ -f "$np/docs/adr/000-template.md" ]; then echo "ok    new-project: an existing docs/adr/README.md is not overwritten"
 else failed=$((failed + 1)); echo "FAIL  new-project: an existing docs/adr/README.md was overwritten or the run failed: exit $rc, output: $o"; fi
 np_case "new-project: --docs prints the next step" "--docs" "" ""
 count=$((count + 1)); o=$(bash "$P" --docs "$np" 2>&1)
 if [[ "$o" == *"add .claude/check-adrs.sh to your test command or CI"* ]]; then echo "ok    new-project: --docs prints the line about check-adrs.sh"; else failed=$((failed + 1)); echo "FAIL  new-project: --docs prints no line about check-adrs.sh: $o"; fi
 count=$((count + 1)); rm -rf "$np"; mkdir -p "$np"; git init -q "$np"; o=$(bash "$P" "$np" 2>&1)
 if [[ "$o" != *"check-adrs"* ]]; then echo "ok    new-project: the default prints no line about check-adrs.sh"; else failed=$((failed + 1)); echo "FAIL  new-project: the default mentions check-adrs.sh: $o"; fi
+
+
+# new-project.sh on a repo that already has things: dry run, same or different, the log, AGENTS.md, --no-docs, the version note.
+npchk() { # <description> <flags> <text the output must hold, "" = none> <text it must not hold, "" = none>   (the repo is set up by the caller)
+  local o rc; o=$(bash "$P" $2 "$np" 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = 0 ] && [[ "$o" == *"$3"* ]] && { [ -z "$4" ] || [[ "$o" != *"$4"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc, output: $o (want '$3', not '$4')"; fi
+}
+npnew() { rm -rf "$np"; mkdir -p "$np"; git init -q "$np"; }
+npis() { # <description> <condition, run with eval>
+  count=$((count + 1)); if eval "$2"; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1"; fi
+}
+npnew; before=$(cd "$np" && find . -path ./.git -prune -o -print | sort)
+npchk "new-project: --dry-run says what it would add" "--dry-run --run" "would add: CLAUDE.md" "added:"
+npis "new-project: --dry-run writes nothing" '[ "$(cd "$np" && find . -path ./.git -prune -o -print | sort)" = "$before" ]'
+npnew; o=$(bash "$P" --dry-run --run "$np" 2>&1)
+npis "new-project: --dry-run ends with the totals and says nothing was written" '[[ "$o" == *"Dry run: "*"would be added"*"Nothing was written."* ]]'
+npis "new-project: --dry-run prints no next steps" '[[ "$o" != *"What next"* ]]'
+npnew; echo mine > "$np/CLAUDE.md"; mkdir -p "$np/docs/adr"; cp "$root/template-docs/docs/adr/README.md" "$np/docs/adr/README.md"; echo changed > "$np/docs/brief-template.md"
+npchk "new-project: --dry-run on a repo with files: same, differs and the merge copy" "--dry-run --docs" "skip (exists, same as the kit): docs/adr/README.md" "added:"
+o=$(bash "$P" --dry-run --docs "$np" 2>&1)
+npis "new-project: --dry-run names the file that differs" '[[ "$o" == *"skip (exists, differs from the kit): docs/brief-template.md"* ]]'
+npis "new-project: --dry-run would save the template next to CLAUDE.md" '[[ "$o" == *"would be saved as .claude/scaffold-CLAUDE.md"* ]]'
+npis "new-project: --dry-run leaves CLAUDE.md alone and creates no .claude folder" '[ "$(cat "$np/CLAUDE.md")" = mine ] && [ ! -e "$np/.claude" ]'
+o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: the totals say how many skipped files differ" '[[ "$o" == *"1 of the skipped file(s) differ from the kit copy"* ]]'
+npis "new-project: the file that differs is left as it was" '[ "$(cat "$np/docs/brief-template.md")" = changed ]'
+npnew; printf '# log\n' > "$np/PROGRESS.md"
+npchk "new-project: a PROGRESS.md at the root means no second log" "" "this repo already keeps its log in PROGRESS.md at the root" "added: .claude/PROGRESS.md"
+npis "new-project: no .claude/PROGRESS.md next to the root one" '[ ! -e "$np/.claude/PROGRESS.md" ] && [ "$(cat "$np/PROGRESS.md")" = "# log" ]'
+npnew; printf '# log\n' > "$np/PROGRESS.md"; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
+npchk "new-project: both logs exist: the normal skip line" "" "skip (exists, differs from the kit): .claude/PROGRESS.md" "keeps its log"
+npnew
+npchk "new-project: no root PROGRESS.md: the log is added" "" "added: .claude/PROGRESS.md" "keeps its log"
+# CLAUDE.md that only imports AGENTS.md
+npnew; printf '@AGENTS.md\n' > "$np/CLAUDE.md"; echo "rules" > "$np/AGENTS.md"
+npchk "new-project: CLAUDE.md that only imports AGENTS.md: the prompt names AGENTS.md" "" "merge .claude/scaffold-CLAUDE.md into the existing AGENTS.md." "into the existing CLAUDE.md"
+npis "new-project: that case leaves both files alone and saves the template" '[ "$(cat "$np/CLAUDE.md")" = "@AGENTS.md" ] && [ "$(cat "$np/AGENTS.md")" = rules ] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+npnew; printf '\n\n  @AGENTS.md  \n\n' > "$np/CLAUDE.md"; echo "rules" > "$np/AGENTS.md"
+npchk "new-project: blank lines and spaces around @AGENTS.md still count" "" "into the existing AGENTS.md." "into the existing CLAUDE.md"
+npnew; printf '@AGENTS.md\r\n' > "$np/CLAUDE.md"; echo "rules" > "$np/AGENTS.md"
+npchk "new-project: a Windows line ending after @AGENTS.md still counts" "" "into the existing AGENTS.md." "into the existing CLAUDE.md"
+npnew; printf '@AGENTS.md\nMore rules\n' > "$np/CLAUDE.md"; echo "rules" > "$np/AGENTS.md"
+npchk "new-project: CLAUDE.md with more than the import is the file to merge into" "" "into the existing CLAUDE.md." "into the existing AGENTS.md"
+npnew; printf '@AGENTS.md\n' > "$np/CLAUDE.md"
+npchk "new-project: CLAUDE.md imports an AGENTS.md that does not exist: CLAUDE.md" "" "into the existing CLAUDE.md." "into the existing AGENTS.md"
+npnew; echo "rules" > "$np/AGENTS.md"; ln -s AGENTS.md "$np/CLAUDE.md"
+npchk "new-project: CLAUDE.md is a symlink to AGENTS.md: AGENTS.md" "" "into the existing AGENTS.md." "into the existing CLAUDE.md"
+npnew; echo "rules" > "$np/AGENTS.md"
+npchk "new-project: only AGENTS.md: says no CLAUDE.md was created and points at AGENTS.md" "" "no CLAUDE.md was created" "into the existing CLAUDE.md"
+o=$(bash "$P" "$np" 2>&1)
+npis "new-project: only AGENTS.md: no CLAUDE.md appears, the template is saved, the user is told to add the import" '[ ! -e "$np/CLAUDE.md" ] && [ -f "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" == *"into the existing AGENTS.md."* ]] && [[ "$o" == *"holds only the line @AGENTS.md"* ]]'
+npnew; echo mine > "$np/CLAUDE.md"
+npchk "new-project: an ordinary CLAUDE.md: unchanged prompt, no AGENTS.md talk" "" "into the existing CLAUDE.md." "AGENTS.md"
+# --run, --docs and --no-docs
+npnew; o=$(bash "$P" --docs --no-docs "$np" 2>&1); rc=$?
+npis "new-project: --docs with --no-docs is an error, exit 2, nothing written" '[ "$rc" = 2 ] && [[ "$o" == *"contradict"* ]] && [ ! -e "$np/CLAUDE.md" ] && [ ! -e "$np/.claude" ]'
+npnew; o=$(bash "$P" --no-docs --run --docs "$np" 2>&1); rc=$?
+npis "new-project: --run --docs --no-docs is an error too, in any order" '[ "$rc" = 2 ] && [ ! -e "$np/CLAUDE.md" ]'
+np_case "new-project: --run --no-docs leaves the docs files out" "--run --no-docs" ".claude/gate.sh .claude/gate.conf .claude/handoff.md docs/personas/README.md" "docs/adr docs/brief-template.md .claude/check-adrs.sh"
+np_case "new-project: --no-docs --run in the other order" "--no-docs --run" ".claude/gate.sh" "docs/adr docs/brief-template.md .claude/check-adrs.sh"
+np_case "new-project: --run --no-docs --personas" "--run --no-docs --personas" ".claude/gate.sh" "docs/adr .claude/check-adrs.sh"
+np_case "new-project: --no-docs without --run changes nothing" "--no-docs" "CLAUDE.md .claude/PROGRESS.md" "docs"
+np_case "new-project: --run still brings the docs files by default" "--run" "$docs_files" ""
+np_case "new-project: --run --docs is the same as --run" "--run --docs" "$docs_files" ""
+npnew; o=$(bash "$P" --run --no-docs "$np" 2>&1)
+npis "new-project: --run --no-docs prints no line about check-adrs.sh" '[[ "$o" != *"check-adrs"* ]]'
+npis "new-project: --run points at gate.conf and the main checkout" '[[ "$o" == *".claude/gate.conf"* ]] && [[ "$o" == *"main checkout"* ]]'
+npnew; bash "$P" --run "$np" >/dev/null 2>&1
+npis "new-project: --run copies gate.conf as it is" 'cmp -s "$S/gate.conf" "$np/.claude/gate.conf"'
+# The version note
+npnew; bash "$P" "$np" >/dev/null 2>&1
+vl=$(cat "$np/.claude/scaffold-version")
+npis "new-project: writes .claude/scaffold-version with the kit version and the short SHA" '[[ "$vl" =~ ^$(head -1 "$root/VERSION")(\ [0-9a-f]{7,})?$ ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 1 ]'
+npis "new-project: the version file in the kit starts at 0.1.0 or later and is one plain line" '[[ "$(cat "$root/VERSION")" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+echo "old 0.0.1" > "$np/.claude/scaffold-version"; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: an existing version note is not overwritten" '[ "$(cat "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$o" == *"skip (exists, differs from the kit): .claude/scaffold-version"* ]]'
+npnew; o=$(bash "$P" --dry-run "$np" 2>&1)
+npis "new-project: --dry-run names the version file and does not write it" '[[ "$o" == *"would add: .claude/scaffold-version"* ]] && [ ! -e "$np/.claude" ]'
+# A kit folder that is no git checkout: the version alone. One that has no VERSION file: unknown. Neither fails.
+kc="$tmp/kitcopy"; rm -rf "$kc"; mkdir -p "$kc"; cp "$root/new-project.sh" "$root/VERSION" "$kc/"; cp -R "$root/template" "$kc/template"
+npnew; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: a kit that is not a git checkout writes the version alone" '[ "$rc" = 0 ] && [ "$(cat "$np/.claude/scaffold-version")" = "$(cat "$root/VERSION")" ]'
+rm -f "$kc/VERSION"; npnew; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: a kit without a VERSION file writes unknown and still works" '[ "$rc" = 0 ] && [ "$(cat "$np/.claude/scaffold-version")" = unknown ]'
 
 # install.sh --update and --check: temporary HOME folders only, nothing outside $tmp is touched.
 up_inst() { HOME="$uh" bash "$root/install.sh" "$@" 2>&1; }
@@ -1470,6 +1650,39 @@ up_case "skills uninstall: a plain install leaves no file behind" [ -z "$(find "
 uh="$tmp/sk3"; mkdir "$uh"; up_inst > /dev/null; mkdir "$uh/.claude/skills/my-empty"; o=$(up_inst --uninstall)
 up_case "skills uninstall: an empty folder of your own stays, with the skills folder" [ -d "$uh/.claude/skills/my-empty" ] && [ ! -e "$uh/.claude/skills/handoff" ] && [ ! -e "$uh/.claude/skills/pickup" ]
 
+vcase() { # <description> <condition, run with eval>
+  count=$((count + 1)); if eval "$2"; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1"; fi
+}
+
+# The version note: ~/.claude/scaffold-version.
+kv="$(head -1 "$root/VERSION")"; kvs="$kv"
+# The Linux runner copies the tree without .git: then the note holds the version alone.
+[ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$root" && pwd -P)" ] && kvs="$kv $(git -C "$root" rev-parse --short HEAD)"
+uh="$tmp/ver1"; mkdir "$uh"; up_inst > /dev/null
+vcase "version: install writes ~/.claude/scaffold-version, one line, version and short SHA" '[ "$(cat "$uh/.claude/scaffold-version")" = "$kvs" ] && [ "$(wc -l < "$uh/.claude/scaffold-version" | tr -d '[:space:]')" = 1 ]'
+echo "old 0.0.1" > "$uh/.claude/scaffold-version"; o=$(up_inst)
+vcase "version: a plain install leaves an existing note alone" '[ "$(cat "$uh/.claude/scaffold-version")" = "old 0.0.1" ]'
+vcase "version: the install output names the version" 'up_has "$o" "Kit version $kvs"'
+o=$(up_inst --check)
+vcase "version: --check prints the kit version and the installed one" 'up_has "$o" "kit version: $kvs" && up_has "$o" "installed:   old 0.0.1"'
+snap=$(up_snap); up_inst --check > /dev/null
+vcase "version: --check changes nothing" '[ "$(up_snap)" = "$snap" ]'
+vcase "version: --check does not count the note as a difference" 'up_not "$o" "differ from the kit copy" || up_has "$o" "0 differ"'
+o=$(up_inst --update)
+vcase "version: --update rewrites the note" '[ "$(cat "$uh/.claude/scaffold-version")" = "$kvs" ] && up_has "$o" "Kit version $kvs"'
+rm "$uh/.claude/scaffold-version"; o=$(up_inst --check)
+vcase "version: --check says when nothing is recorded" 'up_has "$o" "installed:   not recorded"'
+up_inst > /dev/null; echo "keep" > "$tmp/ver-target"; rm -f "$uh/.claude/scaffold-version"; ln -s "$tmp/ver-target" "$uh/.claude/scaffold-version"; up_inst --update > /dev/null
+vcase "version: a symlink in its place is not written through" '[ "$(cat "$tmp/ver-target")" = keep ]'
+rm -f "$uh/.claude/scaffold-version"; up_inst --update > /dev/null; o=$(up_inst --uninstall)
+vcase "version: --uninstall removes the note" '[ ! -e "$uh/.claude/scaffold-version" ] && up_has "$o" "removed: .claude/scaffold-version"'
+# A kit folder that is no git checkout, and one without a VERSION file: the version alone, or unknown. Neither fails.
+kc2="$tmp/kitcopy2"; rm -rf "$kc2"; mkdir -p "$kc2"; cp -R "$root/install.sh" "$root/VERSION" "$root/kit" "$kc2/"
+uh="$tmp/ver2"; mkdir "$uh"; HOME="$uh" bash "$kc2/install.sh" > /dev/null 2>&1; rc=$?
+vcase "version: a kit that is not a git checkout writes the version alone" '[ "$rc" = 0 ] && [ "$(cat "$uh/.claude/scaffold-version")" = "$kv" ]'
+rm "$kc2/VERSION"; uh="$tmp/ver3"; mkdir "$uh"; HOME="$uh" bash "$kc2/install.sh" > /dev/null 2>&1; rc=$?
+vcase "version: a kit without VERSION writes unknown and still installs" '[ "$rc" = 0 ] && [ "$(cat "$uh/.claude/scaffold-version")" = unknown ]'
+
 # the skill files themselves
 for s in "$sk"/*/SKILL.md; do
   n=$(basename "$(dirname "$s")"); body=$(awk 'f >= 2 { print } /^---$/ { f++ }' "$s")
@@ -1483,6 +1696,13 @@ done
 up_case "skill handoff: quotes the test question and names Emmz" grep -qF 'could a fresh session, with none of this conversation, pick this up correctly from the repo alone?' "$sk/handoff/SKILL.md" && grep -q 'Emmz' "$sk/handoff/SKILL.md"
 up_case "skill handoff: does not commit by itself"            grep -q 'Do not commit, stash, revert or push' "$sk/handoff/SKILL.md"
 up_case "skill pickup: waits for the user before building"     grep -q 'Do not build' "$sk/pickup/SKILL.md"
+for n in pickup handoff; do
+  up_case "skill $n: looks for .claude/PROGRESS.md, then PROGRESS.md at the root" grep -q '`.claude/PROGRESS.md`, else `PROGRESS.md` at the repo root' "$sk/$n/SKILL.md"
+  up_case "skill $n: with both logs it follows CLAUDE.md or AGENTS.md and mentions the other" grep -q 'CLAUDE.md` or `AGENTS.md` names, else `.claude/PROGRESS.md`, and mention the other' "$sk/$n/SKILL.md"
+done
+up_case "skill pickup: says what it does with no log at all"   grep -q 'With no log, say so and report from git alone' "$sk/pickup/SKILL.md"
+up_case "skill handoff: with no log it creates .claude/PROGRESS.md in the template's shape" grep -q 'With no log, create `.claude/PROGRESS.md` in the shape of the template' "$sk/handoff/SKILL.md"
+up_case "template CLAUDE.md: the stop and ask line allows a log at the repo root" grep -q 'or `PROGRESS.md` at the repo root if this repo keeps it there' "$root/template/CLAUDE.md"
 
 # the templates that go with them
 up_case "template progress log: Notes section, dated, newest last, ending in Next" grep -q '^## Notes' "$root/template/.claude/PROGRESS.md" && grep -q 'newest last' "$root/template/.claude/PROGRESS.md" && grep -q '^Next: ' "$root/template/.claude/PROGRESS.md" && grep -q 'pruned' "$root/template/.claude/PROGRESS.md"
@@ -1492,6 +1712,9 @@ up_case "template CLAUDE.md: stop and ask names the three cases and the way" up_
 up_case "implementer: stop and ask in one line for builders"  [ "$(grep -c 'accepted ADR.*report the question to the coordinator and stop' "$root/kit/agents/implementer.md")" = 1 ]
 up_case "implementer: a CLAUDE.md log rule is for the main session"  grep -q 'that is for the main session: you report it and leave the log alone' "$root/kit/agents/implementer.md"
 up_case "builder rules: a question goes to the coordinator, the log is left alone" grep -q 'report it to the coordinator and stop.*leave the log alone' "$root/template-run/.claude/builder-rules.md"
+up_case "run handoff: a Review starts line, parallel by default, with the tradeoff and the same merge rule" grep -q '^- Review starts: in parallel with CI' "$root/template-run/.claude/handoff.md" && grep -q 'wasted review when CI goes red' "$root/template-run/.claude/handoff.md" && grep -q 'The merge rule is the same either way' "$root/template-run/.claude/handoff.md"
+up_case "run handoff: the reviewer is no longer tied to a green gate" [ -z "$(grep 'after the gate is green' "$root/template-run/.claude/handoff.md" "$root/docs/run-kit.md")" ]
+up_case "builder rules: the coordinator decides when the review starts" grep -q 'Review starts line' "$root/template-run/.claude/builder-rules.md"
 up_case "run handoff: merge section names CI_APPROVAL_LABEL"   grep -q 'CI_APPROVAL_LABEL' "$root/template-run/.claude/handoff.md"
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

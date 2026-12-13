@@ -30,8 +30,8 @@ CMAP = {31: "r", 32: "g", 33: "y", 34: "u", 35: "m", 36: "c"}
 ROWS = [
     ("scout", "haiku", "reads 14 files, hands back 9 lines with file:line"),
     ("implementer", "sonnet", "own worktree, tests first, opens PR #12"),
+    ("reviewer", "sonnet", 'fresh context, while CI runs, as meticulous-qa and security-reviewer: <tspan class="g">pass</tspan>, <tspan class="g">pass</tspan>'),
     ("ci-green.sh", "script", 'waits for CI: <tspan class="g">GREEN</tspan> on <tspan class="d">4f2a9c1</tspan>'),
-    ("reviewer", "sonnet", 'fresh context, as meticulous-qa and security-reviewer: <tspan class="g">pass</tspan>, <tspan class="g">pass</tspan>'),
     ("gate.sh", "script", '<tspan class="g">GREEN</tspan>, and the head is still the <tspan class="d">4f2a9c1</tspan> the reviewer saw'),
     ("main session", "opus", "merges PR #12, updates the progress log"),
 ]
@@ -196,7 +196,7 @@ def build(L):
                f"      .a{i} {{ animation: a{i} 22s linear infinite; }}\n")
     ses = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {hs}" width="{W}" height="{hs}" {ROOT_ATTRS} role="img" aria-labelledby="t d">
   <title id="t">A Claude Code session with the scaffold</title>
-  <desc id="d">The main session gets one request. scout reads 14 files on a cheap model and hands back 9 lines. implementer builds in its own worktree and opens a pull request. ci-green.sh waits for CI. A fresh reviewer reviews as two personas. gate.sh confirms CI is green on the commit the reviewer saw. The main session merges. Its status line shows the context at 8 percent.</desc>
+  <desc id="d">The main session gets one request. scout reads 14 files on a cheap model and hands back 9 lines. implementer builds in its own worktree and opens a pull request. A fresh reviewer reviews as two personas while CI runs. ci-green.sh waits for CI. gate.sh confirms CI is green on the commit the reviewer saw. The main session merges. Its status line shows the context at 8 percent.</desc>
   <style>
     @media (prefers-reduced-motion: no-preference) {{
 {kf}    }}
@@ -209,7 +209,7 @@ def build(L):
     y2, b2 = 40, ""
     b2 += text(PAD, y2, svg["sub"][0]) + "\n"
     y2 += 20
-    b2 += text(PAD, y2, "Line 1 is the same for everyone: model, effort, folder, branch, pull request, changed lines.", "lbl") + "\n"
+    b2 += text(PAD, y2, "Line 1 is the same for everyone: model, effort, folder, branch, pull request, changed lines, session time.", "lbl") + "\n"
     y2 += 22
     for lbl, key in [
         ("Pro or Max: how much of the 5-hour and weekly limit is used", "sub"),
@@ -225,7 +225,7 @@ def build(L):
     hl = y2 - 2
     stl = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {hl}" width="{W}" height="{hl}" {ROOT_ATTRS} role="img" aria-labelledby="t d">
   <title id="t">The status line for three ways of paying</title>
-  <desc id="d">Line 1 shows model, effort, folder, branch, pull request and changed lines. Line 2 shows the context size and then usage: on Pro or Max the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use the dollars for the session and, with ccusage, for today.</desc>
+  <desc id="d">Line 1 shows model, effort, folder, branch, pull request, changed lines and session time. Line 2 shows the context size and then usage: on Pro or Max the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use the dollars for the session and, with ccusage, for today.</desc>
   {card(hl)}
 {b2}</svg>
 """

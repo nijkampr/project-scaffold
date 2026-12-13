@@ -25,6 +25,9 @@ Back to the [README](../README.md).
 | `gate.sh` says NOT_APPROVED | `CI_APPROVAL_LABEL` is set and CI is green. Read `approval` in the output: `missing` means the label is not on the PR, `stale` means it was added before the last push, `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch). Label names are case sensitive: `Approved` is not `approved`. Add the label again after the last push, see [run kit](run-kit.md#the-ci-scripts). |
 | `ci-green.sh` reports a result for the commit before your push | Pass the pushed SHA as the second argument: `.claude/ci-green.sh <pr> <sha>`. It then waits until the PR shows that head. |
 | `gate.sh` says GREEN but a job was disabled or removed | Without `CI_CHECK` a skipped or deleted check does not count against the PR. Set `CI_CHECK` to a summary job, see [run kit](run-kit.md#the-ci-scripts). |
+| `gate.sh` says CHECK_NOT_FOUND, or `ci-green.sh` exits 2 with it | `CI_CHECK` (from the environment or `.claude/gate.conf`) names a check that is not on the PR head. Read `checks_found` for the names that exist and fix the spelling. |
+| `gate.sh` exits 2 and names `gate.conf` and a line | The file has a key it does not know, an empty value or a line it cannot read. Only `CI_CHECK=name` and `CI_APPROVAL_LABEL=name` are allowed, see [run kit](run-kit.md#the-ci-scripts). |
+| `ci-green.sh` exits 1 with HEAD_MOVED soon after start | The PR never showed the sha you passed (a typo, or a force-push replaced it). Check the sha with `gh pr view <pr> --json headRefOid`. |
 | `gate.sh` says RED but the PR looks fine | Run it by hand and read `not_green`. If your repo has a summary check, set `CI_CHECK`, see [run kit](run-kit.md#the-ci-scripts). |
 
 ## Glossary
@@ -40,7 +43,7 @@ Back to the [README](../README.md).
 | Context | Everything Claude currently has in view: the conversation, files it read, tool output. Measured in tokens (roughly three quarters of a word each). |
 | Coordinator | Your main Claude Code session, the one you type into. |
 | Effort | How much Claude thinks before answering. Higher is slower and more expensive. |
-| Gate | The check before review and before merge: are all CI checks green on the latest commit. |
+| Gate | The check before the merge (and before review, when the run waits for CI first): are all CI checks green on the latest commit. |
 | Handoff | Two things. The handoff file (`.claude/handoff-<topic>.md`) is the briefing for one long run: goal, rules of engagement, done criteria, budget, roles, tickets, written by Claude from the template. The `handoff` skill is the habit of leaving a repo resumable before you clear or quit: the progress log current, a note ending in "Next", nothing uncommitted left unmentioned. |
 | Hook | A small script Claude Code runs at a set moment, for example before every tool call. |
 | MCP | Model Context Protocol: how Claude Code connects to outside tools (GitHub, issue trackers, databases). |

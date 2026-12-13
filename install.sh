@@ -8,6 +8,8 @@
 #   Missing files are added. An existing settings.json is never touched. Files that are symlinks, and files in a folder that is a symlink, are skipped.
 # --uninstall: removes only files this kit installed that are still identical to the kit copy.
 #   Files you changed are kept and listed. Nothing else in ~/.claude is touched.
+# ~/.claude/scaffold-version records the kit version (VERSION, plus the short git SHA of a checkout). Install writes it when it is missing,
+#   --update rewrites it, --check prints it next to the kit's, --uninstall removes it.
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash: bash install.sh
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -eu
@@ -18,7 +20,7 @@ TAB="$(printf '\t')"
 mode=install
 for arg in "$@"; do
   case "$arg" in
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --uninstall|--update|--check)
       m="${arg#--}"
       if [ "$mode" != install ]; then echo "error: use only one of --update, --check, --uninstall (try --help)" >&2; exit 2; fi
@@ -51,6 +53,25 @@ if [ "$mode" = install ] || [ "$mode" = update ]; then
   fi
 fi
 
+# The kit version: the first line of VERSION, plus the short SHA when this folder is the top of a git checkout. Never fails without git.
+kit_version() {
+  local v sha="" top
+  v=$(head -1 "$here/VERSION" 2>/dev/null | tr -d '[:space:]') || v=""
+  [ -n "$v" ] || v=unknown
+  if command -v git >/dev/null 2>&1; then
+    top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || top=""
+    if [ -n "$top" ] && [ "$top" = "$(cd "$here" && pwd -P)" ]; then sha=$(git -C "$here" rev-parse --short HEAD 2>/dev/null) || sha=""; fi
+  fi
+  printf '%s' "$v${sha:+ $sha}"
+}
+vfile="$C/scaffold-version"
+# <overwrite 0|1>: write the version note. A symlink or a folder in its place is left alone.
+write_version() {
+  if [ -L "$vfile" ] || { [ -e "$vfile" ] && { [ ! -f "$vfile" ] || [ "$1" = 0 ]; }; }; then return 0; fi
+  mkdir -p "$C" && printf '%s\n' "$(kit_version)" > "$vfile" || echo "warning: could not write ~/.claude/scaffold-version" >&2
+  return 0
+}
+
 # What the kit installs, one "source<TAB>destination" pair per line.
 plan() {
   local f
@@ -78,6 +99,10 @@ rel() { printf '%s' "${1#"$HOME"/}"; }
 parent_link() { local d; d="$(dirname "$1")"; [ "$d" != "$C" ] && [ -L "$d" ]; }
 
 if [ "$mode" = check ]; then
+  if [ -f "$vfile" ] && [ ! -L "$vfile" ]; then inst_v="$(head -1 "$vfile")"; else inst_v="not recorded (no ~/.claude/scaffold-version)"; fi
+  echo "kit version: $(kit_version)"
+  echo "installed:   $inst_v"
+  echo
   same=0; missing=0; differs=0; notfile=0; linked=0; haveset=0
   { [ -e "$C/settings.json" ] || [ -L "$C/settings.json" ]; } && haveset=1
   # settings.scaffold.json only matters when your settings.json is not the kit file itself.
@@ -126,6 +151,7 @@ if [ "$mode" = uninstall ]; then
 "; kept=$((kept + 1))
     fi
   done < "$planfile"
+  if [ -f "$vfile" ] && [ ! -L "$vfile" ]; then rm -f "$vfile"; echo "removed: $(rel "$vfile")"; removed=$((removed + 1)); fi
   for d in agents hooks lib; do rmdir "$C/$d" 2>/dev/null || true; done
   # Only the kit's own skill folders, and only when empty: a folder the user made stays.
   while IFS="$TAB" read -r src dest; do
@@ -227,6 +253,7 @@ if [ "$mode" = update ]; then
   line="What happened: $added file(s) added, $updated updated, $same already the same, $skipped skipped (not a regular file)"
   [ "$linked" -gt 0 ] && line="$line, $linked skipped (folder is a symlink)"
   echo "$line."
+  write_version 1; echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version."
   if [ -n "$bk" ]; then
     echo "Your old copies are in $(rel "$bk")/, below the same paths they had in ~/.claude."
   fi
@@ -282,6 +309,8 @@ if [ "$merge" = 1 ]; then
   echo "~/.claude/settings.json exists: kit settings saved as ~/.claude/settings.scaffold.json."
   echo "Merge with Claude: 'Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.'"
 fi
+write_version 0
+echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."
 echo "Subagents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, statusline to ~/.claude/statusline-command.sh and ~/.claude/lib."
 if [ "$fresh" = 1 ]; then
   echo

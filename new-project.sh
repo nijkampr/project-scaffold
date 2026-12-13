@@ -1,26 +1,37 @@
 #!/usr/bin/env bash
-# Usage: new-project.sh [--run] [--docs] [--personas] <path-to-repo>
+# Usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] <path-to-repo>
 #   default:     CLAUDE.md + ledger. Enough to just build.
 #   --docs:      also an ADR folder (docs/adr/ with index and template), a brief template and .claude/check-adrs.sh.
-#   --run:       also handoff, builder rules, ci-green.sh, gate.sh, the review personas and the --docs files (long multi-PR runs).
+#   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, the review personas and the --docs files (long multi-PR runs).
+#   --no-docs:   with --run, leave the --docs files out. Without --run it changes nothing. With --docs it is an error (exit 2).
 #   --personas:  only add the review personas to docs/personas/ (with --docs: those and the --docs files).
-# Never overwrites. An existing CLAUDE.md is left alone: the template is saved next to it with a merge prompt.
+#   --dry-run:   print what would be added or skipped and write nothing. Exit 0.
+# Never overwrites. A skipped file is marked as the same as the kit copy or as different from it.
+# An existing CLAUDE.md is left alone: the template is saved as .claude/scaffold-CLAUDE.md with a merge prompt. When CLAUDE.md
+#   only imports AGENTS.md, or only AGENTS.md exists, the prompt names AGENTS.md as the file to merge into.
+# A PROGRESS.md at the repo root counts as the log: .claude/PROGRESS.md is not added next to it.
+# It also writes .claude/scaffold-version (kit version and, in a git checkout, the short SHA), once, so you can tell later which kit the files came from.
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash: bash new-project.sh <repo>
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-usage="usage: new-project.sh [--run] [--docs] [--personas] <path-to-repo>"
-personas=0; run=0; pers_only=0; docs=0; dst=""
+usage="usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] <path-to-repo>"
+personas=0; run=0; pers_only=0; docs=0; docs_flag=0; nodocs=0; dry=0; dst=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --run) personas=1; run=1; docs=1 ;;
-    --docs) docs=1 ;;
+    --run) personas=1; run=1 ;;
+    --docs) docs_flag=1 ;;
+    --no-docs) nodocs=1 ;;
+    --dry-run) dry=1 ;;
     --personas) personas=1; pers_only=1 ;;
-    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "error: unknown option: $1" >&2; echo "$usage" >&2; exit 2 ;;
     *) [ -z "$dst" ] || { echo "error: more than one path given" >&2; echo "$usage" >&2; exit 2; }; dst=$1 ;;
   esac; shift
 done
+if [ "$docs_flag" = 1 ] && [ "$nodocs" = 1 ]; then echo "error: --docs and --no-docs contradict each other. Use one of them." >&2; echo "$usage" >&2; exit 2; fi
+# --run brings the --docs files unless --no-docs says otherwise.
+if [ "$docs_flag" = 1 ] || { [ "$run" = 1 ] && [ "$nodocs" = 0 ]; }; then docs=1; fi
 # --personas alone adds only the personas; --run (with or without --personas) adds the full run kit.
 if [ "$run" = 1 ]; then sets="template template-run"; elif [ "$pers_only" = 1 ]; then sets=""; else sets="template"; fi
 if [ "$docs" = 1 ]; then sets="$sets template-docs"; sets="${sets# }"; fi
@@ -32,7 +43,9 @@ if [ "$docs" = 1 ]; then sets="$sets template-docs"; sets="${sets# }"; fi
 missing=""
 command -v git >/dev/null 2>&1 || missing="$missing git"
 if [ "$run" = 1 ]; then for t in gh jq; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done; fi
-if [ -n "$missing" ]; then
+if [ -n "$missing" ] && [ "$dry" = 1 ]; then
+  echo "note: these tools are missing and a real run needs them:$missing"
+elif [ -n "$missing" ]; then
   echo "error: missing required tools:$missing" >&2
   case "$(uname -s)" in
     Darwin) echo "Install them with Homebrew (https://brew.sh):  brew install$missing" >&2 ;;
@@ -44,25 +57,47 @@ if [ -n "$missing" ]; then
   exit 1
 fi
 
-claudify=0; added=0; skipped=0; pers=0
+claudify=0; added=0; skipped=0; differ=0; pers=0; target=CLAUDE.md; why=""
 if ! git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "warning: $dst is not a git repo. Run 'git init' there first (continuing anyway)." >&2
 fi
+if [ "$dry" = 1 ]; then add_word="would add"; saved_word="would be saved"; else add_word="added"; saved_word="saved"; fi
 copy() { # <src-root> <relative-file> <dest-root>
-  local t="$3/$2"
-  if [ -e "$t" ] || [ -L "$t" ]; then echo "skip (exists): ${t#$dst/}"; skipped=$((skipped + 1)); return; fi
-  mkdir -p "$(dirname "$t")"; cp -p "$1/$2" "$t"; echo "added: ${t#$dst/}"; added=$((added + 1))
+  local t="$3/$2" how
+  if [ "$3" = "$dst" ] && [ "$2" = ".claude/PROGRESS.md" ] && { [ -e "$dst/PROGRESS.md" ] || [ -L "$dst/PROGRESS.md" ]; } && [ ! -e "$t" ] && [ ! -L "$t" ]; then
+    echo "skip: .claude/PROGRESS.md (this repo already keeps its log in PROGRESS.md at the root; name it in CLAUDE.md)"; skipped=$((skipped + 1)); return
+  fi
+  if [ -e "$t" ] || [ -L "$t" ]; then
+    if [ -f "$t" ] && cmp -s "$1/$2" "$t"; then how="same as the kit"; else how="differs from the kit"; differ=$((differ + 1)); fi
+    echo "skip (exists, $how): ${t#$dst/}"; skipped=$((skipped + 1)); return
+  fi
+  if [ "$dry" = 0 ]; then mkdir -p "$(dirname "$t")"; cp -p "$1/$2" "$t"; fi
+  echo "$add_word: ${t#$dst/}"; added=$((added + 1))
 }
-listfile="$(mktemp "${TMPDIR:-/tmp}/scaffold-list.XXXXXX")"; trap 'rm -f "$listfile"' EXIT
+# True when CLAUDE.md holds nothing but the line @AGENTS.md (blank lines allowed), or is AGENTS.md itself.
+imports_agents() {
+  [ -e "$dst/AGENTS.md" ] || return 1
+  [ "$dst/CLAUDE.md" -ef "$dst/AGENTS.md" ] && return 0
+  [ -f "$dst/CLAUDE.md" ] && [ "$(grep -v '^[[:space:]]*$' "$dst/CLAUDE.md" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')" = "@AGENTS.md" ]
+}
+tmpd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-new.XXXXXX")"; trap 'rm -rf "$tmpd"' EXIT
+listfile="$tmpd/list"
 for s in $sets; do
   (cd "$here/$s" && find . -type f) > "$listfile"
   while read -r f; do
     f=${f#./}
-    if [ "$f" = "CLAUDE.md" ] && { [ -e "$dst/CLAUDE.md" ] || [ -L "$dst/CLAUDE.md" ]; }; then
-      claudify=1
-      if [ -e "$dst/.claude/scaffold-CLAUDE.md" ]; then echo "skip (exists): .claude/scaffold-CLAUDE.md, a merge may be in progress"; skipped=$((skipped + 1)); continue; fi
-      mkdir -p "$dst/.claude"; cp -p "$here/$s/$f" "$dst/.claude/scaffold-CLAUDE.md"
-      echo "CLAUDE.md exists: template saved as .claude/scaffold-CLAUDE.md, nothing merged"; continue
+    if [ "$f" = "CLAUDE.md" ]; then
+      if [ -e "$dst/CLAUDE.md" ] || [ -L "$dst/CLAUDE.md" ]; then
+        claudify=1
+        if imports_agents; then target=AGENTS.md; why="CLAUDE.md only imports AGENTS.md, so the rules live there"; else why="CLAUDE.md exists"; fi
+      elif [ -e "$dst/AGENTS.md" ] || [ -L "$dst/AGENTS.md" ]; then
+        claudify=1; target=AGENTS.md; why="AGENTS.md exists and CLAUDE.md does not, so no CLAUDE.md was created"
+      fi
+      if [ "$claudify" = 1 ]; then
+        if [ -e "$dst/.claude/scaffold-CLAUDE.md" ]; then echo "skip (exists): .claude/scaffold-CLAUDE.md, a merge may be in progress"; skipped=$((skipped + 1)); continue; fi
+        if [ "$dry" = 0 ]; then mkdir -p "$dst/.claude"; cp -p "$here/$s/$f" "$dst/.claude/scaffold-CLAUDE.md"; fi
+        echo "$why: template $saved_word as .claude/scaffold-CLAUDE.md, nothing merged"; added=$((added + 1)); continue
+      fi
     fi
     copy "$here/$s" "$f" "$dst"
   done < "$listfile"
@@ -72,16 +107,34 @@ if [ "$personas" = 1 ]; then
   while read -r f; do pers=$((pers + 1)); copy "$here/kit/personas" "${f#./}" "$dst/docs/personas"; done < "$listfile"
 fi
 
+# Which kit the files came from: the version, plus the short SHA when the kit folder is a git checkout.
+ver=$(head -1 "$here/VERSION" 2>/dev/null | tr -d '[:space:]') || ver=""
+[ -n "$ver" ] || ver=unknown
+sha=""
+if command -v git >/dev/null 2>&1; then
+  top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || top=""
+  if [ -n "$top" ] && [ "$top" = "$(cd "$here" && pwd -P)" ]; then sha=$(git -C "$here" rev-parse --short HEAD 2>/dev/null) || sha=""; fi
+fi
+mkdir "$tmpd/ver"; printf '%s\n' "$ver${sha:+ $sha}" > "$tmpd/ver/scaffold-version"
+copy "$tmpd/ver" scaffold-version "$dst/.claude"
+
 echo
-echo "What happened: $added file(s) added to $dst, $skipped skipped because they already exist (nothing was overwritten)."
+if [ "$dry" = 1 ]; then
+  echo "Dry run: $added file(s) would be added to $dst, $skipped would be skipped because they already exist. Nothing was written."
+else
+  echo "What happened: $added file(s) added to $dst, $skipped skipped because they already exist (nothing was overwritten)."
+fi
+[ "$differ" -gt 0 ] && echo "$differ of the skipped file(s) differ from the kit copy: those are worth a look. The others are the same as the kit."
+[ "$dry" = 1 ] && exit 0
 echo "What next:"
 if [ -z "$sets" ]; then
-  echo "  Review personas only: nothing else was added."
+  echo "  Review personas only: no CLAUDE.md or other kit files were added."
 else
   case " $sets " in *" template "*)
     if [ "$claudify" = 1 ]; then
   echo "  In a Claude session in that repo:"
-  echo "  Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing CLAUDE.md. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Show me the diff before you commit."
+  echo "  Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing $target. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Show me the diff before you commit."
+  if [ ! -e "$dst/CLAUDE.md" ] && [ ! -L "$dst/CLAUDE.md" ]; then echo "  Claude Code reads CLAUDE.md, not AGENTS.md. This repo has no CLAUDE.md: add one that holds only the line @AGENTS.md."; fi
 else
   echo "  Open Claude in that repo and say:"
   echo "  Fill in CLAUDE.md from what you see in this repo. Keep it under 1,500 words. Ask me for the boundaries."
@@ -91,5 +144,8 @@ else
 fi
 if [ "$docs" = 1 ]; then echo "  Decisions and docs: fill in the first brief (docs/brief-template.md) or ADR (docs/adr/000-template.md), and add .claude/check-adrs.sh to your test command or CI."; fi
 if [ "$pers" -gt 0 ]; then echo "  docs/personas/ ($pers review persona files) is part of your repo now: commit it so reviewers share it."; fi
-if [ "$run" = 1 ]; then echo "  Run kit: .claude/ci-green.sh and .claude/gate.sh need the gh CLI logged in (gh auth login)."; fi
+if [ "$run" = 1 ]; then
+  echo "  Run kit: .claude/ci-green.sh and .claude/gate.sh need the gh CLI logged in (gh auth login)."
+  echo "  Set the per-repo defaults of the gate in .claude/gate.conf (CI_CHECK, CI_APPROVAL_LABEL), and run the gate from the main checkout."
+fi
 exit 0

@@ -141,15 +141,44 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
 | `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. |
 
-A value that is not a plain number falls back to the default. In Code Mode, where the main session calls its tools from inside a script, the hook still sees each call under its own name and counts it (checked in a live session). The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice.
+A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice. Code Mode is a Claude Code mode in which the main session calls its tools from scripts. The hook still sees each call there under its own name and counts it.
 
 ## The status line
 
 [kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) prints two lines under the prompt and reads the JSON that Claude Code passes it.
 
-**Line 1:** model, effort, fast mode, agent name, folder, git branch (`*` when dirty, `↑` ahead, `↓` behind), PR number with review state, lines added and removed, vim mode, and with `CC_STATUS_KUBE=1` your kubectl context.
+Example, as the script prints it (colours left out):
 
-**Line 2:** context size as a bar, usage (below), prompt cache (warm with hit ratio and time left, or cold) and session time.
+```text
+Opus 5.5 medium · sonostune · +288 -21 lines · session 13m
+ctx ▰▱▱▱▱▱▱▱ 12%/1000k · 5h ▰▰▰▱▱▱▱▱ 38% resets in 3h21m · week 54% resets in 1d20h · cache 92% hit, 58m left
+```
+
+**Line 1** says who is working, where and what changed. Fields that Claude Code does not send are left out.
+
+| Field | Example | Meaning |
+|---|---|---|
+| Model, effort | `Opus 5.5 medium` | The model and its effort level. `fast` follows when fast mode is on. |
+| Agent | `reviewer` | The agent name, only when the session runs as a named agent. |
+| Folder | `sonostune` | The last part of the session's folder. |
+| Branch | `pr238*` | The git branch of that folder. `*` means uncommitted changes, `↑2` two commits to push, `↓1` one to pull. A detached head shows the short commit. |
+| PR | `PR #12 approved` | The pull request of the branch and its review state, when Claude Code reports one. |
+| Changed lines | `+288 -21 lines` | Lines added (green) and removed (red) in this session. |
+| Session time | `session 13m` | How long the session has run. |
+| Vim mode, kubectl context | `NORMAL`, `k8s:dev` | Only when vim mode is on, or with `CC_STATUS_KUBE=1`. |
+
+The folder and branch are those of the folder the session runs in. When the work happens in a git worktree, they can differ from where the work is.
+
+**Line 2** says what is left. Each part is separated by a dot.
+
+| Field | Example | Meaning |
+|---|---|---|
+| Context | `ctx ▰▱▱▱▱▱▱▱ 12%/1000k` | How full the context window is, then the size of the window in thousands of tokens. The bar has eight cells. Green below 50%, yellow from 50%, red from 80%. |
+| 5-hour limit | `5h ▰▰▰▱▱▱▱▱ 38% resets in 3h21m` | Pro and Max: the share of the 5-hour limit used, and the time until it resets. |
+| Weekly limit | `week 54% resets in 1d20h` | The same for the weekly limit. |
+| Prompt cache | `cache 92% hit, 58m left` | The share of the input that was read from the prompt cache, and the time until the cache expires. After that, the next turn sends everything again at full price. `cache cold` means there is no warm cache. `cache warm` alone means Claude Code sent neither figure. |
+
+Times show as `7m`, `1h12m` or `3d4h`.
 
 **What "usage" shows depends on how you pay**, so it follows what Claude Code reports:
 
@@ -198,27 +227,38 @@ Everything in the file is a default to change. Open `~/.claude/settings.json` an
 
 ## CI_CHECK and CI_APPROVAL_LABEL
 
-Both are environment variables for `gate.sh` in the run kit. Set them where the coordinator runs the gate. Details in [the run kit](run-kit.md#the-ci-scripts).
+Both are settings for `gate.sh` in the run kit, read from the environment or from `.claude/gate.conf`. Details in [the run kit](run-kit.md#the-ci-scripts).
 
 | Variable | Does |
 |---|---|
 | `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts. |
 | `CI_APPROVAL_LABEL` | Name of the label that stands for the owner's sign-off, for example `approved`. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
+**`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`. One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`. The file is parsed as text and never run. A variable that is set in the environment wins over the file, an empty one too: `CI_APPROVAL_LABEL` set but empty still fails with exit 2. An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message. `new-project.sh --run` copies the file with both lines commented out.
+
+**Run the gate from the main checkout, not from the PR's branch.** The file is read from the checkout the script runs in, so a PR that changes `gate.conf` would change its own gate.
+
+**Verdicts and exit codes.** `CHECK_NOT_FOUND` (`gate.sh` exit 3) means `CI_CHECK` is set, the head has checks and none has that name, as after a typo. `checks_found` lists the names that exist. `ci-green.sh` waits for `CI_GREEN_GRACE` seconds (default 300, the check can register late) and then exits 2. No checks at all stays `NO_CHECKS` and keeps waiting. With an expected sha that the PR never shows, `ci-green.sh` stops after the same grace with exit 1 (`HEAD_MOVED`); a sha that is not 7 to 40 hex characters is refused at once with exit 2.
+
 ## check-adrs.sh
 
 `.claude/check-adrs.sh [adr-dir]` comes with `new-project.sh --docs`. It checks the ADR folder (default `docs/adr`): file names, numbers, title and Status and Date lines, and the index in `README.md`. It prints one line per problem as `<file>: <problem>` and exits 0 when clean (also with no ADRs), 1 with problems, 2 on a usage error or a missing folder. It needs no jq. Put it in your test command or CI. [Decisions and docs](decisions-and-docs.md#the-check) lists every check.
+
+## Which kit version a file came from
+
+`VERSION` at the kit root holds the version. `new-project.sh` writes one line to `.claude/scaffold-version` in the repo: the version, plus the short git SHA when the kit folder is a git checkout (for example `0.1.0 ce38662`). It is written once and never replaced, so it names the kit the first files came from. `install.sh` writes the same line to `~/.claude/scaffold-version` on a first install if it is missing, `--update` rewrites it, `--check` prints it next to the kit's version and `--uninstall` removes it. Without git, or without a `VERSION` file, nothing fails: the SHA is left out, and the version reads `unknown`. The scripts carry no version lines themselves, so a release does not make every file differ.
 
 ## File tree
 
 The kit:
 
 ```text
-install.sh             once per machine (--uninstall to remove)
-new-project.sh         per repo: [--run] [--docs] [--personas] <repo>
+install.sh             once per machine (--update, --check, --uninstall)
+VERSION                the kit version, one line
+new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs] [--personas] <repo>
 docs/                  these pages
 template/              CLAUDE.md, .claude/PROGRESS.md (state table, decisions, blocked, notes)
-template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh
+template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh, gate.conf
 template-docs/         docs/adr/ (README.md index, 000-template.md), docs/brief-template.md, .claude/check-adrs.sh
 kit/agents/            the six helper agents
 kit/skills/            the two skills (handoff, pickup)
@@ -240,4 +280,5 @@ On your machine after install:
 ~/.claude/lib/                 statusline-cost.sh
 ~/.claude/statusline-command.sh
 ~/.claude/settings.json        or settings.scaffold.json next to yours
+~/.claude/scaffold-version     kit version, see below
 ```
