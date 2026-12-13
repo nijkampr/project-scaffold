@@ -7,12 +7,30 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Use the system bash 3.2 on macOS
+        if: runner.os == 'macOS'
+        run: |
+          # Scripts run as `bash x.sh`, so put /bin/bash first in PATH, ahead of any newer bash from Homebrew.
+          mkdir "$RUNNER_TEMP/sysbash"
+          ln -s /bin/bash "$RUNNER_TEMP/sysbash/bash"
+          echo "$RUNNER_TEMP/sysbash" >> "$GITHUB_PATH"
+      - name: Bash version
+        run: |
+          bash --version | head -1
+          if [ "$RUNNER_OS" = macOS ]; then
+            v="$(bash -c 'echo $BASH_VERSION')"
+            case "$v" in 3.2.*) ;; *) echo "expected bash 3.2, got $v"; exit 1 ;; esac
+          fi
       - name: Syntax of every script
         run: find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -n1 bash -n
       - name: CI scripts

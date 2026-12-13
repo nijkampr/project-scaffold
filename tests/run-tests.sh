@@ -72,6 +72,8 @@ check "deciding check green, other busy"  0 0 GREEN "$(pr "[$good,$busy]")"
 check "deciding check missing"            3 3 TIMEOUT "$(pr "[$(run z COMPLETED '"SUCCESS"')]")"
 check "deciding check skipped"            1 1 RED "$(pr "[$(run a COMPLETED '"SKIPPED"')]")"
 check "deciding check twice, one failed"  1 1 RED "$(pr "[$good,$(run a COMPLETED '"FAILURE"')]")"
+check "deciding check running, then a new push" 3 1 HEAD_MOVED "$(pr "[$(run a IN_PROGRESS '""')]")" "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+SHA=bbbbbbb check "deciding check green, expected head differs" 1 0 GREEN "$(pr "[$good]")"
 
 # A wrong PR number has to stop at the first call, not after five tries.
 unset CI_CHECK; FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf fail > "$FAKE/1"
