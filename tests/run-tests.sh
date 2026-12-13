@@ -56,7 +56,6 @@ cat > "$tmp/bin/gh" <<'G'
 echo "hint: noise on stderr" >&2
 printf '%s\n' "$*" >> "$FAKE/args"
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"
-echo "$*" >> "$FAKE/args"
 while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); done
 [ "$(cat "$FAKE/$n")" = fail ] && exit 1
 # A file that starts with FAILWITH: prints the rest and still exits 1.
@@ -177,12 +176,12 @@ if [ "$rc" = 2 ] && [[ "$o" == *usage* ]]; then echo "ok    gate: no PR number p
 ghargs() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"; }
 ghargs; bash "$S/gate.sh" 42 >/dev/null 2>&1; a=$(head -1 "$FAKE/args"); count=$((count + 1))
 if [[ "$a" == "pr view 42 "* ]]; then echo "ok    gate: asks gh for the PR number it was given"; else failed=$((failed + 1)); echo "FAIL  gate: gh was called with: $a"; fi
-for f in state headRefOid mergeStateStatus statusCheckRollup; do
+for f in state headRefOid headRefName isCrossRepository labels mergeStateStatus statusCheckRollup; do
   count=$((count + 1)); fl=$(sed -n 's/.*--json \([^ ]*\).*/\1/p' <<<"$a")
   if [[ ",$fl," == *",$f,"* ]]; then echo "ok    gate: asks gh for the field $f"; else failed=$((failed + 1)); echo "FAIL  gate: field $f missing from: $a"; fi
 done
 ghargs; bash "$S/ci-green.sh" 42 >/dev/null 2>&1; a=$(head -1 "$FAKE/args"); count=$((count + 1))
-if [ "$a" = "pr view 42 --json state,headRefOid,mergeStateStatus,statusCheckRollup" ]; then echo "ok    ci-green: asks gh for the PR number it was given, and for the fields the gate needs"; else failed=$((failed + 1)); echo "FAIL  ci-green: gh was called with: $a"; fi
+if [ "$a" = "pr view 42 --json state,headRefOid,headRefName,isCrossRepository,labels,mergeStateStatus,statusCheckRollup" ]; then echo "ok    ci-green: asks gh for the PR number it was given, and for the fields the gate needs"; else failed=$((failed + 1)); echo "FAIL  ci-green: gh was called with: $a"; fi
 
 # An expected head (second argument): a PR that shows another head is waited for until it shows the expected one.
 cgx() { # <description> <exit> <verdict> <gh calls> <expected sha, "-" = none> <gh answer>...
@@ -1404,9 +1403,9 @@ export CI_APPROVAL_LABEL=approved
 ap_case "approval: label added after the push is approved"        0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
 count=$((count + 1)); if [ "$(jq -r '.approval.label + " " + .approval.labeled_at + " " + .approval.pushed_at' <<<"$ap_out")" = "approved 2026-01-02T10:05:00Z 2026-01-02T10:00:00Z" ]; then echo "ok    approval: the JSON names the label and both times"; else failed=$((failed + 1)); echo "FAIL  approval: the JSON names the label and both times: $ap_out"; fi
 count=$((count + 1)); a2=$(sed -n 2p "$FAKE/args"); a3=$(sed -n 3p "$FAKE/args")
-if [[ "$a2" == *"issues/1/events"* && "$a2" == *"--paginate"* && "$a2" == *"per_page=100"* ]]; then echo "ok    approval: the events call is paginated and asks for 100 a page"; else failed=$((failed + 1)); echo "FAIL  approval: events call arguments: $a2"; fi
+if [[ "$a2" == "api -X GET "* && "$a2" == *"issues/1/events"* && "$a2" == *"--paginate"* && "$a2" == *"per_page=100"* ]]; then echo "ok    approval: the events call is a GET, paginated, 100 a page"; else failed=$((failed + 1)); echo "FAIL  approval: events call arguments: $a2"; fi
 count=$((count + 1))
-if [[ "$a3" == *"/activity"* && "$a3" == *"ref=refs/heads/feat/x"* && "$a3" == *"per_page=100"* ]]; then echo "ok    approval: the activity call filters on the branch ref"; else failed=$((failed + 1)); echo "FAIL  approval: activity call arguments: $a3"; fi
+if [[ "$a3" == "api -X GET "* && "$a3" == *"/activity"* && "$a3" == *"ref=refs/heads/feat/x"* && "$a3" == *"per_page=100"* ]]; then echo "ok    approval: the activity call is a GET and filters on the branch ref"; else failed=$((failed + 1)); echo "FAIL  approval: activity call arguments: $a3"; fi
 ap_case "approval: label missing is NOT_APPROVED, no extra gh call" 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')"
 ap_case "approval: no labels at all is NOT_APPROVED"              1 NOT_APPROVED missing 1 "$(ap_pr "")"
 ap_case "approval: label older than the head is stale"            1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:10:00Z)"
