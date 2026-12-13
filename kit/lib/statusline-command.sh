@@ -14,6 +14,7 @@
 #   CC_MONTH_BUDGET=300    month to date against this budget in dollars (needs ccusage, only when dollars are shown)
 #   CC_STATUS_KUBE=1       show the current kubectl context
 #   CC_STATUS_GIT=0        leave out the branch part (name, changes, ahead and behind), for very large repositories
+#   CC_TOP_MODELS          which models count as top-tier for "on top models" (see statusline-cost.sh, default opus|fable|mythos)
 
 input=$(cat)
 command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full status line'; exit 0; }
@@ -22,15 +23,17 @@ printf '%s' "$input" | jq -e 'type == "object"' >/dev/null 2>&1 || { printf 'Cla
 # Read the fields without ever running input text as code. jq prints one line: the values joined by the
 # unit separator (0x1f), and bash splits it with read. Only strings, numbers and booleans count. An array,
 # an object, null or a missing field is an empty value. Control characters (escape codes, newlines) become
-# spaces. num() accepts only plain numbers like 12 or 41.5, because bash arithmetic would run text such as
-# "a[$(cmd)]". A field that jq cannot read (for example .model is a string, not an object) is empty, not fatal.
+# spaces. num() accepts only plain, non-negative numbers like 12 or 41.5, because bash arithmetic would run text
+# such as "a[$(cmd)]". It also cleans the number once: leading zeros go ("08" would be octal to bash), and more than
+# 15 digits is too big for bash, so both a negative and a huge value count as missing. A field that jq cannot read
+# (for example .model is a string, not an object) is empty, not fatal.
 IFS=$'\x1f' read -r model effort fast dir cwd ctx ctx_size h5 h5_reset d7 d7_reset spend spend_used spend_limit \
   spend_period cost dur added removed cache_warm cache_hit cache_exp pr_num pr_state vim agent <<<"$(
   printf '%s' "$input" | jq -r '
     def val(f): (try f catch null)
       | if type == "string" or type == "number" or type == "boolean" then tostring else "" end;
     def txt(f): val(f) | gsub("[[:cntrl:]]"; " ");
-    def num(f): val(f) | if test("^-?[0-9]+(\\.[0-9]+)?$") then . else "" end;
+    def num(f): val(f) | sub("^0+(?=[0-9])"; "") | if test("^[0-9]{1,15}(\\.[0-9]+)?$") then . else "" end;
     [ txt(.model.display_name), txt(.effort.level), txt(.fast_mode),
       txt(.workspace.current_dir), txt(.cwd), num(.context_window.used_percentage), num(.context_window.context_window_size),
       num(.rate_limits.five_hour.used_percentage), num(.rate_limits.five_hour.resets_at),
@@ -115,7 +118,7 @@ if [ "$added" != "0" ] || [ "$removed" != "0" ]; then l1+="${SEP}${GRN}+${added}
 [ -n "$vim" ] && l1+="${SEP}${B}${vim}${R}"
 
 if [ "${CC_STATUS_KUBE:-0}" = "1" ] && command -v kubectl >/dev/null 2>&1; then
-  kube=$(kubectl config current-context 2>/dev/null); [ -n "$kube" ] && l1+="${SEP}${MAG}k8s:${kube}${R}"
+  kube=$(kubectl config current-context 2>/dev/null); kube=${kube//[[:cntrl:]]/ }; [ -n "$kube" ] && l1+="${SEP}${MAG}k8s:${kube}${R}"
 fi
 
 # ---- line 2: what's left ----

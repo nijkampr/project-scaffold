@@ -9,8 +9,14 @@
 # The size is what the next turn re-sends: input tokens + cache read + cache write of the last reply that
 # has a usage record. Output tokens are not counted. The numbers in the messages are that sum divided by 1000.
 #
-# Optional: set CC_PRICE_PER_MTOK to your cache-write price in dollars per million tokens
-# to see an estimated dollar figure in the idle warning. Unset = tokens only.
+# Settings (environment variables, all optional):
+#   CC_BLOAT_WARN_AT=150000   first, gentle warning, in tokens
+#   CC_BLOAT_TIER2_AT=200000  firmer wording
+#   CC_BLOAT_TIER3_AT=250000  firmer again
+#   CC_BLOAT_NAG_AT=300000    "very large"
+#   CC_IDLE_WARN_MIN=60       minutes of idle time after which the cache counts as expired (use 5 for the 5-minute cache)
+#   CC_PRICE_PER_MTOK         your cache-write price in dollars per million tokens, for an estimated dollar figure in
+#                             the idle warning. Unset = tokens only.
 
 # Size thresholds in tokens. Override with the CC_BLOAT_* variables.
 # Four steps: from a gentle reminder to "very large". The advice is the same, the wording gets firmer.

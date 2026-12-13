@@ -17,7 +17,9 @@
 # Prints one line of JSON. Exit codes: 0 green, 1 red, closed or other head, 2 usage, tool or gh error, 3 pending.
 # Optional quality gate line from SonarCloud, for information only (it never changes the verdict or the exit code):
 # export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>. It prints "sonar: <status>", or "sonar: unknown" when the
-# answer could not be read.
+# answer could not be read. It also prints "sonar: unknown", without calling curl, when the token contains a double
+# quote, backslash or newline (it goes into a curl config line), when SONAR_PROJECT has anything but letters, digits,
+# dot, underscore, colon and hyphen, or when the PR argument is not a number (both go into the URL).
 set -u
 pr=${1:-}; expect=${2:-}
 [ -n "$pr" ] || { echo "usage: .claude/gate.sh <pr-number> [expected-head-sha]" >&2; exit 2; }
@@ -51,7 +53,11 @@ echo "$out"
 if [ -n "${SONAR_PROJECT:-}" ] && [ -n "${SONAR_TOKEN:-}" ]; then
   # The token goes in through stdin, so it does not show up in the process list.
   sonar=""
-  if command -v curl >/dev/null 2>&1; then
+  nl=$'\n'
+  case "$SONAR_TOKEN" in *'"'*|*'\'*|*"$nl"*) safe=0 ;; *) safe=1 ;; esac
+  case "$SONAR_PROJECT" in *[!A-Za-z0-9._:-]*) safe=0 ;; esac
+  case "$pr" in *[!0-9]*) safe=0 ;; esac
+  if [ "$safe" = 1 ] && command -v curl >/dev/null 2>&1; then
     sonar=$(printf 'user = "%s:"\n' "$SONAR_TOKEN" | curl -s --max-time 20 -K - "https://sonarcloud.io/api/qualitygates/project_status?projectKey=$SONAR_PROJECT&pullRequest=$pr" | jq -r '.projectStatus.status // empty' 2>/dev/null)
   fi
   echo "sonar: ${sonar:-unknown}"

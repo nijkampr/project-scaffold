@@ -132,6 +132,29 @@ shows "reset time empty"                 "$(rl '""' '""')" "week 20%" "rror"
 shows "reset time as array"              "$(rl '[1,2]' 'null')" "5h" "rror"
 shows "weekly reset time as float"       "$(rl 9999999999 9999999999.2)" "week 20%" "rror"
 
+# --- numbers bash cannot handle, negative numbers, and the usage switch
+big='"99999999999999999999"'
+bn() { printf '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":%s,"total_lines_added":%s,"total_lines_removed":%s},"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":%s},"seven_day":{"used_percentage":20,"resets_at":%s}}}' "$1" "$1" "$1" "$1" "$1"; }
+shows "20 digit context size"            "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"/\",\"context_window\":{\"used_percentage\":20,\"context_window_size\":$big}}" "ctx" "expected"
+shows "20 digit reset time"              "$(rl $big $big)" "5h" "expected"
+shows "20 digit duration and lines"      "$(bn $big)" "M" "expected"
+shows "leading zero context size"        '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20,"context_window_size":"08"}}' "ctx" "too great"
+shows "leading zero reset time"          "$(rl '"08"' '"09"')" "5h" "too great"
+shows "leading zero duration and lines"  '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":"0800000","total_lines_added":"08","total_lines_removed":"09"}}' "+8 -9" "too great"
+shows "20 digit percentage"              '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":"99999999999999999999"},"rate_limits":{"five_hour":{"used_percentage":"99999999999999999999"}}}' "M" "expected"
+shows "leading zero percentage"          '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":"08"}}' "8%" "too great"
+shows "negative lines added"             '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_lines_added":-5,"total_lines_removed":2}}' "-2" "+-5"
+shows "negative lines removed"           '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_lines_added":3,"total_lines_removed":-2}}' "+3" "--2"
+shows "negative context size"            '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20,"context_window_size":-5000}}' "ctx" "/-5k"
+shows "negative duration and reset"      "$(rl -5 -9)" "5h" "rror"
+CC_STATUS_USAGE=limits shows "limits: shows the limits"     "$sub" "week 63%" "session"
+CC_STATUS_USAGE=limits shows "limits: hides the dollars"    "{$base}" "ctx" '$'
+CC_STATUS_USAGE=cost   shows "cost: shows the session"      "$sub" 'session $12.35' "week"
+CC_STATUS_USAGE=cost   shows "cost: shows zero before the first answer" '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_cost_usd":0}}' 'session $0.00' ""
+mkdir -p "$tmp/kbin"; printf '#!/bin/sh\nprintf "a\\nb\\007c"\n' > "$tmp/kbin/kubectl"; chmod +x "$tmp/kbin/kubectl"
+PATH="$tmp/kbin:$PATH" CC_STATUS_KUBE=1 shows "kube: control characters are dropped" '{"model":{"display_name":"M"},"cwd":"/"}' "k8s:a b c" ""
+PATH="$tmp/kbin:$PATH" shows "kube: off by default"  '{"model":{"display_name":"M"},"cwd":"/"}' "M" "k8s"
+
 # --- git part: one git call, same display, switch to leave it out
 repo="$tmp/repo"; origin="$tmp/origin.git"; mkdir -p "$repo"
 g() { git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
@@ -147,6 +170,13 @@ shows "git: untracked file marks the branch" "$gj" "main*" ""
 rm "$repo/new"; echo 3 > "$repo/f"; g commit -q -am two
 shows "git: ahead of upstream"           "$gj" "↑1" "↓"
 g reset -q --hard origin/main
+echo 4 > "$repo/f"; g commit -q -am three; g push -q origin main 2>/dev/null; g reset -q --hard HEAD~1
+shows "git: behind upstream"             "$gj" "↓1" "↑"
+g reset -q --hard origin/main
+hb='b"q'"'"'$(id)`id`'
+g checkout -q -b "$hb"
+shows "git: hostile branch name stays text" "$gj" 'b"q'"'"'$(id)`id`' "uid="
+g checkout -q main; g branch -q -D "$hb"
 CC_STATUS_GIT=0 shows "git: switch leaves it out" "$gj" "$(basename "$repo")" "main"
 g checkout -q --detach
 shows "git: detached head shows a short hash" "$gj" "$(g rev-parse --short=7 HEAD)" "main"
@@ -185,6 +215,26 @@ hookis "nudge: inherited model warns, no model named" delegation-nudge.sh "$(spa
 hookis "nudge: explicit top model warns"        delegation-nudge.sh "$(spawn '"model":"opus"')" "opus" "Opus"
 hookis "nudge: cheap model is quiet"            delegation-nudge.sh "$(spawn '"model":"haiku"')" "" ""
 CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: default subagent model is quiet" delegation-nudge.sh "$(spawn '"subagent_type":"general-purpose"')" "" ""
+# A named agent runs on the model in its own file. Only a spawn that inherits the session model warns.
+mkdir -p "$tmp/hhome/.claude/agents" "$tmp/proj/.claude/agents"
+printf -- '---\nname: scout\nmodel: haiku\n---\nbody model: opus\n' > "$tmp/hhome/.claude/agents/scout.md"
+printf -- '---\nname: nomodel\ndescription: x\n---\nmodel: haiku\n' > "$tmp/hhome/.claude/agents/nomodel.md"
+printf -- '---\nname: inheritor\nmodel: inherit\n---\n' > "$tmp/hhome/.claude/agents/inheritor.md"
+printf -- '---\nname: nomodel\nmodel: sonnet\n---\n' > "$tmp/proj/.claude/agents/nomodel.md"
+hspawn() { printf '{"session_id":"s%s","cwd":"%s","tool_name":"Agent","tool_input":{%s}}' "$RANDOM" "${CWD:-$tmp/none}" "$1"; }
+HOME="$tmp/hhome" hookis "nudge: scout without a model is quiet"        delegation-nudge.sh "$(hspawn '"subagent_type":"scout"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: agent file without model warns"        delegation-nudge.sh "$(hspawn '"subagent_type":"nomodel"')" "DELEGATION CHECK" ""
+HOME="$tmp/hhome" hookis "nudge: agent file with model inherit warns"   delegation-nudge.sh "$(hspawn '"subagent_type":"inheritor"')" "DELEGATION CHECK" ""
+CWD="$tmp/proj"; pin=$(hspawn '"subagent_type":"nomodel"'); CWD=
+HOME="$tmp/hhome" hookis "nudge: project agent file wins" delegation-nudge.sh "$pin" "" ""
+HOME="$tmp/hhome" hookis "nudge: unknown agent type is quiet"           delegation-nudge.sh "$(hspawn '"subagent_type":"nosuch"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: agent type that is a path is quiet"    delegation-nudge.sh "$(hspawn '"subagent_type":"../../x"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: general-purpose without a model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose"')" "DELEGATION CHECK" ""
+HOME="$tmp/hhome" hookis "nudge: no agent type and no model warns"     delegation-nudge.sh "$(hspawn '"prompt":"x"')" "DELEGATION CHECK" ""
+HOME="$tmp/hhome" hookis "nudge: scout with a cheap model is quiet"     delegation-nudge.sh "$(hspawn '"subagent_type":"scout","model":"haiku"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: scout with a top model warns"          delegation-nudge.sh "$(hspawn '"subagent_type":"scout","model":"opus"')" "opus" ""
+HOME="$tmp/hhome" CC_TOP_MODELS=haiku hookis "nudge: top model list can be changed" delegation-nudge.sh "$(hspawn '"model":"haiku"')" "top-tier" ""
+HOME="$tmp/hhome" CC_TOP_MODELS=haiku hookis "nudge: default top models are replaced" delegation-nudge.sh "$(hspawn '"model":"opus"')" "" ""
 read_call() { printf '{"session_id":"streak","tool_name":"Read","tool_input":{}}'; }
 CC_DELEGATE_AT=2 hookis "nudge: first heavy call is quiet"  delegation-nudge.sh "$(read_call)" "" ""
 CC_DELEGATE_AT=2 hookis "nudge: second heavy call nudges"   delegation-nudge.sh "$(read_call)" "2 heavy" ""
@@ -198,13 +248,16 @@ transcript() { # <seconds ago> <input> <cache read> <cache write>
 bloat() { hookis "$1" session-bloat-warn.sh "$2" "$3" "$4"; }
 bloat "bloat: below the first threshold is quiet" "$(transcript 5 1000 100000 48000)" "" ""
 bloat "bloat: counts input, cache read and cache write" "$(transcript 5 1000 100000 49000)" "~150k tokens" ""
-bloat "bloat: first tier does not say /clear mid-build" "$(transcript 5 1000 100000 49000)" "unrelated" "/clear now"
-bloat "bloat: second tier"  "$(transcript 5 0 210000 0)" "~210k tokens" "/clear now"
-bloat "bloat: third tier"   "$(transcript 5 0 260000 0)" "~260k tokens" "/clear before"
-bloat "bloat: very large tier keeps /clear for unrelated work" "$(transcript 5 0 320000 0)" "unrelated" "/clear now"
-bloat "bloat: very large tier says not to clear mid-build" "$(transcript 5 0 320000 0)" "build" "If you are not"
-bloat "bloat: after an hour idle, compact first" "$(transcript 7200 0 200000 0)" "/compact" ""
-bloat "bloat: after an hour idle, clear is for unrelated work" "$(transcript 7200 0 200000 0)" "unrelated" "New task"
+bloat "bloat: first tier tells you to carry on mid-build" "$(transcript 5 1000 100000 49000)" "In the middle of a build, carry on." "don't /clear"
+bloat "bloat: first tier is the gentle one" "$(transcript 5 1000 100000 49000)" "every turn now re-sends" "very large"
+bloat "bloat: second tier" "$(transcript 5 0 210000 0)" "and climbing" "very large"
+bloat "bloat: second tier says not to clear mid-build" "$(transcript 5 0 210000 0)" "don't /clear: the progress log carries the state" "carry on."
+bloat "bloat: third tier" "$(transcript 5 0 260000 0)" "getting large" "climbing"
+bloat "bloat: third tier says to keep the log current" "$(transcript 5 0 260000 0)" "keep the progress log current" "don't /clear"
+bloat "bloat: very large tier" "$(transcript 5 0 320000 0)" "very large" "getting large"
+bloat "bloat: very large tier says not to clear mid-build" "$(transcript 5 0 320000 0)" "don't /clear: the progress log carries the state across a summary" "carry on."
+bloat "bloat: after an hour idle, compact first" "$(transcript 7200 0 200000 0)" "/compact first" "Context ~"
+bloat "bloat: after an hour idle, clear is for unrelated work" "$(transcript 7200 0 200000 0)" "Starting something unrelated? /clear." "Context ~"
 bloat "bloat: idle but small is quiet" "$(transcript 7200 0 90000 0)" "" ""
 bloat "bloat: 59 minutes is not idle" "$(transcript 3540 0 120000 0)" "" "Idle"
 CC_IDLE_WARN_MIN=10 bloat "bloat: idle limit from the environment" "$(transcript 1200 0 120000 0)" "Idle 20m" ""
@@ -222,10 +275,15 @@ echo '{"projectStatus":{"status":"ERROR"}}'
 C
 chmod +x "$tmp/sbin/curl"
 export SONAR_LOG="$tmp/sonar"
-sonar_case() { # <description> <gh answer> <want exit> <want verdict> <want sonar text>
-  local o rc; FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$2" > "$FAKE/1"; rm -f "$SONAR_LOG".*
-  o=$(PATH="$tmp/sbin:$PATH" SONAR_PROJECT=org_repo SONAR_TOKEN=s3cr3t-token-value bash "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
-  if [ "$rc" = "$3" ] && [[ "$o" == *"\"verdict\":\"$4\""* ]] && [[ "$o" == *"sonar: $5"* ]] \
+# Sonar is read only when its inputs are safe to put in a curl config and a URL. Otherwise it prints unknown and curl is never called.
+# SC_TOKEN, SC_PROJECT, SC_PR and SC_PATH override the defaults. A 6th argument "nocurl" asserts that curl was not called.
+sonar_case() { # <description> <gh answer> <want exit> <want verdict> <want sonar text> [nocurl]
+  local o rc tok=${SC_TOKEN-s3cr3t-token-value}; FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$2" > "$FAKE/1"; rm -f "$SONAR_LOG".*
+  o=$(PATH="${SC_PATH:-$tmp/sbin:$PATH}" SONAR_PROJECT="${SC_PROJECT-org_repo}" SONAR_TOKEN="$tok" bash "$S/gate.sh" "${SC_PR-1}" 2>&1); rc=$?; count=$((count + 1))
+  if [ "${6:-}" = nocurl ]; then
+    if [ "$rc" = "$3" ] && [[ "$o" == *"\"verdict\":\"$4\""* ]] && [[ "$o" == *"sonar: $5"* ]] && [[ "$o" != *s3cr3t* ]] && [ ! -e "$SONAR_LOG.stdin" ]; then echo "ok    $1"
+    else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $3), curl called: $([ -e "$SONAR_LOG.stdin" ] && echo yes || echo no), output: $o"; fi
+  elif [ "$rc" = "$3" ] && [[ "$o" == *"\"verdict\":\"$4\""* ]] && [[ "$o" == *"sonar: $5"* ]] \
      && [[ "$o" != *s3cr3t* ]] && ! grep -q s3cr3t "$SONAR_LOG.args" "$SONAR_LOG.ps" 2>/dev/null \
      && grep -q s3cr3t "$SONAR_LOG.stdin"; then echo "ok    $1"
   else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $3), output: $o"; fi
@@ -234,5 +292,16 @@ sonar_case "sonar: failing quality gate does not turn a green PR red" "$(pr "[$g
 sonar_case "sonar: passing quality gate would not hide a red PR"      "$(pr "[$bad]")" 1 RED ERROR
 sonar_case "sonar: pending PR stays pending"                          "$(pr "[$busy]")" 3 PENDING ERROR
 SONAR_FAIL=1 sonar_case "sonar: curl failure prints unknown"          "$(pr "[$good]")" 0 GREEN unknown
+SC_PROJECT='my-org_repo.x:y' sonar_case "sonar: project with dot, colon and hyphen is read" "$(pr "[$good]")" 0 GREEN ERROR
+SC_TOKEN='abc"s3cr3t' sonar_case "sonar: token with a quote is skipped"          "$(pr "[$good]")" 0 GREEN unknown nocurl
+SC_TOKEN='abc\s3cr3t' sonar_case "sonar: token with a backslash is skipped"     "$(pr "[$good]")" 0 GREEN unknown nocurl
+SC_TOKEN=$'abc\ns3cr3t' sonar_case "sonar: token with a newline is skipped"     "$(pr "[$bad]")" 1 RED unknown nocurl
+SC_PROJECT='org_repo&x=1' sonar_case "sonar: project with an ampersand is skipped" "$(pr "[$good]")" 0 GREEN unknown nocurl
+SC_PROJECT='org repo' sonar_case "sonar: project with a space is skipped"        "$(pr "[$good]")" 0 GREEN unknown nocurl
+SC_PROJECT='org/repo' sonar_case "sonar: project with a slash is skipped"        "$(pr "[$good]")" 0 GREEN unknown nocurl
+SC_PR='1x' sonar_case "sonar: PR argument that is no number is skipped"          "$(pr "[$good]")" 0 GREEN unknown nocurl
+SC_PR='1&a=b' sonar_case "sonar: PR argument with an ampersand is skipped"       "$(pr "[$good]")" 0 GREEN unknown nocurl
+mkdir -p "$tmp/nocurl"; for t in gh jq bash cat; do ln -sf "$(command -v $t)" "$tmp/nocurl/$t"; done
+SC_PATH="$tmp/nocurl" sonar_case "sonar: curl missing prints unknown"            "$(pr "[$good]")" 0 GREEN unknown nocurl
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
