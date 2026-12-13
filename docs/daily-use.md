@@ -38,13 +38,15 @@ You do not need to tell Claude which one to use. It picks by each agent's descri
 
 ## Planning something new
 
-For something new and non-trivial, ask a planner persona first: "Act as docs/personas/planning/architect.md and turn this idea into a plan." Skip this for fixes and small builds. The planners are listed in [kit/personas/README.md](../kit/personas/README.md).
+For something new and non-trivial, ask a planner persona first: "Act as docs/personas/planning/architect.md and turn this idea into a plan." The persona files come with `new-project.sh --personas`. Skip this for fixes and small builds. The planners are listed in [kit/personas/README.md](../kit/personas/README.md).
 
 ## One review at the end
 
 When the change is finished, ask for one review:
 
-> Review this change with the reviewer agent as meticulous-qa and security-reviewer (personas in docs/personas/).
+> Review this change with the reviewer agent.
+
+With the personas in the repo (`new-project.sh --personas` puts them in `docs/personas/`), name them: "as meticulous-qa and security-reviewer".
 
 - Pick the one to three personas the change actually touches. A plain library or command-line tool rarely needs the product reviewers.
 - One review on the finished change is enough. Reviewing after every step costs a full extra pass and finds little the final review does not.

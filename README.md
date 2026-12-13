@@ -63,7 +63,9 @@ Open Claude Code in the repo and say:
 
 **Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. When the change is finished, ask for one review:
 
-> Review this change with the reviewer agent as meticulous-qa and security-reviewer.
+> Review this change with the reviewer agent.
+
+With the personas in the repo (`new-project.sh --personas`), name the ones the change touches: "as meticulous-qa and security-reviewer".
 
 One review at the end is enough. A review after every step costs a full extra pass and finds little that the last one doesn't. More in [Daily use](docs/daily-use.md).
 

@@ -55,7 +55,7 @@ The `fallbackModel` setting is a different thing. It covers a model that is over
 
 Each agent file lists the tools it may use in its `tools:` line. Without that line an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, with one catch: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock.
 
-Next to Bash every agent lists `Monitor` and `TaskStop`. Claude Code tells an agent to watch a long command (a test run, a CI wait) with Monitor and to stop it with TaskStop. An agent whose list lacks them tries anyway, gets "No such tool available: Monitor" and loses a turn. Both run or stop shell commands, so they add nothing Bash did not already allow. A name your Claude Code version does not know is ignored.
+Next to Bash every agent lists `Monitor` and `TaskStop`. Claude Code tells an agent to watch a long command (a test run, a CI wait) with Monitor and to stop it with TaskStop. An agent whose list lacks them tries anyway, gets "No such tool available: Monitor" and loses a turn. Monitor runs a shell command, as Bash does, and TaskStop only stops a running task, so neither lets an agent change anything it could not already change with Bash. A name your Claude Code version does not know is ignored.
 
 Narrow tool lists are the part of the design that enforces a boundary. A rule about method ("read the tests first") is something Claude can usually decide itself.
 
@@ -106,7 +106,7 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 
 - `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`
 - MCP tools named `mcp__*__search_*`, `mcp__*__query_*` or `mcp__*__get_file_contents`
-- Bash commands that start with or pipe through `cat`, `head`, `tail`, `sed -n`, `kubectl logs`, `curl`, `gh api`, `jq`, `grep -r`, `rg` or `find`
+- Bash commands that start with or pipe through `cat`, `head`, `tail` or `sed -n`, and commands with `kubectl logs`, `curl`, `gh api`, `jq`, `grep -r`, `rg` or `find` anywhere in them
 
 At the sixth, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. It fires **once per streak**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
 
