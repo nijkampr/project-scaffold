@@ -8,7 +8,7 @@ A ready-made setup for building software with [Claude Code](https://docs.claude.
 - **Review personas**: written reviewer roles (QA, security, on-call, ...) you can ask Claude to review as.
 - **Per-project files**: a short `CLAUDE.md` (the instructions Claude reads in that repo) and a progress log, plus an optional kit for bigger multi-PR builds.
 
-You install it once per machine, then add it to any repository, new or existing. Nothing is ever overwritten.
+You install it once per machine, then add it to any repository, new or existing. Your own files are never overwritten.
 
 ## Contents
 

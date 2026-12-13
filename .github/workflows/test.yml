@@ -17,12 +17,19 @@ jobs:
         run: find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -n1 bash -n
       - name: CI scripts
         run: bash tests/run-tests.sh
-      - name: Install, uninstall and add to a project
+      - name: Install and uninstall
         run: |
           export HOME="$(mktemp -d)"
           bash install.sh
           test "$(ls "$HOME/.claude/agents" | wc -l)" -eq 6
           bash install.sh --uninstall
+          test -z "$(find "$HOME/.claude" -type f)"
+      - name: Agent files are valid YAML
+        run: |
+          ruby -ryaml -e 'ARGV.each { |f| y = YAML.safe_load(File.read(f).split("---\n")[1]); abort f unless %w[name description model tools].all? { |k| y[k].is_a?(String) } }' kit/agents/*.md
+      - name: Add to a project
+        run: |
+          export HOME="$(mktemp -d)"
           git init -q "$HOME/p"
           bash new-project.sh --run "$HOME/p"
           test -f "$HOME/p/.claude/gate.sh"

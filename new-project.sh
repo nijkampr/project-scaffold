@@ -56,8 +56,10 @@ for s in $sets; do
   while read -r f; do
     f=${f#./}
     if [ "$f" = "CLAUDE.md" ] && { [ -e "$dst/CLAUDE.md" ] || [ -L "$dst/CLAUDE.md" ]; }; then
+      claudify=1
+      if [ -e "$dst/.claude/scaffold-CLAUDE.md" ]; then echo "skip (exists): .claude/scaffold-CLAUDE.md, a merge may be in progress"; skipped=$((skipped + 1)); continue; fi
       mkdir -p "$dst/.claude"; cp -p "$here/$s/$f" "$dst/.claude/scaffold-CLAUDE.md"
-      echo "CLAUDE.md exists: template saved as .claude/scaffold-CLAUDE.md, nothing merged"; claudify=1; continue
+      echo "CLAUDE.md exists: template saved as .claude/scaffold-CLAUDE.md, nothing merged"; continue
     fi
     copy "$here/$s" "$f" "$dst"
   done < "$listfile"

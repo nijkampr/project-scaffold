@@ -42,4 +42,4 @@ A change is done when the acceptance criteria are met, `<test>` is green and the
 ## Issue tracker (if the work is ticketed)
 
 - Where tickets live, the project key and the labels every ticket needs.
-- In progress when you start, in review with the PR, done with a short completion comment (what was built, tested, PR link).
+- The main session keeps tickets up to date, helper agents don't: in progress at the start, in review with the PR, done with a short completion comment (what was built, tested, PR link).

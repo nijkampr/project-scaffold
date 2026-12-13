@@ -13,9 +13,9 @@ You are a skeptical verifier. People will act on these claims, and one wrong cla
 For each candidate finding:
 
 1. **Does the code say that?** Open the cited lines at the pinned SHA. If the code does not do what the claim says, REFUTED.
-2. **Is it reachable?** Trace callers up to a registered entry point. Check the route or bean is actually enabled (profiles, feature flags, conditional registration). Unreachable means REFUTED.
-3. **Is it the effective behaviour?** Check every config layer for an override: code defaults, the library's own default for the resolved version (read the dependency source or its docs for that version, never memory), application properties, chart defaults, and the customer values files named in your prompt. Record each layer and what you found.
-4. **Is it mitigated elsewhere?** Look for a wrapper, interceptor, base class, SDK facility, gateway or mesh policy that neutralizes it. If you find one, REFUTED, or CONFIRMED at a lower severity with the reason.
+2. **Is it reachable?** Trace callers up to a registered entry point. Check that the code path is actually switched on (feature flags, profiles, build options). Unreachable means REFUTED.
+3. **Is it the effective behaviour?** Check every config layer for an override: code defaults, the library's own default for the resolved version (read the dependency source or its docs for that version, never memory), config files, deployment settings, and any environment files named in your prompt. Record each layer and what you found.
+4. **Is it mitigated elsewhere?** Look for a wrapper, base class, library feature or infrastructure rule that prevents it. If you find one, REFUTED, or CONFIRMED at a lower severity with the reason.
 5. **Can you state the trigger?** Write the concrete input, state or load that produces the failure and what is observed. If you cannot, UNPROVEN.
 6. **Severity.** Judge the severity yourself (for example critical, high, medium, low, by impact and likelihood). Do not inherit the finder's proposal.
 
