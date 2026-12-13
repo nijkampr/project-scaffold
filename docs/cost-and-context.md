@@ -50,7 +50,7 @@ A fresh `expert-reviewer` gets a short brief and reads only the files it needs. 
 Start an expert-reviewer on the retry logic in src/payments/. Tell me the estimated cost first.
 ```
 
-The advisor fits a short session, where the transcript is still small.
+The advisor fits a short session, where the transcript is still small. The `CLAUDE.md` template tells Claude to use the agent instead. To switch the advisor off everywhere, leave `advisorModel` out of your `settings.json`.
 
 ## Seeing what you spend
 

@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # ubuntu-22.04 ships jq 1.6, ubuntu-latest (24.04) ships jq 1.7, macOS has the newest from Homebrew.
+        os: [ubuntu-22.04, ubuntu-latest, macos-latest]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,6 +31,13 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             v="$(bash -c 'echo $BASH_VERSION')"
             case "$v" in 3.2.*) ;; *) echo "expected bash 3.2, got $v"; exit 1 ;; esac
+          fi
+      - name: jq version
+        run: |
+          jq --version
+          # The ubuntu-22.04 job exists to test jq 1.6. If the runner image changes, fail here instead of testing nothing.
+          if [ "${{ matrix.os }}" = ubuntu-22.04 ]; then
+            case "$(jq --version)" in jq-1.6*) ;; *) echo "expected jq 1.6 on ubuntu-22.04"; exit 1 ;; esac
           fi
       - name: Syntax of every script
         run: find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -n1 bash -n

@@ -34,7 +34,8 @@
 command -v jq >/dev/null 2>&1 || exit 0
 IN="$(cat)"
 # Input that is valid JSON but not an object (an array, a string) is not a hook call: do nothing, print nothing.
-jq -e 'type == "object"' <<<"$IN" >/dev/null 2>&1 || exit 0
+# jq's output is checked, not its exit status: jq 1.6 exits 0 for empty input even with -e.
+[ "$(jq -r 'type' <<<"$IN" 2>/dev/null)" = object ] || exit 0
 [ -n "$(jq -r '.agent_id // empty' <<<"$IN" 2>/dev/null)" ] && exit 0
 
 SID="$(jq -r '.session_id // "x"' <<<"$IN" 2>/dev/null)"

@@ -119,7 +119,7 @@ Builders and reviewers never poll CI: every poll re-reads their whole context. O
 
 Both scripts exit 0 only on green. They look at CI only: whether the PR is mergeable (conflicts, behind, blocked) is printed, not judged. If `SONAR_PROJECT` and `SONAR_TOKEN` are set, `gate.sh` adds a SonarCloud status line for information.
 
-Test them with `bash tests/run-tests.sh`. It runs both against a fake gh, no network.
+Test them with `bash tests/run-tests.sh`. It runs both against a fake gh, no network. To check Linux from a Mac, run `bash tests/run-linux.sh`: it needs podman or docker and runs the suite on Ubuntu 22.04 (jq 1.6) and 24.04 (jq 1.7).
 
 ## Budget
 

@@ -141,7 +141,7 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
 | `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. |
 
-A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice.
+A value that is not a plain number falls back to the default. In Code Mode, where the main session calls its tools from inside a script, the hook still sees each call under its own name and counts it (checked in a live session). The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice.
 
 ## The status line
 
@@ -228,6 +228,7 @@ kit/personas/          reviewers (engineering, product) and planners (planning)
 kit/settings.example.json
 tests/run-tests.sh     checks the CI scripts and the status line against fake input
 tests/check-docs.sh    checks these docs: links, counts, banned words
+tests/run-linux.sh    runs both in Ubuntu containers (jq 1.6 and 1.7), for checking Linux from a Mac
 ```
 
 On your machine after install:
