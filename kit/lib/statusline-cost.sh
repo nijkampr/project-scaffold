@@ -31,6 +31,7 @@
 # CC_TOP_MODELS: which models count as "top-tier" for f6. It is a regular expression matched, ignoring case,
 # against the model names ccusage reports (for example claude-opus-4-1). The default lists the most expensive
 # model families by name. Change it when your own most expensive models are called something else.
+# An invalid expression is ignored and the default is used. A model without a name counts as not top-tier.
 
 cache_dir="$HOME/.claude/.cache"
 cache_file="$cache_dir/statusline-cost.json"
@@ -40,6 +41,8 @@ top_models="${CC_TOP_MODELS:-opus|fable|mythos}"
 command -v ccusage >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 mkdir -p "$cache_dir" 2>/dev/null
+# A CC_TOP_MODELS that is not a valid regular expression falls back to the default, so it cannot break the refresh.
+jq -n --arg t "$top_models" '"" | test($t; "i")' >/dev/null 2>&1 || top_models="opus|fable|mythos"
 
 # File modification time in epoch seconds, on both Linux (GNU stat -c) and macOS (BSD stat -f).
 # GNU is tried first because on GNU "stat -f" means something else (filesystem status). Prints 0 if unreadable.
@@ -85,7 +88,7 @@ refresh() {
     | {
         today:    $td,
         top_pct:  (if $td == 0 then null
-                   else (($t.modelBreakdowns // [] | map(select(.modelName | test($top; "i"))) | map(.cost) | add // 0) / $td * 100 | round)
+                   else (($t.modelBreakdowns // [] | map(select((.modelName | type) == "string" and (.modelName | test($top; "i")))) | map(.cost) | add // 0) / $td * 100 | round)
                    end),
         vs7d_pct: (if ($prev | length) == 0 then null
                    else (($prev | map(.totalCost) | add) / ($prev | length)) as $avg

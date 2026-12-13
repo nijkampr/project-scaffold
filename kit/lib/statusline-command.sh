@@ -88,6 +88,7 @@ l1="${B}${MAG}${model}${R}"
 d=${dir:-$PWD}
 # Last path component, also when the path ends in a slash. The root has none, so it shows as /.
 name=${d%"${d##*[!/]}"}; name=${name##*/}; [ -n "$name" ] || name=/
+name=${name//[[:cntrl:]]/ }   # $PWD is not cleaned like the input fields are
 l1+="${SEP}${B}${name}${R}"
 
 # Git: one process. Porcelain v2 with --branch prints the branch, the upstream distance and, after the headers,

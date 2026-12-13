@@ -16,7 +16,8 @@
 #   CC_BLOAT_NAG_AT=300000    "very large"
 #   CC_IDLE_WARN_MIN=60       minutes of idle time after which the cache counts as expired (use 5 for the 5-minute cache)
 #   CC_PRICE_PER_MTOK         your cache-write price in dollars per million tokens, for an estimated dollar figure in
-#                             the idle warning. Unset = tokens only.
+#                             the idle warning. A plain positive number only (digits, optional decimal part);
+#                             anything else, or unset = tokens only.
 
 # Size thresholds in tokens. Override with the CC_BLOAT_* variables.
 # Four steps: from a gentle reminder to "very large". The advice is the same, the wording gets firmer.
@@ -71,8 +72,9 @@ if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
     idle=$(( ($(date -u +%s) - lt) / 60 ))
     if [ "$idle" -ge "$IDLE_AT" ]; then
       k=$((ctx / 1000)); cost=""
-      if [ -n "${CC_PRICE_PER_MTOK:-}" ]; then
-        usd=$(LC_ALL=C awk -v c="$ctx" -v p="$CC_PRICE_PER_MTOK" 'BEGIN{printf "%.2f", c*p/1e6}' 2>/dev/null)
+      # Only a plain positive number gives a figure (digits, optional decimal part): not inf, nan, a minus sign or text.
+      if [[ "${CC_PRICE_PER_MTOK:-}" =~ ^[0-9]{1,9}(\.[0-9]+)?$ ]]; then
+        usd=$(LC_ALL=C awk -v c="$ctx" -v p="$CC_PRICE_PER_MTOK" 'BEGIN{ if (p + 0 > 0) printf "%.2f", c*p/1e6 }' 2>/dev/null)
         [ -n "$usd" ] && cost=" (about \$${usd})"
       fi
       # Minutes up to 2 hours, then hours up to 2 days, then days.

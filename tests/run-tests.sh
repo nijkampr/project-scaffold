@@ -15,7 +15,6 @@
 #     - the // 0 and // {} defaults on the usage record: jq adds null as 0
 #     - the test for an empty timestamp, the cut of the fraction and of the Z: an empty or odd stamp does not parse
 #       and BSD and GNU date both accept trailing text
-#     - the test for an empty dollar figure: awk always prints one
 #     - the GNU date fallback and the failure return of utc_epoch: the first only runs on Linux
 #     - JSON escaping of the message: the texts hold nothing that needs it
 #   statusline-cost.sh
@@ -407,6 +406,10 @@ shows "git: detached head shows a short hash" "$gj" "$(g rev-parse --short=7 HEA
 shows "git: the short hash has 7 characters" "$gj" "$(g rev-parse --short=7 HEAD)" "$(g rev-parse --short=8 HEAD)"
 exactly "git: not a repository adds nothing" "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp\"}" "M · $(basename "$tmp")"
 shows "git: not a repository"            "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp\"}" "M" "fatal"
+# With no folder in the input the name comes from $PWD, and a control character in it is not printed raw.
+escdir="$tmp/a"$'\033'"[31mb"; mkdir "$escdir"
+o=$(cd "$escdir" && printf '{"model":{"display_name":"M"}}' | HOME="$tmp/home" bash "$root/kit/lib/statusline-command.sh" 2>&1); count=$((count + 1))
+if [[ "$o" == *"a [31mb"* ]] && [[ "$o" != *"a"$'\033'"[31mb"* ]]; then echo "ok    status line: a control character in the PWD fallback is not printed raw"; else failed=$((failed + 1)); echo "FAIL  status line: PWD fallback printed: $o"; fi
 
 # --- cost helper: an empty "blocks" answer must not shift the month figure
 mkdir -p "$tmp/cbin" "$tmp/chome"
@@ -489,6 +492,11 @@ DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 10),$(de 2000-01-0
 DAILY_JSON="{\"daily\":[$(de "$tdy" 0 "$mb"),$(de 2000-01-01 20)]}" BLOCKS= costis "cost: no spend today gives no model share" "0 0 - - - - -100 123.4"
 DAILY_JSON="{\"daily\":[$(de 2000-01-01 20)]}" BLOCKS= costis "cost: no entry for today counts as zero" "0 0 - - - - -100 123.4"
 DAILY_JSON="{\"daily\":[$(de "$tdy" 10)]}" BLOCKS= costis "cost: today without a model list has a share of 0" "0 10 - - - 0 - 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 '"modelBreakdowns":[{"modelName":null,"cost":3},{"modelName":"claude-opus-9","cost":7}]')]}" BLOCKS= costis "cost: a model without a name counts as not top-tier" "0 10 - - - 70 - 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 '"modelBreakdowns":[{"modelName":5,"cost":3},{"modelName":"claude-opus-9","cost":7}]')]}" BLOCKS= costis "cost: a model name that is no text counts as not top-tier" "0 10 - - - 70 - 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb")]}" CC_TOP_MODELS='(' BLOCKS= costis "cost: an invalid CC_TOP_MODELS falls back to the default" "0 10 - - - 30 - 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb")]}" CC_TOP_MODELS='(' BLOCKS= cost >/dev/null; count=$((count + 1))
+if [ -f "$tmp/chome/.claude/.cache/statusline-cost.json" ]; then echo "ok    cost: an invalid CC_TOP_MODELS still writes the cache"; else failed=$((failed + 1)); echo "FAIL  cost: no cache after an invalid CC_TOP_MODELS"; fi
 DAILY_COST=10.456 BLOCKS= costis "cost: dollars are rounded to cents" "0 10.46 - - - 57 - 123.4"
 BLOCKS='{"blocks":[{"costUSD":2.5}]}' costis "cost: a block without burn rate or projection" "0 10 2.5 - - 60 - 123.4"
 MONTH_PERIOD=2000-01 BLOCKS= costis "cost: a month other than this one gives no month figure" "0 10 - - - 60 - -"
@@ -738,6 +746,9 @@ nolink() { # <description> <suffix of the state file that is a symlink, "" for t
 nolink "nudge: counter that is a symlink is not written"      ""      "$(rcall lk)"
 nolink "nudge: counter that is a symlink is not reset by a spawn" ""   '{"session_id":"lk","tool_name":"Agent","tool_input":{"model":"haiku"}}'
 nolink "nudge: turn file that is a symlink is not written"    ".turn" '{"session_id":"lk","prompt_id":"p1","tool_name":"Read","tool_input":{}}'
+# A temp folder that does not exist: no error text, exit 0.
+o=$(printf '%s' "$(rcall tmpx)" | CC_DELEGATE_AT=1 TMPDIR="$tmp/no/such/dir" bash "$root/kit/hooks/delegation-nudge.sh" 2>&1 >/dev/null); rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    nudge: a missing temp folder keeps stderr clean and exits 0"; else failed=$((failed + 1)); echo "FAIL  nudge: missing temp folder: exit $rc, stderr: $o"; fi
 # A session id with slashes must not point the state files somewhere else.
 mkdir -p "$tmp/hooktmp/cc-delegate-d"; rm -f "$tmp/hooktmp/esc"
 hookis "nudge: session id with a path in it" delegation-nudge.sh '{"session_id":"d/../esc","tool_name":"Read","tool_input":{}}' "" ""
@@ -796,12 +807,19 @@ bloat "bloat: a timestamp that is no date skips the idle check" "$(tj '{"timesta
 bloat "bloat: a record without timestamp skips the idle check" "$(tj '{"message":{"usage":{"input_tokens":200000}}}')" "Context ~200k" "Idle"
 tsj=$(stamp 7200 | sed 's/\.000Z/Z/'); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"input_tokens\":200000}}}"; tpj=$(tj "$tsj"); bloat "bloat: a timestamp without fraction is read" "$tpj" "Idle 2h" ""
 tsj=$(stamp 7200 | sed 's/\.000Z//'); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"input_tokens\":200000}}}"; tpj=$(tj "$tsj"); bloat "bloat: a timestamp without Z is read" "$tpj" "Idle 2h" ""
+TZ=Asia/Kolkata bloat "bloat: the stamp is read as UTC east of UTC (TZ=Asia/Kolkata)" "$(transcript 7200 0 200000 0)" "Idle 2h" ""
+TZ=America/Los_Angeles bloat "bloat: the stamp is read as UTC west of UTC (TZ=America/Los_Angeles)" "$(transcript 7200 0 200000 0)" "Idle 2h" ""
 bloat "bloat: the last record with usage counts, not the first" "$(tj "$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":400000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":1000}}}\n{"type":"user"}\n' "$(stamp 5)" "$(stamp 5)")")" "" ""
 bloat "bloat: a transcript without usage is quiet" "$(tj '{"type":"user"}')" "" ""
 tsj=$(stamp 5); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"cache_read_input_tokens\":160000}}}"; tpj=$(tj "$tsj"); bloat "bloat: only cache reads count when nothing else is there" "$tpj" "~160k" "rror"
 bloat "bloat: input without a transcript_path is quiet" '{}' "" ""
 CC_PRICE_PER_MTOK=3 bloat "bloat: a price adds a dollar figure to the idle warning" "$(transcript 7200 0 200000 0)" 'about $0.60' ""
 bloat "bloat: no price, no dollar figure" "$(transcript 7200 0 200000 0)" "Idle" "about"
+# Only a plain positive number gives a dollar figure.
+for p in inf -5 nan 1e3 abc 0 0.0 '3 ' .5 3. 1,5 +3 99999999999999999999; do
+  CC_PRICE_PER_MTOK="$p" bloat "bloat: a price of '$p' gives no dollar figure" "$(transcript 7200 0 200000 0)" "Idle 2h" "about"
+done
+CC_PRICE_PER_MTOK=0.5 bloat "bloat: a price with a decimal part is used" "$(transcript 7200 0 200000 0)" 'about $0.10' ""
 CC_PRICE_PER_MTOK=3 bloat "bloat: the price is not part of the size warning" "$(transcript 5 0 200000 0)" "Context ~200k" "about"
 if [ -n "$loc" ]; then LC_ALL=$loc CC_PRICE_PER_MTOK=3 bloat "bloat: the dollar figure keeps its point under $loc" "$(transcript 7200 0 200000 0)" 'about $0.60' "0,60"
 else echo "skip  bloat dollar figure under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi

@@ -46,7 +46,8 @@ TOP="${CC_TOP_MODELS:-opus|fable|mythos}"
 # The state file name comes from the input: keep it to one plain name, and never write through a symlink
 # (the temp folder is shared, so someone else could have planted one). A path that exists but is not a regular file
 # (a FIFO, a device) is neither read nor written: opening it could block the hook for good.
-save() { [ -L "$2" ] && return; { [ ! -e "$2" ] || [ -f "$2" ]; } && printf '%s\n' "$1" >"$2"; }
+# A temp folder that does not exist makes the write fail: stderr stays clean and the hook just cannot count.
+save() { [ -L "$2" ] && return; { [ ! -e "$2" ] || [ -f "$2" ]; } && { printf '%s\n' "$1" >"$2"; } 2>/dev/null; return 0; }
 load() { [ -f "$1" ] && cat "$1" 2>/dev/null; }
 
 # New user turn (prompt_id changes) resets the streak; falls back to per-session if absent.

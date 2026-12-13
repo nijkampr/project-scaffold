@@ -14,7 +14,8 @@
 # Merge with  gh pr merge <pr> --match-head-commit <sha>  (the head from this output), so the merge itself refuses
 # a head that moved after the gate.
 #
-# Prints one line of JSON. Exit codes: 0 green, 1 red, closed or other head, 2 usage, tool or gh error, 3 pending.
+# Prints one line of JSON, and a second line "sonar: <status>" when SONAR_PROJECT and SONAR_TOKEN are set (see below).
+# Exit codes: 0 green, 1 red, closed or other head, 2 usage, tool or gh error, 3 pending.
 # Optional quality gate line from SonarCloud, for information only (it never changes the verdict or the exit code):
 # export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>. It prints "sonar: <status>", or "sonar: unknown" when the
 # answer could not be read. It also prints "sonar: unknown", without calling curl, when the token contains a double
