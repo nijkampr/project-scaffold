@@ -1,0 +1,119 @@
+# The run kit: long builds with many PRs
+
+The run kit is for work that takes many pull requests and several builders at once. For everything smaller, use the [daily flow](daily-use.md) and skip this page.
+
+Back to the [README](../README.md). Add it to a repo with `new-project.sh --run`, see [install](install.md#add-the-kit-to-a-repository).
+
+## What you get
+
+`new-project.sh --run` adds, on top of the default files:
+
+- `.claude/handoff.md`: the template for one run's briefing.
+- `.claude/builder-rules.md`: how every builder works in this repo.
+- `.claude/ci-green.sh` and `.claude/gate.sh`: the two CI scripts.
+- `docs/personas/`: the review personas.
+
+## Start a run
+
+**You do not copy the handoff and fill it in by hand. You ask Claude to write it.** In the main session:
+
+> Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear, then stop.
+
+Claude reads the template and the repo, writes `.claude/handoff-<topic>.md`, creates the progress log named on its `Ledger:` line (for example `.claude/PROGRESS-<topic>.md`, from `.claude/PROGRESS.md`) and asks you what it could not work out: the goal's edges, the budget, who may merge. Answer, read the handoff, fix what is wrong.
+
+Then start a **fresh session** and say:
+
+> Read .claude/handoff-<topic>.md and execute it.
+
+Fresh means the new session holds only the handoff, not the conversation that wrote it. The handoff and the progress log carry everything the run needs, so the run survives a summary or a restart days later.
+
+Fill in `.claude/builder-rules.md` once per repo: the test and lint commands, the branch name pattern and the base branch. Every builder reads it.
+
+## Rules of engagement
+
+Every handoff has a section called **Rules of engagement**. It lists the documents that bind this run, one line each on what they decide, so every agent reads the same ones:
+
+- **`CLAUDE.md`**: the repo's instructions.
+- **ADRs** (architecture decision records): written decisions about how the system is built. They are binding, and only a human changes them.
+- **Other docs the run has to obey**: a design, a spec, an API contract, a security policy.
+
+The rule in the template: **an ADR is binding. If the work needs to break one, stop and ask the owner.** A builder that finds an ADR in the way reports it to the coordinator, and the coordinator asks you. Nobody works around it.
+
+This is why Claude reads the ADRs before it writes the handoff: the list in the handoff is only as good as what Claude found.
+
+## Who does what
+
+- **Coordinator** (the main session): plans, starts builders, runs `ci-green.sh` in the background, runs `gate.sh`, starts reviewers, merges if you allow it, keeps the progress log and posts every update on the tickets.
+- **Builders** (`implementer`): one ticket each, in its own **worktree**, following `builder-rules.md`. They stop at "pushed, PR open, local checks green" and report to the coordinator: PR number, head SHA, test result, anything unfinished. They do not edit the progress log, wait for CI, merge or post on tickets.
+- **Reviewer** (`reviewer`): once per PR, after the gate is green. Fresh every round.
+- **Readers** (`scout`, `analyst`): when the material is big and only the conclusion matters.
+
+A worktree is a second checkout of the repo in another folder (`git worktree add`). Builders each get one, so they do not overwrite each other. `builder-rules.md` puts them outside the repo, for example `../wt-<ticket>`.
+
+**The progress log.** From the moment the run starts, the coordinator keeps the log by itself: item, status, PR, head SHA, CI result, merge SHA, decisions, what is blocked on you. Builders report to the coordinator and never edit it. Their worktree has its own copy, so an edit there would land in their PR and collide with the other builders.
+
+## The loop
+
+1. The coordinator gives a ticket to an `implementer` with the worktree path and the handoff.
+2. The builder works tests first, pushes, opens the PR and reports the PR number and head SHA.
+3. The coordinator starts `.claude/ci-green.sh <pr>` in the background and carries on with something else.
+4. When CI is green on that head, the coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas.
+5. If the reviewer finds something that blocks, the builder fixes it, pushes, and CI runs again on the new head. A **new** reviewer looks at the new head.
+6. Before the merge the coordinator runs `gate.sh <pr> <sha the reviewer saw>`. It fails when CI is not green or the PR moved since the review.
+7. Merge:
+
+```bash
+.claude/gate.sh <pr> <sha the reviewer saw> && gh pr merge <pr> --squash --match-head-commit <sha the reviewer saw>
+```
+
+`--match-head-commit` makes GitHub refuse the merge if a new commit arrived after the check, so the guard holds even in the seconds between the two commands. The handoff says who may merge: you only, or the coordinator once the review passed.
+
+```mermaid
+sequenceDiagram
+  participant You
+  participant Coordinator
+  participant Implementer
+  participant CI
+  participant Reviewer
+  You->>Coordinator: Read the handoff and execute it
+  Coordinator->>Implementer: Ticket, worktree, builder rules
+  Implementer->>CI: Push and open the PR
+  Implementer-->>Coordinator: PR number and head SHA
+  Coordinator->>CI: ci-green.sh in the background
+  CI-->>Coordinator: RESULT GREEN on that head
+  Coordinator->>Reviewer: Fresh reviewer, diff, personas
+  Reviewer-->>Coordinator: Verdict per persona
+  alt A finding blocks
+    Coordinator->>Implementer: Fix it
+    Implementer->>CI: Push
+    Note over Coordinator,Reviewer: CI again, then a new reviewer
+  end
+  Coordinator->>CI: gate.sh pr sha
+  CI-->>Coordinator: Exit 0, still the same head
+  Coordinator->>You: Merge, or merges itself if allowed
+```
+
+## The CI scripts
+
+Builders and reviewers never poll CI: every poll re-reads their whole context. Only the coordinator waits.
+
+**`gate.sh <pr> [expected-head-sha]`** looks once and prints one line of JSON: `verdict`, `head`, `merge` (merge state, printed not judged) and `not_green` (the checks that are not). Pass the SHA the reviewer saw and it fails when the PR has moved. Give at least 7 characters.
+
+**`ci-green.sh <pr>`** waits. It asks `gate.sh` every 30 seconds, for two hours at most, until CI is finished on the head SHA it started with, and prints `RESULT <pr> <verdict> <gate output>`. Start it in the background: `.claude/ci-green.sh 12 > ci-12.log 2>&1 &`. `CI_GREEN_INTERVAL` (seconds) and `CI_GREEN_MAX_TRIES` override the defaults. A wrong PR number or a missing login stops it at once, a network hiccup later gets five tries.
+
+| Exit | `gate.sh` | `ci-green.sh` |
+|---|---|---|
+| 0 | Green | Green |
+| 1 | Red, closed, merged or another head | Red, closed, or the head moved |
+| 2 | Usage error, missing tool or gh error | Usage error, missing tool or gh error |
+| 3 | Pending, or no checks yet | Still not finished after the limit |
+
+**`CI_CHECK`.** If your repo has one required summary check, set `CI_CHECK` to its name, for example `export CI_CHECK=all-checks`. Then only that check counts, and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed. A workflow that has not registered its checks yet is invisible then, so a summary check is the safer choice. A PR can add a job with that name itself, so review changes to workflows.
+
+Both scripts exit 0 only on green. They look at CI only: whether the PR is mergeable (conflicts, behind, blocked) is printed, not judged. If `SONAR_PROJECT` and `SONAR_TOKEN` are set, `gate.sh` adds a SonarCloud status line for information.
+
+Test them with `bash tests/run-tests.sh`. It runs both against a fake gh, no network.
+
+## Budget
+
+The handoff has a Budget section: a hard cap, a point to park and a point to stop new work. Take a baseline at the start. The coordinator reads spend from `/cost` or your usage page. Size the cap for the work: a cap that is too small makes Claude stop early.

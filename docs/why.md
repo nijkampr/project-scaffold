@@ -1,0 +1,52 @@
+# Why it is built this way
+
+The kit follows Anthropic's [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) (Lance Martin, December 2026), plus the author's own experience: more than 500 pull requests built this way across several projects. Back to the [README](../README.md).
+
+The article's point: harness structure that patched an old model's weakness (instructions, fixed steps, extra reviewers, fixed sub-agent roles) can cost money without helping a newer one, so remove structure Claude no longer needs. Its numbers come from a toy support-desk benchmark, and it says its guidance "may not apply to every harness". Read the table below the same way: a design choice, not a measurement of this kit.
+
+## What the article recommends and what the kit does
+
+| Recommendation (from the article) | What the kit does | Where |
+|---|---|---|
+| Run checks on finished work against clear completion criteria. Avoid redundant verification instructions and intermediate quality review steps. | One review, on the finished change. No "double-check your work" lines. A CI gate on the head SHA at the end. | [template/CLAUDE.md](../template/CLAUDE.md), [kit/agents/reviewer.md](../kit/agents/reviewer.md), [template-run/.claude/gate.sh](../template-run/.claude/gate.sh) |
+| Send specific verification failures back to Claude, and limit retries. | `gate.sh` prints which checks are not green. A blocking finding goes back to the builder. Agents stop and report when an approach fails twice the same way. | [template-run/.claude/gate.sh](../template-run/.claude/gate.sh), [kit/agents/implementer.md](../kit/agents/implementer.md) |
+| Control how hard Claude works with effort. Avoid boosters (IMPORTANT, MUST, CRITICAL). If work looks shallow, try higher effort before adding instructions. | Every agent sets `effort:` in its file, and the settings default is medium. The kit's own instructions use no capitals for emphasis. The one capitalised word, ABORTED in the expert reviewer's stop line, is a marker the main session looks for. | [kit/agents/](../kit/agents/), [kit/settings.example.json](../kit/settings.example.json) |
+| Give Claude the goal, the reasons behind it and completion criteria. Avoid prescribing steps unless order or completeness matters. | The handoff has Goal and Done when. Boundaries in `CLAUDE.md` each carry a why. Steps are spelled out only for git. | [template-run/.claude/handoff.md](../template-run/.claude/handoff.md), [template/CLAUDE.md](../template/CLAUDE.md) |
+| Remove outdated rules. For the rules you keep, say when they apply and why. | `CLAUDE.md` stays under about 1,500 words, with "delete every section that does not apply". "Lessons from earlier runs" keeps only lessons that changed behaviour. | [template/CLAUDE.md](../template/CLAUDE.md), [template-run/.claude/handoff.md](../template-run/.claude/handoff.md) |
+| Match the surrounding code's comment density, naming and idiom instead of a fixed rule. | The builder is told to match the surrounding code. | [kit/agents/implementer.md](../kit/agents/implementer.md) |
+| Give Claude general tools with simple interfaces. Keep narrow tools that enforce a boundary. | Agents use shell and file tools, no custom tools. Each agent's `tools:` line is the boundary: the scout and the reviewers cannot edit, none can reach connected mail or chat unless you add it. | [kit/agents/](../kit/agents/) |
+| Tell Claude when sub-agent delegation is worthwhile. Avoid mandatory delegation. | One reminder after a streak of heavy reading, once per streak, never blocking. Small lookups stay in the main session. | [kit/hooks/delegation-nudge.sh](../kit/hooks/delegation-nudge.sh), [kit/agents/scout.md](../kit/agents/scout.md) |
+| Let Claude divide work by the context each part needs. | The split is by how much has to be read, see the next section. | [kit/agents/](../kit/agents/) |
+| Show Claude the real time and token limits. Avoid limits that are too small, keep hard limits as backstops. | The handoff states a cap, a point to park and a point to stop. The status line shows context size and usage. | [template-run/.claude/handoff.md](../template-run/.claude/handoff.md), [kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) |
+| Keep required approvals. | The handoff says who may merge. An ADR is binding and breaking one needs the owner. | [template-run/.claude/handoff.md](../template-run/.claude/handoff.md) |
+| In unattended runs, give Claude a way to report problems with its task or environment. | Builders report back what they could not verify. The progress log has a "Blocked / needs the owner" section. This is the nearest the kit comes. It has no separate reporting tool. | [kit/agents/implementer.md](../kit/agents/implementer.md), [template/.claude/PROGRESS.md](../template/.claude/PROGRESS.md) |
+
+## Where the kit deviates
+
+**The article warns against fixed sub-agent roles and mandatory delegation. The kit ships six agents.** Its reasoning, from the files:
+
+- **The agents are split by cost and by permission, not by job title.** `scout` is a cheap model for bulk reading. `analyst` is a mid model for reading that needs judgment. `reviewer` is read-only and starts with a fresh context, so it cannot be biased by the build. `expert-reviewer` is the strong model for the few reviews where a miss is expensive. There is no "backend agent" or "QA agent" mirroring an org chart.
+- **Delegation is a reminder, not a rule.** The hook says it once after six heavy reads and never blocks. Small lookups stay in the main session, because a helper costs more than it saves there.
+- **Personas are lenses for one reviewer, not extra agents.** [kit/personas/README.md](../kit/personas/README.md) lists them. You ask one `reviewer` to review as one to three of them.
+- **Delete the agents you do not use.** They are files in `~/.claude/agents/`. If you never run the run kit, you may need only `scout` and `reviewer`.
+
+**The run kit does assign roles.** The handoff names a coordinator, builders and a reviewer. The reason is parallel builds with a clean hand-off (own worktree, report back, fresh reviewer), not that the work needs specialists. The article reports that a single agent using skills often did better than a predefined team in several enterprise deployments. We have not measured the kit against that, so for work that fits one session, stay with the [daily flow](daily-use.md).
+
+**The article's advice depends on the model.** Its examples are about newer models, for example that verification rituals can be removed "starting with the Opus 5 release", and it says the right amount of structure "changes from model to model". If you run an older model, some of the kit's omissions (no verification instructions, short prompts) may hurt. Check on your own work.
+
+## Beyond the article
+
+Two choices come from the author's experience, not from the article:
+
+- **Rules that matter go in code.** A test, a check or a script (`gate.sh` refuses to say green when CI is not) instead of more words in a prompt.
+- **A short, well-kept `CLAUDE.md`.** Every agent re-reads it on every message. In the author's experience one real repo went from 12.7k to 2.8k words with nothing lost. That is one repo, not a benchmark.
+
+## Audit your own copy
+
+The article names commands for finding these anti-patterns, and says to run `claude update` first:
+
+- `/doctor prompt-audit` audits your Claude Code instructions, such as `CLAUDE.md` and skills.
+- `/claude-api prompt-audit` checks prompts, tool descriptions or skills of a custom harness.
+- `/claude-api harness-audit` checks the harness code itself.
+
+On its own benchmark, with eight anti-patterns planted by the authors, the audits cut cost per ticket by about 23%, which the article calls illustrative. It recommends running evals before and after applying the suggestions, and comparing score and cost. Run `/doctor prompt-audit` on your `CLAUDE.md` after you have filled it in, and treat the answers as suggestions.

@@ -96,7 +96,7 @@ Each item is a yes or no question. Evidence is a file and line, a call graph, or
 22. Are tool definitions typed, one capability each, with no tool that both reads and updates? Evidence: the tool schemas.
 23. Is model output validated against a schema before use, with unparseable or low confidence output escalating rather than guessing? Evidence: the validation and the escalation branch.
 24. Does the model decide only among options a deterministic check has already made eligible, and does a deterministic gate sit between the model and every write? Evidence: the order of calls.
-25. Is a model swap compared to the baseline per metric? Evidence: a recorded baseline and the per-metric comparison.
+25. Is a model swap compared to the old model's recorded results per metric? Evidence: the recorded results and the per-metric comparison.
 
 ## What you ignore
 

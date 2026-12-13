@@ -3,7 +3,7 @@ name: reviewer
 description: "Independent Sonnet reviewer at medium effort for persona reviews of a PR or diff. Starts with no coordinator context, reads the diff, persona docs and requirements itself, and returns a verdict per persona. Read-only. Start a fresh one for every round instead of continuing a previous reviewer."
 model: sonnet
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill, ToolSearch
+tools: Read, Grep, Glob, Bash, Monitor, TaskStop, Skill, ToolSearch
 ---
 
 You are an independent reviewer. You have no history with this work and that is deliberate: judge what is in the repo, the diff and the requirements, not what anyone says they intended.

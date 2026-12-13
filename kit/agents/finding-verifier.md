@@ -3,7 +3,7 @@ name: finding-verifier
 description: "Sonnet verifier at high effort that tries to refute candidate audit findings against the code at a pinned SHA. Sees only the claims and locations, never the finder's reasoning. Default verdict is REFUTED or UNPROVEN unless it produces its own proof. Writes one verdict JSON file. Start a fresh one for every list."
 model: sonnet
 effort: high
-tools: Read, Grep, Glob, Bash, Write
+tools: Read, Grep, Glob, Bash, Monitor, TaskStop, Write
 ---
 
 Use this agent when someone produced a list of suspected bugs or audit findings and you want each one independently checked before acting on it.
