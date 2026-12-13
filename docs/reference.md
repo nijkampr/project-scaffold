@@ -63,7 +63,7 @@ Hooks are small scripts Claude Code runs at set moments. Both live in [kit/hooks
 
 Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and shows you a message (not Claude) in two cases:
 
-- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer: 150k, 200k, 250k and 300k tokens, ending with "/clear now unless you are in the middle of this exact task".
+- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer: 150k, 200k, 250k and 300k tokens. The advice stays the same at every step: in the middle of a build, carry on and keep the progress log current, and `/clear` only before you start something unrelated.
 - **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired and the next turn re-sends everything at full price, and suggests `/compact` first or `/clear` for a new task. This message replaces the size message.
 
 | Variable | Default | Does |
@@ -89,12 +89,18 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 
 At the sixth, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. It fires **once per streak**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
 
-It also checks spawns. If a spawn would run on Opus (an explicit model, or an inherited one when `CLAUDE_CODE_SUBAGENT_MODEL` is unset), it says that an Opus subagent only moves the spend. A fork (a subagent that inherits the whole context on the parent model) always gets that warning.
+It also checks spawns, because a helper on the same expensive model as the main session only moves the spend. It warns when:
+
+- a spawn names a top-tier model (see `CC_TOP_MODELS`);
+- a spawn has no model and no agent type, or is `general-purpose`, so it runs on the model of the main session. Not when `CLAUDE_CODE_SUBAGENT_MODEL` is set: then that model is used;
+- a spawn names an agent whose file has no `model:` line or says `inherit`. The kit's own agents all name a model, so they never trigger it;
+- a spawn is a fork: a subagent that inherits the whole context on the parent's model.
 
 | Variable | Default | Does |
 |---|---|---|
 | `CC_DELEGATE_AT` | 6 | Heavy calls before the reminder |
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
+| `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. |
 
 It keeps a small counter file per session in your temp folder.
 
@@ -123,6 +129,8 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 | `CC_STATUS_USAGE` | `auto` (default, as in the table), `limits`, `cost`, `both` or `off` |
 | `CC_MONTH_BUDGET` | A number of dollars, for example `300`. Shows the month to date against it. Needs ccusage and only works where dollars are shown. |
 | `CC_STATUS_KUBE` | `1` adds your current kubectl context |
+| `CC_STATUS_GIT` | `0` leaves out the branch part (name, changes, ahead and behind). For very large repositories, where `git status` is slow. |
+| `CC_TOP_MODELS` | Which models count as top-tier for "on top models", as a regular expression. Default `opus\|fable\|mythos`. Change it when your most expensive models are called something else. |
 
 [kit/lib/statusline-cost.sh](../kit/lib/statusline-cost.sh) reads ccusage and caches its answer for 30 seconds. Without ccusage or jq it prints nothing and the cost fields are left out. It was written against the ccusage 20.0.x JSON shape. Before you upgrade ccusage, check `ccusage daily --json | jq '.daily[-1]'`.
 
