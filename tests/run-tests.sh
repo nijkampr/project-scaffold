@@ -1129,6 +1129,74 @@ o=$(PATH="$tmp/dshim:$PATH" up_inst --update)
 up_case "update: same-second run keeps the first backup"   [ "$(cat "$uh/.claude/backups/scaffold-20200101-000000/agents/scout.md")" = "old one" ]
 up_case "update: same-second run writes a second folder"   [ "$(cat "$uh"/.claude/backups/scaffold-20200101-000000-2/agents/scout.md)" = "old two" ]
 
+# a symlink to a file identical to the kit copy counts as the same
+uh="$tmp/uh11"; mkdir "$uh"; up_inst > /dev/null
+cp "$ko/agents/analyst.md" "$tmp/same-analyst.md"; rm "$uh/.claude/agents/analyst.md"; ln -s "$tmp/same-analyst.md" "$uh/.claude/agents/analyst.md"
+o=$(up_inst --check); rc=$?
+up_case "symlink: an identical target counts as same in --check" [ "$rc" = 0 ] && up_has "$o" "same: .claude/agents/analyst.md"
+o=$(up_inst --update)
+up_case "symlink: an identical target is left alone by --update" [ -L "$uh/.claude/agents/analyst.md" ] && up_not "$o" "analyst.md" && [ ! -e "$uh/.claude/backups" ]
+
+# a folder that is a symlink: --update does not write through it, --check lists the files as skipped
+uh="$tmp/uh6"; mkdir "$uh"; up_inst > /dev/null
+mv "$uh/.claude/agents" "$tmp/realagents"; ln -s "$tmp/realagents" "$uh/.claude/agents"
+printf 'mine\n' > "$tmp/realagents/scout.md"; rm "$tmp/realagents/analyst.md"
+before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
+up_case "folder symlink: --check lists the files as skipped" up_has "$o" "skipped: .claude/agents/scout.md (folder is a symlink)"
+up_case "folder symlink: --check does not count them as differing or missing" up_has "$o" "0 missing, 0 differ from the kit copy, 6 skipped (folder is a symlink)" && [ "$rc" = 0 ]
+up_case "folder symlink: --check changes nothing"          [ "$before" = "$after" ]
+o=$(up_inst --update); rc=$?
+up_case "folder symlink: --update skips and names the file" [ "$rc" = 0 ] && up_has "$o" "skip (folder is a symlink): .claude/agents/scout.md" && up_has "$o" "6 skipped (folder is a symlink)"
+up_case "folder symlink: the link target is untouched"     [ "$(cat "$tmp/realagents/scout.md")" = "mine" ] && [ ! -e "$tmp/realagents/analyst.md" ] && [ ! -e "$uh/.claude/backups" ]
+
+# backups is a symlink or a file: stop before changing anything
+uh="$tmp/uh7"; mkdir "$uh"; up_inst > /dev/null; mkdir "$tmp/realbk"
+ln -s "$tmp/realbk" "$uh/.claude/backups"; printf 'mine\n' > "$uh/.claude/agents/scout.md"; rm "$uh/.claude/agents/analyst.md"
+before="$(up_snap)"; o=$(up_inst --update); rc=$?; after="$(up_snap)"
+up_case "backups symlink: --update exits 1 with a clear line" [ "$rc" = 1 ] && up_has "$o" "backups is a symlink or not a folder"
+up_case "backups symlink: nothing changed, nothing in the target" [ "$before" = "$after" ] && up_one "$tmp/realbk" 0
+rm "$uh/.claude/backups"; printf 'x\n' > "$uh/.claude/backups"
+o=$(up_inst --update); rc=$?
+up_case "backups file: --update exits 1 and keeps your files" [ "$rc" = 1 ] && [ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && [ ! -e "$uh/.claude/agents/analyst.md" ]
+
+# a destination that is a folder
+uh="$tmp/uh5"; mkdir "$uh"; up_inst > /dev/null
+rm "$uh/.claude/agents/scout.md"; mkdir "$uh/.claude/agents/scout.md"
+before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
+up_case "dir destination: --check says not a regular file, exit 1" [ "$rc" = 1 ] && up_has "$o" "not a regular file: .claude/agents/scout.md"
+up_case "dir destination: own count, no differs, no --update hint" up_has "$o" "9 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"
+up_case "dir destination: says it needs fixing by hand"   up_has "$o" "Needs fixing by hand"
+up_case "dir destination: --check changes nothing"        [ "$before" = "$after" ]
+printf 'changed\n' > "$uh/.claude/agents/reviewer.md"
+o=$(up_inst --check)
+up_case "dir destination: another file that differs still gets the --update hint" up_has "$o" "1 differ from the kit copy, 1 not a regular file" && up_has "$o" "install.sh --update"
+o=$(up_inst --update); rc=$?
+up_case "dir destination: --update skips it and exits 0"  [ "$rc" = 0 ] && [ -d "$uh/.claude/agents/scout.md" ] && up_has "$o" "skip (not a regular file): .claude/agents/scout.md"
+
+# a failure halfway: say which file, where your copy is, no empty backup folder, exit 1
+if [ "$(id -u)" != 0 ]; then
+  uh="$tmp/uh8"; mkdir "$uh"; up_inst > /dev/null
+  printf 'mine\n' > "$uh/.claude/agents/scout.md"; chmod 555 "$uh/.claude/agents"
+  o=$(up_inst --update); rc=$?; chmod 755 "$uh/.claude/agents"
+  up_case "failure: read-only agents folder exits 1"       [ "$rc" = 1 ]
+  up_case "failure: names the file and where your copy is" up_has "$o" "could not move .claude/agents/scout.md" && up_has "$o" "Your copy is still at .claude/agents/scout.md" && up_has "$o" "Stopped early"
+  up_case "failure: your copy is untouched, no empty backup folder" [ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 0
+fi
+uh="$tmp/uh9"; mkdir "$uh"; up_inst > /dev/null
+printf 'mine\n' > "$uh/.claude/agents/scout.md"
+mkdir "$tmp/cpshim"; printf '#!/bin/sh\nexit 1\n' > "$tmp/cpshim/cp"; chmod +x "$tmp/cpshim/cp"
+o=$(PATH="$tmp/cpshim:$PATH" up_inst --update); rc=$?
+up_case "failure: a failed copy exits 1 and says your copy is back" [ "$rc" = 1 ] && up_has "$o" "could not copy the kit file to .claude/agents/scout.md" && up_has "$o" "Your copy is back at .claude/agents/scout.md"
+up_case "failure: a failed copy leaves your file and no backup folder" [ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 0
+
+# an interrupted update: your copy is in the backup, the kit file is gone. The next --update restores it and keeps the backup.
+uh="$tmp/uh10"; mkdir "$uh"; up_inst > /dev/null
+mkdir -p "$uh/.claude/backups/scaffold-20200101-000000/agents"; printf 'mine\n' > "$uh/.claude/backups/scaffold-20200101-000000/agents/scout.md"
+rm "$uh/.claude/agents/scout.md"
+o=$(up_inst --update); rc=$?
+up_case "interrupted: the next --update restores the kit file" [ "$rc" = 0 ] && cmp -s "$ko/agents/scout.md" "$uh/.claude/agents/scout.md" && up_has "$o" "added: .claude/agents/scout.md"
+up_case "interrupted: the backup still holds your copy, no second folder" [ "$(cat "$uh/.claude/backups/scaffold-20200101-000000/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 1
+
 # --check
 uh="$tmp/uh2"; mkdir "$uh"
 o=$(up_inst --check); rc=$?
@@ -1147,6 +1215,9 @@ up_case "check: prints differs and missing lines"          up_has "$o" "differs:
 up_case "check: points to --update when something differs" up_has "$o" "install.sh --update"
 up_case "check: changes nothing (listing and checksums)"   [ "$before" = "$after" ]
 
+# --check summary numbers when files differ and are missing (scout.md differs, the hook is missing)
+up_case "check: summary counts differ and missing files"   up_has "$o" "9 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
+
 # plain install closing text
 uh="$tmp/uh3"; mkdir "$uh"; up_inst > /dev/null
 o=$(up_inst); up_case "install: identical files are no reason to mention --update" up_not "$o" "--update"
@@ -1163,6 +1234,16 @@ for a in "--update --check" "--check --uninstall" "--update --update" "--bogus" 
 done
 o=$(up_inst --help)
 up_case "usage: --help lists the new modes, no code"       up_has "$o" "--update" && up_has "$o" "--check" && up_not "$o" "set -eu" && up_not "$o" "BASH_VERSION"
+up_case "usage: --help names the backup folder and settings.json"  up_has "$o" "scaffold-<date>-<time>" && up_has "$o" "settings.json is never touched"
+
+# HOME with a newline: refuse in every mode, nothing written
+uh="$tmp/nl"$'\n'"home"; mkdir "$uh"
+before="$(find "$tmp" -maxdepth 2 | sort)"
+for a in "" --update --check --uninstall; do
+  o=$(up_inst $a); rc=$?
+  up_case "newline: HOME with a newline exits 1 (${a:-install})" [ "$rc" = 1 ] && up_has "$o" "contains a newline" && [ ! -e "$uh/.claude" ]
+done
+up_case "newline: nothing stray was written"               [ "$before" = "$(find "$tmp" -maxdepth 2 | sort)" ]
 
 # HOME with a space
 uh="$tmp/my home"; mkdir "$uh"
