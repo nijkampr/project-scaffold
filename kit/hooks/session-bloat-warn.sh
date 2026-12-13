@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # session-bloat-warn.sh, UserPromptSubmit hook.
 # Reads the size of the conversation from the transcript and warns when every turn re-sends a lot of tokens.
-# Needs jq; without it the hook does nothing. See the kit README for the reasoning behind the advice:
+# Needs jq; without it the hook does nothing. See the README at the top of the repo for the reasoning behind the advice:
 #   - in the middle of a build, do not /clear. The progress log carries the state.
 #   - coming back to a session after the prompt cache expired: /compact first.
 #   - starting something unrelated: /clear.
@@ -24,6 +24,10 @@ WARN_AT="${CC_BLOAT_WARN_AT:-150000}"
 TIER2_AT="${CC_BLOAT_TIER2_AT:-200000}"
 TIER3_AT="${CC_BLOAT_TIER3_AT:-250000}"
 NAG_AT="${CC_BLOAT_NAG_AT:-300000}"
+# A setting that is not plain digits (up to 9) falls back to its default, so [ never sees text.
+digits_or() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) if [ "${#1}" -le 9 ]; then echo "$1"; else echo "$2"; fi ;; esac; }
+WARN_AT=$(digits_or "$WARN_AT" 150000); TIER2_AT=$(digits_or "$TIER2_AT" 200000)
+TIER3_AT=$(digits_or "$TIER3_AT" 250000); NAG_AT=$(digits_or "$NAG_AT" 300000)
 
 # Hooks must never break a session: no jq means no warning, silently.
 command -v jq >/dev/null 2>&1 || exit 0
@@ -49,7 +53,7 @@ ctx=$(grep '"usage"' "$tp" 2>/dev/null | tail -1 | jq -r '
      + ($u.cache_creation_input_tokens // 0))
 ' 2>/dev/null)
 
-# Numeric guard, bail silently on anything weird.
+# Numeric guard, bail silently on anything weird: not digits only (jq writes a huge sum as 1e+19, which is text to [).
 case "$ctx" in
   ''|*[!0-9]*) exit 0 ;;
 esac
@@ -57,7 +61,7 @@ esac
 # without it. The cache lasts 5 minutes or 1 hour, depending on your settings, so the default of 60 minutes
 # is past both. Set CC_IDLE_WARN_MIN=5 if you only use the 5-minute cache.
 # Below IDLE_MIN_CTX tokens an expired cache costs too little to mention.
-IDLE_AT="${CC_IDLE_WARN_MIN:-60}"
+IDLE_AT=$(digits_or "${CC_IDLE_WARN_MIN:-60}" 60)
 IDLE_MIN_CTX=100000
 last=$(grep '"usage"' "$tp" 2>/dev/null | tail -1 | jq -r '.timestamp // empty' 2>/dev/null)
 if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
@@ -71,7 +75,9 @@ if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
         usd=$(awk -v c="$ctx" -v p="$CC_PRICE_PER_MTOK" 'BEGIN{printf "%.2f", c*p/1e6}' 2>/dev/null)
         [ -n "$usd" ] && cost=" (about \$${usd})"
       fi
-      msg="Idle ${idle}m: the prompt cache has expired. This turn re-sends ~${k}k tokens without it${cost}. Coming back to an old session? /compact first, so later turns carry far less. Starting something unrelated? /clear."
+      # Minutes up to 2 hours, then hours up to 2 days, then days.
+      if [ "$idle" -lt 120 ]; then idle_txt="${idle}m"; elif [ "$idle" -lt 2880 ]; then idle_txt="$((idle / 60))h"; else idle_txt="$((idle / 1440))d"; fi
+      msg="Idle ${idle_txt}: the prompt cache has expired. This turn re-sends ~${k}k tokens without it${cost}. Coming back to an old session? /compact first, so later turns carry far less. Starting something unrelated? /clear."
       printf '{"systemMessage":%s}\n' "$(printf '%s' "$msg" | jq -Rs .)"
       exit 0
     fi

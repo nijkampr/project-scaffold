@@ -48,6 +48,8 @@ IFS=$'\x1f' read -r model effort fast dir cwd ctx ctx_size h5 h5_reset d7 d7_res
 )"
 [ -n "$model" ] || model=Claude
 [ -n "$dir" ] || dir=$cwd
+# A PR number is a whole positive number, so 1.5 and 0 are left out.
+case "$pr_num" in ''|*[!0-9]*|0) pr_num="" ;; esac
 [ -n "$added" ] || added=0
 [ -n "$removed" ] || removed=0
 # Whole numbers only where bash does the arithmetic: a reset time like 1767225600.7 is rounded down.

@@ -17,7 +17,11 @@ cat "$FAKE/$n"
 G
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" CI_GREEN_INTERVAL=0 CI_GREEN_MAX_TRIES=8
-unset CI_CHECK SONAR_PROJECT SONAR_TOKEN
+# Start clean: nothing from the caller's shell may change a result. Every CC_* switch, the subagent model, the CI gate
+# and Sonar variables go, and git reads neither the caller's config files nor the system ones.
+for v in $(env | sed -n 's/^\(CC_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset CLAUDE_CODE_SUBAGENT_MODEL CI_CHECK SONAR_PROJECT SONAR_TOKEN
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp/xdg"
 failed=0; count=0
 
 pr() { printf '{"state":"%s","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":%s}' "${2:-OPEN}" "${3:-aaaaaaaaaaaa}" "$1"; }
@@ -162,6 +166,25 @@ shows "negative lines added"             '{"model":{"display_name":"M"},"cwd":"/
 shows "negative lines removed"           '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_lines_added":3,"total_lines_removed":-2}}' "+3" "--2"
 shows "negative context size"            '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20,"context_window_size":-5000}}' "ctx" "/-5k"
 shows "negative duration and reset"      "$(rl -5 -9)" "5h" "rror"
+# A reset time in the past shows 0m, not a negative number.
+shows_re "reset time in the past is clamped" "$(rl 1000 1000)" 'resets in 0m' 'resets in -|week 20% +-'
+# Only a whole positive number is a PR number.
+shows "PR number is shown"                '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":12,"review_state":"approved"}}' "PR #12 approved" ""
+shows "fractional PR number is left out"  '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":1.5}}' "M" "PR #"
+shows "PR number 0 is left out"           '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":0}}' "M" "PR #"
+shows "PR number as text is left out"     '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":"1x"}}' "M" "PR #"
+# Input that is valid JSON but not an object prints just the name.
+exactly() { local o; o=$(line "$2"); count=$((count + 1)); if [ "$o" = "$3" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: want '$3', got: $o"; fi; }
+exactly "stdin: array"          '[1,2]'  "Claude"
+exactly "stdin: string"         '"text"' "Claude"
+exactly "stdin: number"         '42'     "Claude"
+exactly "stdin: null"           'null'   "Claude"
+exactly "stdin: broken JSON"    '{"a":'  "Claude"
+# Dollars are written with a point under a locale that uses a comma (awk would print 12,35).
+loc=""; for l in nl_NL.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 nl_BE.UTF-8 nl_NL.ISO8859-1 de_DE.ISO8859-1 fr_CH.ISO8859-15 nl_BE; do
+  [ "$(LC_ALL=$l awk 'BEGIN { printf "%.1f", 1.5 }' 2>/dev/null)" = "1,5" ] && { loc=$l; break; }; done
+if [ -n "$loc" ]; then LC_ALL=$loc shows "dollars keep the point under $loc" "{$base}" 'session $12.35' ","
+else echo "skip  dollars under a comma locale: no locale on this machine makes awk print a comma"; fi
 CC_STATUS_USAGE=limits shows "limits: shows the limits"     "$sub" "week 63%" "session"
 CC_STATUS_USAGE=limits shows "limits: hides the dollars"    "{$base}" "ctx" '$'
 CC_STATUS_USAGE=cost   shows "cost: shows the session"      "$sub" 'session $12.35' "week"
@@ -215,6 +238,14 @@ BLOCKS= costis "cost: no active block keeps the month" "0 10 - - - 60 - 123.4"
 BLOCKS='{"blocks":[{"costUSD":2.5,"burnRate":{"costPerHour":1.25},"projection":{"remainingMinutes":90}}]}' costis "cost: active block" "0 10 2.5 1.25 90 60 - 123.4"
 CC_TOP_MODELS=haiku BLOCKS= costis "cost: top model list can be changed" "0 10 - - - 40 - 123.4"
 
+# A lock directory older than 60 seconds is dead and is removed. A fresh one is respected.
+lockcost() { rm -rf "$tmp/lhome"; mkdir -p "$tmp/lhome/.claude/.cache/.lock"; [ -z "$1" ] || touch -t "$1" "$tmp/lhome/.claude/.cache/.lock"
+  BLOCKS= HOME="$tmp/lhome" PATH="$tmp/cbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null; }
+o=$(lockcost 200001010000); count=$((count + 1))
+if [ "$o" = "0 10 - - - 60 - 123.4" ]; then echo "ok    cost: a stale lock is removed and the refresh runs"; else failed=$((failed + 1)); echo "FAIL  cost: stale lock: got '$o'"; fi
+o=$(lockcost ""); count=$((count + 1))
+if [ -z "$o" ] && [ -d "$tmp/lhome/.claude/.cache/.lock" ]; then echo "ok    cost: a fresh lock is left alone"; else failed=$((failed + 1)); echo "FAIL  cost: fresh lock: got '$o'"; fi
+
 # --- hooks
 mkdir -p "$tmp/hooktmp"
 hook() { TMPDIR="$tmp/hooktmp" bash "$root/kit/hooks/$1" 2>&1; }
@@ -244,6 +275,7 @@ printf -- '---\r\nname: crlfscout\r\nmodel: haiku\r\n---\r\nbody\r\n' > "$tmp/hh
 printf -- '---\r\nname: crlfnomodel\r\ndescription: x\r\n---\r\nbody\r\n' > "$tmp/hhome/.claude/agents/crlfnomodel.md"
 # Where "../../x" would land if the name check were gone: an agent file without a model, so the case warns without the check.
 printf -- '---\nname: x\n---\n' > "$tmp/hhome/x.md"
+printf -- '---\nname: claude-code-guide\n---\n' > "$tmp/hhome/.claude/agents/claude-code-guide.md"
 printf -- '---\nname: nomodel\n---\n' > "$tmp/hhome/.claude/agents/plug:nomodel.md"
 hspawn() { printf '{"session_id":"s%s","cwd":"%s","tool_name":"Agent","tool_input":{%s}}' "$RANDOM" "${CWD:-$tmp/none}" "$1"; }
 HOME="$tmp/hhome" hookis "nudge: scout without a model is quiet"        delegation-nudge.sh "$(hspawn '"subagent_type":"scout"')" "" ""
@@ -262,8 +294,15 @@ HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: no agent type 
 HOME="$tmp/hhome" hookis "nudge: model of the spawn beats an inherit agent file" delegation-nudge.sh "$(hspawn '"subagent_type":"inheritor","model":"haiku"')" "" ""
 HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: top model of the spawn beats the variable" delegation-nudge.sh "$(hspawn '"model":"opus"')" "runs on opus" ""
 HOME="$tmp/hhome" hookis "nudge: agent file with a top model is quiet (expert reviewers, on purpose)" delegation-nudge.sh "$(hspawn '"subagent_type":"expert"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: agent file with a top model and the same model parameter is quiet" delegation-nudge.sh "$(hspawn '"subagent_type":"expert","model":"opus"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: top model parameter on a cheap agent file warns" delegation-nudge.sh "$(hspawn '"subagent_type":"scout","model":"opus"')" "runs on opus" ""
+HOME="$tmp/hhome" hookis "nudge: top model parameter on an agent file that is not found warns" delegation-nudge.sh "$(hspawn '"subagent_type":"nosuch","model":"opus"')" "runs on opus" ""
+HOME="$tmp/hhome" hookis "nudge: top model parameter on a path as agent type warns" delegation-nudge.sh "$(hspawn '"subagent_type":"../../x","model":"opus"')" "runs on opus" ""
+HOME="$tmp/hhome" hookis "nudge: top model parameter on general-purpose warns" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose","model":"opus"')" "runs on opus" ""
+HOME="$tmp/hhome" hookis "nudge: agent file with inherit and a top model parameter warns" delegation-nudge.sh "$(hspawn '"subagent_type":"inheritor","model":"opus"')" "runs on opus" ""
 HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and a model is quiet" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfscout"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and no model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfnomodel"')" "Delegation check" ""
+HOME="$tmp/hhome" hookis "nudge: claude-code-guide is exempt, even with an agent file that has no model" delegation-nudge.sh "$(hspawn '"subagent_type":"claude-code-guide"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: plugin agent type with a colon is not looked up" delegation-nudge.sh "$(hspawn '"subagent_type":"plug:nomodel"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: general-purpose without a model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose"')" "Delegation check" "DELEGATION"
 HOME="$tmp/hhome" hookis "nudge: no agent type and no model warns"     delegation-nudge.sh "$(hspawn '"prompt":"x"')" "Delegation check" "DELEGATION"
@@ -297,6 +336,44 @@ state neg -5
 CC_DELEGATE_AT=1 hookis "nudge: counter file with a minus sign counts as 0" delegation-nudge.sh "$(rcall neg)" "1 heavy" ""
 state emp ""
 CC_DELEGATE_AT=1 hookis "nudge: empty counter file counts as 0" delegation-nudge.sh "$(rcall emp)" "1 heavy" ""
+
+# Guards of the counter: each case here fails when the guard named in it is taken out.
+CC_DELEGATE_AT=1 hookis "nudge: a call made by a subagent is ignored" delegation-nudge.sh '{"session_id":"sub","agent_id":"a1","tool_name":"Read","tool_input":{}}' "" ""
+CC_DELEGATE_AT=1 hookis "nudge: the same call from the main session counts" delegation-nudge.sh '{"session_id":"sub","tool_name":"Read","tool_input":{}}' "1 heavy" ""
+pcall() { printf '{"session_id":"%s","prompt_id":"%s","tool_name":"Read","tool_input":{}}' "$1" "$2"; }
+CC_DELEGATE_AT=2 hookis "nudge: first call of a prompt is quiet" delegation-nudge.sh "$(pcall pt p1)" "" ""
+CC_DELEGATE_AT=2 hookis "nudge: a new prompt_id resets the counter" delegation-nudge.sh "$(pcall pt p2)" "" ""
+CC_DELEGATE_AT=2 hookis "nudge: the same prompt_id keeps counting" delegation-nudge.sh "$(pcall pt p2)" "2 heavy" ""
+CC_DELEGATE_AT=2 hookis "nudge: prompt_id -n is kept as text (first call)" delegation-nudge.sh "$(pcall dash -n)" "" ""
+CC_DELEGATE_AT=2 hookis "nudge: prompt_id -n is kept as text (second call counts on)" delegation-nudge.sh "$(pcall dash -n)" "2 heavy" ""
+CC_DELEGATE_AT=2 hookis "nudge: before a spawn, the first call is quiet" delegation-nudge.sh "$(rcall rs)" "" ""
+hookis "nudge: a cheap spawn is quiet" delegation-nudge.sh '{"session_id":"rs","tool_name":"Agent","tool_input":{"model":"haiku"}}' "" ""
+CC_DELEGATE_AT=2 hookis "nudge: an Agent spawn resets the counter" delegation-nudge.sh "$(rcall rs)" "" ""
+bcall() { jq -nc --arg s "$1" --arg c "$2" '{session_id:$s,tool_name:"Bash",tool_input:{command:$c}}'; }
+i=0
+for c in 'cat notes.txt' 'git log; tail -n 5 x' 'kubectl -n x logs pod' 'rg foo src' 'curl -s example.com' 'find . -name x'; do
+  i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: heavy Bash command counts: $c" delegation-nudge.sh "$(bcall "hb$i" "$c")" "1 heavy" ""
+done
+for c in 'ls -la' 'git status' 'npm test' 'echo cat'; do
+  i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: light Bash command does not count: $c" delegation-nudge.sh "$(bcall "hb$i" "$c")" "" ""
+done
+# Settings that are not plain digits use the default (6 here) and print no error.
+state nan 5
+CC_DELEGATE_AT=abc hookis "nudge: CC_DELEGATE_AT that is text uses the default" delegation-nudge.sh "$(rcall nan)" "6 heavy" "rror"
+
+# A FIFO where a state file goes must not hang the hook (opening a FIFO blocks until someone writes to it).
+fifocase() { # <description> <suffix of the state file that is a FIFO, "" for the counter> <hook input for session ff>
+  local f="$tmp/hooktmp/cc-delegate-ff$2" done="$tmp/fifodone" n=0
+  rm -f "$tmp/hooktmp"/cc-delegate-ff* "$done"; mkfifo "$f"
+  ( printf '%s' "$3" | hook delegation-nudge.sh >/dev/null 2>&1; : > "$done" ) & local pid=$!
+  while [ ! -e "$done" ] && [ "$n" -lt 25 ]; do sleep 0.2; n=$((n + 1)); done
+  count=$((count + 1))
+  if [ -e "$done" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: the hook was still waiting after 5 seconds"; kill "$pid" 2>/dev/null; fi
+  exec 9<>"$f"; exec 9>&-   # lets a blocked reader finish, so nothing is left running
+  wait 2>/dev/null; rm -f "$f"
+}
+fifocase "nudge: counter that is a FIFO does not hang the hook"   ""      '{"session_id":"ff","tool_name":"Read","tool_input":{}}'
+fifocase "nudge: turn file that is a FIFO does not hang the hook" ".turn" '{"session_id":"ff","prompt_id":"p1","tool_name":"Read","tool_input":{}}'
 
 # A symlink where the state file goes is never written through.
 nolink() { # <description> <suffix of the state file that is a symlink, "" for the counter> <hook input for session lk>
@@ -333,6 +410,18 @@ bloat "bloat: after an hour idle, clear is for unrelated work" "$(transcript 720
 bloat "bloat: idle but small is quiet" "$(transcript 7200 0 90000 0)" "" ""
 bloat "bloat: 59 minutes is not idle" "$(transcript 3540 0 120000 0)" "" "Idle"
 CC_IDLE_WARN_MIN=10 bloat "bloat: idle limit from the environment" "$(transcript 1200 0 120000 0)" "Idle 20m" ""
+# jq writes a huge sum as 1e+19, which is text to [ and must not reach it.
+bloat "bloat: a size with an exponent is ignored" "$(transcript 5 1e19 0 0)" "" ""
+# Settings that are not plain digits use their defaults and print no error.
+CC_BLOAT_WARN_AT=abc  bloat "bloat: CC_BLOAT_WARN_AT as text uses the default"  "$(transcript 5 0 160000 0)" "~160k tokens" "rror"
+CC_BLOAT_TIER2_AT=abc bloat "bloat: CC_BLOAT_TIER2_AT as text uses the default" "$(transcript 5 0 210000 0)" "and climbing" "rror"
+CC_BLOAT_TIER3_AT=abc bloat "bloat: CC_BLOAT_TIER3_AT as text uses the default" "$(transcript 5 0 260000 0)" "getting large" "rror"
+CC_BLOAT_NAG_AT=abc   bloat "bloat: CC_BLOAT_NAG_AT as text uses the default"   "$(transcript 5 0 320000 0)" "very large" "rror"
+CC_IDLE_WARN_MIN=abc  bloat "bloat: CC_IDLE_WARN_MIN as text uses the default"  "$(transcript 7200 0 200000 0)" "/compact first" "rror"
+# Long idle times are shown as hours and days.
+bloat "bloat: idle 90 minutes is shown in minutes" "$(transcript 5400 0 200000 0)" "Idle 90m:" ""
+bloat "bloat: idle 3 hours is shown in hours"      "$(transcript 10800 0 200000 0)" "Idle 3h:" "m:"
+bloat "bloat: idle 3 days is shown in days"        "$(transcript 259200 0 200000 0)" "Idle 3d:" "h:"
 bloat "bloat: no transcript is quiet" '{"transcript_path":"/nonexistent"}' "" ""
 
 # --- gate.sh: the optional quality-gate line is for information only
