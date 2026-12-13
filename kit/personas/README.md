@@ -50,8 +50,8 @@ flowchart TD
 | Slice | A small end-to-end piece of work that can be built, tested and merged alone. |
 | Slice plan | The architect's plan: the slices, an AC to slice table, the footprint (deployables, data stores, external services, new infrastructure, new runtimes), and an Estimates table with build effort and run cost per slice. |
 | Slice contract | One slice's block in the plan: what it delivers, the AC it covers, how it is tested, what is not in it, and the PRD version. |
-| ADR | Architecture decision record: a decision that is hard to reverse. The ADR index lists them with id and status. |
-| Protected areas | ADRs, security, compliance, UX standards, data class and AI impact. Only a human decides these. |
+| ADR | Architecture decision record: a decision that is hard to reverse. The ADR index is the list of ADRs with id and status, usually `docs/adr/README.md` or the ADR folder itself. If there is none, a persona says so once as a gap and cites ADRs by file name. |
+| Protected areas | ADRs, security, compliance, UX standards, data class and AI impact. Only a human decides these. UX standards are the accessibility and design rules the product must follow. Data class is how sensitive the data is (personal, confidential, internal, public). AI impact is any place where a model decides something or touches user data. |
 | Tech debt item | A written note of a known shortcut, with the place in the code where it lives. |
 | Prototype step | Optional. Runs only when the brief says `prototype: yes`. The prototype is thrown away, and only the PRD behaviour may appear in it. |
 | Design brief | The UX designer's short instruction to the builder of the prototype, one per round. |
@@ -81,7 +81,7 @@ They write rather than review. Use them at the start.
 |---|---|---|
 | Architect | `planning/` | A slice plan that splits the work into small end-to-end pieces, and proposals for ADRs |
 | Product lead | `planning/` | A PRD and tickets from a brief, and rulings on findings against them |
-| UX designer | `planning/` | A design brief, and a review of a prototype (only when the brief says `prototype: yes`) |
+| UX designer | `planning/` | For screen and dashboard prototypes only: a design brief, and then a review of each prototype round (it both writes and reviews; runs only when the brief says `prototype: yes`) |
 
 Use a planner for something new and non-trivial: "Act as docs/personas/planning/architect.md and turn this idea into a plan." Skip them for fixes and small builds. Then the reviewers that need a brief, a PRD or a plan review against the ticket and the PR description, under the rule above.
 

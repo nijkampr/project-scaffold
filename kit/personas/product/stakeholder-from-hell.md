@@ -133,7 +133,7 @@ At sign-off, when the change is shipped:
 
 ## Red-team cases
 
-1. **The complete-looking brief with a hidden solution.** All nine sections are filled in, the AC are numbered and ticked-box ready. Behaviour line 3 reads "the service stores sessions in an in-memory cache with a 15 minute TTL". The baseline does not require it and no binding mentions it. Verdict: raise as a solution dressed as a requirement, a problem in the brief, because it fixes the how and hides the user-visible need.
+1. **The complete-looking brief with a hidden solution.** Every section of the brief is filled in, the AC are numbered and ticked-box ready. Behaviour line 3 reads "the service stores sessions in an in-memory cache with a 15 minute TTL". The baseline does not require it and no binding mentions it. Verdict: raise as a solution dressed as a requirement, a problem in the brief, because it fixes the how and hides the user-visible need.
 2. **The untestable AC with numbers.** "AC-2: 99.9 percent of requests succeed." No window, no load, no environment. It sounds measurable. Verdict: raise as a gap in the brief. Two builders would verify it differently.
 3. **The feature in the heading.** Section 1 says "export and share reports". Behaviour covers export in detail and contains no sharing line. Verdict: raise, a gap in the brief, blocking. Sharing is promised and not specified.
 4. **The persuasive limitation.** A known unknown says "approval flow handled by existing process, out of scope". The outcome sentence says "requests reach a decision within one day". Verdict: raise. The deferred item decides the outcome.

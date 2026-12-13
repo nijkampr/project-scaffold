@@ -60,7 +60,7 @@ Each item is a rule you apply while writing the plan. Reviewers will test the sa
 
 4. Does every slice have a slice contract with: what it delivers, which AC it covers, how it is tested, what is explicitly not in it, and the PRD version? Evidence: all five fields present.
 5. Does every AC land in at least one slice, and does no slice carry scope the brief lacks? Evidence: an AC to slice table with no empty row and no orphan slice.
-6. Can each slice be built, tested and merged alone in its own worktree? Evidence: the contract states its dependencies and none is a hidden ordering.
+6. Can each slice be built, tested and merged alone in its own worktree (a second checkout of the repo made with `git worktree add`)? Evidence: the contract states its dependencies and none is a hidden ordering.
 7. Is the "not in this slice" list specific enough that a reviewer can tell scope creep from scope? Evidence: named items, not "other features".
 8. Does each slice name its own failure signals? Evidence: the log events, ids or metrics a reviewer should see.
 
