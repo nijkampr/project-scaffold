@@ -38,7 +38,7 @@
 #   script runs in. Run ci-green.sh and gate.sh from a detached worktree of the default branch. Waiting with ci-green.sh from the
 #   PR's worktree is fine for convenience, but the gate call that decides the merge runs from the default branch's copy, or a PR
 #   that changes gate.sh or gate.conf would be judged by its own version. The recipe (also for a repo's first PR, and what gh
-#   needs inside the worktree) is in the scaffold's docs/run-kit.md, section "The gate worktree".
+#   needs inside the worktree) is in docs/run-kit.md, section "The gate worktree", in the folder you cloned the scaffold to (~/project-scaffold in its docs).
 #   ci-green.sh reads it through this script (CI_CHECK only: it never applies the approval label).
 #   A CI_CHECK that is set but empty is an error too, exit 2, like an empty CI_APPROVAL_LABEL: it would make every check count.
 #

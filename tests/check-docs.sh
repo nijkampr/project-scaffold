@@ -3,6 +3,7 @@
 # Checks the documentation. Prints one line per problem as file:line: problem and exits 1, or exits 0.
 # Looks at README.md, docs/*.md, kit/personas, kit/agents, kit/skills, template, template-run and template-docs (*.md).
 #   - no em dash or en dash
+#   - no paragraph that starts with a bold lead-in right under the line above it (a blank line is missing, so Markdown joins them)
 #   - none of the banned words (whole words, any case)
 #   - every relative link and image in README.md and docs/*.md exists, and its #anchor matches a heading
 #   - every .svg under docs/assets is well-formed XML (needs ruby, skipped with a notice without it)
@@ -34,6 +35,10 @@ words="delve|seamless|robust|leverage|utilize|pivotal|crucial|game-changer|cutti
 for f in $(all_md); do
   grep -nF -e "$dash1" -e "$dash2" "$f" | while IFS=: read -r n _; do say "$f" "$n" "em or en dash"; done
   grep -noiwE "$words" "$f" | while IFS=: read -r n w; do say "$f" "$n" "banned word: $w"; done
+done
+
+for f in $(user_md); do
+  strip "$f" | awk '/^\*\*/ && prev != "" && prev !~ /^(\||- |[0-9]+\. |>|#|<)/ { print NR } { prev = $0 }' | while read -r n; do say "$f" "$n" "bold lead-in glued to the line above, add a blank line"; done
 done
 
 for f in $(user_md); do
