@@ -124,7 +124,7 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 - MCP tools named `mcp__*__search_*`, `mcp__*__query_*` or `mcp__*__get_file_contents`
 - Bash commands that start with or pipe through `cat`, `head`, `tail` or `sed -n`, and commands with `kubectl logs`, `curl`, `gh api`, `jq`, `grep -r`, `rg` or `find` anywhere in them
 
-At the sixth, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. Tool calls can run in parallel, so the counter is updated under a lock (a directory next to the counter file in the temp folder). A call that cannot get the lock within about a second is not counted. A lock more than a minute old is removed. It fires **once per streak**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
+At the sixth, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. It fires **once per streak**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
 
 It also checks spawns, because a helper on the same expensive model as the main session only moves the spend. It warns when:
 
@@ -141,7 +141,7 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
 | `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. |
 
-A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder.
+A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice.
 
 ## The status line
 

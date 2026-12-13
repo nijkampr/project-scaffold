@@ -3,6 +3,9 @@
 # Counts "heavy" inline tool calls (reads, greps, log and tracker pulls) since the last
 # Agent spawn. Fires once per streak (at CC_DELEGATE_AT), then stays quiet until the next
 # Agent spawn or user prompt resets it. Never blocks.
+# The counter is read and written without a lock, on purpose. When Claude Code runs several tool calls at once, a count
+# can be lost, so the reminder can come a call late or, rarely, twice. That costs less than making every tool call
+# wait for a lock.
 # Calls made by a subagent (agent_id present) are ignored: that is where grunt-work belongs.
 # It also warns when an Agent spawn would run on the same model as this session, or on a top-tier model by name.
 # A spawn of a named agent (scout, analyst, your own) runs on the model in that agent's file, so it only warns when
@@ -50,38 +53,10 @@ TOP="${CC_TOP_MODELS:-opus|fable|mythos}"
 save() { [ -L "$2" ] && return; { [ ! -e "$2" ] || [ -f "$2" ]; } && { printf '%s\n' "$1" >"$2"; } 2>/dev/null; return 0; }
 load() { [ -f "$1" ] && cat "$1" 2>/dev/null; }
 
-# Claude Code can run several tool calls at once, so each one runs this hook at the same time. Reading, adding one and
-# writing the counter has to happen one call at a time, or two calls read the same number and one count is lost
-# (the nudge then comes late or never). The lock is a directory (mkdir either creates it or fails, in one step).
-# The lock is held only while the counter is read, raised and written (a few milliseconds). The input is parsed and
-# the message is built before and after, never while holding it.
-# lock_get waits for the lock by the clock, not by a number of tries: it gives up once 3 seconds on the wall clock
-# have gone by (date +%s counts whole seconds, so that is 2 to 3 real seconds), however slow the machine is.
-# A call that cannot get the lock in time skips its count quietly and exits 0: one lost count beats slowing a
-# tool call. After one failed wait the call does not wait again, so it never blocks for more than that budget.
-# It gives up at once when there is no temp folder to make it in. A lock more than a minute old was left
-# by a hook that was killed: it is removed.
-LOCK="$STATE.lock"; LOCK_FAILED=0
-lock_get() {
-  local t0 d="${STATE%/*}"
-  [ "$LOCK_FAILED" = 0 ] || return 1
-  { [ -d "$d" ] && [ -w "$d" ]; } || { LOCK_FAILED=1; return 1; }
-  t0=""
-  until mkdir "$LOCK" 2>/dev/null; do
-    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$LOCK" 2>/dev/null; continue; fi
-    [ -n "$t0" ] || t0=$(date +%s)
-    if [ $(( $(date +%s) - t0 )) -ge 3 ]; then LOCK_FAILED=1; return 1; fi
-    sleep 0.05
-  done
-}
-lock_put() { rmdir "$LOCK" 2>/dev/null; }
-
 # New user turn (prompt_id changes) resets the streak; falls back to per-session if absent.
-# The turn is checked again under the lock, so parallel calls of a new turn reset the counter once, not each.
 TURN="$(jq -r '.prompt_id // empty' <<<"$IN" 2>/dev/null)"
-if [ -n "$TURN" ] && [ "$TURN" != "$(load "$STATE.turn")" ] && lock_get; then
-  if [ "$TURN" != "$(load "$STATE.turn")" ]; then save "$TURN" "$STATE.turn"; save 0 "$STATE"; fi
-  lock_put
+if [ -n "$TURN" ] && [ "$TURN" != "$(load "$STATE.turn")" ]; then
+  save "$TURN" "$STATE.turn"; save 0 "$STATE"
 fi
 
 # Does a model name match CC_TOP_MODELS (ignoring case)?
@@ -151,13 +126,11 @@ esac
 [ "$heavy" = 1 ] || exit 0
 
 # Only digits count (the file could hold anything, and $(( )) would run it). Up to 9 digits, read as decimal.
-lock_get || exit 0
 n=$(load "$STATE")
 case "$n" in ''|*[!0-9]*) n=0 ;; esac
 [ "${#n}" -le 9 ] || n=0
 n=$(( 10#$n + 1 ))
 save "$n" "$STATE"
-lock_put
 [ "$n" -eq "$AT" ] || exit 0
 
 MSG="Delegation check: $n heavy inline calls since the last subagent. If more reading is coming, hand it to scout (Haiku) or analyst (Sonnet) and take back conclusions only. Shown once per streak."

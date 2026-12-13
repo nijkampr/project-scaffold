@@ -8,6 +8,7 @@
 #     - the object check: the 2>/dev/null on every jq call already keeps odd input quiet
 #     - exit in the awk program after the model line: a second model: line in one file is not a real case
 #     - exit after the spawn block: Agent and Task are not heavy tools, so the code below ends the same way
+#     - parallel calls losing a count: the counter has no lock on purpose, and a race cannot be tested without flakiness
 #   session-bloat-warn.sh
 #     - '' in digits_or: ${VAR:-default} already turns an empty value into the default
 #     - no jq, no transcript_path, a path that is no file: every later step exits quietly anyway (a case runs the
@@ -843,36 +844,6 @@ if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    nudge: a missing temp folder k
 mkdir -p "$tmp/hooktmp/cc-delegate-d"; rm -f "$tmp/hooktmp/esc"
 hookis "nudge: session id with a path in it" delegation-nudge.sh '{"session_id":"d/../esc","tool_name":"Read","tool_input":{}}' "" ""
 count=$((count + 1)); if [ ! -e "$tmp/hooktmp/esc" ]; then echo "ok    nudge: session id with slashes stays in its own file"; else failed=$((failed + 1)); echo "FAIL  nudge: session id with slashes wrote outside its state file"; fi
-# Calls that run at the same time must not lose counts: 12 heavy calls at once give exactly one nudge (at the sixth).
-# A few rounds, because a lost update only shows now and then. The second kind of round has a prompt_id, so every call
-# also sees a new turn. Every call is a full hook run (jq starts several times), so on a slow runner they overlap a
-# lot; the hook waits up to 3 seconds by the clock for the lock, which is ample for 12 critical sections of a few ms.
-for kind in plain turn; do
-  wrong=0
-  for round in 1 2 3; do
-    sid="par$kind$round"; rm -rf "$tmp/par"; mkdir "$tmp/par"
-    if [ "$kind" = turn ]; then cj="{\"session_id\":\"$sid\",\"prompt_id\":\"p$round\",\"tool_name\":\"Read\",\"tool_input\":{}}"; else cj="{\"session_id\":\"$sid\",\"tool_name\":\"Read\",\"tool_input\":{}}"; fi
-    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do printf '%s' "$cj" | TMPDIR="$tmp/hooktmp" CC_DELEGATE_AT=6 bash "$root/kit/hooks/delegation-nudge.sh" > "$tmp/par/$i" 2>&1 & done
-    wait
-    n=$(cat "$tmp/par"/* | grep -c 'Delegation check'); [ "$n" = 1 ] || wrong=$((wrong + 1))
-    [ "$(cat "$tmp/hooktmp/cc-delegate-$sid")" = 12 ] || wrong=$((wrong + 1))
-  done
-  count=$((count + 1))
-  if [ "$wrong" = 0 ]; then echo "ok    nudge: 12 parallel heavy calls give one nudge and a count of 12 ($kind)"; else failed=$((failed + 1)); echo "FAIL  nudge: parallel calls ($kind): $wrong of 6 checks were wrong"; fi
-done
-# The lock goes away after a call, a lock older than a minute is dead and removed, and a lock that is held makes the
-# call give up quietly without counting. The test does not time the wait: it checks that the hook returns, exits 0,
-# says nothing on stderr and leaves the counter alone. A bound of 15 seconds only catches a hang.
-lk="$tmp/hooktmp/cc-delegate-lock1.lock"; rm -rf "$tmp/hooktmp"/cc-delegate-lock1*
-hookis "nudge: a call with no lock around counts" delegation-nudge.sh "$(rcall lock1)" "" ""; count=$((count + 1))
-if [ ! -d "$lk" ] && [ "$(cat "$tmp/hooktmp/cc-delegate-lock1")" = 1 ]; then echo "ok    nudge: the lock is removed after a call"; else failed=$((failed + 1)); echo "FAIL  nudge: lock left behind or no count: $(ls -a "$tmp/hooktmp" | grep lock1)"; fi
-mkdir "$lk"; touch -t "$(ago 120)" "$lk"
-CC_DELEGATE_AT=2 hookis "nudge: a lock of 2 minutes is dead and the call counts" delegation-nudge.sh "$(rcall lock1)" "2 heavy" ""
-count=$((count + 1)); if [ ! -d "$lk" ]; then echo "ok    nudge: a dead lock is removed"; else failed=$((failed + 1)); echo "FAIL  nudge: dead lock still there"; fi
-mkdir "$lk"; lt0=$(date +%s)
-o=$(printf '%s' "$(rcall lock1)" | TMPDIR="$tmp/hooktmp" CC_DELEGATE_AT=3 bash "$root/kit/hooks/delegation-nudge.sh" 2>"$tmp/lockerr"); rc=$?; lt1=$(date +%s)
-count=$((count + 1)); if [ "$rc" = 0 ] && [ -z "$o" ] && [ ! -s "$tmp/lockerr" ] && [ -d "$lk" ] && [ "$(cat "$tmp/hooktmp/cc-delegate-lock1")" = 2 ] && [ "$((lt1 - lt0))" -lt 15 ]; then echo "ok    nudge: a held lock is left alone, nothing is counted, the call returns quietly"; else failed=$((failed + 1)); echo "FAIL  nudge: held lock: exit $rc, stdout '$o', stderr '$(cat "$tmp/lockerr")', count $(cat "$tmp/hooktmp/cc-delegate-lock1"), took $((lt1 - lt0))s"; fi
-rmdir "$lk"
 
 stamp() { # <seconds ago>: UTC time as the transcript writes it
   local e=$(( $(date -u +%s) - $1 )); date -u -r "$e" +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || date -u -d "@$e" +%Y-%m-%dT%H:%M:%S.000Z; }
