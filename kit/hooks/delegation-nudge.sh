@@ -25,6 +25,10 @@
 #                         Value: glob patterns separated by spaces or commas, for example "getConfluencePage get*".
 #                         Each pattern is matched, ignoring case, against the tool part only (the text after
 #                         mcp__<server>__), never the server name or the whole name; * and ? and [...] work.
+#                         Separators: spaces, tabs, newlines and commas. The tool part starts after the first __ that
+#                         follows mcp__, so a server name that contains __ shifts it. The built-in search rule matches
+#                         anywhere in it, so research_notes counts too. Set it in the env block of settings.json or in
+#                         the shell that starts Claude Code, like the other CC_ variables.
 #                         Unset, empty or only separators adds nothing. The value is never run as a command.
 #   CC_TOP_MODELS         which model names count as top-tier: a regular expression matched ignoring case,
 #                         default opus|fable|mythos (the same variable and default as statusline-cost.sh)
