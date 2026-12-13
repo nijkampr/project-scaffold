@@ -1231,7 +1231,7 @@ o=$(SONAR_PROJECT=org_repo bash "$S/gate.sh" 1 2>&1); count=$((count + 1))
 if [[ "$o" != *sonar* ]]; then echo "ok    sonar: a project without a token prints no sonar line"; else failed=$((failed + 1)); echo "FAIL  sonar: project only: $o"; fi
 o=$(SONAR_TOKEN=abc bash "$S/gate.sh" 1 2>&1); count=$((count + 1))
 if [[ "$o" != *sonar* ]]; then echo "ok    sonar: a token without a project prints no sonar line"; else failed=$((failed + 1)); echo "FAIL  sonar: token only: $o"; fi
-sonar_case "sonar: arguments for curl" "$(pr "[$good]")" 0 GREEN ERROR; count=$((count + 1))
+sonar_case "sonar: arguments for curl" "$(pr "[$good]")" 0 GREEN ERROR
 if grep -q -- '-s ' "$SONAR_LOG.args" && grep -q -- '--max-time 20' "$SONAR_LOG.args" && grep -q 'projectKey=org_repo&pullRequest=1' "$SONAR_LOG.args"; then echo "ok    sonar: curl is quiet, has a time limit and asks for the project and PR"; else failed=$((failed + 1)); echo "FAIL  sonar: curl arguments: $(cat "$SONAR_LOG.args")"; fi
 SONAR_FAIL=1 sonar_case "sonar: curl failure prints unknown"          "$(pr "[$good]")" 0 GREEN unknown
 SONAR_BODY='{}' sonar_case "sonar: an answer without a status prints unknown" "$(pr "[$good]")" 0 GREEN unknown
@@ -1510,8 +1510,8 @@ npis "new-project: a kit without a VERSION file writes unknown and still works" 
 # install.sh --update and --check: temporary HOME folders only, nothing outside $tmp is touched.
 up_inst() { HOME="$uh" bash "$root/install.sh" "$@" 2>&1; }
 up_case() { local d="$1"; shift; count=$((count + 1)); if "$@"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
-# upx "<description>" '<chain>': like up_case for a whole chain (a && b && c) as one counted condition. Written bare, only the first command of a chain is counted and the rest run uncounted.
-upx() { local d="$1"; count=$((count + 1)); if eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
+# upx "<description>" '<chain>': like up_case for a whole chain (a && b && c) as one counted condition. Written bare, only the first command of a chain is counted and the rest run uncounted. An empty or blank chain fails, so a lost chain cannot pass.
+upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:space:]]/}" ] && eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
 up_has() { [[ "$1" == *"$2"* ]]; }
 up_not() { [[ "$1" != *"$2"* ]]; }
 up_snap() { (cd "$uh" && find . | sort && find . -type f -exec cksum {} + | sort && find . -type l -exec readlink {} \;); }
@@ -1603,7 +1603,7 @@ upx "folder symlink: --check does not count them as differing or missing" 'up_ha
 up_case "folder symlink: --check changes nothing"          [ "$before" = "$after" ]
 o=$(up_inst --update); rc=$?
 upx "folder symlink: --update skips and names the file" '[ "$rc" = 0 ] && up_has "$o" "skip (folder is a symlink): .claude/agents/scout.md" && up_has "$o" "6 skipped (folder is a symlink)"'
-up_case "folder symlink: the link target is untouched"     [ "$(cat "$tmp/realagents/scout.md")" = "mine" ] && [ ! -e "$tmp/realagents/analyst.md" ] && [ ! -e "$uh/.claude/backups" ]
+upx "folder symlink: the link target is untouched" '[ "$(cat "$tmp/realagents/scout.md")" = "mine" ] && [ ! -e "$tmp/realagents/analyst.md" ] && [ ! -e "$uh/.claude/backups" ]'
 
 # backups is a symlink or a file: stop before changing anything
 uh="$tmp/uh7"; mkdir "$uh"; up_inst > /dev/null; mkdir "$tmp/realbk"
@@ -1635,15 +1635,15 @@ if [ "$(id -u)" != 0 ]; then
   printf 'mine\n' > "$uh/.claude/agents/scout.md"; chmod 555 "$uh/.claude/agents"
   o=$(up_inst --update); rc=$?; chmod 755 "$uh/.claude/agents"
   up_case "failure: read-only agents folder exits 1"       [ "$rc" = 1 ]
-  up_case "failure: names the file and where your copy is" up_has "$o" "could not move .claude/agents/scout.md" && up_has "$o" "Your copy is still at .claude/agents/scout.md" && up_has "$o" "Stopped early"
-  up_case "failure: your copy is untouched, no empty backup folder" [ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 0
+  upx "failure: names the file and where your copy is" 'up_has "$o" "could not move .claude/agents/scout.md" && up_has "$o" "Your copy is still at .claude/agents/scout.md" && up_has "$o" "Stopped early"'
+  upx "failure: your copy is untouched, no empty backup folder" '[ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 0'
 fi
 uh="$tmp/uh9"; mkdir "$uh"; up_inst > /dev/null
 printf 'mine\n' > "$uh/.claude/agents/scout.md"
 mkdir "$tmp/cpshim"; printf '#!/bin/sh\nexit 1\n' > "$tmp/cpshim/cp"; chmod +x "$tmp/cpshim/cp"
 o=$(PATH="$tmp/cpshim:$PATH" up_inst --update); rc=$?
 upx "failure: a failed copy exits 1 and says your copy is back" '[ "$rc" = 1 ] && up_has "$o" "could not copy the kit file to .claude/agents/scout.md" && up_has "$o" "Your copy is back at .claude/agents/scout.md"'
-up_case "failure: a failed copy leaves your file and no backup folder" [ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 0
+upx "failure: a failed copy leaves your file and no backup folder" '[ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 0'
 
 # an interrupted update: your copy is in the backup, the kit file is gone. The next --update restores it and keeps the backup.
 uh="$tmp/uh10"; mkdir "$uh"; up_inst > /dev/null
@@ -1651,7 +1651,7 @@ mkdir -p "$uh/.claude/backups/scaffold-20200101-000000/agents"; printf 'mine\n' 
 rm "$uh/.claude/agents/scout.md"
 o=$(up_inst --update); rc=$?
 upx "interrupted: the next --update restores the kit file" '[ "$rc" = 0 ] && cmp -s "$ko/agents/scout.md" "$uh/.claude/agents/scout.md" && up_has "$o" "added: .claude/agents/scout.md"'
-up_case "interrupted: the backup still holds your copy, no second folder" [ "$(cat "$uh/.claude/backups/scaffold-20200101-000000/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 1
+upx "interrupted: the backup still holds your copy, no second folder" '[ "$(cat "$uh/.claude/backups/scaffold-20200101-000000/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 1'
 
 # --check
 uh="$tmp/uh2"; mkdir "$uh"
@@ -1679,14 +1679,14 @@ uh="$tmp/uh3"; mkdir "$uh"; up_inst > /dev/null
 o=$(up_inst); up_case "install: identical files are no reason to mention --update" up_not "$o" "--update"
 printf 'mine\n' > "$uh/.claude/agents/scout.md"
 o=$(up_inst); rc=$?
-up_case "install: still never overwrites"                  [ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && [ "$rc" = 0 ]
+upx "install: still never overwrites" '[ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && [ "$rc" = 0 ]'
 upx "install: closing text counts files that differ and names both modes" 'up_has "$o" "1 of the skipped file(s) differ" && up_has "$o" "install.sh --check" && up_has "$o" "install.sh --update"'
 
 # usage errors
 uh="$tmp/uh4"; mkdir "$uh"
 for a in "--update --check" "--check --uninstall" "--update --update" "--bogus" "--update extra"; do
   o=$(up_inst $a); rc=$?
-  up_case "usage: $a exits 2 and changes nothing"          [ "$rc" = 2 ] && [ ! -e "$uh/.claude" ]
+  upx "usage: $a exits 2 and changes nothing" '[ "$rc" = 2 ] && [ ! -e "$uh/.claude" ]'
 done
 o=$(up_inst --help)
 upx "usage: --help lists the new modes, no code" '      up_has "$o" "--update" && up_has "$o" "--check" && up_not "$o" "set -eu" && up_not "$o" "BASH_VERSION"'
@@ -1722,18 +1722,21 @@ uh="$tmp/nl"$'\n'"home"; mkdir "$uh"
 before="$(find "$tmp" -maxdepth 2 | sort)"
 for a in "" --update --check --uninstall; do
   o=$(up_inst $a); rc=$?
-  up_case "newline: HOME with a newline exits 1 (${a:-install})" [ "$rc" = 1 ] && up_has "$o" "contains a newline" && [ ! -e "$uh/.claude" ]
+  upx "newline: HOME with a newline exits 1 (${a:-install})" '[ "$rc" = 1 ] && up_has "$o" "contains a newline" && [ ! -e "$uh/.claude" ]'
 done
 up_case "newline: nothing stray was written"               [ "$before" = "$(find "$tmp" -maxdepth 2 | sort)" ]
 
 # HOME with a space
 uh="$tmp/my home"; mkdir "$uh"
+# Everything in $tmp outside the HOME folder, with sizes and times: a stray write anywhere else (a path cut at the space, $tmp/home, $tmp itself) shows up.
+sp_snap() { find "$tmp" -path "$uh" -prune -o -print | sort; find "$tmp" -path "$uh" -prune -o -type f -exec cksum {} + | sort; }
+sp_before=$(sp_snap)
 o=$(up_inst --update); rc=$?
 printf 'x\n' > "$uh/.claude/agents/scout.md"; o=$(up_inst --update)
 upx "space: update works and backs up inside HOME" '    [ "$rc" = 0 ] && [ "$(cat "$uh"/.claude/backups/scaffold-*/agents/scout.md)" = "x" ]'
 o=$(up_inst --check); rc=$?
 up_case "space: check exits 0 after update"                [ "$rc" = 0 ]
-upx "space: nothing was written next to the HOME folder" '[ ! -e "$tmp/my" ] && [ ! -e "$tmp/home/.claude/agents" ] && [ ! -e "$tmp/.claude" ]'
+upx "space: nothing was written next to the HOME folder" '[ ! -e "$tmp/my" ] && [ ! -e "$tmp/.claude" ] && [ "$sp_before" = "$(sp_snap)" ]'
 
 # --- approval label: with CI_APPROVAL_LABEL set, gate.sh wants that label on a green PR, added after the head was pushed.
 # The push time comes from the repository activity feed, the label time from the PR's issue events. ci-green.sh ignores the variable.
@@ -1812,14 +1815,14 @@ upx "skills install: both skills are copied unchanged" '  up_same "$uh/.claude/s
 upx "skills install: names them in the closing text" '   up_has "$o" "added: .claude/skills/pickup/SKILL.md" && up_has "$o" "~/.claude/skills"'
 printf 'my handoff\n' > "$uh/.claude/skills/handoff/SKILL.md"
 o=$(up_inst)
-up_case "skills install: never overwrites an existing skill" [ "$(cat "$uh/.claude/skills/handoff/SKILL.md")" = "my handoff" ] && up_has "$o" "skip (exists): .claude/skills/handoff/SKILL.md" && up_has "$o" "1 of the skipped file(s) differ"
+upx "skills install: never overwrites an existing skill" '[ "$(cat "$uh/.claude/skills/handoff/SKILL.md")" = "my handoff" ] && up_has "$o" "skip (exists): .claude/skills/handoff/SKILL.md" && up_has "$o" "1 of the skipped file(s) differ"'
 o=$(up_inst --check); rc=$?
 upx "skills check: a changed skill is reported as differs" '[ "$rc" = 1 ] && up_has "$o" "differs: .claude/skills/handoff/SKILL.md" && up_has "$o" "same: .claude/skills/pickup/SKILL.md"'
 rm -rf "$uh/.claude/skills/pickup"
 o=$(up_inst --check)
 up_case "skills check: a missing skill is reported as missing" up_has "$o" "missing: .claude/skills/pickup/SKILL.md"
 o=$(up_inst --update); rc=$?
-up_case "skills update: changed skill is backed up under the same path" [ "$(cat "$uh"/.claude/backups/scaffold-*/skills/handoff/SKILL.md)" = "my handoff" ] && up_same "$uh/.claude/skills/handoff/SKILL.md" "$sk/handoff/SKILL.md"
+upx "skills update: changed skill is backed up under the same path" '[ "$(cat "$uh"/.claude/backups/scaffold-*/skills/handoff/SKILL.md)" = "my handoff" ] && up_same "$uh/.claude/skills/handoff/SKILL.md" "$sk/handoff/SKILL.md"'
 upx "skills update: missing skill is added back" '        up_same "$uh/.claude/skills/pickup/SKILL.md" "$sk/pickup/SKILL.md" && up_has "$o" "added: .claude/skills/pickup/SKILL.md"'
 o=$(up_inst --check); rc=$?
 upx "skills check: all same after the update" '           [ "$rc" = 0 ] && up_not "$o" "differs:" && up_not "$o" "missing:"'
@@ -1827,7 +1830,7 @@ mkdir -p "$uh/.claude/skills/mine"; printf 'mine\n' > "$uh/.claude/skills/mine/S
 printf 'changed\n' > "$uh/.claude/skills/pickup/SKILL.md"
 o=$(up_inst --uninstall); rc=$?
 upx "skills uninstall: removes the unchanged skill and its folder" '[ ! -e "$uh/.claude/skills/handoff" ] && up_has "$o" "removed: .claude/skills/handoff/SKILL.md"'
-up_case "skills uninstall: keeps a changed skill and says so"  [ "$(cat "$uh/.claude/skills/pickup/SKILL.md")" = changed ] && up_has "$o" "skills/pickup/SKILL.md"
+upx "skills uninstall: keeps a changed skill and says so" '[ "$(cat "$uh/.claude/skills/pickup/SKILL.md")" = changed ] && up_has "$o" "skills/pickup/SKILL.md"'
 up_case "skills uninstall: leaves your own skill alone"        [ "$(cat "$uh/.claude/skills/mine/SKILL.md")" = mine ]
 rm -rf "$uh/.claude/skills/mine" "$uh/.claude/skills/pickup"; o=$(up_inst --uninstall)
 up_case "skills uninstall: no empty skills folder is left"     [ ! -e "$uh/.claude/skills" ]
@@ -1872,7 +1875,7 @@ vcase "version: a kit without VERSION writes unknown and still installs" '[ "$rc
 # the skill files themselves
 for s in "$sk"/*/SKILL.md; do
   n=$(basename "$(dirname "$s")"); body=$(awk 'f >= 2 { print } /^---$/ { f++ }' "$s")
-  up_case "skill $n: front matter opens the file with name and description" [ "$(sed -n 1p "$s")" = "---" ] && [ "$(sed -n 2p "$s")" = "name: $n" ] && sed -n 3p "$s" | grep -q '^description: .\{40,\}'
+  upx "skill $n: front matter opens the file with name and description" '[ "$(sed -n 1p "$s")" = "---" ] && [ "$(sed -n 2p "$s")" = "name: $n" ] && sed -n 3p "$s" | grep -q '\''^description: .\{40,\}'\'''
   up_case "skill $n: description is under 1,536 characters"    [ "$(sed -n 3p "$s" | wc -c)" -lt 1536 ]
   up_case "skill $n: front matter closes before the text"      [ "$(sed -n 4p "$s")" = "---" ]
   up_case "skill $n: instructions stay under 320 words"        [ "$(printf '%s\n' "$body" | wc -w | tr -d ' ')" -lt 320 ]
@@ -1921,5 +1924,82 @@ upx "gate worktree: the recipe lives in run-kit, the handoff and gate.sh point t
 upx "run-kit: the gate worktree covers a first PR and the gh repo context" 'grep -q '\''The first PR of a repo'\'' "$root/docs/run-kit.md" && grep -q '\''needs the repo'\'' "$root/docs/run-kit.md"'
 upx "docs: ci-green keeps waiting while another check is pending, in run-kit, reference and troubleshooting" 'grep -q '\''does not run the grace clock while any other check'\'' "$root/docs/run-kit.md" && grep -q '\''keeps waiting while any other check on the head is still pending'\'' "$root/docs/reference.md" && grep -q '\''only gives up when no other check on the head is pending'\'' "$root/docs/troubleshooting.md"'
 up_case "docs: CC_STATUS_USAGE=limits shows nothing on Enterprise" grep -q 'Enterprise sends no `rate_limits`' "$root/docs/reference.md"
+
+# --- tests/lint-chains.sh: no case helper may be followed by && || or ; on its line. A chain after a helper counts only its first link.
+lf="$tmp/lint.sh"
+cat > "$lf" <<'F'
+h() { count=$((count + 1)); "$@"; }
+w() { h "$@"; }
+h "a" [ 1 = 1 ] && [ 2 = 2 ]
+h "b" [ 1 = 1 ]; count=$((count + 1))
+h "c" [ 1 = 1 ] \
+  && [ 2 = 2 ]
+h "d" [ 1 = 1 ] &&
+  [ 2 = 2 ]
+w "e" [ 1 = 1 ] || true
+  w "f" [ 1 = 1 ] && [ 2 = 2 ]
+h "g" '[ 1 = 1 ] && [ 2 = 2 ]'
+h "h" "$(echo a && echo b)" ; true
+h "ok1" "[ 1 = 1 ] && [ 2 = 2 ]"
+h "ok2" "$(echo a && echo b)"
+h "ok3" [ 1 = 1 ]
+for x in 1 2; do h "ok4 $x" [ 1 = 1 ]; done
+if h "ok5" [ 1 = 1 ]; then echo yes; fi
+echo a && h "ok6" [ 1 = 1 ]
+h "ok7" [ 1 = 1 ] # && comment
+F
+bash "$root/tests/lint-chains.sh" "$lf" > "$tmp/lint.out" 2>&1; rc=$?
+upx "lint-chains: flags a chain, a counter after a helper, a backslash continuation, a trailing && and ||, also behind a wrapper" '[ "$rc" = 1 ] && [ "$(cut -d: -f1 "$tmp/lint.out" | tr "\n" " ")" = "3 4 5 7 9 10 12 " ]'
+sed -i.bak '/^h "[a-h]" /,/^h "h" /d' "$lf" 2>/dev/null; rm -f "$lf.bak"
+bash "$root/tests/lint-chains.sh" "$lf" > "$tmp/lint.out" 2>&1; rc=$?
+upx "lint-chains: passes quoted chains, helpers in loops and conditions, chains before a helper, a comment" '[ "$rc" = 0 ] && [ ! -s "$tmp/lint.out" ]'
+bash "$root/tests/lint-chains.sh" > /dev/null 2>&1; rc=$?
+up_case "lint-chains: no file argument exits 2" [ "$rc" = 2 ]
+bash "$root/tests/lint-chains.sh" "$root/tests/run-tests.sh" > "$tmp/lint.out" 2>&1; rc=$?
+upx "lint-chains: no case helper in this suite is followed by && || or ;" '[ "$rc" = 0 ] && [ ! -s "$tmp/lint.out" ]'
+upx "upx: an empty or blank chain fails" '[ "$(failed=0; upx x "" | head -1)" = "FAIL  x" ] && [ "$(failed=0; upx x "   " | head -1)" = "FAIL  x" ] && [ "$(failed=0; upx x | head -1)" = "FAIL  x" ]'
+
+# --- install.sh with an empty or unset HOME: a clear message and exit 1, nothing written. The cwd is a scratch folder, so a stray /.claude or ./.claude shows.
+eh="$tmp/emptyhome"; rm -rf "$eh"; mkdir "$eh"
+o=$(cd "$eh" && env HOME= bash "$root/install.sh" 2>&1); rc=$?
+upx "install: an empty HOME exits 1 with a message and writes nothing" '[ "$rc" = 1 ] && up_has "$o" "HOME is empty or not set" && up_has "$o" "Nothing was changed" && [ -z "$(ls -A "$eh")" ] && [ ! -e /.claude ]'
+for a in --update --check --uninstall; do
+  o=$(cd "$eh" && env HOME= bash "$root/install.sh" $a 2>&1); rc=$?
+  upx "install: an empty HOME exits 1 with $a" '[ "$rc" = 1 ] && up_has "$o" "HOME is empty or not set" && [ -z "$(ls -A "$eh")" ]'
+done
+o=$(cd "$eh" && env -u HOME bash "$root/install.sh" 2>&1); rc=$?
+upx "install: an unset HOME exits 1 with the same message" '[ "$rc" = 1 ] && up_has "$o" "HOME is empty or not set" && [ -z "$(ls -A "$eh")" ]'
+o=$(cd "$eh" && env HOME= bash "$root/install.sh" --help 2>&1); rc=$?
+upx "install: --help still works with an empty HOME" '[ "$rc" = 0 ] && up_has "$o" "Usage: install.sh"'
+
+# --- tests/check-docs.sh on made-up docs: a copy of the script in a scratch tree, so only the fixture is read.
+cdx="$tmp/cdx"; rm -rf "$cdx"; mkdir -p "$cdx/tests" "$cdx/docs"; cp "$root/tests/check-docs.sh" "$cdx/tests/"
+cd_run() { (cd "$cdx" && bash tests/check-docs.sh > "$cdx/out" 2>&1; echo $? > "$cdx/rc"); }
+# The bold lead-in rule: what must be flagged (one line each, numbers are the lines of the bold line) and what must pass.
+{ printf '# T\n\n'
+  printf 'text\n**one** glued to text\n\n'
+  printf -- '- item\n**two** glued to a list item\n\n'
+  printf '1. item\n**three** glued to a numbered item\n\n'
+  printf '> quote\n**four** glued to a quote\n\n'
+  printf '| a | b |\n|---|---|\n| 1 | 2 |\n**five** glued to a table row\n\n'
+  printf 'text  \n**ok1** after a hard break\n\n'
+  printf 'text\\\n**ok2** after a backslash break\n\n'
+  printf '<p align="center">\n**ok3** after an HTML tag line\n\n'
+  printf '  <hr>\n**ok4** after an indented tag\n\n'
+  printf 'Before the tag <br>\n**ok5** after text that ends in a tag\n\n'
+  printf '## Heading\n**ok6** after a heading\n\n'
+  printf 'text\n\n**ok7** after a blank line\n\n'
+  printf 'text\n   \n**ok8** after a whitespace-only line\n\n'
+  printf -- '---\n**ok9** after a rule\n\n'
+  printf '%s\n' '```' 'code' '**ok10** inside a fence' '```' '**ok11** right after a fence'
+} > "$cdx/README.md"
+cd_run
+upx "check-docs fixture: a bold line under text, a list item, a numbered item, a quote or a table row is flagged, nothing else" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "bold lead-in glued" "$cdx/out")" = 5 ] && [ "$(grep "bold lead-in glued" "$cdx/out" | cut -d: -f2 | tr "\n" " ")" = "4 7 10 13 18 " ]'
+{ printf '# T\n\nclean text\n\n**bold** after a blank line\n'; } > "$cdx/README.md"
+cd_run
+upx "check-docs fixture: clean docs pass with exit 0" '[ "$(cat "$cdx/rc")" = 0 ] && grep -q "^docs ok: 1 markdown files checked" "$cdx/out"'
+{ printf '# T\n\nan %s dash\n\nan %s dash\n\nthis is crucial\n\n[gone](docs/nope.md) and [here](#t) and [bad](#nothing)\n\nsee `kit/missing.md`\n' "$(printf '\342\200\224')" "$(printf '\342\200\223')"; } > "$cdx/README.md"
+cd_run
+upx "check-docs fixture: dashes, a banned word, a broken link, a bad anchor and a missing path are reported with file and line" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "em or en dash" "$cdx/out")" = 2 ] && grep -q "^README.md:7: banned word: crucial" "$cdx/out" && grep -q "^README.md:9: broken link: docs/nope.md" "$cdx/out" && grep -q "^README.md:9: no heading for anchor: #nothing" "$cdx/out" && grep -q "^README.md:11: path does not exist: kit/missing.md" "$cdx/out" && ! grep -q "#t" "$cdx/out"'
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

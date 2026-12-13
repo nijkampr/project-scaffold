@@ -17,7 +17,6 @@
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-C="$HOME/.claude"
 TAB="$(printf '\t')"
 
 mode=install
@@ -32,6 +31,9 @@ for arg in "$@"; do
   esac
 done
 
+# An empty HOME would put everything in /.claude. An unset one is the same mistake, and set -u would stop with a bash message.
+[ -n "${HOME:-}" ] || { echo "error: HOME is empty or not set, so there is no ~/.claude to install into. Set HOME to your home folder and run this again. Nothing was changed." >&2; exit 1; }
+C="$HOME/.claude"
 NL="$(printf '\nx')"; NL="${NL%x}"
 case "$HOME" in *"$NL"*) echo "error: \$HOME contains a newline, which this script cannot handle. Nothing was changed." >&2; exit 1 ;; esac
 case "$here" in *"$NL"*) echo "error: the scaffold folder path contains a newline, which this script cannot handle. Nothing was changed." >&2; exit 1 ;; esac

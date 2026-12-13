@@ -3,7 +3,9 @@
 # Checks the documentation. Prints one line per problem as file:line: problem and exits 1, or exits 0.
 # Looks at README.md, docs/*.md, kit/personas, kit/agents, kit/skills, template, template-run and template-docs (*.md).
 #   - no em dash or en dash
-#   - no paragraph that starts with a bold lead-in right under the line above it (a blank line is missing, so Markdown joins them)
+#   - no line that starts with a bold lead-in right under a line of text, a list item, a quote or a table row (a blank line
+#     is missing, so Markdown joins them). Fine under it: a blank line, a heading, a rule, an HTML tag line, a hard break
+#     (two spaces or a backslash at the end of the line above)
 #   - none of the banned words (whole words, any case)
 #   - every relative link and image in README.md and docs/*.md exists, and its #anchor matches a heading
 #   - every .svg under docs/assets is well-formed XML (needs ruby, skipped with a notice without it)
@@ -38,7 +40,9 @@ for f in $(all_md); do
 done
 
 for f in $(user_md); do
-  strip "$f" | awk '/^\*\*/ && prev != "" && prev !~ /^(\||- |[0-9]+\. |>|#|<)/ { print NR } { prev = $0 }' | while read -r n; do say "$f" "$n" "bold lead-in glued to the line above, add a blank line"; done
+  strip "$f" | awk '
+    /^\*\*/ && prev !~ /^[ \t]*$/ && prev !~ /^#/ && prev !~ /^[ \t]*</ && prev !~ /<\/?[A-Za-z][^<>]*>[ \t]*$/ && prev !~ /^[ \t]*(---+|\*\*\*+|___+)[ \t]*$/ && prev !~ /(  +|\\)$/ { print NR }
+    { prev = $0 }' | while read -r n; do say "$f" "$n" "bold lead-in glued to the line above, add a blank line"; done
 done
 
 for f in $(user_md); do
