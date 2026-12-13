@@ -258,7 +258,7 @@ gcis() { # <description> <conf text, - = no file> <script> <gh answer> <exit> <t
   local conf=$2 o rc
   rm -rf "$gcd/gate.conf"; [ "$conf" = - ] || printf '%b' "$conf" > "$gcd/gate.conf"
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$4" > "$FAKE/1"
-  o=$(bash "$gcd/$3" 1 2>&1); rc=$?; count=$((count + 1))
+  o=$(bash "$gcd/$3" ${GCIS_PRE:-} 1 2>&1); rc=$?; count=$((count + 1))
   if [ "$rc" = "$5" ] && [[ "$o" == *"$6"* ]] && { [ -z "${7:-}" ] || [[ "$o" != *"$7"* ]]; }; then echo "ok    $1"
   else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $5), output: $o (want '$6', not '${7:-}')"; fi
 }
@@ -297,21 +297,28 @@ gcis "gate.conf: the shipped file changes nothing" "$(cat "$S/gate.conf")" gate.
 gcis "ci-green: CI_CHECK from the file"                  'CI_CHECK=a\n' ci-green.sh "$both" 0 'GREEN'
 gcis "ci-green: ignores CI_APPROVAL_LABEL from the file, it only waits for CI" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 'GREEN' NOT_APPROVED
 CI_APPROVAL_LABEL= gcis "ci-green: ignores a set but empty CI_APPROVAL_LABEL" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 'GREEN'
-# GATE_NO_APPROVAL is ci-green's own switch. A stray export must not skip the label without a sound.
-GATE_NO_APPROVAL=1 gcis "gate: a stray GATE_NO_APPROVAL=1 still skips the label, but says so on stderr" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 0 'approval label "approved" skipped because GATE_NO_APPROVAL=1 is set'
-GATE_NO_APPROVAL=1 gcis "gate: a stray GATE_NO_APPROVAL=1 puts approval:skipped in the verdict line" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 0 '"approval":"skipped"' NOT_APPROVED
-GATE_NO_APPROVAL=1 gcis "gate: GATE_NO_APPROVAL=1 with no label set says nothing" - gate.sh "$(pr "[$good]")" 0 '"verdict":"GREEN"' skipped
-GATE_NO_APPROVAL=1 gcis "gate: GATE_NO_APPROVAL=1 on a red PR does not claim a skipped label" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$bad]")" 1 '"verdict":"RED"' skipped
-GATE_NO_APPROVAL=0 gcis "gate: GATE_NO_APPROVAL=0 does not skip the label" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"verdict":"NOT_APPROVED"' skipped
-GATE_NO_APPROVAL=true gcis "gate: only the value 1 skips the label" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"verdict":"NOT_APPROVED"' skipped
-gcis "gate: without the variable the label is checked, no skipped word" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"approval":{"label":"approved"' skipped
+# --ci-only is ci-green's switch: the gate answers "is CI green" and skips the label, but says so. Nothing in the environment does that.
+GCIS_PRE=--ci-only gcis "gate --ci-only: skips the label and says so on stderr" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 0 "approval label \"approved\" skipped because of --ci-only"
+GCIS_PRE=--ci-only gcis "gate --ci-only: puts approval:skipped in the verdict line, not NOT_APPROVED" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 0 '"approval":"skipped"' NOT_APPROVED
+GCIS_PRE=--ci-only gcis "gate --ci-only: with no label set says nothing" - gate.sh "$(pr "[$good]")" 0 '"verdict":"GREEN"' skipped
+GCIS_PRE=--ci-only gcis "gate --ci-only: a red PR is red and claims no skipped label" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$bad]")" 1 '"verdict":"RED"' skipped
+GCIS_PRE=--ci-only CI_APPROVAL_LABEL=approved gcis "gate --ci-only: skips a label from the environment too" - gate.sh "$(pr "[$good]")" 0 '"approval":"skipped"'
 gcis "ci-green: tells in its result that the label was skipped" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 '"approval":"skipped"'
-count=$((count + 1)); if ! grep -qE '^[^#]*export[^#]*GATE_NO_APPROVAL' "$S/ci-green.sh" && grep -q 'GATE_NO_APPROVAL=1 bash "\$gate"' "$S/ci-green.sh"; then echo "ok    ci-green: passes GATE_NO_APPROVAL on the gate call only, never exports it"; else failed=$((failed + 1)); echo "FAIL  ci-green: GATE_NO_APPROVAL is exported or not set on the gate call"; fi
-# ci-green runs the gate with the variable and sets nothing in its own environment: a stub gate reports what it sees.
+gcis "gate: without --ci-only the label is checked" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"approval":{"label":"approved"' skipped
+# A stray GATE_NO_APPROVAL has no effect: same exit code and same output with and without it.
+rm -rf "$gcd/gate.conf"; printf 'CI_APPROVAL_LABEL=approved\n' > "$gcd/gate.conf"; FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
+o1=$(bash "$gcd/gate.sh" 1 2>&1); rc1=$?; o2=$(GATE_NO_APPROVAL=1 bash "$gcd/gate.sh" 1 2>&1); rc2=$?; rm -f "$gcd/gate.conf"; count=$((count + 1))
+if [ "$rc1" = 1 ] && [ "$rc1" = "$rc2" ] && [ "$o1" = "$o2" ] && [[ "$o1" == *NOT_APPROVED* ]]; then echo "ok    gate: a stray GATE_NO_APPROVAL=1 changes neither the exit code nor the output"; else failed=$((failed + 1)); echo "FAIL  gate: GATE_NO_APPROVAL had an effect: $rc1 $o1 / $rc2 $o2"; fi
+o=$(bash "$S/gate.sh" --ci-only 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"usage: .claude/gate.sh [--ci-only] <pr-number>"* ]]; then echo "ok    gate: --ci-only alone prints the usage with the flag"; else failed=$((failed + 1)); echo "FAIL  gate: --ci-only alone: $rc $o"; fi
+o=$(bash "$S/gate.sh" --ci-only 1 abc 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"at least 7 characters"* ]]; then echo "ok    gate: --ci-only keeps the expected sha check"; else failed=$((failed + 1)); echo "FAIL  gate: --ci-only with a short sha: $rc $o"; fi
+count=$((count + 1)); if ! grep -q 'GATE_NO_APPROVAL' "$S/ci-green.sh" && grep -q 'bash "\$gate" --ci-only "\$pr"' "$S/ci-green.sh"; then echo "ok    ci-green: calls the gate with --ci-only"; else failed=$((failed + 1)); echo "FAIL  ci-green: does not call the gate with --ci-only"; fi
+# ci-green hands --ci-only to the gate: a stub gate reports its first argument.
 sgd="$tmp/stubgate"; rm -rf "$sgd"; mkdir -p "$sgd"; cp "$S/ci-green.sh" "$sgd/"
-printf '%s\n' '#!/usr/bin/env bash' 'echo "{\"verdict\":\"GREEN\",\"head\":\"a\",\"flag\":\"${GATE_NO_APPROVAL:-unset}\"}"; exit 0' > "$sgd/gate.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "{\"verdict\":\"GREEN\",\"head\":\"a\",\"first\":\"$1\"}"; exit 0' > "$sgd/gate.sh"
 o=$(bash "$sgd/ci-green.sh" 1 2>&1); count=$((count + 1))
-if [[ "$o" == *'"flag":"1"'* ]]; then echo "ok    ci-green: the gate call sees GATE_NO_APPROVAL=1"; else failed=$((failed + 1)); echo "FAIL  ci-green: the gate call did not see the variable: $o"; fi
+if [[ "$o" == *'"first":"--ci-only"'* ]]; then echo "ok    ci-green: the gate gets --ci-only as its first argument"; else failed=$((failed + 1)); echo "FAIL  ci-green: first gate argument: $o"; fi
 gcis "ci-green: a bad gate.conf stops with exit 2"        'FOO=1\n' ci-green.sh "$both" 2 "line 1"
 # The file is read from the folder the script is in, not from the folder you stand in.
 rm -rf "$gcd/gate.conf"; printf 'CI_CHECK=a\n' > "$tmp/gate.conf"
@@ -1727,7 +1734,7 @@ for s in "$sk"/*/SKILL.md; do
   up_case "skill $n: says how it relates to the run handoff file" grep -q 'briefing' "$s"
 done
 up_case "skill handoff: quotes the test question and names Emmz" grep -qF 'could a fresh session, with none of this conversation, pick this up correctly from the repo alone?' "$sk/handoff/SKILL.md" && grep -q 'Emmz' "$sk/handoff/SKILL.md"
-up_case "skill handoff: fills in the Review starts line of an unfilled run handoff file" grep -q 'Review starts' "$sk/handoff/SKILL.md" && grep -q 'how long CI usually takes' "$sk/handoff/SKILL.md" && grep -q 'in parallel' "$sk/handoff/SKILL.md" && grep -q 'after CI is green' "$sk/handoff/SKILL.md"
+up_case "skill handoff: fills in the Review starts line of an unfilled run handoff file" grep -q 'Review starts' "$sk/handoff/SKILL.md" && grep -q 'how long CI usually takes' "$sk/handoff/SKILL.md" && grep -q "angle-bracket placeholder" "$sk/handoff/SKILL.md" && grep -q 'Usual CI time' "$sk/handoff/SKILL.md" && grep -q 'in parallel' "$sk/handoff/SKILL.md" && grep -q 'after CI is green' "$sk/handoff/SKILL.md"
 up_case "skill handoff: does not commit by itself"            grep -q 'Do not commit, stash, revert or push' "$sk/handoff/SKILL.md"
 up_case "skill pickup: waits for the user before building"     grep -q 'Do not build' "$sk/pickup/SKILL.md"
 for n in pickup handoff; do

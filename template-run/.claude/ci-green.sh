@@ -15,7 +15,8 @@
 # answer decides which head counts, and GitHub can still show the previous head for a moment, so the result can be
 # GREEN for the commit before. With it, a PR that still shows another head is waited for, not failed. Once the PR
 # has shown the expected head, a later change of head is final again (HEAD_MOVED).
-# Exit 0 means CI is green on that head. It does not mean the PR is approved: the merge goes through gate.sh.
+# Exit 0 means CI is green on that head. It does not mean the PR is approved: it calls gate.sh --ci-only, which answers
+# "is CI green", never "may this merge". The merge goes through gate.sh without that flag.
 # gate.sh decides what green means; see CI_CHECK there. (No gh --watch: it can hang in non-interactive shells.)
 # Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh keeps failing)
 # Exit codes: 0 green, 1 red, closed or head moved, 2 usage, tool or gh error or a check that does not exist, 3 still not finished after the limit.
@@ -31,15 +32,15 @@ case "$expect" in *[!0-9a-fA-F]*) echo "error: the expected head sha has to be 7
 if [ "${CI_CHECK+set}" = set ] && [ -z "$CI_CHECK" ]; then echo "error: CI_CHECK is set but empty: give the check name, or unset it" >&2; exit 2; fi
 gate="$(cd "$(dirname "$0")" && pwd)/gate.sh"
 # Sonar is gate.sh's extra line for people, not for this loop. The approval label is not for waiting on CI either.
-# GATE_NO_APPROVAL goes on the gate call only (below), never into the environment of this shell.
-unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL GATE_NO_APPROVAL
+# The gate gets --ci-only (below): it answers "is CI green", never "may this merge".
+unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL
 grace=${CI_GREEN_GRACE:-300}; case "$grace" in ''|*[!0-9]*) grace=300 ;; esac
 moved_at=""; nf_at=""
 head=""; out=""; tries=0; fails=0; seen=0
 while [ "$tries" -lt "${CI_GREEN_MAX_TRIES:-240}" ]; do
   tries=$((tries + 1))
   want=${head:-$expect}
-  new=$(GATE_NO_APPROVAL=1 bash "$gate" "$pr" ${want:+"$want"}); rc=$?
+  new=$(bash "$gate" --ci-only "$pr" ${want:+"$want"}); rc=$?
   case "$rc" in
     0|1) # The PR still shows another head than the one expected, and has not shown the expected one yet: wait.
        if [ "$rc" = 1 ] && [ -n "$expect" ] && [ "$seen" = 0 ] && [ "$(jq -r .verdict <<<"$new")" = HEAD_MOVED ]; then
