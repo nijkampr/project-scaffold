@@ -40,6 +40,18 @@ The session warning shows this when you return after 60 minutes, which fits a su
 
 On a subscription, a helper agent's own cache lives 5 minutes, so a helper that runs long and then pauses pays full price for its context again. This is one more reason to give helpers a self-contained task and let them finish.
 
+## A second opinion: a fresh agent, not the advisor
+
+Claude Code has an experimental advisor: a stronger model the session can consult (`/advisor`, or `advisorModel` in the settings). It is off unless you turn it on, and the kit leaves it off. **Here's the catch:** every consult sends the full conversation to the advisor model, every tool call and result included, and that read is never cached. Three hundred thousand tokens into a session, each consult costs three hundred thousand input tokens at the top model's price.
+
+A fresh `expert-reviewer` gets a short brief and reads only the files it needs. You get the same stronger model on the question that matters, for a fraction of the input. So for a second opinion late in a session, ask for the agent:
+
+```text
+Start an expert-reviewer on the retry logic in src/payments/. Tell me the estimated cost first.
+```
+
+The advisor fits a short session, where the transcript is still small.
+
 ## Seeing what you spend
 
 The [status line](reference.md#the-status-line) shows usage in the form that fits how you pay: limits on Pro and Max, dollars for this session on an API key. A spend limit only appears behind a Claude apps gateway. Read exact spend with `/cost` or on your usage page. For a long run, write a budget with a cap and two thresholds in the handoff, see [run kit](run-kit.md#budget).

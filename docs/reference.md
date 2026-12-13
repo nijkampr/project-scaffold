@@ -23,14 +23,33 @@ Claude picks an agent by its description, or you name it ("use scout to ..."). O
 | `analyst` | Sonnet, low | Yes | Reading that needs judgment: triage, comparing two configs, drafting a mechanical change. |
 | `implementer` | Sonnet, medium | Yes | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Does not merge and does not post on the ticket. |
 | `reviewer` | Sonnet, medium | No | Reviews a finished change as one or more personas. Always started fresh, so it has no bias from the build. |
-| `expert-reviewer` | Opus, high | No | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. Stops if it finds itself on a different model than its file asks for. If you have access to a stronger model, change its `model:` line. |
+| `expert-reviewer` | Fable, high. Opus where Fable is missing | No | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. The first line of its report names the model it ran on, and it refuses to review on Sonnet or Haiku. See [When the strongest model is not on your account](#when-the-strongest-model-is-not-on-your-account). |
 | `finding-verifier` | Sonnet, high | One verdict file | When someone (or something) produced a list of suspected bugs, it tries to disprove each one independently before you act on it. |
 
 "Can write files" means the agent has Edit, Write or NotebookEdit in its tool list. Every agent has Bash, see the next section.
 
 You edit an agent by editing its file in `~/.claude/agents/`. An open session picks the change up within seconds. If an agent still behaves like its old version, start a new session.
 
-`CLAUDE_CODE_SUBAGENT_MODEL=haiku` in the settings only applies to agents that do not name a model. All six here name one, so it matters for the agents Claude Code brings itself and for spawns without a model.
+`CLAUDE_CODE_SUBAGENT_MODEL=haiku` in the settings only applies to agents that do not name a model. All six here name one, so it matters for the agents Claude Code brings itself and for spawns without a model. It is a safety net, not a requirement. Remove it and those spawns run on the model of the main session. That works and costs more, which matters most when you pay per token.
+
+### When the strongest model is not on your account
+
+`expert-reviewer` asks for Fable. An organisation can block a model, and a plan can leave it out. **Here's the catch:** Claude Code does not stop when that happens. It runs the agent on another model without an error, in this order:
+
+1. The newest permitted model of the same family.
+2. `CLAUDE_CODE_SUBAGENT_MODEL`, which the kit's settings set to Haiku.
+3. The model of the main session.
+
+An interactive session shows a warning with both model names, which is easy to miss in a long build. A deep review from Haiku looks like the real thing and is worth little, so the agent checks the model itself:
+
+- **On Haiku or Sonnet** it stops with one line, and Claude starts it again on Opus, at effort `xhigh` (a spawn takes an effort from Claude Code v2.1.292).
+- **On anything stronger** it reviews, and the first line of its report names the model. You always know whether a review came from Fable or from the Opus fallback.
+
+With the kit's settings a blocked Fable lands on Haiku first, so every review costs one wasted start of a few hundred tokens. Without `CLAUDE_CODE_SUBAGENT_MODEL` it lands on the model of your main session, and on Opus the review runs at once.
+
+**No Fable for good?** Set `model: opus` and `effort: xhigh` in `~/.claude/agents/expert-reviewer.md`. The comments at the top of that file explain the same thing, and they cost nothing: Claude Code does not send the front matter to the model.
+
+The `fallbackModel` setting is a different thing. It covers a model that is overloaded or down, for the whole session, and from v2.1.247 for subagents too. The kit does not set it.
 
 ## Tool limits, and why
 
@@ -144,7 +163,7 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 |---|---|
 | `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` = `1000000` | Tells Claude Code to treat the window as 1M tokens when it decides when to summarise. |
 | `env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` = `30` | Summarise at 30% of that window, about 300k tokens. Models with a 1M window default to about 400k. The kit sets 30% on purpose, see [cost and context](cost-and-context.md#when-long-sessions-get-summarised). |
-| `env.CLAUDE_CODE_SUBAGENT_MODEL` = `haiku` | The model for subagent spawns that do not name one. All kit agents name one. |
+| `env.CLAUDE_CODE_SUBAGENT_MODEL` = `haiku` | The model for subagent spawns that do not name one. All kit agents name one. Optional: without it those spawns run on the model of the main session. |
 | `env.ENABLE_TOOL_SEARCH` = `true` | Turns on tool search, so tool definitions from MCP servers load on demand instead of all up front. |
 | `hooks.UserPromptSubmit` | Runs `session-bloat-warn.sh` when you submit a prompt. Timeout 10 seconds. |
 | `hooks.PreToolUse`, matcher `*` | Runs `delegation-nudge.sh` before every tool call. Timeout 5 seconds. `*` is the documented form of "match everything". |

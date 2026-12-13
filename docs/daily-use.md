@@ -49,7 +49,7 @@ When the change is finished, ask for one review:
 - Pick the one to three personas the change actually touches. A plain library or command-line tool rarely needs the product reviewers.
 - One review on the finished change is enough. Reviewing after every step costs a full extra pass and finds little the final review does not.
 - The reviewer is read-only and starts fresh every time, so it carries no bias from the build. If it finds something that blocks, fix it and start a **new** reviewer. One that already said "fix needed" looks for its own earlier points and misses the rest.
-- For a change where a mistake is expensive (money, security, deleting data, a migration you cannot undo), ask for `expert-reviewer`. It runs on the strongest model and costs more, so Claude tells you the estimate first.
+- For a change where a mistake is expensive (money, security, deleting data, a migration you cannot undo), ask for `expert-reviewer`. It runs on the strongest model your account has (Fable, or Opus without it) and costs more, so Claude tells you the estimate first.
 
 The personas, what each looks at and how to pick them are in [kit/personas/README.md](../kit/personas/README.md). They are not repeated here.
 
