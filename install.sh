@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Usage: install.sh [--update | --check | --uninstall]
-# Once per machine. Installs the subagents, skills, hooks and statusline into ~/.claude.
-# No option: never overwrites. Existing files are listed as skipped, and the closing text says how many of them differ from the kit.
-#   An existing settings.json is never touched. The kit's settings are saved as ~/.claude/settings.scaffold.json with a merge prompt.
+# Usage: install.sh [--update | --check | --uninstall | --help]
+# Run it once per machine. It installs the subagents, skills, hooks and status line into ~/.claude.
+# No option: adds what is missing and never overwrites. A file that already exists is listed as skipped, and the closing
+#   text says how many of those differ from the kit. An existing settings.json is never touched: the kit's settings are
+#   saved as ~/.claude/settings.scaffold.json, with a prompt for merging them. A folder or a symlink in the place of
+#   settings.scaffold.json is left alone, as with --update.
 # --check: changes nothing. Prints same, missing, differs or not a regular file for each kit file. Exit 0 when all are the same, 1 when not.
-# --update: a file that differs is moved to ~/.claude/backups/scaffold-<date>-<time>/ (same path below it) and replaced by the kit copy.
-#   Missing files are added. An existing settings.json is never touched. Files that are symlinks, and files in a folder that is a symlink, are skipped.
-# --uninstall: removes only files this kit installed that are still identical to the kit copy.
+# --update: moves a file that differs to ~/.claude/backups/scaffold-<date>-<time>/ (same path below it) and puts the kit copy
+#   in its place. The backup folder is named on screen before the first move. Missing files are added. An existing
+#   settings.json is never touched. Files that are symlinks, and files in a folder that is a symlink, are skipped.
+# --uninstall: removes only the files this kit installed that are still identical to the kit copy.
 #   Files you changed are kept and listed. Nothing else in ~/.claude is touched.
 # ~/.claude/scaffold-version records the kit version (VERSION, plus the short git SHA of a checkout). Install writes it when it is missing,
 #   --update rewrites it, --check prints it next to the kit's, --uninstall removes it.
@@ -14,13 +17,12 @@
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-C="$HOME/.claude"
 TAB="$(printf '\t')"
 
 mode=install
 for arg in "$@"; do
   case "$arg" in
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     --uninstall|--update|--check)
       m="${arg#--}"
       if [ "$mode" != install ]; then echo "error: use only one of --update, --check, --uninstall (try --help)" >&2; exit 2; fi
@@ -29,6 +31,9 @@ for arg in "$@"; do
   esac
 done
 
+# An empty HOME would put everything in /.claude. An unset one is the same mistake, and set -u would stop with a bash message.
+[ -n "${HOME:-}" ] || { echo "error: HOME is empty or not set, so there is no ~/.claude to install into. Set HOME to your home folder and run this again. Nothing was changed." >&2; exit 1; }
+C="$HOME/.claude"
 NL="$(printf '\nx')"; NL="${NL%x}"
 case "$HOME" in *"$NL"*) echo "error: \$HOME contains a newline, which this script cannot handle. Nothing was changed." >&2; exit 1 ;; esac
 case "$here" in *"$NL"*) echo "error: the scaffold folder path contains a newline, which this script cannot handle. Nothing was changed." >&2; exit 1 ;; esac
@@ -200,6 +205,8 @@ backup_dir() {
   bk="$base"
   while [ -e "$bk" ] || [ -L "$bk" ]; do n=$((n + 1)); bk="$base-$n"; done
   mkdir -p "$bk" || { bk=""; return 1; }
+  # Said before the first move: a run that is killed half way still shows where the old copies went.
+  echo "Old copies of changed files go to $(rel "$bk")/ in this run."
 }
 refresh() { # <src> <dest>: back up a regular file that differs, then install the kit copy
   local old="$2" saved
@@ -289,10 +296,15 @@ for f in "$here"/kit/skills/*/SKILL.md; do put "$f" "$C/skills/$(basename "$(dir
 for f in "$here"/kit/hooks/*.sh; do put "$f" "$C/hooks/$(basename "$f")"; done
 put "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
 put "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
-merge=0; fresh=0
-if [ -e "$C/settings.json" ]; then
-  # Rewriting the scaffold copy is fine: it is always a straight copy of the kit file.
-  cp "$here/kit/settings.example.json" "$C/settings.scaffold.json"
+merge=0; fresh=0; scafskip=0
+if [ -e "$C/settings.json" ] || [ -L "$C/settings.json" ]; then
+  # Rewriting the scaffold copy is fine: it is always a straight copy of the kit file. A folder or a symlink in its
+  # place is left alone, as --update does.
+  if [ -L "$C/settings.scaffold.json" ] || { [ -e "$C/settings.scaffold.json" ] && [ ! -f "$C/settings.scaffold.json" ]; }; then
+    echo "skip (not a regular file): .claude/settings.scaffold.json"; scafskip=1
+  else
+    cp "$here/kit/settings.example.json" "$C/settings.scaffold.json"
+  fi
   merge=1
 else
   put "$here/kit/settings.example.json" "$C/settings.json"
@@ -305,7 +317,10 @@ if [ "$differing" -gt 0 ]; then
   echo "$differing of the skipped file(s) differ from the kit copy. See which: bash $here/install.sh --check"
   echo "Replace them with the kit copy (your old copy is saved first): bash $here/install.sh --update"
 fi
-if [ "$merge" = 1 ]; then
+if [ "$merge" = 1 ] && [ "$scafskip" = 1 ]; then
+  echo "~/.claude/settings.json exists, but a folder or a symlink sits where ~/.claude/settings.scaffold.json goes, so the kit settings were not saved."
+  echo "Move it away and run this script again."
+elif [ "$merge" = 1 ]; then
   echo "~/.claude/settings.json exists: kit settings saved as ~/.claude/settings.scaffold.json."
   echo "Merge with Claude: 'Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.'"
 fi

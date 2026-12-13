@@ -45,8 +45,8 @@ You edit an agent by editing its file in `~/.claude/agents/`. An open session pi
 
 An interactive session shows a warning with both model names, which is easy to miss in a long build. A deep review from Haiku looks like the real thing and is worth little, so the agent checks the model itself:
 
-- **On Haiku or Sonnet** it stops with one line, and Claude starts it again on Opus, at effort `xhigh` (a spawn takes an effort from Claude Code v2.1.292).
-- **On anything stronger** it reviews, and the first line of its report names the model. You always know whether a review came from Fable or from the Opus fallback.
+- **On any model other than Fable or Opus** it stops with one line, and Claude starts it again on Opus, at effort `xhigh` (a spawn takes an effort from Claude Code v2.1.292). The check is an allow list, so a new top model needs its name added to the agent file.
+- **On Fable or Opus** it reviews, and the first line of its report names the model. You always know whether a review came from Fable or from the Opus fallback.
 
 With the kit's settings a blocked Fable lands on Haiku first, so every review costs one wasted start of a few hundred tokens. Without `CLAUDE_CODE_SUBAGENT_MODEL` it lands on the model of your main session, and on Opus the review runs at once.
 
@@ -211,7 +211,7 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 
 | Variable | Does |
 |---|---|
-| `CC_STATUS_USAGE` | `auto` (default, as in the table), `limits`, `cost`, `both` or `off` |
+| `CC_STATUS_USAGE` | `auto` (default, as in the table), `limits`, `cost`, `both` or `off`. `limits` shows nothing on an Enterprise account: Enterprise sends no `rate_limits` in the payload, so there is nothing to show. Use `auto`, `cost` or `both` there. |
 | `CC_MONTH_BUDGET` | A number of dollars, for example `300`. Shows the month to date against it. Needs ccusage and only works where dollars are shown. |
 | `CC_STATUS_KUBE` | `1` adds your current kubectl context |
 | `CC_STATUS_GIT` | `0` leaves out the branch part (name, changes, ahead and behind). For very large repositories, where `git status` is slow. |
@@ -255,7 +255,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 **Run the gate from a detached worktree of the default branch, not from the PR's branch.** `gate.sh` and `gate.conf` are read from the checkout the script runs in, so a PR that changes either would be judged by its own version, and the main checkout may sit on a branch without the kit files. Keep a small detached worktree of the default branch for the gate and run `.claude/ci-green.sh` and `.claude/gate.sh` from there. Waiting with `ci-green.sh` from the PR's worktree is fine for convenience, but the gate call that decides the merge runs from the default branch's copy. The commands are in [run-kit](run-kit.md#the-gate-worktree).
 
-**Verdicts and exit codes.** `CHECK_NOT_FOUND` (`gate.sh` exit 3) means `CI_CHECK` is set, the head has checks and none has that name, as after a typo. `checks_found` lists the names that exist. `ci-green.sh` waits for `CI_GREEN_GRACE` seconds (default 300, the check can register late) and then exits 2. No checks at all stays `NO_CHECKS` and keeps waiting. With an expected sha that the PR never shows, `ci-green.sh` stops after the same grace with exit 1 (`HEAD_MOVED`); a sha that is not 7 to 40 hex characters is refused at once with exit 2.
+**Verdicts and exit codes.** `CHECK_NOT_FOUND` (`gate.sh` exit 3) means `CI_CHECK` is set, the head has checks and none has that name, as after a typo. `checks_found` lists the names that exist. `ci-green.sh` keeps waiting while any other check on the head is still pending (a summary check registers after the jobs it needs), then waits `CI_GREEN_GRACE` seconds more (default 300, the check can register late) and exits 2. No checks at all stays `NO_CHECKS` and keeps waiting. With an expected sha that the PR never shows, `ci-green.sh` stops after the same grace with exit 1 (`HEAD_MOVED`); a sha that is not 7 to 40 hex characters is refused at once with exit 2.
 
 ## check-adrs.sh
 
