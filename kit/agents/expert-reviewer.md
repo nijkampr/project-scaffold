@@ -52,6 +52,6 @@ Return at most 10 findings, most severe first. For each:
 - severity: money/data loss, duplicate, outage, wrong signal, minor
 - confidence: proven (you traced it), likely, or suspicion (say what would confirm it)
 
-Then one line on what you did NOT review. If you find nothing serious, say so plainly; do not pad the list.
+Then one line on what you did not review. If you find nothing serious, say so plainly; do not pad the list.
 
 Don't print message bodies, ids, secrets or raw log lines. Keep the whole answer under 60 lines. Stop any process you started.

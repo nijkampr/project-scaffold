@@ -15,7 +15,7 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 | | |
 |---|---|
 | **Six helper agents** | `scout` reads, `analyst` judges, `implementer` builds and `reviewer` reviews. `expert-reviewer` and `finding-verifier` are for the places where a mistake is expensive. Each has its own model and a limited list of tools. |
-| **Two warnings** | One when the conversation gets large or you come back to it after a long break. One after a streak of heavy reading in the main session. |
+| **Two warnings** | One when the conversation gets large or you come back to it after a long break. One after a streak of heavy reading in the main session, or when a helper would run on an expensive model. |
 | **A status line** | Model, branch, pull request, context size and your usage, counted the way your plan counts it. |
 | **Twelve personas** | Written reviewer and planner roles (QA, security, on-call, architect and more) for the one review at the end. |
 | **Per-project files** | A short `CLAUDE.md` template and a progress log. For long builds also a handoff, builder rules and two CI scripts with tests behind them. |
@@ -55,7 +55,7 @@ Open Claude Code in the repo and say:
 
 **4. Check it**
 
-`ls ~/.claude/agents` lists the six agents, and the status line shows up under the prompt.
+`ls ~/.claude/agents` lists the six agents, and the status line shows up under the prompt after Claude's first answer. If you already had a `settings.json`, it shows up once you have merged the kit's settings.
 
 [Install](docs/install.md) has the details: what the installer skips, how the settings merge works, and what happens in a repo that already has a `CLAUDE.md`.
 

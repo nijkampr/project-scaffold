@@ -14,7 +14,7 @@ Back to the [README](../README.md).
 | The reminder to delegate never shows | It fires once, after six heavy reads in a row in the main session, and it needs jq. Lower `CC_DELEGATE_AT` to see it sooner. |
 | Status line shows no usage | It appears after Claude's first answer. Limits are only there on Pro, Max or a Claude apps gateway with a spend limit. |
 | Status line shows no spend limit or no cache fields | Both need a recent Claude Code: the cache fields and the spend percentage need v2.1.251, the dollar amounts v2.1.284. |
-| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today and the month. |
+| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. |
 | `expert-reviewer` stops with "ABORTED: running on ..." | Your account does not have Fable, and the replacement Claude Code picked was Haiku or Sonnet. Claude starts it again on Opus. To skip that detour every time, set `model: opus` and `effort: xhigh` in `~/.claude/agents/expert-reviewer.md`. [More](reference.md#when-the-strongest-model-is-not-on-your-account). |
 | `new-project.sh` says "missing required tools" | Install the listed tools. Nothing was changed. |
 | `new-project.sh` says the folder is not a git repo | It continues anyway. Run `git init` there, since worktrees and PRs need it. |
