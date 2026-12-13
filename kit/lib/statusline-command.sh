@@ -84,7 +84,9 @@ l1="${B}${MAG}${model}${R}"
 [ "$fast" = "true" ] && l1+=" ${YEL}fast${R}"
 [ -n "$agent" ] && l1+="${SEP}${CYN}${agent}${R}"
 d=${dir:-$PWD}
-l1+="${SEP}${B}${d##*/}${R}"
+# Last path component, also when the path ends in a slash. The root has none, so it shows as /.
+name=${d%"${d##*[!/]}"}; name=${name##*/}; [ -n "$name" ] || name=/
+l1+="${SEP}${B}${name}${R}"
 
 # Git: one process. Porcelain v2 with --branch prints the branch, the upstream distance and, after the headers,
 # one line per changed or untracked file. awk stops at the first of those, so a big dirty tree costs no output.
@@ -166,10 +168,12 @@ if [ "$show_cost" = 1 ]; then
   fi
   [ -n "$burn" ] && [ "$burn" != "-" ] && add2 "$(usd "$burn")/h"
   [ -n "$top" ] && [ "$top" != "-" ] && add2 "$(heat "$top")${top}%${R} ${DIM}on top models${R}"
-  case "${CC_MONTH_BUDGET:-}" in ''|0|*[!0-9]*) ;; *)
+  # The budget counts only as a positive whole number: 0, 00 and text are the same as not set. Leading zeros go.
+  budget=${CC_MONTH_BUDGET:-}; budget=${budget#"${budget%%[!0]*}"}
+  case "$budget" in ''|*[!0-9]*) ;; *)
     if [ -n "$month" ] && [ "$month" != "-" ]; then
-      p=$(awk -v m="$month" -v b="$CC_MONTH_BUDGET" 'BEGIN { printf "%d", m * 100 / b }')
-      add2 "month $(heat "$p")$(usd "$month")${R}${DIM} of \$${CC_MONTH_BUDGET}${R}"
+      p=$(awk -v m="$month" -v b="$budget" 'BEGIN { printf "%d", m * 100 / b }')
+      add2 "month $(heat "$p")$(usd "$month")${R}${DIM} of \$${budget}${R}"
     fi ;;
   esac
 fi

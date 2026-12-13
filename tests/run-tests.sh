@@ -99,12 +99,20 @@ shows "gateway: spend limit"             "$gateway" 'monthly ▰▰▰▰▰▱�
 shows "pay per use: session dollars"     "{$base}" 'session $12.35' "today"
 shows "before the first answer"          '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_cost_usd":0}}' "M" '$'
 shows "empty input"                      "" "Claude" "error"
+shows_re() { # <description> <json> <regex that must match, "" = none> <regex that must not match, "" = none>
+  local o; o=$(line "$2"); count=$((count + 1))
+  if { [ -z "$3" ] || [[ "$o" =~ $3 ]]; } && { [ -z "$4" ] || ! [[ "$o" =~ $4 ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: want /$3/, not /$4/, got: $o"; fi
+}
 CC_STATUS_USAGE=both shows "both: dollars too"  "$sub" 'session $12.35' ""
 CC_STATUS_USAGE=off  shows "off: no limits"     "$sub" "ctx" "week"
 echo 'echo "0 8.5 2 3.25 60 82 +40 120.5"' > "$tmp/home/.claude/lib/statusline-cost.sh"
 shows "pay per use with ccusage: today"  "{$base}" 'today $8.50 +40% vs week' "month"
 CC_MONTH_BUDGET=300 shows "month against a budget"   "{$base}" 'month $120.50 of $300' ""
 CC_MONTH_BUDGET=abc shows "budget that is no number" "{$base}" 'today $8.50' "month"
+CC_MONTH_BUDGET=00 shows_re "budget written as 00 counts as unset" "{$base}" 'today \$8\.50' 'month|division|rror'
+CC_MONTH_BUDGET=0 shows_re "budget 0 counts as unset" "{$base}" 'today \$8\.50' 'month|division|rror'
+CC_MONTH_BUDGET=0300 shows "budget with a leading zero is read as decimal" "{$base}" 'month $120.50 of $300' "division"
 
 # --- status line: input that is not a plain value must never run as a command, and one odd field must not blank the line.
 mkdir -p "$tmp/home/.claude/lib"; : > "$tmp/home/.claude/lib/statusline-cost.sh"
@@ -135,9 +143,16 @@ shows "weekly reset time as float"       "$(rl 9999999999 9999999999.2)" "week 2
 # --- numbers bash cannot handle, negative numbers, and the usage switch
 big='"99999999999999999999"'
 bn() { printf '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":%s,"total_lines_added":%s,"total_lines_removed":%s},"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":%s},"seven_day":{"used_percentage":20,"resets_at":%s}}}' "$1" "$1" "$1" "$1" "$1"; }
-shows "20 digit context size"            "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"/\",\"context_window\":{\"used_percentage\":20,\"context_window_size\":$big}}" "ctx" "expected"
-shows "20 digit reset time"              "$(rl $big $big)" "5h" "expected"
-shows "20 digit duration and lines"      "$(bn $big)" "M" "expected"
+# Bash wraps a 20 digit number without a word, so the output is what counts: no size, no reset text, no duration.
+shows_re "20 digit context size"         "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"/\",\"context_window\":{\"used_percentage\":20,\"context_window_size\":$big}}" "ctx" '[0-9]k|rror|expected'
+shows_re "20 digit reset time"           "$(rl $big $big)" "5h" 'resets in|week 20% +[0-9]|expected'
+shows_re "20 digit duration"             "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"/x/y\",\"cost\":{\"total_duration_ms\":$big}}" "M" '[0-9]|expected'
+shows_re "20 digit lines added and removed" "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"/x/y\",\"cost\":{\"total_lines_added\":$big,\"total_lines_removed\":$big}}" "M" '[0-9]|expected'
+shows_re "context size with a fraction"  '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20,"context_window_size":200000.5}}' '/200k' 'rror|expected'
+shows "folder: last component"            '{"model":{"display_name":"M"},"cwd":"/a/b"}' "· b" ""
+shows "folder: trailing slash"            '{"model":{"display_name":"M"},"cwd":"/a/b/"}' "· b" ""
+shows "folder: several trailing slashes"  '{"model":{"display_name":"M"},"cwd":"/a/b//"}' "· b" ""
+shows "folder: root"                      '{"model":{"display_name":"M"},"cwd":"/"}' "· /" ""
 shows "leading zero context size"        '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20,"context_window_size":"08"}}' "ctx" "too great"
 shows "leading zero reset time"          "$(rl '"08"' '"09"')" "5h" "too great"
 shows "leading zero duration and lines"  '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":"0800000","total_lines_added":"08","total_lines_removed":"09"}}' "+8 -9" "too great"
@@ -210,9 +225,12 @@ hookis() { # <description> <hook> <input> <must contain, "" = nothing at all> <m
 }
 unset CLAUDE_CODE_SUBAGENT_MODEL
 spawn() { printf '{"session_id":"s%s","tool_name":"Agent","tool_input":{%s}}' "$RANDOM" "$1"; }
-hookis "nudge: fork warns, no model named"      delegation-nudge.sh "$(spawn '"subagent_type":"fork"')" "fork" "Opus"
-hookis "nudge: inherited model warns, no model named" delegation-nudge.sh "$(spawn '"subagent_type":"general-purpose"')" "DELEGATION CHECK" "Opus"
-hookis "nudge: explicit top model warns"        delegation-nudge.sh "$(spawn '"model":"opus"')" "opus" "Opus"
+hookis "nudge: fork warns, no model named"      delegation-nudge.sh "$(spawn '"subagent_type":"fork"')" "Delegation check: a fork" "Opus"
+hookis "nudge: fork text has no capitals for emphasis" delegation-nudge.sh "$(spawn '"subagent_type":"fork"')" "inherits this entire context" "ENTIRE"
+hookis "nudge: fork text does not shout the label" delegation-nudge.sh "$(spawn '"subagent_type":"fork"')" "fork" "DELEGATION"
+hookis "nudge: inherited model warns, no model named" delegation-nudge.sh "$(spawn '"subagent_type":"general-purpose"')" "Delegation check: this Agent spawn names no model" "DELEGATION"
+hookis "nudge: explicit top model warns"        delegation-nudge.sh "$(spawn '"model":"opus"')" "Delegation check: this Agent spawn runs on opus" "DELEGATION"
+hookis "nudge: model name with a capital warns" delegation-nudge.sh "$(spawn '"model":"Opus"')" "runs on Opus" ""
 hookis "nudge: cheap model is quiet"            delegation-nudge.sh "$(spawn '"model":"haiku"')" "" ""
 CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: default subagent model is quiet" delegation-nudge.sh "$(spawn '"subagent_type":"general-purpose"')" "" ""
 # A named agent runs on the model in its own file. Only a spawn that inherits the session model warns.
@@ -221,16 +239,34 @@ printf -- '---\nname: scout\nmodel: haiku\n---\nbody model: opus\n' > "$tmp/hhom
 printf -- '---\nname: nomodel\ndescription: x\n---\nmodel: haiku\n' > "$tmp/hhome/.claude/agents/nomodel.md"
 printf -- '---\nname: inheritor\nmodel: inherit\n---\n' > "$tmp/hhome/.claude/agents/inheritor.md"
 printf -- '---\nname: nomodel\nmodel: sonnet\n---\n' > "$tmp/proj/.claude/agents/nomodel.md"
+printf -- '---\nname: expert\nmodel: opus\n---\n' > "$tmp/hhome/.claude/agents/expert.md"
+printf -- '---\r\nname: crlfscout\r\nmodel: haiku\r\n---\r\nbody\r\n' > "$tmp/hhome/.claude/agents/crlfscout.md"
+printf -- '---\r\nname: crlfnomodel\r\ndescription: x\r\n---\r\nbody\r\n' > "$tmp/hhome/.claude/agents/crlfnomodel.md"
+# Where "../../x" would land if the name check were gone: an agent file without a model, so the case warns without the check.
+printf -- '---\nname: x\n---\n' > "$tmp/hhome/x.md"
+printf -- '---\nname: nomodel\n---\n' > "$tmp/hhome/.claude/agents/plug:nomodel.md"
 hspawn() { printf '{"session_id":"s%s","cwd":"%s","tool_name":"Agent","tool_input":{%s}}' "$RANDOM" "${CWD:-$tmp/none}" "$1"; }
 HOME="$tmp/hhome" hookis "nudge: scout without a model is quiet"        delegation-nudge.sh "$(hspawn '"subagent_type":"scout"')" "" ""
-HOME="$tmp/hhome" hookis "nudge: agent file without model warns"        delegation-nudge.sh "$(hspawn '"subagent_type":"nomodel"')" "DELEGATION CHECK" ""
-HOME="$tmp/hhome" hookis "nudge: agent file with model inherit warns"   delegation-nudge.sh "$(hspawn '"subagent_type":"inheritor"')" "DELEGATION CHECK" ""
+HOME="$tmp/hhome" hookis "nudge: agent file without model warns"        delegation-nudge.sh "$(hspawn '"subagent_type":"nomodel"')" "Delegation check" "DELEGATION"
+HOME="$tmp/hhome" hookis "nudge: agent file with model inherit warns"   delegation-nudge.sh "$(hspawn '"subagent_type":"inheritor"')" "Delegation check" "DELEGATION"
 CWD="$tmp/proj"; pin=$(hspawn '"subagent_type":"nomodel"'); CWD=
 HOME="$tmp/hhome" hookis "nudge: project agent file wins" delegation-nudge.sh "$pin" "" ""
 HOME="$tmp/hhome" hookis "nudge: unknown agent type is quiet"           delegation-nudge.sh "$(hspawn '"subagent_type":"nosuch"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: agent type that is a path is quiet"    delegation-nudge.sh "$(hspawn '"subagent_type":"../../x"')" "" ""
-HOME="$tmp/hhome" hookis "nudge: general-purpose without a model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose"')" "DELEGATION CHECK" ""
-HOME="$tmp/hhome" hookis "nudge: no agent type and no model warns"     delegation-nudge.sh "$(hspawn '"prompt":"x"')" "DELEGATION CHECK" ""
+# Order of precedence: the model of the spawn, then the model: of the agent file (inherit included), then
+# CLAUDE_CODE_SUBAGENT_MODEL, then the model of this session.
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: agent file without model, variable set, is quiet" delegation-nudge.sh "$(hspawn '"subagent_type":"nomodel"')" "" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: agent file with inherit beats the variable and warns" delegation-nudge.sh "$(hspawn '"subagent_type":"inheritor"')" "Delegation check" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: general-purpose with the variable set is quiet" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose"')" "" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: no agent type with the variable set is quiet" delegation-nudge.sh "$(hspawn '"prompt":"x"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: model of the spawn beats an inherit agent file" delegation-nudge.sh "$(hspawn '"subagent_type":"inheritor","model":"haiku"')" "" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: top model of the spawn beats the variable" delegation-nudge.sh "$(hspawn '"model":"opus"')" "runs on opus" ""
+HOME="$tmp/hhome" hookis "nudge: agent file with a top model is quiet (expert reviewers, on purpose)" delegation-nudge.sh "$(hspawn '"subagent_type":"expert"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and a model is quiet" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfscout"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and no model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfnomodel"')" "Delegation check" ""
+HOME="$tmp/hhome" hookis "nudge: plugin agent type with a colon is not looked up" delegation-nudge.sh "$(hspawn '"subagent_type":"plug:nomodel"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: general-purpose without a model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose"')" "Delegation check" "DELEGATION"
+HOME="$tmp/hhome" hookis "nudge: no agent type and no model warns"     delegation-nudge.sh "$(hspawn '"prompt":"x"')" "Delegation check" "DELEGATION"
 HOME="$tmp/hhome" hookis "nudge: scout with a cheap model is quiet"     delegation-nudge.sh "$(hspawn '"subagent_type":"scout","model":"haiku"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: scout with a top model warns"          delegation-nudge.sh "$(hspawn '"subagent_type":"scout","model":"opus"')" "opus" ""
 HOME="$tmp/hhome" CC_TOP_MODELS=haiku hookis "nudge: top model list can be changed" delegation-nudge.sh "$(hspawn '"model":"haiku"')" "top-tier" ""
@@ -239,6 +275,42 @@ read_call() { printf '{"session_id":"streak","tool_name":"Read","tool_input":{}}
 CC_DELEGATE_AT=2 hookis "nudge: first heavy call is quiet"  delegation-nudge.sh "$(read_call)" "" ""
 CC_DELEGATE_AT=2 hookis "nudge: second heavy call nudges"   delegation-nudge.sh "$(read_call)" "2 heavy" ""
 CC_DELEGATE_AT=2 hookis "nudge: third heavy call is quiet"  delegation-nudge.sh "$(read_call)" "" ""
+
+# The counter lives in a file in the temp folder: only digits count, anything else is 0, and nothing runs.
+rcall() { printf '{"session_id":"%s","tool_name":"Read","tool_input":{}}' "$1"; }
+state() { printf '%s' "$2" > "$tmp/hooktmp/cc-delegate-$1"; }
+state inj "$(printf 'a[$(touch "%s")]' "$pwn")"
+CC_DELEGATE_AT=1 hookis "nudge: counter file with a command in it counts as 0" delegation-nudge.sh "$(rcall inj)" "1 heavy" "rror"
+expect_no_pwn "counter file content was not executed"
+state dig 5
+CC_DELEGATE_AT=6 hookis "nudge: counter file with digits is used" delegation-nudge.sh "$(rcall dig)" "6 heavy" ""
+state oct 08
+CC_DELEGATE_AT=9 hookis "nudge: counter file with a leading zero is decimal" delegation-nudge.sh "$(rcall oct)" "9 heavy" "rror"
+# The same with a payload short enough to pass the length check, so only the digits check can stop it.
+state sht 'a[$(>pw)]'; cd "$tmp/hooktmp"; rm -f pw
+CC_DELEGATE_AT=1 hookis "nudge: short counter file with a command in it counts as 0" delegation-nudge.sh "$(rcall sht)" "1 heavy" "rror"
+count=$((count + 1)); if [ ! -e pw ]; then echo "ok    short counter file content was not executed"; else failed=$((failed + 1)); echo "FAIL  short counter file content was executed"; fi
+cd "$root"
+state big 99999999999999999999
+CC_DELEGATE_AT=1 hookis "nudge: counter file with 20 digits counts as 0" delegation-nudge.sh "$(rcall big)" "1 heavy" ""
+state neg -5
+CC_DELEGATE_AT=1 hookis "nudge: counter file with a minus sign counts as 0" delegation-nudge.sh "$(rcall neg)" "1 heavy" ""
+state emp ""
+CC_DELEGATE_AT=1 hookis "nudge: empty counter file counts as 0" delegation-nudge.sh "$(rcall emp)" "1 heavy" ""
+
+# A symlink where the state file goes is never written through.
+nolink() { # <description> <suffix of the state file that is a symlink, "" for the counter> <hook input for session lk>
+  local tgt="$tmp/linktarget" o; rm -f "$tmp/hooktmp"/cc-delegate-lk*; echo keep > "$tgt"; ln -s "$tgt" "$tmp/hooktmp/cc-delegate-lk$2"
+  printf '%s' "$3" | hook delegation-nudge.sh >/dev/null; count=$((count + 1)); o=$(cat "$tgt")
+  if [ "$o" = keep ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: the file behind the symlink now says: $o"; fi
+}
+nolink "nudge: counter that is a symlink is not written"      ""      "$(rcall lk)"
+nolink "nudge: counter that is a symlink is not reset by a spawn" ""   '{"session_id":"lk","tool_name":"Agent","tool_input":{"model":"haiku"}}'
+nolink "nudge: turn file that is a symlink is not written"    ".turn" '{"session_id":"lk","prompt_id":"p1","tool_name":"Read","tool_input":{}}'
+# A session id with slashes must not point the state files somewhere else.
+mkdir -p "$tmp/hooktmp/cc-delegate-d"; rm -f "$tmp/hooktmp/esc"
+hookis "nudge: session id with a path in it" delegation-nudge.sh '{"session_id":"d/../esc","tool_name":"Read","tool_input":{}}' "" ""
+count=$((count + 1)); if [ ! -e "$tmp/hooktmp/esc" ]; then echo "ok    nudge: session id with slashes stays in its own file"; else failed=$((failed + 1)); echo "FAIL  nudge: session id with slashes wrote outside its state file"; fi
 
 stamp() { # <seconds ago>: UTC time as the transcript writes it
   local e=$(( $(date -u +%s) - $1 )); date -u -r "$e" +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || date -u -d "@$e" +%Y-%m-%dT%H:%M:%S.000Z; }
