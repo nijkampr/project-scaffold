@@ -51,10 +51,10 @@ if [ -n "$cost_fields" ]; then
   if [ -n "${CC_MONTH_BUDGET:-}" ] && [ "$cost_month" != "-" ]; then cost_cap="📅 \$$cost_month/$CC_MONTH_BUDGET"; fi
 fi
 
-# Kubectl current context: opt-in with CC_STATUS_KUBE=1 (strips an aks- prefix for brevity)
+# Kubectl current context: opt-in with CC_STATUS_KUBE=1
 kube_ctx=""
 if [ "${CC_STATUS_KUBE:-0}" = "1" ] && command -v kubectl >/dev/null 2>&1; then
-  kube_ctx=$(kubectl config current-context 2>/dev/null | sed 's/^aks-//')
+  kube_ctx=$(kubectl config current-context 2>/dev/null)
 fi
 
 # Mood: context-aware status based on how the session is going

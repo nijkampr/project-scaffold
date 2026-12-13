@@ -8,12 +8,16 @@
 #   Without it every check counts: SKIPPED and NEUTRAL are fine, but at least one has to be SUCCESS. A workflow that
 #   has not registered its checks yet is invisible then, so a summary check is the safer choice.
 #
+# It looks at CI only. The merge state (DIRTY, BEHIND, BLOCKED) is printed, not judged, and a PR can add a job with the
+# name in CI_CHECK itself, so review workflow changes.
+#
 # Prints one line of JSON. Exit codes: 0 green, 1 red, closed or other head, 2 usage, tool or gh error, 3 pending.
-# Optional SonarCloud status, for information: export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>.
+# Optional SonarCloud status on a second line, for information: export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>.
 set -u
 pr=${1:-}; expect=${2:-}
 [ -n "$pr" ] || { echo "usage: .claude/gate.sh <pr-number> [expected-head-sha]" >&2; exit 2; }
-if [ -n "$expect" ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
+# An empty second argument is usually an unset variable: refuse it, or the head check would be skipped silently.
+if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
 for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not installed (macOS: brew install $t, Debian/Ubuntu: apt-get install $t)" >&2; exit 2; }; done
 
 # gh can print hints on stderr, so stderr is dropped and the output is checked instead.
@@ -41,6 +45,6 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
 echo "$out"
 if [ -n "${SONAR_PROJECT:-}" ] && [ -n "${SONAR_TOKEN:-}" ]; then
   # The token goes in through stdin, so it does not show up in the process list.
-  echo "sonar: $(printf 'user = "%s:"\n' "$SONAR_TOKEN" | curl -s -K - "https://sonarcloud.io/api/qualitygates/project_status?projectKey=$SONAR_PROJECT&pullRequest=$pr" | jq -r '.projectStatus.status // "unknown"' 2>/dev/null)"
+  echo "sonar: $(printf 'user = "%s:"\n' "$SONAR_TOKEN" | curl -s --max-time 20 -K - "https://sonarcloud.io/api/qualitygates/project_status?projectKey=$SONAR_PROJECT&pullRequest=$pr" | jq -r '.projectStatus.status // "unknown"' 2>/dev/null)"
 fi
 case "$(jq -r .verdict <<<"$out")" in GREEN) exit 0 ;; PENDING|NO_CHECKS) exit 3 ;; *) exit 1 ;; esac

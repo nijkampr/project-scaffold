@@ -123,6 +123,8 @@ disallowedTools: mcp__<server>__<tool that writes>
 
 `mcp__<server>__*` gives the whole server. For `scout`, `analyst` and the reviewers, list the tools that write under `disallowedTools`, or name only the reading tools under `tools`. Keep `ToolSearch` in the list: Claude Code can load MCP tools on demand through it.
 
+**CI scripts.** `gate.sh` looks once and `ci-green.sh` waits. Both exit 0 only when CI is green: 1 means red, closed or a moved head, 2 an error, 3 not finished. If your repo has one summary check that decides, set `CI_CHECK` to its name. Test the scripts with `bash tests/run-tests.sh`.
+
 Keep names of your company, projects and servers in your own copy, not in this repo.
 
 **Warnings** (`~/.claude/hooks/`, small scripts Claude Code runs at set moments):
@@ -208,5 +210,5 @@ kit/hooks/             the two warnings
 kit/lib/               status line
 kit/personas/          reviewers (engineering, product) and planners (planning)
 kit/settings.example.json
-tests/run-tests.sh     checks the CI scripts against fake GitHub results
+tests/run-tests.sh     (also run by .github/workflows/test.yml) checks the CI scripts against fake GitHub results
 ```

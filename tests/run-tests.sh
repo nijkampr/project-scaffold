@@ -26,7 +26,7 @@ check() { # <description> <gate exit> <ci-green exit> <ci-green verdict> <gh ans
   local what=$1 wg=$2 wc=$3 wv=$4 i=0 g c out; shift 4
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
   for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
-  bash "$S/gate.sh" 1 ${SHA:-} >/dev/null 2>&1; g=$?
+  bash "$S/gate.sh" 1 ${SHA+"$SHA"} >/dev/null 2>&1; g=$?
   rm -f "$FAKE/n"
   out=$(bash "$S/ci-green.sh" 1 2>/dev/null); c=$?
   count=$((count + 1))
@@ -51,6 +51,8 @@ check "commit status success"            0 0 GREEN "$(pr '[{"context":"x","state
 check "commit status failure"            1 1 RED "$(pr '[{"context":"x","state":"FAILURE"}]')"
 check "commit status expected"           3 3 TIMEOUT "$(pr '[{"context":"x","state":"EXPECTED"}]')"
 check "merged PR"                        1 1 MERGED "$(pr "[$good]" MERGED)"
+check "closed PR"                        1 1 CLOSED "$(pr "[$good]" CLOSED)"
+check "success and neutral"              0 0 GREEN "$(pr "[$good,$(run g COMPLETED '"NEUTRAL"')]")"
 check "gh fails"                         2 2 GH_FAILED fail
 check "gh prints nothing"                2 2 GH_FAILED ""
 check "gh prints something else"         2 2 GH_FAILED '[1]'
@@ -61,6 +63,8 @@ check "running, then a new push"         3 1 HEAD_MOVED "$(pr "[$busy]")" "$(pr 
 
 SHA=aaaaaaa check "expected head matches" 0 0 GREEN "$(pr "[$good]")"
 SHA=bbbbbbb check "expected head differs" 1 0 GREEN "$(pr "[$good]")"
+SHA=bcdefgh check "expected sha from the middle" 1 0 GREEN "$(pr "[$good]" OPEN abcdefghijkl)"
+SHA=""      check "expected head empty" 2 0 GREEN "$(pr "[$good]")"
 SHA=aaa     check "expected head too short" 2 0 GREEN "$(pr "[$good]")"
 
 export CI_CHECK=a
@@ -68,5 +72,10 @@ check "deciding check green, other busy"  0 0 GREEN "$(pr "[$good,$busy]")"
 check "deciding check missing"            3 3 TIMEOUT "$(pr "[$(run z COMPLETED '"SUCCESS"')]")"
 check "deciding check skipped"            1 1 RED "$(pr "[$(run a COMPLETED '"SKIPPED"')]")"
 check "deciding check twice, one failed"  1 1 RED "$(pr "[$good,$(run a COMPLETED '"FAILURE"')]")"
+
+# A wrong PR number has to stop at the first call, not after five tries.
+unset CI_CHECK; FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf fail > "$FAKE/1"
+bash "$S/ci-green.sh" 1 >/dev/null 2>&1; count=$((count + 1))
+if [ "$(cat "$FAKE/n")" = 1 ]; then echo "ok    wrong PR number stops at once"; else failed=$((failed + 1)); echo "FAIL  wrong PR number: gh was called $(cat "$FAKE/n") times"; fi
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

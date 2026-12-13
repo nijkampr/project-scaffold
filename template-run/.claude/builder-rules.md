@@ -12,7 +12,7 @@ Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only
 ## Build
 - Tests first. Negative paths and boundaries. No test that cannot fail.
 - Same PR: CHANGELOG, affected docs.
-- Stage explicit files only. Commit `<type>: <what and why>`, no attribution trailer.
+- Stage explicit files only. Commit `<type>: <what and why>`, no attribution trailer (change this if your team wants one).
 
 ## Before push
 - <lint command> on changed files, <test command> green.
@@ -22,5 +22,5 @@ Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only
 
 ## Stop line
 - Stop at "pushed, PR open, local checks green". Report: PR number, head SHA, test result, anything unfinished.
-- Never poll CI, never merge, never `--admin`. Stop only processes you started, by PID.
+- The coordinator waits for CI and merges, so don't poll, merge or use `--admin`. Stop the processes you started, and only those, by PID.
 - Return conclusions and file:line pointers, not file dumps.

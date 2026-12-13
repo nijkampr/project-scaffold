@@ -5,7 +5,7 @@
 # re-reads their whole context.
 # Asks gate.sh every 30 seconds, for 2 hours at most, until CI is finished on the head SHA it started with.
 # gate.sh decides what green means; see CI_CHECK there. (No gh --watch: it can hang in non-interactive shells.)
-# Prints:  RESULT <pr> <verdict> <gate.sh output>
+# Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh keeps failing)
 # Exit codes: 0 green, 1 red, closed or head moved, 2 usage, tool or gh error, 3 still not finished after the limit.
 # CI_GREEN_INTERVAL (seconds) and CI_GREEN_MAX_TRIES override the defaults.
 set -u

@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Independent Sonnet reviewer at medium effort for persona reviews of a PR or diff. Starts with no coordinator context, reads the diff, persona docs and requirements itself, and returns a verdict per persona. Read-only. Always spawn fresh; never continue a previous reviewer via SendMessage.
+description: "Independent Sonnet reviewer at medium effort for persona reviews of a PR or diff. Starts with no coordinator context, reads the diff, persona docs and requirements itself, and returns a verdict per persona. Read-only. Start a fresh one for every round instead of continuing a previous reviewer."
 model: sonnet
 effort: medium
 tools: Read, Grep, Glob, Bash, Skill, ToolSearch

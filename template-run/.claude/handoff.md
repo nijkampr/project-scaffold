@@ -15,7 +15,7 @@ Ledger: `.claude/PROGRESS-<topic>.md`. Read it first, it is the source of truth.
 ## Done when
 
 - <Acceptance criterion per item, checkable.>
-- Every PR green on its head SHA, reviewed once, <merged by whom>.
+- Every PR green on its head SHA, reviewed once on the finished change (again only after a fix for something that blocked), <merged by whom>.
 
 ## Budget
 
