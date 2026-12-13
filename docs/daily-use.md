@@ -87,5 +87,5 @@ In a run, the "handoff" file is the briefing for the whole run, see the [run kit
 ## Keep the session healthy
 
 - One task, one session. Unrelated task: `/clear`.
-- The session warning tells you when the conversation gets large or when you come back after a pause. [cost and context](cost-and-context.md) says what to do then.
+- The session warning tells you when the conversation gets large or when you come back after a pause, in one short line. The way out is the same each time: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The warning also goes to Claude, which then proposes that route at a natural stopping point. `SCAFFOLD_CONTEXT_WARN` (`both`, `user`, `model`, `off`) chooses who sees it, see [reference.md](reference.md#session-bloat-warnsh). [cost and context](cost-and-context.md) has the background.
 - If answers come back shallow, raise effort before you write more instructions.

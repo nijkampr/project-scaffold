@@ -11,7 +11,11 @@
 #     - exit in the awk program after the model line: a second model: line in one file is not a real case
 #     - exit after the spawn block: Agent and Task are not heavy tools, so the code below ends the same way
 #     - parallel calls losing a count: the counter has no lock on purpose, and a race cannot be tested without flakiness
+#   gate.sh
+#     - the digits-only checks on the PR in the Sonar call and in the approval feeds: the argument check at the top
+#       refuses a PR that is not a number first, so they cannot be reached (they stay as a second guard)
 #   session-bloat-warn.sh
+#     - the cap of 9 digits on the state file and the 64 characters of the session id: same code as delegation-nudge.sh
 #     - '' in digits_or: ${VAR:-default} already turns an empty value into the default
 #     - no jq, no transcript_path, a path that is no file: every later step exits quietly anyway (a case runs the
 #       hook without jq, but it passes with the guard removed too)
@@ -313,6 +317,22 @@ o=$(bash "$S/gate.sh" --ci-only 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 2 ] && [[ "$o" == *"usage: .claude/gate.sh [--ci-only] <pr-number>"* ]]; then echo "ok    gate: --ci-only alone prints the usage with the flag"; else failed=$((failed + 1)); echo "FAIL  gate: --ci-only alone: $rc $o"; fi
 o=$(bash "$S/gate.sh" --ci-only 1 abc 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 2 ] && [[ "$o" == *"at least 7 characters"* ]]; then echo "ok    gate: --ci-only keeps the expected sha check"; else failed=$((failed + 1)); echo "FAIL  gate: --ci-only with a short sha: $rc $o"; fi
+# A PR argument that is not a number is refused before gh is called: a flag or a typo never reaches gh pr view.
+for a in "--ci-only --bogus" "--bogus" "12x" "-1" "1.5" "abc 1234567" "--ci-only 1;2"; do
+  for sc in gate.sh ci-green.sh; do
+    FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; : > "$FAKE/calls"
+    o=$(bash "$S/$sc" $a 2>&1); rc=$?; count=$((count + 1))
+    if [ "$rc" = 2 ] && [[ "$o" == *"usage: .claude/$sc "* ]] && [[ "$o" == *"<pr-number>"* ]] && [[ "$o" != *"gh could not"* ]] && [[ "$o" != *RESULT* ]]; then echo "ok    $sc: PR argument '$a' is refused with the usage"; else failed=$((failed + 1)); echo "FAIL  $sc: PR argument '$a': exit $rc, $o"; fi
+  done
+done
+# The refusal comes before any gh call: a gh that records its calls was not called.
+cat > "$tmp/ghspy" <<G
+#!/usr/bin/env bash
+echo called >> "$tmp/ghspy.log"; exit 1
+G
+chmod +x "$tmp/ghspy"; mkdir -p "$tmp/spybin"; cp "$tmp/ghspy" "$tmp/spybin/gh"; rm -f "$tmp/ghspy.log"
+for sc in gate.sh ci-green.sh; do PATH="$tmp/spybin:$PATH" bash "$S/$sc" --ci-only --bogus >/dev/null 2>&1; PATH="$tmp/spybin:$PATH" bash "$S/$sc" --bogus >/dev/null 2>&1; done
+count=$((count + 1)); if [ ! -e "$tmp/ghspy.log" ]; then echo "ok    gate and ci-green: a non-numeric PR never calls gh"; else failed=$((failed + 1)); echo "FAIL  gate or ci-green called gh with a non-numeric PR"; fi
 count=$((count + 1)); if ! grep -q 'GATE_NO_APPROVAL' "$S/ci-green.sh" && grep -q 'bash "\$gate" --ci-only "\$pr"' "$S/ci-green.sh"; then echo "ok    ci-green: calls the gate with --ci-only"; else failed=$((failed + 1)); echo "FAIL  ci-green: does not call the gate with --ci-only"; fi
 # ci-green hands --ci-only to the gate: a stub gate reports its first argument.
 sgd="$tmp/stubgate"; rm -rf "$sgd"; mkdir -p "$sgd"; cp "$S/ci-green.sh" "$sgd/"
@@ -873,10 +893,10 @@ hookis "nudge: a cheap spawn is quiet" delegation-nudge.sh '{"session_id":"rs","
 CC_DELEGATE_AT=2 hookis "nudge: an Agent spawn resets the counter" delegation-nudge.sh "$(rcall rs)" "" ""
 bcall() { jq -nc --arg s "$1" --arg c "$2" '{session_id:$s,tool_name:"Bash",tool_input:{command:$c}}'; }
 i=0
-for c in 'cat notes.txt' 'git log; tail -n 5 x' 'kubectl -n x logs pod' 'rg foo src' 'curl -s example.com' 'find . -name x'; do
+for c in 'cat notes.txt' 'git log; cat x' 'kubectl -n x logs pod' 'rg foo src' 'curl -s example.com' 'find . -name x'; do
   i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: heavy Bash command counts: $c" delegation-nudge.sh "$(bcall "hb$i" "$c")" "1 heavy" ""
 done
-for c in 'ls -la' 'git status' 'npm test' 'echo cat'; do
+for c in 'ls -la' 'git status' 'npm test' 'echo cat' 'tail -n 5 x'; do
   i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: light Bash command does not count: $c" delegation-nudge.sh "$(bcall "hb$i" "$c")" "" ""
 done
 # Settings that are not plain digits use the default (6 here) and print no error.
@@ -941,10 +961,11 @@ HOME="$tmp/hhome" CLAUDE_PROJECT_DIR="$tmp/proj" hookis "nudge: CLAUDE_PROJECT_D
 HOME="$tmp/hhome" hookis "nudge: without cwd and variable, the agent folder of the home is used" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "Delegation check" ""
 cd "$tmp/proj"; HOME="$tmp/hhome" hookis "nudge: without cwd and variable, the current folder is used" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "" ""; cd "$root"
 i=0
-for c in 'head -5 f' 'sed -n 1,5p f' 'tail -n 3 f' 'echo x | head -3' 'kubectl logs x' 'kubectl -n a logs x' 'curl x' 'gh api x' 'jq . f' 'grep -r x .' 'rg x' 'find . -name x'; do
+for c in 'cat f | head -3' 'grep -rn x src' 'grep -r x . | tail -5' 'tail f | jq .' 'kubectl logs x' 'kubectl -n a logs x' 'curl x' 'gh api x' 'jq . f' 'grep -r x .' 'rg x' 'find . -name x'; do
   i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: heavy Bash command counts: $c" delegation-nudge.sh "$(bcall "hc$i" "$c")" "1 heavy" ""
 done
-for c in 'concat x' 'ls | wc -l' 'git diff' 'echo curl'; do
+# Bounded reads of one named file are not heavy: following a test log, reading a few lines, grep on one file without -r.
+for c in 'concat x' 'ls | wc -l' 'git diff' 'echo curl' 'head -5 f' 'sed -n 1,5p f' 'tail -n 3 f' 'echo x | head -3' 'tail -n 50 /tmp/test.log' 'tail -f out.log | grep FAIL' 'git log | head -5' 'grep -n FAIL test.log' 'grep -c ok results.txt' 'sed -n 10,20p src/a.sh'; do
   i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: light Bash command does not count: $c" delegation-nudge.sh "$(bcall "hc$i" "$c")" "" ""
 done
 for h in delegation-nudge.sh session-bloat-warn.sh; do
@@ -977,16 +998,16 @@ transcript() { # <seconds ago> <input> <cache read> <cache write>
 bloat() { hookis "$1" session-bloat-warn.sh "$2" "$3" "$4"; }
 bloat "bloat: below the first threshold is quiet" "$(transcript 5 1000 100000 48000)" "" ""
 bloat "bloat: counts input, cache read and cache write" "$(transcript 5 1000 100000 49000)" "~150k tokens" ""
-bloat "bloat: first tier tells you to carry on mid-build" "$(transcript 5 1000 100000 49000)" "In the middle of a build, carry on." "don't /clear"
-bloat "bloat: first tier is the gentle one" "$(transcript 5 1000 100000 49000)" "every turn now re-sends" "very large"
+bloat "bloat: first tier tells you to carry on mid-build" "$(transcript 5 1000 100000 49000)" "Finish this step, run /handoff, then /pickup in a fresh session." "don't /clear"
+bloat "bloat: first tier is the gentle one" "$(transcript 5 1000 100000 49000)" "re-sent every turn" "very large"
 bloat "bloat: second tier" "$(transcript 5 0 210000 0)" "and climbing" "very large"
-bloat "bloat: second tier says not to clear mid-build" "$(transcript 5 0 210000 0)" "don't /clear: the progress log carries the state" "carry on."
+bloat "bloat: second tier says not to clear mid-build" "$(transcript 5 0 210000 0)" "Finish this step, run /handoff" "carry on."
 bloat "bloat: third tier" "$(transcript 5 0 260000 0)" "getting large" "climbing"
-bloat "bloat: third tier says to keep the log current" "$(transcript 5 0 260000 0)" "keep the progress log current" "don't /clear"
+bloat "bloat: third tier says to keep the log current" "$(transcript 5 0 260000 0)" "then /pickup in a fresh session" "don't /clear"
 bloat "bloat: very large tier" "$(transcript 5 0 320000 0)" "very large" "getting large"
-bloat "bloat: very large tier says not to clear mid-build" "$(transcript 5 0 320000 0)" "don't /clear: the progress log carries the state across a summary" "carry on."
-bloat "bloat: after an hour idle, compact first" "$(transcript 7200 0 200000 0)" "/compact first" "Context ~"
-bloat "bloat: after an hour idle, clear is for unrelated work" "$(transcript 7200 0 200000 0)" "Starting something unrelated? /clear." "Context ~"
+bloat "bloat: very large tier says not to clear mid-build" "$(transcript 5 0 320000 0)" "Finish this step, run /handoff" "carry on."
+bloat "bloat: after an hour idle, compact first" "$(transcript 7200 0 200000 0)" "/handoff, then /pickup in a fresh session" "Context ~"
+bloat "bloat: after an hour idle, clear is for unrelated work" "$(transcript 7200 0 200000 0)" "cache expired" "Context ~"
 bloat "bloat: idle but small is quiet" "$(transcript 7200 0 90000 0)" "" ""
 bloat "bloat: 59 minutes is not idle" "$(transcript 3540 0 120000 0)" "" "Idle"
 CC_IDLE_WARN_MIN=10 bloat "bloat: idle limit from the environment" "$(transcript 1200 0 120000 0)" "Idle 20m" ""
@@ -997,7 +1018,7 @@ CC_BLOAT_WARN_AT=abc  bloat "bloat: CC_BLOAT_WARN_AT as text uses the default"  
 CC_BLOAT_TIER2_AT=abc bloat "bloat: CC_BLOAT_TIER2_AT as text uses the default" "$(transcript 5 0 210000 0)" "and climbing" "xpected"
 CC_BLOAT_TIER3_AT=abc bloat "bloat: CC_BLOAT_TIER3_AT as text uses the default" "$(transcript 5 0 260000 0)" "getting large" "xpected"
 CC_BLOAT_NAG_AT=abc   bloat "bloat: CC_BLOAT_NAG_AT as text uses the default"   "$(transcript 5 0 320000 0)" "very large" "xpected"
-CC_IDLE_WARN_MIN=abc  bloat "bloat: CC_IDLE_WARN_MIN as text uses the default"  "$(transcript 7200 0 200000 0)" "/compact first" "xpected"
+CC_IDLE_WARN_MIN=abc  bloat "bloat: CC_IDLE_WARN_MIN as text uses the default"  "$(transcript 7200 0 200000 0)" "Idle 2h" "xpected"
 # Long idle times are shown as hours and days.
 bloat "bloat: idle 90 minutes is shown in minutes" "$(transcript 5400 0 200000 0)" "Idle 90m:" ""
 bloat "bloat: idle 3 hours is shown in hours"      "$(transcript 10800 0 200000 0)" "Idle 3h:" "m:"
@@ -1005,7 +1026,7 @@ bloat "bloat: idle 3 days is shown in days"        "$(transcript 259200 0 200000
 # Guards of the size and idle warnings.
 bloat "bloat: just below the first threshold is quiet"  "$(transcript 5 0 149999 0)" "" ""
 bloat "bloat: exactly the first threshold warns"        "$(transcript 5 0 150000 0)" "~150k" "climbing"
-bloat "bloat: just below the second threshold"          "$(transcript 5 0 199999 0)" "every turn now re-sends" "climbing"
+bloat "bloat: just below the second threshold"          "$(transcript 5 0 199999 0)" "re-sent every turn" "climbing"
 bloat "bloat: exactly the second threshold"             "$(transcript 5 0 200000 0)" "and climbing" "getting large"
 bloat "bloat: just below the third threshold"           "$(transcript 5 0 249999 0)" "and climbing" "getting large"
 bloat "bloat: exactly the third threshold"              "$(transcript 5 0 250000 0)" "getting large" "very large"
@@ -1046,8 +1067,8 @@ bloat "bloat: idle 40 days is shown in days" "$(transcript 3456000 0 200000 0)" 
 bloat "bloat: default idle limit, 60 minutes warns" "$(transcript 3605 0 120000 0)" "Idle 60m" ""
 bloat "bloat: default idle limit, 59 minutes is quiet" "$(transcript 3590 0 120000 0)" "" "Idle"
 bloat "bloat: default first size, 149999 is quiet" "$(transcript 5 0 149999 0)" "" ""
-bloat "bloat: default first size, 150000 warns" "$(transcript 5 0 150000 0)" "carry on." "and climbing"
-bloat "bloat: default second size, 199999 is still the first tier" "$(transcript 5 0 199999 0)" "carry on." "and climbing"
+bloat "bloat: default first size, 150000 warns" "$(transcript 5 0 150000 0)" "re-sent every turn" "and climbing"
+bloat "bloat: default second size, 199999 is still the first tier" "$(transcript 5 0 199999 0)" "re-sent every turn" "and climbing"
 bloat "bloat: default second size, 200000 is the second tier" "$(transcript 5 0 200000 0)" "and climbing" "getting large"
 bloat "bloat: default third size, 249999 is still the second tier" "$(transcript 5 0 249999 0)" "and climbing" "getting large"
 bloat "bloat: default third size, 250000 is the third tier" "$(transcript 5 0 250000 0)" "getting large" "very large"
@@ -1058,6 +1079,59 @@ bloat "bloat: idle 47 hours is shown in hours" "$(transcript 169200 0 200000 0)"
 bloat "bloat: idle 48 hours is shown in days" "$(transcript 172800 0 200000 0)" "Idle 2d" ""
 
 bloat "bloat: no transcript is quiet" '{"transcript_path":"/nonexistent"}' "" ""
+# Who sees the warning: SCAFFOLD_CONTEXT_WARN is model, user, both or off. The format is the one in the Claude Code docs for
+# UserPromptSubmit: systemMessage for the user, hookSpecificOutput.hookEventName and additionalContext for the model.
+withsid() { printf '%s' "$1" | jq -c --arg s "$2" '. + {session_id: $s}'; }
+bj() { printf '%s' "$1" | hook session-bloat-warn.sh; } # prints the raw answer
+b200=$(transcript 5 0 200000 0)
+bloat "warn: default is both, the user line" "$b200" '"systemMessage":"Context ~200k' ""
+bloat "warn: default is both, the model part" "$b200" '"hookEventName":"UserPromptSubmit","additionalContext":"The context is at 200000 tokens' ""
+o=$(bj "$b200"); count=$((count + 1))
+if [ "$(jq -r 'keys | join(",")' <<<"$o")" = "hookSpecificOutput,systemMessage" ] && [ "$(printf '%s\n' "$o" | wc -l)" -eq 1 ]; then echo "ok    warn: both is one JSON object with both keys"; else failed=$((failed + 1)); echo "FAIL  warn: both: $o"; fi
+bloat "warn: the model is told to wait for a stopping point" "$b200" "Do not interrupt the current step. At the next natural stopping point, propose to the user in one sentence: finish up, run /handoff, start a fresh session and run /pickup there." ""
+SCAFFOLD_CONTEXT_WARN=user bloat "warn: user mode has the line and no model part" "$b200" '"systemMessage":"Context ~200k' "hookSpecificOutput"
+SCAFFOLD_CONTEXT_WARN=model bloat "warn: model mode has the model part and no user line" "$b200" '"additionalContext":"The context is at 200000 tokens' "systemMessage"
+SCAFFOLD_CONTEXT_WARN=both bloat "warn: both, spelled out" "$b200" "hookSpecificOutput" ""
+SCAFFOLD_CONTEXT_WARN=off bloat "warn: off is quiet" "$b200" "" ""
+SCAFFOLD_CONTEXT_WARN=off bloat "warn: off is quiet when idle too" "$(transcript 7200 0 200000 0)" "" ""
+SCAFFOLD_CONTEXT_WARN=bogus bloat "warn: an unknown value acts as both" "$b200" "hookSpecificOutput" ""
+SCAFFOLD_CONTEXT_WARN= bloat "warn: an empty value acts as both" "$b200" "systemMessage" ""
+SCAFFOLD_CONTEXT_WARN=OFF bloat "warn: values are lowercase, OFF acts as both" "$b200" "systemMessage" ""
+SCAFFOLD_CONTEXT_WARN=model bloat "warn: model mode, idle: the model part names the pause" "$(transcript 7200 0 200000 0)" "The user was idle for 2h" "systemMessage"
+SCAFFOLD_CONTEXT_WARN=user bloat "warn: user mode, idle: the line only" "$(transcript 7200 0 200000 0)" '"systemMessage":"Idle 2h' "hookSpecificOutput"
+# The line for the user is one short line, at every size and when idle (the dollar figure included).
+for spec in "5 0 150000 0" "5 0 200000 0" "5 0 250000 0" "5 0 300000 0" "5 0 999000 0" "7200 0 200000 0" "172800 0 999000 0"; do
+  o=$(SCAFFOLD_CONTEXT_WARN=user CC_PRICE_PER_MTOK=3.75 bj "$(transcript $spec)" | jq -r .systemMessage); count=$((count + 1))
+  if [ -n "$o" ] && [ "${#o}" -lt 110 ] && [[ "$o" != *$'\n'* ]] && [[ "$o" == *"/handoff"* ]] && [[ "$o" == *"/pickup"* ]]; then echo "ok    warn: one short line with the way out ($spec, ${#o} characters)"; else failed=$((failed + 1)); echo "FAIL  warn: line for '$spec' (${#o}): $o"; fi
+done
+# The advice says what to do. The old "don't /clear" and "/compact first" are gone from every text.
+for spec in "5 0 150000 0" "5 0 260000 0" "5 0 320000 0" "7200 0 200000 0"; do
+  bloat "warn: no '/clear' or '/compact' in the text ($spec)" "$(transcript $spec)" "/handoff" "/c"
+done
+# One warning per 50k tokens of growth, not on every prompt. The count is kept per session.
+rm -f "$tmp/hooktmp"/cc-bloat-*
+bloat "warn once: the first prompt over the limit warns"       "$(withsid "$(transcript 5 0 150000 0)" w1)" "Context ~150k" ""
+bloat "warn once: the next prompt, same size, is quiet"        "$(withsid "$(transcript 5 0 152000 0)" w1)" "" ""
+bloat "warn once: 49999 tokens of growth is still quiet"       "$(withsid "$(transcript 5 0 199999 0)" w1)" "" ""
+bloat "warn once: 50000 tokens of growth warns again"          "$(withsid "$(transcript 5 0 200000 0)" w1)" "Context ~200k" ""
+bloat "warn once: and is quiet again after that"               "$(withsid "$(transcript 5 0 230000 0)" w1)" "" ""
+bloat "warn once: another session has its own count"           "$(withsid "$(transcript 5 0 230000 0)" w2)" "Context ~230k" ""
+bloat "warn once: a smaller context (after /compact) warns, the count starts again" "$(withsid "$(transcript 5 0 160000 0)" w1)" "Context ~160k" ""
+bloat "warn once: and counts from the new size"                "$(withsid "$(transcript 5 0 200000 0)" w1)" "" ""
+bloat "warn once: the idle warning is never held back"         "$(withsid "$(transcript 7200 0 200000 0)" w1)" "Idle 2h" ""
+bloat "warn once: after the idle warning the size warning is not repeated" "$(withsid "$(transcript 5 0 205000 0)" w1)" "" ""
+bloat "warn once: without a session id it warns every time (1)" "$(transcript 5 0 200000 0)" "Context ~200k" ""
+bloat "warn once: without a session id it warns every time (2)" "$(transcript 5 0 200000 0)" "Context ~200k" ""
+echo 'junk; touch '"$tmp"'/pwn2' > "$tmp/hooktmp/cc-bloat-w3"
+bloat "warn once: a state file with text in it counts as 0" "$(withsid "$(transcript 5 0 160000 0)" w3)" "Context ~160k" "xpected"
+count=$((count + 1)); if [ ! -e "$tmp/pwn2" ]; then echo "ok    warn once: a command in the state file did not run"; else failed=$((failed + 1)); echo "FAIL  warn once: a command in the state file ran"; fi
+SCAFFOLD_CONTEXT_WARN=model bloat "warn once: model mode is limited the same way (first)"  "$(withsid "$(transcript 5 0 160000 0)" w4)" "additionalContext" ""
+SCAFFOLD_CONTEXT_WARN=model bloat "warn once: model mode is limited the same way (second)" "$(withsid "$(transcript 5 0 161000 0)" w4)" "" ""
+# A symlink where the state file goes is never written through.
+rm -f "$tmp/hooktmp"/cc-bloat-w5; echo keep > "$tmp/linktarget2"; ln -s "$tmp/linktarget2" "$tmp/hooktmp/cc-bloat-w5"
+printf '%s' "$(withsid "$(transcript 5 0 160000 0)" w5)" | hook session-bloat-warn.sh >/dev/null; count=$((count + 1))
+if [ "$(cat "$tmp/linktarget2")" = keep ]; then echo "ok    warn once: a state file that is a symlink is not written"; else failed=$((failed + 1)); echo "FAIL  warn once: wrote through a symlink"; fi
+
 # After /compact the transcript has a compact boundary line (compactMetadata.postTokens) and no usage record, so the last
 # usage line is older than the boundary and holds the size from before. The layout is not documented: this follows its description.
 ul=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":0,"cache_read_input_tokens":200000,"cache_creation_input_tokens":0}}}' "$(stamp 7200)")
@@ -1121,8 +1195,6 @@ SC_TOKEN=$'abc\ns3cr3t' sonar_case "sonar: token with a newline is skipped"     
 SC_PROJECT='org_repo&x=1' sonar_case "sonar: project with an ampersand is skipped" "$(pr "[$good]")" 0 GREEN unknown nocurl
 SC_PROJECT='org repo' sonar_case "sonar: project with a space is skipped"        "$(pr "[$good]")" 0 GREEN unknown nocurl
 SC_PROJECT='org/repo' sonar_case "sonar: project with a slash is skipped"        "$(pr "[$good]")" 0 GREEN unknown nocurl
-SC_PR='1x' sonar_case "sonar: PR argument that is no number is skipped"          "$(pr "[$good]")" 0 GREEN unknown nocurl
-SC_PR='1&a=b' sonar_case "sonar: PR argument with an ampersand is skipped"       "$(pr "[$good]")" 0 GREEN unknown nocurl
 mkdir -p "$tmp/nocurl"; for t in gh jq bash cat; do ln -sf "$(command -v $t)" "$tmp/nocurl/$t"; done
 SC_PATH="$tmp/nocurl" sonar_case "sonar: curl missing prints unknown"            "$(pr "[$good]")" 0 GREEN unknown nocurl
 
@@ -1640,7 +1712,6 @@ count=$((count + 1)); if [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'gate.
 ap_case "approval: an unlabeled event after the labeled one, label absent, is missing" 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"unlabeled","created_at":"2026-01-02T10:08:00Z","label":{"name":"approved"}}]/')" "$(ap_push 2026-01-02T10:00:00Z)"
 ap_case "approval: an unlabeled event and another label's labeled and unlabeled events do not make the label newer" 1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"unlabeled","created_at":"2026-01-02T10:20:00Z","label":{"name":"approved"}},{"event":"unlabeled","created_at":"2026-01-02T10:30:00Z","label":{"name":"other"}},{"event":"labeled","created_at":"2026-01-02T10:31:00Z","label":{"name":"other"}}]/')" "$(ap_push 2026-01-02T10:10:00Z)"
 ap_case "approval: another label added last does not make the label newer" 1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"labeled","created_at":"2026-01-02T10:30:00Z","label":{"name":"other"}}]/')" "$(ap_push 2026-01-02T10:10:00Z)"
-APPR=1x ap_case "approval: a PR argument that is no number makes no events call" 1 NOT_APPROVED unknown 1 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
 ap_case "approval: a time that does not parse fails closed"       1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev yesterday)" "$(ap_push 2026-01-02T10:00:00Z)"
 ap_case "approval: red CI stays RED, no extra gh call"            1 RED - 1 "$(ap_pr "$ap_lab" | sed 's/"conclusion":"SUCCESS"/"conclusion":"FAILURE"/')"
 ap_case "approval: pending CI stays pending, no extra gh call"    3 PENDING - 1 "$(ap_pr "$ap_lab" | sed 's/"conclusion":"SUCCESS"/"conclusion":""/; s/"status":"COMPLETED"/"status":"IN_PROGRESS"/')"

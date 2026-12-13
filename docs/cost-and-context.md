@@ -34,7 +34,7 @@ The cache is the stored copy of your conversation that makes re-reading cheap. I
 
 You can change it. Set `promptCacheTtl` in `settings.json`, or the environment variable `CLAUDE_CODE_PROMPT_CACHE_TTL` to `5m` or `1h` (Claude Code v2.1.242 or later).
 
-**Coming back after the cache expired?** The next message pays full price for everything. Type `/compact` first: it costs the same once, and every later message is much smaller. Starting something unrelated: `/clear`.
+**Coming back after the cache expired?** The next message pays full price for everything. If the work is not finished, finish the current step, run `/handoff`, start a fresh session and run `/pickup` there: the fresh session starts small and the progress log carries the state. If you want to stay in this session, type `/compact` first: it costs the same once, and every later message is much smaller.
 
 The session warning shows this when you return after 60 minutes, which fits a subscription. On an API key, lower `CC_IDLE_WARN_MIN` to 5, see [reference.md](reference.md#session-bloat-warnsh).
 

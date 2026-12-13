@@ -122,7 +122,8 @@ case "$TOOL" in
   mcp__*__search_*|mcp__*__query_*|mcp__*__get_file_contents) heavy=1 ;;
   Bash)
     CMD="$(jq -r '.tool_input.command // ""' <<<"$IN" 2>/dev/null)"
-    grep -qE '(^|[;&|] *)(cat|head|tail|sed -n) |kubectl[^|]* logs|curl |gh api |jq |grep -r|rg |find ' <<<"$CMD" && heavy=1 ;;
+    # tail, head, sed -n and grep on one named file (no -r) are bounded reads, such as following a test log: not heavy.
+    grep -qE '(^|[;&|] *)cat |kubectl[^|]* logs|curl |gh api |jq |grep -r|rg |find ' <<<"$CMD" && heavy=1 ;;
 esac
 [ "$heavy" = 1 ] || exit 0
 

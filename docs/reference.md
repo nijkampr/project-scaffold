@@ -96,10 +96,25 @@ Hooks are small scripts Claude Code runs at set moments. Both live in [kit/hooks
 
 ### session-bloat-warn.sh
 
-Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and shows you a message (not Claude) in two cases:
+Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and warns in two cases. The advice is the same in both: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The progress log carries the state across.
 
-- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer: 150k, 200k, 250k and 300k tokens. The advice stays the same at every step: in the middle of a build, carry on and keep the progress log current, and `/clear` only before you start something unrelated.
-- **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired and the next turn re-sends everything at full price, and suggests `/compact` first or `/clear` for a new task. This message replaces the size message.
+- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer in its wording: 150k, 200k, 250k and 300k tokens. For example: `Context ~200k tokens and climbing. Finish this step, run /handoff, then /pickup in a fresh session.`
+- **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired: `Idle 2h: cache expired, ~200k tokens re-sent. Run /handoff, then /pickup in a fresh session.` With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
+
+The line for you is one line, under 110 characters, so it reads well on a phone.
+
+**How often.** The idle warning comes on every prompt that meets its conditions, but after it the cache is warm again, so it does not repeat. The size warning comes once when the context passes 150k, and again after the context has grown by another 50k tokens since the last warning. When the context is smaller than at the last warning (after `/compact` or `/clear`) the count starts again. The count is a small file per session in your temp folder, named after the session id. If the input has no session id, there is nothing to key the file on and the hook warns on every prompt.
+
+**Who sees it.** The warning goes to you (`systemMessage`), to the model (`hookSpecificOutput` with `hookEventName` `UserPromptSubmit` and `additionalContext`), or both. The model gets a short instruction: the context is at N tokens, do not interrupt the current step, and at the next natural stopping point propose the handoff route to the user in one sentence. That lets a coordinating session act on the warning, which a message for the user alone does not allow. The format is the one in the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks).
+
+| `SCAFFOLD_CONTEXT_WARN` | You | The model |
+|---|---|---|
+| `both` (default) | Yes | Yes |
+| `user` | Yes | No |
+| `model` | No | Yes |
+| `off` | No | No |
+
+Any other value, including an empty one, acts as `both`. Write the values in lowercase.
 
 After a `/compact` the transcript has a line for the compaction (it carries `compactMetadata`) and no usage record, so the last usage record still shows the size from before. When that line is newer than the last usage record, the hook takes the size from its `postTokens` and skips the idle message for that prompt. If `postTokens` is not a number, it says nothing.
 
@@ -122,7 +137,9 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 
 - `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`
 - MCP tools named `mcp__*__search_*`, `mcp__*__query_*` or `mcp__*__get_file_contents`
-- Bash commands that start with or pipe through `cat`, `head`, `tail` or `sed -n`, and commands with `kubectl logs`, `curl`, `gh api`, `jq`, `grep -r`, `rg` or `find` anywhere in them
+- Bash commands that start with or pipe through `cat`, and commands with `kubectl logs`, `curl`, `gh api`, `jq`, `grep -r`, `rg` or `find` anywhere in them
+
+`tail`, `head`, `sed -n` and `grep` on one named file (without `-r`) do not count. They are bounded reads, such as following a test log or reading a status, and the reminder was firing after those.
 
 At the sixth, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. It fires **once per streak**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
 
@@ -227,13 +244,12 @@ Everything in the file is a default to change. Open `~/.claude/settings.json` an
 
 ## CI_CHECK and CI_APPROVAL_LABEL
 
-Both are settings for `gate.sh` in the run kit, read from the environment or from `.claude/gate.conf`. Details in [the run kit](run-kit.md#the-ci-scripts).
+Both are settings for `gate.sh` in the run kit, read from the environment or from `.claude/gate.conf`. Details in [the run kit](run-kit.md#the-ci-scripts). The arguments of `gate.sh`, including `--ci-only`, are described there too.
 
 | Variable | Does |
 |---|---|
 | `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts. Set but empty is an error (exit 2). |
 | `CI_APPROVAL_LABEL` | Name of the label that stands for the owner's sign-off, for example `approved`. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
-| `--ci-only` | First argument of `gate.sh`, internal: `gate.sh --ci-only <pr> [sha]`. `ci-green.sh` uses it. The gate skips the approval label and answers "is CI green", never "may this merge". The merge call is `gate.sh` without it. When it skips a label that was set, on a green PR, it prints a warning on stderr and puts `"approval":"skipped"` in the JSON line. Nothing in the environment can do this: a stray `GATE_NO_APPROVAL` has no effect. |
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`. One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`. The file is parsed as text and never run. A variable that is set in the environment wins over the file, but one that is set and empty (`CI_CHECK` or `CI_APPROVAL_LABEL`) fails with exit 2 and a message. An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message. `new-project.sh --run` copies the file with both lines commented out.
 
