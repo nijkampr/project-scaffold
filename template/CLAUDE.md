@@ -27,11 +27,18 @@
 ## Where things are
 
 - <Module or area>: <path>. <One line on when to read it.>
-- Architecture and decisions: `docs/`, `adr/` if present. An ADR (architecture decision record) binds: Claude asks before deviating from one.
+- Architecture and reference: `docs/`.
+- Decisions that bind: the ADRs (architecture decision records) in `docs/adr/`, if present. Follow accepted ones and ask before deviating. Propose a new one in `docs/adr/` as Proposed (`new-project.sh --docs` adds the template and index) when a decision is hard to reverse or rejects a real alternative. Only a human sets Accepted.
 
 ## Definition of done
 
 A change is done when the acceptance criteria are met, `<test>` is green and the docs it affects are updated in the same commit (CHANGELOG under `## [Unreleased]` if the repo keeps one). Review once, on the finished change, if it is worth a review at all: the `reviewer` agent, and if `docs/personas/` exists (`new-project.sh --personas`), with the personas there that the change touches. No review after every step.
+
+Changed X? Update Y. For this repo:
+- Changed <X>? Update <Y>.
+- Changed <X>? Update <Y>.
+
+Don't type counts into docs: they are wrong after the next merge.
 
 ## Git
 

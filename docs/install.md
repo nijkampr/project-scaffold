@@ -1,6 +1,6 @@
 # Install and add to a project
 
-You install the kit once per machine. Then you add it to each repository you work in, in one of three sizes. Your own files are never overwritten.
+You install the kit once per machine. Then you add it to each repository you work in, in one of a few sizes. Your own files are never overwritten.
 
 Back to the [README](../README.md). Next: [daily use](daily-use.md).
 
@@ -77,9 +77,10 @@ The target should be a git repository (run `git init` first for a brand new one)
 |---|---|---|---|
 | **Just build** (default) | `bash ~/project-scaffold/new-project.sh ~/code/my-app` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **With reviewers** | `... new-project.sh --personas ~/code/my-app` | `docs/personas/` only (13 files) | When you want structured reviews at the end. |
-| **Run kit** | `... new-project.sh --run ~/code/my-app` | Both of the above, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
+| **With decisions** | `... new-project.sh --docs ~/code/my-app` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
+| **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
 
-Run it again with a bigger size later: existing files are skipped, only new ones are added. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
+`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
 
 The last lines it prints tell you what to do next. For the default size:
 

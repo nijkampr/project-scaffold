@@ -32,6 +32,9 @@
 #     - the kubectl check: a missing kubectl prints nothing either way
 #     - ${cost:-0}: usd of an empty value prints $0.00 as well
 #     - the test for an empty second line before the last printf: it prints nothing either way
+#   check-adrs.sh
+#     - LC_ALL=C: a case shows it with BSD tools on macOS (tr rejects a byte that is no UTF-8). GNU tools on Linux
+#       accept the byte, so there the case passes with the line removed
 #   gate.sh
 #     - set -u, the curl check (a missing curl prints unknown either way), and the safe=1 start value
 # Restart once in an empty environment, so nothing from the caller (CC_* switches, GIT_* variables, the helper variables
@@ -894,5 +897,160 @@ SC_PR='1x' sonar_case "sonar: PR argument that is no number is skipped"         
 SC_PR='1&a=b' sonar_case "sonar: PR argument with an ampersand is skipped"       "$(pr "[$good]")" 0 GREEN unknown nocurl
 mkdir -p "$tmp/nocurl"; for t in gh jq bash cat; do ln -sf "$(command -v $t)" "$tmp/nocurl/$t"; done
 SC_PATH="$tmp/nocurl" sonar_case "sonar: curl missing prints unknown"            "$(pr "[$good]")" 0 GREEN unknown nocurl
+
+# --- check-adrs.sh: one case per check, each on a fixture built in the temp folder.
+A="$root/template-docs/.claude/check-adrs.sh"
+adr="$tmp/adr"
+adr_file() { # <name> <number> <status> <date>
+  printf '# ADR-%s: Placeholder\n\n- **Status**: %s\n- **Date**: %s\n- **Deciders**: <who>\n\n## Context\n\n<text>\n' "$2" "$3" "$4" > "$adr/docs/adr/$1"
+}
+adr_edit() { # <file> <sed expression>
+  sed "$2" "$adr/docs/adr/$1" > "$adr/docs/adr/$1.t" && mv "$adr/docs/adr/$1.t" "$adr/docs/adr/$1"
+}
+adr_mk() { # a clean set: 001 superseded by 003, 002 and 003 accepted, with the README index and the template
+  rm -rf "$adr"; mkdir -p "$adr/docs/adr"
+  adr_file 001-first-choice.md 001 'Superseded by [ADR-003](003-third-choice.md)' 2026-01-10
+  adr_file 002-second-choice.md 002 Accepted 2026-02-11
+  adr_file 003-third-choice.md 003 'Accepted (2026-03-12)' 2026-03-12
+  adr_file 000-template.md NNN Proposed '<YYYY-MM-DD>'
+  printf '# Architecture decision records\n\n<!-- A row looks like this: | [ADR-NNN](NNN-short-title.md) | <title> | Proposed | <YYYY-MM-DD> | -->\n<!--\n| [ADR-009](009-in-a-comment.md) | Not a row | Proposed | 2026-01-01 |\n-->\n\n| ADR | Title | Status | Date |\n|---|---|---|---|\n| [ADR-001](001-first-choice.md) | First | Superseded by ADR-003 | 2026-01-10 |\n| [ADR-002](002-second-choice.md) | Second | Accepted | 2026-02-11 |\n| [ADR-003](003-third-choice.md) | Third | Accepted | 2026-03-12 |\n' > "$adr/docs/adr/README.md"
+  : > "$adr/docs/adr/notes.txt"
+}
+adr_case() { # <description> <want exit> <want text in output, or "" for no output> <setup command>
+  local o rc
+  adr_mk; eval "$4"
+  o=$(cd "$adr" && bash "$A" 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$2" ] && { [ -z "$3" ] && [ -z "$o" ] || [ -n "$3" ] && [[ "$o" == *"$3"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $2), output: $o (want: $3)"; fi
+}
+# Appends a row for a new file, so a case about the file itself is not also an index problem.
+adr_row() { printf '| [ADR-%s](%s) | Extra | %s | 2026-04-01 |\n' "$1" "$2" "$3" >> "$adr/docs/adr/README.md"; }
+
+adr_case "adrs: a clean set with a superseded pair, a template and a comment row passes" 0 "" ':'
+adr_case "adrs: Proposed, Accepted and Rejected are valid" 0 "" 'adr_file 004-fourth.md 004 Proposed 2026-04-01; adr_row 004 004-fourth.md Proposed; adr_file 005-fifth.md 005 Rejected 2026-04-02; adr_row 005 005-fifth.md Rejected'
+adr_case "adrs: a four digit number is valid" 0 "" 'adr_file 0004-fourth.md 0004 Proposed 2026-04-01; adr_row 0004 0004-fourth.md Proposed'
+adr_case "adrs: CRLF line endings pass" 0 "" 'for x in "$adr"/docs/adr/*.md; do sed "s/\$/$(printf "\r")/" "$x" > "$x.t"; mv "$x.t" "$x"; done'
+adr_case "adrs: a link with ./ and an anchor in the index is read" 0 "" 'adr_edit README.md "s#(002-second-choice.md)#(./002-second-choice.md\#x)#"'
+adr_case "adrs: a folder with no ADRs and no README is clean" 0 "" 'rm -f "$adr"/docs/adr/*'
+adr_case "adrs: a folder with only README and template is clean" 0 "" 'rm -f "$adr"/docs/adr/0[0-9][1-9]-*.md; adr_edit README.md "/^| \[ADR/d"'
+adr_case "adrs: a missing folder exits 2" 2 "no such folder" 'rm -rf "$adr/docs"'
+adr_mk; o=$(cd "$adr" && bash "$A" a b 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"usage"* ]]; then echo "ok    adrs: two folders exit 2"; else failed=$((failed + 1)); echo "FAIL  adrs: two folders exit 2: exit $rc, output: $o"; fi
+o=$(cd "$adr" && bash "$A" --nope 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"unknown option"* ]]; then echo "ok    adrs: an unknown option exits 2"; else failed=$((failed + 1)); echo "FAIL  adrs: an unknown option exits 2: exit $rc, output: $o"; fi
+o=$(cd "$adr" && bash "$A" docs/adr 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    adrs: the folder can be given as an argument"; else failed=$((failed + 1)); echo "FAIL  adrs: the folder can be given as an argument: exit $rc, output: $o"; fi
+o=$(cd "$adr" && bash "$A" -- docs/adr 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    adrs: -- ends the options and the folder follows"; else failed=$((failed + 1)); echo "FAIL  adrs: -- ends the options and the folder follows: exit $rc, output: $o"; fi
+o=$(cd "$adr" && bash "$A" -- --nope 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"no such folder: --nope"* ]]; then echo "ok    adrs: a folder after -- may start with a hyphen"; else failed=$((failed + 1)); echo "FAIL  adrs: a folder after -- may start with a hyphen: exit $rc, output: $o"; fi
+o=$(cd "$adr" && bash "$A" -- a b 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"more than one folder"* ]]; then echo "ok    adrs: two folders after -- exit 2"; else failed=$((failed + 1)); echo "FAIL  adrs: two folders after -- exit 2: exit $rc, output: $o"; fi
+adr_edit 002-second-choice.md "s/: Accepted/: Draft/"; adr_edit README.md "s/| Accepted | 2026-02-11/| Draft | 2026-02-11/"
+o=$(cd "$adr" && bash "$A" docs/adr/ 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 1 ] && [[ "$o" == "docs/adr/002-second-choice.md: status 'Draft' is not"* ]]; then echo "ok    adrs: a trailing slash on the folder does not double in the output"; else failed=$((failed + 1)); echo "FAIL  adrs: a trailing slash on the folder does not double in the output: exit $rc, output: $o"; fi
+adr_mk; printf '# ADR-002: Placeholder\n\n- **Status**: Accepted (caf\351)\n- **Date**: 2026-02-11\n' > "$adr/docs/adr/002-second-choice.md"
+o=$(cd "$adr" && LC_ALL=en_US.UTF-8 bash "$A" 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    adrs: a byte that is no UTF-8 in a UTF-8 locale is read as before"; else failed=$((failed + 1)); echo "FAIL  adrs: a byte that is no UTF-8 in a UTF-8 locale is read as before: exit $rc, output: $o"; fi
+
+adr_case "adrs name: two digits" 1 "07-seven.md: name is not" 'adr_file 07-seven.md 07 Proposed 2026-04-01; adr_row 07 07-seven.md Proposed'
+adr_case "adrs name: five digits" 1 "00007-seven.md: name is not" 'adr_file 00007-seven.md 00007 Proposed 2026-04-01; adr_row 00007 00007-seven.md Proposed'
+adr_case "adrs name: upper case" 1 "004-Fourth.md: name is not" 'adr_file 004-Fourth.md 004 Proposed 2026-04-01; adr_row 004 004-Fourth.md Proposed'
+adr_case "adrs name: underscore" 1 "004-fourth_choice.md: name is not" 'adr_file 004-fourth_choice.md 004 Proposed 2026-04-01; adr_row 004 004-fourth_choice.md Proposed'
+adr_case "adrs name: no title part" 1 "004.md: name is not" 'adr_file 004.md 004 Proposed 2026-04-01; adr_row 004 004.md Proposed'
+adr_case "adrs name: double hyphen" 1 "004-fourth--choice.md: name is not" 'adr_file 004-fourth--choice.md 004 Proposed 2026-04-01; adr_row 004 004-fourth--choice.md Proposed'
+adr_case "adrs name: a stray .md file that is no ADR" 1 "notes.md: name is not" ': > "$adr/docs/adr/notes.md"; adr_row 004 notes.md Proposed'
+adr_case "adrs number: the same number twice" 1 "number 2 is also used by 002-other.md" 'adr_file 002-other.md 002 Proposed 2026-04-01; adr_row 002 002-other.md Proposed'
+adr_case "adrs number: 02 digits of padding do not make a new number" 1 "number 2 is also used by" 'adr_file 0002-other.md 0002 Proposed 2026-04-01; adr_row 0002 0002-other.md Proposed'
+
+adr_case "adrs title: no title line" 1 "003-third-choice.md: no title line" 'adr_edit 003-third-choice.md "/^# /d"'
+adr_case "adrs title: not the ADR-NNN form" 1 "title line is not" 'adr_edit 003-third-choice.md "s/^# ADR-003:/# Decision:/"'
+adr_case "adrs title: no colon" 1 "title line is not" 'adr_edit 003-third-choice.md "s/^# ADR-003:/# ADR-003 -/"'
+adr_case "adrs title: another number than the file name" 1 "title says ADR-004, the file name says 003" 'adr_edit 003-third-choice.md "s/^# ADR-003:/# ADR-004:/"'
+adr_case "adrs title: padding differs from the file name" 1 "title says ADR-3, the file name says 003" 'adr_edit 003-third-choice.md "s/^# ADR-003:/# ADR-3:/"'
+adr_case "adrs title: an empty title in a CRLF file" 1 "title line is not" 'printf "# ADR-002: \r\n\r\n- **Status**: Accepted\r\n- **Date**: 2026-02-11\r\n" > "$adr/docs/adr/002-second-choice.md"'
+adr_case "adrs title: a title line inside a code fence is not the title" 0 "" 'printf "\140\140\140\n# ADR-009: fenced\n\140\140\140\n# ADR-002: Placeholder\n\n- **Status**: Accepted\n- **Date**: 2026-02-11\n" > "$adr/docs/adr/002-second-choice.md"'
+adr_case "adrs numbers: 008 and 009 are numbers, not bad octal" 0 "" 'adr_file 008-eighth.md 008 Proposed 2026-04-01; adr_row 008 008-eighth.md Proposed; adr_file 009-ninth.md 009 Proposed 2026-04-02; adr_row 009 009-ninth.md Proposed'
+adr_case "adrs numbers: superseded by ADR-008" 0 "" 'adr_file 008-eighth.md 008 Accepted 2026-04-01; adr_row 008 008-eighth.md Accepted; adr_edit 001-first-choice.md "s/ADR-003\](003-third-choice.md)/ADR-008](008-eighth.md)/"'
+
+adr_case "adrs status: no Status line" 1 "002-second-choice.md: no Status line" 'adr_edit 002-second-choice.md "/Status/d"'
+adr_case "adrs status: an unknown value" 1 "status 'Draft' is not" 'adr_edit 002-second-choice.md "s/: Accepted/: Draft/"; adr_edit README.md "s/| Accepted | 2026-02-11/| Draft | 2026-02-11/"'
+adr_case "adrs status: a word that only starts like a valid one" 1 "status 'Acceptedish' is not" 'adr_edit 002-second-choice.md "s/: Accepted/: Acceptedish/"'
+adr_case "adrs status: Superseded without a number" 1 "does not name the superseding ADR" 'adr_edit 001-first-choice.md "s/Superseded by .*/Superseded by the third one/"'
+adr_case "adrs status: Superseded alone" 1 "status 'Superseded' is not" 'adr_edit 001-first-choice.md "s/Superseded by .*/Superseded/"'
+adr_case "adrs status: superseded by an ADR that does not exist" 1 "superseded by ADR-9, but no ADR file has that number" 'adr_edit 001-first-choice.md "s/ADR-003\](003-third-choice.md)/ADR-009](009-gone.md)/"'
+adr_case "adrs status: superseded by itself" 1 "001-first-choice.md: superseded by itself" 'adr_edit 001-first-choice.md "s/ADR-003\](003-third-choice.md)/ADR-001](001-first-choice.md)/"'
+adr_case "adrs status: a hyphen after the value is not a valid ending" 1 "status 'Accepted-ish' is not" 'adr_edit 002-second-choice.md "s/: Accepted/: Accepted-ish/"'
+adr_case "adrs status: Proposed-ish and Rejected-ish are not valid" 1 "status 'Rejected-ish' is not" 'adr_file 004-fourth.md 004 Proposed-ish 2026-04-01; adr_row 004 004-fourth.md Proposed; adr_file 005-fifth.md 005 Rejected-ish 2026-04-02; adr_row 005 005-fifth.md Rejected'
+adr_case "adrs status: a bracket may follow without a space" 0 "" 'adr_edit 002-second-choice.md "s/: Accepted/: Accepted(2026-02-11)/"'
+adr_case "adrs status: a square bracket after a space is valid" 0 "" 'adr_edit 002-second-choice.md "s/: Accepted/: Accepted [see 003]/"'
+adr_case "adrs status: a Status line inside a code fence in the header is not read" 1 "002-second-choice.md: no Status line" 'printf "# ADR-002: Placeholder\n\n\140\140\140\n- **Status**: Accepted\n\140\140\140\n- **Date**: 2026-02-11\n" > "$adr/docs/adr/002-second-choice.md"'
+adr_case "adrs status: a Status line below the first ## heading is not read" 1 "002-second-choice.md: no Status line" 'printf "# ADR-002: Placeholder\n\n- **Date**: 2026-02-11\n\n## Context\n\n- **Status**: Accepted\n" > "$adr/docs/adr/002-second-choice.md"'
+adr_case "adrs status: superseded by a plain number without a link" 0 "" 'adr_edit 001-first-choice.md "s/: Superseded by .*/: Superseded by ADR-003, it costs less/"'
+
+adr_case "adrs date: no Date line" 1 "002-second-choice.md: no Date line" 'adr_edit 002-second-choice.md "/Date/d"'
+adr_case "adrs date: day and month without zeros" 1 "date '2026-2-1' is not" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2026-2-1/"'
+adr_case "adrs date: month 13" 1 "date '2026-13-01' is not" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2026-13-01/"'
+adr_case "adrs date: a written date" 1 "date '11 February 2026' is not" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 11 February 2026/"'
+adr_case "adrs date: 31 February" 1 "date '2026-02-31' is not a day on the calendar" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2026-02-31/"'
+adr_case "adrs date: 31 April" 1 "date '2026-04-31' is not a day on the calendar" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2026-04-31/"'
+adr_case "adrs date: 29 February in a year that is no leap year" 1 "date '2026-02-29' is not a day on the calendar" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2026-02-29/"'
+adr_case "adrs date: 29 February in a century year that is no leap year" 1 "date '2100-02-29' is not a day on the calendar" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2100-02-29/"'
+adr_case "adrs date: 29 February in a leap year" 0 "" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2028-02-29/"'
+adr_case "adrs date: 29 February in a year divisible by 400" 0 "" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2000-02-29/"'
+adr_case "adrs date: the last day of a 31 day month" 0 "" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2026-12-31/"'
+adr_case "adrs date: 08 and 09 are numbers, not bad octal" 0 "" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2026-08-09/"'
+adr_case "adrs date: a Date line below the first ## heading is not read" 1 "002-second-choice.md: no Date line" 'printf "# ADR-002: Placeholder\n\n- **Status**: Accepted\n\n## Context\n\n- **Date**: 2026-02-11\n" > "$adr/docs/adr/002-second-choice.md"'
+adr_case "adrs date: a Date line inside a code fence is not read" 1 "002-second-choice.md: no Date line" 'printf "# ADR-002: Placeholder\n\n- **Status**: Accepted\n\140\140\140\n- **Date**: 2026-02-11\n\140\140\140\n" > "$adr/docs/adr/002-second-choice.md"'
+adr_case "adrs date: text after the date" 1 "date '2026-02-11 (draft)' is not" 'adr_edit 002-second-choice.md "s/: 2026-02-11/: 2026-02-11 (draft)/"'
+
+adr_case "adrs index: README.md is missing" 1 "README.md: missing" 'rm "$adr/docs/adr/README.md"'
+adr_case "adrs index: an ADR without a row" 1 "002-second-choice.md: no row in the README.md index" 'adr_edit README.md "/002-second-choice/d"'
+adr_case "adrs index: a row for a file that does not exist" 1 "README.md: row links to 009-gone.md" 'adr_row 009 009-gone.md Proposed'
+adr_case "adrs index: two rows for one file" 1 "002-second-choice.md: 2 rows in the README.md index" 'adr_row 002 002-second-choice.md Accepted'
+adr_case "adrs index: the status differs" 1 "002-second-choice.md: the index says 'Proposed', the file says Accepted" 'adr_edit README.md "s/| Accepted | 2026-02-11/| Proposed | 2026-02-11/"'
+adr_case "adrs index: the status of a superseded ADR differs" 1 "001-first-choice.md: the index says 'Accepted', the file says Superseded" 'adr_edit README.md "s/| Superseded by ADR-003 |/| Accepted |/"'
+adr_case "adrs index: a row without a link" 1 "the row for ADR-004 has no link" 'printf "| ADR-004 | Extra | Proposed | 2026-04-01 |\n" >> "$adr/docs/adr/README.md"'
+adr_case "adrs index: a second table after the index is ignored" 0 "" 'printf "\n## Notes\n\n| File | Note |\n|---|---|\n| [other](../other.md) | text |\n| [ADR-009](009-gone.md) | x |\n" >> "$adr/docs/adr/README.md"'
+adr_case "adrs index: a table before the index is ignored" 0 "" '{ printf "| Term | Meaning |\n|---|---|\n| [a](x.md) | y |\n\n"; cat "$adr/docs/adr/README.md"; } > "$adr/t" && mv "$adr/t" "$adr/docs/adr/README.md"'
+adr_case "adrs index: a copy of the index inside a code fence is ignored" 0 "" '{ printf "\140\140\140\n| ADR | Title | Status | Date |\n|---|---|---|---|\n| [ADR-009](009-gone.md) | x | Proposed | 2026-01-01 |\n\140\140\140\n\n"; cat "$adr/docs/adr/README.md"; } > "$adr/t" && mv "$adr/t" "$adr/docs/adr/README.md"'
+adr_case "adrs index: a table without the columns ADR, Title, Status, Date is not the index" 1 "001-first-choice.md: no row in the README.md index" 'adr_edit README.md "s/| Status |/| State |/"'
+adr_case "adrs index: a row after the table has ended is not in the index" 1 "004-fourth.md: no row in the README.md index" 'adr_file 004-fourth.md 004 Proposed 2026-04-01; printf "\ntext\n" >> "$adr/docs/adr/README.md"; adr_row 004 004-fourth.md Proposed'
+adr_case "adrs index: a CRLF index without trailing pipes" 0 "" 'sed "s/ |\$//; s/\$/$(printf "\r")/" "$adr/docs/adr/README.md" > "$adr/t" && mv "$adr/t" "$adr/docs/adr/README.md"'
+adr_case "adrs index: a status in bold" 0 "" 'adr_edit README.md "s/| Accepted | 2026-02-11/| **Accepted** | 2026-02-11/"'
+adr_case "adrs index: a status in backticks" 0 "" 'bt=$(printf "\140"); adr_edit README.md "s/| Accepted | 2026-02-11/| ${bt}Accepted${bt} | 2026-02-11/"'
+adr_case "adrs index: a status in underscores" 0 "" 'adr_edit README.md "s/| Accepted | 2026-02-11/| _Accepted_ | 2026-02-11/"'
+adr_case "adrs index: a bold status that is the wrong one" 1 "the index says 'Proposed', the file says Accepted" 'adr_edit README.md "s/| Accepted | 2026-02-11/| **Proposed** | 2026-02-11/"'
+
+# new-project.sh: the --docs part. A fresh git repo each time, and nothing may be overwritten.
+np="$tmp/np"; P="$root/new-project.sh"
+np_case() { # <description> <flags> <want present> <want absent>   (the last two are space separated paths)
+  local o rc x ok=1; rm -rf "$np"; mkdir -p "$np"; git init -q "$np"
+  o=$(bash "$P" $2 "$np" 2>&1); rc=$?; count=$((count + 1))
+  [ "$rc" = 0 ] || ok=0
+  for x in $3; do [ -f "$np/$x" ] || ok=0; done
+  for x in $4; do [ ! -e "$np/$x" ] || ok=0; done
+  if [ "$ok" = 1 ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: exit $rc, output: $o"; fi
+}
+docs_files="docs/adr/README.md docs/adr/000-template.md docs/brief-template.md .claude/check-adrs.sh"
+np_case "new-project: the default adds no docs folder" "" "CLAUDE.md .claude/PROGRESS.md" "docs .claude/check-adrs.sh"
+np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md .claude/PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
+np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/handoff.md docs/personas/README.md" ""
+np_case "new-project: --personas alone adds no docs files" "--personas" "docs/personas/README.md" "docs/adr docs/brief-template.md CLAUDE.md"
+np_case "new-project: --personas with --docs adds both and no CLAUDE.md" "--personas --docs" "docs/personas/README.md $docs_files" "CLAUDE.md"
+np_case "new-project: --docs --personas gives the same as --personas --docs" "--docs --personas" "docs/personas/README.md $docs_files" "CLAUDE.md"
+np_case "new-project: --docs keeps check-adrs.sh executable" "--docs" ".claude/check-adrs.sh" ""
+count=$((count + 1)); if [ -x "$np/.claude/check-adrs.sh" ]; then echo "ok    new-project: the copied check-adrs.sh is executable"; else failed=$((failed + 1)); echo "FAIL  new-project: the copied check-adrs.sh is not executable"; fi
+count=$((count + 1)); o=$(cd "$np" && bash .claude/check-adrs.sh 2>&1); rc=$?
+if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    new-project: the untouched --docs templates pass check-adrs.sh"; else failed=$((failed + 1)); echo "FAIL  new-project: the untouched --docs templates fail check-adrs.sh: exit $rc, output: $o"; fi
+rm -rf "$np"; mkdir -p "$np/docs/adr"; git init -q "$np"; echo "mine" > "$np/docs/adr/README.md"
+o=$(bash "$P" --docs "$np" 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [ "$(cat "$np/docs/adr/README.md")" = mine ] && [[ "$o" == *"skip (exists): docs/adr/README.md"* ]] && [ -f "$np/docs/adr/000-template.md" ]; then echo "ok    new-project: an existing docs/adr/README.md is not overwritten"
+else failed=$((failed + 1)); echo "FAIL  new-project: an existing docs/adr/README.md was overwritten or the run failed: exit $rc, output: $o"; fi
+np_case "new-project: --docs prints the next step" "--docs" "" ""
+count=$((count + 1)); o=$(bash "$P" --docs "$np" 2>&1)
+if [[ "$o" == *"add .claude/check-adrs.sh to your test command or CI"* ]]; then echo "ok    new-project: --docs prints the line about check-adrs.sh"; else failed=$((failed + 1)); echo "FAIL  new-project: --docs prints no line about check-adrs.sh: $o"; fi
+count=$((count + 1)); rm -rf "$np"; mkdir -p "$np"; git init -q "$np"; o=$(bash "$P" "$np" 2>&1)
+if [[ "$o" != *"check-adrs"* ]]; then echo "ok    new-project: the default prints no line about check-adrs.sh"; else failed=$((failed + 1)); echo "FAIL  new-project: the default mentions check-adrs.sh: $o"; fi
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

@@ -53,3 +53,11 @@ jobs:
           git init -q "$HOME/p"
           bash new-project.sh --run "$HOME/p"
           test -f "$HOME/p/.claude/gate.sh"
+          test -f "$HOME/p/docs/adr/README.md"
+          test -x "$HOME/p/.claude/check-adrs.sh"
+      - name: Decisions and docs
+        run: |
+          export HOME="$(mktemp -d)"
+          git init -q "$HOME/p"
+          bash new-project.sh --docs "$HOME/p"
+          cd "$HOME/p" && .claude/check-adrs.sh

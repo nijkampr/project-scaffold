@@ -19,7 +19,7 @@ Ledger: `.claude/PROGRESS-<topic>.md`. Read it first, it is the source of truth.
 Every agent in this run reads these first. An ADR (architecture decision record) is binding: if the work needs to break one, stop and ask the owner.
 
 - `CLAUDE.md`: <what it decides for this run, in one line>
-- `<docs/adr/...>`: <what this ADR decides>
+- `docs/adr/<NNN-title>.md`: <what this ADR decides, one line per accepted ADR that touches this run>
 - `<docs/...>`: <what this doc decides>
 
 ## Done when

@@ -180,16 +180,21 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 
 Everything in the file is a default to change. Open `~/.claude/settings.json` and edit what does not fit you.
 
+## check-adrs.sh
+
+`.claude/check-adrs.sh [adr-dir]` comes with `new-project.sh --docs`. It checks the ADR folder (default `docs/adr`): file names, numbers, title and Status and Date lines, and the index in `README.md`. It prints one line per problem as `<file>: <problem>` and exits 0 when clean (also with no ADRs), 1 with problems, 2 on a usage error or a missing folder. It needs no jq. Put it in your test command or CI. [Decisions and docs](decisions-and-docs.md#the-check) lists every check.
+
 ## File tree
 
 The kit:
 
 ```text
 install.sh             once per machine (--uninstall to remove)
-new-project.sh         per repo: [--run] [--personas] <repo>
+new-project.sh         per repo: [--run] [--docs] [--personas] <repo>
 docs/                  these pages
 template/              CLAUDE.md, .claude/PROGRESS.md
 template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh
+template-docs/         docs/adr/ (README.md index, 000-template.md), docs/brief-template.md, .claude/check-adrs.sh
 kit/agents/            the six helper agents
 kit/hooks/             the two warnings
 kit/lib/               status line
