@@ -19,8 +19,8 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 | **Two warnings** | One when the conversation gets large or you come back to it after a long break. One after a streak of heavy reading in the main session, or when a helper would run on an expensive model. |
 | **A status line** | Model, branch, pull request, context size and your usage, counted the way your plan counts it. |
 | **Twelve personas** | Written reviewer and planner roles (QA, security, on-call, architect and more) for the one review at the end. |
-| **Decisions and docs** | Optional: an ADR (architecture decision record) folder with an index, a brief template and a check that keeps the index honest. The personas and the handoff cite these. |
-| **Per-project files** | A short `CLAUDE.md` template and a progress log. For long builds also a handoff, builder rules and two CI scripts with tests behind them. |
+| **Decisions and docs** | Optional: an ADR (architecture decision record) folder with an index, a brief template and a check that keeps the index honest. The personas and the handoff file cite these. |
+| **Per-project files** | A short `CLAUDE.md` template and a progress log. For long builds also a handoff file, builder rules and two CI scripts with tests behind them. |
 
 ## Quick start
 
@@ -72,7 +72,7 @@ With the personas in the repo (`new-project.sh --personas`), name the ones the c
 
 One review at the end is enough. A review after every step costs a full extra pass and finds little that the last one doesn't. More in [Daily use](docs/daily-use.md).
 
-**A long build.** You don't write the plan by hand. Ask Claude to write a handoff: the goal, what done means, a budget, and the ADRs and docs the run has to obey. A fresh session executes it:
+**A long build.** You don't write the plan by hand. Ask Claude to write a handoff file: the goal, what done means, a budget, and the ADRs and docs the run has to obey. A fresh session executes it:
 
 1. Each ticket goes to an `implementer` in its own worktree. It writes tests first, opens a PR and stops.
 2. `ci-green.sh` waits for CI in the background, so no agent spends its context on polling.

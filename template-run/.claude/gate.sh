@@ -15,7 +15,8 @@
 #   was pushed. The label must be strictly later. The JSON gets an "approval" object: label, state (approved, missing,
 #   stale or unknown), labeled_at and pushed_at. When it cannot tell (a gh call fails, a fork head, no push of this head
 #   in the newest 100 pushes of the branch, a time that does not parse) the state is unknown and the gate fails closed.
-#   ci-green.sh ignores the variable, it only waits for CI. Anyone who may label a PR can add the label: GitHub's
+#   A variable that is set but empty (export CI_APPROVAL_LABEL="$TYPO") is a usage error, exit 2, so a typo cannot switch
+#   the gate off silently. Unset it to run without the gate. ci-green.sh ignores the variable, it only waits for CI. Anyone who may label a PR can add the label: GitHub's
 #   permissions decide who that is, not this script.
 #
 # It looks at CI and the label only. The merge state (DIRTY, BEHIND, BLOCKED) is printed, not judged, and a PR can add a
@@ -36,6 +37,8 @@ pr=${1:-}; expect=${2:-}
 [ -n "$pr" ] || { echo "usage: .claude/gate.sh <pr-number> [expected-head-sha]" >&2; exit 2; }
 # An empty second argument is usually an unset variable: refuse it, or the head check would be skipped silently.
 if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
+# A set but empty label is usually a misspelled variable: refuse it, or the approval gate would be skipped silently.
+if [ "${CI_APPROVAL_LABEL+set}" = set ] && [ -z "$CI_APPROVAL_LABEL" ]; then echo "error: CI_APPROVAL_LABEL is set but empty: give the label name, or unset it to run without the approval gate" >&2; exit 2; fi
 for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not installed (macOS: brew install $t, Debian/Ubuntu: apt-get install $t)" >&2; exit 2; }; done
 
 # gh can print hints on stderr, so stderr is dropped and the output is checked instead.

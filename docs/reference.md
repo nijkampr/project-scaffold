@@ -56,7 +56,7 @@ The `fallbackModel` setting is a different thing. It covers a model that is over
 
 ## The two skills
 
-A skill is a folder with a `SKILL.md`: a few lines of front matter (`name`, `description`), then the instructions. Claude Code lists the name and description of every skill and loads the rest only when your request matches the description, so an unused skill costs a few lines. You can also call one by name, `/handoff` or `/pickup`. Personal skills live in `~/.claude/skills/<name>/SKILL.md`. The format is described in the [Claude Code documentation](https://code.claude.com/docs/en/skills).
+A skill is a folder with a `SKILL.md`: a few lines of front matter (`name`, `description`), then the instructions. Claude Code lists the name and description of every skill and loads the rest only when your request matches the description, so an unused skill costs a few lines: its description, which is always listed. You can also call one by name, `/handoff` or `/pickup`. Personal skills live in `~/.claude/skills/<name>/SKILL.md`. The format is described in the [Claude Code documentation](https://code.claude.com/docs/en/skills).
 
 | Skill | Use it | What it does |
 |---|---|---|

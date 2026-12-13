@@ -54,6 +54,7 @@ mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'G'
 #!/usr/bin/env bash
 echo "hint: noise on stderr" >&2
+printf '%s\n' "$*" >> "$FAKE/args"
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"
 while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); done
 [ "$(cat "$FAKE/$n")" = fail ] && exit 1
@@ -1264,7 +1265,7 @@ ap_case() { # <description> <want exit> <want verdict> <want approval state, - f
   local what=$1 we=$2 wv=$3 ws=$4 wn=$5 g v s n i=0 a; shift 5
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
   for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
-  ap_out=$(bash "$S/gate.sh" 1 ${SHA+"$SHA"} 2>/dev/null); g=$?
+  ap_out=$(bash "$S/gate.sh" "${APPR:-1}" ${SHA+"$SHA"} 2>/dev/null); g=$?
   n=$(cat "$FAKE/n" 2>/dev/null || echo 0)
   v=$(jq -r .verdict <<<"$ap_out" 2>/dev/null); s=$(jq -r '.approval.state // "-"' <<<"$ap_out" 2>/dev/null)
   count=$((count + 1))
@@ -1274,6 +1275,10 @@ ap_case() { # <description> <want exit> <want verdict> <want approval state, - f
 export CI_APPROVAL_LABEL=approved
 ap_case "approval: label added after the push is approved"        0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
 count=$((count + 1)); if [ "$(jq -r '.approval.label + " " + .approval.labeled_at + " " + .approval.pushed_at' <<<"$ap_out")" = "approved 2026-01-02T10:05:00Z 2026-01-02T10:00:00Z" ]; then echo "ok    approval: the JSON names the label and both times"; else failed=$((failed + 1)); echo "FAIL  approval: the JSON names the label and both times: $ap_out"; fi
+count=$((count + 1)); a2=$(sed -n 2p "$FAKE/args"); a3=$(sed -n 3p "$FAKE/args")
+if [[ "$a2" == *"issues/1/events"* && "$a2" == *"--paginate"* && "$a2" == *"per_page=100"* ]]; then echo "ok    approval: the events call is paginated and asks for 100 a page"; else failed=$((failed + 1)); echo "FAIL  approval: events call arguments: $a2"; fi
+count=$((count + 1))
+if [[ "$a3" == *"/activity"* && "$a3" == *"ref=refs/heads/feat/x"* && "$a3" == *"per_page=100"* ]]; then echo "ok    approval: the activity call filters on the branch ref"; else failed=$((failed + 1)); echo "FAIL  approval: activity call arguments: $a3"; fi
 ap_case "approval: label missing is NOT_APPROVED, no extra gh call" 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')"
 ap_case "approval: no labels at all is NOT_APPROVED"              1 NOT_APPROVED missing 1 "$(ap_pr "")"
 ap_case "approval: label older than the head is stale"            1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:10:00Z)"
@@ -1291,13 +1296,19 @@ ap_case "approval: gh failing on the events call fails closed"    1 NOT_APPROVED
 ap_case "approval: gh failing on the activity call fails closed"  1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" fail
 ap_case "approval: an error object instead of events fails closed" 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" '{"message":"Not Found"}' "$(ap_push 2026-01-02T10:00:00Z)"
 ap_case "approval: text instead of JSON fails closed"             1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "not json" "not json"
+ap_case "approval: an unlabeled event after the labeled one, label absent, is missing" 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"unlabeled","created_at":"2026-01-02T10:08:00Z","label":{"name":"approved"}}]/')" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: another label added last does not make the label newer" 1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"labeled","created_at":"2026-01-02T10:30:00Z","label":{"name":"other"}}]/')" "$(ap_push 2026-01-02T10:10:00Z)"
+APPR=1x ap_case "approval: a PR argument that is no number makes no events call" 1 NOT_APPROVED unknown 1 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
 ap_case "approval: a time that does not parse fails closed"       1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev yesterday)" "$(ap_push 2026-01-02T10:00:00Z)"
 ap_case "approval: red CI stays RED, no extra gh call"            1 RED - 1 "$(ap_pr "$ap_lab" | sed 's/"conclusion":"SUCCESS"/"conclusion":"FAILURE"/')"
 ap_case "approval: pending CI stays pending, no extra gh call"    3 PENDING - 1 "$(ap_pr "$ap_lab" | sed 's/"conclusion":"SUCCESS"/"conclusion":""/; s/"status":"COMPLETED"/"status":"IN_PROGRESS"/')"
 SHA=bbbbbbb ap_case "approval: another head than expected is HEAD_MOVED" 1 HEAD_MOVED - 1 "$(ap_pr "$ap_lab")"
 CI_APPROVAL_LABEL="ok to merge" ap_case "approval: a label name with spaces works" 0 GREEN approved 3 "$(ap_pr '{"name":"ok to merge"}')" "$(ap_ev 2026-01-02T10:05:00Z "ok to merge")" "$(ap_push 2026-01-02T10:00:00Z)"
 CI_APPROVAL_LABEL='a"b' ap_case "approval: a quote in the label name is no problem" 0 GREEN approved 3 "$(ap_pr '{"name":"a\"b"}')" "$(ap_ev 2026-01-02T10:05:00Z 'a\"b')" "$(ap_push 2026-01-02T10:00:00Z)"
-CI_APPROVAL_LABEL="" ap_case "approval: an empty variable is the same as unset" 0 GREEN - 1 "$(ap_pr "")"
+# Set but empty is a usage error: one line on stderr, nothing on stdout, no gh call.
+count=$((count + 1)); FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "")" > "$FAKE/1"
+o=$(CI_APPROVAL_LABEL="" bash "$S/gate.sh" 1 2>"$tmp/err"); rc=$?
+if [ "$rc" = 2 ] && [ -z "$o" ] && [ "$(wc -l < "$tmp/err" | tr -d ' ')" = 1 ] && grep -q 'CI_APPROVAL_LABEL is set but empty' "$tmp/err" && [ ! -e "$FAKE/n" ]; then echo "ok    approval: an empty variable is a usage error"; else failed=$((failed + 1)); echo "FAIL  approval: an empty variable: exit $rc, stdout '$o', stderr: $(cat "$tmp/err")"; fi
 unset CI_APPROVAL_LABEL
 ap_case "approval: variable unset, behaviour unchanged"           0 GREEN - 1 "$(ap_pr "")"
 count=$((count + 1)); FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "")" > "$FAKE/1"

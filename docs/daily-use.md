@@ -65,7 +65,7 @@ The personas, what each looks at and how to pick them are in [kit/personas/READM
 
 ## Leaving and coming back
 
-Two skills make the progress log do its job across sessions. Both are plain instructions. They load only when used and cost nothing in the files Claude reads on every message.
+Two skills make the progress log do its job across sessions. Both are plain instructions. Only their name and description are listed on every message, a few lines each. The instructions load when a skill is used.
 
 - **Before you `/clear`, quit or walk away**, ask for `/handoff` (or say "hand off"). Claude brings the state table up to date and appends a dated note to the "Notes" section of `.claude/PROGRESS.md`. It tells you what is uncommitted or unpushed and asks what to do with it: it commits nothing by itself. Then it asks the question that decides whether the log is good enough: could a fresh session, with none of this conversation, pick this up correctly from the repo alone? It ends by telling you what to type next.
 - **At the start of a session**, ask for `/pickup`. Claude reads the log, takes the newest note's "Next" as the starting point and checks it against git (branch, uncommitted changes, unpushed commits) and, when `gh` is logged in, against open pull requests and their CI. It reports where the log and reality disagree and proposes the first step. It builds nothing until you have seen that.

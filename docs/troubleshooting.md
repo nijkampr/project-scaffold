@@ -21,7 +21,7 @@ Back to the [README](../README.md).
 | `new-project.sh` says the folder is not a git repo | It continues anyway. Run `git init` there, since worktrees and PRs need it. |
 | Claude follows a placeholder like `<test>` literally | Fill in or delete the blanks in `CLAUDE.md`. |
 | Commits or PRs get a sign-off line you did not want | The `attribution` block from the kit settings is not active. Merge it in, see [reference.md](reference.md#settings-line-by-line). |
-| `gate.sh` says NOT_APPROVED | `CI_APPROVAL_LABEL` is set and CI is green. Read `approval` in the output: `missing` means the label is not on the PR, `stale` means it was added before the last push, `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch). Add the label again after the last push, see [run kit](run-kit.md#the-ci-scripts). |
+| `gate.sh` says NOT_APPROVED | `CI_APPROVAL_LABEL` is set and CI is green. Read `approval` in the output: `missing` means the label is not on the PR, `stale` means it was added before the last push, `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch). Label names are case sensitive: `Approved` is not `approved`. Add the label again after the last push, see [run kit](run-kit.md#the-ci-scripts). |
 | `gate.sh` says RED but the PR looks fine | Run it by hand and read `not_green`. If your repo has a summary check, set `CI_CHECK`, see [run kit](run-kit.md#the-ci-scripts). |
 
 ## Glossary
