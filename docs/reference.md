@@ -11,6 +11,8 @@ What gets installed and how each piece behaves. Back to the [README](../README.m
 | Status line | `~/.claude/statusline-command.sh` and `~/.claude/lib/statusline-cost.sh` | [below](#the-status-line) |
 | Settings | `~/.claude/settings.json` or `settings.scaffold.json` | [below](#settings-line-by-line) |
 
+`install.sh --update` keeps your replaced files in `~/.claude/backups/scaffold-<date>-<time>/`, one folder per run, under the same paths they had in `~/.claude`. The kit never deletes that folder.
+
 Per project, `new-project.sh` adds the files described in [install](install.md#add-the-kit-to-a-repository).
 
 ## The six agents

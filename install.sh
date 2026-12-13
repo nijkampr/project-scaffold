@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Usage: install.sh [--uninstall]
+# Usage: install.sh [--update | --check | --uninstall]
 # Once per machine. Installs the subagents, hooks and statusline into ~/.claude.
-# Never overwrites: existing files are listed as skipped. An existing settings.json is left alone and
-# the kit's settings are saved as ~/.claude/settings.scaffold.json with a merge prompt.
+# No option: never overwrites. Existing files are listed as skipped, and the closing text says how many of them differ from the kit.
+#   An existing settings.json is never touched. The kit's settings are saved as ~/.claude/settings.scaffold.json with a merge prompt.
+# --check: changes nothing. Prints same, missing, differs or not a regular file for each kit file. Exit 0 when all are the same, 1 when not.
+# --update: a file that differs is moved to ~/.claude/backups/scaffold-<date>-<time>/ (same path below it) and replaced by the kit copy.
+#   Missing files are added. An existing settings.json is never touched. Files that are symlinks, and files in a folder that is a symlink, are skipped.
 # --uninstall: removes only files this kit installed that are still identical to the kit copy.
 #   Files you changed are kept and listed. Nothing else in ~/.claude is touched.
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash: bash install.sh
@@ -13,17 +16,25 @@ C="$HOME/.claude"
 TAB="$(printf '\t')"
 
 mode=install
-case "${1:-}" in
-  "") ;;
-  --uninstall) mode=uninstall ;;
-  -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  *) echo "error: unknown option: $1 (try --help)" >&2; exit 2 ;;
-esac
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --uninstall|--update|--check)
+      m="${arg#--}"
+      if [ "$mode" != install ]; then echo "error: use only one of --update, --check, --uninstall (try --help)" >&2; exit 2; fi
+      mode="$m" ;;
+    *) echo "error: unknown option: $arg (try --help)" >&2; exit 2 ;;
+  esac
+done
+
+NL="$(printf '\nx')"; NL="${NL%x}"
+case "$HOME" in *"$NL"*) echo "error: \$HOME contains a newline, which this script cannot handle. Nothing was changed." >&2; exit 1 ;; esac
+case "$here" in *"$NL"*) echo "error: the scaffold folder path contains a newline, which this script cannot handle. Nothing was changed." >&2; exit 1 ;; esac
 
 [ -d "$here/kit" ] || { echo "error: $here/kit not found. Run install.sh from inside the scaffold folder." >&2; exit 1; }
 
-# --- prerequisites (install only) ---
-if [ "$mode" = install ]; then
+# --- prerequisites (install and update) ---
+if [ "$mode" = install ] || [ "$mode" = update ]; then
   missing=""
   for t in jq git; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
   if [ -n "$missing" ]; then
@@ -52,10 +63,59 @@ plan() {
   return 0
 }
 
+planfile="$(mktemp "${TMPDIR:-/tmp}/scaffold-plan.XXXXXX")"; trap 'rm -f "$planfile"' EXIT
+plan > "$planfile"
+
+# same, missing or differs: how the file at <dest> compares with the kit copy <src>
+status() {
+  if [ ! -e "$2" ] && [ ! -L "$2" ]; then echo missing
+  elif [ -f "$2" ] && cmp -s "$1" "$2"; then echo same
+  else echo differs; fi
+}
+rel() { printf '%s' "${1#"$HOME"/}"; }
+# true when the folder holding <dest> is a symlink (~/.claude itself may be one)
+parent_link() { local d; d="$(dirname "$1")"; [ "$d" != "$C" ] && [ -L "$d" ]; }
+
+if [ "$mode" = check ]; then
+  same=0; missing=0; differs=0; notfile=0; linked=0; haveset=0
+  { [ -e "$C/settings.json" ] || [ -L "$C/settings.json" ]; } && haveset=1
+  # settings.scaffold.json only matters when your settings.json is not the kit file itself.
+  scafrel=0; [ "$haveset" = 1 ] && [ "$(status "$here/kit/settings.example.json" "$C/settings.json")" != same ] && scafrel=1
+  while IFS="$TAB" read -r src dest; do
+    case "$dest" in
+      "$C/settings.json") if [ "$haveset" = 1 ]; then echo "yours: $(rel "$dest") (never compared)"; continue; fi ;;
+      "$C/settings.scaffold.json") [ "$scafrel" = 1 ] || continue ;;
+    esac
+    if parent_link "$dest"; then echo "skipped: $(rel "$dest") (folder is a symlink)"; linked=$((linked + 1)); continue; fi
+    st="$(status "$src" "$dest")"
+    # --update leaves a folder, or a symlink to something that differs, alone, so it is not a "differs" for you to fix with --update.
+    if [ "$st" = differs ] && { [ -L "$dest" ] || [ ! -f "$dest" ]; }; then st="not a regular file"; fi
+    echo "$st: $(rel "$dest")"
+    case "$st" in same) same=$((same + 1)) ;; missing) missing=$((missing + 1)) ;; differs) differs=$((differs + 1)) ;; *) notfile=$((notfile + 1)) ;; esac
+  done < "$planfile"
+  echo
+  line="$same same, $missing missing, $differs differ from the kit copy"
+  [ "$notfile" -gt 0 ] && line="$line, $notfile not a regular file"
+  [ "$linked" -gt 0 ] && line="$line, $linked skipped (folder is a symlink)"
+  echo "$line. Nothing was changed."
+  if [ "$notfile" -gt 0 ]; then
+    echo "Needs fixing by hand: a folder, or a symlink to something that differs, sits where a kit file belongs. --update skips it."
+  fi
+  if [ "$linked" -gt 0 ]; then
+    echo "Skipped files are in a folder that is a symlink. Neither --check nor --update looks there: compare them by hand."
+  fi
+  if [ "$differs" -gt 0 ]; then
+    echo "Next: bash $here/install.sh --update (your copy of each file that differs is saved first, missing files are added)."
+  elif [ "$missing" -gt 0 ]; then
+    echo "Next: bash $here/install.sh (adds the missing files, changes nothing else)."
+  elif [ "$notfile" -eq 0 ] && [ "$linked" -eq 0 ]; then
+    echo "Everything is the same as the kit. Nothing to do."
+  fi
+  [ $((missing + differs + notfile)) -eq 0 ]; exit
+fi
+
 if [ "$mode" = uninstall ]; then
   removed=0; kept=0; absent=0; keptlist=""
-  planfile="$(mktemp "${TMPDIR:-/tmp}/scaffold-plan.XXXXXX")"; trap 'rm -f "$planfile"' EXIT
-  plan > "$planfile"
   while IFS="$TAB" read -r src dest; do
     if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then absent=$((absent + 1)); continue; fi
     if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s "$src" "$dest"; then
@@ -78,13 +138,119 @@ if [ "$mode" = uninstall ]; then
   exit 0
 fi
 
-added=0; skipped=0
-put() { # <src> <dest>
-  if [ -e "$2" ] || [ -L "$2" ]; then echo "skip (exists): ${2#$HOME/}"; skipped=$((skipped + 1)); return; fi
-  mkdir -p "$(dirname "$2")"; cp -p "$1" "$2"
-  case "$2" in *.sh) chmod +x "$2" ;; esac
-  echo "added: ${2#$HOME/}"; added=$((added + 1))
+added=0; skipped=0; differing=0; updated=0; same=0; linked=0; bk=""
+# A step failed in --update: say which file, where the user's copy is, drop an empty backup folder, summarise, exit 1.
+stopped() { # <what failed> <where your copy is>
+  echo "error: $1" >&2
+  echo "$2" >&2
+  if [ -n "$bk" ] && [ -d "$bk" ]; then find "$bk" -depth -type d -empty -exec rmdir {} \; 2>/dev/null || true; fi
+  echo "Stopped early: $added file(s) added and $updated updated before the failure. Nothing else was changed." >&2
+  if [ -n "$bk" ] && [ -d "$bk" ]; then echo "Your old copies from this run are in $(rel "$bk")/." >&2; fi
+  exit 1
 }
+put() { # <src> <dest>
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    echo "skip (exists): $(rel "$2")"; skipped=$((skipped + 1))
+    [ "$(status "$1" "$2")" = differs ] && differing=$((differing + 1))
+    return 0
+  fi
+  if ! { mkdir -p "$(dirname "$2")" && cp -p "$1" "$2"; }; then
+    [ "$mode" = update ] || exit 1
+    rm -f "$2"; stopped "could not add $(rel "$2")." "Nothing of yours was changed for this file."
+  fi
+  case "$2" in *.sh) chmod +x "$2" ;; esac
+  echo "added: $(rel "$2")"; added=$((added + 1))
+}
+# One backup folder per run, made on first use. A folder that exists is never reused.
+backup_dir() {
+  [ -n "$bk" ] && return 0
+  local base="$C/backups/scaffold-$(date +%Y%m%d-%H%M%S)" n=1
+  bk="$base"
+  while [ -e "$bk" ] || [ -L "$bk" ]; do n=$((n + 1)); bk="$base-$n"; done
+  mkdir -p "$bk" || { bk=""; return 1; }
+}
+refresh() { # <src> <dest>: back up a regular file that differs, then install the kit copy
+  local old="$2" saved
+  backup_dir || stopped "could not make a backup folder below ~/.claude/backups." "Your copy is still at $(rel "$2"), unchanged."
+  saved="$bk/${2#"$C"/}"
+  if ! { mkdir -p "$(dirname "$saved")" && mv "$2" "$saved"; }; then
+    stopped "could not move $(rel "$2") into the backup folder." "Your copy is still at $(rel "$2"), unchanged."
+  fi
+  if ! cp -p "$1" "$2"; then
+    if mv -f "$saved" "$2"; then stopped "could not copy the kit file to $(rel "$2")." "Your copy is back at $(rel "$2")."
+    else stopped "could not copy the kit file to $(rel "$2")." "Your copy is at $(rel "$saved"). Move it back by hand."; fi
+  fi
+  case "$2" in *.sh) chmod +x "$2" ;; esac
+  echo "updated: $(rel "$2") (your old copy: $(rel "$saved"))"; updated=$((updated + 1))
+}
+
+if [ "$mode" = update ]; then
+  fresh=0; scaffold=0; haveset=0
+  # The backup folder lives here. If it is not a plain folder, a move could land anywhere.
+  if [ -L "$C/backups" ] || { [ -e "$C/backups" ] && [ ! -d "$C/backups" ]; }; then
+    echo "error: ~/.claude/backups is a symlink or not a folder. --update saves your old files there, so it stopped before changing anything." >&2
+    echo "Make it a plain folder or move it away, then run --update again." >&2
+    exit 1
+  fi
+  { [ -e "$C/settings.json" ] || [ -L "$C/settings.json" ]; } && haveset=1
+  # settings.scaffold.json only matters when your settings.json is not the kit file itself.
+  scafrel=0; [ "$haveset" = 1 ] && [ "$(status "$here/kit/settings.example.json" "$C/settings.json")" != same ] && scafrel=1
+  while IFS="$TAB" read -r src dest; do
+    if parent_link "$dest"; then echo "skip (folder is a symlink): $(rel "$dest")"; linked=$((linked + 1)); continue; fi
+    case "$dest" in
+      "$C/settings.json") if [ "$haveset" = 0 ]; then put "$src" "$dest"; fresh=1; fi; continue ;;
+      "$C/settings.scaffold.json")
+        [ "$scafrel" = 1 ] || continue
+        # A plain copy of the kit file, so there is nothing to back up.
+        if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; }; then
+          echo "skip (not a regular file): $(rel "$dest")"; skipped=$((skipped + 1))
+        elif [ "$(status "$src" "$dest")" != same ]; then
+          { mkdir -p "$(dirname "$dest")" && cp "$src" "$dest"; } || stopped "could not write $(rel "$dest")." "Nothing of yours was changed for this file."
+          echo "updated: $(rel "$dest")"; scaffold=1
+        fi
+        continue ;;
+    esac
+    case "$(status "$src" "$dest")" in
+      missing) put "$src" "$dest" ;;
+      same) same=$((same + 1)) ;;
+      *) if [ -f "$dest" ] && [ ! -L "$dest" ]; then refresh "$src" "$dest"
+         else echo "skip (not a regular file): $(rel "$dest")"; skipped=$((skipped + 1)); fi ;;
+    esac
+  done < "$planfile"
+  echo
+  line="What happened: $added file(s) added, $updated updated, $same already the same, $skipped skipped (not a regular file)"
+  [ "$linked" -gt 0 ] && line="$line, $linked skipped (folder is a symlink)"
+  echo "$line."
+  if [ -n "$bk" ]; then
+    echo "Your old copies are in $(rel "$bk")/, below the same paths they had in ~/.claude."
+  fi
+  if [ "$scaffold" = 1 ]; then
+    echo "~/.claude/settings.json was not touched. Look in ~/.claude/settings.scaffold.json for new kit settings."
+  fi
+  if [ "$fresh" = 1 ]; then
+    echo
+    echo "WARNING: a new ~/.claude/settings.json was written from the kit. It sets model opus, effort medium,"
+    echo "CLAUDE_CODE_SUBAGENT_MODEL=haiku (subagents fall back to Haiku), compaction and tool-search env vars,"
+    echo "and empty commit and PR attribution lines."
+    echo "Review it and change what does not fit you: open ~/.claude/settings.json."
+  fi
+  echo
+  if [ $((added + updated)) -eq 0 ] && [ "$scaffold" = 0 ]; then
+    echo "What next: nothing. The install is up to date."
+  else
+    echo "What next:"
+    if [ "$updated" -gt 0 ]; then
+      echo "  1. Files you had changed (extra tools for an agent, an edited hook) are in the backup."
+      echo "     Compare with diff <old copy> <new file> and put your changes back."
+      echo "     For example: diff ~/.claude/backups/scaffold-.../agents/scout.md ~/.claude/agents/scout.md"
+      echo "  2. Restart Claude Code to load the new files."
+    else
+      echo "  1. Restart Claude Code to load the new files."
+    fi
+  fi
+  exit 0
+fi
+
 for f in "$here"/kit/agents/*.md; do put "$f" "$C/agents/$(basename "$f")"; done
 for f in "$here"/kit/hooks/*.sh; do put "$f" "$C/hooks/$(basename "$f")"; done
 put "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
@@ -101,6 +267,10 @@ fi
 
 echo
 echo "What happened: $added file(s) added, $skipped skipped because they already exist (nothing was overwritten)."
+if [ "$differing" -gt 0 ]; then
+  echo "$differing of the skipped file(s) differ from the kit copy. See which: bash $here/install.sh --check"
+  echo "Replace them with the kit copy (your old copy is saved first): bash $here/install.sh --update"
+fi
 if [ "$merge" = 1 ]; then
   echo "~/.claude/settings.json exists: kit settings saved as ~/.claude/settings.scaffold.json."
   echo "Merge with Claude: 'Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.'"

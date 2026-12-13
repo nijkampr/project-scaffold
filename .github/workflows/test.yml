@@ -42,6 +42,10 @@ jobs:
           export HOME="$(mktemp -d)"
           bash install.sh
           test "$(ls "$HOME/.claude/agents" | wc -l)" -eq "$(ls "$GITHUB_WORKSPACE"/kit/agents | wc -l)"
+          bash install.sh --check
+          bash install.sh --update | tee "$RUNNER_TEMP/update.out"
+          grep -q "up to date" "$RUNNER_TEMP/update.out"
+          test ! -e "$HOME/.claude/backups"
           bash install.sh --uninstall
           test -z "$(find "$HOME/.claude" -type f)"
       - name: Agent files are valid YAML

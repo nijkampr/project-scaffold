@@ -110,6 +110,8 @@ bash ~/project-scaffold/install.sh --uninstall
 
 This removes only the files the kit installed and you haven't changed. Files you edited stay and are listed. In a project, the scaffold files are ordinary files: delete them like any other.
 
+To get a newer kit later, see [updating](docs/install.md#updating): `install.sh --check` shows what differs, `install.sh --update` replaces it and keeps your old copy.
+
 ## Licence
 
 [MIT](LICENSE)
