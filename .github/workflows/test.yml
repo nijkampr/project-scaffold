@@ -24,8 +24,9 @@ jobs:
         run: |
           os='["ubuntu-22.04","ubuntu-latest","macos-latest"]'
           if [ "$EVENT" = pull_request ]; then
-            files="$(git diff --name-only "$BASE_SHA" HEAD)"
-            if [ "$(printf '%s\n' "$files" | bash .github/ci-logic.sh macos)" = false ]; then
+            # NUL-separated and unquoted, so a non-ASCII name is not hidden behind quotes. A failing git stops the job.
+            git -c core.quotePath=false diff --name-only -z "$BASE_SHA" HEAD > "$RUNNER_TEMP/changed"
+            if [ "$(bash .github/ci-logic.sh macos < "$RUNNER_TEMP/changed")" = false ]; then
               os='["ubuntu-22.04","ubuntu-latest"]'
             fi
           fi
@@ -114,5 +115,6 @@ jobs:
         with:
           persist-credentials: false
       - env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.test.result }}
-        run: bash .github/ci-logic.sh ok $RESULTS
+          CHANGES: ${{ needs.changes.result }}
+          TEST: ${{ needs.test.result }}
+        run: bash .github/ci-logic.sh ok "$CHANGES" "$TEST"

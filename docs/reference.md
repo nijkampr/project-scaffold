@@ -275,9 +275,9 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 | Pull request that changes a `.sh` file, `kit/`, `template-run/`, `tests/` or `.github/` | All three |
 | Any other pull request (docs, templates, README) | The two Ubuntu jobs |
 
-macOS minutes cost ten times the Linux rate on a private repo, which is why it is left out when nothing it tests has changed. The rule lives in `.github/ci-logic.sh`.
+On a private repo macOS minutes are billed at ten times the Linux rate, which is why macOS is left out when nothing it tests has changed. The rule lives in `.github/ci-logic.sh`.
 
-**`ci-ok` is the one check to require.** It runs after the others, fails when one of them failed or was cancelled, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`.
+**`ci-ok` is the one check to require.** It needs the `changes` and `test` jobs, fails when either failed, was cancelled or was skipped, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`. `ci-ok` runs from the PR's own checkout, so a PR can change its own check: branch protection or CODEOWNERS on `.github/` is the real guard against that.
 
 ## File tree
 
@@ -297,7 +297,7 @@ kit/hooks/             the two warnings
 kit/lib/               status line
 kit/personas/          reviewers (engineering, product) and planners (planning)
 kit/settings.example.json
-.github/                the CI workflow and ci-logic.sh (which jobs run, what ci-ok accepts)
+.github/               the CI workflow and ci-logic.sh (which jobs run, what ci-ok accepts)
 tests/run-tests.sh     checks the CI scripts and the status line against fake input
 tests/check-docs.sh    checks these docs: links, counts, banned words
 tests/run-linux.sh    runs both in Ubuntu containers (jq 1.6 and 1.7), for checking Linux from a Mac

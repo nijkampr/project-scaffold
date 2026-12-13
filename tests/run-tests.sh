@@ -1864,7 +1864,7 @@ up_case "reviewer: runs the change in a scratch copy and marks executed or read 
 cl="$root/.github/ci-logic.sh"
 ci_case() { # name, expected exit code, expected output, then the command to run with the stdin in $CI_IN
   local name="$1" want="$2" wout="$3"; shift 3
-  local got rc; got="$(printf '%s' "$CI_IN" | "$@" 2>/dev/null)"; rc=$?
+  local got rc; got="$(printf '%s' "$CI_IN" | tr '\n' '\0' | "$@" 2>/dev/null)"; rc=$?
   count=$((count + 1))
   if [ "$rc" = "$want" ] && [ "$got" = "$wout" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (exit $rc, output '$got')"; fi
 }
@@ -1884,6 +1884,29 @@ CI_IN=''                                            ci_case "ci-logic ok: cancel
 CI_IN=''                                            ci_case "ci-logic ok: skipped fails" 1 '' bash "$cl" ok success skipped
 CI_IN=''                                            ci_case "ci-logic ok: an empty result fails" 1 '' bash "$cl" ok success ''
 CI_IN=''                                            ci_case "ci-logic ok: no results fails" 1 '' bash "$cl" ok
+CI_IN=''                                            ci_case "ci-logic ok: one argument fails" 1 '' bash "$cl" ok success
+CI_IN=''                                            ci_case "ci-logic ok: an empty argument fails" 1 '' bash "$cl" ok '' success
+CI_IN=''                                            ci_case "ci-logic ok: three arguments fail" 1 '' bash "$cl" ok success success success
+# the same rule on real git output, in a temp repo: non-ASCII names and a newline in a name
+cir="$tmp/cirepo"; mkdir "$cir"
+ci_git_case() { # name, expected output, then the files to add in a commit on top of a base commit
+  local name="$1" want="$2"; shift 2
+  rm -rf "$cir" "$cir.list"; mkdir "$cir"
+  ( cd "$cir" && git init -q && git config user.email t@t && git config user.name t && echo base > README.md && git add README.md && git commit -qm base \
+    && base="$(git rev-parse HEAD)" && for f in "$@"; do mkdir -p "$(dirname "$f")"; echo x > "$f"; done && git add -A && git commit -q --allow-empty -m change \
+    && git -c core.quotePath=false diff --name-only -z "$base" HEAD > "$cir.list" ) || true
+  local got; got="$(bash "$cl" macos < "$cir.list" 2>/dev/null)"
+  count=$((count + 1))
+  if [ "$got" = "$want" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (got '$got')"; fi
+}
+ci_git_case "ci-logic macos, real git: a non-ASCII name that is a .sh needs macOS" true "docs/caf$(printf '\303\251').sh"
+ci_git_case "ci-logic macos, real git: a non-ASCII name under kit/ needs macOS" true "kit/caf$(printf '\303\251')/a.md"
+ci_git_case "ci-logic macos, real git: a name with a newline needs macOS" true "docs/a"$'\n'"b.md"
+ci_git_case "ci-logic macos, real git: a name with a tab needs macOS" true "docs/a"$'\t'"b.md"
+ci_git_case "ci-logic macos, real git: a non-ASCII doc does not need macOS" false "docs/caf$(printf '\303\251').md"
+ci_git_case "ci-logic macos, real git: a space in a doc name does not need macOS" false "docs/a b.md"
+ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github/CODEOWNERS"
+ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
 up_case "workflow: ci-ok runs always and needs the changes and test jobs" grep -q 'if: always()' "$root/.github/workflows/test.yml" && grep -q 'needs: \[changes, test\]' "$root/.github/workflows/test.yml"
 
