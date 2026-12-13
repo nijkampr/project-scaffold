@@ -7,21 +7,39 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the system bash 3.2 on macOS
+        if: runner.os == 'macOS'
+        run: |
+          # Scripts run as `bash x.sh`, so put /bin/bash first in PATH, ahead of any newer bash from Homebrew.
+          mkdir "$RUNNER_TEMP/sysbash"
+          ln -s /bin/bash "$RUNNER_TEMP/sysbash/bash"
+          echo "$RUNNER_TEMP/sysbash" >> "$GITHUB_PATH"
+      - name: Bash version
+        run: |
+          bash --version | head -1
+          if [ "$RUNNER_OS" = macOS ]; then
+            v="$(bash -c 'echo $BASH_VERSION')"
+            case "$v" in 3.2.*) ;; *) echo "expected bash 3.2, got $v"; exit 1 ;; esac
+          fi
       - name: Syntax of every script
         run: find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -n1 bash -n
-      - name: CI scripts
+      - name: Tests
         run: bash tests/run-tests.sh
       - name: Install and uninstall
         run: |
           export HOME="$(mktemp -d)"
           bash install.sh
-          test "$(ls "$HOME/.claude/agents" | wc -l)" -eq 6
+          test "$(ls "$HOME/.claude/agents" | wc -l)" -eq "$(ls "$GITHUB_WORKSPACE"/kit/agents | wc -l)"
           bash install.sh --uninstall
           test -z "$(find "$HOME/.claude" -type f)"
       - name: Agent files are valid YAML

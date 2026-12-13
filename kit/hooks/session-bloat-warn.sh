@@ -1,18 +1,34 @@
 #!/usr/bin/env bash
 # session-bloat-warn.sh, UserPromptSubmit hook.
-# Reads the current session's context size from the transcript (last assistant usage record)
-# and nudges toward /clear once it is big enough that every turn re-sends a lot of tokens.
-# See the kit README for the reasoning. Needs jq; without it the hook does nothing.
+# Reads the size of the conversation from the transcript and warns when every turn re-sends a lot of tokens.
+# Needs jq; without it the hook does nothing. See the README at the top of the repo for the reasoning behind the advice:
+#   - in the middle of a build, do not /clear. The progress log carries the state.
+#   - coming back to a session after the prompt cache expired: /compact first.
+#   - starting something unrelated: /clear.
 #
-# Optional: set CC_PRICE_PER_MTOK to your cache-write price in dollars per million tokens
-# to see an estimated dollar figure in the idle warning. Unset = tokens only.
+# The size is what the next turn re-sends: input tokens + cache read + cache write of the last reply that
+# has a usage record. Output tokens are not counted. The numbers in the messages are that sum divided by 1000.
+#
+# Settings (environment variables, all optional):
+#   CC_BLOAT_WARN_AT=150000   first, gentle warning, in tokens
+#   CC_BLOAT_TIER2_AT=200000  firmer wording
+#   CC_BLOAT_TIER3_AT=250000  firmer again
+#   CC_BLOAT_NAG_AT=300000    "very large"
+#   CC_IDLE_WARN_MIN=60       minutes of idle time after which the cache counts as expired (use 5 for the 5-minute cache)
+#   CC_PRICE_PER_MTOK         your cache-write price in dollars per million tokens, for an estimated dollar figure in
+#                             the idle warning. A plain positive number only (digits, optional decimal part);
+#                             anything else, or unset = tokens only.
 
-# Thresholds (tokens of live context). Override via env if you want.
-# Four-tier ladder: gentle -> firmer -> loud -> very large.
-WARN_AT="${CC_BLOAT_WARN_AT:-150000}"   # gentle nudge
-TIER2_AT="${CC_BLOAT_TIER2_AT:-200000}" # firmer
-TIER3_AT="${CC_BLOAT_TIER3_AT:-250000}" # loud
-NAG_AT="${CC_BLOAT_NAG_AT:-300000}"     # very large / clear now
+# Size thresholds in tokens. Override with the CC_BLOAT_* variables.
+# Four steps: from a gentle reminder to "very large". The advice is the same, the wording gets firmer.
+WARN_AT="${CC_BLOAT_WARN_AT:-150000}"
+TIER2_AT="${CC_BLOAT_TIER2_AT:-200000}"
+TIER3_AT="${CC_BLOAT_TIER3_AT:-250000}"
+NAG_AT="${CC_BLOAT_NAG_AT:-300000}"
+# A setting that is not plain digits (up to 9) falls back to its default, so [ never sees text.
+digits_or() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) if [ "${#1}" -le 9 ]; then echo "$1"; else echo "$2"; fi ;; esac; }
+WARN_AT=$(digits_or "$WARN_AT" 150000); TIER2_AT=$(digits_or "$TIER2_AT" 200000)
+TIER3_AT=$(digits_or "$TIER3_AT" 250000); NAG_AT=$(digits_or "$NAG_AT" 300000)
 
 # Hooks must never break a session: no jq means no warning, silently.
 command -v jq >/dev/null 2>&1 || exit 0
@@ -38,26 +54,32 @@ ctx=$(grep '"usage"' "$tp" 2>/dev/null | tail -1 | jq -r '
      + ($u.cache_creation_input_tokens // 0))
 ' 2>/dev/null)
 
-# Numeric guard, bail silently on anything weird.
+# Numeric guard, bail silently on anything weird: not digits only (jq writes a huge sum as 1e+19, which is text to [).
 case "$ctx" in
   ''|*[!0-9]*) exit 0 ;;
 esac
-# Idle gap: the prompt cache has expired after a long pause, so this turn re-sends the whole
-# context at full price. Warn the user (systemMessage, not context).
-IDLE_AT="${CC_IDLE_WARN_MIN:-60}"
+# Idle gap: after a long pause the prompt cache has expired and this turn re-sends the whole context
+# without it. The cache lasts 5 minutes or 1 hour, depending on your settings, so the default of 60 minutes
+# is past both. Set CC_IDLE_WARN_MIN=5 if you only use the 5-minute cache.
+# Below IDLE_MIN_CTX tokens an expired cache costs too little to mention.
+IDLE_AT=$(digits_or "${CC_IDLE_WARN_MIN:-60}" 60)
+IDLE_MIN_CTX=100000
 last=$(grep '"usage"' "$tp" 2>/dev/null | tail -1 | jq -r '.timestamp // empty' 2>/dev/null)
-if [ -n "$last" ] && [ "$ctx" -ge 100000 ]; then
+if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
   ts="${last%%.*}"; ts="${ts%Z}"   # drop fractional seconds and a trailing Z (timestamps are UTC)
   lt=$(utc_epoch "$ts")
   if [ -n "$lt" ]; then
     idle=$(( ($(date -u +%s) - lt) / 60 ))
     if [ "$idle" -ge "$IDLE_AT" ]; then
       k=$((ctx / 1000)); cost=""
-      if [ -n "${CC_PRICE_PER_MTOK:-}" ]; then
-        usd=$(awk -v c="$ctx" -v p="$CC_PRICE_PER_MTOK" 'BEGIN{printf "%.2f", c*p/1e6}' 2>/dev/null)
+      # Only a plain positive number gives a figure (digits, optional decimal part): not inf, nan, a minus sign or text.
+      if [[ "${CC_PRICE_PER_MTOK:-}" =~ ^[0-9]{1,9}(\.[0-9]+)?$ ]]; then
+        usd=$(LC_ALL=C awk -v c="$ctx" -v p="$CC_PRICE_PER_MTOK" 'BEGIN{ if (p + 0 > 0) printf "%.2f", c*p/1e6 }' 2>/dev/null)
         [ -n "$usd" ] && cost=" (about \$${usd})"
       fi
-      msg="Idle ${idle}m: the cache expired. This turn re-sends ~${k}k tokens at full price${cost}. Dusting off an old session? /compact first, so later turns carry far less. New task: /clear."
+      # Minutes up to 2 hours, then hours up to 2 days, then days.
+      if [ "$idle" -lt 120 ]; then idle_txt="${idle}m"; elif [ "$idle" -lt 2880 ]; then idle_txt="$((idle / 60))h"; else idle_txt="$((idle / 1440))d"; fi
+      msg="Idle ${idle_txt}: the prompt cache has expired. This turn re-sends ~${k}k tokens without it${cost}. Coming back to an old session? /compact first, so later turns carry far less. Starting something unrelated? /clear."
       printf '{"systemMessage":%s}\n' "$(printf '%s' "$msg" | jq -Rs .)"
       exit 0
     fi
@@ -67,13 +89,13 @@ fi
 
 k=$((ctx / 1000))
 if [ "$ctx" -ge "$NAG_AT" ]; then
-  msg="Context ~${k}k tokens, re-sent on every turn. That is very large. If you are not in the middle of this exact task, /clear now: one task, one session."
+  msg="Context ~${k}k tokens, re-sent on every turn. That is very large. In the middle of a build, don't /clear: the progress log carries the state across a summary. Starting something unrelated? /clear first."
 elif [ "$ctx" -ge "$TIER3_AT" ]; then
-  msg="Context ~${k}k tokens, re-sent on every turn. That is getting large. Unless you are deep in this task, /clear before you go on."
+  msg="Context ~${k}k tokens, re-sent on every turn. That is getting large. In the middle of a build, keep going and keep the progress log current. Starting something unrelated? /clear first, don't carry this along."
 elif [ "$ctx" -ge "$TIER2_AT" ]; then
-  msg="Context ~${k}k tokens and climbing. Every turn re-sends all of it. If the current thread is wrapping up or shifting topic, /clear now, don't drag it."
+  msg="Context ~${k}k tokens and climbing. Every turn re-sends all of it. In the middle of a build, don't /clear: the progress log carries the state. Starting something unrelated? /clear first."
 else
-  msg="Context ~${k}k tokens, every turn now re-sends all of it. New/unrelated task? /clear first."
+  msg="Context ~${k}k tokens, every turn now re-sends all of it. Starting something unrelated? /clear first. In the middle of a build, carry on."
 fi
 
 printf '{"systemMessage":%s}\n' "$(printf '%s' "$msg" | jq -Rs .)"
