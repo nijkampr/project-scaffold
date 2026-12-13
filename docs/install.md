@@ -44,9 +44,38 @@ In a fresh home folder it prints one `added:` line per file, then:
 What happened: 11 file(s) added, 0 skipped because they already exist (nothing was overwritten).
 ```
 
-**Files you already have are skipped.** If you have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. The script prints `skip (exists): ...` for each. Compare with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md` and copy by hand if you want the kit version.
+**Files you already have are skipped.** If you have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. The script prints `skip (exists): ...` for each. Compare with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md`. To get the kit version, see [updating](#updating).
 
 **If jq or git is missing**, it stops before touching anything and prints the install command for your system.
+
+## Updating
+
+The kit gets fixes. `install.sh` never overwrites, so to get a newer kit, pull the new version of the repo (`git pull` in `~/project-scaffold`, or unpack the new ZIP) and use one of two options.
+
+**See what differs, change nothing:**
+
+```bash
+bash ~/project-scaffold/install.sh --check
+```
+
+It prints `same`, `missing` or `differs` for each kit file, then a summary and the command to run next. The exit code is 0 when everything is the same and 1 when something is missing or differs, so a script can use it. Your own `settings.json` is listed as `yours` and never compared.
+
+**Bring the files up to date:**
+
+```bash
+bash ~/project-scaffold/install.sh --update
+```
+
+- A missing file is added.
+- A file identical to the kit copy is left alone.
+- A file that differs is moved to `~/.claude/backups/scaffold-<date>-<time>/`, under the same path it had in `~/.claude` (`agents/scout.md` lands in `backups/scaffold-.../agents/scout.md`). Then the kit copy is installed. One backup folder per run, made only when there is something to back up, and an existing backup is never overwritten.
+- A symlink, or anything that is not a regular file, is skipped and listed.
+
+**Your own changes are not merged.** If you gave an agent extra tools or edited a hook, the update replaces your file with the kit copy. See what you had changed with `diff ~/.claude/backups/scaffold-.../agents/scout.md ~/.claude/agents/scout.md`, then put your changes back by hand. Restart Claude Code afterwards.
+
+**`settings.json` is never touched.** When it exists, `--update` refreshes `~/.claude/settings.scaffold.json`. Look there for new settings and merge them with the prompt from [the merge flow](#settings-the-merge-flow). In a home folder without a `settings.json`, `--update` installs it as a first install does.
+
+The plain `install.sh` keeps skipping existing files. When some of them differ from the kit copy, its closing text says how many and names `--check` and `--update`.
 
 ## Settings: the merge flow
 
@@ -67,7 +96,7 @@ The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution
 2. List the agents: `ls ~/.claude/agents` shows six files, `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. Or ask Claude: "Which subagents do you have?"
 3. After Claude's first answer, the status line under the prompt shows the model, folder, branch and context size.
 
-If an agent still behaves like its old version after you edited it, start a new session. More in [troubleshooting](troubleshooting.md).
+If an agent still behaves like its old version after you edited it, start a new session. To see whether your files match the kit, run `bash ~/project-scaffold/install.sh --check`. More in [troubleshooting](troubleshooting.md).
 
 ## Add the kit to a repository
 
