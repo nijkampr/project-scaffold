@@ -109,9 +109,9 @@ else
 fi
 
 jq -r '
-  def money: if . == null then "-" else (. * 100 | round / 100 | tostring) end;
-  def sign: if . == null then "-" elif . > 0 then "+" + (.|tostring) else (.|tostring) end;
+  def money: if type == "number" then (. * 100 | round / 100 | tostring) else "-" end;
+  def sign: if type != "number" then "-" elif . > 0 then "+" + (.|tostring) else (.|tostring) end;
   [ "0", (.today | money), (.block | money),
-    (.burn | money), (.left // "-" | tostring),
+    (.burn | money), (.left | if type == "number" then tostring else "-" end),
     (.top_pct | if type == "number" and . >= 0 and . < 1000 then floor | tostring else "-" end), (.vs7d_pct | sign), (.month | money) ] | join(" ")
 ' "$cache_file" 2>/dev/null

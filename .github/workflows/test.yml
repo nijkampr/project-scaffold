@@ -31,6 +31,13 @@ jobs:
             v="$(bash -c 'echo $BASH_VERSION')"
             case "$v" in 3.2.*) ;; *) echo "expected bash 3.2, got $v"; exit 1 ;; esac
           fi
+      - name: Add a comma-decimal locale on Linux
+        if: runner.os == 'Linux'
+        run: |
+          # The suite checks that dollars keep their point under a locale that writes a comma. Without this step
+          # those cases print "skip" and do not run.
+          sudo locale-gen de_DE.UTF-8
+          locale -a | grep -i '^de_DE'
       - name: Syntax of every script
         run: find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -n1 bash -n
       - name: Tests

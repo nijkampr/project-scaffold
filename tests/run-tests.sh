@@ -10,7 +10,8 @@
 #     - exit after the spawn block: Agent and Task are not heavy tools, so the code below ends the same way
 #   session-bloat-warn.sh
 #     - '' in digits_or: ${VAR:-default} already turns an empty value into the default
-#     - no jq, no transcript_path, a path that is no file: every later step exits quietly anyway
+#     - no jq, no transcript_path, a path that is no file: every later step exits quietly anyway (a case runs the
+#       hook without jq, but it passes with the guard removed too)
 #     - the // 0 and // {} defaults on the usage record: jq adds null as 0
 #     - the test for an empty timestamp, the cut of the fraction and of the Z: an empty or odd stamp does not parse
 #       and BSD and GNU date both accept trailing text
@@ -34,6 +35,14 @@
 #     - the test for an empty second line before the last printf: it prints nothing either way
 #   gate.sh
 #     - set -u, the curl check (a missing curl prints unknown either way), and the safe=1 start value
+# Restart once in an empty environment, so nothing from the caller (CC_* switches, GIT_* variables, the helper variables
+# this file reads such as SHA or DAILY_COST, LC_ALL, HOME) can change a result. Only PATH and TMPDIR are passed on.
+# The marker is this shell's PID, which exec keeps, so a marker left in the caller's environment does not skip the restart.
+# The inner run replaces this one, so its exit code is the exit code of the script.
+if [ "${SCAFFOLD_TEST_CLEAN:-}" != "$$" ]; then
+  if [ -n "${TMPDIR:-}" ]; then exec env -i PATH="$PATH" TMPDIR="$TMPDIR" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"
+  else exec env -i PATH="$PATH" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"; fi
+fi
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 S="$root/template-run/.claude"
@@ -52,12 +61,7 @@ cat "$FAKE/$n"
 G
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" CI_GREEN_INTERVAL=0 CI_GREEN_MAX_TRIES=8
-# Start clean: nothing from the caller's shell may change a result. Every CC_* switch, the subagent model, the CI gate
-# and Sonar variables go, every GIT_* variable goes (GIT_DIR, GIT_CONFIG_COUNT and the like), and git reads neither
-# the caller's config files nor the system ones.
-for v in $(env | sed -n 's/^\(CC_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-unset CLAUDE_CODE_SUBAGENT_MODEL CI_CHECK SONAR_PROJECT SONAR_TOKEN
-for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+# The environment is already empty (see the top). Git reads neither the caller's config files nor the system ones.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp/xdg"
 failed=0; count=0
 
@@ -132,6 +136,10 @@ o=$(gateout "$(pr "[$good,$skip,$(run g COMPLETED '"NEUTRAL"'),$bad,$busy]")"); 
 if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}]}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
 o=$(gateout '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"},{"context":"old","state":""}]}'); count=$((count + 1))
 if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}]}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+# The fake gh writes a hint on stderr: the gate must print only its verdict, on stdout, and nothing else.
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
+o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); count=$((count + 1))
+if [ -z "$o" ]; then echo "ok    gate: nothing on stderr when gh prints a hint"; else failed=$((failed + 1)); echo "FAIL  gate: stderr was: $o"; fi
 check "a check without name or context counts" 0 0 GREEN "$(pr '[{"status":"COMPLETED","conclusion":"SUCCESS"}]')"
 CI_CHECK="?" check "a check without name or context is called ?" 0 0 GREEN "$(pr '[{"status":"COMPLETED","conclusion":"SUCCESS"}]')"
 check "a check run that also has a state is read as a check run" 0 0 GREEN "$(pr '[{"name":"x","status":"COMPLETED","conclusion":"SUCCESS","state":"FAILURE"}]')"
@@ -359,7 +367,7 @@ exactly "stdin: broken JSON"    '{"a":'  "Claude"
 loc=""; for l in nl_NL.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 nl_BE.UTF-8 nl_NL.ISO8859-1 de_DE.ISO8859-1 fr_CH.ISO8859-15 nl_BE; do
   [ "$(LC_ALL=$l awk 'BEGIN { printf "%.1f", 1.5 }' 2>/dev/null)" = "1,5" ] && { loc=$l; break; }; done
 if [ -n "$loc" ]; then LC_ALL=$loc shows "dollars keep the point under $loc" "{$base}" 'session $12.35' ","
-else echo "skip  dollars under a comma locale: no locale on this machine makes awk print a comma"; fi
+else echo "skip  dollars under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (Linux: sudo locale-gen de_DE.UTF-8)"; fi
 CC_STATUS_USAGE=limits shows "limits: shows the limits"     "$sub" "week 63%" "session"
 CC_STATUS_USAGE=limits shows "limits: hides the dollars"    "{$base}" "ctx" '$'
 CC_STATUS_USAGE=cost   shows "cost: shows the session"      "$sub" 'session $12.35' "week"
@@ -454,6 +462,22 @@ mkdir -p "$tmp/bhome/.claude/.cache"
 printf '{"today":10,"top_pct":"abc","vs7d_pct":null,"block":null,"burn":null,"left":null,"month":5}' > "$tmp/bhome/.claude/.cache/statusline-cost.json"
 o=$(HOME="$tmp/bhome" PATH="$tmp/cbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" 2>&1); count=$((count + 1))
 if [ "$o" = "0 10 - - - - - 5" ]; then echo "ok    cost: a text as the top model share counts as missing"; else failed=$((failed + 1)); echo "FAIL  cost: text as top share: got '$o'"; fi
+
+# A cache file with a text, a list or a negative number where a number goes must not shift the other fields.
+badcache() { # <description> <cache json> <want>
+  local o; mkdir -p "$tmp/bhome/.claude/.cache"; printf '%s' "$2" > "$tmp/bhome/.claude/.cache/statusline-cost.json"
+  o=$(HOME="$tmp/bhome" PATH="$tmp/cbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" 2>&1); count=$((count + 1))
+  if [ "$o" = "$3" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: want '$3', got '$o'"; fi
+}
+badcache "cost: a minutes-left text with spaces counts as missing" '{"today":10,"top_pct":5,"vs7d_pct":null,"block":null,"burn":null,"left":"1 2 3","month":5}' "0 10 - - - 5 - 5"
+badcache "cost: a minutes-left number is shown" '{"today":10,"top_pct":5,"vs7d_pct":null,"block":null,"burn":null,"left":42,"month":5}' "0 10 - - 42 5 - 5"
+badcache "cost: a vs7d text with spaces counts as missing" '{"today":10,"top_pct":5,"vs7d_pct":"+9 8 7","block":null,"burn":null,"left":null,"month":5}' "0 10 - - - 5 - 5"
+badcache "cost: a vs7d number is shown with its sign" '{"today":10,"top_pct":5,"vs7d_pct":-9,"block":null,"burn":null,"left":null,"month":5}' "0 10 - - - 5 -9 5"
+badcache "cost: a dollar field with spaces counts as missing" '{"today":10,"top_pct":5,"vs7d_pct":null,"block":"1 2","burn":[1],"left":null,"month":"x y"}' "0 10 - - - 5 - -"
+badcache "cost: a top share of 999 is shown" '{"today":10,"top_pct":999.9,"vs7d_pct":null,"block":null,"burn":null,"left":null,"month":5}' "0 10 - - - 999 - 5"
+badcache "cost: a top share of 1000 counts as missing" '{"today":10,"top_pct":1000,"vs7d_pct":null,"block":null,"burn":null,"left":null,"month":5}' "0 10 - - - - - 5"
+badcache "cost: a negative top share counts as missing" '{"today":10,"top_pct":-5,"vs7d_pct":null,"block":null,"burn":null,"left":null,"month":5}' "0 10 - - - - - 5"
+badcache "cost: a top share of 0 is shown" '{"today":10,"top_pct":0,"vs7d_pct":null,"block":null,"burn":null,"left":null,"month":5}' "0 10 - - - 0 - 5"
 
 # Day totals: today against the days before it, the model share, the rounding, and what a missing piece looks like.
 de() { printf '{"period":"%s","totalCost":%s%s}' "$1" "$2" "${3:+,$3}"; }
@@ -634,6 +658,10 @@ for c in 'ls -la' 'git status' 'npm test' 'echo cat'; do
 done
 # Settings that are not plain digits use the default (6 here) and print no error.
 state nan 5
+# With the variable unset the reminder comes on the sixth heavy call: quiet after five.
+dcall() { printf '{"session_id":"dflt","tool_name":"Read","tool_input":{}}'; }
+for i in 1 2 3 4 5; do hookis "nudge: default, heavy call $i is quiet" delegation-nudge.sh "$(dcall)" "" ""; done
+hookis "nudge: default, the sixth heavy call nudges" delegation-nudge.sh "$(dcall)" "6 heavy" ""
 CC_DELEGATE_AT=abc hookis "nudge: CC_DELEGATE_AT that is text uses the default" delegation-nudge.sh "$(rcall nan)" "6 heavy" "xpected"
 
 # A FIFO where a state file goes must not hang the hook (opening a FIFO blocks until someone writes to it).
@@ -776,11 +804,22 @@ CC_PRICE_PER_MTOK=3 bloat "bloat: a price adds a dollar figure to the idle warni
 bloat "bloat: no price, no dollar figure" "$(transcript 7200 0 200000 0)" "Idle" "about"
 CC_PRICE_PER_MTOK=3 bloat "bloat: the price is not part of the size warning" "$(transcript 5 0 200000 0)" "Context ~200k" "about"
 if [ -n "$loc" ]; then LC_ALL=$loc CC_PRICE_PER_MTOK=3 bloat "bloat: the dollar figure keeps its point under $loc" "$(transcript 7200 0 200000 0)" 'about $0.60' "0,60"
-else echo "skip  bloat dollar figure under a comma locale: no such locale on this machine"; fi
+else echo "skip  bloat dollar figure under a comma locale: SKIPPED, no such locale on this machine (Linux: sudo locale-gen de_DE.UTF-8)"; fi
 tsj=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n' "$(stamp 7200)" "$(stamp 5)"); tpj=$(tj "$tsj")
 bloat "bloat: the idle time comes from the last record" "$tpj" "Context ~200k" "Idle"
 CC_IDLE_WARN_MIN=10 bloat "bloat: idle exactly at the limit warns" "$(transcript 605 0 200000 0)" "Idle 10m" ""
 bloat "bloat: idle 40 days is shown in days" "$(transcript 3456000 0 200000 0)" "Idle 40d" ""
+# The defaults themselves, with no variable set: 60 idle minutes, and the four sizes at 150k, 200k, 250k and 300k.
+bloat "bloat: default idle limit, 60 minutes warns" "$(transcript 3605 0 120000 0)" "Idle 60m" ""
+bloat "bloat: default idle limit, 59 minutes is quiet" "$(transcript 3590 0 120000 0)" "" "Idle"
+bloat "bloat: default first size, 149999 is quiet" "$(transcript 5 0 149999 0)" "" ""
+bloat "bloat: default first size, 150000 warns" "$(transcript 5 0 150000 0)" "carry on." "and climbing"
+bloat "bloat: default second size, 199999 is still the first tier" "$(transcript 5 0 199999 0)" "carry on." "and climbing"
+bloat "bloat: default second size, 200000 is the second tier" "$(transcript 5 0 200000 0)" "and climbing" "getting large"
+bloat "bloat: default third size, 249999 is still the second tier" "$(transcript 5 0 249999 0)" "and climbing" "getting large"
+bloat "bloat: default third size, 250000 is the third tier" "$(transcript 5 0 250000 0)" "getting large" "very large"
+bloat "bloat: default last size, 299999 is still the third tier" "$(transcript 5 0 299999 0)" "getting large" "very large"
+bloat "bloat: default last size, 300000 is the last tier" "$(transcript 5 0 300000 0)" "very large" "getting large"
 bloat "bloat: idle 119 minutes is shown in minutes" "$(transcript 7140 0 200000 0)" "Idle 119m" ""
 bloat "bloat: idle 47 hours is shown in hours" "$(transcript 169200 0 200000 0)" "Idle 47h" ""
 bloat "bloat: idle 48 hours is shown in days" "$(transcript 172800 0 200000 0)" "Idle 2d" ""
