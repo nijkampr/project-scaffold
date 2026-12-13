@@ -56,6 +56,7 @@ cat > "$tmp/bin/gh" <<'G'
 echo "hint: noise on stderr" >&2
 printf '%s\n' "$*" >> "$FAKE/args"
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"
+echo "$*" >> "$FAKE/args"
 while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); done
 [ "$(cat "$FAKE/$n")" = fail ] && exit 1
 # A file that starts with FAILWITH: prints the rest and still exits 1.
@@ -151,6 +152,17 @@ if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok
 o=$(gateout "$(pr "[$(run c COMPLETED '""')]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: an empty conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: empty conclusion: $o"; fi
 check "completed check with an empty conclusion" 1 1 RED "$(pr "[$(run h COMPLETED '""')]")"
+# A job that was re-run can be listed twice: only the newest run per name and workflow counts.
+runat() { printf '{"name":"%s","workflowName":"%s","status":"%s","conclusion":"%s","startedAt":"%s"}' "$1" "$2" "$3" "$4" "$5"; }
+t1=2026-01-01T10:00:00Z; t2=2026-01-01T11:00:00Z
+check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w COMPLETED SUCCESS $t2)]")"
+check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2),$(runat a w COMPLETED FAILURE $t1)]")"
+check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1),$(runat a w COMPLETED FAILURE $t2)]")"
+check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w QUEUED '' 0001-01-01T00:00:00Z)]")"
+check "same job name in two workflows both count"   1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a v COMPLETED SUCCESS $t2)]")"
+check "an entry without a start time is not dropped" 1 1 RED "$(pr "[$bad,$(runat b w COMPLETED SUCCESS $t2)]")"
+o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w COMPLETED SUCCESS $t2)]")"); count=$((count + 1))
+if [[ "$o" == *'"not_green":[]'* ]]; then echo "ok    gate: a re-run job is not listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: re-run output: $o"; fi
 # gh and jq are both needed: say which one is missing.
 mkdir -p "$tmp/nogh2" "$tmp/nojq2"; for t in bash cat jq; do ln -sf "$(command -v $t)" "$tmp/nogh2/$t"; done; for t in bash cat gh; do ln -sf "$(command -v $t)" "$tmp/nojq2/$t"; done
 o=$(PATH="$tmp/nogh2" "$BASH" "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
@@ -159,6 +171,41 @@ o=$(PATH="$tmp/nojq2" "$BASH" "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 2 ] && [[ "$o" == *"jq is not installed"* ]]; then echo "ok    gate: no jq is named and stops"; else failed=$((failed + 1)); echo "FAIL  gate: no jq: $rc $o"; fi
 o=$(bash "$S/gate.sh" 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 2 ] && [[ "$o" == *usage* ]]; then echo "ok    gate: no PR number prints the usage"; else failed=$((failed + 1)); echo "FAIL  gate: no argument: $rc $o"; fi
+
+# The PR number goes to gh, and the JSON fields the verdict needs are asked for. A fake gh that ignores its arguments
+# would pass every case above with the number or a field left out.
+ghargs() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"; }
+ghargs; bash "$S/gate.sh" 42 >/dev/null 2>&1; a=$(head -1 "$FAKE/args"); count=$((count + 1))
+if [[ "$a" == "pr view 42 "* ]]; then echo "ok    gate: asks gh for the PR number it was given"; else failed=$((failed + 1)); echo "FAIL  gate: gh was called with: $a"; fi
+for f in state headRefOid mergeStateStatus statusCheckRollup; do
+  count=$((count + 1)); fl=$(sed -n 's/.*--json \([^ ]*\).*/\1/p' <<<"$a")
+  if [[ ",$fl," == *",$f,"* ]]; then echo "ok    gate: asks gh for the field $f"; else failed=$((failed + 1)); echo "FAIL  gate: field $f missing from: $a"; fi
+done
+ghargs; bash "$S/ci-green.sh" 42 >/dev/null 2>&1; a=$(head -1 "$FAKE/args"); count=$((count + 1))
+if [ "$a" = "pr view 42 --json state,headRefOid,mergeStateStatus,statusCheckRollup" ]; then echo "ok    ci-green: asks gh for the PR number it was given, and for the fields the gate needs"; else failed=$((failed + 1)); echo "FAIL  ci-green: gh was called with: $a"; fi
+
+# An expected head (second argument): a PR that shows another head is waited for until it shows the expected one.
+cgx() { # <description> <exit> <verdict> <gh calls> <expected sha, "-" = none> <gh answer>...
+  local what=$1 we=$2 wv=$3 wn=$4 e=$5 i=0 c out n; shift 5
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
+  for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  if [ "$e" = - ]; then out=$(bash "$S/ci-green.sh" 1 2>/dev/null); c=$?; else out=$(bash "$S/ci-green.sh" 1 "$e" 2>/dev/null); c=$?; fi
+  n=$(cat "$FAKE/n" 2>/dev/null || echo 0); count=$((count + 1))
+  if [ "$c" = "$we" ] && [ "$(echo "$out" | cut -d' ' -f3)" = "$wv" ] && [ "$n" = "$wn" ]; then echo "ok    $what"
+  else failed=$((failed + 1)); echo "FAIL  $what: exit $c (want $we), printed: $out (want $wv), gh calls $n (want $wn)"; fi
+}
+cgx "ci-green: expected head shown, green"             0 GREEN 1 aaaaaaa "$(pr "[$good]")"
+cgx "ci-green: a longer head matches its first characters" 0 GREEN 1 abcdefg "$(pr "[$good]" OPEN abcdefghijkl)"
+cgx "ci-green: the previous head is waited out"        0 GREEN 2 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)" "$(pr "[$good]")"
+cgx "ci-green: without an expected head the previous head counts" 0 GREEN 1 - "$(pr "[$good]" OPEN bbbbbbbbbbbb)" "$(pr "[$good]")"
+cgx "ci-green: red on the previous head is not reported" 0 GREEN 2 aaaaaaa "$(pr "[$bad]" OPEN bbbbbbbbbbbb)" "$(pr "[$good]")"
+cgx "ci-green: the expected head never shows up"       3 TIMEOUT 8 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+cgx "ci-green: a head that moves on after the expected one is final" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$busy]")" "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+cgx "ci-green: a closed PR is not waited for"          1 CLOSED 1 aaaaaaa "$(pr "[$good]" CLOSED bbbbbbbbbbbb)"
+cgx "ci-green: gh keeps failing at the start"          2 GH_FAILED 1 aaaaaaa fail
+cgx "ci-green: gh hiccup while waiting for the head"   0 GREEN 4 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)" fail fail "$(pr "[$good]")"
+cgx "ci-green: expected head of 6 characters is too short" 2 "" 0 aaaaaa "$(pr "[$good]")"
+cgx "ci-green: an empty expected head is refused"      2 "" 0 "" "$(pr "[$good]")"
 
 # A wrong PR number has to stop at the first call, not after five tries.
 unset CI_CHECK; FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf fail > "$FAKE/1"
@@ -520,6 +567,43 @@ if [ ! -d "$(cdir)/.lock" ] && [ -f "$(cdir)/statusline-cost.json" ]; then echo 
 # ccusage is asked for the last 7 days, with a date in the form it wants.
 rm -f "$tmp/cclog"; CCLOG="$tmp/cclog" BLOCKS= cost >/dev/null; want=$(date -v-7d +%Y%m%d 2>/dev/null || date -d '7 days ago' +%Y%m%d); count=$((count + 1))
 if [ "$(cat "$tmp/cclog")" = "daily --since $want --json" ]; then echo "ok    cost: ccusage is asked for the last 7 days"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called with: $(cat "$tmp/cclog")"; fi
+# A stale cache never makes the status line wait for ccusage, under dash (sh on Debian and Ubuntu) as well as under
+# the system sh. A ccusage that takes 2 seconds on the first call is started in the background; the call returns at once.
+mkdir -p "$tmp/slowbin"
+printf '#!/bin/sh\ncase "$1" in daily) sleep 2; printf %%s %s ;; esac\nexit 0\n' "'{\"daily\":[]}'" > "$tmp/slowbin/ccusage"; chmod +x "$tmp/slowbin/ccusage"
+slow=""
+for sh in /bin/sh dash; do
+  command -v "$sh" >/dev/null 2>&1 || continue
+  sd="$tmp/slow-$(basename "$sh")"; rm -rf "$sd"; mkdir -p "$sd/.claude/.cache"; echo '{"today":1}' > "$sd/.claude/.cache/statusline-cost.json"; touch -t 200001010000 "$sd/.claude/.cache/statusline-cost.json"
+  t0=$(date +%s); o=$(HOME="$sd" PATH="$tmp/slowbin:$PATH" "$sh" "$root/kit/lib/statusline-cost.sh" 2>/dev/null); t1=$(date +%s); count=$((count + 1)); slow="$slow $sd"
+  if [ "$((t1 - t0))" -lt 2 ] && [ "$o" = "0 1 - - - - - -" ]; then echo "ok    cost: a stale cache returns at once under $sh"; else failed=$((failed + 1)); echo "FAIL  cost: stale cache under $sh took $((t1 - t0))s, printed '$o'"; fi
+done
+# The background refreshes of the two cases above end by themselves; wait for them so nothing runs after the suite.
+n=0; while [ "$n" -lt 40 ]; do w=0; for sd in $slow; do [ -d "$sd/.claude/.cache/.lock" ] && w=1; done; [ "$w" = 0 ] && break; sleep 0.2; n=$((n + 1)); done
+
+# A failed refresh is remembered for 60 seconds: no cache and no answer from ccusage means one call per minute, not
+# one per render; an old cache means no new background refresh in that time.
+fhome="$tmp/fhome"; fcache="$fhome/.claude/.cache"; fmark="$fcache/.refresh-failed"; fcalls() { wc -l < "$tmp/fcalls" | tr -d ' '; }
+fcost() { HOME="$fhome" PATH="$tmp/cbin:$PATH" CCLOG="$tmp/fcalls" DAILY_EMPTY=$1 BLOCKS= sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null; }
+rm -rf "$fhome" "$tmp/fcalls"; : > "$tmp/fcalls"
+fcost 1 >/dev/null; fcost 1 >/dev/null; fcost 1 >/dev/null; count=$((count + 1))
+if [ "$(fcalls)" = 1 ] && [ -f "$fmark" ]; then echo "ok    cost: without a cache a failed refresh is not repeated on every render"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called $(fcalls) times, marker: $(ls -a "$fcache")"; fi
+touch -t "$(ago 120)" "$fmark"; fcost 1 >/dev/null; count=$((count + 1))
+if [ "$(fcalls)" = 2 ]; then echo "ok    cost: a failure of 2 minutes ago is tried again"; else failed=$((failed + 1)); echo "FAIL  cost: after 2 minutes ccusage was called $(fcalls) times"; fi
+touch -t "$(ago 30)" "$fmark"; fcost 1 >/dev/null; count=$((count + 1))
+if [ "$(fcalls)" = 2 ]; then echo "ok    cost: a failure of 30 seconds ago is not tried again"; else failed=$((failed + 1)); echo "FAIL  cost: after 30 seconds ccusage was called $(fcalls) times"; fi
+rm -f "$fmark"
+o=$(fcost ""); count=$((count + 1))
+if [ "$o" = "0 10 - - - 60 - 123.4" ] && [ ! -e "$fmark" ]; then echo "ok    cost: a good refresh removes the failure marker"; else failed=$((failed + 1)); echo "FAIL  cost: good refresh: '$o' $(ls -a "$fcache")"; fi
+# With an old cache the same holds for the background refresh. Control: without a marker the refresh does run.
+touch -t 200001010000 "$fcache/statusline-cost.json"; : > "$tmp/fcalls"; touch "$fmark"; fcost 1 >/dev/null; sleep 1; count=$((count + 1))
+if [ "$(fcalls)" = 0 ]; then echo "ok    cost: an old cache is not refreshed in the background right after a failure"; else failed=$((failed + 1)); echo "FAIL  cost: background refresh ran $(fcalls) times after a failure"; fi
+rm -f "$fmark"; fcost 1 >/dev/null; sleep 1; count=$((count + 1))
+if [ "$(fcalls)" = 1 ] && [ -f "$fmark" ]; then echo "ok    cost: an old cache is refreshed in the background, and a failure there is remembered"; else failed=$((failed + 1)); echo "FAIL  cost: background refresh: $(fcalls) calls, $(ls -a "$fcache")"; fi
+# ccusage output that jq cannot turn into a cache counts as a failure too.
+rm -rf "$fhome"; DAILY_JSON='not json' BLOCKS= cost >/dev/null; count=$((count + 1)); [ -f "$tmp/chome/.claude/.cache/.refresh-failed" ] && m=1 || m=0
+if [ "$m" = 1 ]; then echo "ok    cost: an answer that is no JSON is remembered as a failure"; else failed=$((failed + 1)); echo "FAIL  cost: no marker after an answer that is no JSON"; fi
+
 # A cache file that is valid JSON but empty of meaning (null) is rebuilt too, and a broken one.
 for junk in null '{' ''; do
   rm -rf "$tmp/jhome"; mkdir -p "$tmp/jhome/.claude/.cache"; printf '%s' "$junk" > "$tmp/jhome/.claude/.cache/statusline-cost.json"
@@ -757,6 +841,34 @@ if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    nudge: a missing temp folder k
 mkdir -p "$tmp/hooktmp/cc-delegate-d"; rm -f "$tmp/hooktmp/esc"
 hookis "nudge: session id with a path in it" delegation-nudge.sh '{"session_id":"d/../esc","tool_name":"Read","tool_input":{}}' "" ""
 count=$((count + 1)); if [ ! -e "$tmp/hooktmp/esc" ]; then echo "ok    nudge: session id with slashes stays in its own file"; else failed=$((failed + 1)); echo "FAIL  nudge: session id with slashes wrote outside its state file"; fi
+# Calls that run at the same time must not lose counts: 12 heavy calls at once give exactly one nudge (at the sixth).
+# A few rounds, because a lost update only shows now and then. The second kind of round has a prompt_id, so every call
+# also sees a new turn.
+for kind in plain turn; do
+  wrong=0
+  for round in 1 2 3; do
+    sid="par$kind$round"; rm -rf "$tmp/par"; mkdir "$tmp/par"
+    if [ "$kind" = turn ]; then cj="{\"session_id\":\"$sid\",\"prompt_id\":\"p$round\",\"tool_name\":\"Read\",\"tool_input\":{}}"; else cj="{\"session_id\":\"$sid\",\"tool_name\":\"Read\",\"tool_input\":{}}"; fi
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do printf '%s' "$cj" | TMPDIR="$tmp/hooktmp" CC_DELEGATE_AT=6 bash "$root/kit/hooks/delegation-nudge.sh" > "$tmp/par/$i" 2>&1 & done
+    wait
+    n=$(cat "$tmp/par"/* | grep -c 'Delegation check'); [ "$n" = 1 ] || wrong=$((wrong + 1))
+    [ "$(cat "$tmp/hooktmp/cc-delegate-$sid")" = 12 ] || wrong=$((wrong + 1))
+  done
+  count=$((count + 1))
+  if [ "$wrong" = 0 ]; then echo "ok    nudge: 12 parallel heavy calls give one nudge and a count of 12 ($kind)"; else failed=$((failed + 1)); echo "FAIL  nudge: parallel calls ($kind): $wrong of 6 checks were wrong"; fi
+done
+# The lock goes away after a call, a lock older than a minute is dead and removed, and a lock that is held makes the
+# call give up quietly after about a second without counting.
+lk="$tmp/hooktmp/cc-delegate-lock1.lock"; rm -rf "$tmp/hooktmp"/cc-delegate-lock1*
+hookis "nudge: a call with no lock around counts" delegation-nudge.sh "$(rcall lock1)" "" ""; count=$((count + 1))
+if [ ! -d "$lk" ] && [ "$(cat "$tmp/hooktmp/cc-delegate-lock1")" = 1 ]; then echo "ok    nudge: the lock is removed after a call"; else failed=$((failed + 1)); echo "FAIL  nudge: lock left behind or no count: $(ls -a "$tmp/hooktmp" | grep lock1)"; fi
+mkdir "$lk"; touch -t "$(ago 120)" "$lk"
+CC_DELEGATE_AT=2 hookis "nudge: a lock of 2 minutes is dead and the call counts" delegation-nudge.sh "$(rcall lock1)" "2 heavy" ""
+count=$((count + 1)); if [ ! -d "$lk" ]; then echo "ok    nudge: a dead lock is removed"; else failed=$((failed + 1)); echo "FAIL  nudge: dead lock still there"; fi
+mkdir "$lk"; lt0=$(date +%s)
+CC_DELEGATE_AT=3 hookis "nudge: a held lock makes the call give up without a nudge" delegation-nudge.sh "$(rcall lock1)" "" ""; lt1=$(date +%s)
+count=$((count + 1)); if [ -d "$lk" ] && [ "$(cat "$tmp/hooktmp/cc-delegate-lock1")" = 2 ] && [ "$((lt1 - lt0))" -le 3 ]; then echo "ok    nudge: a held lock is left alone, nothing is counted, the wait is short"; else failed=$((failed + 1)); echo "FAIL  nudge: held lock: count $(cat "$tmp/hooktmp/cc-delegate-lock1"), waited $((lt1 - lt0))s"; fi
+rmdir "$lk"
 
 stamp() { # <seconds ago>: UTC time as the transcript writes it
   local e=$(( $(date -u +%s) - $1 )); date -u -r "$e" +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || date -u -d "@$e" +%Y-%m-%dT%H:%M:%S.000Z; }
@@ -847,6 +959,22 @@ bloat "bloat: idle 47 hours is shown in hours" "$(transcript 169200 0 200000 0)"
 bloat "bloat: idle 48 hours is shown in days" "$(transcript 172800 0 200000 0)" "Idle 2d" ""
 
 bloat "bloat: no transcript is quiet" '{"transcript_path":"/nonexistent"}' "" ""
+# After /compact the transcript has a compact boundary line (compactMetadata.postTokens) and no usage record, so the last
+# usage line is older than the boundary and holds the size from before. The layout is not documented: this follows its description.
+ul=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":0,"cache_read_input_tokens":200000,"cache_creation_input_tokens":0}}}' "$(stamp 7200)")
+cb() { printf '{"type":"system","subtype":"compact_boundary","timestamp":"%s","compactMetadata":{"trigger":"manual","preTokens":200000%s}}' "$(stamp 5)" "${1:+,\"postTokens\":$1}"; }
+bloat "bloat: after a compact the old size and the idle warning are gone" "$(tj "$ul"$'\n'"$(cb 20000)")" "" ""
+bloat "bloat: without the compact boundary the same transcript is idle" "$(tj "$ul")" "Idle 2h" ""
+bloat "bloat: after a compact the size is postTokens, not idle" "$(tj "$ul"$'\n'"$(cb 180000)")" "Context ~180k" "Idle"
+bloat "bloat: a compact boundary older than the last usage record does not count" "$(tj "$(cb 20000)"$'\n'"$ul")" "Idle 2h" ""
+bloat "bloat: a compact boundary without postTokens says nothing" "$(tj "$ul"$'\n'"$(cb)")" "" ""
+bloat "bloat: a postTokens that is text says nothing" "$(tj "$ul"$'\n'"$(cb '"many"')")" "" ""
+bloat "bloat: a postTokens of null says nothing" "$(tj "$ul"$'\n'"$(cb null)")" "" ""
+bloat "bloat: a negative postTokens says nothing" "$(tj "$ul"$'\n'"$(cb -5)")" "" ""
+bloat "bloat: a postTokens with an exponent says nothing" "$(tj "$ul"$'\n'"$(cb 1e19)")" "" ""
+bloat "bloat: a compact boundary line that is no JSON says nothing" "$(tj "$ul"$'\n''{"compactMetadata":')" "" ""
+bloat "bloat: a compact boundary without any usage record gives its size" "$(tj "$(cb 160000)")" "Context ~160k" "Idle"
+bloat "bloat: a compact boundary with a small postTokens and no usage is quiet" "$(tj "$(cb 1000)")" "" ""
 
 # --- gate.sh: the optional quality-gate line is for information only
 mkdir -p "$tmp/sbin"

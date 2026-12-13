@@ -12,9 +12,10 @@ Back to the [README](../README.md).
 | An agent still behaves like its old version | Edits to an agent file are picked up by an open session within seconds. If it still does, start a new session. If you never edited it, your copy may be older than the kit: `install.sh --check` shows `differs`, and `install.sh --update` brings it up to date ([updating](install.md#updating)). |
 | No warnings, no status line | You had a `settings.json` and have not merged `settings.scaffold.json` yet, see [install](install.md#settings-the-merge-flow). Hooks and settings also load only in a new session. |
 | The size or idle warning never shows | The hook reads the session transcript, a file layout Anthropic does not document. If an update changed it, the hook fails silent. See [reference.md](reference.md#session-bloat-warnsh). It also needs jq. |
-| The reminder to delegate never shows | It fires once, after six heavy reads in a row in the main session, and it needs jq. Lower `CC_DELEGATE_AT` to see it sooner. |
+| The reminder to delegate never shows | It fires once, after six heavy reads in a row in the main session, and it needs jq. Lower `CC_DELEGATE_AT` to see it sooner. If a session was killed in the middle of a count, a leftover `cc-delegate-<session>.lock` folder in the temp folder is removed by the next call after a minute. |
 | Status line shows no usage | It appears after Claude's first answer. Limits are only there on Pro, Max or a Claude apps gateway with a spend limit. |
 | Status line shows no spend limit or no cache fields | Both need a recent Claude Code: the cache fields and the spend percentage need v2.1.251, the dollar amounts v2.1.284. |
+| The cost fields stay empty and ccusage works by hand | A failed refresh is not tried again for 60 seconds. Delete `~/.claude/.cache/.refresh-failed` to try at once, and run `ccusage daily --json` to see the error. |
 | Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. |
 | `expert-reviewer` stops with "ABORTED: running on ..." | Your account does not have Fable, and the replacement Claude Code picked was Haiku or Sonnet. Claude starts it again on Opus. To skip that detour every time, set `model: opus` and `effort: xhigh` in `~/.claude/agents/expert-reviewer.md`. [More](reference.md#when-the-strongest-model-is-not-on-your-account). |
 | `new-project.sh` says "missing required tools" | Install the listed tools. Nothing was changed. |
@@ -22,6 +23,8 @@ Back to the [README](../README.md).
 | Claude follows a placeholder like `<test>` literally | Fill in or delete the blanks in `CLAUDE.md`. |
 | Commits or PRs get a sign-off line you did not want | The `attribution` block from the kit settings is not active. Merge it in, see [reference.md](reference.md#settings-line-by-line). |
 | `gate.sh` says NOT_APPROVED | `CI_APPROVAL_LABEL` is set and CI is green. Read `approval` in the output: `missing` means the label is not on the PR, `stale` means it was added before the last push, `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch). Label names are case sensitive: `Approved` is not `approved`. Add the label again after the last push, see [run kit](run-kit.md#the-ci-scripts). |
+| `ci-green.sh` reports a result for the commit before your push | Pass the pushed SHA as the second argument: `.claude/ci-green.sh <pr> <sha>`. It then waits until the PR shows that head. |
+| `gate.sh` says GREEN but a job was disabled or removed | Without `CI_CHECK` a skipped or deleted check does not count against the PR. Set `CI_CHECK` to a summary job, see [run kit](run-kit.md#the-ci-scripts). |
 | `gate.sh` says RED but the PR looks fine | Run it by hand and read `not_green`. If your repo has a summary check, set `CI_CHECK`, see [run kit](run-kit.md#the-ci-scripts). |
 
 ## Glossary

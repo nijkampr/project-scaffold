@@ -33,7 +33,7 @@ Every agent in this run reads these first. An ADR (architecture decision record)
 
 ## Roles
 
-- Coordinator: plans, runs `.claude/ci-green.sh <pr>` in the background, runs `.claude/gate.sh <pr> <head-sha>`, merges if allowed, keeps the ledger and posts every update on the tickets.
+- Coordinator: plans, runs `.claude/ci-green.sh <pr> <pushed-sha>` in the background, runs `.claude/gate.sh <pr> <head-sha>`, merges if allowed, keeps the ledger and posts every update on the tickets.
 - Builders (`implementer`): one ticket each, own worktree, follow `.claude/builder-rules.md`, stop at "pushed, PR open".
 - Reviewer (`reviewer`): once per PR, after the gate is green. If it finds something that blocks, the builder fixes it and a new reviewer looks at the new head: one that already said "fix needed" looks for its own points and misses the rest.
 - Reading and lookups: `scout` or `analyst` when the material is big and only the conclusion matters.

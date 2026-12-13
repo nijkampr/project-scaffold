@@ -7,7 +7,8 @@
 #   - starting something unrelated: /clear.
 #
 # The size is what the next turn re-sends: input tokens + cache read + cache write of the last reply that
-# has a usage record. Output tokens are not counted. The numbers in the messages are that sum divided by 1000.
+# has a usage record. Output tokens are not counted. After a /compact (a compact boundary line with
+# compactMetadata.postTokens, newer than the last usage record) the size is postTokens and the idle warning is skipped. The numbers in the messages are that sum divided by 1000.
 #
 # Settings (environment variables, all optional):
 #   CC_BLOAT_WARN_AT=150000   first, gentle warning, in tokens
@@ -46,13 +47,29 @@ tp=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
 [ -z "$tp" ] && exit 0
 [ ! -f "$tp" ] && exit 0
 
-# Most recent assistant usage record = what the next turn will re-send.
-ctx=$(grep '"usage"' "$tp" 2>/dev/null | tail -1 | jq -r '
+# Most recent assistant usage record = what the next turn will re-send. grep -n keeps the line number, to compare
+# with the compact boundary below.
+lu=$(grep -n '"usage"' "$tp" 2>/dev/null | tail -1)
+un="${lu%%:*}"; uline="${lu#*:}"
+ctx=$(printf '%s\n' "$uline" | jq -r '
   (.message.usage // {}) as $u
   | (($u.input_tokens // 0)
      + ($u.cache_read_input_tokens // 0)
      + ($u.cache_creation_input_tokens // 0))
 ' 2>/dev/null)
+# A /compact writes no usage record, so after it the last usage line still holds the size from before. When a compact
+# boundary line (it carries compactMetadata) comes after the last usage record, the size is compactMetadata.postTokens,
+# and the idle warning is skipped for this prompt: the context it would advise to compact was just compacted. A
+# boundary without a numeric postTokens leaves the size unknown, so the hook says nothing.
+lc=$(grep -n '"compactMetadata"' "$tp" 2>/dev/null | tail -1)
+cn="${lc%%:*}"; compacted=""
+case "$cn" in
+  ''|*[!0-9]*) ;;
+  *) if [ -z "$lu" ] || [ "$cn" -gt "$un" ]; then
+       compacted=1
+       ctx=$(printf '%s\n' "${lc#*:}" | jq -r '.compactMetadata.postTokens | if type == "number" and . >= 0 then floor else empty end' 2>/dev/null)
+     fi ;;
+esac
 
 # Numeric guard, bail silently on anything weird: not digits only (jq writes a huge sum as 1e+19, which is text to [).
 case "$ctx" in
@@ -64,7 +81,7 @@ esac
 # Below IDLE_MIN_CTX tokens an expired cache costs too little to mention.
 IDLE_AT=$(digits_or "${CC_IDLE_WARN_MIN:-60}" 60)
 IDLE_MIN_CTX=100000
-last=$(grep '"usage"' "$tp" 2>/dev/null | tail -1 | jq -r '.timestamp // empty' 2>/dev/null)
+last=""; [ -n "$compacted" ] || last=$(printf '%s\n' "$uline" | jq -r '.timestamp // empty' 2>/dev/null)
 if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
   ts="${last%%.*}"; ts="${ts%Z}"   # drop fractional seconds and a trailing Z (timestamps are UTC)
   lt=$(utc_epoch "$ts")
