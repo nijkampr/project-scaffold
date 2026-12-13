@@ -73,7 +73,7 @@ cat > "$tmp/bin/gh" <<'G'
 echo "hint: noise on stderr" >&2
 printf '%s\n' "$*" >> "$FAKE/args"
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"
-while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); done
+while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); [ "$n" -ge 1 ] || exit 1; done
 [ "$(cat "$FAKE/$n")" = fail ] && exit 1
 # A file that starts with FAILWITH: prints the rest and still exits 1.
 case "$(cat "$FAKE/$n")" in FAILWITH:*) cut -c10- "$FAKE/$n"; exit 1 ;; esac
@@ -84,6 +84,16 @@ export PATH="$tmp/bin:$PATH" CI_GREEN_INTERVAL=0 CI_GREEN_MAX_TRIES=8
 # The environment is already empty (see the top). Git reads neither the caller's config files nor the system ones.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp/xdg"
 failed=0; count=0
+# lim <seconds> <command...>: runs the command and kills it after the limit, so a hang fails a case instead of the whole run.
+# (timeout(1) is not on a stock macOS.) The watchdog closes its output at once, or a command substitution would wait for its sleep.
+lim() {
+  local secs=$1 p w rc; shift
+  "$@" & p=$!
+  ( exec >/dev/null 2>&1; sleep "$secs"; kill "$p" ) & w=$!
+  wait "$p"; rc=$?
+  kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  return $rc
+}
 
 pr() { printf '{"state":"%s","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":%s}' "${2:-OPEN}" "${3:-aaaaaaaaaaaa}" "$1"; }
 run() { printf '{"name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
@@ -91,9 +101,9 @@ check() { # <description> <gate exit> <ci-green exit> <ci-green verdict> <gh ans
   local what=$1 wg=$2 wc=$3 wv=$4 i=0 g c out; shift 4
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
   for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
-  bash "$S/gate.sh" 1 ${SHA+"$SHA"} >/dev/null 2>&1; g=$?
+  lim 20 bash "$S/gate.sh" 1 ${SHA+"$SHA"} >/dev/null 2>&1; g=$?
   rm -f "$FAKE/n"
-  out=$(bash "$S/ci-green.sh" 1 2>/dev/null); c=$?
+  out=$(lim 20 bash "$S/ci-green.sh" 1 2>/dev/null); c=$?
   count=$((count + 1))
   if [ "$g" = "$wg" ] && [ "$c" = "$wc" ] && [ "$(echo "$out" | cut -d' ' -f3)" = "$wv" ]; then echo "ok    $what"
   else failed=$((failed + 1)); echo "FAIL  $what: gate $g (want $wg), ci-green $c (want $wc), printed: $out (want $wv)"; fi
@@ -205,7 +215,7 @@ cgx() { # <description> <exit> <verdict> <gh calls> <expected sha, "-" = none> <
   local what=$1 we=$2 wv=$3 wn=$4 e=$5 i=0 c out n; shift 5
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
   for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
-  if [ "$e" = - ]; then out=$(bash "$S/ci-green.sh" 1 2>/dev/null); c=$?; else out=$(bash "$S/ci-green.sh" 1 "$e" 2>/dev/null); c=$?; fi
+  if [ "$e" = - ]; then out=$(lim 20 bash "$S/ci-green.sh" 1 2>/dev/null); c=$?; else out=$(lim 20 bash "$S/ci-green.sh" 1 "$e" 2>/dev/null); c=$?; fi
   n=$(cat "$FAKE/n" 2>/dev/null || echo 0); count=$((count + 1))
   if [ "$c" = "$we" ] && [ "$(echo "$out" | cut -d' ' -f3)" = "$wv" ] && [ "$n" = "$wn" ]; then echo "ok    $what"
   else failed=$((failed + 1)); echo "FAIL  $what: exit $c (want $we), printed: $out (want $wv), gh calls $n (want $wn)"; fi
@@ -253,6 +263,13 @@ CI_GREEN_GRACE=0 cgx "ci-green: a CI_CHECK that does not exist stops after the g
 cgx "ci-green: a CI_CHECK that does not exist is waited for by default" 3 TIMEOUT 8 - "$(pr "[$good]")"
 cgx "ci-green: a check that registers late is found"   0 GREEN 2 - "$(pr "[$good]")" "$(pr "[$good,$(run ci_ok COMPLETED '"SUCCESS"')]")"
 CI_GREEN_GRACE=0 cgx "ci-green: no checks at all keeps waiting even with grace 0" 3 TIMEOUT 8 - "$(pr "[]")"
+# A check that is missing while another one is still pending is not given up on: the summary check registers after the jobs it needs.
+pend=$(run p IN_PROGRESS null); pstat='{"context":"x","state":"EXPECTED"}'
+CI_GREEN_GRACE=0 cgx "ci-green: a missing CI_CHECK keeps waiting while another check is pending" 2 CHECK_NOT_FOUND 3 - "$(pr "[$good,$pend]")" "$(pr "[$good,$pend]")" "$(pr "[$good]")"
+CI_GREEN_GRACE=0 cgx "ci-green: an old style status that is pending counts as pending" 2 CHECK_NOT_FOUND 2 - "$(pr "[$good,$pstat]")" "$(pr "[$good]")"
+CI_GREEN_GRACE=0 cgx "ci-green: the check shows up after the pending jobs: green" 0 GREEN 3 - "$(pr "[$good,$pend]")" "$(pr "[$good,$pend]")" "$(pr "[$good,$(run ci_ok COMPLETED '"SUCCESS"')]")"
+cgx "ci-green: pending jobs next to a missing CI_CHECK wait to the limit" 3 TIMEOUT 8 - "$(pr "[$good,$pend]")"
+CI_GREEN_GRACE=0 cgx "ci-green: nothing pending means the grace period applies at once" 2 CHECK_NOT_FOUND 1 - "$(pr "[$good,$skip]")"
 FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good,$bad]")" > "$FAKE/1"; o=$(CI_GREEN_GRACE=0 bash "$S/ci-green.sh" 1 2>&1 >/dev/null)
 if [[ "$o" == *"no check named ci_ok"* ]] && [[ "$o" == *"a, b"* ]]; then echo "ok    ci-green: says which check is missing and which exist"; else failed=$((failed + 1)); echo "FAIL  ci-green: message: $o"; fi
 unset CI_CHECK
@@ -263,7 +280,7 @@ gcis() { # <description> <conf text, - = no file> <script> <gh answer> <exit> <t
   local conf=$2 o rc
   rm -rf "$gcd/gate.conf"; [ "$conf" = - ] || printf '%b' "$conf" > "$gcd/gate.conf"
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$4" > "$FAKE/1"
-  o=$(bash "$gcd/$3" ${GCIS_PRE:-} 1 2>&1); rc=$?; count=$((count + 1))
+  o=$(lim 20 bash "$gcd/$3" ${GCIS_PRE:-} 1 2>&1); rc=$?; count=$((count + 1))
   if [ "$rc" = "$5" ] && [[ "$o" == *"$6"* ]] && { [ -z "${7:-}" ] || [[ "$o" != *"$7"* ]]; }; then echo "ok    $1"
   else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $5), output: $o (want '$6', not '${7:-}')"; fi
 }
@@ -322,7 +339,7 @@ if [ "$rc" = 2 ] && [[ "$o" == *"at least 7 characters"* ]]; then echo "ok    ga
 for a in "--ci-only --bogus" "--bogus" "12x" "-1" "1.5" "abc 1234567" "--ci-only 1;2"; do
   for sc in gate.sh ci-green.sh; do
     FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; : > "$FAKE/calls"
-    o=$(bash "$S/$sc" $a 2>&1); rc=$?; count=$((count + 1))
+    o=$(lim 20 bash "$S/$sc" $a 2>&1); rc=$?; count=$((count + 1))
     if [ "$rc" = 2 ] && [[ "$o" == *"usage: .claude/$sc "* ]] && [[ "$o" == *"<pr-number>"* ]] && [[ "$o" != *"gh could not"* ]] && [[ "$o" != *RESULT* ]]; then echo "ok    $sc: PR argument '$a' is refused with the usage"; else failed=$((failed + 1)); echo "FAIL  $sc: PR argument '$a': exit $rc, $o"; fi
   done
 done
@@ -746,7 +763,8 @@ if [ "$o" = "0 10 - - - 60 - 123.4" ] && [ ! -e "$fmark" ]; then echo "ok    cos
 # With an old cache the same holds for the background refresh. Control: without a marker the refresh does run.
 touch -t 200001010000 "$fcache/statusline-cost.json"; : > "$tmp/fcalls"; touch "$fmark"; fcost 1 >/dev/null; sleep 1; count=$((count + 1))
 if [ "$(fcalls)" = 0 ]; then echo "ok    cost: an old cache is not refreshed in the background right after a failure"; else failed=$((failed + 1)); echo "FAIL  cost: background refresh ran $(fcalls) times after a failure"; fi
-rm -f "$fmark"; fcost 1 >/dev/null; sleep 1; count=$((count + 1))
+# Poll for the background refresh (up to 10 seconds) instead of a fixed sleep: a slow runner needs longer than one second.
+rm -f "$fmark"; fcost 1 >/dev/null; for _ in $(seq 1 50); do { [ "$(fcalls)" = 1 ] && [ -f "$fmark" ]; } && break; sleep 0.2; done; count=$((count + 1))
 if [ "$(fcalls)" = 1 ] && [ -f "$fmark" ]; then echo "ok    cost: an old cache is refreshed in the background, and a failure there is remembered"; else failed=$((failed + 1)); echo "FAIL  cost: background refresh: $(fcalls) calls, $(ls -a "$fcache")"; fi
 # ccusage output that jq cannot turn into a cache counts as a failure too.
 rm -rf "$fhome"; DAILY_JSON='not json' BLOCKS= cost >/dev/null; count=$((count + 1)); [ -f "$tmp/chome/.claude/.cache/.refresh-failed" ] && m=1 || m=0
@@ -1667,6 +1685,31 @@ o=$(up_inst --help)
 up_case "usage: --help lists the new modes, no code"       up_has "$o" "--update" && up_has "$o" "--check" && up_not "$o" "set -eu" && up_not "$o" "BASH_VERSION"
 up_case "usage: --help names the backup folder and settings.json"  up_has "$o" "scaffold-<date>-<time>" && up_has "$o" "settings.json is never touched"
 
+# --help reads as a usage text: all four options, the backup folder, no code
+up_case "usage: --help lists --help and --uninstall too"   up_has "$o" "[--update | --check | --uninstall | --help]" && up_has "$o" "--uninstall:"
+up_case "usage: --help stops at the end of the comment block" up_not "$o" "[ -n" && up_not "$o" "exec bash"
+
+# Plain install and --update treat a settings.scaffold.json that is a folder or a symlink the same way: leave it alone and say so.
+uh="$tmp/sc1"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; mkdir "$uh/.claude/settings.scaffold.json"
+o=$(up_inst); rc=$?
+up_case "install: a folder where settings.scaffold.json goes is left alone" [ "$rc" = 0 ] && [ -d "$uh/.claude/settings.scaffold.json" ] && [ -z "$(ls -A "$uh/.claude/settings.scaffold.json")" ]
+up_case "install: says it skipped it, and does not claim to have saved the settings" up_has "$o" "skip (not a regular file): .claude/settings.scaffold.json" && up_not "$o" "kit settings saved as" && up_has "$o" "were not saved"
+uh="$tmp/sc2"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; printf 'keep\n' > "$tmp/sc2-target"; ln -s "$tmp/sc2-target" "$uh/.claude/settings.scaffold.json"
+o=$(up_inst); rc=$?
+up_case "install: a symlink where settings.scaffold.json goes is not written through" [ "$rc" = 0 ] && [ "$(cat "$tmp/sc2-target")" = keep ] && [ -L "$uh/.claude/settings.scaffold.json" ] && up_has "$o" "skip (not a regular file): .claude/settings.scaffold.json"
+o=$(up_inst --update); rc=$?
+up_case "update: the same symlink is skipped there too"    [ "$rc" = 0 ] && [ "$(cat "$tmp/sc2-target")" = keep ] && [ -L "$uh/.claude/settings.scaffold.json" ] && up_has "$o" "skip (not a regular file): .claude/settings.scaffold.json"
+uh="$tmp/sc3"; rm -rf "$uh"; mkdir -p "$uh/.claude"; ln -s "$tmp/nowhere.json" "$uh/.claude/settings.json"
+o=$(up_inst); rc=$?
+up_case "install: a dangling symlink as settings.json counts as your settings, nothing is written through it" [ "$rc" = 0 ] && [ ! -e "$tmp/nowhere.json" ] && [ -L "$uh/.claude/settings.json" ] && [ -f "$uh/.claude/settings.scaffold.json" ]
+# A run that is killed half way still shows where the old copies went: the folder is named before the first move.
+uh="$tmp/sc4"; rm -rf "$uh"; mkdir -p "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"
+o=$(up_inst --update)
+up_case "update: names the backup folder before the first file is moved" [ "$(printf '%s\n' "$o" | grep -n 'Old copies of changed files go to' | cut -d: -f1)" -lt "$(printf '%s\n' "$o" | grep -n '^updated: .claude/agents/scout.md' | cut -d: -f1)" ]
+up_case "update: names it once per run, not per file"     [ "$(printf '%s\n' "$o" | grep -c 'Old copies of changed files go to')" = 1 ]
+uh="$tmp/sc5"; rm -rf "$uh"; mkdir -p "$uh"; up_inst > /dev/null; o=$(up_inst --update)
+up_case "update: no changed file, no backup line"          up_not "$o" "Old copies of changed files go to"
+
 # HOME with a newline: refuse in every mode, nothing written
 uh="$tmp/nl"$'\n'"home"; mkdir "$uh"
 before="$(find "$tmp" -maxdepth 2 | sort)"
@@ -1859,5 +1902,17 @@ up_case "fresh builder rule: the same sentence in the handoff, the builder rules
 up_case "both reviewers: scratch folder first, HOME and TMPDIR inside it, read only for hostile changes" grep -q 'mktemp -d' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q 'point `HOME` and `TMPDIR`' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q 'author is not trusted' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"
 up_case "run handoff: a limited reviewer is made up for in a later round" grep -q 'make up for it in a later round before the merge' "$root/template-run/.claude/handoff.md"
 up_case "reviewer: runs the change in a scratch copy and marks executed or read only" grep -q 'git archive' "$root/kit/agents/reviewer.md" && grep -q 'executed' "$root/kit/agents/reviewer.md" && grep -q 'read only' "$root/kit/agents/reviewer.md"
+
+up_case "both reviewers: every test run has a time limit and nothing the reviewer started is left running" grep -q 'Every test run gets a time limit' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q 'no process you started is left running' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"
+up_case "both reviewers: the no-network rule is about running the change, gh pr diff is fine, env prefix shown" grep -q 'This is about running the change' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q 'env HOME="\$d/home" TMPDIR="\$d/tmp"' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"
+up_case "both reviewers: never edit, commit or push, or comment on the PR" grep -q 'Never edit, commit or push in the checkout you were given, comment on the PR' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"
+up_case "both reviewers: the same limited-by-the-caller sentence" [ "$(grep -h -c 'If the prompt limits you (no test suite, the machine is busy), say so in the first line of your report' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" | sort -u | tr -d '\n')" = 1 ]
+up_case "reviewer: says what it skipped once" [ "$(grep -c 'what you skipped\|you skipped' "$root/kit/agents/reviewer.md")" = 1 ]
+up_case "expert-reviewer: model check is an allow list of Fable and Opus" grep -q 'A Fable or an Opus model: go ahead' "$root/kit/agents/expert-reviewer.md" && grep -q 'Any other model (Haiku, Sonnet, anything else): don.t review' "$root/kit/agents/expert-reviewer.md" && ! grep -q 'A Haiku or Sonnet model' "$root/kit/agents/expert-reviewer.md"
+up_case "expert-reviewer: the description is at most 150 words" [ "$(grep '^description:' "$root/kit/agents/expert-reviewer.md" | wc -w | tr -d ' ')" -le 150 ]
+up_case "gate worktree: the recipe lives in run-kit, the handoff and gate.sh point there" grep -q 'git worktree add --detach' "$root/docs/run-kit.md" && ! grep -q 'git worktree add --detach' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh" && grep -q 'The gate worktree' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh"
+up_case "run-kit: the gate worktree covers a first PR and the gh repo context" grep -q 'The first PR of a repo' "$root/docs/run-kit.md" && grep -q 'needs the repo' "$root/docs/run-kit.md"
+up_case "docs: ci-green keeps waiting while another check is pending, in run-kit, reference and troubleshooting" grep -q 'does not run the grace clock while any other check' "$root/docs/run-kit.md" && grep -q 'keeps waiting while any other check on the head is still pending' "$root/docs/reference.md" && grep -q 'only gives up when no other check on the head is pending' "$root/docs/troubleshooting.md"
+up_case "docs: CC_STATUS_USAGE=limits shows nothing on Enterprise" grep -q 'Enterprise sends no `rate_limits`' "$root/docs/reference.md"
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

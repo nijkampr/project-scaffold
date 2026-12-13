@@ -35,11 +35,10 @@
 #   lines and lines that start with #. It is read as text, never run. A variable that is set in the environment wins over the file,
 #   an empty one too (CI_APPROVAL_LABEL set but empty still fails with exit 2). An unknown key, a line that does not parse or a
 #   key given twice is an error: exit 2 and a message, so a typo cannot switch a rule off. The file is read from the checkout the
-#   script runs in. Keep a small detached worktree of the default branch for the gate and run ci-green.sh and gate.sh from there
-#   (git worktree add --detach <folder> origin/<default branch>; before each use: git -C <folder> fetch origin and
-#   git -C <folder> checkout --detach origin/<default branch>). Waiting with ci-green.sh from the PR's worktree is fine for
-#   convenience, but the gate call that decides the merge runs from the default branch's copy, or a PR that changes gate.sh
-#   or gate.conf would be judged by its own version.
+#   script runs in. Run ci-green.sh and gate.sh from a detached worktree of the default branch. Waiting with ci-green.sh from the
+#   PR's worktree is fine for convenience, but the gate call that decides the merge runs from the default branch's copy, or a PR
+#   that changes gate.sh or gate.conf would be judged by its own version. The recipe (also for a repo's first PR, and what gh
+#   needs inside the worktree) is in the scaffold's docs/run-kit.md, section "The gate worktree".
 #   ci-green.sh reads it through this script (CI_CHECK only: it never applies the approval label).
 #   A CI_CHECK that is set but empty is an error too, exit 2, like an empty CI_APPROVAL_LABEL: it would make every check count.
 #
