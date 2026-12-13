@@ -1165,7 +1165,7 @@ uh="$tmp/uh5"; mkdir "$uh"; up_inst > /dev/null
 rm "$uh/.claude/agents/scout.md"; mkdir "$uh/.claude/agents/scout.md"
 before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
 up_case "dir destination: --check says not a regular file, exit 1" [ "$rc" = 1 ] && up_has "$o" "not a regular file: .claude/agents/scout.md"
-up_case "dir destination: own count, no differs, no --update hint" up_has "$o" "9 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"
+up_case "dir destination: own count, no differs, no --update hint" up_has "$o" "11 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"
 up_case "dir destination: says it needs fixing by hand"   up_has "$o" "Needs fixing by hand"
 up_case "dir destination: --check changes nothing"        [ "$before" = "$after" ]
 printf 'changed\n' > "$uh/.claude/agents/reviewer.md"
@@ -1217,7 +1217,7 @@ up_case "check: points to --update when something differs" up_has "$o" "install.
 up_case "check: changes nothing (listing and checksums)"   [ "$before" = "$after" ]
 
 # --check summary numbers when files differ and are missing (scout.md differs, the hook is missing)
-up_case "check: summary counts differ and missing files"   up_has "$o" "9 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
+up_case "check: summary counts differ and missing files"   up_has "$o" "11 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
 
 # plain install closing text
 uh="$tmp/uh3"; mkdir "$uh"; up_inst > /dev/null
