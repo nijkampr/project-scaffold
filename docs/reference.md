@@ -94,7 +94,7 @@ Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the liv
 | `CC_IDLE_WARN_MIN` | 60 | Minutes of pause before the idle warning |
 | `CC_PRICE_PER_MTOK` | unset | Your cache-write price in dollars per million tokens. Adds a dollar figure to the idle warning. |
 
-The 60-minute default matches the one-hour cache of a subscription. On an API key or a cloud provider the main conversation is cached for 5 minutes, see [cost and context](cost-and-context.md#cache-lifetime), so set `CC_IDLE_WARN_MIN=5` there.
+A value that is not a plain number falls back to the default. The 60-minute default matches the one-hour cache of a subscription. On an API key or a cloud provider the main conversation is cached for 5 minutes, see [cost and context](cost-and-context.md#cache-lifetime), so set `CC_IDLE_WARN_MIN=5` there.
 
 **What the hook depends on.** It reads `.message.usage` and `.timestamp` from the last line of the transcript file that mentions "usage". Anthropic does not document that file layout. If a Claude Code update changes it, the hook fails silent: it prints nothing and exits 0, so the warnings stop without an error. If the warnings never show, check this first.
 
@@ -110,10 +110,12 @@ At the sixth, it adds one reminder: if more reading is coming, hand it to `scout
 
 It also checks spawns, because a helper on the same expensive model as the main session only moves the spend. It warns when:
 
-- a spawn names a top-tier model (see `CC_TOP_MODELS`);
+- a spawn passes a top-tier model as its model parameter (see `CC_TOP_MODELS`). Not for an agent whose own file names a top-tier model, such as a restart of `expert-reviewer` on Opus: you chose that cost;
 - a spawn has no model and no agent type, or is `general-purpose`, so it runs on the model of the main session. Not when `CLAUDE_CODE_SUBAGENT_MODEL` is set: then that model is used;
-- a spawn names an agent whose file has no `model:` line or says `inherit`. The kit's own agents all name a model, so they never trigger it;
+- a spawn names an agent whose file says `inherit`, or has no `model:` line while `CLAUDE_CODE_SUBAGENT_MODEL` is not set. The kit's own agents all name a model, so they never trigger it;
 - a spawn is a fork: a subagent that inherits the whole context on the parent's model.
+
+The check follows the order in which Claude Code picks a helper's model: the model parameter of the spawn, the `model:` line of the agent file, `CLAUDE_CODE_SUBAGENT_MODEL`, the main session. It looks for the agent file in the project's `.claude/agents/` first, then in `~/.claude/agents/`. It stays quiet for an agent whose file it cannot find and for plugin agents (a colon in the name), because it cannot tell which model they use.
 
 | Variable | Default | Does |
 |---|---|---|
@@ -121,7 +123,7 @@ It also checks spawns, because a helper on the same expensive model as the main 
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
 | `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. |
 
-It keeps a small counter file per session in your temp folder.
+A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder.
 
 ## The status line
 

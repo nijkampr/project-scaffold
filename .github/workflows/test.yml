@@ -35,6 +35,8 @@ jobs:
         run: find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -n1 bash -n
       - name: Tests
         run: bash tests/run-tests.sh
+      - name: Docs
+        run: bash tests/check-docs.sh
       - name: Install and uninstall
         run: |
           export HOME="$(mktemp -d)"
