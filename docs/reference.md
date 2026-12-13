@@ -101,6 +101,8 @@ Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the liv
 - **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer: 150k, 200k, 250k and 300k tokens. The advice stays the same at every step: in the middle of a build, carry on and keep the progress log current, and `/clear` only before you start something unrelated.
 - **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired and the next turn re-sends everything at full price, and suggests `/compact` first or `/clear` for a new task. This message replaces the size message.
 
+After a `/compact` the transcript has a line for the compaction (it carries `compactMetadata`) and no usage record, so the last usage record still shows the size from before. When that line is newer than the last usage record, the hook takes the size from its `postTokens` and skips the idle message for that prompt. If `postTokens` is not a number, it says nothing.
+
 | Variable | Default | Does |
 |---|---|---|
 | `CC_BLOAT_WARN_AT` | 150000 | First, gentle warning |
@@ -139,7 +141,7 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
 | `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. |
 
-A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder.
+A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice.
 
 ## The status line
 
@@ -169,7 +171,7 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 | `CC_STATUS_GIT` | `0` leaves out the branch part (name, changes, ahead and behind). For very large repositories, where `git status` is slow. |
 | `CC_TOP_MODELS` | Which models count as top-tier for "on top models", as a regular expression. Default `opus\|fable\|mythos`. Change it when your most expensive models are called something else. |
 
-[kit/lib/statusline-cost.sh](../kit/lib/statusline-cost.sh) reads ccusage and caches its answer for 30 seconds. Without ccusage or jq it prints nothing and the cost fields are left out. It was written against the ccusage 20.0.x JSON shape. Before you upgrade ccusage, check `ccusage daily --json | jq '.daily[-1]'`.
+[kit/lib/statusline-cost.sh](../kit/lib/statusline-cost.sh) reads ccusage and caches its answer for 30 seconds. A stale cache is shown at once and refreshed in the background, which never holds up the status line, under dash (`sh` on Debian and Ubuntu) too. A refresh that fails is remembered for 60 seconds in `~/.claude/.cache/.refresh-failed`: until then no new refresh is started, so a broken ccusage is not run on every render. Without ccusage or jq it prints nothing and the cost fields are left out. It was written against the ccusage 20.0.x JSON shape. Before you upgrade ccusage, check `ccusage daily --json | jq '.daily[-1]'`.
 
 **The figures in the README.** `docs/assets/session.svg` and `docs/assets/statusline.svg` are generated from the real output of the status line script by `docs/assets/make-figures.py`. After you change the status line, run `python3 docs/assets/make-figures.py` and commit the two files. `tests/check-docs.sh` runs the script with `--check` and fails when the figures are out of date.
 

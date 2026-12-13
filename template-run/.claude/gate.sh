@@ -7,6 +7,13 @@
 #   Set it when the repo has one required summary check. Then only that check counts, and it has to be SUCCESS.
 #   Without it every check counts: SKIPPED and NEUTRAL are fine, but at least one has to be SUCCESS. A workflow that
 #   has not registered its checks yet is invisible then, so a summary check is the safer choice.
+#   Without CI_CHECK a skipped check also counts as fine, and a check that the PR removed is not there to fail. A
+#   builder that disables the failing job, or deletes it from the workflow, gets GREEN. Set CI_CHECK for every run in
+#   which agents open the PRs, and review changes to the workflows.
+#
+# A check that ran more than once (a failed job that was re-run) can show up more than once in the rollup, which is why
+# gh pr checks drops repeats too. Per name and workflow, only the entry with the newest startedAt counts. An entry
+# without startedAt is never dropped, and one that has not started yet counts as the newest.
 #
 # CI_APPROVAL_LABEL: the name of a label that stands for the owner's sign-off, for example  export CI_APPROVAL_LABEL=approved
 #   Set it, and a PR whose CI is green still gets the verdict NOT_APPROVED (exit 1) unless the label is on the PR and was
@@ -51,8 +58,17 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
     elif .status != "COMPLETED" then "PENDING"
     else (.conclusion // "" | if . == "" then "UNKNOWN" else . end) end;
   def fine: . == "SUCCESS" or ($check == "" and (. == "SKIPPED" or . == "NEUTRAL"));
+  # Newest run per name and workflow. Entries without a start time are kept as they are.
+  def sortkey:
+    if (.startedAt | type) != "string" then null
+    elif (.startedAt | startswith("0001")) or (has("status") and .status != "COMPLETED") then "9999"
+    else .startedAt end;
+  def gname: .name // .context // "?";
+  def gkey: [gname, (.workflowName // "")];
   if (.headRefOid | type) != "string" or (.state | type) != "string" then error("not a PR") else . end
-  | [(.statusCheckRollup // [])[] | {name: (.name // .context // "?"), state: result}] as $all
+  | (.statusCheckRollup // []) as $raw
+  | [$raw[] | . as $e | select(sortkey == null or ([$raw[] | select(gkey == ($e | gkey) and sortkey != null and sortkey > ($e | sortkey))] | length) == 0)] as $kept
+  | [$kept[] | {name: gname, state: result}] as $all
   | [$all[] | select($check == "" or .name == $check)] as $deciding
   | (if .state != "OPEN" then .state
      elif (.headRefOid | startswith($expect) | not) then "HEAD_MOVED"

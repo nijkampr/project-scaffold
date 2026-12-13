@@ -3,6 +3,9 @@
 # Counts "heavy" inline tool calls (reads, greps, log and tracker pulls) since the last
 # Agent spawn. Fires once per streak (at CC_DELEGATE_AT), then stays quiet until the next
 # Agent spawn or user prompt resets it. Never blocks.
+# The counter is read and written without a lock, on purpose. When Claude Code runs several tool calls at once, a count
+# can be lost, so the reminder can come a call late or, rarely, twice. That costs less than making every tool call
+# wait for a lock.
 # Calls made by a subagent (agent_id present) are ignored: that is where grunt-work belongs.
 # It also warns when an Agent spawn would run on the same model as this session, or on a top-tier model by name.
 # A spawn of a named agent (scout, analyst, your own) runs on the model in that agent's file, so it only warns when

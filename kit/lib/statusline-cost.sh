@@ -14,6 +14,8 @@
 # .modelBreakdowns[].modelName and .cost). If a later version changes the shape, jq finds nothing and the
 # fields show "-" without any error. Before you upgrade ccusage, check: ccusage daily --json | jq '.daily[-1]'
 # No prices live here; all rates come from ccusage.
+# A refresh that fails (no answer for the days, or output jq cannot read) is remembered for 60 seconds in
+# ~/.claude/.cache/.refresh-failed. While that file is younger than that, no new refresh is started. A good refresh removes it.
 #
 # Usage:  statusline-cost.sh [session_id]    (the argument is not used any more, see f1)
 # Output: one space-joined line, positional ("-" = unknown, dollar amounts without symbol):
@@ -36,6 +38,8 @@
 cache_dir="$HOME/.claude/.cache"
 cache_file="$cache_dir/statusline-cost.json"
 ttl=30                                   # seconds before the cache is refreshed in the background
+fail_marker="$cache_dir/.refresh-failed" # touched when a refresh fails; see failed_lately
+fail_wait=60                             # seconds during which a failed refresh is not tried again
 top_models="${CC_TOP_MODELS:-opus|fable|mythos}"
 
 command -v ccusage >/dev/null 2>&1 || exit 0
@@ -51,6 +55,15 @@ mtime() {
   case "$_m" in ''|*[!0-9]*) _m=$(stat -f %m "$1" 2>/dev/null) ;; esac
   case "$_m" in ''|*[!0-9]*) _m=0 ;; esac
   echo "$_m"
+}
+
+# True when a refresh failed less than fail_wait seconds ago. Without this, a ccusage that fails (not installed
+# for this shell, no network, a changed output) would be started again on every render: three calls in the
+# foreground when there is no cache, a new background refresh per render when the cache is old.
+failed_lately() {
+  [ -f "$fail_marker" ] || return 1
+  _a=$(( $(date +%s) - $(mtime "$fail_marker") ))
+  [ "$_a" -ge 0 ] && [ "$_a" -lt "$fail_wait" ]
 }
 
 refresh() {
@@ -70,16 +83,18 @@ refresh() {
 
   # daily, last 7 days: per-day totals and the model mix, for f2, f6 and f7.
   days=$(ccusage daily --since "$since" --json 2>/dev/null)
+  # No answer for the days: remember the failure and stop, so blocks and monthly are not asked for nothing either.
+  if [ -z "$days" ]; then
+    touch "$fail_marker" 2>/dev/null
+    rmdir "$cache_dir/.lock" 2>/dev/null
+    return 1
+  fi
   # blocks --active prints nothing when no 5-hour block is running. An empty answer would drop out of the
   # jq input below and shift the month into the block's place, so each answer is replaced by {} when empty.
   block=$(ccusage blocks --active --json 2>/dev/null); [ -n "$block" ] || block='{}'
   # monthly: the current month for the budget gauge. Match on .monthly[].period ("YYYY-MM"):
   # the .month field is null in ccusage 20.0.x.
   month=$(ccusage monthly --json 2>/dev/null); [ -n "$month" ] || month='{}'
-  if [ -z "$days" ]; then
-    rmdir "$cache_dir/.lock" 2>/dev/null
-    return 1
-  fi
   printf '%s\n%s\n%s\n' "$days" "$block" "$month" | jq -s --arg today "$today" --arg mon "$(date +%Y-%m)" --arg top "$top_models" '
     (.[0].daily // []) as $d
     | ($d | map(select(.period == $today)) | .[0]) as $t
@@ -98,17 +113,21 @@ refresh() {
         burn:     (.[1].blocks[0].burnRate.costPerHour // null),
         left:     (.[1].blocks[0].projection.remainingMinutes // null),
         month:    (.[2].monthly // [] | map(select(.period == $mon)) | .[0].totalCost // null)
-      }' > "$tmp" 2>/dev/null && mv "$tmp" "$cache_file" || rm -f "$tmp"
+      }' > "$tmp" 2>/dev/null && mv "$tmp" "$cache_file" && rm -f "$fail_marker" || { rm -f "$tmp"; touch "$fail_marker" 2>/dev/null; }
   rmdir "$cache_dir/.lock" 2>/dev/null
 }
 
 # A cache file that is not valid JSON (for example cut off by a crash) is rebuilt before it is shown.
 if ! jq -e . "$cache_file" >/dev/null 2>&1; then
+  failed_lately && exit 0
   refresh || exit 0
 else
   # A stale cache is shown as it is. The refresh runs in the background, so the status line never waits for ccusage.
+  # The redirection sits outside the subshell, so the background job never holds the caller's stdout: statusline-command.sh
+  # reads this script's output through a pipe, and under dash (sh on Debian and Ubuntu) a job that was redirected
+  # only inside kept that pipe open until the refresh ended.
   age=$(( $(date +%s) - $(mtime "$cache_file") ))
-  [ "$age" -ge "$ttl" ] && (refresh >/dev/null 2>&1 &)
+  if [ "$age" -ge "$ttl" ] && ! failed_lately; then (refresh &) </dev/null >/dev/null 2>&1; fi
 fi
 
 jq -r '
