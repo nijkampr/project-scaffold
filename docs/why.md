@@ -19,7 +19,7 @@ The article's point: harness structure that patched an old model's weakness (ins
 | Let Claude divide work by the context each part needs. | The split is by how much has to be read, see the next section. | [kit/agents/](../kit/agents/) |
 | Show Claude the real time and token limits. Avoid limits that are too small, keep hard limits as backstops. | The handoff file states a cap, a point to park and a point to stop. The status line shows context size and usage. | [template-run/.claude/handoff.md](../template-run/.claude/handoff.md), [kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) |
 | Keep required approvals. | The handoff file says who may merge, and `CI_APPROVAL_LABEL` lets the gate enforce it. An ADR is binding and breaking one needs the owner. | [template-run/.claude/handoff.md](../template-run/.claude/handoff.md) |
-| In unattended runs, give Claude a way to report problems with its task or environment. | Builders report back what they could not verify. The progress log has a "Blocked / needs the owner" section, and `CLAUDE.md` says to write a question there and end the turn instead of deciding. This is the nearest the kit comes. It has no separate reporting tool. | [kit/agents/implementer.md](../kit/agents/implementer.md), [template/.claude/PROGRESS.md](../template/.claude/PROGRESS.md) |
+| In unattended runs, give Claude a way to report problems with its task or environment. | Builders report back what they could not verify. The progress log has a "Blocked / needs the owner" section, and `CLAUDE.md` says the main session writes a question there and ends the turn instead of deciding. A helper agent reports it to whoever started it. This is the nearest the kit comes. It has no separate reporting tool. | [kit/agents/implementer.md](../kit/agents/implementer.md), [template/.claude/PROGRESS.md](../template/.claude/PROGRESS.md) |
 
 ## Where the kit deviates
 
@@ -43,7 +43,7 @@ Two choices come from the author's experience, not from the article:
 
 The `handoff` and `pickup` skills, the progress log notes that end in "Next", the approval label and the stop-and-ask rule are adapted from [emmz-dev-skills](https://github.com/emmz-makes-stuff/emmz-dev-skills) by Emmz (MIT), with her agreement.
 
-**What was not taken over.** Her per-section self-review: the kit reviews once, on the finished change, as described above. Her mandatory commands and steps: the skills say what to leave behind and what to check, and a repo works the same without them. Her GitHub issue mirror and devlog folders: one progress log is enough here.
+**What was not taken over.** Her per-section self-review: the kit reviews once, on the finished change, as described above. Her handoff commits and pushes. This one never does without being asked. Her mandatory commands and steps: the skills are numbered steps, and the steps are what the skill does when you call it. Nothing makes you call it, and a repo works the same without them. Her GitHub issue mirror and devlog folders: one progress log is enough here.
 
 ## Audit your own copy
 

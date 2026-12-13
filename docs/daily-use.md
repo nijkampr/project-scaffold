@@ -80,7 +80,7 @@ Added retry with backoff to the upload job, tests green on the branch. The owner
 Next: check CI on PR 41, then ask for one review as meticulous-qa.
 ```
 
-When a question needs you, Claude does not decide and flag it afterwards. It writes the question under "Blocked / needs the owner" in the log and ends the turn with it.
+When a question needs you, Claude does not decide and flag it afterwards. It writes the question under "Blocked / needs the owner" in the log and ends the turn with it. A helper agent does not touch the log: it reports the question to whoever started it.
 
 In a run, the "handoff" file is the briefing for the whole run, see the [run kit](run-kit.md). The skill is the habit of leaving the repo resumable, with or without a run.
 

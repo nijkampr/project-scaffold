@@ -1296,7 +1296,16 @@ ap_case "approval: gh failing on the events call fails closed"    1 NOT_APPROVED
 ap_case "approval: gh failing on the activity call fails closed"  1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" fail
 ap_case "approval: an error object instead of events fails closed" 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" '{"message":"Not Found"}' "$(ap_push 2026-01-02T10:00:00Z)"
 ap_case "approval: text instead of JSON fails closed"             1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "not json" "not json"
+# A busy PR: 100 activity entries with 2.4 KB of extra fields are about 240 KB, 15 KB each about 1.5 MB. One command line
+# argument is capped at 128 KB on Linux (and a whole command line at about 1 MB on macOS), so the feeds must not travel as arguments.
+ap_big() { local pad i; pad=$(head -c "$1" /dev/zero | tr '\0' x); printf '['; for i in $(seq 1 99); do printf '{"after":"cccccccccccc","ref":"refs/heads/feat/x","timestamp":"2026-01-01T09:00:00Z","pad":"%s"},' "$pad"; done; printf '{"after":"aaaaaaaaaaaa","ref":"refs/heads/feat/x","timestamp":"%s","pad":"%s"}]' "$2" "$pad"; }
+ap_case "approval: a 240 KB activity feed is read, label newer is approved" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_big 2400 2026-01-02T10:00:00Z)"
+ap_case "approval: a 240 KB activity feed is read, label older is stale"    1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_big 2400 2026-01-02T10:10:00Z)"
+ap_case "approval: a 1.5 MB activity feed is read, label newer is approved" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_big 15000 2026-01-02T10:00:00Z)"
+ap_case "approval: a 1.5 MB event list is read, label older is stale"       1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_big 15000 2026-01-02T10:05:00Z | sed 's/"after":"[a-c]*"/"event":"labeled","label":{"name":"approved"}/g; s/"timestamp"/"created_at"/g')" "$(ap_push 2026-01-02T10:10:00Z)"
+count=$((count + 1)); if [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'gate.*' 2>/dev/null)" ]; then echo "ok    approval: no temporary files are left behind"; else failed=$((failed + 1)); echo "FAIL  approval: temporary files left in ${TMPDIR:-/tmp}"; fi
 ap_case "approval: an unlabeled event after the labeled one, label absent, is missing" 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"unlabeled","created_at":"2026-01-02T10:08:00Z","label":{"name":"approved"}}]/')" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: an unlabeled event and another label's labeled and unlabeled events do not make the label newer" 1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"unlabeled","created_at":"2026-01-02T10:20:00Z","label":{"name":"approved"}},{"event":"unlabeled","created_at":"2026-01-02T10:30:00Z","label":{"name":"other"}},{"event":"labeled","created_at":"2026-01-02T10:31:00Z","label":{"name":"other"}}]/')" "$(ap_push 2026-01-02T10:10:00Z)"
 ap_case "approval: another label added last does not make the label newer" 1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"labeled","created_at":"2026-01-02T10:30:00Z","label":{"name":"other"}}]/')" "$(ap_push 2026-01-02T10:10:00Z)"
 APPR=1x ap_case "approval: a PR argument that is no number makes no events call" 1 NOT_APPROVED unknown 1 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
 ap_case "approval: a time that does not parse fails closed"       1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev yesterday)" "$(ap_push 2026-01-02T10:00:00Z)"
@@ -1345,6 +1354,8 @@ rm -rf "$uh/.claude/skills/mine" "$uh/.claude/skills/pickup"; o=$(up_inst --unin
 up_case "skills uninstall: no empty skills folder is left"     [ ! -e "$uh/.claude/skills" ]
 uh="$tmp/sk2"; mkdir "$uh"; up_inst > /dev/null; o=$(up_inst --uninstall)
 up_case "skills uninstall: a plain install leaves no file behind" [ -z "$(find "$uh/.claude" -type f)" ]
+uh="$tmp/sk3"; mkdir "$uh"; up_inst > /dev/null; mkdir "$uh/.claude/skills/my-empty"; o=$(up_inst --uninstall)
+up_case "skills uninstall: an empty folder of your own stays, with the skills folder" [ -d "$uh/.claude/skills/my-empty" ] && [ ! -e "$uh/.claude/skills/handoff" ] && [ ! -e "$uh/.claude/skills/pickup" ]
 
 # the skill files themselves
 for s in "$sk"/*/SKILL.md; do
@@ -1364,8 +1375,10 @@ up_case "skill pickup: waits for the user before building"     grep -q 'Do not b
 up_case "template progress log: Notes section, dated, newest last, ending in Next" grep -q '^## Notes' "$root/template/.claude/PROGRESS.md" && grep -q 'newest last' "$root/template/.claude/PROGRESS.md" && grep -q '^Next: ' "$root/template/.claude/PROGRESS.md" && grep -q 'pruned' "$root/template/.claude/PROGRESS.md"
 sa=$(awk '/^## Stop and ask/ { f = 1; next } /^## / { f = 0 } f && NF' "$root/template/CLAUDE.md")
 up_case "template CLAUDE.md: stop and ask is at most two lines" [ -n "$sa" ] && [ "$(printf '%s\n' "$sa" | wc -l | tr -d ' ')" -le 2 ]
-up_case "template CLAUDE.md: stop and ask names the three cases and the way" up_has "$sa" "accepted ADR" && up_has "$sa" "cannot be undone" && up_has "$sa" "Blocked / needs the owner" && up_has "$sa" "end the turn"
+up_case "template CLAUDE.md: stop and ask names the three cases and the way" up_has "$sa" "accepted ADR" && up_has "$sa" "cannot be undone" && up_has "$sa" "Blocked / needs the owner" && up_has "$sa" "end the turn" && up_has "$sa" "helper agent reports the question to whoever started it and leaves the log alone"
 up_case "implementer: stop and ask in one line for builders"  [ "$(grep -c 'accepted ADR.*report the question to the coordinator and stop' "$root/kit/agents/implementer.md")" = 1 ]
+up_case "implementer: a CLAUDE.md log rule is for the main session"  grep -q 'that is for the main session: you report it and leave the log alone' "$root/kit/agents/implementer.md"
+up_case "builder rules: a question goes to the coordinator, the log is left alone" grep -q 'report it to the coordinator and stop.*leave the log alone' "$root/template-run/.claude/builder-rules.md"
 up_case "run handoff: merge section names CI_APPROVAL_LABEL"   grep -q 'CI_APPROVAL_LABEL' "$root/template-run/.claude/handoff.md"
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

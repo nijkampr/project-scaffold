@@ -96,7 +96,7 @@ What "usage" means depends on how you pay, so the line shows what Claude Code re
 | [Install](docs/install.md) | Requirements, what the installer does and skips, merging settings, adding the kit to a repo, removing it |
 | [Daily use](docs/daily-use.md) | Normal work, handing off reading, the one review, the progress log, leaving and coming back |
 | [Decisions and docs](docs/decisions-and-docs.md) | ADRs, the brief, the docs rule and the check that keeps the ADR index honest |
-| [The run kit](docs/run-kit.md) | Long builds: the handoff, rules of engagement, builders in worktrees, the CI gate, the merge |
+| [The run kit](docs/run-kit.md) | Long builds: the handoff file, rules of engagement, builders in worktrees, the CI gate, the merge |
 | [Reference](docs/reference.md) | Every agent, warning, status line switch and setting |
 | [Cost and context](docs/cost-and-context.md) | Why long sessions get expensive and what the kit does about it |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems, and a glossary of the terms used here |

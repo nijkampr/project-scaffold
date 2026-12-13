@@ -4,7 +4,7 @@ An optional part of the kit: a place for decisions that bind, a template for the
 
 ## Why
 
-**Agents follow what is written down.** A decision in someone's head or in an old chat binds nobody. Every agent reads `CLAUDE.md` and the files it points to, so a decision that has to bind goes into a file there. The kit already respects ADRs (architecture decision records): the [personas](../kit/personas/README.md) cite them, the handoff lists them and the `CLAUDE.md` template says they bind. This part ships what starts the habit.
+**Agents follow what is written down.** A decision in someone's head or in an old chat binds nobody. Every agent reads `CLAUDE.md` and the files it points to, so a decision that has to bind goes into a file there. The kit already respects ADRs (architecture decision records): the [personas](../kit/personas/README.md) cite them, the handoff file lists them and the `CLAUDE.md` template says they bind. This part ships what starts the habit.
 
 ## What it adds
 
@@ -73,7 +73,7 @@ Without CI, add it to the test command in `CLAUDE.md`.
 
 ## With the run kit
 
-The handoff has a section called Rules of engagement. With this part, the accepted ADRs from `docs/adr/` are what Claude lists there, and every agent in the run reads them first. A builder that finds one in the way stops and asks, see [the run kit](run-kit.md#rules-of-engagement).
+The handoff file has a section called Rules of engagement. With this part, the accepted ADRs from `docs/adr/` are what Claude lists there, and every agent in the run reads them first. A builder that finds one in the way stops and asks, see [the run kit](run-kit.md#rules-of-engagement).
 
 ## What is not enforced
 

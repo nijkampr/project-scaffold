@@ -76,9 +76,14 @@ approval() {
     ac=$(gh api -X GET "repos/{owner}/{repo}/activity" -f ref="refs/heads/$br" -F per_page=100 2>/dev/null) || ac=""
     evs=$(jq -sc 'add' <<<"$ev" 2>/dev/null) || evs="" ;;
   esac
+  # The feeds go to jq through files: one command line argument is capped at 128 KB on Linux, and a busy PR is bigger.
+  td=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX" 2>/dev/null) || { jq -nc --arg l "$label" '{label: $l, state: "unknown"}'; return 0; }
+  trap 'rm -rf "$td"' EXIT
+  printf '%s' "$j" > "$td/pr"; printf '%s' "${evs:-null}" > "$td/ev"; printf '%s' "${ac:-null}" > "$td/ac"
   # A time is only believed when it parses. Anything unclear ends in "unknown".
-  jq -nc --arg l "$label" --argjson pr "$j" --argjson ev "${evs:-null}" --argjson ac "${ac:-null}" '
-    def secs: try fromdateiso8601 catch null;
+  jq -nc --arg l "$label" --slurpfile prf "$td/pr" --slurpfile evf "$td/ev" --slurpfile acf "$td/ac" '
+    $prf[0] as $pr | $evf[0] as $ev | $acf[0] as $ac
+    | def secs: try fromdateiso8601 catch null;
     def arr: if type == "array" then [.[] | objects] else [] end;
     ([$ev | arr[] | select(.event == "labeled" and .label.name == $l) | .created_at | strings | secs | numbers] | max) as $lab
     | ([$ac | arr[] | select(.after == $pr.headRefOid and .ref == ("refs/heads/" + $pr.headRefName)) | .timestamp | strings | secs | numbers] | max) as $push

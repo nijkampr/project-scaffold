@@ -127,7 +127,10 @@ if [ "$mode" = uninstall ]; then
     fi
   done < "$planfile"
   for d in agents hooks lib; do rmdir "$C/$d" 2>/dev/null || true; done
-  for d in "$C"/skills/*/; do rmdir "$d" 2>/dev/null || true; done
+  # Only the kit's own skill folders, and only when empty: a folder the user made stays.
+  while IFS="$TAB" read -r src dest; do
+    case "$dest" in "$C"/skills/*/SKILL.md) rmdir "${dest%/SKILL.md}" 2>/dev/null || true ;; esac
+  done < "$planfile"
   rmdir "$C/skills" 2>/dev/null || true
   echo
   echo "What happened: removed $removed file(s) that were still identical to the kit copy."

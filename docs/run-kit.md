@@ -16,7 +16,7 @@ Back to the [README](../README.md). Add it to a repo with `new-project.sh --run`
 
 ## Start a run
 
-**You do not copy the handoff and fill it in by hand. You ask Claude to write it.** In the main session:
+**You do not copy the handoff file and fill it in by hand. You ask Claude to write it.** In the main session:
 
 > Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear, then stop.
 
@@ -32,7 +32,7 @@ Fill in `.claude/builder-rules.md` once per repo: the test and lint commands, th
 
 ## Rules of engagement
 
-Every handoff has a section called **Rules of engagement**. It lists the documents that bind this run, one line each on what they decide, so every agent reads the same ones:
+Every handoff file has a section called **Rules of engagement**. It lists the documents that bind this run, one line each on what they decide, so every agent reads the same ones:
 
 - **`CLAUDE.md`**: the repo's instructions.
 - **ADRs** (architecture decision records) in `docs/adr/`: written decisions about how the system is built. They are binding, and only a human changes them. The index in `docs/adr/README.md` lists them with their status: Claude lists the accepted ones.
@@ -45,7 +45,7 @@ This is why Claude reads the ADRs before it writes the handoff: the list in the 
 ## Who does what
 
 - **Coordinator** (the main session): plans, starts builders, runs `ci-green.sh` in the background, runs `gate.sh`, starts reviewers, merges if you allow it, keeps the progress log and posts every update on the tickets.
-- **Builders** (`implementer`): one ticket each, in its own **worktree**, following `builder-rules.md`. They stop at "pushed, PR open, local checks green" and report to the coordinator: PR number, head SHA, test result, anything unfinished. They do not edit the progress log, wait for CI, merge or post on tickets.
+- **Builders** (`implementer`): one ticket each, in its own **worktree**, following `builder-rules.md`. They stop at "pushed, PR open, local checks green" and report to the coordinator: PR number, head SHA, test result, anything unfinished. They do not edit the progress log (a question for you goes to the coordinator, who writes it there), wait for CI, merge or post on tickets.
 - **Reviewer** (`reviewer`): once per PR, after the gate is green. Fresh every round.
 - **Readers** (`scout`, `analyst`): when the material is big and only the conclusion matters.
 
@@ -55,7 +55,7 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 
 ## The loop
 
-1. The coordinator gives a ticket to an `implementer` with the worktree path and the handoff.
+1. The coordinator gives a ticket to an `implementer` with the worktree path and the handoff file.
 2. The builder works tests first, pushes, opens the PR and reports the PR number and head SHA.
 3. The coordinator starts `.claude/ci-green.sh <pr>` in the background and carries on with something else.
 4. When CI is green on that head, the coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas.
@@ -111,7 +111,7 @@ Builders and reviewers never poll CI: every poll re-reads their whole context. O
 
 **`CI_CHECK`.** If your repo has one required summary check, set `CI_CHECK` to its name, for example `export CI_CHECK=all-checks`. Then only that check counts, and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed. A workflow that has not registered its checks yet is invisible then, so a summary check is the safer choice. A PR can add a job with that name itself, so review changes to workflows.
 
-**`CI_APPROVAL_LABEL`.** The handoff says who may merge. To have the gate enforce it, export `CI_APPROVAL_LABEL` (for example `approved`) and have the owner put that label on the PR when satisfied. A PR with green CI but without the label then gets the verdict `NOT_APPROVED` and exit 1, and the JSON carries an `approval` object: `label`, `state`, `labeled_at` and `pushed_at`. `ci-green.sh` ignores the variable, since it only waits for CI.
+**`CI_APPROVAL_LABEL`.** The handoff file says who may merge. To have the gate enforce it, export `CI_APPROVAL_LABEL` (for example `approved`) and have the owner put that label on the PR when satisfied. A PR with green CI but without the label then gets the verdict `NOT_APPROVED` and exit 1, and the JSON carries an `approval` object: `label`, `state`, `labeled_at` and `pushed_at`. `ci-green.sh` ignores the variable, since it only waits for CI.
 
 **A label from before the last push does not count.** For a green PR the gate makes two more `gh` calls. The issue events of the PR give the time the label was last added. The repository's push feed (`gh api repos/{owner}/{repo}/activity`) gives the time the current head was pushed, on the same GitHub clock. The label has to be strictly later, in whole seconds, or the state is `stale`. Commit dates are not used: they are set on the author's machine and say nothing about when a push landed. When the gate cannot tell, it fails closed with the state `unknown`: a failed call, a PR from a fork (its pushes are not in this repository's feed), no push of this head among the newest 100 pushes of the branch, or a time that does not parse. Anyone who may label the PR can add the label, so GitHub's permissions still decide who the owner is. Pass the expected head sha as before: the label check and the sha check together close the gap between a push and the merge.
 
@@ -121,4 +121,4 @@ Test them with `bash tests/run-tests.sh`. It runs both against a fake gh, no net
 
 ## Budget
 
-The handoff has a Budget section: a hard cap, a point to park and a point to stop new work. Take a baseline at the start. The coordinator reads spend from `/cost` or your usage page. Size the cap for the work: a cap that is too small makes Claude stop early.
+The handoff file has a Budget section: a hard cap, a point to park and a point to stop new work. Take a baseline at the start. The coordinator reads spend from `/cost` or your usage page. Size the cap for the work: a cap that is too small makes Claude stop early.
