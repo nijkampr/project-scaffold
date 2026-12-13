@@ -1894,17 +1894,36 @@ ci_git_case() { # name, expected output, then the files to add in a commit on to
   rm -rf "$cir" "$cir.list"; mkdir "$cir"
   ( cd "$cir" && git init -q && git config user.email t@t && git config user.name t && echo base > README.md && git add README.md && git commit -qm base \
     && base="$(git rev-parse HEAD)" && for f in "$@"; do mkdir -p "$(dirname "$f")"; echo x > "$f"; done && git add -A && git commit -q --allow-empty -m change \
-    && git -c core.quotePath=false diff --name-only -z "$base" HEAD > "$cir.list" ) || true
+    && bash "$cl" diff "$base" HEAD > "$cir.list" ) || true
   local got; got="$(bash "$cl" macos < "$cir.list" 2>/dev/null)"
   count=$((count + 1))
   if [ "$got" = "$want" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (got '$got')"; fi
 }
+ci_git_move_case() { # name, expected output, old path, new path (the old one exists in the base commit and is moved or copied)
+  local name="$1" want="$2" from="$3" to="$4" how="${5:-mv}"
+  rm -rf "$cir" "$cir.list"; mkdir "$cir"
+  ( cd "$cir" && git init -q && git config user.email t@t && git config user.name t && mkdir -p "$(dirname "$from")" "$(dirname "$to")" \
+    && echo "some content that stays the same across the move" > "$from" && git add -A && git commit -qm base \
+    && base="$(git rev-parse HEAD)" && if [ "$how" = mv ]; then git mv "$from" "$to"; else cp "$from" "$to" && git add "$to"; fi \
+    && git commit -qm move && bash "$cl" diff "$base" HEAD > "$cir.list" ) || true
+  local got; got="$(bash "$cl" macos < "$cir.list" 2>/dev/null)"
+  count=$((count + 1))
+  if [ "$got" = "$want" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (got '$got')"; fi
+}
+ci_git_move_case "ci-logic macos, real git: a file renamed out of kit/ needs macOS" true kit/a.md docs/a.md
+ci_git_move_case "ci-logic macos, real git: a .sh renamed to .txt needs macOS" true docs/x.sh docs/x.txt
+ci_git_move_case "ci-logic macos, real git: a file renamed out of tests/ needs macOS" true tests/data.txt docs/data.txt
+ci_git_move_case "ci-logic macos, real git: a file renamed into kit/ needs macOS" true docs/a.md kit/a.md
+ci_git_move_case "ci-logic macos, real git: a rename between docs folders does not" false docs/a.md docs/b/a.md
+ci_git_move_case "ci-logic macos, real git: a copy out of kit/ leaves kit/ unchanged" false kit/a.md docs/a.md cp
+ci_git_move_case "ci-logic macos, real git: a copy of a .sh to .txt leaves the .sh in place" false docs/x.sh docs/x.txt cp
 ci_git_case "ci-logic macos, real git: a non-ASCII name that is a .sh needs macOS" true "docs/caf$(printf '\303\251').sh"
 ci_git_case "ci-logic macos, real git: a non-ASCII name under kit/ needs macOS" true "kit/caf$(printf '\303\251')/a.md"
 ci_git_case "ci-logic macos, real git: a name with a newline needs macOS" true "docs/a"$'\n'"b.md"
 ci_git_case "ci-logic macos, real git: a name with a tab needs macOS" true "docs/a"$'\t'"b.md"
 ci_git_case "ci-logic macos, real git: a non-ASCII doc does not need macOS" false "docs/caf$(printf '\303\251').md"
 ci_git_case "ci-logic macos, real git: a space in a doc name does not need macOS" false "docs/a b.md"
+ci_git_case "ci-logic macos, real git: template-run/ alone, not a .sh, needs macOS" true "template-run/.claude/handoff.md"
 ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github/CODEOWNERS"
 ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope

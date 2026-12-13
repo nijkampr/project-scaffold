@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: ci-logic.sh macos < files    files = NUL-separated names from git diff --name-only -z (with core.quotePath=false)
 #                                     prints "true" when the macOS job has to run, else "false"
+#        ci-logic.sh diff BASE HEAD   prints that list of changed paths, old and new path of a rename both
 #        ci-logic.sh ok CHANGES TEST  exit 0 only when both results are "success"
 # Used by .github/workflows/test.yml, tested in tests/run-tests.sh. Plain bash 3.2.
 set -u
@@ -16,6 +17,10 @@ case "${1:-}" in
       esac
     done
     echo "$need" ;;
+  diff)
+    # The one git call for the workflow and the tests. --no-renames lists both the old and the new path of a moved file.
+    [ "$#" -eq 3 ] || { echo "usage: ci-logic.sh diff BASE HEAD" >&2; exit 2; }
+    git -c core.quotePath=false diff --name-only --no-renames -z "$2" "$3" ;;
   ok)
     shift
     [ "$#" -eq 2 ] || { echo "ci-ok: expected the results of changes and test, got $# arguments" >&2; exit 1; }
@@ -23,5 +28,5 @@ case "${1:-}" in
       # Skipped is a failure too: the macOS job is left out of the matrix, never skipped, so both needed jobs always run.
       [ "$r" = success ] || { echo "ci-ok: a needed job ended as '$r'" >&2; exit 1; }
     done ;;
-  *) echo "usage: ci-logic.sh macos | ok CHANGES TEST" >&2; exit 2 ;;
+  *) echo "usage: ci-logic.sh macos | diff BASE HEAD | ok CHANGES TEST" >&2; exit 2 ;;
 esac

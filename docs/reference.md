@@ -273,7 +273,9 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 |---|---|
 | Push to main | All three |
 | Pull request that changes a `.sh` file, `kit/`, `template-run/`, `tests/` or `.github/` | All three |
-| Any other pull request (docs, templates, README) | The two Ubuntu jobs |
+| Pull request with no matching path (docs, `template/`, README, `VERSION`) | The two Ubuntu jobs |
+
+A renamed file counts under its old and its new path, so moving a file out of `kit/` runs macOS. A control character (a newline, a tab) in any changed file name also runs macOS.
 
 On a private repo macOS minutes are billed at ten times the Linux rate, which is why macOS is left out when nothing it tests has changed. The rule lives in `.github/ci-logic.sh`.
 
