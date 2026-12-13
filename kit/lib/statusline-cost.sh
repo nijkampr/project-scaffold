@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cost fields for the Claude Code statusline, derived from ccusage.
 # Needs: ccusage on PATH (npm i -g ccusage) and jq. If either is missing this prints nothing
-# and exits 0; statusline-command.sh then hides the cost fields (and shows a one-time hint).
+# and exits 0; statusline-command.sh then leaves the cost fields out.
 #
 # Why not `ccusage statusline`: some ccusage 20.0.x releases aggregate today/block wrongly there.
 # `daily`, `blocks` and `monthly` are correct, so the fields are derived from those.
@@ -49,7 +49,7 @@ refresh() {
   # Single-flight: several sessions render at once, and a refresh takes ~1.4s during
   # which the cache mtime is still stale, without this they all pile on.
   # A refresh killed mid-flight (closed terminal, SIGKILL) skips the trap and orphans
-  # the lock, freezing the cache forever (happened 2026-11-14 → 11-18, 4 days stale).
+  # the lock, freezing the cache forever (it happened).
   # A refresh takes ~1.4s, so any lock older than 60s is dead: clear it.
   if [ -d "$cache_dir/.lock" ] && [ $(( $(date +%s) - $(mtime "$cache_dir/.lock") )) -ge 60 ]; then
     rmdir "$cache_dir/.lock" 2>/dev/null

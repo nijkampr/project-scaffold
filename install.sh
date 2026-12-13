@@ -25,12 +25,12 @@ esac
 # --- prerequisites (install only) ---
 if [ "$mode" = install ]; then
   missing=""
-  for t in jq bc git; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+  for t in jq git; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
   if [ -n "$missing" ]; then
     echo "error: missing required tools:$missing" >&2
     case "$(uname -s)" in
       Darwin) echo "Install them with Homebrew (https://brew.sh):  brew install$missing" >&2
-              echo "(git alone can also come from: xcode-select --install; bc normally ships with macOS)" >&2 ;;
+              echo "(git alone can also come from: xcode-select --install)" >&2 ;;
       *)      echo "Debian/Ubuntu:  sudo apt-get install$missing" >&2
               echo "Fedora/RHEL:    sudo dnf install$missing" >&2
               echo "Alpine:         sudo apk add$missing" >&2 ;;

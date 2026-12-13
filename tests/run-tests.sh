@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: bash tests/run-tests.sh
-# Runs gate.sh and ci-green.sh against a fake gh. No network, nothing outside a temporary folder.
+# Runs gate.sh and ci-green.sh against a fake gh, and the status line with made-up input. No network, nothing outside a temporary folder.
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 S="$root/template-run/.claude"
@@ -77,5 +77,31 @@ check "deciding check twice, one failed"  1 1 RED "$(pr "[$good,$(run a COMPLETE
 unset CI_CHECK; FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf fail > "$FAKE/1"
 bash "$S/ci-green.sh" 1 >/dev/null 2>&1; count=$((count + 1))
 if [ "$(cat "$FAKE/n")" = 1 ]; then echo "ok    wrong PR number stops at once"; else failed=$((failed + 1)); echo "FAIL  wrong PR number: gh was called $(cat "$FAKE/n") times"; fi
+
+# --- status line: what it shows per plan. A fake home with a fake cost helper, so no real usage is read.
+mkdir -p "$tmp/home/.claude/lib"; unset CC_STATUS_USAGE CC_MONTH_BUDGET CC_STATUS_KUBE
+line() { printf '%s' "$1" | HOME="$tmp/home" bash "$root/kit/lib/statusline-command.sh" 2>&1 | sed $'s/\033\\[[0-9;]*m//g'; }
+shows() { # <description> <json> <text that must be there, "" = none> <text that must not be there, "" = none>
+  local o; o=$(line "$2"); count=$((count + 1))
+  if { [ -z "$3" ] || [[ "$o" == *"$3"* ]]; } && { [ -z "$4" ] || [[ "$o" != *"$4"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: want '$3', not '$4', got: $o"; fi
+}
+base='"model":{"display_name":"M"},"cwd":"/","cost":{"total_cost_usd":12.345},"context_window":{"used_percentage":20,"context_window_size":200000}'
+sub="{$base,\"rate_limits\":{\"five_hour\":{\"used_percentage\":41.5,\"resets_at\":9999999999},\"seven_day\":{\"used_percentage\":63}}}"
+gateway="{$base,\"rate_limits\":{\"spend_limit\":{\"used_percentage\":62,\"used_usd\":31,\"limit_usd\":50,\"period\":\"monthly\"}}}"
+shows "subscription: 5-hour limit"       "$sub" "41%" ""
+shows "subscription: weekly limit"       "$sub" "week 63%" ""
+shows "subscription: no dollars"         "$sub" "" '$'
+shows "only the weekly limit"            "{$base,\"rate_limits\":{\"seven_day\":{\"used_percentage\":63}}}" "week 63%" '$'
+shows "gateway: spend limit"             "$gateway" 'monthly ▰▰▰▰▰▱▱▱ 62% $31.00 of $50.00' "session"
+shows "pay per use: session dollars"     "{$base}" 'session $12.35' "today"
+shows "before the first answer"          '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_cost_usd":0}}' "M" '$'
+shows "empty input"                      "" "Claude" "error"
+CC_STATUS_USAGE=both shows "both: dollars too"  "$sub" 'session $12.35' ""
+CC_STATUS_USAGE=off  shows "off: no limits"     "$sub" "ctx" "week"
+echo 'echo "0 8.5 2 3.25 60 82 +40 120.5"' > "$tmp/home/.claude/lib/statusline-cost.sh"
+shows "pay per use with ccusage: today"  "{$base}" 'today $8.50 +40% vs week' "month"
+CC_MONTH_BUDGET=300 shows "month against a budget"   "{$base}" 'month $120.50 of $300' ""
+CC_MONTH_BUDGET=abc shows "budget that is no number" "{$base}" 'today $8.50' "month"
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

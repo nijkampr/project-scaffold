@@ -4,7 +4,7 @@ A ready-made setup for building software with [Claude Code](https://docs.claude.
 
 - **Helper agents** that your main Claude session hands work to: one for cheap reading, one for judgment calls, one that builds, one that reviews.
 - **Two warnings** that keep sessions from getting slow and expensive without you noticing.
-- **A status line** under the prompt that shows what you are spending.
+- **A status line** under the prompt that shows how full the context is and how much of your plan you have used.
 - **Review personas**: written reviewer roles (QA, security, on-call, ...) you can ask Claude to review as.
 - **Per-project files**: a short `CLAUDE.md` (the instructions Claude reads in that repo) and a progress log, plus an optional kit for bigger multi-PR builds.
 
@@ -32,12 +32,11 @@ You need:
 | Claude Code | The thing this kit configures | `claude --version` |
 | git | Projects, worktrees | `git --version` |
 | jq | The warnings and status line read JSON | `jq --version` |
-| bc | Cost arithmetic in the status line | `echo 1+1 \| bc` |
 | bash | All scripts (macOS ships bash 3.2, that is fine) | `bash --version` |
 | gh (GitHub CLI), logged in | Only for the run kit (`ci-green.sh`, `gate.sh`) | `gh auth status` |
-| ccusage | Optional: cost figures in the status line | `ccusage --version` (`npm i -g ccusage`) |
+| ccusage | Optional, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`) |
 
-Install what is missing: macOS `brew install jq bc gh`, Debian/Ubuntu `sudo apt-get install jq bc git` (gh: https://cli.github.com). The scripts check this themselves and tell you what is missing before they change anything.
+Install what is missing: macOS `brew install jq gh`, Debian/Ubuntu `sudo apt-get install jq git` (gh: https://cli.github.com). The scripts check this themselves and tell you what is missing before they change anything.
 
 Works on macOS and Linux. On Windows, use WSL.
 
@@ -132,13 +131,21 @@ Keep names of your company, projects and servers in your own copy, not in this r
 - `session-bloat-warn.sh`: when the conversation gets large, and when you return to a session after an hour or more (see below).
 - `delegation-nudge.sh`: after a streak of heavy reading in the main session, one reminder to hand the rest to `scout` or `analyst`.
 
-**Status line** (`~/.claude/statusline-command.sh`): model, context size and, with ccusage installed, spend per hour and today. Set `CC_MONTH_BUDGET=300` (dollars) in your shell to also show the month against a budget. `CC_STATUS_KUBE=1` adds your kubectl context.
+**Status line** (`~/.claude/statusline-command.sh`): model, folder, branch, PR, context size, prompt cache and your usage. What "usage" means depends on how you pay, so it follows what Claude Code reports:
+
+| You use | You see |
+|---|---|
+| Pro or Max | How much of the 5-hour and weekly limit is used, and when they reset |
+| A company gateway with a spend limit | How much of that limit is used |
+| API key, or Enterprise with pay per use | Dollars for this session. With ccusage also today, per hour and the month |
+
+Dollar amounts are estimates at list price, not your bill. On Pro and Max you don't pay them, so they stay hidden. Set `CC_STATUS_USAGE` to `limits`, `cost`, `both` or `off` to choose yourself, `CC_MONTH_BUDGET=300` to see the month against a budget in dollars, and `CC_STATUS_KUBE=1` to add your kubectl context.
 
 **Settings** (`kit/settings.example.json`): Opus at medium effort, the hooks, the status line, and the summarising settings below. `CLAUDE_CODE_SUBAGENT_MODEL=haiku` only applies to agents that do not name a model; all agents in this kit name one.
 
 ## Keeping cost and context under control
 
-Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, so:
+Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, or of your limit if you are on Pro or Max, so:
 
 - **Keep the main session lean.** Big reading goes to a helper agent that returns a summary.
 - **Keep `CLAUDE.md` short.** Every word is re-read on every message, by every agent. Long reference material goes to `docs/` with a one-line pointer.
@@ -161,7 +168,8 @@ This removes only the files the kit installed that you have not changed. Files y
 |---|---|
 | `/agents` does not show the kit agents | Start a new session. Check `ls ~/.claude/agents`. A file with the same name that you had before was kept (see install). |
 | No warnings, no status line | You had a `settings.json` and have not merged `settings.scaffold.json` yet. |
-| Status line shows no cost | Install ccusage (`npm i -g ccusage`). |
+| Status line shows no usage | It appears after Claude's first answer. Limits are only there on Pro, Max or a gateway with a spend limit. |
+| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today and the month. |
 | `expert-reviewer` aborts with "running on another model" | Your account does not have the model in its `model:` line. Change it to one you have. |
 | `new-project.sh` says "missing required tools" | Install the listed tools; nothing was changed. |
 | Claude follows a placeholder like `<test>` literally | Fill in or delete the blanks in `CLAUDE.md`. |
