@@ -18,6 +18,7 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 | **Two warnings** | One when the conversation gets large or you come back to it after a long break. One after a streak of heavy reading in the main session, or when a helper would run on an expensive model. |
 | **A status line** | Model, branch, pull request, context size and your usage, counted the way your plan counts it. |
 | **Twelve personas** | Written reviewer and planner roles (QA, security, on-call, architect and more) for the one review at the end. |
+| **Decisions and docs** | Optional: an ADR (architecture decision record) folder with an index, a brief template and a check that keeps the index honest. The personas and the handoff cite these. |
 | **Per-project files** | A short `CLAUDE.md` template and a progress log. For long builds also a handoff, builder rules and two CI scripts with tests behind them. |
 
 ## Quick start
@@ -43,7 +44,8 @@ bash ~/project-scaffold/new-project.sh ~/code/my-app
 |---|---|---|---|
 | **Just build** | `new-project.sh <repo>` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **Reviewers** | `new-project.sh --personas <repo>` | `docs/personas/` | Structured reviews at the end. |
-| **Run kit** | `new-project.sh --run <repo>` | All of the above, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh` and `gate.sh` | Long builds with many PRs and several agents building in parallel. |
+| **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
+| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh` and `gate.sh` | Long builds with many PRs and several agents building in parallel. |
 
 Start small. You can run it again with another flag later: existing files are skipped.
 
@@ -92,6 +94,7 @@ What "usage" means depends on how you pay, so the line shows what Claude Code re
 |---|---|
 | [Install](docs/install.md) | Requirements, what the installer does and skips, merging settings, adding the kit to a repo, removing it |
 | [Daily use](docs/daily-use.md) | Normal work, handing off reading, the one review, the progress log |
+| [Decisions and docs](docs/decisions-and-docs.md) | ADRs, the brief, the docs rule and the check that keeps the ADR index honest |
 | [The run kit](docs/run-kit.md) | Long builds: the handoff, rules of engagement, builders in worktrees, the CI gate, the merge |
 | [Reference](docs/reference.md) | Every agent, warning, status line switch and setting |
 | [Cost and context](docs/cost-and-context.md) | Why long sessions get expensive and what the kit does about it |

@@ -12,6 +12,7 @@ Back to the [README](../README.md). Add it to a repo with `new-project.sh --run`
 - `.claude/builder-rules.md`: how every builder works in this repo.
 - `.claude/ci-green.sh` and `.claude/gate.sh`: the two CI scripts.
 - `docs/personas/`: the review personas.
+- `docs/adr/`, `docs/brief-template.md` and `.claude/check-adrs.sh`: the ADR folder, the brief template and the check, the same files as `new-project.sh --docs` adds. See [decisions and docs](decisions-and-docs.md).
 
 ## Start a run
 
@@ -34,7 +35,7 @@ Fill in `.claude/builder-rules.md` once per repo: the test and lint commands, th
 Every handoff has a section called **Rules of engagement**. It lists the documents that bind this run, one line each on what they decide, so every agent reads the same ones:
 
 - **`CLAUDE.md`**: the repo's instructions.
-- **ADRs** (architecture decision records): written decisions about how the system is built. They are binding, and only a human changes them.
+- **ADRs** (architecture decision records) in `docs/adr/`: written decisions about how the system is built. They are binding, and only a human changes them. The index in `docs/adr/README.md` lists them with their status: Claude lists the accepted ones.
 - **Other docs the run has to obey**: a design, a spec, an API contract, a security policy.
 
 The rule in the template: **an ADR is binding. If the work needs to break one, stop and ask the owner.** A builder that finds an ADR in the way reports it to the coordinator, and the coordinator asks you. Nobody works around it.
