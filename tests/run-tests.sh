@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Usage: bash tests/run-tests.sh
 # Runs gate.sh and ci-green.sh against a fake gh, and the status line with made-up input. No network, nothing outside a temporary folder.
+# It runs on macOS and Linux, with jq 1.6 and 1.7 (CI covers ubuntu-22.04, ubuntu-latest and macOS). To check Linux from a Mac
+# before you push, run: bash tests/run-linux.sh
 # Not covered, and why. Each of these was switched off in a scratch copy and the suite stayed green, because the
 # behaviour cannot be seen from outside, only on another platform, or only with a race.
 #   delegation-nudge.sh
@@ -16,10 +18,12 @@
 #     - the // 0 and // {} defaults on the usage record: jq adds null as 0
 #     - the test for an empty timestamp, the cut of the fraction and of the Z: an empty or odd stamp does not parse
 #       and BSD and GNU date both accept trailing text
-#     - the GNU date fallback and the failure return of utc_epoch: the first only runs on Linux
+#     - the failure return of utc_epoch: a stamp that does not parse ends the same way without it (the GNU date
+#       fallback is covered on Linux)
 #     - JSON escaping of the message: the texts hold nothing that needs it
 #   statusline-cost.sh
-#     - the GNU stat branch, the GNU date fallback and the 0 fallback of mtime: only Linux, or never reached
+#     - the 0 fallback of mtime: never reached, because stat answers for a file that exists (the GNU stat and GNU date
+#       branches are covered: the suite runs on Linux in CI and in tests/run-linux.sh, and fails without them there)
 #     - the lock is removed three times (trap, after a failure, at the end): each alone is redundant
 #     - the test that the lock exists before the age check: rmdir of a missing folder does nothing
 #     - the {} fallback for an empty monthly answer: jq -s reads a missing third document as null
@@ -35,7 +39,7 @@
 #     - the test for an empty second line before the last printf: it prints nothing either way
 #   check-adrs.sh
 #     - LC_ALL=C: a case shows it with BSD tools on macOS (tr rejects a byte that is no UTF-8). GNU tools on Linux
-#       accept the byte, so there the case passes with the line removed
+#       accept the byte, so there the case passes with the line removed (checked on Ubuntu 22.04 and 24.04)
 #   gate.sh
 #     - set -u, the curl check (a missing curl prints unknown either way), and the safe=1 start value
 # Restart once in an empty environment, so nothing from the caller (CC_* switches, GIT_* variables, the helper variables
@@ -408,6 +412,7 @@ printf '#!/bin/sh\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$tmp/gitlog" "$realgit"
 if grep -q -- '--no-optional-locks' "$tmp/gitlog"; then echo "ok    git: the status line uses --no-optional-locks"; else failed=$((failed + 1)); echo "FAIL  git: --no-optional-locks missing from: $(cat "$tmp/gitlog")"; fi
 # Input that is valid JSON but not an object prints just the name.
 exactly "two lines: names, then the context" '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20}}' "M · /"$'\n'"ctx ▰▰▱▱▱▱▱▱ 20%"
+exactly "stdin: empty"          ''       "Claude"
 exactly "stdin: array"          '[1,2]'  "Claude"
 exactly "stdin: string"         '"text"' "Claude"
 exactly "stdin: number"         '42'     "Claude"
@@ -1054,8 +1059,13 @@ adr_edit 002-second-choice.md "s/: Accepted/: Draft/"; adr_edit README.md "s/| A
 o=$(cd "$adr" && bash "$A" docs/adr/ 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 1 ] && [[ "$o" == "docs/adr/002-second-choice.md: status 'Draft' is not"* ]]; then echo "ok    adrs: a trailing slash on the folder does not double in the output"; else failed=$((failed + 1)); echo "FAIL  adrs: a trailing slash on the folder does not double in the output: exit $rc, output: $o"; fi
 adr_mk; printf '# ADR-002: Placeholder\n\n- **Status**: Accepted (caf\351)\n- **Date**: 2026-02-11\n' > "$adr/docs/adr/002-second-choice.md"
-o=$(cd "$adr" && LC_ALL=en_US.UTF-8 bash "$A" 2>&1); rc=$?; count=$((count + 1))
+# A UTF-8 locale that exists on this machine: en_US.UTF-8 on macOS, C.UTF-8 on most Linux.
+utf8=""; for l in en_US.UTF-8 en_US.utf8 C.UTF-8 C.utf8; do if locale -a 2>/dev/null | grep -qx "$l"; then utf8=$l; break; fi; done
+if [ -z "$utf8" ]; then echo "skip  adrs: a byte that is no UTF-8 in a UTF-8 locale: SKIPPED, no UTF-8 locale on this machine"
+else
+o=$(cd "$adr" && LC_ALL=$utf8 bash "$A" 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    adrs: a byte that is no UTF-8 in a UTF-8 locale is read as before"; else failed=$((failed + 1)); echo "FAIL  adrs: a byte that is no UTF-8 in a UTF-8 locale is read as before: exit $rc, output: $o"; fi
+fi
 
 adr_case "adrs name: two digits" 1 "07-seven.md: name is not" 'adr_file 07-seven.md 07 Proposed 2026-04-01; adr_row 07 07-seven.md Proposed'
 adr_case "adrs name: five digits" 1 "00007-seven.md: name is not" 'adr_file 00007-seven.md 00007 Proposed 2026-04-01; adr_row 00007 00007-seven.md Proposed'

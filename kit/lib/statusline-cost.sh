@@ -118,7 +118,8 @@ refresh() {
 }
 
 # A cache file that is not valid JSON (for example cut off by a crash) is rebuilt before it is shown.
-if ! jq -e . "$cache_file" >/dev/null 2>&1; then
+# The check reads jq's output, not its exit status: jq 1.6 exits 0 for an empty file even with -e.
+if [ "$(jq -r 'if type == "object" then "ok" else empty end' "$cache_file" 2>/dev/null)" != ok ]; then
   failed_lately && exit 0
   refresh || exit 0
 else

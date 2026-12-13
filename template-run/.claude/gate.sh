@@ -49,6 +49,7 @@ if [ "${CI_APPROVAL_LABEL+set}" = set ] && [ -z "$CI_APPROVAL_LABEL" ]; then ech
 for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not installed (macOS: brew install $t, Debian/Ubuntu: apt-get install $t)" >&2; exit 2; }; done
 
 # gh can print hints on stderr, so stderr is dropped and the output is checked instead.
+# jq 1.6 exits 0 for empty input even with -e (1.7 exits 4), so the answer is also checked for being empty below.
 j=$(gh pr view "$pr" --json state,headRefOid,headRefName,isCrossRepository,labels,mergeStateStatus,statusCheckRollup 2>/dev/null) || j=""
 out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
   # A check run has status and conclusion, an old style commit status has only state.
@@ -78,7 +79,7 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
      else "NO_CHECKS" end) as $verdict
   | {verdict: $verdict, head: .headRefOid, merge: .mergeStateStatus,
      not_green: [$all[] | select(.state | . != "SUCCESS" and . != "SKIPPED" and . != "NEUTRAL")]}
-' <<<"$j" 2>/dev/null) || { echo "error: gh could not read PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
+' <<<"$j" 2>/dev/null) && [ -n "$out" ] || { echo "error: gh could not read PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
 
 # The approval label, for a green PR only. Prints one JSON object: label, state, labeled_at, pushed_at.
 approval() {

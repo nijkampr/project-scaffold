@@ -18,7 +18,8 @@
 
 input=$(cat)
 command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full status line'; exit 0; }
-printf '%s' "$input" | jq -e 'type == "object"' >/dev/null 2>&1 || { printf 'Claude'; exit 0; }
+# The check reads jq's output, not its exit status: jq 1.6 exits 0 for empty input even with -e.
+[ "$(printf '%s' "$input" | jq -r 'type' 2>/dev/null)" = object ] || { printf 'Claude'; exit 0; }
 
 # Read the fields without ever running input text as code. jq prints one line: the values joined by the
 # unit separator (0x1f), and bash splits it with read. Only strings, numbers and booleans count. An array,

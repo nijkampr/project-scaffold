@@ -10,7 +10,7 @@ Back to the [README](../README.md). Next: [daily use](daily-use.md).
 |---|---|---|
 | Claude Code | The thing this kit configures | `claude --version` |
 | git | Projects, worktrees | `git --version` |
-| jq | The warnings and status line read JSON | `jq --version` |
+| jq 1.6 or later | The warnings and status line read JSON | `jq --version` |
 | bash | All scripts (macOS ships bash 3.2, that is fine) | `bash --version` |
 | gh (GitHub CLI), logged in | Only for the run kit (`ci-green.sh`, `gate.sh`) | `gh auth status` |
 | ccusage | Optional, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`) |

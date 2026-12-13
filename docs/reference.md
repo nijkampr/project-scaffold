@@ -228,6 +228,7 @@ kit/personas/          reviewers (engineering, product) and planners (planning)
 kit/settings.example.json
 tests/run-tests.sh     checks the CI scripts and the status line against fake input
 tests/check-docs.sh    checks these docs: links, counts, banned words
+tests/run-linux.sh    runs both in Ubuntu containers (jq 1.6 and 1.7), for checking Linux from a Mac
 ```
 
 On your machine after install:
