@@ -41,13 +41,24 @@ def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def base_css(fs):
-    return f"""
-    text {{ font-family: {FONT}; font-size: {fs}px; fill: #E8E9EA; white-space: pre; }}
-    .d {{ fill: #9A9DA2; }} .b {{ font-weight: 600; }}
-    .g {{ fill: #8CC98F; }} .y {{ fill: #E0B35A; }} .r {{ fill: #E5786D; }}
-    .c {{ fill: #6FC3C9; }} .m {{ fill: #B99AE0; }} .u {{ fill: #38A7DA; }}
-    .k {{ fill: #38A7DA; }} .lbl {{ fill: #9A9DA2; font-size: {fs - 1}px; }}"""
+# Colours and weights go in as attributes, not as CSS, so the figures also look right in
+# viewers that ignore a <style> block. CSS is used for the animation only.
+FS = 13
+ROOT_ATTRS = f'font-family="{FONT}" font-size="{FS}" fill="#E8E9EA"'
+STYLE = {
+    "d": 'fill="#9A9DA2"', "b": 'font-weight="600"',
+    "g": 'fill="#8CC98F"', "y": 'fill="#E0B35A"', "r": 'fill="#E5786D"',
+    "c": 'fill="#6FC3C9"', "m": 'fill="#B99AE0"', "u": 'fill="#38A7DA"',
+    "k": 'fill="#38A7DA"', "lbl": f'fill="#9A9DA2" font-size="{FS - 1}"',
+}
+
+
+def inline(svg):
+    """Turns class="g b" into attributes. The animation classes (a a0, a a1, ...) stay."""
+    def rep(m):
+        names = m.group(1).split()
+        return m.group(0) if names[0] == "a" else " ".join(STYLE[n] for n in names)
+    return re.sub(r'class="([a-z0-9 ]+)"', rep, svg)
 
 
 def card(h):
@@ -183,10 +194,10 @@ def build(L):
         b = f"{(start + 0.5) / 22 * 100:.2f}"
         kf += (f"      @keyframes a{i} {{ 0%, {a}% {{ opacity: 0; }} {b}%, 95% {{ opacity: 1; }} 100% {{ opacity: 0; }} }}\n"
                f"      .a{i} {{ animation: a{i} 22s linear infinite; }}\n")
-    ses = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {hs}" width="{W}" height="{hs}" role="img" aria-labelledby="t d">
+    ses = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {hs}" width="{W}" height="{hs}" {ROOT_ATTRS} role="img" aria-labelledby="t d">
   <title id="t">A Claude Code session with the scaffold</title>
   <desc id="d">The main session gets one request. scout reads 14 files on a cheap model and hands back 9 lines. implementer builds in its own worktree and opens a pull request. ci-green.sh waits for CI. A fresh reviewer reviews as two personas. gate.sh confirms CI is green on the commit the reviewer saw. The main session merges. Its status line shows the context at 8 percent.</desc>
-  <style>{base_css(13)}
+  <style>
     @media (prefers-reduced-motion: no-preference) {{
 {kf}    }}
   </style>
@@ -212,15 +223,13 @@ def build(L):
         b2 += text(PAD, y2, svg[key][1]) + "\n"
         y2 += 24
     hl = y2 - 2
-    stl = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {hl}" width="{W}" height="{hl}" role="img" aria-labelledby="t d">
+    stl = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {hl}" width="{W}" height="{hl}" {ROOT_ATTRS} role="img" aria-labelledby="t d">
   <title id="t">The status line for three ways of paying</title>
   <desc id="d">Line 1 shows model, effort, folder, branch, pull request and changed lines. Line 2 shows the context size and then usage: on Pro or Max the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use the dollars for the session and, with ccusage, for today.</desc>
-  <style>{base_css(13)}
-  </style>
   {card(hl)}
 {b2}</svg>
 """
-    return {"session.svg": ses, "statusline.svg": stl}
+    return {"session.svg": inline(ses), "statusline.svg": inline(stl)}
 
 
 def main():

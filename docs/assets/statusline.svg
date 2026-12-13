@@ -1,23 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 278" width="940" height="278" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 278" width="940" height="278" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="13" fill="#E8E9EA" role="img" aria-labelledby="t d">
   <title id="t">The status line for three ways of paying</title>
   <desc id="d">Line 1 shows model, effort, folder, branch, pull request and changed lines. Line 2 shows the context size and then usage: on Pro or Max the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use the dollars for the session and, with ccusage, for today.</desc>
-  <style>
-    text { font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace; font-size: 13px; fill: #E8E9EA; white-space: pre; }
-    .d { fill: #9A9DA2; } .b { font-weight: 600; }
-    .g { fill: #8CC98F; } .y { fill: #E0B35A; } .r { fill: #E5786D; }
-    .c { fill: #6FC3C9; } .m { fill: #B99AE0; } .u { fill: #38A7DA; }
-    .k { fill: #38A7DA; } .lbl { fill: #9A9DA2; font-size: 12px; }
-  </style>
   <rect x="0.5" y="0.5" width="939" height="277" rx="10" fill="#17181A" stroke="#2C2E33"/>
-<text x="28" y="40" xml:space="preserve"><tspan class="m b">Opus 5.5</tspan> <tspan class="d">medium</tspan> <tspan class="d">·</tspan> <tspan class="b">my-app</tspan> <tspan class="d">·</tspan> <tspan class="u">feat/search</tspan><tspan class="y">*</tspan> <tspan class="d">·</tspan> <tspan class="g">PR #12 approved</tspan> <tspan class="d">·</tspan> <tspan class="g">+212</tspan> <tspan class="r">-38</tspan></text>
-<text x="28" y="60" class="lbl" xml:space="preserve">Line 1 is the same for everyone: model, effort, folder, branch, pull request, changed lines.</text>
+<text x="28" y="40" xml:space="preserve"><tspan fill="#B99AE0" font-weight="600">Opus 5.5</tspan> <tspan fill="#9A9DA2">medium</tspan> <tspan fill="#9A9DA2">·</tspan> <tspan font-weight="600">my-app</tspan> <tspan fill="#9A9DA2">·</tspan> <tspan fill="#38A7DA">feat/search</tspan><tspan fill="#E0B35A">*</tspan> <tspan fill="#9A9DA2">·</tspan> <tspan fill="#8CC98F">PR #12 approved</tspan> <tspan fill="#9A9DA2">·</tspan> <tspan fill="#8CC98F">+212</tspan> <tspan fill="#E5786D">-38</tspan></text>
+<text x="28" y="60" fill="#9A9DA2" font-size="12" xml:space="preserve">Line 1 is the same for everyone: model, effort, folder, branch, pull request, changed lines.</text>
 <line x1="28" y1="78" x2="912" y2="78" stroke="#2C2E33"/>
-<text x="28" y="102" class="lbl" xml:space="preserve">Pro or Max: how much of the 5-hour and weekly limit is used</text>
-<text x="28" y="124" xml:space="preserve">ctx <tspan class="g">▰▱▱▱▱▱▱▱</tspan> <tspan class="g">8%</tspan><tspan class="d">/1000k</tspan> <tspan class="d">·</tspan> 5h <tspan class="g">▰▰▱▱▱▱▱▱</tspan> <tspan class="g">31%</tspan> <tspan class="d">resets in 2h13m</tspan> <tspan class="d">·</tspan> week <tspan class="g">12%</tspan> <tspan class="d">2d23h</tspan></text>
+<text x="28" y="102" fill="#9A9DA2" font-size="12" xml:space="preserve">Pro or Max: how much of the 5-hour and weekly limit is used</text>
+<text x="28" y="124" xml:space="preserve">ctx <tspan fill="#8CC98F">▰▱▱▱▱▱▱▱</tspan> <tspan fill="#8CC98F">8%</tspan><tspan fill="#9A9DA2">/1000k</tspan> <tspan fill="#9A9DA2">·</tspan> 5h <tspan fill="#8CC98F">▰▰▱▱▱▱▱▱</tspan> <tspan fill="#8CC98F">31%</tspan> <tspan fill="#9A9DA2">resets in 2h13m</tspan> <tspan fill="#9A9DA2">·</tspan> week <tspan fill="#8CC98F">12%</tspan> <tspan fill="#9A9DA2">2d23h</tspan></text>
 <line x1="28" y1="144" x2="912" y2="144" stroke="#2C2E33"/>
-<text x="28" y="168" class="lbl" xml:space="preserve">Behind a Claude apps gateway: how much of the spend limit is used</text>
-<text x="28" y="190" xml:space="preserve">ctx <tspan class="g">▰▱▱▱▱▱▱▱</tspan> <tspan class="g">8%</tspan><tspan class="d">/1000k</tspan> <tspan class="d">·</tspan> monthly <tspan class="y">▰▰▰▰▰▱▱▱</tspan> <tspan class="y">62%</tspan> <tspan class="d">$31.00 of $50.00</tspan></text>
+<text x="28" y="168" fill="#9A9DA2" font-size="12" xml:space="preserve">Behind a Claude apps gateway: how much of the spend limit is used</text>
+<text x="28" y="190" xml:space="preserve">ctx <tspan fill="#8CC98F">▰▱▱▱▱▱▱▱</tspan> <tspan fill="#8CC98F">8%</tspan><tspan fill="#9A9DA2">/1000k</tspan> <tspan fill="#9A9DA2">·</tspan> monthly <tspan fill="#E0B35A">▰▰▰▰▰▱▱▱</tspan> <tspan fill="#E0B35A">62%</tspan> <tspan fill="#9A9DA2">$31.00 of $50.00</tspan></text>
 <line x1="28" y1="210" x2="912" y2="210" stroke="#2C2E33"/>
-<text x="28" y="234" class="lbl" xml:space="preserve">API key or pay per use: dollars for this session, and with ccusage also today</text>
-<text x="28" y="256" xml:space="preserve">ctx <tspan class="g">▰▱▱▱▱▱▱▱</tspan> <tspan class="g">8%</tspan><tspan class="d">/1000k</tspan> <tspan class="d">·</tspan> session $4.82 <tspan class="d">·</tspan> today $8.50 <tspan class="r">+40%</tspan><tspan class="d"> vs week</tspan> <tspan class="d">·</tspan> $3.25/h <tspan class="d">·</tspan> <tspan class="r">82%</tspan> <tspan class="d">on top models</tspan></text>
+<text x="28" y="234" fill="#9A9DA2" font-size="12" xml:space="preserve">API key or pay per use: dollars for this session, and with ccusage also today</text>
+<text x="28" y="256" xml:space="preserve">ctx <tspan fill="#8CC98F">▰▱▱▱▱▱▱▱</tspan> <tspan fill="#8CC98F">8%</tspan><tspan fill="#9A9DA2">/1000k</tspan> <tspan fill="#9A9DA2">·</tspan> session $4.82 <tspan fill="#9A9DA2">·</tspan> today $8.50 <tspan fill="#E5786D">+40%</tspan><tspan fill="#9A9DA2"> vs week</tspan> <tspan fill="#9A9DA2">·</tspan> $3.25/h <tspan fill="#9A9DA2">·</tspan> <tspan fill="#E5786D">82%</tspan> <tspan fill="#9A9DA2">on top models</tspan></text>
 </svg>
