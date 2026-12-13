@@ -1855,7 +1855,8 @@ up_case "builder rules: the coordinator decides when the review starts" grep -q 
 up_case "run handoff: merge section names CI_APPROVAL_LABEL"   grep -q 'CI_APPROVAL_LABEL' "$root/template-run/.claude/handoff.md"
 
 up_case "run handoff and gate.sh: the gate runs from a detached worktree of the default branch" grep -q 'the gate call that decides the merge runs from the default branch' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh"
-up_case "run handoff: two review rounds that end in fix needed hand the fix to a fresh builder" grep -q 'fresh builder, briefed from the progress log and the review findings' "$root/template-run/.claude/handoff.md"
+up_case "fresh builder rule: the same sentence in the handoff, the builder rules and run-kit" grep -qF 'After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/builder-rules.md" "$root/docs/run-kit.md"
+up_case "both reviewers: scratch folder first, HOME and TMPDIR inside it, read only for hostile changes" grep -q 'mktemp -d' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q 'point `HOME` and `TMPDIR`' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q 'author is not trusted' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"
 up_case "run handoff: a limited reviewer is made up for in a later round" grep -q 'make up for it in a later round before the merge' "$root/template-run/.claude/handoff.md"
 up_case "reviewer: runs the change in a scratch copy and marks executed or read only" grep -q 'git archive' "$root/kit/agents/reviewer.md" && grep -q 'executed' "$root/kit/agents/reviewer.md" && grep -q 'read only' "$root/kit/agents/reviewer.md"
 

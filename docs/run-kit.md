@@ -59,7 +59,7 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 2. The builder works tests first, pushes, opens the PR and reports the PR number and head SHA.
 3. The coordinator starts `.claude/ci-green.sh <pr>` in the background and carries on with something else.
 4. The coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas. By default that happens at once, in parallel with CI. If the handoff says "after CI is green", it waits for `ci-green.sh` to report green on that head.
-5. If the reviewer finds something that blocks, or CI goes red, the builder fixes it, pushes, and CI runs again on the new head. A **new** reviewer looks at the new head. If two rounds in a row ended in "fix needed", hand the next fix to a **fresh builder**, briefed from the progress log and the review findings: the first builder's context is large by then.
+5. If the reviewer finds something that blocks, or CI goes red, the builder fixes it, pushes, and CI runs again on the new head. A **new** reviewer looks at the new head. After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder, briefed from the progress log and the review findings, because the first builder's context is large by then.
 6. Before the merge the coordinator runs `gate.sh <pr> <sha the reviewer saw>`. It fails when CI is not green or the PR moved since the review. Run it from the gate worktree (below), not from the PR's branch.
 7. Merge:
 
@@ -116,6 +116,8 @@ Builders and reviewers never poll CI: every poll re-reads their whole context. O
 | 3 | Pending, no checks yet, or `CHECK_NOT_FOUND` | Still not finished after the limit |
 
 **`CI_CHECK`.** If your repo has one required summary check, set `CI_CHECK` to its name, for example `export CI_CHECK=all-checks`. Then only that check counts, and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed. A workflow that has not registered its checks yet is invisible then, so a summary check is the safer choice. A PR can add a job with that name itself, so review changes to workflows.
+
+**Right after a push**, `gate.sh` can say `CHECK_NOT_FOUND` while CI is still starting: the checks have not all registered yet. `ci-green.sh` waits through that for `CI_GREEN_GRACE`.
 
 **A misspelled `CI_CHECK`** (`ci_ok` for `ci-ok`) used to look like "no checks yet" and wait for 2 hours. When the head has checks and none has that name, `gate.sh` now says `CHECK_NOT_FOUND` (exit 3) and lists the names that exist under `checks_found`. `ci-green.sh` waits for the grace period, in case the check registers late, then prints `RESULT <pr> CHECK_NOT_FOUND` and exits 2. The grace is `CI_GREEN_GRACE` seconds, 300 by default. With no checks at all the verdict stays `NO_CHECKS` and it keeps waiting.
 

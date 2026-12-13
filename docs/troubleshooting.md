@@ -18,6 +18,7 @@ Back to the [README](../README.md).
 | The cost fields stay empty and ccusage works by hand | A failed refresh is not tried again for 60 seconds. Delete `~/.claude/.cache/.refresh-failed` to try at once, and run `ccusage daily --json` to see the error. |
 | Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. |
 | `expert-reviewer` stops with "ABORTED: running on ..." | Your account does not have Fable, and the replacement Claude Code picked was Haiku or Sonnet. Claude starts it again on Opus. To skip that detour every time, set `model: opus` and `effort: xhigh` in `~/.claude/agents/expert-reviewer.md`. [More](reference.md#when-the-strongest-model-is-not-on-your-account). |
+| A kit file you copied is cut off or differs | Copy kit files with `new-project.sh` or plain `cp`. A shell wrapper that shortens command output can cut a file copied through a pipe (seen with `git show <sha>:<file> > file`). Compare the copy with the kit afterwards: `new-project.sh --dry-run` marks each skipped file "same as the kit" or "differs from the kit". |
 | `new-project.sh` says "missing required tools" | Install the listed tools. Nothing was changed. |
 | `new-project.sh` says the folder is not a git repo | It continues anyway. Run `git init` there, since worktrees and PRs need it. |
 | Claude follows a placeholder like `<test>` literally | Fill in or delete the blanks in `CLAUDE.md`. |
