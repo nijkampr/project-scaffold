@@ -55,6 +55,8 @@ The `fallbackModel` setting is a different thing. It covers a model that is over
 
 Each agent file lists the tools it may use in its `tools:` line. Without that line an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, with one catch: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock.
 
+Next to Bash every agent lists `Monitor` and `TaskStop`. Claude Code tells an agent to watch a long command (a test run, a CI wait) with Monitor and to stop it with TaskStop. An agent whose list lacks them tries anyway, gets "No such tool available: Monitor" and loses a turn. Both run or stop shell commands, so they add nothing Bash did not already allow. A name your Claude Code version does not know is ignored.
+
 Narrow tool lists are the part of the design that enforces a boundary. A rule about method ("read the tests first") is something Claude can usually decide itself.
 
 ## Connect your own MCP servers
@@ -62,7 +64,7 @@ Narrow tool lists are the part of the design that enforces a boundary. A rule ab
 An MCP server (Model Context Protocol) is an outside tool connection such as an issue tracker, a wiki or your logs. To let an agent use one, add it to the `tools:` line in your copy in `~/.claude/agents/`. `/mcp` in Claude Code shows the names.
 
 ```yaml
-tools: Read, Grep, Glob, Bash, ToolSearch, mcp__<server>__*
+tools: Read, Grep, Glob, Bash, Monitor, TaskStop, ToolSearch, mcp__<server>__*
 disallowedTools: mcp__<server>__<tool that writes>
 ```
 

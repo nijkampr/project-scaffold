@@ -18,7 +18,7 @@ model: fable
 # choice: high is the level for verification work. Opus as a stand-in gets one level more
 # (xhigh) to make up part of the gap, which is what the restart in the description asks for.
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, ToolSearch
+tools: Read, Grep, Glob, Bash, Monitor, TaskStop, Skill, ToolSearch
 ---
 
 **Check your model first**

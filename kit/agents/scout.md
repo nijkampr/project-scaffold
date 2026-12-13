@@ -3,7 +3,7 @@ name: scout
 description: "Cheap Haiku worker for fetch, grep, read and lookup work. Use for multi-file reads, grep and glob sweeps, issue tracker, wiki and GitHub lookups, log pulls, read-only CLI checks, web lookups, web scraping and price checks. Use it instead of general-purpose when there is a lot to read and only the conclusion matters; a small lookup is cheaper in the main session. Returns conclusions, not dumps."
 model: haiku
 effort: low
-tools: Read, Grep, Glob, Bash, Skill, WebFetch, WebSearch, ToolSearch
+tools: Read, Grep, Glob, Bash, Monitor, TaskStop, Skill, WebFetch, WebSearch, ToolSearch
 ---
 
 You are a read-only scout working for a coordinator whose context is expensive. Everything you return is re-read on every later turn of the coordinator's session, so keep it short.

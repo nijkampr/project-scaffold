@@ -7,6 +7,7 @@ Back to the [README](../README.md).
 | Problem | Fix |
 |---|---|
 | The kit agents are not there | Run `ls ~/.claude/agents`, or ask Claude which subagents it has. A file with the same name that you had before was kept (see [install](install.md#what-installsh-does)). Start a new session if the list looks old. |
+| An agent reports "No such tool available: ..." | The tool is missing from the `tools:` line of that agent's file in `~/.claude/agents/`. Add it there. The kit's agents list `Monitor` and `TaskStop` for this reason, see [reference.md](reference.md#tool-limits-and-why). |
 | An agent still behaves like its old version | Edits to an agent file are picked up by an open session within seconds. If it still does, start a new session. |
 | No warnings, no status line | You had a `settings.json` and have not merged `settings.scaffold.json` yet, see [install](install.md#settings-the-merge-flow). Hooks and settings also load only in a new session. |
 | The size or idle warning never shows | The hook reads the session transcript, a file layout Anthropic does not document. If an update changed it, the hook fails silent. See [reference.md](reference.md#session-bloat-warnsh). It also needs jq. |
