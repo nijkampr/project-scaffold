@@ -14,7 +14,8 @@
 # The size warning is not repeated on every prompt: it comes again only after the context has grown by 50k tokens
 # since the last warning (or has shrunk, after a /compact or /clear). The count is kept per session in a small file
 # in the temp folder. Without a session_id in the input there is nothing to key it on, and it warns every time.
-# The idle warning is not limited this way: the next prompt after it has a fresh cache.
+# The idle warning is not limited this way: the next prompt after it has a fresh cache. It does set the baseline
+# when the context is at or over the first threshold (the size warning right after it would repeat the advice), and leaves it alone below.
 #
 # The size is what the next turn re-sends: input tokens + cache read + cache write of the last reply that
 # has a usage record. Output tokens are not counted. After a /compact (a compact boundary line with
@@ -128,7 +129,8 @@ if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
       if [ "$idle" -lt 120 ]; then idle_txt="${idle}m"; elif [ "$idle" -lt 2880 ]; then idle_txt="$((idle / 60))h"; else idle_txt="$((idle / 1440))d"; fi
       msg="Idle ${idle_txt}: cache expired, ~${k}k tokens re-sent${cost}. Run /handoff, then /pickup in a fresh session."
       emit "$msg" "$(model_text "The user was idle for ${idle_txt}, so the prompt cache expired and this turn re-sends the whole context (~${ctx} tokens)${cost}.")"
-      save "$ctx"
+      # Below the first size threshold there is no size warning to hold back, so the baseline stays where it was.
+      [ "$ctx" -ge "$WARN_AT" ] && save "$ctx"
       exit 0
     fi
   fi

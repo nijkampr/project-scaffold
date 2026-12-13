@@ -35,7 +35,7 @@ Every agent in this run reads these first. An ADR (architecture decision record)
 
 - Coordinator: plans, runs `.claude/ci-green.sh <pr> <pushed-sha>` in the background, runs `.claude/gate.sh <pr> <head-sha>`, merges if allowed, keeps the ledger and posts every update on the tickets.
 - Builders (`implementer`): one ticket each, own worktree, follow `.claude/builder-rules.md`, stop at "pushed, PR open".
-- Reviewer (`reviewer`): once per PR, on the finished change; when it starts is the next line. If it finds something that blocks, the builder fixes it and a new reviewer looks at the new head: one that already said "fix needed" looks for its own points and misses the rest.
+- Reviewer (`reviewer`): once per PR, on the finished change; when it starts is the next line. If it finds something that blocks, the builder fixes it and a new reviewer looks at the new head: one that already said "fix needed" looks for its own points and misses the rest. A reviewer runs the change in a scratch copy from round 1 and marks each verdict `executed` or `read only`. If you limit it (do not run the tests, the machine is busy), it says so at the top of its verdict, and you make up for it in a later round before the merge. After two rounds that end in "fix needed", the next fix goes to a fresh builder, briefed from the progress log and the review findings, because the first builder's context is large by then.
 - Reading and lookups: `scout` or `analyst` when the material is big and only the conclusion matters.
 - Review starts: in parallel with CI <or: after CI is green. Usual CI time: <minutes>. Keep "in parallel" unless CI is fast or changes often fail in it.>
 
@@ -43,7 +43,7 @@ Parallel saves the CI wait on every round. It costs one wasted review when CI go
 
 ## Merge
 
-Who may merge: <owner only, or the coordinator when the review passed>. Before merging, run `.claude/gate.sh <pr> <sha the reviewer saw>`: it fails when CI is not green or the PR has moved since the review. Then merge with `gh pr merge <pr> --match-head-commit <sha the reviewer saw>`, so the merge itself refuses a newer head. If the repo has one summary check that decides, set `CI_CHECK` to its name (see the top of `gate.sh`).
+Who may merge: <owner only, or the coordinator when the review passed>. Keep a small detached worktree of the default branch for the gate and run `.claude/ci-green.sh` and `.claude/gate.sh` from there (`git worktree add --detach <folder> origin/<default branch>`; before each use `git -C <folder> fetch origin` and `git -C <folder> checkout --detach origin/<default branch>`). Waiting with `ci-green.sh` from the PR's worktree is fine for convenience, but the gate call that decides the merge runs from the default branch's copy. Before merging, run `.claude/gate.sh <pr> <sha the reviewer saw>`: it fails when CI is not green or the PR has moved since the review. Then merge with `gh pr merge <pr> --match-head-commit <sha the reviewer saw>`, so the merge itself refuses a newer head. If the repo has one summary check that decides, set `CI_CHECK` to its name (see the top of `gate.sh`).
 
 To make "owner only" something the gate enforces, export `CI_APPROVAL_LABEL` (for example `approved`) where the coordinator runs the gate. The owner puts that label on the PR when satisfied. `gate.sh` then reports NOT_APPROVED (exit 1) for a green PR until the label is there and was added after the head was pushed, so a later push needs a fresh label. `ci-green.sh` ignores it. See the top of `gate.sh`.
 

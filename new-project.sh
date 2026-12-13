@@ -164,6 +164,6 @@ if [ "$docs" = 1 ]; then echo "  Decisions and docs: fill in the first brief (do
 if [ "$pers" -gt 0 ]; then echo "  docs/personas/ ($pers review persona files) is part of your repo now: commit it so reviewers share it."; fi
 if [ "$run" = 1 ]; then
   echo "  Run kit: .claude/ci-green.sh and .claude/gate.sh need the gh CLI logged in (gh auth login)."
-  echo "  Set the per-repo defaults of the gate in .claude/gate.conf (CI_CHECK, CI_APPROVAL_LABEL), and run the gate from the main checkout."
+  echo "  Set the per-repo defaults of the gate in .claude/gate.conf (CI_CHECK, CI_APPROVAL_LABEL), and run the gate from a detached worktree of the default branch (docs/run-kit.md, "The gate worktree")."
 fi
 exit 0

@@ -25,7 +25,7 @@ The article's point: harness structure that patched an old model's weakness (ins
 
 **The article warns against fixed sub-agent roles and mandatory delegation. The kit ships six agents.** Its reasoning, from the files:
 
-- **The agents are split by cost and by permission, not by job title.** `scout` is a cheap model for bulk reading. `analyst` is a mid model for reading that needs judgment. `reviewer` is read-only and starts with a fresh context, so it cannot be biased by the build. `expert-reviewer` is the strong model for the few reviews where a miss is expensive. There is no "backend agent" or "QA agent" mirroring an org chart.
+- **The agents are split by cost and by permission, not by job title.** `scout` is a cheap model for bulk reading. `analyst` is a mid model for reading that needs judgment. `reviewer` starts with a fresh context, so it cannot be biased by the build, and it tries the change in a scratch copy instead of only reading it. `expert-reviewer` is the strong model for the few reviews where a miss is expensive. There is no "backend agent" or "QA agent" mirroring an org chart.
 - **Delegation is a reminder, not a rule.** The hook says it once after six heavy reads and never blocks. Small lookups stay in the main session, because a helper costs more than it saves there.
 - **Personas are lenses for one reviewer, not extra agents.** [kit/personas/README.md](../kit/personas/README.md) lists them. You ask one `reviewer` to review as one to three of them.
 - **Delete the agents you do not use.** They are files in `~/.claude/agents/`. If you never run the run kit, you may need only `scout` and `reviewer`.

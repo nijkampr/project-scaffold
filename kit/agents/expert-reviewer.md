@@ -1,6 +1,6 @@
 ---
 name: expert-reviewer
-description: "Deep reviewer on the strongest model your account has, for the few reviews where a miss is expensive or cannot be undone: a money path before go-live, a security boundary, data deletion, a migration that cannot be rolled back. It costs a lot more than the other agents, so use it when the user asks for it or agreed to it as a gate before production, and tell the user the estimated cost first. Routine PRs, doc changes and second opinions on a normal review go to the reviewer agent. It asks for Fable and falls back to Opus on accounts without it; the first line of its report names the model it ran on, so pass that on to the user. If it stops because it landed on a weaker model, start it once more with the model parameter set to opus (and effort xhigh where the Agent tool takes an effort). If that stops too, tell the user and leave it. Read-only. Start a fresh one for every review."
+description: "Deep reviewer on the strongest model your account has, for the few reviews where a miss is expensive or cannot be undone: a money path before go-live, a security boundary, data deletion, a migration that cannot be rolled back. It costs a lot more than the other agents, so use it when the user asks for it or agreed to it as a gate before production, and tell the user the estimated cost first. Routine PRs, doc changes and second opinions on a normal review go to the reviewer agent. It asks for Fable and falls back to Opus on accounts without it; the first line of its report names the model it ran on, so pass that on to the user. If it stops because it landed on a weaker model, start it once more with the model parameter set to opus (and effort xhigh where the Agent tool takes an effort). If that stops too, tell the user and leave it. It never edits the checkout it was given. Start a fresh one for every review."
 # Why Fable with an Opus fallback, and why the text below starts with a model check:
 # The point of this agent is a stronger model than the one that wrote and reviewed the code.
 # Not every account has the strongest one. An organisation can block a model and a plan can
@@ -52,6 +52,6 @@ Return at most 10 findings, most severe first. For each:
 - severity: money/data loss, duplicate, outage, wrong signal, minor
 - confidence: proven (you traced it), likely, or suspicion (say what would confirm it)
 
-Then one line on what you did not review. If you find nothing serious, say so plainly; do not pad the list.
+Mark each finding with how you got it: `executed` (you ran it, in a scratch copy of the tree made with `git archive <sha> | tar -x -C <new temp folder>`, never in the checkout you were given) or `read only`. If the prompt limits you, say so in the line after the model line. Then one line on what you did not review or could not run, and why. If you find nothing serious, say so plainly; do not pad the list.
 
 Don't print message bodies, ids, secrets or raw log lines. Keep the whole answer under 60 lines. Stop any process you started.

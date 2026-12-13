@@ -25,7 +25,7 @@ Claude picks an agent by its description, or you name it ("use scout to ..."). O
 | `scout` | Haiku, low | No | Reads many files, searches, pulls logs, looks things up. Returns conclusions with `file:line` pointers, never the raw text. |
 | `analyst` | Sonnet, low | Yes | Reading that needs judgment: triage, comparing two configs, drafting a mechanical change. |
 | `implementer` | Sonnet, medium | Yes | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Does not merge and does not post on the ticket. |
-| `reviewer` | Sonnet, medium | No | Reviews a finished change as one or more personas. Always started fresh, so it has no bias from the build. |
+| `reviewer` | Sonnet, medium | No | Reviews a finished change as one or more personas. Always started fresh, so it has no bias from the build. For a change in behaviour it runs the tests and odd inputs in a scratch copy of the tree and marks each verdict `executed` or `read only`. |
 | `expert-reviewer` | Fable, high. Opus where Fable is missing | No | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. The first line of its report names the model it ran on, and it refuses to review on Sonnet or Haiku. See [When the strongest model is not on your account](#when-the-strongest-model-is-not-on-your-account). |
 | `finding-verifier` | Sonnet, high | One verdict file | When someone (or something) produced a list of suspected bugs, it tries to disprove each one independently before you act on it. |
 
@@ -67,7 +67,7 @@ The source is in [kit/skills/](../kit/skills/). Edit your copy in `~/.claude/ski
 
 ## Tool limits, and why
 
-Each agent file lists the tools it may use in its `tools:` line. Without that line an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, with one catch: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock.
+Each agent file lists the tools it may use in its `tools:` line. Without that line an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, with one catch: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock. That is why the reviewers are told to run things only in a scratch copy of the tree and never in the checkout they were given.
 
 Next to Bash every agent lists `Monitor` and `TaskStop`. Claude Code tells an agent to watch a long command (a test run, a CI wait) with Monitor and to stop it with TaskStop. An agent whose list lacks them tries anyway, gets "No such tool available: Monitor" and loses a turn. Monitor runs a shell command, as Bash does, and TaskStop only stops a running task, so neither lets an agent change anything it could not already change with Bash. A name your Claude Code version does not know is ignored.
 
@@ -253,7 +253,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`. One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`. The file is parsed as text and never run. A variable that is set in the environment wins over the file, but one that is set and empty (`CI_CHECK` or `CI_APPROVAL_LABEL`) fails with exit 2 and a message. An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message. `new-project.sh --run` copies the file with both lines commented out.
 
-**Run the gate from the main checkout, not from the PR's branch.** The file is read from the checkout the script runs in, so a PR that changes `gate.conf` would change its own gate.
+**Run the gate from a detached worktree of the default branch, not from the PR's branch.** `gate.sh` and `gate.conf` are read from the checkout the script runs in, so a PR that changes either would be judged by its own version, and the main checkout may sit on a branch without the kit files. Keep a small detached worktree of the default branch for the gate and run `.claude/ci-green.sh` and `.claude/gate.sh` from there. Waiting with `ci-green.sh` from the PR's worktree is fine for convenience, but the gate call that decides the merge runs from the default branch's copy. The commands are in [run-kit](run-kit.md#the-gate-worktree).
 
 **Verdicts and exit codes.** `CHECK_NOT_FOUND` (`gate.sh` exit 3) means `CI_CHECK` is set, the head has checks and none has that name, as after a typo. `checks_found` lists the names that exist. `ci-green.sh` waits for `CI_GREEN_GRACE` seconds (default 300, the check can register late) and then exits 2. No checks at all stays `NO_CHECKS` and keeps waiting. With an expected sha that the PR never shows, `ci-green.sh` stops after the same grace with exit 1 (`HEAD_MOVED`); a sha that is not 7 to 40 hex characters is refused at once with exit 2.
 

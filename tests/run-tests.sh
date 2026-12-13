@@ -12,8 +12,9 @@
 #     - exit after the spawn block: Agent and Task are not heavy tools, so the code below ends the same way
 #     - parallel calls losing a count: the counter has no lock on purpose, and a race cannot be tested without flakiness
 #   gate.sh
-#     - the digits-only checks on the PR in the Sonar call and in the approval feeds: the argument check at the top
-#       refuses a PR that is not a number first, so they cannot be reached (they stay as a second guard)
+#     - (none: the digits-only checks on the PR in the Sonar call and the approval feeds were removed, because the
+#       argument check at the top refuses a PR that is not a number before gh is called; a test for that check is
+#       in the gate section below)
 #   session-bloat-warn.sh
 #     - the cap of 9 digits on the state file and the 64 characters of the session id: same code as delegation-nudge.sh
 #     - '' in digits_or: ${VAR:-default} already turns an empty value into the default
@@ -1119,7 +1120,18 @@ bloat "warn once: another session has its own count"           "$(withsid "$(tra
 bloat "warn once: a smaller context (after /compact) warns, the count starts again" "$(withsid "$(transcript 5 0 160000 0)" w1)" "Context ~160k" ""
 bloat "warn once: and counts from the new size"                "$(withsid "$(transcript 5 0 200000 0)" w1)" "" ""
 bloat "warn once: the idle warning is never held back"         "$(withsid "$(transcript 7200 0 200000 0)" w1)" "Idle 2h" ""
-bloat "warn once: after the idle warning the size warning is not repeated" "$(withsid "$(transcript 5 0 205000 0)" w1)" "" ""
+# The idle warning moves the baseline of the size warning only when the size is at or over the first threshold. Fresh
+# sessions here, so each case stands alone: without the save the second prompt would warn, and without the threshold
+# check the third would stay quiet.
+bloat "warn once: idle warning over the threshold (first prompt)"        "$(withsid "$(transcript 7200 0 200000 0)" w6)" "Idle 2h" ""
+bloat "warn once: after the idle warning the size warning is not repeated" "$(withsid "$(transcript 5 0 205000 0)" w6)" "" ""
+bloat "warn once: after the idle warning, 50k of growth warns again"     "$(withsid "$(transcript 5 0 250000 0)" w6)" "Context ~250k" ""
+bloat "warn once: idle warning under the threshold (first prompt)"       "$(withsid "$(transcript 7200 0 120000 0)" w7)" "Idle 2h" ""
+bloat "warn once: an idle warning under the threshold does not delay the first size warning" "$(withsid "$(transcript 5 0 150000 0)" w7)" "Context ~150k" ""
+bloat "warn once: idle warning just under the threshold (first prompt)"  "$(withsid "$(transcript 7200 0 149999 0)" w8)" "Idle 2h" ""
+bloat "warn once: and the size warning at the threshold still comes"     "$(withsid "$(transcript 5 0 150000 0)" w8)" "Context ~150k" ""
+CC_BLOAT_WARN_AT=100000 bloat "warn once: idle warning at the threshold from the environment (first prompt)" "$(withsid "$(transcript 7200 0 100000 0)" w9)" "Idle 2h" ""
+CC_BLOAT_WARN_AT=100000 bloat "warn once: and it counts as the last warning" "$(withsid "$(transcript 5 0 120000 0)" w9)" "" ""
 bloat "warn once: without a session id it warns every time (1)" "$(transcript 5 0 200000 0)" "Context ~200k" ""
 bloat "warn once: without a session id it warns every time (2)" "$(transcript 5 0 200000 0)" "Context ~200k" ""
 echo 'junk; touch '"$tmp"'/pwn2' > "$tmp/hooktmp/cc-bloat-w3"
@@ -1127,6 +1139,19 @@ bloat "warn once: a state file with text in it counts as 0" "$(withsid "$(transc
 count=$((count + 1)); if [ ! -e "$tmp/pwn2" ]; then echo "ok    warn once: a command in the state file did not run"; else failed=$((failed + 1)); echo "FAIL  warn once: a command in the state file ran"; fi
 SCAFFOLD_CONTEXT_WARN=model bloat "warn once: model mode is limited the same way (first)"  "$(withsid "$(transcript 5 0 160000 0)" w4)" "additionalContext" ""
 SCAFFOLD_CONTEXT_WARN=model bloat "warn once: model mode is limited the same way (second)" "$(withsid "$(transcript 5 0 161000 0)" w4)" "" ""
+# A session id is cleaned before it becomes part of a file name: the state file lands flat in the temp folder, and nothing is
+# written outside it. A folder named cc-bloat-.. is there so that an uncleaned "../x" would find a place to write to.
+sidcase() { # <description> <session id> <expected state file name>
+  local d="$tmp/sid"; rm -rf "$d"; mkdir -p "$d/t/cc-bloat-.." "$d/t/cc-bloat-a"
+  printf '%s' "$(withsid "$(transcript 5 0 160000 0)" "$2")" | TMPDIR="$d/t" bash "$root/kit/hooks/session-bloat-warn.sh" >/dev/null 2>&1; count=$((count + 1))
+  local flat; flat=$(cd "$d/t" && find . -type f | sort | tr '\n' ' ')
+  local outside; outside=$(cd "$d" && find . -type f -not -path './t/*' | tr '\n' ' ')
+  if [ "$flat" = "./$3 " ] && [ -z "$outside" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: files in the temp folder: '$flat', outside it: '$outside'"; fi
+}
+sidcase "warn once: a session id of ../x stays flat in the temp folder" "../x" "cc-bloat-___x"
+sidcase "warn once: a session id with a slash stays flat" "a/b" "cc-bloat-a_b"
+sidcase "warn once: a session id with a space is one plain name" "a b" "cc-bloat-a_b"
+sidcase "warn once: a session id with a newline is one plain name" $'a\nb' "cc-bloat-a_b"
 # A symlink where the state file goes is never written through.
 rm -f "$tmp/hooktmp"/cc-bloat-w5; echo keep > "$tmp/linktarget2"; ln -s "$tmp/linktarget2" "$tmp/hooktmp/cc-bloat-w5"
 printf '%s' "$(withsid "$(transcript 5 0 160000 0)" w5)" | hook session-bloat-warn.sh >/dev/null; count=$((count + 1))
@@ -1424,7 +1449,7 @@ np_case "new-project: --run still brings the docs files by default" "--run" "$do
 np_case "new-project: --run --docs is the same as --run" "--run --docs" "$docs_files" ""
 npnew; o=$(bash "$P" --run --no-docs "$np" 2>&1)
 npis "new-project: --run --no-docs prints no line about check-adrs.sh" '[[ "$o" != *"check-adrs"* ]]'
-npis "new-project: --run points at gate.conf and the main checkout" '[[ "$o" == *".claude/gate.conf"* ]] && [[ "$o" == *"main checkout"* ]]'
+npis "new-project: --run points at gate.conf and the detached worktree for the gate" '[[ "$o" == *".claude/gate.conf"* ]] && [[ "$o" == *"detached worktree"* ]]'
 npnew; bash "$P" --run "$np" >/dev/null 2>&1
 npis "new-project: --run copies gate.conf as it is" 'cmp -s "$S/gate.conf" "$np/.claude/gate.conf"'
 # The version note
@@ -1828,5 +1853,10 @@ up_case "run handoff: a Review starts line, parallel by default, with the tradeo
 up_case "run handoff: the reviewer is no longer tied to a green gate" [ -z "$(grep 'after the gate is green' "$root/template-run/.claude/handoff.md" "$root/docs/run-kit.md")" ]
 up_case "builder rules: the coordinator decides when the review starts" grep -q 'Review starts line' "$root/template-run/.claude/builder-rules.md"
 up_case "run handoff: merge section names CI_APPROVAL_LABEL"   grep -q 'CI_APPROVAL_LABEL' "$root/template-run/.claude/handoff.md"
+
+up_case "run handoff and gate.sh: the gate runs from a detached worktree of the default branch" grep -q 'the gate call that decides the merge runs from the default branch' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh"
+up_case "run handoff: two review rounds that end in fix needed hand the fix to a fresh builder" grep -q 'fresh builder, briefed from the progress log and the review findings' "$root/template-run/.claude/handoff.md"
+up_case "run handoff: a limited reviewer is made up for in a later round" grep -q 'make up for it in a later round before the merge' "$root/template-run/.claude/handoff.md"
+up_case "reviewer: runs the change in a scratch copy and marks executed or read only" grep -q 'git archive' "$root/kit/agents/reviewer.md" && grep -q 'executed' "$root/kit/agents/reviewer.md" && grep -q 'read only' "$root/kit/agents/reviewer.md"
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
