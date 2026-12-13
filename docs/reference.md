@@ -113,7 +113,7 @@ At the sixth, it adds one reminder: if more reading is coming, hand it to `scout
 It also checks spawns, because a helper on the same expensive model as the main session only moves the spend. It warns when:
 
 - a spawn passes a top-tier model as its model parameter (see `CC_TOP_MODELS`). Not for an agent whose own file names a top-tier model, such as a restart of `expert-reviewer` on Opus: you chose that cost;
-- a spawn has no model and no agent type, or is `general-purpose`, so it runs on the model of the main session. Not when `CLAUDE_CODE_SUBAGENT_MODEL` is set: then that model is used;
+- a spawn has no model and no agent type, or is `general-purpose`, so it runs on the model of the main session. With `CLAUDE_CODE_SUBAGENT_MODEL` set, that model is used instead, and the hook only warns when the variable itself names a top-tier model;
 - a spawn names an agent whose file says `inherit`, or has no `model:` line while `CLAUDE_CODE_SUBAGENT_MODEL` is not set. The kit's own agents all name a model, so they never trigger it;
 - a spawn is a fork: a subagent that inherits the whole context on the parent's model.
 
