@@ -15,7 +15,7 @@
 # gh pr checks drops repeats too. Per name and workflow, only the entry with the newest startedAt counts. An entry
 # without startedAt is never dropped, and one that has not started yet counts as the newest.
 #
-# CI_APPROVAL_LABEL: the name of a label that stands for the owner's sign-off, for example  export CI_APPROVAL_LABEL=approved
+# CI_APPROVAL_LABEL: the name of a label that stands for an approval (the owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides), for example  export CI_APPROVAL_LABEL=approved
 #   Set it, and a PR whose CI is green still gets the verdict NOT_APPROVED (exit 1) unless the label is on the PR and was
 #   added after the current head was pushed. Only a green PR is looked at, with two more gh calls: the label events of the
 #   PR give when the label was last added, the push feed of the repository (the same server clock) gives when this head
