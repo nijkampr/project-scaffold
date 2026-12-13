@@ -567,17 +567,20 @@ if [ ! -d "$(cdir)/.lock" ] && [ -f "$(cdir)/statusline-cost.json" ]; then echo 
 rm -f "$tmp/cclog"; CCLOG="$tmp/cclog" BLOCKS= cost >/dev/null; want=$(date -v-7d +%Y%m%d 2>/dev/null || date -d '7 days ago' +%Y%m%d); count=$((count + 1))
 if [ "$(cat "$tmp/cclog")" = "daily --since $want --json" ]; then echo "ok    cost: ccusage is asked for the last 7 days"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called with: $(cat "$tmp/cclog")"; fi
 # A stale cache never makes the status line wait for ccusage, under dash (sh on Debian and Ubuntu) as well as under
-# the system sh. A ccusage that takes 2 seconds on the first call is started in the background; the call returns at once.
+# the system sh. A ccusage that takes 5 seconds on the first call is started in the background; the call returns at once.
+# The bound (3 seconds) is loose on purpose: on a slow runner process start-up alone can take a while.
 mkdir -p "$tmp/slowbin"
-printf '#!/bin/sh\ncase "$1" in daily) sleep 2; printf %%s %s ;; esac\nexit 0\n' "'{\"daily\":[]}'" > "$tmp/slowbin/ccusage"; chmod +x "$tmp/slowbin/ccusage"
+printf '#!/bin/sh\ncase "$1" in daily) echo $$ >> "%s"; exec sleep 5 ;; esac\nexit 0\n' "$tmp/slowpids" > "$tmp/slowbin/ccusage"; chmod +x "$tmp/slowbin/ccusage"
 slow=""
 for sh in /bin/sh dash; do
   command -v "$sh" >/dev/null 2>&1 || continue
   sd="$tmp/slow-$(basename "$sh")"; rm -rf "$sd"; mkdir -p "$sd/.claude/.cache"; echo '{"today":1}' > "$sd/.claude/.cache/statusline-cost.json"; touch -t 200001010000 "$sd/.claude/.cache/statusline-cost.json"
   t0=$(date +%s); o=$(HOME="$sd" PATH="$tmp/slowbin:$PATH" "$sh" "$root/kit/lib/statusline-cost.sh" 2>/dev/null); t1=$(date +%s); count=$((count + 1)); slow="$slow $sd"
-  if [ "$((t1 - t0))" -lt 2 ] && [ "$o" = "0 1 - - - - - -" ]; then echo "ok    cost: a stale cache returns at once under $sh"; else failed=$((failed + 1)); echo "FAIL  cost: stale cache under $sh took $((t1 - t0))s, printed '$o'"; fi
+  if [ "$((t1 - t0))" -lt 3 ] && [ "$o" = "0 1 - - - - - -" ]; then echo "ok    cost: a stale cache returns at once under $sh"; else failed=$((failed + 1)); echo "FAIL  cost: stale cache under $sh took $((t1 - t0))s, printed '$o'"; fi
 done
-# The background refreshes of the two cases above end by themselves; wait for them so nothing runs after the suite.
+# The background refreshes of the two cases above would sleep for 5 seconds: stop the fake ccusage so nothing runs
+# after the suite, then wait for the refresh to end and remove its lock.
+for p in $(cat "$tmp/slowpids" 2>/dev/null); do kill "$p" 2>/dev/null; done
 n=0; while [ "$n" -lt 40 ]; do w=0; for sd in $slow; do [ -d "$sd/.claude/.cache/.lock" ] && w=1; done; [ "$w" = 0 ] && break; sleep 0.2; n=$((n + 1)); done
 
 # A failed refresh is remembered for 60 seconds: no cache and no answer from ccusage means one call per minute, not
@@ -842,7 +845,8 @@ hookis "nudge: session id with a path in it" delegation-nudge.sh '{"session_id":
 count=$((count + 1)); if [ ! -e "$tmp/hooktmp/esc" ]; then echo "ok    nudge: session id with slashes stays in its own file"; else failed=$((failed + 1)); echo "FAIL  nudge: session id with slashes wrote outside its state file"; fi
 # Calls that run at the same time must not lose counts: 12 heavy calls at once give exactly one nudge (at the sixth).
 # A few rounds, because a lost update only shows now and then. The second kind of round has a prompt_id, so every call
-# also sees a new turn.
+# also sees a new turn. Every call is a full hook run (jq starts several times), so on a slow runner they overlap a
+# lot; the hook waits up to 3 seconds by the clock for the lock, which is ample for 12 critical sections of a few ms.
 for kind in plain turn; do
   wrong=0
   for round in 1 2 3; do
@@ -857,7 +861,8 @@ for kind in plain turn; do
   if [ "$wrong" = 0 ]; then echo "ok    nudge: 12 parallel heavy calls give one nudge and a count of 12 ($kind)"; else failed=$((failed + 1)); echo "FAIL  nudge: parallel calls ($kind): $wrong of 6 checks were wrong"; fi
 done
 # The lock goes away after a call, a lock older than a minute is dead and removed, and a lock that is held makes the
-# call give up quietly after about a second without counting.
+# call give up quietly without counting. The test does not time the wait: it checks that the hook returns, exits 0,
+# says nothing on stderr and leaves the counter alone. A bound of 15 seconds only catches a hang.
 lk="$tmp/hooktmp/cc-delegate-lock1.lock"; rm -rf "$tmp/hooktmp"/cc-delegate-lock1*
 hookis "nudge: a call with no lock around counts" delegation-nudge.sh "$(rcall lock1)" "" ""; count=$((count + 1))
 if [ ! -d "$lk" ] && [ "$(cat "$tmp/hooktmp/cc-delegate-lock1")" = 1 ]; then echo "ok    nudge: the lock is removed after a call"; else failed=$((failed + 1)); echo "FAIL  nudge: lock left behind or no count: $(ls -a "$tmp/hooktmp" | grep lock1)"; fi
@@ -865,8 +870,8 @@ mkdir "$lk"; touch -t "$(ago 120)" "$lk"
 CC_DELEGATE_AT=2 hookis "nudge: a lock of 2 minutes is dead and the call counts" delegation-nudge.sh "$(rcall lock1)" "2 heavy" ""
 count=$((count + 1)); if [ ! -d "$lk" ]; then echo "ok    nudge: a dead lock is removed"; else failed=$((failed + 1)); echo "FAIL  nudge: dead lock still there"; fi
 mkdir "$lk"; lt0=$(date +%s)
-CC_DELEGATE_AT=3 hookis "nudge: a held lock makes the call give up without a nudge" delegation-nudge.sh "$(rcall lock1)" "" ""; lt1=$(date +%s)
-count=$((count + 1)); if [ -d "$lk" ] && [ "$(cat "$tmp/hooktmp/cc-delegate-lock1")" = 2 ] && [ "$((lt1 - lt0))" -le 3 ]; then echo "ok    nudge: a held lock is left alone, nothing is counted, the wait is short"; else failed=$((failed + 1)); echo "FAIL  nudge: held lock: count $(cat "$tmp/hooktmp/cc-delegate-lock1"), waited $((lt1 - lt0))s"; fi
+o=$(printf '%s' "$(rcall lock1)" | TMPDIR="$tmp/hooktmp" CC_DELEGATE_AT=3 bash "$root/kit/hooks/delegation-nudge.sh" 2>"$tmp/lockerr"); rc=$?; lt1=$(date +%s)
+count=$((count + 1)); if [ "$rc" = 0 ] && [ -z "$o" ] && [ ! -s "$tmp/lockerr" ] && [ -d "$lk" ] && [ "$(cat "$tmp/hooktmp/cc-delegate-lock1")" = 2 ] && [ "$((lt1 - lt0))" -lt 15 ]; then echo "ok    nudge: a held lock is left alone, nothing is counted, the call returns quietly"; else failed=$((failed + 1)); echo "FAIL  nudge: held lock: exit $rc, stdout '$o', stderr '$(cat "$tmp/lockerr")', count $(cat "$tmp/hooktmp/cc-delegate-lock1"), took $((lt1 - lt0))s"; fi
 rmdir "$lk"
 
 stamp() { # <seconds ago>: UTC time as the transcript writes it

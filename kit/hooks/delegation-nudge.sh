@@ -53,16 +53,24 @@ load() { [ -f "$1" ] && cat "$1" 2>/dev/null; }
 # Claude Code can run several tool calls at once, so each one runs this hook at the same time. Reading, adding one and
 # writing the counter has to happen one call at a time, or two calls read the same number and one count is lost
 # (the nudge then comes late or never). The lock is a directory (mkdir either creates it or fails, in one step).
-# lock_get waits about a second at most and then gives up: that call is not counted, which beats slowing the session.
+# The lock is held only while the counter is read, raised and written (a few milliseconds). The input is parsed and
+# the message is built before and after, never while holding it.
+# lock_get waits for the lock by the clock, not by a number of tries: it gives up once 3 seconds on the wall clock
+# have gone by (date +%s counts whole seconds, so that is 2 to 3 real seconds), however slow the machine is.
+# A call that cannot get the lock in time skips its count quietly and exits 0: one lost count beats slowing a
+# tool call. After one failed wait the call does not wait again, so it never blocks for more than that budget.
 # It gives up at once when there is no temp folder to make it in. A lock more than a minute old was left
 # by a hook that was killed: it is removed.
-LOCK="$STATE.lock"
+LOCK="$STATE.lock"; LOCK_FAILED=0
 lock_get() {
-  local w=0 d="${STATE%/*}"
-  { [ -d "$d" ] && [ -w "$d" ]; } || return 1
+  local t0 d="${STATE%/*}"
+  [ "$LOCK_FAILED" = 0 ] || return 1
+  { [ -d "$d" ] && [ -w "$d" ]; } || { LOCK_FAILED=1; return 1; }
+  t0=""
   until mkdir "$LOCK" 2>/dev/null; do
     if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$LOCK" 2>/dev/null; continue; fi
-    w=$((w + 1)); [ "$w" -le 20 ] || return 1
+    [ -n "$t0" ] || t0=$(date +%s)
+    if [ $(( $(date +%s) - t0 )) -ge 3 ]; then LOCK_FAILED=1; return 1; fi
     sleep 0.05
   done
 }
