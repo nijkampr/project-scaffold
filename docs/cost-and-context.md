@@ -21,7 +21,7 @@ The kit sets two variables in the [settings](reference.md#settings-line-by-line)
 
 Together they mean: summarise when the conversation reaches 30% of a 1M window, about 300k tokens. **This is on purpose.** Models with a 1M window default to compacting at about 400k. The kit compacts earlier, because every message past 300k re-sends all of it, and a summary plus the progress log is cheaper than carrying the full history. On models with a smaller window, the summary simply happens earlier. If you prefer the default, remove the two lines.
 
-The session warning (150k to 300k tokens) tells you before this happens, so you can `/compact` at a natural break yourself, or finish the task and start the next one in a new session.
+The session warning (150k to 300k tokens) tells you before this happens. The advice is to finish the current step, run `/handoff`, and run `/pickup` in a fresh session: it starts small and the progress log carries the state. Running `/compact` yourself at a natural break is the second option, and keeps you in the same session.
 
 ## Cache lifetime
 

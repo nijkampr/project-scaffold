@@ -91,4 +91,4 @@ Use a planner for something new and non-trivial: "Act as docs/personas/planning/
 
 - Pick the one to three personas the change touches. A plain library or command-line tool rarely needs the product reviewers.
 - Once per stage, not after every step: the product reviewers when the PRD is ready, the proportionality officer when the plan is ready, the engineering reviewers on the finished change.
-- The `reviewer` agent's own output format (a verdict per persona) wins over the layout a persona file describes. Two things from a persona's own "How you report" still apply: the cap on the number of findings, and the evidence rule (a finding without evidence is dropped). Its layout, field order and closing line do not.
+- The `reviewer` agent's own output format (a verdict per persona) wins over the layout a persona file describes. Two things from a persona's own "How you report" still apply: the cap on the number of findings, and the evidence rule (a finding without evidence is dropped). Its layout, field order and closing line do not. The verdict also says per persona whether the review was `executed` (the code was run in a scratch copy) or `read only`.
