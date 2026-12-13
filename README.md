@@ -15,11 +15,12 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 | | |
 |---|---|
 | **Six helper agents** | `scout` reads, `analyst` judges, `implementer` builds and `reviewer` reviews. `expert-reviewer` and `finding-verifier` are for the places where a mistake is expensive. Each has its own model and a limited list of tools. |
+| **Two skills** | `handoff` and `pickup`. One leaves the repo resumable before you clear or quit, the other starts the next session from the progress log and what git and GitHub say. |
 | **Two warnings** | One when the conversation gets large or you come back to it after a long break. One after a streak of heavy reading in the main session, or when a helper would run on an expensive model. |
 | **A status line** | Model, branch, pull request, context size and your usage, counted the way your plan counts it. |
 | **Twelve personas** | Written reviewer and planner roles (QA, security, on-call, architect and more) for the one review at the end. |
-| **Decisions and docs** | Optional: an ADR (architecture decision record) folder with an index, a brief template and a check that keeps the index honest. The personas and the handoff cite these. |
-| **Per-project files** | A short `CLAUDE.md` template and a progress log. For long builds also a handoff, builder rules and two CI scripts with tests behind them. |
+| **Decisions and docs** | Optional: an ADR (architecture decision record) folder with an index, a brief template and a check that keeps the index honest. The personas and the handoff file cite these. |
+| **Per-project files** | A short `CLAUDE.md` template and a progress log. For long builds also a handoff file, builder rules and two CI scripts with tests behind them. |
 
 ## Quick start
 
@@ -32,7 +33,7 @@ git clone https://github.com/nijkampr/project-scaffold.git ~/project-scaffold
 bash ~/project-scaffold/install.sh
 ```
 
-Agents, warnings and the status line go to `~/.claude/`. A file you already have is never overwritten. An existing `settings.json` is left alone too: the kit's settings are saved next to it, with a prompt that lets Claude merge the two. Start a new Claude Code session afterwards.
+Agents, skills, warnings and the status line go to `~/.claude/`. A file you already have is never overwritten. An existing `settings.json` is left alone too: the kit's settings are saved next to it, with a prompt that lets Claude merge the two. Start a new Claude Code session afterwards.
 
 **2. Add it to a repository**
 
@@ -71,7 +72,7 @@ With the personas in the repo (`new-project.sh --personas`), name the ones the c
 
 One review at the end is enough. A review after every step costs a full extra pass and finds little that the last one doesn't. More in [Daily use](docs/daily-use.md).
 
-**A long build.** You don't write the plan by hand. Ask Claude to write a handoff: the goal, what done means, a budget, and the ADRs and docs the run has to obey. A fresh session executes it:
+**A long build.** You don't write the plan by hand. Ask Claude to write a handoff file: the goal, what done means, a budget, and the ADRs and docs the run has to obey. A fresh session executes it:
 
 1. Each ticket goes to an `implementer` in its own worktree. It writes tests first, opens a PR and stops.
 2. `ci-green.sh` waits for CI in the background, so no agent spends its context on polling.
@@ -93,9 +94,9 @@ What "usage" means depends on how you pay, so the line shows what Claude Code re
 | Page | What is in it |
 |---|---|
 | [Install](docs/install.md) | Requirements, what the installer does and skips, merging settings, adding the kit to a repo, removing it |
-| [Daily use](docs/daily-use.md) | Normal work, handing off reading, the one review, the progress log |
+| [Daily use](docs/daily-use.md) | Normal work, handing off reading, the one review, the progress log, leaving and coming back |
 | [Decisions and docs](docs/decisions-and-docs.md) | ADRs, the brief, the docs rule and the check that keeps the ADR index honest |
-| [The run kit](docs/run-kit.md) | Long builds: the handoff, rules of engagement, builders in worktrees, the CI gate, the merge |
+| [The run kit](docs/run-kit.md) | Long builds: the handoff file, rules of engagement, builders in worktrees, the CI gate, the merge |
 | [Reference](docs/reference.md) | Every agent, warning, status line switch and setting |
 | [Cost and context](docs/cost-and-context.md) | Why long sessions get expensive and what the kit does about it |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems, and a glossary of the terms used here |
@@ -111,6 +112,10 @@ bash ~/project-scaffold/install.sh --uninstall
 This removes only the files the kit installed and you haven't changed. Files you edited stay and are listed. In a project, the scaffold files are ordinary files: delete them like any other.
 
 To get a newer kit later, see [updating](docs/install.md#updating): `install.sh --check` shows what differs, `install.sh --update` replaces it and keeps your old copy.
+
+## Credits
+
+The `handoff` and `pickup` skills, the progress log notes that end in "Next", the approval label in `gate.sh` and the stop-and-ask rule are adapted from [emmz-dev-skills](https://github.com/emmz-makes-stuff/emmz-dev-skills) by Emmz (MIT). Her version is built around OpenSpec and GitHub issues. This kit takes the ideas and leaves the machinery.
 
 ## Licence
 

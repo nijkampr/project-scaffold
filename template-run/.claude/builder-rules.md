@@ -23,4 +23,5 @@ Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only
 ## Stop line
 - Stop at "pushed, PR open, local checks green". Report: PR number, head SHA, test result, anything unfinished.
 - The coordinator waits for CI and merges, so don't poll, merge or use `--admin`. Stop the processes you started, and only those, by PID.
+- A product question, an ADR conflict or an action that cannot be undone: report it to the coordinator and stop. `CLAUDE.md` may say to write it in the progress log: that is for the main session, so leave the log alone.
 - Return conclusions and file:line pointers, not file dumps.

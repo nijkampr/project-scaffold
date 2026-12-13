@@ -54,6 +54,6 @@ The advisor fits a short session, where the transcript is still small.
 
 ## Seeing what you spend
 
-The [status line](reference.md#the-status-line) shows usage in the form that fits how you pay: limits on Pro and Max, dollars for this session on an API key. A spend limit only appears behind a Claude apps gateway. Read exact spend with `/cost` or on your usage page. For a long run, write a budget with a cap and two thresholds in the handoff, see [run kit](run-kit.md#budget).
+The [status line](reference.md#the-status-line) shows usage in the form that fits how you pay: limits on Pro and Max, dollars for this session on an API key. A spend limit only appears behind a Claude apps gateway. Read exact spend with `/cost` or on your usage page. For a long run, write a budget with a cap and two thresholds in the handoff file, see [run kit](run-kit.md#budget).
 
 Dollar amounts in the status line are estimates at list price, not your bill.

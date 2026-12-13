@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: bash tests/check-docs.sh
 # Checks the documentation. Prints one line per problem as file:line: problem and exits 1, or exits 0.
-# Looks at README.md, docs/*.md, kit/personas, kit/agents, template, template-run and template-docs (*.md).
+# Looks at README.md, docs/*.md, kit/personas, kit/agents, kit/skills, template, template-run and template-docs (*.md).
 #   - no em dash or en dash
 #   - none of the banned words (whole words, any case)
 #   - every relative link and image in README.md and docs/*.md exists, and its #anchor matches a heading
@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.." || exit 2
 out="$(mktemp "${TMPDIR:-/tmp}/check-docs.XXXXXX")"; trap 'rm -f "$out"' EXIT
 say() { printf '%s:%s: %s\n' "$1" "$2" "$3" >> "$out"; }
 
-all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; find kit/personas kit/agents template template-run template-docs -name '*.md' 2>/dev/null; } | sort; }
+all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; find kit/personas kit/agents kit/skills template template-run template-docs -name '*.md' 2>/dev/null; } | sort; }
 user_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; } | sort; }
 # The file with every line inside a code fence blanked, so line numbers stay the same.
 strip() { awk '/^ *(```|~~~)/ { f = !f; print ""; next } f { print ""; next } { print }' "$1"; }

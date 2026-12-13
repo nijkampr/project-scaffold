@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: install.sh [--update | --check | --uninstall]
-# Once per machine. Installs the subagents, hooks and statusline into ~/.claude.
+# Once per machine. Installs the subagents, skills, hooks and statusline into ~/.claude.
 # No option: never overwrites. Existing files are listed as skipped, and the closing text says how many of them differ from the kit.
 #   An existing settings.json is never touched. The kit's settings are saved as ~/.claude/settings.scaffold.json with a merge prompt.
 # --check: changes nothing. Prints same, missing, differs or not a regular file for each kit file. Exit 0 when all are the same, 1 when not.
@@ -55,6 +55,7 @@ fi
 plan() {
   local f
   for f in "$here"/kit/agents/*.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/agents/$(basename "$f")"; done
+  for f in "$here"/kit/skills/*/SKILL.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/skills/$(basename "$(dirname "$f")")/SKILL.md"; done
   for f in "$here"/kit/hooks/*.sh;  do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/hooks/$(basename "$f")"; done
   printf '%s\t%s\n' "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
   printf '%s\t%s\n' "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
@@ -126,6 +127,11 @@ if [ "$mode" = uninstall ]; then
     fi
   done < "$planfile"
   for d in agents hooks lib; do rmdir "$C/$d" 2>/dev/null || true; done
+  # Only the kit's own skill folders, and only when empty: a folder the user made stays.
+  while IFS="$TAB" read -r src dest; do
+    case "$dest" in "$C"/skills/*/SKILL.md) rmdir "${dest%/SKILL.md}" 2>/dev/null || true ;; esac
+  done < "$planfile"
+  rmdir "$C/skills" 2>/dev/null || true
   echo
   echo "What happened: removed $removed file(s) that were still identical to the kit copy."
   if [ "$kept" -gt 0 ]; then
@@ -252,6 +258,7 @@ if [ "$mode" = update ]; then
 fi
 
 for f in "$here"/kit/agents/*.md; do put "$f" "$C/agents/$(basename "$f")"; done
+for f in "$here"/kit/skills/*/SKILL.md; do put "$f" "$C/skills/$(basename "$(dirname "$f")")/SKILL.md"; done
 for f in "$here"/kit/hooks/*.sh; do put "$f" "$C/hooks/$(basename "$f")"; done
 put "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
 put "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
@@ -275,7 +282,7 @@ if [ "$merge" = 1 ]; then
   echo "~/.claude/settings.json exists: kit settings saved as ~/.claude/settings.scaffold.json."
   echo "Merge with Claude: 'Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.'"
 fi
-echo "Subagents went to ~/.claude/agents, hooks to ~/.claude/hooks, statusline to ~/.claude/statusline-command.sh and ~/.claude/lib."
+echo "Subagents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, statusline to ~/.claude/statusline-command.sh and ~/.claude/lib."
 if [ "$fresh" = 1 ]; then
   echo
   echo "WARNING: a new ~/.claude/settings.json was written from the kit. It sets model opus, effort medium,"
@@ -285,7 +292,7 @@ if [ "$fresh" = 1 ]; then
 fi
 echo
 echo "What next:"
-echo "  1. Restart Claude Code to load the agents and hooks."
+echo "  1. Restart Claude Code to load the agents, skills and hooks."
 echo "  2. Optional: the statusline cost fields need ccusage (npm i -g ccusage). Without it they are simply hidden."
 echo "  3. New project: $here/new-project.sh [--run] <repo>"
 echo "  Undo: $here/install.sh --uninstall"

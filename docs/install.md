@@ -28,11 +28,12 @@ You can also download the ZIP and unpack it anywhere. The commands in these docs
 
 ## What install.sh does
 
-It copies up to 11 files into `~/.claude/` and skips every file that already exists:
+It copies up to 13 files into `~/.claude/` and skips every file that already exists:
 
 | From the kit | To |
 |---|---|
 | `kit/agents/*.md` (six agents) | `~/.claude/agents/` |
+| `kit/skills/<name>/SKILL.md` (two skills, `handoff` and `pickup`) | `~/.claude/skills/<name>/SKILL.md` |
 | `kit/hooks/*.sh` (two warnings) | `~/.claude/hooks/` |
 | `kit/lib/statusline-command.sh` | `~/.claude/statusline-command.sh` |
 | `kit/lib/statusline-cost.sh` | `~/.claude/lib/statusline-cost.sh` |
@@ -41,7 +42,7 @@ It copies up to 11 files into `~/.claude/` and skips every file that already exi
 In a fresh home folder it prints one `added:` line per file, then:
 
 ```text
-What happened: 11 file(s) added, 0 skipped because they already exist (nothing was overwritten).
+What happened: 13 file(s) added, 0 skipped because they already exist (nothing was overwritten).
 ```
 
 **Files you already have are skipped.** If you have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. The script prints `skip (exists): ...` for each. Compare with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md`. To get the kit version, see [updating](#updating).
@@ -100,7 +101,7 @@ The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution
 ## Check that it worked
 
 1. Start a **new Claude Code session**, so hooks and settings load. (Agent files are picked up by an open session within seconds, hooks are not.)
-2. List the agents: `ls ~/.claude/agents` shows six files, `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. Or ask Claude: "Which subagents do you have?"
+2. List the skills: `ls ~/.claude/skills` shows `handoff` and `pickup`, and typing `/handoff` finds the first. List the agents: `ls ~/.claude/agents` shows six files, `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. Or ask Claude: "Which subagents do you have?"
 3. After Claude's first answer, the status line under the prompt shows the model, folder, branch and context size.
 
 If an agent still behaves like its old version after you edited it, start a new session. To see whether your files match the kit, run `bash ~/project-scaffold/install.sh --check`. More in [troubleshooting](troubleshooting.md).
@@ -156,6 +157,6 @@ Claude merges the two, asks you where rules conflict, moves long reference mater
 bash ~/project-scaffold/install.sh --uninstall
 ```
 
-This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it. Files you edited stay and are listed under "Left in place". Empty `agents`, `hooks` and `lib` folders are removed. `~/.claude/backups/` is kept. If you merged the kit's settings into your own `settings.json`, remove those hook and `statusLine` entries by hand.
+This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it. Files you edited stay and are listed under "Left in place". Empty `agents`, `skills`, `hooks` and `lib` folders are removed. A skill folder of your own in `~/.claude/skills/` is left alone. `~/.claude/backups/` is kept. If you merged the kit's settings into your own `settings.json`, remove those hook and `statusLine` entries by hand.
 
 In a project, the scaffold files are ordinary files: delete them like any other.

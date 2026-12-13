@@ -16,3 +16,13 @@ Budget (optional): <cap> · park at <n> · stop new work at <n> · baseline <fig
 ## Blocked / needs the owner
 
 - <item: what is needed from whom>
+
+## Notes
+
+Dated notes, newest last. Append a note, never rewrite one. The table above is the current state. Each note ends with a line "Next: ..." that tells a fresh session where to start. At a milestone, prune old notes down to what still matters: git keeps the history. The `handoff` and `pickup` skills write and read these.
+
+### <YYYY-MM-DD> <short title>
+
+<What happened, what was decided and why, what the owner answered, gotchas, anything parked.>
+
+Next: <the first thing a fresh session does>

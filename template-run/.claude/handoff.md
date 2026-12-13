@@ -42,6 +42,8 @@ Every agent in this run reads these first. An ADR (architecture decision record)
 
 Who may merge: <owner only, or the coordinator when the review passed>. Before merging, run `.claude/gate.sh <pr> <sha the reviewer saw>`: it fails when CI is not green or the PR has moved since the review. Then merge with `gh pr merge <pr> --match-head-commit <sha the reviewer saw>`, so the merge itself refuses a newer head. If the repo has one summary check that decides, set `CI_CHECK` to its name (see the top of `gate.sh`).
 
+To make "owner only" something the gate enforces, export `CI_APPROVAL_LABEL` (for example `approved`) where the coordinator runs the gate. The owner puts that label on the PR when satisfied. `gate.sh` then reports NOT_APPROVED (exit 1) for a green PR until the label is there and was added after the head was pushed, so a later push needs a fresh label. `ci-green.sh` ignores it. See the top of `gate.sh`.
+
 ## Open work
 
 1. <ticket: one line>
