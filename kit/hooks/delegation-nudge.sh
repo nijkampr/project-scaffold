@@ -20,6 +20,16 @@
 # Settings (environment variables):
 #   CC_DELEGATE_AT=6      number of heavy inline calls that triggers the nudge
 #   CC_DELEGATE_OFF=1     turn the hook off
+#   CC_HEAVY_MCP          extra MCP tools that count as heavy, added to the built-in ones (never replacing them).
+#                         Built in: a tool name that contains search or query (any case), and get_file_contents.
+#                         Value: glob patterns separated by spaces or commas, for example "getConfluencePage get*".
+#                         Each pattern is matched, ignoring case, against the tool part only (the text after
+#                         mcp__<server>__), never the server name or the whole name; * and ? and [...] work.
+#                         Separators: spaces, tabs, newlines and commas. The tool part starts after the first __ that
+#                         follows mcp__, so a server name that contains __ shifts it. The built-in search rule matches
+#                         anywhere in it, so research_notes counts too. Set it in the env block of settings.json or in
+#                         the shell that starts Claude Code, like the other CC_ variables.
+#                         Unset, empty or only separators adds nothing. The value is never run as a command.
 #   CC_TOP_MODELS         which model names count as top-tier: a regular expression matched ignoring case,
 #                         default opus|fable|mythos (the same variable and default as statusline-cost.sh)
 #   CLAUDE_CODE_SUBAGENT_MODEL  if you set it, a spawn without a model runs on that one and does not warn
@@ -114,12 +124,30 @@ if [ "$TOOL" = "Agent" ] || [ "$TOOL" = "Task" ]; then
   exit 0
 fi
 
+# MCP tool names: the part after the server name is lowercased, then it counts when it contains "search" or
+# "query", or is get_file_contents, or matches a pattern in CC_HEAVY_MCP. The server name is never looked at.
+# CC_HEAVY_MCP is split on spaces, tabs and commas with file name expansion off, and each piece is only ever used as
+# a case pattern: nothing is evaluated and nothing is matched against files. An empty or odd value adds nothing.
+heavy_mcp() { # <server>__<tool>
+  local t l p r=1 oldifs="$IFS"
+  t="${1#*__}"
+  t="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
+  case "$t" in *search*|*query*|get_file_contents) return 0 ;; esac
+  [ -n "${CC_HEAVY_MCP:-}" ] || return 1
+  l="$(printf '%s' "$CC_HEAVY_MCP" | tr '[:upper:],' '[:lower:] ')"
+  set -f; IFS=$' \t\n'
+  for p in $l; do
+    case "$t" in $p) r=0; break ;; esac
+  done
+  set +f; IFS="$oldifs"
+  return $r
+}
+
 heavy=0
 case "$TOOL" in
   Read|Grep|Glob|WebFetch|WebSearch) heavy=1 ;;
-  # MCP tools that search, query or fetch file contents. Add the heavy tools of your own servers here,
-  # for example mcp__myserver__list_issues.
-  mcp__*__search_*|mcp__*__query_*|mcp__*__get_file_contents) heavy=1 ;;
+  # MCP tools are judged on the tool part after mcp__<server>__ (see below).
+  mcp__*__?*) heavy_mcp "${TOOL#mcp__}" && heavy=1 ;;
   Bash)
     CMD="$(jq -r '.tool_input.command // ""' <<<"$IN" 2>/dev/null)"
     # tail, head, sed -n and grep on one named file (no -r) are bounded reads, such as following a test log: not heavy.

@@ -961,6 +961,72 @@ done
 for tl in Edit Write TodoWrite mcp__srv__create_issue mcp__srv__list_issues; do
   CC_DELEGATE_AT=1 hookis "nudge: $tl is not a heavy tool" delegation-nudge.sh "{\"session_id\":\"lt$tl\",\"tool_name\":\"$tl\",\"tool_input\":{}}" "" ""
 done
+# MCP tools: after mcp__<server>__ the tool part counts when it contains search or query (any case), or is
+# get_file_contents. CC_HEAVY_MCP adds patterns to that, it never replaces it.
+# absent <description> <file>: a case that passes only when the file does not exist.
+absent() { count=$((count + 1)); if [ ! -e "$2" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1"; fi; }
+# A new session id per call (the call is built in a subshell, so a counter would not advance).
+mcall() { printf '{"session_id":"mcp%s%s","tool_name":"%s","tool_input":{}}' "$RANDOM" "$RANDOM" "$1"; }
+for tl in mcp__Atlassian-BB-MCP__searchJiraIssuesUsingJql mcp__Atlassian-BB-MCP__searchConfluenceUsingCql mcp__claude_ai_Slack__slack_search_public_and_private mcp__srv__runQuery mcp__srv__SEARCH_ALL mcp__srv__get_file_contents mcp__srv__query_logs mcp__srv__x__search; do
+  CC_DELEGATE_AT=1 hookis "nudge: MCP tool $tl is heavy" delegation-nudge.sh "$(mcall "$tl")" "1 heavy" ""
+done
+for tl in mcp__Atlassian-BB-MCP__getJiraIssue mcp__search-hub__getJiraIssue mcp__query_srv__list_items mcp__searchsrv__create_item mcp__claude_ai_Slack__slack_send_message mcp__srv__createJiraIssue mcp__search mcp__srv__ mcp__srv mcp__search__ search_issues searchJiraIssues query_logs not_mcp__srv__search_x Xmcp__srv__search_x; do
+  CC_DELEGATE_AT=1 hookis "nudge: $tl is not heavy" delegation-nudge.sh "$(mcall "$tl")" "" ""
+done
+# CC_HEAVY_MCP: matched on the tool part only, ignoring case, separated by spaces or commas.
+CC_HEAVY_MCP=getConfluencePage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with one pattern counts that tool" delegation-nudge.sh "$(mcall mcp__a__getConfluencePage)" "1 heavy" ""
+CC_HEAVY_MCP=getConfluencePage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with one pattern leaves other tools alone" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+CC_HEAVY_MCP=getConfluencePage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP keeps the defaults (search)" delegation-nudge.sh "$(mcall mcp__a__searchJiraIssuesUsingJql)" "1 heavy" ""
+CC_HEAVY_MCP=getConfluencePage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP keeps the defaults (get_file_contents)" delegation-nudge.sh "$(mcall mcp__a__get_file_contents)" "1 heavy" ""
+CC_HEAVY_MCP=GETCONFLUENCEpage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP ignores case in the pattern" delegation-nudge.sh "$(mcall mcp__a__getConfluencePage)" "1 heavy" ""
+CC_HEAVY_MCP=getconfluencepage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP ignores case in the tool name" delegation-nudge.sh "$(mcall mcp__a__GetConfluencePAGE)" "1 heavy" ""
+CC_HEAVY_MCP='get*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP get* counts getJiraIssue" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "1 heavy" ""
+CC_HEAVY_MCP='get*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP get* does not count createJiraIssue" delegation-nudge.sh "$(mcall mcp__a__createJiraIssue)" "" ""
+CC_HEAVY_MCP='get*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP is not matched against the server name" delegation-nudge.sh "$(mcall mcp__getsrv__createJiraIssue)" "" ""
+CC_HEAVY_MCP='mcp__a__getX' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP pattern with the full name does not match" delegation-nudge.sh "$(mcall mcp__a__getX)" "" ""
+CC_HEAVY_MCP='getA getB' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP several (space), first" delegation-nudge.sh "$(mcall mcp__a__getA)" "1 heavy" ""
+CC_HEAVY_MCP='getA getB' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP several (space), last" delegation-nudge.sh "$(mcall mcp__a__getB)" "1 heavy" ""
+CC_HEAVY_MCP='getA,getB' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP several (comma), last" delegation-nudge.sh "$(mcall mcp__a__getB)" "1 heavy" ""
+CC_HEAVY_MCP='getA,getB' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP comma does not join the patterns" delegation-nudge.sh "$(mcall mcp__a__getA,getB)" "" ""
+CC_HEAVY_MCP='  getA ,  getB ,, ' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with spaces around separators, last" delegation-nudge.sh "$(mcall mcp__a__getB)" "1 heavy" ""
+CC_HEAVY_MCP='  getA ,  getB ,, ' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with spaces around separators, first" delegation-nudge.sh "$(mcall mcp__a__getA)" "1 heavy" ""
+for v in '' ' ' ',,,' ' , '; do
+  CC_HEAVY_MCP="$v" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP='$v' keeps the defaults" delegation-nudge.sh "$(mcall mcp__a__searchX)" "1 heavy" ""
+  CC_HEAVY_MCP="$v" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP='$v' adds nothing" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+done
+# Shell metacharacters in the value are data: nothing runs, no file name is expanded, the defaults stay.
+mpwn="$tmp/hooktmp/mcp-pwn"; rm -f "$mpwn"
+CC_HEAVY_MCP="\$(touch $mpwn) \`touch $mpwn\` ;touch;$mpwn >$mpwn \$(>$mpwn) \`>$mpwn\`" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with command syntax keeps the defaults" delegation-nudge.sh "$(mcall mcp__a__searchX)" "1 heavy" ""
+CC_HEAVY_MCP="\$(touch $mpwn) \`touch $mpwn\` ;touch;$mpwn >$mpwn \$(>$mpwn) \`>$mpwn\`" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with command syntax counts nothing extra" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+absent "nudge: CC_HEAVY_MCP content was not executed or redirected" "$mpwn"
+CC_HEAVY_MCP='[' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP '[' keeps the defaults" delegation-nudge.sh "$(mcall mcp__a__searchX)" "1 heavy" ""
+CC_HEAVY_MCP='[a-' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP '[a-' does not break the hook" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+CC_HEAVY_MCP="'" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with a lone quote keeps the defaults" delegation-nudge.sh "$(mcall mcp__a__searchX)" "1 heavy" "rror"
+# A pattern is a glob on the tool name, never on files: a folder with files in it must not change the result.
+mglob="$tmp/mglob"; mkdir -p "$mglob"; : > "$mglob/getJiraIssue"; : > "$mglob/zzz"; here=$PWD; cd "$mglob"
+CC_HEAVY_MCP='*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP * is not expanded to file names" delegation-nudge.sh "$(mcall mcp__a__someOtherTool)" "1 heavy" ""
+CC_HEAVY_MCP='get*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP get* is not expanded to file names" delegation-nudge.sh "$(mcall mcp__a__getOther)" "1 heavy" ""
+CC_HEAVY_MCP='?*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP ?* is not expanded to a file name" delegation-nudge.sh "$(mcall mcp__a__abc)" "1 heavy" ""
+cd "$here"
+# The tool part starts after the first __ that follows mcp__, so a __ inside the tool part or the server name matters.
+CC_HEAVY_MCP='get__x' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP pattern with __ matches a tool part with __" delegation-nudge.sh "$(mcall mcp__a__get__x)" "1 heavy" ""
+CC_HEAVY_MCP='create' CC_DELEGATE_AT=1 hookis "nudge: a server name with __ shifts the tool part (create is not the tool)" delegation-nudge.sh "$(mcall mcp__my__srv__create)" "" ""
+CC_HEAVY_MCP='srv__create' CC_DELEGATE_AT=1 hookis "nudge: a server name with __ shifts the tool part (srv__create is)" delegation-nudge.sh "$(mcall mcp__my__srv__create)" "1 heavy" ""
+# Tabs and newlines separate patterns too.
+CC_HEAVY_MCP="$(printf 'getA\tgetB')" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP separated by a tab, second tool" delegation-nudge.sh "$(mcall mcp__a__getB)" "1 heavy" ""
+CC_HEAVY_MCP="$(printf 'getA\ngetB')" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP separated by a newline, second tool" delegation-nudge.sh "$(mcall mcp__a__getB)" "1 heavy" ""
+# An empty tool part never counts, even for the pattern *.
+CC_HEAVY_MCP='*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP * does not count an empty tool part" delegation-nudge.sh "$(mcall mcp__srv__)" "" ""
+CC_HEAVY_MCP='*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP * does not count a name without a tool part" delegation-nudge.sh "$(mcall mcp__srv)" "" ""
+# A pattern that is only a command substitution is not run (a marker file would appear).
+# The value is lowercased before use, so the marker is a relative lowercase name in a folder of our own.
+mpwn2="$mglob/pwnmark"; rm -f "$mpwn2"; cd "$mglob"
+CC_HEAVY_MCP="a\$(>pwnmark)" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with only a command substitution counts nothing" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+absent "nudge: a CC_HEAVY_MCP command substitution did not run" "$mpwn2"
+CC_HEAVY_MCP="a\`>pwnmark\`" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with only backticks counts nothing" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+absent "nudge: CC_HEAVY_MCP backticks did not run" "$mpwn2"
+cd "$here"
+CC_HEAVY_MCP=getA hookis "nudge: CC_HEAVY_MCP does not change other tools (Edit)" delegation-nudge.sh "$(mcall Edit)" "" ""
 # Input that is no JSON object is no hook call: no output and no error.
 for j in '[1]' '"s"' '42' 'null' ''; do hookis "nudge: input $j is ignored quietly" delegation-nudge.sh "$j" "" ""; done
 hookis "nudge: tool_input that is a string is ignored quietly" delegation-nudge.sh '{"session_id":"ti","tool_name":"Agent","tool_input":"x"}' "Delegation check" "rror"
@@ -1920,7 +1986,7 @@ up_case "run handoff: merge section names CI_APPROVAL_LABEL"   grep -q 'CI_APPRO
 # The approval label: who sets it, who never touches it, and how a stale one is renewed.
 al_files=("$root/template-run/.claude/gate.sh" "$root/template-run/.claude/gate.conf" "$root/template-run/.claude/handoff.md" "$root/docs/reference.md" "$root/docs/run-kit.md")
 up_case "approval label: gate.sh, gate.conf, handoff, reference and run-kit allow the owner or the coordinator to set it" each -F 'the coordinator sets it after the review passed on the current head' "${al_files[@]}"
-upx "approval label: no file still calls it the owner's sign-off or says only the owner puts it on" '[ -z "$(grep -rniE "owner.s sign-off|The owner puts that label|have the owner put that label|owner only|only the owner" "$root/template-run" "$root/docs" "$root/README.md" | grep -v "Who may merge: <owner only, or")" ]'
+upx "approval label: no file still calls it the owner's sign-off or says only the owner puts it on" '[ -z "$(grep -rniE "owner.s sign-off|The owner puts that label|have the owner put that label|owner only|only the owner" "$root/template-run" "$root/docs" "$root/README.md" | sed "s/<owner only, or[^>]*>//" | grep -iE "owner.s sign-off|The owner puts that label|have the owner put that label|owner only|only the owner")" ]'
 up_case "approval label: builders and reviewers never add or remove it, in the builder rules, handoff, both reviewers, run-kit and troubleshooting" each -F 'never add or remove the approval label' "$root/template-run/.claude/builder-rules.md" "$root/template-run/.claude/handoff.md" "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" "$root/docs/run-kit.md" "$root/docs/troubleshooting.md"
 up_case "approval label: the builder rules, handoff, both reviewers and run-kit say why, the same gh login as the coordinator" each -F 'same `gh` login as the coordinator, so the gate cannot tell who set it' "$root/template-run/.claude/builder-rules.md" "$root/template-run/.claude/handoff.md" "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" "$root/docs/run-kit.md"
 up_case "approval label: a stale label is removed and added again, in the handoff, run-kit and troubleshooting" each -F 'makes no new label event' "$root/template-run/.claude/handoff.md" "$root/docs/run-kit.md" "$root/docs/troubleshooting.md"

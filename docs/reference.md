@@ -86,7 +86,7 @@ disallowedTools: mcp__<server>__<tool that writes>
 
 The kit's agents list `ToolSearch`, and the settings turn tool search on. We have not tested the agents without it, so keep it in the list.
 
-If you also use `mcp__...` tools for heavy reading, add them to the pattern in `delegation-nudge.sh` so they count towards the reminder (see below).
+If you also use `mcp__...` tools for heavy reading, list them in `CC_HEAVY_MCP` so they count towards the reminder (see below).
 
 Keep names of your company, projects and servers in your own copy, not in the kit.
 
@@ -136,7 +136,7 @@ A value that is not a plain number falls back to the default. The 60-minute defa
 Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inline calls** in the main session since the last agent spawn:
 
 - `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`
-- MCP tools named `mcp__*__search_*`, `mcp__*__query_*` or `mcp__*__get_file_contents`
+- MCP tools whose name, after the `mcp__<server>__` prefix, contains `search` or `query` in any case (`searchJiraIssues`, `slack_search_public`, `run_query`), and `get_file_contents`. A server whose own name contains `search` does not count by that. Other tools, such as `getJiraIssue`, count only when you list them in `CC_HEAVY_MCP`
 - Bash commands that start with or pipe through `cat`, and commands with `kubectl logs`, `curl`, `gh api`, `jq`, `grep -r`, `rg` or `find` anywhere in them
 
 `tail`, `head`, `sed -n` and `grep` on one named file (without `-r`) do not count. They are bounded reads, such as following a test log or reading a status, and the reminder was firing after those.
@@ -156,7 +156,10 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 |---|---|---|
 | `CC_DELEGATE_AT` | 6 | Heavy calls before the reminder |
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
+| `CC_HEAVY_MCP` | empty | Extra MCP tools that count as heavy, added to the built-in ones (it never replaces them). Glob patterns separated by spaces or commas, for example `getConfluencePage get*`. |
 | `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. |
+
+`CC_HEAVY_MCP` patterns are matched ignoring case against the tool part only, the text after `mcp__<server>__`. Write `getConfluencePage`, not `mcp__wiki__getConfluencePage`, and a pattern never matches a server name. `*`, `?` and `[...]` work as in a shell glob, and `get*` counts every tool that starts with `get`, so use it when you accept that volume. Spaces, tabs and commas separate patterns, so an empty value, stray separators or a pattern that matches nothing change nothing, and the built-in rules stay on. Tabs and newlines separate patterns too. The tool part starts after the first `__` that follows `mcp__`, so a server name that itself contains `__` shifts it. The built-in `search` rule matches anywhere in the tool part, so names such as `research_notes` count too. Set `CC_HEAVY_MCP` like the other `CC_` variables, in the `env` block of `settings.json` or in the shell that starts Claude Code. The value is only used as a pattern: it is never run as a command and never matched against file names.
 
 A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice. Code Mode is a Claude Code mode in which the main session calls its tools from scripts. The hook still sees each call there under its own name and counts it.
 
