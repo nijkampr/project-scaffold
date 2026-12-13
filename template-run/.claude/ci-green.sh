@@ -23,7 +23,8 @@
 # CI_GREEN_INTERVAL (seconds), CI_GREEN_MAX_TRIES and CI_GREEN_GRACE (seconds) override the defaults.
 set -u
 pr=${1:-}; expect=${2:-}
-[ -n "$pr" ] || { echo "usage: .claude/ci-green.sh <pr-number> [expected-head-sha]" >&2; exit 2; }
+# The PR is a number: anything else (a flag, a typo, a URL) is refused here, before any gh call.
+case "$pr" in ''|*[!0-9]*) echo "usage: .claude/ci-green.sh <pr-number> [expected-head-sha]" >&2; exit 2 ;; esac
 # An empty second argument is usually an unset variable: refuse it, or the head check would be skipped silently.
 if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
 case "$expect" in *[!0-9a-fA-F]*) echo "error: the expected head sha has to be 7 to 40 hex characters, not: $expect" >&2; exit 2 ;; esac

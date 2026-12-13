@@ -53,12 +53,13 @@
 # export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>. It prints "sonar: <status>", or "sonar: unknown" when the
 # answer could not be read. It also prints "sonar: unknown", without calling curl, when the token contains a double
 # quote, backslash or newline (it goes into a curl config line), when SONAR_PROJECT has anything but letters, digits,
-# dot, underscore, colon and hyphen, or when the PR argument is not a number (both go into the URL).
+# dot, underscore, colon and hyphen (it goes into the URL; the PR argument is always a number, see above).
 set -u
 ci_only=0
 if [ "${1:-}" = --ci-only ]; then ci_only=1; shift; fi
 pr=${1:-}; expect=${2:-}
-[ -n "$pr" ] || { echo "usage: .claude/gate.sh [--ci-only] <pr-number> [expected-head-sha]" >&2; exit 2; }
+# The PR is a number: anything else (a flag, a typo, a URL) is refused here, before gh sees it.
+case "$pr" in ''|*[!0-9]*) echo "usage: .claude/gate.sh [--ci-only] <pr-number> [expected-head-sha]" >&2; exit 2 ;; esac
 # An empty second argument is usually an unset variable: refuse it, or the head check would be skipped silently.
 if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
 # A set but empty label is usually a misspelled variable: refuse it, or the approval gate would be skipped silently.
