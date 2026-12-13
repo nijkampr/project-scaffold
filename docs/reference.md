@@ -134,6 +134,8 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 
 [kit/lib/statusline-cost.sh](../kit/lib/statusline-cost.sh) reads ccusage and caches its answer for 30 seconds. Without ccusage or jq it prints nothing and the cost fields are left out. It was written against the ccusage 20.0.x JSON shape. Before you upgrade ccusage, check `ccusage daily --json | jq '.daily[-1]'`.
 
+**The figures in the README.** `docs/assets/session.svg` and `docs/assets/statusline.svg` are generated from the real output of the status line script by `docs/assets/make-figures.py`. After you change the status line, run `python3 docs/assets/make-figures.py` and commit the two files. `tests/check-docs.sh` runs the script with `--check` and fails when the figures are out of date.
+
 ## Settings, line by line
 
 [kit/settings.example.json](../kit/settings.example.json):

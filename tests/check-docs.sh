@@ -6,6 +6,8 @@
 #   - none of the banned words (whole words, any case)
 #   - every relative link and image in README.md and docs/*.md exists, and its #anchor matches a heading
 #   - every .svg under docs/assets is well-formed XML (needs ruby, skipped with a notice without it)
+#   - docs/assets/make-figures.py --check passes: the figures match the status line output
+#     (needs python3, jq and git, skipped with a notice without them)
 #   - every path in backticks that starts with kit/, template/, template-run/, tests/ or docs/ exists
 #     (docs/personas is exempt: new-project.sh creates it in your repo, it is not in this one)
 #   - numbers of agents and personas stated in README.md and docs/*.md match the repo
@@ -66,6 +68,15 @@ if ls docs/assets/*.svg >/dev/null 2>&1; then
     done
   else
     echo "notice: ruby with rexml not found, svg files not checked" >&2
+  fi
+fi
+
+# --- figures: docs/assets/make-figures.py --check fails when session.svg or statusline.svg is out of date
+if [ -f docs/assets/make-figures.py ]; then
+  if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
+    fig="$(python3 docs/assets/make-figures.py --check 2>&1)" || say docs/assets 1 "figures out of date: $fig"
+  else
+    echo "notice: python3, jq or git not found, figures not checked" >&2
   fi
 fi
 
