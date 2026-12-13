@@ -12,6 +12,7 @@ Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only
 ## Build
 - Tests first. Negative paths and boundaries. No test that cannot fail.
 - Same PR: affected docs, and the CHANGELOG under `## [Unreleased]` if the repo keeps one.
+- Builders and reviewers never add or remove the approval label (`CI_APPROVAL_LABEL`) on a PR. They use the same `gh` login as the coordinator, so the gate cannot tell who set it.
 - Stage explicit files only. Commit `<type>: <what and why>`, no attribution trailer (change this if your team wants one).
 
 ## Before push
