@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: .claude/gate.sh <pr-number> [expected-head-sha]   (run from the repo)
-# One look at a PR: is CI green on its head? Use it before the review and again before the merge. Pass the SHA the
-# reviewer saw, and it fails when the PR has moved since.
+# One look at a PR: is CI green on its head? It is required before the merge, and before the review too when the project
+# chose "review after CI is green". Pass the SHA the reviewer saw, and it fails when the PR has moved since.
 #
 # CI_CHECK: the name of the check that decides, for example  export CI_CHECK=all-checks
 #   Set it when the repo has one required summary check. Then only that check counts, and it has to be SUCCESS.
@@ -26,12 +26,18 @@
 #   the gate off silently. Unset it to run without the gate. ci-green.sh ignores the variable, it only waits for CI. Anyone who may label a PR can add the label: GitHub's
 #   permissions decide who that is, not this script.
 #
+# GATE_NO_APPROVAL=1: internal, for ci-green.sh only, never for the merge call. It makes the gate skip the approval label
+#   (also one from gate.conf), because waiting on CI does not need it. ci-green.sh sets it on its own call and never exports it.
+#   When it skips a label that was set, on a GREEN PR, the gate prints one line on stderr and the JSON verdict line carries
+#   "approval":"skipped", so a merge script can tell. If you see that on a merge, a stray export is in the environment: unset it.
+#
 # Defaults per repo: .claude/gate.conf, next to this script. Lines of the form CI_CHECK=name and CI_APPROVAL_LABEL=name, blank
 #   lines and lines that start with #. It is read as text, never run. A variable that is set in the environment wins over the file,
 #   an empty one too (CI_APPROVAL_LABEL set but empty still fails with exit 2). An unknown key, a line that does not parse or a
 #   key given twice is an error: exit 2 and a message, so a typo cannot switch a rule off. The file is read from the checkout the
 #   script runs in: run the gate from the main checkout, not from the PR's branch, or a PR could change its own gate.
 #   ci-green.sh reads it through this script (CI_CHECK only: it never applies the approval label).
+#   A CI_CHECK that is set but empty is an error too, exit 2, like an empty CI_APPROVAL_LABEL: it would make every check count.
 #
 # It looks at CI and the label only. The merge state (DIRTY, BEHIND, BLOCKED) is printed, not judged, and a PR can add a
 # job with the name in CI_CHECK itself, so review workflow changes.
@@ -55,6 +61,8 @@ pr=${1:-}; expect=${2:-}
 if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
 # A set but empty label is usually a misspelled variable: refuse it, or the approval gate would be skipped silently.
 if [ "${CI_APPROVAL_LABEL+set}" = set ] && [ -z "$CI_APPROVAL_LABEL" ]; then echo "error: CI_APPROVAL_LABEL is set but empty: give the label name, or unset it to run without the approval gate" >&2; exit 2; fi
+# The same for a set but empty CI_CHECK: it would beat gate.conf and make every check count.
+if [ "${CI_CHECK+set}" = set ] && [ -z "$CI_CHECK" ]; then echo "error: CI_CHECK is set but empty: give the check name, or unset it so gate.conf or 'every check counts' applies" >&2; exit 2; fi
 # gate.conf: parsed line by line, never sourced. A variable set in the environment (even empty) is left alone.
 conf="$(cd "$(dirname "$0")" && pwd)/gate.conf"
 if [ -e "$conf" ] || [ -L "$conf" ]; then
@@ -74,7 +82,9 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
   done < "$conf"
 fi
 # ci-green.sh only waits for CI: it asks for no approval label, whether it comes from the environment or from gate.conf.
-[ "${GATE_NO_APPROVAL:-}" = 1 ] && CI_APPROVAL_LABEL=""
+# The skip is announced when it applies (a label was set and the PR is green), so a stray export cannot hide it.
+skipped_label=""
+if [ "${GATE_NO_APPROVAL:-}" = 1 ]; then skipped_label=${CI_APPROVAL_LABEL:-}; CI_APPROVAL_LABEL=""; fi
 for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not installed (macOS: brew install $t, Debian/Ubuntu: apt-get install $t)" >&2; exit 2; }; done
 
 # gh can print hints on stderr, so stderr is dropped and the output is checked instead.
@@ -143,6 +153,10 @@ approval() {
 if [ -n "${CI_APPROVAL_LABEL:-}" ] && [ "$(jq -r .verdict <<<"$out")" = GREEN ]; then
   ap=$(approval "$CI_APPROVAL_LABEL")
   out=$(jq -c --argjson a "$ap" '. + {approval: $a} | if $a.state == "approved" then . else .verdict = "NOT_APPROVED" end' <<<"$out") || { echo "error: could not read the approval state of PR $pr" >&2; exit 2; }
+fi
+if [ -n "$skipped_label" ] && [ "$(jq -r .verdict <<<"$out")" = GREEN ]; then
+  echo "warning: approval label \"$skipped_label\" skipped because GATE_NO_APPROVAL=1 is set. Only ci-green.sh should set it: unset it before a merge." >&2
+  out=$(jq -c '. + {approval: "skipped"}' <<<"$out") || { echo "error: could not mark the skipped approval label" >&2; exit 2; }
 fi
 echo "$out"
 if [ -n "${SONAR_PROJECT:-}" ] && [ -n "${SONAR_TOKEN:-}" ]; then

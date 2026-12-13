@@ -231,10 +231,11 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 | Variable | Does |
 |---|---|
-| `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts. |
+| `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts. Set but empty is an error (exit 2). |
 | `CI_APPROVAL_LABEL` | Name of the label that stands for the owner's sign-off, for example `approved`. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
+| `GATE_NO_APPROVAL` | Internal, not for the merge call. `ci-green.sh` sets it to `1` on its own call to `gate.sh` (never exported), so that waiting on CI does not need the label. `gate.sh` honours it from the environment too. When it skips a label that was set, on a green PR, it prints a warning on stderr and puts `"approval":"skipped"` in the JSON line. |
 
-**`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`. One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`. The file is parsed as text and never run. A variable that is set in the environment wins over the file, an empty one too: `CI_APPROVAL_LABEL` set but empty still fails with exit 2. An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message. `new-project.sh --run` copies the file with both lines commented out.
+**`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`. One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`. The file is parsed as text and never run. A variable that is set in the environment wins over the file, but one that is set and empty (`CI_CHECK` or `CI_APPROVAL_LABEL`) fails with exit 2 and a message. An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message. `new-project.sh --run` copies the file with both lines commented out.
 
 **Run the gate from the main checkout, not from the PR's branch.** The file is read from the checkout the script runs in, so a PR that changes `gate.conf` would change its own gate.
 
@@ -246,7 +247,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 ## Which kit version a file came from
 
-`VERSION` at the kit root holds the version. `new-project.sh` writes one line to `.claude/scaffold-version` in the repo: the version, plus the short git SHA when the kit folder is a git checkout (for example `0.1.0 ce38662`). It is written once and never replaced, so it names the kit the first files came from. `install.sh` writes the same line to `~/.claude/scaffold-version` on a first install if it is missing, `--update` rewrites it, `--check` prints it next to the kit's version and `--uninstall` removes it. Without git, or without a `VERSION` file, nothing fails: the SHA is left out, and the version reads `unknown`. The scripts carry no version lines themselves, so a release does not make every file differ.
+`VERSION` at the kit root holds the version. `new-project.sh` writes one line to `.claude/scaffold-version` in the repo: the version, plus the short git SHA when the kit folder is a git checkout (for example `0.1.0 ce38662`). The first line is never replaced, so it names the kit the first files came from. The note is not a kit file: `new-project.sh` does not compare it with the kit copy or count it as same or differs. On a re-run with another kit version it prints one line with the version the repo was set up with and the version running now. When that run added files, it also adds a second line, `updated with <version> on <date>`, and a later update replaces that second line. `install.sh` writes the same line to `~/.claude/scaffold-version` on a first install if it is missing, `--update` rewrites it, `--check` prints it next to the kit's version and `--uninstall` removes it. Without git, or without a `VERSION` file, nothing fails: the SHA is left out, and the version reads `unknown`. The scripts carry no version lines themselves, so a release does not make every file differ.
 
 ## File tree
 

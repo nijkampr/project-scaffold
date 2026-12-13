@@ -269,7 +269,9 @@ gcis "gate.conf: comments, blank lines, spaces and CRLF" '# note\n\n   CI_CHECK=
 gcis "gate.conf: no newline at the end of the file"      'CI_CHECK=a' gate.sh "$both" 0 '"verdict":"GREEN"'
 gcis "gate.conf: a name with spaces"                     'CI_CHECK=build (ubuntu)\n' gate.sh "$(pr "[$(run 'build (ubuntu)' COMPLETED '"SUCCESS"'),$bad]")" 0 '"verdict":"GREEN"'
 CI_CHECK=b gcis "gate.conf: a set variable wins over the file" 'CI_CHECK=a\n' gate.sh "$both" 1 '"verdict":"RED"'
-CI_CHECK= gcis "gate.conf: a set but empty CI_CHECK wins too, every check counts" 'CI_CHECK=a\n' gate.sh "$both" 1 '"verdict":"RED"'
+CI_CHECK= gcis "gate.conf: a set but empty CI_CHECK is an error, exit 2, file or not" 'CI_CHECK=a\n' gate.sh "$both" 2 "CI_CHECK is set but empty"
+CI_CHECK= gcis "gate.conf: a set but empty CI_CHECK fails with no file" - gate.sh "$both" 2 "CI_CHECK is set but empty"
+CI_CHECK= gcis "ci-green: a set but empty CI_CHECK is named, not reported as a gh failure" - ci-green.sh "$both" 2 "CI_CHECK is set but empty" GH_FAILED
 gcis "gate.conf: CI_APPROVAL_LABEL from the file: green without the label is NOT_APPROVED" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"verdict":"NOT_APPROVED"'
 CI_APPROVAL_LABEL= gcis "gate.conf: a set but empty CI_APPROVAL_LABEL still fails with exit 2, file or not" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 2 "set but empty"
 CI_APPROVAL_LABEL= gcis "gate.conf: a set but empty CI_APPROVAL_LABEL fails with no file" - gate.sh "$(pr "[$good]")" 2 "set but empty"
@@ -295,6 +297,21 @@ gcis "gate.conf: the shipped file changes nothing" "$(cat "$S/gate.conf")" gate.
 gcis "ci-green: CI_CHECK from the file"                  'CI_CHECK=a\n' ci-green.sh "$both" 0 'GREEN'
 gcis "ci-green: ignores CI_APPROVAL_LABEL from the file, it only waits for CI" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 'GREEN' NOT_APPROVED
 CI_APPROVAL_LABEL= gcis "ci-green: ignores a set but empty CI_APPROVAL_LABEL" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 'GREEN'
+# GATE_NO_APPROVAL is ci-green's own switch. A stray export must not skip the label without a sound.
+GATE_NO_APPROVAL=1 gcis "gate: a stray GATE_NO_APPROVAL=1 still skips the label, but says so on stderr" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 0 'approval label "approved" skipped because GATE_NO_APPROVAL=1 is set'
+GATE_NO_APPROVAL=1 gcis "gate: a stray GATE_NO_APPROVAL=1 puts approval:skipped in the verdict line" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 0 '"approval":"skipped"' NOT_APPROVED
+GATE_NO_APPROVAL=1 gcis "gate: GATE_NO_APPROVAL=1 with no label set says nothing" - gate.sh "$(pr "[$good]")" 0 '"verdict":"GREEN"' skipped
+GATE_NO_APPROVAL=1 gcis "gate: GATE_NO_APPROVAL=1 on a red PR does not claim a skipped label" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$bad]")" 1 '"verdict":"RED"' skipped
+GATE_NO_APPROVAL=0 gcis "gate: GATE_NO_APPROVAL=0 does not skip the label" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"verdict":"NOT_APPROVED"' skipped
+GATE_NO_APPROVAL=true gcis "gate: only the value 1 skips the label" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"verdict":"NOT_APPROVED"' skipped
+gcis "gate: without the variable the label is checked, no skipped word" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"approval":{"label":"approved"' skipped
+gcis "ci-green: tells in its result that the label was skipped" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 '"approval":"skipped"'
+count=$((count + 1)); if ! grep -qE '^[^#]*export[^#]*GATE_NO_APPROVAL' "$S/ci-green.sh" && grep -q 'GATE_NO_APPROVAL=1 bash "\$gate"' "$S/ci-green.sh"; then echo "ok    ci-green: passes GATE_NO_APPROVAL on the gate call only, never exports it"; else failed=$((failed + 1)); echo "FAIL  ci-green: GATE_NO_APPROVAL is exported or not set on the gate call"; fi
+# ci-green runs the gate with the variable and sets nothing in its own environment: a stub gate reports what it sees.
+sgd="$tmp/stubgate"; rm -rf "$sgd"; mkdir -p "$sgd"; cp "$S/ci-green.sh" "$sgd/"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "{\"verdict\":\"GREEN\",\"head\":\"a\",\"flag\":\"${GATE_NO_APPROVAL:-unset}\"}"; exit 0' > "$sgd/gate.sh"
+o=$(bash "$sgd/ci-green.sh" 1 2>&1); count=$((count + 1))
+if [[ "$o" == *'"flag":"1"'* ]]; then echo "ok    ci-green: the gate call sees GATE_NO_APPROVAL=1"; else failed=$((failed + 1)); echo "FAIL  ci-green: the gate call did not see the variable: $o"; fi
 gcis "ci-green: a bad gate.conf stops with exit 2"        'FOO=1\n' ci-green.sh "$both" 2 "line 1"
 # The file is read from the folder the script is in, not from the folder you stand in.
 rm -rf "$gcd/gate.conf"; printf 'CI_CHECK=a\n' > "$tmp/gate.conf"
@@ -1336,8 +1353,24 @@ npnew; bash "$P" "$np" >/dev/null 2>&1
 vl=$(cat "$np/.claude/scaffold-version")
 npis "new-project: writes .claude/scaffold-version with the kit version and the short SHA" '[[ "$vl" =~ ^$(head -1 "$root/VERSION")(\ [0-9a-f]{7,})?$ ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 1 ]'
 npis "new-project: the version file in the kit starts at 0.1.0 or later and is one plain line" '[[ "$(cat "$root/VERSION")" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-echo "old 0.0.1" > "$np/.claude/scaffold-version"; o=$(bash "$P" --docs "$np" 2>&1)
-npis "new-project: an existing version note is not overwritten" '[ "$(cat "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$o" == *"skip (exists, differs from the kit): .claude/scaffold-version"* ]]'
+# The note is not a kit file: it stays out of the same and differs counts, and it is not replaced by a newer kit.
+npnew; bash "$P" --run "$np" >/dev/null 2>&1; bash "$P" --run "$np" >/dev/null 2>&1; curv=$(cat "$np/.claude/scaffold-version"); echo "old 0.0.1" > "$np/.claude/scaffold-version"
+o=$(bash "$P" --run "$np" 2>&1)
+npis "new-project: an older version note is not counted as a file that differs" '[[ "$o" != *"worth a look"* ]] && [[ "$o" != *"skip (exists, differs from the kit): .claude/scaffold-version"* ]] && [[ "$o" != *"skip (exists, same as the kit): .claude/scaffold-version"* ]]'
+npis "new-project: a re-run with another kit version names both versions on one line" '[ "$(printf "%s\n" "$o" | grep -c "set up with old 0.0.1")" = 1 ] && [[ "$o" == *"set up with old 0.0.1"*"$curv"* ]]'
+npis "new-project: nothing was added, so the note keeps its single original line" '[ "$(cat "$np/.claude/scaffold-version")" = "old 0.0.1" ]'
+# Files added in this run: a second line, the original stays.
+echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"
+o=$(bash "$P" --run "$np" 2>&1)
+npis "new-project: files added on a re-run with a newer kit: the original line stays, a second line says updated" '[ "$(sed -n 1p "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$(sed -n 2p "$np/.claude/scaffold-version")" =~ ^updated\ with\ "$curv"\ on\ [0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
+o=$(bash "$P" --run "$np" 2>&1)
+npis "new-project: the next re-run with the same kit says nothing about the note and leaves it alone" '[[ "$o" != *"set up with"* ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
+echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"; o=$(bash "$P" --dry-run --run "$np" 2>&1)
+npis "new-project: --dry-run names the versions and does not touch the note" '[[ "$o" == *"set up with old 0.0.1"* ]] && [ "$(cat "$np/.claude/scaffold-version")" = "old 0.0.1" ]'
+printf 'old 0.0.1\nupdated with 0.0.5 on 2026-01-01\n' > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"; bash "$P" --run "$np" >/dev/null 2>&1
+npis "new-project: a later update replaces the second line, not the first" '[ "$(sed -n 1p "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$(sed -n 2p "$np/.claude/scaffold-version")" == "updated with $curv on "* ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
+npnew; o=$(bash "$P" --personas "$np" 2>&1)
+npis "new-project: --personas alone names the version note in the closing text" '[[ "$(printf "%s\n" "$o" | grep "no CLAUDE.md or other kit files were added")" == *"only the version note .claude/scaffold-version"* ]]'
 npnew; o=$(bash "$P" --dry-run "$np" 2>&1)
 npis "new-project: --dry-run names the version file and does not write it" '[[ "$o" == *"would add: .claude/scaffold-version"* ]] && [ ! -e "$np/.claude" ]'
 # A kit folder that is no git checkout: the version alone. One that has no VERSION file: unknown. Neither fails.
@@ -1694,6 +1727,7 @@ for s in "$sk"/*/SKILL.md; do
   up_case "skill $n: says how it relates to the run handoff file" grep -q 'briefing' "$s"
 done
 up_case "skill handoff: quotes the test question and names Emmz" grep -qF 'could a fresh session, with none of this conversation, pick this up correctly from the repo alone?' "$sk/handoff/SKILL.md" && grep -q 'Emmz' "$sk/handoff/SKILL.md"
+up_case "skill handoff: fills in the Review starts line of an unfilled run handoff file" grep -q 'Review starts' "$sk/handoff/SKILL.md" && grep -q 'how long CI usually takes' "$sk/handoff/SKILL.md" && grep -q 'in parallel' "$sk/handoff/SKILL.md" && grep -q 'after CI is green' "$sk/handoff/SKILL.md"
 up_case "skill handoff: does not commit by itself"            grep -q 'Do not commit, stash, revert or push' "$sk/handoff/SKILL.md"
 up_case "skill pickup: waits for the user before building"     grep -q 'Do not build' "$sk/pickup/SKILL.md"
 for n in pickup handoff; do
