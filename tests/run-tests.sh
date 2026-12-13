@@ -1860,4 +1860,73 @@ up_case "both reviewers: scratch folder first, HOME and TMPDIR inside it, read o
 up_case "run handoff: a limited reviewer is made up for in a later round" grep -q 'make up for it in a later round before the merge' "$root/template-run/.claude/handoff.md"
 up_case "reviewer: runs the change in a scratch copy and marks executed or read only" grep -q 'git archive' "$root/kit/agents/reviewer.md" && grep -q 'executed' "$root/kit/agents/reviewer.md" && grep -q 'read only' "$root/kit/agents/reviewer.md"
 
+# CI workflow logic: when macOS runs, and what ci-ok accepts
+cl="$root/.github/ci-logic.sh"
+ci_case() { # name, expected exit code, expected output, then the command to run with the stdin in $CI_IN
+  local name="$1" want="$2" wout="$3"; shift 3
+  local got rc; got="$(printf '%s' "$CI_IN" | tr '\n' '\0' | "$@" 2>/dev/null)"; rc=$?
+  count=$((count + 1))
+  if [ "$rc" = "$want" ] && [ "$got" = "$wout" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (exit $rc, output '$got')"; fi
+}
+CI_IN=$'README.md\ndocs/reference.md\ntemplate/CLAUDE.md\nVERSION'  ci_case "ci-logic macos: docs and templates only do not need macOS" 0 false bash "$cl" macos
+CI_IN=''                                            ci_case "ci-logic macos: no changed files do not need macOS" 0 false bash "$cl" macos
+CI_IN=$'docs/x.md\nkit/hooks/a.json'                 ci_case "ci-logic macos: a file under kit/ needs macOS" 0 true bash "$cl" macos
+CI_IN=$'README.md\ninstall.sh'                       ci_case "ci-logic macos: install.sh needs macOS" 0 true bash "$cl" macos
+CI_IN=$'new-project.sh'                             ci_case "ci-logic macos: new-project.sh needs macOS" 0 true bash "$cl" macos
+CI_IN=$'template-run/.claude/gate.sh'               ci_case "ci-logic macos: template-run needs macOS" 0 true bash "$cl" macos
+CI_IN=$'tests/check-docs.sh'                        ci_case "ci-logic macos: tests need macOS" 0 true bash "$cl" macos
+CI_IN=$'.github/workflows/test.yml'                 ci_case "ci-logic macos: a workflow change needs macOS" 0 true bash "$cl" macos
+CI_IN=$'docs/notes.sh'                              ci_case "ci-logic macos: a .sh anywhere needs macOS" 0 true bash "$cl" macos
+CI_IN=$'docs/install.sh.md\nmykit/readme.md'         ci_case "ci-logic macos: look-alike names do not" 0 false bash "$cl" macos
+CI_IN=''                                            ci_case "ci-logic ok: all success passes" 0 '' bash "$cl" ok success success
+CI_IN=''                                            ci_case "ci-logic ok: a failure fails" 1 '' bash "$cl" ok success failure
+CI_IN=''                                            ci_case "ci-logic ok: cancelled fails" 1 '' bash "$cl" ok cancelled success
+CI_IN=''                                            ci_case "ci-logic ok: skipped fails" 1 '' bash "$cl" ok success skipped
+CI_IN=''                                            ci_case "ci-logic ok: an empty result fails" 1 '' bash "$cl" ok success ''
+CI_IN=''                                            ci_case "ci-logic ok: no results fails" 1 '' bash "$cl" ok
+CI_IN=''                                            ci_case "ci-logic ok: one argument fails" 1 '' bash "$cl" ok success
+CI_IN=''                                            ci_case "ci-logic ok: an empty argument fails" 1 '' bash "$cl" ok '' success
+CI_IN=''                                            ci_case "ci-logic ok: three arguments fail" 1 '' bash "$cl" ok success success success
+# the same rule on real git output, in a temp repo: non-ASCII names and a newline in a name
+cir="$tmp/cirepo"; mkdir "$cir"
+ci_git_case() { # name, expected output, then the files to add in a commit on top of a base commit
+  local name="$1" want="$2"; shift 2
+  rm -rf "$cir" "$cir.list"; mkdir "$cir"
+  ( cd "$cir" && git init -q && git config user.email t@t && git config user.name t && echo base > README.md && git add README.md && git commit -qm base \
+    && base="$(git rev-parse HEAD)" && for f in "$@"; do mkdir -p "$(dirname "$f")"; echo x > "$f"; done && git add -A && git commit -q --allow-empty -m change \
+    && bash "$cl" diff "$base" HEAD > "$cir.list" ) || true
+  local got; got="$(bash "$cl" macos < "$cir.list" 2>/dev/null)"
+  count=$((count + 1))
+  if [ "$got" = "$want" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (got '$got')"; fi
+}
+ci_git_move_case() { # name, expected output, old path, new path (the old one exists in the base commit and is moved or copied)
+  local name="$1" want="$2" from="$3" to="$4" how="${5:-mv}"
+  rm -rf "$cir" "$cir.list"; mkdir "$cir"
+  ( cd "$cir" && git init -q && git config user.email t@t && git config user.name t && mkdir -p "$(dirname "$from")" "$(dirname "$to")" \
+    && echo "some content that stays the same across the move" > "$from" && git add -A && git commit -qm base \
+    && base="$(git rev-parse HEAD)" && if [ "$how" = mv ]; then git mv "$from" "$to"; else cp "$from" "$to" && git add "$to"; fi \
+    && git commit -qm move && bash "$cl" diff "$base" HEAD > "$cir.list" ) || true
+  local got; got="$(bash "$cl" macos < "$cir.list" 2>/dev/null)"
+  count=$((count + 1))
+  if [ "$got" = "$want" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (got '$got')"; fi
+}
+ci_git_move_case "ci-logic macos, real git: a file renamed out of kit/ needs macOS" true kit/a.md docs/a.md
+ci_git_move_case "ci-logic macos, real git: a .sh renamed to .txt needs macOS" true docs/x.sh docs/x.txt
+ci_git_move_case "ci-logic macos, real git: a file renamed out of tests/ needs macOS" true tests/data.txt docs/data.txt
+ci_git_move_case "ci-logic macos, real git: a file renamed into kit/ needs macOS" true docs/a.md kit/a.md
+ci_git_move_case "ci-logic macos, real git: a rename between docs folders does not" false docs/a.md docs/b/a.md
+ci_git_move_case "ci-logic macos, real git: a copy out of kit/ leaves kit/ unchanged" false kit/a.md docs/a.md cp
+ci_git_move_case "ci-logic macos, real git: a copy of a .sh to .txt leaves the .sh in place" false docs/x.sh docs/x.txt cp
+ci_git_case "ci-logic macos, real git: a non-ASCII name that is a .sh needs macOS" true "docs/caf$(printf '\303\251').sh"
+ci_git_case "ci-logic macos, real git: a non-ASCII name under kit/ needs macOS" true "kit/caf$(printf '\303\251')/a.md"
+ci_git_case "ci-logic macos, real git: a name with a newline needs macOS" true "docs/a"$'\n'"b.md"
+ci_git_case "ci-logic macos, real git: a name with a tab needs macOS" true "docs/a"$'\t'"b.md"
+ci_git_case "ci-logic macos, real git: a non-ASCII doc does not need macOS" false "docs/caf$(printf '\303\251').md"
+ci_git_case "ci-logic macos, real git: a space in a doc name does not need macOS" false "docs/a b.md"
+ci_git_case "ci-logic macos, real git: template-run/ alone, not a .sh, needs macOS" true "template-run/.claude/handoff.md"
+ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github/CODEOWNERS"
+ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
+CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
+up_case "workflow: ci-ok runs always and needs the changes and test jobs" grep -q 'if: always()' "$root/.github/workflows/test.yml" && grep -q 'needs: \[changes, test\]' "$root/.github/workflows/test.yml"
+
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
