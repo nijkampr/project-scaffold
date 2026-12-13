@@ -6,13 +6,38 @@ on:
 permissions:
   contents: read
 jobs:
+  changes:
+    # macOS minutes cost ten times the Linux rate. On a pull request the macOS job runs only when shell scripts or what runs them changed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.os.outputs.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: os
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          os='["ubuntu-22.04","ubuntu-latest","macos-latest"]'
+          if [ "$EVENT" = pull_request ]; then
+            files="$(git diff --name-only "$BASE_SHA" HEAD)"
+            if [ "$(printf '%s\n' "$files" | bash .github/ci-logic.sh macos)" = false ]; then
+              os='["ubuntu-22.04","ubuntu-latest"]'
+            fi
+          fi
+          echo "os=$os" >> "$GITHUB_OUTPUT"
   test:
+    needs: changes
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # ubuntu-22.04 ships jq 1.6, ubuntu-latest (24.04) ships jq 1.7, macOS has the newest from Homebrew.
-        os: [ubuntu-22.04, ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,3 +103,16 @@ jobs:
           git init -q "$HOME/p"
           bash new-project.sh --docs "$HOME/p"
           cd "$HOME/p" && .claude/check-adrs.sh
+  ci-ok:
+    # The one check to require. It fails when a job it needs failed or was cancelled, and passes when macOS was left out on purpose.
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          RESULTS: ${{ needs.changes.result }} ${{ needs.test.result }}
+        run: bash .github/ci-logic.sh ok $RESULTS

@@ -265,6 +265,20 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 `VERSION` at the kit root holds the version. `new-project.sh` writes one line to `.claude/scaffold-version` in the repo: the version, plus the short git SHA when the kit folder is a git checkout (for example `0.1.0 ce38662`). The first line is never replaced, so it names the kit the first files came from. The note is not a kit file: `new-project.sh` does not compare it with the kit copy or count it as same or differs. On a re-run with another kit version it prints one line with the version the repo was set up with and the version running now. When that run added files, it also adds a second line, `updated with <version> on <date>`, and a later update replaces that second line. `install.sh` writes the same line to `~/.claude/scaffold-version` on a first install if it is missing, `--update` rewrites it, `--check` prints it next to the kit's version and `--uninstall` removes it. Without git, or without a `VERSION` file, nothing fails: the SHA is left out, and the version reads `unknown`. The scripts carry no version lines themselves, so a release does not make every file differ.
 
+## CI of this repo
+
+`.github/workflows/test.yml` runs the tests on ubuntu-22.04 (jq 1.6), ubuntu-latest (jq 1.7) and macOS (bash 3.2).
+
+| Event | Jobs |
+|---|---|
+| Push to main | All three |
+| Pull request that changes a `.sh` file, `kit/`, `template-run/`, `tests/` or `.github/` | All three |
+| Any other pull request (docs, templates, README) | The two Ubuntu jobs |
+
+macOS minutes cost ten times the Linux rate on a private repo, which is why it is left out when nothing it tests has changed. The rule lives in `.github/ci-logic.sh`.
+
+**`ci-ok` is the one check to require.** It runs after the others, fails when one of them failed or was cancelled, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`.
+
 ## File tree
 
 The kit:
@@ -283,6 +297,7 @@ kit/hooks/             the two warnings
 kit/lib/               status line
 kit/personas/          reviewers (engineering, product) and planners (planning)
 kit/settings.example.json
+.github/                the CI workflow and ci-logic.sh (which jobs run, what ci-ok accepts)
 tests/run-tests.sh     checks the CI scripts and the status line against fake input
 tests/check-docs.sh    checks these docs: links, counts, banned words
 tests/run-linux.sh    runs both in Ubuntu containers (jq 1.6 and 1.7), for checking Linux from a Mac

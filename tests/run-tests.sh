@@ -1860,4 +1860,31 @@ up_case "both reviewers: scratch folder first, HOME and TMPDIR inside it, read o
 up_case "run handoff: a limited reviewer is made up for in a later round" grep -q 'make up for it in a later round before the merge' "$root/template-run/.claude/handoff.md"
 up_case "reviewer: runs the change in a scratch copy and marks executed or read only" grep -q 'git archive' "$root/kit/agents/reviewer.md" && grep -q 'executed' "$root/kit/agents/reviewer.md" && grep -q 'read only' "$root/kit/agents/reviewer.md"
 
+# CI workflow logic: when macOS runs, and what ci-ok accepts
+cl="$root/.github/ci-logic.sh"
+ci_case() { # name, expected exit code, expected output, then the command to run with the stdin in $CI_IN
+  local name="$1" want="$2" wout="$3"; shift 3
+  local got rc; got="$(printf '%s' "$CI_IN" | "$@" 2>/dev/null)"; rc=$?
+  count=$((count + 1))
+  if [ "$rc" = "$want" ] && [ "$got" = "$wout" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (exit $rc, output '$got')"; fi
+}
+CI_IN=$'README.md\ndocs/reference.md\ntemplate/CLAUDE.md\nVERSION'  ci_case "ci-logic macos: docs and templates only do not need macOS" 0 false bash "$cl" macos
+CI_IN=''                                            ci_case "ci-logic macos: no changed files do not need macOS" 0 false bash "$cl" macos
+CI_IN=$'docs/x.md\nkit/hooks/a.json'                 ci_case "ci-logic macos: a file under kit/ needs macOS" 0 true bash "$cl" macos
+CI_IN=$'README.md\ninstall.sh'                       ci_case "ci-logic macos: install.sh needs macOS" 0 true bash "$cl" macos
+CI_IN=$'new-project.sh'                             ci_case "ci-logic macos: new-project.sh needs macOS" 0 true bash "$cl" macos
+CI_IN=$'template-run/.claude/gate.sh'               ci_case "ci-logic macos: template-run needs macOS" 0 true bash "$cl" macos
+CI_IN=$'tests/check-docs.sh'                        ci_case "ci-logic macos: tests need macOS" 0 true bash "$cl" macos
+CI_IN=$'.github/workflows/test.yml'                 ci_case "ci-logic macos: a workflow change needs macOS" 0 true bash "$cl" macos
+CI_IN=$'docs/notes.sh'                              ci_case "ci-logic macos: a .sh anywhere needs macOS" 0 true bash "$cl" macos
+CI_IN=$'docs/install.sh.md\nmykit/readme.md'         ci_case "ci-logic macos: look-alike names do not" 0 false bash "$cl" macos
+CI_IN=''                                            ci_case "ci-logic ok: all success passes" 0 '' bash "$cl" ok success success
+CI_IN=''                                            ci_case "ci-logic ok: a failure fails" 1 '' bash "$cl" ok success failure
+CI_IN=''                                            ci_case "ci-logic ok: cancelled fails" 1 '' bash "$cl" ok cancelled success
+CI_IN=''                                            ci_case "ci-logic ok: skipped fails" 1 '' bash "$cl" ok success skipped
+CI_IN=''                                            ci_case "ci-logic ok: an empty result fails" 1 '' bash "$cl" ok success ''
+CI_IN=''                                            ci_case "ci-logic ok: no results fails" 1 '' bash "$cl" ok
+CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
+up_case "workflow: ci-ok runs always and needs the changes and test jobs" grep -q 'if: always()' "$root/.github/workflows/test.yml" && grep -q 'needs: \[changes, test\]' "$root/.github/workflows/test.yml"
+
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
