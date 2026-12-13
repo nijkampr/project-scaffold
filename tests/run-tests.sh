@@ -2069,6 +2069,6 @@ ci_git_case "ci-logic macos, real git: template-run/ alone, not a .sh, needs mac
 ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github/CODEOWNERS"
 ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
-up_case "workflow: ci-ok runs always and needs the changes and test jobs" grep -q 'if: always()' "$root/.github/workflows/test.yml" && grep -q 'needs: \[changes, test\]' "$root/.github/workflows/test.yml"
+upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
