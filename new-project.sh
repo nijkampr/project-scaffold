@@ -10,7 +10,10 @@
 # An existing CLAUDE.md is left alone: the template is saved as .claude/scaffold-CLAUDE.md with a merge prompt. When CLAUDE.md
 #   only imports AGENTS.md, or only AGENTS.md exists, the prompt names AGENTS.md as the file to merge into.
 # A PROGRESS.md at the repo root counts as the log: .claude/PROGRESS.md is not added next to it.
-# It also writes .claude/scaffold-version (kit version and, in a git checkout, the short SHA), once, so you can tell later which kit the files came from.
+# It also writes .claude/scaffold-version (kit version and, in a git checkout, the short SHA), so you can tell later which kit the files came from.
+#   The note is not a kit file: it is never compared with the kit copy and never counted as same or differs. The first line stays as it
+#   was written. On a re-run with another kit version it prints which version the repo was set up with and which one runs now, and
+#   when files were added in that run it adds a second line, "updated with <version> on <date>" (later updates replace that line).
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash: bash new-project.sh <repo>
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -eu
@@ -115,8 +118,23 @@ if command -v git >/dev/null 2>&1; then
   top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || top=""
   if [ -n "$top" ] && [ "$top" = "$(cd "$here" && pwd -P)" ]; then sha=$(git -C "$here" rev-parse --short HEAD 2>/dev/null) || sha=""; fi
 fi
-mkdir "$tmpd/ver"; printf '%s\n' "$ver${sha:+ $sha}" > "$tmpd/ver/scaffold-version"
-copy "$tmpd/ver" scaffold-version "$dst/.claude"
+cur="$ver${sha:+ $sha}"; vf="$dst/.claude/scaffold-version"
+if [ -e "$vf" ] || [ -L "$vf" ]; then
+  # Not a kit file: not compared, not counted. Line 1 is what the repo was set up with, line 2 (if any) the last update.
+  first=""; second=""
+  if [ -f "$vf" ]; then { IFS= read -r first || true; IFS= read -r second || true; } < "$vf"; fi
+  recorded=$first; case "$second" in "updated with "*" on "*) recorded=${second#updated with }; recorded=${recorded%% on *} ;; esac
+  if [ -n "$first" ] && [ "$recorded" != "$cur" ]; then
+    echo "version note: this repo was set up with $first, the kit running now is $cur."
+    if [ "$dry" = 0 ] && [ "$added" -gt 0 ] && [ -f "$vf" ] && [ ! -L "$vf" ]; then
+      printf '%s\nupdated with %s on %s\n' "$first" "$cur" "$(date +%Y-%m-%d)" > "$tmpd/note" && cat "$tmpd/note" > "$vf"
+      echo "version note: .claude/scaffold-version now also says: updated with $cur."
+    fi
+  fi
+else
+  if [ "$dry" = 0 ]; then mkdir -p "$dst/.claude"; printf '%s\n' "$cur" > "$vf"; fi
+  echo "$add_word: .claude/scaffold-version"; added=$((added + 1))
+fi
 
 echo
 if [ "$dry" = 1 ]; then
@@ -128,7 +146,7 @@ fi
 [ "$dry" = 1 ] && exit 0
 echo "What next:"
 if [ -z "$sets" ]; then
-  echo "  Review personas only: no CLAUDE.md or other kit files were added."
+  echo "  Review personas only: no CLAUDE.md or other kit files were added, only the version note .claude/scaffold-version."
 else
   case " $sets " in *" template "*)
     if [ "$claudify" = 1 ]; then

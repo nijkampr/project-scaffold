@@ -128,7 +128,7 @@ The target should be a git repository (run `git init` first for a brand new one)
 
 - If a `PROGRESS.md` already sits at the repo root, `.claude/PROGRESS.md` is not added next to it. Name the root file as the log in `CLAUDE.md`.
 - If `CLAUDE.md` exists, the template is saved as `.claude/scaffold-CLAUDE.md` with a merge prompt. When `CLAUDE.md` only holds the line `@AGENTS.md` (blank lines allowed), the rules live in `AGENTS.md` and the prompt names that file. When only `AGENTS.md` exists, no `CLAUDE.md` is created: the template is saved the same way, the prompt names `AGENTS.md`, and the closing text reminds you that Claude Code reads `CLAUDE.md`, so add one that holds only `@AGENTS.md`.
-- `.claude/scaffold-version` records which kit the files came from (version and, for a git checkout, the short SHA). It is written once. See [reference](reference.md#which-kit-version-a-file-came-from).
+- `.claude/scaffold-version` records which kit the files came from (version and, for a git checkout, the short SHA). The first line stays; a re-run with a newer kit that adds files adds an "updated with" line. See [reference](reference.md#which-kit-version-a-file-came-from).
 
 The last lines it prints tell you what to do next. For the default size:
 
