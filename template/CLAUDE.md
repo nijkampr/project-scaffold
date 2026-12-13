@@ -32,7 +32,7 @@
 
 ## Definition of done
 
-A change is done when the acceptance criteria are met, `<test>` is green and the docs it affects are updated in the same commit (CHANGELOG under `## [Unreleased]` if the repo keeps one). Review once, on the finished change, if it is worth a review at all: the `reviewer` agent, and if `docs/personas/` exists (`new-project.sh --personas`), with the personas there that the change touches. No review after every step.
+A change is done when the acceptance criteria are met, `<test>` is green and the docs it affects are updated in the same commit (CHANGELOG under `## [Unreleased]` if the repo keeps one). Review once, on the finished change, if it is worth a review at all: the `reviewer` agent, and if `docs/personas/` exists (`new-project.sh --personas`), with the personas there that the change touches. No review after every step. For a second opinion, start a fresh `expert-reviewer` with a short brief. Don't consult the advisor: it re-reads the whole conversation at the top model's price.
 
 Changed X? Update Y. For this repo:
 - Changed <X>? Update <Y>.
