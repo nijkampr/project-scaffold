@@ -367,7 +367,7 @@ exactly "stdin: broken JSON"    '{"a":'  "Claude"
 loc=""; for l in nl_NL.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 nl_BE.UTF-8 nl_NL.ISO8859-1 de_DE.ISO8859-1 fr_CH.ISO8859-15 nl_BE; do
   [ "$(LC_ALL=$l awk 'BEGIN { printf "%.1f", 1.5 }' 2>/dev/null)" = "1,5" ] && { loc=$l; break; }; done
 if [ -n "$loc" ]; then LC_ALL=$loc shows "dollars keep the point under $loc" "{$base}" 'session $12.35' ","
-else echo "skip  dollars under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (Linux: sudo locale-gen de_DE.UTF-8)"; fi
+else echo "skip  dollars under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
 CC_STATUS_USAGE=limits shows "limits: shows the limits"     "$sub" "week 63%" "session"
 CC_STATUS_USAGE=limits shows "limits: hides the dollars"    "{$base}" "ctx" '$'
 CC_STATUS_USAGE=cost   shows "cost: shows the session"      "$sub" 'session $12.35' "week"
@@ -804,7 +804,7 @@ CC_PRICE_PER_MTOK=3 bloat "bloat: a price adds a dollar figure to the idle warni
 bloat "bloat: no price, no dollar figure" "$(transcript 7200 0 200000 0)" "Idle" "about"
 CC_PRICE_PER_MTOK=3 bloat "bloat: the price is not part of the size warning" "$(transcript 5 0 200000 0)" "Context ~200k" "about"
 if [ -n "$loc" ]; then LC_ALL=$loc CC_PRICE_PER_MTOK=3 bloat "bloat: the dollar figure keeps its point under $loc" "$(transcript 7200 0 200000 0)" 'about $0.60' "0,60"
-else echo "skip  bloat dollar figure under a comma locale: SKIPPED, no such locale on this machine (Linux: sudo locale-gen de_DE.UTF-8)"; fi
+else echo "skip  bloat dollar figure under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
 tsj=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n' "$(stamp 7200)" "$(stamp 5)"); tpj=$(tj "$tsj")
 bloat "bloat: the idle time comes from the last record" "$tpj" "Context ~200k" "Idle"
 CC_IDLE_WARN_MIN=10 bloat "bloat: idle exactly at the limit warns" "$(transcript 605 0 200000 0)" "Idle 10m" ""
