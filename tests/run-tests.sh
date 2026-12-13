@@ -961,6 +961,51 @@ done
 for tl in Edit Write TodoWrite mcp__srv__create_issue mcp__srv__list_issues; do
   CC_DELEGATE_AT=1 hookis "nudge: $tl is not a heavy tool" delegation-nudge.sh "{\"session_id\":\"lt$tl\",\"tool_name\":\"$tl\",\"tool_input\":{}}" "" ""
 done
+# MCP tools: after mcp__<server>__ the tool part counts when it contains search or query (any case), or is
+# get_file_contents. CC_HEAVY_MCP adds patterns to that, it never replaces it.
+# A new session id per call (the call is built in a subshell, so a counter would not advance).
+mcall() { printf '{"session_id":"mcp%s%s","tool_name":"%s","tool_input":{}}' "$RANDOM" "$RANDOM" "$1"; }
+for tl in mcp__Atlassian-BB-MCP__searchJiraIssuesUsingJql mcp__Atlassian-BB-MCP__searchConfluenceUsingCql mcp__claude_ai_Slack__slack_search_public_and_private mcp__srv__runQuery mcp__srv__SEARCH_ALL mcp__srv__get_file_contents mcp__srv__query_logs mcp__srv__x__search; do
+  CC_DELEGATE_AT=1 hookis "nudge: MCP tool $tl is heavy" delegation-nudge.sh "$(mcall "$tl")" "1 heavy" ""
+done
+for tl in mcp__Atlassian-BB-MCP__getJiraIssue mcp__search-hub__getJiraIssue mcp__query_srv__list_items mcp__searchsrv__create_item mcp__claude_ai_Slack__slack_send_message mcp__srv__createJiraIssue mcp__search mcp__srv__ mcp__srv mcp__search__ search_issues searchJiraIssues query_logs not_mcp__srv__search_x Xmcp__srv__search_x; do
+  CC_DELEGATE_AT=1 hookis "nudge: $tl is not heavy" delegation-nudge.sh "$(mcall "$tl")" "" ""
+done
+# CC_HEAVY_MCP: matched on the tool part only, ignoring case, separated by spaces or commas.
+CC_HEAVY_MCP=getConfluencePage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with one pattern counts that tool" delegation-nudge.sh "$(mcall mcp__a__getConfluencePage)" "1 heavy" ""
+CC_HEAVY_MCP=getConfluencePage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with one pattern leaves other tools alone" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+CC_HEAVY_MCP=getConfluencePage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP keeps the defaults (search)" delegation-nudge.sh "$(mcall mcp__a__searchJiraIssuesUsingJql)" "1 heavy" ""
+CC_HEAVY_MCP=getConfluencePage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP keeps the defaults (get_file_contents)" delegation-nudge.sh "$(mcall mcp__a__get_file_contents)" "1 heavy" ""
+CC_HEAVY_MCP=GETCONFLUENCEpage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP ignores case in the pattern" delegation-nudge.sh "$(mcall mcp__a__getConfluencePage)" "1 heavy" ""
+CC_HEAVY_MCP=getconfluencepage CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP ignores case in the tool name" delegation-nudge.sh "$(mcall mcp__a__GetConfluencePAGE)" "1 heavy" ""
+CC_HEAVY_MCP='get*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP get* counts getJiraIssue" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "1 heavy" ""
+CC_HEAVY_MCP='get*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP get* does not count createJiraIssue" delegation-nudge.sh "$(mcall mcp__a__createJiraIssue)" "" ""
+CC_HEAVY_MCP='get*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP is not matched against the server name" delegation-nudge.sh "$(mcall mcp__getsrv__createJiraIssue)" "" ""
+CC_HEAVY_MCP='mcp__a__getX' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP pattern with the full name does not match" delegation-nudge.sh "$(mcall mcp__a__getX)" "" ""
+CC_HEAVY_MCP='getA getB' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP several (space), first" delegation-nudge.sh "$(mcall mcp__a__getA)" "1 heavy" ""
+CC_HEAVY_MCP='getA getB' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP several (space), last" delegation-nudge.sh "$(mcall mcp__a__getB)" "1 heavy" ""
+CC_HEAVY_MCP='getA,getB' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP several (comma), last" delegation-nudge.sh "$(mcall mcp__a__getB)" "1 heavy" ""
+CC_HEAVY_MCP='getA,getB' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP comma does not join the patterns" delegation-nudge.sh "$(mcall mcp__a__getA,getB)" "" ""
+CC_HEAVY_MCP='  getA ,  getB ,, ' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with spaces around separators, last" delegation-nudge.sh "$(mcall mcp__a__getB)" "1 heavy" ""
+CC_HEAVY_MCP='  getA ,  getB ,, ' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with spaces around separators, first" delegation-nudge.sh "$(mcall mcp__a__getA)" "1 heavy" ""
+for v in '' ' ' ',,,' ' , '; do
+  CC_HEAVY_MCP="$v" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP='$v' keeps the defaults" delegation-nudge.sh "$(mcall mcp__a__searchX)" "1 heavy" ""
+  CC_HEAVY_MCP="$v" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP='$v' adds nothing" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+done
+# Shell metacharacters in the value are data: nothing runs, no file name is expanded, the defaults stay.
+mpwn="$tmp/hooktmp/mcp-pwn"; rm -f "$mpwn"
+CC_HEAVY_MCP="\$(touch $mpwn) \`touch $mpwn\` ;touch;$mpwn >$mpwn \$(>$mpwn) \`>$mpwn\`" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with command syntax keeps the defaults" delegation-nudge.sh "$(mcall mcp__a__searchX)" "1 heavy" ""
+CC_HEAVY_MCP="\$(touch $mpwn) \`touch $mpwn\` ;touch;$mpwn >$mpwn \$(>$mpwn) \`>$mpwn\`" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with command syntax counts nothing extra" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+upx "nudge: CC_HEAVY_MCP content was not executed or redirected" '[ ! -e "$mpwn" ]'
+CC_HEAVY_MCP='[' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP '[' keeps the defaults" delegation-nudge.sh "$(mcall mcp__a__searchX)" "1 heavy" ""
+CC_HEAVY_MCP='[a-' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP '[a-' does not break the hook" delegation-nudge.sh "$(mcall mcp__a__getJiraIssue)" "" ""
+CC_HEAVY_MCP="'" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with a lone quote keeps the defaults" delegation-nudge.sh "$(mcall mcp__a__searchX)" "1 heavy" "rror"
+# A pattern is a glob on the tool name, never on files: a folder with files in it must not change the result.
+mglob="$tmp/mglob"; mkdir -p "$mglob"; : > "$mglob/getJiraIssue"; : > "$mglob/zzz"; here=$PWD; cd "$mglob"
+CC_HEAVY_MCP='*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP * is not expanded to file names" delegation-nudge.sh "$(mcall mcp__a__someOtherTool)" "1 heavy" ""
+CC_HEAVY_MCP='get*' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP get* is not expanded to file names" delegation-nudge.sh "$(mcall mcp__a__getOther)" "1 heavy" ""
+cd "$here"
+CC_HEAVY_MCP=getA hookis "nudge: CC_HEAVY_MCP does not change other tools (Edit)" delegation-nudge.sh "$(mcall Edit)" "" ""
 # Input that is no JSON object is no hook call: no output and no error.
 for j in '[1]' '"s"' '42' 'null' ''; do hookis "nudge: input $j is ignored quietly" delegation-nudge.sh "$j" "" ""; done
 hookis "nudge: tool_input that is a string is ignored quietly" delegation-nudge.sh '{"session_id":"ti","tool_name":"Agent","tool_input":"x"}' "Delegation check" "rror"
