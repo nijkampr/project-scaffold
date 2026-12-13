@@ -28,7 +28,7 @@ Back to the [README](../README.md).
 | Agent / subagent | A separate Claude worker your main session starts for one task. It has its own context and returns a result. |
 | ADR | Architecture decision record: a written decision about how the system is built. In a run, an ADR is binding and only a human changes it. |
 | Attribution | The sign-off lines (a trailer in a commit, a line in a PR) that Claude Code adds by default. The kit's settings turn them off. |
-| Brief | The short description of what to build, written by the product lead persona. |
+| Brief | The short description of what to build. You write it, and the planner personas work from it. |
 | Cache | A stored copy of the conversation that makes re-reading cheap. It expires after a period without messages: for the main conversation 1 hour on a subscription within plan usage and 5 minutes on an API key or a cloud provider, for subagents 5 minutes. See [cost and context](cost-and-context.md#cache-lifetime). |
 | Compaction / summarising | Claude Code replacing the older part of a long conversation by a summary to make room. Detail is lost, the progress log keeps it. |
 | Context | Everything Claude currently has in view: the conversation, files it read, tool output. Measured in tokens (roughly three quarters of a word each). |

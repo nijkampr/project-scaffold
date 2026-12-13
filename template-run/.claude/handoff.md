@@ -40,7 +40,7 @@ Every agent in this run reads these first. An ADR (architecture decision record)
 
 ## Merge
 
-Who may merge: <owner only, or the coordinator when the review passed>. Before merging, run `.claude/gate.sh <pr> <sha the reviewer saw>`: it fails when CI is not green or the PR has moved since the review. If the repo has one summary check that decides, set `CI_CHECK` to its name (see the top of `gate.sh`).
+Who may merge: <owner only, or the coordinator when the review passed>. Before merging, run `.claude/gate.sh <pr> <sha the reviewer saw>`: it fails when CI is not green or the PR has moved since the review. Then merge with `gh pr merge <pr> --match-head-commit <sha the reviewer saw>`, so the merge itself refuses a newer head. If the repo has one summary check that decides, set `CI_CHECK` to its name (see the top of `gate.sh`).
 
 ## Open work
 

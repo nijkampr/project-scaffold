@@ -1,6 +1,6 @@
 # Why it is built this way
 
-The kit follows Anthropic's [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) (Lance Martin, December 2026), plus the author's own experience building a few hundred PRs this way. Back to the [README](../README.md).
+The kit follows Anthropic's [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) (Lance Martin, December 2026), plus the author's own experience: more than 500 pull requests built this way across several projects. Back to the [README](../README.md).
 
 The article's point: harness structure that patched an old model's weakness (instructions, fixed steps, extra reviewers, fixed sub-agent roles) can cost money without helping a newer one, so remove structure Claude no longer needs. Its numbers come from a toy support-desk benchmark, and it says its guidance "may not apply to every harness". Read the table below the same way: a design choice, not a measurement of this kit.
 
