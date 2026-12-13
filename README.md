@@ -91,7 +91,7 @@ Pick the one to three personas the change actually touches. One review at the en
 
 **For a big build (run kit)**, a worked example:
 
-1. Copy `.claude/handoff.md` to `.claude/handoff-search.md` and fill it in: goal, what "done" means, a cost cap, the list of tickets.
+1. Copy `.claude/handoff.md` to `.claude/handoff-search.md` and `.claude/PROGRESS.md` to `.claude/PROGRESS-search.md`. Fill in the handoff: goal, what "done" means, a cost cap, the list of tickets. Its `Ledger:` line has to name the progress log you just copied.
 2. Fill in `.claude/builder-rules.md` once: test and lint commands, branch name pattern, the base branch.
 3. Start Claude Code and say: `Read .claude/handoff-search.md and execute it.`
 4. The coordinator gives each ticket to an `implementer`. Each one works in its own *worktree* (a second checkout of the repo, so they do not collide), writes tests first, pushes and opens a PR, then stops.
