@@ -43,7 +43,7 @@ Don't type counts into docs: they are wrong after the next merge.
 ## Stop and ask
 
 Stop and ask, instead of deciding, when a product question is not answered by the instructions, the work conflicts with an accepted ADR, or an action cannot be undone.
-Write the question under "Blocked / needs the owner" in `.claude/PROGRESS.md` and end the turn with it. A helper agent reports the question to whoever started it and leaves the log alone. Do not decide first and flag it afterwards.
+Write the question under "Blocked / needs the owner" in the progress log (`.claude/PROGRESS.md`, or `PROGRESS.md` at the repo root if this repo keeps it there) and end the turn with it. A helper agent reports the question to whoever started it and leaves the log alone. Do not decide first and flag it afterwards.
 
 ## Git
 

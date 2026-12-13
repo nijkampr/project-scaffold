@@ -10,9 +10,9 @@ Back to the [README](../README.md). Add it to a repo with `new-project.sh --run`
 
 - `.claude/handoff.md`: the template for one run's briefing.
 - `.claude/builder-rules.md`: how every builder works in this repo.
-- `.claude/ci-green.sh` and `.claude/gate.sh`: the two CI scripts.
+- `.claude/ci-green.sh`, `.claude/gate.sh` and `.claude/gate.conf`: the two CI scripts and the per-repo defaults for the gate (`CI_CHECK`, `CI_APPROVAL_LABEL`), both lines commented out.
 - `docs/personas/`: the review personas.
-- `docs/adr/`, `docs/brief-template.md` and `.claude/check-adrs.sh`: the ADR folder, the brief template and the check, the same files as `new-project.sh --docs` adds. See [decisions and docs](decisions-and-docs.md).
+- `docs/adr/`, `docs/brief-template.md` and `.claude/check-adrs.sh`: the ADR folder, the brief template and the check, the same files as `new-project.sh --docs` adds. Leave them out with `--run --no-docs`. `--docs` and `--no-docs` together are an error (exit 2). See [decisions and docs](decisions-and-docs.md).
 
 ## Start a run
 
@@ -46,7 +46,7 @@ This is why Claude reads the ADRs before it writes the handoff: the list in the 
 
 - **Coordinator** (the main session): plans, starts builders, runs `ci-green.sh` in the background, runs `gate.sh`, starts reviewers, merges if you allow it, keeps the progress log and posts every update on the tickets.
 - **Builders** (`implementer`): one ticket each, in its own **worktree**, following `builder-rules.md`. They stop at "pushed, PR open, local checks green" and report to the coordinator: PR number, head SHA, test result, anything unfinished. They do not edit the progress log (a question for you goes to the coordinator, who writes it there), wait for CI, merge or post on tickets.
-- **Reviewer** (`reviewer`): once per PR, after the gate is green. Fresh every round.
+- **Reviewer** (`reviewer`): once per PR, on the finished change, fresh every round. When it starts is set by the `Review starts` line in the handoff: in parallel with CI (the default) or after CI is green.
 - **Readers** (`scout`, `analyst`): when the material is big and only the conclusion matters.
 
 A worktree is a second checkout of the repo in another folder (`git worktree add`). Builders each get one, so they do not overwrite each other. `builder-rules.md` puts them outside the repo, for example `../wt-<ticket>`.
@@ -58,14 +58,16 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 1. The coordinator gives a ticket to an `implementer` with the worktree path and the handoff file.
 2. The builder works tests first, pushes, opens the PR and reports the PR number and head SHA.
 3. The coordinator starts `.claude/ci-green.sh <pr>` in the background and carries on with something else.
-4. When CI is green on that head, the coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas.
-5. If the reviewer finds something that blocks, the builder fixes it, pushes, and CI runs again on the new head. A **new** reviewer looks at the new head.
+4. The coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas. By default that happens at once, in parallel with CI. If the handoff says "after CI is green", it waits for `ci-green.sh` to report green on that head.
+5. If the reviewer finds something that blocks, or CI goes red, the builder fixes it, pushes, and CI runs again on the new head. A **new** reviewer looks at the new head.
 6. Before the merge the coordinator runs `gate.sh <pr> <sha the reviewer saw>`. It fails when CI is not green or the PR moved since the review.
 7. Merge:
 
 ```bash
 .claude/gate.sh <pr> <sha the reviewer saw> && gh pr merge <pr> --squash --match-head-commit <sha the reviewer saw>
 ```
+
+**Review in parallel or after CI.** Parallel saves the CI wait on every round. It costs one wasted review when CI goes red, because the fix is a new head and needs a new reviewer. After CI is green fits fast CI, or changes that often fail in CI. It is a choice per project, written in the handoff (the coordinator acts on it, `gate.sh` does not). Claude asks for the usual CI time when it writes the handoff. The merge rule is the same either way: CI green and the review passed on the same SHA, checked by `gate.sh` and merged with `--match-head-commit`.
 
 `--match-head-commit` makes GitHub refuse the merge if a new commit arrived after the check, so the guard holds even in the seconds between the two commands. The handoff says who may merge: you only, or the coordinator once the review passed.
 
@@ -105,11 +107,17 @@ Builders and reviewers never poll CI: every poll re-reads their whole context. O
 | Exit | `gate.sh` | `ci-green.sh` |
 |---|---|---|
 | 0 | Green | Green |
-| 1 | Red, closed, merged, another head or not approved | Red, closed, or the head moved |
-| 2 | Usage error, missing tool or gh error | Usage error, missing tool or gh error |
-| 3 | Pending, or no checks yet | Still not finished after the limit |
+| 1 | Red, closed, merged, another head or not approved | Red, closed, the head moved, or the expected head never showed up within the grace period |
+| 2 | Usage error, missing tool, gh error or a bad `gate.conf` | The same, a malformed expected sha, or a `CI_CHECK` that does not exist after the grace period |
+| 3 | Pending, no checks yet, or `CHECK_NOT_FOUND` | Still not finished after the limit |
 
 **`CI_CHECK`.** If your repo has one required summary check, set `CI_CHECK` to its name, for example `export CI_CHECK=all-checks`. Then only that check counts, and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed. A workflow that has not registered its checks yet is invisible then, so a summary check is the safer choice. A PR can add a job with that name itself, so review changes to workflows.
+
+**A misspelled `CI_CHECK`** (`ci_ok` for `ci-ok`) used to look like "no checks yet" and wait for 2 hours. When the head has checks and none has that name, `gate.sh` now says `CHECK_NOT_FOUND` (exit 3) and lists the names that exist under `checks_found`. `ci-green.sh` waits for the grace period, in case the check registers late, then prints `RESULT <pr> CHECK_NOT_FOUND` and exits 2. The grace is `CI_GREEN_GRACE` seconds, 300 by default. With no checks at all the verdict stays `NO_CHECKS` and it keeps waiting.
+
+**The expected sha.** `ci-green.sh 12 abc1234` refuses a sha that is not 7 to 40 hex characters at once (exit 2). A well-formed sha that the PR never shows, such as a typo or a head replaced by a force-push, is waited for during the same grace period (a push may not have landed yet). Then it prints `RESULT <pr> HEAD_MOVED` with the head it sees and exits 1. Once the PR has shown the expected head, a later change of head is final at once.
+
+**`.claude/gate.conf`.** Per-repo defaults so a forgotten `export` does not leave the gate open. One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, `#` comments and blank lines. It sits next to `gate.sh`, is parsed as text and never run, and `ci-green.sh` reads it through `gate.sh`. A variable set in the environment wins over the file, an empty one too (`CI_APPROVAL_LABEL` set but empty still exits 2). An unknown key or a line that does not parse stops the gate with exit 2. **Run the gate from the main checkout, not from the PR's branch:** the file is read from the checkout the script runs in, so a PR could change its own gate. See [reference](reference.md#ci_check-and-ci_approval_label).
 
 **`CI_APPROVAL_LABEL`.** The handoff file says who may merge. To have the gate enforce it, export `CI_APPROVAL_LABEL` (for example `approved`) and have the owner put that label on the PR when satisfied. A PR with green CI but without the label then gets the verdict `NOT_APPROVED` and exit 1, and the JSON carries an `approval` object: `label`, `state`, `labeled_at` and `pushed_at`. `ci-green.sh` ignores the variable, since it only waits for CI.
 

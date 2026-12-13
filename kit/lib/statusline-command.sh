@@ -1,6 +1,6 @@
 #!/bin/bash
 # Claude Code status line: two lines, plain text with colour.
-# Line 1: model, folder, branch, PR, changed lines. Line 2: context, usage, prompt cache, session time.
+# Line 1: model, folder, branch, PR, changed lines, session time. Line 2: context, usage, prompt cache.
 # Input: the status line JSON on stdin (https://code.claude.com/docs/en/statusline)
 #
 # Usage looks different per plan, so the line shows what Claude Code passes for yours:
@@ -120,7 +120,8 @@ if [ -n "$pr_num" ]; then
   esac
   l1+="${SEP}${pc}PR #${pr_num}${pr_state:+ ${pr_state//_/ }}${R}"
 fi
-if [ "$added" != "0" ] || [ "$removed" != "0" ]; then l1+="${SEP}${GRN}+${added}${R} ${RED}-${removed}${R}"; fi
+if [ "$added" != "0" ] || [ "$removed" != "0" ]; then l1+="${SEP}${GRN}+${added}${R} ${RED}-${removed}${R} ${DIM}lines${R}"; fi
+[ -n "$dur" ] && l1+="${SEP}${DIM}session $(span $((dur / 1000)))${R}"
 [ -n "$vim" ] && l1+="${SEP}${B}${vim}${R}"
 
 if [ "${CC_STATUS_KUBE:-0}" = "1" ] && command -v kubectl >/dev/null 2>&1; then
@@ -153,7 +154,7 @@ if [ "$show_limits" = 1 ] && [ -n "$h5" ]; then
 fi
 if [ "$show_limits" = 1 ] && [ -n "$d7" ]; then
   s="week $(heat "$d7")${d7%.*}%${R}"
-  [ -n "$d7_reset" ] && s+=" ${DIM}$(span $((d7_reset - now)))${R}"
+  [ -n "$d7_reset" ] && s+=" ${DIM}resets in $(span $((d7_reset - now)))${R}"
   add2 "$s"
 fi
 if [ "$show_limits" = 1 ] && [ -n "$spend" ]; then
@@ -183,15 +184,15 @@ if [ "$show_cost" = 1 ]; then
 fi
 if [ -n "$cache_warm" ]; then
   if [ "$cache_warm" = "true" ]; then
-    s="${CYN}cache warm${R}"
-    [ -n "$cache_hit" ] && s+=" $(awk -v h="$cache_hit" 'BEGIN { printf "%.0f%%", h * 100 }')"
-    [ -n "$cache_exp" ] && s+=" ${DIM}$(span $((cache_exp - now)))${R}"
+    # "cache 92% hit, 58m left": the share of the input served from the cache, and when the cache expires.
+    if [ -z "$cache_hit$cache_exp" ]; then s="${CYN}cache warm${R}"; else s="${CYN}cache${R}"; fi
+    [ -n "$cache_hit" ] && s+=" $(awk -v h="$cache_hit" 'BEGIN { printf "%.0f%%", h * 100 }') ${DIM}hit${R}"
+    [ -n "$cache_exp" ] && s+="${DIM}${cache_hit:+,} $(span $((cache_exp - now))) left${R}"
   else
     s="${DIM}cache cold${R}"
   fi
   add2 "$s"
 fi
-[ -n "$dur" ] && add2 "${DIM}$(span $((dur / 1000)))${R}"
 
 printf '%s\n' "$l1"
 [ -n "$l2" ] && printf '%s' "$l2"

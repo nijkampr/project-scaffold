@@ -104,7 +104,7 @@ The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution
 2. List the skills: `ls ~/.claude/skills` shows `handoff` and `pickup`, and typing `/handoff` finds the first. List the agents: `ls ~/.claude/agents` shows six files, `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. Or ask Claude: "Which subagents do you have?"
 3. After Claude's first answer, the status line under the prompt shows the model, folder, branch and context size.
 
-If an agent still behaves like its old version after you edited it, start a new session. To see whether your files match the kit, run `bash ~/project-scaffold/install.sh --check`. More in [troubleshooting](troubleshooting.md).
+If an agent still behaves like its old version after you edited it, start a new session. To see whether your files match the kit, run `bash ~/project-scaffold/install.sh --check`. It also prints the kit version next to the one recorded in `~/.claude/scaffold-version`. More in [troubleshooting](troubleshooting.md).
 
 ## Add the kit to a repository
 
@@ -115,14 +115,25 @@ The target should be a git repository (run `git init` first for a brand new one)
 | **Just build** (default) | `bash ~/project-scaffold/new-project.sh ~/code/my-app` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **With reviewers** | `... new-project.sh --personas ~/code/my-app` | `docs/personas/` only (13 files) | When you want structured reviews at the end. |
 | **With decisions** | `... new-project.sh --docs ~/code/my-app` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
-| **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
+| **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` | Long builds with many PRs. See [run kit](run-kit.md). |
 
 `--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
+
+**Options.**
+
+- `--dry-run` prints what would be added or skipped, writes nothing and exits 0. Use it first on a repo that already has files.
+- `--no-docs` leaves the ADR and brief files out of `--run`, which brings them otherwise. Without `--run` it changes nothing. `--docs` together with `--no-docs` is an error (exit 2, nothing written).
+
+**On a repo that already has files.** Nothing is overwritten. A skipped file says whether it is `same as the kit` or `differs from the kit`, and the closing text counts the ones that differ: those are worth a look.
+
+- If a `PROGRESS.md` already sits at the repo root, `.claude/PROGRESS.md` is not added next to it. Name the root file as the log in `CLAUDE.md`.
+- If `CLAUDE.md` exists, the template is saved as `.claude/scaffold-CLAUDE.md` with a merge prompt. When `CLAUDE.md` only holds the line `@AGENTS.md` (blank lines allowed), the rules live in `AGENTS.md` and the prompt names that file. When only `AGENTS.md` exists, no `CLAUDE.md` is created: the template is saved the same way, the prompt names `AGENTS.md`, and the closing text reminds you that Claude Code reads `CLAUDE.md`, so add one that holds only `@AGENTS.md`.
+- `.claude/scaffold-version` records which kit the files came from (version and, for a git checkout, the short SHA). It is written once. See [reference](reference.md#which-kit-version-a-file-came-from).
 
 The last lines it prints tell you what to do next. For the default size:
 
 ```text
-What happened: 2 file(s) added to <repo>, 0 skipped because they already exist (nothing was overwritten).
+What happened: 3 file(s) added to <repo>, 0 skipped because they already exist (nothing was overwritten).
 What next:
   Open Claude in that repo and say:
   Fill in CLAUDE.md from what you see in this repo. Keep it under 1,500 words. Ask me for the boundaries.

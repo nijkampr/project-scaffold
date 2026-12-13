@@ -26,6 +26,13 @@
 #   the gate off silently. Unset it to run without the gate. ci-green.sh ignores the variable, it only waits for CI. Anyone who may label a PR can add the label: GitHub's
 #   permissions decide who that is, not this script.
 #
+# Defaults per repo: .claude/gate.conf, next to this script. Lines of the form CI_CHECK=name and CI_APPROVAL_LABEL=name, blank
+#   lines and lines that start with #. It is read as text, never run. A variable that is set in the environment wins over the file,
+#   an empty one too (CI_APPROVAL_LABEL set but empty still fails with exit 2). An unknown key, a line that does not parse or a
+#   key given twice is an error: exit 2 and a message, so a typo cannot switch a rule off. The file is read from the checkout the
+#   script runs in: run the gate from the main checkout, not from the PR's branch, or a PR could change its own gate.
+#   ci-green.sh reads it through this script (CI_CHECK only: it never applies the approval label).
+#
 # It looks at CI and the label only. The merge state (DIRTY, BEHIND, BLOCKED) is printed, not judged, and a PR can add a
 # job with the name in CI_CHECK itself, so review workflow changes.
 #
@@ -33,7 +40,9 @@
 # a head that moved after the gate.
 #
 # Prints one line of JSON, and a second line "sonar: <status>" when SONAR_PROJECT and SONAR_TOKEN are set (see below).
-# Exit codes: 0 green, 1 red, closed, other head or not approved, 2 usage, tool or gh error, 3 pending.
+# Exit codes: 0 green, 1 red, closed, other head or not approved, 2 usage, tool, gh or gate.conf error, 3 pending.
+# Verdict CHECK_NOT_FOUND (exit 3): CI_CHECK is set, the head has checks, and none has that name. The JSON lists them under
+# "checks_found". The check can register late, so ci-green.sh waits a short while before it gives up on it.
 # Optional quality gate line from SonarCloud, for information only (it never changes the verdict or the exit code):
 # export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>. It prints "sonar: <status>", or "sonar: unknown" when the
 # answer could not be read. It also prints "sonar: unknown", without calling curl, when the token contains a double
@@ -46,6 +55,26 @@ pr=${1:-}; expect=${2:-}
 if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
 # A set but empty label is usually a misspelled variable: refuse it, or the approval gate would be skipped silently.
 if [ "${CI_APPROVAL_LABEL+set}" = set ] && [ -z "$CI_APPROVAL_LABEL" ]; then echo "error: CI_APPROVAL_LABEL is set but empty: give the label name, or unset it to run without the approval gate" >&2; exit 2; fi
+# gate.conf: parsed line by line, never sourced. A variable set in the environment (even empty) is left alone.
+conf="$(cd "$(dirname "$0")" && pwd)/gate.conf"
+if [ -e "$conf" ] || [ -L "$conf" ]; then
+  [ -f "$conf" ] && [ -r "$conf" ] || { echo "error: $conf is not a readable file" >&2; exit 2; }
+  n=0; seen_check=0; seen_label=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1)); line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}; line=${line%"${line##*[![:space:]]}"}
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in
+      CI_CHECK=?*) [ "$seen_check" = 0 ] || { echo "error: $conf line $n: CI_CHECK is given twice" >&2; exit 2; }
+                   seen_check=1; [ "${CI_CHECK+set}" = set ] || CI_CHECK=${line#CI_CHECK=} ;;
+      CI_APPROVAL_LABEL=?*) [ "$seen_label" = 0 ] || { echo "error: $conf line $n: CI_APPROVAL_LABEL is given twice" >&2; exit 2; }
+                   seen_label=1; [ "${CI_APPROVAL_LABEL+set}" = set ] || CI_APPROVAL_LABEL=${line#CI_APPROVAL_LABEL=} ;;
+      *) echo "error: $conf line $n is not CI_CHECK=name, CI_APPROVAL_LABEL=name, a # comment or blank: $line" >&2; exit 2 ;;
+    esac
+  done < "$conf"
+fi
+# ci-green.sh only waits for CI: it asks for no approval label, whether it comes from the environment or from gate.conf.
+[ "${GATE_NO_APPROVAL:-}" = 1 ] && CI_APPROVAL_LABEL=""
 for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not installed (macOS: brew install $t, Debian/Ubuntu: apt-get install $t)" >&2; exit 2; }; done
 
 # gh can print hints on stderr, so stderr is dropped and the output is checked instead.
@@ -76,9 +105,11 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
      elif any($deciding[]; .state != "PENDING" and (.state | fine | not)) then "RED"
      elif any($deciding[]; .state == "PENDING") then "PENDING"
      elif any($deciding[]; .state == "SUCCESS") then "GREEN"
+     elif $check != "" and ($all | length) > 0 and ($deciding | length) == 0 then "CHECK_NOT_FOUND"
      else "NO_CHECKS" end) as $verdict
   | {verdict: $verdict, head: .headRefOid, merge: .mergeStateStatus,
      not_green: [$all[] | select(.state | . != "SUCCESS" and . != "SKIPPED" and . != "NEUTRAL")]}
+    + (if $verdict == "CHECK_NOT_FOUND" then {checks_found: ([$all[].name] | unique)} else {} end)
 ' <<<"$j" 2>/dev/null) && [ -n "$out" ] || { echo "error: gh could not read PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
 
 # The approval label, for a green PR only. Prints one JSON object: label, state, labeled_at, pushed_at.
@@ -126,4 +157,4 @@ if [ -n "${SONAR_PROJECT:-}" ] && [ -n "${SONAR_TOKEN:-}" ]; then
   fi
   echo "sonar: ${sonar:-unknown}"
 fi
-case "$(jq -r .verdict <<<"$out")" in GREEN) exit 0 ;; PENDING|NO_CHECKS) exit 3 ;; *) exit 1 ;; esac
+case "$(jq -r .verdict <<<"$out")" in GREEN) exit 0 ;; PENDING|NO_CHECKS|CHECK_NOT_FOUND) exit 3 ;; *) exit 1 ;; esac

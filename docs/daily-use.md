@@ -57,7 +57,7 @@ The personas, what each looks at and how to pick them are in [kit/personas/READM
 
 ## The progress log
 
-`.claude/PROGRESS.md` is where Claude records what is done, what is open and what was decided. Long sessions get summarised automatically and lose detail. The log does not.
+`.claude/PROGRESS.md` is where Claude records what is done, what is open and what was decided. If your repo already keeps a `PROGRESS.md` at its root, that one is the log: `/handoff` and `/pickup` look for `.claude/PROGRESS.md` first, then the root file, and when both exist they use the one that `CLAUDE.md` or `AGENTS.md` names. Long sessions get summarised automatically and lose detail. The log does not.
 
 - The coordinator (the main session) keeps it. Helper agents report to the coordinator and do not edit it.
 - Ask Claude to keep it updated as it goes, and to read it first when you come back to a task.

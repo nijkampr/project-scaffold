@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/session.svg" width="940" alt="A Claude Code session with the scaffold. The main session gets one request. scout reads 14 files and hands back 9 lines, implementer builds in its own worktree and opens a pull request, ci-green.sh waits for CI, a fresh reviewer passes it as two personas, gate.sh confirms green on the commit the reviewer saw, and the main session merges with its context at 8%.">
+  <img src="docs/assets/session.svg" width="940" alt="A Claude Code session with the scaffold. The main session gets one request. scout reads 14 files and hands back 9 lines, implementer builds in its own worktree and opens a pull request, a fresh reviewer passes it as two personas while CI runs, ci-green.sh waits for CI, gate.sh confirms green on the commit the reviewer saw, and the main session merges with its context at 8%.">
 </p>
 
 # Project scaffold for Claude Code
@@ -24,7 +24,7 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 
 ## Quick start
 
-You need Claude Code, git, jq and bash. The bash 3.2 that macOS ships is fine. It works on macOS and Linux; on Windows, use WSL. The scripts check for what is missing and tell you before they change anything.
+You need Claude Code, git, jq and bash. The run kit also needs the GitHub CLI (`gh`), logged in with `gh auth login`. The bash 3.2 that macOS ships is fine. It works on macOS and Linux; on Windows, use WSL. The scripts check for what is missing and tell you before they change anything.
 
 **1. Install, once per machine**
 
@@ -76,7 +76,7 @@ One review at the end is enough. A review after every step costs a full extra pa
 
 1. Each ticket goes to an `implementer` in its own worktree. It writes tests first, opens a PR and stops.
 2. `ci-green.sh` waits for CI in the background, so no agent spends its context on polling.
-3. One fresh `reviewer` looks at the finished PR.
+3. One fresh `reviewer` looks at the finished PR, by default while CI runs.
 4. `gate.sh` checks that CI is green on the commit the reviewer saw. Then it merges.
 
 The main session keeps the progress log up to date by itself, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it.
