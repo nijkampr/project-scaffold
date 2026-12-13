@@ -1,164 +1,172 @@
-#!/bin/sh
-# Claude Code statusLine, based on robbyrussell oh-my-zsh theme
-# Renders: dir  git:(branch)  model  [k8s:context]  ctx%  cost fields  vibe
+#!/bin/bash
+# Claude Code status line: two lines, plain text with colour.
+# Line 1: model, folder, branch, PR, changed lines. Line 2: context, usage, prompt cache, session time.
+# Input: the status line JSON on stdin (https://code.claude.com/docs/en/statusline)
+#
+# Usage looks different per plan, so the line shows what Claude Code passes for yours:
+#   Pro and Max            how much of the 5-hour and weekly limit is used
+#   gateway spend limit    dollars used of your limit
+#   anything else          dollars (API key, pay per use Enterprise): this session, and with ccusage also today and month
+# Dollar amounts are estimates at list price, not your bill. On Pro and Max you don't pay them, so they stay hidden.
+#
 # Optional settings (environment variables):
-#   CC_STATUS_KUBE=1     show the current kubectl context (off by default)
-#   CC_MONTH_BUDGET=500  show month-to-date spend against this budget in dollars (hidden if unset)
-# Cost fields other than this session's need ccusage (https://github.com/ryoppippi/ccusage).
+#   CC_STATUS_USAGE=auto   auto (default, as above), limits, cost, both or off
+#   CC_MONTH_BUDGET=300    month to date against this budget in dollars (needs ccusage, only when dollars are shown)
+#   CC_STATUS_KUBE=1       show the current kubectl context
 
 input=$(cat)
+command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full status line'; exit 0; }
+printf '%s' "$input" | jq -e 'type == "object"' >/dev/null 2>&1 || { printf 'Claude'; exit 0; }
 
-# Directory: basename of cwd (like %c in robbyrussell)
-cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // empty')
-dir=$(basename "$cwd")
+eval "$(printf '%s' "$input" | jq -r '
+  @sh "model=\(.model.display_name // "Claude")",
+  @sh "effort=\(.effort.level // "")",
+  @sh "fast=\(.fast_mode // false)",
+  @sh "dir=\(.workspace.current_dir // .cwd // "")",
+  @sh "ctx=\(.context_window.used_percentage // "")",
+  @sh "ctx_size=\(.context_window.context_window_size // "")",
+  @sh "h5=\(.rate_limits.five_hour.used_percentage // "")",
+  @sh "h5_reset=\(.rate_limits.five_hour.resets_at // "")",
+  @sh "d7=\(.rate_limits.seven_day.used_percentage // "")",
+  @sh "d7_reset=\(.rate_limits.seven_day.resets_at // "")",
+  @sh "spend=\(.rate_limits.spend_limit.used_percentage // "")",
+  @sh "spend_used=\(.rate_limits.spend_limit.used_usd // "")",
+  @sh "spend_limit=\(.rate_limits.spend_limit.limit_usd // "")",
+  @sh "spend_period=\(.rate_limits.spend_limit.period // "")",
+  @sh "session=\(.session_id // "")",
+  @sh "cost=\(.cost.total_cost_usd // "")",
+  @sh "dur=\(.cost.total_duration_ms // "")",
+  @sh "added=\(.cost.total_lines_added // 0)",
+  @sh "removed=\(.cost.total_lines_removed // 0)",
+  @sh "cache_warm=\(.prompt_cache.warm // "")",
+  @sh "cache_hit=\(.prompt_cache.hit_ratio // "")",
+  @sh "cache_exp=\(.prompt_cache.expires_at // "")",
+  @sh "pr_num=\(.pr.number // "")",
+  @sh "pr_state=\(.pr.review_state // "")",
+  @sh "vim=\(.vim.mode // "")",
+  @sh "agent=\(.agent.name // "")"
+' 2>/dev/null)"
 
-# Git branch from workspace (skip optional lock to avoid blocking)
-branch=$(git -C "$cwd" --no-optional-locks symbolic-ref --short HEAD 2>/dev/null)
+now=$(date +%s)
+R=$'\e[0m'; DIM=$'\e[2m'; B=$'\e[1m'
+GRN=$'\e[32m'; YEL=$'\e[33m'; RED=$'\e[31m'; CYN=$'\e[36m'; MAG=$'\e[35m'; BLU=$'\e[34m'
+SEP=" ${DIM}·${R} "
 
-# Model display name (shortened)
-model=$(echo "$input" | jq -r '.model.display_name // empty')
+# colour for a percentage: calm, getting there, nearly out
+heat() { local p=${1%.*}; [ -z "$p" ] && p=0
+  if [ "$p" -ge 80 ]; then printf '%s' "$RED"; elif [ "$p" -ge 50 ]; then printf '%s' "$YEL"; else printf '%s' "$GRN"; fi; }
 
-# Context remaining percentage
-remaining=$(echo "$input" | jq -r '.context_window.remaining_percentage // empty')
+# a small bar, 8 cells wide
+bar() { local p=${1%.*} w=8 f i out=""; [ -z "$p" ] && p=0; [ "$p" -gt 100 ] && p=100
+  f=$(( (p * w + 50) / 100 ))
+  for ((i = 0; i < w; i++)); do if [ "$i" -lt "$f" ]; then out+="▰"; else out+="▱"; fi; done
+  printf '%s%s%s' "$(heat "$p")" "$out" "$R"; }
 
-# Live cost + burn rate.
-# This session's cost comes straight from Claude Code (.cost.total_cost_usd on stdin).
-# Today, burn rate, model mix and month come from ccusage via lib/statusline-cost.sh.
-# Without ccusage the fields are hidden and a one-time hint is shown (a marker file in ~/.claude/.cache remembers it).
-if ! command -v ccusage >/dev/null 2>&1; then
-  hint_marker="$HOME/.claude/.cache/ccusage-hint-shown"
-  if [ ! -e "$hint_marker" ]; then
-    mkdir -p "$HOME/.claude/.cache" 2>/dev/null && : > "$hint_marker"
-    cost_hint="(cost fields need ccusage: npm i -g ccusage)"
+# dollars with two decimals, also where the locale writes a comma
+usd() { LC_ALL=C awk -v d="$1" 'BEGIN { printf "$%.2f", d }'; }
+
+# seconds as 3d4h, 1h12m or 7m
+span() { local s=$1; [ "$s" -lt 0 ] && s=0
+  if [ "$s" -ge 86400 ]; then printf '%dd%dh' $((s / 86400)) $((s % 86400 / 3600))
+  elif [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+  else printf '%dm' $((s / 60)); fi; }
+
+# ---- line 1: who, where, what changed ----
+l1="${B}${MAG}${model}${R}"
+[ -n "$effort" ] && l1+=" ${DIM}${effort}${R}"
+[ "$fast" = "true" ] && l1+=" ${YEL}fast${R}"
+[ -n "$agent" ] && l1+="${SEP}${CYN}${agent}${R}"
+d=${dir:-$PWD}
+l1+="${SEP}${B}${d##*/}${R}"
+
+if br=$(git -C "$d" --no-optional-locks symbolic-ref --short -q HEAD 2>/dev/null || git -C "$d" --no-optional-locks rev-parse --short HEAD 2>/dev/null); then
+  [ -n "$(git -C "$d" --no-optional-locks status --porcelain 2>/dev/null | head -n1)" ] && br+="${YEL}*${R}${BLU}"
+  ab=$(git -C "$d" --no-optional-locks rev-list --left-right --count '@{upstream}...HEAD' 2>/dev/null)
+  if [ -n "$ab" ]; then
+    behind=${ab%%[[:space:]]*}; ahead=${ab##*[[:space:]]}
+    [ "$ahead" != "0" ] && br+=" ↑${ahead}"
+    [ "$behind" != "0" ] && br+=" ↓${behind}"
   fi
-fi
-cost_session=$(printf '%.2f' "$(echo "$input" | jq -r '.cost.total_cost_usd // 0')" 2>/dev/null)
-session_id=$(echo "$input" | jq -r '.session_id // empty')
-cost_fields=$(sh "$HOME/.claude/lib/statusline-cost.sh" "$session_id" 2>/dev/null)
-if [ -n "$cost_fields" ]; then
-  cost_today=$(echo "$cost_fields" | cut -d' ' -f2)
-  cost_hr=$(echo "$cost_fields" | cut -d' ' -f4)
-  cost_opus=$(echo "$cost_fields" | cut -d' ' -f6)
-  cost_vs7d=$(echo "$cost_fields" | cut -d' ' -f7)
-  cost_month=$(echo "$cost_fields" | cut -d' ' -f8)
-  cost_money="💰 \$$cost_session session / \$$cost_today today"
-  [ "$cost_hr" = "-" ] || cost_burn="🔥 \$$cost_hr/hr"
-  # Opus share of today's spend, standing nudge to delegate grunt-work to Haiku.
-  [ "$cost_opus" = "-" ] || cost_mix="🧠 ${cost_opus}%op"
-  # Today vs trailing 7-day average, burn-day detector.
-  [ "$cost_vs7d" = "-" ] || cost_trend="📊 ${cost_vs7d}%/7d"
-  # Month-to-date vs your budget. Only shown when CC_MONTH_BUDGET is set (dollars). Resets 1st of month.
-  if [ -n "${CC_MONTH_BUDGET:-}" ] && [ "$cost_month" != "-" ]; then cost_cap="📅 \$$cost_month/$CC_MONTH_BUDGET"; fi
+  l1+="${SEP}${BLU}${br}${R}"
 fi
 
-# Kubectl current context: opt-in with CC_STATUS_KUBE=1 (strips an aks- prefix for brevity)
-kube_ctx=""
+if [ -n "$pr_num" ]; then
+  case "$pr_state" in
+    approved) pc=$GRN ;; changes_requested) pc=$RED ;; draft) pc=$DIM ;; *) pc=$YEL ;;
+  esac
+  l1+="${SEP}${pc}PR #${pr_num}${pr_state:+ ${pr_state//_/ }}${R}"
+fi
+if [ "$added" != "0" ] || [ "$removed" != "0" ]; then l1+="${SEP}${GRN}+${added}${R} ${RED}-${removed}${R}"; fi
+[ -n "$vim" ] && l1+="${SEP}${B}${vim}${R}"
+
 if [ "${CC_STATUS_KUBE:-0}" = "1" ] && command -v kubectl >/dev/null 2>&1; then
-  kube_ctx=$(kubectl config current-context 2>/dev/null | sed 's/^aks-//')
+  kube=$(kubectl config current-context 2>/dev/null); [ -n "$kube" ] && l1+="${SEP}${MAG}k8s:${kube}${R}"
 fi
 
-# Mood: context-aware status based on how the session is going
-if [ -n "$remaining" ]; then
-  ctx_int=$(printf "%.0f" "$remaining")
-else
-  ctx_int=100
-fi
-hour=$(date +%H)
-if [ "$ctx_int" -le 10 ]; then
-  vibe="[dying]"
-elif [ "$ctx_int" -le 25 ]; then
-  vibe="[sweating]"
-elif [ "$hour" -ge 22 ] || [ "$hour" -lt 6 ]; then
-  vibe="[go to bed]"
-elif [ "$hour" -ge 17 ]; then
-  vibe="[evening]"
-else
-  vibe="[on it]"
+# ---- line 2: what's left ----
+l2=""
+add2() { [ -n "$l2" ] && l2+="$SEP"; l2+="$1"; }
+
+if [ -n "$ctx" ]; then
+  size=""; [ -n "$ctx_size" ] && size="${DIM}/$((ctx_size / 1000))k${R}"
+  add2 "ctx $(bar "$ctx") $(heat "$ctx")${ctx%.*}%${R}${size}"
 fi
 
-# Build the line with ANSI colors (terminal renders these dimmed)
-CYAN='\033[0;36m'
-BLUE='\033[1;34m'
-RED='\033[0;31m'
-YELLOW='\033[0;33m'
-GREEN='\033[0;32m'
-MAGENTA='\033[0;35m'
-DIM='\033[2m'
-RESET='\033[0m'
-
-line=""
-
-# Directory (cyan, like robbyrussell %c)
-line="${line}$(printf "${CYAN}%s${RESET}" "$dir")"
-
-# Git branch (blue/red, like robbyrussell git_prompt_info)
-if [ -n "$branch" ]; then
-  line="${line}  $(printf "${BLUE}git:(${RED}%s${BLUE})${RESET}" "$branch")"
+# What to show. Before the first answer there are no limits and no costs yet, so auto shows neither.
+show_limits=0; show_cost=0
+case "${CC_STATUS_USAGE:-auto}" in
+  limits) show_limits=1 ;;
+  cost) show_cost=1 ;;
+  both) show_limits=1; show_cost=1 ;;
+  off) ;;
+  *) if [ -n "$h5$d7$spend" ]; then show_limits=1
+     elif [ -n "$cost" ] && [ "$cost" != "0" ]; then show_cost=1; fi ;;
+esac
+if [ "$show_limits" = 1 ] && [ -n "$h5" ]; then
+  s="5h $(bar "$h5") $(heat "$h5")${h5%.*}%${R}"
+  [ -n "$h5_reset" ] && s+=" ${DIM}resets in $(span $((h5_reset - now)))${R}"
+  add2 "$s"
 fi
-
-# Model name (dimmed)
-if [ -n "$model" ]; then
-  line="${line}  $(printf "${DIM}%s${RESET}" "$model")"
+if [ "$show_limits" = 1 ] && [ -n "$d7" ]; then
+  s="week $(heat "$d7")${d7%.*}%${R}"
+  [ -n "$d7_reset" ] && s+=" ${DIM}$(span $((d7_reset - now)))${R}"
+  add2 "$s"
 fi
-
-# Kubectl context (magenta)
-if [ -n "$kube_ctx" ]; then
-  line="${line}  $(printf "${MAGENTA}k8s:%s${RESET}" "$kube_ctx")"
+if [ "$show_limits" = 1 ] && [ -n "$spend" ]; then
+  s="${spend_period:-spend} $(bar "$spend") $(heat "$spend")${spend%.*}%${R}"
+  [ -n "$spend_used" ] && [ -n "$spend_limit" ] && s+=" ${DIM}$(usd "$spend_used") of $(usd "$spend_limit")${R}"
+  add2 "$s"
 fi
-
-# Context remaining
-if [ -n "$remaining" ]; then
-  printf_remaining=$(printf "%.0f" "$remaining")
-  if [ "$printf_remaining" -le 20 ]; then
-    line="${line}  $(printf "${YELLOW}ctx:%s%%${RESET}" "$printf_remaining")"
-  else
-    line="${line}  $(printf "${DIM}ctx:%s%%${RESET}" "$printf_remaining")"
+if [ "$show_cost" = 1 ]; then
+  add2 "session $(usd "${cost:-0}")"
+  # Today, burn rate, model mix and month come from ccusage. Without it these fields are left out.
+  read -r _ today _ burn _ top week month <<<"$(sh "$HOME/.claude/lib/statusline-cost.sh" "$session" 2>/dev/null)"
+  if [ -n "$today" ] && [ "$today" != "-" ]; then
+    s="today $(usd "$today")"
+    case "$week" in -|"") ;; +*) s+=" ${RED}${week}%${R}${DIM} vs week${R}" ;; *) s+=" ${GRN}${week}%${R}${DIM} vs week${R}" ;; esac
+    add2 "$s"
   fi
-fi
-
-# Live cost / burn (ccusage), yellow money, red flame when burning hot
-if [ -n "$cost_money" ]; then
-  line="${line}  $(printf "${YELLOW}%s${RESET}" "$cost_money")"
-fi
-if [ -n "$cost_burn" ]; then
-  line="${line}  $(printf "${RED}%s${RESET}" "$cost_burn")"
-fi
-
-# Opus share of today, red when Opus-heavy (delegate more), dim otherwise
-if [ -n "$cost_mix" ]; then
-  if [ "$cost_opus" -ge 75 ] 2>/dev/null; then
-    line="${line}  $(printf "${RED}%s${RESET}" "$cost_mix")"
-  else
-    line="${line}  $(printf "${DIM}%s${RESET}" "$cost_mix")"
-  fi
-fi
-
-# Today vs 7-day avg, red when above average, green when below
-if [ -n "$cost_trend" ]; then
-  case "$cost_vs7d" in
-    +*) line="${line}  $(printf "${RED}%s${RESET}" "$cost_trend")" ;;
-    *)  line="${line}  $(printf "${GREEN}%s${RESET}" "$cost_trend")" ;;
+  [ -n "$burn" ] && [ "$burn" != "-" ] && add2 "$(usd "$burn")/h"
+  [ -n "$top" ] && [ "$top" != "-" ] && add2 "$(heat "$top")${top}%${R} ${DIM}on top models${R}"
+  case "${CC_MONTH_BUDGET:-}" in ''|0|*[!0-9]*) ;; *)
+    if [ -n "$month" ] && [ "$month" != "-" ]; then
+      p=$(awk -v m="$month" -v b="$CC_MONTH_BUDGET" 'BEGIN { printf "%d", m * 100 / b }')
+      add2 "month $(heat "$p")$(usd "$month")${R}${DIM} of \$${CC_MONTH_BUDGET}${R}"
+    fi ;;
   esac
 fi
-
-# Month-to-date vs budget: red past 80%, yellow past 60%, else dim
-if [ -n "$cost_cap" ]; then
-  month_int=$(printf "%.0f" "$cost_month" 2>/dev/null || echo 0)
-  if [ "$month_int" -ge "$((${CC_MONTH_BUDGET:-3000} * 80 / 100))" ] 2>/dev/null; then
-    line="${line}  $(printf "${RED}%s${RESET}" "$cost_cap")"
-  elif [ "$month_int" -ge "$((${CC_MONTH_BUDGET:-3000} * 60 / 100))" ] 2>/dev/null; then
-    line="${line}  $(printf "${YELLOW}%s${RESET}" "$cost_cap")"
+if [ -n "$cache_warm" ]; then
+  if [ "$cache_warm" = "true" ]; then
+    s="${CYN}cache warm${R}"
+    [ -n "$cache_hit" ] && s+=" $(awk -v h="$cache_hit" 'BEGIN { printf "%.0f%%", h * 100 }')"
+    [ -n "$cache_exp" ] && s+=" ${DIM}$(span $((cache_exp - now)))${R}"
   else
-    line="${line}  $(printf "${DIM}%s${RESET}" "$cost_cap")"
+    s="${DIM}cache cold${R}"
   fi
+  add2 "$s"
 fi
+[ -n "$dur" ] && add2 "${DIM}$(span $((dur / 1000)))${R}"
 
-# One-time ccusage hint
-if [ -n "${cost_hint:-}" ]; then
-  line="${line}  $(printf "${DIM}%s${RESET}" "$cost_hint")"
-fi
-
-# Mood (dimmed, end of line)
-line="${line}  $(printf "${DIM}%s${RESET}" "$vibe")"
-
-printf "%b\n" "$line"
+printf '%s\n' "$l1"
+[ -n "$l2" ] && printf '%s' "$l2"
+exit 0

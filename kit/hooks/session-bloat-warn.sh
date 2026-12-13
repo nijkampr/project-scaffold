@@ -8,11 +8,11 @@
 # to see an estimated dollar figure in the idle warning. Unset = tokens only.
 
 # Thresholds (tokens of live context). Override via env if you want.
-# Four-tier ladder: gentle -> firmer -> loud -> monster.
+# Four-tier ladder: gentle -> firmer -> loud -> very large.
 WARN_AT="${CC_BLOAT_WARN_AT:-150000}"   # gentle nudge
 TIER2_AT="${CC_BLOAT_TIER2_AT:-200000}" # firmer
 TIER3_AT="${CC_BLOAT_TIER3_AT:-250000}" # loud
-NAG_AT="${CC_BLOAT_NAG_AT:-300000}"     # monster / clear now
+NAG_AT="${CC_BLOAT_NAG_AT:-300000}"     # very large / clear now
 
 # Hooks must never break a session: no jq means no warning, silently.
 command -v jq >/dev/null 2>&1 || exit 0
@@ -57,7 +57,7 @@ if [ -n "$last" ] && [ "$ctx" -ge 100000 ]; then
         usd=$(awk -v c="$ctx" -v p="$CC_PRICE_PER_MTOK" 'BEGIN{printf "%.2f", c*p/1e6}' 2>/dev/null)
         [ -n "$usd" ] && cost=" (about \$${usd})"
       fi
-      msg="🧊 Idle ${idle}m: the cache expired. This turn re-sends ~${k}k tokens at full price${cost}. Dusting off an old session? /compact first, so later turns carry far less. New task: /clear."
+      msg="Idle ${idle}m: the cache expired. This turn re-sends ~${k}k tokens at full price${cost}. Dusting off an old session? /compact first, so later turns carry far less. New task: /clear."
       printf '{"systemMessage":%s}\n' "$(printf '%s' "$msg" | jq -Rs .)"
       exit 0
     fi
@@ -67,13 +67,13 @@ fi
 
 k=$((ctx / 1000))
 if [ "$ctx" -ge "$NAG_AT" ]; then
-  msg="🔥 Context ~${k}k tokens. This is a monster session, you're re-sending ~${k}k tokens EVERY turn. If you're not mid-task on THIS exact thing, /clear now. (One task = one session.)"
+  msg="Context ~${k}k tokens, re-sent on every turn. That is very large. If you are not in the middle of this exact task, /clear now: one task, one session."
 elif [ "$ctx" -ge "$TIER3_AT" ]; then
-  msg="🚨 Context ~${k}k tokens. Getting heavy, that's ~${k}k tokens re-sent per turn. Unless you're deep in THIS task, /clear before continuing."
+  msg="Context ~${k}k tokens, re-sent on every turn. That is getting large. Unless you are deep in this task, /clear before you go on."
 elif [ "$ctx" -ge "$TIER2_AT" ]; then
-  msg="⚠️ Context ~${k}k tokens and climbing. Every turn re-sends all of it. If the current thread is wrapping up or shifting topic, /clear now, don't drag it."
+  msg="Context ~${k}k tokens and climbing. Every turn re-sends all of it. If the current thread is wrapping up or shifting topic, /clear now, don't drag it."
 else
-  msg="💸 Context ~${k}k tokens, every turn now re-sends all of it. New/unrelated task? /clear first."
+  msg="Context ~${k}k tokens, every turn now re-sends all of it. New/unrelated task? /clear first."
 fi
 
 printf '{"systemMessage":%s}\n' "$(printf '%s' "$msg" | jq -Rs .)"

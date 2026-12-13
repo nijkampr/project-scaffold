@@ -25,7 +25,7 @@ fi
 
 # Spawning a subagent resets the streak, but an Opus spawn is cost-shifting.
 # Model-less spawns fall back to CLAUDE_CODE_SUBAGENT_MODEL (settings.json env) when set,
-# else inherit the main Opus. A fork ALWAYS runs on the parent Opus with the full context
+# else inherit the main Opus. A fork always runs on the parent Opus with the full context
 # (ignores model), so it is the most expensive subagent there is: always warn.
 if [ "$TOOL" = "Agent" ] || [ "$TOOL" = "Task" ]; then
   echo 0 >"$STATE"

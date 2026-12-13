@@ -1,12 +1,50 @@
 #!/usr/bin/env bash
-# Usage: .claude/gate.sh <pr>   (run from the repo)
-# Final gate before the one review: head SHA, merge state, every check that is not green.
-# Optional SonarCloud: export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>.
+# Usage: .claude/gate.sh <pr-number> [expected-head-sha]   (run from the repo)
+# One look at a PR: is CI green on its head? Use it before the review and again before the merge. Pass the SHA the
+# reviewer saw, and it fails when the PR has moved since.
+#
+# CI_CHECK: the name of the check that decides, for example  export CI_CHECK=all-checks
+#   Set it when the repo has one required summary check. Then only that check counts, and it has to be SUCCESS.
+#   Without it every check counts: SKIPPED and NEUTRAL are fine, but at least one has to be SUCCESS. A workflow that
+#   has not registered its checks yet is invisible then, so a summary check is the safer choice.
+#
+# It looks at CI only. The merge state (DIRTY, BEHIND, BLOCKED) is printed, not judged, and a PR can add a job with the
+# name in CI_CHECK itself, so review workflow changes.
+#
+# Prints one line of JSON. Exit codes: 0 green, 1 red, closed or other head, 2 usage, tool or gh error, 3 pending.
+# Optional SonarCloud status on a second line, for information: export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>.
 set -u
-pr=${1:-}
-[ -n "$pr" ] || { echo "usage: .claude/gate.sh <pr-number>" >&2; exit 2; }
+pr=${1:-}; expect=${2:-}
+[ -n "$pr" ] || { echo "usage: .claude/gate.sh <pr-number> [expected-head-sha]" >&2; exit 2; }
+# An empty second argument is usually an unset variable: refuse it, or the head check would be skipped silently.
+if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
 for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not installed (macOS: brew install $t, Debian/Ubuntu: apt-get install $t)" >&2; exit 2; }; done
-gh pr view "$pr" --json headRefOid,mergeStateStatus,statusCheckRollup --jq '{head:.headRefOid[:8], merge:.mergeStateStatus, not_green:[.statusCheckRollup[] | select((.conclusion // .state) as $c | ($c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL")) | {name:(.name // .context), state:(.conclusion // .state)}]}'
+
+# gh can print hints on stderr, so stderr is dropped and the output is checked instead.
+j=$(gh pr view "$pr" --json state,headRefOid,mergeStateStatus,statusCheckRollup 2>/dev/null) || j=""
+out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
+  # A check run has status and conclusion, an old style commit status has only state.
+  def result:
+    if has("state") and (has("status") | not)
+    then (.state // "" | if . == "" then "UNKNOWN" elif . == "EXPECTED" then "PENDING" else . end)
+    elif .status != "COMPLETED" then "PENDING"
+    else (.conclusion // "" | if . == "" then "UNKNOWN" else . end) end;
+  def fine: . == "SUCCESS" or ($check == "" and (. == "SKIPPED" or . == "NEUTRAL"));
+  if (.headRefOid | type) != "string" or (.state | type) != "string" then error("not a PR") else . end
+  | [(.statusCheckRollup // [])[] | {name: (.name // .context // "?"), state: result}] as $all
+  | [$all[] | select($check == "" or .name == $check)] as $deciding
+  | (if .state != "OPEN" then .state
+     elif (.headRefOid | startswith($expect) | not) then "HEAD_MOVED"
+     elif any($deciding[]; .state != "PENDING" and (.state | fine | not)) then "RED"
+     elif any($deciding[]; .state == "PENDING") then "PENDING"
+     elif any($deciding[]; .state == "SUCCESS") then "GREEN"
+     else "NO_CHECKS" end) as $verdict
+  | {verdict: $verdict, head: .headRefOid, merge: .mergeStateStatus,
+     not_green: [$all[] | select(.state | . != "SUCCESS" and . != "SKIPPED" and . != "NEUTRAL")]}
+' <<<"$j" 2>/dev/null) || { echo "error: gh could not read PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
+echo "$out"
 if [ -n "${SONAR_PROJECT:-}" ] && [ -n "${SONAR_TOKEN:-}" ]; then
-  echo "sonar: $(curl -s -u "${SONAR_TOKEN}:" "https://sonarcloud.io/api/qualitygates/project_status?projectKey=$SONAR_PROJECT&pullRequest=$pr" | jq -r .projectStatus.status)"
+  # The token goes in through stdin, so it does not show up in the process list.
+  echo "sonar: $(printf 'user = "%s:"\n' "$SONAR_TOKEN" | curl -s --max-time 20 -K - "https://sonarcloud.io/api/qualitygates/project_status?projectKey=$SONAR_PROJECT&pullRequest=$pr" | jq -r '.projectStatus.status // "unknown"' 2>/dev/null)"
 fi
+case "$(jq -r .verdict <<<"$out")" in GREEN) exit 0 ;; PENDING|NO_CHECKS) exit 3 ;; *) exit 1 ;; esac

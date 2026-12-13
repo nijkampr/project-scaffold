@@ -2,16 +2,17 @@
 
 `<base>` = the branch PRs target (for example `main`). Worktrees go in a folder outside the repo, e.g. `../wt-<ticket>`.
 
-Repo: <absolute path> (main checkout stays on <base>; touch it only for `git worktree add`).
+Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only for `git worktree add`).
 
 ## Setup
 - `git -C <repo> fetch -q origin && git -C <repo> worktree add ../wt-<ticket> -b <prefix>/<ticket>-<slug> origin/<base>`
-- Read the ticket first: its acceptance criteria are the bar. Check git log and the code, it may be partly done.
+- Read `CLAUDE.md` and the ticket first: the ticket's acceptance criteria are the bar. Check git log and the code, it may be partly done.
+- The coordinator posts the updates on the ticket. Builders report to the coordinator.
 
 ## Build
 - Tests first. Negative paths and boundaries. No test that cannot fail.
 - Same PR: CHANGELOG, affected docs.
-- Stage explicit files only. Commit `<type>: <what and why>`, no attribution trailer.
+- Stage explicit files only. Commit `<type>: <what and why>`, no attribution trailer (change this if your team wants one).
 
 ## Before push
 - <lint command> on changed files, <test command> green.
@@ -20,6 +21,6 @@ Repo: <absolute path> (main checkout stays on <base>; touch it only for `git wor
 - `gh pr create --base <base>`, body in the order the `implementer` agent defines (problem, what changed, how it was tested, notes for the reviewer), using the repo's PR template if it has one.
 
 ## Stop line
-- Stop at "pushed, PR open". Report: PR number, head SHA, test result, anything unfinished.
-- Never poll CI, never merge, never `--admin`. Stop only processes you started, by PID.
+- Stop at "pushed, PR open, local checks green". Report: PR number, head SHA, test result, anything unfinished.
+- The coordinator waits for CI and merges, so don't poll, merge or use `--admin`. Stop the processes you started, and only those, by PID.
 - Return conclusions and file:line pointers, not file dumps.

@@ -4,11 +4,11 @@ A ready-made setup for building software with [Claude Code](https://docs.claude.
 
 - **Helper agents** that your main Claude session hands work to: one for cheap reading, one for judgment calls, one that builds, one that reviews.
 - **Two warnings** that keep sessions from getting slow and expensive without you noticing.
-- **A status line** under the prompt that shows what you are spending.
+- **A status line** under the prompt that shows how full the context is and how much of your plan you have used.
 - **Review personas**: written reviewer roles (QA, security, on-call, ...) you can ask Claude to review as.
 - **Per-project files**: a short `CLAUDE.md` (the instructions Claude reads in that repo) and a progress log, plus an optional kit for bigger multi-PR builds.
 
-You install it once per machine, then add it to any repository, new or existing. Nothing is ever overwritten.
+You install it once per machine, then add it to any repository, new or existing. Your own files are never overwritten.
 
 ## Contents
 
@@ -32,12 +32,11 @@ You need:
 | Claude Code | The thing this kit configures | `claude --version` |
 | git | Projects, worktrees | `git --version` |
 | jq | The warnings and status line read JSON | `jq --version` |
-| bc | Cost arithmetic in the status line | `echo 1+1 \| bc` |
 | bash | All scripts (macOS ships bash 3.2, that is fine) | `bash --version` |
 | gh (GitHub CLI), logged in | Only for the run kit (`ci-green.sh`, `gate.sh`) | `gh auth status` |
-| ccusage | Optional: cost figures in the status line | `ccusage --version` (`npm i -g ccusage`) |
+| ccusage | Optional, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`) |
 
-Install what is missing: macOS `brew install jq bc gh`, Debian/Ubuntu `sudo apt-get install jq bc git` (gh: https://cli.github.com). The scripts check this themselves and tell you what is missing before they change anything.
+Install what is missing: macOS `brew install jq gh`, Debian/Ubuntu `sudo apt-get install jq git` (gh: https://cli.github.com). The scripts check this themselves and tell you what is missing before they change anything.
 
 Works on macOS and Linux. On Windows, use WSL.
 
@@ -56,7 +55,7 @@ What it does:
 - **Skips any file you already have.** If you already have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. Compare them with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md` and copy by hand if you want the kit version.
 - **Settings:** if you have no `~/.claude/settings.json` yet, it installs the kit's. Read it once: it sets your default model to Opus at medium effort, turns on the two warnings and the status line, and sets when long sessions get summarised (see [cost and context](#keeping-cost-and-context-under-control)). If you already have a settings file, it is left alone and the kit's is saved next to it as `settings.scaffold.json`, with a prompt to paste into Claude so it merges the two and tells you what differs. **Until you merge, the warnings and status line are not active.**
 
-Then **start a new Claude Code session** (agents and hooks load at start).
+Then **start a new Claude Code session**, so the hooks and settings load too.
 
 **Check it worked:** in Claude Code, type `/agents`. You should see `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. The status line under the prompt shows the model and context size.
 
@@ -92,12 +91,12 @@ Pick the one to three personas the change actually touches. One review at the en
 
 **For a big build (run kit)**, a worked example:
 
-1. Copy `.claude/handoff.md` to `.claude/handoff-search.md` and fill it in: goal, what "done" means, a cost cap, the list of tickets.
+1. Copy `.claude/handoff.md` to `.claude/handoff-search.md` and `.claude/PROGRESS.md` to `.claude/PROGRESS-search.md`. Fill in the handoff: goal, what "done" means, a cost cap, the list of tickets. Its `Ledger:` line has to name the progress log you just copied.
 2. Fill in `.claude/builder-rules.md` once: test and lint commands, branch name pattern, the base branch.
 3. Start Claude Code and say: `Read .claude/handoff-search.md and execute it.`
 4. The coordinator gives each ticket to an `implementer`. Each one works in its own *worktree* (a second checkout of the repo, so they do not collide), writes tests first, pushes and opens a PR, then stops.
-5. The coordinator runs `.claude/ci-green.sh <pr>` in the background to wait for CI, then `.claude/gate.sh <pr>` to see what is not green, then one `reviewer`.
-6. You (or the coordinator, if you allow it) merge. Everything is tracked in the progress log, so the run survives a summary or a restart days later.
+5. The coordinator runs `.claude/ci-green.sh <pr>` in the background to wait for CI, then `.claude/gate.sh <pr>` to see what is not green, then one `reviewer`. If the reviewer finds something that blocks, the builder fixes it and a new reviewer looks again.
+6. You (or the coordinator, if you allow it) merge. Right before the merge, `.claude/gate.sh <pr> <sha the reviewer saw>` checks that nothing changed since the review. Everything is tracked in the progress log, so the run survives a summary or a restart days later.
 
 ## What gets installed
 
@@ -107,25 +106,46 @@ Pick the one to three personas the change actually touches. One review at the en
 |---|---|---|
 | `scout` | Haiku | Reads many files, searches, pulls logs, looks things up. Returns conclusions with `file:line` pointers, never the raw text. |
 | `analyst` | Sonnet, low effort | Reading that needs judgment: triage, comparing two configs, drafting a mechanical change. |
-| `implementer` | Sonnet | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Never merges. |
+| `implementer` | Sonnet | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Doesn't merge and doesn't post on the ticket. |
 | `reviewer` | Sonnet | Reviews a finished change as one or more personas. Read-only. Always started fresh, so it has no bias from the build. |
 | `expert-reviewer` | Opus | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. Stops if it finds itself on a different model than its file asks for. If you have access to a stronger model, change its `model:` line. |
 | `finding-verifier` | Sonnet | When someone (or something) produced a list of suspected bugs, it tries to disprove each one independently before you act on it. |
 
-Each agent file lists the tools it may use. To give an agent access to an MCP server (an external tool connection such as GitHub, Jira or your observability stack), add the tool names to its `tools:` line, for example `mcp__github__get_file_contents`. Type `/mcp` in Claude Code to see the names. Listing tools explicitly keeps each agent start lighter than giving it everything.
+**Tools are limited on purpose.** Each agent file lists the tools it may use. Without that list an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, but not a complete one: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock.
+
+**Connect your own tools.** To let an agent use an MCP server (an external tool connection such as an issue tracker, a wiki or your logs), add it to the `tools:` line in your copy in `~/.claude/agents/`. `/mcp` in Claude Code shows the names.
+
+```yaml
+tools: Read, Grep, Glob, Bash, ToolSearch, mcp__<server>__*
+disallowedTools: mcp__<server>__<tool that writes>
+```
+
+`mcp__<server>__*` gives the whole server. For `scout`, `analyst` and the reviewers, list the tools that write under `disallowedTools`, or name only the reading tools under `tools`. Keep `ToolSearch` in the list: Claude Code can load MCP tools on demand through it.
+
+**CI scripts.** `gate.sh` looks once and `ci-green.sh` waits. Both exit 0 only when CI is green: 1 means red, closed or a moved head, 2 an error, 3 not finished. If your repo has one summary check that decides, set `CI_CHECK` to its name. Test the scripts with `bash tests/run-tests.sh`.
+
+Keep names of your company, projects and servers in your own copy, not in this repo.
 
 **Warnings** (`~/.claude/hooks/`, small scripts Claude Code runs at set moments):
 
 - `session-bloat-warn.sh`: when the conversation gets large, and when you return to a session after an hour or more (see below).
 - `delegation-nudge.sh`: after a streak of heavy reading in the main session, one reminder to hand the rest to `scout` or `analyst`.
 
-**Status line** (`~/.claude/statusline-command.sh`): model, context size and, with ccusage installed, spend per hour and today. Set `CC_MONTH_BUDGET=300` (dollars) in your shell to also show the month against a budget. `CC_STATUS_KUBE=1` adds your kubectl context.
+**Status line** (`~/.claude/statusline-command.sh`): model, folder, branch, PR, context size, prompt cache and your usage. What "usage" means depends on how you pay, so it follows what Claude Code reports:
+
+| You use | You see |
+|---|---|
+| Pro or Max | How much of the 5-hour and weekly limit is used, and when they reset |
+| A company gateway with a spend limit | How much of that limit is used |
+| API key, or Enterprise with pay per use | Dollars for this session. With ccusage also today, per hour and the month |
+
+Dollar amounts are estimates at list price, not your bill. On Pro and Max you don't pay them, so they stay hidden. Set `CC_STATUS_USAGE` to `limits`, `cost`, `both` or `off` to choose yourself, `CC_MONTH_BUDGET=300` to see the month against a budget in dollars, and `CC_STATUS_KUBE=1` to add your kubectl context.
 
 **Settings** (`kit/settings.example.json`): Opus at medium effort, the hooks, the status line, and the summarising settings below. `CLAUDE_CODE_SUBAGENT_MODEL=haiku` only applies to agents that do not name a model; all agents in this kit name one.
 
 ## Keeping cost and context under control
 
-Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, so:
+Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, or of your limit if you are on Pro or Max, so:
 
 - **Keep the main session lean.** Big reading goes to a helper agent that returns a summary.
 - **Keep `CLAUDE.md` short.** Every word is re-read on every message, by every agent. Long reference material goes to `docs/` with a one-line pointer.
@@ -148,7 +168,8 @@ This removes only the files the kit installed that you have not changed. Files y
 |---|---|
 | `/agents` does not show the kit agents | Start a new session. Check `ls ~/.claude/agents`. A file with the same name that you had before was kept (see install). |
 | No warnings, no status line | You had a `settings.json` and have not merged `settings.scaffold.json` yet. |
-| Status line shows no cost | Install ccusage (`npm i -g ccusage`). |
+| Status line shows no usage | It appears after Claude's first answer. Limits are only there on Pro, Max or a gateway with a spend limit. |
+| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today and the month. |
 | `expert-reviewer` aborts with "running on another model" | Your account does not have the model in its `model:` line. Change it to one you have. |
 | `new-project.sh` says "missing required tools" | Install the listed tools; nothing was changed. |
 | Claude follows a placeholder like `<test>` literally | Fill in or delete the blanks in `CLAUDE.md`. |
@@ -181,6 +202,7 @@ Based on Anthropic's [harness guidance](https://claude.dev/blog/unhobbling-agent
 - **Hand off by amount of reading, not by rule.** Forcing every lookup through a helper costs more than doing small ones yourself.
 - **Rules that matter go in code** (a test, a check, a script) instead of more capital letters in a prompt.
 - **Budgets sized for the work**, with a point to pause and a point to stop.
+- **Limits that protect stay, rules about method go.** An agent that cannot send mail is a boundary. A list of steps it has to follow is usually not needed.
 - **No shouting** (MUST, CRITICAL, NEVER EVER). If results are shallow, raise effort.
 - **Say the goal, the reason and what done looks like.** Spell out steps only where the order matters (git, releases).
 
@@ -196,4 +218,5 @@ kit/hooks/             the two warnings
 kit/lib/               status line
 kit/personas/          reviewers (engineering, product) and planners (planning)
 kit/settings.example.json
+tests/run-tests.sh     (also run by .github/workflows/test.yml) checks the CI scripts against fake GitHub results
 ```
