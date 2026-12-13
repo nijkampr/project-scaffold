@@ -11,7 +11,7 @@ Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only
 
 ## Build
 - Tests first. Negative paths and boundaries. No test that cannot fail.
-- Same PR: CHANGELOG, affected docs.
+- Same PR: affected docs, and the CHANGELOG under `## [Unreleased]` if the repo keeps one.
 - Stage explicit files only. Commit `<type>: <what and why>`, no attribution trailer (change this if your team wants one).
 
 ## Before push

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Usage: bash tests/check-docs.sh
+# Checks the documentation. Prints one line per problem as file:line: problem and exits 1, or exits 0.
+# Looks at README.md, docs/*.md, kit/personas, kit/agents, template and template-run (*.md).
+#   - no em dash or en dash
+#   - none of the banned words (whole words, any case)
+#   - every relative link and image in README.md and docs/*.md exists, and its #anchor matches a heading
+#   - every .svg under docs/assets is well-formed XML (needs ruby, skipped with a notice without it)
+#   - every path in backticks that starts with kit/, template/, template-run/, tests/ or docs/ exists
+#     (docs/personas is exempt: new-project.sh creates it in your repo, it is not in this one)
+#   - numbers of agents and personas stated in README.md and docs/*.md match the repo
+#     (digits, or the words four to twenty; "one to three personas" is a subset, not a count)
+# Code blocks are skipped for links, paths and counts. No network. Works with bash 3.2 and GNU tools.
+set -u
+export LC_ALL=C
+cd "$(dirname "$0")/.." || exit 2
+out="$(mktemp "${TMPDIR:-/tmp}/check-docs.XXXXXX")"; trap 'rm -f "$out"' EXIT
+say() { printf '%s:%s: %s\n' "$1" "$2" "$3" >> "$out"; }
+
+all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; find kit/personas kit/agents template template-run -name '*.md' 2>/dev/null; } | sort; }
+user_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; } | sort; }
+# The file with every line inside a code fence blanked, so line numbers stay the same.
+strip() { awk '/^ *(```|~~~)/ { f = !f; print ""; next } f { print ""; next } { print }' "$1"; }
+# Same, and inline code removed.
+prose() { strip "$1" | sed 's/`[^`]*`//g'; }
+# GitHub heading anchors of a file, one per line.
+anchors() { strip "$1" | awk '/^#+[ \t]/ { t = $0; sub(/^#+[ \t]+/, "", t); sub(/[ \t]+$/, "", t); t = tolower(t); gsub(/[^a-z0-9 _-]/, "", t); gsub(/ /, "-", t); n = seen[t]++; print (n ? t "-" n : t) }'; }
+
+dash1="$(printf '\342\200\224')"; dash2="$(printf '\342\200\223')"; curly="$(printf '\342\200\231')"
+words="delve|seamless|robust|leverage|utilize|pivotal|crucial|game-changer|cutting-edge|smoking gun|it('|$curly)s worth noting|at the end of the day"
+
+for f in $(all_md); do
+  grep -nF -e "$dash1" -e "$dash2" "$f" | while IFS=: read -r n _; do say "$f" "$n" "em or en dash"; done
+  grep -noiwE "$words" "$f" | while IFS=: read -r n w; do say "$f" "$n" "banned word: $w"; done
+done
+
+for f in $(user_md); do
+  d="$(dirname "$f")"
+  # --- links and images
+  prose "$f" | grep -noE '\]\([^) ]+[^)]*\)|(src|href)="[^"]+"' | while IFS=: read -r n m; do
+    case "$m" in
+      \]\(*) t="${m#\](}"; t="${t%)}"; t="${t%% *}" ;;
+      *) t="${m#*=\"}"; t="${t%\"}" ;;
+    esac
+    case "$t" in http://*|https://*|mailto:*) continue ;; esac
+    path="${t%%#*}"; frag=""; case "$t" in *#*) frag="${t#*#}" ;; esac
+    if [ -z "$path" ]; then tgt="$f"; else tgt="$d/$path"; fi
+    if [ ! -e "$tgt" ]; then say "$f" "$n" "broken link: $t"; continue; fi
+    case "$tgt" in *.md) [ -z "$frag" ] || anchors "$tgt" | grep -qxF -- "$frag" || say "$f" "$n" "no heading for anchor: $t" ;; esac
+  done
+  # --- paths in backticks
+  prose_raw="$(strip "$f")"
+  printf '%s\n' "$prose_raw" | grep -noE '`[^`]+`' | while IFS=: read -r n m; do
+    p="${m#?}"; p="${p%?}"
+    case "$p" in kit/*|template/*|template-run/*|tests/*|docs/*) ;; *) continue ;; esac
+    case "$p" in *" "*|*"*"*|*"<"*|*"{"*|*"..."*|docs/personas|docs/personas/*) continue ;; esac
+    [ -e "$p" ] || say "$f" "$n" "path does not exist: $p"
+  done
+done
+
+# --- svg files
+if ls docs/assets/*.svg >/dev/null 2>&1; then
+  if ruby -rrexml/document -e '' >/dev/null 2>&1; then
+    for s in docs/assets/*.svg; do
+      ruby -rrexml/document -e 'd = REXML::Document.new(File.read(ARGV[0])); abort "no svg root" unless d.root && d.root.name == "svg"' "$s" >/dev/null 2>&1 || say "$s" 1 "not well-formed svg"
+    done
+  else
+    echo "notice: ruby with rexml not found, svg files not checked" >&2
+  fi
+fi
+
+# --- counts
+agents=$(ls kit/agents/*.md 2>/dev/null | wc -l | tr -d ' ')
+pfiles=$(find kit/personas -type f | wc -l | tr -d ' ')
+pers=$(find kit/personas -type f -name '*.md' ! -name README.md | wc -l | tr -d ' ')
+num='([0-9]+|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)'
+val() { case "$1" in
+  four) echo 4 ;; five) echo 5 ;; six) echo 6 ;; seven) echo 7 ;; eight) echo 8 ;; nine) echo 9 ;; ten) echo 10 ;;
+  eleven) echo 11 ;; twelve) echo 12 ;; thirteen) echo 13 ;; fourteen) echo 14 ;; fifteen) echo 15 ;; sixteen) echo 16 ;;
+  seventeen) echo 17 ;; eighteen) echo 18 ;; nineteen) echo 19 ;; twenty) echo 20 ;; *) echo "$1" ;; esac; }
+count() { # <file> <regex> <what> <expected>
+  prose "$1" | grep -noiwE "$2" | while IFS=: read -r n m; do
+    w="${m%% *}"; w="$(printf '%s' "$w" | tr 'A-Z' 'a-z')"; v="$(val "$w")"
+    [ "$v" = "$4" ] || say "$1" "$n" "says $v $3, the repo has $4"
+  done
+}
+for f in $(user_md); do
+  count "$f" "$num (helper |kit |built-in )?agents" "agents" "$agents"
+  count "$f" "$num (review |planner )?personas" "personas" "$pers"
+  count "$f" "$num persona files" "persona files" "$pers"
+  # "N files" within a few words of "persona" counts every file under kit/personas, README included
+  prose "$f" | grep -noiE "persona[^.]{0,30}$num files|$num files[^.]{0,30}persona" | while IFS=: read -r n m; do
+    for x in $(printf '%s\n' "$m" | grep -oiE "$num files" | cut -d' ' -f1); do
+      v="$(val "$(printf '%s' "$x" | tr 'A-Z' 'a-z')")"; [ "$v" = "$pfiles" ] || say "$f" "$n" "says $v files next to personas, the repo has $pfiles"
+    done
+  done
+done
+
+if [ -s "$out" ]; then cat "$out"; exit 1; fi
+echo "docs ok: $(all_md | wc -l | tr -d ' ') markdown files checked"

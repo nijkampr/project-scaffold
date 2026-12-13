@@ -27,7 +27,7 @@
 ## Where things are
 
 - <Module or area>: <path>. <One line on when to read it.>
-- Architecture and decisions: `docs/`, `adr/` if present.
+- Architecture and decisions: `docs/`, `adr/` if present. An ADR (architecture decision record) binds: Claude asks before deviating from one.
 
 ## Definition of done
 

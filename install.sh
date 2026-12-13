@@ -108,8 +108,9 @@ fi
 echo "Subagents went to ~/.claude/agents, hooks to ~/.claude/hooks, statusline to ~/.claude/statusline-command.sh and ~/.claude/lib."
 if [ "$fresh" = 1 ]; then
   echo
-  echo "WARNING: a new ~/.claude/settings.json was written from the kit. It sets model opus, effort medium and"
-  echo "CLAUDE_CODE_SUBAGENT_MODEL=haiku (subagents fall back to Haiku), plus compaction and tool-search env vars."
+  echo "WARNING: a new ~/.claude/settings.json was written from the kit. It sets model opus, effort medium,"
+  echo "CLAUDE_CODE_SUBAGENT_MODEL=haiku (subagents fall back to Haiku), compaction and tool-search env vars,"
+  echo "and empty commit and PR attribution lines."
   echo "Review it and change what does not fit you: open ~/.claude/settings.json."
 fi
 echo

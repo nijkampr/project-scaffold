@@ -1,6 +1,8 @@
 # Handoff: <topic>
 
-<!-- Copy this file to .claude/handoff-<topic>.md and the ledger (PROGRESS.md) to .claude/PROGRESS-<topic>.md, or keep the plain names for a single run. Delete this comment after filling in. -->
+<!-- Claude writes this file; you do not fill it in by hand. Ask for it in the main session:
+     Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear, then stop.
+     Claude saves the result as .claude/handoff-<topic>.md and creates the progress log named on the Ledger line from .claude/PROGRESS.md. Delete this comment in the result. -->
 
 Coordinator = your main Claude Code session. Worktree = a second checkout of the repo made with `git worktree add`, so builders do not collide.
 
@@ -11,6 +13,14 @@ Ledger: `.claude/PROGRESS-<topic>.md`. Read it first, it is the source of truth.
 ## Goal
 
 <What should be true when this run ends, and why it matters.>
+
+## Rules of engagement
+
+Every agent in this run reads these first. An ADR (architecture decision record) is binding: if the work needs to break one, stop and ask the owner.
+
+- `CLAUDE.md`: <what it decides for this run, in one line>
+- `<docs/adr/...>`: <what this ADR decides>
+- `<docs/...>`: <what this doc decides>
 
 ## Done when
 

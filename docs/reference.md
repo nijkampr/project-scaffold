@@ -1,0 +1,177 @@
+# Reference
+
+What gets installed and how each piece behaves. Back to the [README](../README.md).
+
+## What gets installed
+
+| What | Where | Details |
+|---|---|---|
+| Six helper agents | `~/.claude/agents/` | [below](#the-six-agents) |
+| Two warning hooks | `~/.claude/hooks/` | [below](#the-two-hooks) |
+| Status line | `~/.claude/statusline-command.sh` and `~/.claude/lib/statusline-cost.sh` | [below](#the-status-line) |
+| Settings | `~/.claude/settings.json` or `settings.scaffold.json` | [below](#settings-line-by-line) |
+
+Per project, `new-project.sh` adds the files described in [install](install.md#add-the-kit-to-a-repository).
+
+## The six agents
+
+Claude picks an agent by its description, or you name it ("use scout to ..."). Opus, Sonnet and Haiku are Claude's model sizes: Opus is the most capable and the most expensive, Haiku the cheapest. The source is in [kit/agents/](../kit/agents/).
+
+| Agent | Model, effort | Can write files | What it does |
+|---|---|---|---|
+| `scout` | Haiku, low | No | Reads many files, searches, pulls logs, looks things up. Returns conclusions with `file:line` pointers, never the raw text. |
+| `analyst` | Sonnet, low | Yes | Reading that needs judgment: triage, comparing two configs, drafting a mechanical change. |
+| `implementer` | Sonnet, medium | Yes | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Does not merge and does not post on the ticket. |
+| `reviewer` | Sonnet, medium | No | Reviews a finished change as one or more personas. Always started fresh, so it has no bias from the build. |
+| `expert-reviewer` | Opus, high | No | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. Stops if it finds itself on a different model than its file asks for. If you have access to a stronger model, change its `model:` line. |
+| `finding-verifier` | Sonnet, high | One verdict file | When someone (or something) produced a list of suspected bugs, it tries to disprove each one independently before you act on it. |
+
+"Can write files" means the agent has Edit, Write or NotebookEdit in its tool list. Every agent has Bash, see the next section.
+
+You edit an agent by editing its file in `~/.claude/agents/`. An open session picks the change up within seconds. If an agent still behaves like its old version, start a new session.
+
+`CLAUDE_CODE_SUBAGENT_MODEL=haiku` in the settings only applies to agents that do not name a model. All six here name one, so it matters for the agents Claude Code brings itself and for spawns without a model.
+
+## Tool limits, and why
+
+Each agent file lists the tools it may use in its `tools:` line. Without that line an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, with one catch: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock.
+
+Narrow tool lists are the part of the design that enforces a boundary. A rule about method ("read the tests first") is something Claude can usually decide itself.
+
+## Connect your own MCP servers
+
+An MCP server (Model Context Protocol) is an outside tool connection such as an issue tracker, a wiki or your logs. To let an agent use one, add it to the `tools:` line in your copy in `~/.claude/agents/`. `/mcp` in Claude Code shows the names.
+
+```yaml
+tools: Read, Grep, Glob, Bash, ToolSearch, mcp__<server>__*
+disallowedTools: mcp__<server>__<tool that writes>
+```
+
+`mcp__<server>__*` gives the whole server. For `scout`, `analyst` and the reviewers, list the tools that write under `disallowedTools`, or name only the reading tools under `tools`.
+
+The kit's agents list `ToolSearch`, and the settings turn tool search on. We have not tested the agents without it, so keep it in the list.
+
+If you also use `mcp__...` tools for heavy reading, add them to the pattern in `delegation-nudge.sh` so they count towards the reminder (see below).
+
+Keep names of your company, projects and servers in your own copy, not in the kit.
+
+## The two hooks
+
+Hooks are small scripts Claude Code runs at set moments. Both live in [kit/hooks/](../kit/hooks/), both need jq and do nothing without it, and neither ever blocks a prompt or a tool call.
+
+### session-bloat-warn.sh
+
+Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and shows you a message (not Claude) in two cases:
+
+- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer: 150k, 200k, 250k and 300k tokens, ending with "/clear now unless you are in the middle of this exact task".
+- **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired and the next turn re-sends everything at full price, and suggests `/compact` first or `/clear` for a new task. This message replaces the size message.
+
+| Variable | Default | Does |
+|---|---|---|
+| `CC_BLOAT_WARN_AT` | 150000 | First, gentle warning |
+| `CC_BLOAT_TIER2_AT` | 200000 | Firmer |
+| `CC_BLOAT_TIER3_AT` | 250000 | Loud |
+| `CC_BLOAT_NAG_AT` | 300000 | Very large |
+| `CC_IDLE_WARN_MIN` | 60 | Minutes of pause before the idle warning |
+| `CC_PRICE_PER_MTOK` | unset | Your cache-write price in dollars per million tokens. Adds a dollar figure to the idle warning. |
+
+The 60-minute default matches the one-hour cache of a subscription. On an API key or a cloud provider the main conversation is cached for 5 minutes, see [cost and context](cost-and-context.md#cache-lifetime), so set `CC_IDLE_WARN_MIN=5` there.
+
+**What the hook depends on.** It reads `.message.usage` and `.timestamp` from the last line of the transcript file that mentions "usage". Anthropic does not document that file layout. If a Claude Code update changes it, the hook fails silent: it prints nothing and exits 0, so the warnings stop without an error. If the warnings never show, check this first.
+
+### delegation-nudge.sh
+
+Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inline calls** in the main session since the last agent spawn:
+
+- `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`
+- MCP tools named `mcp__*__search_*`, `mcp__*__query_*` or `mcp__*__get_file_contents`
+- Bash commands that start with or pipe through `cat`, `head`, `tail`, `sed -n`, `kubectl logs`, `curl`, `gh api`, `jq`, `grep -r`, `rg` or `find`
+
+At the sixth, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. It fires **once per streak**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
+
+It also checks spawns. If a spawn would run on Opus (an explicit model, or an inherited one when `CLAUDE_CODE_SUBAGENT_MODEL` is unset), it says that an Opus subagent only moves the spend. A fork (a subagent that inherits the whole context on the parent model) always gets that warning.
+
+| Variable | Default | Does |
+|---|---|---|
+| `CC_DELEGATE_AT` | 6 | Heavy calls before the reminder |
+| `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
+
+It keeps a small counter file per session in your temp folder.
+
+## The status line
+
+[kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) prints two lines under the prompt and reads the JSON that Claude Code passes it.
+
+**Line 1:** model, effort, fast mode, agent name, folder, git branch (`*` when dirty, `↑` ahead, `↓` behind), PR number with review state, lines added and removed, vim mode, and with `CC_STATUS_KUBE=1` your kubectl context.
+
+**Line 2:** context size as a bar, usage (below), prompt cache (warm with hit ratio and time left, or cold) and session time.
+
+**What "usage" shows depends on how you pay**, so it follows what Claude Code reports:
+
+| You use | You see |
+|---|---|
+| Pro or Max | How much of the 5-hour and weekly limit is used, and when they reset |
+| A Claude apps gateway with a spend limit | How much of that limit is used, as a percentage and, if reported, in dollars |
+| API key, or Enterprise with pay per use | Dollars for this session. With ccusage also today, per hour, the share on top models and, if you set a budget, the month |
+
+Dollar amounts are estimates at list price, not your bill. On Pro and Max you do not pay them, so they stay hidden. Before the first answer of a session there is nothing to show yet, so usage appears after Claude's first reply. Fields that Claude Code does not send are left out.
+
+**Minimum Claude Code versions.** The spend limit only exists behind a Claude apps gateway: the percentage needs v2.1.251, the dollar amounts v2.1.284. The prompt cache fields need v2.1.251. On older versions those parts are simply missing.
+
+| Variable | Does |
+|---|---|
+| `CC_STATUS_USAGE` | `auto` (default, as in the table), `limits`, `cost`, `both` or `off` |
+| `CC_MONTH_BUDGET` | A number of dollars, for example `300`. Shows the month to date against it. Needs ccusage and only works where dollars are shown. |
+| `CC_STATUS_KUBE` | `1` adds your current kubectl context |
+
+[kit/lib/statusline-cost.sh](../kit/lib/statusline-cost.sh) reads ccusage and caches its answer for 30 seconds. Without ccusage or jq it prints nothing and the cost fields are left out. It was written against the ccusage 20.0.x JSON shape. Before you upgrade ccusage, check `ccusage daily --json | jq '.daily[-1]'`.
+
+## Settings, line by line
+
+[kit/settings.example.json](../kit/settings.example.json):
+
+| Line | What it does |
+|---|---|
+| `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` = `1000000` | Tells Claude Code to treat the window as 1M tokens when it decides when to summarise. |
+| `env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` = `30` | Summarise at 30% of that window, about 300k tokens. Models with a 1M window default to about 400k. The kit sets 30% on purpose, see [cost and context](cost-and-context.md#when-long-sessions-get-summarised). |
+| `env.CLAUDE_CODE_SUBAGENT_MODEL` = `haiku` | The model for subagent spawns that do not name one. All kit agents name one. |
+| `env.ENABLE_TOOL_SEARCH` = `true` | Turns on tool search, so tool definitions from MCP servers load on demand instead of all up front. |
+| `hooks.UserPromptSubmit` | Runs `session-bloat-warn.sh` when you submit a prompt. Timeout 10 seconds. |
+| `hooks.PreToolUse`, matcher `*` | Runs `delegation-nudge.sh` before every tool call. Timeout 5 seconds. `*` is the documented form of "match everything". |
+| `statusLine` | Runs `statusline-command.sh` for the status line. |
+| `attribution` | See below. |
+| `model` = `opus` | Default model. |
+| `effortLevel` = `medium` | Default effort. |
+
+**`attribution`.** `{"commit": "", "pr": "", "sessionUrl": false}` tells Claude Code not to add its own sign-off lines to commit messages and PR descriptions, and no session link. The CLAUDE.md template and `builder-rules.md` both say "no attribution trailer", and this block makes Claude Code agree with them. **Delete the block and Claude Code's default lines come back.** If your team wants them, delete the block and also change the line in `CLAUDE.md` and `builder-rules.md`, or leave all three alone.
+
+Everything in the file is a default to change. Open `~/.claude/settings.json` and edit what does not fit you.
+
+## File tree
+
+The kit:
+
+```text
+install.sh             once per machine (--uninstall to remove)
+new-project.sh         per repo: [--run] [--personas] <repo>
+docs/                  these pages
+template/              CLAUDE.md, .claude/PROGRESS.md
+template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh
+kit/agents/            the six helper agents
+kit/hooks/             the two warnings
+kit/lib/               status line
+kit/personas/          reviewers (engineering, product) and planners (planning)
+kit/settings.example.json
+tests/run-tests.sh     checks the CI scripts and the status line against fake input
+tests/check-docs.sh    checks these docs: links, counts, banned words
+```
+
+On your machine after install:
+
+```text
+~/.claude/agents/              six agents
+~/.claude/hooks/               session-bloat-warn.sh, delegation-nudge.sh
+~/.claude/lib/                 statusline-cost.sh
+~/.claude/statusline-command.sh
+~/.claude/settings.json        or settings.scaffold.json next to yours
+```

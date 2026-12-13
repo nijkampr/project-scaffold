@@ -1,0 +1,47 @@
+# Keeping cost and context under control
+
+Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, or of your limit if you are on Pro or Max. Back to the [README](../README.md).
+
+## Rules of thumb
+
+- **Keep the main session lean.** Big reading goes to a helper agent that returns a summary. See [daily use](daily-use.md).
+- **Keep CLAUDE.md short.** Every word is re-read on every message, by every agent. Long reference material goes to `docs/` with a one-line pointer. The template asks for under 1,500 words.
+- **One task, one session.** Unrelated task: `/clear`. Do not `/clear` in the middle of a long build, the run kit relies on summarising plus the progress log.
+- **Effort is the lever.** If answers come back shallow, raise effort before you write more instructions. `/effort` sets it directly, `/model` also has an effort slider.
+- **Big parallel jobs** (dozens of agents at once): ask for a cost estimate and give an explicit go before they start.
+
+## When long sessions get summarised
+
+Claude Code replaces the older part of a long conversation by a summary to make room (compaction). Detail is lost. The progress log keeps it.
+
+The kit sets two variables in the [settings](reference.md#settings-line-by-line):
+
+- `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000`
+- `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=30`
+
+Together they mean: summarise when the conversation reaches 30% of a 1M window, about 300k tokens. **This is on purpose.** Models with a 1M window default to compacting at about 400k. The kit compacts earlier, because every message past 300k re-sends all of it, and a summary plus the progress log is cheaper than carrying the full history. On models with a smaller window, the summary simply happens earlier. If you prefer the default, remove the two lines.
+
+The session warning (150k to 300k tokens) tells you before this happens, so you can `/clear` at a natural break instead.
+
+## Cache lifetime
+
+The cache is the stored copy of your conversation that makes re-reading cheap. It expires after a period without messages, and how long depends on how you pay, not on a setting you happen to have:
+
+| You pay with | Main conversation | Subagents |
+|---|---|---|
+| A subscription, within plan usage | 1 hour | 5 minutes |
+| An API key or a cloud provider | 5 minutes | 5 minutes |
+
+You can change it. Set `promptCacheTtl` in `settings.json`, or the environment variable `CLAUDE_CODE_PROMPT_CACHE_TTL` to `5m` or `1h` (Claude Code v2.1.242 or later).
+
+**Coming back after the cache expired?** The next message pays full price for everything. Type `/compact` first: it costs the same once, and every later message is much smaller. Starting something unrelated: `/clear`.
+
+The session warning shows this when you return after 60 minutes, which fits a subscription. On an API key, lower `CC_IDLE_WARN_MIN` to 5, see [reference.md](reference.md#session-bloat-warnsh).
+
+On a subscription, a helper agent's own cache lives 5 minutes, so a helper that runs long and then pauses pays full price for its context again. This is one more reason to give helpers a self-contained task and let them finish.
+
+## Seeing what you spend
+
+The [status line](reference.md#the-status-line) shows usage in the form that fits how you pay: limits on Pro and Max, dollars for this session on an API key. A spend limit only appears behind a Claude apps gateway. Read exact spend with `/cost` or on your usage page. For a long run, write a budget with a cap and two thresholds in the handoff, see [run kit](run-kit.md#budget).
+
+Dollar amounts in the status line are estimates at list price, not your bill.
