@@ -249,7 +249,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 | Variable | Does |
 |---|---|
 | `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts. Set but empty is an error (exit 2). |
-| `CI_APPROVAL_LABEL` | Name of the label that stands for the owner's sign-off, for example `approved`. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
+| `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`. One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`. The file is parsed as text and never run. A variable that is set in the environment wins over the file, but one that is set and empty (`CI_CHECK` or `CI_APPROVAL_LABEL`) fails with exit 2 and a message. An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message. `new-project.sh --run` copies the file with both lines commented out.
 

@@ -54,6 +54,7 @@ For a change in behaviour (code, scripts, config that runs), reading is not enou
 - Every test run gets a time limit, for example `timeout 600 bash tests/run-tests.sh`. Without `timeout` (a stock macOS), start it in the background and kill it by its PID when the limit is up. Taking a condition out of a script can send a test into an endless loop, so mutation runs need it most. A run that hits the limit is a finding, not something to wait for.
 - A docs-only change can be read only.
 - Never edit, commit or push in the checkout you were given, comment on the PR or change the issue tracker. Everything you run runs in the scratch copy.
+- You never add or remove the approval label on the PR. You use the same `gh` login as the coordinator, so the gate cannot tell who set it.
 - When you report, no process you started is left running: stop each one by its PID (check with `ps`), then remove the scratch folder.
 
 **Output**
