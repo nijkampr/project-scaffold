@@ -13,39 +13,43 @@
 #   CC_STATUS_USAGE=auto   auto (default, as above), limits, cost, both or off
 #   CC_MONTH_BUDGET=300    month to date against this budget in dollars (needs ccusage, only when dollars are shown)
 #   CC_STATUS_KUBE=1       show the current kubectl context
+#   CC_STATUS_GIT=0        leave out the branch part (name, changes, ahead and behind), for very large repositories
 
 input=$(cat)
 command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full status line'; exit 0; }
 printf '%s' "$input" | jq -e 'type == "object"' >/dev/null 2>&1 || { printf 'Claude'; exit 0; }
 
-eval "$(printf '%s' "$input" | jq -r '
-  @sh "model=\(.model.display_name // "Claude")",
-  @sh "effort=\(.effort.level // "")",
-  @sh "fast=\(.fast_mode // false)",
-  @sh "dir=\(.workspace.current_dir // .cwd // "")",
-  @sh "ctx=\(.context_window.used_percentage // "")",
-  @sh "ctx_size=\(.context_window.context_window_size // "")",
-  @sh "h5=\(.rate_limits.five_hour.used_percentage // "")",
-  @sh "h5_reset=\(.rate_limits.five_hour.resets_at // "")",
-  @sh "d7=\(.rate_limits.seven_day.used_percentage // "")",
-  @sh "d7_reset=\(.rate_limits.seven_day.resets_at // "")",
-  @sh "spend=\(.rate_limits.spend_limit.used_percentage // "")",
-  @sh "spend_used=\(.rate_limits.spend_limit.used_usd // "")",
-  @sh "spend_limit=\(.rate_limits.spend_limit.limit_usd // "")",
-  @sh "spend_period=\(.rate_limits.spend_limit.period // "")",
-  @sh "session=\(.session_id // "")",
-  @sh "cost=\(.cost.total_cost_usd // "")",
-  @sh "dur=\(.cost.total_duration_ms // "")",
-  @sh "added=\(.cost.total_lines_added // 0)",
-  @sh "removed=\(.cost.total_lines_removed // 0)",
-  @sh "cache_warm=\(.prompt_cache.warm // "")",
-  @sh "cache_hit=\(.prompt_cache.hit_ratio // "")",
-  @sh "cache_exp=\(.prompt_cache.expires_at // "")",
-  @sh "pr_num=\(.pr.number // "")",
-  @sh "pr_state=\(.pr.review_state // "")",
-  @sh "vim=\(.vim.mode // "")",
-  @sh "agent=\(.agent.name // "")"
-' 2>/dev/null)"
+# Read the fields without ever running input text as code. jq prints one line: the values joined by the
+# unit separator (0x1f), and bash splits it with read. Only strings, numbers and booleans count. An array,
+# an object, null or a missing field is an empty value. Control characters (escape codes, newlines) become
+# spaces. num() accepts only plain numbers like 12 or 41.5, because bash arithmetic would run text such as
+# "a[$(cmd)]". A field that jq cannot read (for example .model is a string, not an object) is empty, not fatal.
+IFS=$'\x1f' read -r model effort fast dir cwd ctx ctx_size h5 h5_reset d7 d7_reset spend spend_used spend_limit \
+  spend_period cost dur added removed cache_warm cache_hit cache_exp pr_num pr_state vim agent <<<"$(
+  printf '%s' "$input" | jq -r '
+    def val(f): (try f catch null)
+      | if type == "string" or type == "number" or type == "boolean" then tostring else "" end;
+    def txt(f): val(f) | gsub("[[:cntrl:]]"; " ");
+    def num(f): val(f) | if test("^-?[0-9]+(\\.[0-9]+)?$") then . else "" end;
+    [ txt(.model.display_name), txt(.effort.level), txt(.fast_mode),
+      txt(.workspace.current_dir), txt(.cwd), num(.context_window.used_percentage), num(.context_window.context_window_size),
+      num(.rate_limits.five_hour.used_percentage), num(.rate_limits.five_hour.resets_at),
+      num(.rate_limits.seven_day.used_percentage), num(.rate_limits.seven_day.resets_at),
+      num(.rate_limits.spend_limit.used_percentage), num(.rate_limits.spend_limit.used_usd),
+      num(.rate_limits.spend_limit.limit_usd), txt(.rate_limits.spend_limit.period),
+      num(.cost.total_cost_usd), num(.cost.total_duration_ms),
+      num(.cost.total_lines_added), num(.cost.total_lines_removed),
+      txt(.prompt_cache.warm), num(.prompt_cache.hit_ratio), num(.prompt_cache.expires_at),
+      num(.pr.number), txt(.pr.review_state), txt(.vim.mode), txt(.agent.name)
+    ] | join("\u001f")' 2>/dev/null
+)"
+[ -n "$model" ] || model=Claude
+[ -n "$dir" ] || dir=$cwd
+[ -n "$added" ] || added=0
+[ -n "$removed" ] || removed=0
+# Whole numbers only where bash does the arithmetic: a reset time like 1767225600.7 is rounded down.
+ctx_size=${ctx_size%.*}; h5_reset=${h5_reset%.*}; d7_reset=${d7_reset%.*}; cache_exp=${cache_exp%.*}
+dur=${dur%.*}; added=${added%.*}; removed=${removed%.*}
 
 now=$(date +%s)
 R=$'\e[0m'; DIM=$'\e[2m'; B=$'\e[1m'
@@ -79,14 +83,25 @@ l1="${B}${MAG}${model}${R}"
 d=${dir:-$PWD}
 l1+="${SEP}${B}${d##*/}${R}"
 
-if br=$(git -C "$d" --no-optional-locks symbolic-ref --short -q HEAD 2>/dev/null || git -C "$d" --no-optional-locks rev-parse --short HEAD 2>/dev/null); then
-  [ -n "$(git -C "$d" --no-optional-locks status --porcelain 2>/dev/null | head -n1)" ] && br+="${YEL}*${R}${BLU}"
-  ab=$(git -C "$d" --no-optional-locks rev-list --left-right --count '@{upstream}...HEAD' 2>/dev/null)
-  if [ -n "$ab" ]; then
-    behind=${ab%%[[:space:]]*}; ahead=${ab##*[[:space:]]}
-    [ "$ahead" != "0" ] && br+=" ↑${ahead}"
-    [ "$behind" != "0" ] && br+=" ↓${behind}"
-  fi
+# Git: one process. Porcelain v2 with --branch prints the branch, the upstream distance and, after the headers,
+# one line per changed or untracked file. awk stops at the first of those, so a big dirty tree costs no output.
+# --no-optional-locks keeps this read-only, so it never blocks a git command you run in parallel.
+# CC_STATUS_GIT=0 skips all of it, for repositories where even this is slow.
+if [ "${CC_STATUS_GIT:-1}" != "0" ] && gs=$(git -C "$d" --no-optional-locks status --porcelain=v2 --branch 2>/dev/null |
+    awk '/^#/ { print; next } { print "dirty"; exit }') && [ -n "$gs" ]; then
+  br=""; oid=""; ahead=0; behind=0; dirty=""
+  while IFS= read -r row; do
+    case "$row" in
+      "# branch.oid "*) oid=${row#\# branch.oid } ;;
+      "# branch.head "*) br=${row#\# branch.head } ;;
+      "# branch.ab "*) set -- ${row#\# branch.ab }; ahead=${1#+}; behind=${2#-} ;;
+      dirty) dirty=1 ;;
+    esac
+  done <<<"$gs"
+  if [ "$br" = "(detached)" ]; then br=${oid:0:7}; fi
+  [ -n "$dirty" ] && br+="${YEL}*${R}${BLU}"
+  [ "$ahead" != "0" ] && br+=" ↑${ahead}"
+  [ "$behind" != "0" ] && br+=" ↓${behind}"
   l1+="${SEP}${BLU}${br}${R}"
 fi
 
@@ -140,7 +155,7 @@ fi
 if [ "$show_cost" = 1 ]; then
   add2 "session $(usd "${cost:-0}")"
   # Today, burn rate, model mix and month come from ccusage. Without it these fields are left out.
-  read -r _ today _ burn _ top week month <<<"$(sh "$HOME/.claude/lib/statusline-cost.sh" "$session" 2>/dev/null)"
+  read -r _ today _ burn _ top week month <<<"$(sh "$HOME/.claude/lib/statusline-cost.sh" 2>/dev/null)"
   if [ -n "$today" ] && [ "$today" != "-" ]; then
     s="today $(usd "$today")"
     case "$week" in -|"") ;; +*) s+=" ${RED}${week}%${R}${DIM} vs week${R}" ;; *) s+=" ${GRN}${week}%${R}${DIM} vs week${R}" ;; esac

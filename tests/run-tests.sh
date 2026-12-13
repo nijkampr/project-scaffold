@@ -106,4 +106,133 @@ shows "pay per use with ccusage: today"  "{$base}" 'today $8.50 +40% vs week' "m
 CC_MONTH_BUDGET=300 shows "month against a budget"   "{$base}" 'month $120.50 of $300' ""
 CC_MONTH_BUDGET=abc shows "budget that is no number" "{$base}" 'today $8.50' "month"
 
+# --- status line: input that is not a plain value must never run as a command, and one odd field must not blank the line.
+mkdir -p "$tmp/home/.claude/lib"; : > "$tmp/home/.claude/lib/statusline-cost.sh"
+pwn="$tmp/pwned"; printf '#!/bin/sh\ntouch "%s"\n' "$pwn" > "$tmp/evil"; chmod +x "$tmp/evil"
+expect_no_pwn() { count=$((count + 1)); if [ ! -e "$pwn" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: input text was executed"; rm -f "$pwn"; fi; }
+shows "array field is missing, nothing runs" "{\"model\":{\"display_name\":[\"a\",\"$tmp/evil\"]},\"cwd\":\"/\",\"context_window\":{\"used_percentage\":20}}" "ctx" ""
+expect_no_pwn "array field did not run its second element"
+shows "object field counts as missing"   '{"model":{"display_name":{"x":1}},"cwd":"/","context_window":{"used_percentage":20}}' "Claude" ""
+shows "one odd field keeps the rest"     '{"model":"flat","cwd":"/","context_window":{"used_percentage":20}}' "ctx" ""
+shows "quotes, spaces and \$( ) stay text" '{"model":{"display_name":"it'"'"'s \"x\" $(id) `id` a  b"},"cwd":"/"}' 'it'"'"'s "x" $(id) `id` a  b' "uid="
+shows "number as model is text"          '{"model":{"display_name":42},"cwd":"/"}' "42" ""
+shows "control characters are dropped"   '{"model":{"display_name":"a\u001b[31mb\nc"},"cwd":"/"}' "a [31mb c" ""
+shows "string as percentage"             '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":"x[$(touch '"$pwn"')]"}}' "M" "error"
+expect_no_pwn "numeric field did not run arithmetic substitution"
+shows "string as context size"           '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20,"context_window_size":"a[$(touch '"$pwn"')]"}}' "ctx" "error"
+expect_no_pwn "context size did not run arithmetic substitution"
+
+# --- reset times that are not whole numbers
+rl() { printf '{%s,"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":%s},"seven_day":{"used_percentage":20,"resets_at":%s}}}' "$base" "$1" "${2:-9999999999}"; }
+shows "reset time as float"              "$(rl 9999999999.7)" "resets in" "rror"
+shows "reset time as numeric string"     "$(rl '"9999999999"')" "resets in" "rror"
+shows "reset time as text"               "$(rl '"soon"')" "5h" "rror"
+shows "reset time as text is left out"   "$(rl '"soon"')" "" "resets in"
+shows "reset time empty"                 "$(rl '""' '""')" "week 20%" "rror"
+shows "reset time as array"              "$(rl '[1,2]' 'null')" "5h" "rror"
+shows "weekly reset time as float"       "$(rl 9999999999 9999999999.2)" "week 20%" "rror"
+
+# --- git part: one git call, same display, switch to leave it out
+repo="$tmp/repo"; origin="$tmp/origin.git"; mkdir -p "$repo"
+g() { git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+git init -q --bare "$origin"; git -C "$origin" symbolic-ref HEAD refs/heads/main
+git init -q "$repo"; git -C "$repo" symbolic-ref HEAD refs/heads/main
+echo 1 > "$repo/f"; g add f; g commit -q -m one; g remote add origin "$origin"; g push -q -u origin main 2>/dev/null
+gj="{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$repo\"}"
+shows "git: branch name"                 "$gj" "main" "*"
+echo 2 >> "$repo/f"
+shows "git: changed file marks the branch" "$gj" "main*" ""
+g checkout -q -- f; : > "$repo/new"
+shows "git: untracked file marks the branch" "$gj" "main*" ""
+rm "$repo/new"; echo 3 > "$repo/f"; g commit -q -am two
+shows "git: ahead of upstream"           "$gj" "↑1" "↓"
+g reset -q --hard origin/main
+CC_STATUS_GIT=0 shows "git: switch leaves it out" "$gj" "$(basename "$repo")" "main"
+g checkout -q --detach
+shows "git: detached head shows a short hash" "$gj" "$(g rev-parse --short=7 HEAD)" "main"
+shows "git: not a repository"            "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp\"}" "M" "fatal"
+
+# --- cost helper: an empty "blocks" answer must not shift the month figure
+mkdir -p "$tmp/cbin" "$tmp/chome"
+cat > "$tmp/cbin/ccusage" <<'C'
+#!/bin/sh
+case "$1" in
+  daily) printf '{"daily":[{"period":"%s","totalCost":10,"modelBreakdowns":[{"modelName":"claude-opus-9","cost":6},{"modelName":"claude-haiku-9","cost":4}]}]}' "$(date +%Y-%m-%d)" ;;
+  blocks) [ -n "${BLOCKS:-}" ] && printf '%s' "$BLOCKS" ;;
+  monthly) printf '{"monthly":[{"period":"%s","totalCost":123.4}]}' "$(date +%Y-%m)" ;;
+esac
+exit 0
+C
+chmod +x "$tmp/cbin/ccusage"
+cost() { rm -rf "$tmp/chome/.claude"; HOME="$tmp/chome" PATH="$tmp/cbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" sid 2>/dev/null; }
+costis() { local o; o=$(cost); count=$((count + 1)); if [ "$o" = "$2" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: want '$2', got '$o'"; fi; }
+BLOCKS= costis "cost: no active block keeps the month" "0 10 - - - 60 - 123.4"
+BLOCKS='{"blocks":[{"costUSD":2.5,"burnRate":{"costPerHour":1.25},"projection":{"remainingMinutes":90}}]}' costis "cost: active block" "0 10 2.5 1.25 90 60 - 123.4"
+CC_TOP_MODELS=haiku BLOCKS= costis "cost: top model list can be changed" "0 10 - - - 40 - 123.4"
+
+# --- hooks
+mkdir -p "$tmp/hooktmp"
+hook() { TMPDIR="$tmp/hooktmp" bash "$root/kit/hooks/$1" 2>&1; }
+hookis() { # <description> <hook> <input> <must contain, "" = nothing at all> <must not contain>
+  local o; o=$(printf '%s' "$3" | hook "$2"); count=$((count + 1))
+  if { [ -n "$4" ] || [ -z "$o" ]; } && { [ -z "$4" ] || [[ "$o" == *"$4"* ]]; } && { [ -z "$5" ] || [[ "$o" != *"$5"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: want '$4', not '$5', got: $o"; fi
+}
+unset CLAUDE_CODE_SUBAGENT_MODEL
+spawn() { printf '{"session_id":"s%s","tool_name":"Agent","tool_input":{%s}}' "$RANDOM" "$1"; }
+hookis "nudge: fork warns, no model named"      delegation-nudge.sh "$(spawn '"subagent_type":"fork"')" "fork" "Opus"
+hookis "nudge: inherited model warns, no model named" delegation-nudge.sh "$(spawn '"subagent_type":"general-purpose"')" "DELEGATION CHECK" "Opus"
+hookis "nudge: explicit top model warns"        delegation-nudge.sh "$(spawn '"model":"opus"')" "opus" "Opus"
+hookis "nudge: cheap model is quiet"            delegation-nudge.sh "$(spawn '"model":"haiku"')" "" ""
+CLAUDE_CODE_SUBAGENT_MODEL=haiku hookis "nudge: default subagent model is quiet" delegation-nudge.sh "$(spawn '"subagent_type":"general-purpose"')" "" ""
+read_call() { printf '{"session_id":"streak","tool_name":"Read","tool_input":{}}'; }
+CC_DELEGATE_AT=2 hookis "nudge: first heavy call is quiet"  delegation-nudge.sh "$(read_call)" "" ""
+CC_DELEGATE_AT=2 hookis "nudge: second heavy call nudges"   delegation-nudge.sh "$(read_call)" "2 heavy" ""
+CC_DELEGATE_AT=2 hookis "nudge: third heavy call is quiet"  delegation-nudge.sh "$(read_call)" "" ""
+
+stamp() { # <seconds ago>: UTC time as the transcript writes it
+  local e=$(( $(date -u +%s) - $1 )); date -u -r "$e" +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || date -u -d "@$e" +%Y-%m-%dT%H:%M:%S.000Z; }
+transcript() { # <seconds ago> <input> <cache read> <cache write>
+  printf '{"timestamp":"%s","message":{"usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s}}}\n' "$(stamp "$1")" "$2" "$3" "$4" > "$tmp/t.jsonl"
+  printf '{"transcript_path":"%s"}' "$tmp/t.jsonl"; }
+bloat() { hookis "$1" session-bloat-warn.sh "$2" "$3" "$4"; }
+bloat "bloat: below the first threshold is quiet" "$(transcript 5 1000 100000 48000)" "" ""
+bloat "bloat: counts input, cache read and cache write" "$(transcript 5 1000 100000 49000)" "~150k tokens" ""
+bloat "bloat: first tier does not say /clear mid-build" "$(transcript 5 1000 100000 49000)" "unrelated" "/clear now"
+bloat "bloat: second tier"  "$(transcript 5 0 210000 0)" "~210k tokens" "/clear now"
+bloat "bloat: third tier"   "$(transcript 5 0 260000 0)" "~260k tokens" "/clear before"
+bloat "bloat: very large tier keeps /clear for unrelated work" "$(transcript 5 0 320000 0)" "unrelated" "/clear now"
+bloat "bloat: very large tier says not to clear mid-build" "$(transcript 5 0 320000 0)" "build" "If you are not"
+bloat "bloat: after an hour idle, compact first" "$(transcript 7200 0 200000 0)" "/compact" ""
+bloat "bloat: after an hour idle, clear is for unrelated work" "$(transcript 7200 0 200000 0)" "unrelated" "New task"
+bloat "bloat: idle but small is quiet" "$(transcript 7200 0 90000 0)" "" ""
+bloat "bloat: 59 minutes is not idle" "$(transcript 3540 0 120000 0)" "" "Idle"
+CC_IDLE_WARN_MIN=10 bloat "bloat: idle limit from the environment" "$(transcript 1200 0 120000 0)" "Idle 20m" ""
+bloat "bloat: no transcript is quiet" '{"transcript_path":"/nonexistent"}' "" ""
+
+# --- gate.sh: the optional quality-gate line is for information only
+mkdir -p "$tmp/sbin"
+cat > "$tmp/sbin/curl" <<'C'
+#!/usr/bin/env bash
+ps -axo args= > "$SONAR_LOG.ps" 2>/dev/null
+printf '%s\n' "$*" > "$SONAR_LOG.args"
+cat > "$SONAR_LOG.stdin"
+[ "${SONAR_FAIL:-0}" = 1 ] && exit 22
+echo '{"projectStatus":{"status":"ERROR"}}'
+C
+chmod +x "$tmp/sbin/curl"
+export SONAR_LOG="$tmp/sonar"
+sonar_case() { # <description> <gh answer> <want exit> <want verdict> <want sonar text>
+  local o rc; FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$2" > "$FAKE/1"; rm -f "$SONAR_LOG".*
+  o=$(PATH="$tmp/sbin:$PATH" SONAR_PROJECT=org_repo SONAR_TOKEN=s3cr3t-token-value bash "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$3" ] && [[ "$o" == *"\"verdict\":\"$4\""* ]] && [[ "$o" == *"sonar: $5"* ]] \
+     && [[ "$o" != *s3cr3t* ]] && ! grep -q s3cr3t "$SONAR_LOG.args" "$SONAR_LOG.ps" 2>/dev/null \
+     && grep -q s3cr3t "$SONAR_LOG.stdin"; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $3), output: $o"; fi
+}
+sonar_case "sonar: failing quality gate does not turn a green PR red" "$(pr "[$good]")" 0 GREEN ERROR
+sonar_case "sonar: passing quality gate would not hide a red PR"      "$(pr "[$bad]")" 1 RED ERROR
+sonar_case "sonar: pending PR stays pending"                          "$(pr "[$busy]")" 3 PENDING ERROR
+SONAR_FAIL=1 sonar_case "sonar: curl failure prints unknown"          "$(pr "[$good]")" 0 GREEN unknown
+
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# PreToolUse: nudge the MAIN session to delegate grunt-work to a Haiku/Sonnet subagent.
+# PreToolUse: nudge the main session to hand grunt-work to a cheaper subagent (scout or analyst, see kit/agents).
 # Counts "heavy" inline tool calls (reads, greps, log and tracker pulls) since the last
-# Agent spawn. Fires ONCE per streak (at CC_DELEGATE_AT), then stays quiet until the next
+# Agent spawn. Fires once per streak (at CC_DELEGATE_AT), then stays quiet until the next
 # Agent spawn or user prompt resets it. Never blocks.
-# Subagent calls (agent_id present) are ignored: that's where grunt-work belongs.
+# Calls made by a subagent (agent_id present) are ignored: that is where grunt-work belongs.
+# It also warns when an Agent spawn would run on the same model as this session, or on a top-tier model by name.
 # Tune: CC_DELEGATE_AT (default 6). Disable: CC_DELEGATE_OFF=1.
 
 [ "${CC_DELEGATE_OFF:-0}" = "1" ] && exit 0
@@ -23,20 +24,24 @@ if [ -n "$TURN" ] && [ "$TURN" != "$(cat "$STATE.turn" 2>/dev/null)" ]; then
   echo "$TURN" >"$STATE.turn"; echo 0 >"$STATE"
 fi
 
-# Spawning a subagent resets the streak, but an Opus spawn is cost-shifting.
-# Model-less spawns fall back to CLAUDE_CODE_SUBAGENT_MODEL (settings.json env) when set,
-# else inherit the main Opus. A fork always runs on the parent Opus with the full context
-# (ignores model), so it is the most expensive subagent there is: always warn.
+# Spawning a subagent resets the streak, but a spawn on an expensive model only moves the spend.
+# The hook is not told which model the main session runs on. A spawn without a model uses
+# CLAUDE_CODE_SUBAGENT_MODEL (settings.json env) when that is set, and otherwise inherits the main
+# session's model, which may be the most expensive one: that case warns. A fork always runs on the parent's
+# model with the full context (its model setting is ignored), so it is the most expensive subagent: always warn.
 if [ "$TOOL" = "Agent" ] || [ "$TOOL" = "Task" ]; then
   echo 0 >"$STATE"
   M="$(jq -r '.tool_input.model // ""' <<<"$IN")"
   T="$(jq -r '.tool_input.subagent_type // ""' <<<"$IN")"
   WARN=""
   if [ "$T" = "fork" ]; then
-    WARN="DELEGATION CHECK: fork = a subagent on the parent Opus that inherits this ENTIRE context (model param ignored). Most expensive subagent there is. For grunt-work use subagent_type scout (Haiku) or analyst (Sonnet) with a self-contained prompt instead."
+    WARN="DELEGATION CHECK: a fork is a subagent on the same model as this session that inherits this ENTIRE context (the model parameter is ignored). That makes it the most expensive subagent there is. For grunt-work use subagent_type scout (Haiku) or analyst (Sonnet) with a self-contained prompt instead."
   elif [ "$T" != "claude-code-guide" ]; then
-    [ -z "$M" ] && [ -z "${CLAUDE_CODE_SUBAGENT_MODEL:-}" ] && M="the inherited main model (Opus)"
-    [[ "$M" =~ opus|fable|inherited ]] && WARN="DELEGATION CHECK: this Agent spawn runs on $M. An Opus subagent only moves the spend. Unless it genuinely needs Opus-level reasoning, use subagent_type scout (Haiku) / analyst (Sonnet) or pass model haiku/sonnet."
+    if [ -z "$M" ] && [ -z "${CLAUDE_CODE_SUBAGENT_MODEL:-}" ]; then
+      WARN="DELEGATION CHECK: this Agent spawn names no model, so it runs on the same model as this session. If that is a top-tier model, the subagent only moves the spend. Unless the task needs this session's level of reasoning, use subagent_type scout (Haiku) / analyst (Sonnet) or pass model haiku/sonnet."
+    elif [[ "$M" =~ opus|fable|mythos ]]; then
+      WARN="DELEGATION CHECK: this Agent spawn runs on $M, a top-tier model, so the subagent only moves the spend. Unless the task needs that level of reasoning, use subagent_type scout (Haiku) / analyst (Sonnet) or pass model haiku/sonnet."
+    fi
   fi
   [ -n "$WARN" ] && jq -n --arg m "$WARN" '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$m}}'
   exit 0
@@ -45,7 +50,8 @@ fi
 heavy=0
 case "$TOOL" in
   Read|Grep|Glob|WebFetch|WebSearch) heavy=1 ;;
-  # Add your own heavy MCP tools here, e.g. mcp__<server>__search_*|mcp__<server>__query_*) heavy=1 ;;
+  # MCP tools that search, query or fetch file contents. Add the heavy tools of your own servers here,
+  # for example mcp__myserver__list_issues.
   mcp__*__search_*|mcp__*__query_*|mcp__*__get_file_contents) heavy=1 ;;
   Bash)
     CMD="$(jq -r '.tool_input.command // ""' <<<"$IN")"

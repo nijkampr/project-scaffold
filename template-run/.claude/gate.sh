@@ -11,8 +11,13 @@
 # It looks at CI only. The merge state (DIRTY, BEHIND, BLOCKED) is printed, not judged, and a PR can add a job with the
 # name in CI_CHECK itself, so review workflow changes.
 #
+# Merge with  gh pr merge <pr> --match-head-commit <sha>  (the head from this output), so the merge itself refuses
+# a head that moved after the gate.
+#
 # Prints one line of JSON. Exit codes: 0 green, 1 red, closed or other head, 2 usage, tool or gh error, 3 pending.
-# Optional SonarCloud status on a second line, for information: export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>.
+# Optional quality gate line from SonarCloud, for information only (it never changes the verdict or the exit code):
+# export SONAR_PROJECT=<org_repo> and SONAR_TOKEN=<token>. It prints "sonar: <status>", or "sonar: unknown" when the
+# answer could not be read.
 set -u
 pr=${1:-}; expect=${2:-}
 [ -n "$pr" ] || { echo "usage: .claude/gate.sh <pr-number> [expected-head-sha]" >&2; exit 2; }
@@ -45,6 +50,10 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
 echo "$out"
 if [ -n "${SONAR_PROJECT:-}" ] && [ -n "${SONAR_TOKEN:-}" ]; then
   # The token goes in through stdin, so it does not show up in the process list.
-  echo "sonar: $(printf 'user = "%s:"\n' "$SONAR_TOKEN" | curl -s --max-time 20 -K - "https://sonarcloud.io/api/qualitygates/project_status?projectKey=$SONAR_PROJECT&pullRequest=$pr" | jq -r '.projectStatus.status // "unknown"' 2>/dev/null)"
+  sonar=""
+  if command -v curl >/dev/null 2>&1; then
+    sonar=$(printf 'user = "%s:"\n' "$SONAR_TOKEN" | curl -s --max-time 20 -K - "https://sonarcloud.io/api/qualitygates/project_status?projectKey=$SONAR_PROJECT&pullRequest=$pr" | jq -r '.projectStatus.status // empty' 2>/dev/null)
+  fi
+  echo "sonar: ${sonar:-unknown}"
 fi
 case "$(jq -r .verdict <<<"$out")" in GREEN) exit 0 ;; PENDING|NO_CHECKS) exit 3 ;; *) exit 1 ;; esac
