@@ -12,8 +12,8 @@ set -u
 pr=${1:-}
 [ -n "$pr" ] || { echo "usage: .claude/ci-green.sh <pr-number>" >&2; exit 2; }
 gate="$(cd "$(dirname "$0")" && pwd)/gate.sh"
-# Sonar is gate.sh's extra line for people, not for this loop.
-unset SONAR_PROJECT SONAR_TOKEN
+# Sonar is gate.sh's extra line for people, not for this loop. The approval label is not for waiting on CI either.
+unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL
 head=""; out=""; tries=0; fails=0
 while [ "$tries" -lt "${CI_GREEN_MAX_TRIES:-240}" ]; do
   tries=$((tries + 1))

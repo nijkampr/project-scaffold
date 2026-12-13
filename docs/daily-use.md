@@ -63,6 +63,27 @@ The personas, what each looks at and how to pick them are in [kit/personas/READM
 - Ask Claude to keep it updated as it goes, and to read it first when you come back to a task.
 - Keep it short and current. Git keeps the history.
 
+## Leaving and coming back
+
+Two skills make the progress log do its job across sessions. Both are plain instructions. They load only when used and cost nothing in the files Claude reads on every message.
+
+- **Before you `/clear`, quit or walk away**, ask for `/handoff` (or say "hand off"). Claude brings the state table up to date and appends a dated note to the "Notes" section of `.claude/PROGRESS.md`. It tells you what is uncommitted or unpushed and asks what to do with it: it commits nothing by itself. Then it asks the question that decides whether the log is good enough: could a fresh session, with none of this conversation, pick this up correctly from the repo alone? It ends by telling you what to type next.
+- **At the start of a session**, ask for `/pickup`. Claude reads the log, takes the newest note's "Next" as the starting point and checks it against git (branch, uncommitted changes, unpushed commits) and, when `gh` is logged in, against open pull requests and their CI. It reports where the log and reality disagree and proposes the first step. It builds nothing until you have seen that.
+
+Notes are appended and never rewritten, newest last. Each one ends with a line "Next: ..." that names the first thing a fresh session does. At a milestone, prune the old notes down to what still matters: git keeps the history. A note looks like this:
+
+```markdown
+### 2026-12-13 Retry limit for the upload job
+
+Added retry with backoff to the upload job, tests green on the branch. The owner chose 3 tries, not 5: the provider's rate limit resets after 60 seconds. Parked: the timeout is still hard-coded. Uncommitted: none. PR 41 is open, CI was still running at the last look.
+
+Next: check CI on PR 41, then ask for one review as meticulous-qa.
+```
+
+When a question needs you, Claude does not decide and flag it afterwards. It writes the question under "Blocked / needs the owner" in the log and ends the turn with it.
+
+In a run, the "handoff" file is the briefing for the whole run, see the [run kit](run-kit.md). The skill is the habit of leaving the repo resumable, with or without a run.
+
 ## Keep the session healthy
 
 - One task, one session. Unrelated task: `/clear`.

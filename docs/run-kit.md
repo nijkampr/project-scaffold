@@ -26,7 +26,7 @@ Then start a **fresh session** and say:
 
 > Read .claude/handoff-<topic>.md and execute it.
 
-Fresh means the new session holds only the handoff, not the conversation that wrote it. The handoff and the progress log carry everything the run needs, so the run survives a summary or a restart days later.
+Fresh means the new session holds only the handoff, not the conversation that wrote it. (The handoff file briefs a whole run. The `handoff` skill is the smaller habit of leaving any repo resumable, see [daily use](daily-use.md#leaving-and-coming-back).) The handoff and the progress log carry everything the run needs, so the run survives a summary or a restart days later.
 
 Fill in `.claude/builder-rules.md` once per repo: the test and lint commands, the branch name pattern and the base branch. Every builder reads it.
 
@@ -105,11 +105,15 @@ Builders and reviewers never poll CI: every poll re-reads their whole context. O
 | Exit | `gate.sh` | `ci-green.sh` |
 |---|---|---|
 | 0 | Green | Green |
-| 1 | Red, closed, merged or another head | Red, closed, or the head moved |
+| 1 | Red, closed, merged, another head or not approved | Red, closed, or the head moved |
 | 2 | Usage error, missing tool or gh error | Usage error, missing tool or gh error |
 | 3 | Pending, or no checks yet | Still not finished after the limit |
 
 **`CI_CHECK`.** If your repo has one required summary check, set `CI_CHECK` to its name, for example `export CI_CHECK=all-checks`. Then only that check counts, and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed. A workflow that has not registered its checks yet is invisible then, so a summary check is the safer choice. A PR can add a job with that name itself, so review changes to workflows.
+
+**`CI_APPROVAL_LABEL`.** The handoff says who may merge. To have the gate enforce it, export `CI_APPROVAL_LABEL` (for example `approved`) and have the owner put that label on the PR when satisfied. A PR with green CI but without the label then gets the verdict `NOT_APPROVED` and exit 1, and the JSON carries an `approval` object: `label`, `state`, `labeled_at` and `pushed_at`. `ci-green.sh` ignores the variable, since it only waits for CI.
+
+**A label from before the last push does not count.** For a green PR the gate makes two more `gh` calls. The issue events of the PR give the time the label was last added. The repository's push feed (`gh api repos/{owner}/{repo}/activity`) gives the time the current head was pushed, on the same GitHub clock. The label has to be strictly later, in whole seconds, or the state is `stale`. Commit dates are not used: they are set on the author's machine and say nothing about when a push landed. When the gate cannot tell, it fails closed with the state `unknown`: a failed call, a PR from a fork (its pushes are not in this repository's feed), no push of this head among the newest 100 pushes of the branch, or a time that does not parse. Anyone who may label the PR can add the label, so GitHub's permissions still decide who the owner is. Pass the expected head sha as before: the label check and the sha check together close the gap between a push and the merge.
 
 Both scripts exit 0 only on green. They look at CI only: whether the PR is mergeable (conflicts, behind, blocked) is printed, not judged. If `SONAR_PROJECT` and `SONAR_TOKEN` are set, `gate.sh` adds a SonarCloud status line for information.
 

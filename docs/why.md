@@ -18,8 +18,8 @@ The article's point: harness structure that patched an old model's weakness (ins
 | Tell Claude when sub-agent delegation is worthwhile. Avoid mandatory delegation. | One reminder after a streak of heavy reading, once per streak, never blocking. Small lookups stay in the main session. | [kit/hooks/delegation-nudge.sh](../kit/hooks/delegation-nudge.sh), [kit/agents/scout.md](../kit/agents/scout.md) |
 | Let Claude divide work by the context each part needs. | The split is by how much has to be read, see the next section. | [kit/agents/](../kit/agents/) |
 | Show Claude the real time and token limits. Avoid limits that are too small, keep hard limits as backstops. | The handoff states a cap, a point to park and a point to stop. The status line shows context size and usage. | [template-run/.claude/handoff.md](../template-run/.claude/handoff.md), [kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) |
-| Keep required approvals. | The handoff says who may merge. An ADR is binding and breaking one needs the owner. | [template-run/.claude/handoff.md](../template-run/.claude/handoff.md) |
-| In unattended runs, give Claude a way to report problems with its task or environment. | Builders report back what they could not verify. The progress log has a "Blocked / needs the owner" section. This is the nearest the kit comes. It has no separate reporting tool. | [kit/agents/implementer.md](../kit/agents/implementer.md), [template/.claude/PROGRESS.md](../template/.claude/PROGRESS.md) |
+| Keep required approvals. | The handoff says who may merge, and `CI_APPROVAL_LABEL` lets the gate enforce it. An ADR is binding and breaking one needs the owner. | [template-run/.claude/handoff.md](../template-run/.claude/handoff.md) |
+| In unattended runs, give Claude a way to report problems with its task or environment. | Builders report back what they could not verify. The progress log has a "Blocked / needs the owner" section, and `CLAUDE.md` says to write a question there and end the turn instead of deciding. This is the nearest the kit comes. It has no separate reporting tool. | [kit/agents/implementer.md](../kit/agents/implementer.md), [template/.claude/PROGRESS.md](../template/.claude/PROGRESS.md) |
 
 ## Where the kit deviates
 
@@ -40,6 +40,10 @@ Two choices come from the author's experience, not from the article:
 
 - **Rules that matter go in code.** A test, a check or a script (`gate.sh` refuses to say green when CI is not) instead of more words in a prompt.
 - **A short, well-kept `CLAUDE.md`.** Every agent re-reads it on every message. In the author's experience one real repo went from 12.7k to 2.8k words with nothing lost. That is one repo, not a benchmark.
+
+The `handoff` and `pickup` skills, the progress log notes that end in "Next", the approval label and the stop-and-ask rule are adapted from [emmz-dev-skills](https://github.com/emmz-makes-stuff/emmz-dev-skills) by Emmz (MIT), with her agreement.
+
+**What was not taken over.** Her per-section self-review: the kit reviews once, on the finished change, as described above. Her mandatory commands and steps: the skills say what to leave behind and what to check, and a repo works the same without them. Her GitHub issue mirror and devlog folders: one progress log is enough here.
 
 ## Audit your own copy
 

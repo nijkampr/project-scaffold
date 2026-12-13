@@ -42,6 +42,8 @@ jobs:
           export HOME="$(mktemp -d)"
           bash install.sh
           test "$(ls "$HOME/.claude/agents" | wc -l)" -eq "$(ls "$GITHUB_WORKSPACE"/kit/agents | wc -l)"
+          test "$(ls "$HOME/.claude/skills" | wc -l)" -eq "$(ls "$GITHUB_WORKSPACE"/kit/skills | wc -l)"
+          for s in "$GITHUB_WORKSPACE"/kit/skills/*/SKILL.md; do test -f "$HOME/.claude/skills/$(basename "$(dirname "$s")")/SKILL.md"; done
           bash install.sh --check
           bash install.sh --update | tee "$RUNNER_TEMP/update.out"
           grep -q "up to date" "$RUNNER_TEMP/update.out"
@@ -51,6 +53,9 @@ jobs:
       - name: Agent files are valid YAML
         run: |
           ruby -ryaml -e 'ARGV.each { |f| y = YAML.safe_load(File.read(f).split("---\n")[1]); abort f unless %w[name description model tools].all? { |k| y[k].is_a?(String) } }' kit/agents/*.md
+      - name: Skill files are valid YAML
+        run: |
+          ruby -ryaml -e 'ARGV.each { |f| y = YAML.safe_load(File.read(f).split("---\n")[1]); abort f unless %w[name description].all? { |k| y[k].is_a?(String) } && y["name"] == File.basename(File.dirname(f)) }' kit/skills/*/SKILL.md
       - name: Add to a project
         run: |
           export HOME="$(mktemp -d)"

@@ -1066,7 +1066,7 @@ up_one() { local n=0 f; for f in "$1"/*; do [ -e "$f" ] && n=$((n + 1)); done; [
 uh="$tmp/uh1"; mkdir "$uh"; ko="$root/kit"
 o=$(up_inst --update); rc=$?
 up_case "update: fresh HOME exits 0"                       [ "$rc" = 0 ]
-up_case "update: fresh HOME adds all 11 files"             up_has "$o" "11 file(s) added"
+up_case "update: fresh HOME adds all 13 files"             up_has "$o" "13 file(s) added"
 up_case "update: fresh HOME installs settings.json"        up_same "$uh/.claude/settings.json" "$ko/settings.example.json"
 up_case "update: fresh HOME makes no backup folder"        [ ! -e "$uh/.claude/backups" ]
 up_case "update: fresh HOME keeps hooks executable"        [ -x "$uh/.claude/hooks/session-bloat-warn.sh" ] && [ -x "$uh/.claude/statusline-command.sh" ]
@@ -1253,5 +1253,108 @@ up_case "space: update works and backs up inside HOME"     [ "$rc" = 0 ] && [ "$
 o=$(up_inst --check); rc=$?
 up_case "space: check exits 0 after update"                [ "$rc" = 0 ]
 up_case "space: nothing was written next to the HOME folder" [ ! -e "$tmp/my" ] && [ ! -e "$tmp/home" ] && [ ! -e "$tmp/.claude" ]
+
+# --- approval label: with CI_APPROVAL_LABEL set, gate.sh wants that label on a green PR, added after the head was pushed.
+# The push time comes from the repository activity feed, the label time from the PR's issue events. ci-green.sh ignores the variable.
+ap_pr() { printf '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","headRefName":"feat/x","isCrossRepository":%s,"mergeStateStatus":"CLEAN","labels":[%s],"statusCheckRollup":[%s]}' "${2:-false}" "$1" "$good"; }
+ap_lab='{"name":"approved"}'
+ap_ev() { printf '[{"event":"labeled","created_at":"%s","label":{"name":"%s"}}]' "$1" "${2:-approved}"; }
+ap_push() { printf '[{"after":"%s","ref":"%s","timestamp":"%s","activity_type":"push"}]' "${2:-aaaaaaaaaaaa}" "${3:-refs/heads/feat/x}" "$1"; }
+ap_case() { # <description> <want exit> <want verdict> <want approval state, - for none> <want gh calls> <gh answer>...
+  local what=$1 we=$2 wv=$3 ws=$4 wn=$5 g v s n i=0 a; shift 5
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
+  for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  ap_out=$(bash "$S/gate.sh" 1 ${SHA+"$SHA"} 2>/dev/null); g=$?
+  n=$(cat "$FAKE/n" 2>/dev/null || echo 0)
+  v=$(jq -r .verdict <<<"$ap_out" 2>/dev/null); s=$(jq -r '.approval.state // "-"' <<<"$ap_out" 2>/dev/null)
+  count=$((count + 1))
+  if [ "$g" = "$we" ] && [ "$v" = "$wv" ] && [ "$s" = "$ws" ] && [ "$n" = "$wn" ]; then echo "ok    $what"
+  else failed=$((failed + 1)); echo "FAIL  $what: exit $g (want $we), verdict $v (want $wv), approval $s (want $ws), gh calls $n (want $wn): $ap_out"; fi
+}
+export CI_APPROVAL_LABEL=approved
+ap_case "approval: label added after the push is approved"        0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+count=$((count + 1)); if [ "$(jq -r '.approval.label + " " + .approval.labeled_at + " " + .approval.pushed_at' <<<"$ap_out")" = "approved 2026-01-02T10:05:00Z 2026-01-02T10:00:00Z" ]; then echo "ok    approval: the JSON names the label and both times"; else failed=$((failed + 1)); echo "FAIL  approval: the JSON names the label and both times: $ap_out"; fi
+ap_case "approval: label missing is NOT_APPROVED, no extra gh call" 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')"
+ap_case "approval: no labels at all is NOT_APPROVED"              1 NOT_APPROVED missing 1 "$(ap_pr "")"
+ap_case "approval: label older than the head is stale"            1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:10:00Z)"
+ap_case "approval: label in the same second as the push is stale" 1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:05:00Z)"
+ap_case "approval: label given again after the push is approved"  0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z | sed 's/}]$/},{"event":"labeled","created_at":"2026-01-02T10:20:00Z","label":{"name":"approved"}}]/')" "$(ap_push 2026-01-02T10:10:00Z)"
+ap_case "approval: the latest push of the head sha counts"        1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:10:00Z | sed 's/^\[/[{"after":"aaaaaaaaaaaa","ref":"refs\/heads\/feat\/x","timestamp":"2026-01-02T09:00:00Z"},/')"
+ap_case "approval: events on several pages are all read"          0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-01T08:00:00Z other)$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: an event for another label does not count"     1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z other)" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: no label event at all fails closed"            1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "[]" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: no push of this head fails closed"             1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z bbbbbbbbbbbb)"
+ap_case "approval: a push to another branch does not count"       1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z aaaaaaaaaaaa refs/heads/other)"
+ap_case "approval: an empty activity feed fails closed"           1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "[]"
+ap_case "approval: a PR from a fork fails closed"                 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab" true)" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: gh failing on the events call fails closed"    1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" fail "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: gh failing on the activity call fails closed"  1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" fail
+ap_case "approval: an error object instead of events fails closed" 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" '{"message":"Not Found"}' "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: text instead of JSON fails closed"             1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "not json" "not json"
+ap_case "approval: a time that does not parse fails closed"       1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev yesterday)" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: red CI stays RED, no extra gh call"            1 RED - 1 "$(ap_pr "$ap_lab" | sed 's/"conclusion":"SUCCESS"/"conclusion":"FAILURE"/')"
+ap_case "approval: pending CI stays pending, no extra gh call"    3 PENDING - 1 "$(ap_pr "$ap_lab" | sed 's/"conclusion":"SUCCESS"/"conclusion":""/; s/"status":"COMPLETED"/"status":"IN_PROGRESS"/')"
+SHA=bbbbbbb ap_case "approval: another head than expected is HEAD_MOVED" 1 HEAD_MOVED - 1 "$(ap_pr "$ap_lab")"
+CI_APPROVAL_LABEL="ok to merge" ap_case "approval: a label name with spaces works" 0 GREEN approved 3 "$(ap_pr '{"name":"ok to merge"}')" "$(ap_ev 2026-01-02T10:05:00Z "ok to merge")" "$(ap_push 2026-01-02T10:00:00Z)"
+CI_APPROVAL_LABEL='a"b' ap_case "approval: a quote in the label name is no problem" 0 GREEN approved 3 "$(ap_pr '{"name":"a\"b"}')" "$(ap_ev 2026-01-02T10:05:00Z 'a\"b')" "$(ap_push 2026-01-02T10:00:00Z)"
+CI_APPROVAL_LABEL="" ap_case "approval: an empty variable is the same as unset" 0 GREEN - 1 "$(ap_pr "")"
+unset CI_APPROVAL_LABEL
+ap_case "approval: variable unset, behaviour unchanged"           0 GREEN - 1 "$(ap_pr "")"
+count=$((count + 1)); FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "")" > "$FAKE/1"
+o=$(CI_APPROVAL_LABEL=approved bash "$S/ci-green.sh" 1 2>/dev/null); rc=$?
+if [ "$rc" = 0 ] && [ "$(echo "$o" | cut -d' ' -f3)" = GREEN ]; then echo "ok    approval: ci-green.sh ignores the variable"; else failed=$((failed + 1)); echo "FAIL  approval: ci-green.sh ignores the variable: exit $rc, printed: $o"; fi
+
+# --- skills: kit/skills/<name>/SKILL.md goes to ~/.claude/skills/<name>/SKILL.md in every install.sh mode
+sk="$root/kit/skills"
+uh="$tmp/sk1"; mkdir "$uh"
+o=$(up_inst); rc=$?
+up_case "skills install: exits 0 and adds 13 files"         [ "$rc" = 0 ] && up_has "$o" "13 file(s) added"
+up_case "skills install: both skills are copied unchanged"   up_same "$uh/.claude/skills/handoff/SKILL.md" "$sk/handoff/SKILL.md" && up_same "$uh/.claude/skills/pickup/SKILL.md" "$sk/pickup/SKILL.md"
+up_case "skills install: names them in the closing text"    up_has "$o" "added: .claude/skills/pickup/SKILL.md" && up_has "$o" "~/.claude/skills"
+printf 'my handoff\n' > "$uh/.claude/skills/handoff/SKILL.md"
+o=$(up_inst)
+up_case "skills install: never overwrites an existing skill" [ "$(cat "$uh/.claude/skills/handoff/SKILL.md")" = "my handoff" ] && up_has "$o" "skip (exists): .claude/skills/handoff/SKILL.md" && up_has "$o" "1 of the skipped file(s) differ"
+o=$(up_inst --check); rc=$?
+up_case "skills check: a changed skill is reported as differs" [ "$rc" = 1 ] && up_has "$o" "differs: .claude/skills/handoff/SKILL.md" && up_has "$o" "same: .claude/skills/pickup/SKILL.md"
+rm -rf "$uh/.claude/skills/pickup"
+o=$(up_inst --check)
+up_case "skills check: a missing skill is reported as missing" up_has "$o" "missing: .claude/skills/pickup/SKILL.md"
+o=$(up_inst --update); rc=$?
+up_case "skills update: changed skill is backed up under the same path" [ "$(cat "$uh"/.claude/backups/scaffold-*/skills/handoff/SKILL.md)" = "my handoff" ] && up_same "$uh/.claude/skills/handoff/SKILL.md" "$sk/handoff/SKILL.md"
+up_case "skills update: missing skill is added back"         up_same "$uh/.claude/skills/pickup/SKILL.md" "$sk/pickup/SKILL.md" && up_has "$o" "added: .claude/skills/pickup/SKILL.md"
+o=$(up_inst --check); rc=$?
+up_case "skills check: all same after the update"            [ "$rc" = 0 ] && up_not "$o" "differs" && up_not "$o" "missing"
+mkdir -p "$uh/.claude/skills/mine"; printf 'mine\n' > "$uh/.claude/skills/mine/SKILL.md"
+printf 'changed\n' > "$uh/.claude/skills/pickup/SKILL.md"
+o=$(up_inst --uninstall); rc=$?
+up_case "skills uninstall: removes the unchanged skill and its folder" [ ! -e "$uh/.claude/skills/handoff" ] && up_has "$o" "removed: .claude/skills/handoff/SKILL.md"
+up_case "skills uninstall: keeps a changed skill and says so"  [ "$(cat "$uh/.claude/skills/pickup/SKILL.md")" = changed ] && up_has "$o" "skills/pickup/SKILL.md"
+up_case "skills uninstall: leaves your own skill alone"        [ "$(cat "$uh/.claude/skills/mine/SKILL.md")" = mine ]
+rm -rf "$uh/.claude/skills/mine" "$uh/.claude/skills/pickup"; o=$(up_inst --uninstall)
+up_case "skills uninstall: no empty skills folder is left"     [ ! -e "$uh/.claude/skills" ]
+uh="$tmp/sk2"; mkdir "$uh"; up_inst > /dev/null; o=$(up_inst --uninstall)
+up_case "skills uninstall: a plain install leaves no file behind" [ -z "$(find "$uh/.claude" -type f)" ]
+
+# the skill files themselves
+for s in "$sk"/*/SKILL.md; do
+  n=$(basename "$(dirname "$s")"); body=$(awk 'f >= 2 { print } /^---$/ { f++ }' "$s")
+  up_case "skill $n: front matter opens the file with name and description" [ "$(sed -n 1p "$s")" = "---" ] && [ "$(sed -n 2p "$s")" = "name: $n" ] && sed -n 3p "$s" | grep -q '^description: .\{40,\}'
+  up_case "skill $n: description is under 1,536 characters"    [ "$(sed -n 3p "$s" | wc -c)" -lt 1536 ]
+  up_case "skill $n: front matter closes before the text"      [ "$(sed -n 4p "$s")" = "---" ]
+  up_case "skill $n: instructions stay under 320 words"        [ "$(printf '%s\n' "$body" | wc -w | tr -d ' ')" -lt 320 ]
+  up_case "skill $n: no bold and no shouting words"            [ -z "$(grep -E '\*\*|\b(MUST|NEVER|ALWAYS|IMPORTANT|CRITICAL)\b' "$s")" ]
+  up_case "skill $n: says how it relates to the run handoff file" grep -q 'briefing' "$s"
+done
+up_case "skill handoff: quotes the test question and names Emmz" grep -qF 'could a fresh session, with none of this conversation, pick this up correctly from the repo alone?' "$sk/handoff/SKILL.md" && grep -q 'Emmz' "$sk/handoff/SKILL.md"
+up_case "skill handoff: does not commit by itself"            grep -q 'Do not commit, stash, revert or push' "$sk/handoff/SKILL.md"
+up_case "skill pickup: waits for the user before building"     grep -q 'Do not build' "$sk/pickup/SKILL.md"
+
+# the templates that go with them
+up_case "template progress log: Notes section, dated, newest last, ending in Next" grep -q '^## Notes' "$root/template/.claude/PROGRESS.md" && grep -q 'newest last' "$root/template/.claude/PROGRESS.md" && grep -q '^Next: ' "$root/template/.claude/PROGRESS.md" && grep -q 'pruned' "$root/template/.claude/PROGRESS.md"
+sa=$(awk '/^## Stop and ask/ { f = 1; next } /^## / { f = 0 } f && NF' "$root/template/CLAUDE.md")
+up_case "template CLAUDE.md: stop and ask is at most two lines" [ -n "$sa" ] && [ "$(printf '%s\n' "$sa" | wc -l | tr -d ' ')" -le 2 ]
+up_case "template CLAUDE.md: stop and ask names the three cases and the way" up_has "$sa" "accepted ADR" && up_has "$sa" "cannot be undone" && up_has "$sa" "Blocked / needs the owner" && up_has "$sa" "end the turn"
+up_case "implementer: stop and ask in one line for builders"  [ "$(grep -c 'accepted ADR.*report the question to the coordinator and stop' "$root/kit/agents/implementer.md")" = 1 ]
+up_case "run handoff: merge section names CI_APPROVAL_LABEL"   grep -q 'CI_APPROVAL_LABEL' "$root/template-run/.claude/handoff.md"
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
