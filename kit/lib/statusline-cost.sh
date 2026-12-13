@@ -113,5 +113,5 @@ jq -r '
   def sign: if . == null then "-" elif . > 0 then "+" + (.|tostring) else (.|tostring) end;
   [ "0", (.today | money), (.block | money),
     (.burn | money), (.left // "-" | tostring),
-    (.top_pct // "-" | tostring), (.vs7d_pct | sign), (.month | money) ] | join(" ")
+    (.top_pct | if type == "number" and . >= 0 and . < 1000 then floor | tostring else "-" end), (.vs7d_pct | sign), (.month | money) ] | join(" ")
 ' "$cache_file" 2>/dev/null

@@ -72,7 +72,7 @@ if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
     if [ "$idle" -ge "$IDLE_AT" ]; then
       k=$((ctx / 1000)); cost=""
       if [ -n "${CC_PRICE_PER_MTOK:-}" ]; then
-        usd=$(awk -v c="$ctx" -v p="$CC_PRICE_PER_MTOK" 'BEGIN{printf "%.2f", c*p/1e6}' 2>/dev/null)
+        usd=$(LC_ALL=C awk -v c="$ctx" -v p="$CC_PRICE_PER_MTOK" 'BEGIN{printf "%.2f", c*p/1e6}' 2>/dev/null)
         [ -n "$usd" ] && cost=" (about \$${usd})"
       fi
       # Minutes up to 2 hours, then hours up to 2 days, then days.

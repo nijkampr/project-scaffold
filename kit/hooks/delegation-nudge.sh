@@ -13,6 +13,7 @@
 #   - a file that cannot be found: the hook cannot tell what model it would use.
 #   - claude-code-guide: Claude Code's built-in help agent, which runs on a cheap model of its own.
 #   - plugin agent types (a colon in the name, like plugin:agent): the hook does not look them up.
+#   - Claude Code's other built-in agent types (Explore, Plan and the like): they have no file the hook can read.
 # Settings (environment variables):
 #   CC_DELEGATE_AT=6      number of heavy inline calls that triggers the nudge
 #   CC_DELEGATE_OFF=1     turn the hook off
@@ -20,18 +21,22 @@
 #                         default opus|fable|mythos (the same variable and default as statusline-cost.sh)
 #   CLAUDE_CODE_SUBAGENT_MODEL  if you set it, a spawn without a model runs on that one and does not warn
 #                         (the kit's settings example sets it to haiku, so there the "same model as this session"
-#                         warning for model-less spawns does not fire: such a spawn runs on haiku)
+#                         warning for model-less spawns does not fire: such a spawn runs on haiku). If the variable
+#                         names a top-tier model (see CC_TOP_MODELS), a model-less spawn warns and names the variable.
+#   CLAUDE_PROJECT_DIR    where to look for .claude/agents when the hook input has no cwd (then the current folder)
 # A setting that is not plain digits falls back to its default.
 
 [ "${CC_DELEGATE_OFF:-0}" = "1" ] && exit 0
 # Hooks must never break a session: no jq means no nudge, silently.
 command -v jq >/dev/null 2>&1 || exit 0
 IN="$(cat)"
-[ -n "$(jq -r '.agent_id // empty' <<<"$IN")" ] && exit 0
+# Input that is valid JSON but not an object (an array, a string) is not a hook call: do nothing, print nothing.
+jq -e 'type == "object"' <<<"$IN" >/dev/null 2>&1 || exit 0
+[ -n "$(jq -r '.agent_id // empty' <<<"$IN" 2>/dev/null)" ] && exit 0
 
-SID="$(jq -r '.session_id // "x"' <<<"$IN")"
-TOOL="$(jq -r '.tool_name // ""' <<<"$IN")"
-SID="${SID//[^A-Za-z0-9_-]/_}"
+SID="$(jq -r '.session_id // "x"' <<<"$IN" 2>/dev/null)"
+TOOL="$(jq -r '.tool_name // ""' <<<"$IN" 2>/dev/null)"
+SID="${SID//[^A-Za-z0-9_-]/_}"; SID="${SID:0:64}"   # 64 characters at most, so the file name stays short enough
 STATE="${TMPDIR:-/tmp}/cc-delegate-$SID"
 AT="${CC_DELEGATE_AT:-6}"
 case "$AT" in ''|*[!0-9]*) AT=6 ;; esac
@@ -45,7 +50,7 @@ save() { [ -L "$2" ] && return; { [ ! -e "$2" ] || [ -f "$2" ]; } && printf '%s\
 load() { [ -f "$1" ] && cat "$1" 2>/dev/null; }
 
 # New user turn (prompt_id changes) resets the streak; falls back to per-session if absent.
-TURN="$(jq -r '.prompt_id // empty' <<<"$IN")"
+TURN="$(jq -r '.prompt_id // empty' <<<"$IN" 2>/dev/null)"
 if [ -n "$TURN" ] && [ "$TURN" != "$(load "$STATE.turn")" ]; then
   save "$TURN" "$STATE.turn"; save 0 "$STATE"
 fi
@@ -65,35 +70,37 @@ is_top() { local r; shopt -s nocasematch; [[ "$1" =~ $TOP ]]; r=$?; shopt -u noc
 # most expensive subagent: always warn.
 if [ "$TOOL" = "Agent" ] || [ "$TOOL" = "Task" ]; then
   save 0 "$STATE"
-  M="$(jq -r '.tool_input.model // ""' <<<"$IN")"
-  T="$(jq -r '.tool_input.subagent_type // ""' <<<"$IN")"
+  M="$(jq -r '.tool_input.model // ""' <<<"$IN" 2>/dev/null)"
+  T="$(jq -r '.tool_input.subagent_type // ""' <<<"$IN" 2>/dev/null)"
   WARN=""
   if [ "$T" = "fork" ]; then
     WARN="Delegation check: a fork is a subagent on the same model as this session that inherits this entire context (the model parameter is ignored). That makes it the most expensive subagent there is. For grunt-work use subagent_type scout (Haiku) or analyst (Sonnet) with a self-contained prompt instead."
   elif [ "$T" != "claude-code-guide" ]; then
-    inherits=0; am=""; found=0
+    inherits=0; am=""; found=0; viavar=0
     if [[ "$T" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] && [ "$T" != "general-purpose" ]; then
       # A plain agent name only: no slash or dots, so the lookup cannot leave the agents folders.
-      CWD="$(jq -r '.cwd // empty' <<<"$IN")"; CWD="${CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+      CWD="$(jq -r '.cwd // empty' <<<"$IN" 2>/dev/null)"; CWD="${CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}"
       for f in "$CWD/.claude/agents/$T.md" "$HOME/.claude/agents/$T.md"; do
         [ -f "$f" ] || continue
         # model: from the front matter only (the first --- block), not from the text below it.
-        am="$(awk '{ sub(/\r$/, "") } NR == 1 { if ($0 != "---") exit; next } /^---[ \t]*$/ { exit } /^model:/ { sub(/^model:[ \t]*/, ""); gsub(/["'"'"' \t\r]/, ""); print; exit }' "$f")"
+        am="$(awk '{ sub(/\r$/, "") } NR == 1 { if ($0 != "---") exit; next } /^---[ \t]*$/ { exit } /^model:/ { sub(/^model:/, ""); sub(/(^|[ \t])#.*$/, ""); gsub(/["'"'"' \t\r]/, ""); print; exit }' "$f")"
         found=1
         break
       done
     fi
     if [ -z "$M" ]; then
-      if [ -z "$T" ] || [ "$T" = "general-purpose" ]; then [ -z "${CLAUDE_CODE_SUBAGENT_MODEL:-}" ] && inherits=1
+      if [ -z "$T" ] || [ "$T" = "general-purpose" ]; then if [ -z "${CLAUDE_CODE_SUBAGENT_MODEL:-}" ]; then inherits=1; else viavar=1; fi
       elif [ "$found" = 1 ]; then
         case "$am" in
           inherit) inherits=1 ;;
-          '') [ -z "${CLAUDE_CODE_SUBAGENT_MODEL:-}" ] && inherits=1 ;;
+          '') if [ -z "${CLAUDE_CODE_SUBAGENT_MODEL:-}" ]; then inherits=1; else viavar=1; fi ;;
         esac
       fi
     fi
     if [ "$inherits" = 1 ]; then
       WARN="Delegation check: this Agent spawn names no model, so it runs on the same model as this session. If that is a top-tier model, the subagent only moves the spend. Unless the task needs this session's level of reasoning, use subagent_type scout (Haiku) / analyst (Sonnet) or pass model haiku/sonnet."
+    elif [ "$viavar" = 1 ] && is_top "$CLAUDE_CODE_SUBAGENT_MODEL"; then
+      WARN="Delegation check: CLAUDE_CODE_SUBAGENT_MODEL is set to $CLAUDE_CODE_SUBAGENT_MODEL, a top-tier model, so this Agent spawn runs on it and only moves the spend. Set the variable to a cheaper model, or pass model haiku/sonnet, unless the task needs that level of reasoning."
     elif [ -n "$M" ] && is_top "$M" && ! { [ -n "$am" ] && is_top "$am"; }; then
       WARN="Delegation check: this Agent spawn runs on $M, a top-tier model, so the subagent only moves the spend. Unless the task needs that level of reasoning, use subagent_type scout (Haiku) / analyst (Sonnet) or pass model haiku/sonnet."
     fi
@@ -109,7 +116,7 @@ case "$TOOL" in
   # for example mcp__myserver__list_issues.
   mcp__*__search_*|mcp__*__query_*|mcp__*__get_file_contents) heavy=1 ;;
   Bash)
-    CMD="$(jq -r '.tool_input.command // ""' <<<"$IN")"
+    CMD="$(jq -r '.tool_input.command // ""' <<<"$IN" 2>/dev/null)"
     grep -qE '(^|[;&|] *)(cat|head|tail|sed -n) |kubectl[^|]* logs|curl |gh api |jq |grep -r|rg |find ' <<<"$CMD" && heavy=1 ;;
 esac
 [ "$heavy" = 1 ] || exit 0

@@ -1,6 +1,39 @@
 #!/usr/bin/env bash
 # Usage: bash tests/run-tests.sh
 # Runs gate.sh and ci-green.sh against a fake gh, and the status line with made-up input. No network, nothing outside a temporary folder.
+# Not covered, and why. Each of these was switched off in a scratch copy and the suite stayed green, because the
+# behaviour cannot be seen from outside, only on another platform, or only with a race.
+#   delegation-nudge.sh
+#     - the jq check at the top: the object check right after it also exits quietly when jq is missing
+#     - the object check: the 2>/dev/null on every jq call already keeps odd input quiet
+#     - exit in the awk program after the model line: a second model: line in one file is not a real case
+#     - exit after the spawn block: Agent and Task are not heavy tools, so the code below ends the same way
+#   session-bloat-warn.sh
+#     - '' in digits_or: ${VAR:-default} already turns an empty value into the default
+#     - no jq, no transcript_path, a path that is no file: every later step exits quietly anyway
+#     - the // 0 and // {} defaults on the usage record: jq adds null as 0
+#     - the test for an empty timestamp, the cut of the fraction and of the Z: an empty or odd stamp does not parse
+#       and BSD and GNU date both accept trailing text
+#     - the test for an empty dollar figure: awk always prints one
+#     - the GNU date fallback and the failure return of utc_epoch: the first only runs on Linux
+#     - JSON escaping of the message: the texts hold nothing that needs it
+#   statusline-cost.sh
+#     - the GNU stat branch, the GNU date fallback and the 0 fallback of mtime: only Linux, or never reached
+#     - the lock is removed three times (trap, after a failure, at the end): each alone is redundant
+#     - the test that the lock exists before the age check: rmdir of a missing folder does nothing
+#     - the {} fallback for an empty monthly answer: jq -s reads a missing third document as null
+#     - round on the top share (floor follows), the // null on block and month fields (a missing path is null)
+#     - refresh || exit 0: the final jq prints nothing for a missing cache anyway
+#     - the cache age of exactly 30 seconds: the second boundary cannot be set without a race
+#   statusline-command.sh
+#     - the empty check on p in heat and bar: p is never empty after num()
+#     - the clamp of the bar at 100: the loop draws 8 cells at most
+#     - exit in the awk program of the git call: it only saves output in a big dirty tree
+#     - the kubectl check: a missing kubectl prints nothing either way
+#     - ${cost:-0}: usd of an empty value prints $0.00 as well
+#     - the test for an empty second line before the last printf: it prints nothing either way
+#   gate.sh
+#     - set -u, the curl check (a missing curl prints unknown either way), and the safe=1 start value
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 S="$root/template-run/.claude"
@@ -13,14 +46,18 @@ echo "hint: noise on stderr" >&2
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"
 while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); done
 [ "$(cat "$FAKE/$n")" = fail ] && exit 1
+# A file that starts with FAILWITH: prints the rest and still exits 1.
+case "$(cat "$FAKE/$n")" in FAILWITH:*) cut -c10- "$FAKE/$n"; exit 1 ;; esac
 cat "$FAKE/$n"
 G
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" CI_GREEN_INTERVAL=0 CI_GREEN_MAX_TRIES=8
 # Start clean: nothing from the caller's shell may change a result. Every CC_* switch, the subagent model, the CI gate
-# and Sonar variables go, and git reads neither the caller's config files nor the system ones.
+# and Sonar variables go, every GIT_* variable goes (GIT_DIR, GIT_CONFIG_COUNT and the like), and git reads neither
+# the caller's config files nor the system ones.
 for v in $(env | sed -n 's/^\(CC_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset CLAUDE_CODE_SUBAGENT_MODEL CI_CHECK SONAR_PROJECT SONAR_TOKEN
+for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp/xdg"
 failed=0; count=0
 
@@ -59,6 +96,7 @@ check "closed PR"                        1 1 CLOSED "$(pr "[$good]" CLOSED)"
 check "success and neutral"              0 0 GREEN "$(pr "[$good,$(run g COMPLETED '"NEUTRAL"')]")"
 check "gh fails"                         2 2 GH_FAILED fail
 check "gh prints nothing"                2 2 GH_FAILED ""
+check "gh fails but prints a good answer" 2 2 GH_FAILED "FAILWITH:$(pr "[$good]")"
 check "gh prints something else"         2 2 GH_FAILED '[1]'
 check "running, then green"              3 0 GREEN "$(pr "[$busy]")" "$(pr "[$good]")"
 check "running, gh hiccup, then green"   3 0 GREEN "$(pr "[$busy]")" fail fail "$(pr "[$good]")"
@@ -70,6 +108,7 @@ SHA=bbbbbbb check "expected head differs" 1 0 GREEN "$(pr "[$good]")"
 SHA=bcdefgh check "expected sha from the middle" 1 0 GREEN "$(pr "[$good]" OPEN abcdefghijkl)"
 SHA=""      check "expected head empty" 2 0 GREEN "$(pr "[$good]")"
 SHA=aaa     check "expected head too short" 2 0 GREEN "$(pr "[$good]")"
+SHA=aaaaaa  check "expected head of 6 characters is too short" 2 0 GREEN "$(pr "[$good]")"
 
 export CI_CHECK=a
 check "deciding check green, other busy"  0 0 GREEN "$(pr "[$good,$busy]")"
@@ -78,6 +117,37 @@ check "deciding check skipped"            1 1 RED "$(pr "[$(run a COMPLETED '"SK
 check "deciding check twice, one failed"  1 1 RED "$(pr "[$good,$(run a COMPLETED '"FAILURE"')]")"
 check "deciding check running, then a new push" 3 1 HEAD_MOVED "$(pr "[$(run a IN_PROGRESS '""')]")" "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 SHA=bbbbbbb check "deciding check green, expected head differs" 1 0 GREEN "$(pr "[$good]")"
+
+# A PR answer without a text state or head is no PR answer, whatever else it holds.
+check "state missing"                    2 2 GH_FAILED '{"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
+check "state is null"                    2 2 GH_FAILED '{"state":null,"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
+check "state is a number"                2 2 GH_FAILED '{"state":1,"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
+check "head is null on a merged PR"      2 2 GH_FAILED '{"state":"MERGED","headRefOid":null,"statusCheckRollup":[]}'
+check "head is a number on a merged PR"  2 2 GH_FAILED '{"state":"MERGED","headRefOid":5,"statusCheckRollup":[]}'
+
+unset CI_CHECK
+# What gate.sh prints: the head, the merge state, and the checks that are not green (skipped and neutral are fine).
+gateout() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$1" > "$FAKE/1"; bash "$S/gate.sh" 1 2>/dev/null; }
+o=$(gateout "$(pr "[$good,$skip,$(run g COMPLETED '"NEUTRAL"'),$bad,$busy]")"); count=$((count + 1))
+if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}]}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+o=$(gateout '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"},{"context":"old","state":""}]}'); count=$((count + 1))
+if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}]}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+check "a check without name or context counts" 0 0 GREEN "$(pr '[{"status":"COMPLETED","conclusion":"SUCCESS"}]')"
+CI_CHECK="?" check "a check without name or context is called ?" 0 0 GREEN "$(pr '[{"status":"COMPLETED","conclusion":"SUCCESS"}]')"
+check "a check run that also has a state is read as a check run" 0 0 GREEN "$(pr '[{"name":"x","status":"COMPLETED","conclusion":"SUCCESS","state":"FAILURE"}]')"
+o=$(gateout "$(pr "[$none]")"); count=$((count + 1))
+if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: no conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: no conclusion: $o"; fi
+o=$(gateout "$(pr "[$(run c COMPLETED '""')]")"); count=$((count + 1))
+if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: an empty conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: empty conclusion: $o"; fi
+check "completed check with an empty conclusion" 1 1 RED "$(pr "[$(run h COMPLETED '""')]")"
+# gh and jq are both needed: say which one is missing.
+mkdir -p "$tmp/nogh2" "$tmp/nojq2"; for t in bash cat jq; do ln -sf "$(command -v $t)" "$tmp/nogh2/$t"; done; for t in bash cat gh; do ln -sf "$(command -v $t)" "$tmp/nojq2/$t"; done
+o=$(PATH="$tmp/nogh2" "$BASH" "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"gh is not installed"* ]]; then echo "ok    gate: no gh is named and stops"; else failed=$((failed + 1)); echo "FAIL  gate: no gh: $rc $o"; fi
+o=$(PATH="$tmp/nojq2" "$BASH" "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"jq is not installed"* ]]; then echo "ok    gate: no jq is named and stops"; else failed=$((failed + 1)); echo "FAIL  gate: no jq: $rc $o"; fi
+o=$(bash "$S/gate.sh" 2>&1); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *usage* ]]; then echo "ok    gate: no PR number prints the usage"; else failed=$((failed + 1)); echo "FAIL  gate: no argument: $rc $o"; fi
 
 # A wrong PR number has to stop at the first call, not after five tries.
 unset CI_CHECK; FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf fail > "$FAKE/1"
@@ -108,6 +178,7 @@ shows_re() { # <description> <json> <regex that must match, "" = none> <regex th
   if { [ -z "$3" ] || [[ "$o" =~ $3 ]]; } && { [ -z "$4" ] || ! [[ "$o" =~ $4 ]]; }; then echo "ok    $1"
   else failed=$((failed + 1)); echo "FAIL  $1: want /$3/, not /$4/, got: $o"; fi
 }
+exactly() { local o; o=$(line "$2"); count=$((count + 1)); if [ "$o" = "$3" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: want '$3', got: $o"; fi; }
 CC_STATUS_USAGE=both shows "both: dollars too"  "$sub" 'session $12.35' ""
 CC_STATUS_USAGE=off  shows "off: no limits"     "$sub" "ctx" "week"
 echo 'echo "0 8.5 2 3.25 60 82 +40 120.5"' > "$tmp/home/.claude/lib/statusline-cost.sh"
@@ -117,6 +188,94 @@ CC_MONTH_BUDGET=abc shows "budget that is no number" "{$base}" 'today $8.50' "mo
 CC_MONTH_BUDGET=00 shows_re "budget written as 00 counts as unset" "{$base}" 'today \$8\.50' 'month|division|rror'
 CC_MONTH_BUDGET=0 shows_re "budget 0 counts as unset" "{$base}" 'today \$8\.50' 'month|division|rror'
 CC_MONTH_BUDGET=0300 shows "budget with a leading zero is read as decimal" "{$base}" 'month $120.50 of $300' "division"
+
+# --- status line: colours, bars, time spans and the cost fields
+E=$'\e'
+rawshows() { local o; o=$(printf '%s' "$2" | HOME="$tmp/home" bash "$root/kit/lib/statusline-command.sh" 2>&1); count=$((count + 1))
+  if { [ -z "$3" ] || [[ "$o" == *"$3"* ]]; } && { [ -z "$4" ] || [[ "$o" != *"$4"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: want '$3', not '$4', got: $o"; fi; }
+setcost() { echo "echo \"$1\"" > "$tmp/home/.claude/lib/statusline-cost.sh"; }
+cx() { printf '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":%s}}' "$1"; }
+rawshows "heat: 49% is green"  "$(cx 49)" "${E}[32m49%" ""
+rawshows "heat: 50% is yellow" "$(cx 50)" "${E}[33m50%" ""
+rawshows "heat: 79% is yellow" "$(cx 79)" "${E}[33m79%" ""
+rawshows "heat: 80% is red"    "$(cx 80)" "${E}[31m80%" ""
+shows "bar: 0% is empty"             "$(cx 0)"   "ctx ▱▱▱▱▱▱▱▱ 0%" ""
+shows "bar: 50% is half"             "$(cx 50)"  "ctx ▰▰▰▰▱▱▱▱ 50%" ""
+shows "bar: 100% is full"            "$(cx 100)" "ctx ▰▰▰▰▰▰▰▰ 100%" ""
+shows "bar: above 100% is full"      "$(cx 250)" "ctx ▰▰▰▰▰▰▰▰ 250%" ""
+shows "bar: 6% rounds to empty"      "$(cx 6)"   "▱▱▱▱▱▱▱▱ 6%" ""
+shows "bar: 7% rounds to one cell"   "$(cx 7)"   "▰▱▱▱▱▱▱▱ 7%" ""
+now=$(date +%s)
+sp() { printf '{"model":{"display_name":"M"},"cwd":"/","rate_limits":{"five_hour":{"used_percentage":10,"resets_at":%s}}}' "$(( now + $1 ))"; }
+shows "span: minutes"                "$(sp 330)"   "resets in 5m" ""
+shows "span: hours and minutes"      "$(sp 4230)"  "resets in 1h10m" ""
+shows "span: days and hours"         "$(sp 91800)" "resets in 1d1h" ""
+dj() { printf '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":%s}}' "$1"; }
+shows "span: duration in minutes"    "$(dj 125000)"   "2m" "h"
+shows "span: duration in hours"      "$(dj 3720000)"  "1h02m" ""
+shows "span: duration in days"       "$(dj 90000000)" "1d1h" ""
+shows "span: exactly 1 hour"         "$(dj 3600000)"  "1h00m" "59m"
+shows "span: just below 1 hour"      "$(dj 3599000)"  "59m" "h"
+shows "span: exactly 1 day"          "$(dj 86400000)" "1d0h" "24h"
+shows "span: just below 1 day"       "$(dj 86399000)" "23h59m" "d"
+shows "context share with a fraction is rounded down" '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20.5}}' "20%" "20.5"
+shows "spend limit with used but no limit" "{$base,\"rate_limits\":{\"spend_limit\":{\"used_percentage\":62,\"used_usd\":31}}}" "62%" " of "
+shows "no duration shows no time"    '{"model":{"display_name":"M"},"cwd":"/"}' "M" "0m"
+setcost "0 8.5 2 3.25 60 82 +40 120.5"
+rawshows "vs week: above the average is red"  "{$base}" "${E}[31m+40%" ""
+setcost "0 8.5 2 3.25 60 40 -20 120.5"
+rawshows "vs week: below the average is green" "{$base}" "${E}[32m-20%" ""
+shows "burn rate per hour"                    "{$base}" '$3.25/h' ""
+rawshows "top models: 40% is green"           "{$base}" "${E}[32m40%" ""
+shows "top models: label"                     "{$base}" "on top models" ""
+setcost "0 8.5 2 3.25 60 60 +40 120.5"
+rawshows "top models: 60% is yellow"          "{$base}" "${E}[33m60%" ""
+setcost "0 8.5 2 3.25 60 80 - 120.5"
+shows "vs week: nothing known, no comparison" "{$base}" 'today $8.50' "vs week"
+setcost "0 8.5"
+shows_re "short answer from the cost helper: only today" "{$base}" 'today \$8\.50' '/h|top models'
+CC_MONTH_BUDGET=300 shows "short answer from the cost helper: no month" "{$base}" 'today' "month"
+setcost "0 - - - - - - -"
+shows_re "nothing known from ccusage: only the session" "{$base}" 'session \$12\.35' 'today|/h|top models|month'
+setcost "0 8.5 - - - - - 120.5"
+shows_re "burn and top share unknown"         "{$base}" 'today \$8\.50' '/h|top models'
+CC_MONTH_BUDGET=100 rawshows "month over budget is red" "{$base}" "month ${E}[31m\$120.50" ""
+CC_MONTH_BUDGET=300 rawshows "month under budget is green" "{$base}" "month ${E}[32m\$120.50" ""
+setcost "0 8.5 2 3.25 60 82 +40 -"
+CC_MONTH_BUDGET=300 shows "month unknown shows no month" "{$base}" 'today' "month"
+setcost "0 8.5 2 3.25 60 82 +40 120.5"
+CC_STATUS_USAGE=bogus shows "usage setting that is unknown acts as auto: limits" "$sub" "week 63%" 'session'
+CC_STATUS_USAGE=bogus shows "usage setting that is unknown acts as auto: dollars" "{$base}" 'session $12.35' ""
+shows "spend limit without a period" "{$base,\"rate_limits\":{\"spend_limit\":{\"used_percentage\":62}}}" "spend ▰▰▰▰▰▱▱▱ 62%" " of "
+# ---- line 1
+shows "model missing is Claude"      '{"cwd":"/"}' "Claude · /" ""
+shows "workspace folder beats cwd"   '{"model":{"display_name":"M"},"workspace":{"current_dir":"/a/b"},"cwd":"/c/d"}' "· b" "· d"
+mkdir -p "$tmp/pwdfolder"; cd "$tmp/pwdfolder"
+shows "no folder given uses the current one" '{"model":{"display_name":"M"}}' "· pwdfolder" ""
+cd "$root"
+shows "no changed lines, no counts"  '{"model":{"display_name":"M"},"cwd":"/"}' "M" "+0"
+shows "effort and fast mode"         '{"model":{"display_name":"M"},"effort":{"level":"high"},"fast_mode":true,"cwd":"/"}' "M high fast" ""
+shows "fast mode off"                '{"model":{"display_name":"M"},"fast_mode":false,"cwd":"/"}' "M" "fast"
+shows "vim mode"                     '{"model":{"display_name":"M"},"vim":{"mode":"NORMAL"},"cwd":"/"}' "NORMAL" ""
+shows "agent name"                   '{"model":{"display_name":"M"},"agent":{"name":"reviewer"},"cwd":"/"}' "M · reviewer · /" ""
+rawshows "PR colour: approved is green"           '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":7,"review_state":"approved"}}' "${E}[32mPR #7" ""
+rawshows "PR colour: changes requested is red"    '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":7,"review_state":"changes_requested"}}' "${E}[31mPR #7" ""
+rawshows "PR colour: draft is dim"                '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":7,"review_state":"draft"}}' "${E}[2mPR #7" ""
+rawshows "PR colour: any other state is yellow"   '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":7,"review_state":"pending"}}' "${E}[33mPR #7" ""
+shows "PR review state"              '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":7,"review_state":"changes_requested"}}' "PR #7 changes requested" "_"
+shows_re "PR without review state"   '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":7}}' 'PR #7$' ' PR #7 '
+mkdir -p "$tmp/nokube"; printf '#!/bin/sh\n' > "$tmp/nokube/kubectl"; chmod +x "$tmp/nokube/kubectl"
+PATH="$tmp/nokube:$PATH" CC_STATUS_KUBE=1 shows "kube: an empty answer shows nothing" '{"model":{"display_name":"M"},"cwd":"/"}' "M" "k8s"
+mkdir -p "$tmp/minpath"; for t in bash jq sed awk git date cat; do ln -sf "$(command -v $t)" "$tmp/minpath/$t"; done
+PATH="$tmp/minpath" CC_STATUS_KUBE=1 shows "kube: no kubectl, no error" '{"model":{"display_name":"M"},"cwd":"/"}' "M" "kubectl"
+mkdir -p "$tmp/nojq"; for t in bash cat; do ln -sf "$(command -v $t)" "$tmp/nojq/$t"; done
+o=$(printf '{}' | PATH="$tmp/nojq" "$BASH" "$root/kit/lib/statusline-command.sh" 2>&1); count=$((count + 1))
+if [ "$o" = "Claude | install jq for the full status line" ]; then echo "ok    stdin: no jq says so"; else failed=$((failed + 1)); echo "FAIL  stdin: no jq: got '$o'"; fi
+# a repository without upstream: the branch, no arrows
+mkdir -p "$tmp/repo2"; git init -q "$tmp/repo2"; git -C "$tmp/repo2" symbolic-ref HEAD refs/heads/main
+shows "git: no upstream shows no arrows" "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp/repo2\"}" "main" "↑"
+: > "$tmp/home/.claude/lib/statusline-cost.sh"
 
 # --- status line: input that is not a plain value must never run as a command, and one odd field must not blank the line.
 mkdir -p "$tmp/home/.claude/lib"; : > "$tmp/home/.claude/lib/statusline-cost.sh"
@@ -173,8 +332,24 @@ shows "PR number is shown"                '{"model":{"display_name":"M"},"cwd":"
 shows "fractional PR number is left out"  '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":1.5}}' "M" "PR #"
 shows "PR number 0 is left out"           '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":0}}' "M" "PR #"
 shows "PR number as text is left out"     '{"model":{"display_name":"M"},"cwd":"/","pr":{"number":"1x"}}' "M" "PR #"
+# Fractions in the duration and the line counts are rounded down, so no arithmetic sees a dot.
+shows_re "duration with a fraction"       '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_duration_ms":125000.5}}' '2m' 'rror|expected|syntax'
+shows "lines added with a fraction"       '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_lines_added":3.7}}' "+3 -0" ".7"
+shows "lines removed with a fraction"     '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_lines_removed":2.2}}' "+0 -2" ".2"
+shows_re "cache expiry with a fraction"   '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"expires_at":9999999999.5}}' 'cache warm' 'rror|expected|syntax'
+# The prompt cache: warm shows the hit ratio, anything else says cold.
+shows "cache warm shows the hit ratio"    '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"hit_ratio":0.85,"expires_at":9999999999}}' "cache warm 85%" "cold"
+shows "cache warm without ratio or expiry" '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true}}' "cache warm" "%"
+shows_re "cache warm without expiry shows no time" '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":true,"hit_ratio":0.5}}' 'cache warm 50%$' 'warm 50% '
+shows "cache cold"                        '{"model":{"display_name":"M"},"cwd":"/","prompt_cache":{"warm":false,"hit_ratio":0.85}}' "cache cold" "warm"
+shows "no cache field shows nothing"      '{"model":{"display_name":"M"},"cwd":"/"}' "M" "cache"
+# The status line asks git not to take optional locks, so it never blocks a git command running next to it.
+mkdir -p "$tmp/gbin"; realgit=$(command -v git)
+printf '#!/bin/sh\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$tmp/gitlog" "$realgit" > "$tmp/gbin/git"; chmod +x "$tmp/gbin/git"
+: > "$tmp/gitlog"; PATH="$tmp/gbin:$PATH" line "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp\"}" >/dev/null; count=$((count + 1))
+if grep -q -- '--no-optional-locks' "$tmp/gitlog"; then echo "ok    git: the status line uses --no-optional-locks"; else failed=$((failed + 1)); echo "FAIL  git: --no-optional-locks missing from: $(cat "$tmp/gitlog")"; fi
 # Input that is valid JSON but not an object prints just the name.
-exactly() { local o; o=$(line "$2"); count=$((count + 1)); if [ "$o" = "$3" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: want '$3', got: $o"; fi; }
+exactly "two lines: names, then the context" '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":20}}' "M · /"$'\n'"ctx ▰▰▱▱▱▱▱▱ 20%"
 exactly "stdin: array"          '[1,2]'  "Claude"
 exactly "stdin: string"         '"text"' "Claude"
 exactly "stdin: number"         '42'     "Claude"
@@ -188,6 +363,9 @@ else echo "skip  dollars under a comma locale: no locale on this machine makes a
 CC_STATUS_USAGE=limits shows "limits: shows the limits"     "$sub" "week 63%" "session"
 CC_STATUS_USAGE=limits shows "limits: hides the dollars"    "{$base}" "ctx" '$'
 CC_STATUS_USAGE=cost   shows "cost: shows the session"      "$sub" 'session $12.35' "week"
+CC_STATUS_USAGE=cost   shows "cost: hides the 5-hour limit" "$sub" 'session' "5h"
+CC_STATUS_USAGE=cost   shows "cost: hides the spend limit"  "$gateway" 'session' "monthly"
+CC_STATUS_USAGE=off    shows "off: no dollars either"       "{$base}" "ctx" 'session'
 CC_STATUS_USAGE=cost   shows "cost: shows zero before the first answer" '{"model":{"display_name":"M"},"cwd":"/","cost":{"total_cost_usd":0}}' 'session $0.00' ""
 mkdir -p "$tmp/kbin"; printf '#!/bin/sh\nprintf "a\\nb\\007c"\n' > "$tmp/kbin/kubectl"; chmod +x "$tmp/kbin/kubectl"
 PATH="$tmp/kbin:$PATH" CC_STATUS_KUBE=1 shows "kube: control characters are dropped" '{"model":{"display_name":"M"},"cwd":"/"}' "k8s:a b c" ""
@@ -218,6 +396,8 @@ g checkout -q main; g branch -q -D "$hb"
 CC_STATUS_GIT=0 shows "git: switch leaves it out" "$gj" "$(basename "$repo")" "main"
 g checkout -q --detach
 shows "git: detached head shows a short hash" "$gj" "$(g rev-parse --short=7 HEAD)" "main"
+shows "git: the short hash has 7 characters" "$gj" "$(g rev-parse --short=7 HEAD)" "$(g rev-parse --short=8 HEAD)"
+exactly "git: not a repository adds nothing" "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp\"}" "M · $(basename "$tmp")"
 shows "git: not a repository"            "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp\"}" "M" "fatal"
 
 # --- cost helper: an empty "blocks" answer must not shift the month figure
@@ -225,9 +405,13 @@ mkdir -p "$tmp/cbin" "$tmp/chome"
 cat > "$tmp/cbin/ccusage" <<'C'
 #!/bin/sh
 case "$1" in
-  daily) printf '{"daily":[{"period":"%s","totalCost":10,"modelBreakdowns":[{"modelName":"claude-opus-9","cost":6},{"modelName":"claude-haiku-9","cost":4}]}]}' "$(date +%Y-%m-%d)" ;;
+  daily) [ -n "${CCLOG:-}" ] && echo "$*" >> "$CCLOG"
+    [ -n "${DAILY_EMPTY:-}" ] && exit 0
+    if [ -n "${DAILY_JSON:-}" ]; then printf '%s' "$DAILY_JSON"
+    else printf '{"daily":[{"period":"%s","totalCost":%s,"modelBreakdowns":[{"modelName":"claude-opus-9","cost":6},{"modelName":"claude-haiku-9","cost":4}]}]}' "$(date +%Y-%m-%d)" "${DAILY_COST:-10}"; fi ;;
   blocks) [ -n "${BLOCKS:-}" ] && printf '%s' "$BLOCKS" ;;
-  monthly) printf '{"monthly":[{"period":"%s","totalCost":123.4}]}' "$(date +%Y-%m)" ;;
+  monthly) [ -n "${MONTHLY_EMPTY:-}" ] && exit 0
+    printf '{"monthly":[{"period":"%s","totalCost":123.4}]}' "${MONTH_PERIOD:-$(date +%Y-%m)}" ;;
 esac
 exit 0
 C
@@ -245,6 +429,74 @@ o=$(lockcost 200001010000); count=$((count + 1))
 if [ "$o" = "0 10 - - - 60 - 123.4" ]; then echo "ok    cost: a stale lock is removed and the refresh runs"; else failed=$((failed + 1)); echo "FAIL  cost: stale lock: got '$o'"; fi
 o=$(lockcost ""); count=$((count + 1))
 if [ -z "$o" ] && [ -d "$tmp/lhome/.claude/.cache/.lock" ]; then echo "ok    cost: a fresh lock is left alone"; else failed=$((failed + 1)); echo "FAIL  cost: fresh lock: got '$o'"; fi
+
+# The lock is dead after 60 seconds, not before and not much later.
+ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "$1 seconds ago" +%Y%m%d%H%M.%S; }
+o=$(lockcost "$(ago 120)"); count=$((count + 1))
+if [ "$o" = "0 10 - - - 60 - 123.4" ]; then echo "ok    cost: a lock of 2 minutes is dead"; else failed=$((failed + 1)); echo "FAIL  cost: 2 minute lock: got '$o'"; fi
+o=$(lockcost "$(ago 30)"); count=$((count + 1))
+if [ -z "$o" ]; then echo "ok    cost: a lock of 30 seconds is alive"; else failed=$((failed + 1)); echo "FAIL  cost: 30 second lock: got '$o'"; fi
+
+# The cache is shown as it is and refreshed in the background after 30 seconds, not before.
+rhome="$tmp/rhome"; rm -rf "$rhome"; mkdir -p "$rhome"
+rcost() { HOME="$rhome" PATH="$tmp/cbin:$PATH" BLOCKS= DAILY_COST=$1 sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null; }
+rcache="$rhome/.claude/.cache/statusline-cost.json"
+rcost 10 >/dev/null
+today() { local x=${1#0 }; echo "${x%% *}"; }
+touch -t "$(ago 10)" "$rcache"; o=$(rcost 20); sleep 1; o2=$(rcost 20); count=$((count + 1))
+if [ "$(today "$o")" = 10 ] && [ "$(today "$o2")" = 10 ]; then echo "ok    cost: a cache of 10 seconds is not refreshed"; else failed=$((failed + 1)); echo "FAIL  cost: young cache was refreshed: '$o' '$o2'"; fi
+touch -t "$(ago 60)" "$rcache"; o=$(rcost 20); count=$((count + 1)); n=0
+if [ "$(today "$o")" = 10 ]; then echo "ok    cost: an old cache is shown as it is"; else failed=$((failed + 1)); echo "FAIL  cost: old cache not shown as it is: '$o'"; fi
+while [ "$(today "$o")" != 20 ] && [ "$n" -lt 25 ]; do sleep 0.2; n=$((n + 1)); o=$(rcost 20); done; count=$((count + 1))
+if [ "$(today "$o")" = 20 ]; then echo "ok    cost: an old cache is refreshed in the background"; else failed=$((failed + 1)); echo "FAIL  cost: old cache was not refreshed: '$o'"; fi
+# A cache file with a text where a number goes: that field counts as missing, and nothing is printed to stderr.
+mkdir -p "$tmp/bhome/.claude/.cache"
+printf '{"today":10,"top_pct":"abc","vs7d_pct":null,"block":null,"burn":null,"left":null,"month":5}' > "$tmp/bhome/.claude/.cache/statusline-cost.json"
+o=$(HOME="$tmp/bhome" PATH="$tmp/cbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" 2>&1); count=$((count + 1))
+if [ "$o" = "0 10 - - - - - 5" ]; then echo "ok    cost: a text as the top model share counts as missing"; else failed=$((failed + 1)); echo "FAIL  cost: text as top share: got '$o'"; fi
+
+# Day totals: today against the days before it, the model share, the rounding, and what a missing piece looks like.
+de() { printf '{"period":"%s","totalCost":%s%s}' "$1" "$2" "${3:+,$3}"; }
+tdy=$(date +%Y-%m-%d); mb='"modelBreakdowns":[{"modelName":"Claude-OPUS-9","cost":3},{"modelName":"claude-haiku-9","cost":7}]'
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 20)]}" BLOCKS= costis "cost: today against the days before, down" "0 10 - - - 30 -50 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 30 "$mb"),$(de 2000-01-01 20)]}" BLOCKS= costis "cost: today against the days before, up" "0 30 - - - 10 +50 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 0)]}" BLOCKS= costis "cost: days before without spend give no comparison" "0 10 - - - 30 - 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 10),$(de 2000-01-02 30)]}" BLOCKS= costis "cost: the comparison uses the average of the days before" "0 10 - - - 30 -50 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 0 "$mb"),$(de 2000-01-01 20)]}" BLOCKS= costis "cost: no spend today gives no model share" "0 0 - - - - -100 123.4"
+DAILY_JSON="{\"daily\":[$(de 2000-01-01 20)]}" BLOCKS= costis "cost: no entry for today counts as zero" "0 0 - - - - -100 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10)]}" BLOCKS= costis "cost: today without a model list has a share of 0" "0 10 - - - 0 - 123.4"
+DAILY_COST=10.456 BLOCKS= costis "cost: dollars are rounded to cents" "0 10.46 - - - 57 - 123.4"
+BLOCKS='{"blocks":[{"costUSD":2.5}]}' costis "cost: a block without burn rate or projection" "0 10 2.5 - - 60 - 123.4"
+MONTH_PERIOD=2000-01 BLOCKS= costis "cost: a month other than this one gives no month figure" "0 10 - - - 60 - -"
+DAILY_JSON='{}' BLOCKS= costis "cost: an answer without a daily list counts as no spend" "0 0 - - - - - 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 15)]}" BLOCKS= costis "cost: the comparison is rounded to whole percent" "0 10 - - - 30 -33 123.4"
+MONTHLY_EMPTY=1 BLOCKS= costis "cost: no answer for the month leaves the rest alone" "0 10 - - - 60 - -"
+# ccusage said nothing for the days: nothing is printed and no lock is left behind. ccusage said something that is no JSON: same, and no temp file.
+cdir() { echo "$tmp/chome/.claude/.cache"; }
+DAILY_EMPTY=1 BLOCKS= costis "cost: no answer for the days prints nothing" ""
+DAILY_EMPTY=1 BLOCKS= cost >/dev/null; count=$((count + 1))
+if [ ! -d "$(cdir)/.lock" ]; then echo "ok    cost: no answer for the days leaves no lock"; else failed=$((failed + 1)); echo "FAIL  cost: lock left behind after an empty answer"; fi
+DAILY_JSON='not json' BLOCKS= costis "cost: an answer that is no JSON prints nothing" ""
+DAILY_JSON='not json' BLOCKS= cost >/dev/null; count=$((count + 1))
+if [ -z "$(ls "$(cdir)" | grep tmp)" ] && [ ! -d "$(cdir)/.lock" ] && [ ! -e "$(cdir)/statusline-cost.json" ]; then echo "ok    cost: an answer that is no JSON leaves no temp file and no lock"; else failed=$((failed + 1)); echo "FAIL  cost: left behind: $(ls -a "$(cdir)")"; fi
+BLOCKS= cost >/dev/null; count=$((count + 1))
+if [ ! -d "$(cdir)/.lock" ] && [ -f "$(cdir)/statusline-cost.json" ]; then echo "ok    cost: a refresh removes its lock"; else failed=$((failed + 1)); echo "FAIL  cost: after a refresh: $(ls -a "$(cdir)")"; fi
+# ccusage is asked for the last 7 days, with a date in the form it wants.
+rm -f "$tmp/cclog"; CCLOG="$tmp/cclog" BLOCKS= cost >/dev/null; want=$(date -v-7d +%Y%m%d 2>/dev/null || date -d '7 days ago' +%Y%m%d); count=$((count + 1))
+if [ "$(cat "$tmp/cclog")" = "daily --since $want --json" ]; then echo "ok    cost: ccusage is asked for the last 7 days"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called with: $(cat "$tmp/cclog")"; fi
+# A cache file that is valid JSON but empty of meaning (null) is rebuilt too, and a broken one.
+for junk in null '{' ''; do
+  rm -rf "$tmp/jhome"; mkdir -p "$tmp/jhome/.claude/.cache"; printf '%s' "$junk" > "$tmp/jhome/.claude/.cache/statusline-cost.json"
+  o=$(HOME="$tmp/jhome" PATH="$tmp/cbin:$PATH" BLOCKS= sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null); count=$((count + 1))
+  if [ "$o" = "0 10 - - - 60 - 123.4" ]; then echo "ok    cost: cache file with '$junk' is rebuilt"; else failed=$((failed + 1)); echo "FAIL  cost: cache file with '$junk': got '$o'"; fi
+done
+# Without ccusage, or without jq, nothing is printed and nothing is created.
+mkdir -p "$tmp/nojq" "$tmp/nogh"; for t in bash cat mkdir; do ln -sf "$(command -v $t)" "$tmp/nojq/$t"; done; for t in bash cat jq mkdir; do ln -sf "$(command -v $t)" "$tmp/nogh/$t"; done
+mkdir -p "$tmp/cbin2"; ln -sf "$tmp/cbin/ccusage" "$tmp/cbin2/ccusage"; ln -sf "$(command -v mkdir)" "$tmp/cbin2/mkdir"
+rm -rf "$tmp/nhome"; mkdir "$tmp/nhome"; o=$(HOME="$tmp/nhome" PATH="$tmp/nogh" /bin/sh "$root/kit/lib/statusline-cost.sh" 2>&1); count=$((count + 1))
+if [ -z "$o" ] && [ ! -e "$tmp/nhome/.claude" ]; then echo "ok    cost: no ccusage prints nothing and creates nothing"; else failed=$((failed + 1)); echo "FAIL  cost: no ccusage: '$o' $(ls -a "$tmp/nhome")"; fi
+o=$(HOME="$tmp/nhome" PATH="$tmp/cbin2" /bin/sh "$root/kit/lib/statusline-cost.sh" 2>&1); count=$((count + 1))
+if [ -z "$o" ] && [ ! -e "$tmp/nhome/.claude" ]; then echo "ok    cost: no jq prints nothing and creates nothing"; else failed=$((failed + 1)); echo "FAIL  cost: no jq: '$o' $(ls -a "$tmp/nhome")"; fi
 
 # --- hooks
 mkdir -p "$tmp/hooktmp"
@@ -275,6 +527,14 @@ printf -- '---\r\nname: crlfscout\r\nmodel: haiku\r\n---\r\nbody\r\n' > "$tmp/hh
 printf -- '---\r\nname: crlfnomodel\r\ndescription: x\r\n---\r\nbody\r\n' > "$tmp/hhome/.claude/agents/crlfnomodel.md"
 # Where "../../x" would land if the name check were gone: an agent file without a model, so the case warns without the check.
 printf -- '---\nname: x\n---\n' > "$tmp/hhome/x.md"
+# model: only counts in the front matter that starts on line 1 (here the first line is text, a later block is not front matter).
+printf -- 'intro\nmodel: haiku\n---\n' > "$tmp/hhome/.claude/agents/late.md"
+printf -- '---\nname: cmtscout\nmodel: haiku # cheap\n---\n' > "$tmp/hhome/.claude/agents/cmtscout.md"
+printf -- '---\nname: cmtinherit\nmodel: inherit # follow the session\n---\n' > "$tmp/hhome/.claude/agents/cmtinherit.md"
+printf -- '---\nname: cmtexpert\nmodel: opus # reviewer\n---\n' > "$tmp/hhome/.claude/agents/cmtexpert.md"
+printf -- '---\n# who this is\nname: cmtlines\n# the cheap one\nmodel: haiku\n# end\n---\n' > "$tmp/hhome/.claude/agents/cmtlines.md"
+printf -- '---\nname: cmtonly\n# model: haiku\n---\n' > "$tmp/hhome/.claude/agents/cmtonly.md"
+printf -- '---\nname: cmtempty\nmodel: # none yet\n---\n' > "$tmp/hhome/.claude/agents/cmtempty.md"
 printf -- '---\nname: claude-code-guide\n---\n' > "$tmp/hhome/.claude/agents/claude-code-guide.md"
 printf -- '---\nname: nomodel\n---\n' > "$tmp/hhome/.claude/agents/plug:nomodel.md"
 hspawn() { printf '{"session_id":"s%s","cwd":"%s","tool_name":"Agent","tool_input":{%s}}' "$RANDOM" "${CWD:-$tmp/none}" "$1"; }
@@ -303,6 +563,21 @@ HOME="$tmp/hhome" hookis "nudge: agent file with inherit and a top model paramet
 HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and a model is quiet" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfscout"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and no model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfnomodel"')" "Delegation check" ""
 HOME="$tmp/hhome" hookis "nudge: claude-code-guide is exempt, even with an agent file that has no model" delegation-nudge.sh "$(hspawn '"subagent_type":"claude-code-guide"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: a model: line after the front matter is not read (first line is not ---)" delegation-nudge.sh "$(hspawn '"subagent_type":"late"')" "Delegation check" ""
+HOME="$tmp/hhome" hookis "nudge: model with a trailing comment is read" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtscout"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: inherit with a trailing comment is still inherit" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtinherit"')" "Delegation check" ""
+HOME="$tmp/hhome" hookis "nudge: top model with a trailing comment is still top-tier" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtexpert","model":"opus"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: comment lines between the keys are skipped" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtlines"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: a commented-out model line is no model" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtonly"')" "Delegation check" ""
+HOME="$tmp/hhome" hookis "nudge: model: with only a comment is no model" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtempty"')" "Delegation check" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=opus hookis "nudge: variable set to a top model warns and names it" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose"')" "CLAUDE_CODE_SUBAGENT_MODEL is set to opus" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=opus hookis "nudge: variable set to a top model warns for no agent type" delegation-nudge.sh "$(hspawn '"prompt":"x"')" "CLAUDE_CODE_SUBAGENT_MODEL is set to opus" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=Opus hookis "nudge: variable with a capital counts as a top model" delegation-nudge.sh "$(hspawn '"prompt":"x"')" "is set to Opus" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=opus hookis "nudge: variable set to a top model warns for an agent file without model" delegation-nudge.sh "$(hspawn '"subagent_type":"nomodel"')" "CLAUDE_CODE_SUBAGENT_MODEL is set to opus" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=opus hookis "nudge: agent file with its own model ignores the variable" delegation-nudge.sh "$(hspawn '"subagent_type":"scout"')" "" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=opus hookis "nudge: model of the spawn beats a top model in the variable" delegation-nudge.sh "$(hspawn '"model":"haiku"')" "" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=opus hookis "nudge: variable set to a top model, agent file not found, is quiet" delegation-nudge.sh "$(hspawn '"subagent_type":"nosuch"')" "" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku CC_TOP_MODELS=haiku hookis "nudge: the variable follows CC_TOP_MODELS" delegation-nudge.sh "$(hspawn '"prompt":"x"')" "CLAUDE_CODE_SUBAGENT_MODEL is set to haiku" ""
 HOME="$tmp/hhome" hookis "nudge: plugin agent type with a colon is not looked up" delegation-nudge.sh "$(hspawn '"subagent_type":"plug:nomodel"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: general-purpose without a model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose"')" "Delegation check" "DELEGATION"
 HOME="$tmp/hhome" hookis "nudge: no agent type and no model warns"     delegation-nudge.sh "$(hspawn '"prompt":"x"')" "Delegation check" "DELEGATION"
@@ -319,15 +594,15 @@ CC_DELEGATE_AT=2 hookis "nudge: third heavy call is quiet"  delegation-nudge.sh 
 rcall() { printf '{"session_id":"%s","tool_name":"Read","tool_input":{}}' "$1"; }
 state() { printf '%s' "$2" > "$tmp/hooktmp/cc-delegate-$1"; }
 state inj "$(printf 'a[$(touch "%s")]' "$pwn")"
-CC_DELEGATE_AT=1 hookis "nudge: counter file with a command in it counts as 0" delegation-nudge.sh "$(rcall inj)" "1 heavy" "rror"
+CC_DELEGATE_AT=1 hookis "nudge: counter file with a command in it counts as 0" delegation-nudge.sh "$(rcall inj)" "1 heavy" "xpected"
 expect_no_pwn "counter file content was not executed"
 state dig 5
 CC_DELEGATE_AT=6 hookis "nudge: counter file with digits is used" delegation-nudge.sh "$(rcall dig)" "6 heavy" ""
 state oct 08
-CC_DELEGATE_AT=9 hookis "nudge: counter file with a leading zero is decimal" delegation-nudge.sh "$(rcall oct)" "9 heavy" "rror"
+CC_DELEGATE_AT=9 hookis "nudge: counter file with a leading zero is decimal" delegation-nudge.sh "$(rcall oct)" "9 heavy" "xpected"
 # The same with a payload short enough to pass the length check, so only the digits check can stop it.
 state sht 'a[$(>pw)]'; cd "$tmp/hooktmp"; rm -f pw
-CC_DELEGATE_AT=1 hookis "nudge: short counter file with a command in it counts as 0" delegation-nudge.sh "$(rcall sht)" "1 heavy" "rror"
+CC_DELEGATE_AT=1 hookis "nudge: short counter file with a command in it counts as 0" delegation-nudge.sh "$(rcall sht)" "1 heavy" "xpected"
 count=$((count + 1)); if [ ! -e pw ]; then echo "ok    short counter file content was not executed"; else failed=$((failed + 1)); echo "FAIL  short counter file content was executed"; fi
 cd "$root"
 state big 99999999999999999999
@@ -359,7 +634,7 @@ for c in 'ls -la' 'git status' 'npm test' 'echo cat'; do
 done
 # Settings that are not plain digits use the default (6 here) and print no error.
 state nan 5
-CC_DELEGATE_AT=abc hookis "nudge: CC_DELEGATE_AT that is text uses the default" delegation-nudge.sh "$(rcall nan)" "6 heavy" "rror"
+CC_DELEGATE_AT=abc hookis "nudge: CC_DELEGATE_AT that is text uses the default" delegation-nudge.sh "$(rcall nan)" "6 heavy" "xpected"
 
 # A FIFO where a state file goes must not hang the hook (opening a FIFO blocks until someone writes to it).
 fifocase() { # <description> <suffix of the state file that is a FIFO, "" for the counter> <hook input for session ff>
@@ -374,6 +649,57 @@ fifocase() { # <description> <suffix of the state file that is a FIFO, "" for th
 }
 fifocase "nudge: counter that is a FIFO does not hang the hook"   ""      '{"session_id":"ff","tool_name":"Read","tool_input":{}}'
 fifocase "nudge: turn file that is a FIFO does not hang the hook" ".turn" '{"session_id":"ff","prompt_id":"p1","tool_name":"Read","tool_input":{}}'
+
+# The off switch, and what is and is not a heavy tool.
+CC_DELEGATE_OFF=1 CC_DELEGATE_AT=1 hookis "nudge: CC_DELEGATE_OFF=1 turns the hook off" delegation-nudge.sh '{"session_id":"off1","tool_name":"Read","tool_input":{}}' "" ""
+CC_DELEGATE_OFF=1 hookis "nudge: CC_DELEGATE_OFF=1 silences a fork warning too" delegation-nudge.sh "$(spawn '"subagent_type":"fork"')" "" ""
+CC_DELEGATE_OFF=0 CC_DELEGATE_AT=1 hookis "nudge: CC_DELEGATE_OFF=0 leaves it on" delegation-nudge.sh '{"session_id":"off0","tool_name":"Read","tool_input":{}}' "1 heavy" ""
+for tl in Read Grep Glob WebFetch WebSearch mcp__srv__search_issues mcp__srv__query_logs mcp__srv__get_file_contents; do
+  CC_DELEGATE_AT=1 hookis "nudge: $tl is a heavy tool" delegation-nudge.sh "{\"session_id\":\"ht$tl\",\"tool_name\":\"$tl\",\"tool_input\":{}}" "1 heavy" ""
+done
+for tl in Edit Write TodoWrite mcp__srv__create_issue mcp__srv__list_issues; do
+  CC_DELEGATE_AT=1 hookis "nudge: $tl is not a heavy tool" delegation-nudge.sh "{\"session_id\":\"lt$tl\",\"tool_name\":\"$tl\",\"tool_input\":{}}" "" ""
+done
+# Input that is no JSON object is no hook call: no output and no error.
+for j in '[1]' '"s"' '42' 'null' ''; do hookis "nudge: input $j is ignored quietly" delegation-nudge.sh "$j" "" ""; done
+hookis "nudge: tool_input that is a string is ignored quietly" delegation-nudge.sh '{"session_id":"ti","tool_name":"Agent","tool_input":"x"}' "Delegation check" "rror"
+# A very long session id still gives a short file name.
+longid=$(printf 'a%.0s' $(seq 1 300))
+CC_DELEGATE_AT=2 hookis "nudge: a session id of 300 characters works (first call)" delegation-nudge.sh "$(rcall "$longid")" "" ""
+CC_DELEGATE_AT=2 hookis "nudge: a session id of 300 characters works (second call counts)" delegation-nudge.sh "$(rcall "$longid")" "2 heavy" "too long"
+
+# More guards of the delegation hook.
+CC_DELEGATE_AT=2 hookis "nudge: first call with a prompt_id" delegation-nudge.sh "$(pcall pu p1)" "" ""
+CC_DELEGATE_AT=2 hookis "nudge: a call without prompt_id does not reset the counter" delegation-nudge.sh "$(rcall pu)" "2 heavy" ""
+hookis "nudge: a Task spawn is checked like an Agent spawn" delegation-nudge.sh '{"session_id":"tk","tool_name":"Task","tool_input":{"subagent_type":"fork"}}' "Delegation check: a fork" ""
+hookis "nudge: a tool that is neither Agent nor Task is no spawn" delegation-nudge.sh '{"session_id":"tk2","tool_name":"Edit","tool_input":{"subagent_type":"fork"}}' "" ""
+CC_DELEGATE_AT=1 hookis "nudge: input without a session id uses one shared state file" delegation-nudge.sh '{"tool_name":"Read","tool_input":{}}' "1 heavy" ""
+count=$((count + 1)); if [ -f "$tmp/hooktmp/cc-delegate-x" ]; then echo "ok    nudge: the state file of a call without session id is cc-delegate-x"; else failed=$((failed + 1)); echo "FAIL  nudge: no cc-delegate-x file after a call without session id"; fi
+state big9 5; CC_DELEGATE_AT=99999999999999999999 hookis "nudge: CC_DELEGATE_AT of 20 digits uses the default" delegation-nudge.sh "$(rcall big9)" "6 heavy" "xpected"
+printf -- '---\nname: gp\nmodel: opus\n---\n' > "$tmp/hhome/.claude/agents/general-purpose.md"
+printf -- '---\nname: qin\nmodel: "inherit"\n---\n' > "$tmp/hhome/.claude/agents/qin.md"
+HOME="$tmp/hhome" hookis "nudge: general-purpose is the built-in agent, a file of that name is not read" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose"')" "Delegation check" ""
+printf -- '---\nname: q1\nmodel: "haiku"\n---\n' > "$tmp/hhome/.claude/agents/q1.md"
+printf -- "---\nname: q2\nmodel: 'opus'\n---\n" > "$tmp/hhome/.claude/agents/q2.md"
+HOME="$tmp/hhome" hookis "nudge: general-purpose is the built-in agent, a file of that name is not read for the top-tier check" delegation-nudge.sh "$(hspawn '"subagent_type":"general-purpose","model":"opus"')" "runs on opus" ""
+HOME="$tmp/hhome" hookis "nudge: inherit in double quotes is still inherit" delegation-nudge.sh "$(hspawn '"subagent_type":"qin"')" "Delegation check" ""
+for mdl in fable mythos Fable; do a="\"model\":\"$mdl\""; sp=$(spawn "$a"); hookis "nudge: $mdl is a top model by default" delegation-nudge.sh "$sp" "runs on $mdl" ""; done
+HOME="$tmp/hhome" hookis "nudge: model in double quotes is read" delegation-nudge.sh "$(hspawn '"subagent_type":"q1"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: top model in single quotes is read" delegation-nudge.sh "$(hspawn '"subagent_type":"q2","model":"opus"')" "" ""
+HOME="$tmp/hhome" CLAUDE_PROJECT_DIR="$tmp/proj" hookis "nudge: CLAUDE_PROJECT_DIR is where the agent folder is looked up" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: without cwd and variable, the agent folder of the home is used" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "Delegation check" ""
+cd "$tmp/proj"; HOME="$tmp/hhome" hookis "nudge: without cwd and variable, the current folder is used" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "" ""; cd "$root"
+i=0
+for c in 'head -5 f' 'sed -n 1,5p f' 'tail -n 3 f' 'echo x | head -3' 'kubectl logs x' 'kubectl -n a logs x' 'curl x' 'gh api x' 'jq . f' 'grep -r x .' 'rg x' 'find . -name x'; do
+  i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: heavy Bash command counts: $c" delegation-nudge.sh "$(bcall "hc$i" "$c")" "1 heavy" ""
+done
+for c in 'concat x' 'ls | wc -l' 'git diff' 'echo curl'; do
+  i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: light Bash command does not count: $c" delegation-nudge.sh "$(bcall "hc$i" "$c")" "" ""
+done
+for h in delegation-nudge.sh session-bloat-warn.sh; do
+  o=$(printf '{"session_id":"nj","tool_name":"Read","transcript_path":"/x"}' | PATH="$tmp/nojq" "$BASH" "$root/kit/hooks/$h" 2>&1); count=$((count + 1))
+  if [ -z "$o" ]; then echo "ok    $h: no jq means no output"; else failed=$((failed + 1)); echo "FAIL  $h: no jq: got '$o'"; fi
+done
 
 # A symlink where the state file goes is never written through.
 nolink() { # <description> <suffix of the state file that is a symlink, "" for the counter> <hook input for session lk>
@@ -413,15 +739,52 @@ CC_IDLE_WARN_MIN=10 bloat "bloat: idle limit from the environment" "$(transcript
 # jq writes a huge sum as 1e+19, which is text to [ and must not reach it.
 bloat "bloat: a size with an exponent is ignored" "$(transcript 5 1e19 0 0)" "" ""
 # Settings that are not plain digits use their defaults and print no error.
-CC_BLOAT_WARN_AT=abc  bloat "bloat: CC_BLOAT_WARN_AT as text uses the default"  "$(transcript 5 0 160000 0)" "~160k tokens" "rror"
-CC_BLOAT_TIER2_AT=abc bloat "bloat: CC_BLOAT_TIER2_AT as text uses the default" "$(transcript 5 0 210000 0)" "and climbing" "rror"
-CC_BLOAT_TIER3_AT=abc bloat "bloat: CC_BLOAT_TIER3_AT as text uses the default" "$(transcript 5 0 260000 0)" "getting large" "rror"
-CC_BLOAT_NAG_AT=abc   bloat "bloat: CC_BLOAT_NAG_AT as text uses the default"   "$(transcript 5 0 320000 0)" "very large" "rror"
-CC_IDLE_WARN_MIN=abc  bloat "bloat: CC_IDLE_WARN_MIN as text uses the default"  "$(transcript 7200 0 200000 0)" "/compact first" "rror"
+CC_BLOAT_WARN_AT=abc  bloat "bloat: CC_BLOAT_WARN_AT as text uses the default"  "$(transcript 5 0 160000 0)" "~160k tokens" "xpected"
+CC_BLOAT_TIER2_AT=abc bloat "bloat: CC_BLOAT_TIER2_AT as text uses the default" "$(transcript 5 0 210000 0)" "and climbing" "xpected"
+CC_BLOAT_TIER3_AT=abc bloat "bloat: CC_BLOAT_TIER3_AT as text uses the default" "$(transcript 5 0 260000 0)" "getting large" "xpected"
+CC_BLOAT_NAG_AT=abc   bloat "bloat: CC_BLOAT_NAG_AT as text uses the default"   "$(transcript 5 0 320000 0)" "very large" "xpected"
+CC_IDLE_WARN_MIN=abc  bloat "bloat: CC_IDLE_WARN_MIN as text uses the default"  "$(transcript 7200 0 200000 0)" "/compact first" "xpected"
 # Long idle times are shown as hours and days.
 bloat "bloat: idle 90 minutes is shown in minutes" "$(transcript 5400 0 200000 0)" "Idle 90m:" ""
 bloat "bloat: idle 3 hours is shown in hours"      "$(transcript 10800 0 200000 0)" "Idle 3h:" "m:"
 bloat "bloat: idle 3 days is shown in days"        "$(transcript 259200 0 200000 0)" "Idle 3d:" "h:"
+# Guards of the size and idle warnings.
+bloat "bloat: just below the first threshold is quiet"  "$(transcript 5 0 149999 0)" "" ""
+bloat "bloat: exactly the first threshold warns"        "$(transcript 5 0 150000 0)" "~150k" "climbing"
+bloat "bloat: just below the second threshold"          "$(transcript 5 0 199999 0)" "every turn now re-sends" "climbing"
+bloat "bloat: exactly the second threshold"             "$(transcript 5 0 200000 0)" "and climbing" "getting large"
+bloat "bloat: just below the third threshold"           "$(transcript 5 0 249999 0)" "and climbing" "getting large"
+bloat "bloat: exactly the third threshold"              "$(transcript 5 0 250000 0)" "getting large" "very large"
+bloat "bloat: just below the last threshold"            "$(transcript 5 0 299999 0)" "getting large" "very large"
+bloat "bloat: exactly the last threshold"               "$(transcript 5 0 300000 0)" "very large" "getting large"
+CC_BLOAT_WARN_AT=99999999999999999999 bloat "bloat: a threshold of 20 digits uses the default" "$(transcript 5 0 160000 0)" "~160k" "xpected"
+CC_BLOAT_WARN_AT=0 bloat "bloat: a threshold of 0 is a number" "$(transcript 5 0 1000 0)" "~1k" "xpected"
+bloat "bloat: idle with exactly 100000 tokens warns"    "$(transcript 7200 0 100000 0)" "Idle 2h" ""
+bloat "bloat: idle with 99999 tokens is quiet"          "$(transcript 7200 0 99999 0)" "" ""
+bloat "bloat: a time in the future is not idle"         "$(transcript -3600 0 200000 0)" "Context ~200k" "Idle"
+bloat "bloat: idle size is the sum of the three counts" "$(transcript 7200 1000 150000 49000)" "~200k tokens" ""
+tj() { printf '%s' "$1" > "$tmp/t.jsonl"; printf '{"transcript_path":"%s"}' "$tmp/t.jsonl"; }
+bloat "bloat: a timestamp that is no date skips the idle check" "$(tj '{"timestamp":"garbage","message":{"usage":{"input_tokens":200000}}}')" "Context ~200k" "rror"
+bloat "bloat: a record without timestamp skips the idle check" "$(tj '{"message":{"usage":{"input_tokens":200000}}}')" "Context ~200k" "Idle"
+tsj=$(stamp 7200 | sed 's/\.000Z/Z/'); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"input_tokens\":200000}}}"; tpj=$(tj "$tsj"); bloat "bloat: a timestamp without fraction is read" "$tpj" "Idle 2h" ""
+tsj=$(stamp 7200 | sed 's/\.000Z//'); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"input_tokens\":200000}}}"; tpj=$(tj "$tsj"); bloat "bloat: a timestamp without Z is read" "$tpj" "Idle 2h" ""
+bloat "bloat: the last record with usage counts, not the first" "$(tj "$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":400000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":1000}}}\n{"type":"user"}\n' "$(stamp 5)" "$(stamp 5)")")" "" ""
+bloat "bloat: a transcript without usage is quiet" "$(tj '{"type":"user"}')" "" ""
+tsj=$(stamp 5); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"cache_read_input_tokens\":160000}}}"; tpj=$(tj "$tsj"); bloat "bloat: only cache reads count when nothing else is there" "$tpj" "~160k" "rror"
+bloat "bloat: input without a transcript_path is quiet" '{}' "" ""
+CC_PRICE_PER_MTOK=3 bloat "bloat: a price adds a dollar figure to the idle warning" "$(transcript 7200 0 200000 0)" 'about $0.60' ""
+bloat "bloat: no price, no dollar figure" "$(transcript 7200 0 200000 0)" "Idle" "about"
+CC_PRICE_PER_MTOK=3 bloat "bloat: the price is not part of the size warning" "$(transcript 5 0 200000 0)" "Context ~200k" "about"
+if [ -n "$loc" ]; then LC_ALL=$loc CC_PRICE_PER_MTOK=3 bloat "bloat: the dollar figure keeps its point under $loc" "$(transcript 7200 0 200000 0)" 'about $0.60' "0,60"
+else echo "skip  bloat dollar figure under a comma locale: no such locale on this machine"; fi
+tsj=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n' "$(stamp 7200)" "$(stamp 5)"); tpj=$(tj "$tsj")
+bloat "bloat: the idle time comes from the last record" "$tpj" "Context ~200k" "Idle"
+CC_IDLE_WARN_MIN=10 bloat "bloat: idle exactly at the limit warns" "$(transcript 605 0 200000 0)" "Idle 10m" ""
+bloat "bloat: idle 40 days is shown in days" "$(transcript 3456000 0 200000 0)" "Idle 40d" ""
+bloat "bloat: idle 119 minutes is shown in minutes" "$(transcript 7140 0 200000 0)" "Idle 119m" ""
+bloat "bloat: idle 47 hours is shown in hours" "$(transcript 169200 0 200000 0)" "Idle 47h" ""
+bloat "bloat: idle 48 hours is shown in days" "$(transcript 172800 0 200000 0)" "Idle 2d" ""
+
 bloat "bloat: no transcript is quiet" '{"transcript_path":"/nonexistent"}' "" ""
 
 # --- gate.sh: the optional quality-gate line is for information only
@@ -432,7 +795,7 @@ ps -axo args= > "$SONAR_LOG.ps" 2>/dev/null
 printf '%s\n' "$*" > "$SONAR_LOG.args"
 cat > "$SONAR_LOG.stdin"
 [ "${SONAR_FAIL:-0}" = 1 ] && exit 22
-echo '{"projectStatus":{"status":"ERROR"}}'
+if [ -n "${SONAR_BODY:-}" ]; then echo "$SONAR_BODY"; else echo '{"projectStatus":{"status":"ERROR"}}'; fi
 C
 chmod +x "$tmp/sbin/curl"
 export SONAR_LOG="$tmp/sonar"
@@ -452,7 +815,17 @@ sonar_case() { # <description> <gh answer> <want exit> <want verdict> <want sona
 sonar_case "sonar: failing quality gate does not turn a green PR red" "$(pr "[$good]")" 0 GREEN ERROR
 sonar_case "sonar: passing quality gate would not hide a red PR"      "$(pr "[$bad]")" 1 RED ERROR
 sonar_case "sonar: pending PR stays pending"                          "$(pr "[$busy]")" 3 PENDING ERROR
+# Sonar needs both the project and the token, and curl is given a time limit and the right URL.
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
+o=$(SONAR_PROJECT=org_repo bash "$S/gate.sh" 1 2>&1); count=$((count + 1))
+if [[ "$o" != *sonar* ]]; then echo "ok    sonar: a project without a token prints no sonar line"; else failed=$((failed + 1)); echo "FAIL  sonar: project only: $o"; fi
+o=$(SONAR_TOKEN=abc bash "$S/gate.sh" 1 2>&1); count=$((count + 1))
+if [[ "$o" != *sonar* ]]; then echo "ok    sonar: a token without a project prints no sonar line"; else failed=$((failed + 1)); echo "FAIL  sonar: token only: $o"; fi
+sonar_case "sonar: arguments for curl" "$(pr "[$good]")" 0 GREEN ERROR; count=$((count + 1))
+if grep -q -- '-s ' "$SONAR_LOG.args" && grep -q -- '--max-time 20' "$SONAR_LOG.args" && grep -q 'projectKey=org_repo&pullRequest=1' "$SONAR_LOG.args"; then echo "ok    sonar: curl is quiet, has a time limit and asks for the project and PR"; else failed=$((failed + 1)); echo "FAIL  sonar: curl arguments: $(cat "$SONAR_LOG.args")"; fi
 SONAR_FAIL=1 sonar_case "sonar: curl failure prints unknown"          "$(pr "[$good]")" 0 GREEN unknown
+SONAR_BODY='{}' sonar_case "sonar: an answer without a status prints unknown" "$(pr "[$good]")" 0 GREEN unknown
+SC_PROJECT='org2_repo9' sonar_case "sonar: project with digits is read" "$(pr "[$good]")" 0 GREEN ERROR
 SC_PROJECT='my-org_repo.x:y' sonar_case "sonar: project with dot, colon and hyphen is read" "$(pr "[$good]")" 0 GREEN ERROR
 SC_TOKEN='abc"s3cr3t' sonar_case "sonar: token with a quote is skipped"          "$(pr "[$good]")" 0 GREEN unknown nocurl
 SC_TOKEN='abc\s3cr3t' sonar_case "sonar: token with a backslash is skipped"     "$(pr "[$good]")" 0 GREEN unknown nocurl
