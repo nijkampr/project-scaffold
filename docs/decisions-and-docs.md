@@ -48,6 +48,7 @@ Changed <an API route>? Update <the API reference in docs/>.
 ```
 
 It also says not to type counts into docs, because they are wrong after the next merge.
+
 ## The check
 
 ```bash
@@ -58,8 +59,8 @@ It also says not to type counts into docs, because they are wrong after the next
 It prints one line per problem as `<file>: <problem>` and exits 0 when clean, 1 with problems, 2 for a usage error or a missing folder. It checks:
 
 - file names (`NNN-kebab-title.md`, unique numbers) and the title line `# ADR-NNN: ...`
-- the Status line (with an existing superseding ADR) and the Date line
-- the index in `README.md`: one row per ADR, the same status as the file, no row for a missing file
+- the Status line (with an existing superseding ADR) and the Date line, a real date on the calendar. Both are read from the header, between the title and the first `## ` heading, outside code fences
+- the index in `README.md`: the first table with the columns ADR, Title, Status and Date, one row per ADR, the same status as the file, no row for a missing file. Other tables are ignored
 
 Run it in the same place as your tests. In GitHub Actions that is one step:
 

@@ -28,7 +28,7 @@
 
 - <Module or area>: <path>. <One line on when to read it.>
 - Architecture and reference: `docs/`.
-- Decisions that bind: the ADRs (architecture decision records) in `docs/adr/`, if present. Follow accepted ones and ask before deviating. Propose a new one as Proposed when a decision is hard to reverse or rejects a real alternative. Only a human sets Accepted.
+- Decisions that bind: the ADRs (architecture decision records) in `docs/adr/`, if present. Follow accepted ones and ask before deviating. Propose a new one in `docs/adr/` as Proposed (`new-project.sh --docs` adds the template and index) when a decision is hard to reverse or rejects a real alternative. Only a human sets Accepted.
 
 ## Definition of done
 
