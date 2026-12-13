@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
 # Usage: .claude/ci-green.sh <pr-number>   (run from the repo; gh must be logged in: gh auth login)
 # In the background:  .claude/ci-green.sh 12 > ci-12.log 2>&1 &
-# COORDINATOR ONLY, started once per PR in the background. Builders and reviewers never poll CI:
-# every poll re-reads their whole context.
-# Polls the check rollup (no gh --watch: it can hang in non-interactive shells) until every check on the head SHA is
-# finished. Prints one line: RESULT <pr> <head8> <mergeState> GREEN|RED|HEAD_MOVED|TIMEOUT [failing]
+# For the coordinator, started once per PR in the background. Builders and reviewers don't poll CI: every poll
+# re-reads their whole context.
+# Asks gate.sh every 30 seconds, for 2 hours at most, until CI is finished on the head SHA it started with.
+# gate.sh decides what green means; see CI_CHECK there. (No gh --watch: it can hang in non-interactive shells.)
+# Prints:  RESULT <pr> <verdict> <gate.sh output>
+# Exit codes: 0 green, 1 red, closed or head moved, 2 usage, tool or gh error, 3 still not finished after the limit.
+# CI_GREEN_INTERVAL (seconds) and CI_GREEN_MAX_TRIES override the defaults.
 set -u
 pr=${1:-}
-[ -n "$pr" ] || { echo "usage: .claude/ci-green.sh <pr-number>   (background: .claude/ci-green.sh 12 > ci-12.log 2>&1 &)" >&2; exit 2; }
-for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not installed (macOS: brew install $t, Debian/Ubuntu: apt-get install $t)" >&2; exit 2; }; done
-want=$(gh pr view "$pr" --json headRefOid -q .headRefOid) || { echo "error: gh could not read PR $pr. Run it from the repo and make sure gh is logged in (gh auth status)." >&2; exit 2; }
-tries=0
-while [ "$tries" -lt 120 ]; do
+[ -n "$pr" ] || { echo "usage: .claude/ci-green.sh <pr-number>" >&2; exit 2; }
+gate="$(cd "$(dirname "$0")" && pwd)/gate.sh"
+# Sonar is gate.sh's extra line for people, not for this loop.
+unset SONAR_PROJECT SONAR_TOKEN
+head=""; out=""; tries=0; fails=0
+while [ "$tries" -lt "${CI_GREEN_MAX_TRIES:-240}" ]; do
   tries=$((tries + 1))
-  j=$(gh pr view "$pr" --json headRefOid,mergeStateStatus,statusCheckRollup 2>/dev/null) || { sleep 30; continue; }
-  head=$(jq -r .headRefOid <<<"$j")
-  [ "$head" = "$want" ] || { echo "RESULT $pr ${head:0:8} - HEAD_MOVED"; exit 1; }
-  total=$(jq '.statusCheckRollup | length' <<<"$j")
-  pending=$(jq '[.statusCheckRollup[] | select((.status // "COMPLETED") != "COMPLETED" or (.state // "") == "PENDING")] | length' <<<"$j")
-  if [ "$total" -gt 0 ] && [ "$pending" -eq 0 ]; then
-    bad=$(jq -r '[.statusCheckRollup[] | select(((.conclusion // .state) | test("^(SUCCESS|SKIPPED|NEUTRAL)$")) | not) | (.name // .context)] | join("; ")' <<<"$j")
-    ms=$(jq -r .mergeStateStatus <<<"$j")
-    if [ -z "$bad" ]; then echo "RESULT $pr ${head:0:8} $ms GREEN"; exit 0; fi
-    echo "RESULT $pr ${head:0:8} $ms RED $bad"; exit 1
-  fi
-  sleep 30
+  new=$(bash "$gate" "$pr" $head); rc=$?
+  case "$rc" in
+    0|1) echo "RESULT $pr $(jq -r .verdict <<<"$new") $new"; exit "$rc" ;;
+    3) fails=0; out=$new; head=$(jq -r .head <<<"$new") ;;
+    *) fails=$((fails + 1))
+       # A wrong PR number or a missing login fails at once; a network hiccup later on gets five tries.
+       if [ -z "$head" ] || [ "$fails" -ge 5 ]; then echo "RESULT $pr GH_FAILED"; exit 2; fi ;;
+  esac
+  sleep "${CI_GREEN_INTERVAL:-30}"
 done
-echo "RESULT $pr ${want:0:8} - TIMEOUT"; exit 1
+echo "RESULT $pr TIMEOUT $out"; exit 3

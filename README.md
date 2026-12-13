@@ -56,7 +56,7 @@ What it does:
 - **Skips any file you already have.** If you already have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. Compare them with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md` and copy by hand if you want the kit version.
 - **Settings:** if you have no `~/.claude/settings.json` yet, it installs the kit's. Read it once: it sets your default model to Opus at medium effort, turns on the two warnings and the status line, and sets when long sessions get summarised (see [cost and context](#keeping-cost-and-context-under-control)). If you already have a settings file, it is left alone and the kit's is saved next to it as `settings.scaffold.json`, with a prompt to paste into Claude so it merges the two and tells you what differs. **Until you merge, the warnings and status line are not active.**
 
-Then **start a new Claude Code session** (agents and hooks load at start).
+Then **start a new Claude Code session**, so the hooks and settings load too.
 
 **Check it worked:** in Claude Code, type `/agents`. You should see `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. The status line under the prompt shows the model and context size.
 
@@ -96,8 +96,8 @@ Pick the one to three personas the change actually touches. One review at the en
 2. Fill in `.claude/builder-rules.md` once: test and lint commands, branch name pattern, the base branch.
 3. Start Claude Code and say: `Read .claude/handoff-search.md and execute it.`
 4. The coordinator gives each ticket to an `implementer`. Each one works in its own *worktree* (a second checkout of the repo, so they do not collide), writes tests first, pushes and opens a PR, then stops.
-5. The coordinator runs `.claude/ci-green.sh <pr>` in the background to wait for CI, then `.claude/gate.sh <pr>` to see what is not green, then one `reviewer`.
-6. You (or the coordinator, if you allow it) merge. Everything is tracked in the progress log, so the run survives a summary or a restart days later.
+5. The coordinator runs `.claude/ci-green.sh <pr>` in the background to wait for CI, then `.claude/gate.sh <pr>` to see what is not green, then one `reviewer`. If the reviewer finds something that blocks, the builder fixes it and a new reviewer looks again.
+6. You (or the coordinator, if you allow it) merge. Right before the merge, `.claude/gate.sh <pr> <sha the reviewer saw>` checks that nothing changed since the review. Everything is tracked in the progress log, so the run survives a summary or a restart days later.
 
 ## What gets installed
 
@@ -107,12 +107,23 @@ Pick the one to three personas the change actually touches. One review at the en
 |---|---|---|
 | `scout` | Haiku | Reads many files, searches, pulls logs, looks things up. Returns conclusions with `file:line` pointers, never the raw text. |
 | `analyst` | Sonnet, low effort | Reading that needs judgment: triage, comparing two configs, drafting a mechanical change. |
-| `implementer` | Sonnet | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Never merges. |
+| `implementer` | Sonnet | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Doesn't merge and doesn't post on the ticket. |
 | `reviewer` | Sonnet | Reviews a finished change as one or more personas. Read-only. Always started fresh, so it has no bias from the build. |
 | `expert-reviewer` | Opus | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. Stops if it finds itself on a different model than its file asks for. If you have access to a stronger model, change its `model:` line. |
 | `finding-verifier` | Sonnet | When someone (or something) produced a list of suspected bugs, it tries to disprove each one independently before you act on it. |
 
-Each agent file lists the tools it may use. To give an agent access to an MCP server (an external tool connection such as GitHub, Jira or your observability stack), add the tool names to its `tools:` line, for example `mcp__github__get_file_contents`. Type `/mcp` in Claude Code to see the names. Listing tools explicitly keeps each agent start lighter than giving it everything.
+**Tools are limited on purpose.** Each agent file lists the tools it may use. Without that list an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, but not a complete one: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock.
+
+**Connect your own tools.** To let an agent use an MCP server (an external tool connection such as an issue tracker, a wiki or your logs), add it to the `tools:` line in your copy in `~/.claude/agents/`. `/mcp` in Claude Code shows the names.
+
+```yaml
+tools: Read, Grep, Glob, Bash, ToolSearch, mcp__<server>__*
+disallowedTools: mcp__<server>__<tool that writes>
+```
+
+`mcp__<server>__*` gives the whole server. For `scout`, `analyst` and the reviewers, list the tools that write under `disallowedTools`, or name only the reading tools under `tools`. Keep `ToolSearch` in the list: Claude Code can load MCP tools on demand through it.
+
+Keep names of your company, projects and servers in your own copy, not in this repo.
 
 **Warnings** (`~/.claude/hooks/`, small scripts Claude Code runs at set moments):
 
@@ -181,6 +192,7 @@ Based on Anthropic's [harness guidance](https://claude.dev/blog/unhobbling-agent
 - **Hand off by amount of reading, not by rule.** Forcing every lookup through a helper costs more than doing small ones yourself.
 - **Rules that matter go in code** (a test, a check, a script) instead of more capital letters in a prompt.
 - **Budgets sized for the work**, with a point to pause and a point to stop.
+- **Limits that protect stay, rules about method go.** An agent that cannot send mail is a boundary. A list of steps it has to follow is usually not needed.
 - **No shouting** (MUST, CRITICAL, NEVER EVER). If results are shallow, raise effort.
 - **Say the goal, the reason and what done looks like.** Spell out steps only where the order matters (git, releases).
 
@@ -196,4 +208,5 @@ kit/hooks/             the two warnings
 kit/lib/               status line
 kit/personas/          reviewers (engineering, product) and planners (planning)
 kit/settings.example.json
+tests/run-tests.sh     checks the CI scripts against fake GitHub results
 ```
