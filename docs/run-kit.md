@@ -67,7 +67,7 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 .claude/gate.sh <pr> <sha the reviewer saw> && gh pr merge <pr> --squash --match-head-commit <sha the reviewer saw>
 ```
 
-**A review that runs the change takes longer.** Plan for it: one round took 27 minutes, with four mutation runs. Every test run of a reviewer has a time limit, and it stops what it started before it reports.
+**A review that runs the change takes longer.** Plan for it: a round with several mutation runs can take half an hour or more. Every test run of a reviewer has a time limit, and it stops what it started before it reports.
 
 **If you limit the reviewer.** If you tell a reviewer not to run things (the test suite, say, because something else is using the machine), it says so at the top of its verdict and marks the lenses it could not run `read only`. A pass like that means less. The coordinator makes up for it: a later round, before the merge, where a reviewer runs the change in a scratch copy.
 

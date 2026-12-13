@@ -274,6 +274,12 @@ cgx "ci-green: pending jobs next to a missing CI_CHECK wait to the limit" 3 TIME
 FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"; printf '%s' "$(pr "[$good,$pend]")" > "$FAKE/2"; printf '%s' "$(pr "[$good]")" > "$FAKE/3"
 o=$(CI_GREEN_GRACE=3 CI_GREEN_INTERVAL=1 lim 60 bash "$S/ci-green.sh" 1 2>/dev/null); c=$?; n=$(cat "$FAKE/n" 2>/dev/null || echo 0); count=$((count + 1))
 if [ "$c" = 2 ] && [ "$(echo "$o" | cut -d' ' -f3)" = CHECK_NOT_FOUND ] && [ "$n" -ge 5 ]; then echo "ok    ci-green: the grace clock restarts after a pending spell"; else failed=$((failed + 1)); echo "FAIL  ci-green: grace restart: exit $c, printed: $o, gh calls $n (want 2, CHECK_NOT_FOUND, 5 or more)"; fi
+# The clock also restarts when the named check shows up and is still running: CHECK_NOT_FOUND, then the check pending, then CHECK_NOT_FOUND again.
+# Grace 3 with a 1 second interval (seconds are read as whole numbers, so each end can come one call early): a clock that kept its
+# first start ends at the 3rd or 4th call, a restarted one at the 5th or later.
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"; printf '%s' "$(pr "[$good,$(run ci_ok IN_PROGRESS null)]")" > "$FAKE/2"; printf '%s' "$(pr "[$good]")" > "$FAKE/3"
+o=$(CI_GREEN_GRACE=3 CI_GREEN_INTERVAL=1 lim 60 bash "$S/ci-green.sh" 1 2>/dev/null); c=$?; n=$(cat "$FAKE/n" 2>/dev/null || echo 0); count=$((count + 1))
+if [ "$c" = 2 ] && [ "$(echo "$o" | cut -d' ' -f3)" = CHECK_NOT_FOUND ] && [ "$n" -ge 5 ]; then echo "ok    ci-green: the grace clock restarts when the named check shows up pending"; else failed=$((failed + 1)); echo "FAIL  ci-green: grace restart on a pending named check: exit $c, printed: $o, gh calls $n (want 2, CHECK_NOT_FOUND, 5 or more)"; fi
 CI_GREEN_GRACE=0 cgx "ci-green: nothing pending means the grace period applies at once" 2 CHECK_NOT_FOUND 1 - "$(pr "[$good,$skip]")"
 FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good,$bad]")" > "$FAKE/1"; o=$(CI_GREEN_GRACE=0 bash "$S/ci-green.sh" 1 2>&1 >/dev/null)
 if [[ "$o" == *"no check named ci_ok"* ]] && [[ "$o" == *"a, b"* ]]; then echo "ok    ci-green: says which check is missing and which exist"; else failed=$((failed + 1)); echo "FAIL  ci-green: message: $o"; fi
@@ -983,7 +989,9 @@ HOME="$tmp/hhome" hookis "nudge: model in double quotes is read" delegation-nudg
 HOME="$tmp/hhome" hookis "nudge: top model in single quotes is read" delegation-nudge.sh "$(hspawn '"subagent_type":"q2","model":"opus"')" "" ""
 HOME="$tmp/hhome" CLAUDE_PROJECT_DIR="$tmp/proj" hookis "nudge: CLAUDE_PROJECT_DIR is where the agent folder is looked up" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: without cwd and variable, the agent folder of the home is used" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "Delegation check" ""
-cd "$tmp/proj"; HOME="$tmp/hhome" hookis "nudge: without cwd and variable, the current folder is used" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "" ""; cd "$root"
+cd "$tmp/proj"
+HOME="$tmp/hhome" hookis "nudge: without cwd and variable, the current folder is used" delegation-nudge.sh "$(spawn '"subagent_type":"nomodel"')" "" ""
+cd "$root"
 i=0
 for c in 'cat f | head -3' 'grep -rn x src' 'grep -r x . | tail -5' 'tail f | jq .' 'kubectl logs x' 'kubectl -n a logs x' 'curl x' 'gh api x' 'jq . f' 'grep -r x .' 'rg x' 'find . -name x'; do
   i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: heavy Bash command counts: $c" delegation-nudge.sh "$(bcall "hc$i" "$c")" "1 heavy" ""
@@ -1512,6 +1520,8 @@ up_inst() { HOME="$uh" bash "$root/install.sh" "$@" 2>&1; }
 up_case() { local d="$1"; shift; count=$((count + 1)); if "$@"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
 # upx "<description>" '<chain>': like up_case for a whole chain (a && b && c) as one counted condition. Written bare, only the first command of a chain is counted and the rest run uncounted. An empty or blank chain fails, so a lost chain cannot pass.
 upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:space:]]/}" ] && eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
+# each [-F] <pattern> <file>...: succeeds only when every file matches. grep -q with several files passes when one of them does, so "both reviewers" would hold with one.
+each() { local fl=-q f; [ "${1-}" = -F ] && { fl=-qF; shift; }; local p=$1; shift; [ "$#" -gt 0 ] || return 1; for f in "$@"; do grep $fl -e "$p" "$f" || return 1; done; }
 up_has() { [[ "$1" == *"$2"* ]]; }
 up_not() { [[ "$1" != *"$2"* ]]; }
 up_snap() { (cd "$uh" && find . | sort && find . -type f -exec cksum {} + | sort && find . -type l -exec readlink {} \;); }
@@ -1907,20 +1917,20 @@ up_case "run handoff: the reviewer is no longer tied to a green gate" [ -z "$(gr
 up_case "builder rules: the coordinator decides when the review starts" grep -q 'Review starts line' "$root/template-run/.claude/builder-rules.md"
 up_case "run handoff: merge section names CI_APPROVAL_LABEL"   grep -q 'CI_APPROVAL_LABEL' "$root/template-run/.claude/handoff.md"
 
-up_case "run handoff and gate.sh: the gate runs from a detached worktree of the default branch" grep -q 'the gate call that decides the merge runs from the default branch' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh"
-up_case "fresh builder rule: the same sentence in the handoff, the builder rules and run-kit" grep -qF 'After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/builder-rules.md" "$root/docs/run-kit.md"
-upx "both reviewers: scratch folder first, HOME and TMPDIR inside it, read only for hostile changes" 'grep -q '\''mktemp -d'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q '\''point `HOME` and `TMPDIR`'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q '\''author is not trusted'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"'
+up_case "run handoff and gate.sh: the gate runs from a detached worktree of the default branch" each 'the gate call that decides the merge runs from the default branch' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh"
+up_case "fresh builder rule: the same sentence in the handoff, the builder rules and run-kit" each -F 'After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/builder-rules.md" "$root/docs/run-kit.md"
+upx "both reviewers: scratch folder first, HOME and TMPDIR inside it, read only for hostile changes" 'each '\''mktemp -d'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && each '\''point `HOME` and `TMPDIR`'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && each '\''author is not trusted'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"'
 up_case "run handoff: a limited reviewer is made up for in a later round" grep -q 'make up for it in a later round before the merge' "$root/template-run/.claude/handoff.md"
 upx "reviewer: runs the change in a scratch copy and marks executed or read only" 'grep -q '\''git archive'\'' "$root/kit/agents/reviewer.md" && grep -q '\''executed'\'' "$root/kit/agents/reviewer.md" && grep -q '\''read only'\'' "$root/kit/agents/reviewer.md"'
 
-upx "both reviewers: every test run has a time limit and nothing the reviewer started is left running" 'grep -q '\''Every test run gets a time limit'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q '\''no process you started is left running'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"'
-upx "both reviewers: the no-network rule is about running the change, gh pr diff is fine, env prefix shown" 'grep -q '\''This is about running the change'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -q '\''env HOME="\$d/home" TMPDIR="\$d/tmp"'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"'
-up_case "both reviewers: never edit, commit or push, or comment on the PR" grep -q 'Never edit, commit or push in the checkout you were given, comment on the PR' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"
+upx "both reviewers: every test run has a time limit and nothing the reviewer started is left running" 'each '\''Every test run gets a time limit'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && each '\''no process you started is left running'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"'
+upx "both reviewers: the no-network rule is about running the change, gh pr diff is fine, env prefix shown" 'each '\''This is about running the change'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && each '\''env HOME="\$d/home" TMPDIR="\$d/tmp"'\'' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"'
+up_case "both reviewers: never edit, commit or push, or comment on the PR" each 'Never edit, commit or push in the checkout you were given, comment on the PR' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md"
 up_case "both reviewers: the same limited-by-the-caller sentence" [ "$(grep -h -c 'If the prompt limits you (no test suite, the machine is busy), say so in the first line of your report' "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" | sort -u | tr -d '\n')" = 1 ]
 up_case "reviewer: says what it skipped once" [ "$(grep -c 'what you skipped\|you skipped' "$root/kit/agents/reviewer.md")" = 1 ]
 upx "expert-reviewer: model check is an allow list of Fable and Opus" 'grep -q '\''A Fable or an Opus model: go ahead'\'' "$root/kit/agents/expert-reviewer.md" && grep -q '\''Any other model (Haiku, Sonnet, anything else): don.t review'\'' "$root/kit/agents/expert-reviewer.md" && ! grep -q '\''A Haiku or Sonnet model'\'' "$root/kit/agents/expert-reviewer.md"'
 up_case "expert-reviewer: the description is at most 150 words" [ "$(grep '^description:' "$root/kit/agents/expert-reviewer.md" | wc -w | tr -d ' ')" -le 150 ]
-upx "gate worktree: the recipe lives in run-kit, the handoff and gate.sh point there" 'grep -q '\''git worktree add --detach'\'' "$root/docs/run-kit.md" && ! grep -q '\''git worktree add --detach'\'' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh" && grep -q '\''The gate worktree'\'' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh"'
+upx "gate worktree: the recipe lives in run-kit, the handoff and gate.sh point there" 'each '\''git worktree add --detach'\'' "$root/docs/run-kit.md" && ! grep -q '\''git worktree add --detach'\'' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh" && each '\''The gate worktree'\'' "$root/template-run/.claude/handoff.md" "$root/template-run/.claude/gate.sh"'
 upx "run-kit: the gate worktree covers a first PR and the gh repo context" 'grep -q '\''The first PR of a repo'\'' "$root/docs/run-kit.md" && grep -q '\''needs the repo'\'' "$root/docs/run-kit.md"'
 upx "docs: ci-green keeps waiting while another check is pending, in run-kit, reference and troubleshooting" 'grep -q '\''does not run the grace clock while any other check'\'' "$root/docs/run-kit.md" && grep -q '\''keeps waiting while any other check on the head is still pending'\'' "$root/docs/reference.md" && grep -q '\''only gives up when no other check on the head is pending'\'' "$root/docs/troubleshooting.md"'
 up_case "docs: CC_STATUS_USAGE=limits shows nothing on Enterprise" grep -q 'Enterprise sends no `rate_limits`' "$root/docs/reference.md"
@@ -1955,6 +1965,21 @@ bash "$root/tests/lint-chains.sh" "$lf" > "$tmp/lint.out" 2>&1; rc=$?
 upx "lint-chains: passes quoted chains, helpers in loops and conditions, chains before a helper, a comment" '[ "$rc" = 0 ] && [ ! -s "$tmp/lint.out" ]'
 bash "$root/tests/lint-chains.sh" > /dev/null 2>&1; rc=$?
 up_case "lint-chains: no file argument exits 2" [ "$rc" = 2 ]
+# Leading VAR=value words are skipped, and counters are found in any spelling: count=$((count+1)), ((count++)), (( count += 1 )).
+cat > "$lf" <<'F'
+p() { count=$((count+1)); "$@"; }
+q() { ((count++)); "$@"; }
+r() { (( count += 1 )); "$@"; }
+s() { echo x; }
+SHA=abc p "a" [ 1 = 1 ] && [ 2 = 2 ]
+A=1 B="x y" C=$(echo z) q "b" [ 1 = 1 ] && [ 2 = 2 ]
+CI_CHECK='x y' r "c" [ 1 = 1 ]; true
+V=1 s "ok1" && true
+V=1 p "ok2" [ 1 = 1 ]
+V="$(echo a && echo b)" q "ok3" [ 1 = 1 ]
+F
+bash "$root/tests/lint-chains.sh" "$lf" > "$tmp/lint.out" 2>&1; rc=$?
+upx "lint-chains: sees through leading VAR=value words and finds counters in every spelling" '[ "$rc" = 1 ] && [ "$(cut -d: -f1 "$tmp/lint.out" | tr "\n" " ")" = "5 6 7 " ]'
 bash "$root/tests/lint-chains.sh" "$root/tests/run-tests.sh" > "$tmp/lint.out" 2>&1; rc=$?
 upx "lint-chains: no case helper in this suite is followed by && || or ;" '[ "$rc" = 0 ] && [ ! -s "$tmp/lint.out" ]'
 upx "upx: an empty or blank chain fails" '[ "$(failed=0; upx x "" | head -1)" = "FAIL  x" ] && [ "$(failed=0; upx x "   " | head -1)" = "FAIL  x" ] && [ "$(failed=0; upx x | head -1)" = "FAIL  x" ]'

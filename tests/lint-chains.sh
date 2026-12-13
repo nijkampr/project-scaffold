@@ -3,7 +3,8 @@
 # Fails when a line calls a case helper (a function that counts a case) and then continues with && || or ;
 # The helper counts one case and the rest of the chain would run uncounted, so a failing link would pass unseen.
 # Chain the conditions inside the helper instead (upx "<description>" '<a && b>'). Helpers are the functions of the
-# file that run count=$((count + 1)), plus the functions that call one of those.
+# file that count a case (count=$((count + 1)) in any spacing, ((count++)), ((count += 1))), plus the functions that call one.
+# Leading VAR=value words (SHA=abc check ...) are skipped before the helper is recognised.
 # Prints "<line>: <text>" per offender and exits 1; exits 0 when there is none. Quoted text and $( ) are skipped.
 [ -f "${1:-}" ] || { echo "usage: lint-chains.sh <file>" >&2; exit 2; }
 awk '
@@ -44,7 +45,9 @@ END {
     if (lines[i] ~ /\{ *(#.*)?$/) { while (k < n && lines[k + 1] !~ /^\}/) { k++; body = body "\n" lines[k] } }
     fbody[name] = body; fname[++nf] = name
   }
-  for (i = 1; i <= nf; i++) if (index(fbody[fname[i]], "count=$((count + 1))")) helper[fname[i]] = 1
+  # count=$((count + 1)) in any spacing, ((count++)) and ((count += 1))
+  pat = "count[ ]*=[ ]*[$][(][(][ ]*count[ ]*[+][ ]*1[ ]*[)][)]|[(][(][ ]*count[ ]*([+][+]|[+]=[ ]*1)[ ]*[)][)]"
+  for (i = 1; i <= nf; i++) if (match(fbody[fname[i]], pat)) helper[fname[i]] = 1
   for (pass = 0; pass < 3; pass++) for (i = 1; i <= nf; i++) { f = fname[i]; if (f in helper) continue
     b = fbody[f]; sub(/^[^{]*\{/, "", b)
     for (h in helper) if (match(b, "(^|[^A-Za-z_0-9])" h "([^A-Za-z_0-9]|$)")) { helper[f] = 1; break } }
@@ -68,6 +71,17 @@ END {
         atstart = 1; active = 0; j++; continue }
       if (c == "|" || c == "&") { atstart = 1; active = 0; j++; continue }
       if (atstart) { w = word(s, j)
+        if (w != "" && substr(s, j + length(w), 1) == "=") { # a leading VAR=value word: skip it, the command comes next
+          j += length(w) + 1
+          while (j <= len && substr(s, j, 1) !~ /[ \t]/) {
+            c = substr(s, j, 1)
+            if (c == "\047") j = index(substr(s, j + 1), "\047") + j + 1
+            else if (c == "\"") j = skipdq(s, j) + 1
+            else if (c == "$" && substr(s, j + 1, 1) == "(") j = skipparen(s, j + 1) + 1
+            else if (c == "\\") j += 2
+            else j++
+          }
+          continue }
         if (w != "") { atstart = 0
           if (w == "if" || w == "then" || w == "do" || w == "else" || w == "while" || w == "until" || w == "for") atstart = 1
           else active = (w in helper) && substr(s, j + length(w), 1) != "="
