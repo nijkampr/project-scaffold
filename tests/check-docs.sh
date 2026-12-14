@@ -27,7 +27,7 @@
 #   - docs/install.md says how many files install.sh copies, and the number equals what the kit installs
 #   - docs/reference.md has a "Who sees it." paragraph in the section of each hook; docs/troubleshooting.md has the test command of each hook
 #   - docs/glossary.md has the terms the other pages lean on, and a page that uses one of three of them links its entry
-#   - CHANGELOG.md starts with Unreleased or the VERSION, every bullet ends in (#N) and the numbers never go up
+#   - CHANGELOG.md starts with [Unreleased] or the VERSION, every bullet ends in (#N) and the numbers never go up
 #   - CONTRIBUTING.md names the test, check and figure commands, and the README and docs pages do not carry maintainer material
 # Code blocks are skipped for links, paths and counts. No network. Works with bash 3.2 and GNU tools.
 set -u
@@ -207,7 +207,7 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     grep -qF "bash ~/.claude/hooks/$h" docs/troubleshooting.md || say docs/troubleshooting.md 1 "no command that tries $h by hand: bash ~/.claude/hooks/$h"
   done
   # --- glossary
-  for t in "head SHA" "CI" "summary check" "Claude apps gateway" "lens" "streak" "Fable" "Opus" "Sonnet" "Haiku"; do
+  for t in "head SHA" "CI" "summary check" "Claude apps gateway" "lens" "streak" "builder" "reviewer" "Fable" "Opus" "Sonnet" "Haiku"; do
     grep -qiE "^### $t$" docs/glossary.md || say docs/glossary.md 1 "glossary has no entry for: $t"
   done
   for pair in "Claude apps gateway:claude-apps-gateway" "head SHA:head-sha" "summary check:summary-check"; do
@@ -221,7 +221,7 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
   # --- changelog
   if [ -f CHANGELOG.md ]; then
     ver="$(head -1 VERSION 2>/dev/null)"; h1="$(grep -m1 '^## ' CHANGELOG.md)"
-    case "$h1" in "## Unreleased"*|"## $ver"*) ;; *) say CHANGELOG.md 1 "the first section must be Unreleased or $ver, it is: $h1" ;; esac
+    case "$h1" in "## [Unreleased]"*|"## $ver"*) ;; *) say CHANGELOG.md 1 "the first section must be [Unreleased] or $ver, it is: $h1" ;; esac
     last=999999
     grep -nE '^- ' CHANGELOG.md | while IFS=: read -r n m; do
       pr="$(printf '%s' "$m" | sed -n 's/.*(#\([0-9][0-9]*\))$/\1/p')"
