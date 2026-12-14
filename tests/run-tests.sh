@@ -1651,7 +1651,7 @@ npis "new-project: a CLAUDE.md symlink to a file with other content is not an ol
 npnew; cp "$oldt" "$np/OLD.md"; ln -s OLD.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
 npis "new-project: a CLAUDE.md symlink to a file that is an older template is judged by that content and left alone" '[[ "$o" == *"older kit"* ]] && [ -L "$np/CLAUDE.md" ] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ]'
 npnew; ln -s nowhere.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1); rc=$?
-npis "new-project: a dangling CLAUDE.md symlink is not an older template, nothing fails, the link stays" '[ "$rc" = 0 ] && [[ "$o" != *"older kit"* ]] && [ -L "$np/CLAUDE.md" ] && [ ! -e "$np/nowhere.md" ] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+npis "new-project: a dangling CLAUDE.md symlink is not an older template, nothing fails, the link stays" '[ "$rc" = 0 ] && [[ "$o" != *"older kit"* ]] && [[ "$o" != *"No such file"* ]] && [ -L "$np/CLAUDE.md" ] && [ ! -e "$np/nowhere.md" ] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
 # Same length, one byte different: the user's file, not the kit's.
 npnew; { printf 'X'; tail -c +2 "$root/template/CLAUDE.md"; } > "$np/CLAUDE.md"; o=$(bash "$P" --docs "$np" 2>&1)
 npis "new-project: a CLAUDE.md of the template's length with one byte changed is the user's: template saved, prompt printed" '[ "$(wc -c < "$np/CLAUDE.md")" = "$(wc -c < "$root/template/CLAUDE.md")" ] && [[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" != *"same as the kit): CLAUDE.md"* ]]'
