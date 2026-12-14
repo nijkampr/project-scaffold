@@ -12,7 +12,7 @@ Add it to a repo with `new-project.sh --run`, see [install](install.md#add-the-k
 
 - `.claude/handoff.md`: the template for one run's briefing.
 - `.claude/builder-rules.md`: how every builder works in this repo.
-- `.claude/ci-green.sh`, `.claude/gate.sh` and `.claude/gate.conf`: the two CI scripts and the per-repo defaults for the gate (`CI_CHECK`, `CI_APPROVAL_LABEL`), both lines commented out.
+- `.claude/ci-green.sh`, `.claude/gate.sh` and `.claude/gate.conf`: the two CI scripts and the per-repo defaults for the gate (`CI_CHECK`, `CI_APPROVAL_LABEL`, `CI_APPROVAL_ACTORS`), all commented out.
 - `docs/personas/`: the review personas.
 - `docs/adr/`, `docs/brief-template.md` and `.claude/check-adrs.sh`: the ADR folder, the brief template and the check, the same files as `new-project.sh --docs` adds. Leave them out with `--run --no-docs`. `--docs` and `--no-docs` together are an error (exit 2). See [decisions and docs](decisions-and-docs.md).
 
@@ -186,6 +186,8 @@ The figure shows that order as a flow, with the output of `gate.sh` for four of 
 
 **`CI_APPROVAL_LABEL`.** The handoff says who may merge. To have the gate enforce it, export `CI_APPROVAL_LABEL` (for example `approved`). The owner sets the label when satisfied, or the coordinator sets it after the review passed on the current head, if the owner says so. Builders and reviewers never add or remove the approval label: they use the same `gh` login as the coordinator, so the gate cannot tell who set it. A label only counts when it was added after the last push, so after a push take it off and put it on again, because adding a label that is already there makes no new label event: `gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`. When the gate cannot tell (a fork, a failed call) it fails closed with `unknown`.
 
+**What the gate can know about who set the label, and what it cannot.** GitHub's label event carries the login that added the label, and the gate puts it in `labeled_by` (`null` when the event has none). By default it does not look at it: the label is a convention, and a bot, a workflow, `gh pr create --label approved` and anyone with triage rights all pass, because their label event is newer than the push. Set `CI_APPROVAL_ACTORS=owner,coordinator` (environment or `gate.conf`) and the newest label event has to come from one of those logins, compared without regard to case, or the state is `unknown` and the verdict `NOT_APPROVED`. What it still cannot know: a login is not a person. When the owner, the coordinator and the builders share one `gh` login, which is how the run kit works by default, a builder that labels the PR looks the same as the owner. The list only separates people and bots that have their own login. For a real control, give builders a login of their own and list just the owner's, or use GitHub's branch protection and required reviews.
+
 The figure shows why: the label counts only when its event is newer than the last push.
 
 <p align="center">
@@ -249,7 +251,7 @@ Every rule of `gate.sh` and `ci-green.sh` in one place: the short version is in 
 
 **`--ci-only`** is the internal form that `ci-green.sh` uses. It skips the approval label, also one from `gate.conf`, and answers "is CI green", never "may this merge". When it skips a label that was set, on a green PR, it prints a warning on stderr and puts `"approval":"skipped"` in the JSON line, so a merge script can refuse that. Nothing in the environment switches the label off: a stray `GATE_NO_APPROVAL` has no effect.
 
-**The approval label** is looked at for a green PR only. The JSON gets an `approval` object: `label`, `state` (`approved`, `missing`, `stale` or `unknown`), `labeled_at` and `pushed_at`.
+**The approval label** is looked at for a green PR only. The JSON gets an `approval` object: `label`, `state` (`approved`, `missing`, `stale` or `unknown`), `labeled_at`, `pushed_at` and `labeled_by`.
 
 - Two more `gh` calls: the issue events of the PR give when the label was last added, the repository's push feed (`gh api repos/{owner}/{repo}/activity`) gives when this head was pushed, both on GitHub's clock. The label has to be strictly later, in whole seconds, or the state is `stale`. Commit dates are not used: they are set on the author's machine and say nothing about when a push landed.
 - Together the two checks close the gap between push and merge: the label has to be newer than the push, and the expected SHA has to be the head that was reviewed, so a push after the review or after the label cannot slip through.

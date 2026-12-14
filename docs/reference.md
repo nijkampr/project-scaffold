@@ -309,17 +309,18 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 | Variable | Does |
 |---|---|
 | `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts, see [which checks count](run-kit.md#the-ci-scripts-rule-by-rule). Set but empty is an error (exit 2). |
+| `CI_APPROVAL_ACTORS` | Optional, with `CI_APPROVAL_LABEL`: the GitHub logins (`owner,coordinator`) that may add the label. When set, the newest label event has to come from one of them, or the state is `unknown` (`NOT_APPROVED`). Without it anyone who can label counts. Set but empty, a bad login, or no `CI_APPROVAL_LABEL` is an error (exit 2). What it can and cannot tell: [run kit](run-kit.md#the-ci-scripts-rule-by-rule). |
 | `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. The rules for the file:
 
 - It sits next to `gate.sh` (the folder the script really lives in, also when you call it through a symlink), and `ci-green.sh` reads it through `gate.sh`. The JSON line names the file in `gate_conf`, or says `null` and prints a line on stderr when there is none.
 - A file that exists but cannot be read is an error (exit 2), never a skip.
-- One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`.
+- One `CI_CHECK=name`, `CI_APPROVAL_LABEL=name` or `CI_APPROVAL_ACTORS=login,login` per line, blank lines and lines that start with `#`.
 - It is parsed as text and never run.
 - A variable that is set in the environment wins over the file, but one that is set and empty fails with exit 2 and a message.
 - An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message.
-- `new-project.sh --run` copies the file with both lines commented out.
+- `new-project.sh --run` copies the file with all its settings commented out.
 
 **Waiting.** `ci-green.sh` keeps waiting while any other check on the head is still pending, because a [summary check](glossary.md#summary-check) registers after the jobs it needs. Then it waits `CI_GREEN_GRACE` seconds more (default 300, the check can register late) and exits 2 with `CHECK_NOT_FOUND`. No checks at all stays `NO_CHECKS` and keeps waiting.
 

@@ -26,14 +26,21 @@
 #   in the newest 100 pushes of the branch, a time that does not parse) the state is unknown and the gate fails closed.
 #   A variable that is set but empty (export CI_APPROVAL_LABEL="$TYPO") is a usage error, exit 2, so a typo cannot switch
 #   the gate off silently. Unset it to run without the gate. ci-green.sh ignores the variable, it only waits for CI. Anyone who may label a PR can add the label: GitHub's
-#   permissions decide who that is, not this script.
+#   permissions decide who that is, not this script, unless CI_APPROVAL_ACTORS is set (next paragraph).
+#
+# CI_APPROVAL_ACTORS: optional, needs CI_APPROVAL_LABEL. GitHub logins separated by commas (letters, digits, - _ . and [bot]), for example
+#   export CI_APPROVAL_ACTORS=owner,coordinator. The label event of the PR carries the login that added the label (the JSON says
+#   it in approval.labeled_by). When the list is set, the newest labeled event has to come from a login on it (compared in lower
+#   case), or the state is unknown and the verdict NOT_APPROVED. What it cannot know: a login is not a person. When the owner and the
+#   builders use the same gh login, a label from a builder looks the same as the owner's. Without the list, a bot, a workflow,
+#   gh pr create --label and anyone who may label pass. Set but empty, a bad login, or logins without CI_APPROVAL_LABEL is exit 2.
 #
 # --ci-only (first argument, internal, for ci-green.sh): the gate skips the approval label (also one from gate.conf) and answers
 #   "is CI green", never "may this merge". The merge call is gate.sh without it. When it skips a label that was set, on a GREEN
 #   PR, the gate prints one line on stderr and the JSON verdict line carries "approval":"skipped", so a merge script can tell.
 #   Nothing in the environment can switch the label off: a variable such as GATE_NO_APPROVAL has no effect.
 #
-# Defaults per repo: .claude/gate.conf, next to this script. Lines of the form CI_CHECK=name and CI_APPROVAL_LABEL=name, blank
+# Defaults per repo: .claude/gate.conf, next to this script. Lines of the form CI_CHECK=name, CI_APPROVAL_LABEL=name and CI_APPROVAL_ACTORS=login,login, blank
 #   lines and lines that start with #. It is read as text, never run. A variable that is set in the environment wins over the file,
 #   an empty one too (CI_APPROVAL_LABEL set but empty still fails with exit 2). An unknown key, a line that does not parse or a
 #   key given twice is an error: exit 2 and a message, so a typo cannot switch a rule off. The file is read from the checkout the
@@ -89,6 +96,8 @@ case "$pr" in ''|*[!0-9]*) echo "usage: .claude/gate.sh [--ci-only] <pr-number> 
 if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi
 # A set but empty label is usually a misspelled variable: refuse it, or the approval gate would be skipped silently.
 if [ "${CI_APPROVAL_LABEL+set}" = set ] && [ -z "$CI_APPROVAL_LABEL" ]; then echo "error: CI_APPROVAL_LABEL is set but empty: give the label name, or unset it to run without the approval gate" >&2; exit 2; fi
+# The same for CI_APPROVAL_ACTORS: set but empty would switch the check of who added the label off.
+if [ "${CI_APPROVAL_ACTORS+set}" = set ] && [ -z "$CI_APPROVAL_ACTORS" ]; then echo "error: CI_APPROVAL_ACTORS is set but empty: give the logins (login,login), or unset it to accept the label from anyone" >&2; exit 2; fi
 # The same for a set but empty CI_CHECK: it would beat gate.conf and make every check count.
 if [ "${CI_CHECK+set}" = set ] && [ -z "$CI_CHECK" ]; then echo "error: CI_CHECK is set but empty: give the check name, or unset it so gate.conf or 'every check counts' applies" >&2; exit 2; fi
 # gate.conf: parsed line by line, never sourced. A variable set in the environment (even empty) is left alone.
@@ -97,7 +106,7 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
   [ -f "$conf" ] && [ -r "$conf" ] || { echo "error: $conf is not a readable file" >&2; exit 2; }
   exec 3< "$conf" || { echo "error: could not open $conf" >&2; exit 2; }
   conf_read=$conf
-  n=0; seen_check=0; seen_label=0
+  n=0; seen_check=0; seen_label=0; seen_actors=0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1)); line=${line%$'\r'}
     line=${line#"${line%%[![:space:]]*}"}; line=${line%"${line##*[![:space:]]}"}
@@ -107,12 +116,22 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
                    seen_check=1; [ "${CI_CHECK+set}" = set ] || CI_CHECK=${line#CI_CHECK=} ;;
       CI_APPROVAL_LABEL=?*) [ "$seen_label" = 0 ] || { echo "error: $conf line $n: CI_APPROVAL_LABEL is given twice" >&2; exit 2; }
                    seen_label=1; [ "${CI_APPROVAL_LABEL+set}" = set ] || CI_APPROVAL_LABEL=${line#CI_APPROVAL_LABEL=} ;;
-      *) echo "error: $conf line $n is not CI_CHECK=name, CI_APPROVAL_LABEL=name, a # comment or blank: $line" >&2; exit 2 ;;
+      CI_APPROVAL_ACTORS=?*) [ "$seen_actors" = 0 ] || { echo "error: $conf line $n: CI_APPROVAL_ACTORS is given twice" >&2; exit 2; }
+                   seen_actors=1; [ "${CI_APPROVAL_ACTORS+set}" = set ] || CI_APPROVAL_ACTORS=${line#CI_APPROVAL_ACTORS=} ;;
+      *) echo "error: $conf line $n is not CI_CHECK=name, CI_APPROVAL_LABEL=name, CI_APPROVAL_ACTORS=login,login, a # comment or blank: $line" >&2; exit 2 ;;
     esac
   done <&3
   exec 3<&-
 else
   echo "note: no gate.conf at $conf, so CI_CHECK and CI_APPROVAL_LABEL come from the environment only" >&2
+fi
+# The logins that may add the label: GitHub logins (letters, digits, - _ . and [bot]), separated by commas, no empty one.
+if [ -n "${CI_APPROVAL_ACTORS:-}" ]; then
+  case "$CI_APPROVAL_ACTORS" in
+    *[!]A-Za-z0-9_.,[-]*|,*|*,|*,,*) echo "error: CI_APPROVAL_ACTORS has to be logins separated by commas (letters, digits, - _ . and [bot]), not: $CI_APPROVAL_ACTORS" >&2; exit 2 ;;
+  esac
+  # Without the label there is no check to restrict: a misspelled CI_APPROVAL_LABEL would leave the gate open.
+  [ -n "${CI_APPROVAL_LABEL:-}" ] || { echo "error: CI_APPROVAL_ACTORS is set but there is no CI_APPROVAL_LABEL: set the label, or unset the logins" >&2; exit 2; }
 fi
 # ci-green.sh only waits for CI: it asks for no approval label, whether it comes from the environment or from gate.conf.
 # The skip is announced when it applies (a label was set and the PR is green), so a stray export cannot hide it.
@@ -174,15 +193,24 @@ approval() {
   trap 'rm -rf "$td"' EXIT
   printf '%s' "$j" > "$td/pr"; printf '%s' "${evs:-null}" > "$td/ev"; printf '%s' "${ac:-null}" > "$td/ac"
   # A time is only believed when it parses. Anything unclear ends in "unknown".
-  jq -nc --arg l "$label" --slurpfile prf "$td/pr" --slurpfile evf "$td/ev" --slurpfile acf "$td/ac" '
+  jq -nc --arg l "$label" --arg actors "${CI_APPROVAL_ACTORS:-}" --slurpfile prf "$td/pr" --slurpfile evf "$td/ev" --slurpfile acf "$td/ac" '
     $prf[0] as $pr | $evf[0] as $ev | $acf[0] as $ac
     | def secs: try fromdateiso8601 catch null;
     def arr: if type == "array" then [.[] | objects] else [] end;
-    ([$ev | arr[] | select(.event == "labeled" and .label.name == $l) | .created_at | strings | secs | numbers] | max) as $lab
+    ([$ev | arr[] | select(.event == "labeled" and .label.name == $l)
+        | {t: (.created_at | strings | secs | numbers), by: ((.actor | objects | .login | strings) // null)}]) as $labs
+    | ($labs | map(.t) | max) as $lab
+    # Who added the label the last time (all events of that second). With a list of logins, every one of them has to be on it.
+    | ([$labs[] | select(.t == $lab) | .by]) as $by
+    | ($actors | ascii_downcase | split(",") | map(select(length > 0))) as $allowed
+    | ($by | map(select(. != null)) | unique) as $who
+    | (if ($allowed | length) == 0 then true
+       else ($by | length) > 0 and all($by[]; . != null and (ascii_downcase | IN($allowed[]))) end) as $byok
     | ([$ac | arr[] | select(.after == $pr.headRefOid and .ref == ("refs/heads/" + $pr.headRefName)) | .timestamp | strings | secs | numbers] | max) as $push
-    | {label: $l, state: (if $pr.isCrossRepository != false or $lab == null or $push == null then "unknown"
+    | {label: $l, state: (if $pr.isCrossRepository != false or $lab == null or $push == null or ($byok | not) then "unknown"
                           elif $lab > $push then "approved" else "stale" end),
-       labeled_at: ($lab | if . then todate else null end), pushed_at: ($push | if . then todate else null end)}
+       labeled_at: ($lab | if . then todate else null end), pushed_at: ($push | if . then todate else null end),
+       labeled_by: (if ($who | length) > 0 then ($who | join(",")) else null end)}
   ' 2>/dev/null || jq -nc --arg l "$label" '{label: $l, state: "unknown"}'
 }
 if [ -n "${CI_APPROVAL_LABEL:-}" ] && [ "$(jq -r .verdict <<<"$out")" = GREEN ]; then

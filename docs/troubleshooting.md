@@ -52,7 +52,7 @@ A field is missing, or shows less than you expected.
 | `gate.sh` says GREEN but a job was disabled or removed | Without `CI_CHECK` a skipped or deleted check does not count against the PR. Set `CI_CHECK` to a [summary check](glossary.md#summary-check), see [run kit](run-kit.md#the-ci-scripts). |
 | `gate.sh` prints `note: no gate.conf at ...` on stderr, `"gate_conf":null` in the JSON | No `gate.conf` next to the script, so only the environment sets `CI_CHECK` and `CI_APPROVAL_LABEL`. Copy the file from the kit's `template-run/.claude/` or run `new-project.sh --run` again. |
 | `gate.sh` exits 2 and says `gate.conf` is not a readable file | The file is there but has no read permission, is a folder or a broken symlink. The gate stops instead of running without it. |
-| `gate.sh` exits 2 and names `gate.conf` and a line | The file has a key it does not know, an empty value or a line it cannot read. Only `CI_CHECK=name` and `CI_APPROVAL_LABEL=name` are allowed, see [run kit](run-kit.md#the-ci-scripts). |
+| `gate.sh` exits 2 and names `gate.conf` and a line | The file has a key it does not know, an empty value or a line it cannot read. Only `CI_CHECK=name`, `CI_APPROVAL_LABEL=name` and `CI_APPROVAL_ACTORS=login,login` are allowed, see [run kit](run-kit.md#the-ci-scripts). |
 | `ci-green.sh` exits 1 with HEAD_MOVED soon after start | The PR never showed the sha you passed (a typo, or a force-push replaced it). Check the sha with `gh pr view <pr> --json headRefOid`. |
 | `gate.sh` says RED but the PR looks fine | Run it by hand and read `not_green`. If your repo has a [summary check](glossary.md#summary-check), set `CI_CHECK`, see [run kit](run-kit.md#the-ci-scripts). |
 
@@ -116,7 +116,7 @@ If a command prints nothing at all, check `jq --version`, and that the file exis
 
 `CI_APPROVAL_LABEL` is set and CI is green, but the label is not accepted.
 
-1. Read `approval` in the output. `missing` means the label is not on the PR. `stale` means it was added before the last push. `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch).
+1. Read `approval` in the output. `missing` means the label is not on the PR. `stale` means it was added before the last push. `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch, or `CI_APPROVAL_ACTORS` is set and `labeled_by` is not one of the listed logins).
 2. Label names are case sensitive: `Approved` is not `approved`.
 3. After the last push, take the label off and put it on again (`gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`). Adding a label that is already on the PR makes no new label event, so the gate keeps saying stale.
 4. Builders and reviewers never add or remove the approval label. The coordinator or the owner does, see [the run kit](run-kit.md#the-ci-scripts).

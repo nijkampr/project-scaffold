@@ -193,6 +193,7 @@ check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a 
 check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2 100 2),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
 check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1),$(runat a w COMPLETED FAILURE $t2 100 2)]")"
 check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w QUEUED '' 0001-01-01T00:00:00Z 100 2)]")"
+check "re-run job: a run in progress counts as the newest, whatever its start time says" 3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t2 100 1),$(runat a w IN_PROGRESS '' $t1 100 2)]")"
 check "same job name in two workflows both count"   1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100),$(runat a v COMPLETED SUCCESS $t2 100)]")"
 check "an entry without a start time is not dropped" 1 1 RED "$(pr "[$bad,$(runat b w COMPLETED SUCCESS $t2)]")"
 o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"); count=$((count + 1))
@@ -342,6 +343,7 @@ gcis "gate.conf: spaces around = are an error"           'CI_CHECK = a\n' gate.s
 gcis "gate.conf: an empty value is an error"             'CI_CHECK=\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: an empty label value is an error"       'CI_APPROVAL_LABEL=\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: a key given twice is an error"          'CI_CHECK=a\nCI_CHECK=b\n' gate.sh "$both" 2 "given twice"
+gcis "gate.conf: CI_APPROVAL_LABEL given twice is an error" 'CI_APPROVAL_LABEL=a\nCI_APPROVAL_LABEL=b\n' gate.sh "$both" 2 "CI_APPROVAL_LABEL is given twice"
 gcis "gate.conf: export in front of the key is an error" 'export CI_CHECK=a\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: a line of text is an error"             'hello\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: a bad line after a good one is still an error" 'CI_CHECK=a\nnope\n' gate.sh "$both" 2 "line 2"
@@ -352,7 +354,7 @@ rm -f "$gcd/gate.conf"; mkdir "$gcd/gate.conf"
 FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$both" > "$FAKE/1"; o=$(bash "$gcd/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 2 ] && [[ "$o" == *"not a readable file"* ]]; then echo "ok    gate.conf: a folder in its place is an error"; else failed=$((failed + 1)); echo "FAIL  gate.conf: folder: $rc $o"; fi
 rmdir "$gcd/gate.conf"
-count=$((count + 1)); if [ "$(grep -c '^# CI_CHECK=' "$S/gate.conf")" = 1 ] && [ "$(grep -c '^# CI_APPROVAL_LABEL=' "$S/gate.conf")" = 1 ] && [ -z "$(grep -v '^#' "$S/gate.conf")" ]; then echo "ok    gate.conf: the shipped file has both lines commented out"; else failed=$((failed + 1)); echo "FAIL  gate.conf: the shipped file"; fi
+count=$((count + 1)); if [ "$(grep -c '^# CI_CHECK=' "$S/gate.conf")" = 1 ] && [ "$(grep -c '^# CI_APPROVAL_LABEL=' "$S/gate.conf")" = 1 ] && [ "$(grep -c '^# CI_APPROVAL_ACTORS=' "$S/gate.conf")" = 1 ] && [ -z "$(grep -v '^#' "$S/gate.conf")" ]; then echo "ok    gate.conf: the shipped file has its three lines commented out"; else failed=$((failed + 1)); echo "FAIL  gate.conf: the shipped file"; fi
 gcis "gate.conf: the shipped file changes nothing" "$(cat "$S/gate.conf")" gate.sh "$both" 1 '"verdict":"RED"'
 gcis "ci-green: CI_CHECK from the file"                  'CI_CHECK=a\n' ci-green.sh "$both" 0 'GREEN'
 gcis "ci-green: ignores CI_APPROVAL_LABEL from the file, it only waits for CI" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 'GREEN' NOT_APPROVED
@@ -2161,6 +2163,63 @@ ap_case "approval: pending CI stays pending, no extra gh call"    3 PENDING - 1 
 SHA=bbbbbbb ap_case "approval: another head than expected is HEAD_MOVED" 1 HEAD_MOVED - 1 "$(ap_pr "$ap_lab")"
 CI_APPROVAL_LABEL="ok to merge" ap_case "approval: a label name with spaces works" 0 GREEN approved 3 "$(ap_pr '{"name":"ok to merge"}')" "$(ap_ev 2026-01-02T10:05:00Z "ok to merge")" "$(ap_push 2026-01-02T10:00:00Z)"
 CI_APPROVAL_LABEL='a"b' ap_case "approval: a quote in the label name is no problem" 0 GREEN approved 3 "$(ap_pr '{"name":"a\"b"}')" "$(ap_ev 2026-01-02T10:05:00Z 'a\"b')" "$(ap_push 2026-01-02T10:00:00Z)"
+# M6: who added the label. Without CI_APPROVAL_ACTORS the label is a convention that anyone with triage rights (or a bot, or
+# gh pr create --label) can follow. With it, the newest labeled event has to come from one of the listed logins.
+ap_evs() { # <time> <login> [<time> <login>]...
+  local out=""; while [ $# -ge 2 ]; do out="$out${out:+,}{\"event\":\"labeled\",\"created_at\":\"$1\",\"actor\":{\"login\":\"$2\"},\"label\":{\"name\":\"approved\"}}"; shift 2; done; printf '[%s]' "$out"
+}
+export CI_APPROVAL_LABEL=approved
+apx() { local d=$1 a=$2; shift 2; CI_APPROVAL_ACTORS="$a" ap_case "approval actors: $d" "$@"; }
+ap_case "approval actors: no list, a bot's label is accepted (the label is a convention)" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z 'github-actions[bot]')" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the listed login added the label"                          owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a bot added the label, the list names the owner"           owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z 'github-actions[bot]')" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "one of two listed logins"                                  alice,owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "logins are compared in lower case"                         Owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the event's login has capitals, the list does not"   owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z Owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "an event without an actor is not the owner's"              owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "an actor that is null is not the owner's"                  owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" '[{"event":"labeled","created_at":"2026-01-02T10:05:00Z","actor":null,"label":{"name":"approved"}}]' "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the owner labeled, a bot labeled again later: the last one counts" owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner 2026-01-02T10:20:00Z bot)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a bot labeled, the owner labeled again later"              owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z bot 2026-01-02T10:20:00Z owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the owner and a bot in the same second: not the owner alone" owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner 2026-01-02T10:05:00Z bot)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a login that only starts like the listed one"              owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner2)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a login that is only part of the listed one"               owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z own)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a bot login in the list, with the brackets"                'github-actions[bot]' 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z 'github-actions[bot]')" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the owner labeled before the push: stale, as without a list" owner 1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner)" "$(ap_push 2026-01-02T10:10:00Z)"
+apx "label missing: missing, no extra gh call"                  owner 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')"
+apx "red CI stays RED"                                          owner 1 RED - 1 "$(ap_pr "$ap_lab" | sed 's/"conclusion":"SUCCESS"/"conclusion":"FAILURE"/')"
+ap_case "approval actors: the JSON names who labeled" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z 'github-actions[bot]')" "$(ap_push 2026-01-02T10:00:00Z)"
+count=$((count + 1)); if [ "$(jq -r '.approval.labeled_by' <<<"$ap_out")" = 'github-actions[bot]' ]; then echo "ok    approval actors: labeled_by holds the login of the event"; else failed=$((failed + 1)); echo "FAIL  approval actors: labeled_by: $ap_out"; fi
+ap_case "approval actors: no actor on the event, labeled_by is null" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+count=$((count + 1)); if [ "$(jq -r '.approval.labeled_by' <<<"$ap_out")" = null ]; then echo "ok    approval actors: labeled_by is null without an actor"; else failed=$((failed + 1)); echo "FAIL  approval actors: labeled_by null: $ap_out"; fi
+# The list itself: set but empty, a bad value, or no label to restrict is a usage error with a message, and no gh call.
+apv() { # <description> <exit> <text in the output> <variable assignments...>
+  local d=$1 want=$2 text=$3 o rc; shift 3
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "$ap_lab")" > "$FAKE/1"
+  o=$(env "$@" bash "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$want" ] && [[ "$o" == *"$text"* ]] && { [ "$want" != 2 ] || [ ! -e "$FAKE/n" ]; }; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $rc (want $want), output: $o (want '$text', and no gh call for exit 2)"; fi
+}
+apv "approval actors: set but empty is an error, exit 2"            2 "CI_APPROVAL_ACTORS is set but empty" CI_APPROVAL_ACTORS=
+for bad in 'a b' 'a,,b' ',a' 'a,' 'a;b' 'a$(id)' 'a/b' '*'; do apv "approval actors: '$bad' is refused" 2 "has to be logins separated by commas" "CI_APPROVAL_ACTORS=$bad"; done
+apv "approval actors: logins without a label are refused, not ignored" 2 "no CI_APPROVAL_LABEL" -u CI_APPROVAL_LABEL CI_APPROVAL_ACTORS=owner
+apv "approval actors: a good list passes the check and the gate goes on to the label" 1 '"approval":{"label":"approved"' CI_APPROVAL_ACTORS=alice,Bob-2,x_y.z,'ci[bot]'
+unset CI_APPROVAL_LABEL
+# From gate.conf, with the same rules as the other keys.
+gcis "approval actors: gate.conf accepts the key" 'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=owner\n' gate.sh "$(pr "[$good]")" 1 '"approval":{"label":"approved","state":"missing"'
+gcis "approval actors: gate.conf, a key given twice is an error"   'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=a\nCI_APPROVAL_ACTORS=b\n' gate.sh "$(pr "[$good]")" 2 "CI_APPROVAL_ACTORS is given twice"
+gcis "approval actors: gate.conf, an empty value is an error"      'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=\n' gate.sh "$(pr "[$good]")" 2 "line 2"
+gcis "approval actors: gate.conf, a bad login is an error"         'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=a b\n' gate.sh "$(pr "[$good]")" 2 "has to be logins"
+gcis "approval actors: gate.conf, logins without a label are an error" 'CI_APPROVAL_ACTORS=owner\n' gate.sh "$(pr "[$good]")" 2 "no CI_APPROVAL_LABEL"
+gcis "approval actors: ci-green.sh waits for CI and ignores them"  'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=owner\n' ci-green.sh "$(pr "[$good]")" 0 GREEN NOT_APPROVED
+CI_APPROVAL_ACTORS=owner gcis "approval actors: ci-green.sh ignores a CI_APPROVAL_ACTORS from the environment" - ci-green.sh "$(pr "[$good]")" 0 GREEN GH_FAILED
+CI_APPROVAL_ACTORS=owner gcis "approval actors: the environment is not overridden by gate.conf, a bad conf value is not read" 'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=a b\n' gate.sh "$(pr "[$good]")" 1 '"state":"missing"'
+rm -f "$gcd/gate.conf"
+# Through gate.conf and the three gh answers: the file's logins decide.
+count=$((count + 1)); printf 'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=owner\n' > "$gcd/gate.conf"
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "$ap_lab")" > "$FAKE/1"; printf '%s' "$(ap_evs 2026-01-02T10:05:00Z bot)" > "$FAKE/2"; printf '%s' "$(ap_push 2026-01-02T10:00:00Z)" > "$FAKE/3"
+o=$(bash "$gcd/gate.sh" 1 2>/dev/null); rc=$?
+if [ "$rc" = 1 ] && [[ "$o" == *'"state":"unknown"'* ]] && [[ "$o" == *'"labeled_by":"bot"'* ]]; then echo "ok    approval actors: the logins from gate.conf decide"; else failed=$((failed + 1)); echo "FAIL  approval actors: gate.conf logins: exit $rc, $o"; fi
+rm -f "$gcd/gate.conf"
+export CI_APPROVAL_LABEL=approved
 # Set but empty is a usage error: one line on stderr, nothing on stdout, no gh call.
 count=$((count + 1)); FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "")" > "$FAKE/1"
 o=$(CI_APPROVAL_LABEL="" bash "$S/gate.sh" 1 2>"$tmp/err"); rc=$?

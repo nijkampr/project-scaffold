@@ -53,7 +53,7 @@ if [ "${CI_CHECK+set}" = set ] && [ -z "$CI_CHECK" ]; then echo "error: CI_CHECK
 gate="$dir/gate.sh"
 # Sonar is gate.sh's extra line for people, not for this loop. The approval label is not for waiting on CI either.
 # The gate gets --ci-only (below): it answers "is CI green", never "may this merge".
-unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL
+unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL CI_APPROVAL_ACTORS
 # A BASH_ENV file would run again in the bash that starts the gate and could print into its answer.
 unset BASH_ENV ENV
 grace=${CI_GREEN_GRACE:-300}; case "$grace" in ''|*[!0-9]*) grace=300 ;; esac
