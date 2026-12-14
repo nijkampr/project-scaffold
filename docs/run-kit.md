@@ -243,7 +243,7 @@ Every rule of `gate.sh` and `ci-green.sh` in one place: the short version is in 
 **Which checks count.**
 
 - With `CI_CHECK` only that check counts and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed.
-- A check that ran more than once (a failed job that was re-run) counts only as its newest run per name and workflow.
+- A failed job that was re-run is listed twice in the same run: only the newest entry counts. A workflow that runs for two events (`on: [push, pull_request]`) is two runs on one head, they test different trees, and both count: a failure in one of them is red even when the other passed later. GitHub's rollup has no event field, so the gate tells the runs apart by the run number in each check's link. Entries it cannot tell apart (no run number) all count, so the worst state wins.
 - A PR can add a job with the name in `CI_CHECK` itself, so review changes to workflows.
 - Without `CI_CHECK`, a workflow that has not registered its checks yet is invisible to the gate, so set `CI_CHECK` to a summary check: it registers last and only goes green when the jobs it needs have.
 

@@ -181,17 +181,41 @@ if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok
 o=$(gateout "$(pr "[$(run c COMPLETED '""')]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: an empty conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: empty conclusion: $o"; fi
 check "completed check with an empty conclusion" 1 1 RED "$(pr "[$(run h COMPLETED '""')]")"
-# A job that was re-run can be listed twice: only the newest run per name and workflow counts.
-runat() { printf '{"name":"%s","workflowName":"%s","status":"%s","conclusion":"%s","startedAt":"%s"}' "$1" "$2" "$3" "$4" "$5"; }
-t1=2026-01-01T10:00:00Z; t2=2026-01-01T11:00:00Z
-check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w COMPLETED SUCCESS $t2)]")"
-check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2),$(runat a w COMPLETED FAILURE $t1)]")"
-check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1),$(runat a w COMPLETED FAILURE $t2)]")"
-check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w QUEUED '' 0001-01-01T00:00:00Z)]")"
-check "same job name in two workflows both count"   1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a v COMPLETED SUCCESS $t2)]")"
+# A job that was re-run can be listed twice (same run, a new job): only the newest entry per name, workflow and run counts. A job that
+# ran for two events (on: [push, pull_request]) is two runs, and the rollup has no event field, so the run in detailsUrl tells them
+# apart: both count. Entries that cannot be told apart (no run in detailsUrl) all count, so the worst state wins.
+runat() { # <name> <workflow> <status> <conclusion> <startedAt> [<run id> [<job id>]]
+  local u=""; if [ -n "${6:-}" ]; then u=$(printf ',"detailsUrl":"https://github.com/o/r/actions/runs/%s/job/%s"' "$6" "${7:-1}"); fi
+  printf '{"name":"%s","workflowName":"%s","status":"%s","conclusion":"%s","startedAt":"%s"%s}' "$1" "$2" "$3" "$4" "$5" "$u"
+}
+t1=2026-01-01T10:00:00Z; t2=2026-01-01T11:00:00Z; t3=2026-01-01T10:00:02Z; t4=2026-01-01T10:00:05Z
+check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"
+check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2 100 2),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
+check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1),$(runat a w COMPLETED FAILURE $t2 100 2)]")"
+check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w QUEUED '' 0001-01-01T00:00:00Z 100 2)]")"
+check "same job name in two workflows both count"   1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100),$(runat a v COMPLETED SUCCESS $t2 100)]")"
 check "an entry without a start time is not dropped" 1 1 RED "$(pr "[$bad,$(runat b w COMPLETED SUCCESS $t2)]")"
-o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w COMPLETED SUCCESS $t2)]")"); count=$((count + 1))
+o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[]'* ]]; then echo "ok    gate: a re-run job is not listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: re-run output: $o"; fi
+# H1: the same job and workflow for two events on one head are two runs. The failed one counts whichever started later.
+check "two events: the pull_request run failed first, the push run passed 2 s later" 1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+check "two events: the same, listed the other way round"                            1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t4 101 1),$(runat test CI COMPLETED FAILURE $t3 100 1)]")"
+check "two events: the push run failed last, the pull_request run passed first"     1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t3 100 1),$(runat test CI COMPLETED FAILURE $t4 101 1)]")"
+check "two events: the failed run started last and is listed first"                 1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t4 101 1),$(runat test CI COMPLETED SUCCESS $t3 100 1)]")"
+check "two events: both passed"                                                     0 0 GREEN "$(pr "[$(runat test CI COMPLETED SUCCESS $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+check "two events: one failed, the other still running is RED"                      1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI IN_PROGRESS '' $t4 101 1)]")"
+check "two events: one passed, the other still running is not finished"             3 3 TIMEOUT "$(pr "[$(runat test CI COMPLETED SUCCESS $t3 100 1),$(runat test CI IN_PROGRESS '' $t4 101 1)]")"
+check "two events, one run re-run: only the newest job of each run counts"          0 0 GREEN "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI COMPLETED SUCCESS $t2 100 2),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+check "two events, the re-run of one run failed again"                              1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1),$(runat test CI COMPLETED FAILURE $t2 100 2),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+CI_CHECK=test check "two events with CI_CHECK: the failed run still counts"         1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+o=$(gateout "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"); count=$((count + 1))
+if [[ "$o" == *'"not_green":[{"name":"test","state":"FAILURE"}]'* ]]; then echo "ok    gate: the failed run of the other event is listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: two events output: $o"; fi
+# Entries that cannot be told apart (no run to read from detailsUrl): none is dropped, the worst state wins.
+check "no run id: a failed and a later passed entry of one job are both kept"       1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3),$(runat test CI COMPLETED SUCCESS $t4)]")"
+check "no run id: the same, listed the other way round"                             1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t4),$(runat test CI COMPLETED FAILURE $t3)]")"
+check "no run id: passed and still running is not finished"                         3 3 TIMEOUT "$(pr "[$(runat test CI COMPLETED SUCCESS $t3),$(runat test CI IN_PROGRESS '' $t4)]")"
+check "a detailsUrl without a run in it counts as no run id"                        1 1 RED "$(pr '[{"name":"x","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"'$t3'","detailsUrl":"https://ci.example/build/5"},{"name":"x","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"'$t4'","detailsUrl":"https://ci.example/build/6"}]')"
+check "a detailsUrl that is not text counts as no run id"                           1 1 RED "$(pr '[{"name":"x","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"'$t3'","detailsUrl":5},{"name":"x","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"'$t4'","detailsUrl":5}]')"
 # gh and jq are both needed: say which one is missing.
 mkdir -p "$tmp/nogh2" "$tmp/nojq2"; for t in bash cat jq; do ln -sf "$(command -v $t)" "$tmp/nogh2/$t"; done; for t in bash cat gh; do ln -sf "$(command -v $t)" "$tmp/nojq2/$t"; done
 o=$(PATH="$tmp/nogh2" "$BASH" "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))

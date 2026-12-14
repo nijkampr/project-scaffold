@@ -11,9 +11,11 @@
 #   builder that disables the failing job, or deletes it from the workflow, gets GREEN. Set CI_CHECK for every run in
 #   which agents open the PRs, and review changes to the workflows.
 #
-# A check that ran more than once (a failed job that was re-run) can show up more than once in the rollup, which is why
-# gh pr checks drops repeats too. Per name and workflow, only the entry with the newest startedAt counts. An entry
-# without startedAt is never dropped, and one that has not started yet counts as the newest.
+# A check that ran more than once can show up more than once in the rollup. A failed job that was re-run is one run with a new
+# job: per name, workflow and run (the number in detailsUrl), only the entry with the newest startedAt counts. A workflow that runs
+# for two events (on: [push, pull_request]) is two runs on one head, they test different trees, and every one of them counts: the
+# rollup has no event field, the run number tells them apart. An entry without startedAt, or without a run number, is never
+# dropped, so when two entries cannot be told apart the worst state wins. One that has not started yet counts as the newest.
 #
 # CI_APPROVAL_LABEL: the name of a label that stands for an approval (the owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides), for example  export CI_APPROVAL_LABEL=approved
 #   Set it, and a PR whose CI is green still gets the verdict NOT_APPROVED (exit 1) unless the label is on the PR and was
@@ -129,16 +131,19 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$con
     elif .status != "COMPLETED" then "PENDING"
     else (.conclusion // "" | if . == "" then "UNKNOWN" else . end) end;
   def fine: . == "SUCCESS" or ($check == "" and (. == "SKIPPED" or . == "NEUTRAL"));
-  # Newest run per name and workflow. Entries without a start time are kept as they are.
+  # Newest entry per name, workflow and run. Entries without a start time, or without a run to read from detailsUrl, are kept as they are.
   def sortkey:
     if (.startedAt | type) != "string" then null
     elif (.startedAt | startswith("0001")) or (has("status") and .status != "COMPLETED") then "9999"
     else .startedAt end;
   def gname: .name // .context // "?";
-  def gkey: [gname, (.workflowName // "")];
+  # The rollup has no event field. A run of the same workflow for another event (on: [push, pull_request]) is another run, and the
+  # run number sits in detailsUrl, so it tells them apart. A re-run of a job keeps its run, only the job changes.
+  def runid: (.detailsUrl | if type == "string" then ((try capture("/actions/runs/(?<id>[0-9]+)") catch null) // {id: null}).id else null end);
+  def gkey: [gname, (.workflowName // ""), runid];
   if (.headRefOid | type) != "string" or (.state | type) != "string" then error("not a PR") else . end
   | (.statusCheckRollup // []) as $raw
-  | [$raw[] | . as $e | select(sortkey == null or ([$raw[] | select(gkey == ($e | gkey) and sortkey != null and sortkey > ($e | sortkey))] | length) == 0)] as $kept
+  | [$raw[] | . as $e | select(sortkey == null or ($e | runid) == null or ([$raw[] | select(gkey == ($e | gkey) and sortkey != null and sortkey > ($e | sortkey))] | length) == 0)] as $kept
   | [$kept[] | {name: gname, state: result}] as $all
   | [$all[] | select($check == "" or .name == $check)] as $deciding
   | (if .state != "OPEN" then .state
