@@ -11,8 +11,11 @@
 #   - no ```mermaid (or ~~~mermaid) block anywhere in those files: diagrams are SVG figures drawn by make-figures.py
 #   - every image in kit/personas/*.md (src or ![](...)) exists next to the file: new-project.sh copies the folder as it is
 #   - every .svg under docs/assets and kit/personas is well-formed XML (needs ruby, skipped with a notice without it)
-#   - docs/assets/make-figures.py --check passes: every figure it draws is up to date
-#     (needs python3, jq and git, skipped with a notice without them)
+#   - every such figure is static and self-contained: no style block, script, animation (CSS or SMIL), opacity 0, hidden or
+#     display none, text without a fill or a size, and no outside resource. It shows all of its content at rest
+#   - every such figure is used: some image in README.md, docs/*.md or the kit/personas pages points at that path
+#   - docs/assets/make-figures.py --check passes: every figure it draws is up to date and every figure in the two folders is
+#     drawn by it (needs python3, jq and git, skipped with a notice without them)
 #   - every path in backticks that starts with kit/, template/, template-run/, template-docs/, tests/ or docs/ exists
 #     (docs/personas, docs/adr and docs/brief-template.md are exempt: new-project.sh creates them in your repo, they are not in this one)
 #   - numbers of agents and personas stated in README.md and docs/*.md match the repo
@@ -85,6 +88,33 @@ done
 
 # --- svg files
 svgs="$(ls docs/assets/*.svg kit/personas/*.svg 2>/dev/null)"
+# Static and self-contained: a figure must show everything at rest, in a browser, in a preview and with reduced motion.
+# One "what~pattern" per line. A figure with an animation, a style block or an opacity of 0 can start blank.
+for s in $svgs; do
+  while IFS='~' read -r what re; do
+    sed 's#xmlns="http://www.w3.org/2000/svg"##' "$s" | grep -nE -e "$re" | while IFS=: read -r n _; do say "$s" "$n" "figure is not static or not self-contained ($what)"; done
+  done <<'PATTERNS'
+a style block~<style
+a script or foreignObject~<script|<foreignObject
+SMIL animation~<animate|<set[ />]
+CSS animation~@keyframes|animation[ ]*:|animation-name
+opacity 0~opacity[ ]*[:=][ ]*[^0-9.]?0(\.0*)?([^0-9.]|$)
+hidden or display none~visibility[ ]*[:=][ ]*[^a-z]?hidden|display[ ]*[:=][ ]*[^a-z]?none
+text without a fill or a size~<text[^>]* fill="(none|transparent)"|font-size[ ]*[:=][ ]*[^0-9.]?0([^0-9.]|$)
+an outside resource~(href|src)=|@import|https?://
+PATTERNS
+done
+# Used: some image in a page points at the figure, compared as a path (not as a file name).
+norm() { p="$1"; while :; do q="$(printf '%s' "$p" | sed -e 's#^\./##' -e 's#/\./#/#g' -e 's#[^/.][^/]*/\.\./##')"; [ "$q" = "$p" ] && break; p="$q"; done; printf '%s\n' "$p"; }
+used="$(mktemp "${TMPDIR:-/tmp}/check-docs-used.XXXXXX")"; trap 'rm -f "$out" "$used"' EXIT
+for f in $(all_md); do
+  prose "$f" | grep -oE 'src="[^"]+"|!\[[^]]*\]\([^) ]+' | while read -r m; do
+    case "$m" in src=*) t="${m#*\"}"; t="${t%\"}" ;; *) t="${m#*](}" ;; esac
+    case "$t" in http://*|https://*) continue ;; esac
+    norm "$(dirname "$f")/${t%%#*}"
+  done
+done > "$used"
+for s in $svgs; do grep -qxF -- "$s" "$used" || say "$s" 1 "figure is not used by any page"; done
 if [ -n "$svgs" ]; then
   if ruby -rrexml/document -e '' >/dev/null 2>&1; then
     for s in $svgs; do
@@ -95,7 +125,7 @@ if [ -n "$svgs" ]; then
   fi
 fi
 
-# --- figures: docs/assets/make-figures.py --check fails when session.svg or statusline.svg is out of date
+# --- figures: docs/assets/make-figures.py --check fails when a figure is out of date, or a figure in the two folders is not drawn by it
 if [ -f docs/assets/make-figures.py ]; then
   if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
     fig="$(python3 docs/assets/make-figures.py --check 2>&1)" || say docs/assets 1 "figures out of date: $fig"

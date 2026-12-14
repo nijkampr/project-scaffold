@@ -2,6 +2,12 @@
 
 Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, or of your limit if you are on Pro or Max. Back to the [README](../README.md).
 
+The figure shows what is re-read and which lever of the kit acts on which part.
+
+<p align="center">
+  <img src="assets/what-claude-rereads.svg" width="940" alt="One bar shows what Claude reads again on every message: the system prompt and tool definitions, CLAUDE.md, the conversation so far with every file read and every tool result, and your new message. The conversation is by far the widest part and grows with every turn. The kit has a lever under each part. For tool definitions: tool search is on, so MCP tools load on demand. For CLAUDE.md: the template asks for under 1,500 words. For the conversation: scout and analyst read in their own context and hand back conclusions, handoff then a fresh session then pickup, and compaction at 30 percent of the window. A thin bar under it shows the cache: cheap while warm, full price after 1 hour on a subscription or 5 minutes with an API key, with the idle warning as the lever.">
+</p>
+
 ## Rules of thumb
 
 - **Keep the main session lean.** Big reading goes to a helper agent that returns a summary. See [daily use](daily-use.md).

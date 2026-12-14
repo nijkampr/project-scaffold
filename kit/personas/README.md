@@ -15,7 +15,7 @@ The personas were written for a five step process. You do not have to follow it.
 Reviewers also read earlier documents: the product personas read the PRD and tickets against the brief, and the proportionality officer reads the plan.
 
 <p align="center">
-  <img src="process.svg" width="940" alt="How the review personas fit the process. A human writes the brief. The product lead derives a PRD and tickets, followed by a review of requirements. The architect writes the slice plan, followed by a review of the plan. If the brief says prototype: yes, the UX designer writes a design brief and a prototype before the build, otherwise the build starts at once. Builders build slice by slice, the finished change is reviewed, and sign-off checks it against the acceptance criteria.">
+  <img src="process.svg" width="780" alt="A human writes the brief. The product lead turns it into a PRD and tickets, and a review of requirements follows. The architect writes the slice plan, and a review of the plan follows. If the brief says prototype: yes, the UX designer writes a design brief and a prototype before the build; if not, the build starts at once. Builders build slice by slice, the finished change is reviewed, and sign-off checks it against the acceptance criteria.">
 </p>
 
 **None of these documents is required.** A repo may have only a ticket, a pull request description and a CLAUDE.md. When a persona asks for a document the repo does not have, it says so once, as a gap, and reviews against what exists: the ticket, the PR description, CLAUDE.md and the code. A missing document is not a reason to skip the review. Each persona file repeats this for the documents it leans on most.

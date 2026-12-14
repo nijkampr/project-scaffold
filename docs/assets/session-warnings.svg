@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 468" width="940" height="468" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="13" fill="#E8E9EA" role="img" aria-labelledby="t d">
+  <title id="t">The session warnings: size and idle time</title>
+  <desc id="d">A scale of the tokens that every turn re-sends, from 0 to 300k. From 100k up, an expired cache is worth a warning. At 150k the line reads: Context about 152k tokens, re-sent every turn. At 200k: and climbing. At 250k: getting large. At 300k: very large. Each ends: finish this step, run /handoff, then /pickup in a fresh session. At 300k the kit's settings also compact the conversation by themselves. Below the scale, after 60 minutes without a message the idle warning says the cache expired and how many tokens are re-sent.</desc>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9A9DA2"/></marker></defs>
+  <rect x="0.5" y="0.5" width="939" height="467" rx="10" fill="#17181A" stroke="#2C2E33"/>
+<text x="28" y="42" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">tokens that every turn re-sends</text>
+<rect x="92" y="74" width="8" height="120" fill="#3A3D43"/>
+<rect x="92" y="194" width="8" height="40" fill="#8CC98F"/>
+<rect x="92" y="234" width="8" height="40" fill="#E0B35A"/>
+<rect x="92" y="274" width="8" height="40" fill="#E5786D"/>
+<line x1="100" y1="74" x2="118" y2="74" stroke="#6B6F76"/>
+<text x="84" y="78" fill="#9A9DA2" font-size="12" text-anchor="end" xml:space="preserve">0</text>
+<line x1="100" y1="154" x2="118" y2="154" stroke="#6B6F76"/>
+<text x="84" y="158" fill="#9A9DA2" font-size="12" text-anchor="end" xml:space="preserve">100k</text>
+<line x1="100" y1="194" x2="118" y2="194" stroke="#6B6F76"/>
+<text x="84" y="198" fill="#9A9DA2" font-size="12" text-anchor="end" xml:space="preserve">150k</text>
+<line x1="100" y1="234" x2="118" y2="234" stroke="#6B6F76"/>
+<text x="84" y="238" fill="#9A9DA2" font-size="12" text-anchor="end" xml:space="preserve">200k</text>
+<line x1="100" y1="274" x2="118" y2="274" stroke="#6B6F76"/>
+<text x="84" y="278" fill="#9A9DA2" font-size="12" text-anchor="end" xml:space="preserve">250k</text>
+<line x1="100" y1="314" x2="118" y2="314" stroke="#6B6F76"/>
+<text x="84" y="318" fill="#9A9DA2" font-size="12" text-anchor="end" xml:space="preserve">300k</text>
+<text x="126" y="158" fill="#9A9DA2" font-size="11" xml:space="preserve">from here an expired cache is worth a warning (below it, too cheap to mention)</text>
+<text x="126" y="198"  font-size="12" xml:space="preserve">Context ~152k tokens, re-sent every turn. Finish this step, run /handoff, then /pickup in a fresh session.</text>
+<text x="126" y="238"  font-size="12" xml:space="preserve">Context ~205k tokens and climbing. Finish this step, run /handoff, then /pickup in a fresh session.</text>
+<text x="126" y="278"  font-size="12" xml:space="preserve">Context ~262k tokens, getting large. Finish this step, run /handoff, then /pickup in a fresh session.</text>
+<text x="126" y="318"  font-size="12" xml:space="preserve">Context ~318k tokens, very large. Finish this step, run /handoff, then /pickup in a fresh session.</text>
+<line x1="96" y1="314" x2="96" y2="344" stroke="#B99AE0" stroke-dasharray="3 4"/>
+<rect x="126" y="336" width="457" height="20" rx="8.5" fill="#1F2125" stroke="#B99AE0"/><text x="354.5" y="349.8" text-anchor="middle" font-size="11">auto-compaction at 300k with the kit's settings: 30% of a 1M window</text>
+<line x1="28" y1="366.0" x2="912" y2="366.0" stroke="#2C2E33"/>
+<circle cx="52" cy="406.0" r="14" fill="none" stroke="#9A9DA2" stroke-width="1.5"/><path d="M52 398.0 V406.0 L58 410.0" fill="none" stroke="#9A9DA2" stroke-width="1.5" stroke-linecap="round"/>
+<text x="126" y="398" font-weight="600" xml:space="preserve">After 60 minutes without a message, from 100k tokens up</text>
+<text x="126" y="422"  font-size="12" xml:space="preserve">Idle 3h: cache expired, ~205k tokens re-sent. Run /handoff, then /pickup in a fresh session.</text>
+<text x="126" y="444" fill="#9A9DA2" font-size="12" xml:space="preserve">With CC_PRICE_PER_MTOK=18.75 it adds the cost:</text><text x="466.569" y="444" fill="#9A9DA2" font-size="12" xml:space="preserve">(about $3.85)</text>
+</svg>

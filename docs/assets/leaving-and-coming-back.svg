@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 445" width="940" height="445" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="13" fill="#E8E9EA" role="img" aria-labelledby="t d">
+  <title id="t">Leaving and coming back</title>
+  <desc id="d">In session 1 you work, then run /handoff. It updates the state table, appends a dated note that ends in Next:, and tells you what is uncommitted without committing anything. The note lands in .claude/PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, /pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. It reports where the log and reality disagree and proposes the first step, and builds nothing yet.</desc>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9A9DA2"/></marker></defs>
+  <rect x="0.5" y="0.5" width="939" height="444" rx="10" fill="#17181A" stroke="#2C2E33"/>
+<text x="28" y="36" font-weight="600" xml:space="preserve">Session 1</text>
+<text x="632" y="36" font-weight="600" xml:space="preserve">Session 2, fresh</text>
+<text x="632" y="54" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">empty context, nothing carried over</text>
+<rect x="28" y="64" width="280" height="32" rx="6" fill="#1F2125" stroke="#3A3D43"/><text x="168" y="83" text-anchor="middle" font-size="12">work</text>
+<rect x="28" y="120" width="280" height="32" rx="6" fill="#1F2125" stroke="#38A7DA"/><text x="168" y="139" text-anchor="middle" font-size="12">/handoff</text>
+<path d="M168 96 V120" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="28" y="178" width="280" height="32" rx="6" fill="#1F2125" stroke="#3A3D43"/><text x="168" y="197" text-anchor="middle" font-size="12">state table updated</text>
+<rect x="28" y="218" width="280" height="32" rx="6" fill="#1F2125" stroke="#3A3D43"/><text x="168" y="237" text-anchor="middle" font-size="12">dated note, ends in Next:</text>
+<rect x="28" y="258" width="280" height="49" rx="6" fill="#1F2125" stroke="#3A3D43"/><text x="168" y="277" text-anchor="middle" font-size="12">tells you what is uncommitted,</text><text x="168" y="294" text-anchor="middle" font-size="12">commits nothing</text>
+<path d="M168 152 V178" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>
+<path d="M168 307 V329" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="28" y="329" width="280" height="32" rx="6" fill="#1F2125" stroke="#E5786D"/><text x="168" y="348" text-anchor="middle" font-size="12">/clear, quit or walk away</text>
+<rect x="336" y="64" width="268" height="32" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="470" y="83" text-anchor="middle" font-size="12">git: branch, uncommitted, unpushed</text>
+<rect x="336" y="120" width="268" height="124" rx="6" fill="#1F2125" stroke="#3A3D43"/>
+<text x="350" y="142" font-weight="600" font-size="12" xml:space="preserve">.claude/PROGRESS.md</text>
+<line x1="350" y1="152" x2="590" y2="152" stroke="#2C2E33"/>
+<text x="350" y="174" fill="#9A9DA2" font-size="11" xml:space="preserve">... CI was still running at the</text>
+<text x="350" y="191" fill="#9A9DA2" font-size="11" xml:space="preserve">last look.</text>
+<text x="350" y="215"  font-size="11" xml:space="preserve">Next: check CI on PR 41, then ask for</text>
+<text x="350" y="232"  font-size="11" xml:space="preserve">one review as meticulous-qa.</text>
+<rect x="336" y="264" width="268" height="32" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="470" y="283" text-anchor="middle" font-size="12">gh: open PRs and their CI</text>
+<rect x="632" y="160" width="280" height="32" rx="6" fill="#1F2125" stroke="#38A7DA"/><text x="772" y="179" text-anchor="middle" font-size="12">/pickup</text>
+<path d="M308 140 H336" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M604 182 H632" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M604 80 H618 V172 H632" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M604 280 H618 V192 H632" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M772 204.0 V232.0" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="632" y="232" width="280" height="49" rx="6" fill="#1F2125" stroke="#3A3D43"/><text x="772" y="251" text-anchor="middle" font-size="12">report: where the log and</text><text x="772" y="268" text-anchor="middle" font-size="12">reality disagree</text>
+<path d="M772 281.0 V309.0" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="632" y="309" width="280" height="49" rx="6" fill="#1F2125" stroke="#3A3D43"/><text x="772" y="328" text-anchor="middle" font-size="12">proposes the first step,</text><text x="772" y="345" text-anchor="middle" font-size="12">builds nothing yet</text>
+<text x="470" y="395" font-weight="600" text-anchor="middle" xml:space="preserve">The conversation is thrown away. One file carries the state across.</text>
+<rect x="28" y="416" width="16" height="11" rx="3" fill="#1F2125" stroke="#38A7DA"/><text x="51" y="425" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">you type it</text><rect x="156" y="416" width="16" height="11" rx="3" fill="#1F2125" stroke="#6FC3C9"/><text x="179" y="425" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">read-only look</text><rect x="306" y="416" width="16" height="11" rx="3" fill="#1F2125" stroke="#3A3D43"/><text x="329" y="425" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">Claude or a file</text><rect x="470" y="416" width="16" height="11" rx="3" fill="#1F2125" stroke="#E5786D"/><text x="493" y="425" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">the session ends</text>
+</svg>

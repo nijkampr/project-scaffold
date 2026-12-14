@@ -18,7 +18,7 @@ An optional part of the kit: a place for decisions that bind, a template for the
 ## The ADR lifecycle
 
 <p align="center">
-  <img src="assets/adr-lifecycle.svg" width="940" alt="The life of a decision record. Claude or a person writes it with the status Proposed. A human accepts it, which makes it Accepted, or rejects it, which makes it Rejected. An accepted ADR becomes Superseded when a newer ADR replaces it.">
+  <img src="assets/adr-lifecycle.svg" width="740" alt="A decision record starts when Claude or a person writes it, with the status Proposed. Only a human accepts it, which makes it Accepted, or rejects it, which makes it Rejected. An accepted record is never rewritten: a later change is a dated Amendment section at the end. When a newer ADR replaces it, its status becomes Superseded by ADR-NNN and it keeps its text.">
 </p>
 
 **When to write one.** The decision is hard to reverse, it rejects a real alternative, or it changes a boundary, a safety rule or a dependency. A setting you can change next week is not an ADR.

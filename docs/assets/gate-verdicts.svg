@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 972" width="940" height="972" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="13" fill="#E8E9EA" role="img" aria-labelledby="t d">
+  <title id="t">How gate.sh reaches a verdict</title>
+  <desc id="d">gate.sh runs seven tests from the top, and the first one that applies decides. 1 Is the PR open? If not, the verdict is CLOSED or MERGED, exit 1. 2 Is the head the SHA you passed? If not, HEAD_MOVED, exit 1. 3 Did a deciding check fail? Then RED, exit 1. Deciding means the one check named in CI_CHECK, or every check when it is not set. 4 Is a deciding check still running? Then PENDING, exit 3. 5 Did a deciding check succeed? If not, CHECK_NOT_FOUND, exit 3, when CI_CHECK is set and no check has that name, otherwise NO_CHECKS, exit 3. 6 Is CI_APPROVAL_LABEL set? If not, GREEN, exit 0. 7 Was the label added after the last push? If so GREEN, exit 0, otherwise NOT_APPROVED, exit 1, with the state missing, stale or unknown. Below the flow is the real output for a green PR, a red one, a moved head and a missing label.</desc>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9A9DA2"/></marker></defs>
+  <rect x="0.5" y="0.5" width="939" height="971" rx="10" fill="#17181A" stroke="#2C2E33"/>
+<text x="28" y="30" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">gate.sh runs these tests from the top. The first one that applies decides.</text>
+<polygon points="173,78 222,52 271,78 222,104" fill="#1F2125" stroke="#E0B35A"/><text x="222" y="82.5" text-anchor="middle">PR open?</text>
+<path d="M271 78 H440" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="440" y="63" width="212" height="30" rx="6" fill="#1F2125" stroke="#E5786D"/><text x="452" y="82.5" font-size="13">CLOSED or MERGED, exit 1</text>
+<text x="281" y="71" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">no</text>
+<text x="230" y="119" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">yes</text>
+<polygon points="73,158 222,132 371,158 222,184" fill="#1F2125" stroke="#E0B35A"/><text x="222" y="162.5" text-anchor="middle">Head is the SHA you passed?</text>
+<path d="M222 104 V132" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M371 158 H440" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="440" y="143" width="165" height="30" rx="6" fill="#1F2125" stroke="#E5786D"/><text x="452" y="162.5" font-size="13">HEAD_MOVED, exit 1</text>
+<text x="381" y="151" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">no</text>
+<text x="230" y="199" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">yes</text>
+<polygon points="89,238 222,212 355,238 222,264" fill="#1F2125" stroke="#E0B35A"/><text x="222" y="242.5" text-anchor="middle">A deciding check failed?</text>
+<path d="M222 184 V212" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M355 238 H440" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="440" y="223" width="110" height="30" rx="6" fill="#1F2125" stroke="#E5786D"/><text x="452" y="242.5" font-size="13">RED, exit 1</text>
+<text x="365" y="231" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">yes</text>
+<text x="564" y="235" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">deciding: the one check named in CI_CHECK,</text>
+<text x="564" y="249" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">or every check when CI_CHECK is not set</text>
+<text x="230" y="279" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">no</text>
+<polygon points="52,318 222,292 392,318 222,344" fill="#1F2125" stroke="#E0B35A"/><text x="222" y="322.5" text-anchor="middle">A deciding check still running?</text>
+<path d="M222 264 V292" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M392 318 H440" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="440" y="303" width="141" height="30" rx="6" fill="#1F2125" stroke="#E0B35A"/><text x="452" y="322.5" font-size="13">PENDING, exit 3</text>
+<text x="402" y="311" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">yes</text>
+<text x="230" y="359" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">no</text>
+<polygon points="73,412 222,386 371,412 222,438" fill="#1F2125" stroke="#E0B35A"/><text x="222" y="416.5" text-anchor="middle">A deciding check succeeded?</text>
+<path d="M222 344 V386" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M371 412 H424" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>
+<path d="M424 391 V433" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>
+<text x="381" y="405" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">no</text>
+<path d="M424 391 H440" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="440" y="376" width="204" height="30" rx="6" fill="#1F2125" stroke="#E0B35A"/><text x="452" y="395.5" font-size="13">CHECK_NOT_FOUND, exit 3</text>
+<text x="658" y="395" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">CI_CHECK is set, no such check</text>
+<path d="M424 433 H440" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="440" y="418" width="157" height="30" rx="6" fill="#1F2125" stroke="#E0B35A"/><text x="452" y="437.5" font-size="13">NO_CHECKS, exit 3</text>
+<text x="611" y="437" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">no check ran, or all were skipped</text>
+<text x="230" y="453" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">yes</text>
+<polygon points="99,492 222,466 345,492 222,518" fill="#1F2125" stroke="#E0B35A"/><text x="222" y="496.5" text-anchor="middle">CI_APPROVAL_LABEL set?</text>
+<path d="M222 438 V466" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M345 492 H440" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="440" y="477" width="126" height="30" rx="6" fill="#1F2125" stroke="#8CC98F"/><text x="452" y="496.5" font-size="13">GREEN, exit 0</text>
+<text x="355" y="485" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">no</text>
+<text x="230" y="533" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">yes</text>
+<polygon points="47,572 222,546 397,572 222,598" fill="#1F2125" stroke="#E0B35A"/><text x="222" y="576.5" text-anchor="middle">Label added after the last push?</text>
+<path d="M222 518 V546" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M397 572 H440" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="440" y="557" width="126" height="30" rx="6" fill="#1F2125" stroke="#8CC98F"/><text x="452" y="576.5" font-size="13">GREEN, exit 0</text>
+<text x="407" y="565" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">yes</text>
+<path d="M222 598 V627" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="230" y="613" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">no</text>
+<rect x="142" y="627" width="181" height="30" rx="6" fill="#1F2125" stroke="#E5786D"/><text x="154" y="646.5" font-size="13">NOT_APPROVED, exit 1</text>
+<text x="337" y="646" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">approval state: missing, stale or unknown</text>
+<line x1="28" y1="672" x2="912" y2="672" stroke="#2C2E33"/>
+<text x="28" y="694" font-weight="600" xml:space="preserve">Real output, run against a fake gh</text>
+<text x="28" y="718" fill="#38A7DA" font-weight="600" font-size="11" xml:space="preserve">$</text><text x="41.2846" y="718" font-weight="600" font-size="11" xml:space="preserve">.claude/gate.sh 12 4f2a9c1</text><text x="28" y="734" fill="#9A9DA2" font-size="11" xml:space="preserve"># all checks pass</text><text x="28" y="750"  font-size="11" xml:space="preserve">{"verdict":"</text><text x="107.708" y="750" fill="#8CC98F" font-weight="600" font-size="11" xml:space="preserve">GREEN</text><text x="140.919" y="750"  font-size="11" xml:space="preserve">","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN","not_green":[]}</text><text x="28" y="766" fill="#9A9DA2" font-size="11" xml:space="preserve">[exit 0]</text><text x="28" y="782" fill="#9A9DA2" font-size="11" xml:space="preserve"># a check failed</text><text x="28" y="798"  font-size="11" xml:space="preserve">{"verdict":"</text><text x="107.708" y="798" fill="#E5786D" font-weight="600" font-size="11" xml:space="preserve">RED</text><text x="127.635" y="798"  font-size="11" xml:space="preserve">","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN","not_green":[{"name":"test","state":"FAILURE"},</text><text x="41.2846" y="814"  font-size="11" xml:space="preserve">{"name":"ci-ok","state":"FAILURE"}]}</text><text x="28" y="830" fill="#9A9DA2" font-size="11" xml:space="preserve">[exit 1]</text><text x="28" y="846" fill="#9A9DA2" font-size="11" xml:space="preserve"># the PR got a commit after the review</text><text x="28" y="862"  font-size="11" xml:space="preserve">{"verdict":"</text><text x="107.708" y="862" fill="#E5786D" font-weight="600" font-size="11" xml:space="preserve">HEAD_MOVED</text><text x="174.131" y="862"  font-size="11" xml:space="preserve">","head":"9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN","not_green":[]}</text><text x="28" y="878" fill="#9A9DA2" font-size="11" xml:space="preserve">[exit 1]</text><text x="28" y="894" fill="#9A9DA2" font-size="11" xml:space="preserve"># CI_CHECK=ci-ok CI_APPROVAL_LABEL=approved, and the label is not on the PR</text><text x="28" y="910"  font-size="11" xml:space="preserve">{"verdict":"</text><text x="107.708" y="910" fill="#E5786D" font-weight="600" font-size="11" xml:space="preserve">NOT_APPROVED</text><text x="187.415" y="910"  font-size="11" xml:space="preserve">","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN","not_green":[],</text><text x="41.2846" y="926"  font-size="11" xml:space="preserve">"approval":{"label":"approved","state":"missing"}}</text><text x="28" y="942" fill="#9A9DA2" font-size="11" xml:space="preserve">[exit 1]</text>
+</svg>

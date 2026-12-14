@@ -2133,6 +2133,43 @@ else
   upx "check-docs fixture: without ruby the svg check says so on stderr and passes" '[ "$(cat "$cdx/rc")" = 0 ] && grep -q "^notice: ruby with rexml not found" "$cdx/out"'
 fi
 rm -rf "$cdx/kit" "$cdx/docs/flow.md" "$cdx/here.svg"
+# Figures: static and self-contained, and used by a page. The fixture svg has one construct per line, so the line numbers say which rule fired.
+mkdir -p "$cdx/docs/assets" "$cdx/kit/personas"
+printf '# T\n\n<img src="docs/assets/a.svg" alt="x">\n' > "$cdx/README.md"
+{ printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' \
+    '<style>.a { fill: red }</style>' '<script>x()</script>' '<foreignObject></foreignObject>' '<animate attributeName="x"/>' '<set attributeName="x"/>' \
+    '<g style="animation: a 2s">' '@keyframes a { }' '<g style="opacity: 0">' '<g opacity="0">' '<g opacity="0.0">' '<g visibility="hidden">' \
+    '<g style="display: none">' '<text fill="none">t</text>' '<text font-size="0">t</text>' '<image href="https://example.com/x.png"/>' '</svg>'; } > "$cdx/docs/assets/a.svg"
+cd_run
+upx "check-docs fixture: a figure with a style block, script, animation, opacity 0, hidden text or an outside link is flagged, one finding per line" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "figure is not static" "$cdx/out")" = 15 ] && [ "$(grep "figure is not static" "$cdx/out" | cut -d: -f2 | tr "\n" " ")" = "2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 " ]'
+upx "check-docs fixture: each rule names itself (style, script, SMIL, CSS animation, opacity 0, hidden, text without fill or size, outside resource)" 'each -F "docs/assets/a.svg:2: figure is not static or not self-contained (a style block)" "$cdx/out" && each -F "a.svg:3: figure is not static or not self-contained (a script or foreignObject)" "$cdx/out" && each -F "a.svg:5: figure is not static or not self-contained (SMIL animation)" "$cdx/out" && each -F "a.svg:7: figure is not static or not self-contained (CSS animation)" "$cdx/out" && each -F "a.svg:9: figure is not static or not self-contained (opacity 0)" "$cdx/out" && each -F "a.svg:12: figure is not static or not self-contained (hidden or display none)" "$cdx/out" && each -F "a.svg:14: figure is not static or not self-contained (text without a fill or a size)" "$cdx/out" && each -F "a.svg:16: figure is not static or not self-contained (an outside resource)" "$cdx/out"'
+{ printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" font-size="13">' '<g opacity="0.5"><rect fill-opacity="0.05" width="1" height="1"/></g>' \
+    '<text font-size="10" fill="#fff">ten</text>' '<text font-size="0.5">small</text>' '<path opacity=".5" d="M0 0"/>' '</svg>'; } > "$cdx/docs/assets/a.svg"
+cd_run
+upx "check-docs fixture: opacity 0.5 and 0.05, font size 10 and 0.5 and the xmlns address are fine in a figure" '[ "$(cat "$cdx/rc")" = 0 ] && grep -q "^docs ok" "$cdx/out"'
+# Used: compared as a path. b is used from docs/ in the Markdown form, c only as a plain link, d has the name of a used figure in another folder.
+cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/b.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/c.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/d.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/kit/personas/d.svg"
+printf '# T\n\n![b](assets/b.svg)\n\n[c](assets/c.svg)\n' > "$cdx/docs/page.md"
+printf '# T\n\n<img src="d.svg" alt="x">\n' > "$cdx/kit/personas/README.md"
+cd_run
+upx "check-docs fixture: a figure no page uses fails, also when only a link or a figure of the same name in another folder points near it" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "not used by any page" "$cdx/out")" = 2 ] && grep -q "^docs/assets/c.svg:1: figure is not used by any page" "$cdx/out" && grep -q "^docs/assets/d.svg:1: figure is not used by any page" "$cdx/out" && [ "$(wc -l < "$cdx/out" | tr -d " ")" = 2 ]'
+rm -rf "$cdx/docs" "$cdx/kit"; mkdir "$cdx/docs"
+
+# make-figures.py --check on a scratch copy of what it needs: it passes on the committed figures, names a figure that changed or is missing, and names one it does not draw.
+if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
+  mf="$tmp/mf"; rm -rf "$mf"; mkdir -p "$mf/docs"
+  cp -R "$root/install.sh" "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$mf/"; cp -R "$root/docs/assets" "$mf/docs/"
+  mf_run() { (cd "$mf" && timeout 120 python3 docs/assets/make-figures.py --check > "$mf/out" 2>&1; echo $? > "$mf/rc"); }
+  mf_run
+  upx "make-figures --check: the committed figures are up to date, in a copy of the repo without .git" '[ "$(cat "$mf/rc")" = 0 ] && [ ! -s "$mf/out" ]'
+  printf '\n' >> "$mf/docs/assets/gate-verdicts.svg"; rm "$mf/docs/assets/session.svg"
+  mf_run
+  upx "make-figures --check: a changed figure and a missing one are named and the exit is 1" '[ "$(cat "$mf/rc")" = 1 ] && grep -q "^docs/assets/gate-verdicts.svg is out of date" "$mf/out" && grep -q "^docs/assets/session.svg is out of date" "$mf/out" && [ "$(wc -l < "$mf/out" | tr -d " ")" = 2 ]'
+  cp "$root/docs/assets/gate-verdicts.svg" "$root/docs/assets/session.svg" "$mf/docs/assets/"; cp "$root/docs/assets/session.svg" "$mf/docs/assets/stray.svg"; cp "$root/docs/assets/session.svg" "$mf/kit/personas/stray2.svg"
+  mf_run
+  upx "make-figures --check: a figure in docs/assets or kit/personas that the script does not draw is named and fails" '[ "$(cat "$mf/rc")" = 1 ] && grep -q "^docs/assets/stray.svg is not made by this script" "$mf/out" && grep -q "^kit/personas/stray2.svg is not made by this script" "$mf/out" && [ "$(grep -c "is not made by this script" "$mf/out")" = 2 ]'
+  rm -rf "$mf"
+fi
 
 # CI workflow logic: when macOS runs, and what ci-ok accepts
 cl="$root/.github/ci-logic.sh"

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/session.svg" width="940" alt="A Claude Code session with the scaffold. The main session gets one request. scout reads 14 files and hands back 9 lines, implementer builds in its own worktree and opens a pull request, a fresh reviewer passes it as two personas while CI runs, ci-green.sh waits for CI, gate.sh confirms green on the commit the reviewer saw, and the main session merges with its context at 8%.">
+  <img src="docs/assets/session.svg" width="940" alt="The main session gets one request. scout reads 14 files on a cheap model and hands back 9 lines. implementer builds in its own worktree and opens a pull request. A fresh reviewer reviews as two personas while CI runs. ci-green.sh waits for CI. gate.sh confirms CI is green on the commit the reviewer saw. The main session merges. Its status line shows the model, the branch, the pull request, the lines changed, the session time, the context at 8 percent, the 5-hour and weekly limits and the prompt cache.">
 </p>
 
 # Project scaffold for Claude Code
@@ -84,7 +84,7 @@ The main session keeps the progress log up to date by itself, so the run survive
 ## The status line
 
 <p align="center">
-  <img src="docs/assets/statusline.svg" width="940" alt="The status line for three ways of paying. Line 1 shows model, effort, folder, branch, pull request and changed lines. Line 2 shows the context size and then usage: the 5-hour and weekly limit on Pro or Max, the spend limit behind a Claude apps gateway, and dollars for the session and for today with an API key or pay per use.">
+  <img src="docs/assets/statusline.svg" width="940" alt="Line 1 shows model, effort, folder, branch, pull request, changed lines and session time. Line 2 shows the context size and then usage: on Pro or Max the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use the dollars for the session and, with ccusage, for today against the week.">
 </p>
 
 What "usage" means depends on how you pay, so the line shows what Claude Code reports for your plan. Dollar amounts are estimates at list price, not your bill. On Pro and Max you don't pay them, so they stay hidden. The switches are in the [Reference](docs/reference.md).

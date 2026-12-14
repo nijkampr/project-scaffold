@@ -37,6 +37,12 @@ You edit an agent by editing its file in `~/.claude/agents/`. An open session pi
 
 ### When the strongest model is not on your account
 
+The figure follows one review from the request for Fable to the review or the restart on Opus.
+
+<p align="center">
+  <img src="assets/fable-fallback.svg" width="740" alt="expert-reviewer asks for Fable. If Fable is allowed, it reviews and the first line of the report says it ran on Fable. If not, Claude Code runs it on another model without an error, trying in order: the newest allowed model of the same family, then the model in CLAUDE_CODE_SUBAGENT_MODEL, which the kit sets to Haiku, then the model of the main session. If that model is Fable or Opus, the agent reviews and names the model in its first line. If not, it stops with EXPERT-REVIEWER ABORTED and Claude starts it again on Opus at xhigh effort. If you never have Fable, set model: opus in your copy of the agent.">
+</p>
+
 `expert-reviewer` asks for Fable. An organisation can block a model, and a plan can leave it out. **Here's the catch:** Claude Code does not stop when that happens. It runs the agent on another model without an error, in this order:
 
 1. The newest permitted model of the same family.
@@ -96,10 +102,14 @@ Hooks are small scripts Claude Code runs at set moments. Both live in [kit/hooks
 
 ### session-bloat-warn.sh
 
-Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and warns in two cases. The advice is the same in both: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The progress log carries the state across.
+Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and warns in two cases. The advice is the same in both: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The progress log carries the state across. The figure shows the four size warnings and the idle warning as the hook prints them.
 
-- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer in its wording: 150k, 200k, 250k and 300k tokens. For example: `Context ~200k tokens and climbing. Finish this step, run /handoff, then /pickup in a fresh session.`
-- **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired: `Idle 2h: cache expired, ~200k tokens re-sent. Run /handoff, then /pickup in a fresh session.` With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
+<p align="center">
+  <img src="assets/session-warnings.svg" width="940" alt="A scale of the tokens that every turn re-sends, from 0 to 300k. From 100k up, an expired cache is worth a warning. At 150k the line reads: Context about 152k tokens, re-sent every turn. At 200k: and climbing. At 250k: getting large. At 300k: very large. Each ends: finish this step, run /handoff, then /pickup in a fresh session. At 300k the kit's settings also compact the conversation by themselves. Below the scale, after 60 minutes without a message the idle warning says the cache expired and how many tokens are re-sent.">
+</p>
+
+- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer in its wording: 150k, 200k, 250k and 300k tokens.
+- **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired and how many tokens are re-sent. With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
 
 The line for you is one line, under 110 characters, so it reads well on a phone.
 
@@ -167,24 +177,23 @@ A value that is not a plain number falls back to the default. The hook keeps a s
 
 [kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) prints two lines under the prompt and reads the JSON that Claude Code passes it.
 
-Example, as the script prints it (colours left out):
+The figure shows the two lines of a Pro or Max session as the script prints them, with every field numbered. The tables below use the same numbers.
 
-```text
-Opus 5.5 medium · sonostune · +288 -21 lines · session 13m
-ctx ▰▱▱▱▱▱▱▱ 12%/1000k · 5h ▰▰▰▱▱▱▱▱ 38% resets in 3h21m · week 54% resets in 1d20h · cache 92% hit, 58m left
-```
+<p align="center">
+  <img src="assets/statusline-annotated.svg" width="940" alt="The two lines of the status line for a Pro or Max session. Line 1 has six fields: 1 model and effort, 2 folder, 3 branch, where a star means uncommitted changes, 4 the pull request and its review state, 5 lines added and removed, 6 session time. Line 2 has four: 7 the context bar, percent used and window size, 8 the 5-hour limit and when it resets, 9 the weekly limit and when it resets, 10 the prompt cache, with the share read from the cache and the time left. Below, the same line before Claude's first answer, when it is nearly out, and without jq.">
+</p>
 
 **Line 1** says who is working, where and what changed. Fields that Claude Code does not send are left out.
 
 | Field | Example | Meaning |
 |---|---|---|
-| Model, effort | `Opus 5.5 medium` | The model and its effort level. `fast` follows when fast mode is on. |
+| 1. Model, effort | `Opus 5.5 medium` | The model and its effort level. `fast` follows when fast mode is on. |
 | Agent | `reviewer` | The agent name, only when the session runs as a named agent. |
-| Folder | `sonostune` | The last part of the session's folder. |
-| Branch | `pr238*` | The git branch of that folder. `*` means uncommitted changes, `↑2` two commits to push, `↓1` one to pull. A detached head shows the short commit. |
-| PR | `PR #12 approved` | The pull request of the branch and its review state, when Claude Code reports one. |
-| Changed lines | `+288 -21 lines` | Lines added (green) and removed (red) in this session. |
-| Session time | `session 13m` | How long the session has run. |
+| 2. Folder | `sonostune` | The last part of the session's folder. |
+| 3. Branch | `pr238*` | The git branch of that folder. `*` means uncommitted changes, `↑2` two commits to push, `↓1` one to pull. A detached head shows the short commit. |
+| 4. PR | `PR #12 approved` | The pull request of the branch and its review state, when Claude Code reports one. |
+| 5. Changed lines | `+288 -21 lines` | Lines added (green) and removed (red) in this session. |
+| 6. Session time | `session 13m` | How long the session has run. |
 | Vim mode, kubectl context | `NORMAL`, `k8s:dev` | Only when vim mode is on, or with `CC_STATUS_KUBE=1`. |
 
 The folder and branch are those of the folder the session runs in. When the work happens in a git worktree, they can differ from where the work is.
@@ -193,10 +202,10 @@ The folder and branch are those of the folder the session runs in. When the work
 
 | Field | Example | Meaning |
 |---|---|---|
-| Context | `ctx ▰▱▱▱▱▱▱▱ 12%/1000k` | How full the context window is, then the size of the window in thousands of tokens. The bar has eight cells. Green below 50%, yellow from 50%, red from 80%. |
-| 5-hour limit | `5h ▰▰▰▱▱▱▱▱ 38% resets in 3h21m` | Pro and Max: the share of the 5-hour limit used, and the time until it resets. |
-| Weekly limit | `week 54% resets in 1d20h` | The same for the weekly limit. |
-| Prompt cache | `cache 92% hit, 58m left` | The share of the input that was read from the prompt cache, and the time until the cache expires. After that, the next turn sends everything again at full price. `cache cold` means there is no warm cache. `cache warm` alone means Claude Code sent neither figure. |
+| 7. Context | `ctx ▰▱▱▱▱▱▱▱ 12%/1000k` | How full the context window is, then the size of the window in thousands of tokens. The bar has eight cells. Green below 50%, yellow from 50%, red from 80%. |
+| 8. 5-hour limit | `5h ▰▰▰▱▱▱▱▱ 38% resets in 3h21m` | Pro and Max: the share of the 5-hour limit used, and the time until it resets. |
+| 9. Weekly limit | `week 54% resets in 1d20h` | The same for the weekly limit. |
+| 10. Prompt cache | `cache 92% hit, 58m left` | The share of the input that was read from the prompt cache, and the time until the cache expires. After that, the next turn sends everything again at full price. `cache cold` means there is no warm cache. `cache warm` alone means Claude Code sent neither figure. |
 
 Times show as `7m`, `1h12m` or `3d4h`.
 
@@ -222,7 +231,7 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 
 [kit/lib/statusline-cost.sh](../kit/lib/statusline-cost.sh) reads ccusage and caches its answer for 30 seconds. A stale cache is shown at once and refreshed in the background, which never holds up the status line, under dash (`sh` on Debian and Ubuntu) too. A refresh that fails is remembered for 60 seconds in `~/.claude/.cache/.refresh-failed`: until then no new refresh is started, so a broken ccusage is not run on every render. Without ccusage or jq it prints nothing and the cost fields are left out. It was written against the ccusage 20.0.x JSON shape. Before you upgrade ccusage, check `ccusage daily --json | jq '.daily[-1]'`.
 
-**The figures.** `docs/assets/session.svg` and `docs/assets/statusline.svg` in the README are generated from the real output of the status line script by `docs/assets/make-figures.py`. The same script draws the four diagrams: `docs/assets/daily-flow.svg`, `docs/assets/run-kit-review.svg`, `docs/assets/adr-lifecycle.svg` and `kit/personas/process.svg` (it travels with the personas, because `new-project.sh --personas` copies that folder). The diagrams are laid out by hand in the script, so to change one you edit the script. Run `python3 docs/assets/make-figures.py` and commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--check` and fails when a figure is out of date. It also fails on a Mermaid block or an image that points at a missing file.
+**The figures.** Every figure in `docs/assets/` and `kit/personas/process.svg` is drawn by `docs/assets/make-figures.py`. The ones that show output run the kit's own scripts on fixed input in a throwaway home folder and a fake `gh`: the status line, the install and update captures, the gate verdicts and the session warnings are real output, with paths and the kit commit replaced by fixed values. The diagrams are laid out by hand in the script, so to change one you edit the script. Every figure is static: it shows all of its content without CSS or script, so it reads the same in a browser, in a preview and with reduced motion. Run `python3 docs/assets/make-figures.py` and commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--check` and fails when a figure is out of date or not drawn by the script. It also fails on a figure with an animation, a style block, a script, an opacity of 0 or an outside link, on a figure that no page uses, on a Mermaid block and on an image that points at a missing file.
 
 ## Settings, line by line
 

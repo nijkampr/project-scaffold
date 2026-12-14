@@ -28,6 +28,12 @@ You can also download the ZIP and unpack it anywhere. The commands in these docs
 
 ## What install.sh does
 
+This figure shows where every file lands: once per machine from `install.sh`, and per repository from `new-project.sh`.
+
+<p align="center">
+  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts and gate.conf and brings the docs and personas too.">
+</p>
+
 It copies up to 13 files into `~/.claude/` and skips every file that already exists:
 
 | From the kit | To |
@@ -39,11 +45,11 @@ It copies up to 13 files into `~/.claude/` and skips every file that already exi
 | `kit/lib/statusline-cost.sh` | `~/.claude/lib/statusline-cost.sh` |
 | `kit/settings.example.json` | `~/.claude/settings.json`, or `settings.scaffold.json` (see below) |
 
-In a fresh home folder it prints one `added:` line per file, then:
+In a fresh home folder it prints one `added:` line per file, then a summary and what to do next. This is the real output, with the middle `added:` lines left out:
 
-```text
-What happened: 13 file(s) added, 0 skipped because they already exist (nothing was overwritten).
-```
+<p align="center">
+  <img src="assets/install-output.svg" width="940" alt="The output of bash install.sh on a machine without a Claude settings file. One added line per file, 13 in all. Then what happened: 13 files added, none skipped, nothing overwritten, and the kit version. Then a warning that a new settings.json was written from the kit and should be read once. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.">
+</p>
 
 **Files you already have are skipped.** If you have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. The script prints `skip (exists): ...` for each. Compare with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md`. To get the kit version, see [updating](#updating).
 
@@ -52,6 +58,12 @@ What happened: 13 file(s) added, 0 skipped because they already exist (nothing w
 ## Updating
 
 The kit gets fixes. `install.sh` never overwrites, so to get a newer kit, pull the new version of the repo (`git pull` in `~/project-scaffold`, or unpack the new ZIP) and use one of two options.
+
+This is a check and then an update, on a home where one agent file was edited and one skill was deleted:
+
+<p align="center">
+  <img src="assets/update-output.svg" width="940" alt="First bash install.sh --check, after one agent file was edited and one skill deleted: ten files are the same, one is missing, one differs, nothing is changed, and it exits 1 and names the update command. Then bash install.sh --update: your old copy of the changed file is saved in a backups folder, the missing skill is added, and it says to compare the old copy and restart Claude Code.">
+</p>
 
 **See what differs, change nothing:**
 
@@ -107,6 +119,12 @@ The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution
 If an agent still behaves like its old version after you edited it, start a new session. To see whether your files match the kit, run `bash ~/project-scaffold/install.sh --check`. It also prints the kit version next to the one recorded in `~/.claude/scaffold-version`. More in [troubleshooting](troubleshooting.md).
 
 ## Add the kit to a repository
+
+Here is the figure from above again: its right half shows which flag brings which file.
+
+<p align="center">
+  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts and gate.conf and brings the docs and personas too.">
+</p>
 
 The target should be a git repository (run `git init` first for a brand new one). `new-project.sh` needs only an existing folder: if it is not a git repo it prints a warning and carries on, but worktrees and pull requests need git, so do not skip that step.
 
