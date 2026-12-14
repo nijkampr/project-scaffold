@@ -313,7 +313,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 **Arguments.**
 
-- The PR has to be a number. The expected SHA has to be at least 7 characters (`ci-green.sh`: 7 to 40 hex characters). Anything else is refused with exit 2 before `gh` is called, so an unset variable cannot skip the head check.
+- The PR has to be a number. The expected SHA has to be at least 7 characters (`ci-green.sh`: 7 to 40 hex characters). Anything else is refused with exit 2 before `gh` is called, so an unset variable cannot skip the head check. `--help` prints the usage and exits 0.
 - Both scripts judge CI only. Whether the PR is mergeable (conflicts, behind, blocked) is printed in `merge`, not judged. Both exit 0 only on green.
 
 **Exit codes.**

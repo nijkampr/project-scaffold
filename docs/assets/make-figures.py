@@ -802,8 +802,8 @@ def colorize(line):
     for p in ("What happened:", "What next:"):
         if line.startswith(p):
             return [(p, "b"), (line[len(p):], "")]
-    if line.startswith("WARNING:"):
-        return [("WARNING:", "y b"), (line[8:], "")]
+    if line.startswith("No ~/.claude/settings.json yet"):
+        return [("No ~/.claude/settings.json yet", "y b"), (line[30:], "")]
     if line.startswith("…"):
         return [(line, "d")]
     return [(line, "")]
@@ -860,13 +860,13 @@ def tight_h(y):
 
 def fig_install(C):
     lines = ["$ bash ~/project-scaffold/install.sh"] + collapse(C["install"].rstrip("\n").split("\n"), "added:")
-    idx = {t: i for i, l in enumerate(lines) for t in ("What happened:", "WARNING:", "What next:") if l.startswith(t)}
-    mk = {idx["What happened:"]: 1, idx["WARNING:"]: 2, idx["What next:"]: 3}
+    idx = {t: i for i, l in enumerate(lines) for t in ("What happened:", "No ~/.claude/settings.json yet", "What next:") if l.startswith(t)}
+    mk = {idx["What happened:"]: 1, idx["No ~/.claude/settings.json yet"]: 2, idx["What next:"]: 3}
     body, y, _ = term(PAD, 40, lines, markers=mk, mx=W - 30)
     y += 6
     body += rule(y - 12)
     notes = ["A plain install never overwrites: a file that exists stays as it is.",
-             "Only on a machine without a settings.json: this file is now your settings, so read it once.",
+             "Only on a machine without a settings.json: before it writes the kit's file, the script lists what it sets. Read the list once.",
              "Start a new Claude Code session, so it loads the agents, skills and hooks."]
     y += 8
     for n, s in enumerate(notes, 1):
@@ -875,9 +875,8 @@ def fig_install(C):
     h = tight_h(y - 8)
     return diagram(
         h, "What install.sh prints on a clean home folder",
-        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 13 in all. Then what happened: "
-        "13 files added, none skipped, nothing overwritten, and the kit version. Then a warning that a new settings.json was written from the "
-        "kit and should be read once. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
+        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 13 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
+        "13 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
         body)
 
 

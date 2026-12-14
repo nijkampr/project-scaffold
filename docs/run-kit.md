@@ -156,7 +156,7 @@ Builders and reviewers never poll CI: every poll re-reads their whole context. O
 
 **`ci-green.sh <pr> [expected-head-sha]` waits.** It asks `gate.sh` every 30 seconds, for two hours at most, until CI is finished, and prints `RESULT <pr> <verdict> <gate output>`. Start it in the background, with the output in your temp folder so it does not land in the worktree: `.claude/ci-green.sh 12 abc1234 > "$TMPDIR/ci-12.log" 2>&1 &`. Right after a push pass the SHA you pushed (7 to 40 hex characters), because GitHub can still show the previous head for a moment. It only asks `gate.sh --ci-only`, which skips the approval label: exit 0 means "CI is green", never "may merge". The intervals, the limits and every other rule of the two scripts (exit codes, how a label goes stale, the Sonar line) are in the [reference](reference.md#what-the-two-scripts-do-rule-by-rule).
 
-**`gate.sh <pr> [expected-head-sha]` looks once** and prints one line of JSON: `verdict`, `head`, `merge` (printed, not judged) and `not_green`. It is the call before the merge. Pass the SHA the reviewer saw and it fails when the PR has moved. The PR has to be a number, or both scripts stop with exit 2 before `gh` is called.
+**`gate.sh <pr> [expected-head-sha]` looks once** and prints one line of JSON: `verdict`, `head`, `merge` (printed, not judged) and `not_green`. It is the call before the merge. Pass the SHA the reviewer saw and it fails when the PR has moved. The PR has to be a number, or both scripts stop with exit 2 before `gh` is called. Only `--help` is different: both print the usage and exit 0.
 
 | Verdict | `gate.sh` exit | Means |
 |---|---|---|
