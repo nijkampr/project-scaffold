@@ -25,7 +25,9 @@
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash: bash install.sh
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -eu
-here="$(cd "$(dirname "$0")" && pwd)"
+# An exported CDPATH makes cd print the folder, which would put two lines into $here.
+unset CDPATH
+here="$(cd -- "$(dirname -- "$0")" >/dev/null && pwd)"
 TAB="$(printf '\t')"
 
 mode=install

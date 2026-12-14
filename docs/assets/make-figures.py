@@ -420,7 +420,12 @@ def cap_gate():
         gh = d / "bin" / "gh"
         gh.write_text(FAKE_GH)
         gh.chmod(0o755)
-        gate = str(ROOT / "template-run" / ".claude" / "gate.sh")
+        # The scripts run from a repo of their own, so the gate.conf path in the output reads like a user's.
+        repo = sb.tmp / "repo" / ".claude"
+        repo.mkdir(parents=True)
+        for f in ("gate.sh", "gate.conf"):
+            shutil.copy(ROOT / "template-run" / ".claude" / f, repo / f)
+        gate = str(repo / "gate.sh")
         green = [check("test"), check("ci-ok")]
 
         def scenario(comment, pr_over=None, env=None, events=None, activity=None, expect="4f2a9c1", cmd=None):
@@ -452,7 +457,7 @@ def cap_gate():
                                   env={"CI_CHECK": "ci-ok", "CI_APPROVAL_LABEL": "approved"}, activity=push,
                                   events=[{"event": "labeled", "label": lab, "created_at": "2026-12-14T09:20:00Z"}])
         for k, v in sc.items():
-            v["out"] = [sb.norm(x) for x in v["out"]]
+            v["out"] = [sb.norm(x.replace(str((sb.tmp / "repo").resolve()), "/Users/you/project")) for x in v["out"]]
         return sc
     finally:
         sb.close()

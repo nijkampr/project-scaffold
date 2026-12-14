@@ -164,10 +164,11 @@ check "head is a number on a merged PR"  2 2 GH_FAILED '{"state":"MERGED","headR
 unset CI_CHECK
 # What gate.sh prints: the head, the merge state, and the checks that are not green (skipped and neutral are fine).
 gateout() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$1" > "$FAKE/1"; bash "$S/gate.sh" 1 2>/dev/null; }
+sconf="$(cd "$S" && pwd -P)/gate.conf"
 o=$(gateout "$(pr "[$good,$skip,$(run g COMPLETED '"NEUTRAL"'),$bad,$busy]")"); count=$((count + 1))
-if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}]}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}],"gate_conf":"'"$sconf"'"}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
 o=$(gateout '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"},{"context":"old","state":""}]}'); count=$((count + 1))
-if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}]}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}],"gate_conf":"'"$sconf"'"}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
 # The fake gh writes a hint on stderr: the gate must print only its verdict, on stdout, and nothing else.
 FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
 o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); count=$((count + 1))
@@ -376,6 +377,101 @@ rm -rf "$gcd/gate.conf"; printf 'CI_CHECK=a\n' > "$tmp/gate.conf"
 FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$both" > "$FAKE/1"; o=$(cd "$tmp" && bash "$gcd/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 1 ] && [[ "$o" == *RED* ]]; then echo "ok    gate.conf: the one in the folder you stand in is not read"; else failed=$((failed + 1)); echo "FAIL  gate.conf: cwd: $rc $o"; fi
 rm -f "$tmp/gate.conf"
+
+# C1: where gate.sh and ci-green.sh look for gate.conf must not depend on the caller. An exported CDPATH made cd print the folder
+# and the file was skipped without a word; a symlink to the script did the same. The suite itself runs under env -i, so these cases
+# set the variables themselves. The folder name has a space on purpose.
+c1="$tmp/c1 dir"; rm -rf "$c1"; mkdir -p "$c1/proj/.claude" "$c1/links" "$c1/other" "$c1/noconf/.claude" "$c1/stdin" "$c1/decoy/.claude" "$c1/decoy/scaf"
+# A CDPATH that leads to another .claude (and another scaf) must not win: the decoy holds a gate.sh and no gate.conf, so a gate that follows it is GREEN.
+cp "$S/gate.sh" "$S/ci-green.sh" "$c1/decoy/.claude/"
+cp "$S/gate.sh" "$S/ci-green.sh" "$c1/proj/.claude/"; cp "$S/gate.sh" "$S/ci-green.sh" "$c1/noconf/.claude/"
+printf 'CI_CHECK=all-checks\nCI_APPROVAL_LABEL=approved\n' > "$c1/proj/.claude/gate.conf"; cp "$c1/proj/.claude/gate.conf" "$c1/stdin/gate.conf"
+ln -s "$c1/proj/.claude/gate.sh" "$c1/links/gate"; ln -s ../proj/.claude/gate.sh "$c1/links/rel"; ln -s rel "$c1/links/chain"
+ln -s "$c1/proj/.claude/ci-green.sh" "$c1/links/cig"
+c1phys="$(cd "$c1/proj/.claude" && pwd -P)"; c1nophys="$(cd "$c1/noconf/.claude" && pwd -P)"
+c1pr="$(pr "[$(run lint COMPLETED '"SUCCESS"')]")"
+c1x() { # <description> <folder to stand in> <want exit> <text the output must hold> <text it must not hold, "" = none> <command, run with eval>
+  local o rc
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$c1pr" > "$FAKE/1"
+  o=$(cd "$2" && lim 30 eval "$6" 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$3" ] && [[ "$o" == *"$4"* ]] && { [ -z "$5" ] || [[ "$o" != *"$5"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $3), output: $o (want '$4', not '$5')"; fi
+}
+c1x "gate.conf C1: the baseline, relative path from the repo"     "$c1/proj" 3 CHECK_NOT_FOUND GREEN 'bash .claude/gate.sh 1'
+for cdp in . ".:$c1" "$c1/proj:." "$c1/proj" ":" / "$c1:$c1/proj" "$c1/decoy" "$c1/decoy:.:$c1"; do
+  c1x "gate.conf C1: CDPATH='${cdp#"$c1"}' does not hide gate.conf (gate.sh)" "$c1/proj" 3 CHECK_NOT_FOUND GREEN "CDPATH='$cdp' bash .claude/gate.sh 1"
+  c1x "gate.conf C1: CDPATH='${cdp#"$c1"}' does not hide gate.conf (ci-green.sh)" "$c1/proj" 2 CHECK_NOT_FOUND GH_FAILED "CDPATH='$cdp' CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1"
+done
+c1x "gate.conf C1: an exported CDPATH, set with export"            "$c1/proj" 3 CHECK_NOT_FOUND GREEN 'export CDPATH=".:$c1"; bash .claude/gate.sh 1'
+c1x "gate.conf C1: through a symlink with an absolute target"      "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/links/gate' 1"
+c1x "gate.conf C1: through a symlink with a relative target"       "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/links/rel' 1"
+c1x "gate.conf C1: through a symlink to a symlink"                 "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/links/chain' 1"
+c1x "gate.conf C1: through a symlink, run by its bare name"        "$c1/links" 3 CHECK_NOT_FOUND GREEN 'bash chain 1'
+c1x "gate.conf C1: through a symlink and a CDPATH together"        "$c1/links" 3 CHECK_NOT_FOUND GREEN "CDPATH='.:$c1' bash rel 1"
+c1x "gate.conf C1: ci-green.sh through a symlink"                  "$c1/other" 2 CHECK_NOT_FOUND GREEN "CI_GREEN_GRACE=0 bash '$c1/links/cig' 1"
+c1x "gate.conf C1: from the folder of the script"                  "$c1/proj/.claude" 3 CHECK_NOT_FOUND GREEN 'bash gate.sh 1'
+c1x "gate.conf C1: relative path with .. from another folder"      "$c1/other" 3 CHECK_NOT_FOUND GREEN 'bash ../proj/.claude/gate.sh 1'
+c1x "gate.conf C1: relative path from the folder above the repo"   "$c1" 3 CHECK_NOT_FOUND GREEN 'bash proj/.claude/gate.sh 1'
+c1x "gate.conf C1: absolute path from another folder"              "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/proj/.claude/gate.sh' 1"
+c1x "gate.conf C1: ./ path"                                        "$c1/proj" 3 CHECK_NOT_FOUND GREEN './.claude/gate.sh 1'
+c1x "gate.conf C1: executed through sh (bash in sh mode on macOS)" "$c1/proj" 3 CHECK_NOT_FOUND GREEN 'sh .claude/gate.sh 1'
+c1x "gate.conf C1: the JSON names the gate.conf that was read"     "$c1/other" 3 "\"gate_conf\":\"$c1phys/gate.conf\"" "" "bash '$c1/links/chain' 1"
+c1x "gate.conf C1: a script that runs from standard input is refused, ./gate.conf is not read" "$c1/stdin" 2 "cannot find the folder" "verdict" "bash -s 1 < '$c1/proj/.claude/gate.sh'"
+c1x "gate.conf C1: ci-green without a gate.sh next to it stops with exit 2" "$c1/stdin" 2 "cannot find" RESULT "bash -s 1 < '$c1/proj/.claude/ci-green.sh'"
+c1x "gate.conf C1: no gate.conf: GREEN, and the JSON says no file was read" "$c1/noconf" 0 '"gate_conf":null' "" 'bash .claude/gate.sh 1 2>/dev/null'
+c1x "gate.conf C1: no gate.conf: one line on stderr says so"       "$c1/noconf" 0 "no gate.conf at $c1nophys/gate.conf" "" 'bash .claude/gate.sh 1 2>&1 >/dev/null'
+c1x "gate.conf C1: a gate.conf that is read prints no such note"   "$c1/proj" 3 CHECK_NOT_FOUND "no gate.conf" 'bash .claude/gate.sh 1'
+ln -s "$c1/nowhere" "$c1/noconf/.claude/gate.conf"
+c1x "gate.conf C1: a gate.conf that cannot be read (dangling symlink) is an error, not a skip" "$c1/noconf" 2 "not a readable file" verdict 'bash .claude/gate.sh 1'
+c1x "gate.conf C1: the same through ci-green.sh, with the reason on screen" "$c1/noconf" 2 "not a readable file" "RESULT 1 GREEN" 'CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1'
+rm -f "$c1/noconf/.claude/gate.conf"
+if [ "$(id -u)" != 0 ]; then
+  printf 'CI_CHECK=all-checks\n' > "$c1/noconf/.claude/gate.conf"; chmod 000 "$c1/noconf/.claude/gate.conf"
+  c1x "gate.conf C1: a gate.conf without read permission is an error, not a skip" "$c1/noconf" 2 "not a readable file" verdict 'bash .claude/gate.sh 1'
+  chmod 644 "$c1/noconf/.claude/gate.conf"; rm -f "$c1/noconf/.claude/gate.conf"
+else skipn "gate.conf C1: an unreadable gate.conf: needs a user that is not root"; fi
+
+# A hostile caller environment for a handful of gate and install cases, because the rest of the suite starts from env -i.
+# CDPATH makes cd talk, BASH_ENV and ENV print into every bash that starts, POSIXLY_CORRECT changes bash itself, IFS and GREP_OPTIONS
+# change word splitting and grep. Substrings are checked, not whole output, since the noise file prints a line of its own.
+printf 'echo NOISE-ON-STDOUT\necho NOISE-ON-STDERR >&2\n' > "$c1/noisy"
+hostile() { env CDPATH="$c1/decoy:.:$c1:$tmp:/" GREP_OPTIONS=--color=always IFS=x POSIXLY_CORRECT=1 BASH_ENV="$c1/noisy" ENV="$c1/noisy" "$@"; }
+# In POSIX mode bash does not read BASH_ENV, so the cases that need the noise run without POSIXLY_CORRECT.
+hostile_noisy() { env CDPATH="$c1/decoy:.:$c1:$tmp:/" GREP_OPTIONS=--color=always IFS=x BASH_ENV="$c1/noisy" ENV="$c1/noisy" "$@"; }
+hx() { # <description> <folder> <want exit> <text the output must hold> <text it must not hold, "" = none> <gh answer> <command, run with eval; hostile is the function above>
+  local o rc
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$6" > "$FAKE/1"
+  o=$(cd "$2" && lim 60 eval "$7" 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$3" ] && [[ "$o" == *"$4"* ]] && { [ -z "$5" ] || [[ "$o" != *"$5"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $3), output: $o (want '$4', not '$5')"; fi
+}
+hx "hostile env: gate.sh green with no gate.conf"                "$c1/noconf" 0 '"verdict":"GREEN"' "" "$(pr "[$good]")" 'hostile bash .claude/gate.sh 1'
+hx "hostile env: gate.sh red"                                    "$c1/noconf" 1 '"verdict":"RED"' "" "$(pr "[$good,$bad]")" 'hostile bash .claude/gate.sh 1'
+hx "hostile env: gate.sh reads gate.conf, CHECK_NOT_FOUND"       "$c1/proj" 3 '"verdict":"CHECK_NOT_FOUND"' GREEN "$c1pr" 'hostile bash .claude/gate.sh 1'
+hx "hostile env: gate.sh reads the approval label from gate.conf" "$c1/proj" 1 '"verdict":"NOT_APPROVED"' '"verdict":"GREEN"' "$(pr "[$(run all-checks COMPLETED '"SUCCESS"')]")" 'hostile bash .claude/gate.sh 1'
+hx "hostile env: gate.sh through a symlink"                      "$c1/other" 3 '"verdict":"CHECK_NOT_FOUND"' GREEN "$c1pr" "hostile bash '$c1/links/chain' 1"
+hx "hostile env: ci-green.sh, a BASH_ENV that prints, still gets a clean answer from the gate" "$c1/noconf" 0 'RESULT 1 GREEN {"verdict":"GREEN"' "" "$(pr "[$good]")" 'hostile_noisy bash .claude/ci-green.sh 1'
+hx "hostile env: ci-green.sh waits and gives the result"         "$c1/noconf" 0 'RESULT 1 GREEN' "" "$(pr "[$good]")" 'hostile bash .claude/ci-green.sh 1'
+hx "hostile env: ci-green.sh reads gate.conf through the gate"   "$c1/proj" 2 'RESULT 1 CHECK_NOT_FOUND' "RESULT 1 GREEN" "$c1pr" 'hostile env CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1'
+
+# install.sh and new-project.sh find their kit through the folder of the script: a CDPATH must not put a second line into it.
+hxk="$c1/scaf"; rm -rf "$hxk"; mkdir -p "$hxk"; cp -R "$root/install.sh" "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-docs" "$root/template-run" "$hxk/"
+hxi() { # <description> <want exit> <text the output must hold> <mode flags, may be empty>   (fresh HOME in $hxh, the kit run by a relative path with a hostile environment)
+  local o rc; o=$(cd "$c1" && lim 60 hostile env HOME="$hxh" bash scaf/install.sh $4 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$2" ] && [[ "$o" == *"$3"* ]]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $2), output: $o (want '$3')"; fi
+}
+hxc() { local d="$1"; count=$((count + 1)); if eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
+hxh="$c1/home"; rm -rf "$hxh"; mkdir -p "$hxh"
+hxi "hostile env: install.sh, relative path and CDPATH, adds the kit files" 0 "13 file(s) added" ""
+hxc "hostile env: install.sh really wrote the files" '[ -f "$hxh/.claude/agents/scout.md" ] && [ -x "$hxh/.claude/hooks/session-bloat-warn.sh" ]'
+hxi "hostile env: install.sh --check finds everything the same" 0 "Everything is the same as the kit" "--check"
+printf 'mine\n' > "$hxh/.claude/agents/scout.md"
+hxi "hostile env: install.sh --update saves the changed file" 0 "updated: .claude/agents/scout.md" "--update"
+hxi "hostile env: install.sh --uninstall removes the kit files" 0 "removed 14 file(s)" "--uninstall"
+hxn="$c1/newrepo"; rm -rf "$hxn"; mkdir -p "$hxn"; git init -q "$hxn"
+o=$(cd "$c1" && lim 60 hostile bash scaf/new-project.sh --run "$hxn" 2>&1); rc=$?
+hxc "hostile env: new-project.sh --run, relative path and CDPATH, adds the kit files" '[ "$rc" = 0 ] && [ -f "$hxn/CLAUDE.md" ] && [ -f "$hxn/.claude/gate.sh" ] && [[ "$o" == *"added: CLAUDE.md"* ]]'
+
 
 # --- status line: what it shows per plan. A fake home with a fake cost helper, so no real usage is read.
 mkdir -p "$tmp/home/.claude/lib"; unset CC_STATUS_USAGE CC_MONTH_BUDGET CC_STATUS_KUBE
@@ -2436,6 +2532,8 @@ dk="$tmp/dockit"; rm -rf "$dk"; mkdir -p "$dk"; dkh=4f2a9c1d8e7b6a5f4e3d2c1b0a9f
 dk_pr() { printf '{"state":"OPEN","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"%s"},{"name":"ci-ok","status":"COMPLETED","conclusion":"%s"}]}' "$1" "$2" "$2"; }
 dk_line() { FAKE="$dk"; export FAKE; rm -f "$dk/n"; printf '%s' "$1" > "$dk/1"; lim 20 bash "$S/$2" 12 4f2a9c1 2> /dev/null; }
 dk_green=$(dk_line "$(dk_pr $dkh SUCCESS)" gate.sh); dk_red=$(dk_line "$(dk_pr $dkh FAILURE)" gate.sh); dk_moved=$(dk_line "$(dk_pr $dkm SUCCESS)" gate.sh); dk_wait=$(dk_line "$(dk_pr $dkh SUCCESS)" ci-green.sh)
+# The page shows the path of a user's repo where the run printed the path of the scaffold folder.
+for dkv in dk_green dk_red dk_moved dk_wait; do eval "$dkv=\${$dkv//\"\$sconf\"//Users/you/project/.claude/gate.conf}"; done
 upx "run kit: the gate.sh lines for green, red and a moved head, and the ci-green.sh RESULT line, appear on the page exactly as the scripts print them" '[ -n "$dk_green" ] && [ -n "$dk_red" ] && [ -n "$dk_moved" ] && [ -n "$dk_wait" ] && grep -qxF "$dk_green" "$rk_flat" && grep -qxF "$dk_red" "$rk_flat" && grep -qxF "$dk_moved" "$rk_flat" && grep -qxF "$dk_wait" "$rk_flat"'
 
 # CI workflow logic: when macOS runs, and what ci-ok accepts

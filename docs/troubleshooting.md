@@ -50,6 +50,8 @@ A field is missing, or shows less than you expected.
 |---|---|
 | `ci-green.sh` reports a result for the commit before your push | Pass the pushed SHA as the second argument: `.claude/ci-green.sh <pr> <sha>`. It then waits until the PR shows that head. |
 | `gate.sh` says GREEN but a job was disabled or removed | Without `CI_CHECK` a skipped or deleted check does not count against the PR. Set `CI_CHECK` to a [summary check](glossary.md#summary-check), see [run kit](run-kit.md#the-ci-scripts). |
+| `gate.sh` prints `note: no gate.conf at ...` on stderr, `"gate_conf":null` in the JSON | No `gate.conf` next to the script, so only the environment sets `CI_CHECK` and `CI_APPROVAL_LABEL`. Copy the file from the kit's `template-run/.claude/` or run `new-project.sh --run` again. |
+| `gate.sh` exits 2 and says `gate.conf` is not a readable file | The file is there but has no read permission, is a folder or a broken symlink. The gate stops instead of running without it. |
 | `gate.sh` exits 2 and names `gate.conf` and a line | The file has a key it does not know, an empty value or a line it cannot read. Only `CI_CHECK=name` and `CI_APPROVAL_LABEL=name` are allowed, see [run kit](run-kit.md#the-ci-scripts). |
 | `ci-green.sh` exits 1 with HEAD_MOVED soon after start | The PR never showed the sha you passed (a typo, or a force-push replaced it). Check the sha with `gh pr view <pr> --json headRefOid`. |
 | `gate.sh` says RED but the PR looks fine | Run it by hand and read `not_green`. If your repo has a [summary check](glossary.md#summary-check), set `CI_CHECK`, see [run kit](run-kit.md#the-ci-scripts). |

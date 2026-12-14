@@ -40,6 +40,9 @@
 #   that changes gate.sh or gate.conf would be judged by its own version. The recipe (also for a repo's first PR, and what gh
 #   needs inside the worktree) is in docs/run-kit.md, section "The gate worktree", in the folder you cloned the scaffold to (~/project-scaffold in its docs).
 #   ci-green.sh reads it through this script (CI_CHECK only: it never applies the approval label).
+#   The folder is the one the script really lives in (a symlink to it is followed, CDPATH and the folder you stand in change nothing).
+#   The JSON line names the file in "gate_conf", or null when there is none, and then one line on stderr says so. A gate.conf that exists
+#   but cannot be read is an error, exit 2, never a skip.
 #   A CI_CHECK that is set but empty is an error too, exit 2, like an empty CI_APPROVAL_LABEL: it would make every check count.
 #
 # It looks at CI and the label only. The merge state (DIRTY, BEHIND, BLOCKED) is printed, not judged, and a PR can add a
@@ -58,6 +61,22 @@
 # quote, backslash or newline (it goes into a curl config line), when SONAR_PROJECT has anything but letters, digits,
 # dot, underscore, colon and hyphen (it goes into the URL; the PR argument is always a number, see above).
 set -u
+# The folder this script really lives in. A symlink to the script is followed one hop at a time (readlink -f does not exist on
+# a stock macOS), and pwd -P gives the physical path. CDPATH is dropped first: an exported one makes cd print the folder.
+# No dirname here: the script has to name a missing gh or jq even when PATH holds hardly anything.
+unset CDPATH
+src=${BASH_SOURCE[0]:-$0}; hops=0
+while [ -L "$src" ]; do
+  hops=$((hops + 1)); [ "$hops" -le 30 ] || { echo "error: too many symlinks from $0, cannot find the folder it lives in" >&2; exit 2; }
+  case "$src" in */*) sd=${src%/*}; sd=${sd:-/} ;; *) sd=. ;; esac
+  d=$(cd -P -- "$sd" >/dev/null 2>&1 && pwd -P) || d=""
+  link=$(readlink "$src") || link=""
+  [ -n "$d" ] && [ -n "$link" ] || { echo "error: cannot follow the symlink $src to the folder the script lives in" >&2; exit 2; }
+  case "$link" in /*) src=$link ;; *) src="$d/$link" ;; esac
+done
+case "$src" in */*) sd=${src%/*}; sd=${sd:-/} ;; *) sd=. ;; esac
+dir=$(cd -P -- "$sd" >/dev/null 2>&1 && pwd -P) || dir=""
+[ -n "$dir" ] && [ -f "$dir/gate.sh" ] || { echo "error: cannot find the folder this script lives in (it has to run as a file: bash .claude/gate.sh, not from standard input)" >&2; exit 2; }
 ci_only=0
 if [ "${1:-}" = --ci-only ]; then ci_only=1; shift; fi
 pr=${1:-}; expect=${2:-}
@@ -71,9 +90,11 @@ if [ "${CI_APPROVAL_LABEL+set}" = set ] && [ -z "$CI_APPROVAL_LABEL" ]; then ech
 # The same for a set but empty CI_CHECK: it would beat gate.conf and make every check count.
 if [ "${CI_CHECK+set}" = set ] && [ -z "$CI_CHECK" ]; then echo "error: CI_CHECK is set but empty: give the check name, or unset it so gate.conf or 'every check counts' applies" >&2; exit 2; fi
 # gate.conf: parsed line by line, never sourced. A variable set in the environment (even empty) is left alone.
-conf="$(cd "$(dirname "$0")" && pwd)/gate.conf"
+conf="$dir/gate.conf"; conf_read=""
 if [ -e "$conf" ] || [ -L "$conf" ]; then
   [ -f "$conf" ] && [ -r "$conf" ] || { echo "error: $conf is not a readable file" >&2; exit 2; }
+  exec 3< "$conf" || { echo "error: could not open $conf" >&2; exit 2; }
+  conf_read=$conf
   n=0; seen_check=0; seen_label=0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1)); line=${line%$'\r'}
@@ -86,7 +107,10 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
                    seen_label=1; [ "${CI_APPROVAL_LABEL+set}" = set ] || CI_APPROVAL_LABEL=${line#CI_APPROVAL_LABEL=} ;;
       *) echo "error: $conf line $n is not CI_CHECK=name, CI_APPROVAL_LABEL=name, a # comment or blank: $line" >&2; exit 2 ;;
     esac
-  done < "$conf"
+  done <&3
+  exec 3<&-
+else
+  echo "note: no gate.conf at $conf, so CI_CHECK and CI_APPROVAL_LABEL come from the environment only" >&2
 fi
 # ci-green.sh only waits for CI: it asks for no approval label, whether it comes from the environment or from gate.conf.
 # The skip is announced when it applies (a label was set and the PR is green), so a stray export cannot hide it.
@@ -97,7 +121,7 @@ for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not i
 # gh can print hints on stderr, so stderr is dropped and the output is checked instead.
 # jq 1.6 exits 0 for empty input even with -e (1.7 exits 4), so the answer is also checked for being empty below.
 j=$(gh pr view "$pr" --json state,headRefOid,headRefName,isCrossRepository,labels,mergeStateStatus,statusCheckRollup 2>/dev/null) || j=""
-out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
+out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$conf_read" '
   # A check run has status and conclusion, an old style commit status has only state.
   def result:
     if has("state") and (has("status") | not)
@@ -125,7 +149,8 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" '
      elif $check != "" and ($all | length) > 0 and ($deciding | length) == 0 then "CHECK_NOT_FOUND"
      else "NO_CHECKS" end) as $verdict
   | {verdict: $verdict, head: .headRefOid, merge: .mergeStateStatus,
-     not_green: [$all[] | select(.state | . != "SUCCESS" and . != "SKIPPED" and . != "NEUTRAL")]}
+     not_green: [$all[] | select(.state | . != "SUCCESS" and . != "SKIPPED" and . != "NEUTRAL")],
+     gate_conf: (if $conf == "" then null else $conf end)}
     + (if $verdict == "CHECK_NOT_FOUND" then {checks_found: ([$all[].name] | unique)} else {} end)
 ' <<<"$j" 2>/dev/null) && [ -n "$out" ] || { echo "error: gh could not read PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
 
@@ -163,7 +188,7 @@ if [ -n "$skipped_label" ] && [ "$(jq -r .verdict <<<"$out")" = GREEN ]; then
   echo "warning: approval label \"$skipped_label\" skipped because of --ci-only. That answers 'is CI green', not 'may this merge': merge through gate.sh without it." >&2
   out=$(jq -c '. + {approval: "skipped"}' <<<"$out") || { echo "error: could not mark the skipped approval label" >&2; exit 2; }
 fi
-echo "$out"
+printf '%s\n' "$out"
 if [ -n "${SONAR_PROJECT:-}" ] && [ -n "${SONAR_TOKEN:-}" ]; then
   # The token goes in through stdin, so it does not show up in the process list.
   sonar=""

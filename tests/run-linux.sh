@@ -10,7 +10,8 @@
 # Exit code: 0 when every image is green, 1 when one fails, 2 when no container engine is usable.
 # Not part of CI and not run by run-tests.sh. Works with bash 3.2.
 set -u
-root="$(cd "$(dirname "$0")/.." && pwd)"
+unset CDPATH
+root="$(cd -- "$(dirname "$0")/.." >/dev/null && pwd)"
 tags="$*"; [ -n "$tags" ] || tags="22.04 24.04"
 
 engine=""

@@ -18,7 +18,9 @@
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash: bash new-project.sh <repo>
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -eu
-here="$(cd "$(dirname "$0")" && pwd)"
+# An exported CDPATH makes cd print the folder, which would put two lines into $here.
+unset CDPATH
+here="$(cd -- "$(dirname -- "$0")" >/dev/null && pwd)"
 usage="usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] <path-to-repo>"
 personas=0; run=0; pers_only=0; docs=0; docs_flag=0; nodocs=0; dry=0; dst=""
 while [ $# -gt 0 ]; do

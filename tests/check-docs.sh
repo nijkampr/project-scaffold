@@ -35,7 +35,8 @@
 # Code blocks are skipped for links, paths and counts. No network. Works with bash 3.2 and GNU tools.
 set -u
 export LC_ALL=C
-cd "$(dirname "$0")/.." || exit 2
+unset CDPATH
+cd -- "$(dirname "$0")/.." >/dev/null || exit 2
 out="$(mktemp "${TMPDIR:-/tmp}/check-docs.XXXXXX")"; trap 'rm -f "$out"' EXIT
 say() { printf '%s:%s: %s\n' "$1" "$2" "$3" >> "$out"; }
 

@@ -121,7 +121,7 @@ Then it starts one fresh `reviewer` on the diff, the ticket and two personas. Th
 
 ```text
 RESULT 12 GREEN {"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
-  "merge":"CLEAN","not_green":[]}
+  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/project/.claude/gate.conf"}
 ```
 
 Exit 0 means CI is green on that head. It does not mean the PR may merge.
@@ -133,7 +133,7 @@ Exit 0 means CI is green on that head. It does not mean the PR may merge.
 ```text
 $ cd ../gate-wt && .claude/gate.sh 12 4f2a9c1
 {"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
-  "merge":"CLEAN","not_green":[]}
+  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/project/.claude/gate.conf"}
 ```
 
 **7. The merge**, with the same SHA, so GitHub refuses it if a commit arrived in the meantime:
@@ -148,9 +148,9 @@ The coordinator writes the merge SHA in the log, sets `search-api` to done, and 
 
 ```text
 {"verdict":"RED","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN",
-  "not_green":[{"name":"test","state":"FAILURE"},{"name":"ci-ok","state":"FAILURE"}]}
+  "not_green":[{"name":"test","state":"FAILURE"},{"name":"ci-ok","state":"FAILURE"}],"gate_conf":"/Users/you/project/.claude/gate.conf"}
 {"verdict":"HEAD_MOVED","head":"9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
-  "merge":"CLEAN","not_green":[]}
+  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/project/.claude/gate.conf"}
 ```
 
 `RED` lists the checks that failed in `not_green`: the builder fixes them. `HEAD_MOVED` means a commit arrived after the review: the review belongs to the old head, so a new reviewer looks at the new one.
@@ -229,7 +229,7 @@ Every rule of `gate.sh` and `ci-green.sh` in one place: the short version is in 
 |---|---|---|
 | 0 | Green | Green on that head |
 | 1 | Red, closed, merged, another head or not approved | Red, closed, the head moved, or the expected head never showed within the grace period |
-| 2 | Usage error, missing tool, `gh` error or a bad `gate.conf` | The same, and a `CI_CHECK` that still does not exist after the grace period |
+| 2 | Usage error, missing tool, `gh` error, or a `gate.conf` that is bad or cannot be read | The same, and a `CI_CHECK` that still does not exist after the grace period |
 | 3 | Pending, no checks yet, or `CHECK_NOT_FOUND` | Still not finished after the time limit |
 
 **Waiting** (`ci-green.sh`):
@@ -257,5 +257,7 @@ Every rule of `gate.sh` and `ci-green.sh` in one place: the short version is in 
 - Anyone who may label the PR can add the label, so GitHub's permissions still decide who the owner is.
 
 **SonarCloud.** With `SONAR_PROJECT` and `SONAR_TOKEN` set, `gate.sh` prints a second line, `sonar: <status>`, for information only: it never changes the verdict or the exit code. It prints `sonar: unknown` when the answer cannot be read, and also without calling `curl` when the token contains a double quote, a backslash or a newline, or the project name has anything but letters, digits, dot, underscore, colon and hyphen. `ci-green.sh` does not call Sonar.
+
+**Which `gate.conf` was read.** `gate.sh` reads `gate.conf` from the folder the script really lives in: a symlink to the script is followed, and a `CDPATH` or the folder you stand in changes nothing. The JSON line says which file it was in `gate_conf` (`null` when there is none), and with no file the gate prints one line on stderr, so a missing file is never silent. A `gate.conf` that exists but cannot be read (no permission, a broken symlink, a folder) is an error, exit 2, never a skip. A script that does not run as a file (`bash < gate.sh`) is refused for the same reason.
 
 **Where to run the gate.** From a detached worktree of the default branch, not from the PR's branch: `gate.sh` and `gate.conf` are read from the checkout the script runs in, and a PR that changes either would be judged by its own version. The commands are in [the gate worktree](#the-gate-worktree).
