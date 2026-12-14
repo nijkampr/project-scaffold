@@ -4,6 +4,7 @@ What changed in the kit, newest first, one line per merged pull request. To see 
 
 ## Unreleased
 
+- Docs text and structure from the docs audit: install.md in first-run order, one worked pull request in run-kit.md, a glossary, one vocabulary, CHANGELOG.md and CONTRIBUTING.md, and checks for the shape of the docs set (#32)
 - Replace the four Mermaid diagrams with generated SVG figures (#26)
 - Count camelCase and connector MCP tools in the delegation nudge: a tool counts as heavy reading when the part after the server name contains search or query in any case, and `CC_HEAVY_MCP` adds your own patterns without replacing the built-in ones (#25)
 - Approval label: it is set by the owner or, after the review passed, by the coordinator. Builders and reviewers never add or remove it. After a new push, take it off and put it on again (#24)
