@@ -9,9 +9,10 @@ Every change goes through a pull request. Put the docs it affects and a line in 
 You need bash, git and jq, and for the figure and SVG checks python3 and ruby. Those checks say so and skip when a tool is missing.
 
 ```bash
-bash tests/run-tests.sh      # the scripts, the hooks, the status line, against a fake gh. No network.
-bash tests/check-docs.sh     # the docs: links, anchors, counts, dashes, banned words, navigation
-bash tests/run-linux.sh      # the same suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 1.7); needs podman or docker
+bash tests/run-tests.sh      # scripts, hooks, status line, against a fake gh. No network.
+bash tests/check-docs.sh     # the docs: links, anchors, counts, dashes, banned words
+bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 1.7).
+                             # Needs podman or docker.
 ```
 
 The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 600 bash tests/run-tests.sh`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
@@ -57,13 +58,19 @@ A renamed file counts under its old and its new path, so moving a file out of `k
 
 ```text
 install.sh             once per machine (--update, --check, --uninstall)
-new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs] [--personas] <repo>
+new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs]
+                       [--personas] <repo>
 VERSION                the kit version, one line
-kit/                   what install.sh copies to ~/.claude: agents, skills, hooks, lib (status line), personas, settings.example.json
-template/              CLAUDE.md and .claude/PROGRESS.md, added by every size
+kit/                   agents, skills, hooks, lib (status line), settings.example.json:
+                       install.sh copies these to ~/.claude
+                       personas/: new-project.sh --personas copies it into a repo
+template/              CLAUDE.md and .claude/PROGRESS.md, added by the default size,
+                       --docs and --run
 template-docs/         docs/adr/, docs/brief-template.md and .claude/check-adrs.sh (--docs)
-template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh, gate.conf (--run)
-docs/                  the documentation pages, and docs/assets/ with the figures and their generator
+template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh,
+                       gate.conf (--run)
+docs/                  the documentation pages, and docs/assets/ with the figures
+                       and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
 .github/               the CI workflow and ci-logic.sh
 ```

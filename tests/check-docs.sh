@@ -23,11 +23,11 @@
 # Only when docs/install.md exists (the real repo, not a fixture), the shape of the whole set:
 #   - README.md lists every docs/*.md page in its Documentation table, and links CHANGELOG.md, CONTRIBUTING.md and kit/personas/README.md
 #   - line 5 of every docs page is "Back to the [README](../README.md). Next: [title](page.md)." with the next page in the order of that table
-#     (the last page has no Next)
+#     (the last page, why.md, points on to the personas page: Next: [personas](../kit/personas/README.md))
 #   - a link to a docs page without an anchor has the page title as its text, lower case inside a sentence; with an anchor the text is never a file name
 #   - no "ledger", "subagent" or "statusline" in prose of the docs, templates and skills: the words are progress log, agent and status line
 #   - a GitHub alert (> [!WARNING]) only in docs/install.md and docs/reference.md, one each
-#   - docs/install.md says how many files install.sh copies, and the number equals what the kit installs
+#   - docs/install.md says how many files install.sh copies and how many --uninstall later reports, and both equal what the kit installs (plus the version note)
 #   - docs/reference.md has a "Who sees it." paragraph in the section of each hook; docs/troubleshooting.md has the test command of each hook
 #   - docs/glossary.md has the terms the other pages lean on, and a page that uses one of three of them links its entry
 #   - CHANGELOG.md starts with [Unreleased] or the VERSION, every bullet ends in (#N) and the numbers never go up
@@ -209,7 +209,7 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     if [ -n "$nxt" ]; then
       printf '%s\n' "$line" | grep -qE "^Back to the \[README\]\(\.\./README\.md\)\. Next: \[[^]]+\]\($nxt\)\.$" || say "$f" 5 "the navigation line must be: Back to the [README](../README.md). Next: [title]($nxt)."
     else
-      [ "$line" = 'Back to the [README](../README.md).' ] || say "$f" 5 "the last page has no Next: the line must be: Back to the [README](../README.md)."
+      [ "$line" = 'Back to the [README](../README.md). Next: [personas](../kit/personas/README.md).' ] || say "$f" 5 "the last page points on to the personas: the line must be: Back to the [README](../README.md). Next: [personas](../kit/personas/README.md)."
     fi
   done
   # --- link text
@@ -239,6 +239,11 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     v="$(val "$(printf '%s' "${m#* }" | cut -d' ' -f1 | tr 'A-Z' 'a-z')")"; [ "$v" = "$inst" ] || say docs/install.md "$n" "says it copies $v files, install.sh installs $inst"
   done
   grep -qiE "copies $num files" docs/install.md || say docs/install.md 1 "no sentence 'It copies N files' (the number is checked against what install.sh installs)"
+  # --uninstall after a fresh install removes the files install.sh copied plus the version note
+  prose docs/install.md | grep -noiE "reports $num files removed" | while IFS=: read -r n m; do
+    v="$(val "$(printf '%s' "${m#* }" | cut -d' ' -f1 | tr 'A-Z' 'a-z')")"; [ "$v" = "$((inst + 1))" ] || say docs/install.md "$n" "says --uninstall reports $v files removed, a fresh install is $inst files and the version note"
+  done
+  grep -qiE "reports $num files removed" docs/install.md || say docs/install.md 1 "no sentence '--uninstall later reports N files removed' (the number is checked: the files install.sh copies plus the version note)"
   grep -noE 'What happened: [0-9]+ file\(s\) added, [0-9]+ skipped' docs/install.md | while IFS=: read -r n m; do
     v="$(printf '%s' "$m" | sed 's/What happened: \([0-9]*\) .*/\1/')"; [ "$v" = "$inst" ] || say docs/install.md "$n" "the sample says $v files added, a fresh install adds $inst"
   done

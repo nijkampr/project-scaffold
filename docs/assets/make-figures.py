@@ -529,7 +529,7 @@ def fig_statusline(L):
     b2 += text(PAD, y2, "Line 1 is the same for everyone: model, effort, folder, branch, pull request, changed lines, session time.", "lbl") + "\n"
     y2 += 22
     for cap, key in [
-        ("Pro or Max: how much of the 5-hour and weekly limit is used", "sub"),
+        ("Pro, Max or Ultra: how much of the 5-hour and weekly limit is used", "sub"),
         ("Behind a Claude apps gateway: how much of the spend limit is used", "gateway"),
         ("API key or pay per use: dollars for this session, and with ccusage also today against the week", "payg"),
     ]:
@@ -543,7 +543,7 @@ def fig_statusline(L):
     return diagram(
         h, "The status line for three ways of paying",
         "Line 1 shows model, effort, folder, branch, pull request, changed lines and session time. Line 2 shows the context size and then "
-        "usage: on Pro or Max the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use "
+        "usage: on Pro, Max or Ultra the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use "
         "the dollars for the session and, with ccusage, for today against the week.",
         b2)
 
@@ -727,7 +727,7 @@ def fig_run_sequence():
     y[0] = obot + 36
     msg("Coordinator", "CI", "gate.sh pr sha")
     msg("CI", "Coordinator", "Exit 0, still the same head", True)
-    msg("Coordinator", "You", "Merge, or merge itself")
+    msg("Coordinator", "You", "Merged, or ready to merge")
     h = y[0] - step + 30 + 22
     life = "".join(f'<line x1="{X[p]}" y1="{top + 32}" x2="{X[p]}" y2="{h - 36}" stroke="#3A3D43" stroke-dasharray="3 5"/>' for p in names)
     heads = "".join(box(X[p], top, p, "human" if p == "You" else "n", h=32, w=bw(p, 36)) for p in names)
@@ -866,7 +866,7 @@ def fig_install(C):
     y += 6
     body += rule(y - 12)
     notes = ["A plain install never overwrites: a file that exists stays as it is.",
-             "Only on a machine without a settings.json: before it writes the kit's file, the script lists what it sets. Read the list once.",
+             "Only without a settings.json: the script lists what the kit's file sets before it writes it.",
              "Start a new Claude Code session, so it loads the agents, skills and hooks."]
     y += 8
     for n, s in enumerate(notes, 1):
@@ -975,7 +975,7 @@ def fig_statusline_notes(L):
     h = y - 2
     return diagram(
         h, "The status line, field by field",
-        "The two lines of the status line for a Pro or Max session. Line 1 has six fields: 1 model and effort, 2 folder, 3 branch, where a star means "
+        "The two lines of the status line for a Pro, Max or Ultra session. Line 1 has six fields: 1 model and effort, 2 folder, 3 branch, where a star means "
         "uncommitted changes, 4 the pull request and its review state, 5 lines added and removed, 6 session time. Line 2 has four: 7 the context bar, "
         "percent used and window size, 8 the 5-hour limit and when it resets, 9 the weekly limit and when it resets, 10 the prompt cache, with the share "
         "read from the cache and the time left. Below, the same line when Claude Code sends no cost, pull request or usage yet, when it is nearly out, and without jq.",
@@ -1275,7 +1275,7 @@ def fig_handoff():
     b.append(s)
     yb = max(clr_y + hc, y2 + r2) + 34
     b.append(text(w / 2, yb, "The conversation is thrown away. One file carries the state across.", "b", "middle"))
-    b.append(legend(yb + 30, [("human", "you type it"), ("helper", "read-only look"), ("n", "Claude or a file"), ("bad", "the session ends")]))
+    b.append(legend(yb + 30, [("human", "you type it"), ("helper", "looked up, your work is not changed"), ("n", "Claude or a file"), ("bad", "the session ends")]))
     h = yb + 50
     return diagram(
         h, "Leaving and coming back",

@@ -2,7 +2,7 @@
 
 For normal work you talk to Claude in the repo. This page is how the pieces fit when you build, fix and open a PR. For long builds with many PRs and several builders at once, see the [run kit](run-kit.md).
 
-Back to the [README](../README.md). Next: [decisions and docs](decisions-and-docs.md).
+Back to the [README](../README.md). Next: [cost and context](cost-and-context.md).
 
 ## The flow
 
@@ -88,7 +88,10 @@ Notes are appended and never rewritten, newest last. Each one ends with a line "
 ```markdown
 ### 2026-12-13 Retry limit for the upload job
 
-Added retry with backoff to the upload job, tests green on the branch. The owner chose 3 tries, not 5: the provider's rate limit resets after 60 seconds. Parked: the timeout is still hard-coded. Uncommitted: none. PR 41 is open, CI was still running at the last look.
+Added retry with backoff to the upload job, tests green on the branch.
+The owner chose 3 tries, not 5: the provider's rate limit resets after 60
+seconds. Parked: the timeout is still hard-coded. Uncommitted: none.
+PR 41 is open, CI was still running at the last look.
 
 Next: check CI on PR 41, then ask for one review as meticulous-qa.
 ```

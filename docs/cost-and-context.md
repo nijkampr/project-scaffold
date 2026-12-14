@@ -1,8 +1,8 @@
 # Keeping cost and context under control
 
-Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, or of your limit if you are on Pro or Max.
+Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, or of your limit if you are on Pro, Max or Ultra.
 
-Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
+Back to the [README](../README.md). Next: [decisions and docs](decisions-and-docs.md).
 
 The figure shows what is re-read and which lever of the kit acts on which part.
 
@@ -50,16 +50,16 @@ On a subscription, a helper agent's own cache lives 5 minutes, so a helper that 
 
 ## A second opinion: a fresh agent, not the advisor
 
-Claude Code has an experimental advisor: a stronger model the session can consult (`/advisor`, or `advisorModel` in the settings). It is off unless you turn it on, and the kit leaves it off. **Here's the catch:** every consult sends the full conversation to the advisor model, every tool call and result included, and that read is never cached. Three hundred thousand tokens into a session, each consult costs three hundred thousand input tokens at the top model's price.
+Claude Code has an experimental advisor: a stronger model the session can consult (`/advisor`, or `advisorModel` in the settings). It is off unless you turn it on, and the kit leaves it off. Every consult sends the full conversation to the advisor model, every tool call and result included, and that read is never cached. Three hundred thousand tokens into a session, each consult costs three hundred thousand input tokens at the top model's price.
 
 A fresh `expert-reviewer` gets a short brief and reads only the files it needs. You get the same stronger model on the question that matters, for a fraction of the input. So for a second opinion late in a session, ask for the agent:
 
 > Start an expert-reviewer on the retry logic in src/payments/. Tell me the estimated cost first.
 
-The advisor fits a short session, where the transcript is still small. The `CLAUDE.md` template tells Claude to use the agent instead. To switch the advisor off everywhere, leave `advisorModel` out of your `settings.json`.
+The advisor fits a short session, where the transcript is still small. The `CLAUDE.md` template tells Claude to use the agent instead. To turn it off in a running session, type `/advisor off`. To switch it off entirely, set `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`: `/advisor` is gone then and any `advisorModel` is ignored. The kit sets neither: it leaves `advisorModel` out.
 
 ## Seeing what you spend
 
-The [status line](reference.md#the-status-line) shows usage in the form that fits how you pay: limits on Pro and Max, dollars for this session on an API key. A spend limit only appears behind a [Claude apps gateway](glossary.md#claude-apps-gateway). Read exact spend with `/cost` or on your usage page. For a long run, write a budget with a cap and two thresholds in the handoff file, see [run kit](run-kit.md#budget).
+The [status line](reference.md#the-status-line) shows usage in the form that fits how you pay: limits on Pro, Max and Ultra, dollars for this session on an API key. A spend limit only appears behind a [Claude apps gateway](glossary.md#claude-apps-gateway). Read exact spend with `/cost` or on your usage page. For a long run, write a budget with a cap and two thresholds in the handoff file, see [run kit](run-kit.md#budget).
 
 Dollar amounts in the status line are estimates at list price, not your bill.

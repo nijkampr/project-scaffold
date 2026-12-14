@@ -8,12 +8,12 @@ Back to the [README](../README.md). Next: [daily use](daily-use.md).
 
 | Tool | Why | Check |
 |---|---|---|
-| Claude Code | The thing this kit configures | `claude --version` |
+| Claude Code | The thing this kit configures. Tested with 2.1.346. A few features name a newer minimum, and the page that describes them says so. | `claude --version` |
 | git | Projects, worktrees | `git --version` |
 | jq 1.6 or later | The hooks and the status line read JSON | `jq --version` |
 | bash | All scripts (macOS ships bash 3.2, that is fine) | `bash --version` |
 | gh (GitHub CLI), logged in | Only for the run kit (`ci-green.sh`, `gate.sh`) | `gh auth status` |
-| ccusage | Optional, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`) |
+| [ccusage](glossary.md#ccusage) | Optional, a third-party tool, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`) |
 
 Install what is missing: macOS `brew install jq gh`, Debian or Ubuntu `sudo apt-get install jq git` (gh: https://cli.github.com). Both scripts check this themselves and tell you what is missing before they change anything. Works on macOS and Linux. On Windows, use WSL.
 
@@ -73,9 +73,9 @@ The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution
 
 ## Check that it worked
 
-1. Start a **new Claude Code session**, so hooks and settings load. (Agent files are picked up by an open session within seconds, hooks are not.)
+1. Start a **new Claude Code session**: that is the sure way to load the new hooks and settings.
 2. List the skills: `ls ~/.claude/skills` shows `handoff` and `pickup`, and typing `/handoff` finds the first. List the agents: `ls ~/.claude/agents` shows six files, `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. Or ask Claude: "Which agents do you have?"
-3. Look under the prompt: the status line shows the model, folder, branch and context size from the start. The usage part fills in after Claude's first answer.
+3. Look under the prompt: the status line shows the model, folder, branch and context size from the start. The usage part shows once Claude Code sends the data.
 4. Try the two hooks by hand, see [troubleshooting](troubleshooting.md#try-the-two-hooks-by-hand).
 
 If an agent still behaves like its old version after you edited it, start a new session. To see whether your files match the kit, run `bash ~/project-scaffold/install.sh --check`. It also prints the kit version next to the one recorded in `~/.claude/scaffold-version`. More in [troubleshooting](troubleshooting.md).
@@ -84,14 +84,14 @@ If an agent still behaves like its old version after you edited it, start a new 
 
 The target should be a git repository (run `git init` first for a brand new one). `new-project.sh` needs only an existing folder (it exits 2 with "no such directory" otherwise): if it is not a git repo it prints a warning and carries on, but worktrees and pull requests need git, so do not skip that step.
 
-The right half of [the figure above](#what-installsh-does) shows which flag brings which file.
+The right half of [the figure above](#what-installsh-does) shows which flag brings which file. Every size is the same command with one flag, or none: `bash ~/project-scaffold/new-project.sh [flag] ~/code/my-app`.
 
-| Size | Command | Adds | Use it for |
+| Size | Flag | Adds | Use it for |
 |---|---|---|---|
-| **Just build** (default) | `bash ~/project-scaffold/new-project.sh ~/code/my-app` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
-| **With reviewers** | `... new-project.sh --personas ~/code/my-app` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
-| **With decisions** | `... new-project.sh --docs ~/code/my-app` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
-| **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` | Long builds with many PRs. See [run kit](run-kit.md). |
+| **Just build** | none | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
+| **With reviewers** | `--personas` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
+| **With decisions** | `--docs` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
+| **Run kit** | `--run` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` | Long builds with many PRs. See [run kit](run-kit.md). |
 
 Every size also writes `.claude/scaffold-version`. So `--personas` alone writes the persona folder (14 files) and the version note.
 
@@ -108,13 +108,15 @@ Every size also writes `.claude/scaffold-version`. So `--personas` alone writes 
 - If `CLAUDE.md` exists and differs from the template, the template is saved as `.claude/scaffold-CLAUDE.md` with a merge prompt, see [a repo that already has a CLAUDE.md](#a-repo-that-already-has-a-claudemd). When `CLAUDE.md` only holds the line `@AGENTS.md` (blank lines allowed), the rules live in `AGENTS.md` and the prompt names that file. When only `AGENTS.md` exists, no `CLAUDE.md` is created: the template is saved the same way, the prompt names `AGENTS.md`, and the closing text reminds you that Claude Code reads `CLAUDE.md`, so add one that holds only `@AGENTS.md`.
 - `.claude/scaffold-version` records which kit the files came from (version and, for a git checkout, the short SHA). The first line stays; a re-run with a newer kit that adds files adds an "updated with" line. See [reference](reference.md#which-kit-version-a-file-came-from).
 
-The last lines it prints tell you what to do next. For the default size:
+The last lines it prints tell you what to do next. For the default size (wrapped here to fit the page):
 
 ```text
-What happened: 3 file(s) added to <repo>, 0 skipped because they already exist (nothing was overwritten).
+What happened: 3 file(s) added to <repo>, 0 skipped because they already exist
+    (nothing was overwritten).
 What next:
   Open Claude in that repo and say:
-  Fill in CLAUDE.md from what you see in this repo. Keep it under 1,500 words. Ask me for the boundaries.
+  Fill in CLAUDE.md from what you see in this repo. Keep it under 1,500 words.
+    Ask me for the boundaries.
   (Or fill it in by hand: replace every <...>.)
 ```
 

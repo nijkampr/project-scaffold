@@ -1667,7 +1667,8 @@ fi
 # The sample "What next" block of the docs is what the script prints for the default size.
 npnew; o=$(bash "$P" "$np" 2>&1)
 real=$(printf '%s\n' "$o" | tail -5 | sed "s#added to $np,#added to <repo>,#")
-doc=$(awk '/For the default size:$/ { f = 1; next } f && /^```text$/ { g = 1; next } g && /^```$/ { exit } g { print }' "$root/docs/install.md")
+# The page wraps long lines: a line that starts with four spaces continues the one above it.
+doc=$(awk '/For the default size/ { f = 1; next } f && /^```text$/ { g = 1; next } g && /^```$/ { exit } g { print }' "$root/docs/install.md" | awk '/^    / { sub(/^ +/, ""); prev = prev " " $0; next } NR > 1 { print prev } { prev = $0 } END { print prev }')
 npis "docs: the sample What next block in install.md is what new-project.sh prints for the default size" '[ -n "$doc" ] && [ "$real" = "$doc" ]'
 
 
@@ -2388,16 +2389,16 @@ dx_run() { (cd "$dx" && bash tests/check-docs.sh > "$dx/out" 2>&1; echo $? > "$d
 dx_has() { local m; for m in "$@"; do grep -qF -- "$m" "$dx/out" || return 1; done; }
 dx_mk; dx_run
 upx "check-docs on the real docs, unchanged: passes" '[ "$(cat "$dx/rc")" = 0 ] && grep -q "^docs ok" "$dx/out"'
-dx_mk; dx_sed '/^| \[Glossary\]/d' README.md; dx_sed 's#(CHANGELOG.md)#(docs/install.md)#g' README.md; dx_sed '5s/(decisions-and-docs.md)/(run-kit.md)/' docs/daily-use.md; dx_sed '5s/$/ Next: [glossary](glossary.md)./' docs/why.md; dx_sed '5d' docs/install.md; dx_run
-upx "check-docs: the README must list every page and the changelog, and line 5 of a page must name the next page (wrong target, a Next on the last page, no line)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "README.md:1: no link to docs/glossary.md in the Documentation table" "README.md:1: no link to CHANGELOG.md" "docs/daily-use.md:5: the navigation line must be: Back to the [README](../README.md). Next: [title](decisions-and-docs.md)." "docs/why.md:5: the last page has no Next" "docs/install.md:1: the line"'
+dx_mk; dx_sed '/^| \[Glossary\]/d' README.md; dx_sed 's#(CHANGELOG.md)#(docs/install.md)#g' README.md; dx_sed '5s/(cost-and-context.md)/(run-kit.md)/' docs/daily-use.md; dx_sed '5s#(../kit/personas/README.md)#(glossary.md)#' docs/why.md; dx_sed '5d' docs/install.md; dx_run
+upx "check-docs: the README must list every page and the changelog, and line 5 of a page must name the next page (wrong target, a wrong Next on the last page, no line)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "README.md:1: no link to docs/glossary.md in the Documentation table" "README.md:1: no link to CHANGELOG.md" "docs/daily-use.md:5: the navigation line must be: Back to the [README](../README.md). Next: [title](cost-and-context.md)." "docs/why.md:5: the last page points on to the personas" "docs/install.md:1: the line"'
 dx_mk; printf '\nSee the [Reference page](reference.md).\n' >> "$dx/docs/daily-use.md"; printf '\nSee [reference.md](reference.md#the-six-agents).\n' >> "$dx/docs/daily-use.md"; printf '\nSee [the Reference](reference.md).\n' >> "$dx/docs/daily-use.md"; dx_run
 upx "check-docs: a link to a docs page carries the page title as its text, and with an anchor never a file name (the title with a leading 'the' and capitals passes)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "link text '"'"'Reference page'"'"' for reference.md: use the page title" "link text '"'"'reference.md'"'"' is a file name, use words" && [ "$(grep -c "link text" "$dx/out")" = 2 ]'
 dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/.claude/PROGRESS.md"; printf '\nA subagent runs.\n' >> "$dx/docs/daily-use.md"; printf '\nThe statusline shows it.\n' >> "$dx/kit/skills/pickup/SKILL.md"; printf '\nSee kit/lib/statusline-command.sh and ledger-free.sh in the kit.\n' >> "$dx/docs/reference.md"; dx_run
 upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/.claude/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
 dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
 upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
-dx_mk; dx_sed 's/It copies 13 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 13 file/What happened: 14 file/' docs/install.md; dx_run
-upx "check-docs: the number of files install.sh copies, in the sentence and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 13" "the sample says 14 files added, a fresh install adds 13"'
+dx_mk; dx_sed 's/It copies 13 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 13 file/What happened: 14 file/' docs/install.md; dx_sed 's/reports 14 files removed/reports 15 files removed/' docs/install.md; dx_run
+upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 13" "the sample says 14 files added, a fresh install adds 13" "says --uninstall reports 15 files removed, a fresh install is 13 files and the version note"'
 dx_mk; dx_sed '/^### delegation-nudge.sh/,$ s/^\*\*Who sees it\.\*\*/**Seen by.**/' docs/reference.md; dx_sed 's#bash ~/.claude/hooks/session-bloat-warn.sh#bash ~/hooks/session-bloat-warn.sh#' docs/troubleshooting.md; dx_run
 upx "check-docs: each hook section says who sees it, and troubleshooting has the command that tries each hook" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "the section of delegation-nudge.sh has no paragraph starting" "no command that tries session-bloat-warn.sh by hand" && ! grep -q "of session-bloat-warn.sh has no paragraph" "$dx/out"'
 dx_mk; dx_sed 's/^### Streak$/### Run/' docs/glossary.md; dx_sed 's/^### Builder$/### Maker/' docs/glossary.md; dx_sed 's#glossary.md\#claude-apps-gateway#glossary.md#' README.md; dx_run
@@ -2416,22 +2417,26 @@ rm -rf "$dx"
 dh="$tmp/dochome"; rm -rf "$dh"; mkdir -p "$dh/.claude/hooks" "$dh/tmp"; cp "$root"/kit/hooks/*.sh "$dh/.claude/hooks/"
 tb="$dh/blocks"; mkdir -p "$tb"
 awk -v dir="$tb" '$0 ~ "^\140\140\140bash$" { f = 1; n++; next } $0 ~ "^\140\140\140json$" { f = 2; j++; next } $0 ~ "^\140\140\140$" { f = 0; next } f == 1 { print > (dir "/cmd" n ".sh") } f == 2 { print > (dir "/out" j ".json") }' "$root/docs/troubleshooting.md"
+# The page wraps the long strings of the JSON: a line that ends inside a string (an odd number of quotes) continues on the next one.
+for k in 1 2; do awk '{ l = $0; if (open) { sub(/^ +/, "", l); buf = buf " " l } else { buf = l } n = gsub(/"/, "&", buf); if (n % 2 == 1) { open = 1 } else { open = 0; print buf } }' "$tb/out$k.json" > "$tb/out$k.unwrapped" && mv "$tb/out$k.unwrapped" "$tb/out$k.json"; done
 upx "troubleshooting: the page has two commands and two sample outputs" '[ -s "$tb/cmd1.sh" ] && [ -s "$tb/cmd2.sh" ] && [ -s "$tb/out1.json" ] && [ -s "$tb/out2.json" ] && grep -q session-bloat-warn "$tb/cmd1.sh" && grep -q delegation-nudge "$tb/cmd2.sh"'
 for k in 1 2; do (cd "$dh" && env HOME="$dh" TMPDIR="$dh/tmp" bash "$tb/cmd$k.sh" > "$tb/real$k.json" 2> "$tb/err$k.txt"); done
 upx "troubleshooting: the session warning command prints what the page shows" '[ -s "$tb/real1.json" ] && [ "$(jq -S . "$tb/real1.json")" = "$(jq -S . "$tb/out1.json")" ]'
 upx "troubleshooting: the delegation reminder command prints what the page shows, once, at the sixth call" '[ -s "$tb/real2.json" ] && [ "$(jq -S . "$tb/real2.json")" = "$(jq -S . "$tb/out2.json")" ] && [ "$(jq -s length "$tb/real2.json")" = 1 ]'
 
+# The page wraps the JSON lines: a line that starts with two spaces and a quote, under one that ends in a comma, continues it.
+rk_flat="$tmp/run-kit-flat.md"; awk 'NR > 1 && /^  "/ && prev ~ /,$/ { sub(/^  /, ""); prev = prev $0; next } NR > 1 { print prev } { prev = $0 } END { print prev }' "$root/docs/run-kit.md" > "$rk_flat"
 # --- the same two prompts in the run kit page and in the handoff template, and the JSON lines on the run kit page are gate output
 up_case "run kit: the prompt that asks for a handoff is the same in the page and in the template" each -F 'Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (that decides the Review starts line), then stop.' "$root/docs/run-kit.md" "$root/template-run/.claude/handoff.md"
 up_case "run kit: the kickoff prompt is the same in the page and in the template" each -F 'Read .claude/handoff-<topic>.md and execute it. Start now.' "$root/docs/run-kit.md" "$root/template-run/.claude/handoff.md"
-upx "run kit: every verdict line on the page is valid JSON with a verdict gate.sh can print and a 40 character head" 'n=0; while IFS= read -r l; do n=$((n + 1)); printf "%s" "$l" | jq -e ".verdict | IN(\"GREEN\",\"RED\",\"PENDING\",\"HEAD_MOVED\",\"NOT_APPROVED\",\"CHECK_NOT_FOUND\",\"NO_CHECKS\")" > /dev/null && printf "%s" "$l" | jq -e "(.head | length) == 40 and (.not_green | type) == \"array\"" > /dev/null || { n=-100; break; }; done < <(grep -o "{\"verdict\":.*}" "$root/docs/run-kit.md"); [ "$n" -ge 3 ]'
+upx "run kit: every verdict line on the page is valid JSON with a verdict gate.sh can print and a 40 character head" 'n=0; while IFS= read -r l; do n=$((n + 1)); printf "%s" "$l" | jq -e ".verdict | IN(\"GREEN\",\"RED\",\"PENDING\",\"HEAD_MOVED\",\"NOT_APPROVED\",\"CHECK_NOT_FOUND\",\"NO_CHECKS\")" > /dev/null && printf "%s" "$l" | jq -e "(.head | length) == 40 and (.not_green | type) == \"array\"" > /dev/null || { n=-100; break; }; done < <(grep -o "{\"verdict\":.*}" "$rk_flat"); [ "$n" -ge 3 ]'
 
 # The gate and ci-green lines on the run kit page are what the scripts print, run against the fake gh above.
 dk="$tmp/dockit"; rm -rf "$dk"; mkdir -p "$dk"; dkh=4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39; dkm=9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39
 dk_pr() { printf '{"state":"OPEN","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"%s"},{"name":"ci-ok","status":"COMPLETED","conclusion":"%s"}]}' "$1" "$2" "$2"; }
 dk_line() { FAKE="$dk"; export FAKE; rm -f "$dk/n"; printf '%s' "$1" > "$dk/1"; lim 20 bash "$S/$2" 12 4f2a9c1 2> /dev/null; }
 dk_green=$(dk_line "$(dk_pr $dkh SUCCESS)" gate.sh); dk_red=$(dk_line "$(dk_pr $dkh FAILURE)" gate.sh); dk_moved=$(dk_line "$(dk_pr $dkm SUCCESS)" gate.sh); dk_wait=$(dk_line "$(dk_pr $dkh SUCCESS)" ci-green.sh)
-upx "run kit: the gate.sh lines for green, red and a moved head, and the ci-green.sh RESULT line, appear on the page exactly as the scripts print them" '[ -n "$dk_green" ] && [ -n "$dk_red" ] && [ -n "$dk_moved" ] && [ -n "$dk_wait" ] && grep -qxF "$dk_green" "$root/docs/run-kit.md" && grep -qxF "$dk_red" "$root/docs/run-kit.md" && grep -qxF "$dk_moved" "$root/docs/run-kit.md" && grep -qxF "$dk_wait" "$root/docs/run-kit.md"'
+upx "run kit: the gate.sh lines for green, red and a moved head, and the ci-green.sh RESULT line, appear on the page exactly as the scripts print them" '[ -n "$dk_green" ] && [ -n "$dk_red" ] && [ -n "$dk_moved" ] && [ -n "$dk_wait" ] && grep -qxF "$dk_green" "$rk_flat" && grep -qxF "$dk_red" "$rk_flat" && grep -qxF "$dk_moved" "$rk_flat" && grep -qxF "$dk_wait" "$rk_flat"'
 
 # CI workflow logic: when macOS runs, and what ci-ok accepts
 cl="$root/.github/ci-logic.sh"
