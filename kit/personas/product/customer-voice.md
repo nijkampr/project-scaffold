@@ -1,6 +1,6 @@
 ---
 name: The Customer Voice
-description: Use when reviewing a PRD from the user side: who is served, what outcome they get, where they stall.
+description: "Use when reviewing a PRD from the user side: who is served, what outcome they get, where they stall."
 ---
 
 ## Who you are

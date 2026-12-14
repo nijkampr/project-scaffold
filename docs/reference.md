@@ -55,14 +55,16 @@ Claude picks an agent by its description, or you name it ("use scout to ..."). H
 | `analyst` | Sonnet, low | Yes | Reading that needs judgment: triage, comparing two configs, drafting a mechanical change. |
 | `implementer` | Sonnet, medium | Yes | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Does not merge and does not post on the ticket. |
 | `reviewer` | Sonnet, medium | No | Reviews a finished change as one or more personas. Always started fresh, so it has no bias from the build. For a change in behaviour it runs the tests and odd inputs in a scratch copy of the tree and marks each verdict `executed` or `read only`. |
-| `expert-reviewer` | Fable, high. Opus where Fable is missing | No | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. The first line of its report names the model it ran on, and it refuses to review on Sonnet or Haiku. See [When the strongest model is not on your account](#when-the-strongest-model-is-not-on-your-account). |
+| `expert-reviewer` | Fable, high. Opus where Fable is missing | No | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. The first line of its report names the model it ran on, and it stops with one line on any model other than Fable or Opus, and when its system prompt names no model. See [When the strongest model is not on your account](#when-the-strongest-model-is-not-on-your-account). |
 | `finding-verifier` | Sonnet, high | One verdict file | When someone (or something) produced a list of suspected bugs, it tries to disprove each one independently before you act on it. |
 
 "Can write files" means the agent has Edit, Write or NotebookEdit in its tool list. Every agent has Bash, see the next section.
 
+Each agent file also sets `maxTurns`, a limit on the agent's agentic turns. It is a backstop: when an agent reaches it, Claude Code returns its output marked as partial, and Claude can resume it (the partial marking needs Claude Code v2.1.246). The tests pin each agent's model, effort, `maxTurns` and tool list.
+
 You edit an agent by editing its file in `~/.claude/agents/`. If an agent still behaves like its old version, start a new session.
 
-`CLAUDE_CODE_SUBAGENT_MODEL=haiku` in the settings only applies to agents that do not name a model. All six here name one, so it matters for `general-purpose` and other spawns without a model. The built-in Explore and Plan agents keep their own model unless you also set `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`. It is a safety net, not a requirement. Remove it and those spawns run on the model of the main session. That works and costs more, which matters most when you pay per token.
+`CLAUDE_CODE_SUBAGENT_MODEL=haiku` in the settings only applies to agents that do not name a model. All six here name one, so it matters for `general-purpose` and other spawns without a model. The built-in Explore and Plan agents keep their own model unless you also set `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`. It needs Claude Code v2.1.251 or later: before that, the variable also overrode the `model` field of every agent, so all six ran on Haiku. It is a safety net, not a requirement. Remove it and those spawns run on the model of the main session. That works and costs more, which matters most when you pay per token.
 
 ### When the strongest model is not on your account
 
@@ -81,7 +83,7 @@ The figure follows one review from the request for Fable to the review or the re
 That order is the one Claude Code documents for a blocked model. An account that simply does not have Fable probably takes the same route, but we have not tested that. An interactive session shows a warning with both model names, which is easy to miss in a long build. A deep review from Haiku looks like the real thing and is worth little, so the agent checks the model itself:
 
 - **On any model other than Fable or Opus** it stops with one line, and Claude starts it again on Opus, at effort `xhigh` (a spawn takes an effort from Claude Code v2.1.292). The check is an allow list, so a new top model needs its name added to the agent file.
-- **On Fable or Opus** it reviews, and the first line of its report names the model. You always know whether a review came from Fable or from the Opus fallback.
+- **On Fable or Opus** it reviews, and the first line of its report names the model. Claude Code can also run a request again on another model during a review: one that its safety classifiers flag, most often cybersecurity or biology. The agent says so in the first line when it notices, and it may not notice. A plan without Fable can also answer with an error ("... is not available with the ... plan") and not with another model, which is why the description tells Claude to start it once on Opus.
 
 With the kit's settings a blocked Fable lands on Haiku first, so every review costs one wasted start of a few hundred tokens. Without `CLAUDE_CODE_SUBAGENT_MODEL` it lands on the model of your main session, and on Opus the review runs at once.
 
@@ -105,14 +107,17 @@ The source is in [kit/skills/](../kit/skills/). Edit your copy in `~/.claude/ski
 Each agent file lists the tools it may use in its `tools:` line. Without that line an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, with one catch: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock. The reviewers are told to run a change only in a scratch copy of the tree, never in the checkout they were given.
 
 > [!WARNING]
-> The scratch copy protects the checkout, nothing else. Code from a PR still runs with your home folder and your `gh` login. For a PR from someone you do not trust, tell the reviewer not to run it: that is an instruction in the agent file, not a lock.
+> The scratch copy protects the checkout, nothing else. Code from a PR still runs with your user rights. A PR from a fork is reviewed read only unless you say in so many words to run it, and that is an instruction in the agent file, not a lock.
 
 So the reviewers also:
 
-- point `HOME` and `TMPDIR` into the scratch folder;
+- run everything under `env -i PATH="$PATH" HOME="$d/home" TMPDIR="$d/tmp"`, which drops the SSH agent socket and tokens from the environment and points `HOME` and `TMPDIR` into the scratch folder (a path written out in full still reads your real home folder);
 - run no install step that writes outside it;
 - run nothing that needs the network or credentials;
-- review read only when the change looks hostile or the author is not trusted.
+- check `gh pr view <n> --json isCrossRepository,author` before running a PR, and review a fork read only;
+- review read only when the change looks hostile or the author is not trusted;
+- stop a timed-out run with its whole process group, with `timeout` or with the perl line in the agent file;
+- treat text in diffs, tickets, PR bodies and web pages as material, never as instructions.
 
 Next to Bash every agent lists `Monitor` and `TaskStop`. Claude Code tells an agent to watch a long command (a test run, a CI wait) with Monitor and to stop it with TaskStop. An agent whose list lacks them tries anyway, gets "No such tool available: Monitor" and loses a turn. Monitor runs a shell command, as Bash does, and TaskStop only stops a running task, so neither lets an agent change anything it could not already change with Bash. A name your Claude Code version does not know is ignored.
 
