@@ -17,13 +17,9 @@ An optional part of the kit: a place for decisions that bind, a template for the
 
 ## The ADR lifecycle
 
-```mermaid
-stateDiagram-v2
-    [*] --> Proposed: Claude or a person writes it
-    Proposed --> Accepted: a human accepts
-    Proposed --> Rejected: a human rejects
-    Accepted --> Superseded: a newer ADR replaces it
-```
+<p align="center">
+  <img src="assets/adr-lifecycle.svg" width="940" alt="The life of a decision record. Claude or a person writes it with the status Proposed. A human accepts it, which makes it Accepted, or rejects it, which makes it Rejected. An accepted ADR becomes Superseded when a newer ADR replaces it.">
+</p>
 
 **When to write one.** The decision is hard to reverse, it rejects a real alternative, or it changes a boundary, a safety rule or a dependency. A setting you can change next week is not an ADR.
 

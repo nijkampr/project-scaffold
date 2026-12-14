@@ -6,18 +6,9 @@ Back to the [README](../README.md).
 
 ## The flow
 
-```mermaid
-flowchart TD
-  A[You describe the task] --> B[Coordinator plans and decides]
-  B --> C{Is there a lot to read?}
-  C -->|yes| D[scout or analyst reads and returns conclusions]
-  C -->|no| E[Coordinator looks it up itself]
-  D --> F[Coordinator builds with tests first]
-  E --> F
-  F --> G[One review at the end, one to three personas]
-  G --> H[Fix, push, open the PR]
-  H --> I[Progress log updated]
-```
+<p align="center">
+  <img src="assets/daily-flow.svg" width="940" alt="A normal working day with the kit. You describe the task and the coordinator plans and decides. If there is a lot to read, scout or analyst reads it and returns conclusions. If not, the coordinator looks it up itself. Then the coordinator builds with tests first, you get one review at the end by one to three personas, the change is fixed, pushed and opened as a PR, and the progress log is updated.">
+</p>
 
 ## The coordinator
 
