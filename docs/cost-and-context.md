@@ -1,6 +1,8 @@
 # Keeping cost and context under control
 
-Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, or of your limit if you are on Pro or Max. Back to the [README](../README.md).
+Claude re-reads the whole conversation on every message. On long sessions that re-reading is most of the bill, or of your limit if you are on Pro or Max.
+
+Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
 ## Rules of thumb
 
@@ -21,13 +23,13 @@ The kit sets two variables in the [settings](reference.md#settings-line-by-line)
 
 Together they mean: summarise when the conversation reaches 30% of a 1M window, about 300k tokens. **This is on purpose.** Models with a 1M window default to compacting at about 400k. The kit compacts earlier, because every message past 300k re-sends all of it, and a summary plus the progress log is cheaper than carrying the full history. On models with a smaller window, the summary simply happens earlier. If you prefer the default, remove the two lines.
 
-The session warning (150k to 300k tokens) tells you before this happens. The advice is to finish the current step, run `/handoff`, and run `/pickup` in a fresh session: it starts small and the progress log carries the state. Running `/compact` yourself at a natural break is the second option, and keeps you in the same session.
+The session warning (150k to 300k tokens) tells you before this happens, though its last step sits at the same 300k as the summary, and we have not measured which comes first in a live session (see [the session warning](reference.md#session-bloat-warnsh)). The advice is to finish the current step, run `/handoff`, and run `/pickup` in a fresh session: it starts small and the progress log carries the state. Running `/compact` yourself at a natural break is the second option, and keeps you in the same session.
 
 ## Cache lifetime
 
 The cache is the stored copy of your conversation that makes re-reading cheap. It expires after a period without messages, and how long depends on how you pay, not on a setting you happen to have:
 
-| You pay with | Main conversation | Subagents |
+| You pay with | Main conversation | Helper agents |
 |---|---|---|
 | A subscription, within plan usage | 1 hour | 5 minutes |
 | An API key or a cloud provider | 5 minutes | 5 minutes |
@@ -36,7 +38,7 @@ You can change it. Set `promptCacheTtl` in `settings.json`, or the environment v
 
 **Coming back after the cache expired?** The next message pays full price for everything. If the work is not finished, finish the current step, run `/handoff`, start a fresh session and run `/pickup` there: the fresh session starts small and the progress log carries the state. If you want to stay in this session, type `/compact` first: it costs the same once, and every later message is much smaller.
 
-The session warning shows this when you return after 60 minutes, which fits a subscription. On an API key, lower `CC_IDLE_WARN_MIN` to 5, see [reference.md](reference.md#session-bloat-warnsh).
+The session warning shows this when you return after 60 minutes, which fits a subscription. On an API key, lower `CC_IDLE_WARN_MIN` to 5, see the [session warning](reference.md#session-bloat-warnsh).
 
 On a subscription, a helper agent's own cache lives 5 minutes, so a helper that runs long and then pauses pays full price for its context again. This is one more reason to give helpers a self-contained task and let them finish.
 
@@ -46,14 +48,12 @@ Claude Code has an experimental advisor: a stronger model the session can consul
 
 A fresh `expert-reviewer` gets a short brief and reads only the files it needs. You get the same stronger model on the question that matters, for a fraction of the input. So for a second opinion late in a session, ask for the agent:
 
-```text
-Start an expert-reviewer on the retry logic in src/payments/. Tell me the estimated cost first.
-```
+> Start an expert-reviewer on the retry logic in src/payments/. Tell me the estimated cost first.
 
 The advisor fits a short session, where the transcript is still small. The `CLAUDE.md` template tells Claude to use the agent instead. To switch the advisor off everywhere, leave `advisorModel` out of your `settings.json`.
 
 ## Seeing what you spend
 
-The [status line](reference.md#the-status-line) shows usage in the form that fits how you pay: limits on Pro and Max, dollars for this session on an API key. A spend limit only appears behind a Claude apps gateway. Read exact spend with `/cost` or on your usage page. For a long run, write a budget with a cap and two thresholds in the handoff file, see [run kit](run-kit.md#budget).
+The [status line](reference.md#the-status-line) shows usage in the form that fits how you pay: limits on Pro and Max, dollars for this session on an API key. A spend limit only appears behind a [Claude apps gateway](glossary.md#claude-apps-gateway). Read exact spend with `/cost` or on your usage page. For a long run, write a budget with a cap and two thresholds in the handoff file, see [run kit](run-kit.md#budget).
 
 Dollar amounts in the status line are estimates at list price, not your bill.
