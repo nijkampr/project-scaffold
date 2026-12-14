@@ -1,6 +1,8 @@
 # Reference
 
-What gets installed and how each piece behaves. Back to the [README](../README.md).
+What gets installed, how each piece behaves and how to turn it off.
+
+Back to the [README](../README.md). Next: [cost and context](cost-and-context.md).
 
 ## What gets installed
 
@@ -16,9 +18,23 @@ What gets installed and how each piece behaves. Back to the [README](../README.m
 
 Per project, `new-project.sh` adds the files described in [install](install.md#add-the-kit-to-a-repository).
 
+## Turn one piece off
+
+Every part can go without the others. Set a variable in the `env` block of `settings.json` or in the shell that starts Claude Code, then start a new session.
+
+| To stop | Do this |
+|---|---|
+| The delegation reminder | `CC_DELEGATE_OFF=1` |
+| The context warning, for you and for Claude | `SCAFFOLD_CONTEXT_WARN=off`. `user` keeps it for you only, `model` for Claude only |
+| The usage part of the status line | `CC_STATUS_USAGE=off` |
+| The whole status line | Delete the `statusLine` block from `settings.json` |
+| A hook | Delete its entry under `hooks` in `settings.json` |
+| Summarising at 30% | Delete the two `env` lines `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, see [cost and context](cost-and-context.md#when-long-sessions-get-summarised) |
+| An agent or a skill | Delete its file or folder in `~/.claude/agents/` or `~/.claude/skills/`. `install.sh --check` then lists it as missing and `--update` would add it again |
+
 ## The six agents
 
-Claude picks an agent by its description, or you name it ("use scout to ..."). Opus, Sonnet and Haiku are Claude's model sizes: Opus is the most capable and the most expensive, Haiku the cheapest. The source is in [kit/agents/](../kit/agents/).
+Claude picks an agent by its description, or you name it ("use scout to ..."). Haiku, Sonnet and Opus are Claude's model sizes: Haiku is the cheapest and Opus the strongest most accounts have. Fable is stronger again and not on every account, see [below](#when-the-strongest-model-is-not-on-your-account). The [glossary](glossary.md#haiku) has one line for each. The source is in [kit/agents/](../kit/agents/).
 
 | Agent | Model, effort | Can write files | What it does |
 |---|---|---|---|
@@ -52,7 +68,7 @@ With the kit's settings a blocked Fable lands on Haiku first, so every review co
 
 **No Fable for good?** Set `model: opus` and `effort: xhigh` in `~/.claude/agents/expert-reviewer.md`. The comments at the top of that file explain the same thing, and they cost nothing: Claude Code does not send the front matter to the model.
 
-The `fallbackModel` setting is a different thing. It covers a model that is overloaded or down, for the whole session, and from v2.1.247 for subagents too. The kit does not set it.
+The `fallbackModel` setting is a different thing. It covers a model that is overloaded or down, for the whole session, and from v2.1.247 for helper agents too. The kit does not set it.
 
 ## The two skills
 
@@ -67,7 +83,17 @@ The source is in [kit/skills/](../kit/skills/). Edit your copy in `~/.claude/ski
 
 ## Tool limits, and why
 
-Each agent file lists the tools it may use in its `tools:` line. Without that line an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, with one catch: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock. The reviewers are told to run a change only in a scratch copy of the tree, never in the checkout they were given. **The scratch copy protects the checkout, nothing else:** code from a PR still runs with your home folder and your `gh` login. So they also point `HOME` and `TMPDIR` into the scratch folder, run no install step that writes outside it, run nothing that needs the network or credentials, and review read only when the change looks hostile or the author is not trusted. That last call is an instruction in the agent file, not a lock: for a PR from someone you do not trust, tell the reviewer not to run it.
+Each agent file lists the tools it may use in its `tools:` line. Without that line an agent inherits everything your main session has, including connected mail, chat or home devices. The list is a real limit, with one catch: every agent here has Bash, so "read-only" for a shell command is an instruction, not a lock. The reviewers are told to run a change only in a scratch copy of the tree, never in the checkout they were given.
+
+> [!WARNING]
+> The scratch copy protects the checkout, nothing else. Code from a PR still runs with your home folder and your `gh` login. For a PR from someone you do not trust, tell the reviewer not to run it: that is an instruction in the agent file, not a lock.
+
+So the reviewers also:
+
+- point `HOME` and `TMPDIR` into the scratch folder;
+- run no install step that writes outside it;
+- run nothing that needs the network or credentials;
+- review read only when the change looks hostile or the author is not trusted.
 
 Next to Bash every agent lists `Monitor` and `TaskStop`. Claude Code tells an agent to watch a long command (a test run, a CI wait) with Monitor and to stop it with TaskStop. An agent whose list lacks them tries anyway, gets "No such tool available: Monitor" and loses a turn. Monitor runs a shell command, as Bash does, and TaskStop only stops a running task, so neither lets an agent change anything it could not already change with Bash. A name your Claude Code version does not know is ignored.
 
@@ -84,7 +110,7 @@ disallowedTools: mcp__<server>__<tool that writes>
 
 `mcp__<server>__*` gives the whole server. For `scout`, `analyst` and the reviewers, list the tools that write under `disallowedTools`, or name only the reading tools under `tools`.
 
-The kit's agents list `ToolSearch`, and the settings turn tool search on. We have not tested the agents without it, so keep it in the list.
+All agents but `finding-verifier` list `ToolSearch`, and the settings turn tool search on. We have not tested those agents without it, so keep it in the list.
 
 If you also use `mcp__...` tools for heavy reading, list them in `CC_HEAVY_MCP` so they count towards the reminder (see below).
 
@@ -98,7 +124,7 @@ Hooks are small scripts Claude Code runs at set moments. Both live in [kit/hooks
 
 Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and warns in two cases. The advice is the same in both: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The progress log carries the state across.
 
-- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, each firmer in its wording: 150k, 200k, 250k and 300k tokens. For example: `Context ~200k tokens and climbing. Finish this step, run /handoff, then /pickup in a fresh session.`
+- **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, from 150k to 300k tokens. The advice is the same each time, the wording gets firmer, as the table below shows.
 - **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired: `Idle 2h: cache expired, ~200k tokens re-sent. Run /handoff, then /pickup in a fresh session.` With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
 
 The line for you is one line, under 110 characters, so it reads well on a phone.
@@ -120,14 +146,16 @@ After a `/compact` the transcript has a line for the compaction (it carries `com
 
 | Variable | Default | Does |
 |---|---|---|
-| `CC_BLOAT_WARN_AT` | 150000 | First, gentle warning |
-| `CC_BLOAT_TIER2_AT` | 200000 | Firmer |
-| `CC_BLOAT_TIER3_AT` | 250000 | Loud |
-| `CC_BLOAT_NAG_AT` | 300000 | Very large |
+| `CC_BLOAT_WARN_AT` | 150000 | Step 1, `Context ~152k tokens, re-sent every turn.` |
+| `CC_BLOAT_TIER2_AT` | 200000 | Step 2, `Context ~205k tokens and climbing.` |
+| `CC_BLOAT_TIER3_AT` | 250000 | Step 3, `Context ~262k tokens, getting large.` |
+| `CC_BLOAT_NAG_AT` | 300000 | Step 4, `Context ~318k tokens, very large.` |
 | `CC_IDLE_WARN_MIN` | 60 | Minutes of pause before the idle warning |
 | `CC_PRICE_PER_MTOK` | unset | Your cache-write price in dollars per million tokens. Adds a dollar figure to the idle warning. |
 
 A value that is not a plain number falls back to the default. The 60-minute default matches the one-hour cache of a subscription. On an API key or a cloud provider the main conversation is cached for 5 minutes, see [cost and context](cost-and-context.md#cache-lifetime), so set `CC_IDLE_WARN_MIN=5` there.
+
+**Where the last step sits.** The kit's settings also summarise the conversation at about 300k tokens, the size of the last step, see [cost and context](cost-and-context.md#when-long-sessions-get-summarised). We have not measured which of the two comes first in a live session. If you want the last step to show before the summary, lower `CC_BLOAT_NAG_AT`.
 
 **What the hook depends on.** It reads `.message.usage` and `.timestamp` from the last line of the transcript file that mentions "usage". Anthropic does not document that file layout. If a Claude Code update changes it, the hook fails silent: it prints nothing and exits 0, so the warnings stop without an error. If the warnings never show, check this first.
 
@@ -139,16 +167,18 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 - MCP tools whose name, after the `mcp__<server>__` prefix, contains `search` or `query` in any case (`searchJiraIssues`, `slack_search_public`, `run_query`), and `get_file_contents`. A server whose own name contains `search` does not count by that. Other tools, such as `getJiraIssue`, count only when you list them in `CC_HEAVY_MCP`
 - Bash commands that start with or pipe through `cat`, and commands with `kubectl logs`, `curl`, `gh api`, `jq`, `grep -r`, `rg` or `find` anywhere in them
 
-`tail`, `head`, `sed -n` and `grep` on one named file (without `-r`) do not count. They are bounded reads, such as following a test log or reading a status, and the reminder was firing after those.
+`tail`, `head`, `sed -n` and `grep` on one named file (without `-r`) do not count. They are bounded reads, such as following a test log or reading a status.
 
-At the sixth, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. It fires **once per streak**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
+At the sixth heavy call since your last prompt or the last agent spawn, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. Other tool calls in between do not reset the count. It fires **once per [streak](glossary.md#streak)**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
+
+**Who sees it.** This reminder is for Claude. The hook prints only `hookSpecificOutput.additionalContext`, text for the model, and no `systemMessage` for you. Whether Claude Code also shows added context on your screen we have not checked, so do not wait for it to appear, and do not lower `CC_DELEGATE_AT` to see it. To see what the hook prints, run it by hand: [troubleshooting](troubleshooting.md#try-the-two-hooks-by-hand).
 
 It also checks spawns, because a helper on the same expensive model as the main session only moves the spend. It warns when:
 
 - a spawn passes a top-tier model as its model parameter (see `CC_TOP_MODELS`). Not for an agent whose own file names a top-tier model, such as a restart of `expert-reviewer` on Opus: you chose that cost;
 - a spawn has no model and no agent type, or is `general-purpose`, so it runs on the model of the main session. With `CLAUDE_CODE_SUBAGENT_MODEL` set, that model is used instead, and the hook only warns when the variable itself names a top-tier model;
 - a spawn names an agent whose file says `inherit`, or has no `model:` line while `CLAUDE_CODE_SUBAGENT_MODEL` is not set. The kit's own agents all name a model, so they never trigger it;
-- a spawn is a fork: a subagent that inherits the whole context on the parent's model.
+- a spawn is a fork: a helper agent that inherits the whole context on the parent's model.
 
 The check follows the order in which Claude Code picks a helper's model: the model parameter of the spawn, the `model:` line of the agent file, `CLAUDE_CODE_SUBAGENT_MODEL`, the main session. It looks for the agent file in the project's `.claude/agents/` first, then in `~/.claude/agents/`. It stays quiet for an agent whose file it cannot find and for plugin agents (a colon in the name), because it cannot tell which model they use.
 
@@ -157,21 +187,27 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 | `CC_DELEGATE_AT` | 6 | Heavy calls before the reminder |
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
 | `CC_HEAVY_MCP` | empty | Extra MCP tools that count as heavy, added to the built-in ones (it never replaces them). Glob patterns separated by spaces or commas, for example `getConfluencePage get*`. |
-| `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. |
+| `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. The status line uses the same variable. `mythos` is a further top-tier model name in the default list: a model of that name is treated like Opus and Fable, and the entry does nothing if you have no such model. |
 
-`CC_HEAVY_MCP` patterns are matched ignoring case against the tool part only, the text after `mcp__<server>__`. Write `getConfluencePage`, not `mcp__wiki__getConfluencePage`, and a pattern never matches a server name. `*`, `?` and `[...]` work as in a shell glob, and `get*` counts every tool that starts with `get`, so use it when you accept that volume. Spaces, tabs and commas separate patterns, so an empty value, stray separators or a pattern that matches nothing change nothing, and the built-in rules stay on. Tabs and newlines separate patterns too. The tool part starts after the first `__` that follows `mcp__`, so a server name that itself contains `__` shifts it. The built-in `search` rule matches anywhere in the tool part, so names such as `research_notes` count too. Set `CC_HEAVY_MCP` like the other `CC_` variables, in the `env` block of `settings.json` or in the shell that starts Claude Code. The value is only used as a pattern: it is never run as a command and never matched against file names.
+`CC_HEAVY_MCP` patterns work like this:
+
+- They are matched ignoring case against the tool part only, the text after `mcp__<server>__`. Write `getConfluencePage`, not `mcp__wiki__getConfluencePage`. A pattern never matches a server name.
+- `*`, `?` and `[...]` work as in a shell glob. `get*` counts every tool that starts with `get`, so use it when you accept that volume.
+- Spaces, tabs, commas and newlines separate patterns. An empty value, stray separators or a pattern that matches nothing change nothing, and the built-in rules stay on.
+- The tool part starts after the first `__` that follows `mcp__`, so a server name that itself contains `__` shifts it. The built-in `search` rule matches anywhere in the tool part, so names such as `research_notes` count too.
+- Set it like the other `CC_` variables, in the `env` block of `settings.json` or in the shell that starts Claude Code. The value is only used as a pattern: it is never run as a command and never matched against file names.
 
 A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice. Code Mode is a Claude Code mode in which the main session calls its tools from scripts. The hook still sees each call there under its own name and counts it.
 
 ## The status line
 
-[kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) prints two lines under the prompt and reads the JSON that Claude Code passes it.
+[kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) prints the [status line](glossary.md#status-line): two lines under the prompt, from the JSON that Claude Code passes it.
 
 Example, as the script prints it (colours left out):
 
 ```text
-Opus 5.5 medium · sonostune · +288 -21 lines · session 13m
-ctx ▰▱▱▱▱▱▱▱ 12%/1000k · 5h ▰▰▰▱▱▱▱▱ 38% resets in 3h21m · week 54% resets in 1d20h · cache 92% hit, 58m left
+Opus 5.5 medium · my-app · feat/search* · PR #12 approved · +212 -38 lines · session 47m
+ctx ▰▱▱▱▱▱▱▱ 8%/1000k · 5h ▰▰▱▱▱▱▱▱ 31% resets in 2h13m · week 12% resets in 2d23h · cache 94% hit, 51m left
 ```
 
 **Line 1** says who is working, where and what changed. Fields that Claude Code does not send are left out.
@@ -180,8 +216,8 @@ ctx ▰▱▱▱▱▱▱▱ 12%/1000k · 5h ▰▰▰▱▱▱▱▱ 38% resets
 |---|---|---|
 | Model, effort | `Opus 5.5 medium` | The model and its effort level. `fast` follows when fast mode is on. |
 | Agent | `reviewer` | The agent name, only when the session runs as a named agent. |
-| Folder | `sonostune` | The last part of the session's folder. |
-| Branch | `pr238*` | The git branch of that folder. `*` means uncommitted changes, `↑2` two commits to push, `↓1` one to pull. A detached head shows the short commit. |
+| Folder | `my-app` | The last part of the session's folder. |
+| Branch | `feat/search*` | The git branch of that folder. `*` means uncommitted changes, `↑2` two commits to push, `↓1` one to pull. A detached head shows the short commit. |
 | PR | `PR #12 approved` | The pull request of the branch and its review state, when Claude Code reports one. |
 | Changed lines | `+288 -21 lines` | Lines added (green) and removed (red) in this session. |
 | Session time | `session 13m` | How long the session has run. |
@@ -205,10 +241,10 @@ Times show as `7m`, `1h12m` or `3d4h`.
 | You use | You see |
 |---|---|
 | Pro or Max | How much of the 5-hour and weekly limit is used, and when they reset |
-| A Claude apps gateway with a spend limit | How much of that limit is used, as a percentage and, if reported, in dollars |
-| API key, or Enterprise with pay per use | Dollars for this session. With ccusage also today, per hour, the share on top models and, if you set a budget, the month |
+| A [Claude apps gateway](glossary.md#claude-apps-gateway) with a spend limit | How much of that limit is used, as a percentage and, if reported, in dollars |
+| API key, or Enterprise with pay per use | Dollars for this session. With ccusage also today, the share against the week's average (`today $41 +40% vs week`), the cost per hour, the share on top models and, if you set a budget, the month |
 
-Dollar amounts are estimates at list price, not your bill. On Pro and Max you do not pay them, so they stay hidden. Before the first answer of a session there is nothing to show yet, so usage appears after Claude's first reply. Fields that Claude Code does not send are left out.
+Dollar amounts are estimates at list price, not your bill. On Pro and Max you do not pay them, so they stay hidden. The usage part has nothing to show before the first answer of a session, so it appears after Claude's first reply, while the rest of the line is there from the start. Fields that Claude Code does not send are left out.
 
 **Minimum Claude Code versions.** The spend limit only exists behind a Claude apps gateway: the percentage needs v2.1.251, the dollar amounts v2.1.284. The prompt cache fields need v2.1.251. On older versions those parts are simply missing.
 
@@ -222,8 +258,6 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 
 [kit/lib/statusline-cost.sh](../kit/lib/statusline-cost.sh) reads ccusage and caches its answer for 30 seconds. A stale cache is shown at once and refreshed in the background, which never holds up the status line, under dash (`sh` on Debian and Ubuntu) too. A refresh that fails is remembered for 60 seconds in `~/.claude/.cache/.refresh-failed`: until then no new refresh is started, so a broken ccusage is not run on every render. Without ccusage or jq it prints nothing and the cost fields are left out. It was written against the ccusage 20.0.x JSON shape. Before you upgrade ccusage, check `ccusage daily --json | jq '.daily[-1]'`.
 
-**The figures.** `docs/assets/session.svg` and `docs/assets/statusline.svg` in the README are generated from the real output of the status line script by `docs/assets/make-figures.py`. The same script draws the four diagrams: `docs/assets/daily-flow.svg`, `docs/assets/run-kit-review.svg`, `docs/assets/adr-lifecycle.svg` and `kit/personas/process.svg` (it travels with the personas, because `new-project.sh --personas` copies that folder). The diagrams are laid out by hand in the script, so to change one you edit the script. Run `python3 docs/assets/make-figures.py` and commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--check` and fails when a figure is out of date. It also fails on a Mermaid block or an image that points at a missing file.
-
 ## Settings, line by line
 
 [kit/settings.example.json](../kit/settings.example.json):
@@ -232,7 +266,7 @@ Dollar amounts are estimates at list price, not your bill. On Pro and Max you do
 |---|---|
 | `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` = `1000000` | Tells Claude Code to treat the window as 1M tokens when it decides when to summarise. |
 | `env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` = `30` | Summarise at 30% of that window, about 300k tokens. Models with a 1M window default to about 400k. The kit sets 30% on purpose, see [cost and context](cost-and-context.md#when-long-sessions-get-summarised). |
-| `env.CLAUDE_CODE_SUBAGENT_MODEL` = `haiku` | The model for subagent spawns that do not name one. All kit agents name one. Optional: without it those spawns run on the model of the main session. |
+| `env.CLAUDE_CODE_SUBAGENT_MODEL` = `haiku` | The model for helper spawns that do not name one. All kit agents name one. Optional: without it those spawns run on the model of the main session. |
 | `env.ENABLE_TOOL_SEARCH` = `true` | Turns on tool search, so tool definitions from MCP servers load on demand instead of all up front. |
 | `hooks.UserPromptSubmit` | Runs `session-bloat-warn.sh` when you submit a prompt. Timeout 10 seconds. |
 | `hooks.PreToolUse`, matcher `*` | Runs `delegation-nudge.sh` before every tool call. Timeout 5 seconds. `*` is the documented form of "match everything". |
@@ -247,18 +281,25 @@ Everything in the file is a default to change. Open `~/.claude/settings.json` an
 
 ## CI_CHECK and CI_APPROVAL_LABEL
 
-Both are settings for `gate.sh` in the run kit, read from the environment or from `.claude/gate.conf`. Details in [the run kit](run-kit.md#the-ci-scripts). The arguments of `gate.sh`, including `--ci-only`, are described there too.
+Both are settings for `gate.sh` in the run kit, read from the environment or from `.claude/gate.conf`. How to use them, the verdicts and a worked pull request are in [the run kit](run-kit.md#the-ci-scripts).
 
 | Variable | Does |
 |---|---|
 | `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts. Set but empty is an error (exit 2). |
 | `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
-**`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`. One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`. The file is parsed as text and never run. A variable that is set in the environment wins over the file, but one that is set and empty (`CI_CHECK` or `CI_APPROVAL_LABEL`) fails with exit 2 and a message. An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message. `new-project.sh --run` copies the file with both lines commented out.
+**`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. The rules for the file:
 
-**Run the gate from a detached worktree of the default branch, not from the PR's branch.** `gate.sh` and `gate.conf` are read from the checkout the script runs in, so a PR that changes either would be judged by its own version, and the main checkout may sit on a branch without the kit files. Keep a small detached worktree of the default branch for the gate and run `.claude/ci-green.sh` and `.claude/gate.sh` from there. Waiting with `ci-green.sh` from the PR's worktree is fine for convenience, but the gate call that decides the merge runs from the default branch's copy. The commands are in [run-kit](run-kit.md#the-gate-worktree).
+- It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`.
+- One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`.
+- It is parsed as text and never run.
+- A variable that is set in the environment wins over the file, but one that is set and empty fails with exit 2 and a message.
+- An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message.
+- `new-project.sh --run` copies the file with both lines commented out.
 
-**Verdicts and exit codes.** `CHECK_NOT_FOUND` (`gate.sh` exit 3) means `CI_CHECK` is set, the head has checks and none has that name, as after a typo. `checks_found` lists the names that exist. `ci-green.sh` keeps waiting while any other check on the head is still pending (a summary check registers after the jobs it needs), then waits `CI_GREEN_GRACE` seconds more (default 300, the check can register late) and exits 2. No checks at all stays `NO_CHECKS` and keeps waiting. With an expected sha that the PR never shows, `ci-green.sh` stops after the same grace with exit 1 (`HEAD_MOVED`); a sha that is not 7 to 40 hex characters is refused at once with exit 2.
+**Waiting.** `ci-green.sh` keeps waiting while any other check on the head is still pending, because a [summary check](glossary.md#summary-check) registers after the jobs it needs. Then it waits `CI_GREEN_GRACE` seconds more (default 300, the check can register late) and exits 2 with `CHECK_NOT_FOUND`. No checks at all stays `NO_CHECKS` and keeps waiting.
+
+**Where to run the gate.** From a detached worktree of the default branch, not from the PR's branch: `gate.sh` and `gate.conf` are read from the checkout the script runs in, and a PR that changes either would be judged by its own version. The commands are in [the gate worktree](run-kit.md#the-gate-worktree).
 
 ## check-adrs.sh
 
@@ -266,49 +307,29 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 ## Which kit version a file came from
 
-`VERSION` at the kit root holds the version. `new-project.sh` writes one line to `.claude/scaffold-version` in the repo: the version, plus the short git SHA when the kit folder is a git checkout (for example `0.1.0 ce38662`). The first line is never replaced, so it names the kit the first files came from. The note is not a kit file: `new-project.sh` does not compare it with the kit copy or count it as same or differs. On a re-run with another kit version it prints one line with the version the repo was set up with and the version running now. When that run added files, it also adds a second line, `updated with <version> on <date>`, and a later update replaces that second line. `install.sh` writes the same line to `~/.claude/scaffold-version` on a first install if it is missing, `--update` rewrites it, `--check` prints it next to the kit's version and `--uninstall` removes it. Without git, or without a `VERSION` file, nothing fails: the SHA is left out, and the version reads `unknown`. The scripts carry no version lines themselves, so a release does not make every file differ.
+`VERSION` at the kit root holds the version. The scripts write one line to a note and read it back:
 
-## CI of this repo
+- **In a repo:** `new-project.sh` writes `.claude/scaffold-version`: the version, plus the short git SHA when the kit folder is a git checkout (for example `0.1.0 ce38662`). The first line is never replaced, so it names the kit the first files came from.
+- **On a re-run** with another kit version it prints one line with the version the repo was set up with and the version running now. When that run added files, it also adds a second line, `updated with <version> on <date>`, and a later update replaces that second line.
+- **Not a kit file:** `new-project.sh` does not compare the note with the kit copy or count it as same or differs.
+- **On your machine:** `install.sh` writes the same line to `~/.claude/scaffold-version` on a first install if it is missing. `--update` rewrites it, `--check` prints it next to the kit's version and `--uninstall` removes it.
+- **Without git or without a `VERSION` file** nothing fails: the SHA is left out, and the version reads `unknown`.
 
-`.github/workflows/test.yml` runs the tests on ubuntu-22.04 (jq 1.6), ubuntu-latest (jq 1.7) and macOS (bash 3.2).
+The scripts carry no version lines themselves, so a release does not make every file differ. What changed between versions is in the [changelog](../CHANGELOG.md).
 
-| Event | Jobs |
-|---|---|
-| Push to main | All three |
-| Pull request that changes a `.sh` file, `kit/`, `template-run/`, `tests/` or `.github/` | All three |
-| Pull request with no matching path (docs, `template/`, README, `VERSION`) | The two Ubuntu jobs |
+## How install.sh treats files that are not plain
 
-A renamed file counts under its old and its new path, so moving a file out of `kit/` runs macOS. A control character (a newline, a tab) in any changed file name also runs macOS.
+These are the edge cases of `--check` and `--update`, for homes with symlinks or odd permissions.
 
-On a private repo macOS minutes are billed at ten times the Linux rate, which is why macOS is left out when nothing it tests has changed. The rule lives in `.github/ci-logic.sh`.
+- **A symlink** that points at a file identical to the kit copy counts as the same. A symlink that points at a differing file, or anything else that is not a regular file (a folder, say), is listed as `not a regular file`. `--update` skips it, so the hint to run `--update` ignores it: fix it by hand.
+- **A file inside a folder that is a symlink** (say `~/.claude/agents` linked elsewhere) is skipped and listed as `skip (folder is a symlink)`, so nothing is written through the link. It counts as neither differing nor missing. `~/.claude` itself may be a symlink.
+- **`~/.claude/backups`** as a symlink or not a folder: `--update` stops before it changes anything.
+- **A move or copy that fails halfway** (a read-only folder, say): the script names the file, tells you where your copy is (a copy that was already moved is put back), removes an empty backup folder and exits 1.
+- **A `$HOME` that contains a newline** is refused in every mode, with nothing changed.
 
-**`ci-ok` is the one check to require.** It needs the `changes` and `test` jobs, fails when either failed, was cancelled or was skipped, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`. `ci-ok` runs from the PR's own checkout, so a PR can change its own check: branch protection or CODEOWNERS on `.github/` is the real guard against that.
+## Files on your machine
 
-## File tree
-
-The kit:
-
-```text
-install.sh             once per machine (--update, --check, --uninstall)
-VERSION                the kit version, one line
-new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs] [--personas] <repo>
-docs/                  these pages
-template/              CLAUDE.md, .claude/PROGRESS.md (state table, decisions, blocked, notes)
-template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh, gate.conf
-template-docs/         docs/adr/ (README.md index, 000-template.md), docs/brief-template.md, .claude/check-adrs.sh
-kit/agents/            the six helper agents
-kit/skills/            the two skills (handoff, pickup)
-kit/hooks/             the two warnings
-kit/lib/               status line
-kit/personas/          reviewers (engineering, product) and planners (planning)
-kit/settings.example.json
-.github/               the CI workflow and ci-logic.sh (which jobs run, what ci-ok accepts)
-tests/run-tests.sh     checks the CI scripts and the status line against fake input
-tests/check-docs.sh    checks these docs: links, counts, banned words
-tests/run-linux.sh    runs both in Ubuntu containers (jq 1.6 and 1.7), for checking Linux from a Mac
-```
-
-On your machine after install:
+After `install.sh`, and after one `--update` that replaced a file:
 
 ```text
 ~/.claude/agents/              six agents
@@ -317,5 +338,9 @@ On your machine after install:
 ~/.claude/lib/                 statusline-cost.sh
 ~/.claude/statusline-command.sh
 ~/.claude/settings.json        or settings.scaffold.json next to yours
-~/.claude/scaffold-version     kit version, see below
+~/.claude/scaffold-version     kit version, see "Which kit version a file came from"
+~/.claude/backups/             your old copies from --update, one folder per run
+~/.claude/.cache/              the status line's cost cache
 ```
+
+What lands in a repository is in [install](install.md#add-the-kit-to-a-repository). The layout of the kit itself is in [CONTRIBUTING](../CONTRIBUTING.md#where-things-are).
