@@ -2165,6 +2165,8 @@ dx_mk; dx_sed 's/^## \[Unreleased\]/## Later/' CHANGELOG.md; dx_run
 upx "check-docs: the first changelog section is [Unreleased] or the VERSION" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "CHANGELOG.md:1: the first section must be [Unreleased] or"'
 dx_mk; printf '\nRun bash tests/run-tests.sh to check it.\n' >> "$dx/docs/daily-use.md"; dx_sed 's#bash tests/check-docs.sh#bash tests/other.sh#' CONTRIBUTING.md; dx_run
 upx "check-docs: a docs page carries no maintainer commands, and CONTRIBUTING.md names the test, docs and figure commands" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:" "maintainer material: move it to CONTRIBUTING.md" "CONTRIBUTING.md:1: does not say how to run: bash tests/check-docs.sh"'
+dx_mk; printf '\nbash tests/run-tests.sh\nbash tests/check-docs.sh\nbash tests/run-linux.sh\nbash tests/lint-chains.sh\npython3 make-figures.py\nsee ci-logic\n' >> "$dx/docs/daily-use.md"; dx_run
+upx "check-docs: each maintainer name (run-tests, check-docs, run-linux, lint-chains, make-figures, ci-logic) is caught on a docs page" '[ "$(cat "$dx/rc")" = 1 ] && [ "$(grep -c "^docs/daily-use.md:.*maintainer material" "$dx/out")" = 6 ]'
 rm -rf "$dx"
 
 # --- the commands in docs/troubleshooting.md, run against the kit's hooks: the output is what the page shows
