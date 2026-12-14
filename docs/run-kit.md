@@ -83,7 +83,7 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 
 Builders and reviewers never poll CI: every poll re-reads their whole context. Only the coordinator waits.
 
-**`gate.sh <pr> [expected-head-sha]`** looks once and prints one line of JSON: `verdict`, `head`, `merge` (merge state, printed not judged) and `not_green` (the checks that are not). Pass the SHA the reviewer saw and it fails when the PR has moved. Give at least 7 characters. The PR has to be a number: anything else (a flag, a typo, a URL) stops with exit 2 and the usage line, before `gh` is called. `ci-green.sh` does the same.
+**`gate.sh <pr> [expected-head-sha]`** looks once and prints one line of JSON: `verdict`, `head`, `merge` (merge state, printed not judged) and `not_green` (the checks that are not). Pass the SHA the reviewer saw and it fails when the PR has moved. Give at least 7 characters. The PR has to be a number: anything else (a typo, a URL, a flag) stops with exit 2 and the usage line, before `gh` is called, except `--help`, which prints the usage and exits 0. `ci-green.sh` does the same.
 
 **`gate.sh --ci-only <pr> [expected-head-sha]`** is the internal form that `ci-green.sh` uses. The gate skips the approval label and answers "is CI green", never "may this merge". The merge call is `gate.sh` without it. When it skips a label that was set, on a green PR, it prints a warning on stderr and puts `"approval":"skipped"` in the JSON line. Nothing in the environment can do this: a stray `GATE_NO_APPROVAL` has no effect.
 

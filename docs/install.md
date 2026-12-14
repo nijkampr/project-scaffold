@@ -137,6 +137,7 @@ What happened: 3 file(s) added to <repo>, 0 skipped because they already exist (
 What next:
   Open Claude in that repo and say:
   Fill in CLAUDE.md from what you see in this repo. Keep it under 1,500 words. Ask me for the boundaries.
+  (Or fill it in by hand: replace every <...>.)
 ```
 
 ## Fill in CLAUDE.md

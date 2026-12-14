@@ -61,7 +61,7 @@ elif [ -n "$missing" ]; then
   exit 1
 fi
 
-claudify=0; added=0; skipped=0; differ=0; pers=0; target=CLAUDE.md; why=""
+unread=0; claudify=0; added=0; skipped=0; differ=0; pers=0; target=CLAUDE.md; why=""
 if ! git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "warning: $dst is not a git repo. Run 'git init' there first (continuing anyway)." >&2
 fi
@@ -97,7 +97,10 @@ for s in $sets; do
   while read -r f; do
     f=${f#./}
     if [ "$f" = "CLAUDE.md" ]; then
-      if [ -f "$dst/CLAUDE.md" ] && cmp -s "$here/$s/$f" "$dst/CLAUDE.md"; then
+      if [ -f "$dst/CLAUDE.md" ] && [ ! -r "$dst/CLAUDE.md" ]; then
+        # Not read, not compared, not replaced: the kit cannot tell what is in it.
+        echo "skip (not readable): CLAUDE.md. Left alone: fix its permissions and run this again."; skipped=$((skipped + 1)); unread=1; continue
+      elif [ -f "$dst/CLAUDE.md" ] && cmp -s "$here/$s/$f" "$dst/CLAUDE.md"; then
         : # still the current template: copy() below reports it as the same as the kit
       elif old_template "$dst/CLAUDE.md"; then
         echo "skip (exists, unchanged template of an older kit): CLAUDE.md"; skipped=$((skipped + 1)); continue
@@ -165,7 +168,9 @@ if [ -z "$sets" ]; then
   echo "  Review personas only: no CLAUDE.md or other kit files were added, only the version note .claude/scaffold-version."
 else
   case " $sets " in *" template "*)
-    if [ "$claudify" = 1 ]; then
+    if [ "$unread" = 1 ]; then
+  echo "  CLAUDE.md is not readable, so the kit left it alone. Fix its permissions, then run this again."
+elif [ "$claudify" = 1 ]; then
   echo "  In a Claude session in that repo:"
   echo "  Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing $target. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Show me the diff before you commit."
   if [ ! -e "$dst/CLAUDE.md" ] && [ ! -L "$dst/CLAUDE.md" ]; then echo "  Claude Code reads CLAUDE.md, not AGENTS.md. This repo has no CLAUDE.md: add one that holds only the line @AGENTS.md."; fi

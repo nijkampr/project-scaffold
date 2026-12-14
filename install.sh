@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Usage: install.sh [--update | --check | --uninstall | --help]
-# Run it once per machine. It installs the subagents, skills, hooks and status line into ~/.claude.
+# Run it once per machine. It installs the agents, skills, hooks and status line into ~/.claude.
+#   install.sh              add what is missing, overwrite nothing
+#   install.sh --check      change nothing, say for each kit file whether it is the same, missing or different
+#   install.sh --update     replace the kit files you changed (the old copy is saved first), add the missing ones
+#   install.sh --uninstall  remove the kit files you have not changed
+# The details of each mode follow.
 # No option: adds what is missing and never overwrites. A file that already exists is listed as skipped, and the closing
 #   text says how many of those differ from the kit. An existing settings.json is never touched: the kit's settings are
 #   saved as ~/.claude/settings.scaffold.json, with a prompt for merging them. A settings.json that is already the kit's
@@ -90,6 +95,13 @@ settings_notice() {
   echo "  - the two hooks and the status line"
   echo "  - empty commit and PR sign-off lines (no attribution trailer)"
   echo "Change what does not fit you in ~/.claude/settings.json afterwards."
+}
+
+# Said when settings.json is the kit's own file but an earlier run left a settings.scaffold.json behind. Never deleted here.
+scaffold_leftover() {
+  if [ -e "$C/settings.scaffold.json" ] || [ -L "$C/settings.scaffold.json" ]; then
+    echo "~/.claude/settings.scaffold.json is left over from an earlier run: your settings.json is the kit's own file now, so you can delete it."
+  fi
 }
 
 # What the kit installs, one "source<TAB>destination" pair per line.
@@ -282,6 +294,7 @@ if [ "$mode" = update ]; then
   if [ -n "$bk" ]; then
     echo "Your old copies are in $(rel "$bk")/, below the same paths they had in ~/.claude."
   fi
+  if [ "$haveset" = 1 ] && [ "$scafrel" = 0 ]; then scaffold_leftover; fi
   if [ "$scaffold" = 1 ]; then
     echo "~/.claude/settings.json was not touched. Look in ~/.claude/settings.scaffold.json for new kit settings."
   fi
@@ -338,6 +351,7 @@ if [ "$differing" -gt 0 ]; then
 fi
 if [ "$setsame" = 1 ]; then
   echo "~/.claude/settings.json is the kit's own file: up to date, nothing to merge."
+  scaffold_leftover
 elif [ "$merge" = 1 ] && [ "$scafskip" = 1 ]; then
   echo "~/.claude/settings.json exists, but a folder or a symlink sits where ~/.claude/settings.scaffold.json goes, so the kit settings were not saved."
   echo "Move it away and run this script again."

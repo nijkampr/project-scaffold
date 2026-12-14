@@ -59,8 +59,8 @@
 # The marker is this shell's PID, which exec keeps, so a marker left in the caller's environment does not skip the restart.
 # The inner run replaces this one, so its exit code is the exit code of the script.
 if [ "${SCAFFOLD_TEST_CLEAN:-}" != "$$" ]; then
-  if [ -n "${TMPDIR:-}" ]; then exec env -i PATH="$PATH" TMPDIR="$TMPDIR" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"
-  else exec env -i PATH="$PATH" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"; fi
+  if [ -n "${TMPDIR:-}" ]; then exec env -i PATH="$PATH" TMPDIR="$TMPDIR" SCAFFOLD_TEST_CI="${CI:-}" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"
+  else exec env -i PATH="$PATH" SCAFFOLD_TEST_CI="${CI:-}" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"; fi
 fi
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -83,7 +83,9 @@ chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" CI_GREEN_INTERVAL=0 CI_GREEN_MAX_TRIES=8
 # The environment is already empty (see the top). Git reads neither the caller's config files nor the system ones.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp/xdg"
-failed=0; count=0
+failed=0; count=0; skipped=0
+# skipn "<what>: <why>": a case that cannot run on this machine. It is counted and shown in the summary line, so a skip cannot pass unseen.
+skipn() { skipped=$((skipped + 1)); echo "skip  $1"; }
 # lim <seconds> <command...>: runs the command and kills it after the limit, so a hang fails a case instead of the whole run.
 # (timeout(1) is not on a stock macOS.) The watchdog closes its output at once, or a command substitution would wait for its sleep.
 lim() {
@@ -590,7 +592,7 @@ exactly "stdin: broken JSON"    '{"a":'  "Claude"
 loc=""; for l in nl_NL.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 nl_BE.UTF-8 nl_NL.ISO8859-1 de_DE.ISO8859-1 fr_CH.ISO8859-15 nl_BE; do
   [ "$(LC_ALL=$l awk 'BEGIN { printf "%.1f", 1.5 }' 2>/dev/null)" = "1,5" ] && { loc=$l; break; }; done
 if [ -n "$loc" ]; then LC_ALL=$loc shows "dollars keep the point under $loc" "{$base}" 'session $12.35' ","
-else echo "skip  dollars under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
+else skipn "dollars under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
 CC_STATUS_USAGE=limits shows "limits: shows the limits"     "$sub" "week 63%" "session"
 CC_STATUS_USAGE=limits shows "limits: hides the dollars"    "{$base}" "ctx" '$'
 CC_STATUS_USAGE=cost   shows "cost: shows the session"      "$sub" 'session $12.35' "week"
@@ -1156,7 +1158,7 @@ done
 CC_PRICE_PER_MTOK=0.5 bloat "bloat: a price with a decimal part is used" "$(transcript 7200 0 200000 0)" 'about $0.10' ""
 CC_PRICE_PER_MTOK=3 bloat "bloat: the price is not part of the size warning" "$(transcript 5 0 200000 0)" "Context ~200k" "about"
 if [ -n "$loc" ]; then LC_ALL=$loc CC_PRICE_PER_MTOK=3 bloat "bloat: the dollar figure keeps its point under $loc" "$(transcript 7200 0 200000 0)" 'about $0.60' "0,60"
-else echo "skip  bloat dollar figure under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
+else skipn "bloat dollar figure under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
 tsj=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n' "$(stamp 7200)" "$(stamp 5)"); tpj=$(tj "$tsj")
 bloat "bloat: the idle time comes from the last record" "$tpj" "Context ~200k" "Idle"
 CC_IDLE_WARN_MIN=10 bloat "bloat: idle exactly at the limit warns" "$(transcript 605 0 200000 0)" "Idle 10m" ""
@@ -1374,7 +1376,7 @@ if [ "$rc" = 1 ] && [[ "$o" == "docs/adr/002-second-choice.md: status 'Draft' is
 adr_mk; printf '# ADR-002: Placeholder\n\n- **Status**: Accepted (caf\351)\n- **Date**: 2026-02-11\n' > "$adr/docs/adr/002-second-choice.md"
 # A UTF-8 locale that exists on this machine: en_US.UTF-8 on macOS, C.UTF-8 on most Linux.
 utf8=""; for l in en_US.UTF-8 en_US.utf8 C.UTF-8 C.utf8; do if locale -a 2>/dev/null | grep -qx "$l"; then utf8=$l; break; fi; done
-if [ -z "$utf8" ]; then echo "skip  adrs: a byte that is no UTF-8 in a UTF-8 locale: SKIPPED, no UTF-8 locale on this machine"
+if [ -z "$utf8" ]; then skipn "adrs: a byte that is no UTF-8 in a UTF-8 locale: SKIPPED, no UTF-8 locale on this machine"
 else
 o=$(cd "$adr" && LC_ALL=$utf8 bash "$A" 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    adrs: a byte that is no UTF-8 in a UTF-8 locale is read as before"; else failed=$((failed + 1)); echo "FAIL  adrs: a byte that is no UTF-8 in a UTF-8 locale is read as before: exit $rc, output: $o"; fi
@@ -1608,15 +1610,20 @@ npnew; printf '# An older template\n<fill in>\nplus a line\n' > "$np/CLAUDE.md";
 npis "new-project: an earlier version that was edited is not untouched: prompt and saved copy" '[[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
 npnew; cp "$oldt" "$np/CLAUDE.md"; rm "$kc/kit/template-claude-md.cksums"; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
 npis "new-project: with no checksum list in the kit, an old template is a changed file and nothing fails" '[ "$rc" = 0 ] && [[ "$o" == *"Claudify this repo"* ]]'
-# The list must hold every earlier version of the template (needs the git history of the kit, as CI has).
-if git -C "$root" rev-parse --verify -q HEAD >/dev/null 2>&1 && [ "$(git -C "$root" rev-list --count HEAD -- template/CLAUDE.md 2>/dev/null)" -gt 1 ]; then
+# The list must hold every earlier version of the template. That needs the git history of the kit, which CI has (fetch-depth 0).
+# In CI (the variable survives the clean restart as SCAFFOLD_TEST_CI) missing history is a failed case. Elsewhere it is a counted skip.
+hist=0
+if git -C "$root" rev-parse --verify -q HEAD >/dev/null 2>&1 && [ "$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null)" != true ] && [ "$(git -C "$root" rev-list --count HEAD -- template/CLAUDE.md 2>/dev/null)" -gt 1 ]; then hist=1; fi
+if [ "$hist" = 1 ]; then
   curs=$(cksum < "$root/template/CLAUDE.md" | awk '{print $1" "$2}'); missing=""
   for c in $(git -C "$root" log --format=%h -- template/CLAUDE.md); do
     s=$(git -C "$root" show "$c":template/CLAUDE.md | cksum | awk '{print $1" "$2}')
     [ "$s" = "$curs" ] || grep -q "^$s " "$root/kit/template-claude-md.cksums" || missing="$missing $c"
   done
   npis "new-project: kit/template-claude-md.cksums lists every earlier version of template/CLAUDE.md (missing:$missing)" '[ -z "$missing" ]'
-else echo "skip  new-project: the template history is not available here, the checksum list is not checked"; fi
+elif [ -n "$SCAFFOLD_TEST_CI" ]; then
+  npis "new-project: the template history is there in CI (the test checkout needs fetch-depth: 0)" 'false'
+else skipn "new-project: the template history is not available here (no git history of the kit), the checksum list is not checked"; fi
 npis "new-project: the checksum list never holds the current template" '! grep -q "^$(cksum < "$root/template/CLAUDE.md" | awk "{print \$1\" \"\$2}") " "$root/kit/template-claude-md.cksums"'
 # The persona count names the personas only: the README and the figure are not personas.
 npnew; o=$(bash "$P" --personas "$np" 2>&1); want=$(cd "$root/kit/personas" && find . -name '*.md' ! -name README.md | wc -l | tr -d '[:space:]')
@@ -1627,6 +1634,41 @@ npis "new-project: --run prints the same exact persona line" '[[ "$o" == *"($wan
 npis "new-project: the gate worktree hint names the run kit page by path" '[[ "$o" == *"$root/docs/run-kit.md, The gate worktree"* ]]'
 npnew; o=$(bash "$P" --docs "$np" 2>&1)
 npis "new-project: --docs says to copy the brief template, not to edit it" '[[ "$o" == *"copy docs/brief-template.md to docs/brief.md"* ]] && [[ "$o" == *"docs/adr/001-<title>.md"* ]] && [[ "$o" != *"fill in the first brief"* ]]'
+
+# CLAUDE.md compared by content, the checksum list matched exactly, the skip counted, symlinks and unreadable files.
+kd="$tmp/kitanch"; rm -rf "$kd"; mkdir -p "$kd"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/template" "$root/template-docs" "$root/kit" "$kd/"
+oldt="$tmp/oldtemplate2.md"; printf '# An older template\n<fill in>\n' > "$oldt"; osum=$(cksum < "$oldt"); ocrc=$(echo $osum | cut -d' ' -f1); osize=$(echo $osum | cut -d' ' -f2)
+printf '%s\n' "# $ocrc $osize" "9$ocrc $osize suffix" "$ocrc"9" $osize longer-crc" "$ocrc $osize"9" longer-size" "$ocrc 1 other-size" "$ocrc" > "$kd/kit/template-claude-md.cksums"
+npnew; cp "$oldt" "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: a checksum that is only a comment, a suffix, a longer value, another size or no size does not match" '[ "$rc" = 0 ] && [[ "$o" == *"Claudify this repo"* ]] && [[ "$o" != *"older kit"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+printf '%s\n' "$ocrc $osize exact" >> "$kd/kit/template-claude-md.cksums"
+npnew; cp "$oldt" "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
+npis "new-project: the exact line next to those does match, so the fixture above is a fair test" '[[ "$o" == *"older kit"* ]] && [[ "$o" != *"Claudify"* ]]'
+npis "new-project: the older template counts as skipped in the totals: 2 added (log, version note), 1 skipped" '[[ "$o" == *"What happened: 2 file(s) added to $np, 1 skipped because they already exist"* ]]'
+# Symlinks: judged by what they point at.
+npnew; echo "other rules" > "$np/AGENTS.md"; ln -s AGENTS.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
+npis "new-project: a CLAUDE.md symlink to a file with other content is not an older template" '[[ "$o" != *"older kit"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ] && [ -L "$np/CLAUDE.md" ]'
+npnew; cp "$oldt" "$np/OLD.md"; ln -s OLD.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
+npis "new-project: a CLAUDE.md symlink to a file that is an older template is judged by that content and left alone" '[[ "$o" == *"older kit"* ]] && [ -L "$np/CLAUDE.md" ] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ]'
+npnew; ln -s nowhere.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: a dangling CLAUDE.md symlink is not an older template, nothing fails, the link stays" '[ "$rc" = 0 ] && [[ "$o" != *"older kit"* ]] && [ -L "$np/CLAUDE.md" ] && [ ! -e "$np/nowhere.md" ] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+# Same length, one byte different: the user's file, not the kit's.
+npnew; { printf 'X'; tail -c +2 "$root/template/CLAUDE.md"; } > "$np/CLAUDE.md"; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: a CLAUDE.md of the template's length with one byte changed is the user's: template saved, prompt printed" '[ "$(wc -c < "$np/CLAUDE.md")" = "$(wc -c < "$root/template/CLAUDE.md")" ] && [[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" != *"same as the kit): CLAUDE.md"* ]]'
+# A CLAUDE.md the script cannot read: a plain message, the file and the rest of the run untouched.
+npnew; echo mine > "$np/CLAUDE.md"; chmod 000 "$np/CLAUDE.md"
+if [ -r "$np/CLAUDE.md" ]; then skipn "new-project: an unreadable CLAUDE.md: this user can read it anyway (root)"
+else
+  o=$(bash "$P" "$np" 2>&1); rc=$?
+  npis "new-project: an unreadable CLAUDE.md gets a clear message, no raw error, no saved template, exit 0" '[ "$rc" = 0 ] && [[ "$o" == *"skip (not readable): CLAUDE.md. Left alone"* ]] && [[ "$o" != *"Permission denied"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [ -f "$np/.claude/PROGRESS.md" ]'
+  npis "new-project: it says in the next steps that CLAUDE.md was left alone, not to fill it in" '[[ "$o" == *"CLAUDE.md is not readable, so the kit left it alone"* ]] && [[ "$o" != *"Fill in CLAUDE.md from what you see"* ]] && [[ "$o" != *"Claudify"* ]]'
+  chmod 644 "$np/CLAUDE.md"; npis "new-project: and the file is as it was" '[ "$(cat "$np/CLAUDE.md")" = mine ]'
+fi
+# The sample "What next" block of the docs is what the script prints for the default size.
+npnew; o=$(bash "$P" "$np" 2>&1)
+real=$(printf '%s\n' "$o" | tail -5 | sed "s#added to $np,#added to <repo>,#")
+doc=$(awk '/For the default size:$/ { f = 1; next } f && /^```text$/ { g = 1; next } g && /^```$/ { exit } g { print }' "$root/docs/install.md")
+npis "docs: the sample What next block in install.md is what new-project.sh prints for the default size" '[ -n "$doc" ] && [ "$real" = "$doc" ]'
 
 
 # install.sh --update and --check: temporary HOME folders only, nothing outside $tmp is touched.
@@ -1871,6 +1913,45 @@ upx "uninstall: your own settings.json is listed as yours, never touched, and ke
 upx "uninstall: it is not under Left in place and no advice to delete it by hand" 'up_not "$o" "Left in place" && up_not "$o" "Delete those by hand"'
 uh="$tmp/ss7"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"; o=$(up_inst --uninstall)
 upx "uninstall: an edited agent is still listed under Left in place with the advice" 'up_has "$o" "Left in place" && up_has "$o" ".claude/agents/scout.md" && up_has "$o" "Delete those by hand" && up_not "$o" "yours, never touched"'
+
+# settings.json compared by content: the kit's length with one byte changed is yours.
+uh="$tmp/ss8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; { printf 'X'; tail -c +2 "$ko/settings.example.json"; } > "$uh/.claude/settings.json"; o=$(up_inst)
+upx "install: a settings.json of the kit's length with one byte changed is yours: merge prompt and scaffold copy" '[ "$(wc -c < "$uh/.claude/settings.json")" = "$(wc -c < "$ko/settings.example.json")" ] && up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
+# A scaffold copy left from an earlier run, once settings.json is the kit's own: say it can go, never delete it.
+uh="$tmp/ss9"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'old\n' > "$uh/.claude/settings.scaffold.json"; o=$(up_inst)
+upx "install: settings.json is the kit's own and a settings.scaffold.json is left over: it says you can delete it" 'up_has "$o" "settings.scaffold.json is left over from an earlier run" && up_has "$o" "you can delete it"'
+upx "install: and it does not delete or rewrite it" '[ "$(cat "$uh/.claude/settings.scaffold.json")" = old ]'
+o=$(up_inst --update)
+upx "update: the same note, the file is kept" 'up_has "$o" "settings.scaffold.json is left over from an earlier run" && [ "$(cat "$uh/.claude/settings.scaffold.json")" = old ]'
+uh="$tmp/ss10"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; o=$(up_inst)
+upx "install: no leftover, no note" 'up_not "$o" "left over"'
+o=$(up_inst --update)
+upx "update: no leftover, no note" 'up_not "$o" "left over"'
+printf '{"mine":true}\n' > "$uh/.claude/settings.json"; printf 'old\n' > "$uh/.claude/settings.scaffold.json"; o=$(up_inst)
+upx "install: your own settings.json and a scaffold copy: no leftover note, the copy is the one to merge from" 'up_not "$o" "left over" && up_has "$o" "kit settings saved as"'
+# --help: the four modes come first, one line each.
+o=$(up_inst --help)
+upx "usage: --help opens with one line per mode, before the details" '[ "$(printf "%s\n" "$o" | sed -n 3p)" = "  install.sh              add what is missing, overwrite nothing" ] && [ "$(printf "%s\n" "$o" | sed -n 6p | cut -c1-24)" = "  install.sh --uninstall" ] && [ "$(printf "%s\n" "$o" | grep -n "^No option:" | cut -d: -f1)" -gt 6 ]'
+# gate.sh and ci-green.sh: --help is not an error.
+for sc in gate ci-green; do
+  o=$(bash "$S/$sc.sh" --help 2>/dev/null); rc=$?
+  upx "$sc: --help prints the usage on stdout and exits 0" '[ "$rc" = 0 ] && up_has "$o" "usage: .claude/$sc.sh"'
+  o=$(bash "$S/$sc.sh" -h 2>/dev/null); rc=$?
+  upx "$sc: -h does the same" '[ "$rc" = 0 ] && up_has "$o" "usage: .claude/$sc.sh"'
+  o=$(bash "$S/$sc.sh" --bogus 2>&1); rc=$?
+  upx "$sc: another flag is still a usage error, exit 2, on stderr" '[ "$rc" = 2 ] && up_has "$o" "usage: .claude/$sc.sh" && [ -z "$(bash "$S/$sc.sh" --bogus 2>/dev/null)" ]'
+  o=$(bash "$S/$sc.sh" 2>&1); rc=$?
+  upx "$sc: no argument is still exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: "'
+done
+o=$(bash "$S/gate.sh" --ci-only --help 2>/dev/null); rc=$?
+upx "gate: --ci-only --help exits 0 too" '[ "$rc" = 0 ] && up_has "$o" "usage: .claude/gate.sh"'
+# The worktree command of the builder rules, run for real: the new branch must not track origin/<base>.
+nt="$tmp/nt"; rm -rf "$nt"; mkdir -p "$nt"; git init -q --bare "$nt/r.git"; git clone -q "$nt/r.git" "$nt/c" 2>/dev/null
+git -C "$nt/c" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m one; git -C "$nt/c" push -q origin HEAD:main 2>/dev/null
+wtcmd=$(sed -n 's/^- `\(git -C <repo> fetch.*\)`$/\1/p' "$root/template-run/.claude/builder-rules.md" | head -1 | sed "s#<repo>#$nt/c#g; s#<ticket>#T1#g; s#<prefix>#feat#g; s#<slug>#demo#g; s#<base>#main#g")
+upx "builder rules: the worktree line is found and creates the worktree" '[ -n "$wtcmd" ] && (cd "$nt" && eval "$wtcmd" >/dev/null 2>&1) && [ -d "$nt/wt-T1" ]'
+upx "builder rules: the new branch does not track origin/main (no upstream)" '! git -C "$nt/wt-T1" rev-parse --abbrev-ref "@{upstream}" >/dev/null 2>&1 && [ -z "$(git -C "$nt/c" config --get branch.feat/T1-demo.merge)" ]'
+upx "ci: the test job checks out the full history (the template history test needs it)" '[ "$(grep -c "fetch-depth: 0" "$root/.github/workflows/test.yml")" = 2 ]'
 
 # A run that is killed half way still shows where the old copies went: the folder is named before the first move.
 uh="$tmp/sc4"; rm -rf "$uh"; mkdir -p "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"
@@ -2288,4 +2369,4 @@ ci_git_case "ci-logic macos, real git: no change at all does not need macOS" fal
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 
-echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
+echo; if [ "$skipped" -gt 0 ]; then echo "$count cases, $failed failed, $skipped skipped"; else echo "$count cases, $failed failed"; fi; [ "$failed" -eq 0 ]
