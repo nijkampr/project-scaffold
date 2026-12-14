@@ -12,9 +12,10 @@
 # Any other value acts as both. Output format: https://code.claude.com/docs/en/hooks (UserPromptSubmit).
 #
 # The size warning is not repeated on every prompt: it comes again only after the context has grown by 50k tokens
-# since the last warning (or has shrunk, after a /compact or /clear). The count is kept per session in a small file
+# since the last warning (or has shrunk by 10% or more, after a /compact or /clear). The count is kept per session in a small file
 # in the temp folder. Without a session_id in the input there is nothing to key it on, and it warns every time.
-# The idle warning is not limited this way: the next prompt after it has a fresh cache. It does set the baseline
+# The idle warning is not limited this way: the next prompt after it has a fresh cache. It is shown once per usage
+# record, because UserPromptSubmit also runs for a /loop iteration, a scheduled task or a subagent report that nobody typed. It does set the baseline
 # when the context is at or over the first threshold (the size warning right after it would repeat the advice), and leaves it alone below.
 #
 # The size is what the next turn re-sends: input tokens + cache read + cache write of the last reply that
@@ -68,31 +69,53 @@ model_text() { # $1 = what happened
 }
 
 input=$(cat)
-tp=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
+# One jq start for both fields (jq 1.6 needs about 28 ms to start): the values are joined by the unit separator.
+# A field that is not text counts as missing. Input that is not an object prints nothing, so the hook stops.
+IFS=$'\x1f' read -r tp SID <<<"$(printf '%s' "$input" | jq -r '
+  def s(f): (try f catch null) | if type == "string" then gsub("[[:cntrl:]]"; "_") else "" end;
+  [ s(.transcript_path), s(.session_id) ] | join("\u001f")' 2>/dev/null)"
 [ -z "$tp" ] && exit 0
 [ ! -f "$tp" ] && exit 0
 # One state file per session, for the size warning only. Same care as delegation-nudge.sh: one plain name, never written
 # through a symlink, and a path that is not a regular file is left alone.
-SID=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null); SID="${SID//[^A-Za-z0-9_-]/_}"; SID="${SID:0:64}"
+SID="${SID//[^A-Za-z0-9_-]/_}"; SID="${SID:0:64}"
 STATE=""; [ -n "$SID" ] && STATE="${TMPDIR:-/tmp}/cc-bloat-$SID"
-save() { [ -n "$STATE" ] || return 0; [ -L "$STATE" ] && return 0; { [ ! -e "$STATE" ] || [ -f "$STATE" ]; } && { printf '%s\n' "$1" >"$STATE"; } 2>/dev/null; return 0; }
-load() { [ -n "$STATE" ] && [ -f "$STATE" ] && cat "$STATE" 2>/dev/null; }
+save_to() { # <file> <value>
+  [ -n "$1" ] || return 0; [ -L "$1" ] && return 0; { [ ! -e "$1" ] || [ -f "$1" ]; } && { printf '%s\n' "$2" >"$1"; } 2>/dev/null; return 0; }
+load_from() { [ -n "$1" ] && [ -f "$1" ] && cat "$1" 2>/dev/null; }
+save() { save_to "$STATE" "$1"; }
+load() { load_from "$STATE"; }
+# The idle warning has its own file: the usage record it was shown for (see below).
+IDLE_STATE=""; [ -n "$STATE" ] && IDLE_STATE="$STATE.idle"
 
 # Most recent assistant usage record = what the next turn will re-send. grep -n keeps the line number, to compare
-# with the compact boundary below.
-lu=$(grep -n '"usage"' "$tp" 2>/dev/null | tail -1)
+# with the compact boundary below. Only the end of the transcript is read: a long session has a transcript of hundreds
+# of megabytes, and reading all of it on every prompt took seconds (and past the hook's time limit, so no warning at all).
+# The last 8 MB hold many replies. When they hold neither a usage record nor a compact boundary (a long run of huge tool
+# results), the tail is widened once to 64 MB. When that holds neither either, the size is unknown and the hook says nothing.
+# The first line of a cut tail is partly cut off, so it is dropped. A record of the synthetic model (zero usage, written for
+# errors and interrupts) is not a reply, so it is skipped.
+size=$(wc -c <"$tp" 2>/dev/null); size="${size//[[:space:]]/}"
+case "$size" in ''|*[!0-9]*) exit 0 ;; esac
+tail_lines() { if [ "$size" -gt "$1" ]; then tail -c "$1" "$tp" | tail -n +2; else cat "$tp"; fi; }
+find_last() { # <bytes of the end to read>
+  lu=$(tail_lines "$1" | LC_ALL=C grep -an '"usage"' 2>/dev/null | LC_ALL=C grep -av '<synthetic>' | tail -1)
+  lc=$(tail_lines "$1" | LC_ALL=C grep -an '"compactMetadata"' 2>/dev/null | tail -1)
+}
+TAIL_BYTES=8000000
+find_last "$TAIL_BYTES"
+if [ -z "$lu$lc" ] && [ "$size" -gt "$TAIL_BYTES" ]; then find_last $((TAIL_BYTES * 8)); fi
 un="${lu%%:*}"; uline="${lu#*:}"
-ctx=$(printf '%s\n' "$uline" | jq -r '
+IFS=$'\x1f' read -r ctx last <<<"$(printf '%s\n' "$uline" | jq -r '
   (.message.usage // {}) as $u
-  | (($u.input_tokens // 0)
-     + ($u.cache_read_input_tokens // 0)
-     + ($u.cache_creation_input_tokens // 0))
-' 2>/dev/null)
+  | [ (($u.input_tokens // 0)
+       + ($u.cache_read_input_tokens // 0)
+       + ($u.cache_creation_input_tokens // 0)),
+      (.timestamp | if type == "string" then . else "" end) ] | join("\u001f")' 2>/dev/null)"
 # A /compact writes no usage record, so after it the last usage line still holds the size from before. When a compact
 # boundary line (it carries compactMetadata) comes after the last usage record, the size is compactMetadata.postTokens,
 # and the idle warning is skipped for this prompt: the context it would advise to compact was just compacted. A
 # boundary without a numeric postTokens leaves the size unknown, so the hook says nothing.
-lc=$(grep -n '"compactMetadata"' "$tp" 2>/dev/null | tail -1)
 cn="${lc%%:*}"; compacted=""
 case "$cn" in
   ''|*[!0-9]*) ;;
@@ -112,8 +135,13 @@ esac
 # Below IDLE_MIN_CTX tokens an expired cache costs too little to mention.
 IDLE_AT=$(digits_or "${CC_IDLE_WARN_MIN:-60}" 60)
 IDLE_MIN_CTX=100000
-last=""; [ -n "$compacted" ] || last=$(printf '%s\n' "$uline" | jq -r '.timestamp // empty' 2>/dev/null)
-if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
+# 0 would warn on every prompt, so it counts as not set.
+[ "$IDLE_AT" -gt 0 ] 2>/dev/null || IDLE_AT=60
+# UserPromptSubmit also runs for turns nobody typed: a /loop iteration, a scheduled task, a background subagent that reports
+# back, a message from another session. The idle warning is shown once per usage record (its timestamp is kept in a small
+# file), so a loop that fires every hour does not repeat it. Without a session id there is nothing to key it on.
+[ -z "$compacted" ] || last=""
+if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ] && [ "$(load_from "$IDLE_STATE")" != "$last" ]; then
   ts="${last%%.*}"; ts="${ts%Z}"   # drop fractional seconds and a trailing Z (timestamps are UTC)
   lt=$(utc_epoch "$ts")
   if [ -n "$lt" ]; then
@@ -128,7 +156,8 @@ if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ]; then
       # Minutes up to 2 hours, then hours up to 2 days, then days.
       if [ "$idle" -lt 120 ]; then idle_txt="${idle}m"; elif [ "$idle" -lt 2880 ]; then idle_txt="$((idle / 60))h"; else idle_txt="$((idle / 1440))d"; fi
       msg="Idle ${idle_txt}: cache expired, ~${k}k tokens re-sent${cost}. Run /handoff, then /pickup in a fresh session."
-      emit "$msg" "$(model_text "The user was idle for ${idle_txt}, so the prompt cache expired and this turn re-sends the whole context (~${ctx} tokens)${cost}.")"
+      emit "$msg" "$(model_text "The last reply is ${idle_txt} old, so the prompt cache expired and this turn re-sends the whole context (~${ctx} tokens)${cost}.")"
+      save_to "$IDLE_STATE" "$last"
       # Below the first size threshold there is no size warning to hold back, so the baseline stays where it was.
       [ "$ctx" -ge "$WARN_AT" ] && save "$ctx"
       exit 0
@@ -141,7 +170,8 @@ fi
 # /clear happened: start counting again.
 last=$(load); case "$last" in ''|*[!0-9]*) last=0 ;; esac
 [ "${#last}" -le 9 ] || last=0
-if [ "$ctx" -ge "$last" ] && [ "$last" -gt 0 ] && [ "$ctx" -lt $((10#$last + 50000)) ]; then exit 0; fi
+# A drop of less than 10% is noise (a few tool results less), not a /compact: it does not start the count again.
+if [ "$last" -gt 0 ] && [ $((ctx * 10)) -ge $((10#$last * 9)) ] && [ "$ctx" -lt $((10#$last + 50000)) ]; then exit 0; fi
 
 k=$((ctx / 1000))
 advice="Finish this step, run /handoff, then /pickup in a fresh session."
