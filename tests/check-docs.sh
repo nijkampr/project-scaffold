@@ -8,8 +8,10 @@
 #     (two spaces or a backslash at the end of the line above)
 #   - none of the banned words (whole words, any case)
 #   - every relative link and image in README.md and docs/*.md exists, and its #anchor matches a heading
-#   - every .svg under docs/assets is well-formed XML (needs ruby, skipped with a notice without it)
-#   - docs/assets/make-figures.py --check passes: the figures match the status line output
+#   - no ```mermaid (or ~~~mermaid) block anywhere in those files: diagrams are SVG figures drawn by make-figures.py
+#   - every image in kit/personas/*.md (src or ![](...)) exists next to the file: new-project.sh copies the folder as it is
+#   - every .svg under docs/assets and kit/personas is well-formed XML (needs ruby, skipped with a notice without it)
+#   - docs/assets/make-figures.py --check passes: every figure it draws is up to date
 #     (needs python3, jq and git, skipped with a notice without them)
 #   - every path in backticks that starts with kit/, template/, template-run/, template-docs/, tests/ or docs/ exists
 #     (docs/personas, docs/adr and docs/brief-template.md are exempt: new-project.sh creates them in your repo, they are not in this one)
@@ -37,6 +39,18 @@ words="delve|seamless|robust|leverage|utilize|pivotal|crucial|game-changer|cutti
 for f in $(all_md); do
   grep -nF -e "$dash1" -e "$dash2" "$f" | while IFS=: read -r n _; do say "$f" "$n" "em or en dash"; done
   grep -noiwE "$words" "$f" | while IFS=: read -r n w; do say "$f" "$n" "banned word: $w"; done
+  grep -niE '^ *(```|~~~) *mermaid' "$f" | while IFS=: read -r n _; do say "$f" "$n" "mermaid block, draw an SVG figure in docs/assets/make-figures.py instead"; done
+done
+
+# README.md and docs/*.md get the full link check below. The other files (kit/personas and so on) are copied into
+# projects, so only their images are checked: a relative link out of the folder would break there anyway.
+for f in $(all_md); do
+  case "$f" in README.md|docs/*.md) continue ;; esac
+  prose "$f" | grep -noE '!\[[^]]*\]\([^) ]+|src="[^"]+"' | while IFS=: read -r n m; do
+    case "$m" in src=*) t="${m#*=\"}"; t="${t%\"}" ;; *) t="${m#*](}" ;; esac
+    case "$t" in http://*|https://*) continue ;; esac
+    [ -e "$(dirname "$f")/${t%%#*}" ] || say "$f" "$n" "broken link: $t"
+  done
 done
 
 for f in $(user_md); do
@@ -70,9 +84,10 @@ for f in $(user_md); do
 done
 
 # --- svg files
-if ls docs/assets/*.svg >/dev/null 2>&1; then
+svgs="$(ls docs/assets/*.svg kit/personas/*.svg 2>/dev/null)"
+if [ -n "$svgs" ]; then
   if ruby -rrexml/document -e '' >/dev/null 2>&1; then
-    for s in docs/assets/*.svg; do
+    for s in $svgs; do
       ruby -rrexml/document -e 'd = REXML::Document.new(File.read(ARGV[0])); abort "no svg root" unless d.root && d.root.name == "svg"' "$s" >/dev/null 2>&1 || say "$s" 1 "not well-formed svg"
     done
   else

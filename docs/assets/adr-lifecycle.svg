@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 344" width="940" height="344" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="13" fill="#E8E9EA" role="img" aria-labelledby="t d">
+  <title id="t">The life of a decision record</title>
+  <desc id="d">A decision record starts when Claude or a person writes it, with the status Proposed. A human accepts it, which makes it Accepted, or rejects it, which makes it Rejected. An accepted record becomes Superseded when a newer ADR replaces it.</desc>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9A9DA2"/></marker></defs>
+  <rect x="0.5" y="0.5" width="939" height="343" rx="10" fill="#17181A" stroke="#2C2E33"/>
+<circle cx="470" cy="34" r="6" fill="#E8E9EA"/>
+<path d="M470 40 V90" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="482" y="70" text-anchor="start" fill="#9A9DA2" font-size="12">Claude or a person writes it</text>
+<rect x="419" y="90" width="102" height="34" rx="6" fill="#1F2125" stroke="#E0B35A"/><text x="470" y="111.5" text-anchor="middle">Proposed</text>
+<path d="M440 124 V152 H290 V196" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M500 124 V152 H650 V196" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="365" y="144" text-anchor="middle" fill="#9A9DA2" font-size="12">a human accepts</text>
+<text x="575" y="144" text-anchor="middle" fill="#9A9DA2" font-size="12">a human rejects</text>
+<rect x="239" y="200" width="102" height="34" rx="6" fill="#1F2125" stroke="#8CC98F"/><text x="290" y="221.5" text-anchor="middle">Accepted</text>
+<rect x="599" y="200" width="102" height="34" rx="6" fill="#1F2125" stroke="#E5786D"/><text x="650" y="221.5" text-anchor="middle">Rejected</text>
+<path d="M290 234 V290" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="302" y="268" text-anchor="start" fill="#9A9DA2" font-size="12">a newer ADR replaces it</text>
+<rect x="231" y="294" width="118" height="34" rx="6" fill="#1F2125" stroke="#B99AE0"/><text x="290" y="315.5" text-anchor="middle">Superseded</text>
+</svg>
