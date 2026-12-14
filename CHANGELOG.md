@@ -1,17 +1,17 @@
 # Changelog
 
-What changed in the kit, newest first: one line per merged pull request, with its title. Work that is not merged yet is under Unreleased. To see what an update would change in your files before you run it, use `bash ~/project-scaffold/install.sh --check`, see [install](docs/install.md#updating). The kit version is in the file `VERSION`.
+What changed in the kit, newest first: one line per merged pull request, the subject of its squash commit on main. Work that is not merged yet is under Unreleased. To see what an update would change in your files before you run it, use `bash ~/project-scaffold/install.sh --check`, see [install](docs/install.md#updating). The kit version is in the file `VERSION`.
 
 ## [Unreleased]
 
-- Docs text and structure from the docs audit: install.md in first-run order, one worked pull request in run-kit.md, a glossary, one vocabulary, CHANGELOG.md and CONTRIBUTING.md, and checks for the shape of the docs set (#32)
+- Docs text and structure from the docs audit (#32)
 
 ## 0.1.0 (not tagged yet)
 
 - Replace the four Mermaid diagrams with generated SVG figures (#26)
 - Count camelCase and connector MCP tools in the delegation nudge (#25)
 - Approval label: who sets it, who never touches it, how to renew it (#24)
-- Follow-ups from the review of #13 (#22)
+- Follow-ups from the review of #13 (#15) (#22)
 - Run macOS CI only when shell scripts change, add ci-ok (#21)
 - Reviewers run the change, idle warning baseline, gate worktree (#13)
 - Hooks after first use: short context warning for user and model, bounded reads not counted (#12)

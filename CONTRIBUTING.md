@@ -2,7 +2,7 @@
 
 How to change the kit itself. If you only want to use it, start at the [README](README.md).
 
-Every change goes through a pull request. Put the docs it affects and a line in [CHANGELOG.md](CHANGELOG.md) in the same pull request, and write the tests before the code. Do not add a sign-off line from a tool to commit messages or pull request descriptions.
+Every change goes through a pull request. Put the docs it affects and a line in [CHANGELOG.md](CHANGELOG.md) in the same pull request (one line, the subject of the squash commit on main, as `git log --first-parent --format=%s main` prints it), and write the tests before the code. Do not add a sign-off line from a tool to commit messages or pull request descriptions.
 
 ## Run the tests
 
