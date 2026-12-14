@@ -2,13 +2,13 @@
 
 <!-- Claude writes this file; you do not fill it in by hand. Ask for it in the main session:
      Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (that decides the Review starts line), then stop.
-     Claude saves the result as .claude/handoff-<topic>.md and creates the progress log named on the Ledger line from .claude/PROGRESS.md. Delete this comment in the result. -->
+     Claude saves the result as .claude/handoff-<topic>.md and creates the progress log named on the Progress log line from .claude/PROGRESS.md. Delete this comment in the result. -->
 
 Coordinator = your main Claude Code session. Worktree = a second checkout of the repo made with `git worktree add`, so builders do not collide.
 
-Kickoff: `Read <repo>/.claude/handoff-<topic>.md and execute it. Start now.`
+Kickoff: `Read .claude/handoff-<topic>.md and execute it. Start now.`
 
-Ledger: `.claude/PROGRESS-<topic>.md`. Read it first, it is the source of truth.
+Progress log: `.claude/PROGRESS-<topic>.md`. Read it first, it is the source of truth.
 
 ## Goal
 
@@ -33,7 +33,7 @@ Every agent in this run reads these first. An ADR (architecture decision record)
 
 ## Roles
 
-- Coordinator: plans, runs `.claude/ci-green.sh <pr> <pushed-sha>` in the background, runs `.claude/gate.sh <pr> <head-sha>`, merges if allowed, keeps the ledger and posts every update on the tickets.
+- Coordinator: plans, runs `.claude/ci-green.sh <pr> <pushed-sha>` in the background, runs `.claude/gate.sh <pr> <head-sha>`, merges if allowed, keeps the progress log and posts every update on the tickets.
 - Builders (`implementer`): one ticket each, own worktree, follow `.claude/builder-rules.md`, stop at "pushed, PR open".
 - Reviewer (`reviewer`): once per PR, on the finished change; when it starts is the next line. If it finds something that blocks, the builder fixes it and a new reviewer looks at the new head: one that already said "fix needed" looks for its own points and misses the rest. A reviewer runs the change in a scratch copy from round 1 and marks each verdict `executed` or `read only`. If you limit it (do not run the tests, the machine is busy), it says so at the top of its verdict, and you make up for it in a later round before the merge. After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder, briefed from the progress log and the review findings, because the first builder's context is large by then.
 - Reading and lookups: `scout` or `analyst` when the material is big and only the conclusion matters.

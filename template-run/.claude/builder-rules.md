@@ -5,7 +5,7 @@
 Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only for `git worktree add`).
 
 ## Setup
-- `git -C <repo> fetch -q origin && git -C <repo> worktree add ../wt-<ticket> -b <prefix>/<ticket>-<slug> origin/<base>`
+- `git -C <repo> fetch -q origin && git -C <repo> worktree add --no-track ../wt-<ticket> -b <prefix>/<ticket>-<slug> origin/<base>`
 - Read `CLAUDE.md` and the ticket first: the ticket's acceptance criteria are the bar. Check git log and the code, it may be partly done.
 - The coordinator posts the updates on the ticket. Builders report to the coordinator.
 
