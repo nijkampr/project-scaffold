@@ -285,7 +285,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 | Variable | Does |
 |---|---|
-| `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts. Set but empty is an error (exit 2). |
+| `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts, see [which checks count](#what-the-two-scripts-do-rule-by-rule). Set but empty is an error (exit 2). |
 | `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. The rules for the file:
@@ -298,6 +298,45 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 - `new-project.sh --run` copies the file with both lines commented out.
 
 **Waiting.** `ci-green.sh` keeps waiting while any other check on the head is still pending, because a [summary check](glossary.md#summary-check) registers after the jobs it needs. Then it waits `CI_GREEN_GRACE` seconds more (default 300, the check can register late) and exits 2 with `CHECK_NOT_FOUND`. No checks at all stays `NO_CHECKS` and keeps waiting.
+
+### What the two scripts do, rule by rule
+
+**Arguments.**
+
+- The PR has to be a number. The expected SHA has to be at least 7 characters (`ci-green.sh`: 7 to 40 hex characters). Anything else is refused with exit 2 before `gh` is called, so an unset variable cannot skip the head check.
+- Both scripts judge CI only. Whether the PR is mergeable (conflicts, behind, blocked) is printed in `merge`, not judged. Both exit 0 only on green.
+
+**Exit codes.**
+
+| Exit | `gate.sh` | `ci-green.sh` |
+|---|---|---|
+| 0 | Green | Green on that head |
+| 1 | Red, closed, merged, another head or not approved | Red, closed, the head moved, or the expected head never showed within the grace period |
+| 2 | Usage error, missing tool, `gh` error or a bad `gate.conf` | The same, and a `CI_CHECK` that still does not exist after the grace period |
+| 3 | Pending, no checks yet, or `CHECK_NOT_FOUND` | Still not finished after the time limit |
+
+**Waiting** (`ci-green.sh`):
+
+- It asks `gate.sh --ci-only` every `CI_GREEN_INTERVAL` seconds (default 30), at most `CI_GREEN_MAX_TRIES` times (default 240, two hours), then prints `RESULT <pr> TIMEOUT` and exits 3.
+- A wrong PR number or a missing login stops it at once with `RESULT <pr> GH_FAILED` and exit 2. A network failure later on gets five tries.
+- Given an expected SHA, a PR that still shows another head is waited for, up to `CI_GREEN_GRACE` seconds, then it ends as `HEAD_MOVED` (exit 1): a typo or a force-push never shows up. Once the PR has shown the expected head, a later change of head is final at once.
+- Without an expected SHA, the first answer decides which head counts, and GitHub can still show the previous head for a moment.
+
+**Which checks count.**
+
+- With `CI_CHECK` only that check counts and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed.
+- A check that ran more than once (a failed job that was re-run) counts only as its newest run per name and workflow.
+- A PR can add a job with the name in `CI_CHECK` itself, so review changes to workflows.
+
+**`--ci-only`** is the internal form that `ci-green.sh` uses. It skips the approval label, also one from `gate.conf`, and answers "is CI green", never "may this merge". When it skips a label that was set, on a green PR, it prints a warning on stderr and puts `"approval":"skipped"` in the JSON line, so a merge script can refuse that. Nothing in the environment switches the label off: a stray `GATE_NO_APPROVAL` has no effect.
+
+**The approval label** is looked at for a green PR only. The JSON gets an `approval` object: `label`, `state` (`approved`, `missing`, `stale` or `unknown`), `labeled_at` and `pushed_at`.
+
+- Two more `gh` calls: the issue events of the PR give when the label was last added, the repository's push feed (`gh api repos/{owner}/{repo}/activity`) gives when this head was pushed, both on GitHub's clock. The label has to be strictly later, in whole seconds, or the state is `stale`. Commit dates are not used: they are set on the author's machine and say nothing about when a push landed.
+- When the gate cannot tell it fails closed with `unknown`: a failed call, a PR from a fork (its pushes are not in this repository's feed), no push of this head among the newest 100 of the branch, or a time that does not parse.
+- Anyone who may label the PR can add the label, so GitHub's permissions still decide who the owner is.
+
+**SonarCloud.** With `SONAR_PROJECT` and `SONAR_TOKEN` set, `gate.sh` prints a second line, `sonar: <status>`, for information only: it never changes the verdict or the exit code. It prints `sonar: unknown` when the answer cannot be read, and also without calling `curl` when the token contains a double quote, a backslash or a newline, or the project name has anything but letters, digits, dot, underscore, colon and hyphen. `ci-green.sh` does not call Sonar.
 
 **Where to run the gate.** From a detached worktree of the default branch, not from the PR's branch: `gate.sh` and `gate.conf` are read from the checkout the script runs in, and a PR that changes either would be judged by its own version. The commands are in [the gate worktree](run-kit.md#the-gate-worktree).
 
