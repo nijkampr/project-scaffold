@@ -33,7 +33,7 @@ git clone https://github.com/nijkampr/project-scaffold.git ~/project-scaffold
 bash ~/project-scaffold/install.sh
 ```
 
-Agents, skills, warnings and the status line go to `~/.claude/`. A file you already have is never overwritten. An existing `settings.json` is left alone too: the kit's settings are saved next to it, with a prompt that lets Claude merge the two. Start a new Claude Code session afterwards.
+Agents, skills, warnings and the status line go to `~/.claude/`. A file you already have is never overwritten. An existing `settings.json` is left alone too: the kit's settings are saved next to it, with a prompt that lets Claude merge the two. Without a `settings.json`, the kit's file becomes yours: it sets Opus at medium effort, Haiku for subagents without a model, compaction and tool search, and blank sign-off lines. The script lists that before it writes the file ([details](docs/install.md#settings-the-merge-flow)). Start a new Claude Code session afterwards.
 
 **2. Add it to a repository**
 
@@ -48,7 +48,7 @@ bash ~/project-scaffold/new-project.sh ~/code/my-app
 | **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
 | **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh` and `gate.sh` | Long builds with many PRs and several agents building in parallel. |
 
-Start small. You can run it again with another flag later: existing files are skipped.
+Start small. You can run it again with another flag later: existing files are skipped, and so is a `CLAUDE.md` that is still the kit's template. If you changed `CLAUDE.md`, the template is saved next to it as `.claude/scaffold-CLAUDE.md` with a merge prompt.
 
 **3. Let Claude fill in `CLAUDE.md`**
 

@@ -1583,6 +1583,52 @@ npis "new-project: a kit that is not a git checkout writes the version alone" '[
 rm -f "$kc/VERSION"; npnew; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
 npis "new-project: a kit without a VERSION file writes unknown and still works" '[ "$rc" = 0 ] && [ "$(cat "$np/.claude/scaffold-version")" = unknown ]'
 
+# CLAUDE.md on a re-run: untouched means skipped without a prompt, changed means the template is saved next to it with the prompt.
+npnew; bash "$P" "$np" >/dev/null 2>&1; o=$(bash "$P" --docs "$np" 2>&1); rc=$?
+npis "new-project: re-run with --docs on the untouched template: CLAUDE.md is skipped as the same as the kit" '[ "$rc" = 0 ] && [[ "$o" == *"skip (exists, same as the kit): CLAUDE.md"* ]]'
+npis "new-project: that re-run saves no .claude/scaffold-CLAUDE.md and prints no merge prompt" '[ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" != *"Claudify"* ]] && [[ "$o" != *"scaffold-CLAUDE"* ]]'
+npis "new-project: that re-run counts only the new files as added (4 docs files)" '[[ "$o" == *"What happened: 4 file(s) added"* ]]'
+npnew; bash "$P" "$np" >/dev/null 2>&1; o=$(bash "$P" --run "$np" 2>&1)
+npis "new-project: re-run with --run on the untouched template: no merge prompt, no saved copy" '[ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" != *"Claudify"* ]]'
+npnew; bash "$P" "$np" >/dev/null 2>&1; o=$(bash "$P" --dry-run --docs "$np" 2>&1)
+npis "new-project: --dry-run on the untouched template does not say the template would be saved" '[[ "$o" != *"would be saved"* ]] && [[ "$o" == *"skip (exists, same as the kit): CLAUDE.md"* ]]'
+# A CLAUDE.md the user changed: the template is saved beside it, also on a re-run.
+npnew; bash "$P" "$np" >/dev/null 2>&1; printf '\nMy own rule.\n' >> "$np/CLAUDE.md"; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: re-run on a CLAUDE.md the user changed: the template is saved next to it and the prompt is printed" '[ -f "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" == *"Claudify this repo"* ]] && grep -q "My own rule." "$np/CLAUDE.md" && cmp -s "$root/template/CLAUDE.md" "$np/.claude/scaffold-CLAUDE.md"'
+# One byte off the template is a changed file.
+npnew; bash "$P" "$np" >/dev/null 2>&1; printf 'x' >> "$np/CLAUDE.md"; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: a single byte added to the template counts as changed" '[[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+# An earlier template version listed in kit/template-claude-md.cksums counts as untouched. Tested in a copy of the kit.
+kc="$tmp/kitfull"; rm -rf "$kc"; mkdir -p "$kc"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/template" "$root/template-docs" "$root/kit" "$kc/"
+oldt="$tmp/oldtemplate.md"; printf '# An older template\n<fill in>\n' > "$oldt"; printf '%s\n' "$(cksum < "$oldt" | awk '{print $1" "$2}') test" >> "$kc/kit/template-claude-md.cksums"
+npnew; cp "$oldt" "$np/CLAUDE.md"; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: an unchanged earlier template version is skipped, no prompt, no saved copy" '[ "$rc" = 0 ] && [[ "$o" == *"skip (exists, unchanged template of an older kit): CLAUDE.md"* ]] && [[ "$o" != *"Claudify"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && cmp -s "$oldt" "$np/CLAUDE.md"'
+npis "new-project: the older template does not count as a file that differs from the kit" '[[ "$o" != *"worth a look"* ]]'
+npnew; printf '# An older template\n<fill in>\nplus a line\n' > "$np/CLAUDE.md"; o=$(bash "$kc/new-project.sh" "$np" 2>&1)
+npis "new-project: an earlier version that was edited is not untouched: prompt and saved copy" '[[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+npnew; cp "$oldt" "$np/CLAUDE.md"; rm "$kc/kit/template-claude-md.cksums"; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: with no checksum list in the kit, an old template is a changed file and nothing fails" '[ "$rc" = 0 ] && [[ "$o" == *"Claudify this repo"* ]]'
+# The list must hold every earlier version of the template (needs the git history of the kit, as CI has).
+if git -C "$root" rev-parse --verify -q HEAD >/dev/null 2>&1 && [ "$(git -C "$root" rev-list --count HEAD -- template/CLAUDE.md 2>/dev/null)" -gt 1 ]; then
+  curs=$(cksum < "$root/template/CLAUDE.md" | awk '{print $1" "$2}'); missing=""
+  for c in $(git -C "$root" log --format=%h -- template/CLAUDE.md); do
+    s=$(git -C "$root" show "$c":template/CLAUDE.md | cksum | awk '{print $1" "$2}')
+    [ "$s" = "$curs" ] || grep -q "^$s " "$root/kit/template-claude-md.cksums" || missing="$missing $c"
+  done
+  npis "new-project: kit/template-claude-md.cksums lists every earlier version of template/CLAUDE.md (missing:$missing)" '[ -z "$missing" ]'
+else echo "skip  new-project: the template history is not available here, the checksum list is not checked"; fi
+npis "new-project: the checksum list never holds the current template" '! grep -q "^$(cksum < "$root/template/CLAUDE.md" | awk "{print \$1\" \"\$2}") " "$root/kit/template-claude-md.cksums"'
+# The persona count names the personas only: the README and the figure are not personas.
+npnew; o=$(bash "$P" --personas "$np" 2>&1); want=$(cd "$root/kit/personas" && find . -name '*.md' ! -name README.md | wc -l | tr -d '[:space:]')
+npis "new-project: --personas counts the persona files without the README (want $want)" '[ "$want" -gt 0 ] && [[ "$o" == *"docs/personas/ ($want review personas, plus a README and a figure)"* ]] && [[ "$o" != *"persona files"* ]]'
+npis "new-project: the kit's personas folder holds only personas, the README and the figure" '[ "$(cd "$root/kit/personas" && find . -type f ! -name "*.md" | tr -d "\n")" = "./process.svg" ] && [ -f "$root/kit/personas/README.md" ]'
+npnew; o=$(bash "$P" --run "$np" 2>&1)
+npis "new-project: --run prints the same exact persona line" '[[ "$o" == *"($want review personas, plus a README and a figure)"* ]]'
+npis "new-project: the gate worktree hint names the run kit page by path" '[[ "$o" == *"$root/docs/run-kit.md, The gate worktree"* ]]'
+npnew; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: --docs says to copy the brief template, not to edit it" '[[ "$o" == *"copy docs/brief-template.md to docs/brief.md"* ]] && [[ "$o" == *"docs/adr/001-<title>.md"* ]] && [[ "$o" != *"fill in the first brief"* ]]'
+
+
 # install.sh --update and --check: temporary HOME folders only, nothing outside $tmp is touched.
 up_inst() { HOME="$uh" bash "$root/install.sh" "$@" 2>&1; }
 up_case() { local d="$1"; shift; count=$((count + 1)); if "$@"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
@@ -1787,6 +1833,45 @@ upx "update: the same symlink is skipped there too" '   [ "$rc" = 0 ] && [ "$(ca
 uh="$tmp/sc3"; rm -rf "$uh"; mkdir -p "$uh/.claude"; ln -s "$tmp/nowhere.json" "$uh/.claude/settings.json"
 o=$(up_inst); rc=$?
 upx "install: a dangling symlink as settings.json counts as your settings, nothing is written through it" '[ "$rc" = 0 ] && [ ! -e "$tmp/nowhere.json" ] && [ -L "$uh/.claude/settings.json" ] && [ -f "$uh/.claude/settings.scaffold.json" ]'
+
+# Settings: the kit's own settings.json is up to date, not something to merge. Any other settings.json still gets the merge prompt.
+uh="$tmp/ss1"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; o=$(up_inst); rc=$?
+upx "install: a re-run with the kit's own settings.json says it is up to date" '[ "$rc" = 0 ] && up_has "$o" "settings.json is the kit'"'"'s own file: up to date, nothing to merge"'
+upx "install: that re-run asks for no merge and writes no settings.scaffold.json" 'up_not "$o" "Merge with Claude" && up_not "$o" "kit settings saved as" && [ ! -e "$uh/.claude/settings.scaffold.json" ]'
+cp "$uh/.claude/settings.json" "$tmp/ss1-kit"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst)
+upx "install: a settings.json of your own still gets the scaffold copy and the merge prompt" 'up_has "$o" "kit settings saved as ~/.claude/settings.scaffold.json" && up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
+printf '\n' >> "$uh/.claude/settings.json"; cp "$ko/settings.example.json" "$uh/.claude/settings.json"; printf ' ' >> "$uh/.claude/settings.json"; rm -f "$uh/.claude/settings.scaffold.json"; o=$(up_inst)
+upx "install: the kit settings plus one byte is yours, not the kit's own" 'up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge"'
+# What a fresh settings.json sets is said before it is written, in install and in --update, and it is true.
+uh="$tmp/ss2"; rm -rf "$uh"; mkdir "$uh"; o=$(up_inst); rc=$?
+nl=$(printf '%s\n' "$o" | grep -n "No ~/.claude/settings.json yet" | head -1 | cut -d: -f1); wl=$(printf '%s\n' "$o" | grep -n "^added: .claude/settings.json" | head -1 | cut -d: -f1)
+upx "install: a fresh install lists what settings.json sets before it adds the file" '[ "$rc" = 0 ] && [ -n "$nl" ] && [ -n "$wl" ] && [ "$nl" -lt "$wl" ]'
+upx "install: the list names model, effort, Haiku, compaction, tool search, hooks, status line and sign-offs" 'up_has "$o" "model opus at medium effort" && up_has "$o" "Haiku for subagents" && up_has "$o" "compaction at 30% of a 1M-token window" && up_has "$o" "tool search" && up_has "$o" "two hooks and the status line" && up_has "$o" "empty commit and PR sign-off lines"'
+upx "install: the list is true: the kit file says exactly that" '[ "$(jq -r ".model + \" \" + .effortLevel + \" \" + .env.CLAUDE_CODE_SUBAGENT_MODEL + \" \" + .env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE + \" \" + .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW + \" \" + .env.ENABLE_TOOL_SEARCH + \" [\" + .attribution.commit + .attribution.pr + \"]\" + (.hooks | keys | length | tostring) + (.statusLine.type)" "$ko/settings.example.json")" = "opus medium haiku 30 1000000 true []2command" ]'
+upx "install: the closing text points back at the list instead of repeating a WARNING" 'up_not "$o" "WARNING" && up_has "$o" "what it sets is listed above"'
+uh="$tmp/ss3"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst)
+upx "install: with a settings.json of your own the fresh-install list is not printed" 'up_not "$o" "No ~/.claude/settings.json yet" && up_not "$o" "what it sets is listed above"'
+uh="$tmp/ss4"; rm -rf "$uh"; mkdir "$uh"; o=$(up_inst --update)
+nl=$(printf '%s\n' "$o" | grep -n "No ~/.claude/settings.json yet" | head -1 | cut -d: -f1); wl=$(printf '%s\n' "$o" | grep -n "^added: .claude/settings.json" | head -1 | cut -d: -f1)
+upx "update: a fresh home gets the same list before settings.json is added" '[ -n "$nl" ] && [ -n "$wl" ] && [ "$nl" -lt "$wl" ] && up_has "$o" "model opus at medium effort"'
+o=$(up_inst --update)
+upx "update: a second run does not print the list again" 'up_not "$o" "No ~/.claude/settings.json yet"'
+o=$(up_inst --help)
+upx "usage: --help says what a fresh settings.json sets and that the kit's own one is up to date" 'up_has "$o" "reported as up to date" && up_has "$o" "Before it is written, the script lists what it sets"'
+# Words: the docs say agents and status line.
+uh="$tmp/ss5"; rm -rf "$uh"; mkdir "$uh"; o=$(up_inst)
+upx "install: the closing text says agents and status line, not subagents and statusline" 'up_has "$o" "Agents went to ~/.claude/agents" && up_has "$o" "the status line to" && up_not "$o" "Subagents went" && up_has "$o" "status line cost fields"'
+# Closing text: a restart is only asked for when something was added, and the command starts with bash.
+upx "install: files were added, so it says to restart and names the bash command" 'up_has "$o" "1. Restart Claude Code" && up_has "$o" "bash $root/new-project.sh <repo>" && up_has "$o" "--help lists the sizes"'
+o=$(up_inst)
+upx "install: nothing added, so no restart line, and the steps are numbered 1 and 2" 'up_not "$o" "Restart Claude Code" && up_has "$o" "  1. Optional:" && up_has "$o" "  2. New project: bash"'
+# --uninstall: your own settings.json is yours, not something to delete by hand.
+uh="$tmp/ss6"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst --uninstall); rc=$?
+upx "uninstall: your own settings.json is listed as yours, never touched, and kept" '[ "$rc" = 0 ] && up_has "$o" "yours, never touched: .claude/settings.json" && [ "$(cat "$uh/.claude/settings.json")" = "{\"mine\":true}" ]'
+upx "uninstall: it is not under Left in place and no advice to delete it by hand" 'up_not "$o" "Left in place" && up_not "$o" "Delete those by hand"'
+uh="$tmp/ss7"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"; o=$(up_inst --uninstall)
+upx "uninstall: an edited agent is still listed under Left in place with the advice" 'up_has "$o" "Left in place" && up_has "$o" ".claude/agents/scout.md" && up_has "$o" "Delete those by hand" && up_not "$o" "yours, never touched"'
+
 # A run that is killed half way still shows where the old copies went: the folder is named before the first move.
 uh="$tmp/sc4"; rm -rf "$uh"; mkdir -p "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"
 o=$(up_inst --update)

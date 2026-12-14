@@ -89,8 +89,8 @@ The plain `install.sh` keeps skipping existing files. When some of them differ f
 
 The kit ships one settings file, [kit/settings.example.json](../kit/settings.example.json). What happens depends on whether you already have `~/.claude/settings.json`:
 
-- **No settings file yet:** the kit's file is installed as `settings.json`. The script prints a warning to read it once: it sets your default model to Opus at medium effort, sets Haiku as the fallback for subagents, turns on the two warnings and the status line, sets when long sessions get summarised, and blanks the sign-off lines Claude Code adds to commits and PRs. [reference.md](reference.md#settings-line-by-line) explains each line.
-- **You have one:** it is left alone. The kit's copy is saved next to it as `~/.claude/settings.scaffold.json` (rewritten on every run, it is always a plain copy of the kit file), and the script prints a prompt to paste into Claude:
+- **No settings file yet:** the kit's file is installed as `settings.json`. Before it writes the file, the script lists what it sets: your default model to Opus at medium effort, sets Haiku as the fallback for subagents, turns on the two warnings and the status line, sets when long sessions get summarised, and blanks the sign-off lines Claude Code adds to commits and PRs. [reference.md](reference.md#settings-line-by-line) explains each line.
+- **You have one:** it is left alone. The kit's copy is saved next to it as `~/.claude/settings.scaffold.json` (rewritten on every run, it is always a plain copy of the kit file), and the script prints a prompt to paste into Claude. If your `settings.json` is already the kit's own file, the script says it is up to date and writes no copy:
 
 > Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.
 
@@ -117,7 +117,7 @@ The target should be a git repository (run `git init` first for a brand new one)
 | **With decisions** | `... new-project.sh --docs ~/code/my-app` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
 | **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` | Long builds with many PRs. See [run kit](run-kit.md). |
 
-`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
+`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. A `CLAUDE.md` that is still the kit's template (the current one or an earlier version, byte for byte) is skipped too. One you changed gets the template saved as `.claude/scaffold-CLAUDE.md` and the merge prompt again, as on a first run: delete the saved copy once you have merged. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
 
 **Options.**
 
