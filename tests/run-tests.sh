@@ -1968,6 +1968,7 @@ for n in pickup handoff; do
   up_case "skill $n: looks for .claude/PROGRESS.md, then PROGRESS.md at the root" grep -q '`.claude/PROGRESS.md`, else `PROGRESS.md` at the repo root' "$sk/$n/SKILL.md"
   up_case "skill $n: with both logs it follows CLAUDE.md or AGENTS.md and mentions the other" grep -q 'CLAUDE.md` or `AGENTS.md` names, else `.claude/PROGRESS.md`, and mention the other' "$sk/$n/SKILL.md"
 done
+upx "skill handoff: finds the log on the Progress log line of a run handoff, and on the Ledger line of an older one" 'grep -qF "named on a run handoff'"'"'s Progress log line (" "$sk/handoff/SKILL.md" && grep -qF "in old ones), else" "$sk/handoff/SKILL.md" && grep -qF "Progress log:" "$root/template-run/.claude/handoff.md" && ! grep -q "^Ledger:" "$root/template-run/.claude/handoff.md"'
 up_case "skill pickup: says what it does with no log at all"   grep -q 'With no log, say so and report from git alone' "$sk/pickup/SKILL.md"
 up_case "skill handoff: with no log it creates .claude/PROGRESS.md in the template's shape" grep -q 'With no log, create `.claude/PROGRESS.md` in the shape of the template' "$sk/handoff/SKILL.md"
 up_case "template CLAUDE.md: the stop and ask line allows a log at the repo root" grep -q 'or `PROGRESS.md` at the repo root if this repo keeps it there' "$root/template/CLAUDE.md"
@@ -2210,6 +2211,61 @@ if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comman
   cp "$root/new-project.sh" "$mf/new-project.sh"
   rm -rf "$mf"
 fi
+
+# --- tests/check-docs.sh on a copy of the real docs, with one thing broken at a time. Each case names the messages that must appear.
+dx="$tmp/dx"
+dx_mk() { rm -rf "$dx"; mkdir -p "$dx/tests" "$dx/docs/assets"; cp "$root"/tests/*.sh "$dx/tests/"; cp "$root/README.md" "$root/LICENSE" "$root/VERSION" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$dx/"
+  cp "$root"/docs/*.md "$dx/docs/"; cp "$root"/docs/assets/*.svg "$dx/docs/assets/"; : > "$dx/docs/assets/make-figures.py"
+  cp -R "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$dx/"; }
+dx_sed() { sed "$1" "$dx/$2" > "$dx/sed.tmp" && mv "$dx/sed.tmp" "$dx/$2"; }
+dx_run() { (cd "$dx" && bash tests/check-docs.sh > "$dx/out" 2>&1; echo $? > "$dx/rc"); }
+dx_has() { local m; for m in "$@"; do grep -qF -- "$m" "$dx/out" || return 1; done; }
+dx_mk; dx_run
+upx "check-docs on the real docs, unchanged: passes" '[ "$(cat "$dx/rc")" = 0 ] && grep -q "^docs ok" "$dx/out"'
+dx_mk; dx_sed '/^| \[Glossary\]/d' README.md; dx_sed 's#(CHANGELOG.md)#(docs/install.md)#g' README.md; dx_sed '5s/(decisions-and-docs.md)/(run-kit.md)/' docs/daily-use.md; dx_sed '5s/$/ Next: [glossary](glossary.md)./' docs/why.md; dx_sed '5d' docs/install.md; dx_run
+upx "check-docs: the README must list every page and the changelog, and line 5 of a page must name the next page (wrong target, a Next on the last page, no line)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "README.md:1: no link to docs/glossary.md in the Documentation table" "README.md:1: no link to CHANGELOG.md" "docs/daily-use.md:5: the navigation line must be: Back to the [README](../README.md). Next: [title](decisions-and-docs.md)." "docs/why.md:5: the last page has no Next" "docs/install.md:1: the line"'
+dx_mk; printf '\nSee the [Reference page](reference.md).\n' >> "$dx/docs/daily-use.md"; printf '\nSee [reference.md](reference.md#the-six-agents).\n' >> "$dx/docs/daily-use.md"; printf '\nSee [the Reference](reference.md).\n' >> "$dx/docs/daily-use.md"; dx_run
+upx "check-docs: a link to a docs page carries the page title as its text, and with an anchor never a file name (the title with a leading 'the' and capitals passes)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "link text '"'"'Reference page'"'"' for reference.md: use the page title" "link text '"'"'reference.md'"'"' is a file name, use words" && [ "$(grep -c "link text" "$dx/out")" = 2 ]'
+dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/.claude/PROGRESS.md"; printf '\nA subagent runs.\n' >> "$dx/docs/daily-use.md"; printf '\nThe statusline shows it.\n' >> "$dx/kit/skills/pickup/SKILL.md"; printf '\nSee kit/lib/statusline-command.sh and ledger-free.sh in the kit.\n' >> "$dx/docs/reference.md"; dx_run
+upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/.claude/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
+dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
+upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
+dx_mk; dx_sed 's/It copies 13 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 13 file/What happened: 14 file/' docs/install.md; dx_run
+upx "check-docs: the number of files install.sh copies, in the sentence and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 13" "the sample says 14 files added, a fresh install adds 13"'
+dx_mk; dx_sed '/^### delegation-nudge.sh/,$ s/^\*\*Who sees it\.\*\*/**Seen by.**/' docs/reference.md; dx_sed 's#bash ~/.claude/hooks/session-bloat-warn.sh#bash ~/hooks/session-bloat-warn.sh#' docs/troubleshooting.md; dx_run
+upx "check-docs: each hook section says who sees it, and troubleshooting has the command that tries each hook" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "the section of delegation-nudge.sh has no paragraph starting" "no command that tries session-bloat-warn.sh by hand" && ! grep -q "of session-bloat-warn.sh has no paragraph" "$dx/out"'
+dx_mk; dx_sed 's/^### Streak$/### Run/' docs/glossary.md; dx_sed 's/^### Builder$/### Maker/' docs/glossary.md; dx_sed 's#glossary.md\#claude-apps-gateway#glossary.md#' README.md; dx_run
+upx "check-docs: the glossary has the terms the pages lean on, and a page that uses a term with an entry links it" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "glossary has no entry for: streak" "glossary has no entry for: builder" "README.md:1: uses '"'"'Claude apps gateway'"'"' and does not link glossary.md#claude-apps-gateway"'
+dx_mk; dx_sed 's/(#26)$/(#1)/' CHANGELOG.md; printf -- '- a bullet without a number\n' >> "$dx/CHANGELOG.md"; dx_run
+upx "check-docs: the changelog bullets end in a pull request number and never go up" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "is newer than the entry above it: newest first" "a bullet must end in the pull request number"'
+dx_mk; dx_sed 's/^## \[Unreleased\]/## Later/' CHANGELOG.md; dx_run
+upx "check-docs: the first changelog section is [Unreleased] or the VERSION" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "CHANGELOG.md:1: the first section must be [Unreleased] or"'
+dx_mk; printf '\nRun bash tests/run-tests.sh to check it.\n' >> "$dx/docs/daily-use.md"; dx_sed 's#bash tests/check-docs.sh#bash tests/other.sh#' CONTRIBUTING.md; dx_run
+upx "check-docs: a docs page carries no maintainer commands, and CONTRIBUTING.md names the test, docs and figure commands" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:" "maintainer material: move it to CONTRIBUTING.md" "CONTRIBUTING.md:1: does not say how to run: bash tests/check-docs.sh"'
+dx_mk; printf '\nbash tests/run-tests.sh\nbash tests/check-docs.sh\nbash tests/run-linux.sh\nbash tests/lint-chains.sh\npython3 make-figures.py\nsee ci-logic\n' >> "$dx/docs/daily-use.md"; dx_run
+upx "check-docs: each maintainer name (run-tests, check-docs, run-linux, lint-chains, make-figures, ci-logic) is caught on a docs page" '[ "$(cat "$dx/rc")" = 1 ] && [ "$(grep -c "^docs/daily-use.md:.*maintainer material" "$dx/out")" = 6 ]'
+rm -rf "$dx"
+
+# --- the commands in docs/troubleshooting.md, run against the kit's hooks: the output is what the page shows
+dh="$tmp/dochome"; rm -rf "$dh"; mkdir -p "$dh/.claude/hooks" "$dh/tmp"; cp "$root"/kit/hooks/*.sh "$dh/.claude/hooks/"
+tb="$dh/blocks"; mkdir -p "$tb"
+awk -v dir="$tb" '$0 ~ "^\140\140\140bash$" { f = 1; n++; next } $0 ~ "^\140\140\140json$" { f = 2; j++; next } $0 ~ "^\140\140\140$" { f = 0; next } f == 1 { print > (dir "/cmd" n ".sh") } f == 2 { print > (dir "/out" j ".json") }' "$root/docs/troubleshooting.md"
+upx "troubleshooting: the page has two commands and two sample outputs" '[ -s "$tb/cmd1.sh" ] && [ -s "$tb/cmd2.sh" ] && [ -s "$tb/out1.json" ] && [ -s "$tb/out2.json" ] && grep -q session-bloat-warn "$tb/cmd1.sh" && grep -q delegation-nudge "$tb/cmd2.sh"'
+for k in 1 2; do (cd "$dh" && env HOME="$dh" TMPDIR="$dh/tmp" bash "$tb/cmd$k.sh" > "$tb/real$k.json" 2> "$tb/err$k.txt"); done
+upx "troubleshooting: the session warning command prints what the page shows" '[ -s "$tb/real1.json" ] && [ "$(jq -S . "$tb/real1.json")" = "$(jq -S . "$tb/out1.json")" ]'
+upx "troubleshooting: the delegation reminder command prints what the page shows, once, at the sixth call" '[ -s "$tb/real2.json" ] && [ "$(jq -S . "$tb/real2.json")" = "$(jq -S . "$tb/out2.json")" ] && [ "$(jq -s length "$tb/real2.json")" = 1 ]'
+
+# --- the same two prompts in the run kit page and in the handoff template, and the JSON lines on the run kit page are gate output
+up_case "run kit: the prompt that asks for a handoff is the same in the page and in the template" each -F 'Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (that decides the Review starts line), then stop.' "$root/docs/run-kit.md" "$root/template-run/.claude/handoff.md"
+up_case "run kit: the kickoff prompt is the same in the page and in the template" each -F 'Read .claude/handoff-<topic>.md and execute it. Start now.' "$root/docs/run-kit.md" "$root/template-run/.claude/handoff.md"
+upx "run kit: every verdict line on the page is valid JSON with a verdict gate.sh can print and a 40 character head" 'n=0; while IFS= read -r l; do n=$((n + 1)); printf "%s" "$l" | jq -e ".verdict | IN(\"GREEN\",\"RED\",\"PENDING\",\"HEAD_MOVED\",\"NOT_APPROVED\",\"CHECK_NOT_FOUND\",\"NO_CHECKS\")" > /dev/null && printf "%s" "$l" | jq -e "(.head | length) == 40 and (.not_green | type) == \"array\"" > /dev/null || { n=-100; break; }; done < <(grep -o "{\"verdict\":.*}" "$root/docs/run-kit.md"); [ "$n" -ge 3 ]'
+
+# The gate and ci-green lines on the run kit page are what the scripts print, run against the fake gh above.
+dk="$tmp/dockit"; rm -rf "$dk"; mkdir -p "$dk"; dkh=4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39; dkm=9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39
+dk_pr() { printf '{"state":"OPEN","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"%s"},{"name":"ci-ok","status":"COMPLETED","conclusion":"%s"}]}' "$1" "$2" "$2"; }
+dk_line() { FAKE="$dk"; export FAKE; rm -f "$dk/n"; printf '%s' "$1" > "$dk/1"; lim 20 bash "$S/$2" 12 4f2a9c1 2> /dev/null; }
+dk_green=$(dk_line "$(dk_pr $dkh SUCCESS)" gate.sh); dk_red=$(dk_line "$(dk_pr $dkh FAILURE)" gate.sh); dk_moved=$(dk_line "$(dk_pr $dkm SUCCESS)" gate.sh); dk_wait=$(dk_line "$(dk_pr $dkh SUCCESS)" ci-green.sh)
+upx "run kit: the gate.sh lines for green, red and a moved head, and the ci-green.sh RESULT line, appear on the page exactly as the scripts print them" '[ -n "$dk_green" ] && [ -n "$dk_red" ] && [ -n "$dk_moved" ] && [ -n "$dk_wait" ] && grep -qxF "$dk_green" "$root/docs/run-kit.md" && grep -qxF "$dk_red" "$root/docs/run-kit.md" && grep -qxF "$dk_moved" "$root/docs/run-kit.md" && grep -qxF "$dk_wait" "$root/docs/run-kit.md"'
 
 # CI workflow logic: when macOS runs, and what ci-ok accepts
 cl="$root/.github/ci-logic.sh"

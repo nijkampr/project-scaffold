@@ -1,0 +1,31 @@
+# Changelog
+
+What changed in the kit, newest first: one line per merged pull request, the subject of its squash commit on main. Work that is not merged yet is under Unreleased. To see what an update would change in your files before you run it, use `bash ~/project-scaffold/install.sh --check`, see [install](docs/install.md#updating). The kit version is in the file `VERSION`.
+
+## [Unreleased]
+
+- Make every figure static, fix the three wrong ones, add nine new figures (#33)
+- Docs text and structure from the docs audit (#32)
+
+## 0.1.0 (not tagged yet)
+
+- Replace the four Mermaid diagrams with generated SVG figures (#26)
+- Count camelCase and connector MCP tools in the delegation nudge (#25)
+- Approval label: who sets it, who never touches it, how to renew it (#24)
+- Follow-ups from the review of #13 (#15) (#22)
+- Run macOS CI only when shell scripts change, add ci-ok (#21)
+- Reviewers run the change, idle warning baseline, gate worktree (#13)
+- Hooks after first use: short context warning for user and model, bounded reads not counted (#12)
+- Close the review notes: --ci-only, empty CI_CHECK, version note (#11)
+- First-use fixes: dry run, gate.conf, early stops in ci-green, review start, status line labels (#10)
+- jq 1.6 fixes, a Linux runner for the tests, advisor rule (#9)
+- Close the expert review findings: dash stall, ci-green SHA, newest run per check (#8)
+- Handoff and pickup skills, notes, approval label, stop and ask (#7)
+- install.sh: --update and --check (#6)
+- Optional decisions and docs part: ADR template, index, brief, check (#5)
+- Docs sweep: landing page, seven pages, generated figures, expert-reviewer fallback (#4)
+- Harden hooks, status line and CI gate; test every guard (#3)
+- Personas: write down the process they assume, make the examples generic (#2)
+- Combine two setups: tighter agents, CI scripts that can't say green on a failure (#1)
+
+Before the first pull request: the first commit with the agents, hooks, status line, review personas and per-repo templates.
