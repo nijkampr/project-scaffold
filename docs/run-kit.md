@@ -77,30 +77,9 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 
 `--match-head-commit` makes GitHub refuse the merge if a new commit arrived after the check, so the guard holds even in the seconds between the two commands. The handoff says who may merge: you only, or the coordinator once the review passed.
 
-```mermaid
-sequenceDiagram
-  participant You
-  participant Coordinator
-  participant Implementer
-  participant CI
-  participant Reviewer
-  You->>Coordinator: Read the handoff and execute it
-  Coordinator->>Implementer: Ticket, worktree, builder rules
-  Implementer->>CI: Push and open the PR
-  Implementer-->>Coordinator: PR number and head SHA
-  Coordinator->>CI: ci-green.sh in the background
-  CI-->>Coordinator: RESULT GREEN on that head
-  Coordinator->>Reviewer: Fresh reviewer, diff, personas
-  Reviewer-->>Coordinator: Verdict per persona
-  alt A finding blocks
-    Coordinator->>Implementer: Fix it
-    Implementer->>CI: Push
-    Note over Coordinator,Reviewer: CI again, then a new reviewer
-  end
-  Coordinator->>CI: gate.sh pr sha
-  CI-->>Coordinator: Exit 0, still the same head
-  Coordinator->>You: Merge, or merges itself if allowed
-```
+<p align="center">
+  <img src="assets/run-kit-review.svg" width="940" alt="Builder, reviewer, CI and gate on one pull request. You tell the coordinator to read the handoff and execute it. The coordinator gives the implementer a ticket, a worktree and the builder rules. The implementer pushes, opens the PR and returns the PR number and head SHA. The coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head. A fresh reviewer gets the diff and the personas and returns a verdict per persona. If a finding blocks, the implementer fixes it and pushes, CI runs again and a new reviewer looks. Then the coordinator runs gate.sh with the PR and the SHA, CI answers exit 0 on the same head, and the coordinator hands the merge to you or merges itself if allowed.">
+</p>
 
 ## The CI scripts
 

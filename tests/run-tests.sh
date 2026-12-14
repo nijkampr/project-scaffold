@@ -1575,6 +1575,8 @@ printf 'old 0.0.1\nupdated with 0.0.5 on 2026-01-01\n' > "$np/.claude/scaffold-v
 npis "new-project: a later update replaces the second line, not the first" '[ "$(sed -n 1p "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$(sed -n 2p "$np/.claude/scaffold-version")" == "updated with $curv on "* ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
 npnew; o=$(bash "$P" --personas "$np" 2>&1)
 npis "new-project: --personas alone names the version note in the closing text" '[[ "$(printf "%s\n" "$o" | grep "no CLAUDE.md or other kit files were added")" == *"only the version note .claude/scaffold-version"* ]]'
+# The persona figure travels with the README: the image the copied README names is in the copy, and is the kit's file.
+npis "new-project: --personas copies the persona figure next to the README, and the image the copied README names is there" 'src=$(grep -o "src=\"[^\"]*\"" "$np/docs/personas/README.md" | head -1 | cut -d\" -f2); [ "$src" = process.svg ] && [ -s "$np/docs/personas/$src" ] && cmp -s "$root/kit/personas/process.svg" "$np/docs/personas/$src"'
 npnew; o=$(bash "$P" --dry-run "$np" 2>&1)
 npis "new-project: --dry-run names the version file and does not write it" '[[ "$o" == *"would add: .claude/scaffold-version"* ]] && [ ! -e "$np/.claude" ]'
 # A kit folder that is no git checkout: the version alone. One that has no VERSION file: unknown. Neither fails.
@@ -2105,6 +2107,35 @@ upx "check-docs fixture: clean docs pass with exit 0" '[ "$(cat "$cdx/rc")" = 0 
 { printf '# T\n\nan %s dash\n\nan %s dash\n\nthis is crucial\n\n[gone](docs/nope.md) and [here](#t) and [bad](#nothing)\n\nsee `kit/missing.md`\n' "$(printf '\342\200\224')" "$(printf '\342\200\223')"; } > "$cdx/README.md"
 cd_run
 upx "check-docs fixture: dashes, a banned word, a broken link, a bad anchor and a missing path are reported with file and line" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "em or en dash" "$cdx/out")" = 2 ] && grep -q "^README.md:7: banned word: crucial" "$cdx/out" && grep -q "^README.md:9: broken link: docs/nope.md" "$cdx/out" && grep -q "^README.md:9: no heading for anchor: #nothing" "$cdx/out" && grep -q "^README.md:11: path does not exist: kit/missing.md" "$cdx/out" && ! grep -q "#t" "$cdx/out"'
+# Images: a missing file fails in README.md and docs (src and Markdown form), an existing one and a plain link do not.
+{ printf '# T\n\n'; printf '<img src="docs/assets/gone.svg" alt="x">\n\n'; printf '![shot](gone.png)\n\n'; printf '<img src="here.svg" alt="x">\n\n'; printf '![ok](here.svg)\n'; } > "$cdx/README.md"
+: > "$cdx/here.svg"
+cd_run
+upx "check-docs fixture: an image that points at a missing file fails, in the src and the Markdown form, and an existing one passes" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "broken link" "$cdx/out")" = 2 ] && grep -q "^README.md:3: broken link: docs/assets/gone.svg" "$cdx/out" && grep -q "^README.md:5: broken link: gone.png" "$cdx/out"'
+# Mermaid: a fenced block (backticks or tildes, any case, indented) fails in README.md, docs and kit/personas; other fences and the word do not.
+{ printf '# T\n\n'; printf '%s\n' '```mermaid' 'flowchart TD' '```' ''; printf '%s\n' '~~~ Mermaid' 'x' '~~~' ''; printf '%s\n' '```text' 'mermaid in a text fence is fine' '```' '' 'The word mermaid in prose is fine.'; } > "$cdx/README.md"
+{ printf '# T\n\n'; printf '%s\n' '  ```mermaid' 'sequenceDiagram' '```'; } > "$cdx/docs/flow.md"
+mkdir -p "$cdx/kit/personas"; cp "$cdx/docs/flow.md" "$cdx/kit/personas/README.md"
+cd_run
+upx "check-docs fixture: a mermaid block fails in README.md, docs and kit/personas, with the line, and nothing else is flagged" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "mermaid block" "$cdx/out")" = 4 ] && grep -q "^README.md:3: mermaid block" "$cdx/out" && grep -q "^README.md:7: mermaid block" "$cdx/out" && grep -q "^docs/flow.md:3: mermaid block" "$cdx/out" && grep -q "^kit/personas/README.md:3: mermaid block" "$cdx/out" && [ "$(wc -l < "$cdx/out" | tr -d " ")" = 4 ]'
+# kit/personas is copied into projects: its images must sit next to the file. Other links in it are not checked.
+rm -f "$cdx/docs/flow.md"
+{ printf '# T\n\n'; printf '<img src="process.svg" alt="x">\n\n'; printf '![b](../../docs/assets/x.svg)\n\n'; printf '[l](../../nowhere.md)\n'; } > "$cdx/kit/personas/README.md"
+printf '# T\n\nclean\n' > "$cdx/README.md"
+cd_run
+upx "check-docs fixture: an image in kit/personas that is missing fails, and a link in it that leaves the folder is left alone" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "broken link" "$cdx/out")" = 2 ] && grep -q "^kit/personas/README.md:3: broken link: process.svg" "$cdx/out" && grep -q "^kit/personas/README.md:5: broken link: ../../docs/assets/x.svg" "$cdx/out"'
+printf '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n' > "$cdx/kit/personas/process.svg"
+printf '# T\n\n<img src="process.svg" alt="x">\n' > "$cdx/kit/personas/README.md"
+cd_run
+upx "check-docs fixture: an image next to the persona README passes" '[ "$(cat "$cdx/rc")" = 0 ] && grep -q "^docs ok" "$cdx/out"'
+printf '<svg xmlns="http://www.w3.org/2000/svg"><g></svg>\n' > "$cdx/kit/personas/process.svg"
+cd_run
+if ruby -rrexml/document -e '' >/dev/null 2>&1; then
+  upx "check-docs fixture: a persona svg that is not well-formed XML fails" '[ "$(cat "$cdx/rc")" = 1 ] && grep -q "^kit/personas/process.svg:1: not well-formed svg" "$cdx/out"'
+else
+  upx "check-docs fixture: without ruby the svg check says so on stderr and passes" '[ "$(cat "$cdx/rc")" = 0 ] && grep -q "^notice: ruby with rexml not found" "$cdx/out"'
+fi
+rm -rf "$cdx/kit" "$cdx/docs/flow.md" "$cdx/here.svg"
 
 # CI workflow logic: when macOS runs, and what ci-ok accepts
 cl="$root/.github/ci-logic.sh"
