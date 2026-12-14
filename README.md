@@ -37,7 +37,7 @@ bash ~/project-scaffold/install.sh
 
 Agents, skills, hooks and the status line go to `~/.claude/`. A file you already have is never overwritten. An existing `settings.json` is left alone too: the kit's settings are saved next to it, with a prompt that lets Claude merge the two.
 
-On a machine **without** a `settings.json` the kit's file becomes yours. It sets Opus as the default model at medium effort, Haiku for helper spawns that name no model, compaction at 30% of a 1M window and tool search on, and it blanks the sign-off lines Claude Code adds to commits and pull requests. The script prints that as a warning. [Read it once](docs/install.md#settings-the-merge-flow) and change what does not fit you. Then start a new Claude Code session.
+On a machine **without** a `settings.json` the kit's file becomes yours. It sets Opus as the default model at medium effort, Haiku for helper spawns that name no model, [compaction](docs/glossary.md#compaction) at 30% of a 1M window and tool search on, and it blanks the sign-off lines Claude Code adds to commits and pull requests. The script prints that as a warning. [Read it once](docs/install.md#settings-the-merge-flow) and change what does not fit you. Then start a new Claude Code session.
 
 **2. Add it to a repository**
 
@@ -45,7 +45,7 @@ On a machine **without** a `settings.json` the kit's file becomes yours. It sets
 bash ~/project-scaffold/new-project.sh ~/code/my-app
 ```
 
-The folder has to exist. Without a git repository in it the script warns and carries on, but worktrees and pull requests need git.
+The folder has to exist. Without a git repository in it the script warns and carries on, but [worktrees](docs/glossary.md#worktree) and pull requests need git.
 
 | Size | Command | Adds | Use it for |
 |---|---|---|---|

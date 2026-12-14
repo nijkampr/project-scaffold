@@ -10,7 +10,7 @@ Architecture decision record: a written decision about how the system is built, 
 
 ### Agent
 
-A separate Claude worker your main session starts for one task, also called a helper agent. It has its own context and returns a result. The kit ships six, see [reference](reference.md#the-six-agents).
+A separate Claude worker your main session starts for one task, also called a helper agent. Claude Code's own name for it is `subagent`. It has its own context and returns a result. The kit ships six, see [reference](reference.md#the-six-agents).
 
 ### Approval label
 
@@ -23,6 +23,10 @@ The sign-off lines (a trailer in a commit, a line in a PR) that Claude Code adds
 ### Brief
 
 The short description of what to build. You write it, and the planner personas work from it. The template is `docs/brief-template.md` (`new-project.sh --docs`).
+
+### Builder
+
+The `implementer` agent, or whoever builds one ticket in the run kit: it works in its own worktree, tests first, and stops at "pushed, PR open, local checks green". It reports to the coordinator and never merges.
 
 ### Cache
 
@@ -107,6 +111,10 @@ Product requirements document.
 ### Progress log
 
 `.claude/PROGRESS.md`, the written record of a piece of work that survives summarising: a state table, decisions, what is blocked on you and dated notes that each end in "Next". The coordinator keeps it.
+
+### Reviewer
+
+The `reviewer` agent (or `expert-reviewer`): a fresh agent that reads the finished change as one to three personas and returns a verdict per persona. A new one starts for every round.
 
 ### Rules of engagement
 

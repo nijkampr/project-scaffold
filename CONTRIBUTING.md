@@ -14,9 +14,19 @@ bash tests/check-docs.sh     # the docs: links, anchors, counts, dashes, banned 
 bash tests/run-linux.sh      # the same suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 1.7); needs podman or docker
 ```
 
-The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 600 bash tests/run-tests.sh`. A run uses a temporary home folder and never touches your `~/.claude`.
+The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 600 bash tests/run-tests.sh`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
+
+## Docs rules that fail the check
+
+Three rules look picky. Here is why they exist.
+
+- **Line 5 of every page in `docs/` is the navigation line**, `Back to the [README](../README.md). Next: [title](page.md).`, and the next page follows the order of the Documentation table in the README. A reader who gets to a page from a search finds the same two links in the same place on every page, and the last page has no Next. Add a page: put it in the README table, and the page before it gets the new Next.
+- **Link text for a docs page is the page title in lower case** (`[run kit](run-kit.md)`, `[daily use](daily-use.md)`), and a link with an anchor never uses the file name as its text. The docs had the same page linked as `reference.md`, `reference` and `Reference`, which reads as three different places.
+- **Maintainer words stay in this file.** The README and `docs/` pages must not mention `tests/run-tests.sh`, `tests/check-docs.sh`, `tests/run-linux.sh`, `tests/lint-chains.sh`, `make-figures` or `ci-logic`. A user of the kit does not have those files in their own repo, and a command that cannot run there is a trap. Put such text here.
+
+The same check also keeps one vocabulary (progress log, agent and status line, not `ledger`, `subagent` or `statusline`), a glossary link on every page that uses a term with a glossary entry, and the count of files that `install.sh` copies. The message names the rule; the header of `tests/check-docs.sh` lists them all.
 
 ## The figures
 
