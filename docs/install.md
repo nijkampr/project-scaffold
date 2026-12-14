@@ -31,7 +31,7 @@ You can also download the ZIP and unpack it anywhere. The commands in these docs
 This figure shows where every file lands: once per machine from `install.sh`, and per repository from `new-project.sh`.
 
 <p align="center">
-  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts and gate.conf and brings the docs and personas too.">
+  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts and gate.conf and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version.">
 </p>
 
 It copies up to 13 files into `~/.claude/` and skips every file that already exists:
@@ -120,11 +120,7 @@ If an agent still behaves like its old version after you edited it, start a new 
 
 ## Add the kit to a repository
 
-Here is the figure from above again: its right half shows which flag brings which file.
-
-<p align="center">
-  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts and gate.conf and brings the docs and personas too.">
-</p>
+The right half of [the figure above](#what-installsh-does) shows which flag brings which file.
 
 The target should be a git repository (run `git init` first for a brand new one). `new-project.sh` needs only an existing folder: if it is not a git repo it prints a warning and carries on, but worktrees and pull requests need git, so do not skip that step.
 

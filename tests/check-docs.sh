@@ -98,23 +98,35 @@ a style block~<style
 a script or foreignObject~<script|<foreignObject
 SMIL animation~<animate|<set[ />]
 CSS animation~@keyframes|animation[ ]*:|animation-name
-opacity 0~opacity[ ]*[:=][ ]*[^0-9.]?0(\.0*)?([^0-9.]|$)
+opacity 0~opacity[ ]*[:=][ ]*[^0-9.]?(0+\.?0*|\.0+)([^0-9.]|$)
 hidden or display none~visibility[ ]*[:=][ ]*[^a-z]?hidden|display[ ]*[:=][ ]*[^a-z]?none
-text without a fill or a size~<text[^>]* fill="(none|transparent)"|font-size[ ]*[:=][ ]*[^0-9.]?0([^0-9.]|$)
-an outside resource~(href|src)=|@import|https?://
+text without a fill or a size~<text[^>]* fill="(none|transparent)"|font-size[ ]*[:=][ ]*[^0-9.]?(0+\.?0*|\.0+)([^0-9.]|$)
+an event handler~[[:space:]]on[a-z]+[ ]*=[ ]*["']
+an outside resource~(href|src)=|@import|https?://|url\([ ]*["']?[^#"' ]
 PATTERNS
 done
 # Used: some image in a page points at the figure, compared as a path (not as a file name).
 norm() { p="$1"; while :; do q="$(printf '%s' "$p" | sed -e 's#^\./##' -e 's#/\./#/#g' -e 's#[^/.][^/]*/\.\./##')"; [ "$q" = "$p" ] && break; p="$q"; done; printf '%s\n' "$p"; }
+# The text of a page without its HTML comments (a figure named only in a comment is not shown).
+nocomment() { awk '{ s = $0; o = ""; while (1) { if (inc) { i = index(s, "-->"); if (!i) { s = ""; break } s = substr(s, i + 3); inc = 0 } else { i = index(s, "<!--"); if (!i) { o = o s; break } o = o substr(s, 1, i - 1); s = substr(s, i + 4); inc = 1 } } print o }'; }
 used="$(mktemp "${TMPDIR:-/tmp}/check-docs-used.XXXXXX")"; trap 'rm -f "$out" "$used"' EXIT
 for f in $(all_md); do
-  prose "$f" | grep -oE 'src="[^"]+"|!\[[^]]*\]\([^) ]+' | while read -r m; do
+  prose "$f" | nocomment | grep -oE 'src="[^"]+"|!\[[^]]*\]\([^) ]+' | while read -r m; do
     case "$m" in src=*) t="${m#*\"}"; t="${t%\"}" ;; *) t="${m#*](}" ;; esac
     case "$t" in http://*|https://*) continue ;; esac
     norm "$(dirname "$f")/${t%%#*}"
   done
 done > "$used"
 for s in $svgs; do grep -qxF -- "$s" "$used" || say "$s" 1 "figure is not used by any page"; done
+# Alt text: every image in a page says what it shows. An img tag is read whole, even over several lines; an empty alt fails.
+for f in $(all_md); do
+  prose "$f" | nocomment | tr '\n' ' ' | grep -oE '<img[^>]*>' | while IFS= read -r tag; do
+    case "$tag" in *'alt="'[!\"]*'"'*) continue ;; esac
+    src="$(printf '%s' "$tag" | sed -n 's/.*src="\([^"]*\)".*/\1/p')"
+    say "$f" "$(grep -nF -- "$src" "$f" | head -1 | cut -d: -f1)" "image has no alt text: $src"
+  done
+  prose "$f" | nocomment | grep -nE '!\[\]\(' | while IFS=: read -r n _; do say "$f" "$n" "image has no alt text"; done
+done
 if [ -n "$svgs" ]; then
   if ruby -rrexml/document -e '' >/dev/null 2>&1; then
     for s in $svgs; do

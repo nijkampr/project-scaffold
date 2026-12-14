@@ -204,6 +204,26 @@ def diagram(h, title, desc, body, w=W):
 ENV_KEEP = ("PATH", "TMPDIR", "LANG", "LC_ALL")
 IDENT = ["-c", "user.name=Figures", "-c", "user.email=figures@example.invalid"]
 FAKE_SHA = "4b2cfb5"
+# The clock the captures run on. A `date` that answers +%s with this value is put in front of the kit's scripts, so a slow
+# machine cannot move a rendered "2h13m" or "3h" to another minute. Every other date call goes to the real date.
+NOW = 1797000000
+CLOCK_DATE = """#!/bin/sh
+case "$*" in
+  "+%s"|"-u +%s") echo $FIXED_NOW ;;
+  *) exec "$REAL_DATE" "$@" ;;
+esac
+"""
+
+
+def clock_env(sb, env):
+    """env with PATH and FIXED_NOW set so that date +%s answers NOW."""
+    d = sb.tmp / "clock-bin"
+    d.mkdir(exist_ok=True)
+    (d / "date").write_text(CLOCK_DATE)
+    (d / "date").chmod(0o755)
+    e = dict(env)
+    e.update(PATH=f"{d}:{e['PATH']}", FIXED_NOW=str(NOW), REAL_DATE=shutil.which("date"))
+    return e
 
 
 class Sandbox:
@@ -256,8 +276,7 @@ def render_status_lines(sb):
         subprocess.run(["git", *IDENT, *a], cwd=app, env=sb.env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (app / "notes.txt").write_text("untracked\n")
 
-    now = int(time.time())
-    # Offsets keep half a minute of margin so the rendered minutes do not flip between runs.
+    now = NOW
     def rl(h5, h5_s, d7, d7_s):
         return {"five_hour": {"used_percentage": h5, "resets_at": now + h5_s},
                 "seven_day": {"used_percentage": d7, "resets_at": now + d7_s}}
@@ -278,7 +297,8 @@ def render_status_lines(sb):
         "gateway": {**base, "rate_limits": {"spend_limit": {
             "used_percentage": 62, "used_usd": 31, "limit_usd": 50, "period": "monthly"}}},
         "payg": {**base},
-        # Before Claude's first answer: no pull request, no cost, no usage, no context figure yet.
+        # A payload without cost, pull request or usage: the line when Claude Code sends none of them. Nobody has captured when
+        # that happens in a real session, so the figure does not say.
         "start": {"model": base["model"], "effort": base["effort"], "workspace": base["workspace"], "cwd": str(app),
                   "session_id": "s2", "context_window": {"used_percentage": 0, "context_window_size": 1000000}},
         # Nearly out: context, limits and cost in the red, changes requested, cold cache.
@@ -289,7 +309,7 @@ def render_status_lines(sb):
                  "prompt_cache": {"warm": False},
                  "rate_limits": rl(91, 25 * 60 + 30, 64, 86400 + 3600 + 30 * 60)},
     }
-    env = dict(sb.env)
+    env = clock_env(sb, sb.env)
     for k in ("CC_MONTH_BUDGET", "CC_STATUS_USAGE", "CC_STATUS_KUBE", "CC_STATUS_GIT", "CC_TOP_MODELS"):
         env.pop(k, None)
     cost = home / ".claude" / "lib" / "statusline-cost.sh"
@@ -351,12 +371,12 @@ def cap_install():
 
 def hook_run(sb, tokens, idle_min=0, sid="x", extra=None):
     """Runs session-bloat-warn.sh on a transcript whose last reply is tokens big and idle_min old. Returns the output."""
-    ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - idle_min * 60))
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(NOW - idle_min * 60))
     tp = sb.tmp / f"t-{sid}.jsonl"
     usage = {"input_tokens": 1200, "cache_read_input_tokens": tokens - 1200 - 6100, "cache_creation_input_tokens": 6100}
     tp.write_text(json.dumps({"timestamp": ts, "message": {"usage": usage}}) + "\n")
     (sb.tmp / "tmp").mkdir(exist_ok=True)
-    env = {"TMPDIR": str(sb.tmp / "tmp")}
+    env = clock_env(sb, {**sb.env, "TMPDIR": str(sb.tmp / "tmp")})
     env.update(extra or {})
     return sb.run(["bash", str(ROOT / "kit" / "hooks" / "session-bloat-warn.sh")],
                   inp=json.dumps({"transcript_path": str(tp), "session_id": sid}), env=env)[1]
@@ -665,7 +685,7 @@ def frame(x1, y1, x2, y2, kw, cond):
 
 def fig_run_sequence():
     names = ["You", "Coordinator", "Implementer", "CI", "Reviewer"]
-    X = {"You": 90, "Coordinator": 300, "Implementer": 520, "CI": 710, "Reviewer": 850}
+    X = {"You": 90, "Coordinator": 330, "Implementer": 590, "CI": 740, "Reviewer": 860}
     top, step = 16, 38
     parts = []
     y = [88]
@@ -677,9 +697,9 @@ def fig_run_sequence():
         y[0] += step
 
     fx1, fx2 = X["Coordinator"] - 50, X["Reviewer"] + 50
-    msg("You", "Coordinator", "Read the handoff and execute it")
+    msg("You", "Coordinator", "Read the handoff, run it")
     msg("Coordinator", "Implementer", "Ticket, worktree, builder rules")
-    msg("Implementer", "CI", "Push and open the PR")
+    msg("Implementer", "CI", "Push, open the PR")
     msg("Implementer", "Coordinator", "PR number and head SHA", True)
     # par: the default is a fresh reviewer at once, while CI runs
     ptop = y[0] - step + 20
@@ -707,7 +727,7 @@ def fig_run_sequence():
     y[0] = obot + 36
     msg("Coordinator", "CI", "gate.sh pr sha")
     msg("CI", "Coordinator", "Exit 0, still the same head", True)
-    msg("Coordinator", "You", "Merge, or merges itself if allowed")
+    msg("Coordinator", "You", "Merge, or merge itself")
     h = y[0] - step + 30 + 22
     life = "".join(f'<line x1="{X[p]}" y1="{top + 32}" x2="{X[p]}" y2="{h - 36}" stroke="#3A3D43" stroke-dasharray="3 5"/>' for p in names)
     heads = "".join(box(X[p], top, p, "human" if p == "You" else "n", h=32, w=bw(p, 36)) for p in names)
@@ -845,7 +865,7 @@ def fig_install(C):
     body, y, _ = term(PAD, 40, lines, markers=mk, mx=W - 30)
     y += 6
     body += rule(y - 12)
-    notes = ["Nothing is ever overwritten: a file that exists stays as it is.",
+    notes = ["A plain install never overwrites: a file that exists stays as it is.",
              "Only on a machine without a settings.json: this file is now your settings, so read it once.",
              "Start a new Claude Code session, so it loads the agents, skills and hooks."]
     y += 8
@@ -882,7 +902,7 @@ def collapse_same(lines):
             run.append(l)
             continue
         if len(run) >= 3:
-            out.append(f"… {len(run)} more same: lines")
+            out.append(f"… {len(run)} same: lines")
         else:
             out += run
         run = []
@@ -944,7 +964,7 @@ def fig_statusline_notes(L):
     y += 14
     body += text(PAD, y, "Other states you will see", "b") + "\n"
     y += 26
-    for lab, key, cnt in (("before Claude's first answer: no pull request, no cost and no usage yet", "start", 2),
+    for lab, key, cnt in (("when Claude Code sends no cost, pull request or usage yet", "start", 2),
                           ("nearly out: context over 80%, the limit nearly used, changes requested, cache cold", "late", 2),
                           ("without jq: the whole status line is one line", "nojq", 1)):
         body += text(PAD, y, lab, "lbl") + "\n"
@@ -959,7 +979,7 @@ def fig_statusline_notes(L):
         "The two lines of the status line for a Pro or Max session. Line 1 has six fields: 1 model and effort, 2 folder, 3 branch, where a star means "
         "uncommitted changes, 4 the pull request and its review state, 5 lines added and removed, 6 session time. Line 2 has four: 7 the context bar, "
         "percent used and window size, 8 the 5-hour limit and when it resets, 9 the weekly limit and when it resets, 10 the prompt cache, with the share "
-        "read from the cache and the time left. Below, the same line before Claude's first answer, when it is nearly out, and without jq.",
+        "read from the cache and the time left. Below, the same line when Claude Code sends no cost, pull request or usage yet, when it is nearly out, and without jq.",
         body)
 
 
@@ -1039,13 +1059,21 @@ def fig_tree(C):
         for f in files:
             flags.setdefault(f, set()).add(flag)
 
+    # The claims in the footer and the description, derived from the real runs: if the kit changes, the figure stops building.
+    only_pers = [f for f in sets["--personas"] if not (f.startswith("docs/personas/") or f == ".claude/scaffold-version")]
+    if only_pers:
+        sys.exit(f"make-figures.py: --personas alone also adds {only_pers}: the figure says it adds only docs/personas/ and scaffold-version")
+    for sub in ("--docs", "--personas"):
+        gone = [f for f in sets[sub] if f not in sets["--run"] and f != ".claude/scaffold-version"]
+        if gone:
+            sys.exit(f"make-figures.py: --run does not add {gone} that {sub} adds: the figure says --run brings the docs and the personas too")
+
     def badge_of(f):
+        """Every flag that brings the file, in the order default, --docs, --personas, --run. A file all four bring says "all"."""
         fl = flags[f]
         if len(fl) == len(sets):
             return ("all",)
-        if "default" in fl:
-            return ("default",)
-        return tuple(x for x in ("--docs", "--personas", "--run") if x in fl)
+        return tuple(x for x in ("default", "--docs", "--personas", "--run") if x in fl)
 
     rt = nest(sorted(flags))
     rrows = [(0, "my-app/", True, "", 0)]
@@ -1056,7 +1084,7 @@ def fig_tree(C):
     lh, top = 21, 108
     nrows = max(len(left), len(rrows))
     py2 = top + nrows * lh + 6
-    h = py2 + 62
+    h = py2 + 82
     L_X, L_W, R_X, R_W = PAD, 424, 472, 440
     body = ""
     for px, pw, title, sub in ((L_X, L_W, "Once per machine", "bash install.sh"), (R_X, R_W, "Per repo", "bash new-project.sh [flag] <repo>")):
@@ -1094,15 +1122,17 @@ def fig_tree(C):
             x -= wd + 6
         if n:
             body += text(x - 4, y, f"{n} files", "d", "end", size=11)
-    body += text(PAD, py2 + 26, "A badge names the flag that brings the file. --run brings the docs and the personas too.", "lbl", size=12)
-    body += text(PAD, py2 + 46, "default is new-project.sh with no flag. Faded lines appear later, when the situation calls for them.", "lbl", size=12)
+    body += text(PAD, py2 + 26, "A badge names every flag that brings the file. --run brings the docs and the personas too.", "lbl", size=12)
+    body += text(PAD, py2 + 46, "--personas alone adds only docs/personas/ and scaffold-version. default is new-project.sh with no flag.", "lbl", size=12)
+    body += text(PAD, py2 + 66, "Faded lines appear later, when the situation calls for them.", "lbl", size=12)
     return diagram(
         h, "What install.sh and new-project.sh put where",
         "Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a "
         "scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
         "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
         "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts and gate.conf "
-        "and brings the docs and personas too.",
+        "and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, "
+        "and not with --personas alone, which adds only docs/personas/ and scaffold-version.",
         body)
 
 
@@ -1215,27 +1245,28 @@ def fig_handoff():
     s, hc = mbox(LC, clr_y, ["/clear, quit or walk away"], "bad", w=LW)
     b.append(arrow(f"M{LC} {yy - 8} V{clr_y}"))
     b.append(s)
-    # the centre column: git above, the file in the middle, gh below
-    s, hg = mbox(MC, 64, ["git: branch, uncommitted, unpushed"], "helper", w=268, pad=8)
+    # the right lane: what /pickup looks at (git, gh) sits under "Session 2, fresh" with it; the file is the one thing that crosses over
+    gw = 136
+    s, hg = mbox(RC - 72, 64, ["git:", "branch, changes,", "unpushed"], "helper", w=gw, pad=8)
     b.append(s)
-    fy, fh = 120, 124
-    b.append(f'<rect x="336" y="{fy}" width="268" height="{fh}" rx="6" fill="#1F2125" stroke="{KIND["n"]}"/>')
+    s, hgh = mbox(RC + 72, 64, ["gh:", "open PRs and", "their CI"], "helper", w=gw, pad=8)
+    b.append(s)
+    pk_y = 64 + max(hg, hgh) + 28
+    s, pk_h = mbox(RC, pk_y, ["/pickup"], "human", w=LW)
+    b.append(s)
+    b.append(arrow(f"M{RC - 72} {64 + hg} V{pk_y}"))
+    b.append(arrow(f"M{RC + 72} {64 + hgh} V{pk_y}"))
+    # the file, level with /pickup, so the arrow between them is straight and centred
+    fc = pk_y + pk_h / 2
+    fh = 124
+    fy = fc - fh / 2
+    b.append(f'<rect x="336" y="{fy:g}" width="268" height="{fh}" rx="6" fill="#1F2125" stroke="{KIND["n"]}"/>')
     b.append(text(350, fy + 22, ".claude/PROGRESS.md", "b", size=12))
     b.append(rule(fy + 32, 350, 590))
     for yo, s_, c_ in ((54, "... CI was still running at the", "d"), (71, "last look.", "d"), (95, "Next: check CI on PR 41, then ask for", ""), (112, "one review as meticulous-qa.", "")):
         b.append(text(350, fy + yo, s_, c_, size=11))
-    s, hgh = mbox(MC, fy + fh + 20, ["gh: open PRs and their CI"], "helper", w=268, pad=8)
-    b.append(s)
-    # the right lane
-    pk_y, pk_h = fy + fh / 2 - 22, 44
-    s, _ = mbox(RC, pk_y, ["/pickup"], "human", w=LW)
-    b.append(s)
-    fc = fy + fh / 2
-    b.append(arrow(f"M308 {fy + 20} H336"))
+    b.append(arrow(f"M308 {120 + hh_ / 2:g} H336"))
     b.append(arrow(f"M604 {fc:g} H632"))
-    b.append(arrow(f"M604 {64 + h1 / 2 + 0:g} H618 V{fc - 10:g} H632"))
-    gy = fy + fh + 20 + hgh / 2
-    b.append(arrow(f"M604 {gy:g} H618 V{fc + 10:g} H632"))
     s, r1 = mbox(RC, pk_y + pk_h + 28, ["report: where the log and", "reality disagree"], "n", w=LW)
     b.append(arrow(f"M{RC} {pk_y + pk_h} V{pk_y + pk_h + 28}"))
     b.append(s)
@@ -1327,21 +1358,22 @@ def fig_reread():
 
 def fig_ladder(K):
     w, b = W, []
-    ax, y0, ppk = 96, 74, 0.8  # axis x, y of 0 tokens, pixels per 1k
-    yk = lambda k: y0 + k * ppk
-    b.append(lbl(PAD, 42, "tokens that every turn re-sends"))
-    segs = [(0, 150, "#3A3D43"), (150, 200, "#8CC98F"), (200, 250, "#E0B35A"), (250, 300, "#E5786D")]
+    ax, y0, ppk = 96, 74, 0.8  # axis x, y of the top of the scale, pixels per 1k above 100k
+    # The scale starts at 100k: below it nothing happens, so the bar does not spend height on it.
+    yk = lambda k: y0 + (k - 100) * ppk
+    b.append(lbl(PAD, 42, "tokens that every turn re-sends (the scale starts at 100k: below it nothing is shown)"))
+    segs = [(100, 150, "#3A3D43"), (150, 200, "#8CC98F"), (200, 250, "#E0B35A"), (250, 300, "#E5786D")]
     for a, c, col in segs:
         b.append(f'<rect x="{ax - 4}" y="{yk(a):g}" width="8" height="{(c - a) * ppk:g}" fill="{col}"/>')
-    for k in (0, 100, 150, 200, 250, 300):
+    for k in (100, 150, 200, 250, 300):
         b.append(f'<line x1="{ax + 4}" y1="{yk(k):g}" x2="{ax + 22}" y2="{yk(k):g}" stroke="#6B6F76"/>')
-        b.append(text(ax - 12, yk(k) + 4, "0" if k == 0 else f"{k}k", "d", "end", size=12))
+        b.append(text(ax - 12, yk(k) + 4, f"{k}k", "d", "end", size=12))
     b.append(text(ax + 30, yk(100) + 4, "from here an expired cache is worth a warning (below it, too cheap to mention)", "d", size=11))
     for k, s_ in zip((150, 200, 250, 300), K["ladder"]):
         parts = [(s_, "")]
         b.append(runs(ax + 30, yk(k) + 4, parts, 12))
     b.append(f'<line x1="{ax}" y1="{yk(300):g}" x2="{ax}" y2="{yk(300) + 30:g}" stroke="#B99AE0" stroke-dasharray="3 4"/>')
-    s, wd = pill(ax + 30, yk(300) + 22, "auto-compaction at 300k with the kit's settings: 30% of a 1M window", "#B99AE0", size=11, h=20)
+    s, wd = pill(ax + 30, yk(300) + 22, "auto-compaction at 300k with the kit's settings: the last step is seen when compaction is later or off", "#B99AE0", size=11, h=20)
     b.append(s)
     y = yk(300) + 70
     b.append(rule(y - 18))
@@ -1356,7 +1388,7 @@ def fig_ladder(K):
         h, "The session warnings: size and idle time",
         "A scale of the tokens that every turn re-sends, from 0 to 300k. From 100k up, an expired cache is worth a warning. At 150k the line reads: Context about "
         "152k tokens, re-sent every turn. At 200k: and climbing. At 250k: getting large. At 300k: very large. Each ends: finish this step, run /handoff, then "
-        "/pickup in a fresh session. At 300k the kit's settings also compact the conversation by themselves. Below the scale, after 60 minutes without a message "
+        "/pickup in a fresh session. At 300k the kit's settings also compact the conversation by themselves (30% of a 1M window), so the last step is seen when compaction is later or off. Below the scale, after 60 minutes without a message "
         "the idle warning says the cache expired and how many tokens are re-sent.",
         "\n".join(b) + "\n", w)
 
@@ -1397,7 +1429,7 @@ def fig_fable():
     b.append(arrow(f"M{cx} {d2 + 96} V{d2 + 124}"))
     b.append(box(cx, d2 + 124, "Claude starts it again on Opus at xhigh", "human", size=12))
     ny = d2 + 124 + 34 + 28
-    s, nh = mbox(w / 2, ny, ["No Fable for good? Set model: opus in your copy of the agent,", "and the first start is not wasted."], "n", w=520)
+    s, nh = mbox(w / 2, ny, ["No Fable for good? Set model: opus and effort: xhigh in", "your copy of the agent, and the first start is not wasted."], "n", w=520)
     b.append(s.replace(f'stroke="{KIND["n"]}"', f'stroke="{KIND["n"]}" stroke-dasharray="4 4"', 1))
     h = ny + nh + 54
     b.append(legend(h - 24, [("human", "Claude Code or you"), ("wait", "decision"), ("review", "a review happens"), ("bad", "it stops")]))
@@ -1406,7 +1438,7 @@ def fig_fable():
         "expert-reviewer asks for Fable. If Fable is allowed, it reviews and the first line of the report says it ran on Fable. If not, Claude Code runs it on another "
         "model without an error, trying in order: the newest allowed model of the same family, then the model in CLAUDE_CODE_SUBAGENT_MODEL, which the kit sets to Haiku, "
         "then the model of the main session. If that model is Fable or Opus, the agent reviews and names the model in its first line. If not, it stops with "
-        "EXPERT-REVIEWER ABORTED and Claude starts it again on Opus at xhigh effort. If you never have Fable, set model: opus in your copy of the agent.",
+        "EXPERT-REVIEWER ABORTED and Claude starts it again on Opus at xhigh effort. If you never have Fable, set model: opus and effort: xhigh in your copy of the agent.",
         "\n".join(b) + "\n", w)
 
 

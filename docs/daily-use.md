@@ -6,6 +6,8 @@ Back to the [README](../README.md).
 
 ## The flow
 
+The figure shows one task from your description to the finished pull request.
+
 <p align="center">
   <img src="assets/daily-flow.svg" width="740" alt="You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and updates the progress log.">
 </p>

@@ -83,6 +83,8 @@ The main session keeps the progress log up to date by itself, so the run survive
 
 ## The status line
 
+The two lines below your prompt look like this on a Pro or Max plan.
+
 <p align="center">
   <img src="docs/assets/statusline.svg" width="940" alt="Line 1 shows model, effort, folder, branch, pull request, changed lines and session time. Line 2 shows the context size and then usage: on Pro or Max the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use the dollars for the session and, with ccusage, for today against the week.">
 </p>

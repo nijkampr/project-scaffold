@@ -2153,6 +2153,29 @@ printf '# T\n\n![b](assets/b.svg)\n\n[c](assets/c.svg)\n' > "$cdx/docs/page.md"
 printf '# T\n\n<img src="d.svg" alt="x">\n' > "$cdx/kit/personas/README.md"
 cd_run
 upx "check-docs fixture: a figure no page uses fails, also when only a link or a figure of the same name in another folder points near it" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "not used by any page" "$cdx/out")" = 2 ] && grep -q "^docs/assets/c.svg:1: figure is not used by any page" "$cdx/out" && grep -q "^docs/assets/d.svg:1: figure is not used by any page" "$cdx/out" && [ "$(wc -l < "$cdx/out" | tr -d " ")" = 2 ]'
+# Widened patterns: a zero written as .0 or 00 or 0.0, an event handler and an outside url() are flagged too, one per line; url(#id) is fine.
+{ printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' \
+    '<g opacity=".0">' '<g opacity="00">' '<text font-size="0.0">t</text>' '<g onclick="x()">' '<rect fill="url(//host.example/x.svg#a)"/>' '<rect fill="url(  x.svg#a)"/>' '</svg>'; } > "$cdx/docs/assets/a.svg"
+printf '# T\n\n<img src="docs/assets/a.svg" alt="x">\n' > "$cdx/README.md"
+rm -f "$cdx/docs/assets/b.svg" "$cdx/docs/assets/c.svg" "$cdx/docs/assets/d.svg" "$cdx/kit/personas/d.svg" "$cdx/kit/personas/README.md" "$cdx/docs/page.md"
+cd_run
+upx "check-docs fixture: opacity .0 and 00, font size 0.0, an on-event handler and a url() that leaves the file are flagged, one finding per line" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "figure is not static" "$cdx/out")" = 6 ] && [ "$(grep "figure is not static" "$cdx/out" | cut -d: -f2 | tr "\n" " ")" = "2 3 4 5 6 7 " ] && grep -q "a.svg:2: .*(opacity 0)" "$cdx/out" && grep -q "a.svg:3: .*(opacity 0)" "$cdx/out" && grep -q "a.svg:4: .*(text without a fill or a size)" "$cdx/out" && grep -q "a.svg:5: .*(an event handler)" "$cdx/out" && grep -q "a.svg:6: .*(an outside resource)" "$cdx/out" && grep -q "a.svg:7: .*(an outside resource)" "$cdx/out"'
+{ printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' '<defs><linearGradient id="g"/></defs>' '<rect fill="url(#g)" width="1" height="1"/>' '<text font-size="10.0" fill="#fff">t</text>' '<g opacity="0.50"/>' '</svg>'; } > "$cdx/docs/assets/a.svg"
+cd_run
+upx "check-docs fixture: url(#id), font size 10.0 and opacity 0.50 are fine in a figure" '[ "$(cat "$cdx/rc")" = 0 ] && grep -q "^docs ok" "$cdx/out"'
+# Comments: a figure named only inside an HTML comment (one line or several) is not used.
+cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/e.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/f.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/g.svg"
+{ printf '# T\n\n<img src="docs/assets/a.svg" alt="x">\n\n'; printf '<!-- <img src="docs/assets/e.svg" alt="x"> -->\n\n'; printf '<!--\n<img src="docs/assets/f.svg" alt="x">\n-->\n\n'; printf 'text <!-- gone --> <img src="docs/assets/g.svg" alt="x">\n'; } > "$cdx/README.md"
+cd_run
+upx "check-docs fixture: a figure named only in an HTML comment fails, one on the same line after a comment counts as used" '[ "$(cat "$cdx/rc")" = 1 ] && grep -q "^docs/assets/e.svg:1: figure is not used by any page" "$cdx/out" && grep -q "^docs/assets/f.svg:1: figure is not used by any page" "$cdx/out" && [ "$(wc -l < "$cdx/out" | tr -d " ")" = 2 ]'
+rm -f "$cdx/docs/assets/e.svg" "$cdx/docs/assets/f.svg" "$cdx/docs/assets/g.svg"
+# Alt text: an image without alt, with an empty alt, over several lines, or in the Markdown form with empty brackets fails; a multi-line tag with alt passes.
+cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/h.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/i.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/j.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/k.svg"; cp "$cdx/docs/assets/a.svg" "$cdx/docs/assets/l.svg"
+{ printf '# T\n\n<img src="docs/assets/a.svg" alt="x">\n\n'; printf '<img src="docs/assets/h.svg" width="10">\n\n'; printf '<img src="docs/assets/i.svg" alt="">\n\n'
+  printf '<img\n  src="docs/assets/j.svg"\n  width="10">\n\n'; printf '![](docs/assets/k.svg)\n\n'; printf '<img\n  src="docs/assets/l.svg"\n  alt="a long\n  description">\n'; } > "$cdx/README.md"
+cd_run
+upx "check-docs fixture: an image with no alt, an empty alt, no alt over several lines or empty brackets fails, one finding each, and a multi-line tag with alt passes" '[ "$(cat "$cdx/rc")" = 1 ] && [ "$(grep -c "image has no alt text" "$cdx/out")" = 4 ] && grep -q "^README.md:5: image has no alt text: docs/assets/h.svg" "$cdx/out" && grep -q "^README.md:7: image has no alt text: docs/assets/i.svg" "$cdx/out" && grep -q "^README.md:10: image has no alt text: docs/assets/j.svg" "$cdx/out" && grep -q "^README.md:13: image has no alt text" "$cdx/out" && [ "$(wc -l < "$cdx/out" | tr -d " ")" = 4 ]'
+printf '# T\n' > "$cdx/README.md"
 rm -rf "$cdx/docs" "$cdx/kit"; mkdir "$cdx/docs"
 
 # make-figures.py --check on a scratch copy of what it needs: it passes on the committed figures, names a figure that changed or is missing, and names one it does not draw.
@@ -2162,12 +2185,29 @@ if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comman
   mf_run() { (cd "$mf" && timeout 120 python3 docs/assets/make-figures.py --check > "$mf/out" 2>&1; echo $? > "$mf/rc"); }
   mf_run
   upx "make-figures --check: the committed figures are up to date, in a copy of the repo without .git" '[ "$(cat "$mf/rc")" = 0 ] && [ ! -s "$mf/out" ]'
+  # A clock that runs five minutes ahead: the captures use their own fixed clock, so no rendered time moves (the status line shows "2h13m", the idle line "3h").
+  mkdir -p "$mf/shim"; printf '#!/bin/sh\ncase "$*" in "+%%s"|"-u +%%s") echo $(( $("%s" +%%s) + 300 )) ;; *) exec "%s" "$@" ;; esac\n' "$(command -v date)" "$(command -v date)" > "$mf/shim/date"; chmod +x "$mf/shim/date"
+  (cd "$mf" && PATH="$mf/shim:$PATH" timeout 120 python3 docs/assets/make-figures.py --check > "$mf/out" 2>&1; echo $? > "$mf/rc")
+  upx "make-figures --check: a system clock five minutes ahead changes nothing in the figures" '[ "$(PATH="$mf/shim:$PATH" date +%s)" -gt "$(($(date +%s) + 250))" ] && [ "$(cat "$mf/rc")" = 0 ] && [ ! -s "$mf/out" ]'
   printf '\n' >> "$mf/docs/assets/gate-verdicts.svg"; rm "$mf/docs/assets/session.svg"
   mf_run
   upx "make-figures --check: a changed figure and a missing one are named and the exit is 1" '[ "$(cat "$mf/rc")" = 1 ] && grep -q "^docs/assets/gate-verdicts.svg is out of date" "$mf/out" && grep -q "^docs/assets/session.svg is out of date" "$mf/out" && [ "$(wc -l < "$mf/out" | tr -d " ")" = 2 ]'
   cp "$root/docs/assets/gate-verdicts.svg" "$root/docs/assets/session.svg" "$mf/docs/assets/"; cp "$root/docs/assets/session.svg" "$mf/docs/assets/stray.svg"; cp "$root/docs/assets/session.svg" "$mf/kit/personas/stray2.svg"
   mf_run
   upx "make-figures --check: a figure in docs/assets or kit/personas that the script does not draw is named and fails" '[ "$(cat "$mf/rc")" = 1 ] && grep -q "^docs/assets/stray.svg is not made by this script" "$mf/out" && grep -q "^kit/personas/stray2.svg is not made by this script" "$mf/out" && [ "$(grep -c "is not made by this script" "$mf/out")" = 2 ]'
+  # The badges in what-lands-where come from real new-project.sh runs: a file --run starts to add shows up (the figure is out of date), and if --personas alone starts to add anything but the personas the figure refuses to build.
+  rm -f "$mf/docs/assets/stray.svg" "$mf/kit/personas/stray2.svg"; printf 'x\n' > "$mf/template-run/.claude/extra-check.md"
+  mf_run
+  upx "make-figures --check: a new file that --run adds is read from the real run and the tree figure is named out of date" '[ "$(cat "$mf/rc")" = 1 ] && grep -q "^docs/assets/what-lands-where.svg is out of date" "$mf/out" && [ "$(wc -l < "$mf/out" | tr -d " ")" = 1 ]'
+  rm -f "$mf/template-run/.claude/extra-check.md"
+  sed 's/elif \[ "\$pers_only" = 1 \]; then sets=""/elif [ "$pers_only" = 1 ]; then sets="template"/' "$root/new-project.sh" > "$mf/new-project.sh"
+  mf_run
+  upx "make-figures --check: when --personas alone also adds CLAUDE.md the figure does not build and says so" '! cmp -s "$root/new-project.sh" "$mf/new-project.sh" && [ "$(cat "$mf/rc")" != 0 ] && grep -q "make-figures.py: --personas alone also adds" "$mf/out" && grep -q "CLAUDE.md" "$mf/out"'
+  cp "$root/new-project.sh" "$mf/new-project.sh"
+  sed 's/if \[ "\$docs_flag" = 1 \] || { \[ "\$run" = 1 \] && \[ "\$nodocs" = 0 \]; }; then docs=1; fi/if [ "$docs_flag" = 1 ]; then docs=1; fi/' "$root/new-project.sh" > "$mf/new-project.sh"
+  mf_run
+  upx "make-figures --check: when --run stops bringing the docs the figure does not build and says so" '! cmp -s "$root/new-project.sh" "$mf/new-project.sh" && [ "$(cat "$mf/rc")" != 0 ] && grep -q "make-figures.py: --run does not add" "$mf/out" && grep -q "docs/adr" "$mf/out"'
+  cp "$root/new-project.sh" "$mf/new-project.sh"
   rm -rf "$mf"
 fi
 
