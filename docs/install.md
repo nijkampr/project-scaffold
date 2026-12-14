@@ -115,7 +115,7 @@ The target should be a git repository (run `git init` first for a brand new one)
 | **Just build** (default) | `bash ~/project-scaffold/new-project.sh ~/code/my-app` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **With reviewers** | `... new-project.sh --personas ~/code/my-app` | `docs/personas/` only (13 files) | When you want structured reviews at the end. |
 | **With decisions** | `... new-project.sh --docs ~/code/my-app` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
-| **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` | Long builds with many PRs. See [run kit](run-kit.md). |
+| **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
 
 `--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
 

@@ -294,7 +294,7 @@ VERSION                the kit version, one line
 new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs] [--personas] <repo>
 docs/                  these pages
 template/              CLAUDE.md, .claude/PROGRESS.md (state table, decisions, blocked, notes)
-template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh, gate.conf
+template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh, gate.conf, pr-text-check.sh
 template-docs/         docs/adr/ (README.md index, 000-template.md), docs/brief-template.md, .claude/check-adrs.sh
 kit/agents/            the six helper agents
 kit/skills/            the two skills (handoff, pickup)
