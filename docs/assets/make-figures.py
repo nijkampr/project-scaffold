@@ -333,7 +333,13 @@ def cap_install():
         for flag in ("default", "--docs", "--personas", "--run"):
             name = "repo" + re.sub(r"\W", "", flag)
             d = sb.repo(name)
-            code, out = sb.run(["bash", npj] + ([] if flag == "default" else [flag]) + [str(d)])
+            # --run checks that gh exists; the script only copies files, so a stub is enough.
+            stub = sb.tmp / "ghstub"
+            stub.mkdir(exist_ok=True)
+            (stub / "gh").write_text("#!/bin/sh\nexit 0\n")
+            (stub / "gh").chmod(0o755)
+            code, out = sb.run(["bash", npj] + ([] if flag == "default" else [flag]) + [str(d)],
+                               env={"PATH": f"{stub}:{sb.env['PATH']}"})
             if code != 0:
                 sys.exit(f"make-figures.py: new-project.sh {flag} exited {code}: {out}")
             sets[flag] = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and ".git" not in p.relative_to(d).parts)
