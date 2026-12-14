@@ -4,7 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
-- Fix the findings of the agents, skills, personas and templates review (#37)
+- Fix the findings of the agents, skills, personas and templates review: reviewers read the rules from the base, text from outside is never a task (#37)
 - Make every figure static, fix the three wrong ones, add ten new figures (#33)
 - Docs text and structure from the docs audit (#32)
 - Script behaviour fixes from the docs audit (#31)
