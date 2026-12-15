@@ -2,7 +2,7 @@
 # Usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] <path-to-repo>
 #   default:     CLAUDE.md + progress log. Enough to just build.
 #   --docs:      also an ADR folder (docs/adr/ with index and template), a brief template and .claude/check-adrs.sh.
-#   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, the review personas and the --docs files (long multi-PR runs).
+#   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, pr-text-check.sh, the review personas and the --docs files (long multi-PR runs).
 #   --no-docs:   with --run, leave the --docs files out. Without --run it changes nothing. With --docs it is an error (exit 2).
 #   --personas:  only add the review personas to docs/personas/ (with --docs: those and the --docs files).
 #   --dry-run:   print what would be added or skipped and write nothing. Exit 0.
@@ -186,5 +186,6 @@ if [ "$pers" -gt 0 ]; then echo "  docs/personas/ ($pers review personas, plus a
 if [ "$run" = 1 ]; then
   echo "  Run kit: .claude/ci-green.sh and .claude/gate.sh need the gh CLI logged in (gh auth login)."
   echo "  Set the per-repo defaults of the gate in .claude/gate.conf (CI_CHECK, CI_APPROVAL_LABEL), and run the gate from a detached worktree of the default branch ($here/docs/run-kit.md, The gate worktree)."
+  echo "  CI_CHECK ships commented out. Without it the gate counts every check, so a PR that deletes the failing job gets GREEN. Set it to your summary check before agents open PRs."
 fi
 exit 0

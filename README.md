@@ -26,7 +26,7 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 
 ## Quick start
 
-You need Claude Code, git, jq and bash. The kit was tested with Claude Code 2.1.346; a few features name a newer minimum, and the docs say which. The run kit also needs the GitHub CLI (`gh`), logged in with `gh auth login`. The bash 3.2 that macOS ships is fine. It works on macOS and Linux; on Windows, use WSL. The scripts check for what is missing and tell you before they change anything.
+You need Claude Code, git, jq and bash. The kit was tested with Claude Code 2.1.346; a few features name a newer minimum, and the docs say which. The floor for the kit's own settings is 2.1.251: before it, the setting that puts helper spawns on Haiku also overrode the model of the six agents. The run kit also needs the GitHub CLI (`gh`), logged in with `gh auth login`. The bash 3.2 that macOS ships is fine. It works on macOS and Linux; on Windows, use WSL. The scripts check for what is missing and tell you before they change anything.
 
 **1. Install, once per machine**
 
@@ -52,7 +52,7 @@ The folder has to exist. Without a git repository in it the script warns and car
 | **Just build** | `new-project.sh <repo>` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **Reviewers** | `new-project.sh --personas <repo>` | `docs/personas/` | Structured reviews at the end. |
 | **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
-| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh` and `gate.conf` | Long builds with many PRs and several agents building in parallel. |
+| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` and `pr-text-check.sh` | Long builds with many PRs and several agents building in parallel. |
 
 Every size also writes `.claude/scaffold-version`, a note of which kit the files came from. Start small. You can run it again with another flag later: existing files are skipped, and so is a `CLAUDE.md` that is still the kit's template. If you changed `CLAUDE.md`, the template is saved next to it as `.claude/scaffold-CLAUDE.md` with a merge prompt.
 

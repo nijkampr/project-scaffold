@@ -48,6 +48,7 @@ A field is missing, or shows less than you expected.
 
 | Problem | Fix |
 |---|---|
+| `gh pr create` or `gh pr view` prints `hint: ... gh event listen ...`, and the lines show up in a report, a PR description or a JSON parse | The hint comes from `gh` itself (since 2.105.0): when it detects an agent (variables such as `AI_AGENT` or `CLAUDECODE`) it prints a suggestion for `gh event listen` on stderr. There is no switch for it: `gh help environment` and `gh config list` list none in 2.107.0, and cli/cli issue 15113 asks for one. Unsetting the agent variables hides it but also takes the agent name out of gh's requests, so the kit does not do that. Keep stderr out of the text (write it to a file), pass PR bodies with `--body-file`, and run `.claude/pr-text-check.sh <pr>` before the merge, see [the run kit](run-kit.md#the-pr-text-check). |
 | `ci-green.sh` reports a result for the commit before your push | Pass the pushed SHA as the second argument: `.claude/ci-green.sh <pr> <sha>`. It then waits until the PR shows that head. |
 | `gate.sh` says GREEN but a job was disabled or removed | Without `CI_CHECK` a skipped or deleted check does not count against the PR. Set `CI_CHECK` to a [summary check](glossary.md#summary-check), see [run kit](run-kit.md#the-ci-scripts). |
 | `gate.sh` exits 2 and names `gate.conf` and a line | The file has a key it does not know, an empty value or a line it cannot read. Only `CI_CHECK=name` and `CI_APPROVAL_LABEL=name` are allowed, see [run kit](run-kit.md#the-ci-scripts). |
@@ -116,8 +117,8 @@ If a command prints nothing at all, check `jq --version`, and that the file exis
 
 1. Read `approval` in the output. `missing` means the label is not on the PR. `stale` means it was added before the last push. `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch).
 2. Label names are case sensitive: `Approved` is not `approved`.
-3. After the last push, take the label off and put it on again (`gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`). Adding a label that is already on the PR makes no new label event, so the gate keeps saying stale.
-4. Builders and reviewers never add or remove the approval label. The coordinator or the owner does, see [the run kit](run-kit.md#the-ci-scripts).
+3. After the last push the label has to come off and go on again: `gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`. Adding a label that is already on the PR makes no new label event, so the gate keeps saying stale. Who runs the two commands depends on who sets the label in your handoff. If the owner sets it, the coordinator stops and asks the owner, who runs them. If the coordinator sets it, it runs them after a reviewer passed the new head.
+4. Builders and reviewers never add or remove the approval label, see [the run kit](run-kit.md#the-ci-scripts).
 
 ### `gate.sh` says CHECK_NOT_FOUND, or `ci-green.sh` exits 2 with it
 
