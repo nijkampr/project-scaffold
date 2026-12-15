@@ -53,6 +53,8 @@ A field is missing, or shows less than you expected.
 | `gate.sh` says GREEN but a job was disabled or removed | Without `CI_CHECK` a skipped or deleted check does not count against the PR. Set `CI_CHECK` to a [summary check](glossary.md#summary-check), see [run kit](run-kit.md#the-ci-scripts). |
 | `gate.sh` exits 2 and names `gate.conf` and a line | The file has a key it does not know, an empty value or a line it cannot read. Only `CI_CHECK=name` and `CI_APPROVAL_LABEL=name` are allowed, see [run kit](run-kit.md#the-ci-scripts). |
 | `ci-green.sh` exits 1 with HEAD_MOVED soon after start | The PR never showed the sha you passed (a typo, or a force-push replaced it). Check the sha with `gh pr view <pr> --json headRefOid`. |
+| `gate.sh` says GREEN and GitHub still refuses the merge | The gate is a check, the ruleset is the lock, and they can disagree. Compare the check named in `CI_CHECK` with the one in the ruleset (`gh api repos/OWNER/REPO/rules/branches/main > rules.json`): the names have to be the same. With the branch required to be up to date, update the branch and let CI run again. See [protect the default branch](run-kit.md#protect-the-default-branch-in-github). |
+| GitHub's merge box waits for a check that never comes | The required check never reported: the job does not exist yet, was never run, has another name, or a path filter skipped its workflow. Require a summary job that always runs and has run once, see [protect the default branch](run-kit.md#protect-the-default-branch-in-github). |
 | `gate.sh` says RED but the PR looks fine | Run it by hand and read `not_green`. If your repo has a [summary check](glossary.md#summary-check), set `CI_CHECK`, see [run kit](run-kit.md#the-ci-scripts). |
 
 ## Try the two hooks by hand

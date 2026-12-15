@@ -87,7 +87,7 @@ One review at the end is enough. A review after every step costs a full extra pa
 3. One fresh `reviewer` looks at the finished PR, by default while CI runs.
 4. `gate.sh` checks that CI is green on the commit the reviewer saw. Then the main session merges, or hands the merge to you.
 
-The main session keeps the progress log up to date by itself, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it.
+The main session keeps the progress log up to date by itself, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it. `gate.sh` is a check, not a lock: the rules on the default branch are set in GitHub, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).
 
 ## The status line
 

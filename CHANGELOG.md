@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- Docs: protect the default branch in GitHub with a ruleset and merge settings, what the gate is and is not, up to date or not, one summary check (#43)
 - Add an opt-in output style and golden regression sets (#39)
 - Hooks and status line from the sweep review: the session warning reads only the end of the transcript, the cost fields count Claude Code only (ccusage claude), run offline under a time limit and show nothing for a changed JSON shape, one jq start per hook run, the context bar scaled to the compaction point, --uninstall lists the settings entries it leaves behind (#38)
 - Fix the findings of the agents, skills, personas and templates review: reviewers read the rules from the base, text from outside is never a task (#37)
