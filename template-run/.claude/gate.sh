@@ -74,18 +74,28 @@ set -u
 # a stock macOS), and pwd -P gives the physical path. CDPATH is dropped first: an exported one makes cd print the folder.
 # No dirname here: the script has to name a missing gh or jq even when PATH holds hardly anything.
 unset CDPATH
-src=${BASH_SOURCE[0]:-$0}; hops=0
+src=${BASH_SOURCE[0]:-$0}; hops=0; hd=()
 while [ -L "$src" ]; do
   hops=$((hops + 1)); [ "$hops" -le 30 ] || { echo "error: too many symlinks from $0, cannot find the folder it lives in" >&2; exit 2; }
   case "$src" in */*) sd=${src%/*}; sd=${sd:-/} ;; *) sd=. ;; esac
   d=$(cd -P -- "$sd" >/dev/null 2>&1 && pwd -P) || d=""
   link=$(readlink "$src") || link=""
   [ -n "$d" ] && [ -n "$link" ] || { echo "error: cannot follow the symlink $src to the folder the script lives in" >&2; exit 2; }
+  hd[$hops]=$d
   case "$link" in /*) src=$link ;; *) src="$d/$link" ;; esac
 done
 case "$src" in */*) sd=${src%/*}; sd=${sd:-/} ;; *) sd=. ;; esac
 dir=$(cd -P -- "$sd" >/dev/null 2>&1 && pwd -P) || dir=""
 [ -n "$dir" ] && [ -f "$dir/gate.sh" ] || { echo "error: cannot find the folder this script lives in (it has to run as a file: bash .claude/gate.sh, not from standard input)" >&2; exit 2; }
+# A gate.conf next to a symlink, when the script itself lives somewhere else: the one next to the link is not the one that is read, and
+# the rules in it would be dropped without a word. Stop and say which one wins.
+i=1
+while [ "$i" -le "$hops" ]; do
+  d=${hd[$i]}; i=$((i + 1))
+  if [ "$d" != "$dir" ] && { [ -e "$d/gate.conf" ] || [ -L "$d/gate.conf" ]; } && ! [ "$d/gate.conf" -ef "$dir/gate.conf" ]; then
+    echo "error: $d/gate.conf is next to a symlink to this script, but the script lives in $dir, so $dir/gate.conf is read and yours is not. Copy gate.sh and gate.conf into $d instead of linking it, or remove one of the two gate.conf files." >&2; exit 2
+  fi
+done
 ci_only=0
 if [ "${1:-}" = --ci-only ]; then ci_only=1; shift; fi
 pr=${1:-}; expect=${2:-}
@@ -110,6 +120,7 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1)); line=${line%$'\r'}
     line=${line#"${line%%[![:space:]]*}"}; line=${line%"${line##*[![:space:]]}"}
+    case "$line" in *$'\r'*) echo "error: $conf line $n has a carriage return inside it (a file with old Mac line endings?). Save it with Unix line endings." >&2; exit 2 ;; esac
     case "$line" in ''|'#'*) continue ;; esac
     case "$line" in
       CI_CHECK=?*) [ "$seen_check" = 0 ] || { echo "error: $conf line $n: CI_CHECK is given twice" >&2; exit 2; }
@@ -142,7 +153,38 @@ for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not i
 # gh can print hints on stderr, so stderr is dropped and the output is checked instead.
 # jq 1.6 exits 0 for empty input even with -e (1.7 exits 4), so the answer is also checked for being empty below.
 j=$(gh pr view "$pr" --json state,headRefOid,headRefName,isCrossRepository,labels,mergeStateStatus,statusCheckRollup 2>/dev/null) || j=""
-out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$conf_read" '
+# The rollup has no event field, and a run of one workflow for another event (on: [push, pull_request]) is another run: gh pr checks
+# keeps the newest per check, workflow and event. The event comes from GraphQL (check suite, workflow run), by run id, with paging.
+# A run id with no event, or a query that fails, stops the gate with exit 2: it never counts as green.
+runids=$(jq -r '[.statusCheckRollup[]? | .detailsUrl? | strings | (try capture("/actions/runs/(?<id>[0-9]+)") catch empty) | .id] | unique | .[]' <<<"$j" 2>/dev/null) || runids=""
+events='{}'
+if [ -n "$runids" ]; then
+  after=""; pages=0; head_seen=""
+  while :; do
+    pages=$((pages + 1)); [ "$pages" -le 50 ] || { echo "error: PR $pr has more than 5000 checks, the gate does not read that many" >&2; exit 2; }
+    aargs=(); [ -z "$after" ] || aargs=(-f "after=$after")
+    page=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F number="$pr" ${aargs[@]+"${aargs[@]}"} -f query='
+      query($owner: String!, $repo: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor }
+          nodes { __typename ... on CheckRun { checkSuite { workflowRun { databaseId event } } } } } } } } } } } }' 2>/dev/null) || page=""
+    # One object per run: {"<run id>": "<event>"}. A page that is not the answer to this question is an error, not an empty answer.
+    part=$(jq -ce '.data.repository.pullRequest.commits.nodes[0].commit as $c | $c.statusCheckRollup.contexts as $x
+      | if ($c.oid | type) != "string" or ($x.nodes | type) != "array" or ($x.pageInfo.hasNextPage | type) != "boolean" then error("no contexts") else . end
+      | {oid: $c.oid, more: $x.pageInfo.hasNextPage, cursor: ($x.pageInfo.endCursor // ""),
+         events: ([$x.nodes[] | .checkSuite?.workflowRun? | objects | select((.databaseId | type) == "number" and (.event | type) == "string" and .event != "") | {key: (.databaseId | tostring), value: .event}] | from_entries)}' <<<"$page" 2>/dev/null) || part=""
+    [ -n "$part" ] || { echo "error: gh could not read the workflow runs of PR $pr (GraphQL), so the checks cannot be told apart by event. Check: gh auth status" >&2; exit 2; }
+    events=$(jq -ce --argjson p "$part" '. + $p.events' <<<"$events") || { echo "error: could not read the workflow runs of PR $pr" >&2; exit 2; }
+    [ -z "$head_seen" ] || [ "$head_seen" = "$(jq -r .oid <<<"$part")" ] || { echo "error: the head of PR $pr moved while the workflow runs were read, run the gate again" >&2; exit 2; }
+    head_seen=$(jq -r .oid <<<"$part")
+    [ "$(jq -r .more <<<"$part")" = true ] || break
+    after=$(jq -r .cursor <<<"$part"); [ -n "$after" ] || { echo "error: GraphQL promised more checks for PR $pr but gave no cursor" >&2; exit 2; }
+  done
+  # The head GraphQL read has to be the head the rollup came from.
+  [ "$head_seen" = "$(jq -r .headRefOid <<<"$j")" ] || { echo "error: GraphQL read another head of PR $pr than gh pr view did, run the gate again" >&2; exit 2; }
+  missing=$(jq -r --argjson e "$events" '[.statusCheckRollup[]? | .detailsUrl? | strings | (try capture("/actions/runs/(?<id>[0-9]+)") catch empty) | .id | select($e[.] == null)] | unique | join(" ")' <<<"$j" 2>/dev/null) || missing="?"
+  [ -z "$missing" ] || { echo "error: no workflow event for run $missing of PR $pr, so its checks cannot be compared. Run the gate again; if it stays, the run is gone or GraphQL did not list it." >&2; exit 2; }
+fi
+out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$conf_read" --arg rlabel "${CI_APPROVAL_LABEL:-}" --argjson events "$events" '
   # A check run has status and conclusion, an old style commit status has only state.
   def result:
     if has("state") and (has("status") | not)
@@ -150,19 +192,24 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$con
     elif .status != "COMPLETED" then "PENDING"
     else (.conclusion // "" | if . == "" then "UNKNOWN" else . end) end;
   def fine: . == "SUCCESS" or ($check == "" and (. == "SKIPPED" or . == "NEUTRAL"));
-  # Newest entry per name, workflow and run. Entries without a start time, or without a run to read from detailsUrl, are kept as they are.
+  # Newest entry per name, workflow and event. Entries without a start time are kept as they are.
   def sortkey:
     if (.startedAt | type) != "string" then null
     elif (.startedAt | startswith("0001")) or (has("status") and .status != "COMPLETED") then "9999"
     else .startedAt end;
   def gname: .name // .context // "?";
-  # The rollup has no event field. A run of the same workflow for another event (on: [push, pull_request]) is another run, and the
-  # run number sits in detailsUrl, so it tells them apart. A re-run of a job keeps its run, only the job changes.
+  # The run id sits in detailsUrl, the event comes from GraphQL (see above). A check without a workflow run (an app, a commit status) has no event.
   def runid: (.detailsUrl | if type == "string" then ((try capture("/actions/runs/(?<id>[0-9]+)") catch null) // {id: null}).id else null end);
-  def gkey: [gname, (.workflowName // ""), runid];
+  def ev: runid as $r | if $r == null then "" else ($events[$r] // "") end;
+  def gkey: [gname, (.workflowName // ""), ev];
+  # When the entry started for real; a queued run (year 0001) has not started, so it counts as later than everything.
+  def startkey: if (.startedAt | type) == "string" and (.startedAt | startswith("0001") | not) then .startedAt else "9999" end;
+  # A newer entry replaces an older one only when the older one was over before the newer one started. Two jobs of one run that carry the same
+  # name run side by side: both count, so a failure of one is not hidden by the other. A commit status has no run time, the newer one wins.
+  def over_before($f): if has("status") then (.status == "COMPLETED" and (.completedAt | type) == "string" and (.completedAt | startswith("0001") | not) and .completedAt <= ($f | startkey)) else true end;
   if (.headRefOid | type) != "string" or (.state | type) != "string" then error("not a PR") else . end
   | (.statusCheckRollup // []) as $raw
-  | [$raw[] | . as $e | select(sortkey == null or ($e | runid) == null or ([$raw[] | select(gkey == ($e | gkey) and sortkey != null and sortkey > ($e | sortkey))] | length) == 0)] as $kept
+  | [$raw[] | . as $e | select(sortkey == null or ([$raw[] | . as $f | select(($f | gkey) == ($e | gkey) and ($f | sortkey) != null and ($f | sortkey) > ($e | sortkey) and ($e | over_before($f)))] | length) == 0)] as $kept
   | [$kept[] | {name: gname, state: result}] as $all
   | [$all[] | select($check == "" or .name == $check)] as $deciding
   | (if .state != "OPEN" then .state
@@ -174,7 +221,8 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$con
      else "NO_CHECKS" end) as $verdict
   | {verdict: $verdict, head: .headRefOid, merge: .mergeStateStatus,
      not_green: [$all[] | select(.state | . != "SUCCESS" and . != "SKIPPED" and . != "NEUTRAL")],
-     gate_conf: (if $conf == "" then null else $conf end)}
+     gate_conf: (if $conf == "" then null else $conf end),
+     ci_check: (if $check == "" then null else $check end), ci_approval_label: (if $rlabel == "" then null else $rlabel end)}
     + (if $verdict == "CHECK_NOT_FOUND" then {checks_found: ([$all[].name] | unique)} else {} end)
 ' <<<"$j" 2>/dev/null) && [ -n "$out" ] || { echo "error: gh could not read PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
 

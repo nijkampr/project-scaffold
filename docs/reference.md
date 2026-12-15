@@ -314,8 +314,8 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. The rules for the file:
 
-- It sits next to `gate.sh` (the folder the script really lives in, also when you call it through a symlink), and `ci-green.sh` reads it through `gate.sh`. The JSON line names the file in `gate_conf`, or says `null` and prints a line on stderr when there is none.
-- A file that exists but cannot be read is an error (exit 2), never a skip.
+- It sits next to `gate.sh` (the folder the script really lives in, also when you call it through a symlink), and `ci-green.sh` reads it through `gate.sh`. The JSON line names the file in `gate_conf`, or says `null` and prints a line on stderr when there is none, and it carries the rules in force as `ci_check` and `ci_approval_label` (`null` when unset). If `gate.sh` is a symlink and another `gate.conf` sits next to the link, the gate stops (exit 2): it would read the one in the shared folder and ignore yours.
+- A file that exists but cannot be read is an error (exit 2), never a skip. So is one with a carriage return inside a line (old Mac line endings).
 - One `CI_CHECK=name`, `CI_APPROVAL_LABEL=name` or `CI_APPROVAL_ACTORS=login,login` per line, blank lines and lines that start with `#`.
 - It is parsed as text and never run.
 - A variable that is set in the environment wins over the file, but one that is set and empty fails with exit 2 and a message.

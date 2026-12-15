@@ -4,7 +4,7 @@
 #   install.sh              add what is missing, overwrite nothing
 #   install.sh --check      change nothing, say for each kit file whether it is the same, missing or different
 #   install.sh --update     replace the kit files you changed (the old copy is saved first), add the missing ones
-#   install.sh --uninstall  remove the kit files you have not changed
+#   install.sh --uninstall  remove the kit files you have not changed (the kit copy, or an older kit version that the manifest lists)
 # The details of each mode follow.
 # No option: adds what is missing and never overwrites. A file that already exists is listed as skipped, and the closing
 #   text says how many of those differ from the kit. An existing settings.json is never touched: the kit's settings are
@@ -18,8 +18,11 @@
 # --update: moves a file that differs to ~/.claude/backups/scaffold-<date>-<time>/ (same path below it) and puts the kit copy
 #   in its place. The backup folder is named on screen before the first move. Missing files are added. An existing
 #   settings.json is never touched. Files that are symlinks, and files in a folder that is a symlink, are skipped.
-# --uninstall: removes only the files this kit installed that are still identical to the kit copy.
-#   Files you changed are kept and listed. Nothing else in ~/.claude is touched.
+# --uninstall: removes only the files this kit installed that you have not changed: still identical to the kit copy, or identical to
+#   the copy an earlier run installed, which ~/.claude/scaffold-manifest records (the manifest is trusted: a file whose checksum matches
+#   its entry counts as untouched). Files you changed are kept and listed. Nothing else in ~/.claude is touched.
+# Install, --update and --uninstall also remove a temp file that a killed run left next to a kit file (<file>.scaffold-tmp.<pid>, and
+#   scaffold-manifest.tmp.<pid>) when no process with that pid runs. Only names built from the kit's own paths are looked at.
 # ~/.claude/scaffold-version records the kit version (VERSION, plus the short git SHA of a checkout). Install writes it when it is missing,
 #   --update rewrites it, --check prints it next to the kit's, --uninstall removes it.
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash: bash install.sh
@@ -150,8 +153,14 @@ safe_cp() { # <src> <dest> <new 0|1> [cp options]
   curtmp="$dest.scaffold-tmp.$$"
   if ! cp "$@" "$src" "$curtmp"; then rm -f "$curtmp"; curtmp=""; return 1; fi
   if [ "$new" = 1 ]; then
-    mv -n "$curtmp" "$dest" || { rm -f "$curtmp"; curtmp=""; return 1; }
-    if [ -e "$curtmp" ]; then rm -f "$curtmp"; curtmp=""; return 2; fi
+    # mv -n that skips exits 0 on BSD and macOS, and non-zero on coreutils 9.2 and later: the temp file still being there is the sign, not the exit code.
+    mverr=$(mv -n "$curtmp" "$dest" 2>&1) || true
+    if [ -e "$curtmp" ]; then
+      rm -f "$curtmp"; curtmp=""
+      if [ -e "$dest" ] || [ -L "$dest" ]; then return 2; fi
+      [ -z "$mverr" ] || echo "$mverr" >&2
+      return 1
+    fi
   else
     mv -f "$curtmp" "$dest" || { rm -f "$curtmp"; curtmp=""; return 1; }
   fi
@@ -181,6 +190,25 @@ write_manifest() {
   } > "$tmpm" 2>/dev/null && mv -f "$tmpm" "$mfile" 2>/dev/null || { rm -f "$tmpm"; echo "warning: could not write ~/.claude/scaffold-manifest" >&2; }
   return 0
 }
+
+# A run that was killed (kill -9, a power cut) leaves its temp file next to the kit file it was writing. Remove those, for the kit's own
+# destinations only: the name has to be "<kit file>.scaffold-tmp.<digits>" or "<manifest>.tmp.<digits>", a regular file, and no process with
+# that number may run. A folder that is a symlink is not looked into.
+sweep_tmp() {
+  local dest f pid
+  { while IFS="$TAB" read -r _ dest; do printf '%s.scaffold-tmp.\n' "$dest"; done < "$planfile"; printf '%s.tmp.\n' "$mfile"; } | while IFS= read -r stem; do
+    case "$stem" in "$C"/*) ;; *) continue ;; esac
+    parent_link "$stem" && continue
+    for f in "$stem"*; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      pid=${f#"$stem"}
+      case "$pid" in ''|*[!0-9]*) continue ;; esac
+      kill -0 "$pid" 2>/dev/null && continue
+      rm -f "$f" && echo "removed: $(rel "$f") (left behind by a run that was killed)"
+    done
+  done
+}
+[ "$mode" = check ] || sweep_tmp
 
 if [ "$mode" = check ]; then
   if [ -f "$vfile" ] && [ ! -L "$vfile" ]; then inst_v="$(head -1 "$vfile")"; else inst_v="not recorded (no ~/.claude/scaffold-version)"; fi
@@ -233,11 +261,11 @@ if [ "$mode" = uninstall ]; then
     was=""; if [ -f "$dest" ] && [ ! -L "$dest" ] && ! cmp -s "$src" "$dest"; then was=$(manifest_get "$dest"); [ "$was" = "$(sum_of "$dest")" ] || was=""; fi
     if [ -f "$dest" ] && [ ! -L "$dest" ] && { cmp -s "$src" "$dest" || [ -n "$was" ]; }; then
       rm -f "$dest"; removed=$((removed + 1))
-      if [ -n "$was" ]; then echo "removed: ${dest#$HOME/} (an older kit version, you had not changed it)"; olds=$((olds + 1)); else echo "removed: ${dest#$HOME/}"; fi
+      if [ -n "$was" ]; then echo "removed: $(rel "$dest") (an older kit version, you had not changed it)"; olds=$((olds + 1)); else echo "removed: $(rel "$dest")"; fi
     else
       case "$dest" in
-        "$C/settings.json") echo "yours, never touched: ${dest#$HOME/}" ;;
-        *) keptlist="$keptlist  ${dest#$HOME/}
+        "$C/settings.json") echo "yours, never touched: $(rel "$dest")" ;;
+        *) keptlist="$keptlist  $(rel "$dest")
 "; kept=$((kept + 1)) ;;
       esac
     fi
@@ -252,7 +280,7 @@ if [ "$mode" = uninstall ]; then
   done < "$planfile"
   rmdir "$C/skills" 2>/dev/null || true
   echo
-  echo "What happened: removed $removed file(s) that were still identical to the kit copy."
+  echo "What happened: removed $removed file(s) you had not changed since the kit installed them."
   [ "$olds" -gt 0 ] && echo "$olds of them were an older kit version that you had not changed."
   [ "$linked" -gt 0 ] && echo "$linked kit file(s) were skipped because their folder is a symlink: the kit does not touch what is behind it."
   if [ "$kept" -gt 0 ]; then

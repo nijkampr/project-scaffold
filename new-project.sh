@@ -99,12 +99,19 @@ fail() { # <what failed>
 # Copy <src> to <dest> through a temp file in the same folder: a copy that stops half way leaves no cut-off file that the next run takes for yours.
 safe_copy() { # <src> <dest>
   curtmp="$2.scaffold-tmp.$$"
-  { mkdir -p "$(dirname "$2")" && cp -p "$1" "$curtmp" && mv -n "$curtmp" "$2"; } || { rm -f "$curtmp"; curtmp=""; return 1; }
-  if [ -e "$curtmp" ]; then rm -f "$curtmp"; fi
+  { mkdir -p "$(dirname "$2")" && cp -p "$1" "$curtmp"; } || { rm -f "$curtmp"; curtmp=""; return 1; }
+  # mv -n that skips exits 0 on BSD and macOS, and non-zero on coreutils 9.2 and later: the temp file still being there is the sign, not the exit code.
+  mverr=$(mv -n "$curtmp" "$2" 2>&1) || true
+  if [ -e "$curtmp" ]; then
+    rm -f "$curtmp"; curtmp=""
+    if [ -e "$2" ] || [ -L "$2" ]; then return 2; fi
+    [ -z "$mverr" ] || echo "$mverr" >&2
+    return 1
+  fi
   curtmp=""; return 0
 }
 copy() { # <src-root> <relative-file> <dest-root>
-  local t="$3/$2" how
+  local t="$3/$2" how rc
   if [ "$3" = "$dst" ] && [ "$2" = ".claude/PROGRESS.md" ] && { [ -e "$dst/PROGRESS.md" ] || [ -L "$dst/PROGRESS.md" ]; } && [ ! -e "$t" ] && [ ! -L "$t" ]; then
     echo "skip: .claude/PROGRESS.md (this repo already keeps its log in PROGRESS.md at the root; name it in CLAUDE.md)"; skipped=$((skipped + 1)); return
   fi
@@ -112,7 +119,12 @@ copy() { # <src-root> <relative-file> <dest-root>
     if [ -f "$t" ] && cmp -s "$1/$2" "$t"; then how="same as the kit"; else how="differs from the kit"; differ=$((differ + 1)); fi
     echo "skip (exists, $how): ${t#$dst/}"; skipped=$((skipped + 1)); return
   fi
-  if [ "$dry" = 0 ]; then safe_copy "$1/$2" "$t" || fail "could not write ${t#$dst/}."; fi
+  if [ "$dry" = 0 ]; then
+    rc=0; safe_copy "$1/$2" "$t" || rc=$?
+    # Another run put the file there between the look and the copy: it is theirs, not an addition of this run.
+    if [ "$rc" = 2 ]; then echo "skip (exists, appeared meanwhile): ${t#$dst/}"; skipped=$((skipped + 1)); return; fi
+    [ "$rc" = 0 ] || fail "could not write ${t#$dst/}."
+  fi
   echo "$add_word: ${t#$dst/}"; added=$((added + 1))
 }
 # True when CLAUDE.md holds nothing but the line @AGENTS.md (blank lines allowed), or is AGENTS.md itself.
@@ -159,7 +171,11 @@ for s in $sets; do
       fi
       if [ "$claudify" = 1 ]; then
         if [ -e "$dst/.claude/scaffold-CLAUDE.md" ] || [ -L "$dst/.claude/scaffold-CLAUDE.md" ]; then echo "skip (exists): .claude/scaffold-CLAUDE.md, a merge may be in progress"; skipped=$((skipped + 1)); continue; fi
-        if [ "$dry" = 0 ]; then safe_copy "$here/$s/$f" "$dst/.claude/scaffold-CLAUDE.md" || fail "could not write .claude/scaffold-CLAUDE.md."; fi
+        if [ "$dry" = 0 ]; then
+          rc=0; safe_copy "$here/$s/$f" "$dst/.claude/scaffold-CLAUDE.md" || rc=$?
+          if [ "$rc" = 2 ]; then echo "skip (exists, appeared meanwhile): .claude/scaffold-CLAUDE.md, a merge may be in progress"; skipped=$((skipped + 1)); continue; fi
+          [ "$rc" = 0 ] || fail "could not write .claude/scaffold-CLAUDE.md."
+        fi
         echo "$why: template $saved_word as .claude/scaffold-CLAUDE.md, nothing merged"; added=$((added + 1)); continue
       fi
     fi

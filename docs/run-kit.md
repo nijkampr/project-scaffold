@@ -121,7 +121,8 @@ Then it starts one fresh `reviewer` on the diff, the ticket and two personas. Th
 
 ```text
 RESULT 12 GREEN {"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
-  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/project/.claude/gate.conf"}
+  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/project/.claude/gate.conf",
+  "ci_check":null,"ci_approval_label":null}
 ```
 
 Exit 0 means CI is green on that head. It does not mean the PR may merge.
@@ -133,7 +134,8 @@ Exit 0 means CI is green on that head. It does not mean the PR may merge.
 ```text
 $ cd ../gate-wt && .claude/gate.sh 12 4f2a9c1
 {"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
-  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/project/.claude/gate.conf"}
+  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/gate-wt/.claude/gate.conf",
+  "ci_check":null,"ci_approval_label":null}
 ```
 
 **7. The merge**, with the same SHA, so GitHub refuses it if a commit arrived in the meantime:
@@ -148,9 +150,11 @@ The coordinator writes the merge SHA in the log, sets `search-api` to done, and 
 
 ```text
 {"verdict":"RED","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN",
-  "not_green":[{"name":"test","state":"FAILURE"},{"name":"ci-ok","state":"FAILURE"}],"gate_conf":"/Users/you/project/.claude/gate.conf"}
+  "not_green":[{"name":"test","state":"FAILURE"},{"name":"ci-ok","state":"FAILURE"}],"gate_conf":"/Users/you/gate-wt/.claude/gate.conf",
+  "ci_check":null,"ci_approval_label":null}
 {"verdict":"HEAD_MOVED","head":"9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
-  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/project/.claude/gate.conf"}
+  "merge":"CLEAN","not_green":[],"gate_conf":"/Users/you/gate-wt/.claude/gate.conf",
+  "ci_check":null,"ci_approval_label":null}
 ```
 
 `RED` lists the checks that failed in `not_green`: the builder fixes them. `HEAD_MOVED` means a commit arrived after the review: the review belongs to the old head, so a new reviewer looks at the new one.
@@ -245,7 +249,9 @@ Every rule of `gate.sh` and `ci-green.sh` in one place: the short version is in 
 **Which checks count.**
 
 - With `CI_CHECK` only that check counts and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed.
-- A failed job that was re-run is listed twice in the same run: only the newest entry counts. A workflow that runs for two events (`on: [push, pull_request]`) is two runs on one head, they test different trees, and both count: a failure in one of them is red even when the other passed later. GitHub's rollup has no event field, so the gate tells the runs apart by the run number in each check's link. Entries it cannot tell apart (no run number) all count, so the worst state wins.
+- Per check name, workflow and event, the newest entry counts, as in `gh pr checks`: a job that was re-run, or a run that came again after a close and reopen, a label event or a cancelled run, replaces the older one. A workflow that runs for two events (`on: [push, pull_request]`) is two runs on one head, they test different trees, and both count: a failure in one of them is red even when the other passed later.
+- GitHub's rollup has no event field, so the gate asks GraphQL for the event of each workflow run (`checkSuite { workflowRun { event } }`, page by page) whenever a check belongs to one. If that question fails, or a run has no event, the gate stops with exit 2 and never reads the check as green. Checks that belong to no workflow run (an app, a commit status) have no event: the newest of a name counts.
+- An older entry is only replaced when it was over before the newer one started. Two jobs of one run that carry the same name and overlap in time both count, so a failure of one is not hidden by the other. An entry that says finished but has no completion time is kept.
 - A PR can add a job with the name in `CI_CHECK` itself, so review changes to workflows.
 - Without `CI_CHECK`, a workflow that has not registered its checks yet is invisible to the gate, so set `CI_CHECK` to a summary check: it registers last and only goes green when the jobs it needs have.
 
@@ -260,6 +266,8 @@ Every rule of `gate.sh` and `ci-green.sh` in one place: the short version is in 
 
 **SonarCloud.** With `SONAR_PROJECT` and `SONAR_TOKEN` set, `gate.sh` prints a second line, `sonar: <status>`, for information only: it never changes the verdict or the exit code. It prints `sonar: unknown` when the answer cannot be read, and also without calling `curl` when the token contains a double quote, a backslash or a newline, or the project name has anything but letters, digits, dot, underscore, colon and hyphen. `ci-green.sh` does not call Sonar.
 
-**Which `gate.conf` was read.** `gate.sh` reads `gate.conf` from the folder the script really lives in: a symlink to the script is followed, and a `CDPATH` or the folder you stand in changes nothing. The JSON line says which file it was in `gate_conf` (`null` when there is none), and with no file the gate prints one line on stderr, so a missing file is never silent. A `gate.conf` that exists but cannot be read (no permission, a broken symlink, a folder) is an error, exit 2, never a skip. A script that does not run as a file (`bash < gate.sh`) is refused for the same reason.
+**Read the verdict, not only the exit code.** Exit 0 means green, but a merge script has to read `verdict` (and `head`) from the JSON line too: it is the line that says what was judged. A caller that only looks at the exit code, or that throws the line away, cannot tell `GREEN` from a gate that was never asked about the rules it believes are in force. `ci_check` and `ci_approval_label` in the line are the rules that were in force (`null` when unset; `ci_approval_label` is `null` under `--ci-only`): a script that expects a check or a label compares them.
+
+**Which `gate.conf` was read.** `gate.sh` reads `gate.conf` from the folder the script really lives in: a symlink to the script is followed, and a `CDPATH` or the folder you stand in changes nothing. The JSON line says which file it was in `gate_conf` (`null` when there is none), and with no file the gate prints one line on stderr, so a missing file is never silent. A `gate.conf` that exists but cannot be read (no permission, a broken symlink, a folder) is an error, exit 2, never a skip. A script that does not run as a file (`bash < gate.sh`) is refused for the same reason. A `gate.conf` with old Mac line endings (a carriage return and no line feed) is an error too, exit 2: read as one line it would drop every rule. If `.claude/gate.sh` is a symlink to a shared copy and the repo has its own `gate.conf` next to the link, the one in the shared folder would be read and yours would not: the gate stops with exit 2 and names both. Copy the scripts into the repo instead of linking them, or keep one `gate.conf` (a link to the same file is fine). `ci-green.sh` does the same check.
 
 **Where to run the gate.** From a detached worktree of the default branch, not from the PR's branch: `gate.sh` and `gate.conf` are read from the checkout the script runs in, and a PR that changes either would be judged by its own version. The commands are in [the gate worktree](#the-gate-worktree).

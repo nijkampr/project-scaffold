@@ -29,18 +29,28 @@ set -u
 # a stock macOS), and pwd -P gives the physical path. CDPATH is dropped first: an exported one makes cd print the folder.
 # No dirname here: the script has to name a missing gh or jq even when PATH holds hardly anything.
 unset CDPATH
-src=${BASH_SOURCE[0]:-$0}; hops=0
+src=${BASH_SOURCE[0]:-$0}; hops=0; hd=()
 while [ -L "$src" ]; do
   hops=$((hops + 1)); [ "$hops" -le 30 ] || { echo "error: too many symlinks from $0, cannot find the folder it lives in" >&2; exit 2; }
   case "$src" in */*) sd=${src%/*}; sd=${sd:-/} ;; *) sd=. ;; esac
   d=$(cd -P -- "$sd" >/dev/null 2>&1 && pwd -P) || d=""
   link=$(readlink "$src") || link=""
   [ -n "$d" ] && [ -n "$link" ] || { echo "error: cannot follow the symlink $src to the folder the script lives in" >&2; exit 2; }
+  hd[$hops]=$d
   case "$link" in /*) src=$link ;; *) src="$d/$link" ;; esac
 done
 case "$src" in */*) sd=${src%/*}; sd=${sd:-/} ;; *) sd=. ;; esac
 dir=$(cd -P -- "$sd" >/dev/null 2>&1 && pwd -P) || dir=""
 [ -n "$dir" ] && [ -f "$dir/gate.sh" ] || { echo "error: cannot find gate.sh next to this script" >&2; exit 2; }
+# A gate.conf next to a symlink, when the script itself lives somewhere else: the one next to the link is not the one that is read, and
+# the rules in it would be dropped without a word. Stop and say which one wins.
+i=1
+while [ "$i" -le "$hops" ]; do
+  d=${hd[$i]}; i=$((i + 1))
+  if [ "$d" != "$dir" ] && { [ -e "$d/gate.conf" ] || [ -L "$d/gate.conf" ]; } && ! [ "$d/gate.conf" -ef "$dir/gate.conf" ]; then
+    echo "error: $d/gate.conf is next to a symlink to this script, but the script lives in $dir, so $dir/gate.conf is read and yours is not. Copy ci-green.sh, gate.sh and gate.conf into $d instead of linking it, or remove one of the two gate.conf files." >&2; exit 2
+  fi
+done
 pr=${1:-}; expect=${2:-}
 # The PR is a number: anything else (a flag, a typo, a URL) is refused here, before any gh call.
 case "$pr" in -h|--help) echo "usage: .claude/ci-green.sh <pr-number> [expected-head-sha]"; exit 0 ;; esac
