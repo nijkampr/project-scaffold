@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: bash tests/check-docs.sh
 # Checks the documentation. Prints one line per problem as file:line: problem and exits 1, or exits 0.
-# Looks at README.md, docs/*.md, kit/personas, kit/agents, kit/skills, template, template-run and template-docs (*.md).
+# Looks at README.md, docs/*.md, kit/personas, kit/agents, kit/skills, kit/output-styles, template, template-run, template-docs and
+# template-golden (*.md).
 #   - no em dash or en dash
 #   - no line that starts with a bold lead-in right under a line of text, a list item, a quote or a table row (a blank line
 #     is missing, so Markdown joins them). Fine under it: a blank line, a heading, a rule, an HTML tag line, a hard break
@@ -16,7 +17,7 @@
 #   - every such figure is used: some image in README.md, docs/*.md or the kit/personas pages points at that path
 #   - docs/assets/make-figures.py --check passes: every figure it draws is up to date and every figure in the two folders is
 #     drawn by it (needs python3, jq and git, skipped with a notice without them)
-#   - every path in backticks that starts with kit/, template/, template-run/, template-docs/, tests/ or docs/ exists
+#   - every path in backticks that starts with kit/, template/, template-run/, template-docs/, template-golden/, tests/ or docs/ exists
 #     (docs/personas, docs/adr, docs/brief-template.md, docs/brief.md and docs/briefs are exempt: new-project.sh creates them in your repo, they are not in this one)
 #   - numbers of agents and personas stated in README.md and docs/*.md match the repo
 #     (digits, or the words four to twenty; "one to three personas" is a subset, not a count)
@@ -40,7 +41,7 @@ cd -- "$(dirname "$0")/.." >/dev/null || exit 2
 out="$(mktemp "${TMPDIR:-/tmp}/check-docs.XXXXXX")"; trap 'rm -f "$out"' EXIT
 say() { printf '%s:%s: %s\n' "$1" "$2" "$3" >> "$out"; }
 
-all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md CHANGELOG.md CONTRIBUTING.md 2>/dev/null; find kit/personas kit/agents kit/skills template template-run template-docs -name '*.md' 2>/dev/null; } | sort; }
+all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md CHANGELOG.md CONTRIBUTING.md 2>/dev/null; find kit/personas kit/agents kit/skills kit/output-styles template template-run template-docs template-golden -name '*.md' 2>/dev/null; } | sort; }
 user_md() { { [ -f README.md ] && echo README.md; ls docs/*.md CHANGELOG.md CONTRIBUTING.md 2>/dev/null; } | sort; }
 # The pages the reader meets as documentation: the README and docs/*.md.
 page_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; } | sort; }
@@ -95,7 +96,7 @@ for f in $(user_md); do
   prose_raw="$(strip "$f")"
   printf '%s\n' "$prose_raw" | grep -noE '`[^`]+`' | while IFS=: read -r n m; do
     p="${m#?}"; p="${p%?}"
-    case "$p" in kit/*|template/*|template-run/*|template-docs/*|tests/*|docs/*) ;; *) continue ;; esac
+    case "$p" in kit/*|template/*|template-run/*|template-docs/*|template-golden/*|tests/*|docs/*) ;; *) continue ;; esac
     case "$p" in *" "*|*"*"*|*"<"*|*"{"*|*"..."*|docs/personas|docs/personas/*|docs/adr|docs/adr/*|docs/brief-template.md|docs/brief.md|docs/briefs/*) continue ;; esac
     [ -e "$p" ] || say "$f" "$n" "path does not exist: $p"
   done
@@ -235,7 +236,7 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     case "$f" in docs/install.md|docs/reference.md) [ "$c" = 1 ] && [ "$w" = 1 ] || say "$f" 1 "needs exactly one > [!WARNING] alert and no other (found $c alerts, $w warnings)" ;; *) [ "$c" = 0 ] || say "$f" 1 "has a GitHub alert: only docs/install.md and docs/reference.md get one" ;; esac
   done
   # --- how many files install.sh copies
-  inst=$(( $(ls kit/agents/*.md | wc -l) + $(ls kit/skills/*/SKILL.md | wc -l) + $(ls kit/hooks/*.sh | wc -l) + $(ls kit/lib/*.sh | wc -l) + 1 ))
+  inst=$(( $(ls kit/agents/*.md | wc -l) + $(ls kit/skills/*/SKILL.md | wc -l) + $(ls kit/hooks/*.sh | wc -l) + $(ls kit/lib/*.sh | wc -l) + $(ls kit/output-styles/*.md | wc -l) + 1 ))
   prose docs/install.md | grep -noiE "copies $num files" | while IFS=: read -r n m; do
     v="$(val "$(printf '%s' "${m#* }" | cut -d' ' -f1 | tr 'A-Z' 'a-z')")"; [ "$v" = "$inst" ] || say docs/install.md "$n" "says it copies $v files, install.sh installs $inst"
   done

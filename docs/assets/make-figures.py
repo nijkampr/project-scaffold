@@ -350,7 +350,7 @@ def cap_install():
         # Which size brings which file: one fresh repo per flag.
         npj = str(ROOT / "new-project.sh")
         sets = {}
-        for flag in ("default", "--docs", "--personas", "--run"):
+        for flag in ("default", "--docs", "--personas", "--golden", "--run"):
             name = "repo" + re.sub(r"\W", "", flag)
             d = sb.repo(name)
             # --run checks that gh exists; the script only copies files, so a stub is enough.
@@ -887,8 +887,8 @@ def fig_install(C):
     h = tight_h(y - 8)
     return diagram(
         h, "What install.sh prints on a clean home folder",
-        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 13 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
-        "13 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
+        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 14 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
+        "14 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
         body)
 
 
@@ -996,9 +996,9 @@ def fig_statusline_notes(L):
 
 # ---- A: what lands where
 
-BADGE = {"default": "human", "--docs": "helper", "--personas": "old", "--run": "review", "all": "n"}
-HOME_ORDER = ["agents", "skills", "hooks", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "scaffold-manifest", "backups"]
-HOME_NOTES = {"agents": "helpers Claude starts", "skills": "typed as /handoff and /pickup", "hooks": "run by Claude Code",
+BADGE = {"default": "human", "--docs": "helper", "--personas": "old", "--run": "review", "--golden": "wait", "all": "n"}
+HOME_ORDER = ["agents", "skills", "hooks", "output-styles", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "scaffold-manifest", "backups"]
+HOME_NOTES = {"agents": "helpers Claude starts", "skills": "typed as /handoff and /pickup", "hooks": "run by Claude Code", "output-styles": "installed, off until you pick it",
               "lib": "feeds the status line", "statusline-command.sh": "the status line", "scaffold-version": "which kit this came from",
               "scaffold-manifest": "what the kit put here"}
 HOME_LATER = {"settings.scaffold.json": "if you had a settings.json", "backups": "after install.sh --update"}
@@ -1080,10 +1080,18 @@ def fig_tree(C):
         if gone:
             sys.exit(f"make-figures.py: --run does not add {gone} that {sub} adds: the figure says --run brings the docs and the personas too")
 
+    golden_in_run = [f for f in sets["--golden"] if f in sets["--run"] and f not in sets["default"]]
+    if golden_in_run:
+        sys.exit(f"make-figures.py: --run also adds {golden_in_run} that --golden adds: the figure says --run does not bring the golden cases")
+
     def badge_of(f):
-        """Every flag that brings the file, in the order default, --docs, --personas, --run. A file all four bring says "all"."""
+        """Every flag that brings the file, in the order default, --docs, --personas, --run. A file all four bring says "all".
+        --golden is shown only on the files that no other flag brings: it composes with every flag, so on the others it would say nothing."""
         fl = flags[f]
-        if len(fl) == len(sets):
+        if fl == {"--golden"}:
+            return ("--golden",)
+        fl = fl - {"--golden"}
+        if len(fl) == len(sets) - 1:
             return ("all",)
         return tuple(x for x in ("default", "--docs", "--personas", "--run") if x in fl)
 
@@ -1096,7 +1104,7 @@ def fig_tree(C):
     lh, top = 21, 108
     nrows = max(len(left), len(rrows))
     py2 = top + nrows * lh + 6
-    h = py2 + 82
+    h = py2 + 102
     L_X, L_W, R_X, R_W = PAD, 424, 472, 440
     body = ""
     for px, pw, title, sub in ((L_X, L_W, "Once per machine", "bash install.sh"), (R_X, R_W, "Per repo", "bash new-project.sh [flag] <repo>")):
@@ -1136,15 +1144,16 @@ def fig_tree(C):
             body += text(x - 4, y, f"{n} files", "d", "end", size=11)
     body += text(PAD, py2 + 26, "A badge names every flag that brings the file. --run brings the docs and the personas too.", "lbl", size=12)
     body += text(PAD, py2 + 46, "--personas alone adds only docs/personas/ and scaffold-version. default is new-project.sh with no flag.", "lbl", size=12)
-    body += text(PAD, py2 + 66, "Faded lines appear later, when the situation calls for them.", "lbl", size=12)
+    body += text(PAD, py2 + 66, "--golden adds only .claude/golden/ on top of the other files, and --run does not bring it.", "lbl", size=12)
+    body += text(PAD, py2 + 86, "Faded lines appear later, when the situation calls for them.", "lbl", size=12)
     return diagram(
         h, "What install.sh and new-project.sh put where",
-        "Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a "
+        "Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
         "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
         "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
         "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "
         "and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, "
-        "and not with --personas alone, which adds only docs/personas/ and scaffold-version.",
+        "and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.",
         body)
 
 

@@ -1,9 +1,11 @@
 # Progress log: <topic>
 
-The record of this piece of work. The main session keeps this file and updates it after every step (started, PR opened, CI result, merged sha, deployed, ticket closed). Helper agents report to the coordinator and do not edit it. Compaction is lossy, this file is not.
+The record of this piece of work. The main session keeps this file and updates it after every step (started, PR opened, CI result, merged sha, deployed, ticket closed). Helper agents report to the coordinator and do not edit it. Compaction is lossy, this file is not. This file is tracked in the repo: no secrets in it.
 
-Budget (optional): <cap> · park at <n> · stop new work at <n> · baseline <figure and time>
-<!-- The budget is a cost cap for this piece of work. Read the spend from /cost in Claude Code or your usage page. Delete the line if you do not track cost. -->
+<!-- Replace the placeholder row, the placeholder Blocked item and the placeholder note below with the first real ones. A placeholder left behind is read as a real entry. -->
+
+Budget (optional): <limit and unit, for example 6 PRs merged, 12 review rounds or 8 hours> · pause at <n> · no new work at <n> · started <date and time>
+<!-- The limit is in a unit the coordinator can count itself: PRs, review rounds or hours of wall-clock time (read the clock with `date`). A session cannot read /usage or the status line, those are displays for you. For a dollar stop, you give the figure at each milestone. Delete the line if you set no limit. -->
 
 | Item | Status | PR | Head | CI | Merged | Notes |
 |---|---|---|---|---|---|---|

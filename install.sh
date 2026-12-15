@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Usage: install.sh [--update | --check | --uninstall | --help]
-# Run it once per machine. It installs the agents, skills, hooks and status line into ~/.claude.
+# Run it once per machine. It installs the agents, skills, hooks, an output style and the status line into ~/.claude.
 #   install.sh              add what is missing, overwrite nothing
 #   install.sh --check      change nothing, say for each kit file whether it is the same, missing or different
 #   install.sh --update     replace the kit files you changed (the old copy is saved first), add the missing ones
 #   install.sh --uninstall  remove the kit files you have not changed (the kit copy, or an older kit version that the manifest lists)
+# The output style (Direct) is installed but not switched on: see docs/reference.md.
 # The details of each mode follow.
 # No option: adds what is missing and never overwrites. A file that already exists is listed as skipped, and the closing
 #   text says how many of those differ from the kit. An existing settings.json is never touched: the kit's settings are
@@ -121,6 +122,7 @@ plan() {
   for f in "$here"/kit/agents/*.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/agents/$(basename "$f")"; done
   for f in "$here"/kit/skills/*/SKILL.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/skills/$(basename "$(dirname "$f")")/SKILL.md"; done
   for f in "$here"/kit/hooks/*.sh;  do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/hooks/$(basename "$f")"; done
+  for f in "$here"/kit/output-styles/*.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/output-styles/$(basename "$f")"; done
   printf '%s\t%s\n' "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
   printf '%s\t%s\n' "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
   printf '%s\t%s\n' "$here/kit/settings.example.json" "$C/settings.json"
@@ -257,7 +259,7 @@ if [ "$mode" = check ]; then
 fi
 
 if [ "$mode" = uninstall ]; then
-  removed=0; kept=0; absent=0; keptlist=""; linked=0; olds=0
+  removed=0; kept=0; absent=0; keptlist=""; linked=0; olds=0; removedrel=""
   while IFS="$TAB" read -r src dest; do
     if parent_link "$dest"; then echo "skip (folder is a symlink): $(rel "$dest")"; linked=$((linked + 1)); continue; fi
     if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then absent=$((absent + 1)); continue; fi
@@ -265,6 +267,8 @@ if [ "$mode" = uninstall ]; then
     was=""; if [ -f "$dest" ] && [ ! -L "$dest" ] && ! cmp -s "$src" "$dest"; then was=$(manifest_get "$dest"); [ "$was" = "$(sum_of "$dest")" ] || was=""; fi
     if [ -f "$dest" ] && [ ! -L "$dest" ] && { cmp -s "$src" "$dest" || [ -n "$was" ]; }; then
       rm -f "$dest"; removed=$((removed + 1))
+      removedrel="$removedrel${dest#$C/}
+"
       if [ -n "$was" ]; then echo "removed: $(rel "$dest") (an older kit version, you had not changed it)"; olds=$((olds + 1)); else echo "removed: $(rel "$dest")"; fi
     else
       case "$dest" in
@@ -277,7 +281,7 @@ if [ "$mode" = uninstall ]; then
   if [ -f "$vfile" ] && [ ! -L "$vfile" ]; then rm -f "$vfile"; echo "removed: $(rel "$vfile")"; removed=$((removed + 1)); fi
   # The list of what the kit installed goes with it. It is not one of the kit files, so it is not counted.
   if [ -f "$mfile" ] && [ ! -L "$mfile" ]; then rm -f "$mfile"; echo "removed: $(rel "$mfile")"; fi
-  for d in agents hooks lib; do rmdir "$C/$d" 2>/dev/null || true; done
+  for d in agents hooks lib output-styles; do rmdir "$C/$d" 2>/dev/null || true; done
   # Only the kit's own skill folders, and only when empty: a folder the user made stays.
   while IFS="$TAB" read -r src dest; do
     case "$dest" in "$C"/skills/*/SKILL.md) rmdir "${dest%/SKILL.md}" 2>/dev/null || true ;; esac
@@ -293,7 +297,28 @@ if [ "$mode" = uninstall ]; then
     echo "Delete those by hand if you really want them gone."
   fi
   [ "$absent" -gt 0 ] && echo "$absent kit file(s) were not installed, nothing to do for those."
-  echo "What next: if you merged kit hooks or statusLine entries into ~/.claude/settings.json, remove those entries by hand."
+  # settings.json is yours and is never touched. But a hook or status line entry that names a file removed above now runs a command
+  # that fails (exit 127) on every tool call, prompt or screen refresh, so say which entries those are.
+  stale=""
+  if [ -n "$removedrel" ] && [ -f "$C/settings.json" ] && [ ! -L "$C/settings.json" ] && command -v jq >/dev/null 2>&1; then
+    # Only hook commands (hooks.<event>[].hooks[].command) and the statusLine command, and only the whole path of a removed file
+    # in one of the spellings the kit's settings use: ~/.claude/<file>, $HOME/.claude/<file>, ${HOME}/.claude/<file> or the absolute path.
+    stale=$(jq -r --arg rels "$removedrel" --arg c "$C" '
+      ($rels | split("\n") | map(select(. != ""))) as $r
+      | ([ $r[] as $f | ("~/.claude/" + $f), ("$HOME/.claude/" + $f), ("${HOME}/.claude/" + $f), ($c + "/" + $f) ]) as $paths
+      | paths(type == "string") as $p | getpath($p) as $v
+      | select($p[-1] == "command" and (($p[0] == "statusLine") or ($p[0] == "hooks" and ($p | length) == 6 and $p[3] == "hooks")))
+      | select(any($paths[]; . as $x | $v | contains($x)))
+      | "  " + ($p | map(if type == "number" then "[" + tostring + "]" else "." + . end) | join("")) + ": " + ($v | gsub("[[:cntrl:]]"; " "))' "$C/settings.json" 2>/dev/null)
+  fi
+  if [ -n "$stale" ]; then
+    echo "What next: $(rel "$C/settings.json") still runs files that are gone. Every tool call, prompt or status line refresh runs them and fails (exit 127)."
+    echo "Remove these entries by hand (this script never edits your settings), then restart Claude Code:"
+    printf '%s\n' "$stale"
+    echo "For a hook, remove its whole entry in the list. For statusLine, remove the statusLine key."
+  else
+    echo "What next: if you merged kit hooks or statusLine entries into ~/.claude/settings.json, remove those entries by hand."
+  fi
   exit 0
 fi
 
@@ -432,6 +457,7 @@ fi
 for f in "$here"/kit/agents/*.md; do put "$f" "$C/agents/$(basename "$f")"; done
 for f in "$here"/kit/skills/*/SKILL.md; do put "$f" "$C/skills/$(basename "$(dirname "$f")")/SKILL.md"; done
 for f in "$here"/kit/hooks/*.sh; do put "$f" "$C/hooks/$(basename "$f")"; done
+for f in "$here"/kit/output-styles/*.md; do put "$f" "$C/output-styles/$(basename "$f")"; done
 put "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
 put "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
 merge=0; fresh=0; scafskip=0; setsame=0
@@ -479,7 +505,7 @@ fi
 write_manifest
 write_version 0
 echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."
-echo "Agents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, the status line to ~/.claude/statusline-command.sh and ~/.claude/lib."
+echo "Agents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, the output style to ~/.claude/output-styles (not switched on), the status line to ~/.claude/statusline-command.sh and ~/.claude/lib."
 if [ "$fresh" = 1 ]; then
   echo
   echo "A new ~/.claude/settings.json was written from the kit (what it sets is listed above). Review it: open ~/.claude/settings.json."

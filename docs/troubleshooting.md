@@ -43,8 +43,8 @@ A field is missing, or shows less than you expected.
 |---|---|
 | Status line shows no usage | The usage part shows once Claude Code sends the data. For the plan limits, its documentation says that is after the first API response of a session. Limits are only there on Pro, Max, Ultra or a [Claude apps gateway](glossary.md#claude-apps-gateway) with a spend limit. With `CC_STATUS_USAGE=limits` an Enterprise account shows nothing here, see [reference](reference.md#the-status-line). |
 | Status line shows no spend limit or no cache fields | Both need a recent Claude Code: the cache fields and the spend percentage need v2.1.251, the dollar amounts v2.1.284. |
-| The cost fields stay empty and ccusage works by hand | A failed refresh is not tried again for 60 seconds. Delete `~/.claude/.cache/.refresh-failed` to try at once, and run `ccusage daily --json` to see the error. |
-| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. |
+| The cost fields stay empty and ccusage works by hand | A failed refresh is not tried again for 60 seconds. Delete `~/.claude/.cache/.refresh-failed` to try at once, and run `ccusage claude daily --json` (`ccusage daily --json` on ccusage 18 or older) to see the error. After you upgrade ccusage the fields can go away on purpose: when its JSON no longer has the shape the script reads, the numbers are removed rather than shown wrong. |
+| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. The first render after a start shows no cost fields: the refresh runs in the background and the next render has them. |
 
 ## The run kit scripts
 
@@ -62,6 +62,8 @@ A field is missing, or shows less than you expected.
 | `gate.sh` exits 2 and says it has no workflow event for a run, or could not read the workflow runs | The gate asks GitHub (GraphQL) for the event of each workflow run, to tell a push run from a pull_request run. The question failed or the run is not listed yet. Check `gh auth status`, wait a moment and run it again. It never reads such a check as green. |
 | `gate.sh` exits 2 and names `gate.conf` and a line | The file has a key it does not know, an empty value or a line it cannot read. Only `CI_CHECK=name`, `CI_APPROVAL_LABEL=name` and `CI_APPROVAL_ACTORS=login,login` are allowed, see [run kit](run-kit.md#the-ci-scripts). |
 | `ci-green.sh` exits 1 with HEAD_MOVED soon after start | The PR never showed the sha you passed (a typo, or a force-push replaced it). Check the sha with `gh pr view <pr> --json headRefOid`. |
+| `gate.sh` says GREEN and GitHub still refuses the merge | The gate is a check, the ruleset is the lock, and they can disagree. Compare the check named in `CI_CHECK` with the one in the ruleset (`gh api repos/OWNER/REPO/rules/branches/main > rules.json`): the names have to be the same. With the branch required to be up to date, update the branch and let CI run again. See [protect the default branch](run-kit.md#protect-the-default-branch-in-github). |
+| GitHub's merge box waits for a check that never comes | The required check never reported: the job does not exist yet, was never run, has another name, or a path filter skipped its workflow. Require a summary job that always runs and has run once, see [protect the default branch](run-kit.md#protect-the-default-branch-in-github). |
 | `gate.sh` says RED but the PR looks fine | Run it by hand and read `not_green`. If your repo has a [summary check](glossary.md#summary-check), set `CI_CHECK`, see [run kit](run-kit.md#the-ci-scripts). |
 
 ## Try the two hooks by hand
@@ -126,8 +128,8 @@ If a command prints nothing at all, check `jq --version`, and that the file exis
 
 1. Read `approval` in the output. `missing` means the label is not on the PR. `stale` means it was added before the last push. `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch, or `CI_APPROVAL_ACTORS` is set and `labeled_by` is not one of the listed logins).
 2. Label names are case sensitive: `Approved` is not `approved`.
-3. After the last push, take the label off and put it on again (`gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`). Adding a label that is already on the PR makes no new label event, so the gate keeps saying stale.
-4. Builders and reviewers never add or remove the approval label. The coordinator or the owner does, see [the run kit](run-kit.md#the-ci-scripts).
+3. After the last push the label has to come off and go on again: `gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`. Adding a label that is already on the PR makes no new label event, so the gate keeps saying stale. Who runs the two commands depends on who sets the label in your handoff. If the owner sets it, the coordinator stops and asks the owner, who runs them. If the coordinator sets it, it runs them after a reviewer passed the new head.
+4. Builders and reviewers never add or remove the approval label, see [the run kit](run-kit.md#the-ci-scripts).
 
 ### `gate.sh` says CHECK_NOT_FOUND, or `ci-green.sh` exits 2 with it
 
