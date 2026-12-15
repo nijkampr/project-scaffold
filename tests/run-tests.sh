@@ -2353,12 +2353,12 @@ rm -rf "$cdx/docs" "$cdx/kit"; mkdir "$cdx/docs"
 if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   mf="$tmp/mf"; rm -rf "$mf"; mkdir -p "$mf/docs"
   cp -R "$root/install.sh" "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$mf/"; cp -R "$root/docs/assets" "$mf/docs/"
-  mf_run() { (cd "$mf" && timeout 120 python3 docs/assets/make-figures.py --check > "$mf/out" 2>&1; echo $? > "$mf/rc"); }
+  mf_run() { (cd "$mf" && lim 120 python3 docs/assets/make-figures.py --check > "$mf/out" 2>&1; echo $? > "$mf/rc"); }
   mf_run
   upx "make-figures --check: the committed figures are up to date, in a copy of the repo without .git" '[ "$(cat "$mf/rc")" = 0 ] && [ ! -s "$mf/out" ]'
   # A clock that runs five minutes ahead: the captures use their own fixed clock, so no rendered time moves (the status line shows "2h13m", the idle line "3h").
   mkdir -p "$mf/shim"; printf '#!/bin/sh\ncase "$*" in "+%%s"|"-u +%%s") echo $(( $("%s" +%%s) + 300 )) ;; *) exec "%s" "$@" ;; esac\n' "$(command -v date)" "$(command -v date)" > "$mf/shim/date"; chmod +x "$mf/shim/date"
-  (cd "$mf" && PATH="$mf/shim:$PATH" timeout 120 python3 docs/assets/make-figures.py --check > "$mf/out" 2>&1; echo $? > "$mf/rc")
+  (cd "$mf" && export PATH="$mf/shim:$PATH" && lim 120 python3 docs/assets/make-figures.py --check > "$mf/out" 2>&1; echo $? > "$mf/rc")
   upx "make-figures --check: a system clock five minutes ahead changes nothing in the figures" '[ "$(PATH="$mf/shim:$PATH" date +%s)" -gt "$(($(date +%s) + 250))" ] && [ "$(cat "$mf/rc")" = 0 ] && [ ! -s "$mf/out" ]'
   printf '\n' >> "$mf/docs/assets/gate-verdicts.svg"; rm "$mf/docs/assets/session.svg"
   mf_run
