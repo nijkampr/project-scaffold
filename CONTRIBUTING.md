@@ -68,7 +68,7 @@ template/              CLAUDE.md and .claude/PROGRESS.md, added by the default s
                        --docs and --run
 template-docs/         docs/adr/, docs/brief-template.md and .claude/check-adrs.sh (--docs)
 template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh,
-                       gate.conf (--run)
+                       gate.conf, pr-text-check.sh (--run)
 docs/                  the documentation pages, and docs/assets/ with the figures
                        and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
