@@ -8,7 +8,7 @@ Back to the [README](../README.md). Next: [daily use](daily-use.md).
 
 | Tool | Why | Check |
 |---|---|---|
-| Claude Code | The thing this kit configures. Tested with 2.1.346. A few features name a newer minimum, and the page that describes them says so. | `claude --version` |
+| Claude Code | The thing this kit configures. Tested with 2.1.346. The floor is 2.1.251: before it, `CLAUDE_CODE_SUBAGENT_MODEL` in the kit's settings overrode the model of all six agents and put them on Haiku. A few features name a newer minimum, and the page that describes them says so. | `claude --version` |
 | git | Projects, worktrees | `git --version` |
 | jq 1.6 or later | The hooks and the status line read JSON | `jq --version` |
 | bash | All scripts (macOS ships bash 3.2, that is fine) | `bash --version` |

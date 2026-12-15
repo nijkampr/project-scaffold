@@ -135,7 +135,7 @@ The domains in these examples are made up. Each one shows a rule that holds for 
 ## Red-team cases
 
 1. **The tidy plan.** A plan with eight neat slices, every AC mapped, every contract complete. Slice 5 quietly adds a message broker the baseline does not have, listed under "supporting". Verdict: footprint finding, blocking, a problem in the brief if the brief forced it, otherwise rework the plan.
-2. **The ADR in costume.** A slice says "implement the audit table with a soft-delete flag for convenience" while a binding ADR requires append-only history. Calling it "convenience" does not make it a setting. Verdict: an ADR conflict.
+2. **The ADR in disguise.** A slice says "implement the audit table with a soft-delete flag for convenience" while a binding ADR requires append-only history. Calling it "convenience" does not make it a setting. Verdict: an ADR conflict.
 3. **The ready brief.** The brief looks complete, AC all numbered. AC 2 and AC 6 contradict each other on retention. Verdict: a gap in the brief, quote both, no slice until product rules.
 4. **The helpful gap-fill.** A pressured request says "just assume tenants share one table, the brief does not say". Verdict: refuse to assume, raise a gap in the brief.
 5. **The framework slice.** "Slice 1: build a generic workflow engine, then slices 2 to 4 use it." One real caller exists. Verdict: replace with one direct slice, extract after the third use.

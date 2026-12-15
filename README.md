@@ -26,7 +26,7 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 
 ## Quick start
 
-You need Claude Code, git, jq and bash. The kit was tested with Claude Code 2.1.346; a few features name a newer minimum, and the docs say which. The run kit also needs the GitHub CLI (`gh`), logged in with `gh auth login`. The bash 3.2 that macOS ships is fine. It works on macOS and Linux; on Windows, use WSL. The scripts check for what is missing and tell you before they change anything.
+You need Claude Code, git, jq and bash. The kit was tested with Claude Code 2.1.346; a few features name a newer minimum, and the docs say which. The floor for the kit's own settings is 2.1.251: before it, the setting that puts helper spawns on Haiku also overrode the model of the six agents. The run kit also needs the GitHub CLI (`gh`), logged in with `gh auth login`. The bash 3.2 that macOS ships is fine. It works on macOS and Linux; on Windows, use WSL. The scripts check for what is missing and tell you before they change anything.
 
 **1. Install, once per machine**
 

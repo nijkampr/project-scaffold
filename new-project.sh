@@ -186,5 +186,6 @@ if [ "$pers" -gt 0 ]; then echo "  docs/personas/ ($pers review personas, plus a
 if [ "$run" = 1 ]; then
   echo "  Run kit: .claude/ci-green.sh and .claude/gate.sh need the gh CLI logged in (gh auth login)."
   echo "  Set the per-repo defaults of the gate in .claude/gate.conf (CI_CHECK, CI_APPROVAL_LABEL), and run the gate from a detached worktree of the default branch ($here/docs/run-kit.md, The gate worktree)."
+  echo "  CI_CHECK ships commented out. Without it the gate counts every check, so a PR that deletes the failing job gets GREEN. Set it to your summary check before agents open PRs."
 fi
 exit 0
