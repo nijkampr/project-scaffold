@@ -2625,6 +2625,24 @@ upx "race: every agent is the kit copy in the end" 'n=0; for f in "$ko"/agents/*
 lost=0; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do race_edit; up_inst --update > /dev/null & pa=$!; up_inst --update > /dev/null & pb=$!; wait $pa; wait $pb; lost=$((lost + $(race_lost))); done
 upx "race: 12 pairs of --update runs started together lose no edit" '[ "$lost" = 0 ]'
 
+# The same race at its two narrowest points, made to happen every time: the mv shim plays the other run, which moves scout.md to its own
+# backup and installs the kit copy just before our move (ours finds the kit copy), or installs the kit copy right after our move.
+realmv=$(command -v mv); mkdir "$rb/mvbin"
+cat > "$rb/mvbin/mv" <<MV
+#!/bin/sh
+case "\$*" in "-n "*/agents/scout.md\ */backups/scaffold-*)
+  [ "\$OTHER" != before ] || { $realmkdir -p "$tmp/race-h/.claude/backups/other/agents"; $realmv "\$2" "$tmp/race-h/.claude/backups/other/agents/scout.md"; $realcp "$ko/agents/scout.md" "\$2"; echo "mv: no such file" >&2; exit 1; }
+  $realmv "\$@" || exit 1; $realcp "$ko/agents/scout.md" "\$2"; exit 0 ;;
+esac
+exec $realmv "\$@"
+MV
+chmod +x "$rb/mvbin/mv"
+for other in before after; do
+  race_edit; o=$(export OTHER=$other; PATH="$rb/mvbin:$PATH" up_inst --update 2>&1); rc=$?
+  upx "race: the other run installs the kit copy $other our move: exit 0, no error, no edit lost, no kit copy in a backup" '[ "$rc" = 0 ] && ! up_has "$o" "error" && ! up_has "$o" "mv:" && [ "$(race_lost)" = 0 ] && [ "$(race_kitcopy)" = 0 ] && cmp -s "$ko/agents/scout.md" "$uh/.claude/agents/scout.md"'
+done
+upx "race: the copy our move got is reported with its place" 'up_has "$o" "updated: .claude/agents/scout.md (your old copy: .claude/backups/scaffold-"'
+
 # mv -n: a backup folder that already holds the file (another run's) is never overwritten. The mkdir shim plants one.
 cat > "$rb/bin/mkdir-plant" <<PL
 #!/bin/sh
@@ -3942,7 +3960,7 @@ upx "new-project: a missing template-golden folder is reported before anything i
 # The fake records its arguments, its working folder and the prompt it got on stdin, then answers like claude -p: a stream-json
 # or a json result, depending on --output-format. FAKE_MODE: ok (default), die (exit 3), silent (exit 0, no output),
 # dirty (writes a file in its cwd), wt (adds the git worktree named in the prompt and writes a file there), failans (answers, then
-# exits 5), hang (records its pid and the pid of a child, ignores TERM, INT and HUP, never ends).
+# exits 5), slow (answers after a second), hang (records its pid and the pid of a child, ignores TERM, INT and HUP, never ends).
 mkdir "$tmp/gobin" "$tmp/gtmp"
 cat > "$tmp/gobin/claude" <<'G'
 #!/usr/bin/env bash
@@ -3955,6 +3973,7 @@ case "${FAKE_MODE:-ok}" in
   silent) exit 0 ;;
   dirty) echo x > dirty.txt ;;
   wt) p=$(printf '%s' "$prompt" | grep -oE '[^ ]*/wt' | head -1); git worktree add -q "$p" -b feat/x > /dev/null 2>&1; echo hi > "$p/new.txt" ;;
+  slow) /bin/sleep 1 ;;
   hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
 esac
 case "$*" in *stream-json*) printf '%s\n' '{"type":"system","subtype":"init"}' ;; esac
@@ -3962,6 +3981,8 @@ jq -cn --arg r "${FAKE_RESULT-ok answer}" '{type:"result",subtype:"success",is_e
 [ "${FAKE_MODE:-ok}" != failans ] || exit 5
 G
 chmod +x "$tmp/gobin/claude"
+# a sleep that is killed at once, as killtree does with the sleep of the watchdog just before the watchdog itself
+mkdir "$tmp/deadsleep"; printf '#!/bin/sh\nkill -KILL $$\n' > "$tmp/deadsleep/sleep"; chmod +x "$tmp/deadsleep/sleep"
 gl="$tmp/glog"; gc="$tmp/gcases"
 gcase() { # <name> <check.sh body> [prompt]: a case folder of our own for the kit runner
   mkdir -p "$gc/$1"; printf '%s\n' "$3" > "$gc/$1/prompt.md"; printf '#!/usr/bin/env bash\n%s\n' "$2" > "$gc/$1/check.sh"
@@ -4037,6 +4058,8 @@ gdead() { local p; for p in $(cat "$gl/pids" 2>/dev/null); do ! kill -0 "$p" 2>/
 s0=$SECONDS; o=$(grun env FAKE_MODE=hang GOLDEN_TIMEOUT=1 bash "$gk" --yes passcase 2>&1); rc=$?; el=$((SECONDS - s0))
 upx "golden: a claude that hangs is stopped after GOLDEN_TIMEOUT, the case FAILs and exit is 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  passcase" && up_has "$o" "longer than 1s" && up_has "$o" "0 passed, 1 failed" && [ "$el" -lt 60 ]'
 upx "golden: the stopped claude and the process it started are gone" 'gdead'
+o=$(grun env FAKE_MODE=slow PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$gk" --yes passcase 2>&1); rc=$?
+upx "golden: a watchdog whose sleep is killed does not report a timeout" '[ "$rc" = 0 ] && up_has "$o" "PASS  passcase" && ! up_has "$o" "longer than 600s and"'
 o=$(grun env GOLDEN_TIMEOUT=abc bash "$gk" --yes passcase 2>&1); rc=$?
 upx "golden: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
 o=$(grun env GOLDEN_TIMEOUT=0 bash "$gk" --yes passcase 2>&1); rc=$?
@@ -4249,6 +4272,8 @@ o=$(prun env FAKE_MODE=failans FAKE_RESULT="A tiny repo, for tests." bash "$pg" 
 upx "golden project: claude exiting non-zero is a FAIL even with an answer the check would pass" '[ "$rc" = 1 ] && up_has "$o" "FAIL  example-readonly-question" && up_has "$o" "exited 5" && ! up_has "$o" "PASS" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
 s0=$SECONDS; o=$(prun env FAKE_MODE=hang GOLDEN_TIMEOUT=1 bash "$pg" --yes 2>&1); rc=$?; el=$((SECONDS - s0))
 upx "golden project: a claude that hangs is stopped after GOLDEN_TIMEOUT, FAIL, exit 1, worktree removed, nothing left running" '[ "$rc" = 1 ] && [ "$el" -lt 60 ] && up_has "$o" "longer than 1s" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && gdead'
+o=$(prun env FAKE_MODE=slow FAKE_RESULT="A tiny repo, for tests." PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$pg" --yes example-readonly-question 2>&1); rc=$?
+upx "golden project: a watchdog whose sleep is killed does not report a timeout" '[ "$rc" = 0 ] && up_has "$o" "PASS  example-readonly-question" && ! up_has "$o" "longer than 600s and"'
 o=$(prun env GOLDEN_TIMEOUT=abc bash "$pg" --yes 2>&1); rc=$?
 upx "golden project: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
 o=$(prun env GOLDEN_TIMEOUT=45 bash "$pg" --list 2>&1)
@@ -4272,6 +4297,7 @@ o=$(prun env GOLDEN_MODEL=sonnet GOLDEN_BUDGET=2 bash "$pg" --yes bad 2>&1); rc=
 upx "golden project: GOLDEN_MODEL and GOLDEN_BUDGET apply to a case with no files of its own, a failing check exits 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  bad" && up_has "$o" "nope, wrong" && up_has "$(cat "$gl/args")" "--model sonnet" && up_has "$(cat "$gl/args")" "--max-budget-usd 2"'
 o=$(prun bash "$pg" --yes mine bad example-readonly-question 2>&1); rc=$?
 upx "golden project: several cases, one failing, exit 1 and the totals" '[ "$rc" = 1 ] && up_has "$o" "2 passed, 1 failed"'
+up_has "$o" "2 passed, 1 failed" || printf '      exit %s, output:\n%s\n' "$rc" "$o"
 o=$(prun bash "$pg" --yes nosuch 2>&1); rc=$?
 upx "golden project: an unknown case is exit 2" '[ "$rc" = 2 ] && up_has "$o" "no such case: nosuch"'
 o=$(prun bash "$pg" --nope 2>&1); rc=$?

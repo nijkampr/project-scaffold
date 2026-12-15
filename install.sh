@@ -173,7 +173,7 @@ safe_cp() { # <src> <dest> <new 0|1> [cp options]
 # --- what the kit installed: ~/.claude/scaffold-manifest, one "<cksum> <size><TAB><path below ~/.claude>" per kit file, so a later
 # --uninstall or --update can tell a file the kit put there (an older kit version) from one you changed.
 mfile="$C/scaffold-manifest"
-sum_of() { cksum < "$1" | awk '{ print $1 " " $2 }'; }
+sum_of() { { cksum < "$1"; } 2>/dev/null | awk '{ print $1 " " $2 }'; }
 manifest_get() { # <dest>: the cksum the manifest holds for the file, nothing when it has none
   [ -f "$mfile" ] && [ ! -L "$mfile" ] || return 0
   awk -F "$TAB" -v p="${1#"$C"/}" '$2 == p { print $1; exit }' "$mfile"
@@ -358,14 +358,22 @@ backup_dir() {
   echo "Old copies of changed files go to $(rel "$bk")/ in this run."
 }
 refresh() { # <src> <dest>: back up a regular file that differs, then install the kit copy
-  local old="$2" saved was="" cur
+  local old="$2" saved was="" cur mverr=""
   { [ -f "$2" ] && [ ! -L "$2" ]; } || { echo "skip (not a regular file): $(rel "$2")"; skipped=$((skipped + 1)); return 0; }
   backup_dir || stopped "could not make a backup folder below ~/.claude/backups." "Your copy is still at $(rel "$2"), unchanged."
   was=$(manifest_get "$2"); cur=$(sum_of "$2"); [ -n "$was" ] && [ "$was" = "$cur" ] || was=""
   saved="$bk/${2#"$C"/}"
-  if ! { mkdir -p "$(dirname "$saved")" && mv -n "$2" "$saved" && [ ! -e "$2" ]; }; then
+  if ! { mkdir -p "$(dirname "$saved")" && mverr=$(mv -n "$2" "$saved" 2>&1) && [ ! -e "$2" ]; }; then
     # Another run moved the file away in the meantime: there is nothing to back up, the kit copy goes in.
     if [ ! -e "$2" ] && [ ! -L "$2" ]; then put "$1" "$2"; return 0; fi
+    # Another run has the kit copy in place already, before or right after our move. If our move got your old copy, say where it is.
+    if [ ! -L "$2" ] && [ "$(status "$1" "$2")" = same ]; then
+      if [ -f "$saved" ] && ! cmp -s "$1" "$saved"; then
+        echo "updated: $(rel "$2") (your old copy: $(rel "$saved"))"; updated=$((updated + 1)); userchanged=$((userchanged + 1))
+      else rm -f "$saved"; same=$((same + 1)); fi
+      return 0
+    fi
+    [ -z "$mverr" ] || echo "$mverr" >&2
     stopped "could not move $(rel "$2") into the backup folder." "Your copy is still at $(rel "$2"), unchanged."
   fi
   # What was just moved is the kit copy itself when another run installed it between the look and the move: nothing of yours, so no backup.
