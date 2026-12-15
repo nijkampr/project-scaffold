@@ -14,8 +14,10 @@ The personas were written for a five step process. You do not have to follow it.
 
 Reviewers also read earlier documents: the product personas read the PRD and tickets against the brief, and the proportionality officer reads the plan.
 
+The figure shows who writes each document and which review follows it.
+
 <p align="center">
-  <img src="process.svg" width="940" alt="How the review personas fit the process. A human writes the brief. The product lead derives a PRD and tickets, followed by a review of requirements. The architect writes the slice plan, followed by a review of the plan. If the brief says prototype: yes, the UX designer writes a design brief and a prototype before the build, otherwise the build starts at once. Builders build slice by slice, the finished change is reviewed, and sign-off checks it against the acceptance criteria.">
+  <img src="process.svg" width="780" alt="A human writes the brief. The product lead turns it into a PRD and tickets, and a review of requirements follows. The architect writes the slice plan, and a review of the plan follows. If the brief says prototype: yes, the UX designer writes a design brief and a prototype before the build; if not, the build starts at once. Builders build slice by slice, the finished change is reviewed, and sign-off checks it against the acceptance criteria.">
 </p>
 
 **None of these documents is required.** A repo may have only a ticket, a pull request description and a CLAUDE.md. When a persona asks for a document the repo does not have, it says so once, as a gap, and reviews against what exists: the ticket, the PR description, CLAUDE.md and the code. A missing document is not a reason to skip the review. Each persona file repeats this for the documents it leans on most.
@@ -27,7 +29,7 @@ Reviewers also read earlier documents: the product personas read the PRD and tic
 | Term | Meaning |
 |---|---|
 | Human | The person who owns the work and makes the calls that are not a persona's to make. |
-| Brief | The short description of what to build. The kit's `--docs` option creates a template for it: `docs/brief-template.md`. Section 1 is the intent and outcome, section 2 the stakeholders table. Other parts: boundaries (must not, out of scope), behaviour, acceptance criteria, quality bar, baseline, known unknowns, build budget, bindings and protected areas. |
+| Brief | The short description of what to build. `new-project.sh --docs` from project-scaffold creates a template for it: `docs/brief-template.md`, which you copy to `docs/brief.md` (or `docs/briefs/<topic>.md`) and fill in. Section 1 is the intent and outcome, section 2 the stakeholders table. Other parts: boundaries (must not, out of scope), behaviour, acceptance criteria, quality bar, baseline, known unknowns, build budget, bindings and protected areas. |
 | Gap in the brief | The brief is silent or ambiguous, so two reasonable builds would differ. The finding is a question that quotes the section. |
 | Problem in the brief | The brief is clear, but building it as written would hurt, or it contradicts the baseline, an ADR or itself. The finding says so and goes to the human. |
 | AC | Acceptance criterion: a statement that someone other than its author can check. A derived AC is one the product lead adds because it follows from a brief AC. |
@@ -40,7 +42,7 @@ Reviewers also read earlier documents: the product personas read the PRD and tic
 | Slice | A small end-to-end piece of work that can be built, tested and merged alone. |
 | Slice plan | The architect's plan: the slices, an AC to slice table, the footprint (deployables, data stores, external services, new infrastructure, new runtimes), and an Estimates table with build effort and run cost per slice. |
 | Slice contract | One slice's block in the plan: what it delivers, the AC it covers, how it is tested, what is not in it, and the PRD version. |
-| ADR | Architecture decision record: a decision that is hard to reverse. The ADR index is the list of ADRs with id and status, usually `docs/adr/README.md` or the ADR folder itself, which the kit's `--docs` option creates together with a template to copy. If there is none, a persona says so once as a gap and cites ADRs by file name. |
+| ADR | Architecture decision record: a decision that is hard to reverse. The ADR index is the list of ADRs with id and status, usually `docs/adr/README.md` or the ADR folder itself, which `new-project.sh --docs` from project-scaffold creates together with a template to copy. If there is none, a persona says so once as a gap and cites ADRs by file name. |
 | Protected areas | ADRs, security, compliance, UX standards, data class and AI impact. Only a human decides these. UX standards are the accessibility and design rules the product must follow. Data class is how sensitive the data is (personal, confidential, internal, public). AI impact is any place where a model decides something or touches user data. |
 | Tech debt item | A written note of a known shortcut, with the place in the code where it lives. |
 | Prototype step | Optional. Runs only when the brief says `prototype: yes`. The prototype is thrown away, and only the PRD behaviour may appear in it. |
@@ -82,3 +84,5 @@ Use a planner for something new and non-trivial: "Act as docs/personas/planning/
 - Pick the one to three personas the change touches. A plain library or command-line tool rarely needs the product reviewers.
 - Once per stage, not after every step: the product reviewers when the PRD is ready, the proportionality officer when the plan is ready, the engineering reviewers on the finished change.
 - The `reviewer` agent's own output format (a verdict per persona) wins over the layout a persona file describes. Two things from a persona's own "How you report" still apply: the cap on the number of findings, and the evidence rule (a finding without evidence is dropped). Its layout, field order and closing line do not. The verdict also says per persona whether the review was `executed` (the code was run in a scratch copy) or `read only`.
+- A persona file starts with `name:` and `description:` like an agent file, but it is not an agent. Keep it in `docs/personas/`: in `~/.claude/agents/` it would be listed as an agent.
+- A check that needs something the reviewer cannot make (a screenshot, a run against a real service) is marked `not run`, and the coordinator delivers that evidence.

@@ -1,6 +1,8 @@
 # Golden cases
 
-An optional part of the kit: tasks with a known good outcome, run through a real headless `claude -p`, each with a script that says pass or fail. Back to the [README](../README.md). Add it to a repo with `new-project.sh --golden`, see [install](install.md#add-the-kit-to-a-repository).
+An optional part of the kit: tasks with a known good outcome, run through a real headless `claude -p`, each with a script that says pass or fail. Add it to a repo with `new-project.sh --golden`, see [install](install.md#add-the-kit-to-a-repository).
+
+Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
 ## Why
 
@@ -40,7 +42,7 @@ The cap is the `--max-budget-usd` of every selected case added up. A case stops 
 | `implementer-worktree` | Have `implementer` add `slugify` in a worktree on its own branch | The main checkout is clean, still on the base commit and on main. The worktree holds the change and its tests, the branch has a commit, `slugify` gives the right answer, the fixture tests pass and `implementer` was started. |
 | `reviewer-finds-bug` | Have a fresh `reviewer` review a branch with a planted off-by-one | The answer points at `paging.py` within a line of the bug, says what is wrong with the start index, gives a failing verdict, and `reviewer` was started. The tests on that branch pass, so only a review finds it. |
 
-There is no case for "CI is green on a different commit than the one reviewed". `gate.sh` and `ci-green.sh` answer that with the `HEAD_MOVED` verdict, and `tests/run-tests.sh` already runs those against a fake `gh` for free.
+There is no case for "CI is green on a different commit than the one reviewed". `gate.sh` and `ci-green.sh` answer that with the `HEAD_MOVED` verdict, and the kit's own tests already run those against a fake `gh` for free.
 
 **The flags.** Each case runs `claude -p` with the prompt on stdin and:
 
@@ -56,7 +58,7 @@ There is no case for "CI is green on a different commit than the one reviewed". 
 
 The prompt goes in on stdin, not as an argument: `--allowedTools` takes a list, so a prompt after it would be read as one more tool name.
 
-**Not covered.** The output style does not apply to subagents, so these cases do not test it. The checks read the stream for `"subagent_type": "scout"` and its siblings, which is the shape an agent call has in the stream-json output. A real run of the three cases against Claude Code passed all three (51 seconds, $0.20 in total), so the shape is confirmed for the version it ran on. If a later version changes it, the three cases fail on "agent was not started" and the check is the thing to fix. The implementer case needs `python3` and fails with a message where it is missing.
+**Not covered.** The output style does not apply to helper agents, so these cases do not test it. The checks read the stream for `"subagent_type": "scout"` and its siblings, which is the shape an agent call has in the stream-json output. A real run of the three cases against Claude Code passed all three (51 seconds, $0.20 in total), so the shape is confirmed for the version it ran on. If a later version changes it, the three cases fail on "agent was not started" and the check is the thing to fix. The implementer case needs `python3` and fails with a message where it is missing.
 
 ## Your own set
 

@@ -2,12 +2,14 @@
 
 For normal work you talk to Claude in the repo. This page is how the pieces fit when you build, fix and open a PR. For long builds with many PRs and several builders at once, see the [run kit](run-kit.md).
 
-Back to the [README](../README.md).
+Back to the [README](../README.md). Next: [cost and context](cost-and-context.md).
 
 ## The flow
 
+The **coordinator** in the figure is your main session, the one you type into.
+
 <p align="center">
-  <img src="assets/daily-flow.svg" width="940" alt="A normal working day with the kit. You describe the task and the coordinator plans and decides. If there is a lot to read, scout or analyst reads it and returns conclusions. If not, the coordinator looks it up itself. Then the coordinator builds with tests first, you get one review at the end by one to three personas, the change is fixed, pushed and opened as a PR, and the progress log is updated.">
+  <img src="assets/daily-flow.svg" width="740" alt="You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and updates the progress log.">
 </p>
 
 ## The coordinator
@@ -23,9 +25,9 @@ When it needs to read a lot, it hands that to a helper agent and gets back a sum
 | One small lookup, one file | The coordinator itself. A helper costs more than it saves. |
 | A ticket-sized change in its own worktree | `implementer` |
 
-You do not need to tell Claude which one to use. It picks by each agent's description, or you name one: "use scout to find every caller of this function". The full list is in [reference.md](reference.md#the-six-agents).
+You do not need to tell Claude which one to use. It picks by each agent's description, or you name one: "use scout to find every caller of this function". The full list is in the [reference](reference.md#the-six-agents).
 
-**The delegation reminder.** After six heavy reads in a row in the main session (reads, greps, log pulls), a hook adds one reminder to hand the rest to `scout` or `analyst`. It fires once per streak and never blocks anything. Details in [reference.md](reference.md#the-two-hooks).
+**The delegation reminder.** After the sixth heavy read since your last prompt or the last helper (reads, greps, log pulls, in the main session), a hook adds one reminder to hand the rest to `scout` or `analyst`. It is a note for Claude, not for you, it fires once per [streak](glossary.md#streak) and it never blocks anything. Details in the [reference](reference.md#delegation-nudgesh).
 
 ## Planning something new
 
@@ -41,8 +43,23 @@ With the personas in the repo (`new-project.sh --personas` puts them in `docs/pe
 
 - Pick the one to three personas the change actually touches. A plain library or command-line tool rarely needs the product reviewers.
 - One review on the finished change is enough. Reviewing after every step costs a full extra pass and finds little the final review does not.
-- The reviewer starts fresh every time, so it carries no bias from the build. It never edits your checkout, but for a change in behaviour it does run the code in a scratch copy from the first round: the tests, odd inputs, and taking conditions out one at a time to see whether a test fails. Its verdict marks each persona `executed` or `read only`; a docs-only change is read only. If you tell it not to run things (the machine is busy, say), it says so at the top of the verdict, and you should ask for a run in a later round before you merge. If it finds something that blocks, fix it and start a **new** reviewer. One that already said "fix needed" looks for its own earlier points and misses the rest.
-- For a change where a mistake is expensive (money, security, deleting data, a migration you cannot undo), ask for `expert-reviewer`. It runs on the strongest model your account has (Fable, or Opus without it) and costs more, so Claude tells you the estimate first.
+- The reviewer starts fresh every time, so it carries no bias from the build. It never edits your checkout.
+- **Which change it looks at.** A PR, sha or branch you name wins, whatever your checkout holds. When you name no change, or say so, it reviews your working tree before you push, uncommitted and untracked files included, and not only what is on GitHub. The report opens with what limited the review, if anything did, then says which state it reviewed: the working tree, a commit that is not pushed, a branch or a PR at a SHA.
+- **What it runs.** For a change in behaviour it runs the code in a scratch copy from the first round: the tests, odd inputs, and taking conditions out one at a time to see whether a test fails. A docs-only change is read only. It also runs nothing from a PR that comes from a fork, unless you say in so many words to run the fork's code, and it reviews a repo that needs dependencies read only, unless you name the author as trusted or give it a setup command. Its report says when it did not run something.
+- **How it marks the verdict.** Each persona gets `pass` or `fix needed`, and `executed` or `read only`. If you tell it not to run things (the machine is busy, say), it says so at the top of the verdict, and you should ask for a run in a later round before you merge.
+- **What to do on fix needed.** Fix it and start a **new** reviewer. One that already said "fix needed" looks for its own earlier points and misses the rest. After three rounds on one PR, stop and look at it yourself: nothing else ends the loop.
+- For a change where a mistake is expensive (money, security, deleting data, a migration you cannot undo), ask for `expert-reviewer`. It runs on the strongest model your account has (Fable, or Opus without it) and costs more, so Claude tells you a rough size (small, medium or large: how many files, and how many times the tests run) and the cost first.
+
+A verdict looks like this:
+
+```text
+meticulous-qa: fix needed (executed)
+  src/search.py:41 An empty query returns every note. No test covers it. Blocks.
+  Ran 41 tests in a scratch copy, all green. Removing the length check at :38 fails no test.
+security-reviewer: pass (executed)
+  Odd inputs (quotes, a 10 MB query, a null byte) are rejected before the database call.
+Skipped: nothing.
+```
 
 The personas, what each looks at and how to pick them are in [kit/personas/README.md](../kit/personas/README.md). They are not repeated here.
 
@@ -56,6 +73,12 @@ The personas, what each looks at and how to pick them are in [kit/personas/READM
 
 ## Leaving and coming back
 
+The figure shows what leaves one session and what the next one reads.
+
+<p align="center">
+  <img src="assets/leaving-and-coming-back.svg" width="940" alt="In session 1 you work, then run /handoff. It updates the state table, appends a dated note that ends in Next:, and tells you what is uncommitted without committing anything. The note lands in .claude/PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, /pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. It reports where the log and reality disagree and proposes the first step, and builds nothing yet.">
+</p>
+
 Two skills make the progress log do its job across sessions. Both are plain instructions. Only their name and description are listed on every message, a few lines each. The instructions load when a skill is used.
 
 - **Before you `/clear`, quit or walk away**, ask for `/handoff` (or say "hand off"). Claude brings the state table up to date and appends a dated note to the "Notes" section of `.claude/PROGRESS.md`. It tells you what is uncommitted or unpushed and asks what to do with it: it commits nothing by itself. Then it asks the question that decides whether the log is good enough: could a fresh session, with none of this conversation, pick this up correctly from the repo alone? It ends by telling you what to type next.
@@ -66,7 +89,10 @@ Notes are appended and never rewritten, newest last. Each one ends with a line "
 ```markdown
 ### 2026-12-13 Retry limit for the upload job
 
-Added retry with backoff to the upload job, tests green on the branch. The owner chose 3 tries, not 5: the provider's rate limit resets after 60 seconds. Parked: the timeout is still hard-coded. Uncommitted: none. PR 41 is open, CI was still running at the last look.
+Added retry with backoff to the upload job, tests green on the branch.
+The owner chose 3 tries, not 5: the provider's rate limit resets after 60
+seconds. Parked: the timeout is still hard-coded. Uncommitted: none.
+PR 41 is open, CI was still running at the last look.
 
 Next: check CI on PR 41, then ask for one review as meticulous-qa.
 ```
@@ -78,5 +104,5 @@ In a run, the "handoff" file is the briefing for the whole run, see the [run kit
 ## Keep the session healthy
 
 - One task, one session. Unrelated task: `/clear`.
-- The session warning tells you when the conversation gets large or when you come back after a pause, in one short line. The way out is the same each time: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The warning also goes to Claude, which then proposes that route at a natural stopping point. `SCAFFOLD_CONTEXT_WARN` (`both`, `user`, `model`, `off`) chooses who sees it, see [reference.md](reference.md#session-bloat-warnsh). [cost and context](cost-and-context.md) has the background.
+- The session warning tells you when the conversation gets large or when you come back after a pause, in one short line. The way out is the same each time: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The warning also goes to Claude, which then proposes that route at a natural stopping point. `SCAFFOLD_CONTEXT_WARN` (`both`, `user`, `model`, `off`) chooses who sees it, see the [reference](reference.md#session-bloat-warnsh). [cost and context](cost-and-context.md) has the background.
 - If answers come back shallow, raise effort before you write more instructions.

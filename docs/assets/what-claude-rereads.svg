@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 464" width="940" height="464" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="13" fill="#E8E9EA" role="img" aria-labelledby="t d">
+  <title id="t">What Claude re-reads on every message</title>
+  <desc id="d">One bar shows what Claude reads again on every message: the system prompt and tool definitions, CLAUDE.md, the conversation so far with every file read and every tool result, and your new message. The conversation is by far the widest part and grows with every turn. The kit has a lever under each part. For tool definitions: tool search is on, so MCP tools load on demand. For CLAUDE.md: the template asks for under 1,500 words. For the conversation: scout and analyst read in their own context and hand back conclusions, handoff then a fresh session then pickup, and compaction at 30 percent of the window. A thin bar under it shows the cache: cheap while warm, full price after 1 hour on a subscription or 5 minutes with an API key, with the idle warning as the lever.</desc>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9A9DA2"/></marker></defs>
+  <rect x="0.5" y="0.5" width="939" height="463" rx="10" fill="#17181A" stroke="#2C2E33"/>
+<text x="28" y="38" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">What Claude re-reads on every message</text>
+<rect x="28" y="52" width="170" height="86" rx="6" fill="#1F2125" stroke="#3A3D43"/>
+<text x="113" y="90.5" text-anchor="middle" font-size="12">system prompt and</text>
+<text x="113" y="107.5" text-anchor="middle" font-size="12">tool definitions</text>
+<rect x="202" y="52" width="160" height="86" rx="6" fill="#1F2125" stroke="#3A3D43"/>
+<text x="282" y="99" text-anchor="middle" font-size="12">CLAUDE.md</text>
+<polygon points="366,52 770,52 776,59.1667 770,66.3333 776,73.5 770,80.6667 776,87.8333 770,95 776,102.167 770,109.333 776,116.5 770,123.667 776,130.833 770,138 366,138" fill="#1F2125" stroke="#3A3D43"/>
+<text x="571" y="82.5" text-anchor="middle" font-size="12">the conversation so far:</text>
+<text x="571" y="99.5" text-anchor="middle" font-size="12">every file read, every tool result</text>
+<rect x="780" y="52" width="132" height="86" rx="6" fill="#1F2125" stroke="#3A3D43"/>
+<text x="846" y="90.5" text-anchor="middle" font-size="12">your new</text>
+<text x="846" y="107.5" text-anchor="middle" font-size="12">message</text>
+<text x="754" y="126" fill="#9A9DA2" font-size="11" text-anchor="end" xml:space="preserve">grows with every turn →</text>
+<path d="M113 138 V172" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>
+<rect x="28" y="172" width="170" height="47" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="113" y="190" text-anchor="middle" font-size="11">tool search on: MCP</text><text x="113" y="206" text-anchor="middle" font-size="11">tools load on demand</text>
+<path d="M282 138 V172" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>
+<rect x="202" y="172" width="160" height="47" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="282" y="190" text-anchor="middle" font-size="11">template asks for</text><text x="282" y="206" text-anchor="middle" font-size="11">under 1,500 words</text>
+<rect x="390" y="172" width="386" height="47" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="583" y="190" text-anchor="middle" font-size="11">scout and analyst read in their own context</text><text x="583" y="206" text-anchor="middle" font-size="11">and hand back conclusions</text>
+<rect x="390" y="227" width="386" height="31" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="583" y="245" text-anchor="middle" font-size="11">/handoff, a fresh session, /pickup</text>
+<rect x="390" y="266" width="386" height="31" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="583" y="284" text-anchor="middle" font-size="11">compaction at 30% of the window</text>
+<path d="M378 138 V281.5" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>
+<path d="M378 195.5 H390" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M378 242.5 H390" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M378 281.5 H390" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="28" y="327" width="884" height="32" rx="6" fill="#1F2125" stroke="#E0B35A"/>
+<text x="470" y="347.5" text-anchor="middle" font-size="12">cache: cheap while warm, full price after 1 hour (subscription) or 5 minutes (API key)</text>
+<path d="M470 359 V381" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>
+<rect x="190" y="381" width="560" height="31" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="470" y="399" text-anchor="middle" font-size="11">idle warning: after 60 minutes without a message, it tells you to run /handoff</text>
+<rect x="28" y="433" width="16" height="11" rx="3" fill="#1F2125" stroke="#3A3D43"/><text x="51" y="442" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">what is re-sent</text><rect x="185" y="433" width="16" height="11" rx="3" fill="#1F2125" stroke="#6FC3C9"/><text x="208" y="442" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">what the kit does about it</text><rect x="422" y="433" width="16" height="11" rx="3" fill="#1F2125" stroke="#E0B35A"/><text x="445" y="442" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">the cache</text>
+</svg>

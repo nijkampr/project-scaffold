@@ -15,6 +15,8 @@
 #   CC_STATUS_KUBE=1       show the current kubectl context
 #   CC_STATUS_GIT=0        leave out the branch part (name, changes, ahead and behind), for very large repositories
 #   CC_TOP_MODELS          which models count as top-tier for "on top models" (see statusline-cost.sh, default opus|fable|mythos)
+#   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE  not ours: Claude Code's own setting (kit default 30). When it is a number from 1 to 100, the context
+#                          bar and its colour are scaled to that percentage of the window (the kit assumes Claude Code's used_percentage is a share of the auto-compact window; not checked live).
 
 input=$(cat)
 command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full status line'; exit 0; }
@@ -29,11 +31,11 @@ command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full stat
 # 15 digits is too big for bash, so both a negative and a huge value count as missing. A field that jq cannot read
 # (for example .model is a string, not an object) is empty, not fatal.
 IFS=$'\x1f' read -r model effort fast dir cwd ctx ctx_size h5 h5_reset d7 d7_reset spend spend_used spend_limit \
-  spend_period cost dur added removed cache_warm cache_hit cache_exp pr_num pr_state vim agent <<<"$(
+  spend_period cost dur added removed cache_warm cache_hit cache_exp pr_num pr_state vim agent ctx_tok <<<"$(
   printf '%s' "$input" | jq -r '
     def val(f): (try f catch null)
       | if type == "string" or type == "number" or type == "boolean" then tostring else "" end;
-    def txt(f): val(f) | gsub("[[:cntrl:]]"; " ");
+    def txt(f): val(f) | gsub("[[:cntrl:]\u0080-\u009f\u202a-\u202e\u2066-\u2069]"; " ");
     def num(f): val(f) | sub("^0+(?=[0-9])"; "") | if test("^[0-9]{1,15}(\\.[0-9]+)?$") then . else "" end;
     [ txt(.model.display_name), txt(.effort.level), txt(.fast_mode),
       txt(.workspace.current_dir), txt(.cwd), num(.context_window.used_percentage), num(.context_window.context_window_size),
@@ -44,7 +46,8 @@ IFS=$'\x1f' read -r model effort fast dir cwd ctx ctx_size h5 h5_reset d7 d7_res
       num(.cost.total_cost_usd), num(.cost.total_duration_ms),
       num(.cost.total_lines_added), num(.cost.total_lines_removed),
       txt(.prompt_cache.warm), num(.prompt_cache.hit_ratio), num(.prompt_cache.expires_at),
-      num(.pr.number), txt(.pr.review_state), txt(.vim.mode), txt(.agent.name)
+      num(.pr.number), txt(.pr.review_state), txt(.vim.mode), txt(.agent.name),
+      num(.context_window.total_input_tokens)
     ] | join("\u001f")' 2>/dev/null
 )"
 [ -n "$model" ] || model=Claude
@@ -108,6 +111,10 @@ if [ "${CC_STATUS_GIT:-1}" != "0" ] && gs=$(git -C "$d" --no-optional-locks stat
     esac
   done <<<"$gs"
   if [ "$br" = "(detached)" ]; then br=${oid:0:7}; fi
+  # A branch name is the one text that is not cleaned by jq. git allows the bytes of C1 codes (a CSI for some terminals) and of
+  # the bidi overrides in a ref name, so they become spaces here. LC_ALL=C makes the patterns plain bytes.
+  br=$(printf '%s' "$br" | LC_ALL=C sed $'s/\xc2[\x80-\x9f]/ /g; s/\xe2\x80[\xaa-\xae]/ /g; s/\xe2\x81[\xa6-\xa9]/ /g')
+  br=${br//[[:cntrl:]]/ }
   [ -n "$dirty" ] && br+="${YEL}*${R}${BLU}"
   [ "$ahead" != "0" ] && br+=" ↑${ahead}"
   [ "$behind" != "0" ] && br+=" ↓${behind}"
@@ -132,9 +139,16 @@ fi
 l2=""
 add2() { [ -n "$l2" ] && l2+="$SEP"; l2+="$1"; }
 
+# used_percentage is the share of the auto-compact window (Claude Code 2.1.336 and later), and compaction starts at
+# CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of that window, so with the kit's 30 the plain figure never gets past 30% and the
+# bar would stay green. When that variable is a number from 1 to 100, the bar and its colour show how close the
+# conversation is to compaction. The text is the token count (total_input_tokens) when Claude Code sends it, else the percentage.
 if [ -n "$ctx" ]; then
+  pct=$ctx; ap=${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-}
+  case "$ap" in ''|*[!0-9]*|0) ;; *) if [ "${#ap}" -le 3 ] && [ "$ap" -le 100 ]; then pct=$(awk -v u="$ctx" -v a="$ap" 'BEGIN { p = u * 100 / a; if (p > 100) p = 100; printf "%d", p }'); fi ;; esac
   size=""; [ -n "$ctx_size" ] && size="${DIM}/$((ctx_size / 1000))k${R}"
-  add2 "ctx $(bar "$ctx") $(heat "$ctx")${ctx%.*}%${R}${size}"
+  if [ -n "$ctx_tok" ]; then shown="$((${ctx_tok%.*} / 1000))k"; else shown="${ctx%.*}%"; fi
+  add2 "ctx $(bar "$pct") $(heat "$pct")${shown}${R}${size}"
 fi
 
 # What to show. Before the first answer there are no limits and no costs yet, so auto shows neither.
@@ -168,7 +182,7 @@ if [ "$show_cost" = 1 ]; then
   read -r _ today _ burn _ top week month <<<"$(sh "$HOME/.claude/lib/statusline-cost.sh" 2>/dev/null)"
   if [ -n "$today" ] && [ "$today" != "-" ]; then
     s="today $(usd "$today")"
-    case "$week" in -|"") ;; +*) s+=" ${RED}${week}%${R}${DIM} vs week${R}" ;; *) s+=" ${GRN}${week}%${R}${DIM} vs week${R}" ;; esac
+    case "$week" in -|"") ;; +*) s+=" ${RED}${week}%${R}${DIM} vs week${R}" ;; *) s+=" ${DIM}${week}% vs week${R}" ;; esac
     add2 "$s"
   fi
   [ -n "$burn" ] && [ "$burn" != "-" ] && add2 "$(usd "$burn")/h"
