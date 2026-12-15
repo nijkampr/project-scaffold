@@ -79,7 +79,7 @@ The figure shows one round on one pull request. By default the reviewer starts a
   && gh pr merge <pr> --squash --match-head-commit <sha the reviewer saw>
 ```
 
-Add the merge method your repo uses to the second command (`--squash`, `--merge` or `--rebase`).
+Replace `--squash` with the merge method your repo uses.
 
 **A review that runs the change takes longer.** Plan for it: a round with several [mutation runs](glossary.md#mutation-run) can take half an hour or more. Every test run of a reviewer has a time limit, and it stops what it started before it reports.
 
