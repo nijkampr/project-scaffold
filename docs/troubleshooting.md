@@ -39,8 +39,8 @@ A field is missing, or shows less than you expected.
 |---|---|
 | Status line shows no usage | The usage part shows once Claude Code sends the data. For the plan limits, its documentation says that is after the first API response of a session. Limits are only there on Pro, Max, Ultra or a [Claude apps gateway](glossary.md#claude-apps-gateway) with a spend limit. With `CC_STATUS_USAGE=limits` an Enterprise account shows nothing here, see [reference](reference.md#the-status-line). |
 | Status line shows no spend limit or no cache fields | Both need a recent Claude Code: the cache fields and the spend percentage need v2.1.251, the dollar amounts v2.1.284. |
-| The cost fields stay empty and ccusage works by hand | A failed refresh is not tried again for 60 seconds. Delete `~/.claude/.cache/.refresh-failed` to try at once, and run `ccusage daily --json` to see the error. |
-| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. |
+| The cost fields stay empty and ccusage works by hand | A failed refresh is not tried again for 60 seconds. Delete `~/.claude/.cache/.refresh-failed` to try at once, and run `ccusage claude daily --json` (`ccusage daily --json` on ccusage 18 or older) to see the error. After you upgrade ccusage the fields can go away on purpose: when its JSON no longer has the shape the script reads, the numbers are removed rather than shown wrong. |
+| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. The first render after a start shows no cost fields: the refresh runs in the background and the next render has them. |
 
 ## The run kit scripts
 

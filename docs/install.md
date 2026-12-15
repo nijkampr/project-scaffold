@@ -13,7 +13,7 @@ Back to the [README](../README.md). Next: [daily use](daily-use.md).
 | jq 1.6 or later | The hooks and the status line read JSON | `jq --version` |
 | bash | All scripts (macOS ships bash 3.2, that is fine) | `bash --version` |
 | gh (GitHub CLI), logged in | Only for the run kit (`ci-green.sh`, `gate.sh`) | `gh auth status` |
-| [ccusage](glossary.md#ccusage) | Optional, a third-party tool, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`) |
+| [ccusage](glossary.md#ccusage) | Optional, a third-party tool, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`). Checked with 20.1.3 (current), 20.0.1, 20.0.51, 19.0.3 and 18.0.11, see [the status line](reference.md#the-status-line) |
 
 Install what is missing: macOS `brew install jq gh`, Debian or Ubuntu `sudo apt-get install jq git` (gh: https://cli.github.com). Both scripts check this themselves and tell you what is missing before they change anything. Works on macOS and Linux. On Windows, use WSL.
 
@@ -186,6 +186,6 @@ bash ~/project-scaffold/install.sh --uninstall
 
 This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it, `settings.scaffold.json` and the version note. Files you edited stay and are listed under "Left in place". A `settings.json` of your own is not in that list: the script prints "yours, never touched" for it and leaves it alone. Empty `agents`, `skills`, `hooks` and `lib` folders are removed. A skill folder of your own in `~/.claude/skills/` is left alone.
 
-**What stays:** `~/.claude/backups/` (your old copies from `--update`), `~/.claude/.cache/` (the status line's cost cache) and the small counter files the hooks keep in your temp folder. If you merged the kit's settings into your own `settings.json`, remove those hook and `statusLine` entries by hand.
+**What stays:** `~/.claude/backups/` (your old copies from `--update`), `~/.claude/.cache/` (the status line's cost cache) and the small counter files the hooks keep in your temp folder. If your `settings.json` still has the kit's hook and `statusLine` entries (a `settings.json` that you changed after the install stays, and so does one you merged the kit's settings into), remove those entries by hand: they run files that are now gone, so every tool call, prompt and status line refresh runs a command that fails with exit 127. The script lists each such entry by its path in the file and with its command, and says why, but it never edits your settings.
 
 In a project, the scaffold files are ordinary files: delete them like any other.

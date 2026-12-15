@@ -173,11 +173,13 @@ if [ "$mode" = check ]; then
 fi
 
 if [ "$mode" = uninstall ]; then
-  removed=0; kept=0; absent=0; keptlist=""
+  removed=0; kept=0; absent=0; keptlist=""; removedrel=""
   while IFS="$TAB" read -r src dest; do
     if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then absent=$((absent + 1)); continue; fi
     if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s "$src" "$dest"; then
       rm -f "$dest"; echo "removed: ${dest#$HOME/}"; removed=$((removed + 1))
+      removedrel="$removedrel${dest#$C/}
+"
     else
       case "$dest" in
         "$C/settings.json") echo "yours, never touched: ${dest#$HOME/}" ;;
@@ -201,7 +203,28 @@ if [ "$mode" = uninstall ]; then
     echo "Delete those by hand if you really want them gone."
   fi
   [ "$absent" -gt 0 ] && echo "$absent kit file(s) were not installed, nothing to do for those."
-  echo "What next: if you merged kit hooks or statusLine entries into ~/.claude/settings.json, remove those entries by hand."
+  # settings.json is yours and is never touched. But a hook or status line entry that names a file removed above now runs a command
+  # that fails (exit 127) on every tool call, prompt or screen refresh, so say which entries those are.
+  stale=""
+  if [ -n "$removedrel" ] && [ -f "$C/settings.json" ] && [ ! -L "$C/settings.json" ] && command -v jq >/dev/null 2>&1; then
+    # Only hook commands (hooks.<event>[].hooks[].command) and the statusLine command, and only the whole path of a removed file
+    # in one of the spellings the kit's settings use: ~/.claude/<file>, $HOME/.claude/<file>, ${HOME}/.claude/<file> or the absolute path.
+    stale=$(jq -r --arg rels "$removedrel" --arg c "$C" '
+      ($rels | split("\n") | map(select(. != ""))) as $r
+      | ([ $r[] as $f | ("~/.claude/" + $f), ("$HOME/.claude/" + $f), ("${HOME}/.claude/" + $f), ($c + "/" + $f) ]) as $paths
+      | paths(type == "string") as $p | getpath($p) as $v
+      | select($p[-1] == "command" and (($p[0] == "statusLine") or ($p[0] == "hooks" and ($p | length) == 6 and $p[3] == "hooks")))
+      | select(any($paths[]; . as $x | $v | contains($x)))
+      | "  " + ($p | map(if type == "number" then "[" + tostring + "]" else "." + . end) | join("")) + ": " + ($v | gsub("[[:cntrl:]]"; " "))' "$C/settings.json" 2>/dev/null)
+  fi
+  if [ -n "$stale" ]; then
+    echo "What next: $(rel "$C/settings.json") still runs files that are gone. Every tool call, prompt or status line refresh runs them and fails (exit 127)."
+    echo "Remove these entries by hand (this script never edits your settings), then restart Claude Code:"
+    printf '%s\n' "$stale"
+    echo "For a hook, remove its whole entry in the list. For statusLine, remove the statusLine key."
+  else
+    echo "What next: if you merged kit hooks or statusLine entries into ~/.claude/settings.json, remove those entries by hand."
+  fi
   exit 0
 fi
 

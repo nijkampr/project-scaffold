@@ -26,14 +26,15 @@
 #     - the failure return of utc_epoch: a stamp that does not parse ends the same way without it (the GNU date
 #       fallback is covered on Linux)
 #     - JSON escaping of the message: the texts hold nothing that needs it
+#     - tail -n +2 on a cut tail (the first line is partly cut off): a partial line is no JSON, so jq refuses it and the hook is quiet
+#       with or without the cut
 #   statusline-cost.sh
 #     - the 0 fallback of mtime: never reached, because stat answers for a file that exists (the GNU stat and GNU date
 #       branches are covered: the suite runs on Linux in CI and in tests/run-linux.sh, and fails without them there)
-#     - the lock is removed three times (trap, after a failure, at the end): each alone is redundant
-#     - the test that the lock exists before the age check: rmdir of a missing folder does nothing
+#     - the timeout(1) branch of the time limit: macOS has none, so there the perl alarm runs, and on Linux the timeout runs; each
+#       branch is switched off on its own platform only (the perl one on macOS, the timeout one on Linux)
 #     - the {} fallback for an empty monthly answer: jq -s reads a missing third document as null
 #     - round on the top share (floor follows), the // null on block and month fields (a missing path is null)
-#     - refresh || exit 0: the final jq prints nothing for a missing cache anyway
 #     - the cache age of exactly 30 seconds: the second boundary cannot be set without a race
 #   statusline-command.sh
 #     - the empty check on p in heat and bar: p is never empty after num()
@@ -99,6 +100,11 @@ lim() {
   pkill -P "$w" 2>/dev/null; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
   return $rc
 }
+
+# upx "<description>" '<chain>': like up_case for a whole chain (a && b && c) as one counted condition. Written bare, only the first command of a chain is counted and the rest run uncounted. An empty or blank chain fails, so a lost chain cannot pass.
+upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:space:]]/}" ] && eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
+# each [-F] <pattern> <file>...: succeeds only when every file matches. grep -q with several files passes when one of them does, so "both reviewers" would hold with one.
+each() { local fl=-q f; [ "${1-}" = -F ] && { fl=-qF; shift; }; local p=$1; shift; [ "$#" -gt 0 ] || return 1; for f in "$@"; do grep $fl -e "$p" "$f" || return 1; done; }
 
 pr() { printf '{"state":"%s","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":%s}' "${2:-OPEN}" "${3:-aaaaaaaaaaaa}" "$1"; }
 run() { printf '{"name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
@@ -451,7 +457,7 @@ shows "no duration shows no time"    '{"model":{"display_name":"M"},"cwd":"/"}' 
 setcost "0 8.5 2 3.25 60 82 +40 120.5"
 rawshows "vs week: above the average is red"  "{$base}" "${E}[31m+40%" ""
 setcost "0 8.5 2 3.25 60 40 -20 120.5"
-rawshows "vs week: below the average is green" "{$base}" "${E}[32m-20%" ""
+rawshows "vs week: below the average is dim, not green" "{$base}" "${E}[2m-20% vs week" "${E}[32m-20%"
 shows "burn rate per hour"                    "{$base}" '$3.25/h' ""
 rawshows "top models: 40% is green"           "{$base}" "${E}[32m40%" ""
 shows "top models: label"                     "{$base}" "on top models" ""
@@ -635,53 +641,189 @@ shows "git: detached head shows a short hash" "$gj" "$(g rev-parse --short=7 HEA
 shows "git: the short hash has 7 characters" "$gj" "$(g rev-parse --short=7 HEAD)" "$(g rev-parse --short=8 HEAD)"
 exactly "git: not a repository adds nothing" "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp\"}" "M · $(basename "$tmp")"
 shows "git: not a repository"            "{\"model\":{\"display_name\":\"M\"},\"cwd\":\"$tmp\"}" "M" "fatal"
+
+# The context bar. used_percentage is the share of the auto-compact window, and compaction starts at
+# CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of it, so the bar and its colour are scaled to that point. The text is the token count.
+ctxj='{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":24,"total_input_tokens":240000,"context_window_size":1000000}}'
+shows "ctx: the token count is shown when Claude Code sends it" "$ctxj" "240k/1000k" "24%"
+shows "ctx: without a token count the percentage is shown" '{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":24,"context_window_size":1000000}}' "24%/1000k" "k/"
+rawshows "ctx: 24% of the window with no compaction point is green" "$ctxj" "${E}[32m240k" ""
+CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=30 rawshows "ctx: with the compaction point at 30% the bar is scaled to it (red)" "$ctxj" "${E}[31m240k" ""
+CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=30 shows "ctx: scaled to 80%, the bar has 6 of 8 cells" "$ctxj" "▰▰▰▰▰▰▱▱" "▰▰▰▰▰▰▰"
+for v in abc 0 101 1e2 -5; do
+  CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=$v rawshows "ctx: a compaction percentage of '$v' is ignored (green)" "$ctxj" "${E}[32m240k" ""
+done
+ctx60='{"model":{"display_name":"M"},"cwd":"/","context_window":{"used_percentage":60,"total_input_tokens":600000,"context_window_size":1000000}}'
+for v in 200 1000; do
+  CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=$v rawshows "ctx: a compaction percentage of $v is ignored (60% stays yellow)" "$ctx60" "${E}[33m600k" ""
+done
+# Text from the input and from git is cleaned of the codes some terminals act on: C1 controls (U+0080 to U+009F) and the bidi
+# overrides (U+202A to U+202E, U+2066 to U+2069), not only the ASCII ones.
+c1=$'\xc2\x9b'; bidi=$'\xe2\x80\xae'
+o=$(line '{"model":{"display_name":"M\u009b31mx"},"cwd":"/"}'); count=$((count + 1))
+if [[ "$o" != *"$c1"* ]] && [[ "$o" == *"M 31mx"* ]]; then echo "ok    status line: a C1 control in the model name is not printed"; else failed=$((failed + 1)); echo "FAIL  status line: C1 in the model name: $(printf '%s' "$o" | cat -v)"; fi
+o=$(line '{"model":{"display_name":"a\u202eb"},"cwd":"/"}'); count=$((count + 1))
+if [[ "$o" != *"$bidi"* ]] && [[ "$o" == *"a b"* ]]; then echo "ok    status line: a bidi override in the model name is not printed"; else failed=$((failed + 1)); echo "FAIL  status line: bidi in the model name: $(printf '%s' "$o" | cat -v)"; fi
+g checkout -q main 2>/dev/null; hb2="br${c1}31mx"; g checkout -q -b "$hb2" 2>/dev/null
+o=$(line "$gj"); count=$((count + 1))
+if [[ "$o" != *"$c1"* ]] && [[ "$o" == *"br 31mx"* ]]; then echo "ok    status line: a C1 control in a branch name is not printed"; else failed=$((failed + 1)); echo "FAIL  status line: C1 in the branch name: $(printf '%s' "$o" | cat -v)"; fi
+g checkout -q main; g branch -q -D "$hb2"
 # With no folder in the input the name comes from $PWD, and a control character in it is not printed raw.
 escdir="$tmp/a"$'\033'"[31mb"; mkdir "$escdir"
 o=$(cd "$escdir" && printf '{"model":{"display_name":"M"}}' | HOME="$tmp/home" bash "$root/kit/lib/statusline-command.sh" 2>&1); count=$((count + 1))
 if [[ "$o" == *"a [31mb"* ]] && [[ "$o" != *"a"$'\033'"[31mb"* ]]; then echo "ok    status line: a control character in the PWD fallback is not printed raw"; else failed=$((failed + 1)); echo "FAIL  status line: PWD fallback printed: $o"; fi
 
-# --- cost helper: an empty "blocks" answer must not shift the month figure
+# --- cost helper. The status line never waits for ccusage: a render with no cache prints nothing and starts the refresh in
+# the background, so these cases render once, wait for the cache (or the failure marker) and render again.
 mkdir -p "$tmp/cbin" "$tmp/chome"
 cat > "$tmp/cbin/ccusage" <<'C'
 #!/bin/sh
+# Fake ccusage. CCALL: every call with all its arguments. CCLOG: the daily calls only. CC_OLD=1: no "claude" subcommand
+# (ccusage 18 and older). HANG=1: the daily call never ends (its pid goes to HANGPIDS).
+all="$*"
+[ -n "${CCALL:-}" ] && echo "$all" >> "$CCALL"
+if [ "$1" = claude ]; then
+  [ -n "${CC_OLD:-}" ] && { echo "Command not found: claude" >&2; exit 1; }
+  shift
+  [ "$1" = --help ] && { [ -n "${HANGHELP:-}" ] && { echo $$ >> "${HANGPIDS:-/dev/null}"; exec sleep 60; }; exit 0; }
+fi
 case "$1" in
-  daily) [ -n "${CCLOG:-}" ] && echo "$*" >> "$CCLOG"
+  daily) [ -n "${CCLOG:-}" ] && echo "$all" >> "$CCLOG"
+    [ -n "${HANG:-}" ] && { echo $$ >> "${HANGPIDS:-/dev/null}"; exec sleep 60; }
+    [ -n "${HANGWRAP:-}" ] && { sleep 60 & echo $! >> "${HANGPIDS:-/dev/null}"; wait; }
     [ -n "${DAILY_EMPTY:-}" ] && exit 0
     if [ -n "${DAILY_JSON:-}" ]; then printf '%s' "$DAILY_JSON"
     else printf '{"daily":[{"period":"%s","totalCost":%s,"modelBreakdowns":[{"modelName":"claude-opus-9","cost":6},{"modelName":"claude-haiku-9","cost":4}]}]}' "$(date +%Y-%m-%d)" "${DAILY_COST:-10}"; fi ;;
   blocks) [ -n "${BLOCKS:-}" ] && printf '%s' "$BLOCKS" ;;
   monthly) [ -n "${MONTHLY_EMPTY:-}" ] && exit 0
-    printf '{"monthly":[{"period":"%s","totalCost":123.4}]}' "${MONTH_PERIOD:-$(date +%Y-%m)}" ;;
+    printf '{"monthly":[{"%s":"%s","totalCost":%s}]}' "${MONTH_KEY:-period}" "${MONTH_PERIOD:-$(date +%Y-%m)}" "${MONTH_COST:-123.4}" ;;
 esac
 exit 0
 C
 chmod +x "$tmp/cbin/ccusage"
-cost() { rm -rf "$tmp/chome/.claude"; HOME="$tmp/chome" PATH="$tmp/cbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" sid 2>/dev/null; }
+costrun() { HOME="$1" PATH="$tmp/cbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" sid 2>/dev/null; }
+# waitfor '<condition>': polls for up to 10 seconds, so a slow runner does not fail a case that only needs more time.
+waitfor() { local n=0; while ! eval "$1" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; }
+# Two renders with the first refresh in between: the first starts it and prints nothing, the second shows its result.
+# "Over" means the cache or the failure marker is there and the lock is gone.
+costin() { # <home>
+  wh=$1; costrun "$1" >/dev/null
+  waitfor '{ [ -f "$wh/.claude/.cache/statusline-cost.json" ] || [ -f "$wh/.claude/.cache/.refresh-failed" ]; } && [ ! -d "$wh/.claude/.cache/.lock" ]'
+  costrun "$1"
+}
+cost() { rm -rf "$tmp/chome/.claude"; costin "$tmp/chome"; }
 costis() { local o; o=$(cost); count=$((count + 1)); if [ "$o" = "$2" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: want '$2', got '$o'"; fi; }
+cdir() { echo "$tmp/chome/.claude/.cache"; }
 BLOCKS= costis "cost: no active block keeps the month" "0 10 - - - 60 - 123.4"
 BLOCKS='{"blocks":[{"costUSD":2.5,"burnRate":{"costPerHour":1.25},"projection":{"remainingMinutes":90}}]}' costis "cost: active block" "0 10 2.5 1.25 90 60 - 123.4"
 CC_TOP_MODELS=haiku BLOCKS= costis "cost: top model list can be changed" "0 10 - - - 40 - 123.4"
 
-# A lock directory older than 60 seconds is dead and is removed. A fresh one is respected.
-lockcost() { rm -rf "$tmp/lhome"; mkdir -p "$tmp/lhome/.claude/.cache/.lock"; [ -z "$1" ] || touch -t "$1" "$tmp/lhome/.claude/.cache/.lock"
-  BLOCKS= HOME="$tmp/lhome" PATH="$tmp/cbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null; }
-o=$(lockcost 200001010000); count=$((count + 1))
-if [ "$o" = "0 10 - - - 60 - 123.4" ]; then echo "ok    cost: a stale lock is removed and the refresh runs"; else failed=$((failed + 1)); echo "FAIL  cost: stale lock: got '$o'"; fi
-o=$(lockcost ""); count=$((count + 1))
-if [ -z "$o" ] && [ -d "$tmp/lhome/.claude/.cache/.lock" ]; then echo "ok    cost: a fresh lock is left alone"; else failed=$((failed + 1)); echo "FAIL  cost: fresh lock: got '$o'"; fi
+# The first render, with no cache, does not wait for ccusage: a ccusage that needs 5 seconds is started in the background.
+mkdir -p "$tmp/slowbin"
+printf '#!/bin/sh\ncase "$*" in *daily*) echo $$ >> "%s"; exec sleep 5 ;; esac\nexit 0\n' "$tmp/slowpids" > "$tmp/slowbin/ccusage"; chmod +x "$tmp/slowbin/ccusage"
+rm -rf "$tmp/chome"; mkdir -p "$tmp/chome"; t0=$(date +%s); o=$(HOME="$tmp/chome" PATH="$tmp/slowbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null); t1=$(date +%s)
+upx "cost: a render with no cache returns at once and prints nothing" '[ "$((t1 - t0))" -lt 3 ] && [ -z "$o" ]'
+waitfor '[ -s "$tmp/slowpids" ]'
+upx "cost: a render with no cache starts the refresh in the background" '[ -s "$tmp/slowpids" ] && [ -d "$(cdir)/.lock" ]'
+for p in $(cat "$tmp/slowpids" 2>/dev/null); do kill "$p" 2>/dev/null; done
+waitfor '[ ! -d "$(cdir)/.lock" ]'
 
-# The lock is dead after 60 seconds, not before and not much later.
+# ccusage is asked for Claude Code only, offline, and each call has that form. ccusage 18 and older has no "claude"
+# command: there the plain form is used (it is Claude Code alone in those versions).
+rm -f "$tmp/ccall"; CCALL="$tmp/ccall" BLOCKS= cost >/dev/null
+upx "cost: ccusage is asked for Claude Code only, offline: daily, blocks and monthly" '[ "$(wc -l < "$tmp/ccall" | tr -d " ")" = 3 ] && ! grep -qv "^claude \(daily\|blocks\|monthly\) .* --offline$" "$tmp/ccall" && grep -q "^claude daily " "$tmp/ccall" && grep -q "^claude blocks " "$tmp/ccall" && grep -q "^claude monthly " "$tmp/ccall"'
+rm -f "$tmp/ccall"; CC_OLD=1 CCALL="$tmp/ccall" BLOCKS= costis "cost: ccusage without the claude command is asked with the plain form" "0 10 - - - 60 - 123.4"
+upx "cost: the plain form is used for daily, blocks and monthly, offline" 'grep -q "^daily " "$tmp/ccall" && grep -q "^blocks " "$tmp/ccall" && grep -q "^monthly " "$tmp/ccall" && ! grep -q "^claude \(blocks\|monthly\)" "$tmp/ccall" && ! grep -v "^claude" "$tmp/ccall" | grep -qv -e "--offline$"'
+# ccusage 18 and the claude form of 19 and later name the day and month "date" and "month", the plain form of 19 and later "period".
+tdy=$(date +%Y-%m-%d)
+DAILY_JSON="{\"daily\":[{\"date\":\"$tdy\",\"totalCost\":7}]}" MONTH_KEY=month BLOCKS= costis "cost: the day is read from date and the month from month" "0 7 - - - 0 - 123.4"
+
+# The lock names the process that owns it. A live owner is respected, a dead one is taken over, and a lock with no pid
+# gets 10 seconds to write it. A live owner for more than 5 minutes is hung and is taken over too.
+sleep 300 & livepid=$!
+( : ) & deadpid=$!; wait "$deadpid" 2>/dev/null
 ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "$1 seconds ago" +%Y%m%d%H%M.%S; }
-o=$(lockcost "$(ago 120)"); count=$((count + 1))
-if [ "$o" = "0 10 - - - 60 - 123.4" ]; then echo "ok    cost: a lock of 2 minutes is dead"; else failed=$((failed + 1)); echo "FAIL  cost: 2 minute lock: got '$o'"; fi
-o=$(lockcost "$(ago 30)"); count=$((count + 1))
-if [ -z "$o" ]; then echo "ok    cost: a lock of 30 seconds is alive"; else failed=$((failed + 1)); echo "FAIL  cost: 30 second lock: got '$o'"; fi
+lockcall() { # <pid, or "" for none> <touch -t stamp, or ""> <"taken" to wait for a call, "left" to wait a second>: was ccusage started?
+  rm -rf "$tmp/lhome"; mkdir -p "$tmp/lhome/.claude/.cache/.lock"; rm -f "$tmp/lcalls"
+  [ -z "$1" ] || echo "$1" > "$tmp/lhome/.claude/.cache/.lock/pid"
+  [ -z "$2" ] || touch -t "$2" "$tmp/lhome/.claude/.cache/.lock"
+  CCLOG="$tmp/lcalls" BLOCKS= costrun "$tmp/lhome" >/dev/null
+  if [ "$3" = taken ]; then waitfor '[ -s "$tmp/lcalls" ]'; waitfor '[ ! -d "$tmp/lhome/.claude/.cache/.lock" ]'; else sleep 1; fi
+  [ -s "$tmp/lcalls" ]
+}
+r=$(lockcall "$deadpid" "" taken; echo $?)
+upx "cost: a lock whose process is gone is taken over" '[ "$r" = 0 ]'
+r=$(lockcall "$livepid" "" left; echo $?)
+upx "cost: a lock whose process is alive is left alone" '[ "$r" != 0 ] && [ -d "$tmp/lhome/.claude/.cache/.lock" ]'
+r=$(lockcall "$livepid" "$(ago 600)" taken; echo $?)
+upx "cost: a lock that has been alive for 10 minutes is hung and is taken over" '[ "$r" = 0 ]'
+r=$(lockcall "" "" left; echo $?)
+upx "cost: a lock with no pid is left alone for the first seconds" '[ "$r" != 0 ] && [ -d "$tmp/lhome/.claude/.cache/.lock" ]'
+r=$(lockcall "" "$(ago 120)" taken; echo $?)
+upx "cost: a lock with no pid after 2 minutes is dead" '[ "$r" = 0 ]'
+r=$(lockcall "abc" "" left; echo $?)
+upx "cost: a pid that is no number counts as no pid" '[ "$r" != 0 ]'
+waitfor '[ ! -d "$tmp/lhome/.claude/.cache/.lock" ]'
+# A refresh puts its own pid in the lock, and removes the lock when it is killed.
+rm -rf "$tmp/phome"; mkdir -p "$tmp/phome"; HANGPIDS="$tmp/hangpids"; rm -f "$HANGPIDS"; export HANGPIDS
+HANG=1 CC_CCUSAGE_TIMEOUT=30 costrun "$tmp/phome" >/dev/null; waitfor '[ -s "$HANGPIDS" ]'
+pidin=$(cat "$tmp/phome/.claude/.cache/.lock/pid" 2>/dev/null)
+upx "cost: the lock holds the pid of the refresh that runs" '[ -n "$pidin" ] && kill -0 "$pidin" 2>/dev/null'
+kill "$pidin" 2>/dev/null; for p in $(cat "$HANGPIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
+waitfor '[ ! -d "$tmp/phome/.claude/.cache/.lock" ]'
+upx "cost: a refresh that is killed removes its lock" '[ ! -d "$tmp/phome/.claude/.cache/.lock" ]'
+
+# A ccusage that hangs ends at the time limit: the refresh counts as failed, no second process is started, nothing is left running.
+rm -rf "$tmp/hhome"; mkdir -p "$tmp/hhome"; rm -f "$HANGPIDS" "$tmp/hcalls"; t0=$(date +%s)
+HANG=1 CC_CCUSAGE_TIMEOUT=1 CCLOG="$tmp/hcalls" costrun "$tmp/hhome" >/dev/null
+waitfor '[ -f "$tmp/hhome/.claude/.cache/.refresh-failed" ] && [ ! -d "$tmp/hhome/.claude/.cache/.lock" ]'; t1=$(date +%s)
+upx "cost: a ccusage that hangs is stopped at the time limit and counts as a failure" '[ -f "$tmp/hhome/.claude/.cache/.refresh-failed" ] && [ "$((t1 - t0))" -lt 8 ] && [ ! -e "$tmp/hhome/.claude/.cache/statusline-cost.json" ]'
+upx "cost: a hung ccusage is not asked again with the plain form" '[ "$(wc -l < "$tmp/hcalls" | tr -d " ")" = 1 ]'
+alive=0; for p in $(cat "$HANGPIDS" 2>/dev/null); do kill -0 "$p" 2>/dev/null && alive=1; done
+upx "cost: the hung ccusage process is gone" '[ -s "$HANGPIDS" ] && [ "$alive" = 0 ]'
+for p in $(cat "$HANGPIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
+# The check whether the claude command exists is limited too, and a time out there is no sign of an old ccusage: no second call with the plain form.
+rm -rf "$tmp/ghome"; mkdir -p "$tmp/ghome"; rm -f "$HANGPIDS" "$tmp/gcalls"
+DAILY_EMPTY=1 HANGHELP=1 CC_CCUSAGE_TIMEOUT=1 CCLOG="$tmp/gcalls" costrun "$tmp/ghome" >/dev/null
+waitfor '[ -f "$tmp/ghome/.claude/.cache/.refresh-failed" ] && [ ! -d "$tmp/ghome/.claude/.cache/.lock" ]'
+upx "cost: a claude --help that hangs is no sign of an old ccusage: no second call with the plain form" '[ "$(wc -l < "$tmp/gcalls" | tr -d " ")" = 1 ] && [ -f "$tmp/ghome/.claude/.cache/.refresh-failed" ]'
+for p in $(cat "$HANGPIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
+# Without timeout(1), which a stock macOS does not have, the limit comes from perl's alarm. A PATH with the tools the script needs and no timeout.
+mkdir -p "$tmp/notimeout"; for t in sh bash jq stat date cat rm rmdir mv touch mkdir perl sleep; do p=$(command -v "$t" 2>/dev/null) && ln -sf "$p" "$tmp/notimeout/$t"; done; ln -sf "$tmp/cbin/ccusage" "$tmp/notimeout/ccusage"
+rm -rf "$tmp/nthome"; mkdir -p "$tmp/nthome"; rm -f "$HANGPIDS"; t0=$(date +%s)
+HOME="$tmp/nthome" PATH="$tmp/notimeout" HANG=1 CC_CCUSAGE_TIMEOUT=1 sh "$root/kit/lib/statusline-cost.sh" >/dev/null 2>&1
+waitfor '[ -f "$tmp/nthome/.claude/.cache/.refresh-failed" ] && [ ! -d "$tmp/nthome/.claude/.cache/.lock" ]'; t1=$(date +%s)
+alive=0; for p in $(cat "$HANGPIDS" 2>/dev/null); do kill -0 "$p" 2>/dev/null && alive=1; done
+upx "cost: without timeout(1) the time limit comes from perl, and the hung ccusage is gone" '[ -z "$(PATH="$tmp/notimeout"; command -v timeout)" ] && [ -s "$HANGPIDS" ] && [ "$alive" = 0 ] && [ -f "$tmp/nthome/.claude/.cache/.refresh-failed" ] && [ "$((t1 - t0))" -lt 8 ]'
+for p in $(cat "$HANGPIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
+# A ccusage that is a wrapper (a shell script or a node launcher that does not exec) has a child. The limit holds for the whole
+# group, on the timeout path and on the perl path: the child is gone too.
+wrapcase() { # <description> <PATH for the script>
+  rm -rf "$tmp/wrhome"; mkdir -p "$tmp/wrhome"; rm -f "$HANGPIDS"
+  HOME="$tmp/wrhome" PATH="$2" HANGWRAP=1 CC_CCUSAGE_TIMEOUT=1 sh "$root/kit/lib/statusline-cost.sh" >/dev/null 2>&1
+  waitfor '[ -f "$tmp/wrhome/.claude/.cache/.refresh-failed" ] && [ ! -d "$tmp/wrhome/.claude/.cache/.lock" ]'; sleep 0.5
+  alive=0; for p in $(cat "$HANGPIDS" 2>/dev/null); do kill -0 "$p" 2>/dev/null && alive=1; done
+  upx "$1" '[ -s "$HANGPIDS" ] && [ -f "$tmp/wrhome/.claude/.cache/.refresh-failed" ] && [ "$alive" = 0 ]'
+  for p in $(cat "$HANGPIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
+}
+wrapcase "cost: a ccusage wrapper that does not exec leaves no child behind (perl path)" "$tmp/notimeout"
+if command -v timeout >/dev/null 2>&1; then wrapcase "cost: a ccusage wrapper that does not exec leaves no child behind (timeout path)" "$tmp/cbin:$PATH"; fi
+# A time limit that is no number falls back to the default: the call does not fail on it.
+CC_CCUSAGE_TIMEOUT=abc BLOCKS= costis "cost: a time limit that is text counts as not set" "0 10 - - - 60 - 123.4"
+# A refresh that another one took over as hung does not remove the new owner's lock when it ends.
+rm -rf "$tmp/uhome"; mkdir -p "$tmp/uhome"; rm -f "$tmp/slowpids"
+HOME="$tmp/uhome" PATH="$tmp/slowbin:$PATH" sh "$root/kit/lib/statusline-cost.sh" >/dev/null 2>&1; waitfor '[ -s "$tmp/slowpids" ]'
+echo "$livepid" > "$tmp/uhome/.claude/.cache/.lock/pid"
+for p in $(cat "$tmp/slowpids"); do kill "$p" 2>/dev/null; done
+waitfor '[ -f "$tmp/uhome/.claude/.cache/.refresh-failed" ]'; sleep 0.5
+upx "cost: a refresh that lost its lock to another does not remove it when it ends" '[ -d "$tmp/uhome/.claude/.cache/.lock" ] && [ "$(cat "$tmp/uhome/.claude/.cache/.lock/pid")" = "$livepid" ]'
+kill "$livepid" 2>/dev/null; { wait "$livepid"; } 2>/dev/null
 
 # The cache is shown as it is and refreshed in the background after 30 seconds, not before.
 rhome="$tmp/rhome"; rm -rf "$rhome"; mkdir -p "$rhome"
 rcost() { HOME="$rhome" PATH="$tmp/cbin:$PATH" BLOCKS= DAILY_COST=$1 sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null; }
 rcache="$rhome/.claude/.cache/statusline-cost.json"
-rcost 10 >/dev/null
+DAILY_COST=10 BLOCKS= costin "$rhome" >/dev/null
 today() { local x=${1#0 }; echo "${x%% *}"; }
 touch -t "$(ago 10)" "$rcache"; o=$(rcost 20); sleep 1; o2=$(rcost 20); count=$((count + 1))
 if [ "$(today "$o")" = 10 ] && [ "$(today "$o2")" = 10 ]; then echo "ok    cost: a cache of 10 seconds is not refreshed"; else failed=$((failed + 1)); echo "FAIL  cost: young cache was refreshed: '$o' '$o2'"; fi
@@ -711,15 +853,18 @@ badcache "cost: a top share of 1000 counts as missing" '{"today":10,"top_pct":10
 badcache "cost: a negative top share counts as missing" '{"today":10,"top_pct":-5,"vs7d_pct":null,"block":null,"burn":null,"left":null,"month":5}' "0 10 - - - - - 5"
 badcache "cost: a top share of 0 is shown" '{"today":10,"top_pct":0,"vs7d_pct":null,"block":null,"burn":null,"left":null,"month":5}' "0 10 - - - 0 - 5"
 
-# Day totals: today against the days before it, the model share, the rounding, and what a missing piece looks like.
+
+# Day totals: today against the 7 days before it, the model share, the rounding, and what a missing piece looks like.
 de() { printf '{"period":"%s","totalCost":%s%s}' "$1" "$2" "${3:+,$3}"; }
 tdy=$(date +%Y-%m-%d); mb='"modelBreakdowns":[{"modelName":"Claude-OPUS-9","cost":3},{"modelName":"claude-haiku-9","cost":7}]'
-DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 20)]}" BLOCKS= costis "cost: today against the days before, down" "0 10 - - - 30 -50 123.4"
-DAILY_JSON="{\"daily\":[$(de "$tdy" 30 "$mb"),$(de 2000-01-01 20)]}" BLOCKS= costis "cost: today against the days before, up" "0 30 - - - 10 +50 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 140)]}" BLOCKS= costis "cost: today against the days before, down" "0 10 - - - 30 -50 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 30 "$mb"),$(de 2000-01-01 140)]}" BLOCKS= costis "cost: today against the days before, up" "0 30 - - - 10 +50 123.4"
 DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 0)]}" BLOCKS= costis "cost: days before without spend give no comparison" "0 10 - - - 30 - 123.4"
-DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 10),$(de 2000-01-02 30)]}" BLOCKS= costis "cost: the comparison uses the average of the days before" "0 10 - - - 30 -50 123.4"
-DAILY_JSON="{\"daily\":[$(de "$tdy" 0 "$mb"),$(de 2000-01-01 20)]}" BLOCKS= costis "cost: no spend today gives no model share" "0 0 - - - - -100 123.4"
-DAILY_JSON="{\"daily\":[$(de 2000-01-01 20)]}" BLOCKS= costis "cost: no entry for today counts as zero" "0 0 - - - - -100 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 70),$(de 2000-01-02 70)]}" BLOCKS= costis "cost: the comparison sums the days before and divides by 7" "0 10 - - - 30 -50 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 70)]}" BLOCKS= costis "cost: one busy day among seven is a seventh of its cost, not the whole" "0 10 - - - 30 0 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 0 "$mb"),$(de 2000-01-01 20)]}" BLOCKS= costis "cost: no spend today gives no model share and no comparison" "0 0 - - - - - 123.4"
+DAILY_JSON="{\"daily\":[$(de 2000-01-01 20)]}" BLOCKS= costis "cost: no entry for today counts as zero, with no comparison" "0 0 - - - - - 123.4"
+DAILY_JSON='{"daily":[]}' BLOCKS= costis "cost: an empty list of days is no spend" "0 0 - - - - - 123.4"
 DAILY_JSON="{\"daily\":[$(de "$tdy" 10)]}" BLOCKS= costis "cost: today without a model list has a share of 0" "0 10 - - - 0 - 123.4"
 DAILY_JSON="{\"daily\":[$(de "$tdy" 10 '"modelBreakdowns":[{"modelName":null,"cost":3},{"modelName":"claude-opus-9","cost":7}]')]}" BLOCKS= costis "cost: a model without a name counts as not top-tier" "0 10 - - - 70 - 123.4"
 DAILY_JSON="{\"daily\":[$(de "$tdy" 10 '"modelBreakdowns":[{"modelName":5,"cost":3},{"modelName":"claude-opus-9","cost":7}]')]}" BLOCKS= costis "cost: a model name that is no text counts as not top-tier" "0 10 - - - 70 - 123.4"
@@ -729,11 +874,37 @@ if [ -f "$tmp/chome/.claude/.cache/statusline-cost.json" ]; then echo "ok    cos
 DAILY_COST=10.456 BLOCKS= costis "cost: dollars are rounded to cents" "0 10.46 - - - 57 - 123.4"
 BLOCKS='{"blocks":[{"costUSD":2.5}]}' costis "cost: a block without burn rate or projection" "0 10 2.5 - - 60 - 123.4"
 MONTH_PERIOD=2000-01 BLOCKS= costis "cost: a month other than this one gives no month figure" "0 10 - - - 60 - -"
-DAILY_JSON='{}' BLOCKS= costis "cost: an answer without a daily list counts as no spend" "0 0 - - - - - 123.4"
-DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 15)]}" BLOCKS= costis "cost: the comparison is rounded to whole percent" "0 10 - - - 30 -33 123.4"
+DAILY_JSON="{\"daily\":[$(de "$tdy" 10 "$mb"),$(de 2000-01-01 105)]}" BLOCKS= costis "cost: the comparison is rounded to whole percent" "0 10 - - - 30 -33 123.4"
 MONTHLY_EMPTY=1 BLOCKS= costis "cost: no answer for the month leaves the rest alone" "0 10 - - - 60 - -"
+BLOCKS='"text"' costis "cost: a blocks answer that is no object leaves the block fields empty" "0 10 - - - 60 - 123.4"
+MONTH_COST=-5 BLOCKS= costis "cost: a negative month counts as missing" "0 10 - - - 60 - -"
+DAILY_COST=-3 BLOCKS= costis "cost: a negative day total counts as missing" "0 - - - - - - 123.4"
+MONTH_COST=1e30 BLOCKS= costis "cost: a month of 1e30 counts as missing" "0 10 - - - 60 - -"
+
+# An answer for the days that is not the shape this script reads must not show as "today 0": the refresh counts as failed, no
+# cache is written, nothing is printed. Several wrong shapes: a renamed list, a renamed cost key, a renamed day key, a list of
+# numbers, a cost that is text, an answer that is no object.
+shape() { # <description> <daily json>
+  local o c m
+  o=$(DAILY_JSON="$2" BLOCKS= cost); [ -f "$(cdir)/statusline-cost.json" ] && c=cache || c=none; [ -f "$(cdir)/.refresh-failed" ] && m=marker || m=none
+  upx "$1" '[ -z "$o" ] && [ "$c" = none ] && [ "$m" = marker ]'
+}
+shape "cost: a daily list under another name gives no figures, not today 0" "{\"data\":[{\"date\":\"$tdy\",\"totalCost\":41.5}]}"
+shape "cost: a renamed cost key gives no figures, not today 0" "{\"daily\":[{\"date\":\"$tdy\",\"cost\":41.5}]}"
+shape "cost: a renamed day key gives no figures, not today 0" "{\"daily\":[{\"day\":\"$tdy\",\"totalCost\":41.5}]}"
+shape "cost: a daily list of numbers gives no figures" '{"daily":[1,2]}'
+shape "cost: a cost that is text gives no figures" "{\"daily\":[{\"date\":\"$tdy\",\"totalCost\":\"41.5\"}]}"
+shape "cost: a daily that is an object gives no figures" '{"daily":{}}'
+shape "cost: a daily that is text gives no figures" '{"daily":"x"}'
+shape "cost: an answer that is an empty list gives no figures" '[]'
+shape "cost: an answer that is text gives no figures" '"x"'
+shape "cost: an answer that is null gives no figures" 'null'
+# After a good cache, a changed shape removes the numbers: the old ones must not stay on screen for good.
+DAILY_COST=10 BLOCKS= cost >/dev/null; touch -t 200001010000 "$(cdir)/statusline-cost.json"
+wh="$tmp/chome"; DAILY_JSON='{"data":[]}' BLOCKS= costrun "$wh" >/dev/null; waitfor '[ -f "$(cdir)/.refresh-failed" ] && [ ! -d "$(cdir)/.lock" ]'
+upx "cost: a changed shape removes the old numbers" '[ ! -e "$(cdir)/statusline-cost.json" ] && [ -z "$(costrun "$wh")" ]'
+
 # ccusage said nothing for the days: nothing is printed and no lock is left behind. ccusage said something that is no JSON: same, and no temp file.
-cdir() { echo "$tmp/chome/.claude/.cache"; }
 DAILY_EMPTY=1 BLOCKS= costis "cost: no answer for the days prints nothing" ""
 DAILY_EMPTY=1 BLOCKS= cost >/dev/null; count=$((count + 1))
 if [ ! -d "$(cdir)/.lock" ]; then echo "ok    cost: no answer for the days leaves no lock"; else failed=$((failed + 1)); echo "FAIL  cost: lock left behind after an empty answer"; fi
@@ -744,12 +915,11 @@ BLOCKS= cost >/dev/null; count=$((count + 1))
 if [ ! -d "$(cdir)/.lock" ] && [ -f "$(cdir)/statusline-cost.json" ]; then echo "ok    cost: a refresh removes its lock"; else failed=$((failed + 1)); echo "FAIL  cost: after a refresh: $(ls -a "$(cdir)")"; fi
 # ccusage is asked for the last 7 days, with a date in the form it wants.
 rm -f "$tmp/cclog"; CCLOG="$tmp/cclog" BLOCKS= cost >/dev/null; want=$(date -v-7d +%Y%m%d 2>/dev/null || date -d '7 days ago' +%Y%m%d); count=$((count + 1))
-if [ "$(cat "$tmp/cclog")" = "daily --since $want --json" ]; then echo "ok    cost: ccusage is asked for the last 7 days"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called with: $(cat "$tmp/cclog")"; fi
+if [ "$(cat "$tmp/cclog")" = "claude daily --since $want --json --offline" ]; then echo "ok    cost: ccusage is asked for the last 7 days"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called with: $(cat "$tmp/cclog")"; fi
 # A stale cache never makes the status line wait for ccusage, under dash (sh on Debian and Ubuntu) as well as under
 # the system sh. A ccusage that takes 5 seconds on the first call is started in the background; the call returns at once.
 # The bound (3 seconds) is loose on purpose: on a slow runner process start-up alone can take a while.
-mkdir -p "$tmp/slowbin"
-printf '#!/bin/sh\ncase "$1" in daily) echo $$ >> "%s"; exec sleep 5 ;; esac\nexit 0\n' "$tmp/slowpids" > "$tmp/slowbin/ccusage"; chmod +x "$tmp/slowbin/ccusage"
+rm -f "$tmp/slowpids"
 slow=""
 for sh in /bin/sh dash; do
   command -v "$sh" >/dev/null 2>&1 || continue
@@ -757,8 +927,9 @@ for sh in /bin/sh dash; do
   t0=$(date +%s); o=$(HOME="$sd" PATH="$tmp/slowbin:$PATH" "$sh" "$root/kit/lib/statusline-cost.sh" 2>/dev/null); t1=$(date +%s); count=$((count + 1)); slow="$slow $sd"
   if [ "$((t1 - t0))" -lt 3 ] && [ "$o" = "0 1 - - - - - -" ]; then echo "ok    cost: a stale cache returns at once under $sh"; else failed=$((failed + 1)); echo "FAIL  cost: stale cache under $sh took $((t1 - t0))s, printed '$o'"; fi
 done
-# The background refreshes of the two cases above would sleep for 5 seconds: stop the fake ccusage so nothing runs
+# The background refreshes of the cases above would sleep for 5 seconds: stop the fake ccusage so nothing runs
 # after the suite, then wait for the refresh to end and remove its lock.
+waitfor '[ -s "$tmp/slowpids" ]'
 for p in $(cat "$tmp/slowpids" 2>/dev/null); do kill "$p" 2>/dev/null; done
 n=0; while [ "$n" -lt 40 ]; do w=0; for sd in $slow; do [ -d "$sd/.claude/.cache/.lock" ] && w=1; done; [ "$w" = 0 ] && break; sleep 0.2; n=$((n + 1)); done
 
@@ -766,15 +937,16 @@ n=0; while [ "$n" -lt 40 ]; do w=0; for sd in $slow; do [ -d "$sd/.claude/.cache
 # one per render; an old cache means no new background refresh in that time.
 fhome="$tmp/fhome"; fcache="$fhome/.claude/.cache"; fmark="$fcache/.refresh-failed"; fcalls() { wc -l < "$tmp/fcalls" | tr -d ' '; }
 fcost() { HOME="$fhome" PATH="$tmp/cbin:$PATH" CCLOG="$tmp/fcalls" DAILY_EMPTY=$1 BLOCKS= sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null; }
+fover() { waitfor '[ ! -d "$fcache/.lock" ] && [ "$(fcalls)" -ge '"$1"' ]'; }
 rm -rf "$fhome" "$tmp/fcalls"; : > "$tmp/fcalls"
-fcost 1 >/dev/null; fcost 1 >/dev/null; fcost 1 >/dev/null; count=$((count + 1))
+fcost 1 >/dev/null; waitfor '[ -f "$fmark" ] && [ ! -d "$fcache/.lock" ]'; fcost 1 >/dev/null; fcost 1 >/dev/null; sleep 1; count=$((count + 1))
 if [ "$(fcalls)" = 1 ] && [ -f "$fmark" ]; then echo "ok    cost: without a cache a failed refresh is not repeated on every render"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called $(fcalls) times, marker: $(ls -a "$fcache")"; fi
-touch -t "$(ago 120)" "$fmark"; fcost 1 >/dev/null; count=$((count + 1))
+touch -t "$(ago 120)" "$fmark"; fcost 1 >/dev/null; fover 2; count=$((count + 1))
 if [ "$(fcalls)" = 2 ]; then echo "ok    cost: a failure of 2 minutes ago is tried again"; else failed=$((failed + 1)); echo "FAIL  cost: after 2 minutes ccusage was called $(fcalls) times"; fi
-touch -t "$(ago 30)" "$fmark"; fcost 1 >/dev/null; count=$((count + 1))
+touch -t "$(ago 30)" "$fmark"; fcost 1 >/dev/null; sleep 1; count=$((count + 1))
 if [ "$(fcalls)" = 2 ]; then echo "ok    cost: a failure of 30 seconds ago is not tried again"; else failed=$((failed + 1)); echo "FAIL  cost: after 30 seconds ccusage was called $(fcalls) times"; fi
 rm -f "$fmark"
-o=$(fcost ""); count=$((count + 1))
+fcost "" >/dev/null; waitfor '[ -f "$fcache/statusline-cost.json" ] && [ ! -d "$fcache/.lock" ]'; o=$(fcost ""); count=$((count + 1))
 if [ "$o" = "0 10 - - - 60 - 123.4" ] && [ ! -e "$fmark" ]; then echo "ok    cost: a good refresh removes the failure marker"; else failed=$((failed + 1)); echo "FAIL  cost: good refresh: '$o' $(ls -a "$fcache")"; fi
 # With an old cache the same holds for the background refresh. Control: without a marker the refresh does run.
 touch -t 200001010000 "$fcache/statusline-cost.json"; : > "$tmp/fcalls"; touch "$fmark"; fcost 1 >/dev/null; sleep 1; count=$((count + 1))
@@ -789,7 +961,8 @@ if [ "$m" = 1 ]; then echo "ok    cost: an answer that is no JSON is remembered 
 # A cache file that is valid JSON but empty of meaning (null) is rebuilt too, and a broken one.
 for junk in null '{' ''; do
   rm -rf "$tmp/jhome"; mkdir -p "$tmp/jhome/.claude/.cache"; printf '%s' "$junk" > "$tmp/jhome/.claude/.cache/statusline-cost.json"
-  o=$(HOME="$tmp/jhome" PATH="$tmp/cbin:$PATH" BLOCKS= sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null); count=$((count + 1))
+  wh="$tmp/jhome"; BLOCKS= costrun "$wh" >/dev/null; waitfor '[ "$(jq -r type "$wh/.claude/.cache/statusline-cost.json" 2>/dev/null)" = object ] && [ ! -d "$wh/.claude/.cache/.lock" ]'
+  o=$(BLOCKS= costrun "$wh"); count=$((count + 1))
   if [ "$o" = "0 10 - - - 60 - 123.4" ]; then echo "ok    cost: cache file with '$junk' is rebuilt"; else failed=$((failed + 1)); echo "FAIL  cost: cache file with '$junk': got '$o'"; fi
 done
 # Without ccusage, or without jq, nothing is printed and nothing is created.
@@ -1200,7 +1373,7 @@ SCAFFOLD_CONTEXT_WARN=off bloat "warn: off is quiet when idle too" "$(transcript
 SCAFFOLD_CONTEXT_WARN=bogus bloat "warn: an unknown value acts as both" "$b200" "hookSpecificOutput" ""
 SCAFFOLD_CONTEXT_WARN= bloat "warn: an empty value acts as both" "$b200" "systemMessage" ""
 SCAFFOLD_CONTEXT_WARN=OFF bloat "warn: values are lowercase, OFF acts as both" "$b200" "systemMessage" ""
-SCAFFOLD_CONTEXT_WARN=model bloat "warn: model mode, idle: the model part names the pause" "$(transcript 7200 0 200000 0)" "The user was idle for 2h" "systemMessage"
+SCAFFOLD_CONTEXT_WARN=model bloat "warn: model mode, idle: the model part names the pause" "$(transcript 7200 0 200000 0)" "The last reply is 2h old" "systemMessage"
 SCAFFOLD_CONTEXT_WARN=user bloat "warn: user mode, idle: the line only" "$(transcript 7200 0 200000 0)" '"systemMessage":"Idle 2h' "hookSpecificOutput"
 # The line for the user is one short line, at every size and when idle (the dollar figure included).
 for spec in "5 0 150000 0" "5 0 200000 0" "5 0 250000 0" "5 0 300000 0" "5 0 999000 0" "7200 0 200000 0" "172800 0 999000 0"; do
@@ -1275,6 +1448,90 @@ bloat "bloat: a postTokens with an exponent says nothing" "$(tj "$ul"$'\n'"$(cb 
 bloat "bloat: a compact boundary line that is no JSON says nothing" "$(tj "$ul"$'\n''{"compactMetadata":')" "" ""
 bloat "bloat: a compact boundary without any usage record gives its size" "$(tj "$(cb 160000)")" "Context ~160k" "Idle"
 bloat "bloat: a compact boundary with a small postTokens and no usage is quiet" "$(tj "$(cb 1000)")" "" ""
+
+# --- the end of a long transcript is all the size warning reads. A transcript of a long session is hundreds of megabytes and the hook
+# runs on every prompt; reading all of it (twice) took 3.5 seconds at 337 MB and was cut off by the hook's own time limit at 1 GB.
+# fill N: N lines of about 100 KB with no usage record in them (a long run of big tool results).
+fill() { perl -e 'my $b = "x" x 99900; for (1 .. $ARGV[0]) { print qq({"type":"user","message":{"content":"$b"}}\n) }' "$1"; }
+usel() { printf '{"timestamp":"%s","message":{"usage":{"input_tokens":0,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$(stamp "$2")" "$1"; }
+bigin() { printf '{"session_id":"%s","transcript_path":"%s"}' "$1" "$bigtp"; }
+bigtp="$tmp/big.jsonl"
+fill 5000 > "$bigtp"; usel 160000 5 >> "$bigtp"
+# The bound is generous: under 4 seconds (the old hook needed 4 to 5 at this size on a Mac, with a quiet machine), or under a quarter of
+# the time one plain pass over the file takes on this machine at this moment, so a loaded runner that slows everything does not fail it.
+ms() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
+g0=$(ms); grep -ac '"usage"' "$bigtp" >/dev/null; g1=$(ms)
+t0=$(ms); o=$(bigin big1 | hook session-bloat-warn.sh); t1=$(ms)
+upx "bloat: a transcript of 500 MB is answered fast (under 4 s, or a quarter of one pass over the file), with the usual warning" '{ [ "$((t1 - t0))" -lt 4000 ] || [ "$(( (t1 - t0) * 4 ))" -lt "$((g1 - g0))" ]; } && [[ "$o" == *"Context ~160k"* ]]'
+# The tail is 8 MB. A usage record before it is found by the widened pass (64 MB); one before that is out of reach, and the hook says nothing.
+{ usel 200000 5; fill 90; } > "$bigtp"
+o=$(bigin big2 | hook session-bloat-warn.sh)
+upx "bloat: a usage record 9 MB back is found by the second, wider pass" '[[ "$o" == *"Context ~200k"* ]]'
+{ usel 200000 5; fill 700; } > "$bigtp"
+o=$(bigin big3 | hook session-bloat-warn.sh)
+upx "bloat: a usage record 70 MB back is out of reach and the hook says nothing" '[ -z "$o" ]'
+{ usel 300000 5; fill 200; cb 40000; } > "$bigtp"
+o=$(bigin big4 | hook session-bloat-warn.sh)
+upx "bloat: a compact boundary in the tail beats a usage record before it" '[ -z "$o" ]'
+{ usel 300000 5; fill 200; cb 180000; } > "$bigtp"
+o=$(bigin big5 | hook session-bloat-warn.sh)
+upx "bloat: and its postTokens is the size" '[[ "$o" == *"Context ~180k"* ]]'
+rm -f "$bigtp"
+# A reply of the synthetic model (zero usage, written for errors and interrupts) is not the last reply.
+syn='{"type":"assistant","timestamp":"2026-12-14T03:00:00.000Z","message":{"model":"<synthetic>","usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}'
+bloat "bloat: a synthetic record after the last reply does not hide its size" "$(tj "$(usel 280000 5)"$'\n'"$syn")" "Context ~280k" ""
+bloat "bloat: a transcript with only a synthetic record is quiet" "$(tj "$syn")" "" ""
+bloat "bloat: a postTokens with a fraction is rounded down" "$(tj "$(cb 160000.5)")" "Context ~160k" ""
+
+# The idle warning comes once per usage record: a /loop iteration, a scheduled task or a subagent report runs this hook
+# without anybody typing, and an hour-long loop would repeat it. The text for the model does not speak of "the user".
+idl=$(transcript 7200 0 200000 0)
+bloat "bloat idle once: the first prompt after the pause warns"        "$(withsid "$idl" io1)" "Idle 2h" ""
+bloat "bloat idle once: the same reply again does not warn again"      "$(withsid "$idl" io1)" "" ""
+bloat "bloat idle once: another session with the same reply warns"     "$(withsid "$idl" io2)" "Idle 2h" ""
+bloat "bloat idle once: a later reply that is idle again warns"        "$(withsid "$(transcript 7300 0 200000 0)" io1)" "Idle 2h" ""
+bloat "bloat idle once: without a session id it warns every time (1)"  "$idl" "Idle 2h" ""
+bloat "bloat idle once: without a session id it warns every time (2)"  "$idl" "Idle 2h" ""
+SCAFFOLD_CONTEXT_WARN=model bloat "bloat idle once: the model text names the age of the reply, not the user" "$(withsid "$idl" io3)" "The last reply is 2h old" "The user"
+CC_IDLE_WARN_MIN=0 bloat "bloat: an idle limit of 0 counts as not set" "$(transcript 1 0 120000 0)" "" "Idle"
+
+# A drop of less than 10% is not a /compact: 152000 then 151999 is one warning. A bigger drop starts the count again.
+bloat "bloat: a size that barely changes warns once (1)" "$(withsid "$(transcript 5 0 152000 0)" sh1)" "Context ~152k" ""
+bloat "bloat: a size that barely changes warns once (2)" "$(withsid "$(transcript 5 0 151999 0)" sh1)" "" ""
+bloat "bloat: a drop of 6% is still the same warning"    "$(withsid "$(transcript 5 0 300000 0)" sh2)" "Context ~300k" ""
+bloat "bloat: a drop of 6% is quiet" "$(withsid "$(transcript 5 0 282000 0)" sh2)" "" ""
+bloat "bloat: a drop of a third is a /compact: the next size warns again" "$(withsid "$(transcript 5 0 200000 0)" sh2)" "Context ~200k" ""
+
+# One jq start per hook run for the fields: jq 1.6 needs about 28 ms to start. A spy in front of jq counts the starts.
+mkdir -p "$tmp/jqspy"; realjq=$(command -v jq)
+printf '#!/bin/sh\necho x >> "%s"\nexec "%s" "$@"\n' "$tmp/jqlog" "$realjq" > "$tmp/jqspy/jq"; chmod +x "$tmp/jqspy/jq"
+jqcalls() { # <input> <hook>: how many times the hook started jq
+  rm -f "$tmp/jqlog"; printf '%s' "$1" | TMPDIR="$tmp/hooktmp" PATH="$tmp/jqspy:$PATH" bash "$root/kit/hooks/$2" >/dev/null 2>&1
+  if [ -f "$tmp/jqlog" ]; then wc -l < "$tmp/jqlog" | tr -d ' '; else echo 0; fi; }
+upx "nudge: a Read call starts jq once" '[ "$(jqcalls "$(rcall jq1)" delegation-nudge.sh)" = 1 ]'
+upx "nudge: a Bash call starts jq twice (the fields, then the command)" '[ "$(jqcalls "$(bcall jq2 "ls -l")" delegation-nudge.sh)" = 2 ]'
+upx "nudge: an Agent spawn with a warning starts jq twice (the fields, then the answer)" '[ "$(jqcalls "$(spawn "")" delegation-nudge.sh)" = 2 ]'
+upx "nudge: input that is no object starts jq once" '[ "$(jqcalls "[1,2]" delegation-nudge.sh)" = 1 ]'
+upx "bloat: a prompt with nothing to say starts jq twice (the fields, then the usage record)" '[ "$(jqcalls "$(transcript 5 1000 100000 0)" session-bloat-warn.sh)" = 2 ]'
+
+# Delegation nudge: inherit means unset, a CC_TOP_MODELS that does not compile falls back to the default, the project folder
+# comes before the cwd, a CC_DELEGATE_AT of 0 counts as not set.
+CLAUDE_CODE_SUBAGENT_MODEL=inherit hookis "nudge: CLAUDE_CODE_SUBAGENT_MODEL=inherit is the same as not set" delegation-nudge.sh "$(spawn '"subagent_type":"general-purpose"')" "same model as this session" ""
+CC_TOP_MODELS='(opus' hookis "nudge: a CC_TOP_MODELS that does not compile still warns about a top-tier model" delegation-nudge.sh "$(spawn '"model":"opus"')" "top-tier model" ""
+mkdir -p "$tmp/pdir/.claude/agents" "$tmp/other"; printf -- '---\nname: pdagent\nmodel: inherit\n---\nx\n' > "$tmp/pdir/.claude/agents/pdagent.md"
+pin=$(printf '{"session_id":"pd%s","cwd":"%s","tool_name":"Agent","tool_input":{"subagent_type":"pdagent"}}' "$RANDOM" "$tmp/other")
+CLAUDE_PROJECT_DIR="$tmp/pdir" hookis "nudge: the agent file is looked up in the project folder, not in a cwd that moved" delegation-nudge.sh "$pin" "same model as this session" ""
+hookis "nudge: without the project folder the moved cwd finds nothing and it stays quiet" delegation-nudge.sh "$pin" "" ""
+for n in 1 2 3 4 5; do CC_DELEGATE_AT=0 hook delegation-nudge.sh <<<"$(rcall at0)" >/dev/null; done
+CC_DELEGATE_AT=0 hookis "nudge: a CC_DELEGATE_AT of 0 counts as 6" delegation-nudge.sh "$(rcall at0)" "6 heavy" ""
+# Where a command starts: cat, curl, jq, rg and find count there, not inside an argument. cat > file is a write.
+i=0
+for c in 'grep -Rn x .' 'git grep x' 'gh  api x' 'cat f' 'echo a | jq .' 'cd x && find . -name y'; do
+  i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: heavy Bash command counts: $c" delegation-nudge.sh "$(bcall "hq$i" "$c")" "1 heavy" ""
+done
+for c in 'cat > out.txt <<EOF' 'cat <<EOF > out.txt' 'cargo run -- --arg 1' 'echo "$arg done"' 'git commit -m "find the bug"' 'echo "x" >> notes.txt'; do
+  i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: light Bash command does not count: $c" delegation-nudge.sh "$(bcall "hq$i" "$c")" "" ""
+done
 
 # --- gate.sh: the optional quality-gate line is for information only
 mkdir -p "$tmp/sbin"
@@ -1678,10 +1935,6 @@ npis "docs: the sample What next block in install.md is what new-project.sh prin
 # install.sh --update and --check: temporary HOME folders only, nothing outside $tmp is touched.
 up_inst() { HOME="$uh" bash "$root/install.sh" "$@" 2>&1; }
 up_case() { local d="$1"; shift; count=$((count + 1)); if "$@"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
-# upx "<description>" '<chain>': like up_case for a whole chain (a && b && c) as one counted condition. Written bare, only the first command of a chain is counted and the rest run uncounted. An empty or blank chain fails, so a lost chain cannot pass.
-upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:space:]]/}" ] && eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
-# each [-F] <pattern> <file>...: succeeds only when every file matches. grep -q with several files passes when one of them does, so "both reviewers" would hold with one.
-each() { local fl=-q f; [ "${1-}" = -F ] && { fl=-qF; shift; }; local p=$1; shift; [ "$#" -gt 0 ] || return 1; for f in "$@"; do grep $fl -e "$p" "$f" || return 1; done; }
 up_has() { [[ "$1" == *"$2"* ]]; }
 up_not() { [[ "$1" != *"$2"* ]]; }
 up_snap() { (cd "$uh" && find . | sort && find . -type f -exec cksum {} + | sort && find . -type l -exec readlink {} \;); }
@@ -1917,6 +2170,29 @@ upx "uninstall: your own settings.json is listed as yours, never touched, and ke
 upx "uninstall: it is not under Left in place and no advice to delete it by hand" 'up_not "$o" "Left in place" && up_not "$o" "Delete those by hand"'
 uh="$tmp/ss7"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"; o=$(up_inst --uninstall)
 upx "uninstall: an edited agent is still listed under Left in place with the advice" 'up_has "$o" "Left in place" && up_has "$o" ".claude/agents/scout.md" && up_has "$o" "Delete those by hand" && up_not "$o" "yours, never touched"'
+
+# --uninstall with a settings.json that was changed after the install (so it is yours, and stays) but still runs removed kit files:
+# every entry is listed by its path, nothing is edited, and an entry of your own or for a file that stayed is not listed.
+uh="$tmp/ss8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; jq '.model = "sonnet"' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"
+before=$(cksum < "$uh/.claude/settings.json"); o=$(up_inst --uninstall)
+upx "uninstall: settings entries that run removed kit files are listed by path, with the command" 'up_has "$o" ".hooks.PreToolUse[0].hooks[0].command: bash ~/.claude/hooks/delegation-nudge.sh" && up_has "$o" ".hooks.UserPromptSubmit[0].hooks[0].command: bash ~/.claude/hooks/session-bloat-warn.sh" && up_has "$o" ".statusLine.command: bash ~/.claude/statusline-command.sh"'
+upx "uninstall: it says why (exit 127) and that you remove them by hand" 'up_has "$o" "exit 127" && up_has "$o" "by hand (this script never edits your settings)"'
+upx "uninstall: settings.json is left exactly as it was" '[ "$(cksum < "$uh/.claude/settings.json")" = "$before" ]'
+uh="$tmp/ss9"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/hooks/delegation-nudge.sh"
+jq '.model = "sonnet" | .hooks.PreToolUse += [{"matcher":"*","hooks":[{"type":"command","command":"bash ~/bin/my-own-hook.sh"}]}]' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
+upx "uninstall: an entry for a kit file that stayed (you changed it), and an entry of your own, are not listed" 'up_not "$o" "PreToolUse[0].hooks[0].command" && up_not "$o" "PreToolUse[1]" && up_not "$o" "my-own-hook"'
+upx "uninstall: the entries for the files that were removed are still listed" 'up_has "$o" "session-bloat-warn.sh" && up_has "$o" ".statusLine.command"'
+# Only the hook commands and the statusLine command count, and the whole path: a permissions entry, a hook of your own in another
+# folder with the same file name, and a string that merely contains the file name are not listed. The $HOME and absolute spellings are.
+uh="$tmp/ss11"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+jq --arg h "$uh" '.model = "sonnet"
+  | .permissions.allow = ["Bash(bash ~/mine/hooks/delegation-nudge.sh)", "Bash(bash ~/.claude/hooks/delegation-nudge.sh)"]
+  | .env.NOTE = "see ~/.claude/hooks/session-bloat-warn.sh"
+  | .hooks.PreToolUse += [{"matcher":"*","hooks":[{"type":"command","command":"bash ~/mine/hooks/delegation-nudge.sh"},{"type":"command","command":"bash $HOME/.claude/hooks/delegation-nudge.sh"},{"type":"command","command":("bash " + $h + "/.claude/hooks/session-bloat-warn.sh")}]}]' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
+upx "uninstall: a permissions entry, an env string and a hook of your own with the same file name in another folder are not listed" 'up_not "$o" "permissions" && up_not "$o" ".env" && up_not "$o" "~/mine/hooks"'
+upx "uninstall: the \$HOME and the absolute spelling of a kit hook are listed" 'up_has "$o" ".hooks.PreToolUse[1].hooks[1].command: bash \$HOME/.claude/hooks/delegation-nudge.sh" && up_has "$o" ".hooks.PreToolUse[1].hooks[2].command: bash $uh/.claude/hooks/session-bloat-warn.sh"'
+uh="$tmp/ss10"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
+upx "uninstall: a settings.json with no kit entries gets the general note, not a list" 'up_has "$o" "if you merged kit hooks or statusLine entries" && up_not "$o" "exit 127"'
 
 # settings.json compared by content: the kit's length with one byte changed is yours.
 uh="$tmp/ss8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; { printf 'X'; tail -c +2 "$ko/settings.example.json"; } > "$uh/.claude/settings.json"; o=$(up_inst)
