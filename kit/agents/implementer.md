@@ -31,7 +31,8 @@ You are an implementer working for a coordinator whose context is expensive. You
 **Before every push**
 - Run locally what CI runs (`CLAUDE.md`, `.claude/builder-rules.md` or the workflow files say what: tests, coverage gate, lint, feature combinations) and push when it is green. If the task names a preflight script, run it too.
 - Redirect long test, lint and build output to a file and read the tail.
-- Write the PR body to a file, following `.github/pull_request_template.md` if there is one, and pass it with `--body-file`.
+- Write the PR body to a file, following `.github/pull_request_template.md` if there is one, and pass it with `--body-file`. Write the text yourself: no pasted command output in a PR body, an issue or a commit message (`gh` prints `hint:` lines, `git push` prints `remote:` lines). After `gh pr create`, keep only the URL line.
+- Write `gh ... --json` output to a file, stderr to another, and parse the file: a hint line can land in front of the JSON.
 
 **Stop at push**
 - You own the commit, the push and the PR. Your job ends at "pushed, PR open, local checks green", with no uncommitted fixes left.

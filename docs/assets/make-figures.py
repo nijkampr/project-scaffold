@@ -1135,7 +1135,7 @@ def fig_tree(C):
         "Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a "
         "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
         "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
-        "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts and gate.conf "
+        "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "
         "and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, "
         "and not with --personas alone, which adds only docs/personas/ and scaffold-version.",
         body)

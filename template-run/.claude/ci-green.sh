@@ -20,6 +20,8 @@
 # Exit 0 means CI is green on that head. It does not mean the PR is approved: it calls gate.sh --ci-only, which answers
 # "is CI green", never "may this merge". The merge goes through gate.sh without that flag.
 # gate.sh decides what green means; see CI_CHECK there. (No gh --watch: it can hang in non-interactive shells.)
+# It polls on purpose. gh event listen is a preview for enabled accounts on github.com, and an event only says that something
+# changed: the verdict still needs gate.sh to read the checks of the head.
 # Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh keeps failing)
 # Exit codes: 0 green (also --help), 1 red, closed or head moved, 2 usage, tool or gh error or a check that does not exist, 3 still not finished after the limit.
 # CI_GREEN_INTERVAL (seconds), CI_GREEN_MAX_TRIES and CI_GREEN_GRACE (seconds) override the defaults. A value that is not a number
