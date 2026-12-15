@@ -236,7 +236,7 @@ Every rule of `gate.sh` and `ci-green.sh` in one place: the short version is in 
 
 **Waiting** (`ci-green.sh`):
 
-- It asks `gate.sh --ci-only` every `CI_GREEN_INTERVAL` seconds (default 30), at most `CI_GREEN_MAX_TRIES` times (default 240, two hours), then prints `RESULT <pr> TIMEOUT` and exits 3.
+- It asks `gate.sh --ci-only` every `CI_GREEN_INTERVAL` seconds (default 30), at most `CI_GREEN_MAX_TRIES` times (default 240, two hours), then prints `RESULT <pr> TIMEOUT` and exits 3. A value of either that is not a number falls back to its default.
 - A wrong PR number or a missing login stops it at once with `RESULT <pr> GH_FAILED` and exit 2. A network failure later on gets five tries.
 - Given an expected SHA, a PR that still shows another head is waited for, up to `CI_GREEN_GRACE` seconds, then it ends as `HEAD_MOVED` (exit 1): a typo or a force-push never shows up. Once the PR has shown the expected head, a later change of head is final at once.
 - Without an expected SHA, the first answer decides which head counts, and GitHub can still show the previous head for a moment.

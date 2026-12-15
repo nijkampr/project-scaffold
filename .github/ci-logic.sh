@@ -20,7 +20,10 @@ case "${1:-}" in
   diff)
     # The one git call for the workflow and the tests. --no-renames lists both the old and the new path of a moved file.
     [ "$#" -eq 3 ] || { echo "usage: ci-logic.sh diff BASE HEAD" >&2; exit 2; }
-    git -c core.quotePath=false diff --name-only --no-renames -z "$2" "$3" ;;
+    # A revision that starts with a dash would be read as an option of git diff (--output=FILE writes a file).
+    case "$2" in -*) echo "ci-logic: BASE must be a revision, not an option: $2" >&2; exit 2 ;; esac
+    case "$3" in -*) echo "ci-logic: HEAD must be a revision, not an option: $3" >&2; exit 2 ;; esac
+    git -c core.quotePath=false diff --name-only --no-renames -z "$2" "$3" -- ;;
   ok)
     shift
     [ "$#" -eq 2 ] || { echo "ci-ok: expected the results of changes and test, got $# arguments" >&2; exit 1; }

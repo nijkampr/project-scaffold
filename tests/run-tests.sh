@@ -277,6 +277,30 @@ CI_GREEN_GRACE=0 cgx "ci-green: grace 0 still lets the expected head show up fir
 CI_GREEN_GRACE=0 cgx "ci-green: grace does not apply once the expected head was seen" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$busy]")" "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 CI_GREEN_GRACE=abc cgx "ci-green: a grace that is no number falls back to the default" 3 TIMEOUT 8 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 CI_GREEN_GRACE=1 CI_GREEN_INTERVAL=1 cgx "ci-green: the grace period is counted in seconds" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+# L5: the expected head in capitals, whatever case the PR answer has. Head and SHA are compared in lower case.
+SHA=AAAAAAA check "gate: expected head in capitals, the PR shows lower case"   0 0 GREEN "$(pr "[$good]")"
+SHA=aaaaaaa check "gate: expected head in lower case, the PR shows capitals"   0 0 GREEN "$(pr "[$good]" OPEN AAAAAAAAAAAA)"
+SHA=BBBBBBB check "gate: another head in capitals is still HEAD_MOVED"         1 0 GREEN "$(pr "[$good]")"
+cgx "ci-green: an expected head in capitals, the PR shows lower case" 0 GREEN 1 AAAAAAA "$(pr "[$good]")"
+# L4: CI_GREEN_INTERVAL and CI_GREEN_MAX_TRIES that are no numbers fall back to the defaults. A sleep shim records what it is asked for.
+slp="$tmp/sleepshim"; rm -rf "$slp"; mkdir "$slp"; printf '#!/bin/sh\necho "$*" >> "%s/sleeps"\nexit 0\n' "$slp" > "$slp/sleep"; chmod +x "$slp/sleep"
+cgs() { # <description> <want exit> <want verdict> <want first sleep, - = none> <gh answer> <env assignments...>
+  local d=$1 we=$2 wv=$3 ws=$4 ans=$5 o c s; shift 5
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$ans" > "$FAKE/1"; rm -f "$slp/sleeps"
+  o=$(env PATH="$slp:$PATH" "$@" bash "$S/ci-green.sh" 1 2>/dev/null); c=$?; s=$(head -1 "$slp/sleeps" 2>/dev/null || true); count=$((count + 1))
+  if [ "$c" = "$we" ] && [ "$(echo "$o" | cut -d' ' -f3)" = "$wv" ] && [ "${s:--}" = "$ws" ]; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $c (want $we), printed: $o (want $wv), first sleep '${s:--}' (want '$ws')"; fi
+}
+cgs "ci-green: a CI_GREEN_INTERVAL that is no number sleeps the default 30 seconds"  3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL=abc CI_GREEN_MAX_TRIES=2
+cgs "ci-green: an empty CI_GREEN_INTERVAL sleeps the default"                         3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL= CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a negative CI_GREEN_INTERVAL sleeps the default"                       3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL=-5 CI_GREEN_MAX_TRIES=2
+cgs "ci-green: an interval with two dots sleeps the default"                          3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL=1.2.3 CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a lone dot sleeps the default"                                         3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL=. CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a whole number of seconds is used as it is"                            3 TIMEOUT 7 "$(pr "[$busy]")" CI_GREEN_INTERVAL=7 CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a fraction of a second is used as it is"                               3 TIMEOUT 0.5 "$(pr "[$busy]")" CI_GREEN_INTERVAL=0.5 CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a CI_GREEN_MAX_TRIES that is no number falls back, a green PR is green" 0 GREEN - "$(pr "[$good]")" CI_GREEN_MAX_TRIES=abc
+cgs "ci-green: an empty CI_GREEN_MAX_TRIES falls back too"                             0 GREEN - "$(pr "[$good]")" CI_GREEN_MAX_TRIES=
+cgs "ci-green: a negative CI_GREEN_MAX_TRIES falls back too"                           0 GREEN - "$(pr "[$good]")" CI_GREEN_MAX_TRIES=-3
+cgs "ci-green: CI_GREEN_MAX_TRIES=1 asks once and ends as a timeout"                   3 TIMEOUT 7 "$(pr "[$busy]")" CI_GREEN_MAX_TRIES=1 CI_GREEN_INTERVAL=7
 # A CI_CHECK that no check on the head has: its own verdict, with the names that exist. No checks at all is still NO_CHECKS.
 export CI_CHECK=ci_ok
 o=$(gateout "$(pr "[$good,$bad]")"); count=$((count + 1))
@@ -440,7 +464,9 @@ c1x "gate.conf C1: relative path with .. from another folder"      "$c1/other" 3
 c1x "gate.conf C1: relative path from the folder above the repo"   "$c1" 3 CHECK_NOT_FOUND GREEN 'bash proj/.claude/gate.sh 1'
 c1x "gate.conf C1: absolute path from another folder"              "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/proj/.claude/gate.sh' 1"
 c1x "gate.conf C1: ./ path"                                        "$c1/proj" 3 CHECK_NOT_FOUND GREEN './.claude/gate.sh 1'
-c1x "gate.conf C1: executed through sh (bash in sh mode on macOS)" "$c1/proj" 3 CHECK_NOT_FOUND GREEN 'sh .claude/gate.sh 1'
+# sh is bash in sh mode on macOS. Where sh is dash the gate never ran through it (it needs bash), so there is nothing to guard.
+if [ -n "$(sh -c 'printf %s "$BASH_VERSION"' 2>/dev/null)" ]; then c1x "gate.conf C1: executed through sh (bash in sh mode on macOS)" "$c1/proj" 3 CHECK_NOT_FOUND GREEN 'sh .claude/gate.sh 1'
+else skipn "gate.conf C1: executed through sh: sh is not bash here"; fi
 c1x "gate.conf C1: the JSON names the gate.conf that was read"     "$c1/other" 3 "\"gate_conf\":\"$c1phys/gate.conf\"" "" "bash '$c1/links/chain' 1"
 c1x "gate.conf C1: a script that runs from standard input is refused, ./gate.conf is not read" "$c1/stdin" 2 "cannot find the folder" "verdict" "bash -s 1 < '$c1/proj/.claude/gate.sh'"
 c1x "gate.conf C1: ci-green without a gate.sh next to it stops with exit 2" "$c1/stdin" 2 "cannot find" RESULT "bash -s 1 < '$c1/proj/.claude/ci-green.sh'"
@@ -1888,7 +1914,7 @@ mv "$uh/.claude/agents" "$tmp/realagents"; ln -s "$tmp/realagents" "$uh/.claude/
 printf 'mine\n' > "$tmp/realagents/scout.md"; rm "$tmp/realagents/analyst.md"
 before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
 up_case "folder symlink: --check lists the files as skipped" up_has "$o" "skipped: .claude/agents/scout.md (folder is a symlink)"
-upx "folder symlink: --check does not count them as differing or missing" 'up_has "$o" "0 missing, 0 differ from the kit copy, 6 skipped (folder is a symlink)" && [ "$rc" = 0 ]'
+upx "folder symlink: --check does not count them as differing or missing, and does not call the install the same as the kit" 'up_has "$o" "0 missing, 0 differ from the kit copy, 6 skipped (folder is a symlink)" && [ "$rc" = 1 ] && up_not "$o" "Everything is the same"'
 up_case "folder symlink: --check changes nothing"          [ "$before" = "$after" ]
 o=$(up_inst --update); rc=$?
 upx "folder symlink: --update skips and names the file" '[ "$rc" = 0 ] && up_has "$o" "skip (folder is a symlink): .claude/agents/scout.md" && up_has "$o" "6 skipped (folder is a symlink)"'
@@ -2104,6 +2130,210 @@ upx "space: update works and backs up inside HOME" '    [ "$rc" = 0 ] && [ "$(ca
 o=$(up_inst --check); rc=$?
 up_case "space: check exits 0 after update"                [ "$rc" = 0 ]
 upx "space: nothing was written next to the HOME folder" '[ ! -e "$tmp/my" ] && [ ! -e "$tmp/.claude" ] && [ "$sp_before" = "$(sp_snap)" ]'
+
+# --- install.sh: races, symlinked folders, half-written copies, the manifest, root, odd paths (temporary HOME folders only)
+ko="$root/kit"; nag=$(ls "$ko"/agents/*.md | wc -l | tr -d ' ')
+rb="$tmp/race"; rm -rf "$rb"; mkdir -p "$rb/bin"; realdate=$(command -v date); realmkdir=$(command -v mkdir); realcp=$(command -v cp); realid=$(command -v id)
+printf '#!/bin/sh\ncase "$*" in *%%Y%%m%%d-%%H%%M%%S*) echo 20210101-000000 ;; *) exec %s "$@" ;; esac\n' "$realdate" > "$rb/bin/date"
+printf '#!/bin/sh\ncase "$*" in *backups/scaffold-*) sleep 0.5 ;; esac\nexec %s "$@"\n' "$realmkdir" > "$rb/bin/mkdir"
+chmod +x "$rb/bin/date" "$rb/bin/mkdir"
+# H2: two --update runs in one second. The shims give both the same second, and slow the first mkdir of a backup folder down so
+# that both runs have looked before either has made it. Every edit has to be in some backup, and no backup may hold a kit copy.
+race_edit() { uh="$tmp/race-h"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; for f in "$uh"/.claude/agents/*.md; do printf 'EDIT-%s\n' "$(basename "$f")" >> "$f"; done; }
+race_lost() { local f n=0; for f in "$uh"/.claude/agents/*.md; do grep -rqF "EDIT-$(basename "$f")" "$uh/.claude/backups" 2>/dev/null || n=$((n + 1)); done; echo "$n"; }
+race_kitcopy() { local f n=0 rel; while IFS= read -r f; do rel=${f#"$uh/.claude/backups/"}; rel=${rel#*/}; if [ -f "$ko/$rel" ] && cmp -s "$ko/$rel" "$f"; then n=$((n + 1)); fi; done < <(find "$uh/.claude/backups" -type f); echo "$n"; }
+race_edit
+PATH="$rb/bin:$PATH" up_inst --update > "$rb/a.out" & pa=$!
+sleep 0.2
+PATH="$rb/bin:$PATH" up_inst --update > "$rb/b.out" & pb=$!
+wait $pa; rca=$?; wait $pb; rcb=$?
+upx "race: both runs end with exit 0 and no error" '[ "$rca" = 0 ] && [ "$rcb" = 0 ] && ! grep -q "^error" "$rb/a.out" "$rb/b.out"'
+upx "race: two --update runs in the same second lose no edit" '[ "$(race_lost)" = 0 ]'
+upx "race: the second run did not back up the kit copy the first one installed" '[ "$(race_kitcopy)" = 0 ]'
+upx "race: every agent is the kit copy in the end" 'n=0; for f in "$ko"/agents/*.md; do cmp -s "$f" "$uh/.claude/agents/$(basename "$f")" || n=1; done; [ "$n" = 0 ]'
+lost=0; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do race_edit; up_inst --update > /dev/null & pa=$!; up_inst --update > /dev/null & pb=$!; wait $pa; wait $pb; lost=$((lost + $(race_lost))); done
+upx "race: 12 pairs of --update runs started together lose no edit" '[ "$lost" = 0 ]'
+
+# mv -n: a backup folder that already holds the file (another run's) is never overwritten. The mkdir shim plants one.
+cat > "$rb/bin/mkdir-plant" <<PL
+#!/bin/sh
+$realmkdir "\$@" || exit \$?
+case "\$#:\$1" in 1:/*/backups/scaffold-*) $realmkdir -p "\$1/agents"; printf 'OTHER-RUN\n' > "\$1/agents/scout.md" ;; esac
+PL
+uh="$tmp/mvn"; rm -rf "$uh" "$rb/plant"; mkdir -p "$rb/plant" "$uh"; cp "$rb/bin/mkdir-plant" "$rb/plant/mkdir"; chmod +x "$rb/plant/mkdir"; up_inst > /dev/null; printf 'MY-EDIT\n' >> "$uh/.claude/agents/scout.md"
+o=$(PATH="$rb/plant:$PATH" up_inst --update); rc=$?
+upx "mv -n: a backup that is already there is not overwritten, and the run stops with your file in place" '[ "$rc" = 1 ] && up_has "$o" "could not move .claude/agents/scout.md into the backup folder" && grep -q MY-EDIT "$uh/.claude/agents/scout.md" && [ "$(cat "$uh"/.claude/backups/scaffold-*/agents/scout.md)" = OTHER-RUN ]'
+
+# M1: a folder below ~/.claude that is a symlink. Every mode treats it the same: nothing is written or deleted behind it.
+uh="$tmp/m1a"; rm -rf "$uh" "$tmp/m1-dot"; mkdir -p "$uh/.claude" "$tmp/m1-dot"; ln -s "$tmp/m1-dot" "$uh/.claude/agents"
+o=$(up_inst); rc=$?
+upx "symlinked agents folder: install writes nothing through it and says so" '[ "$rc" = 0 ] && [ -z "$(ls -A "$tmp/m1-dot")" ] && up_has "$o" "skip (folder is a symlink): .claude/agents/scout.md" && up_has "$o" "$nag file(s) were skipped because their folder is a symlink"'
+upx "symlinked agents folder: the other files were installed" '[ -f "$uh/.claude/hooks/session-bloat-warn.sh" ] && [ -f "$uh/.claude/skills/handoff/SKILL.md" ]'
+cp "$ko"/agents/*.md "$tmp/m1-dot/"
+o=$(up_inst --uninstall); rc=$?
+upx "symlinked agents folder: --uninstall deletes nothing behind it" '[ "$rc" = 0 ] && [ "$(ls "$tmp/m1-dot" | wc -l | tr -d " ")" = "$nag" ] && up_has "$o" "skip (folder is a symlink): .claude/agents/scout.md" && up_has "$o" "$nag kit file(s) were skipped because their folder is a symlink"'
+upx "symlinked agents folder: --uninstall still removes the other kit files" '[ ! -e "$uh/.claude/hooks/session-bloat-warn.sh" ] && up_has "$o" "removed: .claude/hooks/session-bloat-warn.sh"'
+uh="$tmp/m1b"; rm -rf "$uh" "$tmp/m1-skills"; mkdir -p "$uh/.claude" "$tmp/m1-skills"; ln -s "$tmp/m1-skills" "$uh/.claude/skills"
+o=$(up_inst); rc=$?
+upx "symlinked skills folder (two levels above the file): install writes nothing through it" '[ "$rc" = 0 ] && [ -z "$(ls -A "$tmp/m1-skills")" ] && up_has "$o" "skip (folder is a symlink): .claude/skills/handoff/SKILL.md"'
+mkdir -p "$tmp/m1-skills/handoff"; cp "$ko/skills/handoff/SKILL.md" "$tmp/m1-skills/handoff/SKILL.md"
+o=$(up_inst --uninstall)
+upx "symlinked skills folder: --uninstall deletes nothing behind it" '[ -f "$tmp/m1-skills/handoff/SKILL.md" ]'
+uh="$tmp/m1c"; rm -rf "$uh" "$tmp/m1-dot2"; mkdir -p "$uh/.claude" "$tmp/m1-dot2"; up_inst > /dev/null; mv "$uh/.claude/agents" "$tmp/m1-dot2/agents"; ln -s "$tmp/m1-dot2/agents" "$uh/.claude/agents"
+o=$(up_inst --check); rc=$?
+upx "symlinked folder: --check exits 1 and does not call it the same as the kit" '[ "$rc" = 1 ] && up_not "$o" "Everything is the same"'
+o=$(up_inst --update); rc=$?
+upx "symlinked folder: --update does not say the install is up to date" '[ "$rc" = 0 ] && up_not "$o" "The install is up to date" && up_has "$o" "were not compared"'
+
+# M2: a copy that stops half way (a full disk) leaves no cut-off file behind that the next run takes for yours.
+cpf="$tmp/cpfull"; rm -rf "$cpf"; mkdir "$cpf"
+printf '#!/bin/sh\nfor a in "$@"; do prev=$last; last=$a; done\ncase "$last" in *session-bloat-warn.sh*|*agents/scout.md*) head -c 200 "$prev" > "$last"; exit 1 ;; *) exec %s "$@" ;; esac\n' "$realcp" > "$cpf/cp"; chmod +x "$cpf/cp"
+uh="$tmp/m2a"; rm -rf "$uh"; mkdir "$uh"
+o=$(PATH="$cpf:$PATH" up_inst); rc=$?
+upx "half-written copy: install stops with exit 1 and names the file" '[ "$rc" = 1 ] && up_has "$o" "could not add .claude/agents/scout.md" && up_has "$o" "Stopped early"'
+upx "half-written copy: no cut-off file and no temp file is left" '[ ! -e "$uh/.claude/agents/scout.md" ] && [ -z "$(find "$uh/.claude" -name "*scaffold-tmp*")" ]'
+o=$(up_inst); rc=$?
+upx "half-written copy: the next run adds the file, it did not take a cut-off one for yours" '[ "$rc" = 0 ] && up_has "$o" "added: .claude/agents/scout.md" && up_same "$uh/.claude/agents/scout.md" "$ko/agents/scout.md" && up_has "$o" "added: .claude/hooks/session-bloat-warn.sh"'
+uh="$tmp/m2b"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' >> "$uh/.claude/agents/scout.md"; cp "$uh/.claude/agents/scout.md" "$tmp/m2b-mine"
+o=$(PATH="$cpf:$PATH" up_inst --update); rc=$?
+upx "half-written copy in --update: your file is back, no cut-off file, no temp file" '[ "$rc" = 1 ] && cmp -s "$uh/.claude/agents/scout.md" "$tmp/m2b-mine" && [ -z "$(find "$uh/.claude" -name "*scaffold-tmp*")" ] && up_has "$o" "Your copy is back at .claude/agents/scout.md"'
+
+# M3: the manifest. A kit that moved on since the install must not turn untouched files into yours.
+uh="$tmp/m3"; rm -rf "$uh" "$tmp/kit-new"; mkdir "$uh"; up_inst > /dev/null
+upx "manifest: install writes one line per kit file" '[ -f "$uh/.claude/scaffold-manifest" ] && [ "$(wc -l < "$uh/.claude/scaffold-manifest" | tr -d " ")" = 13 ] && grep -q "agents/scout.md" "$uh/.claude/scaffold-manifest" && ! grep -q "settings.scaffold" "$uh/.claude/scaffold-manifest"'
+mkdir -p "$tmp/kit-new"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$tmp/kit-new/"
+printf '\nnew in the kit\n' >> "$tmp/kit-new/kit/agents/scout.md"; printf '\n# new\n' >> "$tmp/kit-new/kit/agents/reviewer.md"
+cp -R "$uh" "$tmp/m3-copy"
+up_new() { HOME="$uh" bash "$tmp/kit-new/install.sh" "$@" 2>&1; }
+printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
+o=$(up_new --uninstall); rc=$?
+upx "manifest: --uninstall with a newer kit removes the file you did not change" '[ "$rc" = 0 ] && [ ! -e "$uh/.claude/agents/scout.md" ] && up_has "$o" "removed: .claude/agents/scout.md (an older kit version, you had not changed it)"'
+upx "manifest: and keeps the one you did change, and lists it" '[ -f "$uh/.claude/agents/reviewer.md" ] && up_has "$o" "Left in place" && up_has "$o" ".claude/agents/reviewer.md" && up_has "$o" "1 of them were an older kit version"'
+upx "manifest: --uninstall removes the manifest too, and it is not counted" '[ ! -e "$uh/.claude/scaffold-manifest" ] && up_has "$o" "removed: .claude/scaffold-manifest" && up_not "$o" "removed 14 file"'
+uh="$tmp/m3b"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"
+printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
+o=$(up_new --update); rc=$?
+upx "manifest: --update with a newer kit says an untouched file was an older kit version" '[ "$rc" = 0 ] && up_has "$o" "updated: .claude/agents/scout.md (an older kit version, you had not changed it; old copy: .claude/backups/"'
+upx "manifest: and says your edit was yours" 'up_has "$o" "updated: .claude/agents/reviewer.md (your old copy: .claude/backups/" && up_has "$o" "put your changes back"'
+o=$(up_new --uninstall)
+upx "manifest: after the update the manifest holds the new checksums, so --uninstall removes both files" '[ ! -e "$uh/.claude/agents/scout.md" ] && [ ! -e "$uh/.claude/agents/reviewer.md" ] && up_not "$o" "an older kit version"'
+uh="$tmp/m3c"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"
+o=$(up_new --update)
+upx "manifest: an update that replaced only untouched files does not send you to diff your changes" 'up_has "$o" "an older kit version" && up_not "$o" "Files you had changed" && up_has "$o" "Restart Claude Code"'
+uh="$tmp/m3g"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"; up_new > /dev/null; o=$(up_new --uninstall)
+upx "manifest: a plain install with the newer kit keeps the old entry of a file it skipped, so --uninstall still knows it" '[ ! -e "$uh/.claude/agents/scout.md" ] && up_has "$o" "removed: .claude/agents/scout.md (an older kit version"'
+uh="$tmp/m3d"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"; rm "$uh/.claude/scaffold-manifest"
+o=$(up_new --uninstall)
+upx "manifest: without one (an older install) a file that differs from the kit stays yours" '[ -f "$uh/.claude/agents/scout.md" ] && up_has "$o" "Left in place" && up_not "$o" "an older kit version"'
+uh="$tmp/m3e"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"; printf 'bogus\n' > "$tmp/m3-target"; rm "$uh/.claude/scaffold-manifest"; ln -s "$tmp/m3-target" "$uh/.claude/scaffold-manifest"
+o=$(up_new --update)
+upx "manifest: a symlink in its place is not read and not written through" '[ -L "$uh/.claude/scaffold-manifest" ] && [ "$(cat "$tmp/m3-target")" = bogus ] && up_not "$o" "an older kit version"'
+uh="$tmp/m3f"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'edited\n' >> "$uh/.claude/agents/scout.md"; up_inst > /dev/null
+o=$(up_new --uninstall)
+upx "manifest: a plain install over an edited file keeps it recorded as the old kit copy, so the edit stays yours" '[ -f "$uh/.claude/agents/scout.md" ] && grep -q edited "$uh/.claude/agents/scout.md"'
+
+# M7: run as root with the HOME of another user. The id shim says 0; the HOME folder belongs to the test user.
+printf '#!/bin/sh\nif [ "$1" = -u ]; then echo 0; else exec %s "$@"; fi\n' "$realid" > "$rb/bin/id"; chmod +x "$rb/bin/id"
+uh="$tmp/m7"; rm -rf "$uh"; mkdir "$uh"
+if [ "$(id -u)" = 0 ]; then skipn "root with a user's HOME: needs a test folder that does not belong to root"
+else for a in "" --update --uninstall; do
+  o=$(PATH="$rb/bin:$PATH" up_inst $a); rc=$?
+  upx "root with a user's HOME: install.sh $a stops, changes nothing" '[ "$rc" = 1 ] && up_has "$o" "runs as root, but" && [ ! -e "$uh/.claude" ]'
+done; fi
+o=$(PATH="$rb/bin:$PATH" up_inst --check); rc=$?
+upx "root with a user's HOME: --check changes nothing, so it still works" '[ "$rc" = 1 ] && up_has "$o" "missing: .claude/agents/scout.md" && up_not "$o" "runs as root"'
+
+# M8: --uninstall keeps a symlink at a kit file's place, and install writes nothing through a dangling one.
+uh="$tmp/m8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+cp "$ko/agents/scout.md" "$tmp/m8-same"; rm "$uh/.claude/agents/scout.md"; ln -s "$tmp/m8-same" "$uh/.claude/agents/scout.md"
+o=$(up_inst --uninstall)
+upx "uninstall: a symlink to a file identical to the kit copy is yours: kept, listed" '[ -L "$uh/.claude/agents/scout.md" ] && [ -f "$tmp/m8-same" ] && up_has "$o" "Left in place" && up_has "$o" ".claude/agents/scout.md"'
+uh="$tmp/m8b"; rm -rf "$uh" "$tmp/m8-nowhere"; mkdir -p "$uh/.claude/agents"; ln -s "$tmp/m8-nowhere" "$uh/.claude/agents/scout.md"
+o=$(up_inst); rc=$?
+upx "install: a dangling symlink at a kit file's place is skipped, nothing is created behind it" '[ "$rc" = 0 ] && [ -L "$uh/.claude/agents/scout.md" ] && [ ! -e "$tmp/m8-nowhere" ] && up_has "$o" "skip (exists): .claude/agents/scout.md"'
+
+# L2: a tab in the kit path breaks the plan file, so it is refused. L10: a kit path with a space is quoted where a command is printed.
+tabk="$tmp/kit"$'\t'"tab"; rm -rf "$tabk"; mkdir -p "$tabk"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$tabk/"
+uh="$tmp/l2"; rm -rf "$uh"; mkdir "$uh"; o=$(lim 30 env HOME="$uh" bash "$tabk/install.sh" 2>&1); rc=$?
+upx "tab in the kit path: install.sh refuses and changes nothing" '[ "$rc" = 1 ] && up_has "$o" "contains a tab" && [ ! -e "$uh/.claude" ]'
+spk="$tmp/kit with space"; rm -rf "$spk"; mkdir -p "$spk"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$spk/"
+uh="$tmp/l10"; rm -rf "$uh"; mkdir "$uh"; o=$(HOME="$uh" bash "$spk/install.sh" 2>&1)
+upx "kit path with a space: the Next and Undo lines can be pasted (quoted)" 'up_has "$o" "kit\ with\ space/new-project.sh <repo>" && up_has "$o" "Undo: " && up_has "$o" "kit\ with\ space/install.sh --uninstall"'
+printf 'changed\n' > "$uh/.claude/agents/scout.md"; o=$(HOME="$uh" bash "$spk/install.sh" 2>&1)
+upx "kit path with a space: the --check and --update hints are quoted too" 'up_has "$o" "kit\ with\ space/install.sh --check" && up_has "$o" "kit\ with\ space/install.sh --update"'
+
+# L14: a settings.scaffold.json that differs from the kit is overwritten, and the run says so.
+uh="$tmp/l14"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; printf 'my edit\n' > "$uh/.claude/settings.scaffold.json"
+o=$(up_inst)
+upx "install: an edited settings.scaffold.json is overwritten and the run says so" 'up_has "$o" "updated: .claude/settings.scaffold.json (it differed from the kit copy" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
+o=$(up_inst)
+upx "install: a settings.scaffold.json that is the kit copy is not mentioned" 'up_not "$o" "updated: .claude/settings.scaffold.json"'
+
+# --- new-project.sh: symlinked folders, stray kit files, half-written copies, the home folder (repos under $tmp only)
+npl() { # <description> <flags> <repo setup, run with eval> <want exit> <text in the output> <condition after the run, run with eval>
+  local o rc; npnew; eval "$3"; o=$(lim 60 bash "$P" $2 "$np" 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$4" ] && [[ "$o" == *"$5"* ]] && eval "$6"; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $4), output: $o (want '$5')"; fi
+}
+nl_out="$tmp/np-linked"; rm -rf "$nl_out"; mkdir -p "$nl_out"
+npl "symlinked .claude: refused with a message, nothing written anywhere" "--run" 'ln -s "$nl_out" "$np/.claude"' 1 "is a symlink" '[ -z "$(ls -A "$nl_out")" ] && [ ! -e "$np/CLAUDE.md" ] && [ ! -e "$np/docs" ]'
+npl "symlinked .claude: the message names the folder and says nothing was changed" "--run" 'ln -s "$nl_out" "$np/.claude"' 1 "/.claude is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked .claude: also in the default size" "" 'ln -s "$nl_out" "$np/.claude"' 1 "Nothing was changed" '[ -z "$(ls -A "$nl_out")" ] && [ ! -e "$np/CLAUDE.md" ]'
+npl "symlinked .claude: also with --dry-run" "--dry-run --run" 'ln -s "$nl_out" "$np/.claude"' 1 "is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked .claude: also with --personas alone, which writes only docs/personas and the version note" "--personas" 'ln -s "$nl_out" "$np/.claude"' 1 "/.claude is a symlink" '[ -z "$(ls -A "$nl_out")" ] && [ ! -e "$np/docs" ]'
+npl "symlinked docs: refused" "--docs" 'ln -s "$nl_out" "$np/docs"' 1 "/docs is a symlink" '[ -z "$(ls -A "$nl_out")" ] && [ ! -e "$np/CLAUDE.md" ]'
+npl "symlinked docs with --personas: refused (the files are two folders below the link)" "--personas" 'ln -s "$nl_out" "$np/docs"' 1 "/docs is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked docs/adr: refused" "--docs" 'mkdir "$np/docs"; ln -s "$nl_out" "$np/docs/adr"' 1 "docs/adr is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked docs/personas: refused" "--personas" 'mkdir "$np/docs"; ln -s "$nl_out" "$np/docs/personas"' 1 "docs/personas is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked docs without --docs: not in the way, the default writes no docs" "" 'ln -s "$nl_out" "$np/docs"' 0 "What happened" '[ -f "$np/CLAUDE.md" ] && [ -z "$(ls -A "$nl_out")" ]'
+npl "a folder that is a real folder is not refused" "--run" 'mkdir -p "$np/.claude" "$np/docs"' 0 "What happened" '[ -f "$np/.claude/gate.sh" ]'
+npl "a dangling symlink in place of a kit file is skipped, not written through" "--docs" 'mkdir -p "$np/docs"; ln -s "$tmp/np-nowhere" "$np/docs/brief-template.md"' 0 "skip (exists, differs from the kit): docs/brief-template.md" '[ ! -e "$tmp/np-nowhere" ] && [ -L "$np/docs/brief-template.md" ]'
+npl "a dangling symlink at .claude/scaffold-CLAUDE.md is a merge in progress: not written through" "" 'printf "my rules\n" > "$np/CLAUDE.md"; mkdir -p "$np/.claude"; ln -s "$tmp/np-nowhere2" "$np/.claude/scaffold-CLAUDE.md"' 0 "a merge may be in progress" '[ ! -e "$tmp/np-nowhere2" ] && [ -L "$np/.claude/scaffold-CLAUDE.md" ]'
+npl "an existing .claude/scaffold-CLAUDE.md is a merge in progress: not overwritten" "" 'printf "my rules\n" > "$np/CLAUDE.md"; mkdir -p "$np/.claude"; printf "HALF MERGED\n" > "$np/.claude/scaffold-CLAUDE.md"' 0 "skip (exists): .claude/scaffold-CLAUDE.md, a merge may be in progress" '[ "$(cat "$np/.claude/scaffold-CLAUDE.md")" = "HALF MERGED" ]'
+npl "a dangling symlink as the version note is not written through" "" 'mkdir -p "$np/.claude"; ln -s "$tmp/np-nowhere3" "$np/.claude/scaffold-version"' 0 "What happened" '[ ! -e "$tmp/np-nowhere3" ] && [ -L "$np/.claude/scaffold-version" ]'
+printf '0.0.1 old\n' > "$tmp/np-vtarget"
+npl "a symlink as the version note is not rewritten when a later run adds files" "" 'mkdir -p "$np/.claude"; ln -s "$tmp/np-vtarget" "$np/.claude/scaffold-version"' 0 "version note: this repo was set up with" '[ "$(cat "$tmp/np-vtarget")" = "0.0.1 old" ]'
+
+# M5: what a kit folder holds that is not the kit's: Finder, editors, git's ignore rules.
+nk="$tmp/nk"; rm -rf "$nk"; mkdir -p "$nk"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-docs" "$root/template-run" "$nk/"
+npnew; lim 60 bash "$nk/new-project.sh" --run "$np" > /dev/null 2>&1; nk_clean=$(cd "$np" && find . -path ./.git -prune -o -type f -print | sort | wc -l | tr -d ' ')
+for stray in template/.DS_Store template/CLAUDE.md.swp template/CLAUDE.md~ template/.idea/workspace.xml template/.vscode/settings.json template-run/.claude/.DS_Store template-docs/docs/adr/.DS_Store kit/personas/.DS_Store; do mkdir -p "$nk/$(dirname "$stray")"; printf 'stray\n' > "$nk/$stray"; done
+npnew; o=$(lim 60 bash "$nk/new-project.sh" --run "$np" 2>&1); rc=$?
+npis "stray files: none of .DS_Store, swap, backup and editor files lands in the repo" '[ "$rc" = 0 ] && [ -z "$(cd "$np" && find . -path ./.git -prune -o \( -name .DS_Store -o -name "*.swp" -o -name "*~" -o -name .idea -o -name .vscode \) -print)" ]'
+npis "stray files: and they are not counted, the same number of files as from a clean kit" '[ "$(cd "$np" && find . -path ./.git -prune -o -type f -print | sort | wc -l | tr -d " ")" = "$nk_clean" ] && [[ "$o" != *DS_Store* ]]'
+gk="$tmp/gk"; rm -rf "$gk"; mkdir -p "$gk"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-docs" "$root/template-run" "$gk/"
+git -C "$gk" init -q; printf 'template/ignored-by-git.txt\ntemplate-run/.claude/also-ignored.md\n' > "$gk/.gitignore"
+printf 'x\n' > "$gk/template/ignored-by-git.txt"; printf 'x\n' > "$gk/template-run/.claude/also-ignored.md"; mkdir -p "$gk/template/docs"; printf 'new\n' > "$gk/template/docs/new-untracked.md"
+npnew; o=$(lim 60 bash "$gk/new-project.sh" --run "$np" 2>&1); rc=$?
+npis "git checkout: a file git ignores is not copied" '[ "$rc" = 0 ] && [ ! -e "$np/ignored-by-git.txt" ] && [ ! -e "$np/.claude/also-ignored.md" ] && [[ "$o" != *ignored* ]]'
+npis "git checkout: a new file git has not seen yet, and does not ignore, is copied" '[ -f "$np/docs/new-untracked.md" ]'
+
+# M2: a copy that stops half way leaves no cut-off kit file behind.
+cpn="$tmp/cpnp"; rm -rf "$cpn"; mkdir "$cpn"
+printf '#!/bin/sh\nfor a in "$@"; do prev=$last; last=$a; done\ncase "$last" in *gate.sh*|*scaffold-CLAUDE.md*) head -c 100 "$prev" > "$last"; exit 1 ;; *) exec %s "$@" ;; esac\n' "$realcp" > "$cpn/cp"; chmod +x "$cpn/cp"
+npnew; o=$(PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "half-written copy: new-project stops with exit 1, names the file and says how far it got" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/gate.sh"* ]] && [[ "$o" == *"Stopped early"* ]]'
+npis "half-written copy: no cut-off file and no temp file is left" '[ ! -e "$np/.claude/gate.sh" ] && [ -z "$(find "$np" -name "*scaffold-tmp*")" ]'
+o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+# The temp name carries the PID of the run: a bare "$" at the end would be the same name for every run.
+printf '#!/bin/sh\nfor a in "$@"; do last=$a; done\nprintf "%%s\\n" "$last" >> "%s"\nexec %s "$@"\n' "$cpn/names" "$realcp" > "$cpn/cp"; chmod +x "$cpn/cp"; rm -f "$cpn/names"
+npnew; o=$(PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "temp file name: every temp name ends in a number, not in a bare dollar sign" '[ "$rc" = 0 ] && grep -q "scaffold-tmp\\.[0-9][0-9]*$" "$cpn/names" && ! grep "scaffold-tmp" "$cpn/names" | grep -qv "scaffold-tmp\\.[0-9][0-9]*$"'
+npnew; PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" >/dev/null 2>&1; rm -f "$cpn/cp"
+printf '#!/bin/sh\nfor a in "$@"; do prev=$last; last=$a; done\ncase "$last" in *gate.sh*|*scaffold-CLAUDE.md*) head -c 100 "$prev" > "$last"; exit 1 ;; *) exec %s "$@" ;; esac\n' "$realcp" > "$cpn/cp"; chmod +x "$cpn/cp"
+npnew; PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" >/dev/null 2>&1
+o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "half-written copy: the next run adds it, it was not taken for yours" '[ "$rc" = 0 ] && [[ "$o" == *"added: .claude/gate.sh"* ]] && cmp -s "$np/.claude/gate.sh" "$root/template-run/.claude/gate.sh"'
+npnew; printf 'my rules\n' > "$np/CLAUDE.md"; o=$(PATH="$cpn:$PATH" lim 60 bash "$P" "$np" 2>&1); rc=$?
+npis "half-written copy of the merge template: exit 1, no cut-off .claude/scaffold-CLAUDE.md" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/scaffold-CLAUDE.md"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ]'
+
+# L11: your home folder is no project.
+nh="$tmp/np-home"; rm -rf "$nh"; mkdir -p "$nh"
+o=$(HOME="$nh" lim 60 bash "$P" --run "$nh" 2>&1); rc=$?
+npis "home folder: new-project.sh --run \$HOME is refused and writes nothing" '[ "$rc" = 1 ] && [[ "$o" == *"is your home folder"* ]] && [ -z "$(ls -A "$nh")" ]'
+o=$(HOME="$nh" lim 60 bash "$P" --dry-run "$nh/" 2>&1); rc=$?
+npis "home folder: also with a trailing slash and --dry-run" '[ "$rc" = 1 ] && [[ "$o" == *"is your home folder"* ]]'
+mkdir -p "$nh/proj"; o=$(HOME="$nh" lim 60 bash "$P" "$nh/proj" 2>&1); rc=$?
+npis "home folder: a project below it is fine" '[ "$rc" = 0 ] && [ -f "$nh/proj/CLAUDE.md" ]'
 
 # --- approval label: with CI_APPROVAL_LABEL set, gate.sh wants that label on a green PR, added after the head was pushed.
 # The push time comes from the repository activity feed, the label time from the PR's issue events. ci-green.sh ignores the variable.
@@ -2686,6 +2916,29 @@ ci_git_case "ci-logic macos, real git: template-run/ alone, not a .sh, needs mac
 ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github/CODEOWNERS"
 ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
+# L7: a BASE or HEAD that starts with a dash is refused, and a path never ends up as a revision (the -- after the two).
+rm -f "$tmp/ci-leak"
+o=$(cd "$root" && bash "$cl" diff --output="$tmp/ci-leak" HEAD 2>&1); rc=$?
+upx "ci-logic diff: a BASE that is an option is refused (exit 2) and writes no file" '[ "$rc" = 2 ] && [[ "$o" == *"BASE must be a revision"* ]] && [ ! -e "$tmp/ci-leak" ]'
+o=$(cd "$root" && bash "$cl" diff HEAD --output="$tmp/ci-leak" 2>&1); rc=$?
+upx "ci-logic diff: a HEAD that is an option is refused (exit 2) and writes no file" '[ "$rc" = 2 ] && [[ "$o" == *"HEAD must be a revision"* ]] && [ ! -e "$tmp/ci-leak" ]'
+upx "ci-logic diff: a name that is both a revision and a file is read as the revision" '(cd "$cir" 2>/dev/null || exit 1; git init -q 2>/dev/null; git config user.email t@t; git config user.name t; echo a > f; git add f; git commit -qm one; echo b > f; git commit -qam two; : > HEAD; bash "$cl" diff HEAD~1 HEAD | tr "\0" "\n" | grep -qx f)'
+
+# L13: run-linux.sh refuses a tag that is no version number, and stops when the working tree cannot be copied.
+rl="$tmp/rl"; rm -rf "$rl"; mkdir -p "$rl/bin"
+o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" '22.04; touch '"$tmp"'/rl-pwn' 2>&1); rc=$?
+upx "run-linux: a tag with shell syntax in it is refused before anything runs" '[ "$rc" = 2 ] && [[ "$o" == *"not an Ubuntu version"* ]] && [ ! -e "$tmp/rl-pwn" ]'
+o=$(bash "$root/tests/run-linux.sh" 'latest' 2>&1); rc=$?
+upx "run-linux: a tag that is a word is refused" '[ "$rc" = 2 ] && [[ "$o" == *"not an Ubuntu version like 22.04: latest"* ]]'
+o=$(bash "$root/tests/run-linux.sh" '22.04' 'a b' 2>&1); rc=$?
+upx "run-linux: every tag is looked at, not only the first" '[ "$rc" = 2 ] && [[ "$o" == *"not an Ubuntu version like 22.04: a"* ]]'
+printf '#!/bin/sh\ncase "$1" in info|image) exit 0 ;; run) echo "container ran"; exit 0 ;; esac\nexit 0\n' > "$rl/bin/podman"
+printf '#!/bin/sh\ncase "$1" in -cf) exit 1 ;; esac\nexit 0\n' > "$rl/bin/tar"; chmod +x "$rl/bin/podman" "$rl/bin/tar"
+o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" ubuntu:22.04 2>&1); rc=$?
+upx "run-linux: a tar that fails stops the run with exit 2, it is not hidden by the pipe" '[ "$rc" = 2 ] && [[ "$o" == *"could not copy the working tree"* ]] && [[ "$o" != *"container ran"* ]]'
+rm "$rl/bin/tar"
+o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" ubuntu:22.04 24.04 2>&1); rc=$?
+upx "run-linux: with a working engine, both the ubuntu: form and the plain form of a tag run" '[ "$rc" = 0 ] && [[ "$o" == *"== ubuntu:22.04"* ]] && [[ "$o" == *"== ubuntu:24.04"* ]] && [[ "$o" == *"container ran"* ]]'
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 
 echo; if [ "$skipped" -gt 0 ]; then echo "$count cases, $failed failed, $skipped skipped"; else echo "$count cases, $failed failed"; fi; [ "$failed" -eq 0 ]

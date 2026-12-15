@@ -43,6 +43,10 @@ if [ "$run" = 1 ]; then sets="template template-run"; elif [ "$pers_only" = 1 ];
 if [ "$docs" = 1 ]; then sets="$sets template-docs"; sets="${sets# }"; fi
 [ -n "$dst" ] || { echo "error: no repo path given" >&2; echo "$usage" >&2; exit 2; }
 [ -d "$dst" ] || { echo "error: no such directory: $dst" >&2; exit 2; }
+# Your home folder is no project: --run would write CLAUDE.md into it and the run kit into ~/.claude, next to your own settings.
+if { [ -n "${HOME:-}" ] && [ "$dst" -ef "$HOME" ]; } || [ "$dst" -ef / ]; then
+  echo "error: $dst is your home folder (or the root of the disk), not a project. Give the path of a repo, for example: bash $0 ~/projects/my-app. Nothing was changed." >&2; exit 1
+fi
 [ -d "$here/template" ] && { [ "$docs" = 0 ] || [ -d "$here/template-docs" ]; } || { echo "error: the template folders next to new-project.sh are missing. Run new-project.sh from inside the scaffold folder." >&2; exit 1; }
 
 # --- prerequisites ---
@@ -68,6 +72,37 @@ if ! git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "warning: $dst is not a git repo. Run 'git init' there first (continuing anyway)." >&2
 fi
 if [ "$dry" = 1 ]; then add_word="would add"; saved_word="would be saved"; else add_word="added"; saved_word="saved"; fi
+curtmp=""
+# Where the files of a kit folder (<folder> is relative to the kit) come from. Finder, editors and git ignore rules do not belong in a
+# project: .DS_Store, swap and backup files and the editors' own folders are left out, and so is everything git ignores in a checkout.
+kit_checkout=0
+if command -v git >/dev/null 2>&1; then
+  ktop=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || ktop=""
+  if [ -n "$ktop" ] && [ "$ktop" = "$(cd "$here" && pwd -P)" ]; then kit_checkout=1; fi
+fi
+kit_list() { # <folder below the kit>
+  local f
+  if [ "$kit_checkout" = 1 ] && [ ! -s "$tmpd/ignored" ]; then git -C "$here" -c core.quotePath=false ls-files --others --ignored --exclude-standard > "$tmpd/ignored" 2>/dev/null || true; fi
+  (cd "$here/$1" && find . -type f) | while IFS= read -r f; do
+    f=${f#./}
+    case "$f" in .DS_Store|*/.DS_Store|*.swp|*.swo|*~|.idea/*|*/.idea/*|.vscode/*|*/.vscode/*) continue ;; esac
+    if [ "$kit_checkout" = 1 ] && grep -qxF -- "$1/$f" "$tmpd/ignored" 2>/dev/null; then continue; fi
+    printf '%s\n' "$f"
+  done
+}
+# Said when a step fails: which file, what is done so far, exit 1. Without it set -e would stop the run with the bare message of cp.
+fail() { # <what failed>
+  echo "error: $1" >&2
+  echo "Stopped early: $added file(s) added to $dst before the failure. Nothing else was changed. Fix the cause (permissions, a file where a folder belongs, a full disk) and run this again: files that are already there are skipped." >&2
+  exit 1
+}
+# Copy <src> to <dest> through a temp file in the same folder: a copy that stops half way leaves no cut-off file that the next run takes for yours.
+safe_copy() { # <src> <dest>
+  curtmp="$2.scaffold-tmp.$$"
+  { mkdir -p "$(dirname "$2")" && cp -p "$1" "$curtmp" && mv -n "$curtmp" "$2"; } || { rm -f "$curtmp"; curtmp=""; return 1; }
+  if [ -e "$curtmp" ]; then rm -f "$curtmp"; fi
+  curtmp=""; return 0
+}
 copy() { # <src-root> <relative-file> <dest-root>
   local t="$3/$2" how
   if [ "$3" = "$dst" ] && [ "$2" = ".claude/PROGRESS.md" ] && { [ -e "$dst/PROGRESS.md" ] || [ -L "$dst/PROGRESS.md" ]; } && [ ! -e "$t" ] && [ ! -L "$t" ]; then
@@ -77,7 +112,7 @@ copy() { # <src-root> <relative-file> <dest-root>
     if [ -f "$t" ] && cmp -s "$1/$2" "$t"; then how="same as the kit"; else how="differs from the kit"; differ=$((differ + 1)); fi
     echo "skip (exists, $how): ${t#$dst/}"; skipped=$((skipped + 1)); return
   fi
-  if [ "$dry" = 0 ]; then mkdir -p "$(dirname "$t")"; cp -p "$1/$2" "$t"; fi
+  if [ "$dry" = 0 ]; then safe_copy "$1/$2" "$t" || fail "could not write ${t#$dst/}."; fi
   echo "$add_word: ${t#$dst/}"; added=$((added + 1))
 }
 # True when CLAUDE.md holds nothing but the line @AGENTS.md (blank lines allowed), or is AGENTS.md itself.
@@ -92,12 +127,22 @@ old_template() {
   local sum; sum=$(cksum < "$1" | awk '{print $1" "$2}')
   grep -q "^$sum " "$here/kit/template-claude-md.cksums"
 }
-tmpd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-new.XXXXXX")"; trap 'rm -rf "$tmpd"' EXIT
+tmpd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-new.XXXXXX")"; trap 'rm -rf "$tmpd"; [ -z "$curtmp" ] || rm -f "$curtmp"' EXIT
 listfile="$tmpd/list"
+# A folder of the repo that is a symlink (.claude, docs, docs/adr, docs/personas) would take the kit's files to wherever it points, so stop
+# before anything is written. A symlink as a file is another matter: it is a file that exists and is skipped, as before.
+{ for s in $sets; do kit_list "$s"; done; if [ "$personas" = 1 ]; then kit_list kit/personas | sed 's|^|docs/personas/|'; fi; echo .claude/scaffold-version; } | while IFS= read -r f; do
+  p=${f%/*}; [ "$p" != "$f" ] || continue
+  while :; do [ ! -L "$dst/$p" ] || echo "$p"; case "$p" in */*) p=${p%/*} ;; *) break ;; esac; done
+done | sort -u > "$tmpd/links"
+if [ -s "$tmpd/links" ]; then
+  while IFS= read -r p; do echo "error: $dst/$p is a symlink, so the kit's files would be written to wherever it points, outside this repo." >&2; done < "$tmpd/links"
+  echo "Replace the link with a real folder (or run the kit from the folder it points to), then run this again. Nothing was changed." >&2
+  exit 1
+fi
 for s in $sets; do
-  (cd "$here/$s" && find . -type f) > "$listfile"
+  kit_list "$s" > "$listfile"
   while read -r f; do
-    f=${f#./}
     if [ "$f" = "CLAUDE.md" ]; then
       if [ -f "$dst/CLAUDE.md" ] && [ ! -r "$dst/CLAUDE.md" ]; then
         # Not read, not compared, not replaced: the kit cannot tell what is in it.
@@ -113,8 +158,8 @@ for s in $sets; do
         claudify=1; target=AGENTS.md; why="AGENTS.md exists and CLAUDE.md does not, so no CLAUDE.md was created"
       fi
       if [ "$claudify" = 1 ]; then
-        if [ -e "$dst/.claude/scaffold-CLAUDE.md" ]; then echo "skip (exists): .claude/scaffold-CLAUDE.md, a merge may be in progress"; skipped=$((skipped + 1)); continue; fi
-        if [ "$dry" = 0 ]; then mkdir -p "$dst/.claude"; cp -p "$here/$s/$f" "$dst/.claude/scaffold-CLAUDE.md"; fi
+        if [ -e "$dst/.claude/scaffold-CLAUDE.md" ] || [ -L "$dst/.claude/scaffold-CLAUDE.md" ]; then echo "skip (exists): .claude/scaffold-CLAUDE.md, a merge may be in progress"; skipped=$((skipped + 1)); continue; fi
+        if [ "$dry" = 0 ]; then safe_copy "$here/$s/$f" "$dst/.claude/scaffold-CLAUDE.md" || fail "could not write .claude/scaffold-CLAUDE.md."; fi
         echo "$why: template $saved_word as .claude/scaffold-CLAUDE.md, nothing merged"; added=$((added + 1)); continue
       fi
     fi
@@ -122,9 +167,8 @@ for s in $sets; do
   done < "$listfile"
 done
 if [ "$personas" = 1 ]; then
-  (cd "$here/kit/personas" && find . -type f) > "$listfile"
+  kit_list kit/personas > "$listfile"
   while read -r f; do
-    f=${f#./}
     # The README and the figure travel with the personas but are not personas.
     case "$f" in README.md) ;; *.md) pers=$((pers + 1)) ;; esac
     copy "$here/kit/personas" "$f" "$dst/docs/personas"

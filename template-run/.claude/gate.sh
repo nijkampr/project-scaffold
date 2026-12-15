@@ -166,7 +166,7 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$con
   | [$kept[] | {name: gname, state: result}] as $all
   | [$all[] | select($check == "" or .name == $check)] as $deciding
   | (if .state != "OPEN" then .state
-     elif (.headRefOid | startswith($expect) | not) then "HEAD_MOVED"
+     elif (.headRefOid | ascii_downcase | startswith($expect | ascii_downcase) | not) then "HEAD_MOVED"
      elif any($deciding[]; .state != "PENDING" and (.state | fine | not)) then "RED"
      elif any($deciding[]; .state == "PENDING") then "PENDING"
      elif any($deciding[]; .state == "SUCCESS") then "GREEN"

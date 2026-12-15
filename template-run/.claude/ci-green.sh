@@ -22,7 +22,8 @@
 # gate.sh decides what green means; see CI_CHECK there. (No gh --watch: it can hang in non-interactive shells.)
 # Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh keeps failing)
 # Exit codes: 0 green (also --help), 1 red, closed or head moved, 2 usage, tool or gh error or a check that does not exist, 3 still not finished after the limit.
-# CI_GREEN_INTERVAL (seconds), CI_GREEN_MAX_TRIES and CI_GREEN_GRACE (seconds) override the defaults.
+# CI_GREEN_INTERVAL (seconds), CI_GREEN_MAX_TRIES and CI_GREEN_GRACE (seconds) override the defaults. A value that is not a number
+# falls back to the default.
 set -u
 # The folder this script really lives in. A symlink to the script is followed one hop at a time (readlink -f does not exist on
 # a stock macOS), and pwd -P gives the physical path. CDPATH is dropped first: an exported one makes cd print the folder.
@@ -57,9 +58,12 @@ unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL CI_APPROVAL_ACTORS
 # A BASH_ENV file would run again in the bash that starts the gate and could print into its answer.
 unset BASH_ENV ENV
 grace=${CI_GREEN_GRACE:-300}; case "$grace" in ''|*[!0-9]*) grace=300 ;; esac
+# The same for the other two numbers: a typo falls back to the default, or sleep would fail and every try would hit gh at once, or the loop would not run.
+interval=${CI_GREEN_INTERVAL:-30}; case "$interval" in ''|*[!0-9.]*|*.*.*|.) interval=30 ;; esac
+maxtries=${CI_GREEN_MAX_TRIES:-240}; case "$maxtries" in ''|*[!0-9]*) maxtries=240 ;; esac
 moved_at=""; nf_at=""
 head=""; out=""; tries=0; fails=0; seen=0
-while [ "$tries" -lt "${CI_GREEN_MAX_TRIES:-240}" ]; do
+while [ "$tries" -lt "$maxtries" ]; do
   tries=$((tries + 1))
   want=${head:-$expect}
   new=$(bash "$gate" --ci-only "$pr" ${want:+"$want"}); rc=$?
@@ -85,6 +89,6 @@ while [ "$tries" -lt "${CI_GREEN_MAX_TRIES:-240}" ]; do
        # A wrong PR number or a missing login fails at once; a network hiccup later on gets five tries.
        if [ -z "$out" ] || [ "$fails" -ge 5 ]; then echo "RESULT $pr GH_FAILED"; exit 2; fi ;;
   esac
-  sleep "${CI_GREEN_INTERVAL:-30}"
+  sleep "$interval"
 done
 echo "RESULT $pr TIMEOUT $out"; exit 3

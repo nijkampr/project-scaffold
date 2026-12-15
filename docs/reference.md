@@ -336,6 +336,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 - **On a re-run** with another kit version it prints one line with the version the repo was set up with and the version running now. When that run added files, it also adds a second line, `updated with <version> on <date>`, and a later update replaces that second line.
 - **Not a kit file:** `new-project.sh` does not compare the note with the kit copy or count it as same or differs.
 - **On your machine:** `install.sh` writes the same line to `~/.claude/scaffold-version` on a first install if it is missing. `--update` rewrites it, `--check` prints it next to the kit's version and `--uninstall` removes it.
+- **What the kit installed:** `install.sh` and `--update` also write `~/.claude/scaffold-manifest`, one line per kit file with its checksum. A file you never changed still matches its line after you pull a newer kit, so `--uninstall` removes it (marked "an older kit version") and `--update` says it replaced an older kit version instead of your edits. A file you changed does not match and is kept. Without the manifest (an install from before it existed) both behave as before: a file that differs from the kit copy counts as yours. `--uninstall` removes the manifest too.
 - **Without git or without a `VERSION` file** nothing fails: the SHA is left out, and the version reads `unknown`.
 
 The scripts carry no version lines themselves, so a release does not make every file differ. What changed between versions is in the [changelog](../CHANGELOG.md).
@@ -362,6 +363,7 @@ After `install.sh`, and after one `--update` that replaced a file:
 ~/.claude/statusline-command.sh
 ~/.claude/settings.json        or settings.scaffold.json next to yours
 ~/.claude/scaffold-version     kit version, see "Which kit version a file came from"
+~/.claude/scaffold-manifest    what the kit installed (checksum and path per file), see "Which kit version a file came from"
 ~/.claude/backups/             your old copies from --update, one folder per run
 ~/.claude/.cache/              the status line's cost cache
 ```

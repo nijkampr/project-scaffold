@@ -990,9 +990,10 @@ def fig_statusline_notes(L):
 # ---- A: what lands where
 
 BADGE = {"default": "human", "--docs": "helper", "--personas": "old", "--run": "review", "all": "n"}
-HOME_ORDER = ["agents", "skills", "hooks", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "backups"]
+HOME_ORDER = ["agents", "skills", "hooks", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "scaffold-manifest", "backups"]
 HOME_NOTES = {"agents": "helpers Claude starts", "skills": "typed as /handoff and /pickup", "hooks": "run by Claude Code",
-              "lib": "feeds the status line", "statusline-command.sh": "the status line", "scaffold-version": "which kit this came from"}
+              "lib": "feeds the status line", "statusline-command.sh": "the status line", "scaffold-version": "which kit this came from",
+              "scaffold-manifest": "what the kit put here"}
 HOME_LATER = {"settings.scaffold.json": "if you had a settings.json", "backups": "after install.sh --update"}
 
 
@@ -1132,7 +1133,7 @@ def fig_tree(C):
     return diagram(
         h, "What install.sh and new-project.sh put where",
         "Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a "
-        "scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
+        "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
         "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
         "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts and gate.conf "
         "and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, "
