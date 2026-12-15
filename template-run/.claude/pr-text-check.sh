@@ -4,7 +4,7 @@
 # For the coordinator, once per PR, before the merge. It reads the title and the description of a PR and fails on:
 #   - tool output that was pasted in: a line that starts with a lower-case "hint: " (gh and git print these), or with "remote: "
 #     followed by what git push prints (Create a pull request, Resolving deltas, Counting, Compressing, Enumerating, Writing,
-#     Total, To create, GitHub found, a URL, or nothing), also inside a code block or after "> ". These two are case sensitive and
+#     Total, To create, GitHub found, a URL, error:, fatal:, warning:, or nothing), also inside a code block or after "> ". These two are case sensitive and
 #     take no list or emphasis markers: "Hint: run it", "**Hint:** run it", "## Remote: origin handling" and "- Remote: origin"
 #     are prose and pass. A lower-case "hint: " at the start of a line is signal enough on its own: tools print it, people start
 #     a sentence with a capital. The continuation lines of gh's wait hint (4 spaces and "gh event listen ...", "  - It prints ...")
@@ -85,7 +85,7 @@ scan() {
     printf '%s\n' "$hits" | sed 's/^\([0-9]*\):/  line \1: /'
   done <<'RULES'
 pasted command output (hint:)|@hint:([[:space:]]|$)
-pasted command output (remote:)|@remote:([[:space:]]*$|[[:space:]]+(Create a pull request|Resolving deltas|Counting|Compressing|Enumerating|Writing|Total|To create|GitHub found|https?://))
+pasted command output (remote:)|@remote:([[:space:]]*$|[[:space:]]+(Create a pull request|Resolving deltas|Counting|Compressing|Enumerating|Writing|Total|To create|GitHub found|error:|fatal:|warning:|https?://))
 Claude sign-off (Co-Authored-By)|^co-authored-by:[[:space:]]*(claude[^<]*<[^>]*@anthropic\.com>|[^<]*<noreply@anthropic\.com>)
 Claude sign-off (Generated with or by Claude)|^generated (with|by)[[:space:]]+\[?claude
 Claude sign-off (Claude-Session)|^claude-session:

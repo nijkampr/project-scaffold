@@ -8,6 +8,8 @@
 #   --golden:    also .claude/golden/: a runner and one example case for checking, with real claude -p calls, that Claude still
 #                behaves as the repo needs. Opt-in on its own, --run does not add it. It composes with every other flag.
 #   --dry-run:   print what would be added or skipped and write nothing. Exit 0.
+# A temp file that a killed run left next to a file (<file>.scaffold-tmp.<pid>) is removed when no process has that pid and it is
+#   older than 5 minutes. A dry run says it would remove it.
 # Never overwrites. A skipped file is marked as the same as the kit copy or as different from it.
 # An existing CLAUDE.md is left alone. When it is still the kit's template (the current one or an earlier version, byte for byte),
 #   it is skipped like any other file that exists. When you changed it, the template is saved as .claude/scaffold-CLAUDE.md with a
@@ -158,6 +160,27 @@ if [ -s "$tmpd/links" ]; then
   echo "Replace the link with a real folder (or run the kit from the folder it points to), then run this again. Nothing was changed." >&2
   exit 1
 fi
+# A run that was killed (kill -9, a power cut) leaves <file>.scaffold-tmp.<pid> next to the file it was writing, where it could get committed.
+# Remove those for the files this run would write: a regular file, not a symlink, a pid that no process has, and older than 5 minutes.
+# Where ps -p is not supported (busybox) or cannot see the process (a container), a run that is still alive would look gone: its young
+# temp file stays. A dry run only says what it would remove.
+sweep_tmp() {
+  local rel f pid word="removed"
+  command -v ps >/dev/null 2>&1 || return 0   # without ps nobody can say that a process is gone: remove nothing
+  [ "$dry" = 0 ] || word="would remove"
+  { for s in $sets; do kit_list "$s"; done; if [ "$personas" = 1 ]; then kit_list kit/personas | sed 's|^|docs/personas/|'; fi; echo .claude/scaffold-version; echo .claude/scaffold-CLAUDE.md; } | while IFS= read -r rel; do
+    for f in "$dst/$rel".scaffold-tmp.*; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      pid=${f##*.scaffold-tmp.}
+      case "$pid" in ''|*[!0-9]*) continue ;; esac
+      ps -p "$pid" >/dev/null 2>&1 && continue
+      [ -n "$(find "$f" -prune -mmin +4 2>/dev/null)" ] || continue
+      if [ "$dry" = 0 ]; then rm -f "$f" || continue; fi
+      echo "$word: ${f#$dst/} (left behind by a run that was killed)"
+    done
+  done
+}
+sweep_tmp
 for s in $sets; do
   kit_list "$s" > "$listfile"
   while read -r f; do

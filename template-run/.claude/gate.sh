@@ -11,6 +11,9 @@
 #   builder that disables the failing job, or deletes it from the workflow, gets GREEN. Set CI_CHECK for every run in
 #   which agents open the PRs, and review changes to the workflows.
 #
+# The JSON names the repository it judged ("repo": owner/name, from the url of the PR). With GH_REPO set, gh reads the PR with that
+#   number in that repository, whatever the checkout is: check the field before you merge, a note on stderr says GH_REPO is set.
+#
 # Where the facts come from: one paged GraphQL query on the PR (gh api graphql), nothing else. It gives the state, the head, the
 #   merge state, the labels and, per check, its type (check run or commit status), name, status, result, start and end time, the app,
 #   and the workflow run (id, event, workflow id). The host, owner and repo come from the PR's own url (gh pr view --json url), and
@@ -23,7 +26,12 @@
 #   event. A check run without a workflow run is the same thing only as another one without a workflow run from the same app, a
 #   commit status only as another status of that name. A workflow that runs for two events (on: [push, pull_request]) is two
 #   runs on one head, they test different trees, and both count. A newer entry that is SKIPPED replaces nothing: a label event can
-#   skip a workflow that failed before. An entry without usable times is never dropped, and when it is unclear whether two entries
+#   skip a workflow that failed before. NEUTRAL replaces nothing either (without CI_CHECK it counts as fine, and it must not
+#   hide an older failure).
+#   Two entries of one workflow run (the same run id) are never dropped for each other: GitHub gives only the newest attempt of a
+#   job in this answer (checked on public pull requests: a re-run job shows once, not once per attempt), so a second entry
+#   with that name in the same run is a second job that has the same name, for example in a reusable workflow. Both count and the
+#   worst result wins. Names do not have to be unique for that. An entry without usable times is never dropped, and when it is unclear whether two entries
 #   are the same thing, both stay and the worst result wins, so a failure stays visible. A re-run that has not started yet counts as
 #   the newest. Results: SUCCESS is green, SKIPPED and NEUTRAL are fine without CI_CHECK, everything else finished (also CANCELLED,
 #   TIMED_OUT and no result at all) is red. This is stricter than gh pr checks, which lets a cancelled check pass.
@@ -171,6 +179,9 @@ url=$(jq -r '.url | strings' <<<"$u" 2>/dev/null) || url=""
 re='^https://([A-Za-z0-9.:-]+)/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)$'
 { [[ "$url" =~ $re ]] && [ "${BASH_REMATCH[4]}" = "$pr" ]; } || { echo "error: gh did not give the url of PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
 host=${BASH_REMATCH[1]}; owner=${BASH_REMATCH[2]}; repo=${BASH_REMATCH[3]}
+# GH_REPO (and gh's own repo choice) can point at another repository than the checkout. The verdict is for the PR with that number
+# there, so the JSON names the repo, and a set GH_REPO is said on stderr.
+[ -z "${GH_REPO:-}" ] || echo "note: GH_REPO is set ($GH_REPO), so PR $pr is read from $owner/$repo on $host, not from the checkout" >&2
 query='query($owner: String!, $repo: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
   state headRefOid headRefName isCrossRepository mergeStateStatus labels(first: 100) { totalCount nodes { name } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { __typename
@@ -196,7 +207,7 @@ done
 # Every page has to be for the head the PR shows now; the PR fields of the first page are the ones used.
 jq -cs 'if (map(.pr.headRefOid) | unique | length) != 1 or any(.[]; .oid != .pr.headRefOid) then error("head moved") else . end
   | .[0].pr + {entries: [.[].nodes[]]}' "$td"/page.* >"$td/pr" 2>/dev/null && [ -s "$td/pr" ] || { echo "error: the head of PR $pr moved while its checks were read, run the gate again" >&2; exit 2; }
-out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$conf_read" --arg rlabel "${CI_APPROVAL_LABEL:-}" '
+out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$conf_read" --arg repo "$owner/$repo" --arg rlabel "${CI_APPROVAL_LABEL:-}" '
   # A check run has status and conclusion, a commit status has only state.
   def result:
     if .__typename == "CheckRun" then (if .status != "COMPLETED" then "PENDING" else (.conclusion // "" | if . == "" then "UNKNOWN" else . end) end)
@@ -208,15 +219,17 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$con
   def ts: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") and (startswith("0001") | not) then . else null end;
   # The same thing: type, name, app, workflow id and event. Without a workflow run the last two are null.
   def key: [.__typename, gname, (.checkSuite.app.slug? // null), (.checkSuite.workflowRun.workflow.databaseId? // null), (.checkSuite.workflowRun.event? // null)];
+  def run: .checkSuite.workflowRun.databaseId? // null;
   def began: if .__typename == "StatusContext" then (.createdAt | ts)
              else (.startedAt | ts) // (if .status != "COMPLETED" then "9999" else null end) end;
   def ended: if .__typename == "StatusContext" then (.createdAt | ts)
              elif .status == "COMPLETED" then (.completedAt | ts) else null end;
   if (.headRefOid | type) != "string" or (.state | type) != "string" then error("not a PR") else . end
-  | [.entries | to_entries[] | .key as $i | .value | {i: $i, name: gname, state: result, key: key, b: began, e: ended}] as $raw
-  # An entry goes only when a newer entry of the same thing, not SKIPPED, started after it was over.
+  | [.entries | to_entries[] | .key as $i | .value | {i: $i, name: gname, state: result, key: key, run: run, b: began, e: ended}] as $raw
+  # An entry goes only when a newer entry of the same thing, not SKIPPED or NEUTRAL, of another workflow run, started after it was over.
+  # Two entries of one run are twins (GitHub lists only the newest attempt of a job): both stay.
   | ([$raw | group_by(.key)[] | . as $g | $g[] | . as $x
-     | select(([$g[] | select(.state != "SKIPPED" and .b != null and $x.b != null and $x.e != null and $x.b < .b and $x.e < .b)] | length) == 0)
+     | select(([$g[] | select(.state != "SKIPPED" and .state != "NEUTRAL" and ($x.run == null or .run == null or $x.run != .run) and .b != null and $x.b != null and $x.e != null and $x.b < .b and $x.e < .b)] | length) == 0)
      ] | sort_by(.i) | map({name, state})) as $all
   | [$all[] | select($check == "" or .name == $check)] as $deciding
   | (if .state != "OPEN" then .state
@@ -226,7 +239,7 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$con
      elif any($deciding[]; .state == "SUCCESS") then "GREEN"
      elif $check != "" and ($all | length) > 0 and ($deciding | length) == 0 then "CHECK_NOT_FOUND"
      else "NO_CHECKS" end) as $verdict
-  | {verdict: $verdict, head: .headRefOid, merge: .mergeStateStatus,
+  | {verdict: $verdict, head: .headRefOid, repo: $repo, merge: .mergeStateStatus,
      not_green: [$all[] | select(.state | . != "SUCCESS" and . != "SKIPPED" and . != "NEUTRAL")],
      gate_conf: (if $conf == "" then null else $conf end),
      ci_check: (if $check == "" then null else $check end), ci_approval_label: (if $rlabel == "" then null else $rlabel end)}
