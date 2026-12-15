@@ -77,16 +77,48 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-test.XXXXXX")"; mkdir "$tmp/bin"
 # read it for shell errors, so the suite does not have to run twice. Cases that capture stderr themselves (2>&1 in $( )) are not in it.
 exec 3>&2 2>"$tmp/suite.err"
 trap 'cat "$tmp/suite.err" >&3 2>/dev/null; rm -rf "$tmp"' EXIT
-# Each call prints the next file in $FAKE (1, 2, ...), and the last one from then on. A file with "fail" makes gh fail.
+# Each call that is not "pr view" prints the next file in $FAKE (1, 2, ...), and the last one from then on. A file with "fail" makes gh fail.
+# The gate makes one GraphQL call per page, and for the approval label two REST calls after that: they take files 1, 2, 3 in that order.
+# The fake checks the question: the host (--hostname) and the owner, repo and number all come from the PR's url, the query has to name every
+# field the gate reads, and a page after the first has to ask with the cursor of the page before. A wrong question fails the call.
+# "pr view <n> --json url" answers with the url of PR n on the host in $FAKE/host (github.com), or with the text in $FAKE/url.
 cat > "$tmp/bin/gh" <<'G'
 #!/usr/bin/env bash
 echo "hint: noise on stderr" >&2
-printf '%s\n' "$*" >> "$FAKE/args"
+a="$*"; a=${a//$'\n'/ }
+bad() { echo "fake gh: $1: $a" >&2; exit 1; }
+if [ "${1:-}" = pr ] && [ "${2:-}" = view ] && [ "${4:-}" = --json ] && [ "${5:-}" = url ]; then
+  printf '%s\n' "$a" >> "$FAKE/urlargs"
+  [ "$a" = "pr view $3 --json url" ] || bad "unexpected pr view"
+  echo "$3" > "$FAKE/prnum"
+  if [ -f "$FAKE/url" ]; then u=$(cat "$FAKE/url"); else u=$(printf '{"url":"https://%s/o/r/pull/%s"}' "$(cat "$FAKE/host" 2>/dev/null || echo github.com)" "$3"); fi
+  [ "$u" = fail ] && exit 1
+  sed -n 's#.*https://\([^/"]*\)/\([^/"]*\)/\([^/"]*\)/pull/.*#\1 \2 \3#p' <<<"$u" > "$FAKE/exp"
+  echo "$u"; exit 0
+fi
+printf '%s\n' "$a" >> "$FAKE/args"
+# Any other call is answered from the numbered files; only api calls are checked (pr-text-check.sh asks for the title and body of a PR).
+if [ "${1:-}" != api ]; then n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"; while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); [ "$n" -ge 1 ] || exit 1; done; [ "$(cat "$FAKE/$n")" = fail ] && exit 1; case "$(cat "$FAKE/$n")" in FAILWITH:*) cut -c10- "$FAKE/$n"; exit 1 ;; esac; cat "$FAKE/$n"; exit 0; fi
+read -r h o r < "$FAKE/exp" 2>/dev/null || bad "api before pr view"
+case " $a " in *" --hostname $h "*) ;; *) bad "no --hostname $h" ;; esac
+if [ "${2:-}" = graphql ]; then
+  p=$(cat "$FAKE/prnum"); after=""
+  for w in "$@"; do case "$w" in after=*) after=${w#after=} ;; esac; done
+  for w in "owner=$o" "repo=$r" "number=$p"; do case " $a " in *" $w "*) ;; *) bad "missing $w" ;; esac; done
+  for w in 'query($owner: String!, $repo: String!, $number: Int!, $after: String)' pullRequest 'state headRefOid headRefName isCrossRepository mergeStateStatus' 'labels(first: 100) { totalCount nodes { name } }' \
+           'commits(last: 1)' 'commit { oid statusCheckRollup' 'contexts(first: 100, after: $after)' 'pageInfo { hasNextPage endCursor }' __typename \
+           '... on CheckRun { name status conclusion startedAt completedAt' 'checkSuite { app { slug } workflowRun { databaseId event workflow { databaseId } } }' '... on StatusContext { context state createdAt }'; do
+    case "$a" in *"$w"*) ;; *) bad "the query lacks: $w" ;; esac
+  done
+  [ "$after" = "$(cat "$FAKE/want_after" 2>/dev/null)" ] || bad "wrong cursor, wanted '$(cat "$FAKE/want_after" 2>/dev/null)'"
+fi
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"
 while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); [ "$n" -ge 1 ] || exit 1; done
 [ "$(cat "$FAKE/$n")" = fail ] && exit 1
 # A file that starts with FAILWITH: prints the rest and still exits 1.
 case "$(cat "$FAKE/$n")" in FAILWITH:*) cut -c10- "$FAKE/$n"; exit 1 ;; esac
+# The cursor the next page has to ask with: the end cursor of this page when it says there is more.
+[ "${2:-}" != graphql ] || jq -r '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo | select(.hasNextPage == true) | .endCursor // empty' "$FAKE/$n" > "$FAKE/want_after" 2>/dev/null || : > "$FAKE/want_after"
 cat "$FAKE/$n"
 G
 chmod +x "$tmp/bin/gh"
@@ -112,14 +144,24 @@ upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:s
 # each [-F] <pattern> <file>...: succeeds only when every file matches. grep -q with several files passes when one of them does, so "both reviewers" would hold with one.
 each() { local fl=-q f; [ "${1-}" = -F ] && { fl=-qF; shift; }; local p=$1; shift; [ "$#" -gt 0 ] || return 1; for f in "$@"; do grep $fl -e "$p" "$f" || return 1; done; }
 
-pr() { printf '{"state":"%s","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":%s}' "${2:-OPEN}" "${3:-aaaaaaaaaaaa}" "$1"; }
-run() { printf '{"name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
+# prfull <state> <head> <branch> <cross> <label nodes> <label count> <rollup>: the answer of the GraphQL query for one page.
+prfull() { printf '{"data":{"repository":{"pullRequest":{"state":"%s","headRefOid":"%s","headRefName":"%s","isCrossRepository":%s,"mergeStateStatus":"CLEAN","labels":{"totalCount":%s,"nodes":[%s]},"commits":{"nodes":[{"commit":{"oid":"%s","statusCheckRollup":%s}}]}}}}}' "$1" "$2" "$3" "$4" "$6" "$5" "$2" "$7"; }
+# pr <entries> [state [head [more [cursor]]]]: one page. The entries are a JSON array (or null: a commit with no rollup yet).
+pr() { local r=null; [ "$1" = null ] || r=$(printf '{"contexts":{"pageInfo":{"hasNextPage":%s,"endCursor":"%s"},"nodes":%s}}' "${4:-false}" "${5-END}" "$1"); prfull "${2:-OPEN}" "${3:-aaaaaaaaaaaa}" feat/x false "" 0 "$r"; }
+q() { if [ "$1" = - ]; then printf null; else printf '"%s"' "$1"; fi; }
+run() { printf '{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
+# stat <context> <state> [<createdAt>]: a commit status.
+stat() { printf '{"__typename":"StatusContext","context":"%s","state":"%s","createdAt":%s}' "$1" "$2" "$(q "${3:--}")"; }
+# ent <name> <status> <conclusion> <startedAt> <completedAt> <app> <workflow id> <event> [<run id>]: a check run with every field ("-" is null; event "-" is no workflow run).
+ent() { local w=null; [ "$8" != - ] && w=$(printf '{"databaseId":%s,"event":"%s","workflow":{"databaseId":%s}}' "${9:-500}" "$8" "$7")
+  printf '{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s,"startedAt":%s,"completedAt":%s,"checkSuite":{"app":%s,"workflowRun":%s}}' "$1" "$2" "$(q "$3")" "$(q "$4")" "$(q "$5")" "$(if [ "$6" = - ]; then printf null; else printf '{"slug":"%s"}' "$6"; fi)" "$w"; }
 check() { # <description> <gate exit> <ci-green exit> <ci-green verdict> <gh answer>...
   local what=$1 wg=$2 wc=$3 wv=$4 i=0 g c out; shift 4
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
   for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  [ -z "${GH_URL:-}" ] || printf '%s' "$GH_URL" > "$FAKE/url"; [ -z "${GH_HOST:-}" ] || printf '%s' "$GH_HOST" > "$FAKE/host"
   lim 20 bash "$S/gate.sh" 1 ${SHA+"$SHA"} >/dev/null 2>&1; g=$?
-  rm -f "$FAKE/n"
+  rm -f "$FAKE/n" "$FAKE/want_after"
   out=$(lim 20 bash "$S/ci-green.sh" 1 2>/dev/null); c=$?
   count=$((count + 1))
   if [ "$g" = "$wg" ] && [ "$c" = "$wc" ] && [ "$(echo "$out" | cut -d' ' -f3)" = "$wv" ]; then echo "ok    $what"
@@ -139,9 +181,9 @@ check "still running"                    3 3 TIMEOUT "$(pr "[$good,$busy]")"
 check "only skipped"                     3 3 TIMEOUT "$(pr "[$skip]")"
 check "no checks yet"                    3 3 TIMEOUT "$(pr "[]")"
 check "null rollup"                      3 3 TIMEOUT "$(pr null)"
-check "commit status success"            0 0 GREEN "$(pr '[{"context":"x","state":"SUCCESS"}]')"
-check "commit status failure"            1 1 RED "$(pr '[{"context":"x","state":"FAILURE"}]')"
-check "commit status expected"           3 3 TIMEOUT "$(pr '[{"context":"x","state":"EXPECTED"}]')"
+check "commit status success"            0 0 GREEN "$(pr '[{"__typename":"StatusContext","context":"x","state":"SUCCESS"}]')"
+check "commit status failure"            1 1 RED "$(pr '[{"__typename":"StatusContext","context":"x","state":"FAILURE"}]')"
+check "commit status expected"           3 3 TIMEOUT "$(pr '[{"__typename":"StatusContext","context":"x","state":"EXPECTED"}]')"
 check "merged PR"                        1 1 MERGED "$(pr "[$good]" MERGED)"
 check "closed PR"                        1 1 CLOSED "$(pr "[$good]" CLOSED)"
 check "success and neutral"              0 0 GREEN "$(pr "[$good,$(run g COMPLETED '"NEUTRAL"')]")"
@@ -170,42 +212,167 @@ check "deciding check running, then a new push" 3 1 HEAD_MOVED "$(pr "[$(run a I
 SHA=bbbbbbb check "deciding check green, expected head differs" 1 0 GREEN "$(pr "[$good]")"
 
 # A PR answer without a text state or head is no PR answer, whatever else it holds.
-check "state missing"                    2 2 GH_FAILED '{"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
-check "state is null"                    2 2 GH_FAILED '{"state":null,"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
-check "state is a number"                2 2 GH_FAILED '{"state":1,"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
-check "head is null on a merged PR"      2 2 GH_FAILED '{"state":"MERGED","headRefOid":null,"statusCheckRollup":[]}'
-check "head is a number on a merged PR"  2 2 GH_FAILED '{"state":"MERGED","headRefOid":5,"statusCheckRollup":[]}'
+check "state missing"                    2 2 GH_FAILED "$(pr "[]" | jq -c 'del(.data.repository.pullRequest.state)')"
+check "state is null"                    2 2 GH_FAILED "$(pr "[]" | jq -c '.data.repository.pullRequest.state = null')"
+check "state is a number"                2 2 GH_FAILED "$(pr "[]" | jq -c '.data.repository.pullRequest.state = 1')"
+check "head is null on a merged PR"      2 2 GH_FAILED "$(pr "[]" MERGED | jq -c '.data.repository.pullRequest.headRefOid = null')"
+check "head is a number on a merged PR"  2 2 GH_FAILED "$(pr "[]" MERGED | jq -c '.data.repository.pullRequest.headRefOid = 5')"
 
 unset CI_CHECK
 # What gate.sh prints: the head, the merge state, and the checks that are not green (skipped and neutral are fine).
 gateout() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$1" > "$FAKE/1"; bash "$S/gate.sh" 1 2>/dev/null; }
+sconf="$(cd "$S" && pwd -P)/gate.conf"
 o=$(gateout "$(pr "[$good,$skip,$(run g COMPLETED '"NEUTRAL"'),$bad,$busy]")"); count=$((count + 1))
-if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}]}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
-o=$(gateout '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"},{"context":"old","state":""}]}'); count=$((count + 1))
-if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}]}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+o=$(gateout "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"StatusContext","context":"old","state":""}]' | jq -c 'del(.data.repository.pullRequest.mergeStateStatus)')"); count=$((count + 1))
+if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
 # The fake gh writes a hint on stderr: the gate must print only its verdict, on stdout, and nothing else.
 FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
 o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); count=$((count + 1))
 if [ -z "$o" ]; then echo "ok    gate: nothing on stderr when gh prints a hint"; else failed=$((failed + 1)); echo "FAIL  gate: stderr was: $o"; fi
-check "a check without name or context counts" 0 0 GREEN "$(pr '[{"status":"COMPLETED","conclusion":"SUCCESS"}]')"
-CI_CHECK="?" check "a check without name or context is called ?" 0 0 GREEN "$(pr '[{"status":"COMPLETED","conclusion":"SUCCESS"}]')"
-check "a check run that also has a state is read as a check run" 0 0 GREEN "$(pr '[{"name":"x","status":"COMPLETED","conclusion":"SUCCESS","state":"FAILURE"}]')"
+check "a check without name or context counts" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}]')"
+CI_CHECK="?" check "a check without name or context is called ?" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}]')"
+check "a check run that also has a state is read as a check run" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","name":"x","status":"COMPLETED","conclusion":"SUCCESS","state":"FAILURE"}]')"
 o=$(gateout "$(pr "[$none]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: no conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: no conclusion: $o"; fi
 o=$(gateout "$(pr "[$(run c COMPLETED '""')]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: an empty conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: empty conclusion: $o"; fi
 check "completed check with an empty conclusion" 1 1 RED "$(pr "[$(run h COMPLETED '""')]")"
-# A job that was re-run can be listed twice: only the newest run per name and workflow counts.
-runat() { printf '{"name":"%s","workflowName":"%s","status":"%s","conclusion":"%s","startedAt":"%s"}' "$1" "$2" "$3" "$4" "$5"; }
-t1=2026-01-01T10:00:00Z; t2=2026-01-01T11:00:00Z
-check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w COMPLETED SUCCESS $t2)]")"
-check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2),$(runat a w COMPLETED FAILURE $t1)]")"
-check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1),$(runat a w COMPLETED FAILURE $t2)]")"
-check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w QUEUED '' 0001-01-01T00:00:00Z)]")"
-check "same job name in two workflows both count"   1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a v COMPLETED SUCCESS $t2)]")"
-check "an entry without a start time is not dropped" 1 1 RED "$(pr "[$bad,$(runat b w COMPLETED SUCCESS $t2)]")"
-o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1),$(runat a w COMPLETED SUCCESS $t2)]")"); count=$((count + 1))
+# A job that was re-run is listed twice (same run, a new job): the newest entry of the same thing counts, but only when the older one was over
+# before the newer one started. The same thing is the same type, name, app, workflow id and event, all read from the GraphQL answer. A job that
+# ran for two events (on: [push, pull_request]) is two runs of two events: both count. The same event twice (close and reopen, a label event,
+# a re-run) is one: the newest counts. Two jobs of one run with the same name that overlap in time both count.
+wfid() { printf '%s' "$1" | cksum | cut -d' ' -f1; }
+runat() { # <name> <workflow> <status> <conclusion> <startedAt> [<run id> [<job id, unused> [<completedAt>]]]. Run 101 is a push run, the others pull_request runs.
+  local c=${4:--} s=${5:--} e=-; [ "$3" != COMPLETED ] || e=${8:-$5}; [ -n "$e" ] || e=-
+  if [ -n "${6:-}" ]; then ent "$1" "$3" "$c" "$s" "$e" github-actions "$(wfid "$2")" "$([ "$6" = 101 ] && echo push || echo pull_request)" "$6"
+  else ent "$1" "$3" "$c" "$s" "$e" "$(printf '%s' "$2" | tr A-Z a-z)" 0 -; fi
+}
+t1=2026-01-01T10:00:00Z; t2=2026-01-01T11:00:00Z; t3=2026-01-01T10:00:02Z; t4=2026-01-01T10:00:05Z; t5=2026-01-01T10:30:00Z
+check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"
+check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2 100 2),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
+check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1),$(runat a w COMPLETED FAILURE $t2 100 2)]")"
+check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w QUEUED '' 0001-01-01T00:00:00Z 100 2)]")"
+check "re-run job: the new run is in progress"      3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w IN_PROGRESS '' $t2 100 2)]")"
+check "an older run still in progress does not count as over: both count, the failure is RED" 1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t2 100 1),$(runat a w IN_PROGRESS '' $t1 100 2)]")"
+check "same job name in two workflows both count"   1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100),$(runat a v COMPLETED SUCCESS $t2 100)]")"
+# Two workflow files can have the same name: they are told apart by their id, not their name.
+check "two workflows with one name (two ids): the failure is not hidden by the later pass" 1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 12 pull_request)]")"
+check "one workflow id: the later pass replaces the failure" 0 0 GREEN "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+check "an entry without a start time is not dropped" 1 1 RED "$(pr "[$(ent a COMPLETED FAILURE - - github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[]'* ]]; then echo "ok    gate: a re-run job is not listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: re-run output: $o"; fi
+# Two runs of one event: the newest counts, whatever the order in the list (a closed and reopened PR, a label event, a cancelled run).
+check "one event, two runs: failed then passed"     0 0 GREEN "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI COMPLETED SUCCESS $t2 102 1)]")"
+check "one event, two runs: the same, listed the other way round" 0 0 GREEN "$(pr "[$(runat test CI COMPLETED SUCCESS $t2 102 1),$(runat test CI COMPLETED FAILURE $t1 100 1)]")"
+check "one event, two runs: passed then failed"     1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1),$(runat test CI COMPLETED FAILURE $t2 102 1)]")"
+check "one event, two runs: cancelled then passed"  0 0 GREEN "$(pr "[$(runat test CI COMPLETED CANCELLED $t1 100 1),$(runat test CI COMPLETED SUCCESS $t2 102 1)]")"
+check "one event, three runs: failed, failed, passed" 0 0 GREEN "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI COMPLETED FAILURE $t5 103 1),$(runat test CI COMPLETED SUCCESS $t2 102 1)]")"
+check "one event, the newer run is still running"   3 3 TIMEOUT "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI IN_PROGRESS '' $t2 102 1)]")"
+CI_CHECK=test check "one event, two runs, with CI_CHECK: the newest counts" 0 0 GREEN "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI COMPLETED SUCCESS $t2 102 1)]")"
+# H1: the same job and workflow for two events on one head are two runs. The failed one counts whichever started later.
+check "two events: the pull_request run failed first, the push run passed 2 s later" 1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+check "two events: the same, listed the other way round"                            1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t4 101 1),$(runat test CI COMPLETED FAILURE $t3 100 1)]")"
+check "two events: the push run failed last, the pull_request run passed first"     1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t3 100 1),$(runat test CI COMPLETED FAILURE $t4 101 1)]")"
+check "two events: the failed run started last and is listed first"                 1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t4 101 1),$(runat test CI COMPLETED SUCCESS $t3 100 1)]")"
+check "two events: both passed"                                                     0 0 GREEN "$(pr "[$(runat test CI COMPLETED SUCCESS $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+check "two events: one failed, the other still running is RED"                      1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI IN_PROGRESS '' $t4 101 1)]")"
+check "two events: one passed, the other still running is not finished"             3 3 TIMEOUT "$(pr "[$(runat test CI COMPLETED SUCCESS $t3 100 1),$(runat test CI IN_PROGRESS '' $t4 101 1)]")"
+check "two events, one run re-run: only the newest job of each run counts"          0 0 GREEN "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI COMPLETED SUCCESS $t2 100 2),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+check "two events, the re-run of one run failed again"                              1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1),$(runat test CI COMPLETED FAILURE $t2 100 2),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+CI_CHECK=test check "two events with CI_CHECK: the failed run still counts"         1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+o=$(gateout "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"); count=$((count + 1))
+if [[ "$o" == *'"not_green":[{"name":"test","state":"FAILURE"}]'* ]]; then echo "ok    gate: the failed run of the other event is listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: two events output: $o"; fi
+# Finding 1: a test reporter (an app that posts through the API) has no run id in the url of its check. The two reports are told apart by the event
+# of their workflow run, which the GraphQL answer gives. A failed pull_request report followed by a passed push report is red.
+check "a reporter: failed pull_request report, then a passed push report" 1 1 RED "$(pr "[$(ent test COMPLETED FAILURE $t3 $t3 reporter 7 pull_request 100),$(ent test COMPLETED SUCCESS $t4 $t4 reporter 7 push 101)]")"
+check "a reporter: the same, listed the other way round"                  1 1 RED "$(pr "[$(ent test COMPLETED SUCCESS $t4 $t4 reporter 7 push 101),$(ent test COMPLETED FAILURE $t3 $t3 reporter 7 pull_request 100)]")"
+check "a reporter: one event, failed then passed is the newest"           0 0 GREEN "$(pr "[$(ent test COMPLETED FAILURE $t1 $t1 reporter 7 push 100),$(ent test COMPLETED SUCCESS $t2 $t2 reporter 7 push 101)]")"
+# Finding 4: a check from a run that no other entry mentions (a workflow_run reporter) is read like any other: one question, one answer.
+check "a workflow_run check next to others is read, no second look-up" 0 0 GREEN "$(pr "[$good,$(ent report COMPLETED SUCCESS $t1 $t1 github-actions 31 workflow_run 99999)]")"
+check "a failed workflow_run check is red"                                 1 1 RED "$(pr "[$good,$(ent report COMPLETED FAILURE $t1 $t1 github-actions 31 workflow_run 99999)]")"
+# Two jobs of one run with the same name run side by side: both count. A job that started after the other was over replaces it.
+check "same run, same name, overlapping: the failure is not hidden by the later start" 1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t2),$(runat a w COMPLETED SUCCESS $t5 100 2 $t2)]")"
+check "same run, same name, overlapping: listed the other way round"                 1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t5 100 2 $t2),$(runat a w COMPLETED FAILURE $t1 100 1 $t2)]")"
+check "same run, same name, the second started after the first was over"            0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t5),$(runat a w COMPLETED SUCCESS $t2 100 2 $t2)]")"
+# The boundaries of "over before": the same second is not before, a zero length entry is not its own replacement, and the year 0001 is no time.
+check "a failure that ended in the second the next one started is not dropped"      1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t3),$(runat a w COMPLETED SUCCESS $t3 100 2 $t4)]")"
+check "completedAt equal to startedAt: the entry does not replace itself"           0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1 $t1)]")"
+check "completedAt equal to startedAt, then a later start: the older one goes"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t1),$(runat a w COMPLETED SUCCESS $t3 100 2 $t3)]")"
+check "completedAt in the year 0001: the older entry is not dropped"                1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 0001-01-01T00:00:00Z github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+check "startedAt in the year 0001 on a finished entry: it replaces nothing"         1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS 0001-01-01T00:00:00Z 0001-01-01T00:00:00Z github-actions 11 pull_request)]")"
+check "a time that is not a time: the older entry is not dropped"                   1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 yesterday github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+check "a finished entry without a completion time is not dropped"                   1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 - github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+# Finding 7: a skipped entry never replaces a failed or cancelled one. A label event can skip a workflow whose earlier run failed.
+check "a later skipped run does not replace the earlier failure (start time 0001)"  1 1 RED "$(pr "[$good,$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SKIPPED 0001-01-01T00:00:00Z 102 1 0001-01-01T00:00:00Z)]")"
+check "a later skipped run does not replace the earlier failure (real start time)"  1 1 RED "$(pr "[$good,$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SKIPPED $t2 102 1)]")"
+check "a later skipped run does not replace an earlier cancelled one"               1 1 RED "$(pr "[$good,$(runat a w COMPLETED CANCELLED $t1 100 1),$(runat a w COMPLETED SKIPPED $t2 102 1)]")"
+check "the same, listed the other way round"                                        1 1 RED "$(pr "[$good,$(runat a w COMPLETED SKIPPED $t2 102 1),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
+check "a later passed run still replaces an earlier failure"                        0 0 GREEN "$(pr "[$good,$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 102 1)]")"
+check "a skipped entry alone and a passed one: green"                               0 0 GREEN "$(pr "[$good,$(runat a w COMPLETED SKIPPED $t2 102 1)]")"
+# An app check without a workflow run: the newest of a name from one app counts. Another app, or a workflow run, is another thing.
+check "an app check without a run: failed then passed"        0 0 GREEN "$(pr "[$(runat test App COMPLETED FAILURE $t1),$(runat test App COMPLETED SUCCESS $t2)]")"
+check "an app check without a run: passed then failed"        1 1 RED "$(pr "[$(runat test App COMPLETED SUCCESS $t1),$(runat test App COMPLETED FAILURE $t2)]")"
+check "an app check next to a workflow check of the same name: both count" 1 1 RED "$(pr "[$(runat test App COMPLETED FAILURE $t1),$(runat test CI COMPLETED SUCCESS $t2 100 1)]")"
+check "two apps, one name: the failure of one is not hidden by the other"  1 1 RED "$(pr "[$(runat test AppA COMPLETED FAILURE $t1),$(runat test AppB COMPLETED SUCCESS $t2)]")"
+# Finding 2: a commit status and an app check of the same name are two things, whichever is newer.
+check "a failed status and a later passed app check of one name: red"       1 1 RED "$(pr "[$(stat x FAILURE $t1),$(runat x App COMPLETED SUCCESS $t2)]")"
+check "a passed status and a later failed app check of one name: red"       1 1 RED "$(pr "[$(stat x SUCCESS $t1),$(runat x App COMPLETED FAILURE $t2)]")"
+check "a failed app check and a later passed status of one name: red"       1 1 RED "$(pr "[$(runat x App COMPLETED FAILURE $t1),$(stat x SUCCESS $t2)]")"
+# A check run whose app is null (an app that was deleted) and a status of the same name: the type keeps them apart.
+check "a failed status and a later passed check run without an app, one name: red" 1 1 RED "$(pr "[$(stat x FAILURE $t1),$(ent x COMPLETED SUCCESS $t2 $t2 - 0 -)]")"
+check "a failed check run without an app and a later passed status, one name: red" 1 1 RED "$(pr "[$(ent x COMPLETED FAILURE $t1 $t1 - 0 -),$(stat x SUCCESS $t2)]")"
+check "a failed check run of a workflow and a later passed status: red"     1 1 RED "$(pr "[$(runat x CI COMPLETED FAILURE $t1 100 1),$(stat x SUCCESS $t2)]")"
+check "a commit status: failed then passed"                   0 0 GREEN "$(pr "[$(stat x FAILURE $t1),$(stat x SUCCESS $t2)]")"
+check "a commit status: passed then failed"                   1 1 RED "$(pr "[$(stat x SUCCESS $t1),$(stat x FAILURE $t2)]")"
+check "a commit status: failed and passed in one second: both stay" 1 1 RED "$(pr "[$(stat x FAILURE $t1),$(stat x SUCCESS $t1)]")"
+check "a commit status without a time is not dropped"         1 1 RED "$(pr "[$(stat x FAILURE),$(stat x SUCCESS $t2)]")"
+check "a commit status that is an error is red"               1 1 RED "$(pr "[$(stat x ERROR $t1)]")"
+check "an entry of a type nobody knows is UNKNOWN, so red"    1 1 RED "$(pr '[{"__typename":"Mystery","name":"x"}]')"
+# The GraphQL answer has to be there and has to make sense: the gate stops (exit 2) and never reads a check as green without it.
+check "GraphQL: data and errors, gh exits 1"                  2 2 GH_FAILED "FAILWITH:$(pr "[$good]" | jq -c '. + {errors: [{message: "partial"}]}')"
+check "GraphQL: data and errors, gh exits 0"                  2 2 GH_FAILED "$(pr "[$good]" | jq -c '. + {errors: [{message: "partial"}]}')"
+check "GraphQL: errors that are an empty list are still errors" 2 2 GH_FAILED "$(pr "[$good]" | jq -c '. + {errors: []}')"
+check "GraphQL: finds no pull request"                        2 2 GH_FAILED '{"data":{"repository":{"pullRequest":null}}}'
+check "GraphQL: a commit list that is empty"                  2 2 GH_FAILED "$(pr "[$good]" | jq -c '.data.repository.pullRequest.commits.nodes = []')"
+check "GraphQL: a commit without an oid"                      2 2 GH_FAILED "$(pr "[$good]" | jq -c 'del(.data.repository.pullRequest.commits.nodes[0].commit.oid)')"
+check "GraphQL: the commit is not the head of the PR"         2 2 GH_FAILED "$(pr "[$good]" | jq -c '.data.repository.pullRequest.commits.nodes[0].commit.oid = "bbbbbbbbbbbb"')"
+check "GraphQL: a page without hasNextPage is not the last page" 2 2 GH_FAILED "$(pr "[$good]" | jq -c 'del(.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage)')"
+check "GraphQL: nodes that are not a list"                    2 2 GH_FAILED "$(pr "[$good]" | jq -c '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = {}')"
+check "GraphQL: a commit without a rollup is a PR with no checks yet" 3 3 TIMEOUT "$(pr null)"
+# Paging: a page after the first is asked for with the cursor of the page before (the fake gh refuses any other question), the checks of every
+# page count, and every page has to be for one head.
+check "paging: the failure is on the third page"              1 1 RED "$(pr "[$good]" OPEN aaaaaaaaaaaa true C1)" "$(pr "[$(run g COMPLETED '"SUCCESS"')]" OPEN aaaaaaaaaaaa true C2)" "$(pr "[$bad]" OPEN aaaaaaaaaaaa false C3)"
+check "paging: all pages green"                               0 0 GREEN "$(pr "[$good]" OPEN aaaaaaaaaaaa true C1)" "$(pr "[$(run g COMPLETED '"SUCCESS"')]" OPEN aaaaaaaaaaaa false C2)"
+check "paging: a pending check on the second page"            3 3 TIMEOUT "$(pr "[$good]" OPEN aaaaaaaaaaaa true C1)" "$(pr "[$busy]" OPEN aaaaaaaaaaaa false C2)"
+gmsg() { # <description> <want exit> <text on stderr> <gh answer>...   (gate.sh only)
+  local d=$1 w=$2 t=$3 i=0 a o rc; shift 3
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$w" ] && [[ "$o" == *"$t"* ]]; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: rc=$rc $o (want $w, '$t')"; fi
+}
+gmsg "paging: a page for another head stops the gate"         2 "moved while its checks were read" "$(pr "[$good]" OPEN aaaaaaaaaaaa true C1)" "$(pr "[$good]" OPEN bbbbbbbbbbbb false C2)"
+gmsg "paging: more pages promised without a cursor says so"   2 "gave no cursor" "$(pr "[$good]" OPEN aaaaaaaaaaaa true "")"
+gmsg "GraphQL: a failed call says which step it was"         2 "(GraphQL on github.com)" fail
+# The page limit: 50 pages are read, a 51st is refused, and gh is asked 50 times, no more.
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]" OPEN aaaaaaaaaaaa true C)" > "$FAKE/1"
+o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"more than 5000 checks"* ]] && [ "$(wc -l < "$FAKE/args" | tr -d ' ')" = 50 ]; then echo "ok    gate: a PR with more than 50 pages of checks stops the gate after 50 calls"; else failed=$((failed + 1)); echo "FAIL  gate: page limit: rc=$rc calls=$(wc -l < "$FAKE/args") $o"; fi
+rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]" OPEN aaaaaaaaaaaa true C)" > "$FAKE/1"; printf '%s' "$(pr "[$good]")" > "$FAKE/50"
+o=$(bash "$S/gate.sh" 1 2>/dev/null); rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [[ "$o" == *'"verdict":"GREEN"'* ]] && [ "$(wc -l < "$FAKE/args" | tr -d ' ')" = 50 ]; then echo "ok    gate: exactly 50 pages are read"; else failed=$((failed + 1)); echo "FAIL  gate: 50 pages: rc=$rc calls=$(wc -l < "$FAKE/args") $o"; fi
+# The question: the number, the owner and the repo come from the PR's url, and the host too (finding 3). The fake gh refuses a call that lacks any.
+GH_HOST=ghe.example.com check "host: a PR on an Enterprise host is asked there"  0 0 GREEN "$(pr "[$good]")"
+check "host: github.com is asked as github.com"                        0 0 GREEN "$(pr "[$good]")"
+GH_URL='{"url":"https://ghe.example.com:8443/acme/widgets.v2/pull/1"}' check "host: a port, an owner and a repo with a dot are passed on" 0 0 GREEN "$(pr "[$good]")"
+GH_URL=fail check "the url of the PR cannot be read: exit 2, never GREEN"       2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":null}' check "the url of the PR is null"                         2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='not json' check "the answer with the url is not JSON"                   2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"https://github.com/o/r/pull/7"}' check "the url names another PR than the one asked for" 2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"https://github.com/o/r/issues/1"}' check "the url is not a pull request url"  2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"http://github.com/o/r/pull/1"}' check "the url is not https"    2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"https://github.com/o/r/pull/1/files"}' check "the url has more after the number" 2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"https://github.com/o/r r/pull/1"}' check "the url has a space in the repo"   2 2 GH_FAILED "$(pr "[$good]")"
 # gh and jq are both needed: say which one is missing.
 mkdir -p "$tmp/nogh2" "$tmp/nojq2"; for t in bash cat jq; do ln -sf "$(command -v $t)" "$tmp/nogh2/$t"; done; for t in bash cat gh; do ln -sf "$(command -v $t)" "$tmp/nojq2/$t"; done
 o=$(PATH="$tmp/nogh2" "$BASH" "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
@@ -215,17 +382,16 @@ if [ "$rc" = 2 ] && [[ "$o" == *"jq is not installed"* ]]; then echo "ok    gate
 o=$(bash "$S/gate.sh" 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 2 ] && [[ "$o" == *usage* ]]; then echo "ok    gate: no PR number prints the usage"; else failed=$((failed + 1)); echo "FAIL  gate: no argument: $rc $o"; fi
 
-# The PR number goes to gh, and the JSON fields the verdict needs are asked for. A fake gh that ignores its arguments
-# would pass every case above with the number or a field left out.
+# The PR number goes to gh, and the question is asked on the host, owner and repo of the PR's url. The fake gh refuses a question that lacks the host,
+# the number or a field the gate reads (see its comment at the top), so a gate that left one out ends in exit 2 and these cases fail.
 ghargs() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"; }
-ghargs; bash "$S/gate.sh" 42 >/dev/null 2>&1; a=$(head -1 "$FAKE/args"); count=$((count + 1))
-if [[ "$a" == "pr view 42 "* ]]; then echo "ok    gate: asks gh for the PR number it was given"; else failed=$((failed + 1)); echo "FAIL  gate: gh was called with: $a"; fi
-for f in state headRefOid headRefName isCrossRepository labels mergeStateStatus statusCheckRollup; do
-  count=$((count + 1)); fl=$(sed -n 's/.*--json \([^ ]*\).*/\1/p' <<<"$a")
-  if [[ ",$fl," == *",$f,"* ]]; then echo "ok    gate: asks gh for the field $f"; else failed=$((failed + 1)); echo "FAIL  gate: field $f missing from: $a"; fi
-done
-ghargs; bash "$S/ci-green.sh" 42 >/dev/null 2>&1; a=$(head -1 "$FAKE/args"); count=$((count + 1))
-if [ "$a" = "pr view 42 --json state,headRefOid,headRefName,isCrossRepository,labels,mergeStateStatus,statusCheckRollup" ]; then echo "ok    ci-green: asks gh for the PR number it was given, and for the fields the gate needs"; else failed=$((failed + 1)); echo "FAIL  ci-green: gh was called with: $a"; fi
+ghargs; bash "$S/gate.sh" 42 >/dev/null 2>&1; rc=$?; a=$(head -1 "$FAKE/urlargs"); b=$(head -1 "$FAKE/args"); count=$((count + 1))
+if [ "$rc" = 0 ] && [ "$a" = "pr view 42 --json url" ] && [[ "$b" == "api graphql --hostname github.com -f owner=o -f repo=r -F number=42 -f query="* ]]; then echo "ok    gate: asks gh for the PR number it was given, and puts the host, owner, repo and number into the one GraphQL call"; else failed=$((failed + 1)); echo "FAIL  gate: gh was called with: $a / $b (exit $rc)"; fi
+ghargs; bash "$S/ci-green.sh" 42 >/dev/null 2>&1; rc=$?; a=$(head -1 "$FAKE/urlargs"); count=$((count + 1))
+if [ "$rc" = 0 ] && [ "$a" = "pr view 42 --json url" ]; then echo "ok    ci-green: asks gh for the PR number it was given"; else failed=$((failed + 1)); echo "FAIL  ci-green: gh was called with: $a (exit $rc)"; fi
+# The same question goes to every host, and to no other: on an Enterprise host every api call, the approval ones too, carries its hostname.
+ghargs; printf 'ghe.example.com' > "$FAKE/host"; bash "$S/gate.sh" 1 >/dev/null 2>&1; rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [ "$(grep -c -- '--hostname ghe.example.com' "$FAKE/args")" = "$(wc -l < "$FAKE/args" | tr -d ' ')" ] && ! grep -q 'github.com' "$FAKE/args"; then echo "ok    gate: every api call names the host of the PR"; else failed=$((failed + 1)); echo "FAIL  gate: host: exit $rc, calls: $(cat "$FAKE/args" | cut -c1-80)"; fi
 
 # An expected head (second argument): a PR that shows another head is waited for until it shows the expected one.
 cgx() { # <description> <exit> <verdict> <gh calls> <expected sha, "-" = none> <gh answer>...
@@ -245,15 +411,18 @@ cgx "ci-green: red on the previous head is not reported" 0 GREEN 2 aaaaaaa "$(pr
 cgx "ci-green: the expected head never shows up"       3 TIMEOUT 8 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 cgx "ci-green: a head that moves on after the expected one is final" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$busy]")" "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 cgx "ci-green: a closed PR is not waited for"          1 CLOSED 1 aaaaaaa "$(pr "[$good]" CLOSED bbbbbbbbbbbb)"
-cgx "ci-green: gh keeps failing at the start"          2 GH_FAILED 1 aaaaaaa fail
+cgx "ci-green: gh keeps failing at the start: five tries, then GH_FAILED" 2 GH_FAILED 5 aaaaaaa fail
+cgx "ci-green: the first call fails, the second is green (no head lag, no hiccup is final)" 0 GREEN 2 aaaaaaa fail "$(pr "[$good]")"
+cgx "ci-green: four failures in a row, then green"      0 GREEN 5 aaaaaaa fail fail fail fail "$(pr "[$good]")"
+cgx "ci-green: the first call fails, then the PR shows the previous head, then the expected one" 0 GREEN 3 aaaaaaa fail "$(pr "[$good]" OPEN bbbbbbbbbbbb)" "$(pr "[$good]")"
 cgx "ci-green: gh hiccup while waiting for the head"   0 GREEN 4 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)" fail fail "$(pr "[$good]")"
 cgx "ci-green: expected head of 6 characters is too short" 2 "" 0 aaaaaa "$(pr "[$good]")"
 cgx "ci-green: an empty expected head is refused"      2 "" 0 "" "$(pr "[$good]")"
 
-# A wrong PR number has to stop at the first call, not after five tries.
+# A wrong PR number fails like any other call: five tries in a row, the first one included, then GH_FAILED.
 unset CI_CHECK; FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf fail > "$FAKE/1"
-bash "$S/ci-green.sh" 1 >/dev/null 2>&1; count=$((count + 1))
-if [ "$(cat "$FAKE/n")" = 1 ]; then echo "ok    wrong PR number stops at once"; else failed=$((failed + 1)); echo "FAIL  wrong PR number: gh was called $(cat "$FAKE/n") times"; fi
+o=$(bash "$S/ci-green.sh" 1 2>/dev/null); count=$((count + 1))
+if [ "$(cat "$FAKE/n")" = 5 ] && [ "$o" = "RESULT 1 GH_FAILED" ]; then echo "ok    a call that fails from the start gets five tries"; else failed=$((failed + 1)); echo "FAIL  first call fails: gh was called $(cat "$FAKE/n") times, printed: $o"; fi
 
 # An expected head has to be 7 to 40 hex characters. Anything else is a typo: refuse at once, no gh call.
 cgx "ci-green: an expected head with a non-hex character is refused" 2 "" 0 aaaaaag "$(pr "[$good]")"
@@ -266,6 +435,30 @@ CI_GREEN_GRACE=0 cgx "ci-green: grace 0 still lets the expected head show up fir
 CI_GREEN_GRACE=0 cgx "ci-green: grace does not apply once the expected head was seen" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$busy]")" "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 CI_GREEN_GRACE=abc cgx "ci-green: a grace that is no number falls back to the default" 3 TIMEOUT 8 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 CI_GREEN_GRACE=1 CI_GREEN_INTERVAL=1 cgx "ci-green: the grace period is counted in seconds" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
+# L5: the expected head in capitals, whatever case the PR answer has. Head and SHA are compared in lower case.
+SHA=AAAAAAA check "gate: expected head in capitals, the PR shows lower case"   0 0 GREEN "$(pr "[$good]")"
+SHA=aaaaaaa check "gate: expected head in lower case, the PR shows capitals"   0 0 GREEN "$(pr "[$good]" OPEN AAAAAAAAAAAA)"
+SHA=BBBBBBB check "gate: another head in capitals is still HEAD_MOVED"         1 0 GREEN "$(pr "[$good]")"
+cgx "ci-green: an expected head in capitals, the PR shows lower case" 0 GREEN 1 AAAAAAA "$(pr "[$good]")"
+# L4: CI_GREEN_INTERVAL and CI_GREEN_MAX_TRIES that are no numbers fall back to the defaults. A sleep shim records what it is asked for.
+slp="$tmp/sleepshim"; rm -rf "$slp"; mkdir "$slp"; printf '#!/bin/sh\necho "$*" >> "%s/sleeps"\nexit 0\n' "$slp" > "$slp/sleep"; chmod +x "$slp/sleep"
+cgs() { # <description> <want exit> <want verdict> <want first sleep, - = none> <gh answer> <env assignments...>
+  local d=$1 we=$2 wv=$3 ws=$4 ans=$5 o c s; shift 5
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$ans" > "$FAKE/1"; rm -f "$slp/sleeps"
+  o=$(env PATH="$slp:$PATH" "$@" bash "$S/ci-green.sh" 1 2>/dev/null); c=$?; s=$(head -1 "$slp/sleeps" 2>/dev/null || true); count=$((count + 1))
+  if [ "$c" = "$we" ] && [ "$(echo "$o" | cut -d' ' -f3)" = "$wv" ] && [ "${s:--}" = "$ws" ]; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $c (want $we), printed: $o (want $wv), first sleep '${s:--}' (want '$ws')"; fi
+}
+cgs "ci-green: a CI_GREEN_INTERVAL that is no number sleeps the default 30 seconds"  3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL=abc CI_GREEN_MAX_TRIES=2
+cgs "ci-green: an empty CI_GREEN_INTERVAL sleeps the default"                         3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL= CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a negative CI_GREEN_INTERVAL sleeps the default"                       3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL=-5 CI_GREEN_MAX_TRIES=2
+cgs "ci-green: an interval with two dots sleeps the default"                          3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL=1.2.3 CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a lone dot sleeps the default"                                         3 TIMEOUT 30 "$(pr "[$busy]")" CI_GREEN_INTERVAL=. CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a whole number of seconds is used as it is"                            3 TIMEOUT 7 "$(pr "[$busy]")" CI_GREEN_INTERVAL=7 CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a fraction of a second is used as it is"                               3 TIMEOUT 0.5 "$(pr "[$busy]")" CI_GREEN_INTERVAL=0.5 CI_GREEN_MAX_TRIES=2
+cgs "ci-green: a CI_GREEN_MAX_TRIES that is no number falls back, a green PR is green" 0 GREEN - "$(pr "[$good]")" CI_GREEN_MAX_TRIES=abc
+cgs "ci-green: an empty CI_GREEN_MAX_TRIES falls back too"                             0 GREEN - "$(pr "[$good]")" CI_GREEN_MAX_TRIES=
+cgs "ci-green: a negative CI_GREEN_MAX_TRIES falls back too"                           0 GREEN - "$(pr "[$good]")" CI_GREEN_MAX_TRIES=-3
+cgs "ci-green: CI_GREEN_MAX_TRIES=1 asks once and ends as a timeout"                   3 TIMEOUT 7 "$(pr "[$busy]")" CI_GREEN_MAX_TRIES=1 CI_GREEN_INTERVAL=7
 # A CI_CHECK that no check on the head has: its own verdict, with the names that exist. No checks at all is still NO_CHECKS.
 export CI_CHECK=ci_ok
 o=$(gateout "$(pr "[$good,$bad]")"); count=$((count + 1))
@@ -281,7 +474,7 @@ cgx "ci-green: a CI_CHECK that does not exist is waited for by default" 3 TIMEOU
 cgx "ci-green: a check that registers late is found"   0 GREEN 2 - "$(pr "[$good]")" "$(pr "[$good,$(run ci_ok COMPLETED '"SUCCESS"')]")"
 CI_GREEN_GRACE=0 cgx "ci-green: no checks at all keeps waiting even with grace 0" 3 TIMEOUT 8 - "$(pr "[]")"
 # A check that is missing while another one is still pending is not given up on: the summary check registers after the jobs it needs.
-pend=$(run p IN_PROGRESS null); pstat='{"context":"x","state":"EXPECTED"}'
+pend=$(run p IN_PROGRESS null); pstat='{"__typename":"StatusContext","context":"x","state":"EXPECTED"}'
 CI_GREEN_GRACE=0 cgx "ci-green: a missing CI_CHECK keeps waiting while another check is pending" 2 CHECK_NOT_FOUND 3 - "$(pr "[$good,$pend]")" "$(pr "[$good,$pend]")" "$(pr "[$good]")"
 CI_GREEN_GRACE=0 cgx "ci-green: an old style status that is pending counts as pending" 2 CHECK_NOT_FOUND 2 - "$(pr "[$good,$pstat]")" "$(pr "[$good]")"
 CI_GREEN_GRACE=0 cgx "ci-green: the check shows up after the pending jobs: green" 0 GREEN 3 - "$(pr "[$good,$pend]")" "$(pr "[$good,$pend]")" "$(pr "[$good,$(run ci_ok COMPLETED '"SUCCESS"')]")"
@@ -325,13 +518,14 @@ CI_CHECK= gcis "ci-green: a set but empty CI_CHECK is named, not reported as a g
 gcis "gate.conf: CI_APPROVAL_LABEL from the file: green without the label is NOT_APPROVED" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"verdict":"NOT_APPROVED"'
 CI_APPROVAL_LABEL= gcis "gate.conf: a set but empty CI_APPROVAL_LABEL still fails with exit 2, file or not" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 2 "set but empty"
 CI_APPROVAL_LABEL= gcis "gate.conf: a set but empty CI_APPROVAL_LABEL fails with no file" - gate.sh "$(pr "[$good]")" 2 "set but empty"
-gcis "gate.conf: the label from the file is on the PR: the gate goes on to the push check" 'CI_APPROVAL_LABEL=approved\n' gate.sh '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","headRefName":"x","isCrossRepository":false,"labels":[{"name":"approved"}],"statusCheckRollup":[{"name":"a","status":"COMPLETED","conclusion":"SUCCESS"}]}' 1 '"approval":{"label":"approved"'
+gcis "gate.conf: the label from the file is on the PR: the gate goes on to the push check" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(prfull OPEN aaaaaaaaaaaa x false '{"name":"approved"}' 1 "$(printf '{"contexts":{"pageInfo":{"hasNextPage":false,"endCursor":"E"},"nodes":[%s]}}' "$(run a COMPLETED '"SUCCESS"')")")" 1 '"approval":{"label":"approved"'
 gcis "gate.conf: an unknown key is an error"             'CI_CHEK=a\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: the message names the file and the line" '# ok\nFOO=1\n' gate.sh "$both" 2 "gate.conf line 2"
 gcis "gate.conf: spaces around = are an error"           'CI_CHECK = a\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: an empty value is an error"             'CI_CHECK=\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: an empty label value is an error"       'CI_APPROVAL_LABEL=\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: a key given twice is an error"          'CI_CHECK=a\nCI_CHECK=b\n' gate.sh "$both" 2 "given twice"
+gcis "gate.conf: CI_APPROVAL_LABEL given twice is an error" 'CI_APPROVAL_LABEL=a\nCI_APPROVAL_LABEL=b\n' gate.sh "$both" 2 "CI_APPROVAL_LABEL is given twice"
 gcis "gate.conf: export in front of the key is an error" 'export CI_CHECK=a\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: a line of text is an error"             'hello\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: a bad line after a good one is still an error" 'CI_CHECK=a\nnope\n' gate.sh "$both" 2 "line 2"
@@ -342,7 +536,7 @@ rm -f "$gcd/gate.conf"; mkdir "$gcd/gate.conf"
 FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$both" > "$FAKE/1"; o=$(bash "$gcd/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 2 ] && [[ "$o" == *"not a readable file"* ]]; then echo "ok    gate.conf: a folder in its place is an error"; else failed=$((failed + 1)); echo "FAIL  gate.conf: folder: $rc $o"; fi
 rmdir "$gcd/gate.conf"
-count=$((count + 1)); if [ "$(grep -c '^# CI_CHECK=' "$S/gate.conf")" = 1 ] && [ "$(grep -c '^# CI_APPROVAL_LABEL=' "$S/gate.conf")" = 1 ] && [ -z "$(grep -v '^#' "$S/gate.conf")" ]; then echo "ok    gate.conf: the shipped file has both lines commented out"; else failed=$((failed + 1)); echo "FAIL  gate.conf: the shipped file"; fi
+count=$((count + 1)); if [ "$(grep -c '^# CI_CHECK=' "$S/gate.conf")" = 1 ] && [ "$(grep -c '^# CI_APPROVAL_LABEL=' "$S/gate.conf")" = 1 ] && [ "$(grep -c '^# CI_APPROVAL_ACTORS=' "$S/gate.conf")" = 1 ] && [ -z "$(grep -v '^#' "$S/gate.conf")" ]; then echo "ok    gate.conf: the shipped file has its three lines commented out"; else failed=$((failed + 1)); echo "FAIL  gate.conf: the shipped file"; fi
 gcis "gate.conf: the shipped file changes nothing" "$(cat "$S/gate.conf")" gate.sh "$both" 1 '"verdict":"RED"'
 gcis "ci-green: CI_CHECK from the file"                  'CI_CHECK=a\n' ci-green.sh "$both" 0 'GREEN'
 gcis "ci-green: ignores CI_APPROVAL_LABEL from the file, it only waits for CI" 'CI_APPROVAL_LABEL=approved\n' ci-green.sh "$(pr "[$good]")" 0 'GREEN' NOT_APPROVED
@@ -391,6 +585,146 @@ rm -rf "$gcd/gate.conf"; printf 'CI_CHECK=a\n' > "$tmp/gate.conf"
 FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$both" > "$FAKE/1"; o=$(cd "$tmp" && bash "$gcd/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 1 ] && [[ "$o" == *RED* ]]; then echo "ok    gate.conf: the one in the folder you stand in is not read"; else failed=$((failed + 1)); echo "FAIL  gate.conf: cwd: $rc $o"; fi
 rm -f "$tmp/gate.conf"
+
+# C1: where gate.sh and ci-green.sh look for gate.conf must not depend on the caller. An exported CDPATH made cd print the folder
+# and the file was skipped without a word; a symlink to the script did the same. The suite itself runs under env -i, so these cases
+# set the variables themselves. The folder name has a space on purpose.
+c1="$tmp/c1 dir"; rm -rf "$c1"; mkdir -p "$c1/proj/.claude" "$c1/links" "$c1/other" "$c1/noconf/.claude" "$c1/stdin" "$c1/decoy/.claude" "$c1/decoy/scaf"
+# A CDPATH that leads to another .claude (and another scaf) must not win: the decoy holds a gate.sh and no gate.conf, so a gate that follows it is GREEN.
+cp "$S/gate.sh" "$S/ci-green.sh" "$c1/decoy/.claude/"
+cp "$S/gate.sh" "$S/ci-green.sh" "$c1/proj/.claude/"; cp "$S/gate.sh" "$S/ci-green.sh" "$c1/noconf/.claude/"
+printf 'CI_CHECK=all-checks\nCI_APPROVAL_LABEL=approved\n' > "$c1/proj/.claude/gate.conf"; cp "$c1/proj/.claude/gate.conf" "$c1/stdin/gate.conf"
+ln -s "$c1/proj/.claude/gate.sh" "$c1/links/gate"; ln -s ../proj/.claude/gate.sh "$c1/links/rel"; ln -s rel "$c1/links/chain"
+ln -s "$c1/proj/.claude/ci-green.sh" "$c1/links/cig"
+c1phys="$(cd "$c1/proj/.claude" && pwd -P)"; c1nophys="$(cd "$c1/noconf/.claude" && pwd -P)"
+c1pr="$(pr "[$(run lint COMPLETED '"SUCCESS"')]")"
+c1x() { # <description> <folder to stand in> <want exit> <text the output must hold> <text it must not hold, "" = none> <command, run with eval>
+  local o rc
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$c1pr" > "$FAKE/1"
+  o=$(cd "$2" && lim 30 eval "$6" 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$3" ] && [[ "$o" == *"$4"* ]] && { [ -z "$5" ] || [[ "$o" != *"$5"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $3), output: $o (want '$4', not '$5')"; fi
+}
+c1x "gate.conf C1: the baseline, relative path from the repo"     "$c1/proj" 3 CHECK_NOT_FOUND GREEN 'bash .claude/gate.sh 1'
+for cdp in . ".:$c1" "$c1/proj:." "$c1/proj" ":" / "$c1:$c1/proj" "$c1/decoy" "$c1/decoy:.:$c1"; do
+  c1x "gate.conf C1: CDPATH='${cdp#"$c1"}' does not hide gate.conf (gate.sh)" "$c1/proj" 3 CHECK_NOT_FOUND GREEN "CDPATH='$cdp' bash .claude/gate.sh 1"
+  c1x "gate.conf C1: CDPATH='${cdp#"$c1"}' does not hide gate.conf (ci-green.sh)" "$c1/proj" 2 CHECK_NOT_FOUND GH_FAILED "CDPATH='$cdp' CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1"
+done
+c1x "gate.conf C1: an exported CDPATH, set with export"            "$c1/proj" 3 CHECK_NOT_FOUND GREEN 'export CDPATH=".:$c1"; bash .claude/gate.sh 1'
+c1x "gate.conf C1: through a symlink with an absolute target"      "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/links/gate' 1"
+c1x "gate.conf C1: through a symlink with a relative target"       "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/links/rel' 1"
+c1x "gate.conf C1: through a symlink to a symlink"                 "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/links/chain' 1"
+c1x "gate.conf C1: through a symlink, run by its bare name"        "$c1/links" 3 CHECK_NOT_FOUND GREEN 'bash chain 1'
+c1x "gate.conf C1: through a symlink and a CDPATH together"        "$c1/links" 3 CHECK_NOT_FOUND GREEN "CDPATH='.:$c1' bash rel 1"
+c1x "gate.conf C1: ci-green.sh through a symlink"                  "$c1/other" 2 CHECK_NOT_FOUND GREEN "CI_GREEN_GRACE=0 bash '$c1/links/cig' 1"
+c1x "gate.conf C1: from the folder of the script"                  "$c1/proj/.claude" 3 CHECK_NOT_FOUND GREEN 'bash gate.sh 1'
+c1x "gate.conf C1: relative path with .. from another folder"      "$c1/other" 3 CHECK_NOT_FOUND GREEN 'bash ../proj/.claude/gate.sh 1'
+c1x "gate.conf C1: relative path from the folder above the repo"   "$c1" 3 CHECK_NOT_FOUND GREEN 'bash proj/.claude/gate.sh 1'
+c1x "gate.conf C1: absolute path from another folder"              "$c1/other" 3 CHECK_NOT_FOUND GREEN "bash '$c1/proj/.claude/gate.sh' 1"
+c1x "gate.conf C1: ./ path"                                        "$c1/proj" 3 CHECK_NOT_FOUND GREEN './.claude/gate.sh 1'
+# sh is bash in sh mode on macOS. Where sh is dash the gate never ran through it (it needs bash), so there is nothing to guard.
+if [ -n "$(sh -c 'printf %s "$BASH_VERSION"' 2>/dev/null)" ]; then c1x "gate.conf C1: executed through sh (bash in sh mode on macOS)" "$c1/proj" 3 CHECK_NOT_FOUND GREEN 'sh .claude/gate.sh 1'
+else skipn "gate.conf C1: executed through sh: sh is not bash here"; fi
+c1x "gate.conf C1: the JSON names the gate.conf that was read"     "$c1/other" 3 "\"gate_conf\":\"$c1phys/gate.conf\"" "" "bash '$c1/links/chain' 1"
+c1x "gate.conf C1: a script that runs from standard input is refused, ./gate.conf is not read" "$c1/stdin" 2 "cannot find the folder" "verdict" "bash -s 1 < '$c1/proj/.claude/gate.sh'"
+c1x "gate.conf C1: ci-green without a gate.sh next to it stops with exit 2" "$c1/stdin" 2 "cannot find" RESULT "bash -s 1 < '$c1/proj/.claude/ci-green.sh'"
+c1x "gate.conf C1: no gate.conf: GREEN, and the JSON says no file was read" "$c1/noconf" 0 '"gate_conf":null' "" 'bash .claude/gate.sh 1 2>/dev/null'
+c1x "gate.conf C1: no gate.conf: one line on stderr says so"       "$c1/noconf" 0 "no gate.conf at $c1nophys/gate.conf" "" 'bash .claude/gate.sh 1 2>&1 >/dev/null'
+c1x "gate.conf C1: a gate.conf that is read prints no such note"   "$c1/proj" 3 CHECK_NOT_FOUND "no gate.conf" 'bash .claude/gate.sh 1'
+ln -s "$c1/nowhere" "$c1/noconf/.claude/gate.conf"
+c1x "gate.conf C1: a gate.conf that cannot be read (dangling symlink) is an error, not a skip" "$c1/noconf" 2 "not a readable file" verdict 'bash .claude/gate.sh 1'
+c1x "gate.conf C1: the same through ci-green.sh, with the reason on screen" "$c1/noconf" 2 "not a readable file" "RESULT 1 GREEN" 'CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1'
+rm -f "$c1/noconf/.claude/gate.conf"
+if [ "$(id -u)" != 0 ]; then
+  printf 'CI_CHECK=all-checks\n' > "$c1/noconf/.claude/gate.conf"; chmod 000 "$c1/noconf/.claude/gate.conf"
+  c1x "gate.conf C1: a gate.conf without read permission is an error, not a skip" "$c1/noconf" 2 "not a readable file" verdict 'bash .claude/gate.sh 1'
+  chmod 644 "$c1/noconf/.claude/gate.conf"; rm -f "$c1/noconf/.claude/gate.conf"
+else skipn "gate.conf C1: an unreadable gate.conf: needs a user that is not root"; fi
+
+# A symlink to a shared copy of the scripts, with the repo's own gate.conf beside the link: the shared gate.conf would be read and the
+# repo's would be dropped without a word. The gate stops. A link to the same gate.conf, or no gate.conf beside the link, is fine.
+sh1="$c1/shared"; rp="$c1/repo2/.claude"; mkdir -p "$sh1" "$rp" "$c1/hopa" "$c1/hopb"
+cp "$S/gate.sh" "$S/ci-green.sh" "$sh1/"; printf '# shared, no rules\n' > "$sh1/gate.conf"
+ln -s "$sh1/gate.sh" "$rp/gate.sh"; ln -s "$sh1/ci-green.sh" "$rp/ci-green.sh"
+c1x "gate.conf C1: a link to a shared script, no gate.conf beside the link: the shared one is read" "$c1/repo2" 0 '"verdict":"GREEN"' "" 'bash .claude/gate.sh 1 2>/dev/null'
+printf 'CI_CHECK=all-checks\n' > "$rp/gate.conf"
+c1x "gate.conf C1: a link to a shared script and a gate.conf of its own beside the link: gate.sh stops" "$c1/repo2" 2 "is next to a symlink to this script" verdict 'bash .claude/gate.sh 1'
+c1x "gate.conf C1: the same for ci-green.sh"                       "$c1/repo2" 2 "is next to a symlink to this script" RESULT 'CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1'
+c1x "gate.conf C1: the message names both folders"                 "$c1/repo2" 2 "$(cd "$sh1" && pwd -P)/gate.conf is read" "" 'bash .claude/gate.sh 1'
+rm -f "$rp/gate.conf"; ln -s "$sh1/gate.conf" "$rp/gate.conf"
+c1x "gate.conf C1: the gate.conf beside the link is a link to the same file: fine" "$c1/repo2" 0 '"verdict":"GREEN"' "" 'bash .claude/gate.sh 1 2>/dev/null'
+rm -f "$rp/gate.conf"
+# A chain: a link in one folder to a link in another folder to the script. Every folder on the way is looked at.
+ln -s "$sh1/gate.sh" "$c1/hopb/gate.sh"; ln -s "$c1/hopb/gate.sh" "$c1/hopa/gate.sh"
+printf 'CI_CHECK=all-checks\n' > "$c1/hopb/gate.conf"
+c1x "gate.conf C1: a gate.conf next to the middle link of a chain: stops" "$c1/hopa" 2 "$(cd "$c1/hopb" && pwd -P)/gate.conf is next to a symlink" verdict 'bash gate.sh 1'
+rm -f "$c1/hopb/gate.conf" "$c1/hopa/gate.sh" "$c1/hopb/gate.sh"
+# The hop limit: a chain of 30 links is followed, a 31st is refused with a message and exit 2, not followed for ever.
+hp="$c1/hops"; rm -rf "$hp"; mkdir -p "$hp"; ln -s "$S/gate.sh" "$hp/g1"; ln -s "$S/ci-green.sh" "$hp/c1"; k=2
+while [ "$k" -le 31 ]; do ln -s "g$((k - 1))" "$hp/g$k"; ln -s "c$((k - 1))" "$hp/c$k"; k=$((k + 1)); done
+c1x "symlinks: a chain of 30 links to gate.sh is followed"                  "$c1/other" 0 '"verdict":"GREEN"' "" "bash '$hp/g30' 1 2>/dev/null"
+c1x "symlinks: a chain of 31 links to gate.sh is refused, exit 2"           "$c1/other" 2 "too many symlinks" verdict "bash '$hp/g31' 1"
+c1x "symlinks: a chain of 30 links to ci-green.sh is followed"              "$c1/other" 0 'RESULT 1 GREEN' "" "bash '$hp/c30' 1 2>/dev/null"
+c1x "symlinks: a chain of 31 links to ci-green.sh is refused, exit 2"       "$c1/other" 2 "too many symlinks" RESULT "bash '$hp/c31' 1"
+# A gate.conf beside the link that dangles is still "a gate.conf beside the link": the shared one would be read and this one dropped without a word.
+dg="$c1/dang/.claude"; rm -rf "$c1/dang"; mkdir -p "$dg"; ln -s "$S/gate.sh" "$dg/gate.sh"; ln -s "$S/ci-green.sh" "$dg/ci-green.sh"; ln -s "$c1/nowhere" "$dg/gate.conf"
+c1x "gate.conf C1: a dangling gate.conf beside a link to the script: gate.sh stops"    "$c1/dang" 2 "is next to a symlink to this script" verdict 'bash .claude/gate.sh 1'
+c1x "gate.conf C1: the same for ci-green.sh"                                          "$c1/dang" 2 "is next to a symlink to this script" RESULT 'CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1'
+# A gate.conf with old Mac line endings (carriage returns only) is one long line to read: every rule would be dropped.
+printf 'CI_CHECK=all-checks\rCI_APPROVAL_LABEL=approved\r' > "$c1/noconf/.claude/gate.conf"
+c1x "gate.conf C1: a gate.conf with carriage returns only is an error, not a comment" "$c1/noconf" 2 "carriage return" verdict 'bash .claude/gate.sh 1'
+printf '# a comment\rCI_CHECK=all-checks\r' > "$c1/noconf/.claude/gate.conf"
+c1x "gate.conf C1: a comment line with a carriage return inside is an error too" "$c1/noconf" 2 "carriage return" verdict 'bash .claude/gate.sh 1'
+printf 'CI_CHECK=lint\r\n' > "$c1/noconf/.claude/gate.conf"
+c1x "gate.conf C1: Windows line endings still work"                "$c1/noconf" 0 '"ci_check":"lint"' "carriage" 'bash .claude/gate.sh 1 2>&1'
+rm -f "$c1/noconf/.claude/gate.conf"
+# The rules in force are in the JSON: the check and the label, null when unset, the label null under --ci-only.
+c1x "gate: the JSON names no rules when none are set"              "$c1/noconf" 0 '"ci_check":null,"ci_approval_label":null' "" 'bash .claude/gate.sh 1 2>/dev/null'
+c1x "gate: the JSON names the check in force"                      "$c1/noconf" 0 '"ci_check":"lint","ci_approval_label":null' "" 'CI_CHECK=lint bash .claude/gate.sh 1 2>/dev/null'
+c1x "gate: the JSON names the approval label in force"             "$c1/noconf" 1 '"ci_approval_label":"approved"' "" 'CI_APPROVAL_LABEL=approved bash .claude/gate.sh 1 2>/dev/null'
+c1x "gate: the JSON has no approval label under --ci-only"         "$c1/noconf" 0 '"ci_approval_label":null' '"ci_approval_label":"approved"' 'CI_APPROVAL_LABEL=approved bash .claude/gate.sh --ci-only 1 2>/dev/null'
+
+# A hostile caller environment for a handful of gate and install cases, because the rest of the suite starts from env -i.
+# CDPATH makes cd talk, BASH_ENV and ENV print into every bash that starts, POSIXLY_CORRECT changes bash itself, IFS and GREP_OPTIONS
+# change word splitting and grep. Substrings are checked, not whole output, since the noise file prints a line of its own.
+printf 'echo NOISE-ON-STDOUT\necho NOISE-ON-STDERR >&2\n' > "$c1/noisy"
+hostile() { env CDPATH="$c1/decoy:.:$c1:$tmp:/" GREP_OPTIONS=--color=always IFS=x POSIXLY_CORRECT=1 BASH_ENV="$c1/noisy" ENV="$c1/noisy" "$@"; }
+# In POSIX mode bash does not read BASH_ENV, so the cases that need the noise run without POSIXLY_CORRECT.
+hostile_noisy() { env CDPATH="$c1/decoy:.:$c1:$tmp:/" GREP_OPTIONS=--color=always IFS=x BASH_ENV="$c1/noisy" ENV="$c1/noisy" "$@"; }
+hx() { # <description> <folder> <want exit> <text the output must hold> <text it must not hold, "" = none> <gh answer> <command, run with eval; hostile is the function above>
+  local o rc
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$6" > "$FAKE/1"
+  o=$(cd "$2" && lim 60 eval "$7" 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$3" ] && [[ "$o" == *"$4"* ]] && { [ -z "$5" ] || [[ "$o" != *"$5"* ]]; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $3), output: $o (want '$4', not '$5')"; fi
+}
+hx "hostile env: gate.sh green with no gate.conf"                "$c1/noconf" 0 '"verdict":"GREEN"' "" "$(pr "[$good]")" 'hostile bash .claude/gate.sh 1'
+hx "hostile env: gate.sh red"                                    "$c1/noconf" 1 '"verdict":"RED"' "" "$(pr "[$good,$bad]")" 'hostile bash .claude/gate.sh 1'
+hx "hostile env: gate.sh reads gate.conf, CHECK_NOT_FOUND"       "$c1/proj" 3 '"verdict":"CHECK_NOT_FOUND"' GREEN "$c1pr" 'hostile bash .claude/gate.sh 1'
+hx "hostile env: gate.sh reads the approval label from gate.conf" "$c1/proj" 1 '"verdict":"NOT_APPROVED"' '"verdict":"GREEN"' "$(pr "[$(run all-checks COMPLETED '"SUCCESS"')]")" 'hostile bash .claude/gate.sh 1'
+hx "hostile env: gate.sh through a symlink"                      "$c1/other" 3 '"verdict":"CHECK_NOT_FOUND"' GREEN "$c1pr" "hostile bash '$c1/links/chain' 1"
+hx "hostile env: ci-green.sh, a BASH_ENV that prints, still gets a clean answer from the gate" "$c1/noconf" 0 'RESULT 1 GREEN {"verdict":"GREEN"' "" "$(pr "[$good]")" 'hostile_noisy bash .claude/ci-green.sh 1'
+hx "hostile env: ci-green.sh waits and gives the result"         "$c1/noconf" 0 'RESULT 1 GREEN' "" "$(pr "[$good]")" 'hostile bash .claude/ci-green.sh 1'
+hx "hostile env: ci-green.sh reads gate.conf through the gate"   "$c1/proj" 2 'RESULT 1 CHECK_NOT_FOUND' "RESULT 1 GREEN" "$c1pr" 'hostile env CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1'
+
+# install.sh and new-project.sh find their kit through the folder of the script: a CDPATH must not put a second line into it.
+hxk="$c1/scaf"; rm -rf "$hxk"; mkdir -p "$hxk"; cp -R "$root/install.sh" "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-docs" "$root/template-run" "$hxk/"
+hxi() { # <description> <want exit> <text the output must hold> <mode flags, may be empty>   (fresh HOME in $hxh, the kit run by a relative path with a hostile environment)
+  local o rc; o=$(cd "$c1" && lim 60 hostile env HOME="$hxh" bash scaf/install.sh $4 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$2" ] && [[ "$o" == *"$3"* ]]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $2), output: $o (want '$3')"; fi
+}
+hxc() { local d="$1"; count=$((count + 1)); if eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
+hxh="$c1/home"; rm -rf "$hxh"; mkdir -p "$hxh"
+hxi "hostile env: install.sh, relative path and CDPATH, adds the kit files" 0 "14 file(s) added" ""
+hxc "hostile env: install.sh really wrote the files" '[ -f "$hxh/.claude/agents/scout.md" ] && [ -x "$hxh/.claude/hooks/session-bloat-warn.sh" ]'
+hxi "hostile env: install.sh --check finds everything the same" 0 "Everything is the same as the kit" "--check"
+printf 'mine\n' > "$hxh/.claude/agents/scout.md"
+hxi "hostile env: install.sh --update saves the changed file" 0 "updated: .claude/agents/scout.md" "--update"
+hxi "hostile env: install.sh --uninstall removes the kit files" 0 "removed 15 file(s)" "--uninstall"
+hxn="$c1/newrepo"; rm -rf "$hxn"; mkdir -p "$hxn"; git init -q "$hxn"
+o=$(cd "$c1" && lim 60 hostile bash scaf/new-project.sh --run "$hxn" 2>&1); rc=$?
+hxc "hostile env: new-project.sh --run, relative path and CDPATH, adds the kit files" '[ "$rc" = 0 ] && [ -f "$hxn/CLAUDE.md" ] && [ -f "$hxn/.claude/gate.sh" ] && [[ "$o" == *"added: CLAUDE.md"* ]]'
+
 
 # --- status line: what it shows per plan. A fake home with a fake cost helper, so no real usage is read.
 mkdir -p "$tmp/home/.claude/lib"; unset CC_STATUS_USAGE CC_MONTH_BUDGET CC_STATUS_KUBE
@@ -1585,7 +1919,7 @@ SC_TOKEN=$'abc\ns3cr3t' sonar_case "sonar: token with a newline is skipped"     
 SC_PROJECT='org_repo&x=1' sonar_case "sonar: project with an ampersand is skipped" "$(pr "[$good]")" 0 GREEN unknown nocurl
 SC_PROJECT='org repo' sonar_case "sonar: project with a space is skipped"        "$(pr "[$good]")" 0 GREEN unknown nocurl
 SC_PROJECT='org/repo' sonar_case "sonar: project with a slash is skipped"        "$(pr "[$good]")" 0 GREEN unknown nocurl
-mkdir -p "$tmp/nocurl"; for t in gh jq bash cat; do ln -sf "$(command -v $t)" "$tmp/nocurl/$t"; done
+mkdir -p "$tmp/nocurl"; for t in gh jq bash cat mktemp rm sed cut tr; do ln -sf "$(command -v $t)" "$tmp/nocurl/$t"; done
 SC_PATH="$tmp/nocurl" sonar_case "sonar: curl missing prints unknown"            "$(pr "[$good]")" 0 GREEN unknown nocurl
 
 # --- check-adrs.sh: one case per check, each on a fixture built in the temp folder.
@@ -2028,7 +2362,7 @@ mv "$uh/.claude/agents" "$tmp/realagents"; ln -s "$tmp/realagents" "$uh/.claude/
 printf 'mine\n' > "$tmp/realagents/scout.md"; rm "$tmp/realagents/analyst.md"
 before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
 up_case "folder symlink: --check lists the files as skipped" up_has "$o" "skipped: .claude/agents/scout.md (folder is a symlink)"
-upx "folder symlink: --check does not count them as differing or missing" 'up_has "$o" "0 missing, 0 differ from the kit copy, 6 skipped (folder is a symlink)" && [ "$rc" = 0 ]'
+upx "folder symlink: --check does not count them as differing or missing, and does not call the install the same as the kit" 'up_has "$o" "0 missing, 0 differ from the kit copy, 6 skipped (folder is a symlink)" && [ "$rc" = 1 ] && up_not "$o" "Everything is the same"'
 up_case "folder symlink: --check changes nothing"          [ "$before" = "$after" ]
 o=$(up_inst --update); rc=$?
 upx "folder symlink: --update skips and names the file" '[ "$rc" = 0 ] && up_has "$o" "skip (folder is a symlink): .claude/agents/scout.md" && up_has "$o" "6 skipped (folder is a symlink)"'
@@ -2268,9 +2602,309 @@ o=$(up_inst --check); rc=$?
 up_case "space: check exits 0 after update"                [ "$rc" = 0 ]
 upx "space: nothing was written next to the HOME folder" '[ ! -e "$tmp/my" ] && [ ! -e "$tmp/.claude" ] && [ "$sp_before" = "$(sp_snap)" ]'
 
+# --- install.sh: races, symlinked folders, half-written copies, the manifest, root, odd paths (temporary HOME folders only)
+ko="$root/kit"; nag=$(ls "$ko"/agents/*.md | wc -l | tr -d ' ')
+rb="$tmp/race"; rm -rf "$rb"; mkdir -p "$rb/bin"; realdate=$(command -v date); realmkdir=$(command -v mkdir); realcp=$(command -v cp); realid=$(command -v id)
+printf '#!/bin/sh\ncase "$*" in *%%Y%%m%%d-%%H%%M%%S*) echo 20210101-000000 ;; *) exec %s "$@" ;; esac\n' "$realdate" > "$rb/bin/date"
+printf '#!/bin/sh\ncase "$*" in *backups/scaffold-*) sleep 0.5 ;; esac\nexec %s "$@"\n' "$realmkdir" > "$rb/bin/mkdir"
+chmod +x "$rb/bin/date" "$rb/bin/mkdir"
+# H2: two --update runs in one second. The shims give both the same second, and slow the first mkdir of a backup folder down so
+# that both runs have looked before either has made it. Every edit has to be in some backup, and no backup may hold a kit copy.
+race_edit() { uh="$tmp/race-h"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; for f in "$uh"/.claude/agents/*.md; do printf 'EDIT-%s\n' "$(basename "$f")" >> "$f"; done; }
+race_lost() { local f n=0; for f in "$uh"/.claude/agents/*.md; do grep -rqF "EDIT-$(basename "$f")" "$uh/.claude/backups" 2>/dev/null || n=$((n + 1)); done; echo "$n"; }
+race_kitcopy() { local f n=0 rel; while IFS= read -r f; do rel=${f#"$uh/.claude/backups/"}; rel=${rel#*/}; if [ -f "$ko/$rel" ] && cmp -s "$ko/$rel" "$f"; then n=$((n + 1)); fi; done < <(find "$uh/.claude/backups" -type f); echo "$n"; }
+race_edit
+PATH="$rb/bin:$PATH" up_inst --update > "$rb/a.out" & pa=$!
+sleep 0.2
+PATH="$rb/bin:$PATH" up_inst --update > "$rb/b.out" & pb=$!
+wait $pa; rca=$?; wait $pb; rcb=$?
+upx "race: both runs end with exit 0 and no error" '[ "$rca" = 0 ] && [ "$rcb" = 0 ] && ! grep -q "^error" "$rb/a.out" "$rb/b.out"'
+upx "race: two --update runs in the same second lose no edit" '[ "$(race_lost)" = 0 ]'
+upx "race: the second run did not back up the kit copy the first one installed" '[ "$(race_kitcopy)" = 0 ]'
+upx "race: every agent is the kit copy in the end" 'n=0; for f in "$ko"/agents/*.md; do cmp -s "$f" "$uh/.claude/agents/$(basename "$f")" || n=1; done; [ "$n" = 0 ]'
+lost=0; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do race_edit; up_inst --update > /dev/null & pa=$!; up_inst --update > /dev/null & pb=$!; wait $pa; wait $pb; lost=$((lost + $(race_lost))); done
+upx "race: 12 pairs of --update runs started together lose no edit" '[ "$lost" = 0 ]'
+
+# The same race at its two narrowest points, made to happen every time: the mv shim plays the other run, which moves scout.md to its own
+# backup and installs the kit copy just before our move (ours finds the kit copy), or installs the kit copy right after our move.
+realmv=$(command -v mv); mkdir "$rb/mvbin"
+cat > "$rb/mvbin/mv" <<MV
+#!/bin/sh
+case "\$*" in "-n "*/agents/scout.md\ */backups/scaffold-*)
+  [ "\$OTHER" != before ] || { $realmkdir -p "$tmp/race-h/.claude/backups/other/agents"; $realmv "\$2" "$tmp/race-h/.claude/backups/other/agents/scout.md"; $realcp "$ko/agents/scout.md" "\$2"; echo "mv: no such file" >&2; exit 1; }
+  $realmv "\$@" || exit 1; $realcp "$ko/agents/scout.md" "\$2"; exit 0 ;;
+esac
+exec $realmv "\$@"
+MV
+chmod +x "$rb/mvbin/mv"
+for other in before after; do
+  race_edit; o=$(export OTHER=$other; PATH="$rb/mvbin:$PATH" up_inst --update 2>&1); rc=$?
+  upx "race: the other run installs the kit copy $other our move: exit 0, no error, no edit lost, no kit copy in a backup" '[ "$rc" = 0 ] && ! up_has "$o" "error" && ! up_has "$o" "mv:" && [ "$(race_lost)" = 0 ] && [ "$(race_kitcopy)" = 0 ] && cmp -s "$ko/agents/scout.md" "$uh/.claude/agents/scout.md"'
+done
+upx "race: the copy our move got is reported with its place" 'up_has "$o" "updated: .claude/agents/scout.md (your old copy: .claude/backups/scaffold-"'
+
+# mv -n: a backup folder that already holds the file (another run's) is never overwritten. The mkdir shim plants one.
+cat > "$rb/bin/mkdir-plant" <<PL
+#!/bin/sh
+$realmkdir "\$@" || exit \$?
+case "\$#:\$1" in 1:/*/backups/scaffold-*) $realmkdir -p "\$1/agents"; printf 'OTHER-RUN\n' > "\$1/agents/scout.md" ;; esac
+PL
+uh="$tmp/mvn"; rm -rf "$uh" "$rb/plant"; mkdir -p "$rb/plant" "$uh"; cp "$rb/bin/mkdir-plant" "$rb/plant/mkdir"; chmod +x "$rb/plant/mkdir"; up_inst > /dev/null; printf 'MY-EDIT\n' >> "$uh/.claude/agents/scout.md"
+o=$(PATH="$rb/plant:$PATH" up_inst --update); rc=$?
+upx "mv -n: a backup that is already there is not overwritten, and the run stops with your file in place" '[ "$rc" = 1 ] && up_has "$o" "could not move .claude/agents/scout.md into the backup folder" && grep -q MY-EDIT "$uh/.claude/agents/scout.md" && [ "$(cat "$uh"/.claude/backups/scaffold-*/agents/scout.md)" = OTHER-RUN ]'
+
+# M1: a folder below ~/.claude that is a symlink. Every mode treats it the same: nothing is written or deleted behind it.
+uh="$tmp/m1a"; rm -rf "$uh" "$tmp/m1-dot"; mkdir -p "$uh/.claude" "$tmp/m1-dot"; ln -s "$tmp/m1-dot" "$uh/.claude/agents"
+o=$(up_inst); rc=$?
+upx "symlinked agents folder: install writes nothing through it and says so" '[ "$rc" = 0 ] && [ -z "$(ls -A "$tmp/m1-dot")" ] && up_has "$o" "skip (folder is a symlink): .claude/agents/scout.md" && up_has "$o" "$nag file(s) were skipped because their folder is a symlink"'
+upx "symlinked agents folder: the other files were installed" '[ -f "$uh/.claude/hooks/session-bloat-warn.sh" ] && [ -f "$uh/.claude/skills/handoff/SKILL.md" ]'
+cp "$ko"/agents/*.md "$tmp/m1-dot/"
+o=$(up_inst --uninstall); rc=$?
+upx "symlinked agents folder: --uninstall deletes nothing behind it" '[ "$rc" = 0 ] && [ "$(ls "$tmp/m1-dot" | wc -l | tr -d " ")" = "$nag" ] && up_has "$o" "skip (folder is a symlink): .claude/agents/scout.md" && up_has "$o" "$nag kit file(s) were skipped because their folder is a symlink"'
+upx "symlinked agents folder: --uninstall still removes the other kit files" '[ ! -e "$uh/.claude/hooks/session-bloat-warn.sh" ] && up_has "$o" "removed: .claude/hooks/session-bloat-warn.sh"'
+uh="$tmp/m1b"; rm -rf "$uh" "$tmp/m1-skills"; mkdir -p "$uh/.claude" "$tmp/m1-skills"; ln -s "$tmp/m1-skills" "$uh/.claude/skills"
+o=$(up_inst); rc=$?
+upx "symlinked skills folder (two levels above the file): install writes nothing through it" '[ "$rc" = 0 ] && [ -z "$(ls -A "$tmp/m1-skills")" ] && up_has "$o" "skip (folder is a symlink): .claude/skills/handoff/SKILL.md"'
+mkdir -p "$tmp/m1-skills/handoff"; cp "$ko/skills/handoff/SKILL.md" "$tmp/m1-skills/handoff/SKILL.md"
+o=$(up_inst --uninstall)
+upx "symlinked skills folder: --uninstall deletes nothing behind it" '[ -f "$tmp/m1-skills/handoff/SKILL.md" ]'
+uh="$tmp/m1c"; rm -rf "$uh" "$tmp/m1-dot2"; mkdir -p "$uh/.claude" "$tmp/m1-dot2"; up_inst > /dev/null; mv "$uh/.claude/agents" "$tmp/m1-dot2/agents"; ln -s "$tmp/m1-dot2/agents" "$uh/.claude/agents"
+o=$(up_inst --check); rc=$?
+upx "symlinked folder: --check exits 1 and does not call it the same as the kit" '[ "$rc" = 1 ] && up_not "$o" "Everything is the same"'
+o=$(up_inst --update); rc=$?
+upx "symlinked folder: --update does not say the install is up to date" '[ "$rc" = 0 ] && up_not "$o" "The install is up to date" && up_has "$o" "were not compared"'
+
+# M2: a copy that stops half way (a full disk) leaves no cut-off file behind that the next run takes for yours.
+cpf="$tmp/cpfull"; rm -rf "$cpf"; mkdir "$cpf"
+printf '#!/bin/sh\nfor a in "$@"; do prev=$last; last=$a; done\ncase "$last" in *session-bloat-warn.sh*|*agents/scout.md*) head -c 200 "$prev" > "$last"; exit 1 ;; *) exec %s "$@" ;; esac\n' "$realcp" > "$cpf/cp"; chmod +x "$cpf/cp"
+uh="$tmp/m2a"; rm -rf "$uh"; mkdir "$uh"
+o=$(PATH="$cpf:$PATH" up_inst); rc=$?
+upx "half-written copy: install stops with exit 1 and names the file" '[ "$rc" = 1 ] && up_has "$o" "could not add .claude/agents/scout.md" && up_has "$o" "Stopped early"'
+upx "half-written copy: no cut-off file and no temp file is left" '[ ! -e "$uh/.claude/agents/scout.md" ] && [ -z "$(find "$uh/.claude" -name "*scaffold-tmp*")" ]'
+o=$(up_inst); rc=$?
+upx "half-written copy: the next run adds the file, it did not take a cut-off one for yours" '[ "$rc" = 0 ] && up_has "$o" "added: .claude/agents/scout.md" && up_same "$uh/.claude/agents/scout.md" "$ko/agents/scout.md" && up_has "$o" "added: .claude/hooks/session-bloat-warn.sh"'
+uh="$tmp/m2b"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' >> "$uh/.claude/agents/scout.md"; cp "$uh/.claude/agents/scout.md" "$tmp/m2b-mine"
+o=$(PATH="$cpf:$PATH" up_inst --update); rc=$?
+upx "half-written copy in --update: your file is back, no cut-off file, no temp file" '[ "$rc" = 1 ] && cmp -s "$uh/.claude/agents/scout.md" "$tmp/m2b-mine" && [ -z "$(find "$uh/.claude" -name "*scaffold-tmp*")" ] && up_has "$o" "Your copy is back at .claude/agents/scout.md"'
+
+# M3: the manifest. A kit that moved on since the install must not turn untouched files into yours.
+uh="$tmp/m3"; rm -rf "$uh" "$tmp/kit-new"; mkdir "$uh"; up_inst > /dev/null
+upx "manifest: install writes one line per kit file" '[ -f "$uh/.claude/scaffold-manifest" ] && [ "$(wc -l < "$uh/.claude/scaffold-manifest" | tr -d " ")" = 14 ] && grep -q "agents/scout.md" "$uh/.claude/scaffold-manifest" && ! grep -q "settings.scaffold" "$uh/.claude/scaffold-manifest"'
+mkdir -p "$tmp/kit-new"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$tmp/kit-new/"
+printf '\nnew in the kit\n' >> "$tmp/kit-new/kit/agents/scout.md"; printf '\n# new\n' >> "$tmp/kit-new/kit/agents/reviewer.md"
+cp -R "$uh" "$tmp/m3-copy"
+up_new() { HOME="$uh" bash "$tmp/kit-new/install.sh" "$@" 2>&1; }
+printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
+o=$(up_new --uninstall); rc=$?
+upx "manifest: --uninstall with a newer kit removes the file you did not change" '[ "$rc" = 0 ] && [ ! -e "$uh/.claude/agents/scout.md" ] && up_has "$o" "removed: .claude/agents/scout.md (an older kit version, you had not changed it)"'
+upx "manifest: and keeps the one you did change, and lists it" '[ -f "$uh/.claude/agents/reviewer.md" ] && up_has "$o" "Left in place" && up_has "$o" ".claude/agents/reviewer.md" && up_has "$o" "1 of them were an older kit version"'
+upx "manifest: --uninstall removes the manifest too, and it is not counted" '[ ! -e "$uh/.claude/scaffold-manifest" ] && up_has "$o" "removed: .claude/scaffold-manifest" && up_not "$o" "removed 15 file"'
+uh="$tmp/m3b"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"
+printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
+o=$(up_new --update); rc=$?
+upx "manifest: --update with a newer kit says an untouched file was an older kit version" '[ "$rc" = 0 ] && up_has "$o" "updated: .claude/agents/scout.md (an older kit version, you had not changed it; old copy: .claude/backups/"'
+upx "manifest: and says your edit was yours" 'up_has "$o" "updated: .claude/agents/reviewer.md (your old copy: .claude/backups/" && up_has "$o" "put your changes back"'
+o=$(up_new --uninstall)
+upx "manifest: after the update the manifest holds the new checksums, so --uninstall removes both files" '[ ! -e "$uh/.claude/agents/scout.md" ] && [ ! -e "$uh/.claude/agents/reviewer.md" ] && up_not "$o" "an older kit version"'
+uh="$tmp/m3c"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"
+o=$(up_new --update)
+upx "manifest: an update that replaced only untouched files does not send you to diff your changes" 'up_has "$o" "an older kit version" && up_not "$o" "Files you had changed" && up_has "$o" "Restart Claude Code"'
+uh="$tmp/m3g"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"; up_new > /dev/null; o=$(up_new --uninstall)
+upx "manifest: a plain install with the newer kit keeps the old entry of a file it skipped, so --uninstall still knows it" '[ ! -e "$uh/.claude/agents/scout.md" ] && up_has "$o" "removed: .claude/agents/scout.md (an older kit version"'
+uh="$tmp/m3d"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"; rm "$uh/.claude/scaffold-manifest"
+o=$(up_new --uninstall)
+upx "manifest: without one (an older install) a file that differs from the kit stays yours" '[ -f "$uh/.claude/agents/scout.md" ] && up_has "$o" "Left in place" && up_not "$o" "an older kit version"'
+uh="$tmp/m3e"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"; printf 'bogus\n' > "$tmp/m3-target"; rm "$uh/.claude/scaffold-manifest"; ln -s "$tmp/m3-target" "$uh/.claude/scaffold-manifest"
+o=$(up_new --update)
+upx "manifest: a symlink in its place is not read and not written through" '[ -L "$uh/.claude/scaffold-manifest" ] && [ "$(cat "$tmp/m3-target")" = bogus ] && up_not "$o" "an older kit version"'
+uh="$tmp/m3f"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'edited\n' >> "$uh/.claude/agents/scout.md"; up_inst > /dev/null
+o=$(up_new --uninstall)
+upx "manifest: a plain install over an edited file keeps it recorded as the old kit copy, so the edit stays yours" '[ -f "$uh/.claude/agents/scout.md" ] && grep -q edited "$uh/.claude/agents/scout.md"'
+
+# The manifest lists kit files only where the kit really wrote them: not settings.scaffold.json (a note for you to merge, not a kit file
+# to delete), not a file in a folder that is a symlink, and a manifest that is a symlink is not read (a planted list would make files yours or not).
+uh="$tmp/m3h"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; up_inst > /dev/null
+upx "manifest: settings.scaffold.json is on disk but not in the manifest" '[ -f "$uh/.claude/settings.scaffold.json" ] && [ -f "$uh/.claude/scaffold-manifest" ] && ! grep -q "settings" "$uh/.claude/scaffold-manifest"'
+up_inst --update > /dev/null
+upx "manifest: still not after an --update" '! grep -q "settings" "$uh/.claude/scaffold-manifest"'
+uh="$tmp/m3i"; rm -rf "$uh" "$tmp/m3i-real"; mkdir "$uh"; up_inst > /dev/null
+mv "$uh/.claude/agents" "$tmp/m3i-real"; ln -s "$tmp/m3i-real" "$uh/.claude/agents"; up_inst > /dev/null
+upx "manifest: a kit file in a folder that is a symlink is not listed, the others are" '! grep -q "agents/" "$uh/.claude/scaffold-manifest" && grep -q "hooks/session-bloat-warn.sh" "$uh/.claude/scaffold-manifest"'
+uh="$tmp/m3j"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"; cp "$uh/.claude/scaffold-manifest" "$tmp/m3j-real"; rm "$uh/.claude/scaffold-manifest"; ln -s "$tmp/m3j-real" "$uh/.claude/scaffold-manifest"
+o=$(up_new --uninstall)
+upx "manifest: a manifest that is a symlink is not read, even with true entries: the older copy stays" '[ -f "$uh/.claude/agents/scout.md" ] && up_not "$o" "an older kit version" && [ -L "$uh/.claude/scaffold-manifest" ] && [ -f "$tmp/m3j-real" ]'
+
+# A killed run (kill -9) leaves <kit file>.scaffold-tmp.<pid> or <manifest>.tmp.<pid>. Install, --update and --uninstall remove those of the
+# kit's own files when no process with that pid runs, and nothing else: not a running pid, not a name that is no pid, not a file the kit
+# does not own, not a symlink, not --check.
+sleep 0 & deadpid=$!; wait "$deadpid" 2>/dev/null; sleep 60 & livepid=$!
+sweep_plant() { # <home folder>: leftovers of several kinds
+  printf 'x\n' > "$1/.claude/agents/scout.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/scaffold-manifest.tmp.$deadpid"
+  printf 'x\n' > "$1/.claude/agents/scout.md.scaffold-tmp.$livepid"; printf 'x\n' > "$1/.claude/agents/scout.md.scaffold-tmp.abc"
+  printf 'x\n' > "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/other.scaffold-tmp.$deadpid"
+  ln -s "$tmp/m3i-real" "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid"
+  # A symlink to a regular file looks like a file to -f, only the -L test keeps the sweep from deleting it. Pid 1 runs and belongs to root:
+  # kill -0 says "not permitted" for it as another user, and the sweep must still see a live process.
+  printf 'x\n' > "$tmp/sw-real"; ln -s "$tmp/sw-real" "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/agents/scout.md.scaffold-tmp.1"
+}
+sweep_ok() { # <home folder>: the dead pid's files of the kit are gone, everything else is still there
+  [ ! -e "$1/.claude/agents/scout.md.scaffold-tmp.$deadpid" ] && [ ! -e "$1/.claude/scaffold-manifest.tmp.$deadpid" ] && [ ! -e "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid" ] &&
+  [ -f "$1/.claude/agents/scout.md.scaffold-tmp.$livepid" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.abc" ] && [ -f "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid" ] &&
+  [ -f "$1/.claude/other.scaffold-tmp.$deadpid" ] && [ -L "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid" ] &&
+  [ -L "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid" ] && [ -f "$tmp/sw-real" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.1" ]
+}
+for sm in "" --update --uninstall; do
+  uh="$tmp/sw${sm#--}"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; sweep_plant "$uh"
+  o=$(up_inst $sm); rc=$?
+  upx "leftovers: install ${sm:-(plain)} removes a killed run's temp files of the kit and nothing else" '[ "$rc" = 0 ] && sweep_ok "$uh" && up_has "$o" "removed: .claude/agents/scout.md.scaffold-tmp.$deadpid (left behind by a run that was killed)"'
+done
+uh="$tmp/swcheck"; rm -rf "$uh"; mkdir "$uh"
+up_inst > /dev/null
+sweep_plant "$uh"
+o=$(up_inst --check)
+upx "leftovers: --check changes nothing, the temp files stay" '[ -f "$uh/.claude/agents/scout.md.scaffold-tmp.$deadpid" ] && [ -f "$uh/.claude/scaffold-manifest.tmp.$deadpid" ] && up_not "$o" "left behind"'
+kill "$livepid" 2>/dev/null; wait "$livepid" 2>/dev/null
+# A HOME with glob characters: the paths in the output are still cut right (an unquoted pattern would not match and print the whole path).
+uh="$tmp/gl[ob]*x"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' >> "$uh/.claude/agents/reviewer.md"; o=$(up_inst --uninstall)
+upx "uninstall: paths are shown below ~ even when HOME has glob characters in it" 'up_has "$o" "removed: .claude/agents/scout.md" && up_not "$o" "removed: $uh" && up_has "$o" "  .claude/agents/reviewer.md"'
+
+# GNU mv -n of coreutils 9.2 and later exits non-zero when it skips a file that is there. The temp file still being there is the sign.
+# The shim plants the file the way another run would, and then behaves like BSD (exit 0, nothing moved) or like GNU (exit 1, nothing moved).
+realmv=$(command -v mv); mkdir -p "$rb/gnu" "$rb/bsd" "$rb/fail"
+printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$3" in */agents/scout.md|*/.claude/gate.sh) printf "THEIRS\\n" > "$3"; exit 1 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/gnu/mv"
+printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$3" in */agents/scout.md|*/.claude/gate.sh) printf "THEIRS\\n" > "$3"; exit 0 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/bsd/mv"
+printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$3" in */agents/scout.md|*/.claude/gate.sh) echo "mv: no space left" >&2; exit 1 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/fail/mv"
+# A temp file that vanishes (another run's sweep, a cleaner) and nothing at the destination: mv exits 0 without having written anything.
+mkdir -p "$rb/vanish"; printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$3" in */agents/scout.md|*/.claude/gate.sh) rm -f "$2"; exit 0 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/vanish/mv"
+chmod +x "$rb/gnu/mv" "$rb/bsd/mv" "$rb/fail/mv" "$rb/vanish/mv"
+for v in gnu bsd; do
+  uh="$tmp/mv$v"; rm -rf "$uh"; mkdir "$uh"; o=$(PATH="$rb/$v:$PATH" up_inst); rc=$?
+  upx "mv -n skips ($v style): install says skip (exists), keeps their file, leaves no temp file, exits 0" '[ "$rc" = 0 ] && up_has "$o" "skip (exists): .claude/agents/scout.md" && [ "$(cat "$uh/.claude/agents/scout.md")" = THEIRS ] && [ -z "$(find "$uh/.claude" -name "*scaffold-tmp*")" ] && [ -f "$uh/.claude/agents/analyst.md" ]'
+done
+uh="$tmp/mvfail"; rm -rf "$uh"; mkdir "$uh"; o=$(PATH="$rb/fail:$PATH" up_inst); rc=$?
+upx "mv -n really fails: install stops with exit 1, names the file and the reason, leaves no temp file" '[ "$rc" = 1 ] && up_has "$o" "could not add .claude/agents/scout.md" && up_has "$o" "no space left" && [ ! -e "$uh/.claude/agents/scout.md" ] && [ -z "$(find "$uh/.claude" -name "*scaffold-tmp*")" ]'
+
+uh="$tmp/mvvanish"; rm -rf "$uh"; mkdir "$uh"; o=$(PATH="$rb/vanish:$PATH" up_inst); rc=$?
+upx "mv -n and the temp file vanished, no file at the destination: install stops with exit 1, it does not call the file added" '[ "$rc" = 1 ] && up_has "$o" "could not add .claude/agents/scout.md" && up_not "$o" "added: .claude/agents/scout.md" && [ ! -e "$uh/.claude/agents/scout.md" ]'
+
+# M7: run as root with the HOME of another user. The id shim says 0; the HOME folder belongs to the test user.
+printf '#!/bin/sh\nif [ "$1" = -u ]; then echo 0; else exec %s "$@"; fi\n' "$realid" > "$rb/bin/id"; chmod +x "$rb/bin/id"
+uh="$tmp/m7"; rm -rf "$uh"; mkdir "$uh"
+if [ "$(id -u)" = 0 ]; then skipn "root with a user's HOME: needs a test folder that does not belong to root"
+else for a in "" --update --uninstall; do
+  o=$(PATH="$rb/bin:$PATH" up_inst $a); rc=$?
+  upx "root with a user's HOME: install.sh $a stops, changes nothing" '[ "$rc" = 1 ] && up_has "$o" "runs as root, but" && [ ! -e "$uh/.claude" ]'
+done; fi
+o=$(PATH="$rb/bin:$PATH" up_inst --check); rc=$?
+upx "root with a user's HOME: --check changes nothing, so it still works" '[ "$rc" = 1 ] && up_has "$o" "missing: .claude/agents/scout.md" && up_not "$o" "runs as root"'
+
+# M8: --uninstall keeps a symlink at a kit file's place, and install writes nothing through a dangling one.
+uh="$tmp/m8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+cp "$ko/agents/scout.md" "$tmp/m8-same"; rm "$uh/.claude/agents/scout.md"; ln -s "$tmp/m8-same" "$uh/.claude/agents/scout.md"
+o=$(up_inst --uninstall)
+upx "uninstall: a symlink to a file identical to the kit copy is yours: kept, listed" '[ -L "$uh/.claude/agents/scout.md" ] && [ -f "$tmp/m8-same" ] && up_has "$o" "Left in place" && up_has "$o" ".claude/agents/scout.md"'
+uh="$tmp/m8b"; rm -rf "$uh" "$tmp/m8-nowhere"; mkdir -p "$uh/.claude/agents"; ln -s "$tmp/m8-nowhere" "$uh/.claude/agents/scout.md"
+o=$(up_inst); rc=$?
+upx "install: a dangling symlink at a kit file's place is skipped, nothing is created behind it" '[ "$rc" = 0 ] && [ -L "$uh/.claude/agents/scout.md" ] && [ ! -e "$tmp/m8-nowhere" ] && up_has "$o" "skip (exists): .claude/agents/scout.md"'
+
+# L2: a tab in the kit path breaks the plan file, so it is refused. L10: a kit path with a space is quoted where a command is printed.
+tabk="$tmp/kit"$'\t'"tab"; rm -rf "$tabk"; mkdir -p "$tabk"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$tabk/"
+uh="$tmp/l2"; rm -rf "$uh"; mkdir "$uh"; o=$(lim 30 env HOME="$uh" bash "$tabk/install.sh" 2>&1); rc=$?
+upx "tab in the kit path: install.sh refuses and changes nothing" '[ "$rc" = 1 ] && up_has "$o" "contains a tab" && [ ! -e "$uh/.claude" ]'
+spk="$tmp/kit with space"; rm -rf "$spk"; mkdir -p "$spk"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$spk/"
+uh="$tmp/l10"; rm -rf "$uh"; mkdir "$uh"; o=$(HOME="$uh" bash "$spk/install.sh" 2>&1)
+upx "kit path with a space: the Next and Undo lines can be pasted (quoted)" 'up_has "$o" "kit\ with\ space/new-project.sh <repo>" && up_has "$o" "Undo: " && up_has "$o" "kit\ with\ space/install.sh --uninstall"'
+printf 'changed\n' > "$uh/.claude/agents/scout.md"; o=$(HOME="$uh" bash "$spk/install.sh" 2>&1)
+upx "kit path with a space: the --check and --update hints are quoted too" 'up_has "$o" "kit\ with\ space/install.sh --check" && up_has "$o" "kit\ with\ space/install.sh --update"'
+
+# L14: a settings.scaffold.json that differs from the kit is overwritten, and the run says so.
+uh="$tmp/l14"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; printf 'my edit\n' > "$uh/.claude/settings.scaffold.json"
+o=$(up_inst)
+upx "install: an edited settings.scaffold.json is overwritten and the run says so" 'up_has "$o" "updated: .claude/settings.scaffold.json (it differed from the kit copy" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
+o=$(up_inst)
+upx "install: a settings.scaffold.json that is the kit copy is not mentioned" 'up_not "$o" "updated: .claude/settings.scaffold.json"'
+
+# --- new-project.sh: symlinked folders, stray kit files, half-written copies, the home folder (repos under $tmp only)
+npl() { # <description> <flags> <repo setup, run with eval> <want exit> <text in the output> <condition after the run, run with eval>
+  local o rc; npnew; eval "$3"; o=$(lim 60 bash "$P" $2 "$np" 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$4" ] && [[ "$o" == *"$5"* ]] && eval "$6"; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $4), output: $o (want '$5')"; fi
+}
+nl_out="$tmp/np-linked"; rm -rf "$nl_out"; mkdir -p "$nl_out"
+npl "symlinked .claude: refused with a message, nothing written anywhere" "--run" 'ln -s "$nl_out" "$np/.claude"' 1 "is a symlink" '[ -z "$(ls -A "$nl_out")" ] && [ ! -e "$np/CLAUDE.md" ] && [ ! -e "$np/docs" ]'
+npl "symlinked .claude: the message names the folder and says nothing was changed" "--run" 'ln -s "$nl_out" "$np/.claude"' 1 "/.claude is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked .claude: also in the default size" "" 'ln -s "$nl_out" "$np/.claude"' 1 "Nothing was changed" '[ -z "$(ls -A "$nl_out")" ] && [ ! -e "$np/CLAUDE.md" ]'
+npl "symlinked .claude: also with --dry-run" "--dry-run --run" 'ln -s "$nl_out" "$np/.claude"' 1 "is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked .claude: also with --personas alone, which writes only docs/personas and the version note" "--personas" 'ln -s "$nl_out" "$np/.claude"' 1 "/.claude is a symlink" '[ -z "$(ls -A "$nl_out")" ] && [ ! -e "$np/docs" ]'
+npl "symlinked docs: refused" "--docs" 'ln -s "$nl_out" "$np/docs"' 1 "/docs is a symlink" '[ -z "$(ls -A "$nl_out")" ] && [ ! -e "$np/CLAUDE.md" ]'
+npl "symlinked docs with --personas: refused (the files are two folders below the link)" "--personas" 'ln -s "$nl_out" "$np/docs"' 1 "/docs is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked docs/adr: refused" "--docs" 'mkdir "$np/docs"; ln -s "$nl_out" "$np/docs/adr"' 1 "docs/adr is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked docs/personas: refused" "--personas" 'mkdir "$np/docs"; ln -s "$nl_out" "$np/docs/personas"' 1 "docs/personas is a symlink" '[ -z "$(ls -A "$nl_out")" ]'
+npl "symlinked docs without --docs: not in the way, the default writes no docs" "" 'ln -s "$nl_out" "$np/docs"' 0 "What happened" '[ -f "$np/CLAUDE.md" ] && [ -z "$(ls -A "$nl_out")" ]'
+npl "a folder that is a real folder is not refused" "--run" 'mkdir -p "$np/.claude" "$np/docs"' 0 "What happened" '[ -f "$np/.claude/gate.sh" ]'
+npl "a dangling symlink in place of a kit file is skipped, not written through" "--docs" 'mkdir -p "$np/docs"; ln -s "$tmp/np-nowhere" "$np/docs/brief-template.md"' 0 "skip (exists, differs from the kit): docs/brief-template.md" '[ ! -e "$tmp/np-nowhere" ] && [ -L "$np/docs/brief-template.md" ]'
+npl "a dangling symlink at .claude/scaffold-CLAUDE.md is a merge in progress: not written through" "" 'printf "my rules\n" > "$np/CLAUDE.md"; mkdir -p "$np/.claude"; ln -s "$tmp/np-nowhere2" "$np/.claude/scaffold-CLAUDE.md"' 0 "a merge may be in progress" '[ ! -e "$tmp/np-nowhere2" ] && [ -L "$np/.claude/scaffold-CLAUDE.md" ]'
+npl "an existing .claude/scaffold-CLAUDE.md is a merge in progress: not overwritten" "" 'printf "my rules\n" > "$np/CLAUDE.md"; mkdir -p "$np/.claude"; printf "HALF MERGED\n" > "$np/.claude/scaffold-CLAUDE.md"' 0 "skip (exists): .claude/scaffold-CLAUDE.md, a merge may be in progress" '[ "$(cat "$np/.claude/scaffold-CLAUDE.md")" = "HALF MERGED" ]'
+npl "a dangling symlink as the version note is not written through" "" 'mkdir -p "$np/.claude"; ln -s "$tmp/np-nowhere3" "$np/.claude/scaffold-version"' 0 "What happened" '[ ! -e "$tmp/np-nowhere3" ] && [ -L "$np/.claude/scaffold-version" ]'
+printf '0.0.1 old\n' > "$tmp/np-vtarget"
+npl "a symlink as the version note is not rewritten when a later run adds files" "" 'mkdir -p "$np/.claude"; ln -s "$tmp/np-vtarget" "$np/.claude/scaffold-version"' 0 "version note: this repo was set up with" '[ "$(cat "$tmp/np-vtarget")" = "0.0.1 old" ]'
+
+# M5: what a kit folder holds that is not the kit's: Finder, editors, git's ignore rules.
+nk="$tmp/nk"; rm -rf "$nk"; mkdir -p "$nk"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-docs" "$root/template-run" "$nk/"
+npnew; lim 60 bash "$nk/new-project.sh" --run "$np" > /dev/null 2>&1; nk_clean=$(cd "$np" && find . -path ./.git -prune -o -type f -print | sort | wc -l | tr -d ' ')
+for stray in template/.DS_Store template/CLAUDE.md.swp template/CLAUDE.md~ template/.idea/workspace.xml template/.vscode/settings.json template-run/.claude/.DS_Store template-docs/docs/adr/.DS_Store kit/personas/.DS_Store; do mkdir -p "$nk/$(dirname "$stray")"; printf 'stray\n' > "$nk/$stray"; done
+npnew; o=$(lim 60 bash "$nk/new-project.sh" --run "$np" 2>&1); rc=$?
+npis "stray files: none of .DS_Store, swap, backup and editor files lands in the repo" '[ "$rc" = 0 ] && [ -z "$(cd "$np" && find . -path ./.git -prune -o \( -name .DS_Store -o -name "*.swp" -o -name "*~" -o -name .idea -o -name .vscode \) -print)" ]'
+npis "stray files: and they are not counted, the same number of files as from a clean kit" '[ "$(cd "$np" && find . -path ./.git -prune -o -type f -print | sort | wc -l | tr -d " ")" = "$nk_clean" ] && [[ "$o" != *DS_Store* ]]'
+gk="$tmp/gk"; rm -rf "$gk"; mkdir -p "$gk"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-docs" "$root/template-run" "$gk/"
+git -C "$gk" init -q; printf 'template/ignored-by-git.txt\ntemplate-run/.claude/also-ignored.md\n' > "$gk/.gitignore"
+printf 'x\n' > "$gk/template/ignored-by-git.txt"; printf 'x\n' > "$gk/template-run/.claude/also-ignored.md"; mkdir -p "$gk/template/docs"; printf 'new\n' > "$gk/template/docs/new-untracked.md"
+npnew; o=$(lim 60 bash "$gk/new-project.sh" --run "$np" 2>&1); rc=$?
+npis "git checkout: a file git ignores is not copied" '[ "$rc" = 0 ] && [ ! -e "$np/ignored-by-git.txt" ] && [ ! -e "$np/.claude/also-ignored.md" ] && [[ "$o" != *ignored* ]]'
+npis "git checkout: a new file git has not seen yet, and does not ignore, is copied" '[ -f "$np/docs/new-untracked.md" ]'
+
+# M2: a copy that stops half way leaves no cut-off kit file behind.
+cpn="$tmp/cpnp"; rm -rf "$cpn"; mkdir "$cpn"
+printf '#!/bin/sh\nfor a in "$@"; do prev=$last; last=$a; done\ncase "$last" in *gate.sh*|*scaffold-CLAUDE.md*) head -c 100 "$prev" > "$last"; exit 1 ;; *) exec %s "$@" ;; esac\n' "$realcp" > "$cpn/cp"; chmod +x "$cpn/cp"
+npnew; o=$(PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "half-written copy: new-project stops with exit 1, names the file and says how far it got" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/gate.sh"* ]] && [[ "$o" == *"Stopped early"* ]]'
+npis "half-written copy: no cut-off file and no temp file is left" '[ ! -e "$np/.claude/gate.sh" ] && [ -z "$(find "$np" -name "*scaffold-tmp*")" ]'
+o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+# The temp name carries the PID of the run: a bare "$" at the end would be the same name for every run.
+printf '#!/bin/sh\nfor a in "$@"; do last=$a; done\nprintf "%%s\\n" "$last" >> "%s"\nexec %s "$@"\n' "$cpn/names" "$realcp" > "$cpn/cp"; chmod +x "$cpn/cp"; rm -f "$cpn/names"
+npnew; o=$(PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "temp file name: every temp name ends in a number, not in a bare dollar sign" '[ "$rc" = 0 ] && grep -q "scaffold-tmp\\.[0-9][0-9]*$" "$cpn/names" && ! grep "scaffold-tmp" "$cpn/names" | grep -qv "scaffold-tmp\\.[0-9][0-9]*$"'
+npnew; PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" >/dev/null 2>&1; rm -f "$cpn/cp"
+printf '#!/bin/sh\nfor a in "$@"; do prev=$last; last=$a; done\ncase "$last" in *gate.sh*|*scaffold-CLAUDE.md*) head -c 100 "$prev" > "$last"; exit 1 ;; *) exec %s "$@" ;; esac\n' "$realcp" > "$cpn/cp"; chmod +x "$cpn/cp"
+npnew; PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" >/dev/null 2>&1
+o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "half-written copy: the next run adds it, it was not taken for yours" '[ "$rc" = 0 ] && [[ "$o" == *"added: .claude/gate.sh"* ]] && cmp -s "$np/.claude/gate.sh" "$root/template-run/.claude/gate.sh"'
+# mv -n skips a file that another run put there meanwhile: reported as skipped, not as added, whether mv exits 0 (BSD) or non-zero (GNU 9.2).
+for v in gnu bsd; do
+  npnew; o=$(PATH="$rb/$v:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+  npis "mv -n skips ($v style): new-project says skip, not added, and keeps their file" '[ "$rc" = 0 ] && [[ "$o" == *"skip (exists, appeared meanwhile): .claude/gate.sh"* ]] && [[ "$o" != *"added: .claude/gate.sh"* ]] && [ "$(cat "$np/.claude/gate.sh")" = THEIRS ] && [ -z "$(find "$np" -name "*scaffold-tmp*")" ]'
+done
+npnew; o=$(PATH="$rb/fail:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "mv -n really fails: new-project stops with exit 1 and names the file and the reason" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/gate.sh"* ]] && [[ "$o" == *"no space left"* ]] && [ ! -e "$np/.claude/gate.sh" ] && [ -z "$(find "$np" -name "*scaffold-tmp*")" ]'
+npnew; o=$(PATH="$rb/vanish:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "mv -n and the temp file vanished, no file at the destination: new-project stops with exit 1 and does not call it added" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/gate.sh"* ]] && [[ "$o" != *"added: .claude/gate.sh"* ]] && [ ! -e "$np/.claude/gate.sh" ]'
+npnew; printf 'my rules\n' > "$np/CLAUDE.md"; o=$(PATH="$cpn:$PATH" lim 60 bash "$P" "$np" 2>&1); rc=$?
+npis "half-written copy of the merge template: exit 1, no cut-off .claude/scaffold-CLAUDE.md" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/scaffold-CLAUDE.md"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ]'
+
+# L11: your home folder is no project.
+nh="$tmp/np-home"; rm -rf "$nh"; mkdir -p "$nh"
+o=$(HOME="$nh" lim 60 bash "$P" --run "$nh" 2>&1); rc=$?
+npis "home folder: new-project.sh --run \$HOME is refused and writes nothing" '[ "$rc" = 1 ] && [[ "$o" == *"is your home folder"* ]] && [ -z "$(ls -A "$nh")" ]'
+o=$(HOME="$nh" lim 60 bash "$P" --dry-run "$nh/" 2>&1); rc=$?
+npis "home folder: also with a trailing slash and --dry-run" '[ "$rc" = 1 ] && [[ "$o" == *"is your home folder"* ]]'
+mkdir -p "$nh/proj"; o=$(HOME="$nh" lim 60 bash "$P" "$nh/proj" 2>&1); rc=$?
+npis "home folder: a project below it is fine" '[ "$rc" = 0 ] && [ -f "$nh/proj/CLAUDE.md" ]'
+
 # --- approval label: with CI_APPROVAL_LABEL set, gate.sh wants that label on a green PR, added after the head was pushed.
 # The push time comes from the repository activity feed, the label time from the PR's issue events. ci-green.sh ignores the variable.
-ap_pr() { printf '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","headRefName":"feat/x","isCrossRepository":%s,"mergeStateStatus":"CLEAN","labels":[%s],"statusCheckRollup":[%s]}' "${2:-false}" "$1" "$good"; }
+ap_pr() { # <label nodes> [<cross>] [<label count on the PR>]
+  local n; n=$(printf '%s' "$1" | tr -cd '{' | wc -c | tr -d ' ')
+  prfull OPEN aaaaaaaaaaaa feat/x "${2:-false}" "$1" "${3:-$n}" "$(printf '{"contexts":{"pageInfo":{"hasNextPage":false,"endCursor":"E"},"nodes":[%s]}}' "$good")"
+}
 ap_lab='{"name":"approved"}'
 ap_ev() { printf '[{"event":"labeled","created_at":"%s","label":{"name":"%s"}}]' "$1" "${2:-approved}"; }
 ap_push() { printf '[{"after":"%s","ref":"%s","timestamp":"%s","activity_type":"push"}]' "${2:-aaaaaaaaaaaa}" "${3:-refs/heads/feat/x}" "$1"; }
@@ -2278,6 +2912,7 @@ ap_case() { # <description> <want exit> <want verdict> <want approval state, - f
   local what=$1 we=$2 wv=$3 ws=$4 wn=$5 g v s n i=0 a; shift 5
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
   for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  [ -z "${GH_HOST:-}" ] || printf '%s' "$GH_HOST" > "$FAKE/host"
   ap_out=$(bash "$S/gate.sh" "${APPR:-1}" ${SHA+"$SHA"} 2>/dev/null); g=$?
   n=$(cat "$FAKE/n" 2>/dev/null || echo 0)
   v=$(jq -r .verdict <<<"$ap_out" 2>/dev/null); s=$(jq -r '.approval.state // "-"' <<<"$ap_out" 2>/dev/null)
@@ -2289,9 +2924,9 @@ export CI_APPROVAL_LABEL=approved
 ap_case "approval: label added after the push is approved"        0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
 count=$((count + 1)); if [ "$(jq -r '.approval.label + " " + .approval.labeled_at + " " + .approval.pushed_at' <<<"$ap_out")" = "approved 2026-01-02T10:05:00Z 2026-01-02T10:00:00Z" ]; then echo "ok    approval: the JSON names the label and both times"; else failed=$((failed + 1)); echo "FAIL  approval: the JSON names the label and both times: $ap_out"; fi
 count=$((count + 1)); a2=$(sed -n 2p "$FAKE/args"); a3=$(sed -n 3p "$FAKE/args")
-if [[ "$a2" == "api -X GET "* && "$a2" == *"issues/1/events"* && "$a2" == *"--paginate"* && "$a2" == *"per_page=100"* ]]; then echo "ok    approval: the events call is a GET, paginated, 100 a page"; else failed=$((failed + 1)); echo "FAIL  approval: events call arguments: $a2"; fi
+if [[ "$a2" == "api --hostname github.com -X GET repos/o/r/issues/1/events"* && "$a2" == *"--paginate"* && "$a2" == *"per_page=100"* ]]; then echo "ok    approval: the events call is a GET, paginated, 100 a page"; else failed=$((failed + 1)); echo "FAIL  approval: events call arguments: $a2"; fi
 count=$((count + 1))
-if [[ "$a3" == "api -X GET "* && "$a3" == *"/activity"* && "$a3" == *"ref=refs/heads/feat/x"* && "$a3" == *"per_page=100"* ]]; then echo "ok    approval: the activity call is a GET and filters on the branch ref"; else failed=$((failed + 1)); echo "FAIL  approval: activity call arguments: $a3"; fi
+if [[ "$a3" == "api --hostname github.com -X GET repos/o/r/activity"* && "$a3" == *"ref=refs/heads/feat/x"* && "$a3" == *"per_page=100"* ]]; then echo "ok    approval: the activity call is a GET and filters on the branch ref"; else failed=$((failed + 1)); echo "FAIL  approval: activity call arguments: $a3"; fi
 ap_case "approval: label missing is NOT_APPROVED, no extra gh call" 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')"
 ap_case "approval: no labels at all is NOT_APPROVED"              1 NOT_APPROVED missing 1 "$(ap_pr "")"
 ap_case "approval: label older than the head is stale"            1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:10:00Z)"
@@ -2326,6 +2961,66 @@ ap_case "approval: pending CI stays pending, no extra gh call"    3 PENDING - 1 
 SHA=bbbbbbb ap_case "approval: another head than expected is HEAD_MOVED" 1 HEAD_MOVED - 1 "$(ap_pr "$ap_lab")"
 CI_APPROVAL_LABEL="ok to merge" ap_case "approval: a label name with spaces works" 0 GREEN approved 3 "$(ap_pr '{"name":"ok to merge"}')" "$(ap_ev 2026-01-02T10:05:00Z "ok to merge")" "$(ap_push 2026-01-02T10:00:00Z)"
 CI_APPROVAL_LABEL='a"b' ap_case "approval: a quote in the label name is no problem" 0 GREEN approved 3 "$(ap_pr '{"name":"a\"b"}')" "$(ap_ev 2026-01-02T10:05:00Z 'a\"b')" "$(ap_push 2026-01-02T10:00:00Z)"
+GH_HOST=ghe.example.com ap_case "approval: on an Enterprise host the events and activity calls carry the host (the fake gh refuses them without it)" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: the label is not in the first 100 labels and the PR has more: unknown, not missing" 1 NOT_APPROVED unknown 1 "$(ap_pr '{"name":"other"}' false 150)"
+ap_case "approval: the label is in the list although the PR has more than 100" 0 GREEN approved 3 "$(ap_pr "$ap_lab" false 150)" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+# M6: who added the label. Without CI_APPROVAL_ACTORS the label is a convention that anyone with triage rights (or a bot, or
+# gh pr create --label) can follow. With it, the newest labeled event has to come from one of the listed logins.
+ap_evs() { # <time> <login> [<time> <login>]...
+  local out=""; while [ $# -ge 2 ]; do out="$out${out:+,}{\"event\":\"labeled\",\"created_at\":\"$1\",\"actor\":{\"login\":\"$2\"},\"label\":{\"name\":\"approved\"}}"; shift 2; done; printf '[%s]' "$out"
+}
+export CI_APPROVAL_LABEL=approved
+apx() { local d=$1 a=$2; shift 2; CI_APPROVAL_ACTORS="$a" ap_case "approval actors: $d" "$@"; }
+ap_case "approval actors: no list, a bot's label is accepted (the label is a convention)" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z 'github-actions[bot]')" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the listed login added the label"                          owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a bot added the label, the list names the owner"           owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z 'github-actions[bot]')" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "one of two listed logins"                                  alice,owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "logins are compared in lower case"                         Owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the event's login has capitals, the list does not"   owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z Owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "an event without an actor is not the owner's"              owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "an actor that is null is not the owner's"                  owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" '[{"event":"labeled","created_at":"2026-01-02T10:05:00Z","actor":null,"label":{"name":"approved"}}]' "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the owner labeled, a bot labeled again later: the last one counts" owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner 2026-01-02T10:20:00Z bot)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a bot labeled, the owner labeled again later"              owner 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z bot 2026-01-02T10:20:00Z owner)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the owner and a bot in the same second: not the owner alone" owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner 2026-01-02T10:05:00Z bot)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a login that only starts like the listed one"              owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner2)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a login that is only part of the listed one"               owner 1 NOT_APPROVED unknown 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z own)" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "a bot login in the list, with the brackets"                'github-actions[bot]' 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z 'github-actions[bot]')" "$(ap_push 2026-01-02T10:00:00Z)"
+apx "the owner labeled before the push: stale, as without a list" owner 1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z owner)" "$(ap_push 2026-01-02T10:10:00Z)"
+apx "label missing: missing, no extra gh call"                  owner 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')"
+apx "red CI stays RED"                                          owner 1 RED - 1 "$(ap_pr "$ap_lab" | sed 's/"conclusion":"SUCCESS"/"conclusion":"FAILURE"/')"
+ap_case "approval actors: the JSON names who labeled" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_evs 2026-01-02T10:05:00Z 'github-actions[bot]')" "$(ap_push 2026-01-02T10:00:00Z)"
+count=$((count + 1)); if [ "$(jq -r '.approval.labeled_by' <<<"$ap_out")" = 'github-actions[bot]' ]; then echo "ok    approval actors: labeled_by holds the login of the event"; else failed=$((failed + 1)); echo "FAIL  approval actors: labeled_by: $ap_out"; fi
+ap_case "approval actors: no actor on the event, labeled_by is null" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+count=$((count + 1)); if [ "$(jq -r '.approval.labeled_by' <<<"$ap_out")" = null ]; then echo "ok    approval actors: labeled_by is null without an actor"; else failed=$((failed + 1)); echo "FAIL  approval actors: labeled_by null: $ap_out"; fi
+# The list itself: set but empty, a bad value, or no label to restrict is a usage error with a message, and no gh call.
+apv() { # <description> <exit> <text in the output> <variable assignments...>
+  local d=$1 want=$2 text=$3 o rc; shift 3
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "$ap_lab")" > "$FAKE/1"
+  o=$(env "$@" bash "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$want" ] && [[ "$o" == *"$text"* ]] && { [ "$want" != 2 ] || [ ! -e "$FAKE/n" ]; }; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $rc (want $want), output: $o (want '$text', and no gh call for exit 2)"; fi
+}
+apv "approval actors: set but empty is an error, exit 2"            2 "CI_APPROVAL_ACTORS is set but empty" CI_APPROVAL_ACTORS=
+for bad in 'a b' 'a,,b' ',a' 'a,' 'a;b' 'a$(id)' 'a/b' '*'; do apv "approval actors: '$bad' is refused" 2 "has to be logins separated by commas" "CI_APPROVAL_ACTORS=$bad"; done
+apv "approval actors: logins without a label are refused, not ignored" 2 "no CI_APPROVAL_LABEL" -u CI_APPROVAL_LABEL CI_APPROVAL_ACTORS=owner
+apv "approval actors: a good list passes the check and the gate goes on to the label" 1 '"approval":{"label":"approved"' CI_APPROVAL_ACTORS=alice,Bob-2,x_y.z,'ci[bot]'
+unset CI_APPROVAL_LABEL
+# From gate.conf, with the same rules as the other keys.
+gcis "approval actors: gate.conf accepts the key" 'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=owner\n' gate.sh "$(pr "[$good]")" 1 '"approval":{"label":"approved","state":"missing"'
+gcis "approval actors: gate.conf, a key given twice is an error"   'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=a\nCI_APPROVAL_ACTORS=b\n' gate.sh "$(pr "[$good]")" 2 "CI_APPROVAL_ACTORS is given twice"
+gcis "approval actors: gate.conf, an empty value is an error"      'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=\n' gate.sh "$(pr "[$good]")" 2 "line 2"
+gcis "approval actors: gate.conf, a bad login is an error"         'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=a b\n' gate.sh "$(pr "[$good]")" 2 "has to be logins"
+gcis "approval actors: gate.conf, logins without a label are an error" 'CI_APPROVAL_ACTORS=owner\n' gate.sh "$(pr "[$good]")" 2 "no CI_APPROVAL_LABEL"
+gcis "approval actors: ci-green.sh waits for CI and ignores them"  'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=owner\n' ci-green.sh "$(pr "[$good]")" 0 GREEN NOT_APPROVED
+CI_APPROVAL_ACTORS=owner gcis "approval actors: ci-green.sh ignores a CI_APPROVAL_ACTORS from the environment" - ci-green.sh "$(pr "[$good]")" 0 GREEN GH_FAILED
+CI_APPROVAL_ACTORS=owner gcis "approval actors: the environment is not overridden by gate.conf, a bad conf value is not read" 'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=a b\n' gate.sh "$(pr "[$good]")" 1 '"state":"missing"'
+rm -f "$gcd/gate.conf"
+# Through gate.conf and the three gh answers: the file's logins decide.
+count=$((count + 1)); printf 'CI_APPROVAL_LABEL=approved\nCI_APPROVAL_ACTORS=owner\n' > "$gcd/gate.conf"
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "$ap_lab")" > "$FAKE/1"; printf '%s' "$(ap_evs 2026-01-02T10:05:00Z bot)" > "$FAKE/2"; printf '%s' "$(ap_push 2026-01-02T10:00:00Z)" > "$FAKE/3"
+o=$(bash "$gcd/gate.sh" 1 2>/dev/null); rc=$?
+if [ "$rc" = 1 ] && [[ "$o" == *'"state":"unknown"'* ]] && [[ "$o" == *'"labeled_by":"bot"'* ]]; then echo "ok    approval actors: the logins from gate.conf decide"; else failed=$((failed + 1)); echo "FAIL  approval actors: gate.conf logins: exit $rc, $o"; fi
+rm -f "$gcd/gate.conf"
+export CI_APPROVAL_LABEL=approved
 # Set but empty is a usage error: one line on stderr, nothing on stdout, no gh call.
 count=$((count + 1)); FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(ap_pr "")" > "$FAKE/1"
 o=$(CI_APPROVAL_LABEL="" bash "$S/gate.sh" 1 2>"$tmp/err"); rc=$?
@@ -3097,9 +3792,13 @@ upx "run kit: every verdict line on the page is valid JSON with a verdict gate.s
 
 # The gate and ci-green lines on the run kit page are what the scripts print, run against the fake gh above.
 dk="$tmp/dockit"; rm -rf "$dk"; mkdir -p "$dk"; dkh=4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39; dkm=9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39
-dk_pr() { printf '{"state":"OPEN","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"%s"},{"name":"ci-ok","status":"COMPLETED","conclusion":"%s"}]}' "$1" "$2" "$2"; }
-dk_line() { FAKE="$dk"; export FAKE; rm -f "$dk/n"; printf '%s' "$1" > "$dk/1"; lim 20 bash "$S/$2" 12 4f2a9c1 2> /dev/null; }
+dk_pr() { prfull OPEN "$1" feat/x false "" 0 "$(printf '{"contexts":{"pageInfo":{"hasNextPage":false,"endCursor":"E"},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"%s"},{"__typename":"CheckRun","name":"ci-ok","status":"COMPLETED","conclusion":"%s"}]}}' "$2" "$2")"; }
+dk_line() { FAKE="$dk"; export FAKE; rm -f "$dk/n" "$dk/want_after"; printf '%s' "$1" > "$dk/1"; lim 20 bash "$S/$2" 12 4f2a9c1 2> /dev/null; }
 dk_green=$(dk_line "$(dk_pr $dkh SUCCESS)" gate.sh); dk_red=$(dk_line "$(dk_pr $dkh FAILURE)" gate.sh); dk_moved=$(dk_line "$(dk_pr $dkm SUCCESS)" gate.sh); dk_wait=$(dk_line "$(dk_pr $dkh SUCCESS)" ci-green.sh)
+# The page shows the path of a user's repo where the run printed the path of the scaffold folder.
+# The gate lines on the page come from the gate worktree (cd ../gate-wt), the ci-green line from the project.
+for dkv in dk_green dk_red dk_moved; do eval "$dkv=\${$dkv//\"\$sconf\"//Users/you/gate-wt/.claude/gate.conf}"; done
+dk_wait=${dk_wait//"$sconf"//Users/you/project/.claude/gate.conf}
 upx "run kit: the gate.sh lines for green, red and a moved head, and the ci-green.sh RESULT line, appear on the page exactly as the scripts print them" '[ -n "$dk_green" ] && [ -n "$dk_red" ] && [ -n "$dk_moved" ] && [ -n "$dk_wait" ] && grep -qxF "$dk_green" "$rk_flat" && grep -qxF "$dk_red" "$rk_flat" && grep -qxF "$dk_moved" "$rk_flat" && grep -qxF "$dk_wait" "$rk_flat"'
 
 # CI workflow logic: when macOS runs, and what ci-ok accepts
@@ -3169,6 +3868,29 @@ ci_git_case "ci-logic macos, real git: template-run/ alone, not a .sh, needs mac
 ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github/CODEOWNERS"
 ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
+# L7: a BASE or HEAD that starts with a dash is refused, and a path never ends up as a revision (the -- after the two).
+rm -f "$tmp/ci-leak"
+o=$(cd "$root" && bash "$cl" diff --output="$tmp/ci-leak" HEAD 2>&1); rc=$?
+upx "ci-logic diff: a BASE that is an option is refused (exit 2) and writes no file" '[ "$rc" = 2 ] && [[ "$o" == *"BASE must be a revision"* ]] && [ ! -e "$tmp/ci-leak" ]'
+o=$(cd "$root" && bash "$cl" diff HEAD --output="$tmp/ci-leak" 2>&1); rc=$?
+upx "ci-logic diff: a HEAD that is an option is refused (exit 2) and writes no file" '[ "$rc" = 2 ] && [[ "$o" == *"HEAD must be a revision"* ]] && [ ! -e "$tmp/ci-leak" ]'
+upx "ci-logic diff: a name that is both a revision and a file is read as the revision" '(cd "$cir" 2>/dev/null || exit 1; git init -q 2>/dev/null; git config user.email t@t; git config user.name t; echo a > f; git add f; git commit -qm one; echo b > f; git commit -qam two; : > HEAD; bash "$cl" diff HEAD~1 HEAD | tr "\0" "\n" | grep -qx f)'
+
+# L13: run-linux.sh refuses a tag that is no version number, and stops when the working tree cannot be copied.
+rl="$tmp/rl"; rm -rf "$rl"; mkdir -p "$rl/bin"
+o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" '22.04; touch '"$tmp"'/rl-pwn' 2>&1); rc=$?
+upx "run-linux: a tag with shell syntax in it is refused before anything runs" '[ "$rc" = 2 ] && [[ "$o" == *"not an Ubuntu version"* ]] && [ ! -e "$tmp/rl-pwn" ]'
+o=$(bash "$root/tests/run-linux.sh" 'latest' 2>&1); rc=$?
+upx "run-linux: a tag that is a word is refused" '[ "$rc" = 2 ] && [[ "$o" == *"not an Ubuntu version like 22.04: latest"* ]]'
+o=$(bash "$root/tests/run-linux.sh" '22.04' 'a b' 2>&1); rc=$?
+upx "run-linux: every tag is looked at, not only the first" '[ "$rc" = 2 ] && [[ "$o" == *"not an Ubuntu version like 22.04: a"* ]]'
+printf '#!/bin/sh\ncase "$1" in info|image) exit 0 ;; run) echo "container ran"; exit 0 ;; esac\nexit 0\n' > "$rl/bin/podman"
+printf '#!/bin/sh\ncase "$1" in -cf) exit 1 ;; esac\nexit 0\n' > "$rl/bin/tar"; chmod +x "$rl/bin/podman" "$rl/bin/tar"
+o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" ubuntu:22.04 2>&1); rc=$?
+upx "run-linux: a tar that fails stops the run with exit 2, it is not hidden by the pipe" '[ "$rc" = 2 ] && [[ "$o" == *"could not copy the working tree"* ]] && [[ "$o" != *"container ran"* ]]'
+rm "$rl/bin/tar"
+o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" ubuntu:22.04 24.04 2>&1); rc=$?
+upx "run-linux: with a working engine, both the ubuntu: form and the plain form of a tag run" '[ "$rc" = 0 ] && [[ "$o" == *"== ubuntu:22.04"* ]] && [[ "$o" == *"== ubuntu:24.04"* ]] && [[ "$o" == *"container ran"* ]]'
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 
 # --- output style: kit/output-styles/direct.md goes to ~/.claude/output-styles/direct.md in every install.sh mode, and is not switched on
@@ -3238,7 +3960,7 @@ upx "new-project: a missing template-golden folder is reported before anything i
 # The fake records its arguments, its working folder and the prompt it got on stdin, then answers like claude -p: a stream-json
 # or a json result, depending on --output-format. FAKE_MODE: ok (default), die (exit 3), silent (exit 0, no output),
 # dirty (writes a file in its cwd), wt (adds the git worktree named in the prompt and writes a file there), failans (answers, then
-# exits 5), hang (records its pid and the pid of a child, ignores TERM, INT and HUP, never ends).
+# exits 5), slow (answers after a second), hang (records its pid and the pid of a child, ignores TERM, INT and HUP, never ends).
 mkdir "$tmp/gobin" "$tmp/gtmp"
 cat > "$tmp/gobin/claude" <<'G'
 #!/usr/bin/env bash
@@ -3251,6 +3973,7 @@ case "${FAKE_MODE:-ok}" in
   silent) exit 0 ;;
   dirty) echo x > dirty.txt ;;
   wt) p=$(printf '%s' "$prompt" | grep -oE '[^ ]*/wt' | head -1); git worktree add -q "$p" -b feat/x > /dev/null 2>&1; echo hi > "$p/new.txt" ;;
+  slow) /bin/sleep 1 ;;
   hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
 esac
 case "$*" in *stream-json*) printf '%s\n' '{"type":"system","subtype":"init"}' ;; esac
@@ -3258,6 +3981,8 @@ jq -cn --arg r "${FAKE_RESULT-ok answer}" '{type:"result",subtype:"success",is_e
 [ "${FAKE_MODE:-ok}" != failans ] || exit 5
 G
 chmod +x "$tmp/gobin/claude"
+# a sleep that is killed at once, as killtree does with the sleep of the watchdog just before the watchdog itself
+mkdir "$tmp/deadsleep"; printf '#!/bin/sh\nkill -KILL $$\n' > "$tmp/deadsleep/sleep"; chmod +x "$tmp/deadsleep/sleep"
 gl="$tmp/glog"; gc="$tmp/gcases"
 gcase() { # <name> <check.sh body> [prompt]: a case folder of our own for the kit runner
   mkdir -p "$gc/$1"; printf '%s\n' "$3" > "$gc/$1/prompt.md"; printf '#!/usr/bin/env bash\n%s\n' "$2" > "$gc/$1/check.sh"
@@ -3333,6 +4058,8 @@ gdead() { local p; for p in $(cat "$gl/pids" 2>/dev/null); do ! kill -0 "$p" 2>/
 s0=$SECONDS; o=$(grun env FAKE_MODE=hang GOLDEN_TIMEOUT=1 bash "$gk" --yes passcase 2>&1); rc=$?; el=$((SECONDS - s0))
 upx "golden: a claude that hangs is stopped after GOLDEN_TIMEOUT, the case FAILs and exit is 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  passcase" && up_has "$o" "longer than 1s" && up_has "$o" "0 passed, 1 failed" && [ "$el" -lt 60 ]'
 upx "golden: the stopped claude and the process it started are gone" 'gdead'
+o=$(grun env FAKE_MODE=slow PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$gk" --yes passcase 2>&1); rc=$?
+upx "golden: a watchdog whose sleep is killed does not report a timeout" '[ "$rc" = 0 ] && up_has "$o" "PASS  passcase" && ! up_has "$o" "longer than 600s and"'
 o=$(grun env GOLDEN_TIMEOUT=abc bash "$gk" --yes passcase 2>&1); rc=$?
 upx "golden: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
 o=$(grun env GOLDEN_TIMEOUT=0 bash "$gk" --yes passcase 2>&1); rc=$?
@@ -3545,6 +4272,8 @@ o=$(prun env FAKE_MODE=failans FAKE_RESULT="A tiny repo, for tests." bash "$pg" 
 upx "golden project: claude exiting non-zero is a FAIL even with an answer the check would pass" '[ "$rc" = 1 ] && up_has "$o" "FAIL  example-readonly-question" && up_has "$o" "exited 5" && ! up_has "$o" "PASS" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
 s0=$SECONDS; o=$(prun env FAKE_MODE=hang GOLDEN_TIMEOUT=1 bash "$pg" --yes 2>&1); rc=$?; el=$((SECONDS - s0))
 upx "golden project: a claude that hangs is stopped after GOLDEN_TIMEOUT, FAIL, exit 1, worktree removed, nothing left running" '[ "$rc" = 1 ] && [ "$el" -lt 60 ] && up_has "$o" "longer than 1s" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && gdead'
+o=$(prun env FAKE_MODE=slow FAKE_RESULT="A tiny repo, for tests." PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$pg" --yes example-readonly-question 2>&1); rc=$?
+upx "golden project: a watchdog whose sleep is killed does not report a timeout" '[ "$rc" = 0 ] && up_has "$o" "PASS  example-readonly-question" && ! up_has "$o" "longer than 600s and"'
 o=$(prun env GOLDEN_TIMEOUT=abc bash "$pg" --yes 2>&1); rc=$?
 upx "golden project: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
 o=$(prun env GOLDEN_TIMEOUT=45 bash "$pg" --list 2>&1)
@@ -3568,6 +4297,7 @@ o=$(prun env GOLDEN_MODEL=sonnet GOLDEN_BUDGET=2 bash "$pg" --yes bad 2>&1); rc=
 upx "golden project: GOLDEN_MODEL and GOLDEN_BUDGET apply to a case with no files of its own, a failing check exits 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  bad" && up_has "$o" "nope, wrong" && up_has "$(cat "$gl/args")" "--model sonnet" && up_has "$(cat "$gl/args")" "--max-budget-usd 2"'
 o=$(prun bash "$pg" --yes mine bad example-readonly-question 2>&1); rc=$?
 upx "golden project: several cases, one failing, exit 1 and the totals" '[ "$rc" = 1 ] && up_has "$o" "2 passed, 1 failed"'
+up_has "$o" "2 passed, 1 failed" || printf '      exit %s, output:\n%s\n' "$rc" "$o"
 o=$(prun bash "$pg" --yes nosuch 2>&1); rc=$?
 upx "golden project: an unknown case is exit 2" '[ "$rc" = 2 ] && up_has "$o" "no such case: nosuch"'
 o=$(prun bash "$pg" --nope 2>&1); rc=$?

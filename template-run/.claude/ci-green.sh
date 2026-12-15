@@ -22,10 +22,37 @@
 # gate.sh decides what green means; see CI_CHECK there. (No gh --watch: it can hang in non-interactive shells.)
 # It polls on purpose. gh event listen is a preview for enabled accounts on github.com, and an event only says that something
 # changed: the verdict still needs gate.sh to read the checks of the head.
-# Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh keeps failing)
+# Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh fails five times in a row, the first call included)
 # Exit codes: 0 green (also --help), 1 red, closed or head moved, 2 usage, tool or gh error or a check that does not exist, 3 still not finished after the limit.
-# CI_GREEN_INTERVAL (seconds), CI_GREEN_MAX_TRIES and CI_GREEN_GRACE (seconds) override the defaults.
+# CI_GREEN_INTERVAL (seconds), CI_GREEN_MAX_TRIES and CI_GREEN_GRACE (seconds) override the defaults. A value that is not a number
+# falls back to the default.
 set -u
+# The folder this script really lives in. A symlink to the script is followed one hop at a time (readlink -f does not exist on
+# a stock macOS), and pwd -P gives the physical path. CDPATH is dropped first: an exported one makes cd print the folder.
+# No dirname here: the script has to name a missing gh or jq even when PATH holds hardly anything.
+unset CDPATH
+src=${BASH_SOURCE[0]:-$0}; hops=0; hd=()
+while [ -L "$src" ]; do
+  hops=$((hops + 1)); [ "$hops" -le 30 ] || { echo "error: too many symlinks from $0, cannot find the folder it lives in" >&2; exit 2; }
+  case "$src" in */*) sd=${src%/*}; sd=${sd:-/} ;; *) sd=. ;; esac
+  d=$(cd -P -- "$sd" >/dev/null 2>&1 && pwd -P) || d=""
+  link=$(readlink "$src") || link=""
+  [ -n "$d" ] && [ -n "$link" ] || { echo "error: cannot follow the symlink $src to the folder the script lives in" >&2; exit 2; }
+  hd[$hops]=$d
+  case "$link" in /*) src=$link ;; *) src="$d/$link" ;; esac
+done
+case "$src" in */*) sd=${src%/*}; sd=${sd:-/} ;; *) sd=. ;; esac
+dir=$(cd -P -- "$sd" >/dev/null 2>&1 && pwd -P) || dir=""
+[ -n "$dir" ] && [ -f "$dir/gate.sh" ] || { echo "error: cannot find gate.sh next to this script" >&2; exit 2; }
+# A gate.conf next to a symlink, when the script itself lives somewhere else: the one next to the link is not the one that is read, and
+# the rules in it would be dropped without a word. Stop and say which one wins.
+i=1
+while [ "$i" -le "$hops" ]; do
+  d=${hd[$i]}; i=$((i + 1))
+  if [ "$d" != "$dir" ] && { [ -e "$d/gate.conf" ] || [ -L "$d/gate.conf" ]; } && ! [ "$d/gate.conf" -ef "$dir/gate.conf" ]; then
+    echo "error: $d/gate.conf is next to a symlink to this script, but the script lives in $dir, so $dir/gate.conf is read and yours is not. Copy ci-green.sh, gate.sh and gate.conf into $d instead of linking it, or remove one of the two gate.conf files." >&2; exit 2
+  fi
+done
 pr=${1:-}; expect=${2:-}
 # The PR is a number: anything else (a flag, a typo, a URL) is refused here, before any gh call.
 case "$pr" in -h|--help) echo "usage: .claude/ci-green.sh <pr-number> [expected-head-sha]"; exit 0 ;; esac
@@ -36,14 +63,19 @@ case "$expect" in *[!0-9a-fA-F]*) echo "error: the expected head sha has to be 7
 [ "${#expect}" -le 40 ] || { echo "error: the expected head sha has to be 7 to 40 hex characters, not: $expect" >&2; exit 2; }
 # A set but empty CI_CHECK would make every check count: say so here, the gate refuses it too (exit 2).
 if [ "${CI_CHECK+set}" = set ] && [ -z "$CI_CHECK" ]; then echo "error: CI_CHECK is set but empty: give the check name, or unset it" >&2; exit 2; fi
-gate="$(cd "$(dirname "$0")" && pwd)/gate.sh"
+gate="$dir/gate.sh"
 # Sonar is gate.sh's extra line for people, not for this loop. The approval label is not for waiting on CI either.
 # The gate gets --ci-only (below): it answers "is CI green", never "may this merge".
-unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL
+unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL CI_APPROVAL_ACTORS
+# A BASH_ENV file would run again in the bash that starts the gate and could print into its answer.
+unset BASH_ENV ENV
 grace=${CI_GREEN_GRACE:-300}; case "$grace" in ''|*[!0-9]*) grace=300 ;; esac
+# The same for the other two numbers: a typo falls back to the default, or sleep would fail and every try would hit gh at once, or the loop would not run.
+interval=${CI_GREEN_INTERVAL:-30}; case "$interval" in ''|*[!0-9.]*|*.*.*|.) interval=30 ;; esac
+maxtries=${CI_GREEN_MAX_TRIES:-240}; case "$maxtries" in ''|*[!0-9]*) maxtries=240 ;; esac
 moved_at=""; nf_at=""
 head=""; out=""; tries=0; fails=0; seen=0
-while [ "$tries" -lt "${CI_GREEN_MAX_TRIES:-240}" ]; do
+while [ "$tries" -lt "$maxtries" ]; do
   tries=$((tries + 1))
   want=${head:-$expect}
   new=$(bash "$gate" --ci-only "$pr" ${want:+"$want"}); rc=$?
@@ -66,9 +98,9 @@ while [ "$tries" -lt "${CI_GREEN_MAX_TRIES:-240}" ]; do
          fi
        else nf_at=""; fi ;;
     *) fails=$((fails + 1))
-       # A wrong PR number or a missing login fails at once; a network hiccup later on gets five tries.
-       if [ -z "$out" ] || [ "$fails" -ge 5 ]; then echo "RESULT $pr GH_FAILED"; exit 2; fi ;;
+       # A call that fails, also the first one, gets five tries in a row: a network hiccup is not the end.
+       if [ "$fails" -ge 5 ]; then echo "RESULT $pr GH_FAILED"; exit 2; fi ;;
   esac
-  sleep "${CI_GREEN_INTERVAL:-30}"
+  sleep "$interval"
 done
 echo "RESULT $pr TIMEOUT $out"; exit 3

@@ -397,10 +397,10 @@ def cap_hooks():
 
 
 FAKE_GH = """#!/usr/bin/env bash
-# A fake gh for gate.sh: answers from three files in $FAKE_GH_DIR.
+# A fake gh for gate.sh: the url of the PR, the one GraphQL answer, and the two feeds of the approval label, from files in $FAKE_GH_DIR.
 case "$1" in
-  pr) cat "$FAKE_GH_DIR/pr.json" ;;
-  api) case "$*" in *events*) cat "$FAKE_GH_DIR/events.json" ;; *activity*) cat "$FAKE_GH_DIR/activity.json" ;; esac ;;
+  pr) echo '{"url":"https://github.com/acme/app/pull/12"}' ;;
+  api) case "$*" in *graphql*) cat "$FAKE_GH_DIR/pr.json" ;; *events*) cat "$FAKE_GH_DIR/events.json" ;; *activity*) cat "$FAKE_GH_DIR/activity.json" ;; esac ;;
 esac
 """
 HEAD_A = "4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"
@@ -408,7 +408,9 @@ HEAD_B = "9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"
 
 
 def check(name, status="COMPLETED", conclusion="SUCCESS"):
-    return {"name": name, "status": status, "conclusion": conclusion, "workflowName": "ci", "startedAt": "2026-12-14T09:00:00Z"}
+    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion, "startedAt": "2026-12-14T09:00:00Z",
+            "completedAt": "2026-12-14T09:02:00Z", "checkSuite": {"app": {"slug": "github-actions"},
+            "workflowRun": {"databaseId": 1, "event": "pull_request", "workflow": {"databaseId": 7}}}}
 
 
 def cap_gate():
@@ -420,14 +422,24 @@ def cap_gate():
         gh = d / "bin" / "gh"
         gh.write_text(FAKE_GH)
         gh.chmod(0o755)
-        gate = str(ROOT / "template-run" / ".claude" / "gate.sh")
+        # The scripts run from a repo of their own, so the gate.conf path in the output reads like a user's.
+        repo = sb.tmp / "repo" / ".claude"
+        repo.mkdir(parents=True)
+        for f in ("gate.sh", "gate.conf"):
+            shutil.copy(ROOT / "template-run" / ".claude" / f, repo / f)
+        gate = str(repo / "gate.sh")
         green = [check("test"), check("ci-ok")]
 
         def scenario(comment, pr_over=None, env=None, events=None, activity=None, expect="4f2a9c1", cmd=None):
             pr = {"state": "OPEN", "headRefOid": HEAD_A, "headRefName": "feat/search", "isCrossRepository": False,
                   "labels": [], "mergeStateStatus": "CLEAN", "statusCheckRollup": green}
             pr.update(pr_over or {})
-            (d / "pr.json").write_text(json.dumps(pr))
+            # The gate asks GraphQL once: the PR fields, the labels and the checks of the head commit come in one answer.
+            rollup, labels = pr.pop("statusCheckRollup"), pr.pop("labels")
+            pr["labels"] = {"totalCount": len(labels), "nodes": labels}
+            pr["commits"] = {"nodes": [{"commit": {"oid": pr["headRefOid"], "statusCheckRollup": {"contexts": {
+                "pageInfo": {"hasNextPage": False, "endCursor": "c1"}, "nodes": rollup}}}}]}
+            (d / "pr.json").write_text(json.dumps({"data": {"repository": {"pullRequest": pr}}}))
             (d / "events.json").write_text(json.dumps(events or []))
             (d / "activity.json").write_text(json.dumps(activity or []))
             e = {"PATH": f"{d / 'bin'}:{sb.env['PATH']}", "FAKE_GH_DIR": str(d)}
@@ -452,7 +464,7 @@ def cap_gate():
                                   env={"CI_CHECK": "ci-ok", "CI_APPROVAL_LABEL": "approved"}, activity=push,
                                   events=[{"event": "labeled", "label": lab, "created_at": "2026-12-14T09:20:00Z"}])
         for k, v in sc.items():
-            v["out"] = [sb.norm(x) for x in v["out"]]
+            v["out"] = [sb.norm(x.replace(str((sb.tmp / "repo").resolve()), "/Users/you/project")) for x in v["out"]]
         return sc
     finally:
         sb.close()
@@ -985,9 +997,10 @@ def fig_statusline_notes(L):
 # ---- A: what lands where
 
 BADGE = {"default": "human", "--docs": "helper", "--personas": "old", "--run": "review", "--golden": "wait", "all": "n"}
-HOME_ORDER = ["agents", "skills", "hooks", "output-styles", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "backups"]
+HOME_ORDER = ["agents", "skills", "hooks", "output-styles", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "scaffold-manifest", "backups"]
 HOME_NOTES = {"agents": "helpers Claude starts", "skills": "typed as /handoff and /pickup", "hooks": "run by Claude Code", "output-styles": "installed, off until you pick it",
-              "lib": "feeds the status line", "statusline-command.sh": "the status line", "scaffold-version": "which kit this came from"}
+              "lib": "feeds the status line", "statusline-command.sh": "the status line", "scaffold-version": "which kit this came from",
+              "scaffold-manifest": "what the kit put here"}
 HOME_LATER = {"settings.scaffold.json": "if you had a settings.json", "backups": "after install.sh --update"}
 
 
@@ -1135,8 +1148,8 @@ def fig_tree(C):
     body += text(PAD, py2 + 86, "Faded lines appear later, when the situation calls for them.", "lbl", size=12)
     return diagram(
         h, "What install.sh and new-project.sh put where",
-        "Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json and a "
-        "scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
+        "Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
+        "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
         "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
         "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "
         "and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, "

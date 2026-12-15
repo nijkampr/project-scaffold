@@ -350,16 +350,18 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 | Variable | Does |
 |---|---|
 | `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts, see [which checks count](run-kit.md#the-ci-scripts-rule-by-rule). Set but empty is an error (exit 2). |
+| `CI_APPROVAL_ACTORS` | Optional, with `CI_APPROVAL_LABEL`: the GitHub logins (`owner,coordinator`) that may add the label. When set, the newest label event has to come from one of them, or the state is `unknown` (`NOT_APPROVED`). Without it anyone who can label counts. Set but empty, a bad login, or no `CI_APPROVAL_LABEL` is an error (exit 2). What it can and cannot tell: [run kit](run-kit.md#the-ci-scripts-rule-by-rule). |
 | `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. The rules for the file:
 
-- It sits next to `gate.sh`, and `ci-green.sh` reads it through `gate.sh`.
-- One `CI_CHECK=name` or `CI_APPROVAL_LABEL=name` per line, blank lines and lines that start with `#`.
+- It sits next to `gate.sh` (the folder the script really lives in, also when you call it through a symlink), and `ci-green.sh` reads it through `gate.sh`. The JSON line names the file in `gate_conf`, or says `null` and prints a line on stderr when there is none, and it carries the rules in force as `ci_check` and `ci_approval_label` (`null` when unset). If `gate.sh` is a symlink and another `gate.conf` sits next to the link, the gate stops (exit 2): it would read the one in the shared folder and ignore yours.
+- A file that exists but cannot be read is an error (exit 2), never a skip. So is one with a carriage return inside a line (old Mac line endings).
+- One `CI_CHECK=name`, `CI_APPROVAL_LABEL=name` or `CI_APPROVAL_ACTORS=login,login` per line, blank lines and lines that start with `#`.
 - It is parsed as text and never run.
 - A variable that is set in the environment wins over the file, but one that is set and empty fails with exit 2 and a message.
 - An unknown key, a line that does not parse, an empty value or a key given twice stops the gate with exit 2 and a message.
-- `new-project.sh --run` copies the file with both lines commented out.
+- `new-project.sh --run` copies the file with all its settings commented out.
 
 **Waiting.** `ci-green.sh` keeps waiting while any other check on the head is still pending, because a [summary check](glossary.md#summary-check) registers after the jobs it needs. Then it waits `CI_GREEN_GRACE` seconds more (default 300, the check can register late) and exits 2 with `CHECK_NOT_FOUND`. No checks at all stays `NO_CHECKS` and keeps waiting.
 
@@ -375,6 +377,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 - **On a re-run** with another kit version it prints one line with the version the repo was set up with and the version running now. When that run added files, it also adds a second line, `updated with <version> on <date>`, and a later update replaces that second line.
 - **Not a kit file:** `new-project.sh` does not compare the note with the kit copy or count it as same or differs.
 - **On your machine:** `install.sh` writes the same line to `~/.claude/scaffold-version` on a first install if it is missing. `--update` rewrites it, `--check` prints it next to the kit's version and `--uninstall` removes it.
+- **What the kit installed:** `install.sh` and `--update` also write `~/.claude/scaffold-manifest`, one line per kit file with its checksum. A file you never changed still matches its line after you pull a newer kit, so `--uninstall` removes it (marked "an older kit version") and `--update` says it replaced an older kit version instead of your edits. A file you changed does not match and is kept. Without the manifest (an install from before it existed) both behave as before: a file that differs from the kit copy counts as yours. `--uninstall` removes the manifest too.
 - **Without git or without a `VERSION` file** nothing fails: the SHA is left out, and the version reads `unknown`.
 
 The scripts carry no version lines themselves, so a release does not make every file differ. What changed between versions is in the [changelog](../CHANGELOG.md).
@@ -402,6 +405,7 @@ After `install.sh`, and after one `--update` that replaced a file:
 ~/.claude/statusline-command.sh
 ~/.claude/settings.json        or settings.scaffold.json next to yours
 ~/.claude/scaffold-version     kit version, see "Which kit version a file came from"
+~/.claude/scaffold-manifest    what the kit installed (checksum and path per file), see "Which kit version a file came from"
 ~/.claude/backups/             your old copies from --update, one folder per run
 ~/.claude/.cache/              the status line's cost cache
 ```

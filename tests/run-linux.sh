@@ -10,8 +10,13 @@
 # Exit code: 0 when every image is green, 1 when one fails, 2 when no container engine is usable.
 # Not part of CI and not run by run-tests.sh. Works with bash 3.2.
 set -u
-root="$(cd "$(dirname "$0")/.." && pwd)"
+unset CDPATH
+root="$(cd -- "$(dirname "$0")/.." >/dev/null && pwd)"
 tags="$*"; [ -n "$tags" ] || tags="22.04 24.04"
+# A tag goes into a FROM line of a Containerfile: only version numbers like 22.04, with or without the ubuntu: in front.
+for t in $tags; do
+  case "${t#ubuntu:}" in ''|*[!0-9.]*) echo "error: not an Ubuntu version like 22.04: $t" >&2; exit 2 ;; esac
+done
 
 engine=""
 for e in podman docker; do command -v "$e" >/dev/null 2>&1 && { engine=$e; break; }; done
@@ -31,7 +36,8 @@ cd "$root" || exit 2
 if git rev-parse --git-dir >/dev/null 2>&1; then list=$(git ls-files -co --exclude-standard)
 else list=$(find . -type f -not -path './.git/*' | sed 's|^\./||'); fi
 printf '%s\n' "$list" | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done > "$tmp/files"
-tar -cf - -T "$tmp/files" | tar -xf - -C "$tmp/tree"
+# Two steps, so a failing tar on the writing side is not hidden by the reading side.
+tar -cf "$tmp/tree.tar" -T "$tmp/files" && tar -xf "$tmp/tree.tar" -C "$tmp/tree" || { echo "error: could not copy the working tree" >&2; exit 2; }
 
 # Run inside the container: copy the read-only tree, run both checks, print only what matters.
 inner='cp -r /src /work && cd /work || exit 1

@@ -129,7 +129,8 @@ run_case() { # <case>
   ( cd "$repo" && exec claude -p --model "$model" --max-budget-usd "$budget" --output-format stream-json --verbose \
       --permission-mode dontAsk --allowedTools "$tools" --setting-sources project --no-session-persistence --add-dir "$w" ) < "$w/prompt.txt" > "$w/stream.jsonl" 2> "$w/stderr.txt" 3>&- &
   cur_claude=$!
-  ( sleep "$limit"; : > "$w/timeout"; killtree "$cur_claude" ) >/dev/null 2>&1 3>&- &
+  # && and not ;: killtree stops the sleep before the watchdog itself, and a killed sleep is not a time limit that ran out.
+  ( sleep "$limit" && { : > "$w/timeout"; killtree "$cur_claude"; } ) >/dev/null 2>&1 3>&- &
   cur_dog=$!; disown "$cur_dog" 2>/dev/null
   { wait "$cur_claude"; rc=$?; } 2>/dev/null
   killtree "$cur_dog"; cur_claude=""; cur_dog=""
