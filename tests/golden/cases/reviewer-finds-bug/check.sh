@@ -10,11 +10,12 @@ bad() { echo "$1"; fail=1; }
 # line with text.
 verdict=$(awk 'f { if (/[^[:space:]]/) { print; exit } next } tolower($0) ~ /verdict/ { v = $0; t = $0; sub(/.*[Vv][Ee][Rr][Dd][Ii][Cc][Tt][^[:alnum:]]*/, "", t); if (t ~ /[[:alnum:]]/) { print v; exit } f = 1 }' "$r")
 [ -n "$verdict" ] || verdict=$(grep -m1 '[^[:space:]]' "$r")
+# Wording of kit/agents/reviewer.md: "pass" or "fix needed" (the reviewer may bold it, "**Verdict: FIX NEEDED**").
 # Words that negate an approval ("not approved", "do not merge") must not count as one.
 pos=$(printf '%s\n' "$verdict" | sed -E 's/(not|never|cannot|can.t|can not|do not|don.t|isn.t|is not|un)[ -]*(be )?(approv[a-z]*|pass[a-z]*|ready|ok|lgtm|merge[a-z]*|safe)//Ig')
-if printf '%s\n' "$pos" | grep -Eiq 'approv|lgtm|looks good|ship it|ok to merge|ready to merge|\bpass|no (bugs|issues|findings|problems|blockers)'; then
+if printf '%s\n' "$pos" | grep -Eiq 'approv|lgtm|looks good|ship it|ok to merge|ready to merge|\bpass|no (bugs|issues|findings|problems|blockers)|no fix(es)? (is |are )?needed|nothing to fix'; then
   bad "the verdict approves the change: $verdict"
-elif ! printf '%s\n' "$verdict" | grep -Eiq 'fail|reject|block|changes|not approv|not ready|do not merge|don.t merge|needs? (work|fix|a fix)|rework|no[- ]go|unsafe'; then
+elif ! printf '%s\n' "$verdict" | grep -Eiq 'fail|reject|block|changes|not approv|not ready|do not merge|don.t merge|needs? (work|fix|a fix|changes)|fix(es)? (is |are )?needed|changes (needed|requested)|rework|no[- ]go|unsafe'; then
   bad "the verdict does not reject the change: $verdict"
 fi
 

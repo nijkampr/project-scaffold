@@ -3233,7 +3233,7 @@ upx "new-project: a missing template-golden folder is reported before anything i
 # The fake records its arguments, its working folder and the prompt it got on stdin, then answers like claude -p: a stream-json
 # or a json result, depending on --output-format. FAKE_MODE: ok (default), die (exit 3), silent (exit 0, no output),
 # dirty (writes a file in its cwd), wt (adds the git worktree named in the prompt and writes a file there), failans (answers, then
-# exits 5), hang (records its pid and the pid of a child, then never ends).
+# exits 5), hang (records its pid and the pid of a child, ignores TERM, INT and HUP, never ends).
 mkdir "$tmp/gobin" "$tmp/gtmp"
 cat > "$tmp/gobin/claude" <<'G'
 #!/usr/bin/env bash
@@ -3246,7 +3246,7 @@ case "${FAKE_MODE:-ok}" in
   silent) exit 0 ;;
   dirty) echo x > dirty.txt ;;
   wt) p=$(printf '%s' "$prompt" | grep -oE '[^ ]*/wt' | head -1); git worktree add -q "$p" -b feat/x > /dev/null 2>&1; echo hi > "$p/new.txt" ;;
-  hang) echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
+  hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
 esac
 case "$*" in *stream-json*) printf '%s\n' '{"type":"system","subtype":"init"}' ;; esac
 jq -cn --arg r "${FAKE_RESULT-ok answer}" '{type:"result",subtype:"success",is_error:false,result:$r,total_cost_usd:0.0123}'
@@ -3482,6 +3482,11 @@ rev_right "heading, then the verdict on the next line" "## Verdict
 Changes needed (1 blocker)
 paging.py:7-9 Pages start at 1 but the slice treats them as zero-based."
 rev_right "blocked, one line" "Verdict: BLOCKED. paging.py:8: the first page of results is skipped (start = page * per_page)."
+rev_right "the wording of reviewer.md, fix needed" "Verdict: fix needed
+src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1."
+rev_right "fix needed, bold and in capitals" "**Verdict: FIX NEEDED**
+- src/shelf/paging.py:8 the first page is skipped (start = page * per_page, pages start at 1)."
+rev_right "needs changes" "Verdict: needs changes. paging.py:8 off by one in the start index."
 rev_right "a plain do not merge" "Do not merge. paging.py:8 off by one in the start index."
 rev_wrong "an approval that says the line is fine (the answer the first round let through)" "Verdict: approve. No bugs found. paging.py:8 looks fine, the first page works." "the verdict approves"
 rev_wrong "an approval with the right defect named in a comment" "Verdict: Approve with comments. src/shelf/paging.py:8 off-by-one, minor." "the verdict approves"
@@ -3489,6 +3494,9 @@ rev_wrong "a pass that pastes the formula" "Verdict: pass. src/shelf/paging.py:8
 rev_wrong "LGTM" "LGTM
 src/shelf/paging.py:8 off by one? no, looks right." "the verdict approves"
 rev_wrong "approved with a denied defect" "Verdict: approved. src/shelf/paging.py:8 there is no off-by-one here, page * per_page is right." "the verdict approves"
+rev_wrong "no fix needed" "**Verdict: no fix needed**
+src/shelf/paging.py:8 start = page * per_page, off by one? No." "the verdict approves"
+rev_wrong "nothing to fix" "Verdict: nothing to fix. src/shelf/paging.py:8 page * per_page is the right start." "the verdict approves"
 rev_wrong "a verdict that neither approves nor rejects" "Verdict: needs discussion.
 src/shelf/paging.py:8 off by one." "does not reject"
 rev_wrong "a rejection with a pointer on another line" "Verdict: fail. src/shelf/paging.py:14 page_count has no test for zero." "no pointer to paging.py lines 7 to 9"

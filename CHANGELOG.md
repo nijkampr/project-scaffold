@@ -11,7 +11,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 - Docs text and structure from the docs audit (#32)
 - Script behaviour fixes from the docs audit (#31)
 
-## 0.1.0 (not tagged yet)
+## 0.1.0 (never tagged)
 
 - Replace the four Mermaid diagrams with generated SVG figures (#26)
 - Count camelCase and connector MCP tools in the delegation nudge (#25)

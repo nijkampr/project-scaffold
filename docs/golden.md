@@ -8,7 +8,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
 **A prompt change has no compiler.** You edit `CLAUDE.md`, an agent file or a hook, or a new Claude Code version arrives, and nothing tells you that `scout` now pastes whole files or that `implementer` edits the main checkout. A golden case runs the task again and checks the outcome with a script, so the answer to "did this get worse" is pass or fail instead of a feeling.
 
-**Here's the catch:** every run is a real model call. It costs tokens, it is not deterministic, and it needs your login. So nothing here runs by itself, and the kit's CI does not run it.
+**Here's the catch:** every run is a real model call. It costs tokens, it is not deterministic, and it needs your login. So nothing here runs by itself, and the kit's CI does not run it. The cases run with your real login and in a shell that is not sandboxed, so a case with `Bash` or `Edit` acts as you. The kit's cases work in a fixture repo that has no remote, and every case has a dollar cap.
 
 ## Two sets
 
