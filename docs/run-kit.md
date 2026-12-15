@@ -235,9 +235,29 @@ Exit codes: 0 clean, 1 a finding, 2 usage, a missing tool or a `gh` error. The c
 
 Nothing in the kit stops a push to the default branch or a merge on red CI. **`gate.sh` is a check the coordinator runs, not a lock.** A token that can merge can merge without it, and an agent that runs with your token has that token. The lock is a rule in GitHub, on the branch. The kit does not set it for you: no script of the kit changes a repo setting. You run the commands below once per repo, and read them back.
 
-**The plan decides.** Rulesets and branch protection are free on public repos. On a private repo they need GitHub Pro, Team or Enterprise, see [about rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) and [about protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). On a private repo with the Free plan the API refuses with "Upgrade to GitHub Pro or make this repository public to enable this feature". Then only the merge settings further down are available, and the gate is the only check you have. Say so in the handoff, so nobody takes it for a lock.
+**The plan decides.** Rulesets and branch protection are free on public repos. On a private repo they need GitHub Pro, Team or Enterprise, see [about rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) and [about protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). On a private repo with the Free plan the API refuses and tells you to upgrade to GitHub Pro or make the repository public. Then only the merge settings further down are available, and the gate is the only check you have. Say so in the handoff, so nobody takes it for a lock.
 
-### The ruleset
+### Step 1: a summary job that has run once
+
+**The check has to exist before you require it.** A required check that no run ever reported makes every merge wait for it. So first add one job that always runs and fails when a job it needs failed or was cancelled, merge that, and let it run once. This is the minimal job, to put under `jobs:` in your workflow, with your own job names in `needs`:
+
+```yaml
+  all-checks:
+    needs: [test, lint]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            case "$r" in failure|cancelled) echo "a needed job: $r"; exit 1 ;; esac
+          done
+```
+
+`if: always()` makes it run when a needed job failed, so it can report that. A needed job that was skipped does not fail it, which is what you want for a job that a path filter leaves out. The job name, here `all-checks`, is the name of the check. Read the exact name once it has run: `gh pr checks <pr>` lists the checks of a PR, and the name is the first column. It is the name you put in `CI_CHECK` and in the ruleset.
+
+### Step 2: the ruleset
 
 What it says, rule by rule:
 
@@ -247,7 +267,7 @@ What it says, rule by rule:
 - **No force push and no deletion** of the branch.
 - **No bypass for anyone.** If you can bypass the rules, so can an agent that runs with your token. The empty list `bypass_actors` means admins are bound too.
 
-Save this as `ruleset.json`. `all-checks` is the name of your summary job, `15368` is the GitHub Actions app: the check has to come from it. Leave `integration_id` out to accept the name from any source.
+Save this as `ruleset.json`. Replace one thing: `all-checks`, the name of your summary check from step 1. `15368` is the app id of GitHub Actions, so only a check from Actions counts. If the check comes from another CI, leave the `integration_id` key out.
 
 ```json
 {
@@ -296,7 +316,7 @@ gh api repos/OWNER/REPO/rules/branches/main > rules.json
 
 The file lists one entry per rule: `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`, each with its parameters. A rule that is missing from it is not enforced. `gh api repos/OWNER/REPO/rulesets` lists the rulesets of the repo, and `gh api repos/OWNER/REPO/rulesets/<id>` shows one, with `current_user_can_bypass`: it should say `never`. To change a rule, send the whole file again with `--method PUT` to the second URL.
 
-### The merge settings
+### Step 3: the merge settings
 
 These are on every plan:
 
@@ -309,15 +329,30 @@ gh api repos/OWNER/REPO > repo.json
 
 Read `allow_squash_merge`, `allow_merge_commit`, `allow_rebase_merge` and `delete_branch_on_merge` in `repo.json`. Old merged branches stay: delete each one only after you checked that its PR is merged.
 
+### Undo
+
+Find the id of the ruleset, switch it off, and delete it:
+
+```bash
+gh api repos/OWNER/REPO/rulesets > rulesets.json
+echo '{"enforcement": "disabled"}' > off.json
+gh api repos/OWNER/REPO/rulesets/ID --method PUT --input off.json
+gh api repos/OWNER/REPO/rulesets/ID --method DELETE
+```
+
+`ID` is the `id` of the ruleset in `rulesets.json`. GitHub's [update a repository ruleset](https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset) lists every body field as optional, so a body with only `enforcement` is a valid update. You can do the same in the web page: Settings, Rules, Rulesets. Switch it off first when you only want to merge something past it once, then switch it on again.
+
+**You can always change the ruleset itself.** An empty `bypass_actors` is about merging and pushing past the rules. It does not stop a person with admin rights on the repo from editing or deleting the ruleset. The same is true for a token with admin rights, so do not hand that token to an agent.
+
 ### What to know before you switch it on
 
 **Up to date means more CI runs.** With the branch required to be up to date, every merge makes each other open PR out of date: it has to be updated and CI runs again before it can merge. That costs a CI run per open PR per merge. It also catches two changes that are each fine and break when they meet, which is why it is on here. Leave it off (`strict_required_status_checks_policy`: `false`) when CI is slow or costs money, many PRs are open at once, or you run parallel builders on separate areas. The risk is then yours, and the first red run on the default branch is how you find out. GitHub says the same, see [required status checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches).
 
-**Require one summary job, not the matrix jobs.** A workflow that a path filter or a branch filter skips reports no check at all, so a required check from it stays pending and blocks the merge, see [troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks). A [summary check](glossary.md#summary-check) that always runs, `if: always()`, and fails when a job it needs failed, does not have that problem. The same goes for a job in a matrix whose names change when you add a version.
+**Require one summary job, not the matrix jobs.** A workflow that a path filter or a branch filter skips reports no check at all, so a required check from it stays pending and blocks the merge, see [troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks). A [summary check](glossary.md#summary-check) that always runs, `if: always()`, and fails when a job it needs failed, does not have that problem. Do not require a matrix job: its name changes when you add or change a version, and the old name then never reports.
 
 **Name the same check twice.** Put the summary job's name in `CI_CHECK` and in `required_status_checks`. Then the gate and GitHub judge the same thing: the gate tells the coordinator early, the ruleset refuses the merge. If the names differ, the gate can say GREEN where GitHub blocks, or the other way round.
 
-**Merged branches are deleted.** With `delete_branch_on_merge` on, GitHub deletes the head branch of a PR when it is merged. A PR that was stacked on that branch is pointed at the base branch by GitHub, so a stack of PRs survives the merge of its bottom PR. Merge the bottom one first, and look at the base of the next before you merge it.
+**Merged branches are deleted.** With `delete_branch_on_merge` on, GitHub deletes the head branch of a PR when it is merged. A PR that was stacked on that branch gets its base changed by GitHub to the default branch, so a stack survives the merge of its bottom PR. After a squash merge the stacked branch still holds the old commits of the bottom PR, so merge the default branch into it before you merge it, or its diff shows them again.
 
 ### Approval label and required reviews
 

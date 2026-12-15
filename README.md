@@ -68,8 +68,6 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 `ls ~/.claude/agents` lists the six agents. The status line is under the prompt from the start. The usage part of it shows once Claude Code sends the data. If you already had a `settings.json`, it shows up once you have merged the kit's settings.
 
-Merging PRs through the run kit? Set the rules on the default branch in GitHub as well: `gate.sh` is a check, not a lock, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).
-
 [Install](docs/install.md) has the details: what the installer skips, how the settings merge works, and what happens in a repo that already has a `CLAUDE.md`.
 
 ## How you work with it
@@ -89,7 +87,7 @@ One review at the end is enough. A review after every step costs a full extra pa
 3. One fresh `reviewer` looks at the finished PR, by default while CI runs.
 4. `gate.sh` checks that CI is green on the commit the reviewer saw. Then the main session merges, or hands the merge to you.
 
-The main session keeps the progress log up to date by itself, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it.
+The main session keeps the progress log up to date by itself, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it. `gate.sh` is a check, not a lock: the rules on the default branch are set in GitHub, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).
 
 ## The status line
 
