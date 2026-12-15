@@ -48,7 +48,9 @@ Back to the [README](../README.md).
 | Handoff | Two things. The handoff file (`.claude/handoff-<topic>.md`) is the briefing for one long run: goal, rules of engagement, done criteria, budget, roles, tickets, written by Claude from the template. The `handoff` skill is the habit of leaving a repo resumable before you clear or quit: the progress log current, a note ending in "Next", nothing uncommitted left unmentioned. |
 | Hook | A small script Claude Code runs at a set moment, for example before every tool call. |
 | MCP | Model Context Protocol: how Claude Code connects to outside tools (GitHub, issue trackers, databases). |
+| Golden case | A task with a known good outcome and a script that checks it, run through a real `claude -p`. See [golden cases](golden.md). |
 | Persona | A written reviewer or planner role with its own checklist, in `docs/personas/`. |
+| Output style | A Markdown file in `~/.claude/output-styles/` that sets how Claude words its answers for a whole session. The kit ships `Direct`, switched off until you pick it. See [reference.md](reference.md#the-output-style). |
 | PR | Pull request. |
 | PRD | Product requirements document. |
 | Pickup | The `pickup` skill: start a session by reading the progress log and checking it against git and open pull requests. |

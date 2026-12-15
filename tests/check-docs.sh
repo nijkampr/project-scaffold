@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: bash tests/check-docs.sh
 # Checks the documentation. Prints one line per problem as file:line: problem and exits 1, or exits 0.
-# Looks at README.md, docs/*.md, kit/personas, kit/agents, kit/skills, template, template-run and template-docs (*.md).
+# Looks at README.md, docs/*.md, kit/personas, kit/agents, kit/skills, kit/output-styles, template, template-run, template-docs and
+# template-golden (*.md).
 #   - no em dash or en dash
 #   - no line that starts with a bold lead-in right under a line of text, a list item, a quote or a table row (a blank line
 #     is missing, so Markdown joins them). Fine under it: a blank line, a heading, a rule, an HTML tag line, a hard break
@@ -13,7 +14,7 @@
 #   - every .svg under docs/assets and kit/personas is well-formed XML (needs ruby, skipped with a notice without it)
 #   - docs/assets/make-figures.py --check passes: every figure it draws is up to date
 #     (needs python3, jq and git, skipped with a notice without them)
-#   - every path in backticks that starts with kit/, template/, template-run/, template-docs/, tests/ or docs/ exists
+#   - every path in backticks that starts with kit/, template/, template-run/, template-docs/, template-golden/, tests/ or docs/ exists
 #     (docs/personas, docs/adr and docs/brief-template.md are exempt: new-project.sh creates them in your repo, they are not in this one)
 #   - numbers of agents and personas stated in README.md and docs/*.md match the repo
 #     (digits, or the words four to twenty; "one to three personas" is a subset, not a count)
@@ -24,7 +25,7 @@ cd "$(dirname "$0")/.." || exit 2
 out="$(mktemp "${TMPDIR:-/tmp}/check-docs.XXXXXX")"; trap 'rm -f "$out"' EXIT
 say() { printf '%s:%s: %s\n' "$1" "$2" "$3" >> "$out"; }
 
-all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; find kit/personas kit/agents kit/skills template template-run template-docs -name '*.md' 2>/dev/null; } | sort; }
+all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; find kit/personas kit/agents kit/skills kit/output-styles template template-run template-docs template-golden -name '*.md' 2>/dev/null; } | sort; }
 user_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; } | sort; }
 # The file with every line inside a code fence blanked, so line numbers stay the same.
 strip() { awk '/^ *(```|~~~)/ { f = !f; print ""; next } f { print ""; next } { print }' "$1"; }
@@ -77,7 +78,7 @@ for f in $(user_md); do
   prose_raw="$(strip "$f")"
   printf '%s\n' "$prose_raw" | grep -noE '`[^`]+`' | while IFS=: read -r n m; do
     p="${m#?}"; p="${p%?}"
-    case "$p" in kit/*|template/*|template-run/*|template-docs/*|tests/*|docs/*) ;; *) continue ;; esac
+    case "$p" in kit/*|template/*|template-run/*|template-docs/*|template-golden/*|tests/*|docs/*) ;; *) continue ;; esac
     case "$p" in *" "*|*"*"*|*"<"*|*"{"*|*"..."*|docs/personas|docs/personas/*|docs/adr|docs/adr/*|docs/brief-template.md) continue ;; esac
     [ -e "$p" ] || say "$f" "$n" "path does not exist: $p"
   done

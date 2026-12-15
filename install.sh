@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: install.sh [--update | --check | --uninstall | --help]
-# Run it once per machine. It installs the subagents, skills, hooks and status line into ~/.claude.
+# Run it once per machine. It installs the subagents, skills, hooks, an output style and the status line into ~/.claude.
+#   The output style (Direct) is installed but not switched on: see docs/reference.md.
 # No option: adds what is missing and never overwrites. A file that already exists is listed as skipped, and the closing
 #   text says how many of those differ from the kit. An existing settings.json is never touched: the kit's settings are
 #   saved as ~/.claude/settings.scaffold.json, with a prompt for merging them. A folder or a symlink in the place of
@@ -83,6 +84,7 @@ plan() {
   for f in "$here"/kit/agents/*.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/agents/$(basename "$f")"; done
   for f in "$here"/kit/skills/*/SKILL.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/skills/$(basename "$(dirname "$f")")/SKILL.md"; done
   for f in "$here"/kit/hooks/*.sh;  do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/hooks/$(basename "$f")"; done
+  for f in "$here"/kit/output-styles/*.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/output-styles/$(basename "$f")"; done
   printf '%s\t%s\n' "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
   printf '%s\t%s\n' "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
   printf '%s\t%s\n' "$here/kit/settings.example.json" "$C/settings.json"
@@ -157,7 +159,7 @@ if [ "$mode" = uninstall ]; then
     fi
   done < "$planfile"
   if [ -f "$vfile" ] && [ ! -L "$vfile" ]; then rm -f "$vfile"; echo "removed: $(rel "$vfile")"; removed=$((removed + 1)); fi
-  for d in agents hooks lib; do rmdir "$C/$d" 2>/dev/null || true; done
+  for d in agents hooks lib output-styles; do rmdir "$C/$d" 2>/dev/null || true; done
   # Only the kit's own skill folders, and only when empty: a folder the user made stays.
   while IFS="$TAB" read -r src dest; do
     case "$dest" in "$C"/skills/*/SKILL.md) rmdir "${dest%/SKILL.md}" 2>/dev/null || true ;; esac
@@ -294,6 +296,7 @@ fi
 for f in "$here"/kit/agents/*.md; do put "$f" "$C/agents/$(basename "$f")"; done
 for f in "$here"/kit/skills/*/SKILL.md; do put "$f" "$C/skills/$(basename "$(dirname "$f")")/SKILL.md"; done
 for f in "$here"/kit/hooks/*.sh; do put "$f" "$C/hooks/$(basename "$f")"; done
+for f in "$here"/kit/output-styles/*.md; do put "$f" "$C/output-styles/$(basename "$f")"; done
 put "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
 put "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
 merge=0; fresh=0; scafskip=0
@@ -326,7 +329,7 @@ elif [ "$merge" = 1 ]; then
 fi
 write_version 0
 echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."
-echo "Subagents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, statusline to ~/.claude/statusline-command.sh and ~/.claude/lib."
+echo "Subagents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, the output style to ~/.claude/output-styles (not switched on), statusline to ~/.claude/statusline-command.sh and ~/.claude/lib."
 if [ "$fresh" = 1 ]; then
   echo
   echo "WARNING: a new ~/.claude/settings.json was written from the kit. It sets model opus, effort medium,"

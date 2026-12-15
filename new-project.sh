@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] <path-to-repo>
+# Usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] [--golden] <path-to-repo>
 #   default:     CLAUDE.md + ledger. Enough to just build.
 #   --docs:      also an ADR folder (docs/adr/ with index and template), a brief template and .claude/check-adrs.sh.
 #   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, the review personas and the --docs files (long multi-PR runs).
 #   --no-docs:   with --run, leave the --docs files out. Without --run it changes nothing. With --docs it is an error (exit 2).
 #   --personas:  only add the review personas to docs/personas/ (with --docs: those and the --docs files).
+#   --golden:    also .claude/golden/: a runner and one example case for checking, with real claude -p calls, that Claude still
+#                behaves as the repo needs. Opt-in on its own, --run does not add it. It composes with every other flag.
 #   --dry-run:   print what would be added or skipped and write nothing. Exit 0.
 # Never overwrites. A skipped file is marked as the same as the kit copy or as different from it.
 # An existing CLAUDE.md is left alone: the template is saved as .claude/scaffold-CLAUDE.md with a merge prompt. When CLAUDE.md
@@ -18,8 +20,8 @@
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-usage="usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] <path-to-repo>"
-personas=0; run=0; pers_only=0; docs=0; docs_flag=0; nodocs=0; dry=0; dst=""
+usage="usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] [--golden] <path-to-repo>"
+personas=0; run=0; pers_only=0; golden=0; docs=0; docs_flag=0; nodocs=0; dry=0; dst=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --run) personas=1; run=1 ;;
@@ -27,7 +29,8 @@ while [ $# -gt 0 ]; do
     --no-docs) nodocs=1 ;;
     --dry-run) dry=1 ;;
     --personas) personas=1; pers_only=1 ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --golden) golden=1 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "error: unknown option: $1" >&2; echo "$usage" >&2; exit 2 ;;
     *) [ -z "$dst" ] || { echo "error: more than one path given" >&2; echo "$usage" >&2; exit 2; }; dst=$1 ;;
   esac; shift
@@ -38,9 +41,10 @@ if [ "$docs_flag" = 1 ] || { [ "$run" = 1 ] && [ "$nodocs" = 0 ]; }; then docs=1
 # --personas alone adds only the personas; --run (with or without --personas) adds the full run kit.
 if [ "$run" = 1 ]; then sets="template template-run"; elif [ "$pers_only" = 1 ]; then sets=""; else sets="template"; fi
 if [ "$docs" = 1 ]; then sets="$sets template-docs"; sets="${sets# }"; fi
+if [ "$golden" = 1 ]; then sets="$sets template-golden"; sets="${sets# }"; fi
 [ -n "$dst" ] || { echo "error: no repo path given" >&2; echo "$usage" >&2; exit 2; }
 [ -d "$dst" ] || { echo "error: no such directory: $dst" >&2; exit 2; }
-[ -d "$here/template" ] && { [ "$docs" = 0 ] || [ -d "$here/template-docs" ]; } || { echo "error: the template folders next to new-project.sh are missing. Run new-project.sh from inside the scaffold folder." >&2; exit 1; }
+[ -d "$here/template" ] && { [ "$docs" = 0 ] || [ -d "$here/template-docs" ]; } && { [ "$golden" = 0 ] || [ -d "$here/template-golden" ]; } || { echo "error: the template folders next to new-project.sh are missing. Run new-project.sh from inside the scaffold folder." >&2; exit 1; }
 
 # --- prerequisites ---
 missing=""
@@ -161,6 +165,7 @@ else
   esac
 fi
 if [ "$docs" = 1 ]; then echo "  Decisions and docs: fill in the first brief (docs/brief-template.md) or ADR (docs/adr/000-template.md), and add .claude/check-adrs.sh to your test command or CI."; fi
+if [ "$golden" = 1 ]; then echo "  Golden cases: read .claude/golden/README.md, replace the example case with your own, then GOLDEN=1 .claude/golden/run.sh. It spends real tokens and refuses to run without GOLDEN=1 (or --yes). Commit the folder."; fi
 if [ "$pers" -gt 0 ]; then echo "  docs/personas/ ($pers review persona files) is part of your repo now: commit it so reviewers share it."; fi
 if [ "$run" = 1 ]; then
   echo "  Run kit: .claude/ci-green.sh and .claude/gate.sh need the gh CLI logged in (gh auth login)."

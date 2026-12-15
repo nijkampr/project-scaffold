@@ -35,6 +35,7 @@ It copies up to 13 files into `~/.claude/` and skips every file that already exi
 | `kit/agents/*.md` (six agents) | `~/.claude/agents/` |
 | `kit/skills/<name>/SKILL.md` (two skills, `handoff` and `pickup`) | `~/.claude/skills/<name>/SKILL.md` |
 | `kit/hooks/*.sh` (two warnings) | `~/.claude/hooks/` |
+| `kit/output-styles/direct.md` (one output style, installed but not switched on, see [reference](reference.md#the-output-style)) | `~/.claude/output-styles/` |
 | `kit/lib/statusline-command.sh` | `~/.claude/statusline-command.sh` |
 | `kit/lib/statusline-cost.sh` | `~/.claude/lib/statusline-cost.sh` |
 | `kit/settings.example.json` | `~/.claude/settings.json`, or `settings.scaffold.json` (see below) |
@@ -115,6 +116,7 @@ The target should be a git repository (run `git init` first for a brand new one)
 | **Just build** (default) | `bash ~/project-scaffold/new-project.sh ~/code/my-app` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **With reviewers** | `... new-project.sh --personas ~/code/my-app` | `docs/personas/` only (14 files) | When you want structured reviews at the end. |
 | **With decisions** | `... new-project.sh --docs ~/code/my-app` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
+| **Golden cases** | `... new-project.sh --golden ~/code/my-app` | The default, plus `.claude/golden/`: a runner, a README and one example case. See [golden cases](golden.md). | Checking that Claude still does what the repo needs after you change `CLAUDE.md` or an agent. Spends real tokens, so it asks first. |
 | **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` | Long builds with many PRs. See [run kit](run-kit.md). |
 
 `--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
@@ -122,6 +124,7 @@ The target should be a git repository (run `git init` first for a brand new one)
 **Options.**
 
 - `--dry-run` prints what would be added or skipped, writes nothing and exits 0. Use it first on a repo that already has files.
+- `--golden` adds `.claude/golden/` and combines with every other flag. `--run` does not imply it: golden cases spend real tokens, so they stay a choice of their own. `.claude/golden/run.sh` prints its cost cap and refuses to run without `GOLDEN=1`.
 - `--no-docs` leaves the ADR and brief files out of `--run`, which brings them otherwise. Without `--run` it changes nothing. `--docs` together with `--no-docs` is an error (exit 2, nothing written).
 
 **On a repo that already has files.** Nothing is overwritten. A skipped file says whether it is `same as the kit` or `differs from the kit`, and the closing text counts the ones that differ: those are worth a look.
@@ -168,6 +171,6 @@ Claude merges the two, asks you where rules conflict, moves long reference mater
 bash ~/project-scaffold/install.sh --uninstall
 ```
 
-This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it. Files you edited stay and are listed under "Left in place". Empty `agents`, `skills`, `hooks` and `lib` folders are removed. A skill folder of your own in `~/.claude/skills/` is left alone. `~/.claude/backups/` is kept. If you merged the kit's settings into your own `settings.json`, remove those hook and `statusLine` entries by hand.
+This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it. Files you edited stay and are listed under "Left in place". Empty `agents`, `skills`, `hooks`, `lib` and `output-styles` folders are removed. A skill folder of your own in `~/.claude/skills/` is left alone. `~/.claude/backups/` is kept. If you merged the kit's settings into your own `settings.json`, remove those hook and `statusLine` entries by hand.
 
 In a project, the scaffold files are ordinary files: delete them like any other.

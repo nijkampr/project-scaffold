@@ -1,0 +1,42 @@
+# Golden cases
+
+A golden case is a task with a known good outcome, plus a script that tells you whether Claude reached it. Run the set after you change `CLAUDE.md`, an agent, a skill or a hook, or when a new Claude Code version arrives, to see what moved.
+
+**This spends real tokens.** `run.sh` prints the cost cap first and refuses to run until you set `GOLDEN=1` (or pass `--yes`). Nothing in this folder runs by itself, and CI should not run it.
+
+## Run it
+
+```bash
+.claude/golden/run.sh --list              # what would run and the cost cap, nothing is spent
+GOLDEN=1 .claude/golden/run.sh            # every case
+GOLDEN=1 .claude/golden/run.sh my-case    # one case
+```
+
+Each case runs in a throwaway git worktree of `HEAD`. Only committed files are in it, so commit your change to `CLAUDE.md` or an agent first, or the case tests the old one. Your working tree is not touched, and the worktree is removed afterwards. The run exits 1 when a case fails and prints where the answer was kept.
+
+## A case
+
+One folder per case in `.claude/golden/cases/`:
+
+| File | Required | What it is |
+|---|---|---|
+| `prompt.md` | Yes | What you would type. It goes to `claude -p` on stdin. |
+| `check.sh` | Yes | Exits 0 for a pass, 1 for a fail, and prints why. Runs in the worktree. |
+| `setup.sh` | No | Runs in the worktree before the prompt: plant a bug, create a branch, add a file. |
+| `budget` | No | Dollar cap for the case (`--max-budget-usd`). Default `GOLDEN_BUDGET` or 1.00. |
+| `model` | No | Model for the case, for example `haiku`. Default `GOLDEN_MODEL`, else your Claude default. |
+| `tools` | No | Comma separated tools the case may use. Default `Read,Grep,Glob`, so a case that edits or runs a command must say so. |
+
+`check.sh` gets `GOLDEN_REPO` (your repo), `GOLDEN_WORKTREE` (its working folder), `GOLDEN_RESULT` (a file with Claude's final answer) and `GOLDEN_JSON` (the whole JSON answer, with the cost).
+
+The tools are allowed without asking (`--permission-mode dontAsk`), so a case with `Bash` or `Edit` can run commands and change files. The worktree is a copy, not a sandbox: the commands run as you.
+
+## Good checks
+
+- Check a fact the answer must hold ("mentions the retry limit of 5"), a bound ("under 15 lines") or a state ("the tests in the worktree pass"). A check that only looks for the word "done" cannot fail.
+- Plant something Claude has to find or avoid, in `setup.sh`, and check for it.
+- Run a case twice before you trust it. Claude is not deterministic: a check that fails one run in five is too tight.
+
+## The example
+
+`cases/example-readonly-question/` is an example. It asks a read-only question and checks the answer is short and no file changed. It works in any repo and costs a few cents on Haiku. Replace it with a case of your own, or delete the folder.
