@@ -250,12 +250,13 @@ Nothing in the kit stops a push to the default branch or a merge on red CI. **`g
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
+          [ -n "$RESULTS" ] || { echo "no results: is needs filled in?"; exit 1; }
           for r in $RESULTS; do
-            case "$r" in failure|cancelled) echo "a needed job: $r"; exit 1 ;; esac
+            case "$r" in success|skipped) ;; *) echo "a needed job: $r"; exit 1 ;; esac
           done
 ```
 
-`if: always()` makes it run when a needed job failed, so it can report that. A needed job that was skipped does not fail it, which is what you want for a job that a path filter leaves out. The job name, here `all-checks`, is the name of the check. Read the exact name once it has run: `gh pr checks <pr>` lists the checks of a PR, and the name is the first column. It is the name you put in `CI_CHECK` and in the ruleset.
+`if: always()` makes it run when a needed job failed, so it can report that. A needed job that was skipped does not fail it, which is what you want for a job that a path filter leaves out. **List every job in `needs`, also the ones other jobs wait for.** When a job fails, the jobs that need it are skipped, and a skipped job passes here: with only the last job in the list, the failure before it would not count. The workflow has to run on `pull_request`, or a PR never gets the check. The job name, here `all-checks`, is the name of the check. Read the exact name once it has run: `gh pr checks <pr>` lists the checks of a PR, and the name is the first column. It is the name you put in `CI_CHECK` and in the ruleset.
 
 ### Step 2: the ruleset
 
@@ -331,16 +332,21 @@ Read `allow_squash_merge`, `allow_merge_commit`, `allow_rebase_merge` and `delet
 
 ### Undo
 
-Find the id of the ruleset, switch it off, and delete it:
+Find the id of the ruleset and switch it off. To switch it on again, send `active` in the same way:
 
 ```bash
 gh api repos/OWNER/REPO/rulesets > rulesets.json
 echo '{"enforcement": "disabled"}' > off.json
 gh api repos/OWNER/REPO/rulesets/ID --method PUT --input off.json
+```
+
+Or delete it for good. The branch then has no lock at all:
+
+```bash
 gh api repos/OWNER/REPO/rulesets/ID --method DELETE
 ```
 
-`ID` is the `id` of the ruleset in `rulesets.json`. GitHub's [update a repository ruleset](https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset) lists every body field as optional, so a body with only `enforcement` is a valid update. You can do the same in the web page: Settings, Rules, Rulesets. Switch it off first when you only want to merge something past it once, then switch it on again.
+`ID` is the `id` of the ruleset in `rulesets.json`. GitHub's [update a repository ruleset](https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset) lists every body field as optional, so a body with only `enforcement` is a valid update. You can do the same in the web page: Settings, Rules, Rulesets. The merge settings from before are a separate thing: change them back with the same `PATCH`. Switch it off first when you only want to merge something past it once, then switch it on again.
 
 **You can always change the ruleset itself.** An empty `bypass_actors` is about merging and pushing past the rules. It does not stop a person with admin rights on the repo from editing or deleting the ruleset. The same is true for a token with admin rights, so do not hand that token to an agent.
 
