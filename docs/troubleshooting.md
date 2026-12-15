@@ -1,30 +1,53 @@
 # Troubleshooting
 
-What to do when something does not show up or says no. If a word is new, the [glossary](glossary.md) has it.
+What to do when something does not show up or says no, in four groups: [install and agents](#install-agents-and-new-projects), [hooks and settings](#hooks-settings-and-warnings), [the status line](#the-status-line) and [the run kit scripts](#the-run-kit-scripts). If a word is new, the [glossary](glossary.md) has it.
 
-Back to the [README](../README.md). Next: [glossary](glossary.md).
+Back to the [README](../README.md). Next: [reference](reference.md).
 
-## Quick fixes
+## Install, agents and new projects
+
+The kit is not where you expect it, or an agent does not act as written.
 
 | Problem | Fix |
 |---|---|
 | The kit agents are not there | Run `bash ~/project-scaffold/install.sh --check`: it lists each kit file as `same`, `missing` or `differs`. A file with the same name that you had before was kept (see [install](install.md#what-installsh-does)). `install.sh` adds the missing ones, `install.sh --update` replaces the ones that differ and saves your copy first ([updating](install.md#updating)). Start a new session if the list looks old. |
-| `/handoff` or `/pickup` is not found | The skills are installed to `~/.claude/skills/`. Run `bash ~/project-scaffold/install.sh --check`, then start a new session: a new skill folder is not picked up by an open one. |
+| `/handoff` or `/pickup` is not found | The skills are installed to `~/.claude/skills/`. Run `bash ~/project-scaffold/install.sh --check`, then run `/reload-skills` or start a new session. |
 | An agent reports "No such tool available: ..." | The tool is missing from the `tools:` line of that agent's file in `~/.claude/agents/`. Add it there. The kit's agents list `Monitor` and `TaskStop` for this reason, see the [reference](reference.md#tool-limits-and-why). |
-| An agent still behaves like its old version | Edits to an agent file are picked up by an open session within seconds. If it still does, start a new session. If you never edited it, your copy may be older than the kit: `install.sh --check` shows `differs`, and `install.sh --update` brings it up to date ([updating](install.md#updating)). |
-| No warnings, no status line | You had a `settings.json` and have not merged `settings.scaffold.json` yet, see [install](install.md#settings-the-merge-flow). Hooks and settings also load only in a new session. |
-| The size or idle warning never shows | The hook reads the session transcript, a file layout Anthropic does not document. If an update changed it, the hook fails silent. See the [reference](reference.md#session-bloat-warnsh). It also needs jq. Check `SCAFFOLD_CONTEXT_WARN` too: `off` silences it, and `model` shows nothing to you. The size warning comes once per 50k tokens of growth, so a second prompt at the same size is quiet on purpose. To see the hook work, [run it by hand](#try-the-two-hooks-by-hand). |
-| The reminder to delegate never shows | It is a note for Claude, and you do not see it at any setting, so lowering `CC_DELEGATE_AT` will not make it appear. It fires once, after the sixth heavy read since your last prompt or the last helper, and it needs jq. Reads with `tail`, `head`, `sed -n` or `grep` on one file do not count. MCP tools count when the tool name contains `search` or `query`; add others with `CC_HEAVY_MCP`. To see the hook work, [run it by hand](#try-the-two-hooks-by-hand). |
-| Status line shows no usage | The usage part appears after Claude's first answer. Limits are only there on Pro, Max or a [Claude apps gateway](glossary.md#claude-apps-gateway) with a spend limit. With `CC_STATUS_USAGE=limits` an Enterprise account shows nothing here, see [reference](reference.md#the-status-line). |
-| Status line shows no spend limit or no cache fields | Both need a recent Claude Code: the cache fields and the spend percentage need v2.1.251, the dollar amounts v2.1.284. |
-| The cost fields stay empty and ccusage works by hand | A failed refresh is not tried again for 60 seconds. Delete `~/.claude/.cache/.refresh-failed` to try at once, and run `ccusage daily --json` to see the error. |
-| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. |
+| An agent still behaves like its old version | If you edited the file, start a new session. If you never edited it, your copy may be older than the kit: `install.sh --check` shows `differs`, and `install.sh --update` brings it up to date ([updating](install.md#updating)). |
 | `expert-reviewer` stops with "ABORTED: running on ..." | Your account does not have Fable, and the replacement Claude Code picked was not Opus (Haiku or Sonnet, say). Claude starts it again on Opus. To skip that detour every time, set `model: opus` and `effort: xhigh` in `~/.claude/agents/expert-reviewer.md`. [More](reference.md#when-the-strongest-model-is-not-on-your-account). |
 | A kit file you copied is cut off or differs | Copy kit files with `new-project.sh` or plain `cp`. A shell wrapper that shortens command output can cut a file copied through a pipe (seen with `git show <sha>:<file> > file`). Compare the copy with the kit afterwards: `new-project.sh --dry-run` marks each skipped file "same as the kit" or "differs from the kit". |
 | `new-project.sh` says "missing required tools" | Install the listed tools. Nothing was changed. |
 | `new-project.sh` says the folder is not a git repo | It continues anyway. Run `git init` there, since worktrees and PRs need it. |
 | Claude follows a placeholder like `<test>` literally | Fill in or delete the blanks in `CLAUDE.md`. |
+
+## Hooks, settings and warnings
+
+Something that should warn you, or sign off, does not.
+
+| Problem | Fix |
+|---|---|
+| No warnings, no status line | You had a `settings.json` and have not merged `settings.scaffold.json` yet, see [install](install.md#settings-the-merge-flow). Start a new session: that is the sure way to load new hooks and settings. |
+| The session warning never shows | The hook reads the session transcript, a file layout Anthropic does not document. If an update changed it, the hook fails silent. See the [reference](reference.md#session-bloat-warnsh). It also needs jq. Check `SCAFFOLD_CONTEXT_WARN` too: `off` silences it, and `model` shows nothing to you. The size warning comes once per 50k tokens of growth, so a second prompt at the same size is quiet on purpose. To see the hook work, [run it by hand](#try-the-two-hooks-by-hand). |
+| The reminder to delegate never shows | It is a note for Claude, and you do not see it at any setting, so lowering `CC_DELEGATE_AT` will not make it appear. It fires once, after the sixth heavy read since your last prompt or the last helper, and it needs jq. Reads with `tail`, `head`, `sed -n` or `grep` on one file do not count. MCP tools count when the tool name contains `search` or `query`; add others with `CC_HEAVY_MCP`. To see the hook work, [run it by hand](#try-the-two-hooks-by-hand). |
 | Commits or PRs get a sign-off line you did not want | The `attribution` block from the kit settings is not active. Merge it in, see the [reference](reference.md#settings-line-by-line). |
+
+## The status line
+
+A field is missing, or shows less than you expected.
+
+| Problem | Fix |
+|---|---|
+| Status line shows no usage | The usage part shows once Claude Code sends the data. For the plan limits, its documentation says that is after the first API response of a session. Limits are only there on Pro, Max, Ultra or a [Claude apps gateway](glossary.md#claude-apps-gateway) with a spend limit. With `CC_STATUS_USAGE=limits` an Enterprise account shows nothing here, see [reference](reference.md#the-status-line). |
+| Status line shows no spend limit or no cache fields | Both need a recent Claude Code: the cache fields and the spend percentage need v2.1.251, the dollar amounts v2.1.284. |
+| The cost fields stay empty and ccusage works by hand | A failed refresh is not tried again for 60 seconds. Delete `~/.claude/.cache/.refresh-failed` to try at once, and run `ccusage daily --json` to see the error. |
+| Status line shows only the session's dollars | Install ccusage (`npm i -g ccusage`) for today. The month shows when you also set `CC_MONTH_BUDGET`. |
+
+## The run kit scripts
+
+`ci-green.sh` and `gate.sh`. The two verdicts that need steps are further down.
+
+| Problem | Fix |
+|---|---|
 | `gh pr create` or `gh pr view` prints `hint: ... gh event listen ...`, and the lines show up in a report, a PR description or a JSON parse | The hint comes from `gh` itself (since 2.105.0): when it detects an agent (variables such as `AI_AGENT` or `CLAUDECODE`) it prints a suggestion for `gh event listen` on stderr. There is no switch for it: `gh help environment` and `gh config list` list none in 2.107.0, and cli/cli issue 15113 asks for one. Unsetting the agent variables hides it but also takes the agent name out of gh's requests, so the kit does not do that. Keep stderr out of the text (write it to a file), pass PR bodies with `--body-file`, and run `.claude/pr-text-check.sh <pr>` before the merge, see [the run kit](run-kit.md#the-pr-text-check). |
 | `ci-green.sh` reports a result for the commit before your push | Pass the pushed SHA as the second argument: `.claude/ci-green.sh <pr> <sha>`. It then waits until the PR shows that head. |
 | `gate.sh` says GREEN but a job was disabled or removed | Without `CI_CHECK` a skipped or deleted check does not count against the PR. Set `CI_CHECK` to a [summary check](glossary.md#summary-check), see [run kit](run-kit.md#the-ci-scripts). |
@@ -39,33 +62,45 @@ Both hooks read one line of JSON on standard input and print JSON, so you can ru
 **The session warning.** This feeds it a transcript that ends in about 205k tokens of context:
 
 ```bash
-T=$(mktemp); printf '{"timestamp":"%s","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":198000,"cache_creation_input_tokens":6100}}}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$T"
+T=$(mktemp)
+U='"input_tokens":1200,"cache_read_input_tokens":198000,"cache_creation_input_tokens":6100'
+NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+printf '{"timestamp":"%s","message":{"usage":{%s}}}\n' "$NOW" "$U" > "$T"
 echo "{\"transcript_path\":\"$T\"}" | bash ~/.claude/hooks/session-bloat-warn.sh | jq .
 ```
 
-You should see this. `systemMessage` is the line for you, `additionalContext` is the instruction for Claude:
+You should see this. `systemMessage` is the line for you, `additionalContext` is the instruction for Claude. `jq` prints each of them on one line. They are wrapped here:
 
 ```json
 {
-  "systemMessage": "Context ~205k tokens and climbing. Finish this step, run /handoff, then /pickup in a fresh session.",
+  "systemMessage": "Context ~205k tokens and climbing. Finish this step, run /handoff,
+    then /pickup in a fresh session.",
   "hookSpecificOutput": {
     "hookEventName": "UserPromptSubmit",
-    "additionalContext": "The context is at 205300 tokens and every turn re-sends all of it. Do not interrupt the current step. At the next natural stopping point, propose to the user in one sentence: finish up, run /handoff, start a fresh session and run /pickup there."
+    "additionalContext": "The context is at 205300 tokens and every turn re-sends all of it.
+      Do not interrupt the current step. At the next natural stopping point,
+      propose to the user in one sentence: finish up, run /handoff, start a
+      fresh session and run /pickup there."
   }
 }
 ```
 
-**The delegation reminder.** Six `Read` calls in one session. Calls 1 to 5 print nothing, the sixth prints the reminder, the seventh nothing again:
+**The delegation reminder.** Six `Read` calls in one session. Calls 1 to 5 print nothing and the sixth prints the reminder. A seventh call in the same session would print nothing again:
 
 ```bash
-for i in 1 2 3 4 5 6; do echo "{\"session_id\":\"test-$$\",\"tool_name\":\"Read\"}" | bash ~/.claude/hooks/delegation-nudge.sh; done | jq .
+for i in 1 2 3 4 5 6; do
+  echo "{\"session_id\":\"test-$$\",\"tool_name\":\"Read\"}" |
+    bash ~/.claude/hooks/delegation-nudge.sh
+done | jq .
 ```
 
 ```json
 {
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
-    "additionalContext": "Delegation check: 6 heavy inline calls since the last subagent. If more reading is coming, hand it to scout (Haiku) or analyst (Sonnet) and take back conclusions only. Shown once per streak."
+    "additionalContext": "Delegation check: 6 heavy inline calls since the last subagent.
+      If more reading is coming, hand it to scout (Haiku) or analyst (Sonnet)
+      and take back conclusions only. Shown once per streak."
   }
 }
 ```

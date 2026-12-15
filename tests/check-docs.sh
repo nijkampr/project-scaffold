@@ -11,8 +11,11 @@
 #   - no ```mermaid (or ~~~mermaid) block anywhere in those files: diagrams are SVG figures drawn by make-figures.py
 #   - every image in kit/personas/*.md (src or ![](...)) exists next to the file: new-project.sh copies the folder as it is
 #   - every .svg under docs/assets and kit/personas is well-formed XML (needs ruby, skipped with a notice without it)
-#   - docs/assets/make-figures.py --check passes: every figure it draws is up to date
-#     (needs python3, jq and git, skipped with a notice without them)
+#   - every such figure is static and self-contained: no style block, script, animation (CSS or SMIL), opacity 0, hidden or
+#     display none, text without a fill or a size, and no outside resource. It shows all of its content at rest
+#   - every such figure is used: some image in README.md, docs/*.md or the kit/personas pages points at that path
+#   - docs/assets/make-figures.py --check passes: every figure it draws is up to date and every figure in the two folders is
+#     drawn by it (needs python3, jq and git, skipped with a notice without them)
 #   - every path in backticks that starts with kit/, template/, template-run/, template-docs/, tests/ or docs/ exists
 #     (docs/personas, docs/adr, docs/brief-template.md, docs/brief.md and docs/briefs are exempt: new-project.sh creates them in your repo, they are not in this one)
 #   - numbers of agents and personas stated in README.md and docs/*.md match the repo
@@ -20,11 +23,11 @@
 # Only when docs/install.md exists (the real repo, not a fixture), the shape of the whole set:
 #   - README.md lists every docs/*.md page in its Documentation table, and links CHANGELOG.md, CONTRIBUTING.md and kit/personas/README.md
 #   - line 5 of every docs page is "Back to the [README](../README.md). Next: [title](page.md)." with the next page in the order of that table
-#     (the last page has no Next)
+#     (the last page, why.md, points on to the personas page: Next: [personas](../kit/personas/README.md))
 #   - a link to a docs page without an anchor has the page title as its text, lower case inside a sentence; with an anchor the text is never a file name
 #   - no "ledger", "subagent" or "statusline" in prose of the docs, templates and skills: the words are progress log, agent and status line
 #   - a GitHub alert (> [!WARNING]) only in docs/install.md and docs/reference.md, one each
-#   - docs/install.md says how many files install.sh copies, and the number equals what the kit installs
+#   - docs/install.md says how many files install.sh copies and how many --uninstall later reports, and both equal what the kit installs (plus the version note)
 #   - docs/reference.md has a "Who sees it." paragraph in the section of each hook; docs/troubleshooting.md has the test command of each hook
 #   - docs/glossary.md has the terms the other pages lean on, and a page that uses one of three of them links its entry
 #   - CHANGELOG.md starts with [Unreleased] or the VERSION, every bullet ends in (#N) and the numbers never go up
@@ -99,6 +102,45 @@ done
 
 # --- svg files
 svgs="$(ls docs/assets/*.svg kit/personas/*.svg 2>/dev/null)"
+# Static and self-contained: a figure must show everything at rest, in a browser, in a preview and with reduced motion.
+# One "what~pattern" per line. A figure with an animation, a style block or an opacity of 0 can start blank.
+for s in $svgs; do
+  while IFS='~' read -r what re; do
+    sed 's#xmlns="http://www.w3.org/2000/svg"##' "$s" | grep -nE -e "$re" | while IFS=: read -r n _; do say "$s" "$n" "figure is not static or not self-contained ($what)"; done
+  done <<'PATTERNS'
+a style block~<style
+a script or foreignObject~<script|<foreignObject
+SMIL animation~<animate|<set[ />]
+CSS animation~@keyframes|animation[ ]*:|animation-name
+opacity 0~opacity[ ]*[:=][ ]*[^0-9.]?(0+\.?0*|\.0+)([^0-9.]|$)
+hidden or display none~visibility[ ]*[:=][ ]*[^a-z]?hidden|display[ ]*[:=][ ]*[^a-z]?none
+text without a fill or a size~<text[^>]* fill="(none|transparent)"|font-size[ ]*[:=][ ]*[^0-9.]?(0+\.?0*|\.0+)([^0-9.]|$)
+an event handler~[[:space:]]on[a-z]+[ ]*=[ ]*["']
+an outside resource~(href|src)=|@import|https?://|url\([ ]*["']?[^#"' ]
+PATTERNS
+done
+# Used: some image in a page points at the figure, compared as a path (not as a file name).
+norm() { p="$1"; while :; do q="$(printf '%s' "$p" | sed -e 's#^\./##' -e 's#/\./#/#g' -e 's#[^/.][^/]*/\.\./##')"; [ "$q" = "$p" ] && break; p="$q"; done; printf '%s\n' "$p"; }
+# The text of a page without its HTML comments (a figure named only in a comment is not shown).
+nocomment() { awk '{ s = $0; o = ""; while (1) { if (inc) { i = index(s, "-->"); if (!i) { s = ""; break } s = substr(s, i + 3); inc = 0 } else { i = index(s, "<!--"); if (!i) { o = o s; break } o = o substr(s, 1, i - 1); s = substr(s, i + 4); inc = 1 } } print o }'; }
+used="$(mktemp "${TMPDIR:-/tmp}/check-docs-used.XXXXXX")"; trap 'rm -f "$out" "$used"' EXIT
+for f in $(all_md); do
+  prose "$f" | nocomment | grep -oE 'src="[^"]+"|!\[[^]]*\]\([^) ]+' | while read -r m; do
+    case "$m" in src=*) t="${m#*\"}"; t="${t%\"}" ;; *) t="${m#*](}" ;; esac
+    case "$t" in http://*|https://*) continue ;; esac
+    norm "$(dirname "$f")/${t%%#*}"
+  done
+done > "$used"
+for s in $svgs; do grep -qxF -- "$s" "$used" || say "$s" 1 "figure is not used by any page"; done
+# Alt text: every image in a page says what it shows. An img tag is read whole, even over several lines; an empty alt fails.
+for f in $(all_md); do
+  prose "$f" | nocomment | tr '\n' ' ' | grep -oE '<img[^>]*>' | while IFS= read -r tag; do
+    case "$tag" in *'alt="'[!\"]*'"'*) continue ;; esac
+    src="$(printf '%s' "$tag" | sed -n 's/.*src="\([^"]*\)".*/\1/p')"
+    say "$f" "$(grep -nF -- "$src" "$f" | head -1 | cut -d: -f1)" "image has no alt text: $src"
+  done
+  prose "$f" | nocomment | grep -nE '!\[\]\(' | while IFS=: read -r n _; do say "$f" "$n" "image has no alt text"; done
+done
 if [ -n "$svgs" ]; then
   if ruby -rrexml/document -e '' >/dev/null 2>&1; then
     for s in $svgs; do
@@ -109,7 +151,7 @@ if [ -n "$svgs" ]; then
   fi
 fi
 
-# --- figures: docs/assets/make-figures.py --check fails when session.svg or statusline.svg is out of date
+# --- figures: docs/assets/make-figures.py --check fails when a figure is out of date, or a figure in the two folders is not drawn by it
 if [ -f docs/assets/make-figures.py ]; then
   if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
     fig="$(python3 docs/assets/make-figures.py --check 2>&1)" || say docs/assets 1 "figures out of date: $fig"
@@ -167,7 +209,7 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     if [ -n "$nxt" ]; then
       printf '%s\n' "$line" | grep -qE "^Back to the \[README\]\(\.\./README\.md\)\. Next: \[[^]]+\]\($nxt\)\.$" || say "$f" 5 "the navigation line must be: Back to the [README](../README.md). Next: [title]($nxt)."
     else
-      [ "$line" = 'Back to the [README](../README.md).' ] || say "$f" 5 "the last page has no Next: the line must be: Back to the [README](../README.md)."
+      [ "$line" = 'Back to the [README](../README.md). Next: [personas](../kit/personas/README.md).' ] || say "$f" 5 "the last page points on to the personas: the line must be: Back to the [README](../README.md). Next: [personas](../kit/personas/README.md)."
     fi
   done
   # --- link text
@@ -197,6 +239,11 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     v="$(val "$(printf '%s' "${m#* }" | cut -d' ' -f1 | tr 'A-Z' 'a-z')")"; [ "$v" = "$inst" ] || say docs/install.md "$n" "says it copies $v files, install.sh installs $inst"
   done
   grep -qiE "copies $num files" docs/install.md || say docs/install.md 1 "no sentence 'It copies N files' (the number is checked against what install.sh installs)"
+  # --uninstall after a fresh install removes the files install.sh copied plus the version note
+  prose docs/install.md | grep -noiE "reports $num files removed" | while IFS=: read -r n m; do
+    v="$(val "$(printf '%s' "${m#* }" | cut -d' ' -f1 | tr 'A-Z' 'a-z')")"; [ "$v" = "$((inst + 1))" ] || say docs/install.md "$n" "says --uninstall reports $v files removed, a fresh install is $inst files and the version note"
+  done
+  grep -qiE "reports $num files removed" docs/install.md || say docs/install.md 1 "no sentence '--uninstall later reports N files removed' (the number is checked: the files install.sh copies plus the version note)"
   grep -noE 'What happened: [0-9]+ file\(s\) added, [0-9]+ skipped' docs/install.md | while IFS=: read -r n m; do
     v="$(printf '%s' "$m" | sed 's/What happened: \([0-9]*\) .*/\1/')"; [ "$v" = "$inst" ] || say docs/install.md "$n" "the sample says $v files added, a fresh install adds $inst"
   done

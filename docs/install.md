@@ -8,12 +8,12 @@ Back to the [README](../README.md). Next: [daily use](daily-use.md).
 
 | Tool | Why | Check |
 |---|---|---|
-| Claude Code | The thing this kit configures | `claude --version` |
+| Claude Code | The thing this kit configures. Tested with 2.1.346. A few features name a newer minimum, and the page that describes them says so. | `claude --version` |
 | git | Projects, worktrees | `git --version` |
 | jq 1.6 or later | The hooks and the status line read JSON | `jq --version` |
 | bash | All scripts (macOS ships bash 3.2, that is fine) | `bash --version` |
 | gh (GitHub CLI), logged in | Only for the run kit (`ci-green.sh`, `gate.sh`) | `gh auth status` |
-| ccusage | Optional, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`) |
+| [ccusage](glossary.md#ccusage) | Optional, a third-party tool, only if you pay per use: cost per day and month in the status line | `ccusage --version` (`npm i -g ccusage`) |
 
 Install what is missing: macOS `brew install jq gh`, Debian or Ubuntu `sudo apt-get install jq git` (gh: https://cli.github.com). Both scripts check this themselves and tell you what is missing before they change anything. Works on macOS and Linux. On Windows, use WSL.
 
@@ -28,6 +28,12 @@ You can also download the ZIP and unpack it anywhere. The commands in these docs
 
 ## What install.sh does
 
+The figure shows where every file lands: once per machine from `install.sh`, and per repository from `new-project.sh`.
+
+<p align="center">
+  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version.">
+</p>
+
 It copies 13 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 13 does not include. `--uninstall` later reports 14 files removed.
 
 | From the kit | To |
@@ -39,11 +45,11 @@ It copies 13 files into `~/.claude/` and skips every file that already exists. I
 | `kit/lib/statusline-cost.sh` | `~/.claude/lib/statusline-cost.sh` |
 | `kit/settings.example.json` | `~/.claude/settings.json`, or `settings.scaffold.json` (see [the merge flow](#settings-the-merge-flow)) |
 
-In a fresh home folder it prints one `added:` line per file, then:
+In a fresh home folder it prints one `added:` line per file, then a summary and what to do next. This is the real output, with the middle `added:` lines left out. The summary line reads `What happened: 13 file(s) added, 0 skipped because they already exist (nothing was overwritten).`
 
-```text
-What happened: 13 file(s) added, 0 skipped because they already exist (nothing was overwritten).
-```
+<p align="center">
+  <img src="assets/install-output.svg" width="940" alt="The output of bash install.sh on a machine without a Claude settings file. One added line per file, 13 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: 13 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.">
+</p>
 
 **Files you already have are skipped.** If you have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. The script prints `skip (exists): ...` for each. Compare with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md`. To get the kit version, see [updating](#updating).
 
@@ -67,9 +73,9 @@ The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution
 
 ## Check that it worked
 
-1. Start a **new Claude Code session**, so hooks and settings load. (Agent files are picked up by an open session within seconds, hooks are not.)
+1. Start a **new Claude Code session**: that is the sure way to load the new hooks and settings.
 2. List the skills: `ls ~/.claude/skills` shows `handoff` and `pickup`, and typing `/handoff` finds the first. List the agents: `ls ~/.claude/agents` shows six files, `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. Or ask Claude: "Which agents do you have?"
-3. Look under the prompt: the status line shows the model, folder, branch and context size from the start. The usage part fills in after Claude's first answer.
+3. Look under the prompt: the status line shows the model, folder, branch and context size from the start. The usage part shows once Claude Code sends the data.
 4. Try the two hooks by hand, see [troubleshooting](troubleshooting.md#try-the-two-hooks-by-hand).
 
 If an agent still behaves like its old version after you edited it, start a new session. To see whether your files match the kit, run `bash ~/project-scaffold/install.sh --check`. It also prints the kit version next to the one recorded in `~/.claude/scaffold-version`. More in [troubleshooting](troubleshooting.md).
@@ -78,12 +84,14 @@ If an agent still behaves like its old version after you edited it, start a new 
 
 The target should be a git repository (run `git init` first for a brand new one). `new-project.sh` needs only an existing folder (it exits 2 with "no such directory" otherwise): if it is not a git repo it prints a warning and carries on, but worktrees and pull requests need git, so do not skip that step.
 
-| Size | Command | Adds | Use it for |
+The right half of [the figure above](#what-installsh-does) shows which flag brings which file. Every size is the same command with one flag, or none: `bash ~/project-scaffold/new-project.sh [flag] ~/code/my-app`.
+
+| Size | Flag | Adds | Use it for |
 |---|---|---|---|
-| **Just build** (default) | `bash ~/project-scaffold/new-project.sh ~/code/my-app` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
-| **With reviewers** | `... new-project.sh --personas ~/code/my-app` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
-| **With decisions** | `... new-project.sh --docs ~/code/my-app` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
-| **Run kit** | `... new-project.sh --run ~/code/my-app` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
+| **Just build** | none | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
+| **With reviewers** | `--personas` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
+| **With decisions** | `--docs` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
+| **Run kit** | `--run` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
 
 Every size also writes `.claude/scaffold-version`. So `--personas` alone writes the persona folder (14 files) and the version note.
 
@@ -100,13 +108,15 @@ Every size also writes `.claude/scaffold-version`. So `--personas` alone writes 
 - If `CLAUDE.md` exists and differs from the template, the template is saved as `.claude/scaffold-CLAUDE.md` with a merge prompt, see [a repo that already has a CLAUDE.md](#a-repo-that-already-has-a-claudemd). When `CLAUDE.md` only holds the line `@AGENTS.md` (blank lines allowed), the rules live in `AGENTS.md` and the prompt names that file. When only `AGENTS.md` exists, no `CLAUDE.md` is created: the template is saved the same way, the prompt names `AGENTS.md`, and the closing text reminds you that Claude Code reads `CLAUDE.md`, so add one that holds only `@AGENTS.md`.
 - `.claude/scaffold-version` records which kit the files came from (version and, for a git checkout, the short SHA). The first line stays; a re-run with a newer kit that adds files adds an "updated with" line. See [reference](reference.md#which-kit-version-a-file-came-from).
 
-The last lines it prints tell you what to do next. For the default size:
+The last lines it prints tell you what to do next. For the default size (wrapped here to fit the page):
 
 ```text
-What happened: 3 file(s) added to <repo>, 0 skipped because they already exist (nothing was overwritten).
+What happened: 3 file(s) added to <repo>, 0 skipped because they already exist
+    (nothing was overwritten).
 What next:
   Open Claude in that repo and say:
-  Fill in CLAUDE.md from what you see in this repo. Keep it under 1,500 words. Ask me for the boundaries.
+  Fill in CLAUDE.md from what you see in this repo. Keep it under 1,500 words.
+    Ask me for the boundaries.
   (Or fill it in by hand: replace every <...>.)
 ```
 
@@ -137,6 +147,12 @@ Claude merges the two, asks you where rules conflict, moves long reference mater
 
 The kit gets fixes, and [the changelog](../CHANGELOG.md) lists them. `install.sh` never overwrites, so to get a newer kit, pull the new version of the repo (`git pull` in `~/project-scaffold`, or unpack the new ZIP) and use one of two options.
 
+This is the real output of `--check` and then `--update`, on a home folder where one agent was edited and one skill deleted:
+
+<p align="center">
+  <img src="assets/update-output.svg" width="940" alt="First bash install.sh --check, after one agent file was edited and one skill deleted: ten files are the same, one is missing, one differs, nothing is changed, and it exits 1 and names the update command. Then bash install.sh --update: your old copy of the changed file is saved in a backups folder, the missing skill is added, and it says to compare the old copy and restart Claude Code.">
+</p>
+
 **See what differs, change nothing:**
 
 ```bash
@@ -160,7 +176,7 @@ bash ~/project-scaffold/install.sh --update
 
 **`settings.json` is never touched.** When it exists, `--update` refreshes `~/.claude/settings.scaffold.json`. Look there for new settings and merge them with the prompt from [the merge flow](#settings-the-merge-flow). In a home folder without a `settings.json`, `--update` installs it as a first install does.
 
-The plain `install.sh` keeps skipping existing files. When some of them differ from the kit copy, its closing text says how many and names `--check` and `--update`. Plain `install.sh` adds the files that are missing and replaces nothing. On a home where `settings.json` is still the kit's own file it can also print the settings merge prompt: there is nothing to merge then.
+The plain `install.sh` keeps skipping existing files. When some of them differ from the kit copy, its closing text says how many and names `--check` and `--update`. Plain `install.sh` adds the files that are missing and replaces nothing. On a home where `settings.json` is the kit's own file, it says "up to date, nothing to merge" and prints no merge prompt.
 
 ## Remove it
 
@@ -168,7 +184,7 @@ The plain `install.sh` keeps skipping existing files. When some of them differ f
 bash ~/project-scaffold/install.sh --uninstall
 ```
 
-This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it, `settings.scaffold.json` and the version note. Files you edited stay and are listed under "Left in place". A `settings.json` of your own is listed there as well. The script never touches it: the line "delete those by hand" is not advice to delete your settings. Empty `agents`, `skills`, `hooks` and `lib` folders are removed. A skill folder of your own in `~/.claude/skills/` is left alone.
+This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it, `settings.scaffold.json` and the version note. Files you edited stay and are listed under "Left in place". A `settings.json` of your own is not in that list: the script prints "yours, never touched" for it and leaves it alone. Empty `agents`, `skills`, `hooks` and `lib` folders are removed. A skill folder of your own in `~/.claude/skills/` is left alone.
 
 **What stays:** `~/.claude/backups/` (your old copies from `--update`), `~/.claude/.cache/` (the status line's cost cache) and the small counter files the hooks keep in your temp folder. If you merged the kit's settings into your own `settings.json`, remove those hook and `statusLine` entries by hand.
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/session.svg" width="940" alt="A Claude Code session with the scaffold. The main session gets one request. scout reads 14 files and hands back 9 lines, implementer builds in its own worktree and opens a pull request, a fresh reviewer passes it as two personas while CI runs, ci-green.sh waits for CI, gate.sh confirms green on the commit the reviewer saw, and the main session merges with its context at 8%.">
+  <img src="docs/assets/session.svg" width="940" alt="The main session gets one request. scout reads 14 files on a cheap model and hands back 9 lines. implementer builds in its own worktree and opens a pull request. A fresh reviewer reviews as two personas while CI runs. ci-green.sh waits for CI. gate.sh confirms CI is green on the commit the reviewer saw. The main session merges. Its status line shows the model, the branch, the pull request, the lines changed, the session time, the context at 8 percent, the 5-hour and weekly limits and the prompt cache.">
 </p>
 
 # Project scaffold for Claude Code
@@ -8,7 +8,7 @@ A ready-made way of working with [Claude Code](https://code.claude.com/docs/en/o
 
 **Who it is for.** People who already use Claude Code daily and see their limit or their bill go up on long sessions. If you only run short sessions, you need none of this.
 
-**Here's the reality:** Claude re-reads the whole conversation on every message. On a long session that re-reading is most of the bill, or most of your limit on Pro and Max. This kit keeps the main session small. Big reading goes to a helper that hands back a summary, and what has to survive a long build goes into a progress log instead of the conversation.
+Claude re-reads the whole conversation on every message. On a long session that re-reading is most of the bill, or most of your limit on Pro, Max or Ultra. This kit keeps the main session small. Big reading goes to a helper that hands back a summary, and what has to survive a long build goes into a progress log instead of the conversation.
 
 It comes out of a setup that is in daily use, and it follows Anthropic's [harness guidance](https://claude.dev/blog/unhobbling-agent-harnesses/): short instructions, one review at the end, and rules in code instead of capital letters in a prompt.
 
@@ -18,7 +18,7 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 |---|---|
 | **Six helper agents** | `scout` reads, `analyst` judges, `implementer` builds and `reviewer` reviews. `expert-reviewer` and `finding-verifier` are for the places where a mistake is expensive. Each has its own model and a limited list of tools. |
 | **Two skills** | `handoff` and `pickup`. One leaves the repo resumable before you clear or quit, the other starts the next session from the progress log and what git and GitHub say. |
-| **Two hooks** | One warning, for you and for Claude, when the conversation gets large or you come back to it after a long break. One reminder, for Claude, after a streak of heavy reading in the main session or when a helper would run on an expensive model. |
+| **Two hooks** | The session warning, for you and for Claude, when the conversation gets large or you come back to it after a long break. One reminder, for Claude, after a streak of heavy reading in the main session or when a helper would run on an expensive model. |
 | **A status line** | Model, branch, pull request, context size and your usage, counted the way your plan counts it. |
 | **Twelve personas** | Written reviewer and planner roles (QA, security, on-call, architect and more) for the one review at the end. |
 | **Decisions and docs** | Optional: an ADR (architecture decision record) folder with an index, a brief template and a check that keeps the index honest. The personas and the handoff file cite these. |
@@ -26,7 +26,7 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 
 ## Quick start
 
-You need Claude Code, git, jq and bash. The run kit also needs the GitHub CLI (`gh`), logged in with `gh auth login`. The bash 3.2 that macOS ships is fine. It works on macOS and Linux; on Windows, use WSL. The scripts check for what is missing and tell you before they change anything.
+You need Claude Code, git, jq and bash. The kit was tested with Claude Code 2.1.346; a few features name a newer minimum, and the docs say which. The run kit also needs the GitHub CLI (`gh`), logged in with `gh auth login`. The bash 3.2 that macOS ships is fine. It works on macOS and Linux; on Windows, use WSL. The scripts check for what is missing and tell you before they change anything.
 
 **1. Install, once per machine**
 
@@ -54,7 +54,7 @@ The folder has to exist. Without a git repository in it the script warns and car
 | **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
 | **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` and `pr-text-check.sh` | Long builds with many PRs and several agents building in parallel. |
 
-Every size also writes `.claude/scaffold-version`, a note of which kit the files came from. Start small. You can run it again with another flag later: existing files are skipped.
+Every size also writes `.claude/scaffold-version`, a note of which kit the files came from. Start small. You can run it again with another flag later: existing files are skipped, and so is a `CLAUDE.md` that is still the kit's template. If you changed `CLAUDE.md`, the template is saved next to it as `.claude/scaffold-CLAUDE.md` with a merge prompt.
 
 **3. Let Claude fill in `CLAUDE.md`**
 
@@ -64,7 +64,7 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 **4. Check it**
 
-`ls ~/.claude/agents` lists the six agents. The status line is under the prompt from the start, and the usage part of it fills in after Claude's first answer. If you already had a `settings.json`, it shows up once you have merged the kit's settings.
+`ls ~/.claude/agents` lists the six agents. The status line is under the prompt from the start. The usage part of it shows once Claude Code sends the data. If you already had a `settings.json`, it shows up once you have merged the kit's settings.
 
 [Install](docs/install.md) has the details: what the installer skips, how the settings merge works, and what happens in a repo that already has a `CLAUDE.md`.
 
@@ -89,11 +89,13 @@ The main session keeps the progress log up to date by itself, so the run survive
 
 ## The status line
 
+The two lines below your prompt. The figure shows what line 2 reads on each kind of plan: Pro, Max or Ultra, a Claude apps gateway, and an API key.
+
 <p align="center">
-  <img src="docs/assets/statusline.svg" width="940" alt="The status line for three ways of paying. Line 1 shows model, effort, folder, branch, pull request and changed lines. Line 2 shows the context size and then usage: the 5-hour and weekly limit on Pro or Max, the spend limit behind a Claude apps gateway, and dollars for the session and for today with an API key or pay per use.">
+  <img src="docs/assets/statusline.svg" width="940" alt="Line 1 shows model, effort, folder, branch, pull request, changed lines and session time. Line 2 shows the context size and then usage: on Pro, Max or Ultra the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use the dollars for the session and, with ccusage, for today against the week.">
 </p>
 
-What "usage" means depends on how you pay, so the line shows what Claude Code reports for your plan, or the spend limit behind a [Claude apps gateway](docs/glossary.md#claude-apps-gateway). Dollar amounts are estimates at list price, not your bill. On Pro and Max you don't pay them, so they stay hidden. The switches are in the [reference](docs/reference.md#the-status-line).
+What "usage" means depends on how you pay, so the line shows what Claude Code reports for your plan, or the spend limit behind a [Claude apps gateway](docs/glossary.md#claude-apps-gateway). Dollar amounts are estimates at list price, not your bill. On Pro, Max and Ultra you don't pay them, so they stay hidden. The switches are in the [reference](docs/reference.md#the-status-line).
 
 ## Documentation
 
@@ -101,11 +103,11 @@ What "usage" means depends on how you pay, so the line shows what Claude Code re
 |---|---|
 | [Install](docs/install.md) | Requirements, what the installer does and skips, merging settings, adding the kit to a repo, removing it |
 | [Daily use](docs/daily-use.md) | Normal work, handing off reading, the one review, the progress log, leaving and coming back |
+| [Cost and context](docs/cost-and-context.md) | Why long sessions get expensive and what the kit does about it |
 | [Decisions and docs](docs/decisions-and-docs.md) | ADRs, the brief, the docs rule and the check that keeps the ADR index honest |
 | [The run kit](docs/run-kit.md) | Long builds: the handoff file, rules of engagement, builders in worktrees, the CI gate, the merge |
-| [Reference](docs/reference.md) | Every agent, warning, status line switch and setting |
-| [Cost and context](docs/cost-and-context.md) | Why long sessions get expensive and what the kit does about it |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and what to do about them |
+| [Reference](docs/reference.md) | Every agent, warning, status line switch and setting |
 | [Glossary](docs/glossary.md) | The terms the docs use, from ADR to worktree, and the model sizes |
 | [Why it is built this way](docs/why.md) | The harness guidance behind each choice, and where the kit deviates from it |
 | [Personas](kit/personas/README.md) | The twelve reviewer and planner roles and the process they assume |

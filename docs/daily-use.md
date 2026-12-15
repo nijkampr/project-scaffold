@@ -2,14 +2,14 @@
 
 For normal work you talk to Claude in the repo. This page is how the pieces fit when you build, fix and open a PR. For long builds with many PRs and several builders at once, see the [run kit](run-kit.md).
 
-Back to the [README](../README.md). Next: [decisions and docs](decisions-and-docs.md).
+Back to the [README](../README.md). Next: [cost and context](cost-and-context.md).
 
 ## The flow
 
 The **coordinator** in the figure is your main session, the one you type into.
 
 <p align="center">
-  <img src="assets/daily-flow.svg" width="940" alt="A normal working day with the kit. You describe the task and the coordinator plans and decides. If there is a lot to read, scout or analyst reads it and returns conclusions. If not, the coordinator looks it up itself. Then the coordinator builds with tests first, you get one review at the end by one to three personas, the change is fixed, pushed and opened as a PR, and the progress log is updated.">
+  <img src="assets/daily-flow.svg" width="740" alt="You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and updates the progress log.">
 </p>
 
 ## The coordinator
@@ -72,6 +72,12 @@ The personas, what each looks at and how to pick them are in [kit/personas/READM
 
 ## Leaving and coming back
 
+The figure shows what leaves one session and what the next one reads.
+
+<p align="center">
+  <img src="assets/leaving-and-coming-back.svg" width="940" alt="In session 1 you work, then run /handoff. It updates the state table, appends a dated note that ends in Next:, and tells you what is uncommitted without committing anything. The note lands in .claude/PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, /pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. It reports where the log and reality disagree and proposes the first step, and builds nothing yet.">
+</p>
+
 Two skills make the progress log do its job across sessions. Both are plain instructions. Only their name and description are listed on every message, a few lines each. The instructions load when a skill is used.
 
 - **Before you `/clear`, quit or walk away**, ask for `/handoff` (or say "hand off"). Claude brings the state table up to date and appends a dated note to the "Notes" section of `.claude/PROGRESS.md`. It tells you what is uncommitted or unpushed and asks what to do with it: it commits nothing by itself. Then it asks the question that decides whether the log is good enough: could a fresh session, with none of this conversation, pick this up correctly from the repo alone? It ends by telling you what to type next.
@@ -82,7 +88,10 @@ Notes are appended and never rewritten, newest last. Each one ends with a line "
 ```markdown
 ### 2026-12-13 Retry limit for the upload job
 
-Added retry with backoff to the upload job, tests green on the branch. The owner chose 3 tries, not 5: the provider's rate limit resets after 60 seconds. Parked: the timeout is still hard-coded. Uncommitted: none. PR 41 is open, CI was still running at the last look.
+Added retry with backoff to the upload job, tests green on the branch.
+The owner chose 3 tries, not 5: the provider's rate limit resets after 60
+seconds. Parked: the timeout is still hard-coded. Uncommitted: none.
+PR 41 is open, CI was still running at the last look.
 
 Next: check CI on PR 41, then ask for one review as meticulous-qa.
 ```

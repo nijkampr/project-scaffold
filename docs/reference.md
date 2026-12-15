@@ -2,7 +2,20 @@
 
 What gets installed, how each piece behaves and how to turn it off.
 
-Back to the [README](../README.md). Next: [cost and context](cost-and-context.md).
+Back to the [README](../README.md). Next: [glossary](glossary.md).
+
+**On this page**
+
+- [What gets installed](#what-gets-installed) and [how to turn one piece off](#turn-one-piece-off)
+- [The six agents](#the-six-agents), including [what happens when Fable is not on your account](#when-the-strongest-model-is-not-on-your-account)
+- [The two skills](#the-two-skills)
+- [Tool limits](#tool-limits-and-why) and [your own MCP servers](#connect-your-own-mcp-servers)
+- [The two hooks](#the-two-hooks): [session-bloat-warn.sh](#session-bloat-warnsh) and [delegation-nudge.sh](#delegation-nudgesh)
+- [The status line](#the-status-line): the fields and the switches
+- [Settings, line by line](#settings-line-by-line)
+- [CI_CHECK and CI_APPROVAL_LABEL](#ci_check-and-ci_approval_label), the settings of the gate. The rules of the two CI scripts are in [the run kit](run-kit.md#the-ci-scripts-rule-by-rule)
+- [check-adrs.sh](#check-adrssh)
+- [Which kit version a file came from](#which-kit-version-a-file-came-from), [files that are not plain](#how-installsh-treats-files-that-are-not-plain) and [files on your machine](#files-on-your-machine)
 
 ## What gets installed
 
@@ -25,7 +38,7 @@ Every part can go without the others. Set a variable in the `env` block of `sett
 | To stop | Do this |
 |---|---|
 | The delegation reminder | `CC_DELEGATE_OFF=1` |
-| The context warning, for you and for Claude | `SCAFFOLD_CONTEXT_WARN=off`. `user` keeps it for you only, `model` for Claude only |
+| The session warning, for you and for Claude | `SCAFFOLD_CONTEXT_WARN=off`. `user` keeps it for you only, `model` for Claude only |
 | The usage part of the status line | `CC_STATUS_USAGE=off` |
 | The whole status line | Delete the `statusLine` block from `settings.json` |
 | A hook | Delete its entry under `hooks` in `settings.json` |
@@ -47,39 +60,45 @@ Claude picks an agent by its description, or you name it ("use scout to ..."). H
 
 "Can write files" means the agent has Edit, Write or NotebookEdit in its tool list. Every agent has Bash, see the next section.
 
-You edit an agent by editing its file in `~/.claude/agents/`. An open session picks the change up within seconds. If an agent still behaves like its old version, start a new session.
+You edit an agent by editing its file in `~/.claude/agents/`. If an agent still behaves like its old version, start a new session.
 
-`CLAUDE_CODE_SUBAGENT_MODEL=haiku` in the settings only applies to agents that do not name a model. All six here name one, so it matters for the agents Claude Code brings itself and for spawns without a model. It is a safety net, not a requirement. Remove it and those spawns run on the model of the main session. That works and costs more, which matters most when you pay per token.
+`CLAUDE_CODE_SUBAGENT_MODEL=haiku` in the settings only applies to agents that do not name a model. All six here name one, so it matters for `general-purpose` and other spawns without a model. The built-in Explore and Plan agents keep their own model unless you also set `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`. It is a safety net, not a requirement. Remove it and those spawns run on the model of the main session. That works and costs more, which matters most when you pay per token.
 
 ### When the strongest model is not on your account
 
-`expert-reviewer` asks for Fable. An organisation can block a model, and a plan can leave it out. **Here's the catch:** Claude Code does not stop when that happens. It runs the agent on another model without an error, in this order:
+The figure follows one review from the request for Fable to the review or the restart on Opus.
+
+<p align="center">
+  <img src="assets/fable-fallback.svg" width="740" alt="expert-reviewer asks for Fable. If Fable is allowed, it reviews and the first line of the report says it ran on Fable. If not, Claude Code runs it on another model without an error, trying in order: the newest allowed model of the same family, then the model in CLAUDE_CODE_SUBAGENT_MODEL, which the kit sets to Haiku, then the model of the main session. If that model is Fable or Opus, the agent reviews and names the model in its first line. If not, it stops with EXPERT-REVIEWER ABORTED and Claude starts it again on Opus at xhigh effort. If you never have Fable, set model: opus and effort: xhigh in your copy of the agent.">
+</p>
+
+`expert-reviewer` asks for Fable. An organisation can block a model with an allow list. Claude Code does not stop when that happens. It runs the agent on another model without an error, in this order:
 
 1. The newest permitted model of the same family.
 2. `CLAUDE_CODE_SUBAGENT_MODEL`, which the kit's settings set to Haiku.
 3. The model of the main session.
 
-An interactive session shows a warning with both model names, which is easy to miss in a long build. A deep review from Haiku looks like the real thing and is worth little, so the agent checks the model itself:
+That order is the one Claude Code documents for a blocked model. An account that simply does not have Fable probably takes the same route, but we have not tested that. An interactive session shows a warning with both model names, which is easy to miss in a long build. A deep review from Haiku looks like the real thing and is worth little, so the agent checks the model itself:
 
 - **On any model other than Fable or Opus** it stops with one line, and Claude starts it again on Opus, at effort `xhigh` (a spawn takes an effort from Claude Code v2.1.292). The check is an allow list, so a new top model needs its name added to the agent file.
 - **On Fable or Opus** it reviews, and the first line of its report names the model. You always know whether a review came from Fable or from the Opus fallback.
 
 With the kit's settings a blocked Fable lands on Haiku first, so every review costs one wasted start of a few hundred tokens. Without `CLAUDE_CODE_SUBAGENT_MODEL` it lands on the model of your main session, and on Opus the review runs at once.
 
-**No Fable for good?** Set `model: opus` and `effort: xhigh` in `~/.claude/agents/expert-reviewer.md`. The comments at the top of that file explain the same thing, and they cost nothing: Claude Code does not send the front matter to the model.
+**No Fable for good?** Set `model: opus` and `effort: xhigh` in `~/.claude/agents/expert-reviewer.md`. The comments at the top of that file explain the same thing.
 
 The `fallbackModel` setting is a different thing. It covers a model that is overloaded or down, for the whole session, and from v2.1.247 for helper agents too. The kit does not set it.
 
 ## The two skills
 
-A skill is a folder with a `SKILL.md`: a few lines of front matter (`name`, `description`), then the instructions. Claude Code lists the name and description of every skill and loads the rest only when your request matches the description, so an unused skill costs a few lines: its description, which is always listed. You can also call one by name, `/handoff` or `/pickup`. Personal skills live in `~/.claude/skills/<name>/SKILL.md`. The format is described in the [Claude Code documentation](https://code.claude.com/docs/en/skills).
+A skill is a folder with a `SKILL.md`: a few lines of [front matter](glossary.md#front-matter) (`name`, `description`), then the instructions. Claude Code lists the name and description of every skill and loads the rest only when your request matches the description, so an unused skill costs a few lines: its description, which is always listed. You can also call one by name, `/handoff` or `/pickup`. Personal skills live in `~/.claude/skills/<name>/SKILL.md`. The format is described in the [Claude Code documentation](https://code.claude.com/docs/en/skills).
 
 | Skill | Use it | What it does |
 |---|---|---|
 | `handoff` | Before you clear, quit or leave, or when the context is large | Updates the progress log (state table, a dated note ending in "Next"), says what is uncommitted or unpushed and asks, checks a run handoff file against reality, and tells you what to type in the next session. |
 | `pickup` | At the start of a session | Reads the log, takes the newest "Next", checks git and open pull requests, reports where they disagree and proposes the first step before anything is built. |
 
-The source is in [kit/skills/](../kit/skills/). Edit your copy in `~/.claude/skills/` like an agent file. A new skill folder needs a new session to show up.
+The source is in [kit/skills/](../kit/skills/). Edit your copy in `~/.claude/skills/` like an agent file. Claude Code watches `~/.claude/skills/` and normally picks up a new skill in the open session. If `/handoff` is not found, run `/reload-skills` or start a new session.
 
 ## Tool limits, and why
 
@@ -122,10 +141,14 @@ Hooks are small scripts Claude Code runs at set moments. Both live in [kit/hooks
 
 ### session-bloat-warn.sh
 
-Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and warns in two cases. The advice is the same in both: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The progress log carries the state across.
+Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the live context from the session transcript and warns in two cases. The advice is the same in both: finish the current step, run `/handoff`, start a fresh session and run `/pickup` there. The progress log carries the state across. The figure shows the four steps and the idle warning, as the script prints them.
+
+<p align="center">
+  <img src="assets/session-warnings.svg" width="940" alt="A scale of the tokens that every turn re-sends, from 0 to 300k. From 100k up, an expired cache is worth a warning. At 150k the line reads: Context about 152k tokens, re-sent every turn. At 200k: and climbing. At 250k: getting large. At 300k: very large. Each ends: finish this step, run /handoff, then /pickup in a fresh session. At 300k the kit's settings also compact the conversation by themselves (30% of a 1M window), so the last step is seen when compaction is later or off. Below the scale, after 60 minutes without a message the idle warning says the cache expired and how many tokens are re-sent.">
+</p>
 
 - **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, from 150k to 300k tokens. The advice is the same each time, the wording gets firmer, as the table below shows.
-- **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired: `Idle 2h: cache expired, ~200k tokens re-sent. Run /handoff, then /pickup in a fresh session.` With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
+- **You come back after a pause.** If the context is at least 100k and the last assistant message is 60 minutes old or more, it says the cache expired and how many tokens are re-sent. With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
 
 The line for you is one line, under 110 characters, so it reads well on a phone.
 
@@ -203,36 +226,36 @@ A value that is not a plain number falls back to the default. The hook keeps a s
 
 [kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) prints the [status line](glossary.md#status-line): two lines under the prompt, from the JSON that Claude Code passes it.
 
-Example, as the script prints it (colours left out):
+The figure shows the two lines of a Pro, Max or Ultra session as the script prints them, with every field numbered. The tables below use the same numbers.
 
-```text
-Opus 5.5 medium · my-app · feat/search* · PR #12 approved · +212 -38 lines · session 47m
-ctx ▰▱▱▱▱▱▱▱ 8%/1000k · 5h ▰▰▱▱▱▱▱▱ 31% resets in 2h13m · week 12% resets in 2d23h · cache 94% hit, 51m left
-```
+<p align="center">
+  <img src="assets/statusline-annotated.svg" width="940" alt="The two lines of the status line for a Pro, Max or Ultra session. Line 1 has six fields: 1 model and effort, 2 folder, 3 branch, where a star means uncommitted changes, 4 the pull request and its review state, 5 lines added and removed, 6 session time. Line 2 has four: 7 the context bar, percent used and window size, 8 the 5-hour limit and when it resets, 9 the weekly limit and when it resets, 10 the prompt cache, with the share read from the cache and the time left. Below, the same line when Claude Code sends no cost, pull request or usage yet, when it is nearly out, and without jq.">
+</p>
+
 
 **Line 1** says who is working, where and what changed. Fields that Claude Code does not send are left out.
 
 | Field | Example | Meaning |
 |---|---|---|
-| Model, effort | `Opus 5.5 medium` | The model and its effort level. `fast` follows when fast mode is on. |
+| 1. Model, effort | `Opus 5.5 medium` | The model and its effort level. `fast` follows when fast mode is on. |
 | Agent | `reviewer` | The agent name, only when the session runs as a named agent. |
-| Folder | `my-app` | The last part of the session's folder. |
-| Branch | `feat/search*` | The git branch of that folder. `*` means uncommitted changes, `↑2` two commits to push, `↓1` one to pull. A detached head shows the short commit. |
-| PR | `PR #12 approved` | The pull request of the branch and its review state, when Claude Code reports one. |
-| Changed lines | `+288 -21 lines` | Lines added (green) and removed (red) in this session. |
-| Session time | `session 13m` | How long the session has run. |
+| 2. Folder | `my-app` | The last part of the session's folder. |
+| 3. Branch | `feat/search*` | The git branch of that folder. `*` means uncommitted changes, `↑2` two commits to push, `↓1` one to pull. A detached head shows the short commit. |
+| 4. PR | `PR #12 approved` | The pull request of the branch and its review state, when Claude Code reports one. |
+| 5. Changed lines | `+212 -38 lines` | Lines added (green) and removed (red) in this session. |
+| 6. Session time | `session 47m` | How long the session has run. |
 | Vim mode, kubectl context | `NORMAL`, `k8s:dev` | Only when vim mode is on, or with `CC_STATUS_KUBE=1`. |
 
 The folder and branch are those of the folder the session runs in. When the work happens in a git worktree, they can differ from where the work is.
 
 **Line 2** says what is left. Each part is separated by a dot.
 
-| Field | Example | Meaning |
-|---|---|---|
-| Context | `ctx ▰▱▱▱▱▱▱▱ 12%/1000k` | How full the context window is, then the size of the window in thousands of tokens. The bar has eight cells. Green below 50%, yellow from 50%, red from 80%. |
-| 5-hour limit | `5h ▰▰▰▱▱▱▱▱ 38% resets in 3h21m` | Pro and Max: the share of the 5-hour limit used, and the time until it resets. |
-| Weekly limit | `week 54% resets in 1d20h` | The same for the weekly limit. |
-| Prompt cache | `cache 92% hit, 58m left` | The share of the input that was read from the prompt cache, and the time until the cache expires. After that, the next turn sends everything again at full price. `cache cold` means there is no warm cache. `cache warm` alone means Claude Code sent neither figure. |
+| Field | Example and meaning |
+|---|---|
+| 7. Context | `ctx ▰▱▱▱▱▱▱▱ 8%/1000k`<br>How full the context window is, then the size of the window in thousands of tokens. The bar has eight cells. Green below 50%, yellow from 50%, red from 80%. |
+| 8. 5-hour limit | `5h ▰▰▱▱▱▱▱▱ 31% resets in 2h13m`<br>Pro, Max and Ultra: the share of the 5-hour limit used, and the time until it resets. |
+| 9. Weekly limit | `week 12% resets in 2d23h`<br>The same for the weekly limit. |
+| 10. Prompt cache | `cache 94% hit, 51m left`<br>The share of the input that was read from the prompt cache, and the time until the cache expires. After that, the next turn sends everything again at full price. `cache cold` means there is no warm cache. `cache warm` alone means Claude Code sent neither figure. |
 
 Times show as `7m`, `1h12m` or `3d4h`.
 
@@ -240,11 +263,11 @@ Times show as `7m`, `1h12m` or `3d4h`.
 
 | You use | You see |
 |---|---|
-| Pro or Max | How much of the 5-hour and weekly limit is used, and when they reset |
+| Pro, Max or Ultra | How much of the 5-hour and weekly limit is used, and when they reset |
 | A [Claude apps gateway](glossary.md#claude-apps-gateway) with a spend limit | How much of that limit is used, as a percentage and, if reported, in dollars |
-| API key, or Enterprise with pay per use | Dollars for this session. With ccusage also today, the share against the week's average (`today $41 +40% vs week`), the cost per hour, the share on top models and, if you set a budget, the month |
+| API key, or Enterprise with pay per use | Dollars for this session. With [ccusage](glossary.md#ccusage), a third-party tool, also today, the share against the week's average (`today $41 +40% vs week`), the cost per hour, the share on top models and, if you set a budget, the month |
 
-Dollar amounts are estimates at list price, not your bill. On Pro and Max you do not pay them, so they stay hidden. The usage part has nothing to show before the first answer of a session, so it appears after Claude's first reply, while the rest of the line is there from the start. Fields that Claude Code does not send are left out.
+Dollar amounts are estimates at list price, not your bill. On Pro, Max and Ultra you do not pay them, so they stay hidden. The usage part shows once Claude Code sends the data. For the plan limits and the cache fields, the status line documentation says they appear only after the first API response of a session. Fields that Claude Code does not send are left out.
 
 **Minimum Claude Code versions.** The spend limit only exists behind a Claude apps gateway: the percentage needs v2.1.251, the dollar amounts v2.1.284. The prompt cache fields need v2.1.251. On older versions those parts are simply missing.
 
@@ -281,11 +304,11 @@ Everything in the file is a default to change. Open `~/.claude/settings.json` an
 
 ## CI_CHECK and CI_APPROVAL_LABEL
 
-Both are settings for `gate.sh` in the run kit, read from the environment or from `.claude/gate.conf`. How to use them, the verdicts and a worked pull request are in [the run kit](run-kit.md#the-ci-scripts).
+Both are settings for `gate.sh` in the run kit, read from the environment or from `.claude/gate.conf`. How to use them, the verdicts and a worked pull request are in [the run kit](run-kit.md#the-ci-scripts). Every rule of the two scripts (arguments, exit codes, waiting, which checks count, the approval label) is in [the run kit, rule by rule](run-kit.md#the-ci-scripts-rule-by-rule).
 
 | Variable | Does |
 |---|---|
-| `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts, see [which checks count](#what-the-two-scripts-do-rule-by-rule). Set but empty is an error (exit 2). |
+| `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts, see [which checks count](run-kit.md#the-ci-scripts-rule-by-rule). Set but empty is an error (exit 2). |
 | `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. The rules for the file:
@@ -298,50 +321,6 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 - `new-project.sh --run` copies the file with both lines commented out.
 
 **Waiting.** `ci-green.sh` keeps waiting while any other check on the head is still pending, because a [summary check](glossary.md#summary-check) registers after the jobs it needs. Then it waits `CI_GREEN_GRACE` seconds more (default 300, the check can register late) and exits 2 with `CHECK_NOT_FOUND`. No checks at all stays `NO_CHECKS` and keeps waiting.
-
-### What the two scripts do, rule by rule
-
-**Arguments.**
-
-- The PR has to be a number. The expected SHA has to be at least 7 characters (`ci-green.sh`: 7 to 40 hex characters). Anything else is refused with exit 2 before `gh` is called, so an unset variable cannot skip the head check.
-- Both scripts judge CI only. Whether the PR is mergeable (conflicts, behind, blocked) is printed in `merge`, not judged. Both exit 0 only on green.
-
-**Exit codes.**
-
-| Exit | `gate.sh` | `ci-green.sh` |
-|---|---|---|
-| 0 | Green | Green on that head |
-| 1 | Red, closed, merged, another head or not approved | Red, closed, the head moved, or the expected head never showed within the grace period |
-| 2 | Usage error, missing tool, `gh` error or a bad `gate.conf` | The same, and a `CI_CHECK` that still does not exist after the grace period |
-| 3 | Pending, no checks yet, or `CHECK_NOT_FOUND` | Still not finished after the time limit |
-
-**Waiting** (`ci-green.sh`):
-
-- It asks `gate.sh --ci-only` every `CI_GREEN_INTERVAL` seconds (default 30), at most `CI_GREEN_MAX_TRIES` times (default 240, two hours), then prints `RESULT <pr> TIMEOUT` and exits 3.
-- A wrong PR number or a missing login stops it at once with `RESULT <pr> GH_FAILED` and exit 2. A network failure later on gets five tries.
-- Given an expected SHA, a PR that still shows another head is waited for, up to `CI_GREEN_GRACE` seconds, then it ends as `HEAD_MOVED` (exit 1): a typo or a force-push never shows up. Once the PR has shown the expected head, a later change of head is final at once.
-- Without an expected SHA, the first answer decides which head counts, and GitHub can still show the previous head for a moment.
-- Right after a push `gate.sh` can answer `CHECK_NOT_FOUND` while CI is still starting (another workflow has registered, the one named in `CI_CHECK` has not). `ci-green.sh` waits through that for the grace time.
-
-**Which checks count.**
-
-- With `CI_CHECK` only that check counts and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed.
-- A check that ran more than once (a failed job that was re-run) counts only as its newest run per name and workflow.
-- A PR can add a job with the name in `CI_CHECK` itself, so review changes to workflows.
-- Without `CI_CHECK`, a workflow that has not registered its checks yet is invisible to the gate, so set `CI_CHECK` to a summary check: it registers last and only goes green when the jobs it needs have.
-
-**`--ci-only`** is the internal form that `ci-green.sh` uses. It skips the approval label, also one from `gate.conf`, and answers "is CI green", never "may this merge". When it skips a label that was set, on a green PR, it prints a warning on stderr and puts `"approval":"skipped"` in the JSON line, so a merge script can refuse that. Nothing in the environment switches the label off: a stray `GATE_NO_APPROVAL` has no effect.
-
-**The approval label** is looked at for a green PR only. The JSON gets an `approval` object: `label`, `state` (`approved`, `missing`, `stale` or `unknown`), `labeled_at` and `pushed_at`.
-
-- Two more `gh` calls: the issue events of the PR give when the label was last added, the repository's push feed (`gh api repos/{owner}/{repo}/activity`) gives when this head was pushed, both on GitHub's clock. The label has to be strictly later, in whole seconds, or the state is `stale`. Commit dates are not used: they are set on the author's machine and say nothing about when a push landed.
-- Together the two checks close the gap between push and merge: the label has to be newer than the push, and the expected SHA has to be the head that was reviewed, so a push after the review or after the label cannot slip through.
-- When the gate cannot tell it fails closed with `unknown`: a failed call, a PR from a fork (its pushes are not in this repository's feed), no push of this head among the newest 100 of the branch, or a time that does not parse.
-- Anyone who may label the PR can add the label, so GitHub's permissions still decide who the owner is.
-
-**SonarCloud.** With `SONAR_PROJECT` and `SONAR_TOKEN` set, `gate.sh` prints a second line, `sonar: <status>`, for information only: it never changes the verdict or the exit code. It prints `sonar: unknown` when the answer cannot be read, and also without calling `curl` when the token contains a double quote, a backslash or a newline, or the project name has anything but letters, digits, dot, underscore, colon and hyphen. `ci-green.sh` does not call Sonar.
-
-**Where to run the gate.** From a detached worktree of the default branch, not from the PR's branch: `gate.sh` and `gate.conf` are read from the checkout the script runs in, and a PR that changes either would be judged by its own version. The commands are in [the gate worktree](run-kit.md#the-gate-worktree).
 
 ## check-adrs.sh
 

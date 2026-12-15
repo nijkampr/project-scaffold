@@ -2,7 +2,7 @@
 
 The run kit is for work that takes many pull requests and several builders at once. For everything smaller, use [daily use](daily-use.md) and skip this page.
 
-Back to the [README](../README.md). Next: [reference](reference.md).
+Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
 Add it to a repo with `new-project.sh --run`, see [install](install.md#add-the-kit-to-a-repository).
 
@@ -58,11 +58,13 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 
 ## The loop
 
+The figure shows one round on one pull request. By default the reviewer starts at once, in parallel with CI.
+
 <p align="center">
-  <img src="assets/run-kit-review.svg" width="940" alt="Builder, reviewer, CI and gate on one pull request. You tell the coordinator to read the handoff and execute it. The coordinator gives the implementer a ticket, a worktree and the builder rules. The implementer pushes, opens the PR and returns the PR number and head SHA. The coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head. A fresh reviewer gets the diff and the personas and returns a verdict per persona. If a finding blocks, the implementer fixes it and pushes, CI runs again and a new reviewer looks. Then the coordinator runs gate.sh with the PR and the SHA, CI answers exit 0 on the same head, and the coordinator hands the merge to you or merges itself if allowed.">
+  <img src="assets/run-kit-review.svg" width="940" alt="You tell the coordinator to read the handoff and execute it. The coordinator sends the implementer a ticket, a worktree and the builder rules. The implementer pushes and opens the PR and returns the PR number and head SHA. Then, by default, two things happen at the same time: the coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head, and a fresh reviewer gets the diff and the personas and returns a verdict per persona. If the handoff says review after CI is green, the reviewer starts after the green result. Only if CI went red or a finding blocks, the implementer fixes it and pushes, CI runs again and a new reviewer looks at the new head. Then the coordinator runs gate.sh with the PR and the SHA, CI answers exit 0 with the same head, and the coordinator hands the merge to you, or merges itself if allowed.">
 </p>
 
-1. The coordinator gives a ticket to an `implementer` with the worktree path and the handoff file.
+1. The coordinator gives a ticket to an `implementer` with the worktree path and `.claude/builder-rules.md`.
 2. The builder works tests first, pushes, opens the PR and reports the PR number and head SHA.
 3. The coordinator starts `.claude/ci-green.sh <pr> <pushed sha>` in the background and carries on with something else.
 4. The coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas. By default that happens at once, in parallel with CI. If the handoff says "after CI is green", it waits for `ci-green.sh` to report green on that head.
@@ -72,12 +74,14 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 8. Merge:
 
 ```bash
-.claude/gate.sh <pr> <sha the reviewer saw> && .claude/pr-text-check.sh <pr> && gh pr merge <pr> --squash --match-head-commit <sha the reviewer saw>
+.claude/gate.sh <pr> <sha the reviewer saw> \
+  && .claude/pr-text-check.sh <pr> \
+  && gh pr merge <pr> --squash --match-head-commit <sha the reviewer saw>
 ```
 
-Add the merge method your repo uses to the second command (`--squash`, `--merge` or `--rebase`).
+Replace `--squash` with the merge method your repo uses.
 
-**A review that runs the change takes longer.** Plan for it: a round with several mutation runs can take half an hour or more. Every test run of a reviewer has a time limit, and it stops what it started before it reports.
+**A review that runs the change takes longer.** Plan for it: a round with several [mutation runs](glossary.md#mutation-run) can take half an hour or more. Every test run of a reviewer has a time limit, and it stops what it started before it reports.
 
 **If you limit the reviewer.** If you tell a reviewer not to run things (the test suite, say, because something else is using the machine), it says so at the top of its verdict and marks the lenses it could not run `read only`. A pass like that means less. The coordinator makes up for it: a later round, before the merge, where a reviewer runs the change in a scratch copy.
 
@@ -116,21 +120,23 @@ Then it starts one fresh `reviewer` on the diff, the ticket and two personas. Th
 | search-api | in review | 12 | 4f2a9c1 | waiting | | review round 1 running next to CI |
 | search-ui | todo | | | | | needs search-api |
 
-**4. CI finishes.** The log file holds one line when `ci-green.sh` is done:
+**4. CI finishes.** The log file holds one line when `ci-green.sh` is done (wrapped here):
 
 ```text
-RESULT 12 GREEN {"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN","not_green":[]}
+RESULT 12 GREEN {"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+  "merge":"CLEAN","not_green":[]}
 ```
 
 Exit 0 means CI is green on that head. It does not mean the PR may merge.
 
 **5. The reviewer answers** with a verdict per persona, see [the sample verdict](daily-use.md#one-review-at-the-end). Both pass. If one had said "fix needed", the builder would fix and push, the head would change, CI would run again and a new reviewer would look at the new head.
 
-**6. The gate, from the gate worktree.** The coordinator passes the SHA the reviewer saw:
+**6. The gate, from the gate worktree.** The coordinator passes the SHA the reviewer saw. The answer is one line, wrapped here:
 
 ```text
 $ cd ../gate-wt && .claude/gate.sh 12 4f2a9c1
-{"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN","not_green":[]}
+{"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+  "merge":"CLEAN","not_green":[]}
 ```
 
 **7. The merge**, with the same SHA, so GitHub refuses it if a commit arrived in the meantime:
@@ -141,11 +147,13 @@ gh pr merge 12 --squash --match-head-commit 4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b
 
 The coordinator writes the merge SHA in the log, sets `search-api` to done, and gives `search-ui` to the next builder.
 
-**When it does not go that way,** the gate says so in the first field. The two you will meet most:
+**When it does not go that way,** the gate says so in the first field. The two you will meet most. Each is one line in the real output, wrapped here:
 
 ```text
-{"verdict":"RED","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN","not_green":[{"name":"test","state":"FAILURE"},{"name":"ci-ok","state":"FAILURE"}]}
-{"verdict":"HEAD_MOVED","head":"9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN","not_green":[]}
+{"verdict":"RED","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39","merge":"CLEAN",
+  "not_green":[{"name":"test","state":"FAILURE"},{"name":"ci-ok","state":"FAILURE"}]}
+{"verdict":"HEAD_MOVED","head":"9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+  "merge":"CLEAN","not_green":[]}
 ```
 
 `RED` lists the checks that failed in `not_green`: the builder fixes them. `HEAD_MOVED` means a commit arrived after the review: the review belongs to the old head, so a new reviewer looks at the new one.
@@ -154,9 +162,9 @@ The coordinator writes the merge SHA in the log, sets `search-api` to done, and 
 
 Builders and reviewers never poll CI: every poll re-reads their whole context. Only the coordinator waits, with two scripts.
 
-**`ci-green.sh <pr> [expected-head-sha]` waits.** It asks `gate.sh` every 30 seconds, for two hours at most, until CI is finished, and prints `RESULT <pr> <verdict> <gate output>`. Start it in the background, with the output in your temp folder so it does not land in the worktree: `.claude/ci-green.sh 12 abc1234 > "$TMPDIR/ci-12.log" 2>&1 &`. Right after a push pass the SHA you pushed (7 to 40 hex characters), because GitHub can still show the previous head for a moment. It only asks `gate.sh --ci-only`, which skips the approval label: exit 0 means "CI is green", never "may merge". The intervals, the limits and every other rule of the two scripts (exit codes, how a label goes stale, the Sonar line) are in the [reference](reference.md#what-the-two-scripts-do-rule-by-rule).
+**`ci-green.sh <pr> [expected-head-sha]` waits.** It asks `gate.sh` every 30 seconds, for two hours at most, until CI is finished, and prints `RESULT <pr> <verdict> <gate output>`. Start it in the background, with the output in your temp folder so it does not land in the worktree: `.claude/ci-green.sh 12 abc1234 > "$TMPDIR/ci-12.log" 2>&1 &`. Right after a push pass the SHA you pushed (7 to 40 hex characters), because GitHub can still show the previous head for a moment. It only asks `gate.sh --ci-only`, which skips the approval label: exit 0 means "CI is green", never "may merge". The intervals, the limits and every other rule of the two scripts (exit codes, how a label goes stale, the Sonar line) are in [rule by rule](#the-ci-scripts-rule-by-rule), further down this page.
 
-**`gate.sh <pr> [expected-head-sha]` looks once** and prints one line of JSON: `verdict`, `head`, `merge` (printed, not judged) and `not_green`. It is the call before the merge. Pass the SHA the reviewer saw and it fails when the PR has moved. The PR has to be a number, or both scripts stop with exit 2 before `gh` is called.
+**`gate.sh <pr> [expected-head-sha]` looks once** and prints one line of JSON: `verdict`, `head`, `merge` (printed, not judged) and `not_green`. It is the call before the merge. Pass the SHA the reviewer saw and it fails when the PR has moved. The PR has to be a number, or both scripts stop with exit 2 before `gh` is called. Only `--help` is different: both print the usage and exit 0.
 
 | Verdict | `gate.sh` exit | Means |
 |---|---|---|
@@ -171,20 +179,32 @@ Builders and reviewers never poll CI: every poll re-reads their whole context. O
 
 The tests run in that order: a PR that is not open or has moved wins over red, and red wins over pending. `ci-green.sh` returns the same codes, but exits 2 for a malformed SHA or a `CI_CHECK` that still does not exist after `CI_GREEN_GRACE` seconds (300), and 3 when CI was not finished after the time limit.
 
+The figure shows that order as a flow, with the output of `gate.sh` for four of the cases, run against a fake `gh`.
+
+<p align="center">
+  <img src="assets/gate-verdicts.svg" width="940" alt="gate.sh runs seven tests from the top, and the first one that applies decides. 1 Is the PR open? If not, the verdict is CLOSED or MERGED, exit 1. 2 Is the head the SHA you passed? If not, HEAD_MOVED, exit 1. 3 Did a deciding check fail? Then RED, exit 1. Deciding means the one check named in CI_CHECK, or every check when it is not set. 4 Is a deciding check still running? Then PENDING, exit 3. 5 Did a deciding check succeed? If not, CHECK_NOT_FOUND, exit 3, when CI_CHECK is set and no check has that name, otherwise NO_CHECKS, exit 3. 6 Is CI_APPROVAL_LABEL set? If not, GREEN, exit 0. 7 Was the label added after the last push? If so GREEN, exit 0, otherwise NOT_APPROVED, exit 1, with the state missing, stale or unknown. Below the flow is the real output for a green PR, a red one, a moved head and a missing label.">
+</p>
+
 **`CI_CHECK`.** If your repo has one required [summary check](glossary.md#summary-check), set `CI_CHECK` to its name, for example `export CI_CHECK=all-checks`. Then only that check counts. Without it every check counts, and a builder can turn the gate green by removing the failing job, because a deleted check is not there to fail. For every run in which agents open the PRs, set it, and review changes to workflows. A summary check registers last, so `ci-green.sh` does not run the grace clock while any other check on the head is still pending. Defaults for both settings live in `.claude/gate.conf`, see the [reference](reference.md#ci_check-and-ci_approval_label).
 
 **`CI_APPROVAL_LABEL`.** The handoff says who may merge. To have the gate enforce it, export `CI_APPROVAL_LABEL` (for example `approved`). The owner sets the label when satisfied, or the coordinator sets it after the review passed on the current head, if the owner says so. Builders and reviewers never add or remove the approval label: they use the same `gh` login as the coordinator, so the gate cannot tell who set it. A label only counts when it was added after the last push, so after a push take it off and put it on again, because adding a label that is already there makes no new label event: `gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`. When the gate cannot tell (a fork, a failed call) it fails closed with `unknown`.
+
+The figure shows why: the label counts only when its event is newer than the last push.
+
+<p align="center">
+  <img src="assets/label-timeline.svg" width="940" alt="Two timelines. In the first, a push of 4f2a9c1 comes first, then the label approved, and the gate says GREEN. In the second, the label approved comes first, then a push of 9b1e0c7, and the gate says NOT_APPROVED, stale. Then you remove the label and add it again, and the gate says GREEN.">
+</p>
 
 Run the gate from a copy of the default branch, not from the PR's branch: that is the next section.
 
 ### The gate worktree
 
-The main checkout may sit on a branch that has no kit files, and the PR's worktree is the wrong place to judge the PR. Keep a small detached worktree of the default branch for the gate and run `.claude/ci-green.sh` and `.claude/gate.sh` from there. Waiting with `ci-green.sh` from the PR's worktree is fine for convenience, but the gate call that decides the merge runs from the default branch's copy. This is the one place the recipe lives: the handoff template and the header of `gate.sh` point here.
+The main checkout may sit on a branch that has no kit files, and the PR's worktree is the wrong place to judge the PR. Keep a small [detached worktree](glossary.md#detached-worktree) of the default branch for the gate and run `.claude/ci-green.sh` and `.claude/gate.sh` from there. Waiting with `ci-green.sh` from the PR's worktree is fine for convenience, but the gate call that decides the merge runs from the default branch's copy. This is the one place the recipe lives: the handoff template and the header of `gate.sh` point here.
 
 ```bash
 git fetch origin
-git worktree add --detach <folder> origin/<default branch>      # once
-git -C <folder> fetch origin                                     # before each use
+git worktree add --detach <folder> origin/<default branch>   # once
+git -C <folder> fetch origin                                 # before each use
 git -C <folder> checkout --detach origin/<default branch>
 cd <folder> && .claude/gate.sh <pr> <sha the reviewer saw>
 ```
@@ -214,3 +234,49 @@ Exit codes: 0 clean, 1 a finding, 2 usage, a missing tool or a `gh` error. The c
 ## Budget
 
 The handoff file has a Budget section: a hard cap, a point to park and a point to stop new work. Take a baseline at the start. The coordinator reads spend from `/cost` or your usage page. Size the cap for the work: a cap that is too small makes Claude stop early.
+
+## The CI scripts, rule by rule
+
+Every rule of `gate.sh` and `ci-green.sh` in one place: the short version is in [the CI scripts](#the-ci-scripts) above, the settings are in the [reference](reference.md#ci_check-and-ci_approval_label).
+
+**Arguments.**
+
+- The PR has to be a number. The expected SHA has to be at least 7 characters (`ci-green.sh`: 7 to 40 hex characters). Anything else is refused with exit 2 before `gh` is called, so an unset variable cannot skip the head check. `--help` prints the usage and exits 0.
+- Both scripts judge CI only. Whether the PR is mergeable (conflicts, behind, blocked) is printed in `merge`, not judged. Both exit 0 only on green.
+
+**Exit codes.**
+
+| Exit | `gate.sh` | `ci-green.sh` |
+|---|---|---|
+| 0 | Green | Green on that head |
+| 1 | Red, closed, merged, another head or not approved | Red, closed, the head moved, or the expected head never showed within the grace period |
+| 2 | Usage error, missing tool, `gh` error or a bad `gate.conf` | The same, and a `CI_CHECK` that still does not exist after the grace period |
+| 3 | Pending, no checks yet, or `CHECK_NOT_FOUND` | Still not finished after the time limit |
+
+**Waiting** (`ci-green.sh`):
+
+- It asks `gate.sh --ci-only` every `CI_GREEN_INTERVAL` seconds (default 30), at most `CI_GREEN_MAX_TRIES` times (default 240, two hours), then prints `RESULT <pr> TIMEOUT` and exits 3.
+- A wrong PR number or a missing login stops it at once with `RESULT <pr> GH_FAILED` and exit 2. A network failure later on gets five tries.
+- Given an expected SHA, a PR that still shows another head is waited for, up to `CI_GREEN_GRACE` seconds, then it ends as `HEAD_MOVED` (exit 1): a typo or a force-push never shows up. Once the PR has shown the expected head, a later change of head is final at once.
+- Without an expected SHA, the first answer decides which head counts, and GitHub can still show the previous head for a moment.
+- Right after a push `gate.sh` can answer `CHECK_NOT_FOUND` while CI is still starting (another workflow has registered, the one named in `CI_CHECK` has not). `ci-green.sh` waits through that for the grace time.
+
+**Which checks count.**
+
+- With `CI_CHECK` only that check counts and it has to be `SUCCESS`. Without it every check counts: skipped and neutral are fine, but at least one has to succeed.
+- A check that ran more than once (a failed job that was re-run) counts only as its newest run per name and workflow.
+- A PR can add a job with the name in `CI_CHECK` itself, so review changes to workflows.
+- Without `CI_CHECK`, a workflow that has not registered its checks yet is invisible to the gate, so set `CI_CHECK` to a summary check: it registers last and only goes green when the jobs it needs have.
+
+**`--ci-only`** is the internal form that `ci-green.sh` uses. It skips the approval label, also one from `gate.conf`, and answers "is CI green", never "may this merge". When it skips a label that was set, on a green PR, it prints a warning on stderr and puts `"approval":"skipped"` in the JSON line, so a merge script can refuse that. Nothing in the environment switches the label off: a stray `GATE_NO_APPROVAL` has no effect.
+
+**The approval label** is looked at for a green PR only. The JSON gets an `approval` object: `label`, `state` (`approved`, `missing`, `stale` or `unknown`), `labeled_at` and `pushed_at`.
+
+- Two more `gh` calls: the issue events of the PR give when the label was last added, the repository's push feed (`gh api repos/{owner}/{repo}/activity`) gives when this head was pushed, both on GitHub's clock. The label has to be strictly later, in whole seconds, or the state is `stale`. Commit dates are not used: they are set on the author's machine and say nothing about when a push landed.
+- Together the two checks close the gap between push and merge: the label has to be newer than the push, and the expected SHA has to be the head that was reviewed, so a push after the review or after the label cannot slip through.
+- When the gate cannot tell it fails closed with `unknown`: a failed call, a PR from a fork (its pushes are not in this repository's feed), no push of this head among the newest 100 of the branch, or a time that does not parse.
+- Anyone who may label the PR can add the label, so GitHub's permissions still decide who the owner is.
+
+**SonarCloud.** With `SONAR_PROJECT` and `SONAR_TOKEN` set, `gate.sh` prints a second line, `sonar: <status>`, for information only: it never changes the verdict or the exit code. It prints `sonar: unknown` when the answer cannot be read, and also without calling `curl` when the token contains a double quote, a backslash or a newline, or the project name has anything but letters, digits, dot, underscore, colon and hyphen. `ci-green.sh` does not call Sonar.
+
+**Where to run the gate.** From a detached worktree of the default branch, not from the PR's branch: `gate.sh` and `gate.conf` are read from the checkout the script runs in, and a PR that changes either would be judged by its own version. The commands are in [the gate worktree](#the-gate-worktree).

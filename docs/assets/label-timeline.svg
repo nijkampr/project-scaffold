@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 396" width="940" height="396" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="13" fill="#E8E9EA" role="img" aria-labelledby="t d">
+  <title id="t">A label only counts after the last push</title>
+  <desc id="d">Two timelines. In the first, a push of 4f2a9c1 comes first, then the label approved, and the gate says GREEN. In the second, the label approved comes first, then a push of 9b1e0c7, and the gate says NOT_APPROVED, stale. Then you remove the label and add it again, and the gate says GREEN.</desc>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9A9DA2"/></marker></defs>
+  <rect x="0.5" y="0.5" width="939" height="395" rx="10" fill="#17181A" stroke="#2C2E33"/>
+<text x="28" y="40" font-weight="600" xml:space="preserve">The label is added after the push</text>
+<path d="M28 92 H912" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="912" y="82" fill="#9A9DA2" font-size="12" text-anchor="end" xml:space="preserve">time</text>
+<circle cx="290" cy="92" r="8" fill="#17181A" stroke="#38A7DA" stroke-width="2"/>
+<text x="290" y="122" text-anchor="middle" font-size="12">push 4f2a9c1</text>
+<circle cx="470" cy="92" r="8" fill="#17181A" stroke="#E0B35A" stroke-width="2"/>
+<text x="470" y="122" text-anchor="middle" font-size="12">label approved</text>
+<circle cx="650" cy="92" r="8" fill="#17181A" stroke="#8CC98F" stroke-width="2"/>
+<text x="650" y="122" text-anchor="middle" font-size="12">gate: GREEN</text>
+<text x="28" y="196" font-weight="600" xml:space="preserve">The label is older than the last push</text>
+<path d="M28 248 H912" fill="none" stroke="#9A9DA2" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="912" y="238" fill="#9A9DA2" font-size="12" text-anchor="end" xml:space="preserve">time</text>
+<circle cx="110" cy="248" r="8" fill="#17181A" stroke="#E0B35A" stroke-width="2"/>
+<text x="110" y="278" text-anchor="middle" font-size="12">label approved</text>
+<circle cx="290" cy="248" r="8" fill="#17181A" stroke="#38A7DA" stroke-width="2"/>
+<text x="290" y="278" text-anchor="middle" font-size="12">push 9b1e0c7</text>
+<circle cx="470" cy="248" r="8" fill="#17181A" stroke="#E5786D" stroke-width="2"/>
+<text x="470" y="278" text-anchor="middle" font-size="12">gate: NOT_APPROVED,</text>
+<text x="470" y="294" text-anchor="middle" font-size="12">stale</text>
+<circle cx="650" cy="248" r="8" fill="#17181A" stroke="#E0B35A" stroke-width="2"/>
+<text x="650" y="278" text-anchor="middle" font-size="12">remove the label, add</text>
+<text x="650" y="294" text-anchor="middle" font-size="12">it again</text>
+<circle cx="830" cy="248" r="8" fill="#17181A" stroke="#8CC98F" stroke-width="2"/>
+<text x="830" y="278" text-anchor="middle" font-size="12">gate: GREEN</text>
+<text x="28" y="336" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">A label that is already on the PR stays stale: adding it again is no new event. Take it off, then put it on again.</text>
+<rect x="28" y="363" width="16" height="11" rx="3" fill="#1F2125" stroke="#38A7DA"/><text x="51" y="372" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">a push</text><rect x="120" y="363" width="16" height="11" rx="3" fill="#1F2125" stroke="#E0B35A"/><text x="143" y="372" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">the label</text><rect x="234" y="363" width="16" height="11" rx="3" fill="#1F2125" stroke="#8CC98F"/><text x="257" y="372" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">gate: GREEN</text><rect x="362" y="363" width="16" height="11" rx="3" fill="#1F2125" stroke="#E5786D"/><text x="385" y="372" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">gate: NOT_APPROVED</text>
+</svg>

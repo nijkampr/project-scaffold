@@ -21,8 +21,10 @@ Add it with `new-project.sh --docs`, see [install](install.md#add-the-kit-to-a-r
 
 ## The ADR lifecycle
 
+The figure shows the statuses a decision record moves through and who may move it.
+
 <p align="center">
-  <img src="assets/adr-lifecycle.svg" width="940" alt="The life of a decision record. Claude or a person writes it with the status Proposed. A human accepts it, which makes it Accepted, or rejects it, which makes it Rejected. An accepted ADR becomes Superseded when a newer ADR replaces it.">
+  <img src="assets/adr-lifecycle.svg" width="740" alt="A decision record starts when Claude or a person writes it, with the status Proposed. Only a human accepts it, which makes it Accepted, or rejects it, which makes it Rejected. An accepted record is never rewritten: a later change is a dated Amendment section at the end. When a newer ADR replaces it, its status becomes Superseded by ADR-NNN and it keeps its text.">
 </p>
 
 **When to write one.** The decision is hard to reverse, it rejects a real alternative, or it changes a boundary, a safety rule or a dependency. A setting you can change next week is not an ADR.

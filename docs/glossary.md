@@ -32,6 +32,10 @@ The `implementer` agent, or whoever builds one ticket in the run kit: it works i
 
 A stored copy of the conversation that makes re-reading cheap. It expires after a period without messages: for the main conversation 1 hour on a subscription within plan usage and 5 minutes on an API key or a cloud provider, for helper agents 5 minutes. See [cost and context](cost-and-context.md#cache-lifetime).
 
+### ccusage
+
+A third-party command line tool (not from Anthropic) that reads your Claude Code usage logs and adds up what the sessions cost. The kit's status line uses it for the dollar figures of today and the month, and shows nothing of that without it. Install it with `npm i -g ccusage`.
+
 ### CI
 
 Continuous integration: the checks GitHub runs on every push to a pull request, such as the tests. The kit only reads their result, through `gh`.
@@ -52,6 +56,10 @@ Everything Claude currently has in view: the conversation, files it read, tool o
 
 Your main Claude Code session, the one you type into. It plans, decides, keeps the progress log and, in the run kit, waits for CI and merges if you allow it.
 
+### Detached worktree
+
+A [worktree](#worktree) that is checked out at a commit and not on a branch, so nobody can commit on it by accident. The run kit keeps one of the default branch to run the gate from, see [the gate worktree](run-kit.md#the-gate-worktree).
+
 ### Effort
 
 How much Claude thinks before answering. Higher is slower and more expensive.
@@ -60,13 +68,17 @@ How much Claude thinks before answering. Higher is slower and more expensive.
 
 The strongest of the model sizes the kit names, above Opus. Not every account has it. `expert-reviewer` asks for it and falls back to Opus, see [reference](reference.md#when-the-strongest-model-is-not-on-your-account).
 
+### Front matter
+
+The few lines between two `---` lines at the top of an agent or skill file: its name, description, model and tools. Claude Code reads them. The text below them is the instruction.
+
 ### Gate
 
-The check before the merge: `gate.sh` looks once and says whether all CI checks are green on the head SHA the reviewer saw. It never merges. See [run kit](run-kit.md#the-ci-scripts).
+The check before the merge: `gate.sh` looks once and says whether CI is green on the head SHA the reviewer saw (every check, or only the one you name in `CI_CHECK`). It never merges. See [run kit](run-kit.md#the-ci-scripts).
 
 ### Haiku
 
-The cheapest of the three model sizes. `scout` runs on it, and the kit's settings use it for helper spawns that name no model.
+The cheapest model size. `scout` runs on it, and the kit's settings use it for helper spawns that name no model.
 
 ### Handoff
 
@@ -87,6 +99,10 @@ One persona applied in a review. The reviewer reviews a change through one to th
 ### MCP
 
 Model Context Protocol: how Claude Code connects to outside tools (GitHub, issue trackers, databases).
+
+### Mutation run
+
+A test of the tests: change the code on purpose (break a rule, flip a condition) in a scratch copy and run the tests. If they still pass, they do not test that rule. Reviewers in the run kit do this for the guards a change adds.
 
 ### Opus
 
