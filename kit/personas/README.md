@@ -27,7 +27,7 @@ Reviewers also read earlier documents: the product personas read the PRD and tic
 | Term | Meaning |
 |---|---|
 | Human | The person who owns the work and makes the calls that are not a persona's to make. |
-| Brief | The short description of what to build. The kit's `--docs` option creates a template for it: `docs/brief-template.md`, which you copy to `docs/brief.md` (or `docs/briefs/<topic>.md`) and fill in. Section 1 is the intent and outcome, section 2 the stakeholders table. Other parts: boundaries (must not, out of scope), behaviour, acceptance criteria, quality bar, baseline, known unknowns, build budget, bindings and protected areas. |
+| Brief | The short description of what to build. `new-project.sh --docs` from project-scaffold creates a template for it: `docs/brief-template.md`. Copy it to `docs/brief.md` (or `docs/briefs/<topic>.md`) and fill in the copy. Section 1 is the intent and outcome, section 2 the stakeholders table. Other parts: boundaries (must not, out of scope), behaviour, acceptance criteria, quality bar, baseline, known unknowns, build budget, bindings and protected areas. |
 | Gap in the brief | The brief is silent or ambiguous, so two reasonable builds would differ. The finding is a question that quotes the section. |
 | Problem in the brief | The brief is clear, but building it as written would hurt, or it contradicts the baseline, an ADR or itself. The finding says so and goes to the human. |
 | AC | Acceptance criterion: a statement that someone other than its author can check. A derived AC is one the product lead adds because it follows from a brief AC. |
@@ -40,7 +40,7 @@ Reviewers also read earlier documents: the product personas read the PRD and tic
 | Slice | A small end-to-end piece of work that can be built, tested and merged alone. |
 | Slice plan | The architect's plan: the slices, an AC to slice table, the footprint (deployables, data stores, external services, new infrastructure, new runtimes), and an Estimates table with build effort and run cost per slice. |
 | Slice contract | One slice's block in the plan: what it delivers, the AC it covers, how it is tested, what is not in it, and the PRD version. |
-| ADR | Architecture decision record: a decision that is hard to reverse. The ADR index is the list of ADRs with id and status, usually `docs/adr/README.md` or the ADR folder itself, which the kit's `--docs` option creates together with a template to copy. If there is none, a persona says so once as a gap and cites ADRs by file name. |
+| ADR | Architecture decision record: a decision that is hard to reverse. The ADR index is the list of ADRs with id and status, usually `docs/adr/README.md` or the ADR folder itself, which `new-project.sh --docs` from project-scaffold creates together with a template to copy. If there is none, a persona says so once as a gap and cites ADRs by file name. |
 | Protected areas | ADRs, security, compliance, UX standards, data class and AI impact. Only a human decides these. UX standards are the accessibility and design rules the product must follow. Data class is how sensitive the data is (personal, confidential, internal, public). AI impact is any place where a model decides something or touches user data. |
 | Tech debt item | A written note of a known shortcut, with the place in the code where it lives. |
 | Prototype step | Optional. Runs only when the brief says `prototype: yes`. The prototype is thrown away, and only the PRD behaviour may appear in it. |

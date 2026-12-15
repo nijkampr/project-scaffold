@@ -1,12 +1,16 @@
 # Decisions and docs
 
-An optional part of the kit: a place for decisions that bind, a template for the brief, and a check that keeps the two honest. Back to the [README](../README.md). Add it with `new-project.sh --docs`, see [install](install.md#add-the-kit-to-a-repository). The run kit includes it.
+An optional part of the kit: a place for decisions that bind, a template for the brief, and a check that keeps the two honest.
+
+Back to the [README](../README.md). Next: [run kit](run-kit.md).
 
 ## Why
 
 **Agents follow what is written down.** A decision in someone's head or in an old chat binds nobody. Every agent reads `CLAUDE.md` and the files it points to, so a decision that has to bind goes into a file there. The kit already respects ADRs (architecture decision records): the [personas](../kit/personas/README.md) cite them, the handoff file lists them and the `CLAUDE.md` template says they bind. This part ships what starts the habit.
 
 ## What it adds
+
+Add it with `new-project.sh --docs`, see [install](install.md#add-the-kit-to-a-repository). The run kit includes it.
 
 | File | What it is |
 |---|---|
@@ -34,6 +38,8 @@ An optional part of the kit: a place for decisions that bind, a template for the
 `docs/brief-template.md` is the document the personas call "the brief": intent and outcome (section 1), the stakeholders table (section 2), boundaries, behaviour, acceptance criteria, quality bar, baseline, known unknowns with an owner and a date, build budget, bindings and the `prototype` line. The [persona vocabulary](../kit/personas/README.md#vocabulary) explains each term.
 
 The product lead maps it to a PRD, the architect checks it against the ADRs and the baseline, and the customer voice, the intrapreneur, the stakeholder from hell and the proportionality officer each read their own parts. No brief is required: without one, the personas review against the ticket and the PR description.
+
+**Where a filled-in brief lives.** Copy the template to `docs/brief.md` (or `docs/briefs/<topic>.md` when you keep several) and fill that copy in. The template stays as it is, so the next brief starts from it.
 
 ## The docs rule
 
