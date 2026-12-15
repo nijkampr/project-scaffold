@@ -22,7 +22,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          os='["ubuntu-22.04","ubuntu-latest","macos-latest"]'
+          # The Intel image: GitHub often has no Apple Silicon runner free and drops the job after 15 minutes. Both ship bash 3.2.
+          os='["ubuntu-22.04","ubuntu-latest","macos-15-intel"]'
           if [ "$EVENT" = pull_request ]; then
             # NUL-separated, unquoted, renames listed with both paths. A failing git stops the job.
             bash .github/ci-logic.sh diff "$BASE_SHA" HEAD > "$RUNNER_TEMP/changed"
