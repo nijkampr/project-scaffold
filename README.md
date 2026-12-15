@@ -35,9 +35,9 @@ git clone https://github.com/nijkampr/project-scaffold.git ~/project-scaffold
 bash ~/project-scaffold/install.sh
 ```
 
-Agents, skills, hooks and the status line go to `~/.claude/`. A file you already have is never overwritten. An existing `settings.json` is left alone too: the kit's settings are saved next to it, with a prompt that lets Claude merge the two.
+Agents, skills, hooks and the status line go to `~/.claude/`. A file you already have is never overwritten. An existing `settings.json` is left alone too: the kit's settings are saved next to it, with a prompt that lets Claude merge the two. If your `settings.json` is already the kit's own file, the script says it is up to date and saves nothing.
 
-On a machine **without** a `settings.json` the kit's file becomes yours. It sets Opus as the default model at medium effort, Haiku for helper spawns that name no model, [compaction](docs/glossary.md#compaction) at 30% of a 1M window and tool search on, and it blanks the sign-off lines Claude Code adds to commits and pull requests. The script prints that as a warning. [Read it once](docs/install.md#settings-the-merge-flow) and change what does not fit you. Then start a new Claude Code session.
+On a machine **without** a `settings.json` the kit's file becomes yours. It sets Opus as the default model at medium effort, Haiku for helper spawns that name no model, [compaction](docs/glossary.md#compaction) at 30% of a 1M window and tool search on, and it blanks the sign-off lines Claude Code adds to commits and pull requests. The script lists all of that before it writes the file. [Read the list once](docs/install.md#settings-the-merge-flow) and change what does not fit you. Then start a new Claude Code session.
 
 **2. Add it to a repository**
 
@@ -52,7 +52,7 @@ The folder has to exist. Without a git repository in it the script warns and car
 | **Just build** | `new-project.sh <repo>` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **Reviewers** | `new-project.sh --personas <repo>` | `docs/personas/` | Structured reviews at the end. |
 | **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
-| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh` and `gate.conf` | Long builds with many PRs and several agents building in parallel. |
+| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` and `pr-text-check.sh` | Long builds with many PRs and several agents building in parallel. |
 
 Every size also writes `.claude/scaffold-version`, a note of which kit the files came from. Start small. You can run it again with another flag later: existing files are skipped.
 

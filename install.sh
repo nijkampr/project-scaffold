@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 # Usage: install.sh [--update | --check | --uninstall | --help]
-# Run it once per machine. It installs the subagents, skills, hooks and status line into ~/.claude.
+# Run it once per machine. It installs the agents, skills, hooks and status line into ~/.claude.
+#   install.sh              add what is missing, overwrite nothing
+#   install.sh --check      change nothing, say for each kit file whether it is the same, missing or different
+#   install.sh --update     replace the kit files you changed (the old copy is saved first), add the missing ones
+#   install.sh --uninstall  remove the kit files you have not changed
+# The details of each mode follow.
 # No option: adds what is missing and never overwrites. A file that already exists is listed as skipped, and the closing
 #   text says how many of those differ from the kit. An existing settings.json is never touched: the kit's settings are
-#   saved as ~/.claude/settings.scaffold.json, with a prompt for merging them. A folder or a symlink in the place of
-#   settings.scaffold.json is left alone, as with --update.
+#   saved as ~/.claude/settings.scaffold.json, with a prompt for merging them. A settings.json that is already the kit's
+#   own file is reported as up to date, with nothing to merge. A folder or a symlink in the place of settings.scaffold.json
+#   is left alone, as with --update.
+#   Without a settings.json, the kit's file becomes yours. Before it is written, the script lists what it sets: model opus
+#   at medium effort, Haiku for subagents without a model, compaction and tool search, the hooks and status line, and empty
+#   commit and PR sign-off lines. The same goes for --update in a home folder without one.
 # --check: changes nothing. Prints same, missing, differs or not a regular file for each kit file. Exit 0 when all are the same, 1 when not.
 # --update: moves a file that differs to ~/.claude/backups/scaffold-<date>-<time>/ (same path below it) and puts the kit copy
 #   in its place. The backup folder is named on screen before the first move. Missing files are added. An existing
@@ -75,6 +84,24 @@ write_version() {
   if [ -L "$vfile" ] || { [ -e "$vfile" ] && { [ ! -f "$vfile" ] || [ "$1" = 0 ]; }; }; then return 0; fi
   mkdir -p "$C" && printf '%s\n' "$(kit_version)" > "$vfile" || echo "warning: could not write ~/.claude/scaffold-version" >&2
   return 0
+}
+
+# Said before a new ~/.claude/settings.json is written from the kit, so nobody learns what it sets afterwards.
+settings_notice() {
+  echo "No ~/.claude/settings.json yet, so the kit's file is written there. It sets:"
+  echo "  - model opus at medium effort"
+  echo "  - Haiku for subagents that have no model of their own (CLAUDE_CODE_SUBAGENT_MODEL=haiku)"
+  echo "  - compaction at 30% of a 1M-token window, and tool search on"
+  echo "  - the two hooks and the status line"
+  echo "  - empty commit and PR sign-off lines (no attribution trailer)"
+  echo "Change what does not fit you in ~/.claude/settings.json afterwards."
+}
+
+# Said when settings.json is the kit's own file but an earlier run left a settings.scaffold.json behind. Never deleted here.
+scaffold_leftover() {
+  if [ -e "$C/settings.scaffold.json" ] || [ -L "$C/settings.scaffold.json" ]; then
+    echo "~/.claude/settings.scaffold.json is left over from an earlier run: your settings.json is the kit's own file now, so you can delete it."
+  fi
 }
 
 # What the kit installs, one "source<TAB>destination" pair per line.
@@ -152,8 +179,11 @@ if [ "$mode" = uninstall ]; then
     if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s "$src" "$dest"; then
       rm -f "$dest"; echo "removed: ${dest#$HOME/}"; removed=$((removed + 1))
     else
-      keptlist="$keptlist  ${dest#$HOME/}
-"; kept=$((kept + 1))
+      case "$dest" in
+        "$C/settings.json") echo "yours, never touched: ${dest#$HOME/}" ;;
+        *) keptlist="$keptlist  ${dest#$HOME/}
+"; kept=$((kept + 1)) ;;
+      esac
     fi
   done < "$planfile"
   if [ -f "$vfile" ] && [ ! -L "$vfile" ]; then rm -f "$vfile"; echo "removed: $(rel "$vfile")"; removed=$((removed + 1)); fi
@@ -237,7 +267,7 @@ if [ "$mode" = update ]; then
   while IFS="$TAB" read -r src dest; do
     if parent_link "$dest"; then echo "skip (folder is a symlink): $(rel "$dest")"; linked=$((linked + 1)); continue; fi
     case "$dest" in
-      "$C/settings.json") if [ "$haveset" = 0 ]; then put "$src" "$dest"; fresh=1; fi; continue ;;
+      "$C/settings.json") if [ "$haveset" = 0 ]; then settings_notice; put "$src" "$dest"; fresh=1; fi; continue ;;
       "$C/settings.scaffold.json")
         [ "$scafrel" = 1 ] || continue
         # A plain copy of the kit file, so there is nothing to back up.
@@ -264,15 +294,13 @@ if [ "$mode" = update ]; then
   if [ -n "$bk" ]; then
     echo "Your old copies are in $(rel "$bk")/, below the same paths they had in ~/.claude."
   fi
+  if [ "$haveset" = 1 ] && [ "$scafrel" = 0 ]; then scaffold_leftover; fi
   if [ "$scaffold" = 1 ]; then
     echo "~/.claude/settings.json was not touched. Look in ~/.claude/settings.scaffold.json for new kit settings."
   fi
   if [ "$fresh" = 1 ]; then
     echo
-    echo "WARNING: a new ~/.claude/settings.json was written from the kit. It sets model opus, effort medium,"
-    echo "CLAUDE_CODE_SUBAGENT_MODEL=haiku (subagents fall back to Haiku), compaction and tool-search env vars,"
-    echo "and empty commit and PR attribution lines."
-    echo "Review it and change what does not fit you: open ~/.claude/settings.json."
+    echo "A new ~/.claude/settings.json was written from the kit (what it sets is listed above). Review it: open ~/.claude/settings.json."
   fi
   echo
   if [ $((added + updated)) -eq 0 ] && [ "$scaffold" = 0 ]; then
@@ -296,8 +324,11 @@ for f in "$here"/kit/skills/*/SKILL.md; do put "$f" "$C/skills/$(basename "$(dir
 for f in "$here"/kit/hooks/*.sh; do put "$f" "$C/hooks/$(basename "$f")"; done
 put "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
 put "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
-merge=0; fresh=0; scafskip=0
-if [ -e "$C/settings.json" ] || [ -L "$C/settings.json" ]; then
+merge=0; fresh=0; scafskip=0; setsame=0
+if [ "$(status "$here/kit/settings.example.json" "$C/settings.json")" = same ]; then
+  # Your settings.json is the kit's file itself: nothing to merge, and no scaffold copy to write.
+  setsame=1
+elif [ -e "$C/settings.json" ] || [ -L "$C/settings.json" ]; then
   # Rewriting the scaffold copy is fine: it is always a straight copy of the kit file. A folder or a symlink in its
   # place is left alone, as --update does.
   if [ -L "$C/settings.scaffold.json" ] || { [ -e "$C/settings.scaffold.json" ] && [ ! -f "$C/settings.scaffold.json" ]; }; then
@@ -307,6 +338,7 @@ if [ -e "$C/settings.json" ] || [ -L "$C/settings.json" ]; then
   fi
   merge=1
 else
+  settings_notice
   put "$here/kit/settings.example.json" "$C/settings.json"
   fresh=1
 fi
@@ -317,7 +349,10 @@ if [ "$differing" -gt 0 ]; then
   echo "$differing of the skipped file(s) differ from the kit copy. See which: bash $here/install.sh --check"
   echo "Replace them with the kit copy (your old copy is saved first): bash $here/install.sh --update"
 fi
-if [ "$merge" = 1 ] && [ "$scafskip" = 1 ]; then
+if [ "$setsame" = 1 ]; then
+  echo "~/.claude/settings.json is the kit's own file: up to date, nothing to merge."
+  scaffold_leftover
+elif [ "$merge" = 1 ] && [ "$scafskip" = 1 ]; then
   echo "~/.claude/settings.json exists, but a folder or a symlink sits where ~/.claude/settings.scaffold.json goes, so the kit settings were not saved."
   echo "Move it away and run this script again."
 elif [ "$merge" = 1 ]; then
@@ -326,17 +361,15 @@ elif [ "$merge" = 1 ]; then
 fi
 write_version 0
 echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."
-echo "Subagents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, statusline to ~/.claude/statusline-command.sh and ~/.claude/lib."
+echo "Agents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, the status line to ~/.claude/statusline-command.sh and ~/.claude/lib."
 if [ "$fresh" = 1 ]; then
   echo
-  echo "WARNING: a new ~/.claude/settings.json was written from the kit. It sets model opus, effort medium,"
-  echo "CLAUDE_CODE_SUBAGENT_MODEL=haiku (subagents fall back to Haiku), compaction and tool-search env vars,"
-  echo "and empty commit and PR attribution lines."
-  echo "Review it and change what does not fit you: open ~/.claude/settings.json."
+  echo "A new ~/.claude/settings.json was written from the kit (what it sets is listed above). Review it: open ~/.claude/settings.json."
 fi
 echo
 echo "What next:"
-echo "  1. Restart Claude Code to load the agents, skills and hooks."
-echo "  2. Optional: the statusline cost fields need ccusage (npm i -g ccusage). Without it they are simply hidden."
-echo "  3. New project: $here/new-project.sh [--run] <repo>"
+n=1
+if [ "$added" -gt 0 ]; then echo "  $n. Restart Claude Code to load the agents, skills and hooks."; n=$((n + 1)); fi
+echo "  $n. Optional: the status line cost fields need ccusage (npm i -g ccusage). Without it they are simply hidden."; n=$((n + 1))
+echo "  $n. New project: bash $here/new-project.sh <repo>  (bash $here/new-project.sh --help lists the sizes)"
 echo "  Undo: $here/install.sh --uninstall"

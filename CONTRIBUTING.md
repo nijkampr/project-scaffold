@@ -62,7 +62,7 @@ VERSION                the kit version, one line
 kit/                   what install.sh copies to ~/.claude: agents, skills, hooks, lib (status line), personas, settings.example.json
 template/              CLAUDE.md and .claude/PROGRESS.md, added by every size
 template-docs/         docs/adr/, docs/brief-template.md and .claude/check-adrs.sh (--docs)
-template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh, gate.conf (--run)
+template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh, gate.conf, pr-text-check.sh (--run)
 docs/                  the documentation pages, and docs/assets/ with the figures and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
 .github/               the CI workflow and ci-logic.sh

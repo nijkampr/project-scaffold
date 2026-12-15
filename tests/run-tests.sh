@@ -59,14 +59,17 @@
 # The marker is this shell's PID, which exec keeps, so a marker left in the caller's environment does not skip the restart.
 # The inner run replaces this one, so its exit code is the exit code of the script.
 if [ "${SCAFFOLD_TEST_CLEAN:-}" != "$$" ]; then
-  if [ -n "${TMPDIR:-}" ]; then exec env -i PATH="$PATH" TMPDIR="$TMPDIR" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"
-  else exec env -i PATH="$PATH" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"; fi
+  if [ -n "${TMPDIR:-}" ]; then exec env -i PATH="$PATH" TMPDIR="$TMPDIR" SCAFFOLD_TEST_CI="${CI:-}" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"
+  else exec env -i PATH="$PATH" SCAFFOLD_TEST_CI="${CI:-}" SCAFFOLD_TEST_CLEAN="$$" "$BASH" "$0" "$@"; fi
 fi
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 S="$root/template-run/.claude"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-test.XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/bin"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-test.XXXXXX")"; mkdir "$tmp/bin"
+# The suite's own stderr goes to a file and is shown when the run ends (the EXIT trap, also after an early stop). The last cases
+# read it for shell errors, so the suite does not have to run twice. Cases that capture stderr themselves (2>&1 in $( )) are not in it.
+exec 3>&2 2>"$tmp/suite.err"
+trap 'cat "$tmp/suite.err" >&3 2>/dev/null; rm -rf "$tmp"' EXIT
 # Each call prints the next file in $FAKE (1, 2, ...), and the last one from then on. A file with "fail" makes gh fail.
 cat > "$tmp/bin/gh" <<'G'
 #!/usr/bin/env bash
@@ -83,7 +86,9 @@ chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" CI_GREEN_INTERVAL=0 CI_GREEN_MAX_TRIES=8
 # The environment is already empty (see the top). Git reads neither the caller's config files nor the system ones.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp/xdg"
-failed=0; count=0
+failed=0; count=0; skipped=0
+# skipn "<what>: <why>": a case that cannot run on this machine. It is counted and shown in the summary line, so a skip cannot pass unseen.
+skipn() { skipped=$((skipped + 1)); echo "skip  $1"; }
 # lim <seconds> <command...>: runs the command and kills it after the limit, so a hang fails a case instead of the whole run.
 # (timeout(1) is not on a stock macOS.) The watchdog closes its output at once, or a command substitution would wait for its sleep.
 lim() {
@@ -590,7 +595,7 @@ exactly "stdin: broken JSON"    '{"a":'  "Claude"
 loc=""; for l in nl_NL.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 nl_BE.UTF-8 nl_NL.ISO8859-1 de_DE.ISO8859-1 fr_CH.ISO8859-15 nl_BE; do
   [ "$(LC_ALL=$l awk 'BEGIN { printf "%.1f", 1.5 }' 2>/dev/null)" = "1,5" ] && { loc=$l; break; }; done
 if [ -n "$loc" ]; then LC_ALL=$loc shows "dollars keep the point under $loc" "{$base}" 'session $12.35' ","
-else echo "skip  dollars under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
+else skipn "dollars under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
 CC_STATUS_USAGE=limits shows "limits: shows the limits"     "$sub" "week 63%" "session"
 CC_STATUS_USAGE=limits shows "limits: hides the dollars"    "{$base}" "ctx" '$'
 CC_STATUS_USAGE=cost   shows "cost: shows the session"      "$sub" 'session $12.35' "week"
@@ -1156,7 +1161,7 @@ done
 CC_PRICE_PER_MTOK=0.5 bloat "bloat: a price with a decimal part is used" "$(transcript 7200 0 200000 0)" 'about $0.10' ""
 CC_PRICE_PER_MTOK=3 bloat "bloat: the price is not part of the size warning" "$(transcript 5 0 200000 0)" "Context ~200k" "about"
 if [ -n "$loc" ]; then LC_ALL=$loc CC_PRICE_PER_MTOK=3 bloat "bloat: the dollar figure keeps its point under $loc" "$(transcript 7200 0 200000 0)" 'about $0.60' "0,60"
-else echo "skip  bloat dollar figure under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
+else skipn "bloat dollar figure under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
 tsj=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n' "$(stamp 7200)" "$(stamp 5)"); tpj=$(tj "$tsj")
 bloat "bloat: the idle time comes from the last record" "$tpj" "Context ~200k" "Idle"
 CC_IDLE_WARN_MIN=10 bloat "bloat: idle exactly at the limit warns" "$(transcript 605 0 200000 0)" "Idle 10m" ""
@@ -1374,7 +1379,7 @@ if [ "$rc" = 1 ] && [[ "$o" == "docs/adr/002-second-choice.md: status 'Draft' is
 adr_mk; printf '# ADR-002: Placeholder\n\n- **Status**: Accepted (caf\351)\n- **Date**: 2026-02-11\n' > "$adr/docs/adr/002-second-choice.md"
 # A UTF-8 locale that exists on this machine: en_US.UTF-8 on macOS, C.UTF-8 on most Linux.
 utf8=""; for l in en_US.UTF-8 en_US.utf8 C.UTF-8 C.utf8; do if locale -a 2>/dev/null | grep -qx "$l"; then utf8=$l; break; fi; done
-if [ -z "$utf8" ]; then echo "skip  adrs: a byte that is no UTF-8 in a UTF-8 locale: SKIPPED, no UTF-8 locale on this machine"
+if [ -z "$utf8" ]; then skipn "adrs: a byte that is no UTF-8 in a UTF-8 locale: SKIPPED, no UTF-8 locale on this machine"
 else
 o=$(cd "$adr" && LC_ALL=$utf8 bash "$A" 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    adrs: a byte that is no UTF-8 in a UTF-8 locale is read as before"; else failed=$((failed + 1)); echo "FAIL  adrs: a byte that is no UTF-8 in a UTF-8 locale is read as before: exit $rc, output: $o"; fi
@@ -1462,7 +1467,7 @@ np_case() { # <description> <flags> <want present> <want absent>   (the last two
 docs_files="docs/adr/README.md docs/adr/000-template.md docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: the default adds no docs folder" "" "CLAUDE.md .claude/PROGRESS.md" "docs .claude/check-adrs.sh"
 np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md .claude/PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
-np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/handoff.md docs/personas/README.md" ""
+np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/pr-text-check.sh .claude/handoff.md docs/personas/README.md" ""
 np_case "new-project: --personas alone adds no docs files" "--personas" "docs/personas/README.md" "docs/adr docs/brief-template.md CLAUDE.md"
 np_case "new-project: --personas with --docs adds both and no CLAUDE.md" "--personas --docs" "docs/personas/README.md $docs_files" "CLAUDE.md"
 np_case "new-project: --docs --personas gives the same as --personas --docs" "--docs --personas" "docs/personas/README.md $docs_files" "CLAUDE.md"
@@ -1561,14 +1566,14 @@ npis "new-project: an older version note is not counted as a file that differs" 
 npis "new-project: a re-run with another kit version names both versions on one line" '[ "$(printf "%s\n" "$o" | grep -c "set up with old 0.0.1")" = 1 ] && [[ "$o" == *"set up with old 0.0.1"*"$curv"* ]]'
 npis "new-project: nothing was added, so the note keeps its single original line" '[ "$(cat "$np/.claude/scaffold-version")" = "old 0.0.1" ]'
 # Files added in this run: a second line, the original stays.
-echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"
+echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm -f "$np/.claude/gate.conf"
 o=$(bash "$P" --run "$np" 2>&1)
 npis "new-project: files added on a re-run with a newer kit: the original line stays, a second line says updated" '[ "$(sed -n 1p "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$(sed -n 2p "$np/.claude/scaffold-version")" =~ ^updated\ with\ "$curv"\ on\ [0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
 o=$(bash "$P" --run "$np" 2>&1)
 npis "new-project: the next re-run with the same kit says nothing about the note and leaves it alone" '[[ "$o" != *"set up with"* ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
-echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"; o=$(bash "$P" --dry-run --run "$np" 2>&1)
+echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm -f "$np/.claude/gate.conf"; o=$(bash "$P" --dry-run --run "$np" 2>&1)
 npis "new-project: --dry-run names the versions and does not touch the note" '[[ "$o" == *"set up with old 0.0.1"* ]] && [ "$(cat "$np/.claude/scaffold-version")" = "old 0.0.1" ]'
-printf 'old 0.0.1\nupdated with 0.0.5 on 2026-01-01\n' > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"; bash "$P" --run "$np" >/dev/null 2>&1
+printf 'old 0.0.1\nupdated with 0.0.5 on 2026-01-01\n' > "$np/.claude/scaffold-version"; rm -f "$np/.claude/gate.conf"; bash "$P" --run "$np" >/dev/null 2>&1
 npis "new-project: a later update replaces the second line, not the first" '[ "$(sed -n 1p "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$(sed -n 2p "$np/.claude/scaffold-version")" == "updated with $curv on "* ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
 npnew; o=$(bash "$P" --personas "$np" 2>&1)
 npis "new-project: --personas alone names the version note in the closing text" '[[ "$(printf "%s\n" "$o" | grep "no CLAUDE.md or other kit files were added")" == *"only the version note .claude/scaffold-version"* ]]'
@@ -1582,6 +1587,92 @@ npnew; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
 npis "new-project: a kit that is not a git checkout writes the version alone" '[ "$rc" = 0 ] && [ "$(cat "$np/.claude/scaffold-version")" = "$(cat "$root/VERSION")" ]'
 rm -f "$kc/VERSION"; npnew; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
 npis "new-project: a kit without a VERSION file writes unknown and still works" '[ "$rc" = 0 ] && [ "$(cat "$np/.claude/scaffold-version")" = unknown ]'
+
+# CLAUDE.md on a re-run: untouched means skipped without a prompt, changed means the template is saved next to it with the prompt.
+npnew; bash "$P" "$np" >/dev/null 2>&1; o=$(bash "$P" --docs "$np" 2>&1); rc=$?
+npis "new-project: re-run with --docs on the untouched template: CLAUDE.md is skipped as the same as the kit" '[ "$rc" = 0 ] && [[ "$o" == *"skip (exists, same as the kit): CLAUDE.md"* ]]'
+npis "new-project: that re-run saves no .claude/scaffold-CLAUDE.md and prints no merge prompt" '[ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" != *"Claudify"* ]] && [[ "$o" != *"scaffold-CLAUDE"* ]]'
+npis "new-project: that re-run counts only the new files as added (4 docs files)" '[[ "$o" == *"What happened: 4 file(s) added"* ]]'
+npnew; bash "$P" "$np" >/dev/null 2>&1; o=$(bash "$P" --run "$np" 2>&1)
+npis "new-project: re-run with --run on the untouched template: no merge prompt, no saved copy" '[ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" != *"Claudify"* ]]'
+npnew; bash "$P" "$np" >/dev/null 2>&1; o=$(bash "$P" --dry-run --docs "$np" 2>&1)
+npis "new-project: --dry-run on the untouched template does not say the template would be saved" '[[ "$o" != *"would be saved"* ]] && [[ "$o" == *"skip (exists, same as the kit): CLAUDE.md"* ]]'
+# A CLAUDE.md the user changed: the template is saved beside it, also on a re-run.
+npnew; bash "$P" "$np" >/dev/null 2>&1; printf '\nMy own rule.\n' >> "$np/CLAUDE.md"; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: re-run on a CLAUDE.md the user changed: the template is saved next to it and the prompt is printed" '[ -f "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" == *"Claudify this repo"* ]] && grep -q "My own rule." "$np/CLAUDE.md" && cmp -s "$root/template/CLAUDE.md" "$np/.claude/scaffold-CLAUDE.md"'
+# One byte off the template is a changed file.
+npnew; bash "$P" "$np" >/dev/null 2>&1; printf 'x' >> "$np/CLAUDE.md"; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: a single byte added to the template counts as changed" '[[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+# An earlier template version listed in kit/template-claude-md.cksums counts as untouched. Tested in a copy of the kit.
+kc="$tmp/kitfull"; rm -rf "$kc"; mkdir -p "$kc"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/template" "$root/template-docs" "$root/kit" "$kc/"
+oldt="$tmp/oldtemplate.md"; printf '# An older template\n<fill in>\n' > "$oldt"; printf '%s\n' "$(cksum < "$oldt" | awk '{print $1" "$2}') test" >> "$kc/kit/template-claude-md.cksums"
+npnew; cp "$oldt" "$np/CLAUDE.md"; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: an unchanged earlier template version is skipped, no prompt, no saved copy" '[ "$rc" = 0 ] && [[ "$o" == *"skip (exists, unchanged template of an older kit): CLAUDE.md"* ]] && [[ "$o" != *"Claudify"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && cmp -s "$oldt" "$np/CLAUDE.md"'
+npis "new-project: the older template does not count as a file that differs from the kit" '[[ "$o" != *"worth a look"* ]]'
+npnew; printf '# An older template\n<fill in>\nplus a line\n' > "$np/CLAUDE.md"; o=$(bash "$kc/new-project.sh" "$np" 2>&1)
+npis "new-project: an earlier version that was edited is not untouched: prompt and saved copy" '[[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+npnew; cp "$oldt" "$np/CLAUDE.md"; rm "$kc/kit/template-claude-md.cksums"; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: with no checksum list in the kit, an old template is a changed file and nothing fails" '[ "$rc" = 0 ] && [[ "$o" == *"Claudify this repo"* ]]'
+# The list must hold every earlier version of the template. That needs the git history of the kit, which CI has (fetch-depth 0).
+# In CI (the variable survives the clean restart as SCAFFOLD_TEST_CI) missing history is a failed case. Elsewhere it is a counted skip.
+hist=0
+if git -C "$root" rev-parse --verify -q HEAD >/dev/null 2>&1 && [ "$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null)" != true ] && [ "$(git -C "$root" rev-list --count HEAD -- template/CLAUDE.md 2>/dev/null)" -gt 1 ]; then hist=1; fi
+if [ "$hist" = 1 ]; then
+  curs=$(cksum < "$root/template/CLAUDE.md" | awk '{print $1" "$2}'); missing=""
+  for c in $(git -C "$root" log --format=%h -- template/CLAUDE.md); do
+    s=$(git -C "$root" show "$c":template/CLAUDE.md | cksum | awk '{print $1" "$2}')
+    [ "$s" = "$curs" ] || grep -q "^$s " "$root/kit/template-claude-md.cksums" || missing="$missing $c"
+  done
+  npis "new-project: kit/template-claude-md.cksums lists every earlier version of template/CLAUDE.md (missing:$missing)" '[ -z "$missing" ]'
+elif [ -n "$SCAFFOLD_TEST_CI" ]; then
+  npis "new-project: the template history is there in CI (the test checkout needs fetch-depth: 0)" 'false'
+else skipn "new-project: the template history is not available here (no git history of the kit), the checksum list is not checked"; fi
+npis "new-project: the checksum list never holds the current template" '! grep -q "^$(cksum < "$root/template/CLAUDE.md" | awk "{print \$1\" \"\$2}") " "$root/kit/template-claude-md.cksums"'
+# The persona count names the personas only: the README and the figure are not personas.
+npnew; o=$(bash "$P" --personas "$np" 2>&1); want=$(cd "$root/kit/personas" && find . -name '*.md' ! -name README.md | wc -l | tr -d '[:space:]')
+npis "new-project: --personas counts the persona files without the README (want $want)" '[ "$want" -gt 0 ] && [[ "$o" == *"docs/personas/ ($want review personas, plus a README and a figure)"* ]] && [[ "$o" != *"persona files"* ]]'
+npis "new-project: the kit's personas folder holds only personas, the README and the figure" '[ "$(cd "$root/kit/personas" && find . -type f ! -name "*.md" | tr -d "\n")" = "./process.svg" ] && [ -f "$root/kit/personas/README.md" ]'
+npnew; o=$(bash "$P" --run "$np" 2>&1)
+npis "new-project: --run prints the same exact persona line" '[[ "$o" == *"($want review personas, plus a README and a figure)"* ]]'
+npis "new-project: the gate worktree hint names the run kit page by path" '[[ "$o" == *"$root/docs/run-kit.md, The gate worktree"* ]]'
+npnew; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: --docs says to copy the brief template, not to edit it" '[[ "$o" == *"copy docs/brief-template.md to docs/brief.md"* ]] && [[ "$o" == *"docs/adr/001-<title>.md"* ]] && [[ "$o" != *"fill in the first brief"* ]]'
+
+# CLAUDE.md compared by content, the checksum list matched exactly, the skip counted, symlinks and unreadable files.
+kd="$tmp/kitanch"; rm -rf "$kd"; mkdir -p "$kd"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/template" "$root/template-docs" "$root/kit" "$kd/"
+oldt="$tmp/oldtemplate2.md"; printf '# An older template\n<fill in>\n' > "$oldt"; osum=$(cksum < "$oldt"); ocrc=$(echo $osum | cut -d' ' -f1); osize=$(echo $osum | cut -d' ' -f2)
+printf '%s\n' "# $ocrc $osize" "9$ocrc $osize suffix" "$ocrc"9" $osize longer-crc" "$ocrc $osize"9" longer-size" "$ocrc 1 other-size" "$ocrc" > "$kd/kit/template-claude-md.cksums"
+npnew; cp "$oldt" "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: a checksum that is only a comment, a suffix, a longer value, another size or no size does not match" '[ "$rc" = 0 ] && [[ "$o" == *"Claudify this repo"* ]] && [[ "$o" != *"older kit"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+printf '%s\n' "$ocrc $osize exact" >> "$kd/kit/template-claude-md.cksums"
+npnew; cp "$oldt" "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
+npis "new-project: the exact line next to those does match, so the fixture above is a fair test" '[[ "$o" == *"older kit"* ]] && [[ "$o" != *"Claudify"* ]]'
+npis "new-project: the older template counts as skipped in the totals: 2 added (log, version note), 1 skipped" '[[ "$o" == *"What happened: 2 file(s) added to $np, 1 skipped because they already exist"* ]]'
+# Symlinks: judged by what they point at.
+npnew; echo "other rules" > "$np/AGENTS.md"; ln -s AGENTS.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
+npis "new-project: a CLAUDE.md symlink to a file with other content is not an older template" '[[ "$o" != *"older kit"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ] && [ -L "$np/CLAUDE.md" ]'
+npnew; cp "$oldt" "$np/OLD.md"; ln -s OLD.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
+npis "new-project: a CLAUDE.md symlink to a file that is an older template is judged by that content and left alone" '[[ "$o" == *"older kit"* ]] && [ -L "$np/CLAUDE.md" ] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ]'
+npnew; ln -s nowhere.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1); rc=$?
+npis "new-project: a dangling CLAUDE.md symlink is not an older template, nothing fails, the link stays" '[ "$rc" = 0 ] && [[ "$o" != *"older kit"* ]] && [[ "$o" != *"No such file"* ]] && [ -L "$np/CLAUDE.md" ] && [ ! -e "$np/nowhere.md" ] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
+# Same length, one byte different: the user's file, not the kit's.
+npnew; { printf 'X'; tail -c +2 "$root/template/CLAUDE.md"; } > "$np/CLAUDE.md"; o=$(bash "$P" --docs "$np" 2>&1)
+npis "new-project: a CLAUDE.md of the template's length with one byte changed is the user's: template saved, prompt printed" '[ "$(wc -c < "$np/CLAUDE.md")" = "$(wc -c < "$root/template/CLAUDE.md")" ] && [[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ] && [[ "$o" != *"same as the kit): CLAUDE.md"* ]]'
+# A CLAUDE.md the script cannot read: a plain message, the file and the rest of the run untouched.
+npnew; echo mine > "$np/CLAUDE.md"; chmod 000 "$np/CLAUDE.md"
+if [ -r "$np/CLAUDE.md" ]; then skipn "new-project: an unreadable CLAUDE.md: this user can read it anyway (root)"
+else
+  o=$(bash "$P" "$np" 2>&1); rc=$?
+  npis "new-project: an unreadable CLAUDE.md gets a clear message, no raw error, no saved template, exit 0" '[ "$rc" = 0 ] && [[ "$o" == *"skip (not readable): CLAUDE.md. Left alone"* ]] && [[ "$o" != *"Permission denied"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [ -f "$np/.claude/PROGRESS.md" ]'
+  npis "new-project: it says in the next steps that CLAUDE.md was left alone, not to fill it in" '[[ "$o" == *"CLAUDE.md is not readable, so the kit left it alone"* ]] && [[ "$o" != *"Fill in CLAUDE.md from what you see"* ]] && [[ "$o" != *"Claudify"* ]]'
+  chmod 644 "$np/CLAUDE.md"; npis "new-project: and the file is as it was" '[ "$(cat "$np/CLAUDE.md")" = mine ]'
+fi
+# The sample "What next" block of the docs is what the script prints for the default size.
+npnew; o=$(bash "$P" "$np" 2>&1)
+real=$(printf '%s\n' "$o" | tail -5 | sed "s#added to $np,#added to <repo>,#")
+doc=$(awk '/For the default size:$/ { f = 1; next } f && /^```text$/ { g = 1; next } g && /^```$/ { exit } g { print }' "$root/docs/install.md")
+npis "docs: the sample What next block in install.md is what new-project.sh prints for the default size" '[ -n "$doc" ] && [ "$real" = "$doc" ]'
+
 
 # install.sh --update and --check: temporary HOME folders only, nothing outside $tmp is touched.
 up_inst() { HOME="$uh" bash "$root/install.sh" "$@" 2>&1; }
@@ -1787,6 +1878,84 @@ upx "update: the same symlink is skipped there too" '   [ "$rc" = 0 ] && [ "$(ca
 uh="$tmp/sc3"; rm -rf "$uh"; mkdir -p "$uh/.claude"; ln -s "$tmp/nowhere.json" "$uh/.claude/settings.json"
 o=$(up_inst); rc=$?
 upx "install: a dangling symlink as settings.json counts as your settings, nothing is written through it" '[ "$rc" = 0 ] && [ ! -e "$tmp/nowhere.json" ] && [ -L "$uh/.claude/settings.json" ] && [ -f "$uh/.claude/settings.scaffold.json" ]'
+
+# Settings: the kit's own settings.json is up to date, not something to merge. Any other settings.json still gets the merge prompt.
+uh="$tmp/ss1"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; o=$(up_inst); rc=$?
+upx "install: a re-run with the kit's own settings.json says it is up to date" '[ "$rc" = 0 ] && up_has "$o" "settings.json is the kit'"'"'s own file: up to date, nothing to merge"'
+upx "install: that re-run asks for no merge and writes no settings.scaffold.json" 'up_not "$o" "Merge with Claude" && up_not "$o" "kit settings saved as" && [ ! -e "$uh/.claude/settings.scaffold.json" ]'
+cp "$uh/.claude/settings.json" "$tmp/ss1-kit"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst)
+upx "install: a settings.json of your own still gets the scaffold copy and the merge prompt" 'up_has "$o" "kit settings saved as ~/.claude/settings.scaffold.json" && up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
+printf '\n' >> "$uh/.claude/settings.json"; cp "$ko/settings.example.json" "$uh/.claude/settings.json"; printf ' ' >> "$uh/.claude/settings.json"; rm -f "$uh/.claude/settings.scaffold.json"; o=$(up_inst)
+upx "install: the kit settings plus one byte is yours, not the kit's own" 'up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge"'
+# What a fresh settings.json sets is said before it is written, in install and in --update, and it is true.
+uh="$tmp/ss2"; rm -rf "$uh"; mkdir "$uh"; o=$(up_inst); rc=$?
+nl=$(printf '%s\n' "$o" | grep -n "No ~/.claude/settings.json yet" | head -1 | cut -d: -f1); wl=$(printf '%s\n' "$o" | grep -n "^added: .claude/settings.json" | head -1 | cut -d: -f1)
+upx "install: a fresh install lists what settings.json sets before it adds the file" '[ "$rc" = 0 ] && [ -n "$nl" ] && [ -n "$wl" ] && [ "$nl" -lt "$wl" ]'
+upx "install: the list names model, effort, Haiku, compaction, tool search, hooks, status line and sign-offs" 'up_has "$o" "model opus at medium effort" && up_has "$o" "Haiku for subagents" && up_has "$o" "compaction at 30% of a 1M-token window" && up_has "$o" "tool search" && up_has "$o" "two hooks and the status line" && up_has "$o" "empty commit and PR sign-off lines"'
+upx "install: the list is true: the kit file says exactly that" '[ "$(jq -r ".model + \" \" + .effortLevel + \" \" + .env.CLAUDE_CODE_SUBAGENT_MODEL + \" \" + .env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE + \" \" + .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW + \" \" + .env.ENABLE_TOOL_SEARCH + \" [\" + .attribution.commit + .attribution.pr + \"]\" + (.hooks | keys | length | tostring) + (.statusLine.type)" "$ko/settings.example.json")" = "opus medium haiku 30 1000000 true []2command" ]'
+upx "install: the closing text points back at the list instead of repeating a WARNING" 'up_not "$o" "WARNING" && up_has "$o" "what it sets is listed above"'
+uh="$tmp/ss3"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst)
+upx "install: with a settings.json of your own the fresh-install list is not printed" 'up_not "$o" "No ~/.claude/settings.json yet" && up_not "$o" "what it sets is listed above"'
+uh="$tmp/ss4"; rm -rf "$uh"; mkdir "$uh"; o=$(up_inst --update)
+nl=$(printf '%s\n' "$o" | grep -n "No ~/.claude/settings.json yet" | head -1 | cut -d: -f1); wl=$(printf '%s\n' "$o" | grep -n "^added: .claude/settings.json" | head -1 | cut -d: -f1)
+upx "update: a fresh home gets the same list before settings.json is added" '[ -n "$nl" ] && [ -n "$wl" ] && [ "$nl" -lt "$wl" ] && up_has "$o" "model opus at medium effort"'
+o=$(up_inst --update)
+upx "update: a second run does not print the list again" 'up_not "$o" "No ~/.claude/settings.json yet"'
+o=$(up_inst --help)
+upx "usage: --help says what a fresh settings.json sets and that the kit's own one is up to date" 'up_has "$o" "reported as up to date" && up_has "$o" "Before it is written, the script lists what it sets"'
+# Words: the docs say agents and status line.
+uh="$tmp/ss5"; rm -rf "$uh"; mkdir "$uh"; o=$(up_inst)
+upx "install: the closing text says agents and status line, not subagents and statusline" 'up_has "$o" "Agents went to ~/.claude/agents" && up_has "$o" "the status line to" && up_not "$o" "Subagents went" && up_has "$o" "status line cost fields"'
+# Closing text: a restart is only asked for when something was added, and the command starts with bash.
+upx "install: files were added, so it says to restart and names the bash command" 'up_has "$o" "1. Restart Claude Code" && up_has "$o" "bash $root/new-project.sh <repo>" && up_has "$o" "--help lists the sizes"'
+o=$(up_inst)
+upx "install: nothing added, so no restart line, and the steps are numbered 1 and 2" 'up_not "$o" "Restart Claude Code" && up_has "$o" "  1. Optional:" && up_has "$o" "  2. New project: bash"'
+# --uninstall: your own settings.json is yours, not something to delete by hand.
+uh="$tmp/ss6"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst --uninstall); rc=$?
+upx "uninstall: your own settings.json is listed as yours, never touched, and kept" '[ "$rc" = 0 ] && up_has "$o" "yours, never touched: .claude/settings.json" && [ "$(cat "$uh/.claude/settings.json")" = "{\"mine\":true}" ]'
+upx "uninstall: it is not under Left in place and no advice to delete it by hand" 'up_not "$o" "Left in place" && up_not "$o" "Delete those by hand"'
+uh="$tmp/ss7"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"; o=$(up_inst --uninstall)
+upx "uninstall: an edited agent is still listed under Left in place with the advice" 'up_has "$o" "Left in place" && up_has "$o" ".claude/agents/scout.md" && up_has "$o" "Delete those by hand" && up_not "$o" "yours, never touched"'
+
+# settings.json compared by content: the kit's length with one byte changed is yours.
+uh="$tmp/ss8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; { printf 'X'; tail -c +2 "$ko/settings.example.json"; } > "$uh/.claude/settings.json"; o=$(up_inst)
+upx "install: a settings.json of the kit's length with one byte changed is yours: merge prompt and scaffold copy" '[ "$(wc -c < "$uh/.claude/settings.json")" = "$(wc -c < "$ko/settings.example.json")" ] && up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
+# A scaffold copy left from an earlier run, once settings.json is the kit's own: say it can go, never delete it.
+uh="$tmp/ss9"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'old\n' > "$uh/.claude/settings.scaffold.json"; o=$(up_inst)
+upx "install: settings.json is the kit's own and a settings.scaffold.json is left over: it says you can delete it" 'up_has "$o" "settings.scaffold.json is left over from an earlier run" && up_has "$o" "you can delete it"'
+upx "install: and it does not delete or rewrite it" '[ "$(cat "$uh/.claude/settings.scaffold.json")" = old ]'
+o=$(up_inst --update)
+upx "update: the same note, the file is kept" 'up_has "$o" "settings.scaffold.json is left over from an earlier run" && [ "$(cat "$uh/.claude/settings.scaffold.json")" = old ]'
+uh="$tmp/ss10"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; o=$(up_inst)
+upx "install: no leftover, no note" 'up_not "$o" "left over"'
+o=$(up_inst --update)
+upx "update: no leftover, no note" 'up_not "$o" "left over"'
+printf '{"mine":true}\n' > "$uh/.claude/settings.json"; printf 'old\n' > "$uh/.claude/settings.scaffold.json"; o=$(up_inst)
+upx "install: your own settings.json and a scaffold copy: no leftover note, the copy is the one to merge from" 'up_not "$o" "left over" && up_has "$o" "kit settings saved as"'
+# --help: the four modes come first, one line each.
+o=$(up_inst --help)
+upx "usage: --help opens with one line per mode, before the details" '[ "$(printf "%s\n" "$o" | sed -n 3p)" = "  install.sh              add what is missing, overwrite nothing" ] && [ "$(printf "%s\n" "$o" | sed -n 6p | cut -c1-24)" = "  install.sh --uninstall" ] && [ "$(printf "%s\n" "$o" | grep -n "^No option:" | cut -d: -f1)" -gt 6 ]'
+# gate.sh and ci-green.sh: --help is not an error.
+for sc in gate ci-green; do
+  o=$(bash "$S/$sc.sh" --help 2>/dev/null); rc=$?
+  upx "$sc: --help prints the usage on stdout and exits 0" '[ "$rc" = 0 ] && up_has "$o" "usage: .claude/$sc.sh"'
+  o=$(bash "$S/$sc.sh" -h 2>/dev/null); rc=$?
+  upx "$sc: -h does the same" '[ "$rc" = 0 ] && up_has "$o" "usage: .claude/$sc.sh"'
+  o=$(bash "$S/$sc.sh" --bogus 2>&1); rc=$?
+  upx "$sc: another flag is still a usage error, exit 2, on stderr" '[ "$rc" = 2 ] && up_has "$o" "usage: .claude/$sc.sh" && [ -z "$(bash "$S/$sc.sh" --bogus 2>/dev/null)" ]'
+  o=$(bash "$S/$sc.sh" 2>&1); rc=$?
+  upx "$sc: no argument is still exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: "'
+done
+o=$(bash "$S/gate.sh" --ci-only --help 2>/dev/null); rc=$?
+upx "gate: --ci-only --help exits 0 too" '[ "$rc" = 0 ] && up_has "$o" "usage: .claude/gate.sh"'
+# The worktree command of the builder rules, run for real: the new branch must not track origin/<base>.
+nt="$tmp/nt"; rm -rf "$nt"; mkdir -p "$nt"; git init -q --bare "$nt/r.git"; git clone -q "$nt/r.git" "$nt/c" 2>/dev/null
+git -C "$nt/c" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m one; git -C "$nt/c" push -q origin HEAD:main 2>/dev/null
+wtcmd=$(sed -n 's/^- `\(git -C <repo> fetch.*\)`$/\1/p' "$root/template-run/.claude/builder-rules.md" | head -1 | sed "s#<repo>#$nt/c#g; s#<ticket>#T1#g; s#<prefix>#feat#g; s#<slug>#demo#g; s#<base>#main#g")
+upx "builder rules: the worktree line is found and creates the worktree" '[ -n "$wtcmd" ] && (cd "$nt" && eval "$wtcmd" >/dev/null 2>&1) && [ -d "$nt/wt-T1" ]'
+upx "builder rules: the new branch does not track origin/main (no upstream)" '! git -C "$nt/wt-T1" rev-parse --abbrev-ref "@{upstream}" >/dev/null 2>&1 && [ -z "$(git -C "$nt/c" config --get branch.feat/T1-demo.merge)" ]'
+upx "ci: the test job checks out the full history (the template history test needs it)" '[ "$(grep -c "fetch-depth: 0" "$root/.github/workflows/test.yml")" = 2 ]'
+
 # A run that is killed half way still shows where the old copies went: the folder is named before the first move.
 uh="$tmp/sc4"; rm -rf "$uh"; mkdir -p "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"
 o=$(up_inst --update)
@@ -2259,4 +2428,185 @@ ci_git_case "ci-logic macos, real git: no change at all does not need macOS" fal
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 
-echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
+# PR text check (template-run/.claude/pr-text-check.sh). The text comes from a file or stdin, or from a fake gh: no network.
+pt="$S/pr-text-check.sh"; ptd="$tmp/ptc"; mkdir -p "$ptd"
+# ptc <description> <want exit> <text the output must hold, or -> <text> [extra args]: one case, the whole check counted once.
+ptc() {
+  local d=$1 wrc=$2 wmsg=$3 text=$4 o rc; shift 4
+  printf '%s' "$text" > "$ptd/text"
+  o=$(bash "$pt" --file "$ptd/text" "$@" 2>&1); rc=$?
+  count=$((count + 1))
+  if [ "$rc" = "$wrc" ] && { [ "$wmsg" = - ] || [[ "$o" == *"$wmsg"* ]]; }; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $rc (want $wrc), printed: $o"; fi
+}
+ptj() { jq -nc --arg t "$1" --arg b "$2" '{title:$t,body:$b}'; }
+# ptp <description> <want exit> <text the output must hold, or -> <what the fake gh prints>: PR mode, 7 is the PR number.
+ptp() {
+  local d=$1 wrc=$2 wmsg=$3 ans=$4 o rc
+  FAKE="$ptd/fake"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$ans" > "$FAKE/1"
+  o=$(bash "$pt" 7 2>&1); rc=$?
+  count=$((count + 1))
+  if [ "$rc" = "$wrc" ] && { [ "$wmsg" = - ] || [[ "$o" == *"$wmsg"* ]]; }; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $rc (want $wrc), printed: $o"; fi
+}
+hintblock=$'hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:\n    gh event listen --resource https://github.com/o/r/pull/1 --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1\n  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n  - Add `--timeout` to stop waiting after a while, for example `--timeout 30m`; it then exits with status 8.\n  - Events carry no details; read the pull request to see what changed.\n  - It misses changes made before it starts, so read the pull request once it is running.\n  - See `gh event listen --help` for other event types.\n'
+# The continuation lines of the block, without its first line: not a finding on their own (see the header of the script).
+hintrest=$'    gh event listen --resource https://github.com/o/r/pull/1 --event x\n  - It prints the first event as a JSON line on stdout and exits.\n  - See other event types.\n'
+ptc "pr-text: a plain body passes"                                   0 "ok" $'Fixes the retry loop.\n\nTested with the unit suite.\n'
+ptc "pr-text: the whole gh hint block is caught"                     1 "hint:" "$hintblock"
+ptc "pr-text: a hint line below normal text names its line"          1 "line 3" $'Fixes it.\n\nhint: wait for it\n'
+ptc "pr-text: an indented hint line is caught"                       1 "hint:" $'Text.\n   hint: wait\n'
+ptc "pr-text: Hint with a capital passes (prose)"                    0 "ok" $'Text.\nHint: wait\n'
+ptc "pr-text: the whole gh hint block is one finding, its first line"  1 "1 problem" "$hintblock"
+ptc "pr-text: a failure says how to mention the text on purpose"       1 "in backticks" $'hint: x\n'
+ptc "pr-text: the continuation lines of the gh hint block alone pass"   0 "ok" "$hintrest"
+ptc "pr-text: a hint line with a carriage return is caught"          1 "hint:" $'Text.\r\nhint: wait\r\n'
+ptc "pr-text: the word hint inside a sentence passes"                0 "ok" $'The gh hint: line is caught by the check.\nA hint is welcome.\n'
+ptc "pr-text: a line starting with remote: is caught"                1 "remote:" $'Text.\nremote: Create a pull request for x on GitHub by visiting:\n'
+ptc "pr-text: Co-Authored-By Claude is caught"                       1 "sign-off" $'Text.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n'
+ptc "pr-text: co-authored-by in lower case with a model name"        1 "sign-off" $'Text.\nco-authored-by: claude opus 4 <noreply@anthropic.com>\n'
+ptc "pr-text: a human Co-Authored-By trailer passes"                 0 "ok" $'Text.\n\nCo-Authored-By: Jane Doe <jane@example.com>\n'
+ptc "pr-text: Generated with Claude Code is caught"                  1 "sign-off" $'Text.\n\n\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)\n'
+ptc "pr-text: Generated with something else passes"                  0 "ok" $'Generated with care by the build script.\n'
+ptc "pr-text: a Claude-Session line is caught"                       1 "sign-off" $'Text.\nClaude-Session: abc123\n'
+ptc "pr-text: a claude.ai session link is caught"                    1 "sign-off" $'See https://claude.ai/code/session_01AbCd for the run.\n'
+ptc "pr-text: the plain words claude.ai connector pass"              0 "ok" $'Adds a note for the claude.ai connector and its tools.\n'
+ptc "pr-text: an empty file is an empty body"                        1 "empty body" ''
+ptc "pr-text: a body of blank lines and spaces is empty"             1 "empty body" $'  \n\n\t\n'
+ptc "pr-text: a good title does not make an empty body pass"         1 "empty body" '' --title "Fix the loop"
+ptc "pr-text: a hint line in the title is caught"                    1 "title" "A body." --title $'hint: wait'
+ptc "pr-text: a sign-off in the title is caught"                     1 "title" "A body." --title "Generated with Claude Code"
+ptc "pr-text: a clean title and body pass"                           0 "ok" "A body." --title "Fix the loop"
+ptc "pr-text: every problem is listed, with the count"               1 "3 problem" $'hint: a\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: 1\n'
+o=$(printf 'Text.\nhint: wait\n' | bash "$pt" --file - 2>&1); rc=$?
+upx "pr-text: --file - reads the text from stdin" '[ "$rc" = 1 ] && [[ "$o" == *"hint:"* ]]'
+o=$(printf 'A fine body.\n' | bash "$pt" --file - 2>&1); rc=$?
+upx "pr-text: a clean text on stdin passes" '[ "$rc" = 0 ]'
+o=$(bash "$pt" --file "$ptd/none" 2>&1); rc=$?
+upx "pr-text: a file that does not exist is exit 2" '[ "$rc" = 2 ] && [[ "$o" == *error* ]]'
+ptu() { local d=$1 wrc=$2; shift 2; local o rc; o=$(bash "$pt" "$@" 2>&1 </dev/null); rc=$?; count=$((count + 1)); if [ "$rc" = "$wrc" ] && [[ "$o" == *usage* ]]; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $rc, printed: $o"; fi; }
+ptu "pr-text: no argument prints the usage, exit 2"                  2
+ptu "pr-text: a PR that is not a number is refused"                  2 12abc
+ptu "pr-text: a flag in place of the PR is refused"                  2 --json
+ptu "pr-text: a PR number and --file together are refused"           2 5 --file "$ptd/text"
+ptu "pr-text: --file without a value is refused"                     2 --file
+ptu "pr-text: --title in PR mode is refused"                         2 5 --title x
+ptu "pr-text: two PR numbers are refused"                            2 5 6
+# What counts: a line that IS the thing (after list, quote or emphasis markers, spaces and an emoji), not a sentence that mentions it.
+# Every text below is its own counted case. The prefixes are the allowed ones; each one is a class of the script that a mutation removes.
+ptbad() { # <description> <line> [prefixes]: the line alone, and behind each prefix, is a finding
+  local d=$1 line=$2 pre
+  shift 2; [ $# -gt 0 ] || set -- "" "- " "> " "* " "_" "  " "$(printf '\360\237\244\226') "
+  for pre in "$@"; do
+    ptc "pr-text: $d, behind the prefix [$pre]" 1 "FAIL" "Some text.
+$pre$line
+"
+  done
+}
+ptbad "Co-Authored-By Claude with the anthropic address"      'Co-Authored-By: Claude <noreply@anthropic.com>'
+ptbad "Co-Authored-By Claude Opus with an anthropic address"  'Co-Authored-By: Claude Opus 4 <claude@anthropic.com>'
+ptbad "Co-Authored-By a bot with the anthropic noreply address" 'Co-Authored-By: Bot <noreply@anthropic.com>'
+ptbad "Generated with [Claude Code] link"                      'Generated with [Claude Code](https://claude.com/claude-code)'
+ptbad "Generated by Claude Code"                               'Generated by Claude Code'
+ptbad "Generated with Claude"                                  'Generated with Claude'
+ptbad "Claude-Session line"                                    'Claude-Session: abc'
+ptbad "hint: line"                                             'hint: wait for it' "" "> " "> > " "  " "    "
+ptbad "remote: Create a pull request line"                     'remote: Create a pull request for x on GitHub by visiting:' "" "> " "> > " "  " "    "
+ptbad "claude.ai code session link"                            'https://claude.ai/code/session_01AbCdEf'
+ptbad "claude.ai chat link"                                    'https://claude.ai/chat/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'
+ptbad "claude.ai share link"                                   'https://claude.ai/share/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'
+# The forms git push and git advice print, each its own case.
+ptbad "git advice hint: line"                                  "hint: Using 'master' as the name for the initial branch." ""
+ptbad "git advice hint: line with nothing after it"            'hint:' ""
+ptbad "remote: Resolving deltas"                               'remote: Resolving deltas: 100% (3/3), completed with 2 local objects.' ""
+ptbad "remote: Counting objects"                               'remote: Counting objects: 100% (5/5), done.' ""
+ptbad "remote: Compressing objects"                            'remote: Compressing objects: 100% (2/2), done.' ""
+ptbad "remote: Enumerating objects"                            'remote: Enumerating objects: 5, done.' ""
+ptbad "remote: Writing objects"                                'remote: Writing objects: 100% (3/3), done.' ""
+ptbad "remote: Total"                                          'remote: Total 3 (delta 2), reused 0 (delta 0), pack-reused 0' ""
+ptbad "remote: To create a merge request"                      'remote: To create a merge request for x, visit:' ""
+ptbad "remote: GitHub found vulnerabilities"                   'remote: GitHub found 1 vulnerability on o/r default branch (1 low).' ""
+ptbad "remote: followed by a URL"                              'remote:      https://github.com/o/r/pull/new/x' ""
+ptbad "remote: followed by nothing"                            'remote:' ""
+ptbad "remote: followed by spaces only"                        'remote:   ' ""
+ptok() { ptc "pr-text: passes, $1" 0 "ok" "$2"; }
+ptok "a Remote: heading"                                       '## Remote: origin handling'
+ptok "a Remote: list item"                                     '- Remote: origin is renamed'
+ptok "a Remote: sentence"                                      'Remote: none configured, so push fails.'
+ptok "a lower-case remote: that is no git form"                'remote: origin is renamed'
+ptok "a bold Hint:"                                            '**Hint:** run with --force'
+ptok "a Hint: sentence"                                        'Hint: reviewers start at the script'
+ptok "hint: with no space after it"                           'hint:wait'
+ptok "a list item with a lower-case hint:"                     '- hint: x'
+ptok "an asterisk item with a git remote: line"                '* remote: Create a pull request for x'
+ptok "an underscore in front of hint:"                         '_hint: x'
+ptok "a heading marker in front of hint:"                      '# hint: x'
+ptok "an emoji in front of hint:"                              "$(printf '\360\237\244\226') hint: x"
+ptok "chat link with a short last group"                       'https://claude.ai/chat/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5'
+ptok "share link with a short last group"                      'https://claude.ai/share/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5'
+ptok "chat link with a short first group"                      'https://claude.ai/chat/0a1b2c3-4e5f-6a7b-8c9d-0e1f2a3b4c5d'
+ptok "share link with a short second group"                    'https://claude.ai/share/0a1b2c3d-4e5-6a7b-8c9d-0e1f2a3b4c5d'
+ptok "chat link with a short third group"                      'https://claude.ai/chat/0a1b2c3d-4e5f-6a7-8c9d-0e1f2a3b4c5d'
+ptok "chat link with a short fourth group"                     'https://claude.ai/chat/0a1b2c3d-4e5f-6a7b-8c9-0e1f2a3b4c5d'
+ptok "chat link with an id that is no uuid"                    'https://claude.ai/chat/abc'
+ptok "share link with non-hex characters"                      'https://claude.ai/share/zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz'
+ptok "a bare code/session_ with no id"                         'https://claude.ai/code/session_'
+# Accepted false negatives, written in the header of the script: these pass.
+ptok "(accepted) a numbered Generated with Claude Code line"   '1. Generated with Claude Code'
+ptok "(accepted) a link around the whole Generated with phrase" '[Generated with Claude Code](https://claude.com/claude-code)'
+ptok "(accepted) a Claude trailer with a GitHub noreply address" 'Co-Authored-By: Claude <1234+claude@users.noreply.github.com>'
+ptok "a sentence that quotes Generated with Claude Code"       'The footer "Generated with Claude Code" is refused.'
+ptok "a backticked Generated with Claude Code"                 '`Generated with Claude Code`'
+ptok "a list item that quotes Generated by Claude Code"        '- The line `Generated by Claude Code` is refused.'
+ptok "Generated with a script name"                            'Generated with make-figures.py'
+ptok "Generated by hand"                                       'Generated by hand from the table.'
+ptok "a sentence that quotes a Co-Authored-By trailer"         'A trailer such as Co-Authored-By: Claude <noreply@anthropic.com> is refused.'
+ptok "a backticked Co-Authored-By trailer"                     '`Co-Authored-By: Claude <noreply@anthropic.com>`'
+ptok "a human co-author"                                       $'Co-Authored-By: Jane Doe <jane@example.com>'
+ptok "a human co-author in a list"                             $'- Co-Authored-By: Jane Doe <jane@example.com>'
+ptok "a co-author called Claude Monet"                         $'Co-Authored-By: Claude Monet <monet@example.org>'
+ptok "a sentence that mentions the Claude-Session line"        'The Claude-Session: line is refused.'
+ptok "a backticked hint: line"                                 '`hint: wait` is refused.'
+ptok "a backticked remote: line"                               'A line such as `remote: x` is refused.'
+ptok "a sentence that mentions hint: and remote: mid-line"     'gh prints hint: lines and git prints remote: lines.'
+ptok "a claude.ai docs URL"                                    'See https://claude.ai/docs/sessions-and-projects for details.'
+ptok "a claude.ai URL without a session"                       'https://claude.ai/code and https://claude.ai/chat/new and https://claude.ai/share'
+ptok "the words claude.ai connector"                           'The claude.ai connector is not a sign-off.'
+ptok "a description that documents all of these rules"         $'Fixes the check.\n\nIt fails on "Generated with Claude Code", a Co-Authored-By trailer, a Claude-Session line and hint: lines\n(`hint: x`), and passes the claude.ai connector.\n\n- Generated with make-figures.py\n'
+# Bytes that are no valid text must not make a text tool print an error, whatever the locale of the caller.
+o=$(printf 'Text \377\376 and more.\nhint: x\n' | LC_ALL=en_US.UTF-8 bash "$pt" --file - 2>&1); rc=$?
+upx "pr-text: invalid bytes in a UTF-8 locale print no tool error and still find the hint" '[ "$rc" = 1 ] && [[ "$o" == *"hint:"* ]] && [[ "$o" != *"Illegal byte"* ]] && [[ "$o" != *"invalid"* ]]'
+upx "docs: the header and the run kit both state the accepted false negatives" 'each -F "a link around the whole" "$root/docs/run-kit.md" "$S/pr-text-check.sh" && each -F "Accepted false negatives" "$S/pr-text-check.sh" && each -F "GitHub noreply address" "$root/docs/run-kit.md"'
+upx "docs: the header and the run kit both say hint: and remote: are case sensitive and take no list markers" 'each -F "case sensitive" "$root/docs/run-kit.md" "$S/pr-text-check.sh"'
+upx "docs: the run kit says a finding is a line that is the thing, not a sentence that mentions it" 'each -F "not a sentence that mentions it" "$root/docs/run-kit.md" "$root/template-run/.claude/pr-text-check.sh"'
+ptp "pr-text: PR mode, a clean PR passes (and gh's hint on stderr is left out)" 0 "ok" "$(ptj 'Fix the loop' 'A body.')"
+ptp "pr-text: PR mode, a hint line in the body is caught"            1 "hint:" "$(ptj 'Fix the loop' "$hintblock")"
+ptp "pr-text: PR mode, a sign-off in the title is caught"            1 "title" "$(ptj 'Generated with Claude Code' 'A body.')"
+ptp "pr-text: PR mode, a null body is an empty body"                 1 "empty body" '{"title":"Fix","body":null}'
+ptp "pr-text: PR mode, a hint line in front of the JSON is cut away" 0 "ok" "$(printf 'hint: wait for it, use this instead of polling:\n    gh event listen --resource x\n'; ptj 'Fix the loop' 'A body.')"
+ptp "pr-text: PR mode, a hint on the same line as the JSON is cut away" 0 "ok" "hint: wait $(ptj 'Fix the loop' 'A body.')"
+ptp "pr-text: PR mode, gh fails: exit 2"                             2 "could not read PR 7" fail
+ptp "pr-text: PR mode, gh fails after it printed a good answer: exit 2" 2 "could not read PR 7" "FAILWITH:$(ptj 'Fix the loop' 'A body.')"
+ptp "pr-text: PR mode, gh prints no JSON: exit 2"                    2 "could not read PR 7" 'no json here'
+ptp "pr-text: PR mode, gh prints a JSON list: exit 2"                2 "could not read PR 7" '[1]'
+ptp "pr-text: PR mode, a title that is not text: exit 2"             2 "could not read PR 7" '{"title":5,"body":"x"}'
+upx "pr-text: PR mode asks gh for the title and body of that PR as JSON" 'grep -qx "pr view 7 --json title,body" "$ptd/fake/args"'
+
+# The docs and rules that go with it.
+each_rule() { each "$@" "$root/kit/agents/implementer.md" "$root/template-run/.claude/builder-rules.md"; }
+upx "rules: implementer and builder rules both say the PR body holds no pasted command output" 'each_rule -F "no pasted command output"'
+upx "rules: implementer and builder rules both say to keep only the URL line after gh pr create" 'each_rule -F "only the URL line"'
+upx "rules: implementer and builder rules both say to parse gh JSON from a file" 'each_rule -F "parse the file"'
+upx "rules: implementer and builder rules both say --body-file" 'each_rule -F "--body-file"'
+upx "docs: the run kit names pr-text-check.sh, that the gate does not call it, and why JSON goes through a file" 'each -F "pr-text-check.sh" "$root/docs/run-kit.md" "$root/docs/troubleshooting.md" && each -F "does not call it" "$root/docs/run-kit.md" && each -F "reads the JSON from the first" "$root/docs/run-kit.md"'
+upx "docs: troubleshooting says where the gh hint comes from and that gh has no switch" 'each -F "gh event listen" "$root/docs/troubleshooting.md" && each -F "since 2.105.0" "$root/docs/troubleshooting.md" && each -F "no switch" "$root/docs/troubleshooting.md"'
+upx "docs: ci-green.sh says why it still polls" 'grep -q "gh event listen" "$S/ci-green.sh"'
+
+# The suite's own stderr (kept in a file, see the top) holds no shell error: a helper called before its definition, say, prints
+# "command not found" and the case never counts, so nothing else would notice.
+upx "suite: its own run printed no 'command not found'" '[ -f "$tmp/suite.err" ] && ! grep -q "command not found" "$tmp/suite.err"'
+upx "suite: its own run printed no 'No such file or directory'" '[ -f "$tmp/suite.err" ] && ! grep -q "No such file or directory" "$tmp/suite.err"'
+# Anything else on the suite's own stderr is a failure too (a syntax error, an unbound variable, a stray message), apart from the
+# allow-list: an extended regex of whole lines that are fine. Empty today, so the pattern matches nothing.
+suite_err_ok='^$'
+upx "suite: its own stderr holds no line at all (a syntax error or an unbound variable included), apart from the allow-list" '[ -f "$tmp/suite.err" ] && ! grep -Ev "$suite_err_ok" "$tmp/suite.err" | grep -q .'
+
+echo; if [ "$skipped" -gt 0 ]; then echo "$count cases, $failed failed, $skipped skipped"; else echo "$count cases, $failed failed"; fi; [ "$failed" -eq 0 ]

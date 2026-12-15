@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] <path-to-repo>
-#   default:     CLAUDE.md + ledger. Enough to just build.
+#   default:     CLAUDE.md + progress log. Enough to just build.
 #   --docs:      also an ADR folder (docs/adr/ with index and template), a brief template and .claude/check-adrs.sh.
-#   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, the review personas and the --docs files (long multi-PR runs).
+#   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, pr-text-check.sh, the review personas and the --docs files (long multi-PR runs).
 #   --no-docs:   with --run, leave the --docs files out. Without --run it changes nothing. With --docs it is an error (exit 2).
 #   --personas:  only add the review personas to docs/personas/ (with --docs: those and the --docs files).
 #   --dry-run:   print what would be added or skipped and write nothing. Exit 0.
 # Never overwrites. A skipped file is marked as the same as the kit copy or as different from it.
-# An existing CLAUDE.md is left alone: the template is saved as .claude/scaffold-CLAUDE.md with a merge prompt. When CLAUDE.md
-#   only imports AGENTS.md, or only AGENTS.md exists, the prompt names AGENTS.md as the file to merge into.
+# An existing CLAUDE.md is left alone. When it is still the kit's template (the current one or an earlier version, byte for byte),
+#   it is skipped like any other file that exists. When you changed it, the template is saved as .claude/scaffold-CLAUDE.md with a
+#   merge prompt. When CLAUDE.md only imports AGENTS.md, or only AGENTS.md exists, the prompt names AGENTS.md as the file to merge into.
 # A PROGRESS.md at the repo root counts as the log: .claude/PROGRESS.md is not added next to it.
 # It also writes .claude/scaffold-version (kit version and, in a git checkout, the short SHA), so you can tell later which kit the files came from.
 #   The note is not a kit file: it is never compared with the kit copy and never counted as same or differs. The first line stays as it
@@ -60,7 +61,7 @@ elif [ -n "$missing" ]; then
   exit 1
 fi
 
-claudify=0; added=0; skipped=0; differ=0; pers=0; target=CLAUDE.md; why=""
+unread=0; claudify=0; added=0; skipped=0; differ=0; pers=0; target=CLAUDE.md; why=""
 if ! git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "warning: $dst is not a git repo. Run 'git init' there first (continuing anyway)." >&2
 fi
@@ -83,6 +84,12 @@ imports_agents() {
   [ "$dst/CLAUDE.md" -ef "$dst/AGENTS.md" ] && return 0
   [ -f "$dst/CLAUDE.md" ] && [ "$(grep -v '^[[:space:]]*$' "$dst/CLAUDE.md" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')" = "@AGENTS.md" ]
 }
+# True when the file at <path> is an earlier version of the kit's CLAUDE.md template (listed in kit/template-claude-md.cksums).
+old_template() {
+  [ -f "$1" ] && [ -f "$here/kit/template-claude-md.cksums" ] || return 1
+  local sum; sum=$(cksum < "$1" | awk '{print $1" "$2}')
+  grep -q "^$sum " "$here/kit/template-claude-md.cksums"
+}
 tmpd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-new.XXXXXX")"; trap 'rm -rf "$tmpd"' EXIT
 listfile="$tmpd/list"
 for s in $sets; do
@@ -90,7 +97,14 @@ for s in $sets; do
   while read -r f; do
     f=${f#./}
     if [ "$f" = "CLAUDE.md" ]; then
-      if [ -e "$dst/CLAUDE.md" ] || [ -L "$dst/CLAUDE.md" ]; then
+      if [ -f "$dst/CLAUDE.md" ] && [ ! -r "$dst/CLAUDE.md" ]; then
+        # Not read, not compared, not replaced: the kit cannot tell what is in it.
+        echo "skip (not readable): CLAUDE.md. Left alone: fix its permissions and run this again."; skipped=$((skipped + 1)); unread=1; continue
+      elif [ -f "$dst/CLAUDE.md" ] && cmp -s "$here/$s/$f" "$dst/CLAUDE.md"; then
+        : # still the current template: copy() below reports it as the same as the kit
+      elif old_template "$dst/CLAUDE.md"; then
+        echo "skip (exists, unchanged template of an older kit): CLAUDE.md"; skipped=$((skipped + 1)); continue
+      elif [ -e "$dst/CLAUDE.md" ] || [ -L "$dst/CLAUDE.md" ]; then
         claudify=1
         if imports_agents; then target=AGENTS.md; why="CLAUDE.md only imports AGENTS.md, so the rules live there"; else why="CLAUDE.md exists"; fi
       elif [ -e "$dst/AGENTS.md" ] || [ -L "$dst/AGENTS.md" ]; then
@@ -107,7 +121,12 @@ for s in $sets; do
 done
 if [ "$personas" = 1 ]; then
   (cd "$here/kit/personas" && find . -type f) > "$listfile"
-  while read -r f; do pers=$((pers + 1)); copy "$here/kit/personas" "${f#./}" "$dst/docs/personas"; done < "$listfile"
+  while read -r f; do
+    f=${f#./}
+    # The README and the figure travel with the personas but are not personas.
+    case "$f" in README.md) ;; *.md) pers=$((pers + 1)) ;; esac
+    copy "$here/kit/personas" "$f" "$dst/docs/personas"
+  done < "$listfile"
 fi
 
 # Which kit the files came from: the version, plus the short SHA when the kit folder is a git checkout.
@@ -149,7 +168,9 @@ if [ -z "$sets" ]; then
   echo "  Review personas only: no CLAUDE.md or other kit files were added, only the version note .claude/scaffold-version."
 else
   case " $sets " in *" template "*)
-    if [ "$claudify" = 1 ]; then
+    if [ "$unread" = 1 ]; then
+  echo "  CLAUDE.md is not readable, so the kit left it alone. Fix its permissions, then run this again."
+elif [ "$claudify" = 1 ]; then
   echo "  In a Claude session in that repo:"
   echo "  Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing $target. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Show me the diff before you commit."
   if [ ! -e "$dst/CLAUDE.md" ] && [ ! -L "$dst/CLAUDE.md" ]; then echo "  Claude Code reads CLAUDE.md, not AGENTS.md. This repo has no CLAUDE.md: add one that holds only the line @AGENTS.md."; fi
@@ -160,10 +181,10 @@ else
     fi ;;
   esac
 fi
-if [ "$docs" = 1 ]; then echo "  Decisions and docs: fill in the first brief (docs/brief-template.md) or ADR (docs/adr/000-template.md), and add .claude/check-adrs.sh to your test command or CI."; fi
-if [ "$pers" -gt 0 ]; then echo "  docs/personas/ ($pers review persona files) is part of your repo now: commit it so reviewers share it."; fi
+if [ "$docs" = 1 ]; then echo "  Decisions and docs: copy docs/brief-template.md to docs/brief.md (or docs/briefs/<topic>.md) and fill that copy in. For a decision, copy docs/adr/000-template.md to docs/adr/001-<title>.md, and add .claude/check-adrs.sh to your test command or CI."; fi
+if [ "$pers" -gt 0 ]; then echo "  docs/personas/ ($pers review personas, plus a README and a figure) is part of your repo now: commit it so reviewers share it."; fi
 if [ "$run" = 1 ]; then
   echo "  Run kit: .claude/ci-green.sh and .claude/gate.sh need the gh CLI logged in (gh auth login)."
-  echo "  Set the per-repo defaults of the gate in .claude/gate.conf (CI_CHECK, CI_APPROVAL_LABEL), and run the gate from a detached worktree of the default branch (docs/run-kit.md, The gate worktree)."
+  echo "  Set the per-repo defaults of the gate in .claude/gate.conf (CI_CHECK, CI_APPROVAL_LABEL), and run the gate from a detached worktree of the default branch ($here/docs/run-kit.md, The gate worktree)."
 fi
 exit 0

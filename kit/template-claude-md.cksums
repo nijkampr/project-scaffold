@@ -1,0 +1,9 @@
+# Earlier versions of template/CLAUDE.md as "cksum size commit". new-project.sh treats a CLAUDE.md that matches one of these (or the
+# current template) as untouched. When template/CLAUDE.md changes, add the cksum of the old version here (tests/run-tests.sh checks it).
+64093849 1959 ac89eca
+379816748 2021 90272bc
+3301139431 2105 3b18cac
+1063105105 2492 bcbbb62
+3125196568 2910 48a351e
+816022966 3072 ce38662
+639603665 3154 93f595f
