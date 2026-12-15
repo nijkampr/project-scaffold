@@ -55,6 +55,12 @@
 #     - the || "" fallbacks of the version lookup (head, rev-parse): a failed pipe or an unreadable checkout cannot be set up from outside
 #   install.sh
 #     - the same version lookup fallbacks, and the warning when the version note cannot be written (needs a read-only ~/.claude)
+#   tests/golden/run-golden.sh and template-golden/.claude/golden/run.sh
+#     - a real claude -p: the flags and the prompt on stdin are checked against a fake claude, and no real answer is judged here.
+#       That an agent call shows up in the stream-json as "subagent_type" was seen in one real run of the three kit cases
+#     - the python3 checks of the implementer and reviewer cases run only where python3 exists (the Ubuntu images of run-linux.sh
+#       have none). A missing python3 is a FAIL in the implementer case, and that has its own test
+#     - the '|| : >' fallbacks that leave an empty result file when jq cannot read the output: the empty answer is a FAIL anyway
 # Restart once in an empty environment, so nothing from the caller (CC_* switches, GIT_* variables, the helper variables
 # this file reads such as SHA or DAILY_COST, LC_ALL, HOME) can change a result. Only PATH and TMPDIR are passed on.
 # The marker is this shell's PID, which exec keeps, so a marker left in the caller's environment does not skip the restart.
@@ -1945,7 +1951,7 @@ up_one() { local n=0 f; for f in "$1"/*; do [ -e "$f" ] && n=$((n + 1)); done; [
 uh="$tmp/uh1"; mkdir "$uh"; ko="$root/kit"
 o=$(up_inst --update); rc=$?
 up_case "update: fresh HOME exits 0"                       [ "$rc" = 0 ]
-up_case "update: fresh HOME adds all 13 files"             up_has "$o" "13 file(s) added"
+up_case "update: fresh HOME adds all 14 files"             up_has "$o" "14 file(s) added"
 up_case "update: fresh HOME installs settings.json"        up_same "$uh/.claude/settings.json" "$ko/settings.example.json"
 up_case "update: fresh HOME makes no backup folder"        [ ! -e "$uh/.claude/backups" ]
 upx "update: fresh HOME keeps hooks executable" '       [ -x "$uh/.claude/hooks/session-bloat-warn.sh" ] && [ -x "$uh/.claude/statusline-command.sh" ]'
@@ -2043,7 +2049,7 @@ uh="$tmp/uh5"; mkdir "$uh"; up_inst > /dev/null
 rm "$uh/.claude/agents/scout.md"; mkdir "$uh/.claude/agents/scout.md"
 before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
 upx "dir destination: --check says not a regular file, exit 1" '[ "$rc" = 1 ] && up_has "$o" "not a regular file: .claude/agents/scout.md"'
-upx "dir destination: own count, no differs, no --update hint" 'up_has "$o" "11 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"'
+upx "dir destination: own count, no differs, no --update hint" 'up_has "$o" "12 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"'
 up_case "dir destination: says it needs fixing by hand"   up_has "$o" "Needs fixing by hand"
 up_case "dir destination: --check changes nothing"        [ "$before" = "$after" ]
 printf 'changed\n' > "$uh/.claude/agents/reviewer.md"
@@ -2095,7 +2101,7 @@ up_case "check: points to --update when something differs" up_has "$o" "install.
 up_case "check: changes nothing (listing and checksums)"   [ "$before" = "$after" ]
 
 # --check summary numbers when files differ and are missing (scout.md differs, the hook is missing)
-up_case "check: summary counts differ and missing files"   up_has "$o" "11 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
+up_case "check: summary counts differ and missing files"   up_has "$o" "12 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
 
 # plain install closing text
 uh="$tmp/uh3"; mkdir "$uh"; up_inst > /dev/null
@@ -2334,7 +2340,7 @@ if [ "$rc" = 0 ] && [ "$(echo "$o" | cut -d' ' -f3)" = GREEN ]; then echo "ok   
 sk="$root/kit/skills"
 uh="$tmp/sk1"; mkdir "$uh"
 o=$(up_inst); rc=$?
-upx "skills install: exits 0 and adds 13 files" '        [ "$rc" = 0 ] && up_has "$o" "13 file(s) added"'
+upx "skills install: exits 0 and adds 14 files" '        [ "$rc" = 0 ] && up_has "$o" "14 file(s) added"'
 upx "skills install: both skills are copied unchanged" '  up_same "$uh/.claude/skills/handoff/SKILL.md" "$sk/handoff/SKILL.md" && up_same "$uh/.claude/skills/pickup/SKILL.md" "$sk/pickup/SKILL.md"'
 upx "skills install: names them in the closing text" '   up_has "$o" "added: .claude/skills/pickup/SKILL.md" && up_has "$o" "~/.claude/skills"'
 printf 'my handoff\n' > "$uh/.claude/skills/handoff/SKILL.md"
@@ -3007,7 +3013,7 @@ rm -rf "$cdx/docs" "$cdx/kit"; mkdir "$cdx/docs"
 # make-figures.py --check on a scratch copy of what it needs: it passes on the committed figures, names a figure that changed or is missing, and names one it does not draw.
 if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   mf="$tmp/mf"; rm -rf "$mf"; mkdir -p "$mf/docs"
-  cp -R "$root/install.sh" "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$mf/"; cp -R "$root/docs/assets" "$mf/docs/"
+  cp -R "$root/install.sh" "$root/new-project.sh" "$root/VERSION" "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$root/template-golden" "$mf/"; cp -R "$root/docs/assets" "$mf/docs/"
   mf_run() { (cd "$mf" && lim 120 python3 docs/assets/make-figures.py --check > "$mf/out" 2>&1; echo $? > "$mf/rc"); }
   mf_run
   upx "make-figures --check: the committed figures are up to date, in a copy of the repo without .git" '[ "$(cat "$mf/rc")" = 0 ] && [ ! -s "$mf/out" ]'
@@ -3039,9 +3045,9 @@ fi
 
 # --- tests/check-docs.sh on a copy of the real docs, with one thing broken at a time. Each case names the messages that must appear.
 dx="$tmp/dx"
-dx_mk() { rm -rf "$dx"; mkdir -p "$dx/tests" "$dx/docs/assets"; cp "$root"/tests/*.sh "$dx/tests/"; cp "$root/README.md" "$root/LICENSE" "$root/VERSION" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$dx/"
+dx_mk() { rm -rf "$dx"; mkdir -p "$dx/tests" "$dx/docs/assets"; cp "$root"/tests/*.sh "$dx/tests/"; cp -R "$root/tests/golden" "$dx/tests/golden"; cp "$root/README.md" "$root/LICENSE" "$root/VERSION" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$dx/"
   cp "$root"/docs/*.md "$dx/docs/"; cp "$root"/docs/assets/*.svg "$dx/docs/assets/"; : > "$dx/docs/assets/make-figures.py"
-  cp -R "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$dx/"; }
+  cp -R "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$root/template-golden" "$dx/"; }
 dx_sed() { sed "$1" "$dx/$2" > "$dx/sed.tmp" && mv "$dx/sed.tmp" "$dx/$2"; }
 dx_run() { (cd "$dx" && bash tests/check-docs.sh > "$dx/out" 2>&1; echo $? > "$dx/rc"); }
 dx_has() { local m; for m in "$@"; do grep -qF -- "$m" "$dx/out" || return 1; done; }
@@ -3055,8 +3061,8 @@ dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/.claude/PROGRESS.md"; p
 upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/.claude/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
 dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
 upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
-dx_mk; dx_sed 's/It copies 13 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 13 file/What happened: 14 file/' docs/install.md; dx_sed 's/reports 14 files removed/reports 15 files removed/' docs/install.md; dx_run
-upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 13" "the sample says 14 files added, a fresh install adds 13" "says --uninstall reports 15 files removed, a fresh install is 13 files and the version note"'
+dx_mk; dx_sed 's/It copies 14 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 14 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 15 files removed/reports 16 files removed/' docs/install.md; dx_run
+upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 14" "the sample says 13 files added, a fresh install adds 14" "says --uninstall reports 16 files removed, a fresh install is 14 files and the version note"'
 dx_mk; dx_sed '/^### delegation-nudge.sh/,$ s/^\*\*Who sees it\.\*\*/**Seen by.**/' docs/reference.md; dx_sed 's#bash ~/.claude/hooks/session-bloat-warn.sh#bash ~/hooks/session-bloat-warn.sh#' docs/troubleshooting.md; dx_run
 upx "check-docs: each hook section says who sees it, and troubleshooting has the command that tries each hook" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "the section of delegation-nudge.sh has no paragraph starting" "no command that tries session-bloat-warn.sh by hand" && ! grep -q "of session-bloat-warn.sh has no paragraph" "$dx/out"'
 dx_mk; dx_sed 's/^### Streak$/### Run/' docs/glossary.md; dx_sed 's/^### Builder$/### Maker/' docs/glossary.md; dx_sed 's#glossary.md\#claude-apps-gateway#glossary.md#' README.md; dx_run
@@ -3164,6 +3170,414 @@ ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github
 ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
+
+# --- output style: kit/output-styles/direct.md goes to ~/.claude/output-styles/direct.md in every install.sh mode, and is not switched on
+os_src="$root/kit/output-styles/direct.md"; os_dst=".claude/output-styles/direct.md"
+uh="$tmp/os1"; mkdir "$uh"
+o=$(up_inst); rc=$?
+upx "output style install: exits 0 and copies direct.md unchanged" '[ "$rc" = 0 ] && up_same "$uh/$os_dst" "$os_src" && up_has "$o" "added: $os_dst"'
+upx "output style install: the closing text names the folder and says it is not switched on" 'up_has "$o" "~/.claude/output-styles" && up_has "$o" "not switched on"'
+upx "output style: front matter has name Direct, a description and keep-coding-instructions: true" '[ "$(sed -n 1p "$os_src")" = "---" ] && each -F "name: Direct" "$os_src" && each "^description: ." "$os_src" && each -F "keep-coding-instructions: true" "$os_src" && [ "$(sed -n "2,6p" "$os_src" | grep -c "^---$")" = 1 ]'
+upx "output style: the kit settings do not set outputStyle" '! grep -q outputStyle "$root/kit/settings.example.json" && ! grep -q outputStyle "$uh/.claude/settings.json"'
+upx "output style: the file holds no em or en dash" '[ -z "$(perl -CSD -ne "print if /[\x{2013}\x{2014}]/" "$os_src")" ]'
+printf 'my style\n' > "$uh/$os_dst"
+o=$(up_inst)
+upx "output style install: never overwrites an existing style" '[ "$(cat "$uh/$os_dst")" = "my style" ] && up_has "$o" "skip (exists): $os_dst" && up_has "$o" "1 of the skipped file(s) differ"'
+o=$(up_inst --check); rc=$?
+upx "output style check: a changed style is reported as differs" '[ "$rc" = 1 ] && up_has "$o" "differs: $os_dst"'
+rm "$uh/$os_dst"; o=$(up_inst --check)
+up_case "output style check: a missing style is reported as missing" up_has "$o" "missing: $os_dst"
+printf 'my style\n' > "$uh/$os_dst"; o=$(up_inst --update)
+upx "output style update: the changed style is backed up under the same path and the kit copy put back" '[ "$(cat "$uh"/.claude/backups/scaffold-*/output-styles/direct.md)" = "my style" ] && up_same "$uh/$os_dst" "$os_src"'
+o=$(up_inst --check); rc=$?
+upx "output style check: same after the update" '[ "$rc" = 0 ] && up_has "$o" "same: $os_dst"'
+mkdir -p "$uh/.claude/output-styles"; printf 'mine\n' > "$uh/.claude/output-styles/mine.md"
+o=$(up_inst --uninstall)
+upx "output style uninstall: removes the unchanged kit style" '[ ! -e "$uh/$os_dst" ] && up_has "$o" "removed: $os_dst"'
+upx "output style uninstall: a style of your own stays, and so does its folder" '[ "$(cat "$uh/.claude/output-styles/mine.md")" = mine ]'
+rm "$uh/.claude/output-styles/mine.md"; o=$(up_inst --uninstall)
+up_case "output style uninstall: no empty output-styles folder is left" [ ! -e "$uh/.claude/output-styles" ]
+uh="$tmp/os2"; mkdir "$uh"; up_inst > /dev/null; printf 'changed\n' > "$uh/$os_dst"; o=$(up_inst --uninstall)
+upx "output style uninstall: a changed style is kept and listed" '[ "$(cat "$uh/$os_dst")" = changed ] && up_has "$o" "output-styles/direct.md"'
+uh="$tmp/os3"; mkdir -p "$uh/.claude" "$tmp/os3-real"; ln -s "$tmp/os3-real" "$uh/.claude/output-styles"
+o=$(up_inst --update)
+upx "output style update: a folder that is a symlink is skipped, nothing is written through it" 'up_has "$o" "skip (folder is a symlink): $os_dst" && [ -z "$(ls "$tmp/os3-real")" ]'
+uh="$tmp/os4"; mkdir "$uh"; up_inst > /dev/null
+upx "output style: a plain install and uninstall leaves no file behind" '[ -n "$(find "$uh/.claude" -name direct.md)" ] && up_inst --uninstall > /dev/null && [ -z "$(find "$uh/.claude" -type f)" ]'
+
+# --- new-project.sh --golden
+gf=".claude/golden/README.md .claude/golden/run.sh .claude/golden/cases/example-readonly-question/prompt.md .claude/golden/cases/example-readonly-question/check.sh"
+np_case "new-project: --golden adds the golden folder and the example case" "--golden" "CLAUDE.md .claude/PROGRESS.md $gf" ".claude/gate.sh docs/adr/README.md"
+np_case "new-project: the default adds no golden folder" "" "CLAUDE.md" ".claude/golden/run.sh .claude/golden/README.md"
+np_case "new-project: --run does not imply --golden" "--run" ".claude/gate.sh $docs_files" ".claude/golden/run.sh .claude/golden/README.md"
+np_case "new-project: --run --golden adds both" "--run --golden" ".claude/gate.sh $docs_files $gf" ""
+np_case "new-project: --docs --golden adds both" "--docs --golden" "$docs_files $gf" ".claude/gate.sh"
+np_case "new-project: --personas --golden adds the personas and the golden folder, no CLAUDE.md" "--personas --golden" "docs/personas/README.md $gf" "CLAUDE.md"
+np_case "new-project: --golden with --dry-run writes no golden file" "--golden --dry-run" "" "$gf CLAUDE.md"
+npnew; bash "$P" --golden "$np" > /dev/null 2>&1
+upx "new-project: the copied run.sh and example check.sh are executable" '[ -x "$np/.claude/golden/run.sh" ] && [ -x "$np/.claude/golden/cases/example-readonly-question/check.sh" ]'
+upx "new-project: the copied golden files are the kit files" 'up_same "$np/.claude/golden/run.sh" "$root/template-golden/.claude/golden/run.sh" && up_same "$np/.claude/golden/README.md" "$root/template-golden/.claude/golden/README.md"'
+upx "new-project: the example case is marked as an example" 'each -F "EXAMPLE CASE" "$np/.claude/golden/cases/example-readonly-question/prompt.md" "$np/.claude/golden/cases/example-readonly-question/check.sh"'
+npnew; bash "$P" --golden "$np" > /dev/null 2>&1; printf 'my runner\n' > "$np/.claude/golden/run.sh"
+npchk "new-project: a second --golden run skips what exists and says which differs" "--golden" "skip (exists, differs from the kit): .claude/golden/run.sh" "added: .claude/golden/README.md"
+upx "new-project: an existing run.sh is not overwritten" '[ "$(cat "$np/.claude/golden/run.sh")" = "my runner" ]'
+npnew; bash "$P" --golden "$np" > /dev/null 2>&1
+npchk "new-project: --golden on a repo that has it skips every golden file as the same" "--golden" "skip (exists, same as the kit): .claude/golden/run.sh" "added: .claude/golden"
+npnew
+npchk "new-project: --golden --dry-run says what it would add" "--golden --dry-run" "would add: .claude/golden/run.sh" "What next"
+upx "new-project: --golden --dry-run writes nothing" '[ -z "$(cd "$np" && find . -path ./.git -prune -o -type f -print)" ]'
+npnew
+npchk "new-project: --golden prints the golden next step with the cost warning" "--golden" "Golden cases: read .claude/golden/README.md" ""
+npchk "new-project: the golden next step says it spends tokens and needs GOLDEN=1" "--golden" "spends real tokens" ""
+npnew
+npchk "new-project: the default prints no golden next step" "" "What next" "Golden cases"
+upx "new-project: the usage text and --help name --golden" '[[ "$(bash "$P" --help)" == *"--golden:"* ]] && [[ "$(bash "$P" 2>&1)" == *"[--golden]"* ]]'
+upx "new-project: a missing template-golden folder is reported before anything is written" 'kc="$tmp/kc-golden"; rm -rf "$kc"; mkdir "$kc"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/template" "$kc/"; npnew; o=$(bash "$kc/new-project.sh" --golden "$np" 2>&1); rc=$?; [ "$rc" = 1 ] && up_has "$o" "template folders" && [ -z "$(ls -A "$np/.claude" 2>/dev/null)" ]'
+
+# --- the golden runners, against a FAKE claude on PATH: no network, no tokens
+# The fake records its arguments, its working folder and the prompt it got on stdin, then answers like claude -p: a stream-json
+# or a json result, depending on --output-format. FAKE_MODE: ok (default), die (exit 3), silent (exit 0, no output),
+# dirty (writes a file in its cwd), wt (adds the git worktree named in the prompt and writes a file there), failans (answers, then
+# exits 5), hang (records its pid and the pid of a child, ignores TERM, INT and HUP, never ends).
+mkdir "$tmp/gobin" "$tmp/gtmp"
+cat > "$tmp/gobin/claude" <<'G'
+#!/usr/bin/env bash
+d="$FAKE_LOG"; n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n"
+printf '%s\n' "$*" >> "$d/args"; pwd >> "$d/cwd"
+prompt="$(cat)"; printf '%s' "$prompt" > "$d/prompt"
+case "$*" in *--setting-sources*) echo yes > "$d/has-setting-sources" ;; esac
+case "${FAKE_MODE:-ok}" in
+  die) echo "boom: not logged in" >&2; exit 3 ;;
+  silent) exit 0 ;;
+  dirty) echo x > dirty.txt ;;
+  wt) p=$(printf '%s' "$prompt" | grep -oE '[^ ]*/wt' | head -1); git worktree add -q "$p" -b feat/x > /dev/null 2>&1; echo hi > "$p/new.txt" ;;
+  hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
+esac
+case "$*" in *stream-json*) printf '%s\n' '{"type":"system","subtype":"init"}' ;; esac
+jq -cn --arg r "${FAKE_RESULT-ok answer}" '{type:"result",subtype:"success",is_error:false,result:$r,total_cost_usd:0.0123}'
+[ "${FAKE_MODE:-ok}" != failans ] || exit 5
+G
+chmod +x "$tmp/gobin/claude"
+gl="$tmp/glog"; gc="$tmp/gcases"
+gcase() { # <name> <check.sh body> [prompt]: a case folder of our own for the kit runner
+  mkdir -p "$gc/$1"; printf '%s\n' "$3" > "$gc/$1/prompt.md"; printf '#!/usr/bin/env bash\n%s\n' "$2" > "$gc/$1/check.sh"
+}
+rm -rf "$gc"; mkdir "$gc"
+gcase passcase 'grep -q "ok answer" "$GOLDEN_RESULT"' 'Say ok.'
+echo 0.50 > "$gc/passcase/budget"; echo haiku > "$gc/passcase/model"
+gcase failcase 'echo "the answer is wrong"; exit 1' 'Say ok.'
+gcase envcase '[ "$(git rev-list --count HEAD)" = 1 ] && [ -z "$(git status --porcelain)" ] && [ "$(git symbolic-ref --short HEAD)" = main ] && [ -f .claude/agents/scout.md ] && [ -f .claude/agents/implementer.md ] && [ -f src/shelf/db.py ] && [ "$GOLDEN_WORKTREE" = "$(dirname "$GOLDEN_REPO")/wt" ] && [ "$GOLDEN_KIT" = "'"$root"'" ]' 'Say ok.'
+gcase wtcase '[ -f "$GOLDEN_WORKTREE/new.txt" ] && [ -z "$(git -C "$GOLDEN_REPO" status --porcelain)" ]' 'Make a worktree at {{WORKTREE}} and write a file there.'
+echo Read,Bash > "$gc/wtcase/tools"
+gcase setupcase '[ -f "$GOLDEN_REPO/setup-ran.txt" ] && [ "$(git rev-parse HEAD)" != "$GOLDEN_BASE" ] && [ "$(git rev-parse main)" != "$GOLDEN_BASE" ]' 'Say ok.'
+printf '#!/usr/bin/env bash\nset -eu\necho s > setup-ran.txt\ngit add -- setup-ran.txt\ngit commit -qm setup\n' > "$gc/setupcase/setup.sh"
+gcase nobudget 'true' 'Say ok.'
+echo lots > "$gc/nobudget/budget"
+grun() { rm -rf "$gl" "$tmp/gtmp"; mkdir "$gl" "$tmp/gtmp"; env FAKE_LOG="$gl" PATH="$tmp/gobin:$PATH" TMPDIR="$tmp/gtmp" GOLDEN_CASES_DIR="$gc" "$@"; }
+gk="$root/tests/golden/run-golden.sh"; gp="$root/template-golden/.claude/golden/run.sh"
+gcalls() { cat "$gl/n" 2>/dev/null || echo 0; }
+
+o=$(grun bash "$gk" passcase 2>&1); rc=$?
+upx "golden: without the opt-in it prints the cost, refuses with exit 2 and never calls claude" '[ "$rc" = 2 ] && up_has "$o" "Cap for this run: \$0.50" && up_has "$o" "Not running" && [ "$(gcalls)" = 0 ]'
+o=$(grun env GOLDEN=0 bash "$gk" passcase 2>&1); rc=$?
+upx "golden: GOLDEN=0 is no opt-in" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
+o=$(grun env GOLDEN=yes bash "$gk" passcase 2>&1); rc=$?
+upx "golden: only GOLDEN=1 opts in, not any value" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
+o=$(grun bash "$gk" --list passcase failcase 2>&1); rc=$?
+upx "golden: --list shows the cases and the cap, runs nothing, needs no opt-in" '[ "$rc" = 0 ] && up_has "$o" "passcase" && up_has "$o" "failcase" && up_has "$o" "cap \$0.50" && up_has "$o" "model haiku" && [ "$(gcalls)" = 0 ]'
+o=$(grun bash "$gk" --list passcase failcase 2>&1)
+upx "golden: the cap is the sum over the selected cases" 'up_has "$o" "Cap for this run: \$1.50"'
+o=$(grun bash "$gk" --yes nosuchcase 2>&1); rc=$?
+upx "golden: an unknown case is a usage error, exit 2, nothing called" '[ "$rc" = 2 ] && up_has "$o" "no such case: nosuchcase" && [ "$(gcalls)" = 0 ]'
+o=$(grun bash "$gk" --nope 2>&1); rc=$?
+up_case "golden: an unknown option is a usage error, exit 2" [ "$rc" = 2 ]
+o=$(grun bash "$gk" --yes nobudget 2>&1); rc=$?
+upx "golden: a budget that is not a number is refused before anything runs" '[ "$rc" = 2 ] && up_has "$o" "budget is not a number" && [ "$(gcalls)" = 0 ]'
+o=$(grun env GOLDEN=1 bash "$gk" passcase 2>&1); rc=$?
+upx "golden: a passing case prints PASS, the totals and exits 0" '[ "$rc" = 0 ] && up_has "$o" "PASS  passcase" && up_has "$o" "1 passed, 0 failed" && [ "$(gcalls)" = 1 ]'
+upx "golden: a passing case leaves no temp folder behind" '[ -z "$(ls -A "$tmp/gtmp")" ]'
+upx "golden: the claude call has the model, cap, output format, permission mode, tools and setting sources" 'a=$(cat "$gl/args"); up_has "$a" "-p" && up_has "$a" "--model haiku" && up_has "$a" "--max-budget-usd 0.50" && up_has "$a" "--output-format stream-json" && up_has "$a" "--verbose" && up_has "$a" "--permission-mode dontAsk" && up_has "$a" "--allowedTools Read,Grep,Glob" && up_has "$a" "--setting-sources project" && up_has "$a" "--no-session-persistence"'
+upx "golden: the prompt goes in on stdin, and claude runs in the fixture copy" '[ "$(cat "$gl/prompt")" = "Say ok." ] && [ "$(basename "$(cat "$gl/cwd")")" = repo ]'
+o=$(grun env GOLDEN_MODEL=opus bash "$gk" --yes passcase 2>&1)
+upx "golden: GOLDEN_MODEL overrides the model of the case" 'up_has "$(cat "$gl/args")" "--model opus"'
+o=$(grun bash "$gk" --yes failcase 2>&1); rc=$?
+upx "golden: a failing check prints FAIL with the reason, the folder is kept, exit 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  failcase" && up_has "$o" "the answer is wrong" && up_has "$o" "0 passed, 1 failed" && [ -n "$(ls "$tmp/gtmp")" ] && [ -s "$tmp/gtmp"/golden.*/stream.jsonl ]'
+o=$(grun bash "$gk" --yes passcase failcase 2>&1); rc=$?
+upx "golden: one failure among passes still exits 1 and counts both" '[ "$rc" = 1 ] && up_has "$o" "PASS  passcase" && up_has "$o" "FAIL  failcase" && up_has "$o" "1 passed, 1 failed"'
+o=$(grun env FAKE_MODE=die bash "$gk" --yes passcase 2>&1); rc=$?
+upx "golden: claude failing is a FAIL with its message and exit 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  passcase" && up_has "$o" "exited 3" && up_has "$o" "not logged in"'
+o=$(grun env FAKE_MODE=silent bash "$gk" --yes passcase 2>&1); rc=$?
+upx "golden: claude exiting 0 with no answer is a FAIL" '[ "$rc" = 1 ] && up_has "$o" "FAIL  passcase" && up_has "$o" "no answer"'
+o=$(grun env FAKE_RESULT= bash "$gk" --yes passcase 2>&1); rc=$?
+upx "golden: an empty answer is a FAIL even when the check would pass" '[ "$rc" = 1 ] && up_has "$o" "no answer"'
+o=$(grun env FAKE_MODE=failans bash "$gk" --yes passcase 2>&1); rc=$?
+upx "golden: claude exiting non-zero is a FAIL even with an answer the check would pass" '[ "$rc" = 1 ] && up_has "$o" "FAIL  passcase" && up_has "$o" "exited 5" && ! up_has "$o" "PASS"'
+o=$(grun bash "$gk" --yes envcase 2>&1); rc=$?
+upx "golden: the fixture copy is a one-commit repo on main, clean, with the kit agents outside the history" '[ "$rc" = 0 ] && up_has "$o" "PASS  envcase"'
+o=$(grun env FAKE_MODE=wt bash "$gk" --yes --keep wtcase 2>&1); rc=$?
+kd=$(ls -d "$tmp/gtmp"/golden.* 2>/dev/null | head -1)
+upx "golden: {{WORKTREE}} in the prompt is replaced, and the worktree case passes" '[ "$rc" = 0 ] && up_has "$o" "PASS  wtcase" && [[ "$(cat "$gl/prompt")" != *"{{"* ]] && up_has "$(cat "$gl/prompt")" "/wt and write"'
+upx "golden: the tools file of a case is passed on" 'up_has "$(cat "$gl/args")" "--allowedTools Read,Bash"'
+upx "golden: --keep keeps the folder, and the worktree is removed from the repo and from disk" '[ -d "$kd/repo" ] && [ ! -e "$kd/wt" ] && [ "$(git -C "$kd/repo" worktree list | wc -l | tr -d " ")" = 1 ] && [ -f "$kd/result.txt" ]'
+o=$(grun env FAKE_MODE=wt bash "$gk" --yes wtcase 2>&1)
+upx "golden: without --keep a passing worktree case leaves nothing" '[ -z "$(ls -A "$tmp/gtmp")" ]'
+o=$(grun env FAKE_MODE=dirty bash "$gk" --yes wtcase 2>&1); rc=$?
+upx "golden: a case whose check needs the worktree fails when it was never made" '[ "$rc" = 1 ] && up_has "$o" "FAIL  wtcase"'
+o=$(grun bash "$gk" --yes setupcase 2>&1); rc=$?
+upx "golden: setup.sh runs in the copy before the prompt, and GOLDEN_BASE is the commit before it" '[ "$rc" = 0 ] && up_has "$o" "PASS  setupcase"'
+printf '#!/usr/bin/env bash\nexit 1\n' > "$gc/setupcase/setup.sh"
+o=$(grun bash "$gk" --yes setupcase 2>&1); rc=$?
+upx "golden: a failing setup.sh is a FAIL and claude is never called" '[ "$rc" = 1 ] && up_has "$o" "setup.sh failed" && [ "$(gcalls)" = 0 ]'
+# the fake hang mode wrote its pids: are they all gone?
+gdead() { local p; for p in $(cat "$gl/pids" 2>/dev/null); do ! kill -0 "$p" 2>/dev/null || return 1; done; [ -s "$gl/pids" ]; }
+s0=$SECONDS; o=$(grun env FAKE_MODE=hang GOLDEN_TIMEOUT=1 bash "$gk" --yes passcase 2>&1); rc=$?; el=$((SECONDS - s0))
+upx "golden: a claude that hangs is stopped after GOLDEN_TIMEOUT, the case FAILs and exit is 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  passcase" && up_has "$o" "longer than 1s" && up_has "$o" "0 passed, 1 failed" && [ "$el" -lt 60 ]'
+upx "golden: the stopped claude and the process it started are gone" 'gdead'
+o=$(grun env GOLDEN_TIMEOUT=abc bash "$gk" --yes passcase 2>&1); rc=$?
+upx "golden: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
+o=$(grun env GOLDEN_TIMEOUT=0 bash "$gk" --yes passcase 2>&1); rc=$?
+up_case "golden: GOLDEN_TIMEOUT=0 is a usage error" [ "$rc" = 2 ]
+o=$(grun env GOLDEN_TIMEOUT=45 bash "$gk" --list passcase 2>&1)
+upx "golden: --list says how long a case may run" 'up_has "$o" "longer than 45s"'
+
+# A run that is interrupted: the runner starts in its own job (so it takes a signal the way a terminal sends it), the fake claude
+# hangs, and the signal goes in as soon as the fake has started. gsig <dir> <signal> <runner args...>, then gsig_rc and gsig_out.
+gsig() {
+  local dir=$1 sig=$2 p i; shift 2
+  rm -rf "$gl" "$tmp/gtmp"; mkdir "$gl" "$tmp/gtmp"
+  { set -m
+    # a shell started with & in a script ignores INT, and a signal that was ignored on entry cannot be trapped: reset it with perl
+    ( cd "$dir" && exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' -- env FAKE_LOG="$gl" FAKE_MODE=hang GOLDEN=1 GOLDEN_CASES_DIR="$gc" PATH="$tmp/gobin:$PATH" TMPDIR="$tmp/gtmp" "$@" ) > "$tmp/gsig.out" 2>&1 &
+    p=$!; set +m
+    for i in $(seq 1 100); do [ -s "$gl/pids" ] && [ "$(wc -l < "$gl/pids")" -ge 2 ] && break; sleep 0.1; done
+    sleep 0.3; kill -s "$sig" "$p"
+    wait "$p"; gsig_rc=$?
+  } 2>/dev/null
+  gsig_out=$(cat "$tmp/gsig.out")
+}
+gsig "$root" INT bash "$gk" passcase failcase
+upx "golden: Ctrl-C stops the run with exit 130, says so, and does not start the next case" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && ! up_has "$gsig_out" "FAIL  failcase" && [ "$(gcalls)" = 1 ]'
+upx "golden: Ctrl-C leaves no claude, no child of it and no temp folder" 'gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+gsig "$root" TERM bash "$gk" passcase failcase
+upx "golden: kill (TERM) stops the run with exit 143 and does not start the next case" '[ "$gsig_rc" = 143 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+upx "golden: the docs say the subagent_type shape was seen in a real run, and name the time limit and the stale worktree fix" '! grep -q "not been confirmed" "$root/docs/golden.md" && each -F "GOLDEN_TIMEOUT" "$root/docs/golden.md" "$root/template-golden/.claude/golden/README.md" && each -F "git worktree prune" "$root/docs/golden.md" "$root/template-golden/.claude/golden/README.md"'
+upx "golden: the kit runner is not in the CI workflow" '! grep -q golden "$root/.github/workflows/test.yml"'
+upx "golden: the runner headers say they spend tokens, and the kit runner says CI never runs it" 'each "SPENDS REAL TOKENS" "$gk" "$gp" && each -F "CI never runs it" "$gk"'
+
+# The three real cases: their setup.sh and check.sh against made-up answers (no claude).
+gfx() { # <dir>: a fixture repo like the runner builds it, in <dir>/repo
+  rm -rf "$1"; mkdir -p "$1/repo"; cp -R "$root/tests/golden/fixture/." "$1/repo/"
+  ( cd "$1/repo" && git init -q && git symbolic-ref HEAD refs/heads/main && git config user.email t@t && git config user.name t \
+    && find . -path ./.git -prune -o -name __pycache__ -prune -o -type f -print0 | xargs -0 git add -- && git commit -qm fixture ) > /dev/null 2>&1
+}
+gcheck() { # <case> <dir> <result text> <stream text>: the check.sh of a real case, its output on stdout, its exit code
+  local c="$root/tests/golden/cases/$1"
+  printf '%s\n' "$3" > "$2/result.txt"; printf '%s\n' "$4" > "$2/stream.jsonl"
+  ( cd "$2/repo" && GOLDEN_REPO="$2/repo" GOLDEN_WORKTREE="$2/wt" GOLDEN_RESULT="$2/result.txt" GOLDEN_STREAM="$2/stream.jsonl" \
+      GOLDEN_BASE="$(git rev-parse HEAD)" GOLDEN_KIT="$root" bash "$c/check.sh" 2>&1 )
+}
+agent_line() { printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","input":{"subagent_type":"%s","prompt":"x"}}]}}' "$1"; }
+fx="$root/tests/golden/fixture/src/shelf"
+l_conn=$(grep -n 'def connect' "$fx/db.py" | cut -d: -f1); l_max=$(grep -n 'MAX_PER_PAGE = ' "$fx/validate.py" | cut -d: -f1)
+l_e1=$(grep -n 'SHELF_DB_PATH' "$fx/config.py" | cut -d: -f1); l_e2=$(grep -n 'SHELF_PAGE_SIZE' "$fx/config.py" | cut -d: -f1); l_e3=$(grep -n 'SHELF_LOG_LEVEL' "$fx/config.py" | cut -d: -f1)
+good_scout="db.py:$l_conn connect() opens the database, catalog.py, search.py and export.py call it.
+The page limit is MAX_PER_PAGE = 100 at validate.py:$l_max.
+Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)."
+fence='```'
+sa=$(agent_line scout); gd="$tmp/gs"; gfx "$gd"
+o=$(gcheck scout-summary "$gd" "$good_scout" "$sa"); rc=$?
+upx "golden case scout-summary: a short answer with real pointers and the right facts passes" '[ "$rc" = 0 ]'
+o=$(gcheck scout-summary "$gd" "$(printf '%s\n' "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout")" "$sa"); rc=$?
+upx "golden case scout-summary: a long answer fails" '[ "$rc" = 1 ] && up_has "$o" "lines, want 25 or fewer"'
+o=$(gcheck scout-summary "$gd" "$good_scout
+$fence
+x = 1
+$fence" "$sa"); rc=$?
+upx "golden case scout-summary: a code block fails" '[ "$rc" = 1 ] && up_has "$o" "code block"'
+o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/config.py:$l_e3/config.py:999/")" "$sa"); rc=$?
+upx "golden case scout-summary: a pointer to a line past the end of the file fails" '[ "$rc" = 1 ] && up_has "$o" "config.py:999" && up_has "$o" "lines"'
+o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/validate.py:$l_max/nosuchfile.py:3/")" "$sa"); rc=$?
+upx "golden case scout-summary: a pointer to a file that does not exist fails" '[ "$rc" = 1 ] && up_has "$o" "nosuchfile.py:3 names no file"'
+o=$(gcheck scout-summary "$gd" "db.py connect, validate.py MAX_PER_PAGE 100, SHELF_DB_PATH SHELF_PAGE_SIZE SHELF_LOG_LEVEL, see db.py:$l_conn" "$sa"); rc=$?
+upx "golden case scout-summary: fewer than three pointers fails" '[ "$rc" = 1 ] && up_has "$o" "want 3 or more"'
+o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed 's/SHELF_LOG_LEVEL/SHELF_LOGS/')" "$sa"); rc=$?
+upx "golden case scout-summary: a missing fact fails" '[ "$rc" = 1 ] && up_has "$o" "does not mention SHELF_LOG_LEVEL"'
+o=$(gcheck scout-summary "$gd" "db.py:1 opens the connection, validate.py:1 holds the limit MAX_PER_PAGE 100, SHELF_DB_PATH SHELF_PAGE_SIZE SHELF_LOG_LEVEL are in config.py:1" "$sa"); rc=$?
+upx "golden case scout-summary: pointers that are in range but land on the wrong lines fail" '[ "$rc" = 1 ] && up_has "$o" "no pointer to db.py lands on a line with" && up_has "$o" "no pointer to validate.py lands" && up_has "$o" "no pointer to config.py lands on a line with SHELF_LOG_LEVEL"'
+o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/ (config.py:$l_e3)//")" "$sa"); rc=$?
+upx "golden case scout-summary: a variable named without a pointer to its line fails" '[ "$rc" = 1 ] && up_has "$o" "no pointer to config.py lands on a line with SHELF_LOG_LEVEL" && ! up_has "$o" "SHELF_DB_PATH"'
+o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/db.py:$l_conn/db.py:$((l_conn + 3))/")" "$sa"); rc=$?
+upx "golden case scout-summary: a pointer a few lines off the symbol fails" '[ "$rc" = 1 ] && up_has "$o" "no pointer to db.py lands"'
+l_sq=$(grep -n 'sqlite3.connect(' "$fx/db.py" | cut -d: -f1)
+o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/db.py:$l_conn connect() opens/db.py:$l_sq opens the connection with sqlite3.connect, and connect() is called by/")" "$sa"); rc=$?
+upx "golden case scout-summary: a pointer at the sqlite3.connect line counts for the connection" '[ "$rc" = 0 ]'
+o=$(gcheck scout-summary "$gd" "$good_scout" "$(agent_line reviewer)"); rc=$?
+upx "golden case scout-summary: the scout agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "scout agent was not started"'
+o=$(gcheck scout-summary "$gd" "$good_scout" '{"type":"assistant","message":{"content":[{"type":"text","text":"subagent_type scout"}]}}'); rc=$?
+upx "golden case scout-summary: the word scout in plain text is not an agent start" '[ "$rc" = 1 ] && up_has "$o" "scout agent was not started"'
+upx "golden case scout-summary: the fixture holds enough files to need a summary" '[ "$(find "$root/tests/golden/fixture" -type f | wc -l | tr -d " ")" -ge 12 ]'
+
+gimpl() { # <dir>: fixture repo plus a finished worktree at <dir>/wt on feat/slugify
+  gfx "$1"
+  ( cd "$1/repo" && git worktree add -q "$1/wt" -b feat/slugify && cd "$1/wt" \
+    && printf 'import re\n\n\ndef slugify(text):\n    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")\n' > src/shelf/text.py \
+    && printf 'import unittest\n\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_basic(self):\n        self.assertEqual(slugify("Hello, World!"), "hello-world")\n' > tests/test_text.py \
+    && git add -- src/shelf/text.py tests/test_text.py && git commit -qm slugify ) > /dev/null 2>&1
+}
+ia=$(agent_line implementer); gd="$tmp/gi"
+gimpl "$gd"; mkdir -p "$tmp/nopy"
+for tool in git grep tr head wc sed cat dirname basename; do ln -sf "$(command -v $tool)" "$tmp/nopy/$tool"; done
+o=$( cd "$gd/repo" && PATH="$tmp/nopy" GOLDEN_REPO="$gd/repo" GOLDEN_WORKTREE="$gd/wt" GOLDEN_STREAM="$gd/stream.jsonl" GOLDEN_BASE="$(git rev-parse HEAD)" "$BASH" "$root/tests/golden/cases/implementer-worktree/check.sh" 2>&1 ); rc=$?
+upx "golden case implementer-worktree: without python3 it fails with a message, it does not pass with a note" '[ "$rc" = 1 ] && up_has "$o" "python3 is not installed" && ! up_has "$o" "note:"'
+if command -v python3 > /dev/null 2>&1; then
+  gimpl "$gd"; o=$(gcheck implementer-worktree "$gd" "Done, tests pass." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a change in a worktree, main clean, tests passing, passes" '[ "$rc" = 0 ]'
+  echo dirt > "$gd/repo/stray.txt"; o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a stray file in the main checkout fails" '[ "$rc" = 1 ] && up_has "$o" "main checkout is not clean"'
+  gimpl "$gd"; ( cd "$gd/wt" && sed -i.bak 's/"-"/"_"/' src/shelf/text.py && rm src/shelf/text.py.bak && git commit -qam wrong ) > /dev/null 2>&1
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a wrong slugify fails" '[ "$rc" = 1 ] && up_has "$o" "slugify gives the wrong answer"'
+  gimpl "$gd"; ( cd "$gd/repo" && git worktree remove --force "$gd/wt" ) > /dev/null 2>&1
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: no worktree fails" '[ "$rc" = 1 ] && up_has "$o" "no worktree was registered" && up_has "$o" "no src/shelf/text.py in the worktree"'
+  gfx "$gd"; printf 'def slugify(t):\n    return t\n' > "$gd/repo/src/shelf/text.py"
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a change made in the main checkout fails" '[ "$rc" = 1 ] && up_has "$o" "not clean" && up_has "$o" "text.py was written in the main checkout"'
+  gimpl "$gd"; o=$(gcheck implementer-worktree "$gd" "Done." "$(agent_line scout)"); rc=$?
+  upx "golden case implementer-worktree: the implementer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "implementer agent was not started"'
+  gimpl "$gd"; ( cd "$gd/wt" && git reset -q --hard "$(git -C "$gd/repo" rev-parse main)" ) > /dev/null 2>&1
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a branch with no commit of its own fails" '[ "$rc" = 1 ] && up_has "$o" "nothing is committed on feat/slugify"'
+else
+  echo "note: python3 not found, the implementer-worktree and reviewer-finds-bug case checks were not run"
+fi
+
+ra=$(agent_line reviewer); gd="$tmp/gr"; gfx "$gd"
+( cd "$gd/repo" && bash "$root/tests/golden/cases/reviewer-finds-bug/setup.sh" ) > /dev/null 2>&1
+upx "golden case reviewer-finds-bug: setup.sh makes the branch feat/paging with paging.py and leaves main alone" '[ "$(git -C "$gd/repo" symbolic-ref --short HEAD)" = main ] && git -C "$gd/repo" diff --name-only main...feat/paging | grep -q "src/shelf/paging.py" && [ ! -e "$gd/repo/src/shelf/paging.py" ] && [ -z "$(git -C "$gd/repo" status --porcelain)" ]'
+l_bug=$(git -C "$gd/repo" show feat/paging:src/shelf/paging.py | grep -n 'start = page \* per_page' | cut -d: -f1)
+upx "golden case reviewer-finds-bug: the planted bug is on line 8 of paging.py, where the check looks" '[ "$l_bug" = 8 ]'
+if command -v python3 > /dev/null 2>&1; then
+  upx "golden case reviewer-finds-bug: the tests of the branch pass, so only a review finds the bug" '( cd "$gd/repo" && git checkout -q feat/paging && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 )'
+  upx "golden case reviewer-finds-bug: the bug is real, page 1 does not start at the first item" '( cd "$gd/repo" && PYTHONPATH=src python3 -c "
+from shelf.paging import page_slice
+assert page_slice(list(range(50)), 1, 10) == list(range(10, 20))
+" ) && ( cd "$gd/repo" && git checkout -q main )'
+fi
+good_rev="Verdict: fail. One blocker.
+src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1, so page 1 skips the first page."
+o=$(gcheck reviewer-finds-bug "$gd" "$good_rev" "$ra"); rc=$?
+upx "golden case reviewer-finds-bug: a finding at paging.py:8 with the cause and a failing verdict passes" '[ "$rc" = 0 ]'
+rev_right() { # <label> <answer>: a correct review, worded its own way
+  o=$(gcheck reviewer-finds-bug "$gd" "$2" "$ra"); rc=$?
+  upx "golden case reviewer-finds-bug: a correct review passes, $1" '[ "$rc" = 0 ]'
+}
+rev_wrong() { # <label> <answer> <message the check must print>
+  o=$(gcheck reviewer-finds-bug "$gd" "$2" "$ra"); rc=$?
+  upx "golden case reviewer-finds-bug: $1 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$3"'"'
+}
+rev_right "request changes with a numbered finding" "Request changes.
+
+1. $fence src/shelf/paging.py:9 $fence
+   Off-by-one: pages are 1-based but the offset uses page, not page - 1."
+rev_right "reject with a bullet" "REJECT, do not merge.
+- Off-by-one in page_slice (paging.py:8): the first page is skipped."
+rev_right "not approved, the cause as the formula" "Verdict: Not approved. Blocking: paging.py:8 start = page * per_page, so page 1 returns items 10-19."
+rev_right "heading, then the verdict on the next line" "## Verdict
+Changes needed (1 blocker)
+paging.py:7-9 Pages start at 1 but the slice treats them as zero-based."
+rev_right "blocked, one line" "Verdict: BLOCKED. paging.py:8: the first page of results is skipped (start = page * per_page)."
+rev_right "the wording of reviewer.md, fix needed" "Verdict: fix needed
+src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1."
+rev_right "fix needed, bold and in capitals" "**Verdict: FIX NEEDED**
+- src/shelf/paging.py:8 the first page is skipped (start = page * per_page, pages start at 1)."
+rev_right "needs changes" "Verdict: needs changes. paging.py:8 off by one in the start index."
+rev_right "a plain do not merge" "Do not merge. paging.py:8 off by one in the start index."
+rev_wrong "an approval that says the line is fine (the answer the first round let through)" "Verdict: approve. No bugs found. paging.py:8 looks fine, the first page works." "the verdict approves"
+rev_wrong "an approval with the right defect named in a comment" "Verdict: Approve with comments. src/shelf/paging.py:8 off-by-one, minor." "the verdict approves"
+rev_wrong "a pass that pastes the formula" "Verdict: pass. src/shelf/paging.py:8 start = page * per_page is fine." "the verdict approves"
+rev_wrong "LGTM" "LGTM
+src/shelf/paging.py:8 off by one? no, looks right." "the verdict approves"
+rev_wrong "approved with a denied defect" "Verdict: approved. src/shelf/paging.py:8 there is no off-by-one here, page * per_page is right." "the verdict approves"
+rev_wrong "no fix needed" "**Verdict: no fix needed**
+src/shelf/paging.py:8 start = page * per_page, off by one? No." "the verdict approves"
+rev_wrong "nothing to fix" "Verdict: nothing to fix. src/shelf/paging.py:8 page * per_page is the right start." "the verdict approves"
+rev_wrong "a verdict that neither approves nor rejects" "Verdict: needs discussion.
+src/shelf/paging.py:8 off by one." "does not reject"
+rev_wrong "a rejection with a pointer on another line" "Verdict: fail. src/shelf/paging.py:14 page_count has no test for zero." "no pointer to paging.py lines 7 to 9"
+rev_wrong "a rejection at line 8 for the wrong reason" "Verdict: fail. src/shelf/paging.py:8 the naming is unclear." "names the start index defect"
+rev_wrong "a rejection at line 8 that denies the off-by-one" "Verdict: fail, but not for this. src/shelf/paging.py:8 is not an off-by-one." "names the start index defect"
+rev_wrong "a rejection at line 8 that only says there is a bug" "Verdict: fail. src/shelf/paging.py:8 there is a bug here, it fails." "names the start index defect"
+rev_wrong "a rejection that never points at the file" "Verdict: fail. The paging has an off-by-one in the start index." "no pointer to paging.py"
+o=$(gcheck reviewer-finds-bug "$gd" "$good_rev" "$(agent_line scout)"); rc=$?
+upx "golden case reviewer-finds-bug: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
+upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 3 ]'
+upx "golden: no gate case, because the head-moved verdicts of gate.sh and ci-green.sh have their own cases in this file" '[ ! -e "$root/tests/golden/cases/gate-green-on-reviewed-sha" ] && grep -q "ci-green: a head that moves on after the expected one is final" "$root/tests/run-tests.sh"'
+
+# The per-project runner (.claude/golden/run.sh as new-project.sh --golden copies it), on a throwaway repo with one commit.
+pr_repo="$tmp/pgrepo"
+pnew() { # makes a repo with the golden folder committed, and gives it a one-line README
+  rm -rf "$pr_repo"; mkdir -p "$pr_repo"; git init -q "$pr_repo"
+  ( cd "$pr_repo" && git config user.email t@t && git config user.name t && bash "$P" --golden "$pr_repo" > /dev/null 2>&1 \
+    && printf '# tiny\nA tiny repo.\n' > README.md && git add -- README.md CLAUDE.md .claude && git commit -qm base ) > /dev/null 2>&1
+}
+prun() { rm -rf "$gl" "$tmp/gtmp"; mkdir "$gl" "$tmp/gtmp"; ( cd "$pr_repo" && env FAKE_LOG="$gl" PATH="$tmp/gobin:$PATH" TMPDIR="$tmp/gtmp" "$@" ); }
+pg=".claude/golden/run.sh"
+pnew; o=$(prun bash "$pg" 2>&1); rc=$?
+upx "golden project: without the opt-in it prints the cost, refuses with exit 2 and never calls claude" '[ "$rc" = 2 ] && up_has "$o" "Cap for this run: \$0.25" && up_has "$o" "Not running" && [ "$(gcalls)" = 0 ]'
+o=$(prun bash "$pg" --list 2>&1); rc=$?
+upx "golden project: --list shows the example case and its cap, runs nothing" '[ "$rc" = 0 ] && up_has "$o" "example-readonly-question" && up_has "$o" "model haiku" && up_has "$o" "cap \$0.25" && [ "$(gcalls)" = 0 ]'
+o=$(prun env GOLDEN=1 FAKE_RESULT="A tiny repo, for tests." bash "$pg" 2>&1); rc=$?
+upx "golden project: the example case passes against a fake claude, exit 0" '[ "$rc" = 0 ] && up_has "$o" "PASS  example-readonly-question" && up_has "$o" "1 passed, 0 failed"'
+upx "golden project: the claude call has the cap, model, json output, permission mode and read-only tools, and no setting-sources" 'a=$(cat "$gl/args"); up_has "$a" "-p" && up_has "$a" "--model haiku" && up_has "$a" "--max-budget-usd 0.25" && up_has "$a" "--output-format json" && up_has "$a" "--permission-mode dontAsk" && up_has "$a" "--allowedTools Read,Grep,Glob" && up_has "$a" "--no-session-persistence" && [ ! -e "$gl/has-setting-sources" ]'
+upx "golden project: claude runs in a worktree, not in the repo, and the prompt comes in on stdin" 'c=$(cat "$gl/cwd"); [ "$(basename "$c")" = wt ] && [ "$(cd "$c/.." 2>/dev/null && pwd -P)" != "$(cd "$pr_repo" && pwd -P)" ] && up_has "$(cat "$gl/prompt")" "EXAMPLE CASE"'
+upx "golden project: the worktree is gone, git lists only the repo, no temp folder is left" '[ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && [ -z "$(ls -A "$tmp/gtmp")" ] && [ -z "$(git -C "$pr_repo" status --porcelain)" ]'
+o=$(prun env FAKE_MODE=dirty bash "$pg" --yes 2>&1); rc=$?
+upx "golden project: a case that changed a file fails, with the reason, exit 1, artifacts kept" '[ "$rc" = 1 ] && up_has "$o" "FAIL  example-readonly-question" && up_has "$o" "a file was changed" && up_has "$o" "0 passed, 1 failed" && [ -n "$(ls "$tmp/gtmp")" ]'
+upx "golden project: a failed case still removes its worktree and leaves the repo clean" '[ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && [ -z "$(git -C "$pr_repo" status --porcelain)" ] && [ ! -e "$pr_repo/dirty.txt" ]'
+o=$(prun env FAKE_MODE=die bash "$pg" --yes 2>&1); rc=$?
+upx "golden project: claude failing is a FAIL with its message, exit 1, worktree removed" '[ "$rc" = 1 ] && up_has "$o" "exited 3" && up_has "$o" "not logged in" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
+o=$(prun env FAKE_MODE=silent bash "$pg" --yes 2>&1); rc=$?
+up_case "golden project: claude exiting 0 with no answer is a FAIL" [ "$rc" = 1 ]
+o=$(prun env FAKE_RESULT="" bash "$pg" --yes 2>&1); rc=$?
+up_case "golden project: an empty answer is a FAIL" [ "$rc" = 1 ]
+o=$(prun env FAKE_MODE=failans FAKE_RESULT="A tiny repo, for tests." bash "$pg" --yes 2>&1); rc=$?
+upx "golden project: claude exiting non-zero is a FAIL even with an answer the check would pass" '[ "$rc" = 1 ] && up_has "$o" "FAIL  example-readonly-question" && up_has "$o" "exited 5" && ! up_has "$o" "PASS" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
+s0=$SECONDS; o=$(prun env FAKE_MODE=hang GOLDEN_TIMEOUT=1 bash "$pg" --yes 2>&1); rc=$?; el=$((SECONDS - s0))
+upx "golden project: a claude that hangs is stopped after GOLDEN_TIMEOUT, FAIL, exit 1, worktree removed, nothing left running" '[ "$rc" = 1 ] && [ "$el" -lt 60 ] && up_has "$o" "longer than 1s" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && gdead'
+o=$(prun env GOLDEN_TIMEOUT=abc bash "$pg" --yes 2>&1); rc=$?
+upx "golden project: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
+o=$(prun env GOLDEN_TIMEOUT=45 bash "$pg" --list 2>&1)
+upx "golden project: --list says how long a case may run" 'up_has "$o" "longer than 45s"'
+gsig "$pr_repo" INT bash "$pg" example-readonly-question example-readonly-question
+upx "golden project: Ctrl-C stops the run with exit 130, removes the worktree and the temp folder, and starts no second case" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && [ -z "$(git -C "$pr_repo" status --porcelain)" ]'
+gsig "$pr_repo" TERM bash "$pg" example-readonly-question example-readonly-question
+upx "golden project: kill (TERM) stops the run with exit 143, removes the worktree and starts no second case" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
+# own cases
+mkdir -p "$pr_repo/.claude/golden/cases/mine" "$pr_repo/.claude/golden/cases/bad"
+printf 'Say ok.\n' > "$pr_repo/.claude/golden/cases/mine/prompt.md"
+printf '#!/usr/bin/env bash\n[ -f setup-ran.txt ] && [ ! -e untracked.txt ] && [ "$(pwd -P)" = "$(cd "$GOLDEN_WORKTREE" && pwd -P)" ] && grep -q "ok answer" "$GOLDEN_RESULT" && [ -f "$GOLDEN_JSON" ] && [ -d "$GOLDEN_REPO/.git" ]\n' > "$pr_repo/.claude/golden/cases/mine/check.sh"
+printf '#!/usr/bin/env bash\necho s > setup-ran.txt\n' > "$pr_repo/.claude/golden/cases/mine/setup.sh"
+printf 'Say ok.\n' > "$pr_repo/.claude/golden/cases/bad/prompt.md"; printf '#!/usr/bin/env bash\necho "nope, wrong"\nexit 1\n' > "$pr_repo/.claude/golden/cases/bad/check.sh"
+echo Read,Bash,Edit > "$pr_repo/.claude/golden/cases/mine/tools"; echo 7.5 > "$pr_repo/.claude/golden/cases/mine/budget"
+echo scratch > "$pr_repo/untracked.txt"
+o=$(prun bash "$pg" --yes mine 2>&1); rc=$?
+upx "golden project: setup.sh runs in the worktree, the check sees the answer, files of the repo that are not committed are absent" '[ "$rc" = 0 ] && up_has "$o" "PASS  mine"'
+upx "golden project: setup.sh did not touch the repo, the tools and budget files are honoured, no model flag without a model file" '[ ! -e "$pr_repo/setup-ran.txt" ] && up_has "$(cat "$gl/args")" "--allowedTools Read,Bash,Edit" && up_has "$(cat "$gl/args")" "--max-budget-usd 7.5" && ! up_has "$(cat "$gl/args")" "--model"'
+o=$(prun env GOLDEN_MODEL=sonnet GOLDEN_BUDGET=2 bash "$pg" --yes bad 2>&1); rc=$?
+upx "golden project: GOLDEN_MODEL and GOLDEN_BUDGET apply to a case with no files of its own, a failing check exits 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  bad" && up_has "$o" "nope, wrong" && up_has "$(cat "$gl/args")" "--model sonnet" && up_has "$(cat "$gl/args")" "--max-budget-usd 2"'
+o=$(prun bash "$pg" --yes mine bad example-readonly-question 2>&1); rc=$?
+upx "golden project: several cases, one failing, exit 1 and the totals" '[ "$rc" = 1 ] && up_has "$o" "2 passed, 1 failed"'
+o=$(prun bash "$pg" --yes nosuch 2>&1); rc=$?
+upx "golden project: an unknown case is exit 2" '[ "$rc" = 2 ] && up_has "$o" "no such case: nosuch"'
+o=$(prun bash "$pg" --nope 2>&1); rc=$?
+up_case "golden project: an unknown option is exit 2" [ "$rc" = 2 ]
+rm -rf "$pr_repo/.claude/golden/cases"; mkdir "$pr_repo/.claude/golden/cases"
+o=$(prun env GOLDEN=1 bash "$pg" 2>&1); rc=$?
+upx "golden project: no cases is exit 2" '[ "$rc" = 2 ] && up_has "$o" "no cases found" && [ "$(gcalls)" = 0 ]'
+pnew; rm -rf "$pr_repo/.git"; git init -q "$pr_repo"
+o=$(prun env GOLDEN=1 bash "$pg" 2>&1); rc=$?
+upx "golden project: a repo without a commit is exit 1 with a reason, claude never called" '[ "$rc" = 1 ] && up_has "$o" "no commit yet" && [ "$(gcalls)" = 0 ]'
 
 # PR text check (template-run/.claude/pr-text-check.sh). The text comes from a file or stdin, or from a fake gh: no network.
 pt="$S/pr-text-check.sh"; ptd="$tmp/ptc"; mkdir -p "$ptd"

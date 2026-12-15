@@ -11,6 +11,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 - [The two skills](#the-two-skills)
 - [Tool limits](#tool-limits-and-why) and [your own MCP servers](#connect-your-own-mcp-servers)
 - [The two hooks](#the-two-hooks): [session-bloat-warn.sh](#session-bloat-warnsh) and [delegation-nudge.sh](#delegation-nudgesh)
+- [The output style](#the-output-style): `Direct`, installed and off until you switch it on
 - [The status line](#the-status-line): the fields and the switches
 - [Settings, line by line](#settings-line-by-line)
 - [CI_CHECK and CI_APPROVAL_LABEL](#ci_check-and-ci_approval_label), the settings of the gate. The rules of the two CI scripts are in [the run kit](run-kit.md#the-ci-scripts-rule-by-rule)
@@ -24,6 +25,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 | Six helper agents | `~/.claude/agents/` | [below](#the-six-agents) |
 | Two skills | `~/.claude/skills/<name>/SKILL.md` | [below](#the-two-skills) |
 | Two warning hooks | `~/.claude/hooks/` | [below](#the-two-hooks) |
+| One output style (off until you switch it on) | `~/.claude/output-styles/direct.md` | [below](#the-output-style) |
 | Status line | `~/.claude/statusline-command.sh` and `~/.claude/lib/statusline-cost.sh` | [below](#the-status-line) |
 | Settings | `~/.claude/settings.json` or `settings.scaffold.json` | [below](#settings-line-by-line) |
 
@@ -228,6 +230,35 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 
 A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in your temp folder. It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice. Code Mode is a Claude Code mode in which the main session calls its tools from scripts. The hook still sees each call there under its own name and counts it.
 
+## The output style
+
+An output style is a Markdown file that changes how Claude writes its answers for a whole session. [kit/output-styles/direct.md](../kit/output-styles/direct.md) is the kit's one style, named `Direct`. The format is described in the [Claude Code documentation](https://code.claude.com/docs/en/output-styles).
+
+**It is installed, not switched on.** `install.sh` puts the file in `~/.claude/output-styles/` through the same paths as the agents: never overwritten, listed by `--check`, backed up by `--update`, removed by `--uninstall` when unchanged. The kit's `settings.example.json` does not set `outputStyle`, so nothing changes until you choose it.
+
+| What `Direct` asks for | |
+|---|---|
+| Answer first | The first sentence is the answer, the result or the decision. No lead-in and no restating the question. |
+| No praise, no service phrases | No "Great question", "Happy to" or "Let me know if". |
+| No recap | Finished work is reported in a line or two. |
+| Say it plainly | When something is wrong, say so and show why: file and line, command output, a number. Say it as plainly when Claude was wrong. |
+| Numbers next to claims | "1.8 s at p95, up from 0.4 s", not "slow". |
+| One recommendation | No list of options unless you ask for one. |
+| Plain punctuation, no persona | No em or en dashes, no jokes, no swearing. |
+
+It keeps Claude Code's software engineering instructions (`keep-coding-instructions: true`), so it only changes the tone and the shape of the answers, not how Claude codes.
+
+**Switch it on.** Any one of these:
+
+- Run `/output-style direct`, or `/config` and pick **Output style**. Both save the choice to `.claude/settings.local.json` of the current project.
+- Set `"outputStyle": "Direct"` in `~/.claude/settings.json` for every project. The value is case sensitive. A project's own settings take precedence.
+
+The new style applies from your next message. A style file you add or edit is read when Claude Code starts, so restart it after `install.sh --update`.
+
+**Switch it off.** Run `/output-style default`, or remove the `outputStyle` line from the settings file that holds it.
+
+**What it does not do.** A style is an instruction, not a rule in code: Claude follows it, nothing enforces it. It applies to the main conversation (and to a fork), not to helper agents, which run their own prompt. So `scout` and the reviewers keep their own short-answer rules. The `keep-coding-instructions` field only has an effect on the full system prompt: if a custom style seems to drop the coding instructions, set `CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT` to `0`. The style's text is sent with every request, a few hundred tokens that the prompt cache covers after the first one. If you do not like the tone, edit your copy in `~/.claude/output-styles/`.
+
 ## The status line
 
 [kit/lib/statusline-command.sh](../kit/lib/statusline-command.sh) prints the [status line](glossary.md#status-line): two lines under the prompt, from the JSON that Claude Code passes it.
@@ -366,6 +397,7 @@ After `install.sh`, and after one `--update` that replaced a file:
 ~/.claude/agents/              six agents
 ~/.claude/skills/              handoff/SKILL.md, pickup/SKILL.md
 ~/.claude/hooks/               session-bloat-warn.sh, delegation-nudge.sh
+~/.claude/output-styles/       direct.md
 ~/.claude/lib/                 statusline-cost.sh
 ~/.claude/statusline-command.sh
 ~/.claude/settings.json        or settings.scaffold.json next to yours

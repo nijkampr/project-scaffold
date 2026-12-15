@@ -59,18 +59,20 @@ A renamed file counts under its old and its new path, so moving a file out of `k
 ```text
 install.sh             once per machine (--update, --check, --uninstall)
 new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs]
-                       [--personas] <repo>
+                       [--personas] [--golden] <repo>
 VERSION                the kit version, one line
-kit/                   agents, skills, hooks, lib (status line), settings.example.json:
+kit/                   agents, skills, hooks, output-styles, lib (status line), settings.example.json:
                        install.sh copies these to ~/.claude
                        personas/: new-project.sh --personas copies it into a repo
 template/              CLAUDE.md and .claude/PROGRESS.md, added by the default size,
                        --docs and --run
 template-docs/         docs/adr/, docs/brief-template.md and .claude/check-adrs.sh (--docs)
+template-golden/       .claude/golden/: README.md, run.sh and one example case (--golden)
 template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.sh,
                        gate.conf, pr-text-check.sh (--run)
 docs/                  the documentation pages, and docs/assets/ with the figures
                        and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
+tests/golden/          the kit's own golden cases: run-golden.sh, fixture/, cases/ (spends real tokens, never run in CI)
 .github/               the CI workflow and ci-logic.sh
 ```

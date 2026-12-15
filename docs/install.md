@@ -31,24 +31,25 @@ You can also download the ZIP and unpack it anywhere. The commands in these docs
 The figure shows where every file lands: once per machine from `install.sh`, and per repository from `new-project.sh`.
 
 <p align="center">
-  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, the status line and its cost script, settings.json and a scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version.">
+  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json and a scaffold-version note under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.">
 </p>
 
-It copies 13 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 13 does not include. `--uninstall` later reports 14 files removed.
+It copies 14 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 14 does not include. `--uninstall` later reports 15 files removed.
 
 | From the kit | To |
 |---|---|
 | `kit/agents/*.md` (six agents) | `~/.claude/agents/` |
 | `kit/skills/<name>/SKILL.md` (two skills, `handoff` and `pickup`) | `~/.claude/skills/<name>/SKILL.md` |
 | `kit/hooks/*.sh` (two hooks) | `~/.claude/hooks/` |
+| `kit/output-styles/direct.md` (one output style, installed but not switched on, see [reference](reference.md#the-output-style)) | `~/.claude/output-styles/` |
 | `kit/lib/statusline-command.sh` | `~/.claude/statusline-command.sh` |
 | `kit/lib/statusline-cost.sh` | `~/.claude/lib/statusline-cost.sh` |
 | `kit/settings.example.json` | `~/.claude/settings.json`, or `settings.scaffold.json` (see [the merge flow](#settings-the-merge-flow)) |
 
-In a fresh home folder it prints one `added:` line per file, then a summary and what to do next. This is the real output, with the middle `added:` lines left out. The summary line reads `What happened: 13 file(s) added, 0 skipped because they already exist (nothing was overwritten).`
+In a fresh home folder it prints one `added:` line per file, then a summary and what to do next. This is the real output, with the middle `added:` lines left out. The summary line reads `What happened: 14 file(s) added, 0 skipped because they already exist (nothing was overwritten).`
 
 <p align="center">
-  <img src="assets/install-output.svg" width="940" alt="The output of bash install.sh on a machine without a Claude settings file. One added line per file, 13 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: 13 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.">
+  <img src="assets/install-output.svg" width="940" alt="The output of bash install.sh on a machine without a Claude settings file. One added line per file, 14 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: 14 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.">
 </p>
 
 **Files you already have are skipped.** If you have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. The script prints `skip (exists): ...` for each. Compare with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md`. To get the kit version, see [updating](#updating).
@@ -91,6 +92,7 @@ The right half of [the figure above](#what-installsh-does) shows which flag brin
 | **Just build** | none | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **With reviewers** | `--personas` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
 | **With decisions** | `--docs` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
+| **Golden cases** | `--golden` | The default, plus `.claude/golden/`: a runner, a README and one example case. See [golden cases](golden.md). | Checking that Claude still does what the repo needs after you change `CLAUDE.md` or an agent. Spends real tokens, so it asks first. |
 | **Run kit** | `--run` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
 
 Every size also writes `.claude/scaffold-version`. So `--personas` alone writes the persona folder (14 files) and the version note.
@@ -100,6 +102,7 @@ Every size also writes `.claude/scaffold-version`. So `--personas` alone writes 
 **Options.**
 
 - `--dry-run` prints what would be added or skipped, writes nothing and exits 0. Use it first on a repo that already has files.
+- `--golden` adds `.claude/golden/` and combines with every other flag. `--run` does not imply it: golden cases spend real tokens, so they stay a choice of their own. `.claude/golden/run.sh` prints its cost cap and refuses to run without `GOLDEN=1`.
 - `--no-docs` leaves the ADR and brief files out of `--run`, which brings them otherwise. Without `--run` it changes nothing. `--docs` together with `--no-docs` is an error (exit 2, nothing written).
 
 **On a repo that already has files.** Nothing is overwritten. A skipped file says whether it is `same as the kit` or `differs from the kit`, and the closing text counts the ones that differ: those are worth a look.
@@ -184,7 +187,7 @@ The plain `install.sh` keeps skipping existing files. When some of them differ f
 bash ~/project-scaffold/install.sh --uninstall
 ```
 
-This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it, `settings.scaffold.json` and the version note. Files you edited stay and are listed under "Left in place". A `settings.json` of your own is not in that list: the script prints "yours, never touched" for it and leaves it alone. Empty `agents`, `skills`, `hooks` and `lib` folders are removed. A skill folder of your own in `~/.claude/skills/` is left alone.
+This removes only files that are still identical to the kit copy, including `settings.json` if you never changed it, `settings.scaffold.json` and the version note. Files you edited stay and are listed under "Left in place". A `settings.json` of your own is not in that list: the script prints "yours, never touched" for it and leaves it alone. Empty `agents`, `skills`, `hooks`, `lib` and `output-styles` folders are removed. A skill folder of your own in `~/.claude/skills/` is left alone.
 
 **What stays:** `~/.claude/backups/` (your old copies from `--update`), `~/.claude/.cache/` (the status line's cost cache) and the small counter files the hooks keep in your temp folder. If your `settings.json` still has the kit's hook and `statusLine` entries (a `settings.json` that you changed after the install stays, and so does one you merged the kit's settings into), remove those entries by hand: they run files that are now gone, so every tool call, prompt and status line refresh runs a command that fails with exit 127. The script lists each such entry by its path in the file and with its command, and says why, but it never edits your settings.
 

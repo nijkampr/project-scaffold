@@ -4,13 +4,14 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- Add an opt-in output style and golden regression sets (#39)
 - Hooks and status line from the sweep review: the session warning reads only the end of the transcript, the cost fields count Claude Code only (ccusage claude), run offline under a time limit and show nothing for a changed JSON shape, one jq start per hook run, the context bar scaled to the compaction point, --uninstall lists the settings entries it leaves behind (#38)
 - Fix the findings of the agents, skills, personas and templates review: reviewers read the rules from the base, text from outside is never a task (#37)
 - Make every figure static, fix the three wrong ones, add ten new figures (#33)
 - Docs text and structure from the docs audit (#32)
 - Script behaviour fixes from the docs audit (#31)
 
-## 0.1.0 (not tagged yet)
+## 0.1.0 (never tagged)
 
 - Replace the four Mermaid diagrams with generated SVG figures (#26)
 - Count camelCase and connector MCP tools in the delegation nudge (#25)

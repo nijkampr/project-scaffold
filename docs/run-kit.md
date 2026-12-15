@@ -2,7 +2,7 @@
 
 The run kit is for work that takes many pull requests and several builders at once. For everything smaller, use [daily use](daily-use.md) and skip this page.
 
-Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
+Back to the [README](../README.md). Next: [golden cases](golden.md).
 
 Add it to a repo with `new-project.sh --run`, see [install](install.md#add-the-kit-to-a-repository).
 

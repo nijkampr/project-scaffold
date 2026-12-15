@@ -76,6 +76,10 @@ The few lines between two `---` lines at the top of an agent or skill file: its 
 
 The check before the merge: `gate.sh` looks once and says whether CI is green on the head SHA the reviewer saw (every check, or only the one you name in `CI_CHECK`). It never merges. See [run kit](run-kit.md#the-ci-scripts).
 
+### Golden case
+
+A task with a known good outcome and a script that checks it, run through a real `claude -p`. See [golden cases](golden.md).
+
 ### Haiku
 
 The cheapest model size. `scout` runs on it, and the kit's settings use it for helper spawns that name no model.
@@ -107,6 +111,10 @@ A test of the tests: change the code on purpose (break a rule, flip a condition)
 ### Opus
 
 The strongest model size most accounts have, and the one the kit sets as your default. More capable and more expensive than Sonnet.
+
+### Output style
+
+A Markdown file in `~/.claude/output-styles/` that sets how Claude words its answers for a whole session. The kit ships `Direct`, switched off until you pick it. See [reference](reference.md#the-output-style).
 
 ### Persona
 
