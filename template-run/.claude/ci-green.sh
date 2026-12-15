@@ -22,7 +22,7 @@
 # gate.sh decides what green means; see CI_CHECK there. (No gh --watch: it can hang in non-interactive shells.)
 # It polls on purpose. gh event listen is a preview for enabled accounts on github.com, and an event only says that something
 # changed: the verdict still needs gate.sh to read the checks of the head.
-# Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh keeps failing)
+# Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh fails five times in a row, the first call included)
 # Exit codes: 0 green (also --help), 1 red, closed or head moved, 2 usage, tool or gh error or a check that does not exist, 3 still not finished after the limit.
 # CI_GREEN_INTERVAL (seconds), CI_GREEN_MAX_TRIES and CI_GREEN_GRACE (seconds) override the defaults. A value that is not a number
 # falls back to the default.
@@ -98,8 +98,8 @@ while [ "$tries" -lt "$maxtries" ]; do
          fi
        else nf_at=""; fi ;;
     *) fails=$((fails + 1))
-       # A wrong PR number or a missing login fails at once; a network hiccup later on gets five tries.
-       if [ -z "$out" ] || [ "$fails" -ge 5 ]; then echo "RESULT $pr GH_FAILED"; exit 2; fi ;;
+       # A call that fails, also the first one, gets five tries in a row: a network hiccup is not the end.
+       if [ "$fails" -ge 5 ]; then echo "RESULT $pr GH_FAILED"; exit 2; fi ;;
   esac
   sleep "$interval"
 done

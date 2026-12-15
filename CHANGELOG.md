@@ -4,7 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
-- Script sweep from the scripts review: gate.conf read from the real script folder, run id in the newest-run rule, safe copies and a manifest in install.sh, symlink and stray-file guards in new-project.sh, optional CI_APPROVAL_ACTORS, check events from GraphQL, leftover temp files swept (#40)
+- Script sweep from the scripts review: gate.conf read from the real script folder, one paged GraphQL question as the only source of the gate (host from the PR's url, same-thing rule for duplicates, a skipped run never hides a failure), safe copies and a manifest in install.sh, symlink and stray-file guards in new-project.sh, optional CI_APPROVAL_ACTORS, leftover temp files swept (#40)
 - Make every figure static, fix the three wrong ones, add ten new figures (#33)
 - Docs text and structure from the docs audit (#32)
 - Script behaviour fixes from the docs audit (#31)

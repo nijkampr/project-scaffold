@@ -397,10 +397,10 @@ def cap_hooks():
 
 
 FAKE_GH = """#!/usr/bin/env bash
-# A fake gh for gate.sh: answers from three files in $FAKE_GH_DIR.
+# A fake gh for gate.sh: the url of the PR, the one GraphQL answer, and the two feeds of the approval label, from files in $FAKE_GH_DIR.
 case "$1" in
-  pr) cat "$FAKE_GH_DIR/pr.json" ;;
-  api) case "$*" in *events*) cat "$FAKE_GH_DIR/events.json" ;; *activity*) cat "$FAKE_GH_DIR/activity.json" ;; esac ;;
+  pr) echo '{"url":"https://github.com/acme/app/pull/12"}' ;;
+  api) case "$*" in *graphql*) cat "$FAKE_GH_DIR/pr.json" ;; *events*) cat "$FAKE_GH_DIR/events.json" ;; *activity*) cat "$FAKE_GH_DIR/activity.json" ;; esac ;;
 esac
 """
 HEAD_A = "4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"
@@ -408,7 +408,9 @@ HEAD_B = "9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"
 
 
 def check(name, status="COMPLETED", conclusion="SUCCESS"):
-    return {"name": name, "status": status, "conclusion": conclusion, "workflowName": "ci", "startedAt": "2026-12-14T09:00:00Z"}
+    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion, "startedAt": "2026-12-14T09:00:00Z",
+            "completedAt": "2026-12-14T09:02:00Z", "checkSuite": {"app": {"slug": "github-actions"},
+            "workflowRun": {"databaseId": 1, "event": "pull_request", "workflow": {"databaseId": 7}}}}
 
 
 def cap_gate():
@@ -432,7 +434,12 @@ def cap_gate():
             pr = {"state": "OPEN", "headRefOid": HEAD_A, "headRefName": "feat/search", "isCrossRepository": False,
                   "labels": [], "mergeStateStatus": "CLEAN", "statusCheckRollup": green}
             pr.update(pr_over or {})
-            (d / "pr.json").write_text(json.dumps(pr))
+            # The gate asks GraphQL once: the PR fields, the labels and the checks of the head commit come in one answer.
+            rollup, labels = pr.pop("statusCheckRollup"), pr.pop("labels")
+            pr["labels"] = {"totalCount": len(labels), "nodes": labels}
+            pr["commits"] = {"nodes": [{"commit": {"oid": pr["headRefOid"], "statusCheckRollup": {"contexts": {
+                "pageInfo": {"hasNextPage": False, "endCursor": "c1"}, "nodes": rollup}}}}]}
+            (d / "pr.json").write_text(json.dumps({"data": {"repository": {"pullRequest": pr}}}))
             (d / "events.json").write_text(json.dumps(events or []))
             (d / "activity.json").write_text(json.dumps(activity or []))
             e = {"PATH": f"{d / 'bin'}:{sb.env['PATH']}", "FAKE_GH_DIR": str(d)}

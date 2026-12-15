@@ -11,11 +11,22 @@
 #   builder that disables the failing job, or deletes it from the workflow, gets GREEN. Set CI_CHECK for every run in
 #   which agents open the PRs, and review changes to the workflows.
 #
-# A check that ran more than once can show up more than once in the rollup. A failed job that was re-run is one run with a new
-# job: per name, workflow and run (the number in detailsUrl), only the entry with the newest startedAt counts. A workflow that runs
-# for two events (on: [push, pull_request]) is two runs on one head, they test different trees, and every one of them counts: the
-# rollup has no event field, the run number tells them apart. An entry without startedAt, or without a run number, is never
-# dropped, so when two entries cannot be told apart the worst state wins. One that has not started yet counts as the newest.
+# Where the facts come from: one paged GraphQL query on the PR (gh api graphql), nothing else. It gives the state, the head, the
+#   merge state, the labels and, per check, its type (check run or commit status), name, status, result, start and end time, the app,
+#   and the workflow run (id, event, workflow id). The host, owner and repo come from the PR's own url (gh pr view --json url), and
+#   every gh api call gets --hostname, so a login for another host never sees the question. Every page has to be for the same head.
+#   A failed call, an answer with errors or one that is not the answer to this question is exit 2, never GREEN. Nothing is read
+#   from the url of a check.
+#
+# A check that ran more than once shows up more than once. An older entry is dropped only when a newer one is the same thing and the
+#   older one was over before the newer one started. The same thing: the same type, name, app, workflow (its id, not its name) and
+#   event. A check run without a workflow run is the same thing only as another one without a workflow run from the same app, a
+#   commit status only as another status of that name. A workflow that runs for two events (on: [push, pull_request]) is two
+#   runs on one head, they test different trees, and both count. A newer entry that is SKIPPED replaces nothing: a label event can
+#   skip a workflow that failed before. An entry without usable times is never dropped, and when it is unclear whether two entries
+#   are the same thing, both stay and the worst result wins, so a failure stays visible. A re-run that has not started yet counts as
+#   the newest. Results: SUCCESS is green, SKIPPED and NEUTRAL are fine without CI_CHECK, everything else finished (also CANCELLED,
+#   TIMED_OUT and no result at all) is red. This is stricter than gh pr checks, which lets a cancelled check pass.
 #
 # CI_APPROVAL_LABEL: the name of a label that stands for an approval (the owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides), for example  export CI_APPROVAL_LABEL=approved
 #   Set it, and a PR whose CI is green still gets the verdict NOT_APPROVED (exit 1) unless the label is on the PR and was
@@ -151,66 +162,62 @@ if [ "$ci_only" = 1 ]; then skipped_label=${CI_APPROVAL_LABEL:-}; CI_APPROVAL_LA
 for t in gh jq; do command -v "$t" >/dev/null 2>&1 || { echo "error: $t is not installed (macOS: brew install $t, Debian/Ubuntu: apt-get install $t)" >&2; exit 2; }; done
 
 # gh can print hints on stderr, so stderr is dropped and the output is checked instead.
-# jq 1.6 exits 0 for empty input even with -e (1.7 exits 4), so the answer is also checked for being empty below.
-j=$(gh pr view "$pr" --json state,headRefOid,headRefName,isCrossRepository,labels,mergeStateStatus,statusCheckRollup 2>/dev/null) || j=""
-# The rollup has no event field, and a run of one workflow for another event (on: [push, pull_request]) is another run: gh pr checks
-# keeps the newest per check, workflow and event. The event comes from GraphQL (check suite, workflow run), by run id, with paging.
-# A run id with no event, or a query that fails, stops the gate with exit 2: it never counts as green.
-runids=$(jq -r '[.statusCheckRollup[]? | .detailsUrl? | strings | (try capture("/actions/runs/(?<id>[0-9]+)") catch empty) | .id] | unique | .[]' <<<"$j" 2>/dev/null) || runids=""
-events='{}'
-if [ -n "$runids" ]; then
-  after=""; pages=0; head_seen=""
-  while :; do
-    pages=$((pages + 1)); [ "$pages" -le 50 ] || { echo "error: PR $pr has more than 5000 checks, the gate does not read that many" >&2; exit 2; }
-    aargs=(); [ -z "$after" ] || aargs=(-f "after=$after")
-    page=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F number="$pr" ${aargs[@]+"${aargs[@]}"} -f query='
-      query($owner: String!, $repo: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor }
-          nodes { __typename ... on CheckRun { checkSuite { workflowRun { databaseId event } } } } } } } } } } } }' 2>/dev/null) || page=""
-    # One object per run: {"<run id>": "<event>"}. A page that is not the answer to this question is an error, not an empty answer.
-    part=$(jq -ce '.data.repository.pullRequest.commits.nodes[0].commit as $c | $c.statusCheckRollup.contexts as $x
-      | if ($c.oid | type) != "string" or ($x.nodes | type) != "array" or ($x.pageInfo.hasNextPage | type) != "boolean" then error("no contexts") else . end
-      | {oid: $c.oid, more: $x.pageInfo.hasNextPage, cursor: ($x.pageInfo.endCursor // ""),
-         events: ([$x.nodes[] | .checkSuite?.workflowRun? | objects | select((.databaseId | type) == "number" and (.event | type) == "string" and .event != "") | {key: (.databaseId | tostring), value: .event}] | from_entries)}' <<<"$page" 2>/dev/null) || part=""
-    [ -n "$part" ] || { echo "error: gh could not read the workflow runs of PR $pr (GraphQL), so the checks cannot be told apart by event. Check: gh auth status" >&2; exit 2; }
-    events=$(jq -ce --argjson p "$part" '. + $p.events' <<<"$events") || { echo "error: could not read the workflow runs of PR $pr" >&2; exit 2; }
-    [ -z "$head_seen" ] || [ "$head_seen" = "$(jq -r .oid <<<"$part")" ] || { echo "error: the head of PR $pr moved while the workflow runs were read, run the gate again" >&2; exit 2; }
-    head_seen=$(jq -r .oid <<<"$part")
-    [ "$(jq -r .more <<<"$part")" = true ] || break
-    after=$(jq -r .cursor <<<"$part"); [ -n "$after" ] || { echo "error: GraphQL promised more checks for PR $pr but gave no cursor" >&2; exit 2; }
-  done
-  # The head GraphQL read has to be the head the rollup came from.
-  [ "$head_seen" = "$(jq -r .headRefOid <<<"$j")" ] || { echo "error: GraphQL read another head of PR $pr than gh pr view did, run the gate again" >&2; exit 2; }
-  missing=$(jq -r --argjson e "$events" '[.statusCheckRollup[]? | .detailsUrl? | strings | (try capture("/actions/runs/(?<id>[0-9]+)") catch empty) | .id | select($e[.] == null)] | unique | join(" ")' <<<"$j" 2>/dev/null) || missing="?"
-  [ -z "$missing" ] || { echo "error: no workflow event for run $missing of PR $pr, so its checks cannot be compared. Run the gate again; if it stays, the run is gone or GraphQL did not list it." >&2; exit 2; }
-fi
-out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$conf_read" --arg rlabel "${CI_APPROVAL_LABEL:-}" --argjson events "$events" '
-  # A check run has status and conclusion, an old style commit status has only state.
+# jq 1.6 exits 0 for empty input even with -e (1.7 exits 4), so the answers are also checked for being empty below.
+td=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX" 2>/dev/null) || { echo "error: could not make a temporary folder" >&2; exit 2; }
+trap 'rm -rf "$td"' EXIT
+# The PR's own url says which host, owner and repo it lives on: the answers below come from there, not from a login or a remote.
+u=$(gh pr view "$pr" --json url 2>/dev/null) || u=""
+url=$(jq -r '.url | strings' <<<"$u" 2>/dev/null) || url=""
+re='^https://([A-Za-z0-9.:-]+)/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)$'
+{ [[ "$url" =~ $re ]] && [ "${BASH_REMATCH[4]}" = "$pr" ]; } || { echo "error: gh did not give the url of PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
+host=${BASH_REMATCH[1]}; owner=${BASH_REMATCH[2]}; repo=${BASH_REMATCH[3]}
+query='query($owner: String!, $repo: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+  state headRefOid headRefName isCrossRepository mergeStateStatus labels(first: 100) { totalCount nodes { name } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { __typename
+    ... on CheckRun { name status conclusion startedAt completedAt checkSuite { app { slug } workflowRun { databaseId event workflow { databaseId } } } }
+    ... on StatusContext { context state createdAt } } } } } } } } } }'
+# One page per call: the PR fields again, the commit, and the checks. A page that is not the answer to this question is an error, not an empty answer.
+# A commit without a rollup has no checks yet: that is an empty list, not an error.
+pagejq='if .errors != null then error("errors") else . end
+  | .data.repository.pullRequest as $p | $p.commits.nodes[0].commit as $c | $c.statusCheckRollup.contexts as $x
+  | if ($p.headRefOid | type) != "string" or ($p.state | type) != "string" or ($c.oid | type) != "string" then error("not a PR")
+    elif $c.statusCheckRollup != null and (($x.nodes | type) != "array" or ($x.pageInfo.hasNextPage | type) != "boolean") then error("no contexts") else . end
+  | {pr: ($p | del(.commits)), oid: $c.oid, more: ($x.pageInfo.hasNextPage // false), cursor: ($x.pageInfo.endCursor // ""), nodes: ($x.nodes // [])}'
+after=""; pages=0
+while :; do
+  pages=$((pages + 1)); [ "$pages" -le 50 ] || { echo "error: PR $pr has more than 5000 checks, the gate does not read that many" >&2; exit 2; }
+  aargs=(); [ -z "$after" ] || aargs=(-f "after=$after")
+  { gh api graphql --hostname "$host" -f owner="$owner" -f repo="$repo" -F number="$pr" ${aargs[@]+"${aargs[@]}"} -f query="$query" >"$td/raw" 2>/dev/null \
+      && jq -ce "$pagejq" "$td/raw" >"$td/page.$pages" 2>/dev/null && [ -s "$td/page.$pages" ]; } \
+    || { echo "error: gh could not read the checks of PR $pr (GraphQL on $host). Check: gh auth status" >&2; exit 2; }
+  [ "$(jq -r .more "$td/page.$pages")" = true ] || break
+  after=$(jq -r .cursor "$td/page.$pages"); [ -n "$after" ] || { echo "error: GraphQL promised more checks for PR $pr but gave no cursor" >&2; exit 2; }
+done
+# Every page has to be for the head the PR shows now; the PR fields of the first page are the ones used.
+jq -cs 'if (map(.pr.headRefOid) | unique | length) != 1 or any(.[]; .oid != .pr.headRefOid) then error("head moved") else . end
+  | .[0].pr + {entries: [.[].nodes[]]}' "$td"/page.* >"$td/pr" 2>/dev/null && [ -s "$td/pr" ] || { echo "error: the head of PR $pr moved while its checks were read, run the gate again" >&2; exit 2; }
+out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$conf_read" --arg rlabel "${CI_APPROVAL_LABEL:-}" '
+  # A check run has status and conclusion, a commit status has only state.
   def result:
-    if has("state") and (has("status") | not)
-    then (.state // "" | if . == "" then "UNKNOWN" elif . == "EXPECTED" then "PENDING" else . end)
-    elif .status != "COMPLETED" then "PENDING"
-    else (.conclusion // "" | if . == "" then "UNKNOWN" else . end) end;
+    if .__typename == "CheckRun" then (if .status != "COMPLETED" then "PENDING" else (.conclusion // "" | if . == "" then "UNKNOWN" else . end) end)
+    elif .__typename == "StatusContext" then (.state // "" | if . == "" then "UNKNOWN" elif . == "EXPECTED" then "PENDING" else . end)
+    else "UNKNOWN" end;
   def fine: . == "SUCCESS" or ($check == "" and (. == "SKIPPED" or . == "NEUTRAL"));
-  # Newest entry per name, workflow and event. Entries without a start time are kept as they are.
-  def sortkey:
-    if (.startedAt | type) != "string" then null
-    elif (.startedAt | startswith("0001")) or (has("status") and .status != "COMPLETED") then "9999"
-    else .startedAt end;
-  def gname: .name // .context // "?";
-  # The run id sits in detailsUrl, the event comes from GraphQL (see above). A check without a workflow run (an app, a commit status) has no event.
-  def runid: (.detailsUrl | if type == "string" then ((try capture("/actions/runs/(?<id>[0-9]+)") catch null) // {id: null}).id else null end);
-  def ev: runid as $r | if $r == null then "" else ($events[$r] // "") end;
-  def gkey: [gname, (.workflowName // ""), ev];
-  # When the entry started for real; a queued run (year 0001) has not started, so it counts as later than everything.
-  def startkey: if (.startedAt | type) == "string" and (.startedAt | startswith("0001") | not) then .startedAt else "9999" end;
-  # A newer entry replaces an older one only when the older one was over before the newer one started. Two jobs of one run that carry the same
-  # name run side by side: both count, so a failure of one is not hidden by the other. A commit status has no run time, the newer one wins.
-  def over_before($f): if has("status") then (.status == "COMPLETED" and (.completedAt | type) == "string" and (.completedAt | startswith("0001") | not) and .completedAt <= ($f | startkey)) else true end;
+  def gname: (.name // .context) | if type == "string" then . else "?" end;
+  # A time counts only in the form GitHub gives it, and not the year 0001 it gives to what never started.
+  def ts: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") and (startswith("0001") | not) then . else null end;
+  # The same thing: type, name, app, workflow id and event. Without a workflow run the last two are null.
+  def key: [.__typename, gname, (.checkSuite.app.slug? // null), (.checkSuite.workflowRun.workflow.databaseId? // null), (.checkSuite.workflowRun.event? // null)];
+  def began: if .__typename == "StatusContext" then (.createdAt | ts)
+             else (.startedAt | ts) // (if .status != "COMPLETED" then "9999" else null end) end;
+  def ended: if .__typename == "StatusContext" then (.createdAt | ts)
+             elif .status == "COMPLETED" then (.completedAt | ts) else null end;
   if (.headRefOid | type) != "string" or (.state | type) != "string" then error("not a PR") else . end
-  | (.statusCheckRollup // []) as $raw
-  | [$raw[] | . as $e | select(sortkey == null or ([$raw[] | . as $f | select(($f | gkey) == ($e | gkey) and ($f | sortkey) != null and ($f | sortkey) > ($e | sortkey) and ($e | over_before($f)))] | length) == 0)] as $kept
-  | [$kept[] | {name: gname, state: result}] as $all
+  | [.entries | to_entries[] | .key as $i | .value | {i: $i, name: gname, state: result, key: key, b: began, e: ended}] as $raw
+  # An entry goes only when a newer entry of the same thing, not SKIPPED, started after it was over.
+  | ([$raw | group_by(.key)[] | . as $g | $g[] | . as $x
+     | select(([$g[] | select(.state != "SKIPPED" and .b != null and $x.b != null and $x.e != null and $x.b < .b and $x.e < .b)] | length) == 0)
+     ] | sort_by(.i) | map({name, state})) as $all
   | [$all[] | select($check == "" or .name == $check)] as $deciding
   | (if .state != "OPEN" then .state
      elif (.headRefOid | ascii_downcase | startswith($expect | ascii_downcase) | not) then "HEAD_MOVED"
@@ -224,22 +231,23 @@ out=$(jq -ce --arg check "${CI_CHECK:-}" --arg expect "$expect" --arg conf "$con
      gate_conf: (if $conf == "" then null else $conf end),
      ci_check: (if $check == "" then null else $check end), ci_approval_label: (if $rlabel == "" then null else $rlabel end)}
     + (if $verdict == "CHECK_NOT_FOUND" then {checks_found: ([$all[].name] | unique)} else {} end)
-' <<<"$j" 2>/dev/null) && [ -n "$out" ] || { echo "error: gh could not read PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
+' "$td/pr" 2>/dev/null) && [ -n "$out" ] || { echo "error: gh could not read PR $pr. Run this from the repo and check: gh auth status" >&2; exit 2; }
 
 # The approval label, for a green PR only. Prints one JSON object: label, state, labeled_at, pushed_at.
 approval() {
   local label=$1 ev="" ac="" evs="" br
-  if ! jq -e --arg l "$label" '[.labels[]?.name] | index($l) != null' <<<"$j" >/dev/null 2>&1; then
-    jq -nc --arg l "$label" '{label: $l, state: "missing"}'; return 0
-  fi
-  br=$(jq -r '.headRefName // empty' <<<"$j")
-  ev=$(gh api -X GET "repos/{owner}/{repo}/issues/$pr/events" -F per_page=100 --paginate 2>/dev/null) || ev=""
-  ac=$(gh api -X GET "repos/{owner}/{repo}/activity" -f ref="refs/heads/$br" -F per_page=100 2>/dev/null) || ac=""
+  # The label is looked for in the first 100 labels of the PR. Not there and more than 100 on it: it cannot be told.
+  case "$(jq -r --arg l "$label" 'if ([.labels.nodes[]?.name] | index($l)) != null then "yes" elif (.labels.totalCount // 0) > (.labels.nodes | length) then "unknown" else "no" end' "$td/pr" 2>/dev/null)" in
+    yes) ;;
+    no) jq -nc --arg l "$label" '{label: $l, state: "missing"}'; return 0 ;;
+    *) jq -nc --arg l "$label" '{label: $l, state: "unknown"}'; return 0 ;;
+  esac
+  br=$(jq -r '.headRefName // empty' "$td/pr")
+  ev=$(gh api --hostname "$host" -X GET "repos/$owner/$repo/issues/$pr/events" -F per_page=100 --paginate 2>/dev/null) || ev=""
+  ac=$(gh api --hostname "$host" -X GET "repos/$owner/$repo/activity" -f ref="refs/heads/$br" -F per_page=100 2>/dev/null) || ac=""
   evs=$(jq -sc 'add' <<<"$ev" 2>/dev/null) || evs=""
   # The feeds go to jq through files: one command line argument is capped at 128 KB on Linux, and a busy PR is bigger.
-  td=$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX" 2>/dev/null) || { jq -nc --arg l "$label" '{label: $l, state: "unknown"}'; return 0; }
-  trap 'rm -rf "$td"' EXIT
-  printf '%s' "$j" > "$td/pr"; printf '%s' "${evs:-null}" > "$td/ev"; printf '%s' "${ac:-null}" > "$td/ac"
+  printf '%s' "${evs:-null}" > "$td/ev"; printf '%s' "${ac:-null}" > "$td/ac"
   # A time is only believed when it parses. Anything unclear ends in "unknown".
   jq -nc --arg l "$label" --arg actors "${CI_APPROVAL_ACTORS:-}" --slurpfile prf "$td/pr" --slurpfile evf "$td/ev" --slurpfile acf "$td/ac" '
     $prf[0] as $pr | $evf[0] as $ev | $acf[0] as $ac

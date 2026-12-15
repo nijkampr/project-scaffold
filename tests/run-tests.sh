@@ -70,23 +70,48 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-test.XXXXXX")"; mkdir "$tmp/bin"
 # read it for shell errors, so the suite does not have to run twice. Cases that capture stderr themselves (2>&1 in $( )) are not in it.
 exec 3>&2 2>"$tmp/suite.err"
 trap 'cat "$tmp/suite.err" >&3 2>/dev/null; rm -rf "$tmp"' EXIT
-# Each call prints the next file in $FAKE (1, 2, ...), and the last one from then on. A file with "fail" makes gh fail.
+# Each call that is not "pr view" prints the next file in $FAKE (1, 2, ...), and the last one from then on. A file with "fail" makes gh fail.
+# The gate makes one GraphQL call per page, and for the approval label two REST calls after that: they take files 1, 2, 3 in that order.
+# The fake checks the question: the host (--hostname) and the owner, repo and number all come from the PR's url, the query has to name every
+# field the gate reads, and a page after the first has to ask with the cursor of the page before. A wrong question fails the call.
+# "pr view <n> --json url" answers with the url of PR n on the host in $FAKE/host (github.com), or with the text in $FAKE/url.
 cat > "$tmp/bin/gh" <<'G'
 #!/usr/bin/env bash
 echo "hint: noise on stderr" >&2
-printf '%s\n' "$*" >> "$FAKE/args"
-# GraphQL answers (the workflow event of each run) have their own list: gql1, gql2, ... and the last one from then on.
-if [ "${1:-}" = api ] && [ "${2:-}" = graphql ]; then
-  g=$(( $(cat "$FAKE/gn" 2>/dev/null || echo 0) + 1 )); echo "$g" > "$FAKE/gn"
-  while [ ! -f "$FAKE/gql$g" ]; do g=$((g - 1)); [ "$g" -ge 1 ] || exit 1; done
-  [ "$(cat "$FAKE/gql$g")" = fail ] && exit 1
-  cat "$FAKE/gql$g"; exit 0
+a="$*"; a=${a//$'\n'/ }
+bad() { echo "fake gh: $1: $a" >&2; exit 1; }
+if [ "${1:-}" = pr ] && [ "${2:-}" = view ] && [ "${4:-}" = --json ] && [ "${5:-}" = url ]; then
+  printf '%s\n' "$a" >> "$FAKE/urlargs"
+  [ "$a" = "pr view $3 --json url" ] || bad "unexpected pr view"
+  echo "$3" > "$FAKE/prnum"
+  if [ -f "$FAKE/url" ]; then u=$(cat "$FAKE/url"); else u=$(printf '{"url":"https://%s/o/r/pull/%s"}' "$(cat "$FAKE/host" 2>/dev/null || echo github.com)" "$3"); fi
+  [ "$u" = fail ] && exit 1
+  sed -n 's#.*https://\([^/"]*\)/\([^/"]*\)/\([^/"]*\)/pull/.*#\1 \2 \3#p' <<<"$u" > "$FAKE/exp"
+  echo "$u"; exit 0
+fi
+printf '%s\n' "$a" >> "$FAKE/args"
+# Any other call is answered from the numbered files; only api calls are checked (pr-text-check.sh asks for the title and body of a PR).
+if [ "${1:-}" != api ]; then n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"; while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); [ "$n" -ge 1 ] || exit 1; done; [ "$(cat "$FAKE/$n")" = fail ] && exit 1; case "$(cat "$FAKE/$n")" in FAILWITH:*) cut -c10- "$FAKE/$n"; exit 1 ;; esac; cat "$FAKE/$n"; exit 0; fi
+read -r h o r < "$FAKE/exp" 2>/dev/null || bad "api before pr view"
+case " $a " in *" --hostname $h "*) ;; *) bad "no --hostname $h" ;; esac
+if [ "${2:-}" = graphql ]; then
+  p=$(cat "$FAKE/prnum"); after=""
+  for w in "$@"; do case "$w" in after=*) after=${w#after=} ;; esac; done
+  for w in "owner=$o" "repo=$r" "number=$p"; do case " $a " in *" $w "*) ;; *) bad "missing $w" ;; esac; done
+  for w in 'query($owner: String!, $repo: String!, $number: Int!, $after: String)' pullRequest 'state headRefOid headRefName isCrossRepository mergeStateStatus' 'labels(first: 100) { totalCount nodes { name } }' \
+           'commits(last: 1)' 'commit { oid statusCheckRollup' 'contexts(first: 100, after: $after)' 'pageInfo { hasNextPage endCursor }' __typename \
+           '... on CheckRun { name status conclusion startedAt completedAt' 'checkSuite { app { slug } workflowRun { databaseId event workflow { databaseId } } }' '... on StatusContext { context state createdAt }'; do
+    case "$a" in *"$w"*) ;; *) bad "the query lacks: $w" ;; esac
+  done
+  [ "$after" = "$(cat "$FAKE/want_after" 2>/dev/null)" ] || bad "wrong cursor, wanted '$(cat "$FAKE/want_after" 2>/dev/null)'"
 fi
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"
 while [ ! -f "$FAKE/$n" ]; do n=$((n - 1)); [ "$n" -ge 1 ] || exit 1; done
 [ "$(cat "$FAKE/$n")" = fail ] && exit 1
 # A file that starts with FAILWITH: prints the rest and still exits 1.
 case "$(cat "$FAKE/$n")" in FAILWITH:*) cut -c10- "$FAKE/$n"; exit 1 ;; esac
+# The cursor the next page has to ask with: the end cursor of this page when it says there is more.
+[ "${2:-}" != graphql ] || jq -r '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo | select(.hasNextPage == true) | .endCursor // empty' "$FAKE/$n" > "$FAKE/want_after" 2>/dev/null || : > "$FAKE/want_after"
 cat "$FAKE/$n"
 G
 chmod +x "$tmp/bin/gh"
@@ -107,22 +132,24 @@ lim() {
   return $rc
 }
 
-pr() { printf '{"state":"%s","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":%s}' "${2:-OPEN}" "${3:-aaaaaaaaaaaa}" "$1"; }
-run() { printf '{"name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
-# gqlset: the GraphQL pages for the case, one per line of $GQL (set before the call, see gqlp), written as gql1, gql2, ...
-gqlset() { local p k=0; [ -n "${GQL:-}" ] || return 0; while IFS= read -r p; do k=$((k + 1)); printf '%s' "$p" > "$FAKE/gql$k"; done <<<"$GQL"; }
-# gqlp <head> <more: true|false> <cursor> <run:event>...: one page of the answer GitHub gives for the checks of a commit. The first nodes are
-# check runs of workflow runs (run id and event), then a check run of an app without a workflow run, then a commit status.
-gqlp() { local oid=$1 more=$2 cur=$3 s="" r; shift 3
-  for r in "$@"; do s="$s{\"__typename\":\"CheckRun\",\"checkSuite\":{\"workflowRun\":{\"databaseId\":${r%%:*},\"event\":\"${r#*:}\"}}},"; done
-  printf '{"data":{"repository":{"pullRequest":{"commits":{"nodes":[{"commit":{"oid":"%s","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":%s,"endCursor":"%s"},"nodes":[%s{"__typename":"CheckRun","checkSuite":{"workflowRun":null}},{"__typename":"StatusContext"}]}}}}]}}}}}' "$oid" "$more" "$cur" "$s"
-}
+# prfull <state> <head> <branch> <cross> <label nodes> <label count> <rollup>: the answer of the GraphQL query for one page.
+prfull() { printf '{"data":{"repository":{"pullRequest":{"state":"%s","headRefOid":"%s","headRefName":"%s","isCrossRepository":%s,"mergeStateStatus":"CLEAN","labels":{"totalCount":%s,"nodes":[%s]},"commits":{"nodes":[{"commit":{"oid":"%s","statusCheckRollup":%s}}]}}}}}' "$1" "$2" "$3" "$4" "$6" "$5" "$2" "$7"; }
+# pr <entries> [state [head [more [cursor]]]]: one page. The entries are a JSON array (or null: a commit with no rollup yet).
+pr() { local r=null; [ "$1" = null ] || r=$(printf '{"contexts":{"pageInfo":{"hasNextPage":%s,"endCursor":"%s"},"nodes":%s}}' "${4:-false}" "${5-END}" "$1"); prfull "${2:-OPEN}" "${3:-aaaaaaaaaaaa}" feat/x false "" 0 "$r"; }
+q() { if [ "$1" = - ]; then printf null; else printf '"%s"' "$1"; fi; }
+run() { printf '{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
+# stat <context> <state> [<createdAt>]: a commit status.
+stat() { printf '{"__typename":"StatusContext","context":"%s","state":"%s","createdAt":%s}' "$1" "$2" "$(q "${3:--}")"; }
+# ent <name> <status> <conclusion> <startedAt> <completedAt> <app> <workflow id> <event> [<run id>]: a check run with every field ("-" is null; event "-" is no workflow run).
+ent() { local w=null; [ "$8" != - ] && w=$(printf '{"databaseId":%s,"event":"%s","workflow":{"databaseId":%s}}' "${9:-500}" "$8" "$7")
+  printf '{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s,"startedAt":%s,"completedAt":%s,"checkSuite":{"app":%s,"workflowRun":%s}}' "$1" "$2" "$(q "$3")" "$(q "$4")" "$(q "$5")" "$(if [ "$6" = - ]; then printf null; else printf '{"slug":"%s"}' "$6"; fi)" "$w"; }
 check() { # <description> <gate exit> <ci-green exit> <ci-green verdict> <gh answer>...
   local what=$1 wg=$2 wc=$3 wv=$4 i=0 g c out; shift 4
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
-  for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done; gqlset
+  for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  [ -z "${GH_URL:-}" ] || printf '%s' "$GH_URL" > "$FAKE/url"; [ -z "${GH_HOST:-}" ] || printf '%s' "$GH_HOST" > "$FAKE/host"
   lim 20 bash "$S/gate.sh" 1 ${SHA+"$SHA"} >/dev/null 2>&1; g=$?
-  rm -f "$FAKE/n" "$FAKE/gn"
+  rm -f "$FAKE/n" "$FAKE/want_after"
   out=$(lim 20 bash "$S/ci-green.sh" 1 2>/dev/null); c=$?
   count=$((count + 1))
   if [ "$g" = "$wg" ] && [ "$c" = "$wc" ] && [ "$(echo "$out" | cut -d' ' -f3)" = "$wv" ]; then echo "ok    $what"
@@ -142,9 +169,9 @@ check "still running"                    3 3 TIMEOUT "$(pr "[$good,$busy]")"
 check "only skipped"                     3 3 TIMEOUT "$(pr "[$skip]")"
 check "no checks yet"                    3 3 TIMEOUT "$(pr "[]")"
 check "null rollup"                      3 3 TIMEOUT "$(pr null)"
-check "commit status success"            0 0 GREEN "$(pr '[{"context":"x","state":"SUCCESS"}]')"
-check "commit status failure"            1 1 RED "$(pr '[{"context":"x","state":"FAILURE"}]')"
-check "commit status expected"           3 3 TIMEOUT "$(pr '[{"context":"x","state":"EXPECTED"}]')"
+check "commit status success"            0 0 GREEN "$(pr '[{"__typename":"StatusContext","context":"x","state":"SUCCESS"}]')"
+check "commit status failure"            1 1 RED "$(pr '[{"__typename":"StatusContext","context":"x","state":"FAILURE"}]')"
+check "commit status expected"           3 3 TIMEOUT "$(pr '[{"__typename":"StatusContext","context":"x","state":"EXPECTED"}]')"
 check "merged PR"                        1 1 MERGED "$(pr "[$good]" MERGED)"
 check "closed PR"                        1 1 CLOSED "$(pr "[$good]" CLOSED)"
 check "success and neutral"              0 0 GREEN "$(pr "[$good,$(run g COMPLETED '"NEUTRAL"')]")"
@@ -173,44 +200,43 @@ check "deciding check running, then a new push" 3 1 HEAD_MOVED "$(pr "[$(run a I
 SHA=bbbbbbb check "deciding check green, expected head differs" 1 0 GREEN "$(pr "[$good]")"
 
 # A PR answer without a text state or head is no PR answer, whatever else it holds.
-check "state missing"                    2 2 GH_FAILED '{"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
-check "state is null"                    2 2 GH_FAILED '{"state":null,"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
-check "state is a number"                2 2 GH_FAILED '{"state":1,"headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[]}'
-check "head is null on a merged PR"      2 2 GH_FAILED '{"state":"MERGED","headRefOid":null,"statusCheckRollup":[]}'
-check "head is a number on a merged PR"  2 2 GH_FAILED '{"state":"MERGED","headRefOid":5,"statusCheckRollup":[]}'
+check "state missing"                    2 2 GH_FAILED "$(pr "[]" | jq -c 'del(.data.repository.pullRequest.state)')"
+check "state is null"                    2 2 GH_FAILED "$(pr "[]" | jq -c '.data.repository.pullRequest.state = null')"
+check "state is a number"                2 2 GH_FAILED "$(pr "[]" | jq -c '.data.repository.pullRequest.state = 1')"
+check "head is null on a merged PR"      2 2 GH_FAILED "$(pr "[]" MERGED | jq -c '.data.repository.pullRequest.headRefOid = null')"
+check "head is a number on a merged PR"  2 2 GH_FAILED "$(pr "[]" MERGED | jq -c '.data.repository.pullRequest.headRefOid = 5')"
 
 unset CI_CHECK
 # What gate.sh prints: the head, the merge state, and the checks that are not green (skipped and neutral are fine).
-gateout() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$1" > "$FAKE/1"; gqlset; bash "$S/gate.sh" 1 2>/dev/null; }
+gateout() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$1" > "$FAKE/1"; bash "$S/gate.sh" 1 2>/dev/null; }
 sconf="$(cd "$S" && pwd -P)/gate.conf"
 o=$(gateout "$(pr "[$good,$skip,$(run g COMPLETED '"NEUTRAL"'),$bad,$busy]")"); count=$((count + 1))
 if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
-o=$(gateout '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"},{"context":"old","state":""}]}'); count=$((count + 1))
+o=$(gateout "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"StatusContext","context":"old","state":""}]' | jq -c 'del(.data.repository.pullRequest.mergeStateStatus)')"); count=$((count + 1))
 if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
 # The fake gh writes a hint on stderr: the gate must print only its verdict, on stdout, and nothing else.
 FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
 o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); count=$((count + 1))
 if [ -z "$o" ]; then echo "ok    gate: nothing on stderr when gh prints a hint"; else failed=$((failed + 1)); echo "FAIL  gate: stderr was: $o"; fi
-check "a check without name or context counts" 0 0 GREEN "$(pr '[{"status":"COMPLETED","conclusion":"SUCCESS"}]')"
-CI_CHECK="?" check "a check without name or context is called ?" 0 0 GREEN "$(pr '[{"status":"COMPLETED","conclusion":"SUCCESS"}]')"
-check "a check run that also has a state is read as a check run" 0 0 GREEN "$(pr '[{"name":"x","status":"COMPLETED","conclusion":"SUCCESS","state":"FAILURE"}]')"
+check "a check without name or context counts" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}]')"
+CI_CHECK="?" check "a check without name or context is called ?" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}]')"
+check "a check run that also has a state is read as a check run" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","name":"x","status":"COMPLETED","conclusion":"SUCCESS","state":"FAILURE"}]')"
 o=$(gateout "$(pr "[$none]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: no conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: no conclusion: $o"; fi
 o=$(gateout "$(pr "[$(run c COMPLETED '""')]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: an empty conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: empty conclusion: $o"; fi
 check "completed check with an empty conclusion" 1 1 RED "$(pr "[$(run h COMPLETED '""')]")"
-# A job that was re-run can be listed twice (same run, a new job): the newest entry per name, workflow and event counts, but only when the
-# older one was over before the newer one started. The rollup has no event field: the event comes from GraphQL, by the run id in detailsUrl.
-# A job that ran for two events (on: [push, pull_request]) is two runs of two events: both count. The same event twice (close and reopen,
-# a label event, a re-run) is one: the newest counts. Two jobs of one run with the same name that overlap in time both count.
-runat() { # <name> <workflow> <status> <conclusion> <startedAt> [<run id> [<job id> [<completedAt>]]]
-  local u="" c=""; if [ -n "${6:-}" ]; then u=$(printf ',"detailsUrl":"https://github.com/o/r/actions/runs/%s/job/%s"' "$6" "${7:-1}"); fi
-  if [ "$3" = COMPLETED ]; then c=$(printf ',"completedAt":"%s"' "${8:-$5}"); fi
-  printf '{"name":"%s","workflowName":"%s","status":"%s","conclusion":"%s","startedAt":"%s"%s%s}' "$1" "$2" "$3" "$4" "$5" "$c" "$u"
+# A job that was re-run is listed twice (same run, a new job): the newest entry of the same thing counts, but only when the older one was over
+# before the newer one started. The same thing is the same type, name, app, workflow id and event, all read from the GraphQL answer. A job that
+# ran for two events (on: [push, pull_request]) is two runs of two events: both count. The same event twice (close and reopen, a label event,
+# a re-run) is one: the newest counts. Two jobs of one run with the same name that overlap in time both count.
+wfid() { printf '%s' "$1" | cksum | cut -d' ' -f1; }
+runat() { # <name> <workflow> <status> <conclusion> <startedAt> [<run id> [<job id, unused> [<completedAt>]]]. Run 101 is a push run, the others pull_request runs.
+  local c=${4:--} s=${5:--} e=-; [ "$3" != COMPLETED ] || e=${8:-$5}; [ -n "$e" ] || e=-
+  if [ -n "${6:-}" ]; then ent "$1" "$3" "$c" "$s" "$e" github-actions "$(wfid "$2")" "$([ "$6" = 101 ] && echo push || echo pull_request)" "$6"
+  else ent "$1" "$3" "$c" "$s" "$e" "$(printf '%s' "$2" | tr A-Z a-z)" 0 -; fi
 }
 t1=2026-01-01T10:00:00Z; t2=2026-01-01T11:00:00Z; t3=2026-01-01T10:00:02Z; t4=2026-01-01T10:00:05Z; t5=2026-01-01T10:30:00Z
-# Runs 100, 102 and 103 are pull_request runs, run 101 is a push run.
-GQL=$(gqlp aaaaaaaaaaaa false "" 100:pull_request 101:push 102:pull_request 103:pull_request)
 check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"
 check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2 100 2),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
 check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1),$(runat a w COMPLETED FAILURE $t2 100 2)]")"
@@ -218,7 +244,10 @@ check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat 
 check "re-run job: the new run is in progress"      3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w IN_PROGRESS '' $t2 100 2)]")"
 check "an older run still in progress does not count as over: both count, the failure is RED" 1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t2 100 1),$(runat a w IN_PROGRESS '' $t1 100 2)]")"
 check "same job name in two workflows both count"   1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100),$(runat a v COMPLETED SUCCESS $t2 100)]")"
-check "an entry without a start time is not dropped" 1 1 RED "$(pr "[$bad,$(runat b w COMPLETED SUCCESS $t2)]")"
+# Two workflow files can have the same name: they are told apart by their id, not their name.
+check "two workflows with one name (two ids): the failure is not hidden by the later pass" 1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 12 pull_request)]")"
+check "one workflow id: the later pass replaces the failure" 0 0 GREEN "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+check "an entry without a start time is not dropped" 1 1 RED "$(pr "[$(ent a COMPLETED FAILURE - - github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
 o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[]'* ]]; then echo "ok    gate: a re-run job is not listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: re-run output: $o"; fi
 # Two runs of one event: the newest counts, whatever the order in the list (a closed and reopened PR, a label event, a cancelled run).
@@ -242,53 +271,96 @@ check "two events, the re-run of one run failed again"                          
 CI_CHECK=test check "two events with CI_CHECK: the failed run still counts"         1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
 o=$(gateout "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"test","state":"FAILURE"}]'* ]]; then echo "ok    gate: the failed run of the other event is listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: two events output: $o"; fi
+# Finding 1: a test reporter (an app that posts through the API) has no run id in the url of its check. The two reports are told apart by the event
+# of their workflow run, which the GraphQL answer gives. A failed pull_request report followed by a passed push report is red.
+check "a reporter: failed pull_request report, then a passed push report" 1 1 RED "$(pr "[$(ent test COMPLETED FAILURE $t3 $t3 reporter 7 pull_request 100),$(ent test COMPLETED SUCCESS $t4 $t4 reporter 7 push 101)]")"
+check "a reporter: the same, listed the other way round"                  1 1 RED "$(pr "[$(ent test COMPLETED SUCCESS $t4 $t4 reporter 7 push 101),$(ent test COMPLETED FAILURE $t3 $t3 reporter 7 pull_request 100)]")"
+check "a reporter: one event, failed then passed is the newest"           0 0 GREEN "$(pr "[$(ent test COMPLETED FAILURE $t1 $t1 reporter 7 push 100),$(ent test COMPLETED SUCCESS $t2 $t2 reporter 7 push 101)]")"
+# Finding 4: a check from a run that no other entry mentions (a workflow_run reporter) is read like any other: one question, one answer.
+check "a workflow_run check next to others is read, no second look-up" 0 0 GREEN "$(pr "[$good,$(ent report COMPLETED SUCCESS $t1 $t1 github-actions 31 workflow_run 99999)]")"
+check "a failed workflow_run check is red"                                 1 1 RED "$(pr "[$good,$(ent report COMPLETED FAILURE $t1 $t1 github-actions 31 workflow_run 99999)]")"
 # Two jobs of one run with the same name run side by side: both count. A job that started after the other was over replaces it.
 check "same run, same name, overlapping: the failure is not hidden by the later start" 1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t2),$(runat a w COMPLETED SUCCESS $t5 100 2 $t2)]")"
 check "same run, same name, overlapping: listed the other way round"                 1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t5 100 2 $t2),$(runat a w COMPLETED FAILURE $t1 100 1 $t2)]")"
 check "same run, same name, the second started after the first was over"            0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t5),$(runat a w COMPLETED SUCCESS $t2 100 2 $t2)]")"
-check "a finished entry without a completion time is not dropped"                   1 1 RED "$(pr '[{"name":"a","workflowName":"w","status":"COMPLETED","conclusion":"FAILURE","startedAt":"'$t1'","detailsUrl":"https://github.com/o/r/actions/runs/100/job/1"},'"$(runat a w COMPLETED SUCCESS $t2 100 2)"']')"
-# A run that never started (skipped job, year 0001) counts as the newest, so it replaces an older failure of the same job.
-check "a skipped job from a later run (start time 0001) replaces the older failure" 0 0 GREEN "$(pr "[$good,$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SKIPPED 0001-01-01T00:00:00Z 102 1 0001-01-01T00:00:00Z)]")"
-# Checks without a workflow run (an app, a commit status) have no event: the newest of a name counts, the older one is dropped.
+# The boundaries of "over before": the same second is not before, a zero length entry is not its own replacement, and the year 0001 is no time.
+check "a failure that ended in the second the next one started is not dropped"      1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t3),$(runat a w COMPLETED SUCCESS $t3 100 2 $t4)]")"
+check "completedAt equal to startedAt: the entry does not replace itself"           0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1 $t1)]")"
+check "completedAt equal to startedAt, then a later start: the older one goes"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t1),$(runat a w COMPLETED SUCCESS $t3 100 2 $t3)]")"
+check "completedAt in the year 0001: the older entry is not dropped"                1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 0001-01-01T00:00:00Z github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+check "startedAt in the year 0001 on a finished entry: it replaces nothing"         1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS 0001-01-01T00:00:00Z 0001-01-01T00:00:00Z github-actions 11 pull_request)]")"
+check "a time that is not a time: the older entry is not dropped"                   1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 yesterday github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+check "a finished entry without a completion time is not dropped"                   1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 - github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+# Finding 7: a skipped entry never replaces a failed or cancelled one. A label event can skip a workflow whose earlier run failed.
+check "a later skipped run does not replace the earlier failure (start time 0001)"  1 1 RED "$(pr "[$good,$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SKIPPED 0001-01-01T00:00:00Z 102 1 0001-01-01T00:00:00Z)]")"
+check "a later skipped run does not replace the earlier failure (real start time)"  1 1 RED "$(pr "[$good,$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SKIPPED $t2 102 1)]")"
+check "a later skipped run does not replace an earlier cancelled one"               1 1 RED "$(pr "[$good,$(runat a w COMPLETED CANCELLED $t1 100 1),$(runat a w COMPLETED SKIPPED $t2 102 1)]")"
+check "the same, listed the other way round"                                        1 1 RED "$(pr "[$good,$(runat a w COMPLETED SKIPPED $t2 102 1),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
+check "a later passed run still replaces an earlier failure"                        0 0 GREEN "$(pr "[$good,$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 102 1)]")"
+check "a skipped entry alone and a passed one: green"                               0 0 GREEN "$(pr "[$good,$(runat a w COMPLETED SKIPPED $t2 102 1)]")"
+# An app check without a workflow run: the newest of a name from one app counts. Another app, or a workflow run, is another thing.
 check "an app check without a run: failed then passed"        0 0 GREEN "$(pr "[$(runat test App COMPLETED FAILURE $t1),$(runat test App COMPLETED SUCCESS $t2)]")"
 check "an app check without a run: passed then failed"        1 1 RED "$(pr "[$(runat test App COMPLETED SUCCESS $t1),$(runat test App COMPLETED FAILURE $t2)]")"
 check "an app check next to a workflow check of the same name: both count" 1 1 RED "$(pr "[$(runat test App COMPLETED FAILURE $t1),$(runat test CI COMPLETED SUCCESS $t2 100 1)]")"
-check "a commit status: failed then passed"                   0 0 GREEN "$(pr '[{"context":"x","state":"FAILURE","startedAt":"'$t1'"},{"context":"x","state":"SUCCESS","startedAt":"'$t2'"}]')"
-check "a commit status: passed then failed"                   1 1 RED "$(pr '[{"context":"x","state":"SUCCESS","startedAt":"'$t1'"},{"context":"x","state":"FAILURE","startedAt":"'$t2'"}]')"
-check "a detailsUrl without a run in it counts as no run"     0 0 GREEN "$(pr '[{"name":"x","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"'$t3'","completedAt":"'$t3'","detailsUrl":"https://ci.example/build/5"},{"name":"x","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"'$t4'","completedAt":"'$t4'","detailsUrl":"https://ci.example/build/6"}]')"
-check "a detailsUrl that is not text counts as no run"        1 1 RED "$(pr '[{"name":"x","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"'$t3'","completedAt":"'$t3'","detailsUrl":5},{"name":"x","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"'$t4'","completedAt":"'$t4'","detailsUrl":5}]')"
-# The GraphQL answer has to be there and has to make sense: the gate stops (exit 2) and never reads a check as green without the event.
-GQL=""
-check "events: GraphQL fails"                                 2 2 GH_FAILED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1)]")"
-GQL=x check "events: GraphQL answers with something that is not the answer" 2 2 GH_FAILED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1)]")"
-GQL='{"data":{"repository":{"pullRequest":null}}}' check "events: GraphQL finds no pull request" 2 2 GH_FAILED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1)]")"
-GQL=$(gqlp aaaaaaaaaaaa false "" 101:push) check "events: the run of a check is not in the GraphQL answer" 2 2 GH_FAILED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1)]")"
-GQL=$(gqlp aaaaaaaaaaaa false "" 100:"") check "events: a run with an empty event" 2 2 GH_FAILED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1)]")"
-GQL=$(gqlp bbbbbbbbbbbb false "" 100:push) check "events: GraphQL read another head than gh pr view" 2 2 GH_FAILED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1)]")"
-GQL=$(gqlp aaaaaaaaaaaa true "" 100:push) check "events: more pages promised without a cursor" 2 2 GH_FAILED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1)]")"
-check "events: no GraphQL call when no check has a workflow run" 0 0 GREEN "$(pr "[$good]")"
-GQL=fail check "events: a check without a workflow run needs no GraphQL answer" 0 0 GREEN "$(pr "[$good,$(runat test App COMPLETED SUCCESS $t1)]")"
-# Paging: the second page is asked for with the cursor of the first, and a run on the second page counts.
-FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")" > "$FAKE/1"
-GQL="$(gqlp aaaaaaaaaaaa true CURSOR1 100:pull_request)"$'\n'"$(gqlp aaaaaaaaaaaa false CURSOR2 101:push)"; gqlset
-o=$(bash "$S/gate.sh" 1 2>/dev/null); rc=$?; count=$((count + 1))
-if [ "$rc" = 1 ] && [[ "$o" == *'"verdict":"RED"'* ]] && [ "$(grep -c 'api graphql' "$FAKE/args")" = 2 ] && grep 'api graphql' "$FAKE/args" | sed -n 2p | grep -q 'after=CURSOR1' && ! grep 'api graphql' "$FAKE/args" | sed -n 1p | grep -q 'after='; then echo "ok    gate: events are read page by page with the cursor of the page before"; else failed=$((failed + 1)); echo "FAIL  gate: paging: rc=$rc $o $(grep 'api graphql' "$FAKE/args" | cut -c1-120)"; fi
-GQL="$(gqlp aaaaaaaaaaaa true CURSOR1 100:pull_request)"$'\n'"$(gqlp aaaaaaaaaaaa false CURSOR2 102:pull_request)"; gqlset; rm -f "$FAKE/gn" "$FAKE/args"
-o=$(bash "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
-if [ "$rc" = 2 ] && [[ "$o" == *"no workflow event for run 101"* ]]; then echo "ok    gate: a run that is on no page stops the gate"; else failed=$((failed + 1)); echo "FAIL  gate: run on no page: rc=$rc $o"; fi
-GQL="$(gqlp aaaaaaaaaaaa true CURSOR1 100:pull_request)"$'\n'"$(gqlp bbbbbbbbbbbb false CURSOR2 101:push)"; gqlset; rm -f "$FAKE/gn" "$FAKE/args"
-o=$(bash "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
-if [ "$rc" = 2 ] && [[ "$o" == *"moved while"* ]]; then echo "ok    gate: a head that changes between two pages stops the gate"; else failed=$((failed + 1)); echo "FAIL  gate: head changes between pages: rc=$rc $o"; fi
-# The messages: which step failed is said, and a page without the paging fields is an error, not the last page.
-gqlmsg() { # <description> <GraphQL pages> <text the message must hold>
-  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1)]")" > "$FAKE/1"
-  GQL=$2; gqlset; o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); rc=$?; count=$((count + 1))
-  if [ "$rc" = 2 ] && [[ "$o" == *"$3"* ]]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: rc=$rc $o (want '$3')"; fi
+check "two apps, one name: the failure of one is not hidden by the other"  1 1 RED "$(pr "[$(runat test AppA COMPLETED FAILURE $t1),$(runat test AppB COMPLETED SUCCESS $t2)]")"
+# Finding 2: a commit status and an app check of the same name are two things, whichever is newer.
+check "a failed status and a later passed app check of one name: red"       1 1 RED "$(pr "[$(stat x FAILURE $t1),$(runat x App COMPLETED SUCCESS $t2)]")"
+check "a passed status and a later failed app check of one name: red"       1 1 RED "$(pr "[$(stat x SUCCESS $t1),$(runat x App COMPLETED FAILURE $t2)]")"
+check "a failed app check and a later passed status of one name: red"       1 1 RED "$(pr "[$(runat x App COMPLETED FAILURE $t1),$(stat x SUCCESS $t2)]")"
+# A check run whose app is null (an app that was deleted) and a status of the same name: the type keeps them apart.
+check "a failed status and a later passed check run without an app, one name: red" 1 1 RED "$(pr "[$(stat x FAILURE $t1),$(ent x COMPLETED SUCCESS $t2 $t2 - 0 -)]")"
+check "a failed check run without an app and a later passed status, one name: red" 1 1 RED "$(pr "[$(ent x COMPLETED FAILURE $t1 $t1 - 0 -),$(stat x SUCCESS $t2)]")"
+check "a failed check run of a workflow and a later passed status: red"     1 1 RED "$(pr "[$(runat x CI COMPLETED FAILURE $t1 100 1),$(stat x SUCCESS $t2)]")"
+check "a commit status: failed then passed"                   0 0 GREEN "$(pr "[$(stat x FAILURE $t1),$(stat x SUCCESS $t2)]")"
+check "a commit status: passed then failed"                   1 1 RED "$(pr "[$(stat x SUCCESS $t1),$(stat x FAILURE $t2)]")"
+check "a commit status: failed and passed in one second: both stay" 1 1 RED "$(pr "[$(stat x FAILURE $t1),$(stat x SUCCESS $t1)]")"
+check "a commit status without a time is not dropped"         1 1 RED "$(pr "[$(stat x FAILURE),$(stat x SUCCESS $t2)]")"
+check "a commit status that is an error is red"               1 1 RED "$(pr "[$(stat x ERROR $t1)]")"
+check "an entry of a type nobody knows is UNKNOWN, so red"    1 1 RED "$(pr '[{"__typename":"Mystery","name":"x"}]')"
+# The GraphQL answer has to be there and has to make sense: the gate stops (exit 2) and never reads a check as green without it.
+check "GraphQL: data and errors, gh exits 1"                  2 2 GH_FAILED "FAILWITH:$(pr "[$good]" | jq -c '. + {errors: [{message: "partial"}]}')"
+check "GraphQL: data and errors, gh exits 0"                  2 2 GH_FAILED "$(pr "[$good]" | jq -c '. + {errors: [{message: "partial"}]}')"
+check "GraphQL: errors that are an empty list are still errors" 2 2 GH_FAILED "$(pr "[$good]" | jq -c '. + {errors: []}')"
+check "GraphQL: finds no pull request"                        2 2 GH_FAILED '{"data":{"repository":{"pullRequest":null}}}'
+check "GraphQL: a commit list that is empty"                  2 2 GH_FAILED "$(pr "[$good]" | jq -c '.data.repository.pullRequest.commits.nodes = []')"
+check "GraphQL: a commit without an oid"                      2 2 GH_FAILED "$(pr "[$good]" | jq -c 'del(.data.repository.pullRequest.commits.nodes[0].commit.oid)')"
+check "GraphQL: the commit is not the head of the PR"         2 2 GH_FAILED "$(pr "[$good]" | jq -c '.data.repository.pullRequest.commits.nodes[0].commit.oid = "bbbbbbbbbbbb"')"
+check "GraphQL: a page without hasNextPage is not the last page" 2 2 GH_FAILED "$(pr "[$good]" | jq -c 'del(.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage)')"
+check "GraphQL: nodes that are not a list"                    2 2 GH_FAILED "$(pr "[$good]" | jq -c '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = {}')"
+check "GraphQL: a commit without a rollup is a PR with no checks yet" 3 3 TIMEOUT "$(pr null)"
+# Paging: a page after the first is asked for with the cursor of the page before (the fake gh refuses any other question), the checks of every
+# page count, and every page has to be for one head.
+check "paging: the failure is on the third page"              1 1 RED "$(pr "[$good]" OPEN aaaaaaaaaaaa true C1)" "$(pr "[$(run g COMPLETED '"SUCCESS"')]" OPEN aaaaaaaaaaaa true C2)" "$(pr "[$bad]" OPEN aaaaaaaaaaaa false C3)"
+check "paging: all pages green"                               0 0 GREEN "$(pr "[$good]" OPEN aaaaaaaaaaaa true C1)" "$(pr "[$(run g COMPLETED '"SUCCESS"')]" OPEN aaaaaaaaaaaa false C2)"
+check "paging: a pending check on the second page"            3 3 TIMEOUT "$(pr "[$good]" OPEN aaaaaaaaaaaa true C1)" "$(pr "[$busy]" OPEN aaaaaaaaaaaa false C2)"
+gmsg() { # <description> <want exit> <text on stderr> <gh answer>...   (gate.sh only)
+  local d=$1 w=$2 t=$3 i=0 a o rc; shift 3
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); rc=$?; count=$((count + 1))
+  if [ "$rc" = "$w" ] && [[ "$o" == *"$t"* ]]; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: rc=$rc $o (want $w, '$t')"; fi
 }
-gqlmsg "events: an answer that is not JSON says the workflow runs could not be read" "x" "(GraphQL)"
-gqlmsg "events: a page without hasNextPage is an error, not the last page" '{"data":{"repository":{"pullRequest":{"commits":{"nodes":[{"commit":{"oid":"aaaaaaaaaaaa","statusCheckRollup":{"contexts":{"pageInfo":{},"nodes":[]}}}}]}}}}}' "(GraphQL)"
-gqlmsg "events: more pages without a cursor says so" "$(gqlp aaaaaaaaaaaa true "" 100:push)" "gave no cursor"
-unset GQL
+gmsg "paging: a page for another head stops the gate"         2 "moved while its checks were read" "$(pr "[$good]" OPEN aaaaaaaaaaaa true C1)" "$(pr "[$good]" OPEN bbbbbbbbbbbb false C2)"
+gmsg "paging: more pages promised without a cursor says so"   2 "gave no cursor" "$(pr "[$good]" OPEN aaaaaaaaaaaa true "")"
+gmsg "GraphQL: a failed call says which step it was"         2 "(GraphQL on github.com)" fail
+# The page limit: 50 pages are read, a 51st is refused, and gh is asked 50 times, no more.
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]" OPEN aaaaaaaaaaaa true C)" > "$FAKE/1"
+o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); rc=$?; count=$((count + 1))
+if [ "$rc" = 2 ] && [[ "$o" == *"more than 5000 checks"* ]] && [ "$(wc -l < "$FAKE/args" | tr -d ' ')" = 50 ]; then echo "ok    gate: a PR with more than 50 pages of checks stops the gate after 50 calls"; else failed=$((failed + 1)); echo "FAIL  gate: page limit: rc=$rc calls=$(wc -l < "$FAKE/args") $o"; fi
+rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]" OPEN aaaaaaaaaaaa true C)" > "$FAKE/1"; printf '%s' "$(pr "[$good]")" > "$FAKE/50"
+o=$(bash "$S/gate.sh" 1 2>/dev/null); rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [[ "$o" == *'"verdict":"GREEN"'* ]] && [ "$(wc -l < "$FAKE/args" | tr -d ' ')" = 50 ]; then echo "ok    gate: exactly 50 pages are read"; else failed=$((failed + 1)); echo "FAIL  gate: 50 pages: rc=$rc calls=$(wc -l < "$FAKE/args") $o"; fi
+# The question: the number, the owner and the repo come from the PR's url, and the host too (finding 3). The fake gh refuses a call that lacks any.
+GH_HOST=ghe.example.com check "host: a PR on an Enterprise host is asked there"  0 0 GREEN "$(pr "[$good]")"
+check "host: github.com is asked as github.com"                        0 0 GREEN "$(pr "[$good]")"
+GH_URL='{"url":"https://ghe.example.com:8443/acme/widgets.v2/pull/1"}' check "host: a port, an owner and a repo with a dot are passed on" 0 0 GREEN "$(pr "[$good]")"
+GH_URL=fail check "the url of the PR cannot be read: exit 2, never GREEN"       2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":null}' check "the url of the PR is null"                         2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='not json' check "the answer with the url is not JSON"                   2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"https://github.com/o/r/pull/7"}' check "the url names another PR than the one asked for" 2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"https://github.com/o/r/issues/1"}' check "the url is not a pull request url"  2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"http://github.com/o/r/pull/1"}' check "the url is not https"    2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"https://github.com/o/r/pull/1/files"}' check "the url has more after the number" 2 2 GH_FAILED "$(pr "[$good]")"
+GH_URL='{"url":"https://github.com/o/r r/pull/1"}' check "the url has a space in the repo"   2 2 GH_FAILED "$(pr "[$good]")"
 # gh and jq are both needed: say which one is missing.
 mkdir -p "$tmp/nogh2" "$tmp/nojq2"; for t in bash cat jq; do ln -sf "$(command -v $t)" "$tmp/nogh2/$t"; done; for t in bash cat gh; do ln -sf "$(command -v $t)" "$tmp/nojq2/$t"; done
 o=$(PATH="$tmp/nogh2" "$BASH" "$S/gate.sh" 1 2>&1); rc=$?; count=$((count + 1))
@@ -298,17 +370,16 @@ if [ "$rc" = 2 ] && [[ "$o" == *"jq is not installed"* ]]; then echo "ok    gate
 o=$(bash "$S/gate.sh" 2>&1); rc=$?; count=$((count + 1))
 if [ "$rc" = 2 ] && [[ "$o" == *usage* ]]; then echo "ok    gate: no PR number prints the usage"; else failed=$((failed + 1)); echo "FAIL  gate: no argument: $rc $o"; fi
 
-# The PR number goes to gh, and the JSON fields the verdict needs are asked for. A fake gh that ignores its arguments
-# would pass every case above with the number or a field left out.
+# The PR number goes to gh, and the question is asked on the host, owner and repo of the PR's url. The fake gh refuses a question that lacks the host,
+# the number or a field the gate reads (see its comment at the top), so a gate that left one out ends in exit 2 and these cases fail.
 ghargs() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"; }
-ghargs; bash "$S/gate.sh" 42 >/dev/null 2>&1; a=$(head -1 "$FAKE/args"); count=$((count + 1))
-if [[ "$a" == "pr view 42 "* ]]; then echo "ok    gate: asks gh for the PR number it was given"; else failed=$((failed + 1)); echo "FAIL  gate: gh was called with: $a"; fi
-for f in state headRefOid headRefName isCrossRepository labels mergeStateStatus statusCheckRollup; do
-  count=$((count + 1)); fl=$(sed -n 's/.*--json \([^ ]*\).*/\1/p' <<<"$a")
-  if [[ ",$fl," == *",$f,"* ]]; then echo "ok    gate: asks gh for the field $f"; else failed=$((failed + 1)); echo "FAIL  gate: field $f missing from: $a"; fi
-done
-ghargs; bash "$S/ci-green.sh" 42 >/dev/null 2>&1; a=$(head -1 "$FAKE/args"); count=$((count + 1))
-if [ "$a" = "pr view 42 --json state,headRefOid,headRefName,isCrossRepository,labels,mergeStateStatus,statusCheckRollup" ]; then echo "ok    ci-green: asks gh for the PR number it was given, and for the fields the gate needs"; else failed=$((failed + 1)); echo "FAIL  ci-green: gh was called with: $a"; fi
+ghargs; bash "$S/gate.sh" 42 >/dev/null 2>&1; rc=$?; a=$(head -1 "$FAKE/urlargs"); b=$(head -1 "$FAKE/args"); count=$((count + 1))
+if [ "$rc" = 0 ] && [ "$a" = "pr view 42 --json url" ] && [[ "$b" == "api graphql --hostname github.com -f owner=o -f repo=r -F number=42 -f query="* ]]; then echo "ok    gate: asks gh for the PR number it was given, and puts the host, owner, repo and number into the one GraphQL call"; else failed=$((failed + 1)); echo "FAIL  gate: gh was called with: $a / $b (exit $rc)"; fi
+ghargs; bash "$S/ci-green.sh" 42 >/dev/null 2>&1; rc=$?; a=$(head -1 "$FAKE/urlargs"); count=$((count + 1))
+if [ "$rc" = 0 ] && [ "$a" = "pr view 42 --json url" ]; then echo "ok    ci-green: asks gh for the PR number it was given"; else failed=$((failed + 1)); echo "FAIL  ci-green: gh was called with: $a (exit $rc)"; fi
+# The same question goes to every host, and to no other: on an Enterprise host every api call, the approval ones too, carries its hostname.
+ghargs; printf 'ghe.example.com' > "$FAKE/host"; bash "$S/gate.sh" 1 >/dev/null 2>&1; rc=$?; count=$((count + 1))
+if [ "$rc" = 0 ] && [ "$(grep -c -- '--hostname ghe.example.com' "$FAKE/args")" = "$(wc -l < "$FAKE/args" | tr -d ' ')" ] && ! grep -q 'github.com' "$FAKE/args"; then echo "ok    gate: every api call names the host of the PR"; else failed=$((failed + 1)); echo "FAIL  gate: host: exit $rc, calls: $(cat "$FAKE/args" | cut -c1-80)"; fi
 
 # An expected head (second argument): a PR that shows another head is waited for until it shows the expected one.
 cgx() { # <description> <exit> <verdict> <gh calls> <expected sha, "-" = none> <gh answer>...
@@ -328,15 +399,18 @@ cgx "ci-green: red on the previous head is not reported" 0 GREEN 2 aaaaaaa "$(pr
 cgx "ci-green: the expected head never shows up"       3 TIMEOUT 8 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 cgx "ci-green: a head that moves on after the expected one is final" 1 HEAD_MOVED 2 aaaaaaa "$(pr "[$busy]")" "$(pr "[$good]" OPEN bbbbbbbbbbbb)"
 cgx "ci-green: a closed PR is not waited for"          1 CLOSED 1 aaaaaaa "$(pr "[$good]" CLOSED bbbbbbbbbbbb)"
-cgx "ci-green: gh keeps failing at the start"          2 GH_FAILED 1 aaaaaaa fail
+cgx "ci-green: gh keeps failing at the start: five tries, then GH_FAILED" 2 GH_FAILED 5 aaaaaaa fail
+cgx "ci-green: the first call fails, the second is green (no head lag, no hiccup is final)" 0 GREEN 2 aaaaaaa fail "$(pr "[$good]")"
+cgx "ci-green: four failures in a row, then green"      0 GREEN 5 aaaaaaa fail fail fail fail "$(pr "[$good]")"
+cgx "ci-green: the first call fails, then the PR shows the previous head, then the expected one" 0 GREEN 3 aaaaaaa fail "$(pr "[$good]" OPEN bbbbbbbbbbbb)" "$(pr "[$good]")"
 cgx "ci-green: gh hiccup while waiting for the head"   0 GREEN 4 aaaaaaa "$(pr "[$good]" OPEN bbbbbbbbbbbb)" fail fail "$(pr "[$good]")"
 cgx "ci-green: expected head of 6 characters is too short" 2 "" 0 aaaaaa "$(pr "[$good]")"
 cgx "ci-green: an empty expected head is refused"      2 "" 0 "" "$(pr "[$good]")"
 
-# A wrong PR number has to stop at the first call, not after five tries.
+# A wrong PR number fails like any other call: five tries in a row, the first one included, then GH_FAILED.
 unset CI_CHECK; FAKE="$tmp/case"; rm -rf "$FAKE"; mkdir "$FAKE"; printf fail > "$FAKE/1"
-bash "$S/ci-green.sh" 1 >/dev/null 2>&1; count=$((count + 1))
-if [ "$(cat "$FAKE/n")" = 1 ]; then echo "ok    wrong PR number stops at once"; else failed=$((failed + 1)); echo "FAIL  wrong PR number: gh was called $(cat "$FAKE/n") times"; fi
+o=$(bash "$S/ci-green.sh" 1 2>/dev/null); count=$((count + 1))
+if [ "$(cat "$FAKE/n")" = 5 ] && [ "$o" = "RESULT 1 GH_FAILED" ]; then echo "ok    a call that fails from the start gets five tries"; else failed=$((failed + 1)); echo "FAIL  first call fails: gh was called $(cat "$FAKE/n") times, printed: $o"; fi
 
 # An expected head has to be 7 to 40 hex characters. Anything else is a typo: refuse at once, no gh call.
 cgx "ci-green: an expected head with a non-hex character is refused" 2 "" 0 aaaaaag "$(pr "[$good]")"
@@ -388,7 +462,7 @@ cgx "ci-green: a CI_CHECK that does not exist is waited for by default" 3 TIMEOU
 cgx "ci-green: a check that registers late is found"   0 GREEN 2 - "$(pr "[$good]")" "$(pr "[$good,$(run ci_ok COMPLETED '"SUCCESS"')]")"
 CI_GREEN_GRACE=0 cgx "ci-green: no checks at all keeps waiting even with grace 0" 3 TIMEOUT 8 - "$(pr "[]")"
 # A check that is missing while another one is still pending is not given up on: the summary check registers after the jobs it needs.
-pend=$(run p IN_PROGRESS null); pstat='{"context":"x","state":"EXPECTED"}'
+pend=$(run p IN_PROGRESS null); pstat='{"__typename":"StatusContext","context":"x","state":"EXPECTED"}'
 CI_GREEN_GRACE=0 cgx "ci-green: a missing CI_CHECK keeps waiting while another check is pending" 2 CHECK_NOT_FOUND 3 - "$(pr "[$good,$pend]")" "$(pr "[$good,$pend]")" "$(pr "[$good]")"
 CI_GREEN_GRACE=0 cgx "ci-green: an old style status that is pending counts as pending" 2 CHECK_NOT_FOUND 2 - "$(pr "[$good,$pstat]")" "$(pr "[$good]")"
 CI_GREEN_GRACE=0 cgx "ci-green: the check shows up after the pending jobs: green" 0 GREEN 3 - "$(pr "[$good,$pend]")" "$(pr "[$good,$pend]")" "$(pr "[$good,$(run ci_ok COMPLETED '"SUCCESS"')]")"
@@ -432,7 +506,7 @@ CI_CHECK= gcis "ci-green: a set but empty CI_CHECK is named, not reported as a g
 gcis "gate.conf: CI_APPROVAL_LABEL from the file: green without the label is NOT_APPROVED" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 1 '"verdict":"NOT_APPROVED"'
 CI_APPROVAL_LABEL= gcis "gate.conf: a set but empty CI_APPROVAL_LABEL still fails with exit 2, file or not" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(pr "[$good]")" 2 "set but empty"
 CI_APPROVAL_LABEL= gcis "gate.conf: a set but empty CI_APPROVAL_LABEL fails with no file" - gate.sh "$(pr "[$good]")" 2 "set but empty"
-gcis "gate.conf: the label from the file is on the PR: the gate goes on to the push check" 'CI_APPROVAL_LABEL=approved\n' gate.sh '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","headRefName":"x","isCrossRepository":false,"labels":[{"name":"approved"}],"statusCheckRollup":[{"name":"a","status":"COMPLETED","conclusion":"SUCCESS"}]}' 1 '"approval":{"label":"approved"'
+gcis "gate.conf: the label from the file is on the PR: the gate goes on to the push check" 'CI_APPROVAL_LABEL=approved\n' gate.sh "$(prfull OPEN aaaaaaaaaaaa x false '{"name":"approved"}' 1 "$(printf '{"contexts":{"pageInfo":{"hasNextPage":false,"endCursor":"E"},"nodes":[%s]}}' "$(run a COMPLETED '"SUCCESS"')")")" 1 '"approval":{"label":"approved"'
 gcis "gate.conf: an unknown key is an error"             'CI_CHEK=a\n' gate.sh "$both" 2 "line 1"
 gcis "gate.conf: the message names the file and the line" '# ok\nFOO=1\n' gate.sh "$both" 2 "gate.conf line 2"
 gcis "gate.conf: spaces around = are an error"           'CI_CHECK = a\n' gate.sh "$both" 2 "line 1"
@@ -573,6 +647,17 @@ ln -s "$sh1/gate.sh" "$c1/hopb/gate.sh"; ln -s "$c1/hopb/gate.sh" "$c1/hopa/gate
 printf 'CI_CHECK=all-checks\n' > "$c1/hopb/gate.conf"
 c1x "gate.conf C1: a gate.conf next to the middle link of a chain: stops" "$c1/hopa" 2 "$(cd "$c1/hopb" && pwd -P)/gate.conf is next to a symlink" verdict 'bash gate.sh 1'
 rm -f "$c1/hopb/gate.conf" "$c1/hopa/gate.sh" "$c1/hopb/gate.sh"
+# The hop limit: a chain of 30 links is followed, a 31st is refused with a message and exit 2, not followed for ever.
+hp="$c1/hops"; rm -rf "$hp"; mkdir -p "$hp"; ln -s "$S/gate.sh" "$hp/g1"; ln -s "$S/ci-green.sh" "$hp/c1"; k=2
+while [ "$k" -le 31 ]; do ln -s "g$((k - 1))" "$hp/g$k"; ln -s "c$((k - 1))" "$hp/c$k"; k=$((k + 1)); done
+c1x "symlinks: a chain of 30 links to gate.sh is followed"                  "$c1/other" 0 '"verdict":"GREEN"' "" "bash '$hp/g30' 1 2>/dev/null"
+c1x "symlinks: a chain of 31 links to gate.sh is refused, exit 2"           "$c1/other" 2 "too many symlinks" verdict "bash '$hp/g31' 1"
+c1x "symlinks: a chain of 30 links to ci-green.sh is followed"              "$c1/other" 0 'RESULT 1 GREEN' "" "bash '$hp/c30' 1 2>/dev/null"
+c1x "symlinks: a chain of 31 links to ci-green.sh is refused, exit 2"       "$c1/other" 2 "too many symlinks" RESULT "bash '$hp/c31' 1"
+# A gate.conf beside the link that dangles is still "a gate.conf beside the link": the shared one would be read and this one dropped without a word.
+dg="$c1/dang/.claude"; rm -rf "$c1/dang"; mkdir -p "$dg"; ln -s "$S/gate.sh" "$dg/gate.sh"; ln -s "$S/ci-green.sh" "$dg/ci-green.sh"; ln -s "$c1/nowhere" "$dg/gate.conf"
+c1x "gate.conf C1: a dangling gate.conf beside a link to the script: gate.sh stops"    "$c1/dang" 2 "is next to a symlink to this script" verdict 'bash .claude/gate.sh 1'
+c1x "gate.conf C1: the same for ci-green.sh"                                          "$c1/dang" 2 "is next to a symlink to this script" RESULT 'CI_GREEN_GRACE=0 bash .claude/ci-green.sh 1'
 # A gate.conf with old Mac line endings (carriage returns only) is one long line to read: every rule would be dropped.
 printf 'CI_CHECK=all-checks\rCI_APPROVAL_LABEL=approved\r' > "$c1/noconf/.claude/gate.conf"
 c1x "gate.conf C1: a gate.conf with carriage returns only is an error, not a comment" "$c1/noconf" 2 "carriage return" verdict 'bash .claude/gate.sh 1'
@@ -1571,7 +1656,7 @@ SC_TOKEN=$'abc\ns3cr3t' sonar_case "sonar: token with a newline is skipped"     
 SC_PROJECT='org_repo&x=1' sonar_case "sonar: project with an ampersand is skipped" "$(pr "[$good]")" 0 GREEN unknown nocurl
 SC_PROJECT='org repo' sonar_case "sonar: project with a space is skipped"        "$(pr "[$good]")" 0 GREEN unknown nocurl
 SC_PROJECT='org/repo' sonar_case "sonar: project with a slash is skipped"        "$(pr "[$good]")" 0 GREEN unknown nocurl
-mkdir -p "$tmp/nocurl"; for t in gh jq bash cat; do ln -sf "$(command -v $t)" "$tmp/nocurl/$t"; done
+mkdir -p "$tmp/nocurl"; for t in gh jq bash cat mktemp rm sed cut tr; do ln -sf "$(command -v $t)" "$tmp/nocurl/$t"; done
 SC_PATH="$tmp/nocurl" sonar_case "sonar: curl missing prints unknown"            "$(pr "[$good]")" 0 GREEN unknown nocurl
 
 # --- check-adrs.sh: one case per check, each on a fixture built in the temp folder.
@@ -2358,11 +2443,15 @@ sweep_plant() { # <home folder>: leftovers of several kinds
   printf 'x\n' > "$1/.claude/agents/scout.md.scaffold-tmp.$livepid"; printf 'x\n' > "$1/.claude/agents/scout.md.scaffold-tmp.abc"
   printf 'x\n' > "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/other.scaffold-tmp.$deadpid"
   ln -s "$tmp/m3i-real" "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid"
+  # A symlink to a regular file looks like a file to -f, only the -L test keeps the sweep from deleting it. Pid 1 runs and belongs to root:
+  # kill -0 says "not permitted" for it as another user, and the sweep must still see a live process.
+  printf 'x\n' > "$tmp/sw-real"; ln -s "$tmp/sw-real" "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/agents/scout.md.scaffold-tmp.1"
 }
 sweep_ok() { # <home folder>: the dead pid's files of the kit are gone, everything else is still there
   [ ! -e "$1/.claude/agents/scout.md.scaffold-tmp.$deadpid" ] && [ ! -e "$1/.claude/scaffold-manifest.tmp.$deadpid" ] && [ ! -e "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid" ] &&
   [ -f "$1/.claude/agents/scout.md.scaffold-tmp.$livepid" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.abc" ] && [ -f "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid" ] &&
-  [ -f "$1/.claude/other.scaffold-tmp.$deadpid" ] && [ -L "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid" ]
+  [ -f "$1/.claude/other.scaffold-tmp.$deadpid" ] && [ -L "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid" ] &&
+  [ -L "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid" ] && [ -f "$tmp/sw-real" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.1" ]
 }
 for sm in "" --update --uninstall; do
   uh="$tmp/sw${sm#--}"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; sweep_plant "$uh"
@@ -2385,7 +2474,9 @@ realmv=$(command -v mv); mkdir -p "$rb/gnu" "$rb/bsd" "$rb/fail"
 printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$3" in */agents/scout.md|*/.claude/gate.sh) printf "THEIRS\\n" > "$3"; exit 1 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/gnu/mv"
 printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$3" in */agents/scout.md|*/.claude/gate.sh) printf "THEIRS\\n" > "$3"; exit 0 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/bsd/mv"
 printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$3" in */agents/scout.md|*/.claude/gate.sh) echo "mv: no space left" >&2; exit 1 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/fail/mv"
-chmod +x "$rb/gnu/mv" "$rb/bsd/mv" "$rb/fail/mv"
+# A temp file that vanishes (another run's sweep, a cleaner) and nothing at the destination: mv exits 0 without having written anything.
+mkdir -p "$rb/vanish"; printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$3" in */agents/scout.md|*/.claude/gate.sh) rm -f "$2"; exit 0 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/vanish/mv"
+chmod +x "$rb/gnu/mv" "$rb/bsd/mv" "$rb/fail/mv" "$rb/vanish/mv"
 for v in gnu bsd; do
   uh="$tmp/mv$v"; rm -rf "$uh"; mkdir "$uh"; o=$(PATH="$rb/$v:$PATH" up_inst); rc=$?
   upx "mv -n skips ($v style): install says skip (exists), keeps their file, leaves no temp file, exits 0" '[ "$rc" = 0 ] && up_has "$o" "skip (exists): .claude/agents/scout.md" && [ "$(cat "$uh/.claude/agents/scout.md")" = THEIRS ] && [ -z "$(find "$uh/.claude" -name "*scaffold-tmp*")" ] && [ -f "$uh/.claude/agents/analyst.md" ]'
@@ -2393,6 +2484,8 @@ done
 uh="$tmp/mvfail"; rm -rf "$uh"; mkdir "$uh"; o=$(PATH="$rb/fail:$PATH" up_inst); rc=$?
 upx "mv -n really fails: install stops with exit 1, names the file and the reason, leaves no temp file" '[ "$rc" = 1 ] && up_has "$o" "could not add .claude/agents/scout.md" && up_has "$o" "no space left" && [ ! -e "$uh/.claude/agents/scout.md" ] && [ -z "$(find "$uh/.claude" -name "*scaffold-tmp*")" ]'
 
+uh="$tmp/mvvanish"; rm -rf "$uh"; mkdir "$uh"; o=$(PATH="$rb/vanish:$PATH" up_inst); rc=$?
+upx "mv -n and the temp file vanished, no file at the destination: install stops with exit 1, it does not call the file added" '[ "$rc" = 1 ] && up_has "$o" "could not add .claude/agents/scout.md" && up_not "$o" "added: .claude/agents/scout.md" && [ ! -e "$uh/.claude/agents/scout.md" ]'
 
 # M7: run as root with the HOME of another user. The id shim says 0; the HOME folder belongs to the test user.
 printf '#!/bin/sh\nif [ "$1" = -u ]; then echo 0; else exec %s "$@"; fi\n' "$realid" > "$rb/bin/id"; chmod +x "$rb/bin/id"
@@ -2492,6 +2585,8 @@ for v in gnu bsd; do
 done
 npnew; o=$(PATH="$rb/fail:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
 npis "mv -n really fails: new-project stops with exit 1 and names the file and the reason" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/gate.sh"* ]] && [[ "$o" == *"no space left"* ]] && [ ! -e "$np/.claude/gate.sh" ] && [ -z "$(find "$np" -name "*scaffold-tmp*")" ]'
+npnew; o=$(PATH="$rb/vanish:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "mv -n and the temp file vanished, no file at the destination: new-project stops with exit 1 and does not call it added" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/gate.sh"* ]] && [[ "$o" != *"added: .claude/gate.sh"* ]] && [ ! -e "$np/.claude/gate.sh" ]'
 npnew; printf 'my rules\n' > "$np/CLAUDE.md"; o=$(PATH="$cpn:$PATH" lim 60 bash "$P" "$np" 2>&1); rc=$?
 npis "half-written copy of the merge template: exit 1, no cut-off .claude/scaffold-CLAUDE.md" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/scaffold-CLAUDE.md"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ]'
 
@@ -2506,7 +2601,10 @@ npis "home folder: a project below it is fine" '[ "$rc" = 0 ] && [ -f "$nh/proj/
 
 # --- approval label: with CI_APPROVAL_LABEL set, gate.sh wants that label on a green PR, added after the head was pushed.
 # The push time comes from the repository activity feed, the label time from the PR's issue events. ci-green.sh ignores the variable.
-ap_pr() { printf '{"state":"OPEN","headRefOid":"aaaaaaaaaaaa","headRefName":"feat/x","isCrossRepository":%s,"mergeStateStatus":"CLEAN","labels":[%s],"statusCheckRollup":[%s]}' "${2:-false}" "$1" "$good"; }
+ap_pr() { # <label nodes> [<cross>] [<label count on the PR>]
+  local n; n=$(printf '%s' "$1" | tr -cd '{' | wc -c | tr -d ' ')
+  prfull OPEN aaaaaaaaaaaa feat/x "${2:-false}" "$1" "${3:-$n}" "$(printf '{"contexts":{"pageInfo":{"hasNextPage":false,"endCursor":"E"},"nodes":[%s]}}' "$good")"
+}
 ap_lab='{"name":"approved"}'
 ap_ev() { printf '[{"event":"labeled","created_at":"%s","label":{"name":"%s"}}]' "$1" "${2:-approved}"; }
 ap_push() { printf '[{"after":"%s","ref":"%s","timestamp":"%s","activity_type":"push"}]' "${2:-aaaaaaaaaaaa}" "${3:-refs/heads/feat/x}" "$1"; }
@@ -2514,6 +2612,7 @@ ap_case() { # <description> <want exit> <want verdict> <want approval state, - f
   local what=$1 we=$2 wv=$3 ws=$4 wn=$5 g v s n i=0 a; shift 5
   FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
   for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  [ -z "${GH_HOST:-}" ] || printf '%s' "$GH_HOST" > "$FAKE/host"
   ap_out=$(bash "$S/gate.sh" "${APPR:-1}" ${SHA+"$SHA"} 2>/dev/null); g=$?
   n=$(cat "$FAKE/n" 2>/dev/null || echo 0)
   v=$(jq -r .verdict <<<"$ap_out" 2>/dev/null); s=$(jq -r '.approval.state // "-"' <<<"$ap_out" 2>/dev/null)
@@ -2525,9 +2624,9 @@ export CI_APPROVAL_LABEL=approved
 ap_case "approval: label added after the push is approved"        0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
 count=$((count + 1)); if [ "$(jq -r '.approval.label + " " + .approval.labeled_at + " " + .approval.pushed_at' <<<"$ap_out")" = "approved 2026-01-02T10:05:00Z 2026-01-02T10:00:00Z" ]; then echo "ok    approval: the JSON names the label and both times"; else failed=$((failed + 1)); echo "FAIL  approval: the JSON names the label and both times: $ap_out"; fi
 count=$((count + 1)); a2=$(sed -n 2p "$FAKE/args"); a3=$(sed -n 3p "$FAKE/args")
-if [[ "$a2" == "api -X GET "* && "$a2" == *"issues/1/events"* && "$a2" == *"--paginate"* && "$a2" == *"per_page=100"* ]]; then echo "ok    approval: the events call is a GET, paginated, 100 a page"; else failed=$((failed + 1)); echo "FAIL  approval: events call arguments: $a2"; fi
+if [[ "$a2" == "api --hostname github.com -X GET repos/o/r/issues/1/events"* && "$a2" == *"--paginate"* && "$a2" == *"per_page=100"* ]]; then echo "ok    approval: the events call is a GET, paginated, 100 a page"; else failed=$((failed + 1)); echo "FAIL  approval: events call arguments: $a2"; fi
 count=$((count + 1))
-if [[ "$a3" == "api -X GET "* && "$a3" == *"/activity"* && "$a3" == *"ref=refs/heads/feat/x"* && "$a3" == *"per_page=100"* ]]; then echo "ok    approval: the activity call is a GET and filters on the branch ref"; else failed=$((failed + 1)); echo "FAIL  approval: activity call arguments: $a3"; fi
+if [[ "$a3" == "api --hostname github.com -X GET repos/o/r/activity"* && "$a3" == *"ref=refs/heads/feat/x"* && "$a3" == *"per_page=100"* ]]; then echo "ok    approval: the activity call is a GET and filters on the branch ref"; else failed=$((failed + 1)); echo "FAIL  approval: activity call arguments: $a3"; fi
 ap_case "approval: label missing is NOT_APPROVED, no extra gh call" 1 NOT_APPROVED missing 1 "$(ap_pr '{"name":"other"}')"
 ap_case "approval: no labels at all is NOT_APPROVED"              1 NOT_APPROVED missing 1 "$(ap_pr "")"
 ap_case "approval: label older than the head is stale"            1 NOT_APPROVED stale 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:10:00Z)"
@@ -2562,6 +2661,9 @@ ap_case "approval: pending CI stays pending, no extra gh call"    3 PENDING - 1 
 SHA=bbbbbbb ap_case "approval: another head than expected is HEAD_MOVED" 1 HEAD_MOVED - 1 "$(ap_pr "$ap_lab")"
 CI_APPROVAL_LABEL="ok to merge" ap_case "approval: a label name with spaces works" 0 GREEN approved 3 "$(ap_pr '{"name":"ok to merge"}')" "$(ap_ev 2026-01-02T10:05:00Z "ok to merge")" "$(ap_push 2026-01-02T10:00:00Z)"
 CI_APPROVAL_LABEL='a"b' ap_case "approval: a quote in the label name is no problem" 0 GREEN approved 3 "$(ap_pr '{"name":"a\"b"}')" "$(ap_ev 2026-01-02T10:05:00Z 'a\"b')" "$(ap_push 2026-01-02T10:00:00Z)"
+GH_HOST=ghe.example.com ap_case "approval: on an Enterprise host the events and activity calls carry the host (the fake gh refuses them without it)" 0 GREEN approved 3 "$(ap_pr "$ap_lab")" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
+ap_case "approval: the label is not in the first 100 labels and the PR has more: unknown, not missing" 1 NOT_APPROVED unknown 1 "$(ap_pr '{"name":"other"}' false 150)"
+ap_case "approval: the label is in the list although the PR has more than 100" 0 GREEN approved 3 "$(ap_pr "$ap_lab" false 150)" "$(ap_ev 2026-01-02T10:05:00Z)" "$(ap_push 2026-01-02T10:00:00Z)"
 # M6: who added the label. Without CI_APPROVAL_ACTORS the label is a convention that anyone with triage rights (or a bot, or
 # gh pr create --label) can follow. With it, the newest labeled event has to come from one of the listed logins.
 ap_evs() { # <time> <login> [<time> <login>]...
@@ -3011,8 +3113,8 @@ upx "run kit: every verdict line on the page is valid JSON with a verdict gate.s
 
 # The gate and ci-green lines on the run kit page are what the scripts print, run against the fake gh above.
 dk="$tmp/dockit"; rm -rf "$dk"; mkdir -p "$dk"; dkh=4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39; dkm=9b1e0c7d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39
-dk_pr() { printf '{"state":"OPEN","headRefOid":"%s","mergeStateStatus":"CLEAN","statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"%s"},{"name":"ci-ok","status":"COMPLETED","conclusion":"%s"}]}' "$1" "$2" "$2"; }
-dk_line() { FAKE="$dk"; export FAKE; rm -f "$dk/n"; printf '%s' "$1" > "$dk/1"; lim 20 bash "$S/$2" 12 4f2a9c1 2> /dev/null; }
+dk_pr() { prfull OPEN "$1" feat/x false "" 0 "$(printf '{"contexts":{"pageInfo":{"hasNextPage":false,"endCursor":"E"},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"%s"},{"__typename":"CheckRun","name":"ci-ok","status":"COMPLETED","conclusion":"%s"}]}}' "$2" "$2")"; }
+dk_line() { FAKE="$dk"; export FAKE; rm -f "$dk/n" "$dk/want_after"; printf '%s' "$1" > "$dk/1"; lim 20 bash "$S/$2" 12 4f2a9c1 2> /dev/null; }
 dk_green=$(dk_line "$(dk_pr $dkh SUCCESS)" gate.sh); dk_red=$(dk_line "$(dk_pr $dkh FAILURE)" gate.sh); dk_moved=$(dk_line "$(dk_pr $dkm SUCCESS)" gate.sh); dk_wait=$(dk_line "$(dk_pr $dkh SUCCESS)" ci-green.sh)
 # The page shows the path of a user's repo where the run printed the path of the scaffold folder.
 # The gate lines on the page come from the gate worktree (cd ../gate-wt), the ci-green line from the project.

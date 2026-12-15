@@ -161,6 +161,8 @@ safe_cp() { # <src> <dest> <new 0|1> [cp options]
       [ -z "$mverr" ] || echo "$mverr" >&2
       return 1
     fi
+    # The temp file is gone and nothing is at the destination: it vanished, so the file was not written.
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then curtmp=""; [ -z "$mverr" ] || echo "$mverr" >&2; return 1; fi
   else
     mv -f "$curtmp" "$dest" || { rm -f "$curtmp"; curtmp=""; return 1; }
   fi
@@ -196,6 +198,7 @@ write_manifest() {
 # that number may run. A folder that is a symlink is not looked into.
 sweep_tmp() {
   local dest f pid
+  command -v ps >/dev/null 2>&1 || return 0   # without ps nobody can say that a process is gone: remove nothing
   { while IFS="$TAB" read -r _ dest; do printf '%s.scaffold-tmp.\n' "$dest"; done < "$planfile"; printf '%s.tmp.\n' "$mfile"; } | while IFS= read -r stem; do
     case "$stem" in "$C"/*) ;; *) continue ;; esac
     parent_link "$stem" && continue
@@ -203,7 +206,8 @@ sweep_tmp() {
       [ -f "$f" ] && [ ! -L "$f" ] || continue
       pid=${f#"$stem"}
       case "$pid" in ''|*[!0-9]*) continue ;; esac
-      kill -0 "$pid" 2>/dev/null && continue
+      # kill -0 would also fail for a live process of another user ("not permitted"), and its temp file would go: ask ps instead.
+      ps -p "$pid" >/dev/null 2>&1 && continue
       rm -f "$f" && echo "removed: $(rel "$f") (left behind by a run that was killed)"
     done
   done

@@ -108,6 +108,8 @@ safe_copy() { # <src> <dest>
     [ -z "$mverr" ] || echo "$mverr" >&2
     return 1
   fi
+  # The temp file is gone and nothing is at the destination: it vanished, so the file was not written.
+  if [ ! -e "$2" ] && [ ! -L "$2" ]; then curtmp=""; [ -z "$mverr" ] || echo "$mverr" >&2; return 1; fi
   curtmp=""; return 0
 }
 copy() { # <src-root> <relative-file> <dest-root>
