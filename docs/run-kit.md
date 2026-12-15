@@ -231,6 +231,100 @@ Exit codes: 0 clean, 1 a finding, 2 usage, a missing tool or a `gh` error. The c
 
 **Without a network.** `pr-text-check.sh --file <path> [--title <text>]` checks a text you give it, `--file -` reads stdin. The tests use this.
 
+## Protect the default branch in GitHub
+
+Nothing in the kit stops a push to the default branch or a merge on red CI. **`gate.sh` is a check the coordinator runs, not a lock.** A token that can merge can merge without it, and an agent that runs with your token has that token. The lock is a rule in GitHub, on the branch. The kit does not set it for you: no script of the kit changes a repo setting. You run the commands below once per repo, and read them back.
+
+**The plan decides.** Rulesets and branch protection are free on public repos. On a private repo they need GitHub Pro, Team or Enterprise, see [about rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) and [about protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). On a private repo with the Free plan the API refuses with "Upgrade to GitHub Pro or make this repository public to enable this feature". Then only the merge settings further down are available, and the gate is the only check you have. Say so in the handoff, so nobody takes it for a lock.
+
+### The ruleset
+
+What it says, rule by rule:
+
+- **A pull request is required, with 0 approvals.** Nobody pushes to `main`. A solo owner cannot approve their own PR, so a required approval would block every merge. The review is the fresh reviewer plus the gate. With a team, see [approval label and required reviews](#approval-label-and-required-reviews).
+- **Squash only.** One commit per PR on `main`, and the CHANGELOG line can name it.
+- **One required check, with the branch up to date.** The name is the same as `CI_CHECK`, see below.
+- **No force push and no deletion** of the branch.
+- **No bypass for anyone.** If you can bypass the rules, so can an agent that runs with your token. The empty list `bypass_actors` means admins are bound too.
+
+Save this as `ruleset.json`. `all-checks` is the name of your summary job, `15368` is the GitHub Actions app: the check has to come from it. Leave `integration_id` out to accept the name from any source.
+
+```json
+{
+  "name": "main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "allowed_merge_methods": ["squash"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [{ "context": "all-checks", "integration_id": 15368 }]
+      }
+    }
+  ]
+}
+```
+
+Create it, with your own `OWNER/REPO`. You need admin rights on the repo:
+
+```bash
+gh api repos/OWNER/REPO/rulesets --method POST --input ruleset.json
+```
+
+Read back what is in force on the branch, from the rules side:
+
+```bash
+gh api repos/OWNER/REPO/rules/branches/main > rules.json
+```
+
+The file lists one entry per rule: `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`, each with its parameters. A rule that is missing from it is not enforced. `gh api repos/OWNER/REPO/rulesets` lists the rulesets of the repo, and `gh api repos/OWNER/REPO/rulesets/<id>` shows one, with `current_user_can_bypass`: it should say `never`. To change a rule, send the whole file again with `--method PUT` to the second URL.
+
+### The merge settings
+
+These are on every plan:
+
+```bash
+gh api repos/OWNER/REPO --method PATCH \
+  -F allow_squash_merge=true -F allow_merge_commit=false -F allow_rebase_merge=false \
+  -F delete_branch_on_merge=true
+gh api repos/OWNER/REPO > repo.json
+```
+
+Read `allow_squash_merge`, `allow_merge_commit`, `allow_rebase_merge` and `delete_branch_on_merge` in `repo.json`. Old merged branches stay: delete each one only after you checked that its PR is merged.
+
+### What to know before you switch it on
+
+**Up to date means more CI runs.** With the branch required to be up to date, every merge makes each other open PR out of date: it has to be updated and CI runs again before it can merge. That costs a CI run per open PR per merge. It also catches two changes that are each fine and break when they meet, which is why it is on here. Leave it off (`strict_required_status_checks_policy`: `false`) when CI is slow or costs money, many PRs are open at once, or you run parallel builders on separate areas. The risk is then yours, and the first red run on the default branch is how you find out. GitHub says the same, see [required status checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches).
+
+**Require one summary job, not the matrix jobs.** A workflow that a path filter or a branch filter skips reports no check at all, so a required check from it stays pending and blocks the merge, see [troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks). A [summary check](glossary.md#summary-check) that always runs, `if: always()`, and fails when a job it needs failed, does not have that problem. The same goes for a job in a matrix whose names change when you add a version.
+
+**Name the same check twice.** Put the summary job's name in `CI_CHECK` and in `required_status_checks`. Then the gate and GitHub judge the same thing: the gate tells the coordinator early, the ruleset refuses the merge. If the names differ, the gate can say GREEN where GitHub blocks, or the other way round.
+
+**Merged branches are deleted.** With `delete_branch_on_merge` on, GitHub deletes the head branch of a PR when it is merged. A PR that was stacked on that branch is pointed at the base branch by GitHub, so a stack of PRs survives the merge of its bottom PR. Merge the bottom one first, and look at the base of the next before you merge it.
+
+### Approval label and required reviews
+
+`CI_APPROVAL_LABEL` and a required review do different jobs. The label is read by the gate, set by a person or by the coordinator with the same `gh` login, so it is a signal and not a lock. A required review is a rule of GitHub: the merge button stays off until someone other than the author approves. The gate does not read reviews.
+
+With one human, keep `required_approving_review_count` at 0 and use the label if you want an explicit "the owner is satisfied". With a team, set the count to 1 or more, and add `"require_last_push_approval": true` if an approval must not survive a new push. Let people approve in GitHub, and keep the label only when the owner wants a second, explicit step after the review. The gate still checks the label when you set it, so the two do not replace each other. Agents never approve: a review that an agent left with your token is yours.
+
 ## Budget
 
 The handoff file has a Budget section: a limit in a unit the coordinator can count (PRs merged, review rounds, hours of wall-clock time), a point to pause and report, and a point to start no new work. The coordinator writes the start and the running count in the progress log. It cannot read `/usage` or the status line: they are displays for you, and a session has no tool that returns its own cost. For a dollar stop, you give the figure at each milestone, and without one the run goes on by the count. With ccusage installed, the kit's status line caches the spend of the machine for the day in `~/.claude/.cache/statusline-cost.json` (`today`, in dollars). The coordinator can read that file, but it counts every session on the machine, so it writes the figure at the start and stops on the difference. Size the limit for the work: one that is too small makes Claude stop early.

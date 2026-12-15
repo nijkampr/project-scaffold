@@ -68,6 +68,8 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 `ls ~/.claude/agents` lists the six agents. The status line is under the prompt from the start. The usage part of it shows once Claude Code sends the data. If you already had a `settings.json`, it shows up once you have merged the kit's settings.
 
+Merging PRs through the run kit? Set the rules on the default branch in GitHub as well: `gate.sh` is a check, not a lock, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).
+
 [Install](docs/install.md) has the details: what the installer skips, how the settings merge works, and what happens in a repo that already has a `CLAUDE.md`.
 
 ## How you work with it
