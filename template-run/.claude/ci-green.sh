@@ -23,11 +23,12 @@
 # It polls on purpose. gh event listen is a preview for enabled accounts on github.com, and an event only says that something
 # changed: the verdict still needs gate.sh to read the checks of the head.
 # Prints:  RESULT <pr> <verdict> <gate.sh output>   (only RESULT <pr> GH_FAILED when gh keeps failing)
-# Exit codes: 0 green, 1 red, closed or head moved, 2 usage, tool or gh error or a check that does not exist, 3 still not finished after the limit.
+# Exit codes: 0 green (also --help), 1 red, closed or head moved, 2 usage, tool or gh error or a check that does not exist, 3 still not finished after the limit.
 # CI_GREEN_INTERVAL (seconds), CI_GREEN_MAX_TRIES and CI_GREEN_GRACE (seconds) override the defaults.
 set -u
 pr=${1:-}; expect=${2:-}
 # The PR is a number: anything else (a flag, a typo, a URL) is refused here, before any gh call.
+case "$pr" in -h|--help) echo "usage: .claude/ci-green.sh <pr-number> [expected-head-sha]"; exit 0 ;; esac
 case "$pr" in ''|*[!0-9]*) echo "usage: .claude/ci-green.sh <pr-number> [expected-head-sha]" >&2; exit 2 ;; esac
 # An empty second argument is usually an unset variable: refuse it, or the head check would be skipped silently.
 if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi

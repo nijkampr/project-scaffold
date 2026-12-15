@@ -62,6 +62,7 @@ ci_only=0
 if [ "${1:-}" = --ci-only ]; then ci_only=1; shift; fi
 pr=${1:-}; expect=${2:-}
 # The PR is a number: anything else (a flag, a typo, a URL) is refused here, before gh sees it.
+case "$pr" in -h|--help) echo "usage: .claude/gate.sh [--ci-only] <pr-number> [expected-head-sha]"; exit 0 ;; esac
 case "$pr" in ''|*[!0-9]*) echo "usage: .claude/gate.sh [--ci-only] <pr-number> [expected-head-sha]" >&2; exit 2 ;; esac
 # An empty second argument is usually an unset variable: refuse it, or the head check would be skipped silently.
 if [ $# -ge 2 ] && [ "${#expect}" -lt 7 ]; then echo "error: give at least 7 characters of the expected head sha" >&2; exit 2; fi

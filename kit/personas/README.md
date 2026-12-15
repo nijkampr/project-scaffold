@@ -27,7 +27,7 @@ Reviewers also read earlier documents: the product personas read the PRD and tic
 | Term | Meaning |
 |---|---|
 | Human | The person who owns the work and makes the calls that are not a persona's to make. |
-| Brief | The short description of what to build. The kit's `--docs` option creates a template for it: `docs/brief-template.md`. Section 1 is the intent and outcome, section 2 the stakeholders table. Other parts: boundaries (must not, out of scope), behaviour, acceptance criteria, quality bar, baseline, known unknowns, build budget, bindings and protected areas. |
+| Brief | The short description of what to build. The kit's `--docs` option creates a template for it: `docs/brief-template.md`, which you copy to `docs/brief.md` (or `docs/briefs/<topic>.md`) and fill in. Section 1 is the intent and outcome, section 2 the stakeholders table. Other parts: boundaries (must not, out of scope), behaviour, acceptance criteria, quality bar, baseline, known unknowns, build budget, bindings and protected areas. |
 | Gap in the brief | The brief is silent or ambiguous, so two reasonable builds would differ. The finding is a question that quotes the section. |
 | Problem in the brief | The brief is clear, but building it as written would hurt, or it contradicts the baseline, an ADR or itself. The finding says so and goes to the human. |
 | AC | Acceptance criterion: a statement that someone other than its author can check. A derived AC is one the product lead adds because it follows from a brief AC. |
