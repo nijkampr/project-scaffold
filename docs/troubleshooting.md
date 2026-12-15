@@ -48,6 +48,7 @@ A field is missing, or shows less than you expected.
 
 | Problem | Fix |
 |---|---|
+| `gh pr create` or `gh pr view` prints `hint: ... gh event listen ...`, and the lines show up in a report, a PR description or a JSON parse | The hint comes from `gh` itself (since 2.105.0): when it detects an agent (variables such as `AI_AGENT` or `CLAUDECODE`) it prints a suggestion for `gh event listen` on stderr. There is no switch for it: `gh help environment` and `gh config list` list none in 2.107.0, and cli/cli issue 15113 asks for one. Unsetting the agent variables hides it but also takes the agent name out of gh's requests, so the kit does not do that. Keep stderr out of the text (write it to a file), pass PR bodies with `--body-file`, and run `.claude/pr-text-check.sh <pr>` before the merge, see [the run kit](run-kit.md#the-pr-text-check). |
 | `ci-green.sh` reports a result for the commit before your push | Pass the pushed SHA as the second argument: `.claude/ci-green.sh <pr> <sha>`. It then waits until the PR shows that head. |
 | `gate.sh` says GREEN but a job was disabled or removed | Without `CI_CHECK` a skipped or deleted check does not count against the PR. Set `CI_CHECK` to a [summary check](glossary.md#summary-check), see [run kit](run-kit.md#the-ci-scripts). |
 | `gate.sh` exits 2 and names `gate.conf` and a line | The file has a key it does not know, an empty value or a line it cannot read. Only `CI_CHECK=name` and `CI_APPROVAL_LABEL=name` are allowed, see [run kit](run-kit.md#the-ci-scripts). |

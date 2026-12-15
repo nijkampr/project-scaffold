@@ -21,7 +21,9 @@ Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only
 - <lint command> on changed files, <test command> green. Every run gets a time limit below the 10 minutes a foreground Bash call is allowed (`timeout 540 <command>`).
 
 ## PR
-- `gh pr create --base <base>`, body written to a file in `$TMPDIR` (not the worktree), in the order the `implementer` agent defines (problem, what changed, how it was tested, notes for the reviewer), using the repo's PR template if it has one.
+- `gh pr create --base <base> --body-file <file>`, body written to a file in `$TMPDIR` (not the worktree), in the order the `implementer` agent defines (problem, what changed, how it was tested, notes for the reviewer), using the repo's PR template if it has one.
+- The body is text you wrote: no pasted command output in a PR body, an issue or a commit message (`gh` prints `hint:` lines, `git push` prints `remote:` lines). After `gh pr create`, keep only the URL line.
+- Write `gh ... --json` output to a file, stderr to another, and parse the file: a hint line can land in front of the JSON.
 
 ## Stop line
 - Stop at "pushed, PR open, local checks green". Report: PR number, head SHA, test result, anything unfinished.
