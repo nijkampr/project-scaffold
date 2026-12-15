@@ -65,8 +65,11 @@ fi
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 S="$root/template-run/.claude"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-test.XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/bin"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-test.XXXXXX")"; mkdir "$tmp/bin"
+# The suite's own stderr goes to a file and is shown when the run ends (the EXIT trap, also after an early stop). The last cases
+# read it for shell errors, so the suite does not have to run twice. Cases that capture stderr themselves (2>&1 in $( )) are not in it.
+exec 3>&2 2>"$tmp/suite.err"
+trap 'cat "$tmp/suite.err" >&3 2>/dev/null; rm -rf "$tmp"' EXIT
 # Each call prints the next file in $FAKE (1, 2, ...), and the last one from then on. A file with "fail" makes gh fail.
 cat > "$tmp/bin/gh" <<'G'
 #!/usr/bin/env bash
@@ -1462,7 +1465,7 @@ np_case() { # <description> <flags> <want present> <want absent>   (the last two
 docs_files="docs/adr/README.md docs/adr/000-template.md docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: the default adds no docs folder" "" "CLAUDE.md .claude/PROGRESS.md" "docs .claude/check-adrs.sh"
 np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md .claude/PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
-np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/handoff.md docs/personas/README.md" ""
+np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/pr-text-check.sh .claude/handoff.md docs/personas/README.md" ""
 np_case "new-project: --personas alone adds no docs files" "--personas" "docs/personas/README.md" "docs/adr docs/brief-template.md CLAUDE.md"
 np_case "new-project: --personas with --docs adds both and no CLAUDE.md" "--personas --docs" "docs/personas/README.md $docs_files" "CLAUDE.md"
 np_case "new-project: --docs --personas gives the same as --personas --docs" "--docs --personas" "docs/personas/README.md $docs_files" "CLAUDE.md"
@@ -1561,14 +1564,14 @@ npis "new-project: an older version note is not counted as a file that differs" 
 npis "new-project: a re-run with another kit version names both versions on one line" '[ "$(printf "%s\n" "$o" | grep -c "set up with old 0.0.1")" = 1 ] && [[ "$o" == *"set up with old 0.0.1"*"$curv"* ]]'
 npis "new-project: nothing was added, so the note keeps its single original line" '[ "$(cat "$np/.claude/scaffold-version")" = "old 0.0.1" ]'
 # Files added in this run: a second line, the original stays.
-echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"
+echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm -f "$np/.claude/gate.conf"
 o=$(bash "$P" --run "$np" 2>&1)
 npis "new-project: files added on a re-run with a newer kit: the original line stays, a second line says updated" '[ "$(sed -n 1p "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$(sed -n 2p "$np/.claude/scaffold-version")" =~ ^updated\ with\ "$curv"\ on\ [0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
 o=$(bash "$P" --run "$np" 2>&1)
 npis "new-project: the next re-run with the same kit says nothing about the note and leaves it alone" '[[ "$o" != *"set up with"* ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
-echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"; o=$(bash "$P" --dry-run --run "$np" 2>&1)
+echo "old 0.0.1" > "$np/.claude/scaffold-version"; rm -f "$np/.claude/gate.conf"; o=$(bash "$P" --dry-run --run "$np" 2>&1)
 npis "new-project: --dry-run names the versions and does not touch the note" '[[ "$o" == *"set up with old 0.0.1"* ]] && [ "$(cat "$np/.claude/scaffold-version")" = "old 0.0.1" ]'
-printf 'old 0.0.1\nupdated with 0.0.5 on 2026-01-01\n' > "$np/.claude/scaffold-version"; rm "$np/.claude/gate.conf"; bash "$P" --run "$np" >/dev/null 2>&1
+printf 'old 0.0.1\nupdated with 0.0.5 on 2026-01-01\n' > "$np/.claude/scaffold-version"; rm -f "$np/.claude/gate.conf"; bash "$P" --run "$np" >/dev/null 2>&1
 npis "new-project: a later update replaces the second line, not the first" '[ "$(sed -n 1p "$np/.claude/scaffold-version")" = "old 0.0.1" ] && [[ "$(sed -n 2p "$np/.claude/scaffold-version")" == "updated with $curv on "* ]] && [ "$(wc -l < "$np/.claude/scaffold-version" | tr -d "[:space:]")" = 2 ]'
 npnew; o=$(bash "$P" --personas "$np" 2>&1)
 npis "new-project: --personas alone names the version note in the closing text" '[[ "$(printf "%s\n" "$o" | grep "no CLAUDE.md or other kit files were added")" == *"only the version note .claude/scaffold-version"* ]]'
@@ -2202,5 +2205,186 @@ ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github
 ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
 CI_IN=''                                            ci_case "ci-logic: an unknown command is a usage error" 2 '' bash "$cl" nope
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
+
+# PR text check (template-run/.claude/pr-text-check.sh). The text comes from a file or stdin, or from a fake gh: no network.
+pt="$S/pr-text-check.sh"; ptd="$tmp/ptc"; mkdir -p "$ptd"
+# ptc <description> <want exit> <text the output must hold, or -> <text> [extra args]: one case, the whole check counted once.
+ptc() {
+  local d=$1 wrc=$2 wmsg=$3 text=$4 o rc; shift 4
+  printf '%s' "$text" > "$ptd/text"
+  o=$(bash "$pt" --file "$ptd/text" "$@" 2>&1); rc=$?
+  count=$((count + 1))
+  if [ "$rc" = "$wrc" ] && { [ "$wmsg" = - ] || [[ "$o" == *"$wmsg"* ]]; }; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $rc (want $wrc), printed: $o"; fi
+}
+ptj() { jq -nc --arg t "$1" --arg b "$2" '{title:$t,body:$b}'; }
+# ptp <description> <want exit> <text the output must hold, or -> <what the fake gh prints>: PR mode, 7 is the PR number.
+ptp() {
+  local d=$1 wrc=$2 wmsg=$3 ans=$4 o rc
+  FAKE="$ptd/fake"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$ans" > "$FAKE/1"
+  o=$(bash "$pt" 7 2>&1); rc=$?
+  count=$((count + 1))
+  if [ "$rc" = "$wrc" ] && { [ "$wmsg" = - ] || [[ "$o" == *"$wmsg"* ]]; }; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $rc (want $wrc), printed: $o"; fi
+}
+hintblock=$'hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:\n    gh event listen --resource https://github.com/o/r/pull/1 --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1\n  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n  - Add `--timeout` to stop waiting after a while, for example `--timeout 30m`; it then exits with status 8.\n  - Events carry no details; read the pull request to see what changed.\n  - It misses changes made before it starts, so read the pull request once it is running.\n  - See `gh event listen --help` for other event types.\n'
+# The continuation lines of the block, without its first line: not a finding on their own (see the header of the script).
+hintrest=$'    gh event listen --resource https://github.com/o/r/pull/1 --event x\n  - It prints the first event as a JSON line on stdout and exits.\n  - See other event types.\n'
+ptc "pr-text: a plain body passes"                                   0 "ok" $'Fixes the retry loop.\n\nTested with the unit suite.\n'
+ptc "pr-text: the whole gh hint block is caught"                     1 "hint:" "$hintblock"
+ptc "pr-text: a hint line below normal text names its line"          1 "line 3" $'Fixes it.\n\nhint: wait for it\n'
+ptc "pr-text: an indented hint line is caught"                       1 "hint:" $'Text.\n   hint: wait\n'
+ptc "pr-text: Hint with a capital passes (prose)"                    0 "ok" $'Text.\nHint: wait\n'
+ptc "pr-text: the whole gh hint block is one finding, its first line"  1 "1 problem" "$hintblock"
+ptc "pr-text: a failure says how to mention the text on purpose"       1 "in backticks" $'hint: x\n'
+ptc "pr-text: the continuation lines of the gh hint block alone pass"   0 "ok" "$hintrest"
+ptc "pr-text: a hint line with a carriage return is caught"          1 "hint:" $'Text.\r\nhint: wait\r\n'
+ptc "pr-text: the word hint inside a sentence passes"                0 "ok" $'The gh hint: line is caught by the check.\nA hint is welcome.\n'
+ptc "pr-text: a line starting with remote: is caught"                1 "remote:" $'Text.\nremote: Create a pull request for x on GitHub by visiting:\n'
+ptc "pr-text: Co-Authored-By Claude is caught"                       1 "sign-off" $'Text.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n'
+ptc "pr-text: co-authored-by in lower case with a model name"        1 "sign-off" $'Text.\nco-authored-by: claude opus 4 <noreply@anthropic.com>\n'
+ptc "pr-text: a human Co-Authored-By trailer passes"                 0 "ok" $'Text.\n\nCo-Authored-By: Jane Doe <jane@example.com>\n'
+ptc "pr-text: Generated with Claude Code is caught"                  1 "sign-off" $'Text.\n\n\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)\n'
+ptc "pr-text: Generated with something else passes"                  0 "ok" $'Generated with care by the build script.\n'
+ptc "pr-text: a Claude-Session line is caught"                       1 "sign-off" $'Text.\nClaude-Session: abc123\n'
+ptc "pr-text: a claude.ai session link is caught"                    1 "sign-off" $'See https://claude.ai/code/session_01AbCd for the run.\n'
+ptc "pr-text: the plain words claude.ai connector pass"              0 "ok" $'Adds a note for the claude.ai connector and its tools.\n'
+ptc "pr-text: an empty file is an empty body"                        1 "empty body" ''
+ptc "pr-text: a body of blank lines and spaces is empty"             1 "empty body" $'  \n\n\t\n'
+ptc "pr-text: a good title does not make an empty body pass"         1 "empty body" '' --title "Fix the loop"
+ptc "pr-text: a hint line in the title is caught"                    1 "title" "A body." --title $'hint: wait'
+ptc "pr-text: a sign-off in the title is caught"                     1 "title" "A body." --title "Generated with Claude Code"
+ptc "pr-text: a clean title and body pass"                           0 "ok" "A body." --title "Fix the loop"
+ptc "pr-text: every problem is listed, with the count"               1 "3 problem" $'hint: a\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: 1\n'
+o=$(printf 'Text.\nhint: wait\n' | bash "$pt" --file - 2>&1); rc=$?
+upx "pr-text: --file - reads the text from stdin" '[ "$rc" = 1 ] && [[ "$o" == *"hint:"* ]]'
+o=$(printf 'A fine body.\n' | bash "$pt" --file - 2>&1); rc=$?
+upx "pr-text: a clean text on stdin passes" '[ "$rc" = 0 ]'
+o=$(bash "$pt" --file "$ptd/none" 2>&1); rc=$?
+upx "pr-text: a file that does not exist is exit 2" '[ "$rc" = 2 ] && [[ "$o" == *error* ]]'
+ptu() { local d=$1 wrc=$2; shift 2; local o rc; o=$(bash "$pt" "$@" 2>&1 </dev/null); rc=$?; count=$((count + 1)); if [ "$rc" = "$wrc" ] && [[ "$o" == *usage* ]]; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d: exit $rc, printed: $o"; fi; }
+ptu "pr-text: no argument prints the usage, exit 2"                  2
+ptu "pr-text: a PR that is not a number is refused"                  2 12abc
+ptu "pr-text: a flag in place of the PR is refused"                  2 --json
+ptu "pr-text: a PR number and --file together are refused"           2 5 --file "$ptd/text"
+ptu "pr-text: --file without a value is refused"                     2 --file
+ptu "pr-text: --title in PR mode is refused"                         2 5 --title x
+ptu "pr-text: two PR numbers are refused"                            2 5 6
+# What counts: a line that IS the thing (after list, quote or emphasis markers, spaces and an emoji), not a sentence that mentions it.
+# Every text below is its own counted case. The prefixes are the allowed ones; each one is a class of the script that a mutation removes.
+ptbad() { # <description> <line> [prefixes]: the line alone, and behind each prefix, is a finding
+  local d=$1 line=$2 pre
+  shift 2; [ $# -gt 0 ] || set -- "" "- " "> " "* " "_" "  " "$(printf '\360\237\244\226') "
+  for pre in "$@"; do
+    ptc "pr-text: $d, behind the prefix [$pre]" 1 "FAIL" "Some text.
+$pre$line
+"
+  done
+}
+ptbad "Co-Authored-By Claude with the anthropic address"      'Co-Authored-By: Claude <noreply@anthropic.com>'
+ptbad "Co-Authored-By Claude Opus with an anthropic address"  'Co-Authored-By: Claude Opus 4 <claude@anthropic.com>'
+ptbad "Co-Authored-By a bot with the anthropic noreply address" 'Co-Authored-By: Bot <noreply@anthropic.com>'
+ptbad "Generated with [Claude Code] link"                      'Generated with [Claude Code](https://claude.com/claude-code)'
+ptbad "Generated by Claude Code"                               'Generated by Claude Code'
+ptbad "Generated with Claude"                                  'Generated with Claude'
+ptbad "Claude-Session line"                                    'Claude-Session: abc'
+ptbad "hint: line"                                             'hint: wait for it' "" "> " "> > " "  " "    "
+ptbad "remote: Create a pull request line"                     'remote: Create a pull request for x on GitHub by visiting:' "" "> " "> > " "  " "    "
+ptbad "claude.ai code session link"                            'https://claude.ai/code/session_01AbCdEf'
+ptbad "claude.ai chat link"                                    'https://claude.ai/chat/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'
+ptbad "claude.ai share link"                                   'https://claude.ai/share/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'
+# The forms git push and git advice print, each its own case.
+ptbad "git advice hint: line"                                  "hint: Using 'master' as the name for the initial branch." ""
+ptbad "git advice hint: line with nothing after it"            'hint:' ""
+ptbad "remote: Resolving deltas"                               'remote: Resolving deltas: 100% (3/3), completed with 2 local objects.' ""
+ptbad "remote: Counting objects"                               'remote: Counting objects: 100% (5/5), done.' ""
+ptbad "remote: Compressing objects"                            'remote: Compressing objects: 100% (2/2), done.' ""
+ptbad "remote: Enumerating objects"                            'remote: Enumerating objects: 5, done.' ""
+ptbad "remote: Writing objects"                                'remote: Writing objects: 100% (3/3), done.' ""
+ptbad "remote: Total"                                          'remote: Total 3 (delta 2), reused 0 (delta 0), pack-reused 0' ""
+ptbad "remote: To create a merge request"                      'remote: To create a merge request for x, visit:' ""
+ptbad "remote: GitHub found vulnerabilities"                   'remote: GitHub found 1 vulnerability on o/r default branch (1 low).' ""
+ptbad "remote: followed by a URL"                              'remote:      https://github.com/o/r/pull/new/x' ""
+ptbad "remote: followed by nothing"                            'remote:' ""
+ptbad "remote: followed by spaces only"                        'remote:   ' ""
+ptok() { ptc "pr-text: passes, $1" 0 "ok" "$2"; }
+ptok "a Remote: heading"                                       '## Remote: origin handling'
+ptok "a Remote: list item"                                     '- Remote: origin is renamed'
+ptok "a Remote: sentence"                                      'Remote: none configured, so push fails.'
+ptok "a lower-case remote: that is no git form"                'remote: origin is renamed'
+ptok "a bold Hint:"                                            '**Hint:** run with --force'
+ptok "a Hint: sentence"                                        'Hint: reviewers start at the script'
+ptok "hint: with no space after it"                           'hint:wait'
+ptok "a list item with a lower-case hint:"                     '- hint: x'
+ptok "an asterisk item with a git remote: line"                '* remote: Create a pull request for x'
+ptok "an underscore in front of hint:"                         '_hint: x'
+ptok "a heading marker in front of hint:"                      '# hint: x'
+ptok "an emoji in front of hint:"                              "$(printf '\360\237\244\226') hint: x"
+ptok "chat link with a short last group"                       'https://claude.ai/chat/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5'
+ptok "share link with a short last group"                      'https://claude.ai/share/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5'
+ptok "chat link with a short first group"                      'https://claude.ai/chat/0a1b2c3-4e5f-6a7b-8c9d-0e1f2a3b4c5d'
+ptok "share link with a short second group"                    'https://claude.ai/share/0a1b2c3d-4e5-6a7b-8c9d-0e1f2a3b4c5d'
+ptok "chat link with a short third group"                      'https://claude.ai/chat/0a1b2c3d-4e5f-6a7-8c9d-0e1f2a3b4c5d'
+ptok "chat link with a short fourth group"                     'https://claude.ai/chat/0a1b2c3d-4e5f-6a7b-8c9-0e1f2a3b4c5d'
+ptok "chat link with an id that is no uuid"                    'https://claude.ai/chat/abc'
+ptok "share link with non-hex characters"                      'https://claude.ai/share/zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz'
+ptok "a bare code/session_ with no id"                         'https://claude.ai/code/session_'
+# Accepted false negatives, written in the header of the script: these pass.
+ptok "(accepted) a numbered Generated with Claude Code line"   '1. Generated with Claude Code'
+ptok "(accepted) a link around the whole Generated with phrase" '[Generated with Claude Code](https://claude.com/claude-code)'
+ptok "(accepted) a Claude trailer with a GitHub noreply address" 'Co-Authored-By: Claude <1234+claude@users.noreply.github.com>'
+ptok "a sentence that quotes Generated with Claude Code"       'The footer "Generated with Claude Code" is refused.'
+ptok "a backticked Generated with Claude Code"                 '`Generated with Claude Code`'
+ptok "a list item that quotes Generated by Claude Code"        '- The line `Generated by Claude Code` is refused.'
+ptok "Generated with a script name"                            'Generated with make-figures.py'
+ptok "Generated by hand"                                       'Generated by hand from the table.'
+ptok "a sentence that quotes a Co-Authored-By trailer"         'A trailer such as Co-Authored-By: Claude <noreply@anthropic.com> is refused.'
+ptok "a backticked Co-Authored-By trailer"                     '`Co-Authored-By: Claude <noreply@anthropic.com>`'
+ptok "a human co-author"                                       $'Co-Authored-By: Jane Doe <jane@example.com>'
+ptok "a human co-author in a list"                             $'- Co-Authored-By: Jane Doe <jane@example.com>'
+ptok "a co-author called Claude Monet"                         $'Co-Authored-By: Claude Monet <monet@example.org>'
+ptok "a sentence that mentions the Claude-Session line"        'The Claude-Session: line is refused.'
+ptok "a backticked hint: line"                                 '`hint: wait` is refused.'
+ptok "a backticked remote: line"                               'A line such as `remote: x` is refused.'
+ptok "a sentence that mentions hint: and remote: mid-line"     'gh prints hint: lines and git prints remote: lines.'
+ptok "a claude.ai docs URL"                                    'See https://claude.ai/docs/sessions-and-projects for details.'
+ptok "a claude.ai URL without a session"                       'https://claude.ai/code and https://claude.ai/chat/new and https://claude.ai/share'
+ptok "the words claude.ai connector"                           'The claude.ai connector is not a sign-off.'
+ptok "a description that documents all of these rules"         $'Fixes the check.\n\nIt fails on "Generated with Claude Code", a Co-Authored-By trailer, a Claude-Session line and hint: lines\n(`hint: x`), and passes the claude.ai connector.\n\n- Generated with make-figures.py\n'
+# Bytes that are no valid text must not make a text tool print an error, whatever the locale of the caller.
+o=$(printf 'Text \377\376 and more.\nhint: x\n' | LC_ALL=en_US.UTF-8 bash "$pt" --file - 2>&1); rc=$?
+upx "pr-text: invalid bytes in a UTF-8 locale print no tool error and still find the hint" '[ "$rc" = 1 ] && [[ "$o" == *"hint:"* ]] && [[ "$o" != *"Illegal byte"* ]] && [[ "$o" != *"invalid"* ]]'
+upx "docs: the header and the run kit both state the accepted false negatives" 'each -F "a link around the whole" "$root/docs/run-kit.md" "$S/pr-text-check.sh" && each -F "Accepted false negatives" "$S/pr-text-check.sh" && each -F "GitHub noreply address" "$root/docs/run-kit.md"'
+upx "docs: the header and the run kit both say hint: and remote: are case sensitive and take no list markers" 'each -F "case sensitive" "$root/docs/run-kit.md" "$S/pr-text-check.sh"'
+upx "docs: the run kit says a finding is a line that is the thing, not a sentence that mentions it" 'each -F "not a sentence that mentions it" "$root/docs/run-kit.md" "$root/template-run/.claude/pr-text-check.sh"'
+ptp "pr-text: PR mode, a clean PR passes (and gh's hint on stderr is left out)" 0 "ok" "$(ptj 'Fix the loop' 'A body.')"
+ptp "pr-text: PR mode, a hint line in the body is caught"            1 "hint:" "$(ptj 'Fix the loop' "$hintblock")"
+ptp "pr-text: PR mode, a sign-off in the title is caught"            1 "title" "$(ptj 'Generated with Claude Code' 'A body.')"
+ptp "pr-text: PR mode, a null body is an empty body"                 1 "empty body" '{"title":"Fix","body":null}'
+ptp "pr-text: PR mode, a hint line in front of the JSON is cut away" 0 "ok" "$(printf 'hint: wait for it, use this instead of polling:\n    gh event listen --resource x\n'; ptj 'Fix the loop' 'A body.')"
+ptp "pr-text: PR mode, a hint on the same line as the JSON is cut away" 0 "ok" "hint: wait $(ptj 'Fix the loop' 'A body.')"
+ptp "pr-text: PR mode, gh fails: exit 2"                             2 "could not read PR 7" fail
+ptp "pr-text: PR mode, gh fails after it printed a good answer: exit 2" 2 "could not read PR 7" "FAILWITH:$(ptj 'Fix the loop' 'A body.')"
+ptp "pr-text: PR mode, gh prints no JSON: exit 2"                    2 "could not read PR 7" 'no json here'
+ptp "pr-text: PR mode, gh prints a JSON list: exit 2"                2 "could not read PR 7" '[1]'
+ptp "pr-text: PR mode, a title that is not text: exit 2"             2 "could not read PR 7" '{"title":5,"body":"x"}'
+upx "pr-text: PR mode asks gh for the title and body of that PR as JSON" 'grep -qx "pr view 7 --json title,body" "$ptd/fake/args"'
+
+# The docs and rules that go with it.
+each_rule() { each "$@" "$root/kit/agents/implementer.md" "$root/template-run/.claude/builder-rules.md"; }
+upx "rules: implementer and builder rules both say the PR body holds no pasted command output" 'each_rule -F "no pasted command output"'
+upx "rules: implementer and builder rules both say to keep only the URL line after gh pr create" 'each_rule -F "only the URL line"'
+upx "rules: implementer and builder rules both say to parse gh JSON from a file" 'each_rule -F "parse the file"'
+upx "rules: implementer and builder rules both say --body-file" 'each_rule -F "--body-file"'
+upx "docs: the run kit names pr-text-check.sh, that the gate does not call it, and why JSON goes through a file" 'each -F "pr-text-check.sh" "$root/docs/run-kit.md" "$root/docs/troubleshooting.md" && each -F "does not call it" "$root/docs/run-kit.md" && each -F "reads the JSON from the first" "$root/docs/run-kit.md"'
+upx "docs: troubleshooting says where the gh hint comes from and that gh has no switch" 'each -F "gh event listen" "$root/docs/troubleshooting.md" && each -F "since 2.105.0" "$root/docs/troubleshooting.md" && each -F "no switch" "$root/docs/troubleshooting.md"'
+upx "docs: ci-green.sh says why it still polls" 'grep -q "gh event listen" "$S/ci-green.sh"'
+
+# The suite's own stderr (kept in a file, see the top) holds no shell error: a helper called before its definition, say, prints
+# "command not found" and the case never counts, so nothing else would notice.
+upx "suite: its own run printed no 'command not found'" '[ -f "$tmp/suite.err" ] && ! grep -q "command not found" "$tmp/suite.err"'
+upx "suite: its own run printed no 'No such file or directory'" '[ -f "$tmp/suite.err" ] && ! grep -q "No such file or directory" "$tmp/suite.err"'
+# Anything else on the suite's own stderr is a failure too (a syntax error, an unbound variable, a stray message), apart from the
+# allow-list: an extended regex of whole lines that are fine. Empty today, so the pattern matches nothing.
+suite_err_ok='^$'
+upx "suite: its own stderr holds no line at all (a syntax error or an unbound variable included), apart from the allow-list" '[ -f "$tmp/suite.err" ] && ! grep -Ev "$suite_err_ok" "$tmp/suite.err" | grep -q .'
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
