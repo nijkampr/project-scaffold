@@ -2698,16 +2698,16 @@ up_case "base rule: reviewers and the finding verifier read the rules from the b
 upx "base rule: the named paths exist in an installed repo: .claude/builder-rules.md, .claude/handoff.md, docs/personas/<folder>/<name>.md" '[ -f "$trc/builder-rules.md" ] && [ -f "$trc/handoff.md" ] && [ -n "$(ls "$ps"/*/*.md 2>/dev/null)" ] && grep -q "docs/personas" "$root/new-project.sh"'
 up_case "base rule: the reviewers run git show in the checkout they were given, read only, never in the scratch copy" each -F "**Where:** \`git show\` in the checkout you were given (read only), never in the scratch copy." "$ag/reviewer.md" "$ag/expert-reviewer.md"
 up_case "base rule: the verifier runs git show in the checkout it was given, never in a copy it made" each -F "**Where:** \`git show\` in the checkout you were given (read only), never in a copy you made." "$ag/finding-verifier.md"
-up_case "base rule: reviewers: origin/<target> for a PR, else the merge base with the default branch, <head>^ for a commit on it" each -F "for a PR \`origin/<the branch the PR targets>\`, else \`git merge-base <head> <default>\` (\`<head>^\` if that is the commit itself)." "$ag/reviewer.md" "$ag/expert-reviewer.md"
+up_case "base rule: reviewers: origin/<target> for a PR, else the merge base with the default branch, <head>^ for a commit on it" each -F "for a PR \`origin/<the branch the PR targets>\`, else \`git merge-base <head> <default>\` (\`<head>^\` if that is the one commit you review)." "$ag/reviewer.md" "$ag/expert-reviewer.md"
 up_case "base rule: the verifier gets origin/<base> from the prompt, else the merge base with the default branch, <sha>^ for a commit on it" each -F "for a PR the \`origin/<base>\` of the prompt, else \`git merge-base <sha> <default>\` (\`<sha>^\` if that is the commit itself)." "$ag/finding-verifier.md"
 up_case "base rule: all three files fetch first" each -F "**Base:** \`git fetch origin\`, then" "$ag/reviewer.md" "$ag/expert-reviewer.md" "$ag/finding-verifier.md"
-up_case "base rule: all three take the default branch from origin/HEAD, else from git remote show origin, never a local main" each -F "\`<default>\`: \`git symbolic-ref --short refs/remotes/origin/HEAD\`, else \`git remote show origin\` (\`HEAD branch:\`), never a local \`main\`." "$ag/reviewer.md" "$ag/expert-reviewer.md" "$ag/finding-verifier.md"
+up_case "base rule: all three take the default branch from origin/HEAD, else from git remote show origin, never a local main" each -F "\`<default>\`: \`git symbolic-ref --short refs/remotes/origin/HEAD\`, else \`git remote show origin\` (\`HEAD branch: <name>\` means \`origin/<name>\`), never a local \`main\`." "$ag/reviewer.md" "$ag/expert-reviewer.md" "$ag/finding-verifier.md"
 up_case "base rule: the old fallback to a local main when there is no remote is gone" [ -z "$(grep -F "no remote: the local" "$ag"/*.md "$root/docs/reference.md")" ]
 up_case "base rule: a base that cannot be found is reported as unreadable, not as a repo without rules" each -F "No base (\`git rev-parse --verify <base>^{commit}\` fails: root commit, shallow clone, no remote): say the base could not be read, not \"no rules\"." "$ag/reviewer.md" "$ag/expert-reviewer.md" "$ag/finding-verifier.md"
 up_case "base rule: a file is read with git show <base>:<path>, and a missing file means the repo has none" each -F "**Read:** \`git show <base>:<path>\`. A missing file: the repo has none." "$ag/reviewer.md" "$ag/expert-reviewer.md" "$ag/finding-verifier.md"
 upx "base rule: a failed fetch is reported in the first lines with the base commit used (the verifier: before the counts)" 'each -F "**Report:** a failed fetch, in the first lines, with the base commit used." "$ag/reviewer.md" "$ag/expert-reviewer.md" && each -F "**Report:** a failed fetch, in your reply before the counts, with the base commit used." "$ag/finding-verifier.md"'
 upx "base rule: the rule stays short, at most 950 characters in each file, with its sub-bullets" 'for f in reviewer expert-reviewer finding-verifier; do n=$(awk "/^- \*\*Rules come from the base/ { f = 1; print length(\$0) + 1; next } f && /^- / { exit } f { print length(\$0) + 1 }" "$ag/$f.md" | awk "{ s += \$1 } END { print s + 0 }"); [ "$n" -gt 0 ] && [ "$n" -le 950 ] || exit 1; done'
-up_case "reference: the base rule names the paths, the merge base, the default branch, the failed fetch and the unreadable base" each -F "the persona files from the base, read with \`git show\` in the checkout it was given and never in the scratch copy. The base is \`origin/<target branch>\` for a PR and the merge base of the change with the remote default branch (after a fetch) for anything local, \`<sha>^\` for one commit already on that branch. The default branch comes from \`origin/HEAD\`, else from \`git remote show origin\`, never from a local \`main\`. A failed fetch is named in the first lines of the report with the base commit used; a base that cannot be found is reported as unreadable, not as a repo without rules." "$root/docs/reference.md"
+up_case "reference: the base rule names the paths, the merge base, the default branch, the failed fetch and the unreadable base" each -F "the persona files from the base, read with \`git show\` in the checkout it was given and never in the scratch copy. The base is \`origin/<target branch>\` for a PR and the merge base of the change with the remote default branch (after a fetch) for anything local, \`<sha>^\` for one commit already on that branch (uncommitted edits on its tip: the tip itself). The default branch comes from \`origin/HEAD\`, else \`origin/<name>\` with the name \`git remote show origin\` gives, never a local branch. A failed fetch is named in the first lines of the report with the base commit used; a base that cannot be found is reported as unreadable, not as a repo without rules." "$root/docs/reference.md"
 # The recipes, run for real from the text of the agent files, against bare remotes. Every command is cut out of the file it is checked against.
 agtf() { grep -o -F -e "$2" "$1" | head -1; }
 # agtry <file> <head placeholder> <PR placeholder> <clone> <head> <PR target or ->: what a reader of the file gets. Output: FETCHFAILED when the fetch failed,
@@ -2722,11 +2722,12 @@ agtry() {
       b="origin/$6"
     else
       d=$(eval "$xs" 2>/dev/null)
-      if [ -z "$d" ]; then hb=$(eval "$xr" 2>/dev/null | sed -n 's/^ *HEAD branch: //p'); case "$hb" in ''|'(unknown)') ;; *) d="origin/$hb" ;; esac; fi
+      if [ -z "$d" ]; then hb=$(eval "$xr" 2>/dev/null | sed -n 's/^ *HEAD branch: //p'); case "$hb" in ''|'(unknown)') ;; *) xn=$(agtf "$1" 'means `origin/<name>`'); if [ -n "$xn" ]; then d="origin/$hb"; else d=$hb; fi ;; esac; fi
       [ -n "$d" ] || { echo UNREADABLE; exit 0; }
       h=$(git rev-parse "$5") || exit 1; c="${xm//$2/$h}"; b=$(eval "${c//<default>/$d}" 2>/dev/null)
       [ -n "$b" ] || { echo UNREADABLE; exit 0; }
-      [ "$b" = "$h" ] && b="$h^"
+      # The parent only for one commit under review. With uncommitted edits (a 7th argument) the commit itself is the base, when the file says so.
+      if [ "$b" = "$h" ]; then if [ -z "${7:-}" ] || [ -z "$(agtf "$1" 'if that is the one commit you review')" ]; then b="$h^"; fi; fi
     fi
     if [ -n "$xv" ]; then eval "${xv//<base>/$b}" > /dev/null 2>&1 || { echo UNREADABLE; exit 0; }; fi
     git rev-parse "$b" 2>/dev/null || echo "$b" ) 2>/dev/null
@@ -2781,6 +2782,9 @@ upx "base recipe, detached HEAD: the same base" 'agall "$agc" HEAD - "$agb0"'
 agg "$agc" checkout -q main; agwr "$agc" CLAUDE.md "base rules v2"; agg "$agc" commit -qam second; agg "$agc" push -q origin main
 agsha=$(git -C "$agc" rev-parse HEAD)
 upx "base recipe, a commit on the default branch: <sha>^ gives the rules before it, where its merge base is the commit itself" 'agall "$agc" "$agsha" - "$agb0" && [ "$(agshow "$agc" "$agb0" CLAUDE.md)" = "base rules" ] && [ "$(git -C "$agc" show "$agsha:CLAUDE.md")" = "base rules v2" ]'
+# Uncommitted edits on the tip of the default branch: the tip is the base, not its parent.
+agd1=$(agtry "$ag/reviewer.md" '<head>' 'x' "$agc" HEAD - tree); agd2=$(agtry "$ag/expert-reviewer.md" '<head>' 'x' "$agc" HEAD - tree)
+upx "base recipe, uncommitted edits on the tip of the default branch: the tip gives the rules, not the commit before it, for both reviewers" '[ "$agd1" = "$agsha" ] && [ "$agd2" = "$agsha" ]'
 # A clone made now sits on v2; the base moves on after it.
 agcm="$tmp/agclonem"; rm -rf "$agcm"; git clone -q "$agrem" "$agcm" 2>/dev/null; agv2=$(git -C "$agcm" rev-parse origin/main)
 # No base at all: a root commit has no merge base with the default branch, and the answer is "could not be read", not "no rules".
@@ -2804,7 +2808,8 @@ agwr "$agsd3" CLAUDE.md "main rules"; agg "$agsd3" add .; agg "$agsd3" commit -q
 agg "$agsd3" checkout -q -b develop; agwr "$agsd3" CLAUDE.md "develop rules"; agg "$agsd3" commit -qam develop; agg "$agsd3" push -q origin develop
 git clone -q "$agr3" "$agcu" 2>/dev/null; agg "$agcu" config remote.origin.followRemoteHEAD never; agg "$agcu" remote set-head origin -d; agg "$agcu" branch -q main origin/main; agg "$agcu" checkout -q -b topic origin/develop; agwr "$agcu" CLAUDE.md "topic rules"; agg "$agcu" commit -qam topic
 agdev=$(git -C "$agcu" rev-parse origin/develop)
-upx "base recipe, origin/HEAD unset and the default branch is develop: the base is the merge base with origin/develop, from all three files" '[ -z "$(git -C "$agcu" symbolic-ref -q refs/remotes/origin/HEAD)" ] && agall "$agcu" HEAD - "$agdev" && [ "$(agshow "$agcu" "$agdev" CLAUDE.md)" = "develop rules" ] && [ "$(git -C "$agcu" show main:CLAUDE.md)" = "main rules" ]'
+agg "$agcu" branch -q -f develop origin/develop^ # a local develop that is behind: taking it would give the older rules without a warning
+upx "base recipe, origin/HEAD unset and the default branch is develop, with a local develop that is behind: the base is the merge base with origin/develop, from all three files" '[ "$(git -C "$agcu" show develop:CLAUDE.md)" = "main rules" ] && [ -z "$(git -C "$agcu" symbolic-ref -q refs/remotes/origin/HEAD)" ] && agall "$agcu" HEAD - "$agdev" && [ "$(agshow "$agcu" "$agdev" CLAUDE.md)" = "develop rules" ] && [ "$(git -C "$agcu" show main:CLAUDE.md)" = "main rules" ]'
 agg "$agcu" remote set-url origin "$tmp/does-not-exist.git"
 upx "base recipe, origin/HEAD unset and the remote cannot be asked: the base could not be read, not a guess from a local main" 'agall "$agcu" HEAD - "$(printf "FETCHFAILED\nUNREADABLE")"'
 # A shallow clone: the parent of the commit is not there, so the base cannot be read.
