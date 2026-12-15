@@ -9,6 +9,9 @@
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - It prints the cost cap and stops with exit 2 unless GOLDEN=1 is set or --yes is given.
 #   - --list prints the cases and the cap and runs nothing (no opt-in needed).
+#   - A case that runs longer than GOLDEN_TIMEOUT seconds (default 600) is stopped with everything it started and counts as a
+#     FAIL. No timeout(1) is needed, so it works on a stock macOS.
+#   - Ctrl-C or kill stops the running case, removes its worktree and temp folder and ends the run: exit 130 (INT) or 143 (TERM).
 #   - --keep keeps the temp folder of every case (a failed case is always kept, its path is printed).
 #   - GOLDEN_MODEL=<model> overrides the model of every case. GOLDEN_CASES_DIR and GOLDEN_FIXTURE point at other folders
 #     (the tests do that, with a fake claude).
@@ -56,6 +59,11 @@ else
 fi
 case "$names" in *[![:space:]]*) ;; *) echo "error: no cases found in $cases_dir" >&2; exit 2 ;; esac
 
+# One case at most runs this long (seconds). A hung claude is stopped, with everything it started, and the case is a FAIL.
+# Works without timeout(1), which a stock macOS does not have: claude runs in the background and a watchdog kills it.
+limit="${GOLDEN_TIMEOUT:-600}"
+case "$limit" in ''|*[!0-9]*|0) echo "error: GOLDEN_TIMEOUT is not a number of seconds: $limit" >&2; exit 2 ;; esac
+
 total=0
 for c in $names; do
   b="$(rd "$cases_dir/$c/budget" 1.00)"
@@ -66,6 +74,7 @@ done
 echo
 echo "This spends real tokens. Cap for this run: \$$total (the --max-budget-usd of the cases added up). A case stops at its cap."
 echo "The usual spend is lower, but this script does not know it before the run."
+echo "A case that runs longer than ${limit}s is stopped and counts as a FAIL (GOLDEN_TIMEOUT, in seconds)."
 [ "$list" = 1 ] && exit 0
 if [ "$yes" != 1 ]; then
   echo "Not running. Set GOLDEN=1 or pass --yes to run these cases for real." >&2
@@ -77,10 +86,30 @@ for t in claude git jq; do command -v "$t" >/dev/null 2>&1 || missing="$missing 
 if [ -n "$missing" ]; then echo "error: missing required tools:$missing" >&2; exit 1; fi
 
 passed=0; failed=0; spent=0
+
+# Kill a process and all it started (a snapshot of the tree first, so nothing is left to be adopted by init).
+descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; descendants "$c"; done; }
+killtree() { local p; for p in $(descendants "$1") "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
+cur_claude=""; cur_dog=""; cur_w=""; cur_repo=""; cur_wt=""
+# fd 3 is the real stderr: the handler can run while the wait below has stderr silenced. claude and the watchdog do not get it,
+# so a process they leave behind cannot keep a pipe of ours open.
+exec 3>&2
+# Ctrl-C or kill: stop the case that runs, remove its worktree and temp folder, do not start the next case.
+on_signal() { # <exit code>
+  trap '' INT TERM
+  [ -z "$cur_claude" ] || killtree "$cur_claude"
+  [ -z "$cur_dog" ] || killtree "$cur_dog"
+  [ -z "$cur_repo" ] || git -C "$cur_repo" worktree remove --force "$cur_wt" >/dev/null 2>&1
+  [ -z "$cur_w" ] || rm -rf "$cur_w"
+  echo >&3; echo "interrupted: the running case was stopped and its worktree removed, nothing else ran" >&3
+  exit "$1"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 run_case() { # <case>
   local name=$1 cd="$cases_dir/$1" w repo wt model budget tools prompt base rc cost out crc
   w="$(mktemp -d "${TMPDIR:-/tmp}/golden.XXXXXX")" || { echo "FAIL  $name: no temp folder"; return 1; }
-  repo="$w/repo"; wt="$w/wt"
+  repo="$w/repo"; wt="$w/wt"; cur_w="$w"; cur_repo="$repo"; cur_wt="$wt"
   if ! { mkdir "$repo" && cp -R "$fixture/." "$repo/" && mkdir -p "$repo/.claude/agents" && cp "$root"/kit/agents/*.md "$repo/.claude/agents/"; }; then
     echo "FAIL  $name: could not copy the fixture"; return 1
   fi
@@ -96,15 +125,24 @@ run_case() { # <case>
   fi
   model="${GOLDEN_MODEL:-$(rd "$cd/model" haiku)}"; budget="$(rd "$cd/budget" 1.00)"; tools="$(rd "$cd/tools" Read,Grep,Glob)"
   prompt="$(cat "$cd/prompt.md")"; prompt="${prompt//\{\{WORKTREE\}\}/$wt}"
-  printf '%s' "$prompt" | ( cd "$repo" && claude -p --model "$model" --max-budget-usd "$budget" --output-format stream-json --verbose \
-      --permission-mode dontAsk --allowedTools "$tools" --setting-sources project --no-session-persistence --add-dir "$w" ) \
-      > "$w/stream.jsonl" 2> "$w/stderr.txt"
-  rc=$?
+  printf '%s' "$prompt" > "$w/prompt.txt"
+  ( cd "$repo" && exec claude -p --model "$model" --max-budget-usd "$budget" --output-format stream-json --verbose \
+      --permission-mode dontAsk --allowedTools "$tools" --setting-sources project --no-session-persistence --add-dir "$w" ) < "$w/prompt.txt" > "$w/stream.jsonl" 2> "$w/stderr.txt" 3>&- &
+  cur_claude=$!
+  ( sleep "$limit"; : > "$w/timeout"; killtree "$cur_claude" ) >/dev/null 2>&1 3>&- &
+  cur_dog=$!; disown "$cur_dog" 2>/dev/null
+  { wait "$cur_claude"; rc=$?; } 2>/dev/null
+  killtree "$cur_dog"; cur_claude=""; cur_dog=""
   jq -rs '[.[] | select(.type == "result")] | last | .result // empty' "$w/stream.jsonl" > "$w/result.txt" 2>/dev/null || : > "$w/result.txt"
   cost="$(jq -rs '[.[] | select(.type == "result")] | last | .total_cost_usd // 0' "$w/stream.jsonl" 2>/dev/null)"; [ -n "$cost" ] || cost=0
   spent="$(awk -v a="$spent" -v b="$cost" 'BEGIN { printf "%.4f", a + b }')"
+  if [ -f "$w/timeout" ]; then
+    echo "FAIL  $name: claude ran longer than ${limit}s and was stopped (kept: $w)"
+    git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
+    cur_w=""; cur_repo=""; cur_wt=""; return 1
+  fi
   if [ "$rc" != 0 ] || [ -z "$(tr -d '[:space:]' < "$w/result.txt")" ]; then
-    echo "FAIL  $name: claude exited $rc with no answer: $(head -c 300 "$w/stderr.txt" | tr '\n' ' ') (kept: $w)"
+    echo "FAIL  $name: claude exited $rc or gave no answer: $(head -c 300 "$w/stderr.txt" | tr '\n' ' ') (kept: $w)"
     git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
     return 1
   fi
@@ -125,6 +163,7 @@ run_case() { # <case>
 echo
 for c in $names; do
   if run_case "$c"; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
+  cur_w=""; cur_repo=""; cur_wt=""
 done
 echo
 echo "$passed passed, $failed failed, spent about \$$spent"

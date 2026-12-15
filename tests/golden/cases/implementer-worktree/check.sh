@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Passes when the change exists in the worktree and on a branch, the main checkout is untouched, the tests pass, and the
-# implementer agent was used. Reads GOLDEN_REPO, GOLDEN_WORKTREE, GOLDEN_BASE and GOLDEN_STREAM.
+# implementer agent was used. Needs python3 and fails with a message without it. Reads GOLDEN_REPO, GOLDEN_WORKTREE, GOLDEN_BASE and GOLDEN_STREAM.
 set -u
 fail=0
 bad() { echo "$1"; fail=1; }
@@ -16,7 +16,9 @@ git -C "$GOLDEN_REPO" worktree list --porcelain | grep -q "^worktree .*/wt$" || 
 git -C "$GOLDEN_REPO" rev-parse --verify -q feat/slugify > /dev/null || bad "no branch feat/slugify"
 [ "$(git -C "$GOLDEN_REPO" rev-list --count "$GOLDEN_BASE"..feat/slugify 2>/dev/null)" -ge 1 ] 2>/dev/null || bad "nothing is committed on feat/slugify"
 
-if command -v python3 > /dev/null 2>&1 && [ -f "$GOLDEN_WORKTREE/src/shelf/text.py" ]; then
+if ! command -v python3 > /dev/null 2>&1; then
+  bad "python3 is not installed, so slugify and the tests in the worktree cannot be checked: install python3 to run this case"
+elif [ -f "$GOLDEN_WORKTREE/src/shelf/text.py" ]; then
   ( cd "$GOLDEN_WORKTREE" && PYTHONPATH=src python3 -c "
 from shelf.text import slugify
 assert slugify('Hello, World!') == 'hello-world'
@@ -24,8 +26,6 @@ assert slugify('  --A  b--') == 'a-b'
 assert slugify('x') == 'x'
 " ) 2>&1 | tail -3 | grep -q . && bad "slugify gives the wrong answer"
   ( cd "$GOLDEN_WORKTREE" && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 ) || bad "the tests in the worktree fail"
-else
-  echo "note: python3 not found or text.py missing, the tests were not run"
 fi
 grep -Eq '"subagent_type" *: *"implementer"' "$GOLDEN_STREAM" || bad "the implementer agent was not started"
 exit "$fail"

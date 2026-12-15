@@ -9,6 +9,9 @@
 #
 # THIS SPENDS REAL TOKENS. It prints the cost cap and stops with exit 2 unless GOLDEN=1 is set or --yes is given.
 #   --list    print the cases and the cap, run nothing (no opt-in needed)
+#   GOLDEN_TIMEOUT=<seconds>  a case that runs longer (default 600) is stopped with everything it started and counts as a FAIL.
+#             No timeout(1) is needed, so it works on a stock macOS.
+#   Ctrl-C or kill stops the running case, removes its worktree and temp folder and ends the run: exit 130 (INT) or 143 (TERM).
 #   --keep    keep the artifacts folder of every case (one that failed is always kept, its path is printed)
 # check.sh gets GOLDEN_REPO (the repo), GOLDEN_WORKTREE (its cwd), GOLDEN_RESULT (the final answer, text) and GOLDEN_JSON.
 # Per case: claude -p (prompt on stdin) [--model] --max-budget-usd --output-format json --permission-mode dontAsk
@@ -49,6 +52,11 @@ else
 fi
 case "$names" in *[![:space:]]*) ;; *) echo "error: no cases found in $cases_dir (each needs prompt.md and check.sh)" >&2; exit 2 ;; esac
 
+# One case at most runs this long (seconds). A hung claude is stopped, with everything it started, and the case is a FAIL.
+# Works without timeout(1), which a stock macOS does not have: claude runs in the background and a watchdog kills it.
+limit="${GOLDEN_TIMEOUT:-600}"
+case "$limit" in ''|*[!0-9]*|0) echo "error: GOLDEN_TIMEOUT is not a number of seconds: $limit" >&2; exit 2 ;; esac
+
 total=0
 for c in $names; do
   b="$(rd "$cases_dir/$c/budget" "${GOLDEN_BUDGET:-1.00}")"
@@ -59,6 +67,7 @@ done
 echo
 echo "This spends real tokens. Cap for this run: \$$total (the --max-budget-usd of the cases added up). A case stops at its cap."
 echo "The usual spend is lower, but this script does not know it before the run."
+echo "A case that runs longer than ${limit}s is stopped and counts as a FAIL (GOLDEN_TIMEOUT, in seconds)."
 [ "$list" = 1 ] && exit 0
 if [ "$yes" != 1 ]; then
   echo "Not running. Set GOLDEN=1 or pass --yes to run these cases for real." >&2
@@ -72,11 +81,32 @@ top="$(git -C "$here" rev-parse --show-toplevel 2>/dev/null)" || { echo "error: 
 git -C "$top" rev-parse --verify -q HEAD >/dev/null || { echo "error: the repo has no commit yet, so there is nothing to check out" >&2; exit 1; }
 
 passed=0; failed=0; spent=0
+
+# Kill a process and all it started (a snapshot of the tree first, so nothing is left to be adopted by init).
+descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; descendants "$c"; done; }
+killtree() { local p; for p in $(descendants "$1") "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
+cur_claude=""; cur_dog=""; cur_w=""; cur_wt=""
+# fd 3 is the real stderr: the handler can run while the wait below has stderr silenced. claude and the watchdog do not get it,
+# so a process they leave behind cannot keep a pipe of ours open.
+exec 3>&2
+# Ctrl-C or kill: stop the case that runs, remove its worktree and temp folder, do not start the next case.
+on_signal() { # <exit code>
+  trap '' INT TERM
+  [ -z "$cur_claude" ] || killtree "$cur_claude"
+  [ -z "$cur_dog" ] || killtree "$cur_dog"
+  [ -z "$cur_wt" ] || git -C "$top" worktree remove --force "$cur_wt" >/dev/null 2>&1
+  [ -z "$cur_w" ] || rm -rf "$cur_w"
+  git -C "$top" worktree prune >/dev/null 2>&1
+  echo >&3; echo "interrupted: the running case was stopped and its worktree removed, nothing else ran" >&3
+  exit "$1"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 run_case() { # <case>
   local name=$1 cd="$cases_dir/$1" w wt model budget tools prompt rc cost out crc
   local margs=()
   w="$(mktemp -d "${TMPDIR:-/tmp}/golden.XXXXXX")" || { echo "FAIL  $name: no temp folder"; return 1; }
-  wt="$w/wt"
+  wt="$w/wt"; cur_w="$w"; cur_wt="$wt"
   if ! git -C "$top" worktree add -q --detach "$wt" HEAD >/dev/null 2>&1; then
     echo "FAIL  $name: could not make a worktree of HEAD"; rm -rf "$w"; return 1
   fi
@@ -86,14 +116,24 @@ run_case() { # <case>
   model="${GOLDEN_MODEL:-$(rd "$cd/model" "")}"; [ -z "$model" ] || margs=(--model "$model")
   budget="$(rd "$cd/budget" "${GOLDEN_BUDGET:-1.00}")"; tools="$(rd "$cd/tools" Read,Grep,Glob)"
   prompt="$(cat "$cd/prompt.md")"
-  printf '%s' "$prompt" | ( cd "$wt" && claude -p ${margs[@]+"${margs[@]}"} --max-budget-usd "$budget" --output-format json \
-      --permission-mode dontAsk --allowedTools "$tools" --no-session-persistence ) > "$w/out.json" 2> "$w/stderr.txt"
-  rc=$?
+  printf '%s' "$prompt" > "$w/prompt.txt"
+  ( cd "$wt" && exec claude -p ${margs[@]+"${margs[@]}"} --max-budget-usd "$budget" --output-format json \
+      --permission-mode dontAsk --allowedTools "$tools" --no-session-persistence ) < "$w/prompt.txt" > "$w/out.json" 2> "$w/stderr.txt" 3>&- &
+  cur_claude=$!
+  ( sleep "$limit"; : > "$w/timeout"; killtree "$cur_claude" ) >/dev/null 2>&1 3>&- &
+  cur_dog=$!; disown "$cur_dog" 2>/dev/null
+  { wait "$cur_claude"; rc=$?; } 2>/dev/null
+  killtree "$cur_dog"; cur_claude=""; cur_dog=""
   jq -r 'if type == "array" then ([.[] | select(.type == "result")] | last) else . end | .result // empty' "$w/out.json" > "$w/result.txt" 2>/dev/null || : > "$w/result.txt"
   cost="$(jq -r 'if type == "array" then ([.[] | select(.type == "result")] | last) else . end | .total_cost_usd // 0' "$w/out.json" 2>/dev/null)"; [ -n "$cost" ] || cost=0
   spent="$(awk -v a="$spent" -v b="$cost" 'BEGIN { printf "%.4f", a + b }')"
+  if [ -f "$w/timeout" ]; then
+    echo "FAIL  $name: claude ran longer than ${limit}s and was stopped (artifacts kept: $w)"
+    git -C "$top" worktree remove --force "$wt" >/dev/null 2>&1 || true
+    return 1
+  fi
   if [ "$rc" != 0 ] || [ -z "$(tr -d '[:space:]' < "$w/result.txt")" ]; then
-    echo "FAIL  $name: claude exited $rc with no answer: $(head -c 300 "$w/stderr.txt" | tr '\n' ' ') (artifacts kept: $w)"
+    echo "FAIL  $name: claude exited $rc or gave no answer: $(head -c 300 "$w/stderr.txt" | tr '\n' ' ') (artifacts kept: $w)"
     git -C "$top" worktree remove --force "$wt" >/dev/null 2>&1 || true
     return 1
   fi
@@ -113,6 +153,7 @@ run_case() { # <case>
 echo
 for c in $names; do
   if run_case "$c"; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
+  cur_w=""; cur_wt=""
 done
 git -C "$top" worktree prune >/dev/null 2>&1 || true
 echo

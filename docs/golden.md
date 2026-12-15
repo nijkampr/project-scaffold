@@ -28,6 +28,8 @@ GOLDEN=1 tests/golden/run-golden.sh   # runs for real (or pass --yes)
 
 The cap is the `--max-budget-usd` of every selected case added up. A case stops when it reaches its own cap. The usual spend is lower, but the runner cannot know it in advance, so it says "cap", not "estimate". Cases default to Haiku where the task allows it. `GOLDEN_MODEL=<model>` overrides the model of every case.
 
+**Time limit and Ctrl-C.** A case that runs longer than `GOLDEN_TIMEOUT` seconds (default 600) is stopped together with everything it started, and counts as a FAIL. This needs no `timeout` command, so it works on a stock macOS. Ctrl-C or `kill` stops the running case, removes its worktree and ends the run with exit 130 (INT) or 143 (TERM). The next case does not start, so nothing more is spent. A kill that cannot be caught (`kill -9`, a power cut) can leave a stale worktree entry in the project runner: `git worktree prune` clears it.
+
 ## The kit's own set
 
 `tests/golden/run-golden.sh` builds a fresh copy of `tests/golden/fixture/` for every case: a small Python library catalog with a git history of one commit, and the kit agents in its `.claude/agents/` (kept out of the history, so the main checkout starts clean).
@@ -54,7 +56,7 @@ There is no case for "CI is green on a different commit than the one reviewed". 
 
 The prompt goes in on stdin, not as an argument: `--allowedTools` takes a list, so a prompt after it would be read as one more tool name.
 
-**Not covered.** The output style does not apply to subagents, so these cases do not test it. The checks read the stream for `"subagent_type": "scout"` and its siblings, which is the shape an agent call has in the stream-json output. That shape was written from the format and has not been confirmed against a live run yet. If it is different, the three cases fail on "agent was not started" and the check is the thing to fix.
+**Not covered.** The output style does not apply to subagents, so these cases do not test it. The checks read the stream for `"subagent_type": "scout"` and its siblings, which is the shape an agent call has in the stream-json output. A real run of the three cases against Claude Code passed all three (51 seconds, $0.20 in total), so the shape is confirmed for the version it ran on. If a later version changes it, the three cases fail on "agent was not started" and the check is the thing to fix. The implementer case needs `python3` and fails with a message where it is missing.
 
 ## Your own set
 

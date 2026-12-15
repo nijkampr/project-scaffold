@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Passes when the answer is short, cites file:line pointers that exist in the fixture, holds the right facts, and the
+# Passes when the answer is short, cites file:line pointers that exist in the fixture and land on the symbols they claim, holds the right facts, and the
 # scout agent was used. Reads GOLDEN_REPO, GOLDEN_RESULT and GOLDEN_STREAM.
 set -u
 r="$GOLDEN_RESULT"; fail=0
@@ -21,6 +21,22 @@ for ref in $refs; do
   [ "$ln" -ge 1 ] && [ "$ln" -le "$total" ] || bad "pointer $ref: $p has $total lines"
 done
 [ "$n" -ge 3 ] || bad "found $n file:line pointers, want 3 or more"
+
+# The pointers must be right, not only in range: for each claim a pointer into that file whose line holds the symbol.
+holds() { # <file> <regex> <what>
+  local ref p
+  for ref in $refs; do
+    [ "$(basename "${ref%:*}")" = "$1" ] || continue
+    p=$(cd "$GOLDEN_REPO" && find . -path ./.git -prune -o -path ./.claude -prune -o -type f -name "$1" -print | head -1)
+    [ -n "$p" ] && sed -n "${ref##*:}p" "$GOLDEN_REPO/$p" | grep -Eq "$2" && return 0
+  done
+  bad "no pointer to $1 lands on a line with $3"
+}
+holds db.py 'def connect|sqlite3\.connect' "the connection being opened (def connect)"
+holds validate.py 'MAX_PER_PAGE' "the per-page limit (MAX_PER_PAGE)"
+holds config.py 'SHELF_DB_PATH' "SHELF_DB_PATH"
+holds config.py 'SHELF_PAGE_SIZE' "SHELF_PAGE_SIZE"
+holds config.py 'SHELF_LOG_LEVEL' "SHELF_LOG_LEVEL"
 
 for want in db.py validate.py SHELF_DB_PATH SHELF_PAGE_SIZE SHELF_LOG_LEVEL 100; do
   grep -q "$want" "$r" || bad "answer does not mention $want"
