@@ -16,7 +16,7 @@
 #   CC_STATUS_GIT=0        leave out the branch part (name, changes, ahead and behind), for very large repositories
 #   CC_TOP_MODELS          which models count as top-tier for "on top models" (see statusline-cost.sh, default opus|fable|mythos)
 #   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE  not ours: Claude Code's own setting (kit default 30). When it is a number from 1 to 100, the context
-#                          bar and its colour are scaled to that point of the auto-compact window, because that is where the conversation is summarised.
+#                          bar and its colour are scaled to that percentage of the window (the kit assumes Claude Code's used_percentage is a share of the auto-compact window; not checked live).
 
 input=$(cat)
 command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full status line'; exit 0; }

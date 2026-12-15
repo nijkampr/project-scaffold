@@ -81,11 +81,16 @@ failed_lately() {
   [ "$_a" -ge 0 ] && [ "$_a" -lt "$fail_wait" ]
 }
 
-# Runs a command for at most $limit seconds, so a ccusage that hangs ends. timeout(1) is not on a stock macOS (it comes
+# Runs a command for at most $limit seconds, so a ccusage that hangs ends, with the children it started (timeout(1) signals its process group). timeout(1) is not on a stock macOS (it comes
 # with coreutils), perl is. Without either the command runs unlimited, and the lock below keeps it to one at a time.
 limited() {
   if command -v timeout >/dev/null 2>&1; then timeout "$limit" "$@"
-  elif command -v perl >/dev/null 2>&1; then perl -e 'alarm shift; exec @ARGV or exit 127' "$limit" "$@"
+  elif command -v perl >/dev/null 2>&1; then
+    # The command runs in a group of its own, and the group is killed at the limit, so the child of a wrapper that does not exec
+    # (a shell script, a node launcher) goes too. 124 is the status of timeout(1).
+    perl -e 'my $t = shift; setpgrp(0, 0); my $p = fork; if (!$p) { exec @ARGV or exit 127 }
+      $SIG{TERM} = "IGNORE"; $SIG{ALRM} = sub { kill "TERM", -$$; select(undef, undef, undef, 0.2); kill "KILL", -$$; exit 124 };
+      alarm $t; waitpid($p, 0); my $s = $?; exit(($s & 127) ? 128 + ($s & 127) : $s >> 8)' "$limit" "$@"
   else "$@"; fi
 }
 

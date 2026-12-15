@@ -121,7 +121,7 @@ case "$cn" in
   ''|*[!0-9]*) ;;
   *) if [ -z "$lu" ] || [ "$cn" -gt "$un" ]; then
        compacted=1
-       ctx=$(printf '%s\n' "${lc#*:}" | jq -r '.compactMetadata.postTokens | if type == "number" and . >= 0 then floor else empty end' 2>/dev/null)
+       ctx=$(printf '%s\n' "${lc#*:}" | jq -r '.compactMetadata.postTokens | if type == "number" then floor else empty end' 2>/dev/null)
      fi ;;
 esac
 

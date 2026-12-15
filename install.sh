@@ -207,9 +207,14 @@ if [ "$mode" = uninstall ]; then
   # that fails (exit 127) on every tool call, prompt or screen refresh, so say which entries those are.
   stale=""
   if [ -n "$removedrel" ] && [ -f "$C/settings.json" ] && [ ! -L "$C/settings.json" ] && command -v jq >/dev/null 2>&1; then
-    stale=$(jq -r --arg rels "$removedrel" '
+    # Only hook commands (hooks.<event>[].hooks[].command) and the statusLine command, and only the whole path of a removed file
+    # in one of the spellings the kit's settings use: ~/.claude/<file>, $HOME/.claude/<file>, ${HOME}/.claude/<file> or the absolute path.
+    stale=$(jq -r --arg rels "$removedrel" --arg c "$C" '
       ($rels | split("\n") | map(select(. != ""))) as $r
-      | paths(type == "string") as $p | getpath($p) as $v | select(any($r[]; . as $f | $v | contains("/" + $f)))
+      | ([ $r[] as $f | ("~/.claude/" + $f), ("$HOME/.claude/" + $f), ("${HOME}/.claude/" + $f), ($c + "/" + $f) ]) as $paths
+      | paths(type == "string") as $p | getpath($p) as $v
+      | select($p[-1] == "command" and (($p[0] == "statusLine") or ($p[0] == "hooks" and ($p | length) == 6 and $p[3] == "hooks")))
+      | select(any($paths[]; . as $x | $v | contains($x)))
       | "  " + ($p | map(if type == "number" then "[" + tostring + "]" else "." + . end) | join("")) + ": " + ($v | gsub("[[:cntrl:]]"; " "))' "$C/settings.json" 2>/dev/null)
   fi
   if [ -n "$stale" ]; then

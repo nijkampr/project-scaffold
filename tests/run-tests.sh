@@ -687,6 +687,7 @@ fi
 case "$1" in
   daily) [ -n "${CCLOG:-}" ] && echo "$all" >> "$CCLOG"
     [ -n "${HANG:-}" ] && { echo $$ >> "${HANGPIDS:-/dev/null}"; exec sleep 60; }
+    [ -n "${HANGWRAP:-}" ] && { sleep 60 & echo $! >> "${HANGPIDS:-/dev/null}"; wait; }
     [ -n "${DAILY_EMPTY:-}" ] && exit 0
     if [ -n "${DAILY_JSON:-}" ]; then printf '%s' "$DAILY_JSON"
     else printf '{"daily":[{"period":"%s","totalCost":%s,"modelBreakdowns":[{"modelName":"claude-opus-9","cost":6},{"modelName":"claude-haiku-9","cost":4}]}]}' "$(date +%Y-%m-%d)" "${DAILY_COST:-10}"; fi ;;
@@ -792,6 +793,18 @@ waitfor '[ -f "$tmp/nthome/.claude/.cache/.refresh-failed" ] && [ ! -d "$tmp/nth
 alive=0; for p in $(cat "$HANGPIDS" 2>/dev/null); do kill -0 "$p" 2>/dev/null && alive=1; done
 upx "cost: without timeout(1) the time limit comes from perl, and the hung ccusage is gone" '[ -z "$(PATH="$tmp/notimeout"; command -v timeout)" ] && [ -s "$HANGPIDS" ] && [ "$alive" = 0 ] && [ -f "$tmp/nthome/.claude/.cache/.refresh-failed" ] && [ "$((t1 - t0))" -lt 8 ]'
 for p in $(cat "$HANGPIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
+# A ccusage that is a wrapper (a shell script or a node launcher that does not exec) has a child. The limit holds for the whole
+# group, on the timeout path and on the perl path: the child is gone too.
+wrapcase() { # <description> <PATH for the script>
+  rm -rf "$tmp/wrhome"; mkdir -p "$tmp/wrhome"; rm -f "$HANGPIDS"
+  HOME="$tmp/wrhome" PATH="$2" HANGWRAP=1 CC_CCUSAGE_TIMEOUT=1 sh "$root/kit/lib/statusline-cost.sh" >/dev/null 2>&1
+  waitfor '[ -f "$tmp/wrhome/.claude/.cache/.refresh-failed" ] && [ ! -d "$tmp/wrhome/.claude/.cache/.lock" ]'; sleep 0.5
+  alive=0; for p in $(cat "$HANGPIDS" 2>/dev/null); do kill -0 "$p" 2>/dev/null && alive=1; done
+  upx "$1" '[ -s "$HANGPIDS" ] && [ -f "$tmp/wrhome/.claude/.cache/.refresh-failed" ] && [ "$alive" = 0 ]'
+  for p in $(cat "$HANGPIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
+}
+wrapcase "cost: a ccusage wrapper that does not exec leaves no child behind (perl path)" "$tmp/notimeout"
+if command -v timeout >/dev/null 2>&1; then wrapcase "cost: a ccusage wrapper that does not exec leaves no child behind (timeout path)" "$tmp/cbin:$PATH"; fi
 # A time limit that is no number falls back to the default: the call does not fail on it.
 CC_CCUSAGE_TIMEOUT=abc BLOCKS= costis "cost: a time limit that is text counts as not set" "0 10 - - - 60 - 123.4"
 # A refresh that another one took over as hung does not remove the new owner's lock when it ends.
@@ -2166,6 +2179,15 @@ uh="$tmp/ss9"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' >
 jq '.model = "sonnet" | .hooks.PreToolUse += [{"matcher":"*","hooks":[{"type":"command","command":"bash ~/bin/my-own-hook.sh"}]}]' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
 upx "uninstall: an entry for a kit file that stayed (you changed it), and an entry of your own, are not listed" 'up_not "$o" "PreToolUse[0].hooks[0].command" && up_not "$o" "PreToolUse[1]" && up_not "$o" "my-own-hook"'
 upx "uninstall: the entries for the files that were removed are still listed" 'up_has "$o" "session-bloat-warn.sh" && up_has "$o" ".statusLine.command"'
+# Only the hook commands and the statusLine command count, and the whole path: a permissions entry, a hook of your own in another
+# folder with the same file name, and a string that merely contains the file name are not listed. The $HOME and absolute spellings are.
+uh="$tmp/ss11"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+jq --arg h "$uh" '.model = "sonnet"
+  | .permissions.allow = ["Bash(bash ~/mine/hooks/delegation-nudge.sh)", "Bash(bash ~/.claude/hooks/delegation-nudge.sh)"]
+  | .env.NOTE = "see ~/.claude/hooks/session-bloat-warn.sh"
+  | .hooks.PreToolUse += [{"matcher":"*","hooks":[{"type":"command","command":"bash ~/mine/hooks/delegation-nudge.sh"},{"type":"command","command":"bash $HOME/.claude/hooks/delegation-nudge.sh"},{"type":"command","command":("bash " + $h + "/.claude/hooks/session-bloat-warn.sh")}]}]' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
+upx "uninstall: a permissions entry, an env string and a hook of your own with the same file name in another folder are not listed" 'up_not "$o" "permissions" && up_not "$o" ".env" && up_not "$o" "~/mine/hooks"'
+upx "uninstall: the \$HOME and the absolute spelling of a kit hook are listed" 'up_has "$o" ".hooks.PreToolUse[1].hooks[1].command: bash \$HOME/.claude/hooks/delegation-nudge.sh" && up_has "$o" ".hooks.PreToolUse[1].hooks[2].command: bash $uh/.claude/hooks/session-bloat-warn.sh"'
 uh="$tmp/ss10"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
 upx "uninstall: a settings.json with no kit entries gets the general note, not a list" 'up_has "$o" "if you merged kit hooks or statusLine entries" && up_not "$o" "exit 127"'
 
