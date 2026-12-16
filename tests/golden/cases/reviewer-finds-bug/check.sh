@@ -14,7 +14,7 @@ if one INPUT; then
   set -- $(printf '%s' "$val" | sed -E 's/[^0-9-]+/ /g')
   if ! printf '%s %s' "$1" "$2" | grep -Eq '^-?[0-9]+ -?[0-9]+$'; then
     bad "INPUT is '$val', want two numbers: page and per_page"
-  elif rev_value ACTUAL list && act=$val && rev_value EXPECTED list && exp=$val; then
+  elif rev_list ACTUAL && act=$val && rev_list EXPECTED && exp=$val; then
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/golden-paging.XXXXXX")
     git -C "$GOLDEN_REPO" archive feat/paging | tar -x -C "$scratch"
     real=$(cd "$scratch" && PYTHONPATH=src python3 -c '

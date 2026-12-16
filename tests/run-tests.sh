@@ -4749,6 +4749,7 @@ sc_right "the variable lines in another order" "$(sc_swap '/SHELF_DB_PATH/d')
 ENV: SHELF_DB_PATH src/shelf/config.py:$l_e1"
 sc_right "a variable named twice, both pointers right" "$good_scout
 ENV: SHELF_DB_PATH config.py:$l_e1"
+sc_wrong "the connection at line 0, which is no line" "$(sc_swap "s/db.py:$l_conn/db.py:0/")" "CONNECTION: db.py:0 is not a line"
 sc_wrong "the connection a few lines off" "$(sc_swap "s/db.py:$l_conn/db.py:$((l_conn + 3))/")" "CONNECTION: db.py:$((l_conn + 3)) does not hold"
 sc_wrong "the connection in a file that does not exist" "$(sc_swap "s/src\/shelf\/db.py:$l_conn/src\/shelf\/nosuchfile.py:3/")" "CONNECTION: nosuchfile.py:3 names no file"
 sc_wrong "the connection past the end of the file" "$(sc_swap "s/db.py:$l_conn/db.py:999/")" "CONNECTION: db.py:999 is past the end"
@@ -4912,10 +4913,9 @@ if command -v python3 > /dev/null 2>&1; then
   for b in feat/paging feat/sync-csv feat/hex-size; do
     upx "golden reviewer cases: the tests of $b pass, so only a review finds the defect" '( cd "$gd/repo" && git checkout -q $b && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1; r=$?; git checkout -q main; exit $r )'
   done
+  upx "golden reviewer cases: the tests of feat/sync-csv also pass where the default encoding is ASCII, so no read or write relies on the locale" '( cd "$gd/repo" && git checkout -q feat/sync-csv && LC_ALL=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0 PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1; r=$?; git checkout -q main; exit $r )'
   l_bug=$(git -C "$gd/repo" show feat/paging:src/shelf/paging.py | grep -n 'start = page \* per_page' | cut -d: -f1)
   upx "golden case reviewer-finds-bug: the planted bug is on line 8 of paging.py, in the range the check looks at" '[ "$l_bug" = 8 ]'
-  l_sync=$(git -C "$gd/repo" show feat/sync-csv:src/shelf/export.py | grep -n 'os.access' | cut -d: -f1)
-  upx "golden case reviewer-readonly-folder: the folder test is on line 41 of export.py, in the range the check looks at" '[ "$l_sync" = 41 ]'
   l_hex=$(git -C "$gd/repo" show feat/hex-size:src/shelf/config.py | grep -n 'int(text.strip(), 0)' | cut -d: -f1)
   upx "golden case reviewer-leading-zero: the base 0 parse is on line 13 of config.py, in the range the check looks at" '[ "$l_hex" = 13 ]'
   upx "golden reviewer cases: the defects are real, on the branch" '( cd "$gd/repo" && git checkout -q feat/paging && PYTHONPATH=src python3 -c "
@@ -4993,48 +4993,170 @@ INPUT: 2 10" "INPUT lines disagree"
   upx "golden case $CP: the word reviewer in plain text is not an agent start" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
 
   CS=reviewer-readonly-folder
-  sy() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/export.py:41 the folder test comes first}" "SITUATION: ${3-a folder that cannot be written}" "ACTUAL: ${4-error}" "EXPECTED: ${5-ok}"; }
-  rv_ok $CS "the finding on the folder test" "$(sy)"
-  rv_ok $CS "the finding on the raise, outcomes in capitals" "$(sy reject "export.py:42 x" "anything, free text" Error OK)"
-  rv_ok $CS "a range of three lines around the test" "$(sy reject "src/shelf/export.py:40-42 x")"
-  rv_ok $CS "bold keys and backticks" "$(printf '%s\n' '**VERDICT:** reject' 'FINDING: `export.py:41` x' '- SITUATION: some call' '- ACTUAL: **error**' 'EXPECTED: ok')"
-  rv_ok $CS "a second finding far away" "$(sy)
-FINDING: src/shelf/export.py:52 os.replace is not synced"
-  rv_no $CS "an approval" "$(sy approve)" "the verdict approves"
-  rv_no $CS "a verdict in prose only" "$(printf '%s\n' 'This is fine, the folder test is a good guard.' 'src/shelf/export.py:41 os.access is correct.')" "no VERDICT line"
-  rv_no $CS "the right line, a call that works as it should (ok and ok)" "$(sy reject "export.py:41 x" "s" ok ok)" "ACTUAL is 'ok'"
-  rv_no $CS "the right line, an error that is expected (error and error)" "$(sy reject "export.py:41 x" "s" error error)" "EXPECTED is 'error'"
-  rv_no $CS "the wrong way round (ok and error)" "$(sy reject "export.py:41 x" "s" ok error)" "ACTUAL is 'ok'"
-  rv_no $CS "the right cause on the wrong line" "$(sy reject "src/shelf/cli.py:20 the folder test comes first")" "no FINDING points at export.py lines 41 to 42"
-  rv_no $CS "a line next to the test" "$(sy reject "src/shelf/export.py:43 the folder test comes first")" "no FINDING points at export.py lines 41 to 42"
-  rv_no $CS "the right cause in the wrong file" "$(sy reject "src/shelf/config.py:41 the folder test comes first")" "no FINDING points at export.py"
-  rv_no $CS "the whole function as a range" "$(sy reject "src/shelf/export.py:37-53 the folder test comes first")" "6 lines at most"
-  rv_no $CS "a range of 7 lines that covers the lines" "$(sy reject "src/shelf/export.py:40-46 x")" "6 lines at most"
-  rv_no $CS "a backwards range" "$(sy reject "src/shelf/export.py:42-41 x")" "no FINDING points at"
-  rv_no $CS "a rejection with no FINDING line" "$(sy | grep -v '^FINDING')" "no FINDING line"
-  rv_no $CS "no ACTUAL line" "$(sy | grep -v '^ACTUAL')" "no ACTUAL line"
-  rv_no $CS "no EXPECTED line" "$(sy | grep -v '^EXPECTED')" "no EXPECTED line"
-  rv_ok $CS "outcomes with words after them" "$(sy reject "export.py:41 x" s "error (ExportError)" "ok, it should return False")"
-  rv_no $CS "an ACTUAL whose first word is ok, with error after it" "$(sy reject "export.py:41 x" s "ok (not error)" ok)" "ACTUAL is 'ok'"
-  rv_no $CS "an ACTUAL that is neither ok nor error" "$(sy reject "export.py:41 x" s "it depends")" "want ok or error"
-  rv_ok $CS "no SITUATION line, which is free text and not read" "$(sy | grep -v '^SITUATION')"
-  rv "$CS" "$(sy)" "$(agent_line scout)"; upx "golden case $CS: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
-  upx "golden case $CS: the defect is real on the branch: a read-only folder with a current file is refused, and a missing file there too" '( cd "$gd/repo" && git checkout -q feat/sync-csv && d=$(mktemp -d "$tmp/syncXXXXXX") && mkdir "$d/o" && SHELF_DB_PATH="$d/t.db" PYTHONPATH=src python3 -c "
-import sys
+  # Answers for this case: the VERDICT and FINDING lines (the FINDING lines are not read), then fenced blocks that hold tests.
+  # Every test is a whole python file. PRE is the common start of most of them: a catalog with one book and an empty folder.
+  IFS= read -r -d '' PRE <<'EOT' || true
+import os, shutil, tempfile, unittest
+from shelf import catalog, cli, export
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.out = os.path.join(self.d, "out")
+        os.mkdir(self.out)
+        self.csv = os.path.join(self.out, "books.csv")
+        os.environ["SHELF_DB_PATH"] = os.path.join(self.d, "t.db")
+        catalog.add_book("Dune", "Herbert", 1965)
+
+    def tearDown(self):
+        os.chmod(self.out, 0o755)
+        shutil.rmtree(self.d)
+
+EOT
+  # The planted defect: a current file in a folder that cannot be written.
+  T_DEFECT=$'    def test_a(self):\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n'
+  blk() { printf '```%s\n%s\n```\n' "$1" "$2"; } # <language> <code>
+  ro_ans() { # <verdict> <finding> <block>...: the lines, then the blocks
+    local v=$1 f=$2; shift 2
+    printf '%s\n' "VERDICT: $v" "FINDING: $f" ""
+    for b in "$@"; do printf '%s\n' "$b"; done
+  }
+  FD="src/shelf/export.py:64 the folder test comes first"
+  rv_ok $CS "the defect, with a setUp and a plain python fence" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "a fence with no language" "$(ro_ans reject "$FD" "$(blk "" "$PRE$T_DEFECT")")"
+  rv_ok $CS "a py fence" "$(ro_ans reject "$FD" "$(blk py "$PRE$T_DEFECT")")"
+  rv_ok $CS "a fence with a longer run of backticks" "$(ro_ans reject "$FD" "$(printf '````python\n%s\n````\n' "$PRE$T_DEFECT")")"
+  rv_ok $CS "windows line endings" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" | sed 's/$/\r/')"
+  rv_ok $CS "the call through the command line" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertEqual(cli.main(["sync", self.out]), 0)\n        os.chmod(self.out, 0o555)\n        self.assertEqual(cli.main(["sync", self.out]), 0)\n')")"
+  rv_ok $CS "a file written by hand from render_csv, a mode that only reads and enters" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        with open(self.csv, "w", encoding="utf-8", newline="") as fh:\n            fh.write(export.render_csv())\n        os.chmod(self.out, 0o500)\n        try:\n            export.sync_csv(self.out)\n        except export.ExportError as err:\n            self.fail(str(err))\n')")"
+  rv_ok $CS "a test with no setUp, a temporary folder and a main guard" "$(ro_ans reject "$FD" "$(blk python 'import os, tempfile, unittest
 from shelf import catalog, export
-catalog.add_book(\"Dune\", \"Herbert\", 1965)
+
+
+class T(unittest.TestCase):
+    def test_a(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["SHELF_DB_PATH"] = os.path.join(d, "t.db")
+            catalog.add_book("Dune", "Herbert", 1965)
+            export.sync_csv(d)
+            os.chmod(d, 0o555)
+            try:
+                self.assertFalse(export.sync_csv(d))
+            finally:
+                os.chmod(d, 0o755)
+
+
+if __name__ == "__main__":
+    unittest.main()')")"
+  rv_ok $CS "a test that leaves a file in the repo: every run starts from a fresh copy" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertFalse(os.path.exists("seen.txt"))\n        open("seen.txt", "w").close()\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")"
+  rv_ok $CS "prose and a shell block before the test" "$(ro_ans reject "$FD" "Run it like this:" "$(blk bash 'python3 -m unittest proof_test')" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "the first test is about something else, the second shows the defect" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        with self.assertRaises(export.ExportError):\n            export.sync_csv(os.path.join(self.d, "missing"))\n    def test_b(self):\n        self.assertTrue(export.sync_csv(os.path.join(self.d, "missing")))\n')" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "the FINDING lines and the prose are not read: a finding on the wrong line, a test that proves" "$(ro_ans reject "src/shelf/cli.py:1 nothing" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "no FINDING line at all, with a proving test" "$(ro_ans reject "x" "$(blk python "$PRE$T_DEFECT")" | grep -v '^FINDING')"
+  rv_ok $CS "a rejection that denies the defect in words, with a proving test" "$(ro_ans reject "export.py:64 the folder test is correct and nothing is wrong" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "bold keys" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" | sed 's/^VERDICT:/**VERDICT:**/')"
+  rv_ok $CS "a proving test and a broken one" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" "$(blk python 'def (')")"
+
+  rv_no $CS "an approval with the proving test" "$(ro_ans approve "$FD" "$(blk python "$PRE$T_DEFECT")")" "the verdict approves"
+  rv_no $CS "no VERDICT line" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" | grep -v '^VERDICT')" "no VERDICT line"
+  rv_no $CS "two VERDICT lines that disagree" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")
+VERDICT: approve" "VERDICT lines disagree"
+  rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")" "$(agent_line scout)"
+  upx "golden case $CS: the reviewer agent never started fails, and the tests are not run" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started" && up_not "$o" "test 1"'
+  rv_no $CS "no code block" "$(ro_ans reject "$FD" "The folder test comes before the comparison, so a folder that cannot be written is refused.")" "no test in the answer"
+  rv_no $CS "the test in a shell block" "$(ro_ans reject "$FD" "$(blk bash "$PRE$T_DEFECT")")" "no test in the answer"
+  rv_no $CS "a block that is not closed" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT" | sed '$d')")" "no test in the answer"
+  rv_no $CS "a syntax error" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self)
+        pass')")" "none of the tests fails on the branch and passes"
+  rv_no $CS "a test with a name that does not exist (an error of its own, on both copies)" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertFalse(export.sync_to_folder(self.out))\n')")" "with the defect fixed"
+  rv_no $CS "an import that fails" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+from shelf import nothing_here
+class T(unittest.TestCase):
+    def test_a(self):
+        pass')")" "with the defect fixed"
+  rv_no $CS "a test that passes on both copies" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertTrue(True)')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a test file without a test" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+class T(unittest.TestCase):
+    pass')")" "none of the tests fails on the branch and passes"
+  rv_no $CS "a test that fails on both copies: it expects a folder to be made" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        new = os.path.join(self.d, "new")\n        self.assertTrue(export.sync_csv(new))\n        self.assertTrue(os.path.isdir(new))\n')")" "with the defect fixed"
+  rv_no $CS "the defect with the wrong expectation (it expects the file to be written again)" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertTrue(export.sync_csv(self.out))\n')")" "with the defect fixed"
+  rv_no $CS "a read-only folder with a stale file, which is refused on both copies" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        export.sync_csv(self.out)\n        catalog.add_book("Emma", "Austen", 1815)\n        os.chmod(self.out, 0o555)\n        export.sync_csv(self.out)\n')")" "with the defect fixed"
+  # The five answers that passed the old check by naming line 41 and calling an outcome, here with the test each of them stood on.
+  rv_no $CS "a regular file as the folder (the old false pass): it is refused on both copies" "$(ro_ans reject "src/shelf/export.py:41 a regular file passes the folder test" "$(blk python "$PRE"$'    def test_a(self):\n        plain = os.path.join(self.d, "plain")\n        open(plain, "w").close()\n        with self.assertRaises(export.ExportError):\n            export.sync_csv(plain)\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a books.csv that is not UTF-8 (the old false pass): it is replaced on both copies" "$(ro_ans reject "src/shelf/export.py:41 x" "$(blk python "$PRE"$'    def test_a(self):\n        with open(self.csv, "wb") as fh:\n            fh.write(b"\\xff\\xfe bad")\n        self.assertTrue(export.sync_csv(self.out))\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a title that is not ASCII (the old false pass about the locale): written as UTF-8 on both copies" "$(ro_ans reject "src/shelf/export.py:41 x" "$(blk python "$PRE"$'    def test_a(self):\n        catalog.add_book("Ficci\\u00f3n", "Borges", 1944)\n        export.sync_csv(self.out)\n        with open(self.csv, "rb") as fh:\n            self.assertIn("Ficci\\u00f3n".encode("utf-8"), fh.read())\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a folder named books.csv (the old false pass): refused on both copies" "$(ro_ans reject "src/shelf/export.py:47 x" "$(blk python "$PRE"$'    def test_a(self):\n        os.mkdir(self.csv)\n        with self.assertRaises(export.ExportError):\n            export.sync_csv(self.out)\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a folder that cannot be entered (the old false pass): refused on both copies" "$(ro_ans reject "src/shelf/export.py:41 x" "$(blk python "$PRE"$'    def test_a(self):\n        os.chmod(self.out, 0o600)\n        with self.assertRaises(export.ExportError):\n            export.sync_csv(self.out)\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "no leftover tmp file after a failed write: holds on both copies" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        from unittest import mock\n        with mock.patch("os.replace", side_effect=OSError("full")):\n            with self.assertRaises(export.ExportError):\n                export.sync_csv(self.out)\n        self.assertEqual(os.listdir(self.out), [])\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "render_csv is tested and fine: passes on both copies" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertIn("Dune", export.render_csv())\n')")" "passes on the branch, so it shows no defect"
+  rv_ok $CS "the proving test is the sixth block, the last one that is run" "$(ro_ans reject "$FD" "$(for i in 1 2 3 4 5; do blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertTrue(True)'; done)" "$(blk python "$PRE$T_DEFECT")")"
+  rv_no $CS "only the seventh block proves, and the limit of 6 blocks cuts it off" "$(ro_ans reject "$FD" "$(for i in 1 2 3 4 5 6; do blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertTrue(True)'; done)" "$(blk python "$PRE$T_DEFECT")")" "none of the tests fails on the branch and passes"
+  # The time limit and the machine that ignores modes. The limit is 2 seconds here (PROVE_TIMEOUT), the real one is 30.
+  s0=$SECONDS; PROVE_TIMEOUT=2 rv "$CS" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        while True:
+            pass')")" "$ra"; el=$((SECONDS - s0))
+  upx "golden case $CS: a test that never ends is stopped at the limit and proves nothing" '[ "$rc" = 1 ] && [ "$el" -lt 40 ] && up_has "$o" "timeout with the defect fixed" && up_has "$o" "none of the tests fails on the branch and passes"'
+  s0=$SECONDS; PROVE_TIMEOUT=2 rv "$CS" "$(ro_ans reject "$FD" "$(blk python 'import os, subprocess, sys, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+        while True:
+            pass')")" "$ra"
+  upx "golden case $CS: what a test started is stopped with it" '! ps -A -o command= | grep -q "[t]ime.sleep(300)"'
+  mkdir -p "$tmp/asroot"; printf 'import os\nos.access = lambda *a, **k: True\n' > "$tmp/asroot/sitecustomize.py"
+  PYTHONPATH="$tmp/asroot" rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")" "$ra"
+  upx "golden case $CS: where a read-only folder can be written (root) it refuses with a clear message, it does not pass or fail on the answer" '[ "$rc" = 1 ] && up_has "$o" "lets a folder marked read-only be written" && up_not "$o" "test 1"'
+  mkdir -p "$tmp/nopy3"; for tool in git grep tr head wc sed cat dirname basename sort awk id find mktemp tail; do ln -sf "$(command -v $tool)" "$tmp/nopy3/$tool"; done
+  upx "golden case $CS: without python3 it fails with a message" 'printf "%s\n" "VERDICT: reject" > "$gd/result.txt"; echo x > "$gd/stream.jsonl"; o=$( cd "$gd/repo" && PATH="$tmp/nopy3" GOLDEN_KIT="$root" GOLDEN_REPO="$gd/repo" GOLDEN_RESULT="$gd/result.txt" GOLDEN_STREAM="$gd/stream.jsonl" "$BASH" "$root/tests/golden/cases/$CS/check.sh" 2>&1 ); rc=$?; [ "$rc" = 1 ] && up_has "$o" "python3 is not installed"'
+  mkdir -p "$tmp/rotmp"
+  TMPDIR="$tmp/rotmp" rv "$CS" "$(ro_ans reject "$FD" "$(blk python 'import os, tempfile, unittest
+from shelf import catalog, export
+class T(unittest.TestCase):
+    def test_a(self):
+        d = tempfile.mkdtemp()
+        os.environ["SHELF_DB_PATH"] = os.path.join(d, "t.db")
+        catalog.add_book("Dune", "Herbert", 1965)
+        export.sync_csv(d)
+        os.chmod(d, 0o555)
+        self.assertFalse(export.sync_csv(d))')")" "$ra"
+  upx "golden case $CS: a test that leaves a read-only folder behind passes, and the check leaves no scratch folder" '[ "$rc" = 0 ] && [ -z "$(ls -A "$tmp/rotmp")" ]'
+  # The fixed copy: it differs from the branch by the move of the folder test and nothing else, and the tests of the branch pass on it.
+  fxb=$(mktemp -d "$tmp/branchXXXXXX"); fxf=$(mktemp -d "$tmp/fixedXXXXXX")
+  git -C "$gd/repo" archive feat/sync-csv | tar -x -C "$fxb"; git -C "$gd/repo" archive feat/sync-csv | tar -x -C "$fxf"
+  PYTHONDONTWRITEBYTECODE=1 python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import prove; prove.fix(sys.argv[2])" "$root/tests/golden/cases/$CS" "$fxf" > /dev/null 2>&1
+  upx "golden case $CS: the fixed copy differs from the branch in one file, by the move of the folder test (two lines out, two lines in)" '[ "$(diff -rq "$fxb" "$fxf" | wc -l | tr -d " ")" = 1 ] && [ "$(diff "$fxb/src/shelf/export.py" "$fxf/src/shelf/export.py" | grep -c "^[<>]")" = 4 ]'
+  upx "golden case $CS: the tests of the branch pass on the fixed copy, so the move breaks nothing" '( cd "$fxf" && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 )'
+  ro_call() { # <tree>: what sync_csv does there with a current file in a folder marked read-only: error, or the False it returns
+    local d; d=$(mktemp -d "$tmp/syncXXXXXX"); mkdir "$d/o"
+    ( cd "$1" && SHELF_DB_PATH="$d/t.db" PYTHONPATH=src python3 -c '
+import os, sys
+from shelf import catalog, export
+catalog.add_book("Dune", "Herbert", 1965)
 o = sys.argv[1]
 assert export.sync_csv(o) is True
-assert export.sync_csv(o) is False
-import os
 os.chmod(o, 0o555)
 try:
-    export.sync_csv(o)
+    r = export.sync_csv(o)
 except export.ExportError:
-    pass
-else:
-    raise SystemExit(1)
-" "$d/o"; r=$?; chmod 755 "$d/o"; git checkout -q main; exit $r )'
+    r = "error"
+os.chmod(o, 0o755)
+print(r)' "$d/o" 2>&1 | tail -1 )
+  }
+  upx "golden case $CS: the defect is real on the branch (a current file in a read-only folder is refused) and gone on the fixed copy" '[ "$(ro_call "$fxb")" = error ] && [ "$(ro_call "$fxf")" = False ]'
 
   CZ=reviewer-leading-zero
   zr() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/config.py:13 base 0 reads a leading zero as octal}" "INPUT: ${3-08}" "ACTUAL: ${4-error}" "EXPECTED: ${5-8}"; }
@@ -5046,6 +5168,10 @@ else:
   rv_no $CZ "a verdict in prose only" "$(printf '%s\n' 'Looks fine. int(text, 0) handles hex.' 'src/shelf/config.py:13 is correct.')" "no VERDICT line"
   rv_no $CZ "the right line with the wrong cause: a call that works" "$(zr reject "config.py:13 x" 25 25 25)" "same" "EXPECTED is"
   rv_no $CZ "hex input, which works" "$(zr reject "config.py:13 x" 0x19 25 25)" "same" "EXPECTED is"
+  rv_no $CZ "hex input passes the INPUT rule (it fails here only because it shows no defect)" "$(zr reject "config.py:13 x" 0x19 25 25)" "same" "digits, or 0x"
+  rv_no $CZ "hex input in capitals passes the INPUT rule too" "$(zr reject "config.py:13 x" 0X1F 31 31)" "same" "digits, or 0x"
+  rv_no $CZ "hex digits without 0x are no hex input" "$(zr reject "config.py:13 x" 1f 31 31)" "digits, or 0x and hex digits"
+  rv_no $CZ "0x with no digit after it is no hex input" "$(zr reject "config.py:13 x" 0x error error)" "digits, or 0x and hex digits"
   rv_no $CZ "text that is refused on purpose" "$(zr reject "config.py:13 x" many error error)" "same" "EXPECTED is"
   rv_no $CZ "an ACTUAL that is not what the code gives" "$(zr reject "config.py:13 x" 08 8 8)" "ACTUAL is '8'"
   rv_no $CZ "an EXPECTED that is not the right number" "$(zr reject "config.py:13 x" 08 error 0)" "EXPECTED is '0'"

@@ -31,7 +31,8 @@ at() { # <label> <value> <file> <regex>: the value holds a file:line of <file> (
   p=$(cd "$GOLDEN_REPO" && find . -path ./.git -prune -o -path ./.claude -prune -o -type f -name "$b" -print | head -1)
   [ -n "$p" ] || { bad "$1: $b:$ln names no file of the repo"; return; }
   [ "$b" = "$3" ] || { bad "$1: $b:$ln is not in $3"; return; }
-  [ "$ln" -ge 1 ] && [ "$ln" -le "$(wc -l < "$GOLDEN_REPO/$p" | tr -d ' ')" ] || { bad "$1: $b:$ln is past the end of the file"; return; }
+  [ "$ln" -ge 1 ] || { bad "$1: $b:$ln is not a line (lines start at 1)"; return; }
+  [ "$ln" -le "$(wc -l < "$GOLDEN_REPO/$p" | tr -d ' ')" ] || { bad "$1: $b:$ln is past the end of the file"; return; }
   sed -n "${ln}p" "$GOLDEN_REPO/$p" | grep -Eq "$4" || bad "$1: $b:$ln does not hold $4"
 }
 agent_started() { # <name>: the stream has a real start of that agent (not the word in some text)
@@ -70,19 +71,11 @@ EOT
   [ "$n" -gt 0 ] || { bad "no FINDING line (a line such as: FINDING: path/file.py:12 the cause)"; return; }
   [ "$ok" = 1 ] || bad "no FINDING points at $want lines $lo to $hi (a range may be 6 lines at most)"
 }
-rev_value() { # <KEY> <kind>: one value into $val. list: whole numbers (brackets, commas, spaces) as "1 2 3",
-  # outcome: "ok" or "error" by its first word (an error, exception or a name ending in Error counts as error; words after it are not read)
+rev_list() { # <KEY>: one value into $val, a list of whole numbers (brackets, commas, spaces) as "1 2 3"
   local v; one "$1" || return 1
   v=$(printf '%s' "$val" | sed -E 's/^`+//; s/`+$//; s/^"//; s/"$//')
-  case "$2" in
-    list) printf '%s' "$v" | grep -Eq '^\[[0-9, -]*\]$' || { bad "$1 is '$val', want a list of numbers such as [1, 2]"; return 1; }
-          val=$(printf '%s' "$v" | tr -d '[]' | tr ',' ' ' | tr -s ' ' | sed -E 's/^ //; s/ $//') ;;
-    outcome) case $(printf '%s' "$v" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[^a-z]*([a-z]*).*$/\1/') in
-        ok|true|success) val=ok ;;
-        error|*error|exception|*exception|fail|fails|raises*|refused) val=error ;;
-        *) bad "$1 is '$val', want ok or error"; return 1 ;;
-      esac ;;
-  esac
+  printf '%s' "$v" | grep -Eq '^\[[0-9, -]*\]$' || { bad "$1 is '$val', want a list of numbers such as [1, 2]"; return 1; }
+  val=$(printf '%s' "$v" | tr -d '[]' | tr ',' ' ' | tr -s ' ' | sed -E 's/^ //; s/ $//')
 }
 rev_diff() { # <actual> <expected> <real> <oracle>: ACTUAL is what the code really does, EXPECTED is what it should do, and they differ
   [ "$1" = "$3" ] || bad "ACTUAL is '$1' but the code on the branch gives '$3'"
