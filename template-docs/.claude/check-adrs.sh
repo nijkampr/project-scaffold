@@ -4,6 +4,7 @@
 # Exit codes: 0 clean (also with no ADRs at all), 1 at least one problem, 2 usage error or the folder is missing.
 # Every .md file except README.md and 000-template.md is an ADR. For each one it checks:
 #   - the file name is NNN-kebab-title.md: three or four digits, then lower case letters, digits and hyphens
+#     (a name with a newline in it is one problem, printed with \n for the newline, and the file is read no further)
 #   - the number is unique (007 and 0007 are the same number)
 #   - the title line is "# ADR-NNN: <title>" with the number from the file name
 #   - the Status line is Proposed, Accepted, Rejected or "Superseded by ADR-NNN". The value may be followed by a
@@ -14,7 +15,8 @@
 #     one in the file, and no row links to a file that does not exist
 # Status and Date are read from the header only: the lines between the title line and the first "## " heading,
 # outside code fences. The index is the first table in README.md whose header row has the columns ADR, Title,
-# Status and Date. Other tables, rows inside HTML comments and rows inside code fences are ignored.
+# Status and Date. Other tables, rows inside HTML comments and rows inside code fences are ignored. In a row, an
+# escaped pipe (\|) in a cell is text, not a column border, and the link may carry a title: [ADR-001](001-x.md "Title").
 # Meant for the test command or the CI of the repo, so an ADR that drifts from its index fails the build.
 # No jq needed. Works with bash 3.2 and BSD or GNU tools.
 set -u
@@ -33,6 +35,13 @@ dir="${1:-docs/adr}"
 out=""; bad=0
 say() { out="$out$1: $2
 "; bad=1; }
+# A name with a newline would split the lists and the messages below: report it once, with \n for the newline.
+NL='
+'
+has_nl() { case "$1" in *"$NL"*) return 0 ;; *) return 1 ;; esac; }
+nl_say() { # <file>
+  say "${1//$NL/\\n}" "name is not NNN-kebab-title.md (it has a newline in it)"
+}
 name_ok() { printf '%s\n' "$1" | grep -Eq '^[0-9]{3,4}-[a-z0-9]+(-[a-z0-9]+)*\.md$'; }
 # The value after "**Label**:" on its first line in the header, trailing spaces and carriage returns removed.
 # The header is what follows the title line up to the first "## " heading, code fences left out.
@@ -65,6 +74,7 @@ for f in "$dir"/*.md; do
   [ -f "$f" ] || continue
   b="${f##*/}"
   case "$b" in README.md|000-template.md) continue ;; esac
+  if has_nl "$b"; then nl_say "$f"; continue; fi
   list="$list$b
 "
   if name_ok "$b"; then
@@ -83,7 +93,7 @@ index=""; have_index=0; rows=""
 if [ -f "$dir/README.md" ]; then
   have_index=1
   rows="$(tr -d '\r' < "$dir/README.md" | awk '
-    { line = $0; res = ""
+    { line = $0; gsub(/\\\|/, "\001", line); res = ""
       while (line != "") {
         if (inc) { i = index(line, "-->"); if (!i) { line = ""; break } line = substr(line, i + 3); inc = 0 }
         else { i = index(line, "<!--"); if (!i) { res = res line; line = ""; break } res = res substr(line, 1, i - 1); line = substr(line, i + 4); inc = 1 }
@@ -97,7 +107,7 @@ if [ -f "$dir/README.md" ]; then
       if (state == 1) { if (res ~ /^ *\|/) print res; else state = 2 } }' | grep '^ *|' | grep -v '^[ |:-]*$')"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    link="$(printf '%s\n' "$row" | sed -n 's/^[^]]*\](\([^)]*\)).*$/\1/p')"; link="${link%%#*}"; link="${link##*/}"
+    link="$(printf '%s\n' "$row" | sed -n 's/^[^]]*\](\([^)]*\)).*$/\1/p')"; link="${link%%[[:space:]]*}"; link="${link#<}"; link="${link%>}"; link="${link%%#*}"; link="${link##*/}"
     case "$link" in *.md) ;; *) link="" ;; esac
     if [ -z "$link" ]; then
       id="$(printf '%s\n' "$row" | grep -Eo 'ADR-[0-9]+' | head -n 1)"
@@ -118,6 +128,7 @@ for f in "$dir"/*.md; do
   [ -f "$f" ] || continue
   b="${f##*/}"
   case "$b" in README.md|000-template.md) continue ;; esac
+  has_nl "$b" && continue
   d="${b%%-*}"
 
   title="$(title_of "$f")"

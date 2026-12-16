@@ -79,6 +79,18 @@ if [ "$mode" = install ] || [ "$mode" = update ]; then
   fi
 fi
 
+# A folder that cannot be written makes the first mkdir or cp fail with its own message and no summary. Say it once, before anything is
+# written: ~/.claude itself (or the nearest folder above it that exists) and the kit folders in it that are already there.
+if [ "$mode" = install ] || [ "$mode" = update ]; then
+  d="$C"
+  while [ ! -e "$d" ] && [ ! -L "$d" ] && [ "$d" != / ] && [ -n "$d" ]; do d="${d%/*}"; done
+  [ -n "$d" ] || d=/
+  for d in "$d" "$C/agents" "$C/skills" "$C/hooks" "$C/output-styles" "$C/lib" "$C/backups"; do
+    [ -d "$d" ] && { [ "$d" = "$C" ] || [ ! -L "$d" ]; } && [ ! -w "$d" ] || continue
+    echo "error: $d cannot be written (no permission, or a read-only folder), so the kit cannot be installed into ~/.claude. Make it writable (chmod u+w \"$d\") and run this again. Nothing was changed." >&2; exit 1
+  done
+fi
+
 # The kit version: the first line of VERSION, plus the short SHA when this folder is the top of a git checkout. Never fails without git.
 kit_version() {
   local v sha="" top
@@ -306,12 +318,20 @@ if [ "$mode" = uninstall ]; then
   if [ -n "$removedrel" ] && [ -f "$C/settings.json" ] && [ ! -L "$C/settings.json" ] && command -v jq >/dev/null 2>&1; then
     # Only hook commands (hooks.<event>[].hooks[].command) and the statusLine command, and only the whole path of a removed file
     # in one of the spellings the kit's settings use: ~/.claude/<file>, $HOME/.claude/<file>, ${HOME}/.claude/<file> or the absolute path.
-    stale=$(jq -r --arg rels "$removedrel" --arg c "$C" '
+    # The command is tidied first, so ~/.claude/lib/../hooks/<file>, a doubled slash and ./ read as the same path, and the absolute
+    # path is the one without a trailing slash of HOME. $CLAUDE_CONFIG_DIR/<file> counts when that variable is unset or is this folder.
+    cn=$(printf '%s' "$C" | sed 's#//*#/#g; s#/$##')
+    ccd="${CLAUDE_CONFIG_DIR:-}"
+    if [ -n "$ccd" ]; then ccd=$(printf '%s' "$ccd" | sed 's#//*#/#g; s#/$##'); [ "$ccd" = "$cn" ] || ccd="!"; fi
+    stale=$(jq -r --arg rels "$removedrel" --arg c "$cn" --arg ccd "$ccd" '
+      def step: gsub("/\\./"; "/") | gsub("//+"; "/") | sub("/[^/]+/\\.\\./"; "/");
+      def tidy: until(step == .; step);
       ($rels | split("\n") | map(select(. != ""))) as $r
-      | ([ $r[] as $f | ("~/.claude/" + $f), ("$HOME/.claude/" + $f), ("${HOME}/.claude/" + $f), ($c + "/" + $f) ]) as $paths
+      | ([ $r[] as $f | ("~/.claude/" + $f), ("$HOME/.claude/" + $f), ("${HOME}/.claude/" + $f), ($c + "/" + $f)
+           , (if $ccd == "" or $ccd == $c then ("$CLAUDE_CONFIG_DIR/" + $f), ("${CLAUDE_CONFIG_DIR}/" + $f) else empty end) ]) as $paths
       | paths(type == "string") as $p | getpath($p) as $v
       | select($p[-1] == "command" and (($p[0] == "statusLine") or ($p[0] == "hooks" and ($p | length) == 6 and $p[3] == "hooks")))
-      | select(any($paths[]; . as $x | [$v | split($x)] | .[0][1:] | any(.[]; . == "" or (.[0:1] | test("[A-Za-z0-9._-]") | not))))
+      | select(any($paths[]; . as $x | [$v | tidy | split($x)] | .[0][1:] | any(.[]; . == "" or (.[0:1] | test("[A-Za-z0-9._-]") | not))))
       | "  " + ($p | map(if type == "number" then "[" + tostring + "]" else "." + . end) | join("")) + ": " + ($v | gsub("[[:cntrl:]]"; " "))' "$C/settings.json" 2>/dev/null) || badjson=1
   fi
   # A settings.json that jq cannot read (malformed, or not the shape expected) must not end the run before its summary: say so once.
@@ -382,6 +402,11 @@ refresh() { # <src> <dest>: back up a regular file that differs, then install th
       return 0
     fi
     [ -z "$mverr" ] || echo "$mverr" >&2
+    # The move itself worked, and something (a symlink, a folder) took the place of the file before the kit copy went in: the kit does not
+    # write into that, and your old copy is in the backup.
+    if [ -f "$saved" ] && { [ -L "$2" ] || [ -d "$2" ]; }; then
+      stopped "$(rel "$2") was replaced by something else (a symlink or a folder) while the update ran, so the kit copy was not written." "Your old copy is at $(rel "$saved")."
+    fi
     stopped "could not move $(rel "$2") into the backup folder." "Your copy is still at $(rel "$2"), unchanged."
   fi
   # What was just moved is the kit copy itself when another run installed it between the look and the move: nothing of yours, so no backup.

@@ -160,6 +160,14 @@ if [ -s "$tmpd/links" ]; then
   echo "Replace the link with a real folder (or run the kit from the folder it points to), then run this again. Nothing was changed." >&2
   exit 1
 fi
+# A folder that cannot be written would make the first mkdir or cp fail with its own message, half way, and a dry run would promise
+# what a real run cannot do. Say it once, naming the folder, before anything is written or listed. Only folders that exist are looked
+# at: the others are made inside one of these.
+for p in "" .claude docs docs/adr docs/personas; do
+  d="$dst${p:+/$p}"
+  [ -d "$d" ] && [ ! -L "$d" ] && [ ! -w "$d" ] || continue
+  echo "error: $d cannot be written (no permission, or a read-only folder), so the kit's files cannot be added to $dst. Make it writable (chmod u+w \"$d\") and run this again. Nothing was changed." >&2; exit 1
+done
 # A run that was killed (kill -9, a power cut) leaves <file>.scaffold-tmp.<pid> next to the file it was writing, where it could get committed.
 # Remove those for the files this run would write: a regular file, not a symlink, a pid that no process has, and older than 5 minutes.
 # Where ps -p is not supported (busybox) or cannot see the process (a container), a run that is still alive would look gone: its young

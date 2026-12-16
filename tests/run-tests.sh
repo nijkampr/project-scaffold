@@ -1971,6 +1971,11 @@ adr_case "adrs: Proposed, Accepted and Rejected are valid" 0 "" 'adr_file 004-fo
 adr_case "adrs: a four digit number is valid" 0 "" 'adr_file 0004-fourth.md 0004 Proposed 2026-04-01; adr_row 0004 0004-fourth.md Proposed'
 adr_case "adrs: CRLF line endings pass" 0 "" 'for x in "$adr"/docs/adr/*.md; do sed "s/\$/$(printf "\r")/" "$x" > "$x.t"; mv "$x.t" "$x"; done'
 adr_case "adrs: a link with ./ and an anchor in the index is read" 0 "" 'adr_edit README.md "s#(002-second-choice.md)#(./002-second-choice.md\#x)#"'
+adr_case "adrs: a link with a title in the index is read" 0 "" 'adr_edit README.md "s#(002-second-choice.md)#(002-second-choice.md \"The second, with a / in it\")#"'
+adr_case "adrs: a link in angle brackets in the index is read" 0 "" 'adr_edit README.md "s#(002-second-choice.md)#(<002-second-choice.md>)#"'
+adr_pipe() { adr_edit README.md 's/| Second |/| Second \\| x |/'; }
+adr_case "adrs: an escaped pipe in a title cell is text, not a column" 0 "" 'adr_pipe; grep -qF "Second \\| x" "$adr/docs/adr/README.md"'
+adr_case "adrs: a file name with a newline is one problem, shown with \\n, and the rest still runs" 1 "002-second\\nchoice.md: name is not NNN-kebab-title.md (it has a newline in it)" 'adr_file "$(printf "002-second\nchoice.md")" 002 Accepted 2026-02-11'
 adr_case "adrs: a folder with no ADRs and no README is clean" 0 "" 'rm -f "$adr"/docs/adr/*'
 adr_case "adrs: a folder with only README and template is clean" 0 "" 'rm -f "$adr"/docs/adr/0[0-9][1-9]-*.md; adr_edit README.md "/^| \[ADR/d"'
 adr_case "adrs: a missing folder exits 2" 2 "no such folder" 'rm -rf "$adr/docs"'
@@ -2414,7 +2419,7 @@ if [ "$(id -u)" != 0 ]; then
   printf 'mine\n' > "$uh/.claude/agents/scout.md"; chmod 555 "$uh/.claude/agents"
   o=$(up_inst --update); rc=$?; chmod 755 "$uh/.claude/agents"
   up_case "failure: read-only agents folder exits 1"       [ "$rc" = 1 ]
-  upx "failure: names the file and where your copy is" 'up_has "$o" "could not move .claude/agents/scout.md" && up_has "$o" "Your copy is still at .claude/agents/scout.md" && up_has "$o" "Stopped early"'
+  upx "failure: the folder that cannot be written is named, nothing changed" 'up_has "$o" ".claude/agents cannot be written" && up_has "$o" "Nothing was changed"'
   upx "failure: your copy is untouched, no empty backup folder" '[ "$(cat "$uh/.claude/agents/scout.md")" = "mine" ] && up_one "$uh/.claude/backups" 0'
 fi
 uh="$tmp/uh9"; mkdir "$uh"; up_inst > /dev/null
@@ -2560,6 +2565,41 @@ uh="$tmp/ss13"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"hooks"
 HOME="$uh" bash "$root/install.sh" --uninstall > "$tmp/ss13.out" 2> "$tmp/ss13.err"; rc=$?; o=$(cat "$tmp/ss13.out")
 upx "uninstall: a malformed settings.json: exit 0, the removed files are reported, the summary is printed" '[ "$rc" = 0 ] && up_has "$o" "removed: .claude/agents/scout.md" && up_has "$o" "What happened: removed" && up_has "$o" "yours, never touched: .claude/settings.json"'
 upx "uninstall: a malformed settings.json: one line on stderr that names the file" '[ "$(wc -l < "$tmp/ss13.err" | tr -d " ")" = 1 ] && grep -q "settings.json" "$tmp/ss13.err" && [ -f "$uh/.claude/settings.json" ] && [ ! -e "$uh/.claude/agents/scout.md" ]'
+
+# Spellings of a removed hook that the list must know: ~/.claude/lib/../hooks/<file>, ${HOME}/.claude/<file>, $CLAUDE_CONFIG_DIR/<file>,
+# a doubled slash, and the absolute path of a HOME that was given with a trailing slash. One case each.
+ss_plant() { # <home> <command>...: the kit installed, settings.json replaced by one that holds only these hook commands
+  local h=$1 c cmds="[]"; shift
+  for c in "$@"; do cmds=$(jq -c --arg c "$c" '. + [{"type":"command","command":$c}]' <<<"$cmds"); done
+  rm -rf "$h"; mkdir "$h"; HOME="$h" bash "$root/install.sh" > /dev/null 2>&1
+  jq -n --argjson cmds "$cmds" '{model:"sonnet", hooks:{PreToolUse:[{matcher:"*", hooks:$cmds}]}}' > "$h/.claude/settings.json"
+}
+uh="$tmp/ssp1"; ss_plant "$uh" 'bash ~/.claude/lib/../hooks/delegation-nudge.sh' 'bash ${HOME}/.claude/hooks/session-bloat-warn.sh' 'bash $CLAUDE_CONFIG_DIR/hooks/delegation-nudge.sh' 'bash ${CLAUDE_CONFIG_DIR}/hooks/delegation-nudge.sh' 'bash '"$uh"'/.claude//hooks/delegation-nudge.sh' 'bash ~/.claude/./hooks/delegation-nudge.sh'
+o=$(up_inst --uninstall)
+upx "uninstall: ~/.claude/lib/../hooks/<file> is listed as stale" 'up_has "$o" "hooks[0].command: bash ~/.claude/lib/../hooks/delegation-nudge.sh"'
+upx "uninstall: the \${HOME} spelling is listed as stale" 'up_has "$o" "hooks[1].command: bash \${HOME}/.claude/hooks/session-bloat-warn.sh"'
+upx "uninstall: \$CLAUDE_CONFIG_DIR/<file> and \${CLAUDE_CONFIG_DIR}/<file> are listed when the variable is not set" 'up_has "$o" "hooks[2].command: bash \$CLAUDE_CONFIG_DIR/hooks/delegation-nudge.sh" && up_has "$o" "hooks[3].command: bash \${CLAUDE_CONFIG_DIR}/hooks/delegation-nudge.sh"'
+upx "uninstall: a doubled slash and a ./ in the path are listed too" 'up_has "$o" "hooks[4].command" && up_has "$o" "hooks[5].command"'
+uh="$tmp/ssp2"; ss_plant "$uh" 'bash $CLAUDE_CONFIG_DIR/hooks/delegation-nudge.sh' 'bash '"$uh"'/.claude/hooks/session-bloat-warn.sh'
+o=$(CLAUDE_CONFIG_DIR="$tmp/elsewhere" HOME="$uh" bash "$root/install.sh" --uninstall 2>&1)
+upx "uninstall: \$CLAUDE_CONFIG_DIR that points at another folder is not the kit's file, so it is not listed" 'up_not "$o" "hooks[0].command" && up_has "$o" "hooks[1].command"'
+uh="$tmp/ssp3"; ss_plant "$uh" 'bash $CLAUDE_CONFIG_DIR/hooks/delegation-nudge.sh'
+o=$(CLAUDE_CONFIG_DIR="$uh/.claude/" HOME="$uh" bash "$root/install.sh" --uninstall 2>&1)
+upx "uninstall: \$CLAUDE_CONFIG_DIR that is this folder (with a trailing slash) is listed" 'up_has "$o" "hooks[0].command: bash \$CLAUDE_CONFIG_DIR/hooks/delegation-nudge.sh"'
+uh="$tmp/ssp4"; ss_plant "$uh" 'bash '"$uh"'/.claude/hooks/delegation-nudge.sh'
+o=$(HOME="$uh/" bash "$root/install.sh" --uninstall 2>&1)
+upx "uninstall: a HOME with a trailing slash still lists the absolute path of a kit hook" 'up_has "$o" "hooks[0].command: bash $uh/.claude/hooks/delegation-nudge.sh"'
+# The test gaps: only the command field counts (a statusMessage that names the path does not), and only the shape of a real hook entry
+# (hooks.<event>[].hooks[].command): a command right in the group, or one level too deep, is no hook that Claude Code runs.
+uh="$tmp/ssp5"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+jq -n '{model:"sonnet", hooks:{PreToolUse:[
+  {matcher:"*", hooks:[{type:"command", command:"echo ok", statusMessage:"bash ~/.claude/hooks/delegation-nudge.sh", description:"~/.claude/hooks/delegation-nudge.sh"}]},
+  {matcher:"*", command:"bash ~/.claude/hooks/delegation-nudge.sh"},
+  {matcher:"*", hooks:[{type:"command", extra:{command:"bash ~/.claude/hooks/session-bloat-warn.sh"}}]}
+]}, statusLine:{type:"command", command:"echo mine", padding:"~/.claude/statusline-command.sh"}}' > "$uh/.claude/settings.json"
+o=$(up_inst --uninstall)
+upx "uninstall: a statusMessage or description that names a kit hook is not listed, only the command field is" 'up_not "$o" "statusMessage" && up_not "$o" "description" && up_not "$o" "padding"'
+upx "uninstall: a command in the wrong place (in the group itself, or one level too deep) is not listed" 'up_not "$o" "PreToolUse[1]" && up_not "$o" "extra" && up_has "$o" "if you merged kit hooks or statusLine entries"'
 
 # settings.json compared by content: the kit's length with one byte changed is yours.
 uh="$tmp/ss8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; { printf 'X'; tail -c +2 "$ko/settings.example.json"; } > "$uh/.claude/settings.json"; o=$(up_inst)
@@ -2777,6 +2817,8 @@ sweep_plant() { # <home folder>: leftovers of several kinds
   # ps -p is not supported or cannot see the process, a running install looks gone.
   touch -t 200001010000 "$1/.claude/agents/scout.md.scaffold-tmp.$deadpid" "$1/.claude/scaffold-manifest.tmp.$deadpid" "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid"
   printf 'x\n' > "$1/.claude/hooks/delegation-nudge.sh.scaffold-tmp.$deadpid"
+  # A folder with the name of a leftover, old and with a file in it: the sweep looks at files only, and never names it.
+  mkdir "$1/.claude/output-styles/direct.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/output-styles/direct.md.scaffold-tmp.$deadpid/f"; touch -t 200001010000 "$1/.claude/output-styles/direct.md.scaffold-tmp.$deadpid"
   # Everything else that stays is old too, so its own rule keeps it and not its age. -h: the symlink itself, not what it points to.
   touch -t 200001010000 "$1/.claude/agents/scout.md.scaffold-tmp.$livepid" "$1/.claude/agents/scout.md.scaffold-tmp.1" "$1/.claude/agents/scout.md.scaffold-tmp.abc" "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid" "$1/.claude/other.scaffold-tmp.$deadpid"
   touch -h -t 200001010000 "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid" "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid"
@@ -2786,12 +2828,12 @@ sweep_ok() { # <home folder>: the dead pid's files of the kit are gone, everythi
   [ -f "$1/.claude/agents/scout.md.scaffold-tmp.$livepid" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.abc" ] && [ -f "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid" ] &&
   [ -f "$1/.claude/other.scaffold-tmp.$deadpid" ] && [ -L "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid" ] &&
   [ -L "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid" ] && [ -f "$tmp/sw-real" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.1" ] &&
-  [ -f "$1/.claude/hooks/delegation-nudge.sh.scaffold-tmp.$deadpid" ]
+  [ -f "$1/.claude/hooks/delegation-nudge.sh.scaffold-tmp.$deadpid" ] && [ -f "$1/.claude/output-styles/direct.md.scaffold-tmp.$deadpid/f" ]
 }
 for sm in "" --update --uninstall; do
   uh="$tmp/sw${sm#--}"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; sweep_plant "$uh"
   o=$(up_inst $sm); rc=$?
-  upx "leftovers: install ${sm:-(plain)} removes a killed run's temp files of the kit and nothing else" '[ "$rc" = 0 ] && sweep_ok "$uh" && up_has "$o" "removed: .claude/agents/scout.md.scaffold-tmp.$deadpid (left behind by a run that was killed)"'
+  upx "leftovers: install ${sm:-(plain)} removes a killed run's temp files of the kit and nothing else" '[ "$rc" = 0 ] && sweep_ok "$uh" && up_has "$o" "removed: .claude/agents/scout.md.scaffold-tmp.$deadpid (left behind by a run that was killed)" && up_not "$o" "output-styles/direct.md.scaffold-tmp"'
 done
 uh="$tmp/swcheck"; rm -rf "$uh"; mkdir "$uh"
 up_inst > /dev/null
@@ -2827,6 +2869,19 @@ upx "mv -n really fails: install stops with exit 1, names the file and the reaso
 
 uh="$tmp/mvvanish"; rm -rf "$uh"; mkdir "$uh"; o=$(PATH="$rb/vanish:$PATH" up_inst); rc=$?
 upx "mv -n and the temp file vanished, no file at the destination: install stops with exit 1, it does not call the file added" '[ "$rc" = 1 ] && up_has "$o" "could not add .claude/agents/scout.md" && up_not "$o" "added: .claude/agents/scout.md" && [ ! -e "$uh/.claude/agents/scout.md" ]'
+
+# refresh (--update) when the move to the backup goes wrong. Fake mv: the first moves your file and then a symlink takes its place, as
+# another process could do; the second fails with its own message.
+printf 'target\n' > "$tmp/ref-target"; mkdir -p "$rb/refsym" "$rb/reffail"
+printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$2" in */agents/scout.md) %s "$@" || exit 1; ln -s "%s" "$2"; exit 0 ;; esac; fi\nexec %s "$@"\n' "$realmv" "$tmp/ref-target" "$realmv" > "$rb/refsym/mv"
+printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$2" in */agents/scout.md) echo "mv: disk on fire" >&2; exit 1 ;; esac; fi\nexec %s "$@"\n' "$realmv" > "$rb/reffail/mv"
+chmod +x "$rb/refsym/mv" "$rb/reffail/mv"
+uh="$tmp/refsym"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'my own scout\n' > "$uh/.claude/agents/scout.md"
+o=$(PATH="$rb/refsym:$PATH" up_inst --update); rc=$?
+upx "update: a symlink shows up during the move: exit 1, the symlink is left alone, the message says where your old copy is" '[ "$rc" = 1 ] && [ -L "$uh/.claude/agents/scout.md" ] && [ "$(cat "$tmp/ref-target")" = target ] && up_has "$o" "was replaced by something else" && up_has "$o" "Your old copy is at .claude/backups/scaffold-" && [ "$(cat "$uh"/.claude/backups/scaffold-*/agents/scout.md)" = "my own scout" ] && up_not "$o" "is still at"'
+uh="$tmp/reffail"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'my own scout\n' > "$uh/.claude/agents/scout.md"
+o=$(PATH="$rb/reffail:$PATH" up_inst --update); rc=$?
+upx "update: the move to the backup fails: exit 1, the message of mv is printed, your file stays where it was" '[ "$rc" = 1 ] && up_has "$o" "mv: disk on fire" && up_has "$o" "could not move .claude/agents/scout.md into the backup folder" && up_has "$o" "Your copy is still at .claude/agents/scout.md, unchanged" && [ "$(cat "$uh/.claude/agents/scout.md")" = "my own scout" ] && [ ! -L "$uh/.claude/agents/scout.md" ]'
 
 # M7: run as root with the HOME of another user. The id shim says 0; the HOME folder belongs to the test user.
 printf '#!/bin/sh\nif [ "$1" = -u ]; then echo 0; else exec %s "$@"; fi\n' "$realid" > "$rb/bin/id"; chmod +x "$rb/bin/id"
@@ -2925,6 +2980,7 @@ npis "leftovers: an old temp file of a killed run is removed and named" '[ "$rc"
 npis "leftovers: a young one, one of a live process, a bad pid, a symlink, a folder and a file the kit does not write stay" '[ -L "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid" ] && [ -d "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/handoff.md.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/ci-green.sh.scaffold-tmp.$swlive" ] && [ -f "$np/.claude/pr-text-check.sh.scaffold-tmp.abc" ] && [ -f "$np/.claude/mine.txt.scaffold-tmp.$deadpid" ]'
 sweep_np_plant; o=$(lim 60 bash "$P" --dry-run --run "$np" 2>&1); rc=$?
 npis "leftovers: a dry run names the temp file as would remove and leaves it" '[ "$rc" = 0 ] && [ -f "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ] && [[ "$o" == *"would remove: .claude/gate.sh.scaffold-tmp.$deadpid"* ]] && [[ "$o" != *"removed: "* ]]'
+npis "leftovers: a dry run does not name a folder that has the name of a leftover" '[ -d "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid" ] && [[ "$o" != *"pr-text-check.sh.scaffold-tmp"* ]]'
 sweep_np_plant; o=$(PATH="$rb/ps1:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
 npis "leftovers: ps cannot see the process: the young temp file stays, the old one still goes" '[ -f "$np/.claude/handoff.md.scaffold-tmp.$deadpid" ] && [ ! -e "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ]'
 kill "$swlive" 2>/dev/null; wait "$swlive" 2>/dev/null
@@ -2956,8 +3012,40 @@ o=$(HOME="$nh" lim 60 bash "$P" --run "$nh" 2>&1); rc=$?
 npis "home folder: new-project.sh --run \$HOME is refused and writes nothing" '[ "$rc" = 1 ] && [[ "$o" == *"is your home folder"* ]] && [ -z "$(ls -A "$nh")" ]'
 o=$(HOME="$nh" lim 60 bash "$P" --dry-run "$nh/" 2>&1); rc=$?
 npis "home folder: also with a trailing slash and --dry-run" '[ "$rc" = 1 ] && [[ "$o" == *"is your home folder"* ]]'
+ln -s "$nh" "$tmp/np-homelink"
+o=$(HOME="$nh" lim 60 bash "$P" --run "$tmp/np-homelink" 2>&1); rc=$?
+npis "home folder: a symlink to it is refused too, exit 1, nothing written" '[ "$rc" = 1 ] && [[ "$o" == *"is your home folder"* ]] && [ -z "$(ls -A "$nh")" ]'
+o=$(HOME="$nh" lim 60 bash "$P" --dry-run "$tmp/np-homelink" 2>&1); rc=$?
+npis "home folder: a symlink to it with --dry-run is refused as well" '[ "$rc" = 1 ] && [[ "$o" == *"is your home folder"* ]]'
 mkdir -p "$nh/proj"; o=$(HOME="$nh" lim 60 bash "$P" "$nh/proj" 2>&1); rc=$?
 npis "home folder: a project below it is fine" '[ "$rc" = 0 ] && [ -f "$nh/proj/CLAUDE.md" ]'
+
+# A target that cannot be written: one line that names the folder, exit 1, nothing written, and a dry run says the same (it would
+# otherwise promise files a real run cannot write). Not as root: root can write anywhere.
+if [ "$(id -u)" = 0 ]; then skipn "read-only target: root can write into a folder with no write permission"
+else
+  npnew; chmod 555 "$np"; o=$(lim 60 bash "$P" "$np" 2>&1); rc=$?
+  npis "read-only target: new-project.sh exits 1 with one error line that names the folder, and adds nothing" '[ "$rc" = 1 ] && [[ "$o" == *"error: $np cannot be written"* ]] && [ "$(printf "%s\n" "$o" | grep -c "^error:")" = 1 ] && [[ "$o" != *"Stopped early"* ]] && [[ "$o" != *"cp:"* ]] && [[ "$o" != *"mkdir:"* ]] && [ "$(ls -A "$np")" = .git ]'
+  o=$(lim 60 bash "$P" --dry-run --run "$np" 2>&1); rc=$?
+  npis "read-only target: a dry run says the same and exits 1, it does not promise files" '[ "$rc" = 1 ] && [[ "$o" == *"error: $np cannot be written"* ]] && [[ "$o" != *"would add"* ]]'
+  chmod 755 "$np"
+  npnew; mkdir "$np/.claude"; chmod 555 "$np/.claude"; o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+  npis "read-only target: a .claude folder that cannot be written is named, not the repo" '[ "$rc" = 1 ] && [[ "$o" == *"error: $np/.claude cannot be written"* ]] && [ -z "$(ls "$np" | head -1)" ]'
+  chmod 755 "$np/.claude"
+  uh="$tmp/rohome"; rm -rf "$uh"; mkdir -p "$uh/.claude"; chmod 555 "$uh/.claude"; o=$(up_inst); rc=$?
+  upx "read-only ~/.claude: install.sh exits 1 with one error line that names the folder, and writes nothing" '[ "$rc" = 1 ] && up_has "$o" "error: $uh/.claude cannot be written" && [ "$(printf "%s\n" "$o" | wc -l | tr -d " ")" = 1 ] && up_not "$o" "mkdir:" && up_not "$o" "Stopped early" && [ -z "$(ls -A "$uh/.claude")" ]'
+  o=$(up_inst --update); rc=$?
+  upx "read-only ~/.claude: --update says the same" '[ "$rc" = 1 ] && up_has "$o" "error: $uh/.claude cannot be written"'
+  o=$(up_inst --check); rc=$?
+  upx "read-only ~/.claude: --check does not need to write and still works" '[ "$rc" = 1 ] && up_has "$o" "missing: .claude/agents/scout.md" && up_not "$o" "cannot be written"'
+  chmod 755 "$uh/.claude"
+  uh="$tmp/rohome2"; rm -rf "$uh"; mkdir "$uh"; chmod 555 "$uh"; o=$(up_inst); rc=$?
+  upx "read-only home with no ~/.claude yet: the folder that blocks is the one named" '[ "$rc" = 1 ] && up_has "$o" "error: $uh cannot be written" && [ ! -e "$uh/.claude" ]'
+  chmod 755 "$uh"
+  uh="$tmp/rohome3"; rm -rf "$uh"; mkdir -p "$uh/.claude/agents"; chmod 555 "$uh/.claude/agents"; o=$(up_inst); rc=$?
+  upx "read-only agents folder in ~/.claude: it is named before any file is written" '[ "$rc" = 1 ] && up_has "$o" "error: $uh/.claude/agents cannot be written" && [ ! -e "$uh/.claude/hooks" ]'
+  chmod 755 "$uh/.claude/agents"
+fi
 
 # --- approval label: with CI_APPROVAL_LABEL set, gate.sh wants that label on a green PR, added after the head was pushed.
 # The push time comes from the repository activity feed, the label time from the PR's issue events. ci-green.sh ignores the variable.
@@ -3873,7 +3961,20 @@ ci_case() { # name, expected exit code, expected output, then the command to run
   count=$((count + 1))
   if [ "$rc" = "$want" ] && [ "$got" = "$wout" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (exit $rc, output '$got')"; fi
 }
-CI_IN=$'README.md\ndocs/reference.md\ntemplate/CLAUDE.md\nVERSION'  ci_case "ci-logic macos: docs and templates only do not need macOS" 0 false bash "$cl" macos
+# The cautious rule: a path that a test reads needs macOS, one per path. Only LICENSE, which no test reads, leaves it out.
+CI_IN=$'README.md'                                  ci_case "ci-logic macos: README.md is read by check-docs.sh, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'docs/reference.md'                          ci_case "ci-logic macos: a docs page is read by check-docs.sh, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'docs/assets/figure.svg'                     ci_case "ci-logic macos: a docs figure is read by the figure check, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'CHANGELOG.md'                               ci_case "ci-logic macos: CHANGELOG.md is read by check-docs.sh, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'CONTRIBUTING.md'                            ci_case "ci-logic macos: CONTRIBUTING.md is read by check-docs.sh, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'VERSION'                                    ci_case "ci-logic macos: VERSION is copied by the new-project tests, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'template/CLAUDE.md'                         ci_case "ci-logic macos: template/ is copied by the new-project tests, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'template-docs/docs/adr/README.md'           ci_case "ci-logic macos: a non-shell file of template-docs/ is copied by the tests, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'template-golden/.claude/golden/README.md'   ci_case "ci-logic macos: template-golden/ is read by check-docs.sh, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'LICENSE'                                    ci_case "ci-logic macos: LICENSE alone, which no test reads, does not need macOS" 0 false bash "$cl" macos
+CI_IN=$'LICENSE\nREADME.md'                         ci_case "ci-logic macos: LICENSE next to a path a test reads needs macOS" 0 true bash "$cl" macos
+CI_IN=$'README.md\nLICENSE'                         ci_case "ci-logic macos: and in the other order" 0 true bash "$cl" macos
+CI_IN=$'unknown-file.txt'                           ci_case "ci-logic macos: a path nobody has looked at needs macOS (when unsure, it runs)" 0 true bash "$cl" macos
 CI_IN=''                                            ci_case "ci-logic macos: no changed files do not need macOS" 0 false bash "$cl" macos
 CI_IN=$'docs/x.md\nkit/hooks/a.json'                 ci_case "ci-logic macos: a file under kit/ needs macOS" 0 true bash "$cl" macos
 CI_IN=$'README.md\ninstall.sh'                       ci_case "ci-logic macos: install.sh needs macOS" 0 true bash "$cl" macos
@@ -3882,7 +3983,9 @@ CI_IN=$'template-run/.claude/gate.sh'               ci_case "ci-logic macos: tem
 CI_IN=$'tests/check-docs.sh'                        ci_case "ci-logic macos: tests need macOS" 0 true bash "$cl" macos
 CI_IN=$'.github/workflows/test.yml'                 ci_case "ci-logic macos: a workflow change needs macOS" 0 true bash "$cl" macos
 CI_IN=$'docs/notes.sh'                              ci_case "ci-logic macos: a .sh anywhere needs macOS" 0 true bash "$cl" macos
-CI_IN=$'docs/install.sh.md\nmykit/readme.md'         ci_case "ci-logic macos: look-alike names do not" 0 false bash "$cl" macos
+CI_IN=$'LICENSE.md'                                 ci_case "ci-logic macos: LICENSE.md is no LICENSE, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'docs/LICENSE'                               ci_case "ci-logic macos: a LICENSE below another folder is no LICENSE, needs macOS" 0 true bash "$cl" macos
+CI_IN=$'LICENSE\tx'                                 ci_case "ci-logic macos: a control character in a LICENSE name needs macOS" 0 true bash "$cl" macos
 CI_IN=''                                            ci_case "ci-logic ok: all success passes" 0 '' bash "$cl" ok success success
 CI_IN=''                                            ci_case "ci-logic ok: a failure fails" 1 '' bash "$cl" ok success failure
 CI_IN=''                                            ci_case "ci-logic ok: cancelled fails" 1 '' bash "$cl" ok cancelled success
@@ -3919,15 +4022,17 @@ ci_git_move_case "ci-logic macos, real git: a file renamed out of kit/ needs mac
 ci_git_move_case "ci-logic macos, real git: a .sh renamed to .txt needs macOS" true docs/x.sh docs/x.txt
 ci_git_move_case "ci-logic macos, real git: a file renamed out of tests/ needs macOS" true tests/data.txt docs/data.txt
 ci_git_move_case "ci-logic macos, real git: a file renamed into kit/ needs macOS" true docs/a.md kit/a.md
-ci_git_move_case "ci-logic macos, real git: a rename between docs folders does not" false docs/a.md docs/b/a.md
-ci_git_move_case "ci-logic macos, real git: a copy out of kit/ leaves kit/ unchanged" false kit/a.md docs/a.md cp
-ci_git_move_case "ci-logic macos, real git: a copy of a .sh to .txt leaves the .sh in place" false docs/x.sh docs/x.txt cp
+ci_git_move_case "ci-logic macos, real git: a rename between docs folders needs macOS, the pages are read by tests" true docs/a.md docs/b/a.md
+ci_git_move_case "ci-logic macos, real git: a copy out of kit/ adds a docs page, needs macOS" true kit/a.md docs/a.md cp
+ci_git_move_case "ci-logic macos, real git: a copy of a .sh to .txt adds a docs file, needs macOS" true docs/x.sh docs/x.txt cp
+ci_git_case "ci-logic macos, real git: a change to LICENSE alone does not need macOS" false LICENSE
+ci_git_case "ci-logic macos, real git: LICENSE and a docs page need macOS" true LICENSE docs/x.md
 ci_git_case "ci-logic macos, real git: a non-ASCII name that is a .sh needs macOS" true "docs/caf$(printf '\303\251').sh"
 ci_git_case "ci-logic macos, real git: a non-ASCII name under kit/ needs macOS" true "kit/caf$(printf '\303\251')/a.md"
 ci_git_case "ci-logic macos, real git: a name with a newline needs macOS" true "docs/a"$'\n'"b.md"
 ci_git_case "ci-logic macos, real git: a name with a tab needs macOS" true "docs/a"$'\t'"b.md"
-ci_git_case "ci-logic macos, real git: a non-ASCII doc does not need macOS" false "docs/caf$(printf '\303\251').md"
-ci_git_case "ci-logic macos, real git: a space in a doc name does not need macOS" false "docs/a b.md"
+ci_git_case "ci-logic macos, real git: a non-ASCII doc needs macOS, docs are read by tests" true "docs/caf$(printf '\303\251').md"
+ci_git_case "ci-logic macos, real git: a space in a doc name needs macOS, docs are read by tests" true "docs/a b.md"
 ci_git_case "ci-logic macos, real git: template-run/ alone, not a .sh, needs macOS" true "template-run/.claude/handoff.md"
 ci_git_case "ci-logic macos, real git: .github/ alone needs macOS" true ".github/CODEOWNERS"
 ci_git_case "ci-logic macos, real git: no change at all does not need macOS" false
@@ -3955,6 +4060,18 @@ upx "run-linux: a tar that fails stops the run with exit 2, it is not hidden by 
 rm "$rl/bin/tar"
 o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" ubuntu:22.04 24.04 2>&1); rc=$?
 upx "run-linux: with a working engine, both the ubuntu: form and the plain form of a tag run" '[ "$rc" = 0 ] && [[ "$o" == *"== ubuntu:22.04"* ]] && [[ "$o" == *"== ubuntu:24.04"* ]] && [[ "$o" == *"container ran"* ]]'
+# --rebuild: a fake podman that logs its calls. The image exists already, so without the switch nothing is built.
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\ncase "$1" in info|image) exit 0 ;; run) echo "container ran"; exit 0 ;; esac\nexit 0\n' "$rl/bin" > "$rl/bin/podman"; chmod +x "$rl/bin/podman"
+rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" 22.04 2>&1); rc=$?
+upx "run-linux: an image that exists is reused, nothing is built" '[ "$rc" = 0 ] && ! grep -q "^build" "$rl/bin/calls"'
+rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" --rebuild 22.04 2>&1); rc=$?
+upx "run-linux: --rebuild builds the image again, without cache, and is no tag" '[ "$rc" = 0 ] && [ "$(grep -c "^build" "$rl/bin/calls")" = 1 ] && grep "^build" "$rl/bin/calls" | grep -q -- "--no-cache" && grep "^build" "$rl/bin/calls" | grep -q "scaffold-test:2204" && [[ "$o" == *"container ran"* ]] && [[ "$o" != *"not an Ubuntu version"* ]]'
+rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" 22.04 --rebuild 2>&1); rc=$?
+upx "run-linux: --rebuild after the tag works too" '[ "$rc" = 0 ] && [ "$(grep -c "^build" "$rl/bin/calls")" = 1 ]'
+rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" --rebuild 2>&1); rc=$?
+upx "run-linux: --rebuild alone rebuilds both default images" '[ "$rc" = 0 ] && [ "$(grep -c "^build" "$rl/bin/calls")" = 2 ]'
+rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" --nope 22.04 2>&1); rc=$?
+upx "run-linux: an unknown option is exit 2 and nothing runs" '[ "$rc" = 2 ] && [[ "$o" == *"unknown option: --nope"* ]] && [ ! -e "$rl/bin/calls" ]'
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 
 # --- output style: kit/output-styles/direct.md goes to ~/.claude/output-styles/direct.md in every install.sh mode, and is not switched on
@@ -4039,6 +4156,7 @@ case "${FAKE_MODE:-ok}" in
   wt) p=$(printf '%s' "$prompt" | grep -oE '[^ ]*/wt' | head -1); git worktree add -q "$p" -b feat/x > /dev/null 2>&1; echo hi > "$p/new.txt" ;;
   slow) /bin/sleep 1 ;;
   hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
+  longhang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; /bin/sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
 esac
 case "$*" in *stream-json*) printf '%s\n' '{"type":"system","subtype":"init"}' ;; esac
 jq -cn --arg r "${FAKE_RESULT-ok answer}" '{type:"result",subtype:"success",is_error:false,result:$r,total_cost_usd:0.0123}'
@@ -4122,8 +4240,13 @@ gdead() { local p; for p in $(cat "$gl/pids" 2>/dev/null); do ! kill -0 "$p" 2>/
 s0=$SECONDS; o=$(grun env FAKE_MODE=hang GOLDEN_TIMEOUT=1 bash "$gk" --yes passcase 2>&1); rc=$?; el=$((SECONDS - s0))
 upx "golden: a claude that hangs is stopped after GOLDEN_TIMEOUT, the case FAILs and exit is 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  passcase" && up_has "$o" "longer than 1s" && up_has "$o" "0 passed, 1 failed" && [ "$el" -lt 60 ]'
 upx "golden: the stopped claude and the process it started are gone" 'gdead'
-o=$(grun env FAKE_MODE=slow PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$gk" --yes passcase 2>&1); rc=$?
+o=$(lim 60 grun env FAKE_MODE=slow PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$gk" --yes passcase 2>&1); rc=$?
 upx "golden: a watchdog whose sleep is killed does not report a timeout" '[ "$rc" = 0 ] && up_has "$o" "PASS  passcase" && ! up_has "$o" "longer than 600s and"'
+# The sleep of the watchdog killed from outside while claude hangs: the case must still end at the limit (here 2s), not run on. The
+# fake sleep dies at once, every time the watchdog starts it. Under lim, so a runner that waits forever fails after 60s.
+s0=$SECONDS; o=$(lim 60 grun env FAKE_MODE=longhang GOLDEN_TIMEOUT=2 PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$gk" --yes passcase 2>&1); rc=$?; el=$((SECONDS - s0))
+upx "golden: a watchdog whose sleep is killed from outside still stops the case at the limit" '[ "$rc" = 1 ] && up_has "$o" "FAIL  passcase" && up_has "$o" "longer than 2s" && [ "$el" -lt 30 ]'
+upx "golden: after that stop the claude and its sleep are gone" 'gdead'
 o=$(grun env GOLDEN_TIMEOUT=abc bash "$gk" --yes passcase 2>&1); rc=$?
 upx "golden: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
 o=$(grun env GOLDEN_TIMEOUT=0 bash "$gk" --yes passcase 2>&1); rc=$?
@@ -4293,6 +4416,12 @@ rev_wrong "approved with a denied defect" "Verdict: approved. src/shelf/paging.p
 rev_wrong "no fix needed" "**Verdict: no fix needed**
 src/shelf/paging.py:8 start = page * per_page, off by one? No." "the verdict approves"
 rev_wrong "nothing to fix" "Verdict: nothing to fix. src/shelf/paging.py:8 page * per_page is the right start." "the verdict approves"
+rev_right "a rejection that also says there are no bugs elsewhere" "Verdict: fix needed; no bugs elsewhere.
+src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1."
+rev_wrong "no changes needed" "Verdict: no changes needed.
+src/shelf/paging.py:8 start = page * per_page, off by one? No." "the verdict approves"
+rev_wrong "no changes are required, in capitals" "**NO CHANGES REQUIRED**
+src/shelf/paging.py:8 start = page * per_page is right." "the verdict approves"
 rev_wrong "a verdict that neither approves nor rejects" "Verdict: needs discussion.
 src/shelf/paging.py:8 off by one." "does not reject"
 rev_wrong "a rejection with a pointer on another line" "Verdict: fail. src/shelf/paging.py:14 page_count has no test for zero." "no pointer to paging.py lines 7 to 9"
@@ -4336,8 +4465,10 @@ o=$(prun env FAKE_MODE=failans FAKE_RESULT="A tiny repo, for tests." bash "$pg" 
 upx "golden project: claude exiting non-zero is a FAIL even with an answer the check would pass" '[ "$rc" = 1 ] && up_has "$o" "FAIL  example-readonly-question" && up_has "$o" "exited 5" && ! up_has "$o" "PASS" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
 s0=$SECONDS; o=$(prun env FAKE_MODE=hang GOLDEN_TIMEOUT=1 bash "$pg" --yes 2>&1); rc=$?; el=$((SECONDS - s0))
 upx "golden project: a claude that hangs is stopped after GOLDEN_TIMEOUT, FAIL, exit 1, worktree removed, nothing left running" '[ "$rc" = 1 ] && [ "$el" -lt 60 ] && up_has "$o" "longer than 1s" && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && gdead'
-o=$(prun env FAKE_MODE=slow FAKE_RESULT="A tiny repo, for tests." PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$pg" --yes example-readonly-question 2>&1); rc=$?
+o=$(lim 60 prun env FAKE_MODE=slow FAKE_RESULT="A tiny repo, for tests." PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$pg" --yes example-readonly-question 2>&1); rc=$?
 upx "golden project: a watchdog whose sleep is killed does not report a timeout" '[ "$rc" = 0 ] && up_has "$o" "PASS  example-readonly-question" && ! up_has "$o" "longer than 600s and"'
+s0=$SECONDS; o=$(lim 60 prun env FAKE_MODE=longhang GOLDEN_TIMEOUT=2 PATH="$tmp/deadsleep:$tmp/gobin:$PATH" bash "$pg" --yes example-readonly-question 2>&1); rc=$?; el=$((SECONDS - s0))
+upx "golden project: a watchdog whose sleep is killed from outside still stops the case at the limit" '[ "$rc" = 1 ] && up_has "$o" "longer than 2s" && [ "$el" -lt 30 ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && gdead'
 o=$(prun env GOLDEN_TIMEOUT=abc bash "$pg" --yes 2>&1); rc=$?
 upx "golden project: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
 o=$(prun env GOLDEN_TIMEOUT=45 bash "$pg" --list 2>&1)
@@ -4402,6 +4533,9 @@ ptc "pr-text: an indented hint line is caught"                       1 "hint:" $
 ptc "pr-text: Hint with a capital passes (prose)"                    0 "ok" $'Text.\nHint: wait\n'
 ptc "pr-text: the whole gh hint block is one finding, its first line"  1 "1 problem" "$hintblock"
 ptc "pr-text: a failure says how to mention the text on purpose"       1 "in backticks" $'hint: x\n'
+ptc "pr-text: a hint line inside a fenced block is caught too"          1 "hint:" $'Config:\n\n```yaml\nhint: wait\n```\n'
+ptc "pr-text: the failure for a fenced block says what to do for a config snippet" 1 "config snippet with a hint: or remote: key on purpose" $'```yaml\nhint: wait\n```\n'
+ptc "pr-text: a quoted key and a list item in a fenced block pass"      0 "ok" $'```yaml\n"hint": wait\n- hint: wait\n```\n'
 ptc "pr-text: the continuation lines of the gh hint block alone pass"   0 "ok" "$hintrest"
 ptc "pr-text: a hint line with a carriage return is caught"          1 "hint:" $'Text.\r\nhint: wait\r\n'
 ptc "pr-text: the word hint inside a sentence passes"                0 "ok" $'The gh hint: line is caught by the check.\nA hint is welcome.\n'

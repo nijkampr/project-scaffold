@@ -389,6 +389,7 @@ These are the edge cases of `--check` and `--update`, for homes with symlinks or
 - **A symlink** that points at a file identical to the kit copy counts as the same. A symlink that points at a differing file, or anything else that is not a regular file (a folder, say), is listed as `not a regular file`. `--update` skips it, so the hint to run `--update` ignores it: fix it by hand.
 - **A file inside a folder that is a symlink** (say `~/.claude/agents` linked elsewhere) is skipped and listed as `skip (folder is a symlink)`, so nothing is written through the link. It counts as neither differing nor missing. `~/.claude` itself may be a symlink.
 - **`~/.claude/backups`** as a symlink or not a folder: `--update` stops before it changes anything.
+- **A folder that cannot be written** (`~/.claude`, a kit folder in it, the repo you give `new-project.sh`, its `.claude/` or `docs/`): both scripts check this first, print one `error:` line that names the folder, change nothing and exit 1. `new-project.sh --dry-run` says the same, so it never promises files that a real run cannot write. `install.sh --check` only reads and still works.
 - **A move or copy that fails halfway** (a read-only folder, say): the script names the file, tells you where your copy is (a copy that was already moved is put back), removes an empty backup folder and exits 1.
 - **A `$HOME` that contains a newline** is refused in every mode, with nothing changed.
 

@@ -7,13 +7,25 @@
 set -u
 case "${1:-}" in
   macos)
-    # Shell scripts and what runs them: any .sh, the kit, the run kit, the tests, the workflow and this file.
-    # A name with a control character (a newline, a tab) also counts: fail closed, run macOS.
+    # The cautious rule: a path that some test in tests/ reads or runs needs macOS. Only a path that no test reads may leave it out,
+    # and a path nobody has looked at yet needs macOS too. The choice per path, from what the tests read:
+    #   .sh anywhere, kit/, template-run/, tests/, .github/   run, or the code under test                      macOS
+    #   install.sh, new-project.sh                            run by the tests                                 macOS
+    #   template/, template-docs/, template-golden/           copied and read by the new-project tests,
+    #                                                         and check-adrs.sh runs from template-docs        macOS
+    #   docs/ (pages and assets)                              check-docs.sh, make-figures.py and the run-kit
+    #                                                         cases read them                                  macOS
+    #   README.md, CHANGELOG.md, CONTRIBUTING.md, VERSION     read by check-docs.sh and the new-project tests   macOS
+    #   LICENSE                                               no test reads it                                 left out
+    # So a pull request that changes only LICENSE leaves macOS out, and anything else runs it. Add a path to the left-out list below
+    # only after grep shows that no file in tests/ reads it. A name with a control character (a newline, a tab) also counts: fail
+    # closed, run macOS.
     export LC_ALL=C
     need=false
     while IFS= read -r -d '' f || [ -n "$f" ]; do
       case "$f" in
-        *[[:cntrl:]]*|*.sh|kit/*|template-run/*|tests/*|.github/*) need=true; break ;;
+        LICENSE) ;;
+        *) need=true; break ;;
       esac
     done
     echo "$need" ;;

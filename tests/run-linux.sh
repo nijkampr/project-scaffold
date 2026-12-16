@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Usage: bash tests/run-linux.sh [tag ...]
+# Usage: bash tests/run-linux.sh [--rebuild] [tag ...]
 # Runs tests/run-tests.sh and tests/check-docs.sh in Linux containers, so you can check Linux before you push, for
 # example from a Mac. The default is two Ubuntu releases: 22.04 (jq 1.6) and 24.04 (jq 1.7). Pass other tags of the
 # ubuntu image to change that, for example: bash tests/run-linux.sh 20.04
+# An image is built once and then reused, so it never picks up newer packages by itself: --rebuild builds the images of the
+# tags again (a fresh pull of ubuntu and no layer cache) before the run.
 # Needs podman or docker (podman is used when both are there) and, for the first run of a tag, network access to
 # build a small image named scaffold-test:<tag without the dot>. The tests themselves run with --network=none.
 # Your working tree is copied without .git and with your uncommitted changes (files that git ignores are left out),
@@ -12,7 +14,17 @@
 set -u
 unset CDPATH
 root="$(cd -- "$(dirname "$0")/.." >/dev/null && pwd)"
-tags="$*"; [ -n "$tags" ] || tags="22.04 24.04"
+# --rebuild is an option, not a tag: it is taken out here, before the tags are checked.
+rebuild=0; tags=""
+for a in "$@"; do
+  case "$a" in
+    --rebuild) rebuild=1 ;;
+    -*) echo "error: unknown option: $a (usage: bash tests/run-linux.sh [--rebuild] [tag ...])" >&2; exit 2 ;;
+    *) tags="$tags $a" ;;
+  esac
+done
+bargs=""; [ "$rebuild" = 0 ] || bargs="--pull --no-cache"
+tags="${tags# }"; [ -n "$tags" ] || tags="22.04 24.04"
 # A tag goes into a FROM line of a Containerfile: only version numbers like 22.04, with or without the ubuntu: in front.
 for t in $tags; do
   case "${t#ubuntu:}" in ''|*[!0-9.]*) echo "error: not an Ubuntu version like 22.04: $t" >&2; exit 2 ;; esac
@@ -54,13 +66,13 @@ for tag in $tags; do
   tag=${tag#ubuntu:}
   image="scaffold-test:$(printf '%s' "$tag" | tr -d .)"
   echo "== ubuntu:$tag ($image)"
-  if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
+  if [ "$rebuild" = 1 ] || ! "$engine" image inspect "$image" >/dev/null 2>&1; then
     cat > "$tmp/build/Containerfile" <<EOF
 FROM ubuntu:$tag
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     bash jq git python3 ruby curl locales ca-certificates && rm -rf /var/lib/apt/lists/*
 EOF
-    if ! "$engine" build -q -t "$image" -f "$tmp/build/Containerfile" "$tmp/build" >/dev/null; then
+    if ! "$engine" build -q $bargs -t "$image" -f "$tmp/build/Containerfile" "$tmp/build" >/dev/null; then
       echo "error: could not build $image" >&2; status=1; continue
     fi
   fi

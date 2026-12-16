@@ -5,6 +5,12 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A pull request can change its own CI. On a pull_request event this workflow file comes from the PR, and so do .github/ci-logic.sh and
+# the tests that the jobs run: a PR can edit the check that judges it, and the `changes` and `ci-ok` jobs below run the PR's copy of
+# ci-logic.sh. A base copy of the script alone would protect little, because the workflow that calls it is the PR's too. Branch
+# protection and the gate read the result of `ci-ok` and cannot see this. So a change under .github/ needs a look by a person or a
+# reviewer before the merge (CODEOWNERS on .github/ with a required code-owner review makes it a rule). See "Continuous integration"
+# in CONTRIBUTING.md and "Protect the default branch in GitHub" in docs/run-kit.md.
 jobs:
   changes:
     # macOS minutes cost ten times the Linux rate. On a pull request the macOS job runs only when shell scripts or what runs them changed.
