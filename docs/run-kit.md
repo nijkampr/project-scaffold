@@ -274,6 +274,8 @@ What it says, rule by rule:
 - **No force push and no deletion** of the branch.
 - **No bypass for anyone.** If you can bypass the rules, so can an agent that runs with your token. The empty list `bypass_actors` means admins are bound too.
 
+**A pull request can change its own checks.** On a `pull_request` event GitHub runs the workflow file from the pull request, not from the default branch. A PR that edits the workflow, or a script the workflow calls, changes the check that judges it: it can make the summary job pass without running the tests. The required check and `gate.sh` read the result and cannot see this. So a change under `.github/` needs a look by a person or a reviewer before the merge, whatever the gate says. With a team, CODEOWNERS on `.github/` plus a required review from the code owner turns that into a rule. Do not move a workflow to `pull_request_target` to get around it: that runs the base copy with write access to the repo and fork code in reach.
+
 Save this as `ruleset.json`. Replace one thing: `all-checks`, the name of your summary check from step 1. `15368` is the app id of GitHub Actions, so only a check from Actions counts. If the check comes from another CI, leave the `integration_id` key out.
 
 ```json

@@ -62,7 +62,9 @@ case "$names" in *[![:space:]]*) ;; *) echo "error: no cases found in $cases_dir
 # One case at most runs this long (seconds). A hung claude is stopped, with everything it started, and the case is a FAIL.
 # Works without timeout(1), which a stock macOS does not have: claude runs in the background and a watchdog kills it.
 limit="${GOLDEN_TIMEOUT:-600}"
-case "$limit" in ''|*[!0-9]*|0) echo "error: GOLDEN_TIMEOUT is not a number of seconds: $limit" >&2; exit 2 ;; esac
+case "$limit" in ''|*[!0-9]*) echo "error: GOLDEN_TIMEOUT is not a number of seconds: $limit" >&2; exit 2 ;; esac
+# Base 10: bash reads 08 as a bad octal number and 010 as 8, and the watchdog would die or run short with no word.
+limit=$((10#$limit)); [ "$limit" -gt 0 ] || { echo "error: GOLDEN_TIMEOUT is not a number of seconds: ${GOLDEN_TIMEOUT:-}" >&2; exit 2; }
 
 total=0
 for c in $names; do
@@ -98,7 +100,7 @@ exec 3>&2
 on_signal() { # <exit code>
   trap '' INT TERM
   [ -z "$cur_claude" ] || killtree "$cur_claude"
-  [ -z "$cur_dog" ] || killtree "$cur_dog"
+  [ -z "$cur_dog" ] || { [ -z "$cur_w" ] || : > "$cur_w/dogstop"; killtree "$cur_dog"; }
   [ -z "$cur_repo" ] || git -C "$cur_repo" worktree remove --force "$cur_wt" >/dev/null 2>&1
   [ -z "$cur_w" ] || rm -rf "$cur_w"
   echo >&3; echo "interrupted: the running case was stopped and its worktree removed, nothing else ran" >&3
@@ -129,11 +131,14 @@ run_case() { # <case>
   ( cd "$repo" && exec claude -p --model "$model" --max-budget-usd "$budget" --output-format stream-json --verbose \
       --permission-mode dontAsk --allowedTools "$tools" --setting-sources project --no-session-persistence --add-dir "$w" ) < "$w/prompt.txt" > "$w/stream.jsonl" 2> "$w/stderr.txt" 3>&- &
   cur_claude=$!
-  # && and not ;: killtree stops the sleep before the watchdog itself, and a killed sleep is not a time limit that ran out.
-  ( sleep "$limit" && { : > "$w/timeout"; killtree "$cur_claude"; } ) >/dev/null 2>&1 3>&- &
+  # The watchdog sleeps until the end of the limit. A sleep that is killed from outside (pkill sleep) is started again for the
+  # rest of the time, so the case still ends at the limit. Whoever stops the watchdog writes $w/dogstop first: killtree stops the
+  # sleep before the watchdog itself, and that killed sleep is not a time limit that ran out (the race #40 fixed).
+  ( end=$((SECONDS + limit)); while [ "$SECONDS" -lt "$end" ] && [ ! -e "$w/dogstop" ]; do sleep $((end - SECONDS)); done
+    [ -e "$w/dogstop" ] || { : > "$w/timeout"; killtree "$cur_claude"; } ) >/dev/null 2>&1 3>&- &
   cur_dog=$!; disown "$cur_dog" 2>/dev/null
   { wait "$cur_claude"; rc=$?; } 2>/dev/null
-  killtree "$cur_dog"; cur_claude=""; cur_dog=""
+  : > "$w/dogstop"; killtree "$cur_dog"; cur_claude=""; cur_dog=""
   jq -rs '[.[] | select(.type == "result")] | last | .result // empty' "$w/stream.jsonl" > "$w/result.txt" 2>/dev/null || : > "$w/result.txt"
   cost="$(jq -rs '[.[] | select(.type == "result")] | last | .total_cost_usd // 0' "$w/stream.jsonl" 2>/dev/null)"; [ -n "$cost" ] || cost=0
   spent="$(awk -v a="$spent" -v b="$cost" 'BEGIN { printf "%.4f", a + b }')"

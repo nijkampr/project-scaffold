@@ -217,7 +217,51 @@ sweep_tmp() {
     done
   done
 }
-[ "$mode" = check ] || sweep_tmp
+# A folder that cannot be written makes the first mkdir or cp fail with its own message and no summary. Say it once, before anything is
+# written. Only a folder this run would write into counts: a kit file that is missing there, one that --update replaces (and then
+# ~/.claude/backups), a temp file of a killed run to remove, a file --uninstall removes. A read-only folder that has nothing to take stays
+# as it is. A folder that does not exist yet is made inside the nearest one that does: that one is looked at.
+preflight() {
+  local src dest st d haveset=0 scafrel=0 was g
+  { [ -e "$C/settings.json" ] || [ -L "$C/settings.json" ]; } && haveset=1
+  [ "$haveset" = 1 ] && [ "$(status "$here/kit/settings.example.json" "$C/settings.json")" != same ] && scafrel=1
+  {
+    while IFS="$TAB" read -r src dest; do
+      parent_link "$dest" && continue
+      st=$(status "$src" "$dest")
+      for g in "$dest".scaffold-tmp.*; do [ -f "$g" ] && [ ! -L "$g" ] && { echo "$dest"; break; }; done
+      case "$dest" in
+        "$C/settings.json") [ "$mode" != uninstall ] && [ "$st" = missing ] && echo "$dest"; continue ;;
+        "$C/settings.scaffold.json")
+          [ "$mode" != uninstall ] && [ "$scafrel" = 1 ] && { [ ! -e "$dest" ] || { [ -f "$dest" ] && [ ! -L "$dest" ]; }; } && { [ "$mode" = install ] || [ "$st" != same ]; } && echo "$dest"
+          continue ;;
+      esac
+      case "$mode" in
+        uninstall)
+          [ -f "$dest" ] && [ ! -L "$dest" ] || continue
+          was=""; cmp -s "$src" "$dest" || { was=$(manifest_get "$dest"); [ "$was" = "$(sum_of "$dest")" ] || was=""; cmp -s "$src" "$dest" || [ -n "$was" ] || continue; }
+          echo "$dest" ;;
+        *)
+          if [ "$st" = missing ]; then echo "$dest"
+          elif [ "$mode" = update ] && [ "$st" = differs ] && [ -f "$dest" ] && [ ! -L "$dest" ]; then echo "$dest"; echo "$C/backups/x"; fi ;;
+      esac
+    done < "$planfile"
+    if [ "$mode" = uninstall ]; then
+      [ -f "$vfile" ] && [ ! -L "$vfile" ] && echo "$vfile"
+      [ -f "$mfile" ] && [ ! -L "$mfile" ] && echo "$mfile"
+    fi
+  } | while IFS= read -r dest; do
+    d=${dest%/*}; while [ ! -e "$d" ] && [ ! -L "$d" ] && [ "$d" != / ] && [ -n "$d" ]; do d=${d%/*}; done
+    echo "${d:-/}"
+  done | sort -u > "$planfile.dirs"
+  while IFS= read -r d; do
+    [ -d "$d" ] && [ ! -w "$d" ] || continue
+    rm -f "$planfile.dirs"
+    echo "error: $d cannot be written (no permission, or a read-only folder), and this run has to write there. Make it writable (chmod u+w \"$d\") and run this again. Nothing was changed." >&2; exit 1
+  done < "$planfile.dirs"
+  rm -f "$planfile.dirs"
+}
+if [ "$mode" != check ]; then preflight; sweep_tmp; fi
 
 if [ "$mode" = check ]; then
   if [ -f "$vfile" ] && [ ! -L "$vfile" ]; then inst_v="$(head -1 "$vfile")"; else inst_v="not recorded (no ~/.claude/scaffold-version)"; fi
@@ -306,12 +350,20 @@ if [ "$mode" = uninstall ]; then
   if [ -n "$removedrel" ] && [ -f "$C/settings.json" ] && [ ! -L "$C/settings.json" ] && command -v jq >/dev/null 2>&1; then
     # Only hook commands (hooks.<event>[].hooks[].command) and the statusLine command, and only the whole path of a removed file
     # in one of the spellings the kit's settings use: ~/.claude/<file>, $HOME/.claude/<file>, ${HOME}/.claude/<file> or the absolute path.
-    stale=$(jq -r --arg rels "$removedrel" --arg c "$C" '
+    # The command is tidied first, so ~/.claude/lib/../hooks/<file>, a doubled slash and ./ read as the same path, and the absolute
+    # path is the one without a trailing slash of HOME. $CLAUDE_CONFIG_DIR/<file> counts when that variable is unset or is this folder.
+    cn=$(printf '%s' "$C" | sed 's#//*#/#g; s#/$##')
+    ccd="${CLAUDE_CONFIG_DIR:-}"
+    if [ -n "$ccd" ]; then ccd=$(printf '%s' "$ccd" | sed 's#//*#/#g; s#/$##'); [ "$ccd" = "$cn" ] || ccd="!"; fi
+    stale=$(jq -r --arg rels "$removedrel" --arg c "$cn" --arg ccd "$ccd" '
+      def step: gsub("/\\./"; "/") | gsub("//+"; "/") | sub("/(?!\\.\\./)[^/]+/\\.\\./"; "/");
+      def tidy: until(step == .; step);
       ($rels | split("\n") | map(select(. != ""))) as $r
-      | ([ $r[] as $f | ("~/.claude/" + $f), ("$HOME/.claude/" + $f), ("${HOME}/.claude/" + $f), ($c + "/" + $f) ]) as $paths
+      | ([ $r[] as $f | ("~/.claude/" + $f), ("$HOME/.claude/" + $f), ("${HOME}/.claude/" + $f), ($c + "/" + $f)
+           , (if $ccd == "" or $ccd == $c then ("$CLAUDE_CONFIG_DIR/" + $f), ("${CLAUDE_CONFIG_DIR}/" + $f) else empty end) ]) as $paths
       | paths(type == "string") as $p | getpath($p) as $v
       | select($p[-1] == "command" and (($p[0] == "statusLine") or ($p[0] == "hooks" and ($p | length) == 6 and $p[3] == "hooks")))
-      | select(any($paths[]; . as $x | [$v | split($x)] | .[0][1:] | any(.[]; . == "" or (.[0:1] | test("[A-Za-z0-9._-]") | not))))
+      | select(any($paths[]; . as $x | [$v | tidy | split($x)] | .[0][1:] | any(.[]; . == "" or (.[0:1] | test("[A-Za-z0-9._-]") | not))))
       | "  " + ($p | map(if type == "number" then "[" + tostring + "]" else "." + . end) | join("")) + ": " + ($v | gsub("[[:cntrl:]]"; " "))' "$C/settings.json" 2>/dev/null) || badjson=1
   fi
   # A settings.json that jq cannot read (malformed, or not the shape expected) must not end the run before its summary: say so once.
@@ -351,7 +403,7 @@ put() { # <src> <dest>
   mkdir -p "$(dirname "$2")" && safe_cp "$1" "$2" 1 -p || rc=$?
   if [ "$rc" = 2 ]; then echo "skip (exists): $(rel "$2")"; skipped=$((skipped + 1)); return 0; fi
   [ "$rc" = 0 ] || stopped "could not add $(rel "$2")." "Nothing of yours was changed for this file."
-  case "$2" in *.sh) chmod +x "$2" ;; esac
+  case "$2" in *.sh) mkexec "$2" ;; esac
   echo "added: $(rel "$2")"; added=$((added + 1))
 }
 # One backup folder per run, made on first use. mkdir without -p fails when the folder exists, so the folder is the lock: two runs in the
@@ -365,13 +417,20 @@ backup_dir() {
   # Said before the first move: a run that is killed half way still shows where the old copies went.
   echo "Old copies of changed files go to $(rel "$bk")/ in this run."
 }
+# chmod +x on a kit file. When the file is gone by now, another run moved it away between our copy and this call: that run deals with
+# it, so go on. Any other failure shows chmod's own message and stops.
+mkexec() {
+  chmod +x "$1" 2>/dev/null && return 0
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  chmod +x "$1"
+}
 refresh() { # <src> <dest>: back up a regular file that differs, then install the kit copy
   local old="$2" saved was="" cur mverr=""
   { [ -f "$2" ] && [ ! -L "$2" ]; } || { echo "skip (not a regular file): $(rel "$2")"; skipped=$((skipped + 1)); return 0; }
   backup_dir || stopped "could not make a backup folder below ~/.claude/backups." "Your copy is still at $(rel "$2"), unchanged."
   was=$(manifest_get "$2"); cur=$(sum_of "$2"); [ -n "$was" ] && [ "$was" = "$cur" ] || was=""
   saved="$bk/${2#"$C"/}"
-  if ! { mkdir -p "$(dirname "$saved")" && mverr=$(mv -n "$2" "$saved" 2>&1) && [ ! -e "$2" ]; }; then
+  if ! { mkdir -p "$(dirname "$saved")" && mverr=$(mv -n "$2" "$saved" 2>&1) && [ ! -e "$2" ] && [ ! -L "$2" ]; }; then
     # Another run moved the file away in the meantime: there is nothing to back up, the kit copy goes in.
     if [ ! -e "$2" ] && [ ! -L "$2" ]; then put "$1" "$2"; return 0; fi
     # Another run has the kit copy in place already, before or right after our move. If our move got your old copy, say where it is.
@@ -382,19 +441,24 @@ refresh() { # <src> <dest>: back up a regular file that differs, then install th
       return 0
     fi
     [ -z "$mverr" ] || echo "$mverr" >&2
+    # Our move got your old copy (the backup holds it, same sum), and something (a file, a symlink, a folder) took the place of the file before
+    # the kit copy went in: the kit does not write over that, and your old copy is in the backup.
+    if [ -f "$saved" ] && [ "$(sum_of "$saved")" = "$cur" ] && { [ -L "$2" ] || [ -e "$2" ]; }; then
+      stopped "$(rel "$2") was replaced by something else (a file, a symlink or a folder) while the update ran, so the kit copy was not written." "Your old copy is at $(rel "$saved")."
+    fi
     stopped "could not move $(rel "$2") into the backup folder." "Your copy is still at $(rel "$2"), unchanged."
   fi
   # What was just moved is the kit copy itself when another run installed it between the look and the move: nothing of yours, so no backup.
   if cmp -s "$1" "$saved"; then
     rm -f "$saved"; safe_cp "$1" "$2" 0 -p || stopped "could not copy the kit file to $(rel "$2")." "It was the kit copy already, so nothing of yours is missing."
-    case "$2" in *.sh) chmod +x "$2" ;; esac
+    case "$2" in *.sh) mkexec "$2" ;; esac
     same=$((same + 1)); return 0
   fi
   if ! safe_cp "$1" "$2" 0 -p; then
     if mv -f "$saved" "$2"; then stopped "could not copy the kit file to $(rel "$2")." "Your copy is back at $(rel "$2")."
     else stopped "could not copy the kit file to $(rel "$2")." "Your copy is at $(rel "$saved"). Move it back by hand."; fi
   fi
-  case "$2" in *.sh) chmod +x "$2" ;; esac
+  case "$2" in *.sh) mkexec "$2" ;; esac
   if [ -n "$was" ]; then echo "updated: $(rel "$2") (an older kit version, you had not changed it; old copy: $(rel "$saved"))"
   else echo "updated: $(rel "$2") (your old copy: $(rel "$saved"))"; userchanged=$((userchanged + 1)); fi
   updated=$((updated + 1))

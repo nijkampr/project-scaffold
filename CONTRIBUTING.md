@@ -12,7 +12,8 @@ You need bash, git and jq, and for the figure and SVG checks python3 and ruby. T
 bash tests/run-tests.sh      # scripts, hooks, status line, against a fake gh. No network.
 bash tests/check-docs.sh     # the docs: links, anchors, counts, dashes, banned words
 bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 1.7).
-                             # Needs podman or docker.
+                             # Needs podman or docker. --rebuild builds the images again
+                             # (an image is reused once it exists).
 ```
 
 The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 600 bash tests/run-tests.sh`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
@@ -47,12 +48,14 @@ Commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--ch
 | Event | Jobs |
 |---|---|
 | Push to main | All three |
-| Pull request that changes a `.sh` file, `kit/`, `template-run/`, `tests/` or `.github/` | All three |
-| Pull request with no matching path (docs, `template/`, README, `VERSION`) | The two Ubuntu jobs |
+| Pull request that changes anything except `LICENSE` | All three |
+| Pull request that changes only `LICENSE` | The two Ubuntu jobs |
 
-A renamed file counts under its old and its new path, so moving a file out of `kit/` runs macOS. A control character (a newline, a tab) in any changed file name also runs macOS. On a private repo macOS minutes are billed at ten times the Linux rate, which is why macOS is left out when nothing it tests has changed. The rule lives in `.github/ci-logic.sh`.
+The rule is cautious: **a path that a test reads or runs needs macOS, and a path that nobody has looked at needs it too.** The tests read the docs, the README, `CHANGELOG.md`, `CONTRIBUTING.md`, `VERSION`, `template/`, `template-docs/` and `template-golden/` (`tests/check-docs.sh`, the figure check, the new-project cases and `check-adrs.sh` run from them), so a docs-only pull request runs macOS as well. Only `LICENSE` leaves it out: a test copies it into a fixture, but none looks at its content. A renamed file counts under its old and its new path, and a control character (a newline, a tab) in a changed file name runs macOS. On a private repo macOS minutes are billed at ten times the Linux rate, so a path may leave macOS out only when `grep` shows that no file in `tests/` looks at its content. The rule, with the choice per path next to it, lives in `.github/ci-logic.sh`.
 
-**`ci-ok` is the one check to require.** It needs the `changes` and `test` jobs, fails when either failed, was cancelled or was skipped, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`. `ci-ok` runs from the pull request's own checkout, so a pull request can change its own check: branch protection or CODEOWNERS on `.github/` is the real guard against that.
+**`ci-ok` is the one check to require.** It needs the `changes` and `test` jobs, fails when either failed, was cancelled or was skipped, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`.
+
+**A pull request can change its own CI.** On a `pull_request` event the workflow file comes from the pull request, and the `changes` and `ci-ok` jobs run that pull request's copy of `ci-logic.sh`. A base copy of the script alone would protect little, since the workflow that calls it is the PR's too, so the jobs are left as they are. The guard is a person or a reviewer: **a change under `.github/` gets a look before the merge**, and the gate cannot see it. CODEOWNERS on `.github/` with a required code-owner review makes it a rule.
 
 ## Where things are
 

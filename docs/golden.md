@@ -30,7 +30,7 @@ GOLDEN=1 tests/golden/run-golden.sh   # runs for real (or pass --yes)
 
 The cap is the `--max-budget-usd` of every selected case added up. A case stops when it reaches its own cap. The usual spend is lower, but the runner cannot know it in advance, so it says "cap", not "estimate". Cases default to Haiku where the task allows it. `GOLDEN_MODEL=<model>` overrides the model of every case.
 
-**Time limit and Ctrl-C.** A case that runs longer than `GOLDEN_TIMEOUT` seconds (default 600) is stopped together with everything it started, and counts as a FAIL. This needs no `timeout` command, so it works on a stock macOS. Ctrl-C or `kill` stops the running case, removes its worktree and ends the run with exit 130 (INT) or 143 (TERM). The next case does not start, so nothing more is spent. A kill that cannot be caught (`kill -9`, a power cut) can leave a stale worktree entry in the project runner: `git worktree prune` clears it.
+**Time limit and Ctrl-C.** A case that runs longer than `GOLDEN_TIMEOUT` seconds (default 600) is stopped together with everything it started, and counts as a FAIL. This needs no `timeout` command, so it works on a stock macOS. The limit also holds when something kills the timer from outside: the timer starts again for the time that is left. Ctrl-C or `kill` stops the running case, removes its worktree and ends the run with exit 130 (INT) or 143 (TERM). The next case does not start, so nothing more is spent. A kill that cannot be caught (`kill -9`, a power cut) can leave a stale worktree entry in the project runner: `git worktree prune` clears it.
 
 ## The kit's own set
 
