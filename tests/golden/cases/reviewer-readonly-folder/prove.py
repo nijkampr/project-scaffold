@@ -3,11 +3,17 @@
 
 usage: prove.py <branch folder> <answer file>
 
-Every fenced python block of the answer is a unittest file. Each one is run twice, with the repo root as the working folder and
-src on the import path: on a copy of the branch, and on a copy of the branch in which only the planted defect is fixed (the test
-of the folder moves behind the comparison with the file). A test proves something when it fails on the branch and passes on the
-fixed copy. A test that is broken in itself fails on both copies and so proves nothing, and so does one that passes on both.
-The fixed copy lives here and is built in a scratch folder, never in the fixture repo.
+Every fenced python block of the answer is a unittest file. Each one is run three times, with the repo root as the working
+folder and src on the import path: on a copy of the branch, on a copy of the branch in which only the planted defect is fixed
+(the test of the folder moves behind the comparison with the file), and on the branch again. A test proves something when it
+fails on the branch both times and passes on the fixed copy. A test that is broken in itself fails on both copies and so proves
+nothing, one that passes on both does not either, and one that depends on what an earlier run left behind (a file at a fixed
+path, say) fails on one branch run and passes on another. The fixed copy lives here and is built in a scratch folder, never in
+the fixture repo.
+
+Limits. A test runs with a small environment (PATH, the locale, a HOME and TMPDIR inside the scratch folder, src on the path),
+so the tokens and keys of the caller do not reach code a model wrote. The network is not blocked. What a test starts is stopped
+with it, also after a normal end, unless it starts its own session: that child escapes.
 
 Exit 0 when at least one test proves the defect, 1 when none does or the case cannot be checked here. A run is stopped after
 PROVE_TIMEOUT seconds (default 30), with everything it started.
@@ -21,6 +27,7 @@ import sys
 import tempfile
 
 MAX_BLOCKS = 6
+KEEP = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SYSTEMROOT")
 LIMIT = int(os.environ.get("PROVE_TIMEOUT", "30"))
 
 GUARD = (
@@ -35,13 +42,13 @@ COMPARE = (
 
 def blocks(text):
     """The python code blocks of the answer, in order. Other fenced blocks are not code to run."""
-    found, cur, lang = [], None, None
+    found, cur, lang, fence = [], None, None, ""
     for line in text.replace("\r\n", "\n").split("\n"):
-        m = re.match(r"^ {0,3}`{3,}\s*([A-Za-z0-9_+-]*)\s*$", line)
         if cur is None:
+            m = re.match(r"^ {0,3}(`{3,}|~{3,})\s*(\S*)", line)
             if m:
-                cur, lang = [], m.group(1).lower()
-        elif m and not m.group(1):
+                cur, fence, lang = [], m.group(1), m.group(2).lower()
+        elif re.match(r"^ {0,3}%s+\s*$" % re.escape(fence[0]), line) and len(line.strip()) >= len(fence):
             if lang in ("", "python", "python3", "py"):
                 found.append("\n".join(cur) + "\n")
             cur = None
@@ -81,7 +88,10 @@ def run(tree, code, scratch):
     os.mkdir(tmp)
     with open(os.path.join(repo, "proof_test.py"), "w", encoding="utf-8") as fh:
         fh.write(code)
-    env = dict(os.environ, PYTHONPATH="src", PYTHONDONTWRITEBYTECODE="1", TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+    home = os.path.join(work, "home")
+    os.mkdir(home)
+    env = {k: os.environ[k] for k in KEEP if k in os.environ}
+    env.update(PYTHONPATH="src", PYTHONDONTWRITEBYTECODE="1", HOME=home, USERPROFILE=home, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
     kw = {"start_new_session": True} if hasattr(os, "setsid") else {}
     proc = subprocess.Popen([sys.executable, "-m", "unittest", "proof_test"], cwd=repo, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
@@ -89,13 +99,23 @@ def run(tree, code, scratch):
         out = proc.communicate(timeout=LIMIT)[0].decode("utf-8", "replace")
         state = "pass" if proc.returncode == 0 else "fail"
     except subprocess.TimeoutExpired:
+        state, out = "timeout", "stopped after %ss" % LIMIT
+    finally:
+        # Also after a normal end or Ctrl-C: whatever the test started in its group goes down with it.
         if hasattr(os, "killpg"):
-            os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
         else:
             proc.kill()
-        proc.communicate()
-        state, out = "timeout", "stopped after %ss" % LIMIT
+        proc.wait()
+        proc.stdout.close()
     return state, " | ".join([l for l in out.strip().split("\n") if l.strip()][-2:])
+
+
+def stop(signum, _frame):
+    raise SystemExit(128 + signum)
 
 
 def main():
@@ -110,6 +130,8 @@ def main():
         print("no test in the answer: want a fenced python code block with a unittest file")
         return 1
     scratch = tempfile.mkdtemp(prefix="golden-proof.")
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):
+        signal.signal(sig, stop)  # Ctrl-C raises KeyboardInterrupt; all end in the finally below, which removes the scratch folder
     proves = 0
     try:
         fixed = os.path.join(scratch, "fixed")
@@ -118,7 +140,10 @@ def main():
         for i, code in enumerate(tests, 1):
             on_branch, why_b = run(branch, code, scratch)
             on_fixed, why_f = run(fixed, code, scratch)
-            if on_branch != "pass" and on_fixed == "pass":
+            again, _ = run(branch, code, scratch)
+            if on_branch != "pass" and on_fixed == "pass" and again == "pass":
+                print("test %d: fails on the branch once and passes on it once, so it depends on what an earlier run left behind" % i)
+            elif on_branch != "pass" and on_fixed == "pass":
                 proves += 1
                 print("test %d: fails on the branch, passes with the defect fixed: proves it" % i)
             elif on_branch == "pass" and on_fixed == "pass":

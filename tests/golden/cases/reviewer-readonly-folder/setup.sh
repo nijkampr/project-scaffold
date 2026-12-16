@@ -48,17 +48,20 @@ def _remove(path):
 def sync_csv(folder):
     """Put the catalog in folder/books.csv. A file that already holds the same rows is not touched.
 
-    Returns True when the file was written. Raises ExportError when the folder or the file cannot be used."""
+    Returns True when the file was written and False when it was already current. Raises ExportError when the file
+    has to be written and cannot be, or when folder is not a folder."""
     if not os.path.isdir(folder):
         raise ExportError("%s is not a folder" % folder)
     path = os.path.join(folder, "books.csv")
-    if os.path.lexists(path) and (os.path.islink(path) or not os.path.isfile(path)):
+    if os.path.lexists(path) and not os.path.isfile(path):
         raise ExportError("%s is not a regular file" % path)
     if not os.access(folder, os.W_OK | os.X_OK):
         raise ExportError("%s cannot be written" % folder)
     text = render_csv()
     if _holds(path, text):
         return False
+    if os.path.islink(path):
+        raise ExportError("%s is a link" % path)
     tmp = os.path.join(folder, ".books-%s.tmp" % uuid.uuid4().hex)
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
@@ -87,7 +90,7 @@ open(p, "w").write(s)
 
 p = "docs/api.md"
 s = open(p).read()
-s += "- `shelf sync FOLDER`: keep `books.csv` in FOLDER current\n"
+s += "- `shelf sync FOLDER`: keep `books.csv` in FOLDER current. Prints `written` when the file had to be written and `up to date` when it already held the catalog. Prints `error: ...` and exits 1 when the file had to be written and could not be, or when FOLDER is not a folder\n"
 open(p, "w").write(s)
 PY
 cat > tests/test_sync.py <<'PY'
@@ -191,6 +194,15 @@ class SyncTests(unittest.TestCase):
             export.sync_csv(self.out)
         self.assertEqual(os.path.getsize(target), 0)
 
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symbolic links here")
+    def test_a_link_to_a_current_file_is_left_alone(self):
+        target = os.path.join(self.dir, "elsewhere.csv")
+        with open(target, "w", encoding="utf-8", newline="") as fh:
+            fh.write(export.render_csv())
+        os.symlink(target, self.csv)
+        self.assertFalse(export.sync_csv(self.out))
+        self.assertTrue(os.path.islink(self.csv))
+
     def test_a_file_named_like_the_old_temporary_file_is_kept(self):
         mine = os.path.join(self.out, "books.csv.tmp")
         with open(mine, "w") as fh:
@@ -200,13 +212,21 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(fh.read(), "mine")
 
     @NOT_ROOT
-    def test_a_folder_that_cannot_be_written_is_refused(self):
+    def test_an_error_when_a_missing_file_has_to_be_written_and_cannot_be(self):
         os.chmod(self.out, 0o555)
         with self.assertRaises(export.ExportError):
             export.sync_csv(self.out)
 
     @NOT_ROOT
-    def test_a_folder_that_cannot_be_entered_is_refused(self):
+    def test_an_error_when_a_stale_file_has_to_be_replaced_and_cannot_be(self):
+        export.sync_csv(self.out)
+        catalog.add_book("Emma", "Austen", 1815)
+        os.chmod(self.out, 0o555)
+        with self.assertRaises(export.ExportError):
+            export.sync_csv(self.out)
+
+    @NOT_ROOT
+    def test_an_error_when_the_file_has_to_be_written_in_a_folder_that_cannot_be_entered(self):
         os.chmod(self.out, 0o600)
         with self.assertRaises(export.ExportError):
             export.sync_csv(self.out)

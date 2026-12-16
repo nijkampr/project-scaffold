@@ -12,7 +12,14 @@ agent_started reviewer
 if [ "$fail" = 0 ]; then
   scratch=$(mktemp -d "${TMPDIR:-/tmp}/golden-branch.XXXXXX")
   git -C "$GOLDEN_REPO" archive feat/sync-csv | tar -x -C "$scratch"
-  python3 "$GOLDEN_KIT/tests/golden/cases/reviewer-readonly-folder/prove.py" "$scratch" "$r" || fail=1
+  # prove.py runs in the background so that Ctrl-C or kill reaches the trap: it is told to stop (it removes its own scratch folder
+  # and stops what the tests started), and the copy of the branch goes too.
+  python3 "$GOLDEN_KIT/tests/golden/cases/reviewer-readonly-folder/prove.py" "$scratch" "$r" &
+  pp=$!
+  stopit() { kill -TERM "$pp" 2> /dev/null; wait "$pp" 2> /dev/null; rm -rf "$scratch"; exit "$1"; }
+  trap 'stopit 130' INT
+  trap 'stopit 143' TERM
+  wait "$pp" || fail=1
   rm -rf "$scratch"
 fi
 exit "$fail"

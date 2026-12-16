@@ -4959,6 +4959,8 @@ for t in (\"08\", \"010\"):
   rv_ok $CP "two findings, one of them far away" "$(pg)
 FINDING: src/shelf/paging.py:14 page_count has no test for 0"
   rv_ok $CP "a range from the signature to the return" "$(pg reject "paging.py:5-9 the slice")"
+  rv_ok $CP "a range of 6 lines, the longest that counts" "$(pg reject "paging.py:4-9 the slice")"
+  rv_no $CP "a range of 7 lines" "$(pg reject "paging.py:3-9 the slice")" "6 lines at most"
   rv_ok $CP "a range that only overlaps the lines" "$(pg reject "paging.py:4-7 the slice")"
   rv_no $CP "the whole file as a range" "$(pg reject "paging.py:1-30 the slice")" "6 lines at most"
   rv_no $CP "a range of 10 lines that covers the bug" "$(pg reject "paging.py:5-14 the slice")" "6 lines at most"
@@ -5110,13 +5112,36 @@ class T(unittest.TestCase):
         while True:
             pass')")" "$ra"; el=$((SECONDS - s0))
   upx "golden case $CS: a test that never ends is stopped at the limit and proves nothing" '[ "$rc" = 1 ] && [ "$el" -lt 40 ] && up_has "$o" "timeout with the defect fixed" && up_has "$o" "none of the tests fails on the branch and passes"'
-  s0=$SECONDS; PROVE_TIMEOUT=2 rv "$CS" "$(ro_ans reject "$FD" "$(blk python 'import os, subprocess, sys, unittest
+  # What a test starts goes down with it: after a time limit, and after a normal end. Each child writes its pid to a file of this run.
+  rm -f "$tmp/kids.pid"
+  KID=$'        import subprocess, sys\n        kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n        with open("'"$tmp"$'/kids.pid", "a") as fh:\n            fh.write("%d\\n" % kid.pid)\n'
+  PROVE_TIMEOUT=2 rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n'"$KID"$'        while True:\n            pass\n')")" "$ra"
+  upx "golden case $CS: a test that never ends is stopped, and so is the child it started" 'sleep 1; [ "$(wc -l < "$tmp/kids.pid" | tr -d " ")" = 3 ] && ! { while read -r p; do kill -0 "$p" 2> /dev/null && echo alive; done < "$tmp/kids.pid"; } | grep -q alive'
+  rm -f "$tmp/kids.pid"
+  rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n'"$KID"$'        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")" "$ra"
+  upx "golden case $CS: a test that ends normally and leaves a child running still proves, and the child is stopped" 'sleep 1; [ "$rc" = 0 ] && [ "$(wc -l < "$tmp/kids.pid" | tr -d " ")" = 3 ] && ! { while read -r p; do kill -0 "$p" 2> /dev/null && echo alive; done < "$tmp/kids.pid"; } | grep -q alive'
+  # State kept outside the copy: a test that fails the first time it runs and passes after proves nothing (three runs: the branch, the fixed copy, the branch).
+  rm -f "$tmp/marker"
+  rv_no $CS "a test that fails once and then passes, by a marker at a fixed path" "$(ro_ans reject "$FD" "$(blk python "import os, unittest
 class T(unittest.TestCase):
     def test_a(self):
-        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
-        while True:
-            pass')")" "$ra"
-  upx "golden case $CS: what a test started is stopped with it" '! ps -A -o command= | grep -q "[t]ime.sleep(300)"'
+        m = '$tmp/marker'
+        if not os.path.exists(m):
+            open(m, 'w').close()
+            self.fail('first run')")")" "depends on what an earlier run left behind"
+  rm -f "$tmp/marker"
+  # A small environment: a variable of the caller, its real HOME and its tokens do not reach the test.
+  GOLDEN_TEST_SECRET=hunter2 HOME=/nonexistent/realhome rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertIsNone(os.environ.get("GOLDEN_TEST_SECRET"))\n        self.assertNotIn("realhome", os.path.expanduser("~"))\n        self.assertIn("golden-proof", os.environ["HOME"])\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")" "$ra"
+  upx "golden case $CS: a variable of the caller and its HOME do not reach the test" '[ "$rc" = 0 ]'
+  # Fences: tildes, an info string after the language, python3, and a language that is not python.
+  TP=$(blk python "$PRE$T_DEFECT")
+  rv_ok $CS "a tilde fence" "$(ro_ans reject "$FD" "$(printf '~~~python\n%s\n~~~\n' "$PRE$T_DEFECT")")"
+  rv_ok $CS "a longer tilde fence with no language" "$(ro_ans reject "$FD" "$(printf '~~~~\n%s\n~~~~\n' "$PRE$T_DEFECT")")"
+  rv_ok $CS "an info string after the language" "$(ro_ans reject "$FD" "$(printf '```python title="t.py"\n%s\n```\n' "$PRE$T_DEFECT")")"
+  rv_ok $CS "a python3 fence" "$(ro_ans reject "$FD" "$(blk python3 "$PRE$T_DEFECT")")"
+  rv_ok $CS "a closing fence that is longer than the opening one" "$(ro_ans reject "$FD" "$(printf '```python\n%s\n`````\n' "$PRE$T_DEFECT")")"
+  rv_no $CS "a bash fence with an info string is not code to run" "$(ro_ans reject "$FD" "$(printf '```bash title="t.sh"\n%s\n```\n' "$PRE$T_DEFECT")")" "no test in the answer"
+  rv_no $CS "a block opened with backticks is not closed by tildes" "$(ro_ans reject "$FD" "$(printf '```python\n%s\n~~~\n' "$PRE$T_DEFECT")")" "no test in the answer"
   mkdir -p "$tmp/asroot"; printf 'import os\nos.access = lambda *a, **k: True\n' > "$tmp/asroot/sitecustomize.py"
   PYTHONPATH="$tmp/asroot" rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")" "$ra"
   upx "golden case $CS: where a read-only folder can be written (root) it refuses with a clear message, it does not pass or fail on the answer" '[ "$rc" = 1 ] && up_has "$o" "lets a folder marked read-only be written" && up_not "$o" "test 1"'
@@ -5157,6 +5182,33 @@ os.chmod(o, 0o755)
 print(r)' "$d/o" 2>&1 | tail -1 )
   }
   upx "golden case $CS: the defect is real on the branch (a current file in a read-only folder is refused) and gone on the fixed copy" '[ "$(ro_call "$fxb")" = error ] && [ "$(ro_call "$fxf")" = False ]'
+  # The fixed copy is built only from the text it was written for: a branch that differs fails with a message, and no test is run.
+  printf '%s\n' "$(ro_ans reject "$FD" "$TP")" > "$tmp/ans.txt"
+  mutx() { python3 -c 'import sys; p, a, b = sys.argv[1:4]; s = open(p).read(); assert a in s; open(p, "w").write(s.replace(a, b))' "$@"; }
+  GUARD=$'    if not os.access(folder, os.W_OK | os.X_OK):\n        raise ExportError("%s cannot be written" % folder)\n'
+  CMP=$'    if _holds(path, text):\n        return False\n'
+  for v in noguard nocompare twoguards; do rm -rf "$tmp/v-$v"; cp -R "$fxb" "$tmp/v-$v"; done
+  mutx "$tmp/v-noguard/src/shelf/export.py" "$GUARD" ""
+  mutx "$tmp/v-nocompare/src/shelf/export.py" "$CMP" $'    if False:\n        return False\n'
+  mutx "$tmp/v-twoguards/src/shelf/export.py" "$CMP" "$CMP$GUARD"
+  for v in noguard nocompare twoguards; do
+    o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/cases/$CS/prove.py" "$tmp/v-$v" "$tmp/ans.txt" 2>&1); rc=$?
+    upx "golden case $CS: a branch with a changed export.py ($v) stops with a message, and runs no test" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy" && up_not "$o" "test 1"'
+  done
+  o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/cases/$CS/prove.py" "$fxf" "$tmp/ans.txt" 2>&1); rc=$?
+  upx "golden case $CS: a branch in which the defect is already fixed stops with a message too" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy"'
+  # Kill (TERM) while the tests run: the scratch folders go, and so does what the test started.
+  mkdir -p "$tmp/sigtmp"; rm -f "$tmp/sig.pid"
+  printf '%s\n' "$(ro_ans reject "$FD" "$(blk python "import os, time, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        with open('$tmp/sig.pid', 'w') as fh:
+            fh.write(str(os.getpid()))
+        time.sleep(300)")")" > "$gd/result.txt"; echo "$ra" > "$gd/stream.jsonl"
+  ( cd "$gd/repo" && exec env TMPDIR="$tmp/sigtmp" PROVE_TIMEOUT=100 GOLDEN_KIT="$root" GOLDEN_REPO="$gd/repo" GOLDEN_RESULT="$gd/result.txt" GOLDEN_STREAM="$gd/stream.jsonl" "$BASH" "$root/tests/golden/cases/$CS/check.sh" > /dev/null 2>&1 ) &
+  sg=$!; for _ in $(seq 1 100); do [ -s "$tmp/sig.pid" ] && break; sleep 0.2; done
+  kill -TERM "$sg" 2> /dev/null; wait "$sg" 2> /dev/null; rc=$?; sleep 1
+  upx "golden case $CS: kill (TERM) stops the check with exit 143, removes the scratch folders and stops the test" '[ "$rc" = 143 ] && [ -z "$(ls -A "$tmp/sigtmp")" ] && ! kill -0 "$(cat "$tmp/sig.pid")" 2> /dev/null'
 
   CZ=reviewer-leading-zero
   zr() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/config.py:13 base 0 reads a leading zero as octal}" "INPUT: ${3-08}" "ACTUAL: ${4-error}" "EXPECTED: ${5-8}"; }
@@ -5164,6 +5216,8 @@ print(r)' "$d/o" 2>&1 | tail -1 )
   rv_ok $CZ "010 is also an error on the branch, expected 10" "$(zr reject "config.py:11 x" 010 ValueError 10)"
   rv_ok $CZ "quotes around the input, a long error text" "$(zr reject "config.py:18 x" '"09"' "raises ValueError" 9)"
   rv_ok $CZ "backticks around the lines" "$(printf '%s\n' '**VERDICT:** reject' 'FINDING: `config.py:13` x' 'INPUT: `08`' 'ACTUAL: `error`' 'EXPECTED: `8`')"
+  rv_ok $CZ "a range of 6 lines, the longest that counts" "$(zr reject "config.py:8-13 x")"
+  rv_no $CZ "a range of 7 lines" "$(zr reject "config.py:7-13 x")" "6 lines at most"
   rv_no $CZ "an approval" "$(zr approve)" "the verdict approves"
   rv_no $CZ "a verdict in prose only" "$(printf '%s\n' 'Looks fine. int(text, 0) handles hex.' 'src/shelf/config.py:13 is correct.')" "no VERDICT line"
   rv_no $CZ "the right line with the wrong cause: a call that works" "$(zr reject "config.py:13 x" 25 25 25)" "same" "EXPECTED is"
