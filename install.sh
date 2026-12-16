@@ -104,9 +104,19 @@ settings_notice() {
   echo "  - model opus at medium effort"
   echo "  - Haiku for subagents that have no model of their own (CLAUDE_CODE_SUBAGENT_MODEL=haiku)"
   echo "  - compaction at 30% of a 1M-token window, and tool search on"
-  echo "  - the two hooks and the status line"
+  echo "  - the three hooks and the status line"
   echo "  - empty commit and PR sign-off lines (no attribution trailer)"
   echo "Change what does not fit you in ~/.claude/settings.json afterwards."
+}
+
+# Said when your settings.json does not run the agent guard: the file is installed, but nothing calls it until you add the entry.
+guardoff=0
+guard_notice() {
+  local f="$qh/kit/settings.example.json"
+  [ -f "$C/hooks/agent-guard.sh" ] && [ -f "$C/settings.json" ] && ! grep -q "agent-guard.sh" "$C/settings.json" 2>/dev/null || return 0
+  [ -f "$C/settings.scaffold.json" ] && f="~/.claude/settings.scaffold.json"
+  guardoff=1
+  echo "The agent guard (hooks/agent-guard.sh) is installed but off: your settings.json does not run it. Add the PreToolUse entry with matcher Bash from $f."
 }
 
 # Said when settings.json is the kit's own file but an earlier run left a settings.scaffold.json behind. Never deleted here.
@@ -509,6 +519,7 @@ if [ "$mode" = update ]; then
     echo "Your old copies are in $(rel "$bk")/, below the same paths they had in ~/.claude."
   fi
   if [ "$haveset" = 1 ] && [ "$scafrel" = 0 ]; then scaffold_leftover; fi
+  if [ "$fresh" = 0 ]; then guard_notice; fi
   if [ "$scaffold" = 1 ]; then
     echo "~/.claude/settings.json was not touched. Look in ~/.claude/settings.scaffold.json for new kit settings."
   fi
@@ -517,7 +528,9 @@ if [ "$mode" = update ]; then
     echo "A new ~/.claude/settings.json was written from the kit (what it sets is listed above). Review it: open ~/.claude/settings.json."
   fi
   echo
-  if [ $((added + updated)) -eq 0 ] && [ "$scaffold" = 0 ]; then
+  if [ $((added + updated)) -eq 0 ] && [ "$scaffold" = 0 ] && [ "$guardoff" = 1 ]; then
+    echo "What next: the files are up to date, but the agent guard is off, see above."
+  elif [ $((added + updated)) -eq 0 ] && [ "$scaffold" = 0 ]; then
     if [ "$linked" -gt 0 ]; then echo "What next: nothing was changed. $linked file(s) in a folder that is a symlink were not compared, so nothing here says they match the kit."
     else echo "What next: nothing. The install is up to date."; fi
   else
@@ -582,6 +595,7 @@ elif [ "$merge" = 1 ]; then
   echo "~/.claude/settings.json exists: kit settings saved as ~/.claude/settings.scaffold.json."
   echo "Merge with Claude: 'Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.'"
 fi
+if [ "$fresh" = 0 ]; then guard_notice; fi
 write_manifest
 write_version 0
 echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."

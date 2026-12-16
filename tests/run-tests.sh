@@ -780,12 +780,12 @@ hxi() { # <description> <want exit> <text the output must hold> <mode flags, may
 }
 hxc() { local d="$1"; count=$((count + 1)); if eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
 hxh="$c1/home"; rm -rf "$hxh"; mkdir -p "$hxh"
-hxi "hostile env: install.sh, relative path and CDPATH, adds the kit files" 0 "14 file(s) added" ""
+hxi "hostile env: install.sh, relative path and CDPATH, adds the kit files" 0 "15 file(s) added" ""
 hxc "hostile env: install.sh really wrote the files" '[ -f "$hxh/.claude/agents/scout.md" ] && [ -x "$hxh/.claude/hooks/session-bloat-warn.sh" ]'
 hxi "hostile env: install.sh --check finds everything the same" 0 "Everything is the same as the kit" "--check"
 printf 'mine\n' > "$hxh/.claude/agents/scout.md"
 hxi "hostile env: install.sh --update saves the changed file" 0 "updated: .claude/agents/scout.md" "--update"
-hxi "hostile env: install.sh --uninstall removes the kit files" 0 "removed 15 file(s)" "--uninstall"
+hxi "hostile env: install.sh --uninstall removes the kit files" 0 "removed 16 file(s)" "--uninstall"
 hxn="$c1/newrepo"; rm -rf "$hxn"; mkdir -p "$hxn"; git init -q "$hxn"
 o=$(cd "$c1" && lim 60 hostile bash scaf/new-project.sh --run "$hxn" 2>&1); rc=$?
 hxc "hostile env: new-project.sh --run, relative path and CDPATH, adds the kit files" '[ "$rc" = 0 ] && [ -f "$hxn/CLAUDE.md" ] && [ -f "$hxn/.claude/gate.sh" ] && [[ "$o" == *"added: CLAUDE.md"* ]]'
@@ -1858,6 +1858,112 @@ bloat "bloat: a compact boundary line that is no JSON says nothing" "$(tj "$ul"$
 bloat "bloat: a compact boundary without any usage record gives its size" "$(tj "$(cb 160000)")" "Context ~160k" "Idle"
 bloat "bloat: a compact boundary with a small postTokens and no usage is quiet" "$(tj "$(cb 1000)")" "" ""
 
+# --- agent-guard.sh: refuses merges and pushes to the default branch from a helper agent, only as hook input (nothing is run)
+# Fixtures: gm is on main with origin/HEAD = main, gf is on a feature branch, gx is on master with no origin/HEAD, gd is on
+# a branch named develop that is the default (origin/HEAD = develop) and has a branch called main as well.
+gmk() { # <dir> <branch> [default per origin/HEAD]
+  rm -rf "$1"; git init -q "$1" && git -C "$1" checkout -q -b "$2" && git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m x
+  if [ -n "${3-}" ]; then git -C "$1" update-ref "refs/remotes/origin/$3" HEAD && git -C "$1" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$3"; fi
+}
+gmk "$tmp/gm" main main; gmk "$tmp/gf" feat/x main; gmk "$tmp/gx" master; gmk "$tmp/gd" develop develop; git -C "$tmp/gd" branch main
+gin() { # <command> [agent id, "" = the main session] [cwd]
+  jq -nc --arg c "$1" --arg a "${2-A1}" --arg d "${3-$tmp/gm}" '{session_id:"g",tool_name:"Bash",cwd:$d,tool_input:{command:$c}} + (if $a != "" then {agent_id:$a,agent_type:"scout"} else {} end)'
+}
+gref() { hookis "guard refuses: $1" agent-guard.sh "$(gin "$1" A1 "${2-$tmp/gm}")" '"permissionDecision":"deny"' ""; }
+gok()  { hookis "guard allows: $1" agent-guard.sh "$(gin "$1" A1 "${2-$tmp/gm}")" "" ""; }
+for c in 'gh pr merge 5' 'gh pr merge' 'gh pr merge 5 --squash --auto --delete-branch' 'gh pr merge --admin 5' 'gh -R o/r pr merge 5' 'gh pr -R o/r merge 5' 'gh --repo o/r pr merge 5' \
+  'cd sub && gh pr merge 5' 'echo hi; gh pr merge 5' 'true || gh pr merge 5' 'make test | gh pr merge 5' 'FOO=1 gh pr merge 5' 'command gh pr merge 5' $'echo a\ngh pr merge 5' '(gh pr merge 5)' '/usr/bin/gh pr merge 5' \
+  'gh api -X PUT repos/o/r/pulls/5/merge' 'gh api repos/o/r/pulls/5/merge -X PUT' 'gh api --method PUT /repos/o/r/pulls/5/merge -f merge_method=squash' 'gh api repos/o/r/pulls/5/merge -f merge_method=squash' 'gh api repos/o/r/pulls/5/merge -X POST' \
+  'gh api graphql -f query='\''mutation{mergePullRequest(input:{pullRequestId:"X"}){clientMutationId}}'\''' 'gh api graphql -F query=@merge.graphql -f x=mergePullRequest' \
+  'git push origin main' 'git push --force origin main' 'git push -f origin main' 'git push --force-with-lease origin main' 'git push origin +main' 'git push origin HEAD:main' 'git push origin feat:main' 'git push origin HEAD:refs/heads/main' \
+  'git push origin refs/heads/main' 'git push origin --delete main' 'git push -d origin main' 'git push origin :main' 'git push origin :refs/heads/main' 'git push -u origin main' 'git push upstream main' 'git push origin feat/x main' \
+  'git -C /tmp push origin main' 'git -c user.name=x push origin main' 'git --no-pager push origin main' 'echo a; git push origin main' 'git push origin main | tail -3' 'cd /tmp && git push origin main' \
+  'git push' 'git push origin' 'git push -u origin' 'git push --force' 'git push origin HEAD' 'git push origin +HEAD' 'git push --follow-tags origin' \
+  'git push -o ci.skip origin main' 'gh api -X PUT "repos/o/r/pulls/5/merge?x=1"' 'rtk gh pr merge 5' 'sudo git push origin main' 'time git push origin main' 'nohup gh pr merge 5' 'if true; then git push origin main; fi' 'for i in 1; do gh pr merge 5; done' 'if true; then :; else git push origin main; fi' '{ gh pr merge 5; }' '! git push origin main' \
+  'gh api repos/o/r/pulls/5/merge -XPUT' 'gh api repos/o/r/pulls/5/merge -F x=1' 'gh api repos/o/r/pulls/5/merge --input f.json' 'gh api repos/o/r/pulls/5/merge --field x=1' 'gh api repos/o/r/pulls/5/merge --raw-field x=1' 'gh api -H "Accept: x" repos/o/r/pulls/5/merge -X PUT' 'gh api graphql -F query=@q.graphql -f x="mergePullRequest"' 'gh api /graphql -f query="mutation{mergePullRequest(input:{})}"' 'timeout 60 gh pr merge 5' 'gtimeout 5 git push origin main' 'timeout 1.5s git push origin main' \
+  'git push origin main # then feat/x' "git push origin main # it's done" "echo hi # it's me"$'\n'"gh pr merge 5" 'git push origin feat/x#1 main'; do
+  gref "$c"
+done
+gref "git push (a bare push on master, no origin/HEAD)" "$tmp/gx"
+gref "git push origin master (master, no origin/HEAD)" "$tmp/gx"
+hookis "guard refuses: git push origin master on a repo whose default is master" agent-guard.sh "$(gin 'git push origin master' A1 "$tmp/gx")" '"permissionDecision":"deny"' ""
+hookis "guard refuses: git push origin develop on a repo whose default is develop" agent-guard.sh "$(gin 'git push origin develop' A1 "$tmp/gd")" '"permissionDecision":"deny"' ""
+hookis "guard allows: git push origin main on a repo whose default is develop" agent-guard.sh "$(gin 'git push origin main' A1 "$tmp/gd")" "" ""
+hookis "guard refuses: -C into the main checkout from a feature folder" agent-guard.sh "$(gin "git -C $tmp/gm push" A1 "$tmp/gf")" '"permissionDecision":"deny"' ""
+hookis "guard refuses: cd into the main checkout, then a bare push" agent-guard.sh "$(gin "cd $tmp/gm && git push" A1 "$tmp/gf")" '"permissionDecision":"deny"' ""
+hookis "guard allows: -C into a feature checkout from main" agent-guard.sh "$(gin "git -C $tmp/gf push" A1 "$tmp/gm")" "" ""
+# The refusal says what was refused, why, and what to do.
+hookis "guard message for a merge: what, why, what instead" agent-guard.sh "$(gin 'gh pr merge 5')" "Refused by the agent guard: gh pr merge. A helper agent does not merge pull requests. Report to the coordinating session" ""
+hookis "guard message for a push: names the branch and says what to do" agent-guard.sh "$(gin 'git push origin main')" "push to the default branch (main). A helper agent does not push to the default branch. Push a feature branch" ""
+hookis "guard answer names the hook event" agent-guard.sh "$(gin 'gh pr merge 5')" '"hookEventName":"PreToolUse"' ""
+# Allowed: other branches, and what does not merge or push.
+for c in 'git push origin feat/x' 'git push -u origin feat/x' 'git push origin HEAD:feat/y' 'git push origin main:feat/y' 'git push origin refs/heads/feat/x:refs/heads/feat/x' 'git push origin --delete feat/x' 'git push --force origin feat/x' 'git push origin +feat/x' \
+  'git push origin maintenance' 'git push origin main-2' 'git push origin v1.0' 'git push --tags' 'git push origin --tags' 'git push -o ci.skip origin feat/x' 'git push --repo=origin feat/x' \
+  'git pull origin main' 'git fetch origin main' 'git merge main' 'git log origin/main' 'git status' 'git diff main' 'git checkout main' \
+  'gh pr create --fill' 'gh pr view 5' 'gh pr view 5 --json mergeable,mergeStateStatus' 'gh pr checks 5' 'gh pr list' 'gh pr comment 5 -b ok' 'gh api repos/o/r/pulls/5' 'gh api repos/o/r/pulls/5/merge' 'gh api -X GET repos/o/r/pulls/5/merge' \
+  'gh api graphql -f query={viewer{login}}' 'gh pr ready 5' 'gh issue list' 'ls' 'npm run merge-docs' 'make push' \
+  'gh api repos/o/r/issues/5/comments -f body="see pulls/5/merge"' 'gh api repos/o/r/issues/5/comments -f body="mergePullRequest"' 'gh api repos/o/r/issues/5/comments -f body="x" -X POST' 'gh api graphql -f query="{viewer{login}}" -f body=pulls/5/merge' 'timeout 60 git push origin feat/x' 'timeout -k 5 60 git push origin feat/x' 'timeout gh pr view 5' 'git push origin feat/x -o main' 'rtk git push origin feat/x' 'sudo git push origin feat/x' 'if true; then git push origin feat/x; fi' '! git push origin feat/x' '{ git push origin feat/x; }' 'git push origin feat/x # then main' "git push origin feat/x # it's done, gh pr merge 5" 'git push origin feat/x#1' 'echo a #gh pr merge 5' 'echo a # gh pr merge 5'$'\n''ls'; do
+  gok "$c" "$tmp/gf"
+done
+hookis "guard allows: git push (bare) on a feature branch" agent-guard.sh "$(gin 'git push' A1 "$tmp/gf")" "" ""
+hookis "guard allows: git push origin HEAD on a feature branch" agent-guard.sh "$(gin 'git push origin HEAD' A1 "$tmp/gf")" "" ""
+hookis "guard allows: git push origin main:feat/y from the main checkout" agent-guard.sh "$(gin 'git push origin main:feat/y' A1 "$tmp/gm")" "" ""
+hookis "guard allows: git push --tags on the default branch" agent-guard.sh "$(gin 'git push --tags' A1 "$tmp/gm")" "" ""
+hookis "guard allows: a push from a folder that is no repo" agent-guard.sh "$(gin 'git push' A1 "$tmp")" "" ""
+hookis "guard allows: a cwd that does not exist" agent-guard.sh "$(gin 'git push' A1 "$tmp/no/such")" "" ""
+# Commands that only mention the words.
+for c in 'grep "gh pr merge" docs/*.md' "grep -rn 'git push origin main' ." 'echo "gh pr merge 5"' 'echo gh pr merge' "echo 'git push origin main'" 'git commit -m "never run gh pr merge; git push origin main"' 'git commit -m "gh pr merge" -m "git push origin main"' \
+  'gh pr create --title t --body "run gh pr merge 5; git push origin main"' 'gh pr comment 5 --body "gh pr merge"' 'echo "x; gh pr merge 5"' 'echo "a && git push origin main"' "echo 'a | gh pr merge'" 'git log --grep="gh pr merge"' 'git log --grep "push origin main" --oneline' \
+  'cat docs/merge.md' 'sed -n 1,5p gh-pr-merge.md' 'printf "%s\n" "gh pr merge 5"' 'echo \; gh pr merge' 'rg "gh api .*pulls/5/merge"' 'ls pulls/5/merge' 'echo "$(echo hi) gh pr merge"' 'echo gh pr merge > notes.txt' 'echo x 2>&1 | tee gh-pr-merge.log'; do
+  gok "$c"
+done
+gok $'git commit -F - <<EOF\ngh pr merge 5\ngit push origin main\nEOF'
+gok $'cat <<\'EOT\'\ngh pr merge 5\nEOT'
+gok $'cat <<-"EOT"\n\tgh pr merge 5\n\tEOT'
+gok $'gh pr create --body-file - <<EOF\ngit push origin main\nEOF\necho done'
+gok $'git commit -m "first line\ngh pr merge 5\ngit push origin main"'
+gok $'cat <<A <<B\ngh pr merge 1\nA\ngh pr merge 2\nB'
+hookis "guard refuses: the real command after a heredoc" agent-guard.sh "$(gin $'cat <<EOF\ngh pr merge 5\nEOF\ngh pr merge 6')" '"permissionDecision":"deny"' ""
+hookis "guard refuses: the real command on the line of the heredoc start" agent-guard.sh "$(gin $'cat <<EOF | gh pr merge 6\nhello\nEOF')" '"permissionDecision":"deny"' ""
+hookis "guard refuses: a push after a quoted message" agent-guard.sh "$(gin 'git commit -m "x" && git push origin main')" '"permissionDecision":"deny"' ""
+hookis "guard refuses: a merge after a here-string" agent-guard.sh "$(gin 'cat <<<"hi"; gh pr merge 5')" '"permissionDecision":"deny"' ""
+hookis "guard refuses: a merge after a redirect with &" agent-guard.sh "$(gin 'make 2>&1 && gh pr merge 5')" '"permissionDecision":"deny"' ""
+# The main session, the switch, odd input.
+for c in 'gh pr merge 5' 'git push --force origin main' 'git push' 'gh api -X PUT repos/o/r/pulls/5/merge'; do
+  hookis "guard: main session is never refused: $c" agent-guard.sh "$(gin "$c" "")" "" ""
+done
+hookis "guard: an empty agent_id is the main session" agent-guard.sh '{"tool_name":"Bash","agent_id":"","cwd":"/","tool_input":{"command":"gh pr merge 5"}}' "" ""
+CC_AGENT_GUARD_OFF=1 hookis "guard: the switch turns it off" agent-guard.sh "$(gin 'gh pr merge 5')" "" ""
+CC_AGENT_GUARD_OFF=0 hookis "guard: switch set to 0 leaves it on" agent-guard.sh "$(gin 'gh pr merge 5')" '"permissionDecision":"deny"' ""
+CC_AGENT_GUARD_OFF=1 hookis "guard: the switch turns off the push check too" agent-guard.sh "$(gin 'git push origin main')" "" ""
+hookis "guard: other tools are not looked at" agent-guard.sh '{"tool_name":"Read","agent_id":"A1","cwd":"/","tool_input":{"command":"gh pr merge 5"}}' "" ""
+hookis "guard: tool name missing" agent-guard.sh '{"agent_id":"A1","cwd":"/","tool_input":{"command":"gh pr merge 5"}}' "" ""
+hookis "guard: no command" agent-guard.sh '{"tool_name":"Bash","agent_id":"A1","tool_input":{}}' "" ""
+hookis "guard: command is a number" agent-guard.sh '{"tool_name":"Bash","agent_id":"A1","tool_input":{"command":5,"x":"merge"}}' "" ""
+hookis "guard: command is a list" agent-guard.sh '{"tool_name":"Bash","agent_id":"A1","tool_input":{"command":["gh","pr","merge"]}}' "" ""
+hookis "guard: tool_input is a string" agent-guard.sh '{"tool_name":"Bash","agent_id":"A1","tool_input":"gh pr merge"}' "" ""
+hookis "guard: input is not JSON" agent-guard.sh 'agent_id gh pr merge' "" ""
+hookis "guard: input is an array" agent-guard.sh '[{"agent_id":"A1","command":"gh pr merge"}]' "" ""
+hookis "guard: input is cut off" agent-guard.sh '{"tool_name":"Bash","agent_id":"A1","tool_input":{"command":"gh pr mer' "" ""
+hookis "guard: input is empty" agent-guard.sh '' "" ""
+hookis "guard: input is a string" agent-guard.sh '"agent_id gh pr merge"' "" ""
+hookis "guard: an agent_id that is a number is still an agent" agent-guard.sh '{"tool_name":"Bash","agent_id":7,"cwd":"/","tool_input":{"command":"gh pr merge 5"}}' '"permissionDecision":"deny"' ""
+gl=$(printf 'echo %031000d; ' 0); hookis "guard: a command over 30000 characters is allowed" agent-guard.sh "$(gin "${gl}gh pr merge 5")" "" ""
+hookis "guard: a command with a control character is still read" agent-guard.sh "$(gin $'gh pr merge 5\r')" '"permissionDecision":"deny"' ""
+# No jq: nothing is printed and the call goes on.
+o=$(gin 'gh pr merge 5' | PATH="$tmp/nojq" "$BASH" "$root/kit/hooks/agent-guard.sh" 2>&1); rc=$?; count=$((count + 1))
+if [ -z "$o" ] && [ "$rc" = 0 ]; then echo "ok    guard: no jq means no output and exit 0"; else failed=$((failed + 1)); echo "FAIL  guard: no jq: exit $rc, got '$o'"; fi
+# It never writes anything, and it never leaves the checkout changed.
+before=$(git -C "$tmp/gm" status --porcelain=v1 -b | cksum); gin 'git push origin main' | hook agent-guard.sh >/dev/null; count=$((count + 1))
+if [ "$(git -C "$tmp/gm" status --porcelain=v1 -b | cksum)" = "$before" ] && [ -z "$(ls -A "$tmp/hooktmp/cc-scaffold-$(id -u)" | grep -i guard)" ]; then echo "ok    guard: leaves the repo and the state folder alone"; else failed=$((failed + 1)); echo "FAIL  guard: left something behind"; fi
+# The main session and a command without merge or push start no jq and no git: a stub that records its calls stays unused.
+mkdir -p "$tmp/gspy"; for t in bash cat awk git; do ln -sf "$(command -v $t)" "$tmp/gspy/$t"; done
+printf '#!/bin/sh\necho x >> "%s/spy.log"\nexec %s "$@"\n' "$tmp/gspy" "$(command -v jq)" > "$tmp/gspy/jq"; chmod +x "$tmp/gspy/jq"
+rm -f "$tmp/gspy/spy.log"; gin 'gh pr merge 5' "" | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; gin 'ls -la' | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; count=$((count + 1))
+if [ ! -e "$tmp/gspy/spy.log" ]; then echo "ok    guard: the main session and a command without merge or push start no jq"; else failed=$((failed + 1)); echo "FAIL  guard: jq was started"; fi
+rm -f "$tmp/gspy/spy.log"; gin 'gh pr merge 5' | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; count=$((count + 1))
+if [ "$(wc -l < "$tmp/gspy/spy.log" 2>/dev/null | tr -d ' ')" -le 2 ] 2>/dev/null; then echo "ok    guard: a refusal starts jq at most twice (read the input, write the answer)"; else failed=$((failed + 1)); echo "FAIL  guard: jq starts: $(cat "$tmp/gspy/spy.log" 2>/dev/null)"; fi
+
 # --- the end of a long transcript is all the size warning reads. A transcript of a long session is hundreds of megabytes and the hook
 # runs on every prompt; reading all of it (twice) took 3.5 seconds at 337 MB and was cut off by the hook's own time limit at 1 GB.
 # fill N: N lines of about 100 KB with no usage record in them (a long run of big tool results).
@@ -2493,11 +2599,38 @@ up_one() { local n=0 f; for f in "$1"/*; do [ -e "$f" ] && n=$((n + 1)); done; [
 uh="$tmp/uh1"; mkdir "$uh"; ko="$root/kit"
 o=$(up_inst --update); rc=$?
 up_case "update: fresh HOME exits 0"                       [ "$rc" = 0 ]
-up_case "update: fresh HOME adds all 14 files"             up_has "$o" "14 file(s) added"
+up_case "update: fresh HOME adds all 15 files"             up_has "$o" "15 file(s) added"
 up_case "update: fresh HOME installs settings.json"        up_same "$uh/.claude/settings.json" "$ko/settings.example.json"
 up_case "update: fresh HOME makes no backup folder"        [ ! -e "$uh/.claude/backups" ]
 upx "update: fresh HOME keeps hooks executable" '       [ -x "$uh/.claude/hooks/session-bloat-warn.sh" ] && [ -x "$uh/.claude/statusline-command.sh" ]'
 up_case "update: fresh HOME tells you to restart"          up_has "$o" "Restart Claude Code"
+ag_prev="$uh"; uh="$tmp/uh-ag"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+upx "agent guard: a fresh install puts agent-guard.sh in hooks, executable and equal to the kit copy" '[ -x "$uh/.claude/hooks/agent-guard.sh" ] && cmp -s "$ko/hooks/agent-guard.sh" "$uh/.claude/hooks/agent-guard.sh"'
+upx "agent guard: the kit settings run it before Bash calls only, with a time limit" '[ "$(jq -r "[.hooks.PreToolUse[] | select(.matcher == \"Bash\") | .hooks[] | select(.command == \"bash ~/.claude/hooks/agent-guard.sh\") | .timeout] | join(\",\")" "$uh/.claude/settings.json")" = 5 ]'
+upx "agent guard: the settings file still has the delegation hook for every tool" '[ "$(jq -r "[.hooks.PreToolUse[] | select(.matcher == \"*\") | .hooks[].command] | join(\",\")" "$uh/.claude/settings.json")" = "bash ~/.claude/hooks/delegation-nudge.sh" ]'
+printf '#!/bin/sh\necho mine\n' > "$uh/.claude/hooks/agent-guard.sh"; o2=$(up_inst --check)
+upx "agent guard: --check names a changed guard" 'up_has "$o2" "differs: .claude/hooks/agent-guard.sh"'
+o2=$(up_inst --update)
+upx "agent guard: --update replaces a changed guard, keeps it executable and saves the old one" '[ -x "$uh/.claude/hooks/agent-guard.sh" ] && cmp -s "$ko/hooks/agent-guard.sh" "$uh/.claude/hooks/agent-guard.sh" && grep -q "echo mine" "$uh"/.claude/backups/scaffold-*/hooks/agent-guard.sh'
+rm -f "$uh/.claude/hooks/agent-guard.sh"; o2=$(up_inst --check)
+upx "agent guard: --check names a missing guard" 'up_has "$o2" "missing: .claude/hooks/agent-guard.sh"'
+o2=$(up_inst --update); o2=$(up_inst --uninstall)
+upx "agent guard: --uninstall removes the guard and says so" '[ ! -e "$uh/.claude/hooks/agent-guard.sh" ] && up_has "$o2" "removed: .claude/hooks/agent-guard.sh"'
+# A settings.json of your own without the entry: the file is installed, and the run says the guard is off.
+uh="$tmp/uh-ag2"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"model":"sonnet"}\n' > "$uh/.claude/settings.json"; o2=$(up_inst); o3=$(up_inst --update)
+upx "agent guard: install with a settings.json that lacks the entry says the guard is off" 'up_has "$o2" "agent guard" && up_has "$o2" "installed but off" && [ -x "$uh/.claude/hooks/agent-guard.sh" ]'
+upx "agent guard: --update says it too, and settings.json is untouched" 'up_has "$o3" "installed but off" && [ "$(cat "$uh/.claude/settings.json")" = "{\"model\":\"sonnet\"}" ]'
+o4=$(up_inst --update)
+upx "agent guard: a second --update with nothing else to do does not say the install is up to date" 'up_has "$o4" "installed but off" && up_has "$o4" "settings.scaffold.json" && up_has "$o4" "the files are up to date, but the agent guard is off" && up_not "$o4" "The install is up to date"'
+upx "agent guard: the notice points at a file the user has: settings.scaffold.json when it is there" '[ -f "$uh/.claude/settings.scaffold.json" ] && up_has "$o2" "from ~/.claude/settings.scaffold.json"'
+rm -f "$uh/.claude/settings.scaffold.json"; mkdir "$uh/.claude/settings.scaffold.json"; o4=$(up_inst --update)
+upx "agent guard: with no scaffold file written, the notice names the example file in the clone" 'up_has "$o4" "installed but off" && up_has "$o4" "kit/settings.example.json." && up_not "$o4" "from ~/.claude/settings.scaffold.json"'
+rmdir "$uh/.claude/settings.scaffold.json"
+jq '.hooks.PreToolUse = [{"matcher":"Bash","hooks":[{"type":"command","command":"bash ~/.claude/hooks/agent-guard.sh"}]}]' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o2=$(up_inst); o3=$(up_inst --update)
+upx "agent guard: no notice when settings.json runs the guard" 'up_not "$o2" "installed but off" && up_not "$o3" "installed but off"'
+uh="$tmp/uh-ag3"; rm -rf "$uh"; mkdir "$uh"; o2=$(up_inst)
+upx "agent guard: no notice on a fresh install" 'up_not "$o2" "installed but off"'
+uh="$ag_prev"
 
 # everything identical
 o=$(up_inst --check); rc=$?
@@ -2591,7 +2724,7 @@ uh="$tmp/uh5"; mkdir "$uh"; up_inst > /dev/null
 rm "$uh/.claude/agents/scout.md"; mkdir "$uh/.claude/agents/scout.md"
 before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
 upx "dir destination: --check says not a regular file, exit 1" '[ "$rc" = 1 ] && up_has "$o" "not a regular file: .claude/agents/scout.md"'
-upx "dir destination: own count, no differs, no --update hint" 'up_has "$o" "12 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"'
+upx "dir destination: own count, no differs, no --update hint" 'up_has "$o" "13 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"'
 up_case "dir destination: says it needs fixing by hand"   up_has "$o" "Needs fixing by hand"
 up_case "dir destination: --check changes nothing"        [ "$before" = "$after" ]
 printf 'changed\n' > "$uh/.claude/agents/reviewer.md"
@@ -2643,7 +2776,7 @@ up_case "check: points to --update when something differs" up_has "$o" "install.
 up_case "check: changes nothing (listing and checksums)"   [ "$before" = "$after" ]
 
 # --check summary numbers when files differ and are missing (scout.md differs, the hook is missing)
-up_case "check: summary counts differ and missing files"   up_has "$o" "12 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
+up_case "check: summary counts differ and missing files"   up_has "$o" "13 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
 
 # plain install closing text
 uh="$tmp/uh3"; mkdir "$uh"; up_inst > /dev/null
@@ -2693,7 +2826,7 @@ upx "install: the kit settings plus one byte is yours, not the kit's own" 'up_ha
 uh="$tmp/ss2"; rm -rf "$uh"; mkdir "$uh"; o=$(up_inst); rc=$?
 nl=$(printf '%s\n' "$o" | grep -n "No ~/.claude/settings.json yet" | head -1 | cut -d: -f1); wl=$(printf '%s\n' "$o" | grep -n "^added: .claude/settings.json" | head -1 | cut -d: -f1)
 upx "install: a fresh install lists what settings.json sets before it adds the file" '[ "$rc" = 0 ] && [ -n "$nl" ] && [ -n "$wl" ] && [ "$nl" -lt "$wl" ]'
-upx "install: the list names model, effort, Haiku, compaction, tool search, hooks, status line and sign-offs" 'up_has "$o" "model opus at medium effort" && up_has "$o" "Haiku for subagents" && up_has "$o" "compaction at 30% of a 1M-token window" && up_has "$o" "tool search" && up_has "$o" "two hooks and the status line" && up_has "$o" "empty commit and PR sign-off lines"'
+upx "install: the list names model, effort, Haiku, compaction, tool search, hooks, status line and sign-offs" 'up_has "$o" "model opus at medium effort" && up_has "$o" "Haiku for subagents" && up_has "$o" "compaction at 30% of a 1M-token window" && up_has "$o" "tool search" && up_has "$o" "three hooks and the status line" && up_has "$o" "empty commit and PR sign-off lines"'
 upx "install: the list is true: the kit file says exactly that" '[ "$(jq -r ".model + \" \" + .effortLevel + \" \" + .env.CLAUDE_CODE_SUBAGENT_MODEL + \" \" + .env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE + \" \" + .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW + \" \" + .env.ENABLE_TOOL_SEARCH + \" [\" + .attribution.commit + .attribution.pr + \"]\" + (.hooks | keys | length | tostring) + (.statusLine.type)" "$ko/settings.example.json")" = "opus medium haiku 30 1000000 true []2command" ]'
 upx "install: the closing text points back at the list instead of repeating a WARNING" 'up_not "$o" "WARNING" && up_has "$o" "what it sets is listed above"'
 uh="$tmp/ss3"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst)
@@ -2723,12 +2856,12 @@ upx "uninstall: an edited agent is still listed under Left in place with the adv
 # every entry is listed by its path, nothing is edited, and an entry of your own or for a file that stayed is not listed.
 uh="$tmp/ss8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; jq '.model = "sonnet"' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"
 before=$(cksum < "$uh/.claude/settings.json"); o=$(up_inst --uninstall)
-upx "uninstall: settings entries that run removed kit files are listed by path, with the command" 'up_has "$o" ".hooks.PreToolUse[0].hooks[0].command: bash ~/.claude/hooks/delegation-nudge.sh" && up_has "$o" ".hooks.UserPromptSubmit[0].hooks[0].command: bash ~/.claude/hooks/session-bloat-warn.sh" && up_has "$o" ".statusLine.command: bash ~/.claude/statusline-command.sh"'
+upx "uninstall: settings entries that run removed kit files are listed by path, with the command" 'up_has "$o" ".hooks.PreToolUse[0].hooks[0].command: bash ~/.claude/hooks/delegation-nudge.sh" && up_has "$o" ".hooks.UserPromptSubmit[0].hooks[0].command: bash ~/.claude/hooks/session-bloat-warn.sh" && up_has "$o" ".hooks.PreToolUse[1].hooks[0].command: bash ~/.claude/hooks/agent-guard.sh" && up_has "$o" ".statusLine.command: bash ~/.claude/statusline-command.sh"'
 upx "uninstall: it says why (exit 127) and that you remove them by hand" 'up_has "$o" "exit 127" && up_has "$o" "by hand (this script never edits your settings)"'
 upx "uninstall: settings.json is left exactly as it was" '[ "$(cksum < "$uh/.claude/settings.json")" = "$before" ]'
 uh="$tmp/ss9"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/hooks/delegation-nudge.sh"
 jq '.model = "sonnet" | .hooks.PreToolUse += [{"matcher":"*","hooks":[{"type":"command","command":"bash ~/bin/my-own-hook.sh"}]}]' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
-upx "uninstall: an entry for a kit file that stayed (you changed it), and an entry of your own, are not listed" 'up_not "$o" "PreToolUse[0].hooks[0].command" && up_not "$o" "PreToolUse[1]" && up_not "$o" "my-own-hook"'
+upx "uninstall: an entry for a kit file that stayed (you changed it), and an entry of your own, are not listed" 'up_not "$o" "PreToolUse[0].hooks[0].command" && up_has "$o" "PreToolUse[1].hooks[0].command: bash ~/.claude/hooks/agent-guard.sh" && up_not "$o" "PreToolUse[2]" && up_not "$o" "my-own-hook"'
 upx "uninstall: the entries for the files that were removed are still listed" 'up_has "$o" "session-bloat-warn.sh" && up_has "$o" ".statusLine.command"'
 # Only the hook commands and the statusLine command count, and the whole path: a permissions entry, a hook of your own in another
 # folder with the same file name, and a string that merely contains the file name are not listed. The $HOME and absolute spellings are.
@@ -2738,7 +2871,7 @@ jq --arg h "$uh" '.model = "sonnet"
   | .env.NOTE = "see ~/.claude/hooks/session-bloat-warn.sh"
   | .hooks.PreToolUse += [{"matcher":"*","hooks":[{"type":"command","command":"bash ~/mine/hooks/delegation-nudge.sh"},{"type":"command","command":"bash $HOME/.claude/hooks/delegation-nudge.sh"},{"type":"command","command":("bash " + $h + "/.claude/hooks/session-bloat-warn.sh")}]}]' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
 upx "uninstall: a permissions entry, an env string and a hook of your own with the same file name in another folder are not listed" 'up_not "$o" "permissions" && up_not "$o" ".env" && up_not "$o" "~/mine/hooks"'
-upx "uninstall: the \$HOME and the absolute spelling of a kit hook are listed" 'up_has "$o" ".hooks.PreToolUse[1].hooks[1].command: bash \$HOME/.claude/hooks/delegation-nudge.sh" && up_has "$o" ".hooks.PreToolUse[1].hooks[2].command: bash $uh/.claude/hooks/session-bloat-warn.sh"'
+upx "uninstall: the \$HOME and the absolute spelling of a kit hook are listed" 'up_has "$o" ".hooks.PreToolUse[2].hooks[1].command: bash \$HOME/.claude/hooks/delegation-nudge.sh" && up_has "$o" ".hooks.PreToolUse[2].hooks[2].command: bash $uh/.claude/hooks/session-bloat-warn.sh"'
 uh="$tmp/ss10"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
 upx "uninstall: a settings.json with no kit entries gets the general note, not a list" 'up_has "$o" "if you merged kit hooks or statusLine entries" && up_not "$o" "exit 127"'
 
@@ -2947,7 +3080,7 @@ upx "half-written copy in --update: your file is back, no cut-off file, no temp 
 
 # M3: the manifest. A kit that moved on since the install must not turn untouched files into yours.
 uh="$tmp/m3"; rm -rf "$uh" "$tmp/kit-new"; mkdir "$uh"; up_inst > /dev/null
-upx "manifest: install writes one line per kit file" '[ -f "$uh/.claude/scaffold-manifest" ] && [ "$(wc -l < "$uh/.claude/scaffold-manifest" | tr -d " ")" = 14 ] && grep -q "agents/scout.md" "$uh/.claude/scaffold-manifest" && ! grep -q "settings.scaffold" "$uh/.claude/scaffold-manifest"'
+upx "manifest: install writes one line per kit file" '[ -f "$uh/.claude/scaffold-manifest" ] && [ "$(wc -l < "$uh/.claude/scaffold-manifest" | tr -d " ")" = 15 ] && grep -q "agents/scout.md" "$uh/.claude/scaffold-manifest" && ! grep -q "settings.scaffold" "$uh/.claude/scaffold-manifest"'
 mkdir -p "$tmp/kit-new"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$tmp/kit-new/"
 printf '\nnew in the kit\n' >> "$tmp/kit-new/kit/agents/scout.md"; printf '\n# new\n' >> "$tmp/kit-new/kit/agents/reviewer.md"
 cp -R "$uh" "$tmp/m3-copy"
@@ -2956,7 +3089,7 @@ printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
 o=$(up_new --uninstall); rc=$?
 upx "manifest: --uninstall with a newer kit removes the file you did not change" '[ "$rc" = 0 ] && [ ! -e "$uh/.claude/agents/scout.md" ] && up_has "$o" "removed: .claude/agents/scout.md (an older kit version, you had not changed it)"'
 upx "manifest: and keeps the one you did change, and lists it" '[ -f "$uh/.claude/agents/reviewer.md" ] && up_has "$o" "Left in place" && up_has "$o" ".claude/agents/reviewer.md" && up_has "$o" "1 of them were an older kit version"'
-upx "manifest: --uninstall removes the manifest too, and it is not counted" '[ ! -e "$uh/.claude/scaffold-manifest" ] && up_has "$o" "removed: .claude/scaffold-manifest" && up_not "$o" "removed 15 file"'
+upx "manifest: --uninstall removes the manifest too, and it is not counted" '[ ! -e "$uh/.claude/scaffold-manifest" ] && up_has "$o" "removed: .claude/scaffold-manifest" && up_not "$o" "removed 16 file"'
 uh="$tmp/m3b"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"
 printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
 o=$(up_new --update); rc=$?
@@ -3448,7 +3581,7 @@ if [ "$rc" = 0 ] && [ "$(echo "$o" | cut -d' ' -f3)" = GREEN ]; then echo "ok   
 sk="$root/kit/skills"
 uh="$tmp/sk1"; mkdir "$uh"
 o=$(up_inst); rc=$?
-upx "skills install: exits 0 and adds 14 files" '        [ "$rc" = 0 ] && up_has "$o" "14 file(s) added"'
+upx "skills install: exits 0 and adds 15 files" '        [ "$rc" = 0 ] && up_has "$o" "15 file(s) added"'
 upx "skills install: both skills are copied unchanged" '  up_same "$uh/.claude/skills/handoff/SKILL.md" "$sk/handoff/SKILL.md" && up_same "$uh/.claude/skills/pickup/SKILL.md" "$sk/pickup/SKILL.md"'
 upx "skills install: names them in the closing text" '   up_has "$o" "added: .claude/skills/pickup/SKILL.md" && up_has "$o" "~/.claude/skills"'
 printf 'my handoff\n' > "$uh/.claude/skills/handoff/SKILL.md"
@@ -4169,8 +4302,8 @@ dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/.claude/PROGRESS.md"; p
 upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/.claude/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
 dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
 upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
-dx_mk; dx_sed 's/It copies 14 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 14 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 15 files removed/reports 16 files removed/' docs/install.md; dx_run
-upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 14" "the sample says 13 files added, a fresh install adds 14" "says --uninstall reports 16 files removed, a fresh install is 14 files and the version note"'
+dx_mk; dx_sed 's/It copies 15 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 15 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 16 files removed/reports 17 files removed/' docs/install.md; dx_run
+upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 15" "the sample says 13 files added, a fresh install adds 15" "says --uninstall reports 17 files removed, a fresh install is 15 files and the version note"'
 dx_mk; dx_sed '/^### delegation-nudge.sh/,$ s/^\*\*Who sees it\.\*\*/**Seen by.**/' docs/reference.md; dx_sed 's#bash ~/.claude/hooks/session-bloat-warn.sh#bash ~/hooks/session-bloat-warn.sh#' docs/troubleshooting.md; dx_run
 upx "check-docs: each hook section says who sees it, and troubleshooting has the command that tries each hook" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "the section of delegation-nudge.sh has no paragraph starting" "no command that tries session-bloat-warn.sh by hand" && ! grep -q "of session-bloat-warn.sh has no paragraph" "$dx/out"'
 dx_mk; dx_sed 's/^### Streak$/### Run/' docs/glossary.md; dx_sed 's/^### Builder$/### Maker/' docs/glossary.md; dx_sed 's#glossary.md\#claude-apps-gateway#glossary.md#' README.md; dx_run
@@ -4194,6 +4327,9 @@ for k in 1 2; do awk '{ l = $0; if (open) { sub(/^ +/, "", l); buf = buf " " l }
 upx "troubleshooting: the page has two commands and two sample outputs" '[ -s "$tb/cmd1.sh" ] && [ -s "$tb/cmd2.sh" ] && [ -s "$tb/out1.json" ] && [ -s "$tb/out2.json" ] && grep -q session-bloat-warn "$tb/cmd1.sh" && grep -q delegation-nudge "$tb/cmd2.sh"'
 for k in 1 2; do (cd "$dh" && env HOME="$dh" TMPDIR="$dh/tmp" bash "$tb/cmd$k.sh" > "$tb/real$k.json" 2> "$tb/err$k.txt"); done
 upx "troubleshooting: the session warning command prints what the page shows" '[ -s "$tb/real1.json" ] && [ "$(jq -S . "$tb/real1.json")" = "$(jq -S . "$tb/out1.json")" ]'
+(cd "$dh" && env HOME="$dh" TMPDIR="$dh/tmp" bash "$tb/cmd3.sh" > "$tb/real3.json" 2> "$tb/err3.txt")
+awk '{ l = $0; if (open) { sub(/^ +/, "", l); buf = buf " " l } else { buf = l } n = gsub(/"/, "&", buf); if (n % 2 == 1) { open = 1 } else { open = 0; print buf } }' "$tb/out3.json" > "$tb/out3.unwrapped" && mv "$tb/out3.unwrapped" "$tb/out3.json"
+upx "troubleshooting: the agent guard command prints what the page shows" '[ -s "$tb/real3.json" ] && grep -q agent-guard "$tb/cmd3.sh" && [ "$(jq -S . "$tb/real3.json")" = "$(jq -S . "$tb/out3.json")" ]'
 upx "troubleshooting: the delegation reminder command prints what the page shows, once, at the sixth call" '[ -s "$tb/real2.json" ] && [ "$(jq -S . "$tb/real2.json")" = "$(jq -S . "$tb/out2.json")" ] && [ "$(jq -s length "$tb/real2.json")" = 1 ]'
 
 # The page wraps the JSON lines: a line that starts with two spaces and a quote, under one that ends in a comma, continues it.

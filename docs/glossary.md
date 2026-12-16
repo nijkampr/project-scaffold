@@ -94,7 +94,7 @@ The id of the newest commit on a pull request's branch. A review belongs to one 
 
 ### Hook
 
-A small script Claude Code runs at a set moment, for example before every tool call. The kit has two, see [reference](reference.md#the-two-hooks).
+A small script Claude Code runs at a set moment, for example before every tool call. The kit has three: two warn and one, the agent guard, can refuse a call. See [reference](reference.md#the-two-hooks).
 
 ### Lens
 

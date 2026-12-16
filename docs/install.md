@@ -31,25 +31,25 @@ You can also download the ZIP and unpack it anywhere. The commands in these docs
 The figure shows where every file lands: once per machine from `install.sh`, and per repository from `new-project.sh`.
 
 <p align="center">
-  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.">
+  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.">
 </p>
 
-It copies 14 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 14 does not include, and a list of what it installed, `~/.claude/scaffold-manifest`, which no count includes. `--uninstall` later reports 15 files removed.
+It copies 15 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 15 does not include, and a list of what it installed, `~/.claude/scaffold-manifest`, which no count includes. `--uninstall` later reports 16 files removed.
 
 | From the kit | To |
 |---|---|
 | `kit/agents/*.md` (six agents) | `~/.claude/agents/` |
 | `kit/skills/<name>/SKILL.md` (two skills, `handoff` and `pickup`) | `~/.claude/skills/<name>/SKILL.md` |
-| `kit/hooks/*.sh` (two hooks) | `~/.claude/hooks/` |
+| `kit/hooks/*.sh` (three hooks) | `~/.claude/hooks/` |
 | `kit/output-styles/direct.md` (one output style, installed but not switched on, see [reference](reference.md#the-output-style)) | `~/.claude/output-styles/` |
 | `kit/lib/statusline-command.sh` | `~/.claude/statusline-command.sh` |
 | `kit/lib/statusline-cost.sh` | `~/.claude/lib/statusline-cost.sh` |
 | `kit/settings.example.json` | `~/.claude/settings.json`, or `settings.scaffold.json` (see [the merge flow](#settings-the-merge-flow)) |
 
-In a fresh home folder it prints one `added:` line per file, then a summary and what to do next. This is the real output, with the middle `added:` lines left out. The summary line reads `What happened: 14 file(s) added, 0 skipped because they already exist (nothing was overwritten).`
+In a fresh home folder it prints one `added:` line per file, then a summary and what to do next. This is the real output, with the middle `added:` lines left out. The summary line reads `What happened: 15 file(s) added, 0 skipped because they already exist (nothing was overwritten).`
 
 <p align="center">
-  <img src="assets/install-output.svg" width="940" alt="The output of bash install.sh on a machine without a Claude settings file. One added line per file, 14 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: 14 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.">
+  <img src="assets/install-output.svg" width="940" alt="The output of bash install.sh on a machine without a Claude settings file. One added line per file, 15 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: 15 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.">
 </p>
 
 **Files you already have are skipped.** If you have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. The script prints `skip (exists): ...` for each. Compare with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md`. To get the kit version, see [updating](#updating).
@@ -61,14 +61,14 @@ In a fresh home folder it prints one `added:` line per file, then a summary and 
 The kit ships one settings file, [kit/settings.example.json](../kit/settings.example.json). What happens depends on whether you already have `~/.claude/settings.json`:
 
 > [!WARNING]
-> On a machine without a settings file, the kit's file becomes your settings. It sets your default model to Opus at medium effort, Haiku as the fallback for helper spawns that name no model, turns on the two hooks and the status line, sets when long sessions get summarised, and blanks the sign-off lines Claude Code adds to commits and pull requests. The script lists all of this before it writes the file. Read the list once and change what does not fit you: [reference](reference.md#settings-line-by-line) explains each line.
+> On a machine without a settings file, the kit's file becomes your settings. It sets your default model to Opus at medium effort, Haiku as the fallback for helper spawns that name no model, turns on the three hooks and the status line, sets when long sessions get summarised, and blanks the sign-off lines Claude Code adds to commits and pull requests. The script lists all of this before it writes the file. Read the list once and change what does not fit you: [reference](reference.md#settings-line-by-line) explains each line.
 
 - **No settings file yet:** the kit's file is installed as `settings.json`, with the effect above.
 - **You have one:** it is left alone. The kit's copy is saved next to it as `~/.claude/settings.scaffold.json` (rewritten on every run, it is always a plain copy of the kit file), and the script prints a prompt to paste into Claude. If your `settings.json` is already the kit's own file, the script says it is up to date, prints no prompt and writes no copy:
 
 > Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.
 
-**Until you merge, the hooks and the status line are not active.** The agents work without it.
+**Until you merge, the hooks and the status line are not active.** The agents work without it. The same holds for a kit update on a machine that already has a `settings.json`: the agent guard file is copied, but it stays off until your `settings.json` has its entry (matcher `Bash`, command `bash ~/.claude/hooks/agent-guard.sh`). The script says so when it is missing.
 
 The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution` block and the model and effort lines too if you want them, or leave them out.
 
@@ -77,7 +77,7 @@ The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution
 1. Start a **new Claude Code session**: that is the sure way to load the new hooks and settings.
 2. List the skills: `ls ~/.claude/skills` shows `handoff` and `pickup`, and typing `/handoff` finds the first. List the agents: `ls ~/.claude/agents` shows six files, `scout`, `analyst`, `implementer`, `reviewer`, `expert-reviewer` and `finding-verifier`. Or ask Claude: "Which agents do you have?"
 3. Look under the prompt: the status line shows the model, folder, branch and context size from the start. The usage part shows once Claude Code sends the data.
-4. Try the two hooks by hand, see [troubleshooting](troubleshooting.md#try-the-two-hooks-by-hand).
+4. Try the hooks by hand, see [troubleshooting](troubleshooting.md#try-the-hooks-by-hand).
 
 If an agent still behaves like its old version after you edited it, start a new session. To see whether your files match the kit, run `bash ~/project-scaffold/install.sh --check`. It also prints the kit version next to the one recorded in `~/.claude/scaffold-version`. More in [troubleshooting](troubleshooting.md).
 
