@@ -78,7 +78,7 @@ Both hooks read one line of JSON on standard input and print JSON, so you can ru
 T=$(mktemp)
 U='"input_tokens":1200,"cache_read_input_tokens":198000,"cache_creation_input_tokens":6100'
 NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
-printf '{"timestamp":"%s","message":{"usage":{%s}}}\n' "$NOW" "$U" > "$T"
+printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-opus-4-5","usage":{%s}}}\n' "$NOW" "$U" > "$T"
 echo "{\"transcript_path\":\"$T\"}" | bash ~/.claude/hooks/session-bloat-warn.sh | jq .
 ```
 
@@ -118,7 +118,7 @@ done | jq .
 }
 ```
 
-The session id has to be new on each try. `$$` does that. With a fixed id a second run prints nothing, because the counter file in your temp folder is already past six.
+The session id has to be new on each try. `$$` does that. With a fixed id a second run prints nothing, because the counter file in `cc-scaffold-<uid>` in your temp folder is already past six.
 
 If a command prints nothing at all, check `jq --version`, and that the file exists at that path: `ls ~/.claude/hooks`.
 

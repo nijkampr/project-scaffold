@@ -13,13 +13,15 @@
 #
 # The size warning is not repeated on every prompt: it comes again only after the context has grown by 50k tokens
 # since the last warning (or has shrunk by 10% or more, after a /compact or /clear). The count is kept per session in a small file
-# in the temp folder. Without a session_id in the input there is nothing to key it on, and it warns every time.
+# in $TMPDIR/cc-scaffold-<uid>, a folder of your own with mode 700 (see "State files" below). Without a session_id in the input
+# there is nothing to key it on, and it warns every time.
 # The idle warning is not limited this way: the next prompt after it has a fresh cache. It is shown once per usage
 # record, because UserPromptSubmit also runs for a /loop iteration, a scheduled task or a subagent report that nobody typed. It does set the baseline
 # when the context is at or over the first threshold (the size warning right after it would repeat the advice), and leaves it alone below.
 #
 # The size is what the next turn re-sends: input tokens + cache read + cache write of the last reply that
-# has a usage record. Output tokens are not counted. After a /compact (a compact boundary line with
+# has a usage record. Only a line of an assistant message with a real model counts: a "usage" key in an attachment line or in
+# the result of an Agent call, or a record of the synthetic model (zero usage, written for errors and interrupts), is skipped. Output tokens are not counted. After a /compact (a compact boundary line with
 # compactMetadata.postTokens, newer than the last usage record) the size is postTokens and the idle warning is skipped. The numbers in the messages are that sum divided by 1000.
 #
 # Settings (environment variables, all optional):
@@ -27,10 +29,20 @@
 #   CC_BLOAT_TIER2_AT=200000  firmer wording
 #   CC_BLOAT_TIER3_AT=250000  firmer again
 #   CC_BLOAT_NAG_AT=300000    "very large"
-#   CC_IDLE_WARN_MIN=60       minutes of idle time after which the cache counts as expired (use 5 for the 5-minute cache)
+#   CC_IDLE_WARN_MIN          minutes of idle time after which the cache counts as expired. Not set (or not a positive plain
+#                             number): the lifetime is read from the last usage record, see below.
 #   CC_PRICE_PER_MTOK         your cache-write price in dollars per million tokens, for an estimated dollar figure in
 #                             the idle warning. A plain positive number only (digits, optional decimal part);
 #                             anything else, or unset = tokens only.
+
+# State files: $TMPDIR/cc-scaffold-<uid> is made with mode 700. A symlink under that name, or a folder that belongs to someone
+# else, is not used (the hook then keeps no state and warns on every prompt, like a call without session id). Files of this
+# hook (bloat-*) that were not touched for 7 days are removed when a new one is made.
+#
+# Cache lifetime: the usage record splits cache_creation per lifetime (ephemeral_5m_input_tokens, ephemeral_1h_input_tokens).
+# A record that wrote 1 hour tokens means 60 minutes, one that wrote only 5 minute tokens means 5. A reply that only read the cache
+# wrote neither: the newest record that did, in the part of the transcript that is read, counts. With no such record the
+# default of 60 minutes stays. CC_IDLE_WARN_MIN, when set, wins over all of this.
 
 # Size thresholds in tokens. Override with the CC_BLOAT_* variables.
 # Four steps: from a gentle reminder to "very large". The advice is the same, the wording gets firmer.
@@ -48,14 +60,6 @@ MODE="${SCAFFOLD_CONTEXT_WARN:-both}"
 case "$MODE" in user|model|both|off) ;; *) MODE=both ;; esac
 [ "$MODE" = off ] && exit 0
 command -v jq >/dev/null 2>&1 || exit 0
-
-# Epoch seconds from a UTC "YYYY-MM-DDTHH:MM:SS" string: BSD date (macOS) first, GNU date (Linux) second.
-utc_epoch() {
-  _e=$(date -j -u -f '%Y-%m-%dT%H:%M:%S' "$1" +%s 2>/dev/null)
-  case "$_e" in ''|*[!0-9]*) _e=$(date -u -d "$1" +%s 2>/dev/null) ;; esac
-  case "$_e" in ''|*[!0-9]*) return 1 ;; esac
-  echo "$_e"
-}
 
 # Prints the hook answer for the chosen mode: $1 is the line for the user, $2 the instruction for the model.
 emit() {
@@ -76,12 +80,25 @@ IFS=$'\x1f' read -r tp SID <<<"$(printf '%s' "$input" | jq -r '
   [ s(.transcript_path), s(.session_id) ] | join("\u001f")' 2>/dev/null)"
 [ -z "$tp" ] && exit 0
 [ ! -f "$tp" ] && exit 0
-# One state file per session, for the size warning only. Same care as delegation-nudge.sh: one plain name, never written
-# through a symlink, and a path that is not a regular file is left alone.
+# One state file per session, for the size warning only. The folder is checked as in delegation-nudge.sh (never a symlink,
+# never someone else's), the name is one plain name, nothing is written through a symlink, and a path that is not a regular
+# file is left alone.
 SID="${SID//[^A-Za-z0-9_-]/_}"; SID="${SID:0:64}"
-STATE=""; [ -n "$SID" ] && STATE="${TMPDIR:-/tmp}/cc-bloat-$SID"
+SD="${TMPDIR:-/tmp}/cc-scaffold-$UID"
+if [ -L "$SD" ]; then SD=""; else
+  [ -d "$SD" ] || mkdir -m 700 "$SD" 2>/dev/null
+  { [ -d "$SD" ] && [ -O "$SD" ]; } || SD=""
+fi
+swept=0
+sweep() {  # old files of this hook go, and the folder is set back to mode 700, once per run
+  [ "$swept" = 1 ] && return 0; swept=1
+  chmod 700 "$SD" 2>/dev/null
+  find "$SD" -maxdepth 1 -type f -name 'bloat-*' -mmin +10080 -exec rm -f {} + 2>/dev/null
+  return 0
+}
+STATE=""; [ -n "$SID" ] && [ -n "$SD" ] && STATE="$SD/bloat-$SID"
 save_to() { # <file> <value>
-  [ -n "$1" ] || return 0; [ -L "$1" ] && return 0; { [ ! -e "$1" ] || [ -f "$1" ]; } && { printf '%s\n' "$2" >"$1"; } 2>/dev/null; return 0; }
+  [ -n "$1" ] || return 0; [ -L "$1" ] && return 0; [ -e "$1" ] || sweep; { [ ! -e "$1" ] || [ -f "$1" ]; } && { printf '%s\n' "$2" >"$1"; } 2>/dev/null; return 0; }
 load_from() { [ -n "$1" ] && [ -f "$1" ] && cat "$1" 2>/dev/null; }
 save() { save_to "$STATE" "$1"; }
 load() { load_from "$STATE"; }
@@ -93,25 +110,37 @@ IDLE_STATE=""; [ -n "$STATE" ] && IDLE_STATE="$STATE.idle"
 # of megabytes, and reading all of it on every prompt took seconds (and past the hook's time limit, so no warning at all).
 # The last 8 MB hold many replies. When they hold neither a usage record nor a compact boundary (a long run of huge tool
 # results), the tail is widened once to 64 MB. When that holds neither either, the size is unknown and the hook says nothing.
-# The first line of a cut tail is partly cut off, so it is dropped. A record of the synthetic model (zero usage, written for
-# errors and interrupts) is not a reply, so it is skipped.
+# The first line of a cut tail is partly cut off, so it is dropped. grep picks the lines that have a "usage" key and say
+# "type":"assistant" (the cheap part, on the whole tail), and jq checks the last 20 of them: an assistant message with a real model
+# (not <synthetic>) and a usage object. A line that fails the check, such as a line of another type that quotes an assistant
+# line, is skipped and the one before it is tried. jq prints one line per record, fields joined by the unit separator:
+# line number, size, timestamp, timestamp as epoch seconds (empty when it is no date), 5 minute and 1 hour cache writes.
+# The epoch comes from fromdateiso8601 (the same in jq 1.6 on macOS, GNU and busybox), after the fraction is cut off.
+USAGE_JQ='
+  capture("^(?<n>[0-9]+):(?<j>.*)$") as $c
+  | try (
+      ($c.j | fromjson) as $r
+      | select($r.type == "assistant" and ($r.message.model | type) == "string" and $r.message.model != "" and $r.message.model != "<synthetic>" and ($r.message.usage | type) == "object")
+      | ($r.message.usage) as $u
+      | [ $c.n,
+          (($u.input_tokens // 0) + ($u.cache_read_input_tokens // 0) + ($u.cache_creation_input_tokens // 0)),
+          ($r.timestamp | if type == "string" then . else "" end),
+          ($r.timestamp | if type == "string" then (sub("\\.[0-9]+"; "") | if endswith("Z") then . else . + "Z" end | try fromdateiso8601 catch "") else "" end),
+          (($u.cache_creation.ephemeral_5m_input_tokens // 0) | if type == "number" then floor else 0 end),
+          (($u.cache_creation.ephemeral_1h_input_tokens // 0) | if type == "number" then floor else 0 end) ] | join("\u001f")
+    ) catch empty'
 size=$(wc -c <"$tp" 2>/dev/null); size="${size//[[:space:]]/}"
 case "$size" in ''|*[!0-9]*) exit 0 ;; esac
 tail_lines() { if [ "$size" -gt "$1" ]; then tail -c "$1" "$tp" | tail -n +2; else cat "$tp"; fi; }
 find_last() { # <bytes of the end to read>
-  lu=$(tail_lines "$1" | LC_ALL=C grep -an '"usage"' 2>/dev/null | LC_ALL=C grep -av '<synthetic>' | tail -1)
+  TAIL_USED="$1"
+  lu=$(tail_lines "$1" | LC_ALL=C grep -an '"usage"' 2>/dev/null | LC_ALL=C grep -aE '"type" *: *"assistant"' | tail -n 20 | jq -R -r "$USAGE_JQ" 2>/dev/null | tail -n 1)
   lc=$(tail_lines "$1" | LC_ALL=C grep -an '"compactMetadata"' 2>/dev/null | tail -1)
 }
 TAIL_BYTES=8000000
 find_last "$TAIL_BYTES"
 if [ -z "$lu$lc" ] && [ "$size" -gt "$TAIL_BYTES" ]; then find_last $((TAIL_BYTES * 8)); fi
-un="${lu%%:*}"; uline="${lu#*:}"
-IFS=$'\x1f' read -r ctx last <<<"$(printf '%s\n' "$uline" | jq -r '
-  (.message.usage // {}) as $u
-  | [ (($u.input_tokens // 0)
-       + ($u.cache_read_input_tokens // 0)
-       + ($u.cache_creation_input_tokens // 0)),
-      (.timestamp | if type == "string" then . else "" end) ] | join("\u001f")' 2>/dev/null)"
+IFS=$'\x1f' read -r un ctx last lepoch w5 w1h <<<"$lu"
 # A /compact writes no usage record, so after it the last usage line still holds the size from before. When a compact
 # boundary line (it carries compactMetadata) comes after the last usage record, the size is compactMetadata.postTokens,
 # and the idle warning is skipped for this prompt: the context it would advise to compact was just compacted. A
@@ -130,22 +159,37 @@ case "$ctx" in
   ''|*[!0-9]*) exit 0 ;;
 esac
 # Idle gap: after a long pause the prompt cache has expired and this turn re-sends the whole context
-# without it. The cache lasts 5 minutes or 1 hour, depending on your settings, so the default of 60 minutes
-# is past both. Set CC_IDLE_WARN_MIN=5 if you only use the 5-minute cache.
+# without it. The cache lasts 5 minutes or 1 hour, depending on your plan and settings: the usage record says which (see
+# the top). CC_IDLE_WARN_MIN, when it is a positive plain number, overrides that.
 # Below IDLE_MIN_CTX tokens an expired cache costs too little to mention.
-IDLE_AT=$(digits_or "${CC_IDLE_WARN_MIN:-60}" 60)
 IDLE_MIN_CTX=100000
-# 0 would warn on every prompt, so it counts as not set.
-[ "$IDLE_AT" -gt 0 ] 2>/dev/null || IDLE_AT=60
+# The lifetime in minutes, from the last record's cache writes (w5, w1h). When it wrote neither (a pure cache read), the
+# newest record in the tail that did is used, and without one the default of 60 stays.
+cache_minutes() {
+  local lk
+  if [ "${w1h:-0}" -gt 0 ] 2>/dev/null; then echo 60; return; fi
+  if [ "${w5:-0}" -gt 0 ] 2>/dev/null; then echo 5; return; fi
+  lk=$(tail_lines "$TAIL_USED" | LC_ALL=C grep -an -e '"ephemeral_5m_input_tokens" *: *[1-9]' -e '"ephemeral_1h_input_tokens" *: *[1-9]' 2>/dev/null \
+    | LC_ALL=C grep -aE '"type" *: *"assistant"' | tail -n 5 | jq -R -r "$USAGE_JQ" 2>/dev/null | tail -n 1)
+  if [ -n "$lk" ]; then
+    IFS=$'\x1f' read -r _ _ _ _ w5 w1h <<<"$lk"
+    if [ "${w1h:-0}" -gt 0 ] 2>/dev/null; then echo 60; return; fi
+    if [ "${w5:-0}" -gt 0 ] 2>/dev/null; then echo 5; return; fi
+  fi
+  echo 60
+}
 # UserPromptSubmit also runs for turns nobody typed: a /loop iteration, a scheduled task, a background subagent that reports
 # back, a message from another session. The idle warning is shown once per usage record (its timestamp is kept in a small
 # file), so a loop that fires every hour does not repeat it. Without a session id there is nothing to key it on.
 [ -z "$compacted" ] || last=""
 if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ] && [ "$(load_from "$IDLE_STATE")" != "$last" ]; then
-  ts="${last%%.*}"; ts="${ts%Z}"   # drop fractional seconds and a trailing Z (timestamps are UTC)
-  lt=$(utc_epoch "$ts")
+  lt="$lepoch"
+  case "$lt" in ''|*[!0-9]*) lt="" ;; esac
   if [ -n "$lt" ]; then
-    idle=$(( ($(date -u +%s) - lt) / 60 ))
+    idle=$(( ($(date +%s) - lt) / 60 ))
+    # The shortest lifetime is 5 minutes: before that nothing is looked up. A set CC_IDLE_WARN_MIN (a positive plain number) wins.
+    IDLE_AT=$(digits_or "${CC_IDLE_WARN_MIN:-}" 0)
+    if [ "$IDLE_AT" -gt 0 ] 2>/dev/null; then :; elif [ "$idle" -ge 5 ]; then IDLE_AT=$(cache_minutes); else IDLE_AT=60; fi
     if [ "$idle" -ge "$IDLE_AT" ]; then
       k=$((ctx / 1000)); cost=""
       # Only a plain positive number gives a figure (digits, optional decimal part): not inf, nan, a minus sign or text.
