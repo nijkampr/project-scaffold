@@ -157,6 +157,18 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
 else
   noconf=1
 fi
+# One line on stderr for a run that has no CI_CHECK (environment or gate.conf): every check counts and a removed job goes unseen. Without a
+# gate.conf the same line says so, so there is never a second note about it. ci-green.sh sets GATE_NOTE_DONE after its first poll, and the
+# gate honours it only with --ci-only, so ci-green prints the note once per wait while a direct run (the one that decides a merge) always
+# prints it. Only this note is muted: GH_REPO and the others come with every poll.
+if [ -z "${CI_CHECK:-}" ]; then
+  if ! { [ "$ci_only" = 1 ] && [ "${GATE_NOTE_DONE:-}" = 1 ]; }; then
+    if [ "$noconf" = 1 ]; then echo "note: CI_CHECK is not set and there is no $conf, so every check counts and a removed job goes unseen. Create that file with the line CI_CHECK=ci-ok (the job that needs all the others)" >&2
+    else echo "note: CI_CHECK is not set, so every check counts and a removed job goes unseen. Set it in .claude/gate.conf to the job that needs all the others, for example CI_CHECK=ci-ok" >&2; fi
+  fi
+elif [ "$noconf" = 1 ]; then
+  echo "note: no gate.conf at $conf, so CI_CHECK and CI_APPROVAL_LABEL come from the environment only" >&2
+fi
 # The logins that may add the label: GitHub logins (letters, digits, - _ . and [bot]), separated by commas, no empty one.
 if [ -n "${CI_APPROVAL_ACTORS:-}" ]; then
   case "$CI_APPROVAL_ACTORS" in
@@ -164,17 +176,6 @@ if [ -n "${CI_APPROVAL_ACTORS:-}" ]; then
   esac
   # Without the label there is no check to restrict: a misspelled CI_APPROVAL_LABEL would leave the gate open.
   [ -n "${CI_APPROVAL_LABEL:-}" ] || { echo "error: CI_APPROVAL_ACTORS is set but there is no CI_APPROVAL_LABEL: set the label, or unset the logins" >&2; exit 2; }
-fi
-# One line on stderr for a run that has no CI_CHECK (environment or gate.conf): every check counts and a removed job goes unseen. Without a
-# gate.conf the same line says so, so there is never a second note about it. ci-green.sh sets GATE_NOTE_DONE after its first poll, to
-# print it once per wait (only this note: GH_REPO and the others come with every poll).
-if [ -z "${CI_CHECK:-}" ]; then
-  if [ "${GATE_NOTE_DONE:-}" != 1 ]; then
-    if [ "$noconf" = 1 ]; then echo "note: no gate.conf at $conf and no CI_CHECK, so every check counts and a removed job goes unseen. Set CI_CHECK in gate.conf (CI_CHECK and CI_APPROVAL_LABEL come from the environment only without it)" >&2
-    else echo "note: CI_CHECK is not set, so every check counts and a removed job goes unseen. Set CI_CHECK in gate.conf" >&2; fi
-  fi
-elif [ "$noconf" = 1 ]; then
-  echo "note: no gate.conf at $conf, so CI_CHECK and CI_APPROVAL_LABEL come from the environment only" >&2
 fi
 # ci-green.sh only waits for CI: it asks for no approval label, whether it comes from the environment or from gate.conf.
 # The skip is announced when it applies (a label was set and the PR is green), so a stray export cannot hide it.

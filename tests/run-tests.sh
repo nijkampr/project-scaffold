@@ -544,7 +544,7 @@ nchk "$(ncount "$nerr" 'no gate.conf')/$(ncount "$nerr" 'CI_CHECK is not set')" 
 nrun 'CI_CHECK=a\n' gate.sh "$(pr "[$good]")"
 nchk "$nerr" "" "gate note: CI_CHECK in gate.conf prints no note"
 nrun - gate.sh "$(pr "[$good]")"
-nchk "$(printf '%s\n' "$nerr" | wc -l | tr -d ' ')/$(ncount "$nerr" 'no gate.conf')/$(ncount "$nerr" 'no CI_CHECK')" "1/1/1" "gate note: no gate.conf and no CI_CHECK: one line that says both"
+nchk "$(printf '%s\n' "$nerr" | wc -l | tr -d ' ')/$(ncount "$nerr" 'CI_CHECK is not set and there is no .*gate.conf')/$(ncount "$nerr" 'CI_CHECK=ci-ok')" "1/1/1" "gate note: no gate.conf and no CI_CHECK: one line that says both"
 nchk "$nrc/$(ncount "$nout" '"gate_conf":null')" "0/1" "gate note: no gate.conf: verdict and JSON as before"
 o=$(cd "$gcd" && lim 20 bash gate.sh x 2>&1 >/dev/null); nchk "$(ncount "$o" 'CI_CHECK is not set')" 0 "gate note: a usage error prints no note"
 o=$(cd "$gcd" && CI_CHECK= lim 20 bash gate.sh 1 2>&1 >/dev/null); nchk "$(ncount "$o" 'CI_CHECK is not set,')" 0 "gate note: an empty CI_CHECK is the error, not the note"
@@ -554,13 +554,23 @@ nchk "$nrc/$(ncount "$nerr" 'every check counts')" "3/0" "gate note: a CI_CHECK 
 nrun '# none\n' ci-green.sh "$(pr "[$busy]")" "$(pr "[$busy]")" "$(pr "[$good]")"
 nchk "$nrc/$(ncount "$nerr" 'CI_CHECK is not set')/$(cat "$FAKE/n")" "0/1/3" "ci-green note: three polls, the note once"
 nrun - ci-green.sh "$(pr "[$busy]")" "$(pr "[$busy]")" "$(pr "[$good]")"
-nchk "$nrc/$(ncount "$nerr" 'no gate.conf')/$(cat "$FAKE/n")" "0/1/3" "ci-green note: no gate.conf, three polls: that note once too"
+nchk "$nrc/$(ncount "$nerr" 'there is no')/$(cat "$FAKE/n")" "0/1/3" "ci-green note: no gate.conf, three polls: that note once too"
 GH_REPO=o/r nrun '# none\n' ci-green.sh "$(pr "[$busy]")" "$(pr "[$busy]")" "$(pr "[$good]")"
 nchk "$(ncount "$nerr" 'CI_CHECK is not set')/$(ncount "$nerr" 'GH_REPO is set')" "1/3" "ci-green note: other notes still come with every poll"
 CI_CHECK=a nrun '# none\n' ci-green.sh "$(pr "[$good]")"
 nchk "$nerr" "" "ci-green note: CI_CHECK set, no note"
 GATE_NOTE_DONE=1 nrun '# none\n' ci-green.sh "$(pr "[$good]")"
 nchk "$(ncount "$nerr" 'CI_CHECK is not set')" 1 "ci-green note: a GATE_NOTE_DONE from outside does not hide it"
+# GATE_NOTE_DONE counts only with --ci-only, the internal argument of ci-green: a direct run, the one that decides a merge, always prints the note.
+GATE_NOTE_DONE=1 nrun '# none\n' gate.sh "$(pr "[$good]")"
+nchk "$(ncount "$nerr" 'CI_CHECK is not set')/$(ncount "$nerr" '.claude/gate.conf')/$(ncount "$nerr" 'CI_CHECK=ci-ok')" "1/1/1" "gate note: GATE_NOTE_DONE from outside does not hide it on a direct run, and the line names the file and an example"
+GATE_NOTE_DONE=1 nrun - gate.sh "$(pr "[$good]")"
+nchk "$(ncount "$nerr" 'CI_CHECK is not set and there is no')" 1 "gate note: GATE_NOTE_DONE from outside does not hide the no gate.conf line on a direct run"
+rm -f "$FAKE/n"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
+o=$(GATE_NOTE_DONE=1 lim 20 bash "$gcd/gate.sh" --ci-only 1 2>&1 >/dev/null); nchk "$(ncount "$o" 'CI_CHECK')" 0 "gate note: with --ci-only and GATE_NOTE_DONE the note is skipped"
+rm -f "$FAKE/n"; o=$(lim 20 bash "$gcd/gate.sh" --ci-only 1 2>&1 >/dev/null); nchk "$(ncount "$o" 'CI_CHECK is not set')" 1 "gate note: --ci-only alone still prints it"
+# The old order: the note about a missing gate.conf comes before the CI_APPROVAL_ACTORS check.
+o=$(cd "$gcd" && rm -f gate.conf && CI_CHECK=a CI_APPROVAL_ACTORS=',x' lim 20 bash gate.sh 1 2>&1 >/dev/null | head -1); nchk "$(ncount "$o" 'no gate.conf at')" 1 "gate note: the no gate.conf note still comes before the CI_APPROVAL_ACTORS error"
 gcis "gate.conf: no file, every check counts"            - gate.sh "$both" 1 '"verdict":"RED"'
 gcis "gate.conf: CI_CHECK decides"                       'CI_CHECK=a\n' gate.sh "$both" 0 '"verdict":"GREEN"'
 gcis "gate.conf: comments, blank lines, spaces and CRLF" '# note\n\n   CI_CHECK=a  \r\n  # more\n' gate.sh "$both" 0 '"verdict":"GREEN"'
@@ -684,7 +694,7 @@ c1x "gate.conf C1: the JSON names the gate.conf that was read"     "$c1/other" 3
 c1x "gate.conf C1: a script that runs from standard input is refused, ./gate.conf is not read" "$c1/stdin" 2 "cannot find the folder" "verdict" "bash -s 1 < '$c1/proj/.claude/gate.sh'"
 c1x "gate.conf C1: ci-green without a gate.sh next to it stops with exit 2" "$c1/stdin" 2 "cannot find" RESULT "bash -s 1 < '$c1/proj/.claude/ci-green.sh'"
 c1x "gate.conf C1: no gate.conf: GREEN, and the JSON says no file was read" "$c1/noconf" 0 '"gate_conf":null' "" 'bash .claude/gate.sh 1 2>/dev/null'
-c1x "gate.conf C1: no gate.conf: one line on stderr says so"       "$c1/noconf" 0 "no gate.conf at $c1nophys/gate.conf" "" 'bash .claude/gate.sh 1 2>&1 >/dev/null'
+c1x "gate.conf C1: no gate.conf: one line on stderr says so"       "$c1/noconf" 0 "there is no $c1nophys/gate.conf" "" 'bash .claude/gate.sh 1 2>&1 >/dev/null'
 c1x "gate.conf C1: a gate.conf that is read prints no such note"   "$c1/proj" 3 CHECK_NOT_FOUND "no gate.conf" 'bash .claude/gate.sh 1'
 ln -s "$c1/nowhere" "$c1/noconf/.claude/gate.conf"
 c1x "gate.conf C1: a gate.conf that cannot be read (dangling symlink) is an error, not a skip" "$c1/noconf" 2 "not a readable file" verdict 'bash .claude/gate.sh 1'
