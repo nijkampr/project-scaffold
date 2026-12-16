@@ -2777,6 +2777,9 @@ sweep_plant() { # <home folder>: leftovers of several kinds
   # ps -p is not supported or cannot see the process, a running install looks gone.
   touch -t 200001010000 "$1/.claude/agents/scout.md.scaffold-tmp.$deadpid" "$1/.claude/scaffold-manifest.tmp.$deadpid" "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid"
   printf 'x\n' > "$1/.claude/hooks/delegation-nudge.sh.scaffold-tmp.$deadpid"
+  # Everything else that stays is old too, so its own rule keeps it and not its age. -h: the symlink itself, not what it points to.
+  touch -t 200001010000 "$1/.claude/agents/scout.md.scaffold-tmp.$livepid" "$1/.claude/agents/scout.md.scaffold-tmp.1" "$1/.claude/agents/scout.md.scaffold-tmp.abc" "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid" "$1/.claude/other.scaffold-tmp.$deadpid"
+  touch -h -t 200001010000 "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid" "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid"
 }
 sweep_ok() { # <home folder>: the dead pid's files of the kit are gone, everything else is still there
   [ ! -e "$1/.claude/agents/scout.md.scaffold-tmp.$deadpid" ] && [ ! -e "$1/.claude/scaffold-manifest.tmp.$deadpid" ] && [ ! -e "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid" ] &&
@@ -2914,10 +2917,12 @@ sweep_np_plant() { # a repo with leftovers of several kinds
   printf 'x\n' > "$np/.claude/gate.sh.scaffold-tmp.$deadpid"; printf 'x\n' > "$np/CLAUDE.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$np/.claude/mine.txt.scaffold-tmp.$deadpid"
   printf 'x\n' > "$np/.claude/handoff.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$np/.claude/ci-green.sh.scaffold-tmp.$swlive"; printf 'x\n' > "$np/.claude/pr-text-check.sh.scaffold-tmp.abc"
   touch -t 200001010000 "$np/.claude/gate.sh.scaffold-tmp.$deadpid" "$np/CLAUDE.md.scaffold-tmp.$deadpid" "$np/.claude/mine.txt.scaffold-tmp.$deadpid" "$np/.claude/ci-green.sh.scaffold-tmp.$swlive" "$np/.claude/pr-text-check.sh.scaffold-tmp.abc"
+  ln -s "$tmp/sw-real" "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid"; mkdir "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid"
+  touch -h -t 200001010000 "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid"; touch -t 200001010000 "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid"
 }
 sweep_np_plant; o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
 npis "leftovers: an old temp file of a killed run is removed and named" '[ "$rc" = 0 ] && [ ! -e "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ] && [ ! -e "$np/CLAUDE.md.scaffold-tmp.$deadpid" ] && [[ "$o" == *"removed: .claude/gate.sh.scaffold-tmp.$deadpid (left behind by a run that was killed)"* ]]'
-npis "leftovers: a young one, one of a live process, a bad pid and a file the kit does not write stay" '[ -f "$np/.claude/handoff.md.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/ci-green.sh.scaffold-tmp.$swlive" ] && [ -f "$np/.claude/pr-text-check.sh.scaffold-tmp.abc" ] && [ -f "$np/.claude/mine.txt.scaffold-tmp.$deadpid" ]'
+npis "leftovers: a young one, one of a live process, a bad pid, a symlink, a folder and a file the kit does not write stay" '[ -L "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid" ] && [ -d "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/handoff.md.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/ci-green.sh.scaffold-tmp.$swlive" ] && [ -f "$np/.claude/pr-text-check.sh.scaffold-tmp.abc" ] && [ -f "$np/.claude/mine.txt.scaffold-tmp.$deadpid" ]'
 sweep_np_plant; o=$(lim 60 bash "$P" --dry-run --run "$np" 2>&1); rc=$?
 npis "leftovers: a dry run names the temp file as would remove and leaves it" '[ "$rc" = 0 ] && [ -f "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ] && [[ "$o" == *"would remove: .claude/gate.sh.scaffold-tmp.$deadpid"* ]] && [[ "$o" != *"removed: "* ]]'
 sweep_np_plant; o=$(PATH="$rb/ps1:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
