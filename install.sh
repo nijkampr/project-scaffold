@@ -109,6 +109,12 @@ settings_notice() {
   echo "Change what does not fit you in ~/.claude/settings.json afterwards."
 }
 
+# Said when your settings.json does not run the agent guard: the file is installed, but nothing calls it until you add the entry.
+guard_notice() {
+  [ -f "$C/hooks/agent-guard.sh" ] && [ -f "$C/settings.json" ] && ! grep -q "agent-guard.sh" "$C/settings.json" 2>/dev/null || return 0
+  echo "The agent guard (hooks/agent-guard.sh) is installed but off: your settings.json does not run it. Add the PreToolUse entry with matcher Bash from kit/settings.example.json."
+}
+
 # Said when settings.json is the kit's own file but an earlier run left a settings.scaffold.json behind. Never deleted here.
 scaffold_leftover() {
   if [ -e "$C/settings.scaffold.json" ] || [ -L "$C/settings.scaffold.json" ]; then
@@ -509,6 +515,7 @@ if [ "$mode" = update ]; then
     echo "Your old copies are in $(rel "$bk")/, below the same paths they had in ~/.claude."
   fi
   if [ "$haveset" = 1 ] && [ "$scafrel" = 0 ]; then scaffold_leftover; fi
+  if [ "$fresh" = 0 ]; then guard_notice; fi
   if [ "$scaffold" = 1 ]; then
     echo "~/.claude/settings.json was not touched. Look in ~/.claude/settings.scaffold.json for new kit settings."
   fi
@@ -582,6 +589,7 @@ elif [ "$merge" = 1 ]; then
   echo "~/.claude/settings.json exists: kit settings saved as ~/.claude/settings.scaffold.json."
   echo "Merge with Claude: 'Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.'"
 fi
+if [ "$fresh" = 0 ]; then guard_notice; fi
 write_manifest
 write_version 0
 echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."

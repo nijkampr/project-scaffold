@@ -248,7 +248,7 @@ Runs before every Bash call (`PreToolUse`, matcher `Bash`). It is the one hook o
 
 The default branch is read from the repository (`refs/remotes/origin/HEAD`), else it is `main` or `master`, whichever exists. No network call is made.
 
-**What it lets through.** A push to any other branch. A `git push --tags`. Commands that only mention the words: `grep "gh pr merge" docs`, an `echo`, a commit message, a PR body, a heredoc. It splits the command on `;`, `&&`, `||`, `|`, `&` and newlines (not inside quotes, and not the body of a heredoc) and looks at the start of each part, after variable assignments, `cd x &&`, `command`, `git -C dir`, `gh -R repo` and similar. It does not parse all of bash. When in doubt it allows: a refusal in the middle of a build costs more than a missed odd spelling.
+**What it lets through.** A push to any other branch. A `git push --tags`. Commands that only mention the words: `grep "gh pr merge" docs`, an `echo`, a commit message, a PR body, a heredoc. It splits the command on `;`, `&&`, `||`, `|`, `&` and newlines (not inside quotes, and not the body of a heredoc) and looks at the start of each part, after variable assignments, `cd x &&`, `command`, `sudo`, `rtk`, `time`, `nohup`, the shell words `then`, `do`, `else`, `{` and `!`, `git -C dir`, `gh -R repo` and similar. A `#` that starts a word is a comment up to the end of the line; `feat/x#1` is not. It does not parse all of bash. When in doubt it allows: a refusal in the middle of a build costs more than a missed odd spelling.
 
 **What you see.** The call does not run, and the helper gets a line like this, so it can change course:
 
@@ -256,13 +256,15 @@ The default branch is read from the repository (`refs/remotes/origin/HEAD`), els
 Refused by the agent guard: git push to the default branch (main). A helper agent does not push to the default branch. Push a feature branch instead (git push origin <feature-branch>) and report to the coordinating session.
 ```
 
-**What it does not do.** This catches mistakes. It is not a security boundary, because Bash offers ways around it: a script that holds the command, a variable or `eval`, a tool that calls git for you, `git push` through an alias, a call to the GitHub API with `curl`. The boundary is the ruleset on GitHub, see [protect the default branch](run-kit.md#protect-the-default-branch-in-github). A read-only agent that writes files through Bash is not covered either: that stays an instruction in the agent file.
+**What it does not do.** This catches mistakes. It is not a security boundary, because Bash offers ways around it: a script that holds the command, a variable, `eval`, `bash -c`, `xargs`, a tool that calls git for you, `git push` through an alias, a call to the GitHub API with `curl`, and `git push --all` or `--mirror`, which are not looked at. The boundary is the ruleset on GitHub, see [protect the default branch](run-kit.md#protect-the-default-branch-in-github). A read-only agent that writes files through Bash is not covered either: that stays an instruction in the agent file.
 
 **Who sees it.** Claude, inside the helper that made the call: the refusal is the reason Claude Code hands back for the denied call (`permissionDecision` `deny` with a `permissionDecisionReason`). We have not checked what the screen shows you for a denied call. The main session sees nothing.
 
 | Variable | Default | Does |
 |---|---|---|
 | `CC_AGENT_GUARD_OFF` | 0 | Set to 1 to turn it off |
+
+**After an update.** `install.sh` and `--update` copy the hook file but never edit your `settings.json`. If yours has no `agent-guard.sh` entry (settings from before the guard existed), the guard is installed and off, and the script says so. Add the entry with matcher `Bash` from `kit/settings.example.json`, see [settings line by line](#settings-line-by-line).
 
 **Cost.** In the main session and for a command that holds neither `merge` nor `push` it exits before it starts jq or git, in about 4 ms (measured on macOS, jq 1.7). A helper's push to a feature branch costs about 25 ms because it asks git for the current branch. With no jq, odd input, a call that is not Bash or a command over 30000 characters it exits quietly and allows.
 

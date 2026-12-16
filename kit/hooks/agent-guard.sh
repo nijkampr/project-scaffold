@@ -7,8 +7,9 @@
 # This catches mistakes. It is not a security boundary: Bash has other ways to do the same thing (a script, a variable
 # holding the command, eval, a tool that calls git for you). The boundary is the ruleset on GitHub.
 # How: the command is split on ; && || | & ( ) and newlines (not inside quotes, and without heredoc bodies), and each part
-# is judged by its first words: after VAR=x, command, exec, env, time, then git (-C dir, -c k=v, --git-dir ...) or
+# is judged by its first words: after VAR=x, command, exec, env, time, nohup, sudo, rtk, then/do/else/{/!, then git (-C dir, -c k=v, --git-dir ...) or
 # gh (-R repo ...). A command that only mentions these words (grep, echo, a commit message, a PR body) is let through.
+# A # that starts a word is a comment up to the end of the line. Not looked into: bash -c, xargs, eval, scripts.
 # In doubt, it allows: a wrong refusal in the middle of a build costs more than a missed odd spelling.
 # The default branch comes from refs/remotes/origin/HEAD, else whichever of main and master exists, else both. No network.
 # Odd input, no jq, a command over 30000 characters: it exits quietly and allows. Never blocks anything but the above.
@@ -84,6 +85,7 @@ BEGIN {
       if (d != "") hd[++nh] = d
       i = j; continue
     }
+    if (c == "#" && !have) { while (i <= n && substr(s, i, 1) != "\n") i++; continue }
     w = w c; have = 1; i++
   }
   endpart(); printf "%s", out
@@ -110,7 +112,7 @@ while IFS= read -r line; do
   # Words that only wrap the command.
   while [ "$i" -lt "$n" ]; do
     case "${W[$i]}" in
-      [A-Za-z_]*=*|command|exec|env|time|builtin|nohup) i=$((i + 1)) ;;
+      [A-Za-z_]*=*|command|exec|env|time|builtin|nohup|rtk|sudo|then|do|else|\{|!) i=$((i + 1)) ;;
       *) break ;;
     esac
   done

@@ -34,7 +34,7 @@ The figure shows where every file lands: once per machine from `install.sh`, and
   <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.">
 </p>
 
-It copies 15 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 14 does not include, and a list of what it installed, `~/.claude/scaffold-manifest`, which no count includes. `--uninstall` later reports 16 files removed.
+It copies 15 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 15 does not include, and a list of what it installed, `~/.claude/scaffold-manifest`, which no count includes. `--uninstall` later reports 16 files removed.
 
 | From the kit | To |
 |---|---|
@@ -68,7 +68,7 @@ The kit ships one settings file, [kit/settings.example.json](../kit/settings.exa
 
 > Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.
 
-**Until you merge, the hooks and the status line are not active.** The agents work without it.
+**Until you merge, the hooks and the status line are not active.** The agents work without it. The same holds for a kit update on a machine that already has a `settings.json`: the agent guard file is copied, but it stays off until your `settings.json` has its entry (matcher `Bash`, command `bash ~/.claude/hooks/agent-guard.sh`). The script says so when it is missing.
 
 The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution` block and the model and effort lines too if you want them, or leave them out.
 
