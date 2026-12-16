@@ -228,7 +228,7 @@ o=$(gateout "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"
 if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","repo":"o/r","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
 # The fake gh writes a hint on stderr: the gate must print only its verdict, on stdout, and nothing else.
 FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
-o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); count=$((count + 1))
+o=$(CI_CHECK=a bash "$S/gate.sh" 1 2>&1 >/dev/null); count=$((count + 1))
 if [ -z "$o" ]; then echo "ok    gate: nothing on stderr when gh prints a hint"; else failed=$((failed + 1)); echo "FAIL  gate: stderr was: $o"; fi
 # Item 3 of #42: with GH_REPO set, gh reads the PR with that number in another repository. The JSON names the repo and stderr says GH_REPO is set.
 FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"; printf '{"url":"https://github.com/other/place/pull/1"}' > "$FAKE/url"
@@ -522,6 +522,45 @@ gcis() { # <description> <conf text, - = no file> <script> <gh answer> <exit> <t
   else failed=$((failed + 1)); echo "FAIL  $1: exit $rc (want $5), output: $o (want '$6', not '${7:-}')"; fi
 }
 both=$(pr "[$good,$bad]")
+# The note for a run without CI_CHECK: one line on stderr, the answer on stdout does not change, ci-green says it once per wait.
+ncount() { printf '%s\n' "$1" | grep -c "$2"; }
+nrun() { # <conf text, - = no file> <script> <gh answer>...: sets nout (stdout), nerr (stderr), nrc
+  local conf=$1 sc=$2 i=0; shift 2
+  rm -rf "$gcd/gate.conf"; [ "$conf" = - ] || printf '%b' "$conf" > "$gcd/gate.conf"
+  FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"
+  for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$FAKE/$i"; done
+  nout=$(lim 30 bash "$gcd/$sc" 1 2>"$tmp/nerr"); nrc=$?; nerr=$(cat "$tmp/nerr")
+}
+nchk() { count=$((count + 1)); if [ "$1" = "$2" ]; then echo "ok    $3"; else failed=$((failed + 1)); echo "FAIL  $3: got '$1', want '$2' (stderr: $nerr)"; fi; }
+nrun '# CI_CHECK=all-checks\n' gate.sh "$(pr "[$good]")"
+nchk "$(ncount "$nerr" 'CI_CHECK is not set')" 1 "gate note: no CI_CHECK anywhere prints one line on stderr"
+nchk "$(printf '%s\n' "$nerr" | wc -l | tr -d ' ')" 1 "gate note: that is the only line"
+nchk "$nrc" 0 "gate note: the exit code stays 0"
+nchk "$(ncount "$nout" '"verdict":"GREEN"')/$(ncount "$nout" note)" "1/0" "gate note: stdout is the JSON line alone"
+CI_CHECK=a nrun '# nothing\n' gate.sh "$(pr "[$good]")"
+nchk "$nerr" "" "gate note: CI_CHECK in the environment prints no note"
+CI_CHECK=a nrun - gate.sh "$(pr "[$good]")"
+nchk "$(ncount "$nerr" 'no gate.conf')/$(ncount "$nerr" 'CI_CHECK is not set')" "1/0" "gate note: no gate.conf, CI_CHECK in the environment: the old note only"
+nrun 'CI_CHECK=a\n' gate.sh "$(pr "[$good]")"
+nchk "$nerr" "" "gate note: CI_CHECK in gate.conf prints no note"
+nrun - gate.sh "$(pr "[$good]")"
+nchk "$(printf '%s\n' "$nerr" | wc -l | tr -d ' ')/$(ncount "$nerr" 'no gate.conf')/$(ncount "$nerr" 'no CI_CHECK')" "1/1/1" "gate note: no gate.conf and no CI_CHECK: one line that says both"
+nchk "$nrc/$(ncount "$nout" '"gate_conf":null')" "0/1" "gate note: no gate.conf: verdict and JSON as before"
+o=$(cd "$gcd" && lim 20 bash gate.sh x 2>&1 >/dev/null); nchk "$(ncount "$o" 'CI_CHECK is not set')" 0 "gate note: a usage error prints no note"
+o=$(cd "$gcd" && CI_CHECK= lim 20 bash gate.sh 1 2>&1 >/dev/null); nchk "$(ncount "$o" 'CI_CHECK is not set,')" 0 "gate note: an empty CI_CHECK is the error, not the note"
+nrun 'CI_CHECK=ci_ok\n' gate.sh "$(pr "[$good]")"
+nchk "$nrc/$(ncount "$nerr" 'every check counts')" "3/0" "gate note: a CI_CHECK that no check has prints no note"
+# ci-green: three polls, one note. The note about GH_REPO is another one and comes with every poll.
+nrun '# none\n' ci-green.sh "$(pr "[$busy]")" "$(pr "[$busy]")" "$(pr "[$good]")"
+nchk "$nrc/$(ncount "$nerr" 'CI_CHECK is not set')/$(cat "$FAKE/n")" "0/1/3" "ci-green note: three polls, the note once"
+nrun - ci-green.sh "$(pr "[$busy]")" "$(pr "[$busy]")" "$(pr "[$good]")"
+nchk "$nrc/$(ncount "$nerr" 'no gate.conf')/$(cat "$FAKE/n")" "0/1/3" "ci-green note: no gate.conf, three polls: that note once too"
+GH_REPO=o/r nrun '# none\n' ci-green.sh "$(pr "[$busy]")" "$(pr "[$busy]")" "$(pr "[$good]")"
+nchk "$(ncount "$nerr" 'CI_CHECK is not set')/$(ncount "$nerr" 'GH_REPO is set')" "1/3" "ci-green note: other notes still come with every poll"
+CI_CHECK=a nrun '# none\n' ci-green.sh "$(pr "[$good]")"
+nchk "$nerr" "" "ci-green note: CI_CHECK set, no note"
+GATE_NOTE_DONE=1 nrun '# none\n' ci-green.sh "$(pr "[$good]")"
+nchk "$(ncount "$nerr" 'CI_CHECK is not set')" 1 "ci-green note: a GATE_NOTE_DONE from outside does not hide it"
 gcis "gate.conf: no file, every check counts"            - gate.sh "$both" 1 '"verdict":"RED"'
 gcis "gate.conf: CI_CHECK decides"                       'CI_CHECK=a\n' gate.sh "$both" 0 '"verdict":"GREEN"'
 gcis "gate.conf: comments, blank lines, spaces and CRLF" '# note\n\n   CI_CHECK=a  \r\n  # more\n' gate.sh "$both" 0 '"verdict":"GREEN"'

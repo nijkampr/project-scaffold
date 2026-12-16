@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The gate says it on stderr when no `CI_CHECK` applies (environment or gate.conf): every check counts and a removed job goes unseen. One line, shared with the missing gate.conf note, and `ci-green.sh` prints it once per wait. Verdict, exit code and JSON are unchanged (#50)
 - Golden checks that let wrong answers through: the scout prompt asks for fixed lines (`CONNECTION`, `LIMIT_AT`, `LIMIT`, `CALLERS`, one `ENV` per variable) and the check compares only those, with real files and lines (limit exactly 100, callers exactly catalog, export and search, the three variables and no other), the implementer check runs the new tests against two broken versions of slugify and fails an empty test file, the reviewer check ignores a formula called fine (#48)
 - Docs: what the live checks on Claude Code 2.1.347 showed (context bar, autocompact on a 200k model, who sees the delegation reminder, Code Mode), and what is not tested (#47)
 - Leftovers 3: uninstall matches more spellings of a stale hook path, the golden watchdog holds its limit when its sleep is killed, the reviewer-finds-bug check reads the first verdict, CI runs macOS for every path a test reads, check-adrs reads link titles, escaped pipes and odd file names, run-linux.sh --rebuild, a read-only folder is named in one line only when the run has to write there, GOLDEN_TIMEOUT is read in base 10, an update that loses a race says where your old copy is, more tests from the #40 reviews (#46)
