@@ -23,7 +23,7 @@
 #   the copy an earlier run installed, which ~/.claude/scaffold-manifest records (the manifest is trusted: a file whose checksum matches
 #   its entry counts as untouched). Files you changed are kept and listed. Nothing else in ~/.claude is touched.
 # Install, --update and --uninstall also remove a temp file that a killed run left next to a kit file (<file>.scaffold-tmp.<pid>, and
-#   scaffold-manifest.tmp.<pid>) when no process with that pid runs. Only names built from the kit's own paths are looked at.
+#   scaffold-manifest.tmp.<pid>) when no process with that pid runs and the file is older than 5 minutes. Only names built from the kit's own paths are looked at.
 # ~/.claude/scaffold-version records the kit version (VERSION, plus the short git SHA of a checkout). Install writes it when it is missing,
 #   --update rewrites it, --check prints it next to the kit's, --uninstall removes it.
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash: bash install.sh
@@ -197,7 +197,8 @@ write_manifest() {
 
 # A run that was killed (kill -9, a power cut) leaves its temp file next to the kit file it was writing. Remove those, for the kit's own
 # destinations only: the name has to be "<kit file>.scaffold-tmp.<digits>" or "<manifest>.tmp.<digits>", a regular file, and no process with
-# that number may run. A folder that is a symlink is not looked into.
+# that number may run, and it has to be older than 5 minutes: where ps -p is not supported (busybox) or cannot see the process (a
+# container), a running install would look gone, and its young temp file stays. A folder that is a symlink is not looked into.
 sweep_tmp() {
   local dest f pid
   command -v ps >/dev/null 2>&1 || return 0   # without ps nobody can say that a process is gone: remove nothing
@@ -210,6 +211,8 @@ sweep_tmp() {
       case "$pid" in ''|*[!0-9]*) continue ;; esac
       # kill -0 would also fail for a live process of another user ("not permitted"), and its temp file would go: ask ps instead.
       ps -p "$pid" >/dev/null 2>&1 && continue
+      # find says nothing for a file younger than 5 minutes, and nothing where -mmin is not known: both leave the file alone.
+      [ -n "$(find "$f" -prune -mmin +4 2>/dev/null)" ] || continue
       rm -f "$f" && echo "removed: $(rel "$f") (left behind by a run that was killed)"
     done
   done
@@ -299,7 +302,7 @@ if [ "$mode" = uninstall ]; then
   [ "$absent" -gt 0 ] && echo "$absent kit file(s) were not installed, nothing to do for those."
   # settings.json is yours and is never touched. But a hook or status line entry that names a file removed above now runs a command
   # that fails (exit 127) on every tool call, prompt or screen refresh, so say which entries those are.
-  stale=""
+  stale=""; badjson=0
   if [ -n "$removedrel" ] && [ -f "$C/settings.json" ] && [ ! -L "$C/settings.json" ] && command -v jq >/dev/null 2>&1; then
     # Only hook commands (hooks.<event>[].hooks[].command) and the statusLine command, and only the whole path of a removed file
     # in one of the spellings the kit's settings use: ~/.claude/<file>, $HOME/.claude/<file>, ${HOME}/.claude/<file> or the absolute path.
@@ -308,8 +311,13 @@ if [ "$mode" = uninstall ]; then
       | ([ $r[] as $f | ("~/.claude/" + $f), ("$HOME/.claude/" + $f), ("${HOME}/.claude/" + $f), ($c + "/" + $f) ]) as $paths
       | paths(type == "string") as $p | getpath($p) as $v
       | select($p[-1] == "command" and (($p[0] == "statusLine") or ($p[0] == "hooks" and ($p | length) == 6 and $p[3] == "hooks")))
-      | select(any($paths[]; . as $x | $v | contains($x)))
-      | "  " + ($p | map(if type == "number" then "[" + tostring + "]" else "." + . end) | join("")) + ": " + ($v | gsub("[[:cntrl:]]"; " "))' "$C/settings.json" 2>/dev/null)
+      | select(any($paths[]; . as $x | [$v | split($x)] | .[0][1:] | any(.[]; . == "" or (.[0:1] | test("[A-Za-z0-9._-]") | not))))
+      | "  " + ($p | map(if type == "number" then "[" + tostring + "]" else "." + . end) | join("")) + ": " + ($v | gsub("[[:cntrl:]]"; " "))' "$C/settings.json" 2>/dev/null) || badjson=1
+  fi
+  # A settings.json that jq cannot read (malformed, or not the shape expected) must not end the run before its summary: say so once.
+  if [ "$badjson" = 1 ]; then
+    stale=""
+    echo "warning: could not read $(rel "$C/settings.json") (is it valid JSON?), so its hook entries were not checked. Remove entries that name removed kit files by hand." >&2
   fi
   if [ -n "$stale" ]; then
     echo "What next: $(rel "$C/settings.json") still runs files that are gone. Every tool call, prompt or status line refresh runs them and fails (exit 127)."

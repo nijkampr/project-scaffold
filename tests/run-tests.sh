@@ -223,13 +223,20 @@ unset CI_CHECK
 gateout() { FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$1" > "$FAKE/1"; bash "$S/gate.sh" 1 2>/dev/null; }
 sconf="$(cd "$S" && pwd -P)/gate.conf"
 o=$(gateout "$(pr "[$good,$skip,$(run g COMPLETED '"NEUTRAL"'),$bad,$busy]")"); count=$((count + 1))
-if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","repo":"o/r","merge":"CLEAN","not_green":[{"name":"b","state":"FAILURE"},{"name":"d","state":"PENDING"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: output names the head, the merge state and the checks that are not green"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
 o=$(gateout "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"StatusContext","context":"old","state":""}]' | jq -c 'del(.data.repository.pullRequest.mergeStateStatus)')"); count=$((count + 1))
-if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
+if [ "$o" = '{"verdict":"RED","head":"aaaaaaaaaaaa","repo":"o/r","merge":null,"not_green":[{"name":"old","state":"UNKNOWN"}],"gate_conf":"'"$sconf"'","ci_check":null,"ci_approval_label":null}' ]; then echo "ok    gate: a commit status without state is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: output: $o"; fi
 # The fake gh writes a hint on stderr: the gate must print only its verdict, on stdout, and nothing else.
 FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
 o=$(bash "$S/gate.sh" 1 2>&1 >/dev/null); count=$((count + 1))
 if [ -z "$o" ]; then echo "ok    gate: nothing on stderr when gh prints a hint"; else failed=$((failed + 1)); echo "FAIL  gate: stderr was: $o"; fi
+# Item 3 of #42: with GH_REPO set, gh reads the PR with that number in another repository. The JSON names the repo and stderr says GH_REPO is set.
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"; printf '{"url":"https://github.com/other/place/pull/1"}' > "$FAKE/url"
+o=$(GH_REPO=other/place bash "$S/gate.sh" 1 2>"$tmp/gherr"); count=$((count + 1))
+if [[ "$o" == *'"repo":"other/place"'* ]] && grep -q "GH_REPO is set (other/place).*other/place" "$tmp/gherr"; then echo "ok    gate: the JSON names the repo, and a set GH_REPO is said on stderr"; else failed=$((failed + 1)); echo "FAIL  gate: GH_REPO: $o / $(cat "$tmp/gherr")"; fi
+FAKE="$tmp/case"; export FAKE; rm -rf "$FAKE"; mkdir "$FAKE"; printf '%s' "$(pr "[$good]")" > "$FAKE/1"
+o=$(env -u GH_REPO bash "$S/gate.sh" 1 2>"$tmp/gherr"); count=$((count + 1))
+if [[ "$o" == *'"repo":"o/r"'* ]] && ! grep -q GH_REPO "$tmp/gherr"; then echo "ok    gate: without GH_REPO the repo is named and nothing is said about GH_REPO"; else failed=$((failed + 1)); echo "FAIL  gate: no GH_REPO: $o / $(cat "$tmp/gherr")"; fi
 check "a check without name or context counts" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}]')"
 CI_CHECK="?" check "a check without name or context is called ?" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}]')"
 check "a check run that also has a state is read as a check run" 0 0 GREEN "$(pr '[{"__typename":"CheckRun","name":"x","status":"COMPLETED","conclusion":"SUCCESS","state":"FAILURE"}]')"
@@ -238,7 +245,8 @@ if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok
 o=$(gateout "$(pr "[$(run c COMPLETED '""')]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"c","state":"UNKNOWN"}]'* ]]; then echo "ok    gate: an empty conclusion is UNKNOWN"; else failed=$((failed + 1)); echo "FAIL  gate: empty conclusion: $o"; fi
 check "completed check with an empty conclusion" 1 1 RED "$(pr "[$(run h COMPLETED '""')]")"
-# A job that was re-run is listed twice (same run, a new job): the newest entry of the same thing counts, but only when the older one was over
+# A job that was re-run by a new run of the same event is listed twice (GitHub lists only the newest attempt of a job inside one run, see gate.sh):
+# the newest entry of the same thing counts, but only when the older one was over
 # before the newer one started. The same thing is the same type, name, app, workflow id and event, all read from the GraphQL answer. A job that
 # ran for two events (on: [push, pull_request]) is two runs of two events: both count. The same event twice (close and reopen, a label event,
 # a re-run) is one: the newest counts. Two jobs of one run with the same name that overlap in time both count.
@@ -249,18 +257,18 @@ runat() { # <name> <workflow> <status> <conclusion> <startedAt> [<run id> [<job 
   else ent "$1" "$3" "$c" "$s" "$e" "$(printf '%s' "$2" | tr A-Z a-z)" 0 -; fi
 }
 t1=2026-01-01T10:00:00Z; t2=2026-01-01T11:00:00Z; t3=2026-01-01T10:00:02Z; t4=2026-01-01T10:00:05Z; t5=2026-01-01T10:30:00Z
-check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"
-check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2 100 2),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
-check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1),$(runat a w COMPLETED FAILURE $t2 100 2)]")"
-check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w QUEUED '' 0001-01-01T00:00:00Z 100 2)]")"
-check "re-run job: the new run is in progress"      3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w IN_PROGRESS '' $t2 100 2)]")"
+check "re-run job: failed first, passed after"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 102 1)]")"
+check "re-run job: listed newest first"             0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t2 102 1),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
+check "re-run job: passed first, failed after"      1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1),$(runat a w COMPLETED FAILURE $t2 102 1)]")"
+check "re-run job: the new run is still queued"     3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w QUEUED '' 0001-01-01T00:00:00Z 102 1)]")"
+check "re-run job: the new run is in progress"      3 3 TIMEOUT "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w IN_PROGRESS '' $t2 102 1)]")"
 check "an older run still in progress does not count as over: both count, the failure is RED" 1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t2 100 1),$(runat a w IN_PROGRESS '' $t1 100 2)]")"
 check "same job name in two workflows both count"   1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100),$(runat a v COMPLETED SUCCESS $t2 100)]")"
 # Two workflow files can have the same name: they are told apart by their id, not their name.
 check "two workflows with one name (two ids): the failure is not hidden by the later pass" 1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 12 pull_request)]")"
-check "one workflow id: the later pass replaces the failure" 0 0 GREEN "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
+check "one workflow id: the later pass (a newer run) replaces the failure" 0 0 GREEN "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request 500),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request 501)]")"
 check "an entry without a start time is not dropped" 1 1 RED "$(pr "[$(ent a COMPLETED FAILURE - - github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
-o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 100 2)]")"); count=$((count + 1))
+o=$(gateout "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED SUCCESS $t2 102 1)]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[]'* ]]; then echo "ok    gate: a re-run job is not listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: re-run output: $o"; fi
 # Two runs of one event: the newest counts, whatever the order in the list (a closed and reopened PR, a label event, a cancelled run).
 check "one event, two runs: failed then passed"     0 0 GREEN "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI COMPLETED SUCCESS $t2 102 1)]")"
@@ -278,8 +286,8 @@ check "two events: the failed run started last and is listed first"             
 check "two events: both passed"                                                     0 0 GREEN "$(pr "[$(runat test CI COMPLETED SUCCESS $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
 check "two events: one failed, the other still running is RED"                      1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI IN_PROGRESS '' $t4 101 1)]")"
 check "two events: one passed, the other still running is not finished"             3 3 TIMEOUT "$(pr "[$(runat test CI COMPLETED SUCCESS $t3 100 1),$(runat test CI IN_PROGRESS '' $t4 101 1)]")"
-check "two events, one run re-run: only the newest job of each run counts"          0 0 GREEN "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI COMPLETED SUCCESS $t2 100 2),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
-check "two events, the re-run of one run failed again"                              1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1),$(runat test CI COMPLETED FAILURE $t2 100 2),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+check "two events, one run re-run: only the newest job of each run counts"          0 0 GREEN "$(pr "[$(runat test CI COMPLETED FAILURE $t1 100 1),$(runat test CI COMPLETED SUCCESS $t2 102 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
+check "two events, the re-run of one run failed again"                              1 1 RED "$(pr "[$(runat test CI COMPLETED SUCCESS $t1 100 1),$(runat test CI COMPLETED FAILURE $t2 102 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
 CI_CHECK=test check "two events with CI_CHECK: the failed run still counts"         1 1 RED "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"
 o=$(gateout "$(pr "[$(runat test CI COMPLETED FAILURE $t3 100 1),$(runat test CI COMPLETED SUCCESS $t4 101 1)]")"); count=$((count + 1))
 if [[ "$o" == *'"not_green":[{"name":"test","state":"FAILURE"}]'* ]]; then echo "ok    gate: the failed run of the other event is listed as not green"; else failed=$((failed + 1)); echo "FAIL  gate: two events output: $o"; fi
@@ -294,11 +302,19 @@ check "a failed workflow_run check is red"                                 1 1 R
 # Two jobs of one run with the same name run side by side: both count. A job that started after the other was over replaces it.
 check "same run, same name, overlapping: the failure is not hidden by the later start" 1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t2),$(runat a w COMPLETED SUCCESS $t5 100 2 $t2)]")"
 check "same run, same name, overlapping: listed the other way round"                 1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t5 100 2 $t2),$(runat a w COMPLETED FAILURE $t1 100 1 $t2)]")"
-check "same run, same name, the second started after the first was over"            0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t5),$(runat a w COMPLETED SUCCESS $t2 100 2 $t2)]")"
+# Item 1 of #42: two jobs of one run with the same name are twins, not a re-run: a later start does not hide the failure, in either order.
+check "same run, same name, the second started after the first was over: both count, RED" 1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t5),$(runat a w COMPLETED SUCCESS $t2 100 2 $t2)]")"
+check "same run, same name, twins: the failure listed last"                         1 1 RED "$(pr "[$(runat a w COMPLETED SUCCESS $t2 100 2 $t2),$(runat a w COMPLETED FAILURE $t1 100 1 $t5)]")"
+check "same run, same name, twins that both passed"                                 0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1 $t5),$(runat a w COMPLETED SUCCESS $t2 100 2 $t2)]")"
+check "two runs of one event (ids 100 and 102): the newest counts as before" 0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t5),$(runat a w COMPLETED SUCCESS $t2 102 1 $t2)]")"
+# Item 2: NEUTRAL replaces nothing (without CI_CHECK it counts as fine).
+check "a newer NEUTRAL does not replace an older failure"                           1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED NEUTRAL $t2 102 1)]")"
+check "a newer NEUTRAL does not replace an older failure, listed the other way"    1 1 RED "$(pr "[$(runat a w COMPLETED NEUTRAL $t2 102 1),$(runat a w COMPLETED FAILURE $t1 100 1)]")"
+check "a newer SUCCESS still replaces an older failure next to a NEUTRAL"           0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1),$(runat a w COMPLETED NEUTRAL $t2 102 1),$(runat a w COMPLETED SUCCESS $t5 103 1)]")"
 # The boundaries of "over before": the same second is not before, a zero length entry is not its own replacement, and the year 0001 is no time.
 check "a failure that ended in the second the next one started is not dropped"      1 1 RED "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t3),$(runat a w COMPLETED SUCCESS $t3 100 2 $t4)]")"
 check "completedAt equal to startedAt: the entry does not replace itself"           0 0 GREEN "$(pr "[$(runat a w COMPLETED SUCCESS $t1 100 1 $t1)]")"
-check "completedAt equal to startedAt, then a later start: the older one goes"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t1),$(runat a w COMPLETED SUCCESS $t3 100 2 $t3)]")"
+check "completedAt equal to startedAt, then a later start: the older one goes"      0 0 GREEN "$(pr "[$(runat a w COMPLETED FAILURE $t1 100 1 $t1),$(runat a w COMPLETED SUCCESS $t3 102 1 $t3)]")"
 check "completedAt in the year 0001: the older entry is not dropped"                1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 0001-01-01T00:00:00Z github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
 check "startedAt in the year 0001 on a finished entry: it replaces nothing"         1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 $t1 github-actions 11 pull_request),$(ent a COMPLETED SUCCESS 0001-01-01T00:00:00Z 0001-01-01T00:00:00Z github-actions 11 pull_request)]")"
 check "a time that is not a time: the older entry is not dropped"                   1 1 RED "$(pr "[$(ent a COMPLETED FAILURE $t1 yesterday github-actions 11 pull_request),$(ent a COMPLETED SUCCESS $t2 $t2 github-actions 11 pull_request)]")"
@@ -2534,6 +2550,17 @@ upx "uninstall: the \$HOME and the absolute spelling of a kit hook are listed" '
 uh="$tmp/ss10"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
 upx "uninstall: a settings.json with no kit entries gets the general note, not a list" 'up_has "$o" "if you merged kit hooks or statusLine entries" && up_not "$o" "exit 127"'
 
+# Item 5 of #42: a hook that names a backup of a kit file (.bak, .old) is not the kit file: not listed. A path followed by arguments is.
+uh="$tmp/ss12"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+jq '.model = "sonnet" | del(.statusLine) | .hooks = {"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"bash ~/.claude/hooks/delegation-nudge.sh.bak"},{"type":"command","command":"bash ~/.claude/hooks/delegation-nudge.sh.old"},{"type":"command","command":"bash ~/.claude/hooks/delegation-nudge.sh2"},{"type":"command","command":"bash ~/.claude/hooks/session-bloat-warn.sh --quiet"}]}]}' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o=$(up_inst --uninstall)
+upx "uninstall: a hook that ends in .bak, .old or more name characters is not listed as stale" 'up_not "$o" "delegation-nudge.sh.bak" && up_not "$o" "delegation-nudge.sh.old" && up_not "$o" "delegation-nudge.sh2"'
+upx "uninstall: a hook with arguments after the kit path is still listed" 'up_has "$o" "hooks[3].command: bash ~/.claude/hooks/session-bloat-warn.sh --quiet"'
+# Item 4: a settings.json that is not valid JSON. One line on stderr names the file, the removed files are still reported, exit 0.
+uh="$tmp/ss13"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"hooks": [oops\n' > "$uh/.claude/settings.json"
+HOME="$uh" bash "$root/install.sh" --uninstall > "$tmp/ss13.out" 2> "$tmp/ss13.err"; rc=$?; o=$(cat "$tmp/ss13.out")
+upx "uninstall: a malformed settings.json: exit 0, the removed files are reported, the summary is printed" '[ "$rc" = 0 ] && up_has "$o" "removed: .claude/agents/scout.md" && up_has "$o" "What happened: removed" && up_has "$o" "yours, never touched: .claude/settings.json"'
+upx "uninstall: a malformed settings.json: one line on stderr that names the file" '[ "$(wc -l < "$tmp/ss13.err" | tr -d " ")" = 1 ] && grep -q "settings.json" "$tmp/ss13.err" && [ -f "$uh/.claude/settings.json" ] && [ ! -e "$uh/.claude/agents/scout.md" ]'
+
 # settings.json compared by content: the kit's length with one byte changed is yours.
 uh="$tmp/ss8"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; { printf 'X'; tail -c +2 "$ko/settings.example.json"; } > "$uh/.claude/settings.json"; o=$(up_inst)
 upx "install: a settings.json of the kit's length with one byte changed is yours: merge prompt and scaffold copy" '[ "$(wc -c < "$uh/.claude/settings.json")" = "$(wc -c < "$ko/settings.example.json")" ] && up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
@@ -2746,12 +2773,20 @@ sweep_plant() { # <home folder>: leftovers of several kinds
   # A symlink to a regular file looks like a file to -f, only the -L test keeps the sweep from deleting it. Pid 1 runs and belongs to root:
   # kill -0 says "not permitted" for it as another user, and the sweep must still see a live process.
   printf 'x\n' > "$tmp/sw-real"; ln -s "$tmp/sw-real" "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$1/.claude/agents/scout.md.scaffold-tmp.1"
+  # The ones that go are old (a few minutes at least). A file of a pid that no process has but that is young stays (item 6 of #42): where
+  # ps -p is not supported or cannot see the process, a running install looks gone.
+  touch -t 200001010000 "$1/.claude/agents/scout.md.scaffold-tmp.$deadpid" "$1/.claude/scaffold-manifest.tmp.$deadpid" "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid"
+  printf 'x\n' > "$1/.claude/hooks/delegation-nudge.sh.scaffold-tmp.$deadpid"
+  # Everything else that stays is old too, so its own rule keeps it and not its age. -h: the symlink itself, not what it points to.
+  touch -t 200001010000 "$1/.claude/agents/scout.md.scaffold-tmp.$livepid" "$1/.claude/agents/scout.md.scaffold-tmp.1" "$1/.claude/agents/scout.md.scaffold-tmp.abc" "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid" "$1/.claude/other.scaffold-tmp.$deadpid"
+  touch -h -t 200001010000 "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid" "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid"
 }
 sweep_ok() { # <home folder>: the dead pid's files of the kit are gone, everything else is still there
   [ ! -e "$1/.claude/agents/scout.md.scaffold-tmp.$deadpid" ] && [ ! -e "$1/.claude/scaffold-manifest.tmp.$deadpid" ] && [ ! -e "$1/.claude/hooks/session-bloat-warn.sh.scaffold-tmp.$deadpid" ] &&
   [ -f "$1/.claude/agents/scout.md.scaffold-tmp.$livepid" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.abc" ] && [ -f "$1/.claude/agents/mine.md.scaffold-tmp.$deadpid" ] &&
   [ -f "$1/.claude/other.scaffold-tmp.$deadpid" ] && [ -L "$1/.claude/agents/analyst.md.scaffold-tmp.$deadpid" ] &&
-  [ -L "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid" ] && [ -f "$tmp/sw-real" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.1" ]
+  [ -L "$1/.claude/agents/reviewer.md.scaffold-tmp.$deadpid" ] && [ -f "$tmp/sw-real" ] && [ -f "$1/.claude/agents/scout.md.scaffold-tmp.1" ] &&
+  [ -f "$1/.claude/hooks/delegation-nudge.sh.scaffold-tmp.$deadpid" ]
 }
 for sm in "" --update --uninstall; do
   uh="$tmp/sw${sm#--}"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; sweep_plant "$uh"
@@ -2763,6 +2798,12 @@ up_inst > /dev/null
 sweep_plant "$uh"
 o=$(up_inst --check)
 upx "leftovers: --check changes nothing, the temp files stay" '[ -f "$uh/.claude/agents/scout.md.scaffold-tmp.$deadpid" ] && [ -f "$uh/.claude/scaffold-manifest.tmp.$deadpid" ] && up_not "$o" "left behind"'
+# ps that does not know -p (busybox) or does not see the process (a container): a young temp file of a running install stays, an old one goes.
+mkdir -p "$rb/ps1"; printf '#!/bin/sh\necho "ps: unrecognized option: p" >&2\nexit 1\n' > "$rb/ps1/ps"; chmod +x "$rb/ps1/ps"
+uh="$tmp/swps"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+printf 'x\n' > "$uh/.claude/agents/scout.md.scaffold-tmp.$livepid"; printf 'x\n' > "$uh/.claude/agents/analyst.md.scaffold-tmp.$livepid"; touch -t 200001010000 "$uh/.claude/agents/analyst.md.scaffold-tmp.$livepid"
+o=$(PATH="$rb/ps1:$PATH" up_inst)
+upx "leftovers: ps cannot see the process: the young temp file of a running install stays, an old one goes" '[ -f "$uh/.claude/agents/scout.md.scaffold-tmp.$livepid" ] && [ ! -e "$uh/.claude/agents/analyst.md.scaffold-tmp.$livepid" ]'
 kill "$livepid" 2>/dev/null; wait "$livepid" 2>/dev/null
 # A HOME with glob characters: the paths in the output are still cut right (an unquoted pattern would not match and print the whole path).
 uh="$tmp/gl[ob]*x"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'mine\n' >> "$uh/.claude/agents/reviewer.md"; o=$(up_inst --uninstall)
@@ -2868,6 +2909,25 @@ printf '#!/bin/sh\nfor a in "$@"; do prev=$last; last=$a; done\ncase "$last" in 
 npnew; o=$(PATH="$cpn:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
 npis "half-written copy: new-project stops with exit 1, names the file and says how far it got" '[ "$rc" = 1 ] && [[ "$o" == *"could not write .claude/gate.sh"* ]] && [[ "$o" == *"Stopped early"* ]]'
 npis "half-written copy: no cut-off file and no temp file is left" '[ ! -e "$np/.claude/gate.sh" ] && [ -z "$(find "$np" -name "*scaffold-tmp*")" ]'
+# Item 7 of #42: a temp file that a killed run left in the target. The next run removes it when no process has that pid and it is old;
+# a young one (ps cannot see a running run) stays, so does one of a live process, a file the kit does not write, and a dry run removes nothing.
+sleep 60 & swlive=$!
+sweep_np_plant() { # a repo with leftovers of several kinds
+  npnew; mkdir -p "$np/.claude"
+  printf 'x\n' > "$np/.claude/gate.sh.scaffold-tmp.$deadpid"; printf 'x\n' > "$np/CLAUDE.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$np/.claude/mine.txt.scaffold-tmp.$deadpid"
+  printf 'x\n' > "$np/.claude/handoff.md.scaffold-tmp.$deadpid"; printf 'x\n' > "$np/.claude/ci-green.sh.scaffold-tmp.$swlive"; printf 'x\n' > "$np/.claude/pr-text-check.sh.scaffold-tmp.abc"
+  touch -t 200001010000 "$np/.claude/gate.sh.scaffold-tmp.$deadpid" "$np/CLAUDE.md.scaffold-tmp.$deadpid" "$np/.claude/mine.txt.scaffold-tmp.$deadpid" "$np/.claude/ci-green.sh.scaffold-tmp.$swlive" "$np/.claude/pr-text-check.sh.scaffold-tmp.abc"
+  ln -s "$tmp/sw-real" "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid"; mkdir "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid"
+  touch -h -t 200001010000 "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid"; touch -t 200001010000 "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid"
+}
+sweep_np_plant; o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "leftovers: an old temp file of a killed run is removed and named" '[ "$rc" = 0 ] && [ ! -e "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ] && [ ! -e "$np/CLAUDE.md.scaffold-tmp.$deadpid" ] && [[ "$o" == *"removed: .claude/gate.sh.scaffold-tmp.$deadpid (left behind by a run that was killed)"* ]]'
+npis "leftovers: a young one, one of a live process, a bad pid, a symlink, a folder and a file the kit does not write stay" '[ -L "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid" ] && [ -d "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/handoff.md.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/ci-green.sh.scaffold-tmp.$swlive" ] && [ -f "$np/.claude/pr-text-check.sh.scaffold-tmp.abc" ] && [ -f "$np/.claude/mine.txt.scaffold-tmp.$deadpid" ]'
+sweep_np_plant; o=$(lim 60 bash "$P" --dry-run --run "$np" 2>&1); rc=$?
+npis "leftovers: a dry run names the temp file as would remove and leaves it" '[ "$rc" = 0 ] && [ -f "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ] && [[ "$o" == *"would remove: .claude/gate.sh.scaffold-tmp.$deadpid"* ]] && [[ "$o" != *"removed: "* ]]'
+sweep_np_plant; o=$(PATH="$rb/ps1:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+npis "leftovers: ps cannot see the process: the young temp file stays, the old one still goes" '[ -f "$np/.claude/handoff.md.scaffold-tmp.$deadpid" ] && [ ! -e "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ]'
+kill "$swlive" 2>/dev/null; wait "$swlive" 2>/dev/null
 o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
 # The temp name carries the PID of the run: a bare "$" at the end would be the same name for every run.
 printf '#!/bin/sh\nfor a in "$@"; do last=$a; done\nprintf "%%s\\n" "$last" >> "%s"\nexec %s "$@"\n' "$cpn/names" "$realcp" > "$cpn/cp"; chmod +x "$cpn/cp"; rm -f "$cpn/names"
@@ -3799,6 +3859,10 @@ dk_green=$(dk_line "$(dk_pr $dkh SUCCESS)" gate.sh); dk_red=$(dk_line "$(dk_pr $
 # The gate lines on the page come from the gate worktree (cd ../gate-wt), the ci-green line from the project.
 for dkv in dk_green dk_red dk_moved; do eval "$dkv=\${$dkv//\"\$sconf\"//Users/you/gate-wt/.claude/gate.conf}"; done
 dk_wait=${dk_wait//"$sconf"//Users/you/project/.claude/gate.conf}
+# The page names the repo you/project where the fake gh's url says o/r.
+dk_from='"repo":"o/r"'; dk_to='"repo":"you/project"'
+dk_green=${dk_green//"$dk_from"/"$dk_to"}; dk_red=${dk_red//"$dk_from"/"$dk_to"}
+dk_moved=${dk_moved//"$dk_from"/"$dk_to"}; dk_wait=${dk_wait//"$dk_from"/"$dk_to"}
 upx "run kit: the gate.sh lines for green, red and a moved head, and the ci-green.sh RESULT line, appear on the page exactly as the scripts print them" '[ -n "$dk_green" ] && [ -n "$dk_red" ] && [ -n "$dk_moved" ] && [ -n "$dk_wait" ] && grep -qxF "$dk_green" "$rk_flat" && grep -qxF "$dk_red" "$rk_flat" && grep -qxF "$dk_moved" "$rk_flat" && grep -qxF "$dk_wait" "$rk_flat"'
 
 # CI workflow logic: when macOS runs, and what ci-ok accepts
@@ -4405,6 +4469,11 @@ ptbad "remote: Writing objects"                                'remote: Writing 
 ptbad "remote: Total"                                          'remote: Total 3 (delta 2), reused 0 (delta 0), pack-reused 0' ""
 ptbad "remote: To create a merge request"                      'remote: To create a merge request for x, visit:' ""
 ptbad "remote: GitHub found vulnerabilities"                   'remote: GitHub found 1 vulnerability on o/r default branch (1 low).' ""
+ptbad "remote: error: (a rejected push)"                       'remote: error: GH006: Protected branch update failed for refs/heads/main.' ""
+ptbad "remote: fatal:"                                          'remote: fatal: pack exceeds maximum allowed size' ""
+ptbad "remote: warning:"                                        'remote: warning: File big.bin is 80.00 MB; this is larger than expected' ""
+ptc "pr-text: passes, a remote: error mid-sentence and in backticks" 0 "ok" 'git prints `remote: error: x` when a push is refused, and remote: fatal: is the same.'
+ptc "pr-text: passes, a remote: followed by another word is still prose" 0 "ok" 'remote: errors are shown by git'
 ptbad "remote: followed by a URL"                              'remote:      https://github.com/o/r/pull/new/x' ""
 ptbad "remote: followed by nothing"                            'remote:' ""
 ptbad "remote: followed by spaces only"                        'remote:   ' ""

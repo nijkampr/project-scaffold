@@ -19,7 +19,8 @@ The kit is not where you expect it, or an agent does not act as written.
 | `new-project.sh` says "missing required tools" | Install the listed tools. Nothing was changed. |
 | `install.sh` stops because it runs as root for another user's home, or because the kit path holds a tab | Run it as your own user, without sudo: a root run would put root-owned files in your home folder. For a tab in the kit path, move the folder. Nothing was changed. |
 | `install.sh` or `new-project.sh` stops because a folder is a symlink | `~/.claude` subfolders (or `.claude`, `docs` in the target) that are symlinks would send kit files somewhere else. `--check` says how many files it could not compare and exits 1. Replace the link with a real folder, or copy by hand. Nothing was changed. |
-| `new-project.sh` refuses `$HOME` or `/` as the target | Give it a project folder. Editor files, swap files and files git ignores in the kit checkout are not copied. |
+| `new-project.sh` refuses `$HOME` or `/` as the target | Give it a project folder. |
+| `new-project.sh` did not copy a file you expected | Editor files, swap files and files git ignores in the kit checkout are not copied. |
 | `install.sh --update` says a file is "an older kit version, you had not changed it" | `~/.claude/scaffold-manifest` holds the checksum of each file the kit put there. A match means the file is a past kit copy, so it is replaced without a warning. A mismatch is your edit: your copy goes to `~/.claude/backups/`. |
 | `new-project.sh` says the folder is not a git repo | It continues anyway. Run `git init` there, since worktrees and PRs need it. |
 | Claude follows a placeholder like `<test>` literally | Fill in or delete the blanks in `CLAUDE.md`. |
