@@ -110,9 +110,13 @@ settings_notice() {
 }
 
 # Said when your settings.json does not run the agent guard: the file is installed, but nothing calls it until you add the entry.
+guardoff=0
 guard_notice() {
+  local f="$qh/kit/settings.example.json"
   [ -f "$C/hooks/agent-guard.sh" ] && [ -f "$C/settings.json" ] && ! grep -q "agent-guard.sh" "$C/settings.json" 2>/dev/null || return 0
-  echo "The agent guard (hooks/agent-guard.sh) is installed but off: your settings.json does not run it. Add the PreToolUse entry with matcher Bash from kit/settings.example.json."
+  [ -f "$C/settings.scaffold.json" ] && f="~/.claude/settings.scaffold.json"
+  guardoff=1
+  echo "The agent guard (hooks/agent-guard.sh) is installed but off: your settings.json does not run it. Add the PreToolUse entry with matcher Bash from $f."
 }
 
 # Said when settings.json is the kit's own file but an earlier run left a settings.scaffold.json behind. Never deleted here.
@@ -524,7 +528,9 @@ if [ "$mode" = update ]; then
     echo "A new ~/.claude/settings.json was written from the kit (what it sets is listed above). Review it: open ~/.claude/settings.json."
   fi
   echo
-  if [ $((added + updated)) -eq 0 ] && [ "$scaffold" = 0 ]; then
+  if [ $((added + updated)) -eq 0 ] && [ "$scaffold" = 0 ] && [ "$guardoff" = 1 ]; then
+    echo "What next: the files are up to date, but the agent guard is off, see above."
+  elif [ $((added + updated)) -eq 0 ] && [ "$scaffold" = 0 ]; then
     if [ "$linked" -gt 0 ]; then echo "What next: nothing was changed. $linked file(s) in a folder that is a symlink were not compared, so nothing here says they match the kit."
     else echo "What next: nothing. The install is up to date."; fi
   else

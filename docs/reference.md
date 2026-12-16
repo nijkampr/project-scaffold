@@ -243,12 +243,12 @@ Runs before every Bash call (`PreToolUse`, matcher `Bash`). It is the one hook o
 **What it refuses**, from a helper agent:
 
 - `gh pr merge`, with any flags and any `-R` or `--repo`
-- a merge through `gh api`: a call to the `pulls/<n>/merge` endpoint that is not a plain GET, and anything that names the `mergePullRequest` mutation
+- a merge through `gh api`: a call to the `pulls/<n>/merge` endpoint that is not a plain GET (only the endpoint is judged, not the text of a field), and a `graphql` call that names the `mergePullRequest` mutation
 - a `git push` that targets the default branch, forced or not: `git push origin main`, `HEAD:main`, `+main`, `refs/heads/main`, a delete (`--delete main`, `:main`), and a push with no branch named (`git push`, `git push origin`, `git push origin HEAD`) while the checkout is on the default branch
 
 The default branch is read from the repository (`refs/remotes/origin/HEAD`), else it is `main` or `master`, whichever exists. No network call is made.
 
-**What it lets through.** A push to any other branch. A `git push --tags`. Commands that only mention the words: `grep "gh pr merge" docs`, an `echo`, a commit message, a PR body, a heredoc. It splits the command on `;`, `&&`, `||`, `|`, `&` and newlines (not inside quotes, and not the body of a heredoc) and looks at the start of each part, after variable assignments, `cd x &&`, `command`, `sudo`, `rtk`, `time`, `nohup`, the shell words `then`, `do`, `else`, `{` and `!`, `git -C dir`, `gh -R repo` and similar. A `#` that starts a word is a comment up to the end of the line; `feat/x#1` is not. It does not parse all of bash. When in doubt it allows: a refusal in the middle of a build costs more than a missed odd spelling.
+**What it lets through.** A push to any other branch. A `git push --tags`. Commands that only mention the words: `grep "gh pr merge" docs`, an `echo`, a commit message, a PR body, a heredoc. It splits the command on `;`, `&&`, `||`, `|`, `&` and newlines (not inside quotes, and not the body of a heredoc) and looks at the start of each part, after variable assignments, `cd x &&`, `command`, `sudo`, `rtk`, `time`, `nohup`, `timeout 60` (a plain number only), the shell words `then`, `do`, `else`, `{` and `!`, `git -C dir`, `gh -R repo` and similar. A `#` that starts a word is a comment up to the end of the line; `feat/x#1` is not. It does not parse all of bash. When in doubt it allows: a refusal in the middle of a build costs more than a missed odd spelling.
 
 **What you see.** The call does not run, and the helper gets a line like this, so it can change course:
 
@@ -256,7 +256,7 @@ The default branch is read from the repository (`refs/remotes/origin/HEAD`), els
 Refused by the agent guard: git push to the default branch (main). A helper agent does not push to the default branch. Push a feature branch instead (git push origin <feature-branch>) and report to the coordinating session.
 ```
 
-**What it does not do.** This catches mistakes. It is not a security boundary, because Bash offers ways around it: a script that holds the command, a variable, `eval`, `bash -c`, `xargs`, a tool that calls git for you, `git push` through an alias, a call to the GitHub API with `curl`, and `git push --all` or `--mirror`, which are not looked at. The boundary is the ruleset on GitHub, see [protect the default branch](run-kit.md#protect-the-default-branch-in-github). A read-only agent that writes files through Bash is not covered either: that stays an instruction in the agent file.
+**What it does not do.** This catches mistakes. It is not a security boundary, because Bash offers ways around it: a script that holds the command, a variable, `eval`, `bash -c`, `xargs`, a wrapper that takes options (`timeout -k 5 60`, `nice -n 5`), a tool that calls git for you, `git push` through an alias, a call to the GitHub API with `curl`, and `git push --all` or `--mirror`, which are not looked at. The boundary is the ruleset on GitHub, see [protect the default branch](run-kit.md#protect-the-default-branch-in-github). A read-only agent that writes files through Bash is not covered either: that stays an instruction in the agent file.
 
 **Who sees it.** Claude, inside the helper that made the call: the refusal is the reason Claude Code hands back for the denied call (`permissionDecision` `deny` with a `permissionDecisionReason`). We have not checked what the screen shows you for a denied call. The main session sees nothing.
 

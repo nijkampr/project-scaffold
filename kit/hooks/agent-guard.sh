@@ -7,7 +7,7 @@
 # This catches mistakes. It is not a security boundary: Bash has other ways to do the same thing (a script, a variable
 # holding the command, eval, a tool that calls git for you). The boundary is the ruleset on GitHub.
 # How: the command is split on ; && || | & ( ) and newlines (not inside quotes, and without heredoc bodies), and each part
-# is judged by its first words: after VAR=x, command, exec, env, time, nohup, sudo, rtk, then/do/else/{/!, then git (-C dir, -c k=v, --git-dir ...) or
+# is judged by its first words: after VAR=x, command, exec, env, time, nohup, sudo, rtk, timeout N, then/do/else/{/!, then git (-C dir, -c k=v, --git-dir ...) or
 # gh (-R repo ...). A command that only mentions these words (grep, echo, a commit message, a PR body) is let through.
 # A # that starts a word is a comment up to the end of the line. Not looked into: bash -c, xargs, eval, scripts.
 # In doubt, it allows: a wrong refusal in the middle of a build costs more than a missed odd spelling.
@@ -113,6 +113,7 @@ while IFS= read -r line; do
   while [ "$i" -lt "$n" ]; do
     case "${W[$i]}" in
       [A-Za-z_]*=*|command|exec|env|time|builtin|nohup|rtk|sudo|then|do|else|\{|!) i=$((i + 1)) ;;
+      timeout|gtimeout) case "${W[$((i + 1))]}" in ""|*[!0-9.smhd]*) break ;; esac; i=$((i + 2)) ;;
       *) break ;;
     esac
   done
@@ -124,7 +125,7 @@ while IFS= read -r line; do
       [ "$i" -lt "$n" ] && [ -d "$(abs "$cwd" "${W[$i]}")" ] && cwd="$(cd "$(abs "$cwd" "${W[$i]}")" 2>/dev/null && pwd)"
       ;;
     gh)
-      sub=; verb=; method=; fields=0; hit=; mut=0
+      sub=; verb=; method=; fields=0; hit=; mut=0; apiend=; gq=
       while [ "$i" -lt "$n" ]; do
         a="${W[$i]}"; i=$((i + 1))
         if [ -z "$sub" ]; then
@@ -132,15 +133,23 @@ while IFS= read -r line; do
         elif [ "$sub" = pr ] && [ -z "$verb" ]; then
           case "$a" in -R|--repo) i=$((i + 1)) ;; -*) ;; *) verb="$a" ;; esac
         elif [ "$sub" = api ]; then
+          # The endpoint is the first plain argument. Only it is judged for pulls/N/merge, and the text of a field only for graphql.
           case "$a" in
             -X|--method) method="${W[$i]}"; i=$((i + 1)) ;;
+            -X?*) method="${a#-X}" ;;
             --method=*) method="${a#--method=}" ;;
-            -f|-F|--field|--raw-field|--input) fields=1 ;;
-            *mergePullRequest*) hit="the mergePullRequest mutation"; mut=1 ;;
-            *pulls/*/merge|*pulls/*/merge\?*) hit="a merge through gh api" ;;
+            -f|-F|--field|--raw-field) fields=1; gq="$gq ${W[$i]}"; i=$((i + 1)) ;;
+            --input) fields=1; i=$((i + 1)) ;;
+            -H|--header|-q|--jq|-t|--template|--cache|--hostname) i=$((i + 1)) ;;
+            -*) ;;
+            *) [ -n "$apiend" ] || apiend="$a" ;;
           esac
         fi
       done
+      case "$apiend" in
+        *graphql) case "$gq" in *mergePullRequest*) hit="the mergePullRequest mutation"; mut=1 ;; esac ;;
+        *pulls/*/merge|*pulls/*/merge\?*) hit="a merge through gh api" ;;
+      esac
       MERGEMSG="A helper agent does not merge pull requests. Report to the coordinating session that the pull request is ready: it merges."
       if [ "$sub" = pr ] && [ "$verb" = merge ]; then refuse "gh pr merge" "$MERGEMSG"; fi
       if [ "$sub" = api ] && [ -n "$hit" ]; then

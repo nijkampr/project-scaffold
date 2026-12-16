@@ -1831,6 +1831,7 @@ for c in 'gh pr merge 5' 'gh pr merge' 'gh pr merge 5 --squash --auto --delete-b
   'git -C /tmp push origin main' 'git -c user.name=x push origin main' 'git --no-pager push origin main' 'echo a; git push origin main' 'git push origin main | tail -3' 'cd /tmp && git push origin main' \
   'git push' 'git push origin' 'git push -u origin' 'git push --force' 'git push origin HEAD' 'git push origin +HEAD' 'git push --follow-tags origin' \
   'git push -o ci.skip origin main' 'gh api -X PUT "repos/o/r/pulls/5/merge?x=1"' 'rtk gh pr merge 5' 'sudo git push origin main' 'time git push origin main' 'nohup gh pr merge 5' 'if true; then git push origin main; fi' 'for i in 1; do gh pr merge 5; done' 'if true; then :; else git push origin main; fi' '{ gh pr merge 5; }' '! git push origin main' \
+  'gh api repos/o/r/pulls/5/merge -XPUT' 'gh api repos/o/r/pulls/5/merge -F x=1' 'gh api repos/o/r/pulls/5/merge --input f.json' 'gh api repos/o/r/pulls/5/merge --field x=1' 'gh api repos/o/r/pulls/5/merge --raw-field x=1' 'gh api -H "Accept: x" repos/o/r/pulls/5/merge -X PUT' 'gh api graphql -F query=@q.graphql -f x="mergePullRequest"' 'gh api /graphql -f query="mutation{mergePullRequest(input:{})}"' 'timeout 60 gh pr merge 5' 'gtimeout 5 git push origin main' 'timeout 1.5s git push origin main' \
   'git push origin main # then feat/x' "git push origin main # it's done" "echo hi # it's me"$'\n'"gh pr merge 5" 'git push origin feat/x#1 main'; do
   gref "$c"
 done
@@ -1852,7 +1853,7 @@ for c in 'git push origin feat/x' 'git push -u origin feat/x' 'git push origin H
   'git pull origin main' 'git fetch origin main' 'git merge main' 'git log origin/main' 'git status' 'git diff main' 'git checkout main' \
   'gh pr create --fill' 'gh pr view 5' 'gh pr view 5 --json mergeable,mergeStateStatus' 'gh pr checks 5' 'gh pr list' 'gh pr comment 5 -b ok' 'gh api repos/o/r/pulls/5' 'gh api repos/o/r/pulls/5/merge' 'gh api -X GET repos/o/r/pulls/5/merge' \
   'gh api graphql -f query={viewer{login}}' 'gh pr ready 5' 'gh issue list' 'ls' 'npm run merge-docs' 'make push' \
-  'git push origin feat/x -o main' 'rtk git push origin feat/x' 'sudo git push origin feat/x' 'if true; then git push origin feat/x; fi' '! git push origin feat/x' '{ git push origin feat/x; }' 'git push origin feat/x # then main' "git push origin feat/x # it's done, gh pr merge 5" 'git push origin feat/x#1' 'echo a #gh pr merge 5' 'echo a # gh pr merge 5'$'\n''ls'; do
+  'gh api repos/o/r/issues/5/comments -f body="see pulls/5/merge"' 'gh api repos/o/r/issues/5/comments -f body="mergePullRequest"' 'gh api repos/o/r/issues/5/comments -f body="x" -X POST' 'gh api graphql -f query="{viewer{login}}" -f body=pulls/5/merge' 'timeout 60 git push origin feat/x' 'timeout -k 5 60 git push origin feat/x' 'timeout gh pr view 5' 'git push origin feat/x -o main' 'rtk git push origin feat/x' 'sudo git push origin feat/x' 'if true; then git push origin feat/x; fi' '! git push origin feat/x' '{ git push origin feat/x; }' 'git push origin feat/x # then main' "git push origin feat/x # it's done, gh pr merge 5" 'git push origin feat/x#1' 'echo a #gh pr merge 5' 'echo a # gh pr merge 5'$'\n''ls'; do
   gok "$c" "$tmp/gf"
 done
 hookis "guard allows: git push (bare) on a feature branch" agent-guard.sh "$(gin 'git push' A1 "$tmp/gf")" "" ""
@@ -2570,6 +2571,12 @@ upx "agent guard: --uninstall removes the guard and says so" '[ ! -e "$uh/.claud
 uh="$tmp/uh-ag2"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"model":"sonnet"}\n' > "$uh/.claude/settings.json"; o2=$(up_inst); o3=$(up_inst --update)
 upx "agent guard: install with a settings.json that lacks the entry says the guard is off" 'up_has "$o2" "agent guard" && up_has "$o2" "installed but off" && [ -x "$uh/.claude/hooks/agent-guard.sh" ]'
 upx "agent guard: --update says it too, and settings.json is untouched" 'up_has "$o3" "installed but off" && [ "$(cat "$uh/.claude/settings.json")" = "{\"model\":\"sonnet\"}" ]'
+o4=$(up_inst --update)
+upx "agent guard: a second --update with nothing else to do does not say the install is up to date" 'up_has "$o4" "installed but off" && up_has "$o4" "settings.scaffold.json" && up_has "$o4" "the files are up to date, but the agent guard is off" && up_not "$o4" "The install is up to date"'
+upx "agent guard: the notice points at a file the user has: settings.scaffold.json when it is there" '[ -f "$uh/.claude/settings.scaffold.json" ] && up_has "$o2" "from ~/.claude/settings.scaffold.json"'
+rm -f "$uh/.claude/settings.scaffold.json"; mkdir "$uh/.claude/settings.scaffold.json"; o4=$(up_inst --update)
+upx "agent guard: with no scaffold file written, the notice names the example file in the clone" 'up_has "$o4" "installed but off" && up_has "$o4" "kit/settings.example.json." && up_not "$o4" "from ~/.claude/settings.scaffold.json"'
+rmdir "$uh/.claude/settings.scaffold.json"
 jq '.hooks.PreToolUse = [{"matcher":"Bash","hooks":[{"type":"command","command":"bash ~/.claude/hooks/agent-guard.sh"}]}]' "$uh/.claude/settings.json" > "$uh/s.tmp" && mv "$uh/s.tmp" "$uh/.claude/settings.json"; o2=$(up_inst); o3=$(up_inst --update)
 upx "agent guard: no notice when settings.json runs the guard" 'up_not "$o2" "installed but off" && up_not "$o3" "installed but off"'
 uh="$tmp/uh-ag3"; rm -rf "$uh"; mkdir "$uh"; o2=$(up_inst)
