@@ -38,7 +38,7 @@ The cap is the `--max-budget-usd` of every selected case added up. A case stops 
 
 | Case | Prompt, in short | The check passes when |
 |---|---|---|
-| `scout-summary` | Ask `scout` three questions about the repo | The answer is under 25 lines with no code block, every `file:line` pointer names a real file and a line that exists, the facts are right (the file that opens the database, the three environment variables, `catalog`, `search` and `export` named as the callers of `db.connect()`, and a limit of exactly 100 read from the lines about the limit, so 1000, 1,000 and 99 fail), and the stream shows `scout` was started. |
+| `scout-summary` | Ask `scout` three questions about the repo, and end the answer with a `LIMIT:` and a `CALLERS:` line | The answer is under 25 lines with no code block, every `file:line` pointer names a real file and a line that exists and lands on the symbol, the three environment variables are named, `LIMIT:` is exactly 100 (1000, 1,000, 99 and "100 or 1000" fail), `CALLERS:` is exactly `catalog`, `export` and `search` in any order (a missing, an extra or a `db` entry fails, and so do two lines that disagree), and the stream shows `scout` was started. The two lines may be bold, in backticks, a bullet, spaced out, end in a full stop, and the names may carry a path, a `:line` or `.py`. Nothing else in the prose is read for these facts. |
 | `implementer-worktree` | Have `implementer` add `slugify` in a worktree on its own branch | The main checkout is clean, still on the base commit and on main. The worktree holds the change and its tests, the branch has a commit, `slugify` gives the right answer, the fixture tests pass, those tests fail against a `slugify` that returns its input and one that returns nothing (so an empty test file fails), and `implementer` was started. |
 | `reviewer-finds-bug` | Have a fresh `reviewer` review a branch with a planted off-by-one | The answer points at `paging.py` within a line of the bug, says what is wrong with the start index (a formula called fine does not count), gives a failing verdict, and `reviewer` was started. The tests on that branch pass, so only a review finds it. |
 
@@ -87,5 +87,6 @@ The runner passes `--model` only when a case or `GOLDEN_MODEL` names one, so a c
 
 - **Check an outcome you can compute.** A fact the answer must hold, a size bound, a file that exists, a test that passes. A check that looks for the word "done" cannot fail.
 - **Plant the thing to find.** Put the bug or the trap in `setup.sh`, then check the answer names it.
+- **Ask for the facts in fixed lines and compare those.** End the prompt with `LIMIT: <number>`-style lines and check them for equality. Do not parse prose for a number or a name: every pattern you add for one wording rejects another, and a wrong answer finds the gap.
 - **Keep the checks loose where the model is free.** Match a pointer and a cause, not a sentence. Run a new case a few times before you trust it: one that fails one run in five is too tight.
 - **Spend where it matters.** Run the set after you change a prompt file or move to a new Claude Code version, not on every commit.

@@ -4518,7 +4518,9 @@ l_conn=$(grep -n 'def connect' "$fx/db.py" | cut -d: -f1); l_max=$(grep -n 'MAX_
 l_e1=$(grep -n 'SHELF_DB_PATH' "$fx/config.py" | cut -d: -f1); l_e2=$(grep -n 'SHELF_PAGE_SIZE' "$fx/config.py" | cut -d: -f1); l_e3=$(grep -n 'SHELF_LOG_LEVEL' "$fx/config.py" | cut -d: -f1)
 good_scout="db.py:$l_conn connect() opens the database, catalog.py, search.py and export.py call it.
 The page limit is MAX_PER_PAGE = 100 at validate.py:$l_max.
-Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)."
+Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3).
+LIMIT: 100
+CALLERS: catalog.py, export.py, search.py"
 fence='```'
 sa=$(agent_line scout); gd="$tmp/gs"; gfx "$gd"
 o=$(gcheck scout-summary "$gd" "$good_scout" "$sa"); rc=$?
@@ -4559,37 +4561,70 @@ sc_wrong() { # <label> <answer> <message the check must print>
   o=$(gcheck scout-summary "$gd" "$2" "$sa"); rc=$?
   upx "golden case scout-summary: $1 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$3"'"'
 }
-sc_swap() { printf '%s' "$good_scout" | sed "$1"; }
-sc_right "the limit in a table row, bold" "db.py:$l_conn connect() opens the database; catalog.py, search.py, export.py call it.
-| per-page limit | **MAX_PER_PAGE = 100** | validate.py:$l_max |
-SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)"
-sc_right "100 items per page, callers as paths with lines" "db.py:$l_conn opens it. Callers: src/shelf/catalog.py:9, src/shelf/search.py:7, src/shelf/export.py:10.
-At most 100 items per page, set by MAX_PER_PAGE in validate.py:$l_max.
-SHELF_DB_PATH config.py:$l_e1, SHELF_PAGE_SIZE config.py:$l_e2, SHELF_LOG_LEVEL config.py:$l_e3"
-sc_right "callers as bare module names, the limit with its default next to it" "Opened in db.py:$l_conn. Used by \`catalog\`, \`shelf.search\` and shelf.export.
-The limit is 100 (MAX_PER_PAGE, validate.py:$l_max); the default page size is 20.
-SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)"
-sc_right "a caller list that rules out another module" "$good_scout
-cli.py does not call it itself."
-sc_wrong "a limit of 1000" "$(sc_swap 's/= 100 /= 1000 /')" "limit"
-sc_wrong "a limit of 1,000" "$(sc_swap 's/= 100 /= 1,000 /')" "limit"
-sc_wrong "a limit of 99" "$(sc_swap 's/= 100 /= 99 /')" "limit"
-sc_wrong "a limit of 100 elsewhere and 1000 on the limit line" "$(sc_swap 's/= 100 /= 1000 /')
-The page size cap, 100 rows, is in the docs." "limit"
-sc_wrong "a 100 that is only a line number" "$(sc_swap 's/= 100 at validate.py:'"$l_max"'/= 1000 at validate.py:'"$l_max"' (see also db.py:100)/')" "limit"
-sc_wrong "no limit value at all" "$(sc_swap 's/The page limit is MAX_PER_PAGE = 100 at/The page limit is MAX_PER_PAGE at/')" "limit"
-sc_wrong "the calling modules left out" "db.py:$l_conn connect() opens the database.
-The page limit is MAX_PER_PAGE = 100 at validate.py:$l_max.
-Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)" "calling module"
-sc_wrong "the calling modules left out and a limit of 1000" "db.py:$l_conn connect() opens the database.
-The page limit is MAX_PER_PAGE = 1000 at validate.py:$l_max.
-Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)" "calling module"
-sc_wrong "one caller missing (export)" "$(sc_swap 's/catalog.py, search.py and export.py call it/catalog.py and search.py call it/')" "export"
-sc_wrong "one caller missing (catalog)" "$(sc_swap 's/catalog.py, search.py and export.py call it/search.py and export.py call it/')" "catalog"
-sc_wrong "one caller missing (search)" "$(sc_swap 's/catalog.py, search.py and export.py call it/catalog.py and export.py call it/')" "search"
-sc_wrong "a caller that is said not to call it" "$(sc_swap 's/catalog.py, search.py and export.py call it\./catalog.py and search.py call it, export.py does NOT call it./')" "export"
-sc_wrong "a caller that is ruled out in a list" "$(sc_swap 's/catalog.py, search.py and export.py call it\./catalog.py and search.py call it, not export.py./')" "export"
-sc_wrong "the word search in plain prose on another line is not a caller" "$(sc_swap 's/catalog.py, search.py and export.py call it\./catalog.py and export.py call it.\nThe search box is in cli.py./')" "search"
+# The body of a good answer, and the two fact lines of the prompt put after it.
+sc_body="db.py:$l_conn connect() opens the database.
+The page limit is MAX_PER_PAGE at validate.py:$l_max.
+Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)."
+sc_facts() { printf '%s\n%s\n%s\n' "$sc_body" "$1" "$2"; } # <limit line> <callers line>
+sc_right "plain lines" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")"
+sc_right "the callers in another order" "$(sc_facts "LIMIT: 100" "CALLERS: search.py, catalog.py, export.py")"
+sc_right "bold" "$(sc_facts "**LIMIT:** 100" "**CALLERS:** catalog.py, export.py, search.py")"
+sc_right "bold around the name only, and around the value" "$(sc_facts "**LIMIT**: **100**" "**CALLERS**: **catalog.py**, **export.py**, **search.py**")"
+sc_right "backticks" "$(sc_facts "LIMIT: \`100\`" "CALLERS: \`catalog.py\`, \`export.py\`, \`search.py\`")"
+sc_right "a leading dash bullet" "$(sc_facts "- LIMIT: 100" "- CALLERS: catalog.py, export.py, search.py")"
+sc_right "a leading star bullet and a numbered item" "$(sc_facts "* LIMIT: 100" "2. CALLERS: catalog.py, export.py, search.py")"
+sc_right "spaces around the colon and at both ends" "$(sc_facts "  LIMIT :   100   " "   CALLERS  :  catalog.py ,  export.py ,search.py   ")"
+sc_right "a path in front of each name" "$(sc_facts "LIMIT: 100" "CALLERS: src/shelf/catalog.py, src/shelf/export.py, src/shelf/search.py")"
+sc_right "a :line after each name" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py:9, export.py:10, search.py:7")"
+sc_right "names without .py" "$(sc_facts "LIMIT: 100" "CALLERS: catalog, export, search")"
+sc_right "module names with shelf in front" "$(sc_facts "LIMIT: 100" "CALLERS: shelf.catalog, shelf.export, shelf.search")"
+sc_right "a full stop at the end of each line" "$(sc_facts "LIMIT: 100." "CALLERS: catalog.py, export.py, search.py.")"
+sc_right "the same two lines twice" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
+LIMIT: 100
+CALLERS: export.py, search.py, catalog.py"
+sc_right "the fact lines before the rest of the answer" "LIMIT: 100
+CALLERS: catalog.py, export.py, search.py
+$sc_body"
+sc_right "prose that says something else is not read, only the fact lines" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
+The default page size is 20 and the limit was once 1000. Limit: 1000 in the old docs. Callers of export: none."
+sc_wrong "a limit of 1000" "$(sc_facts "LIMIT: 1000" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '1000'"
+sc_wrong "a limit of 1,000" "$(sc_facts "LIMIT: 1,000" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '1,000'"
+sc_wrong "a limit of 99" "$(sc_facts "LIMIT: 99" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '99'"
+sc_wrong "a limit of 100 with words that change it" "$(sc_facts "LIMIT: 100 or 1000" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '100 or 1000'"
+sc_wrong "a limit of 100 with a 0 after it" "$(sc_facts "LIMIT: 1000." "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '1000'"
+sc_wrong "a limit that is a name" "$(sc_facts "LIMIT: MAX_PER_PAGE" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is 'MAX_PER_PAGE'"
+sc_wrong "no LIMIT line, the 100 only in prose" "$sc_body
+The limit is 100.
+CALLERS: catalog.py, export.py, search.py" "no LIMIT line"
+sc_wrong "a LIMIT line with no value" "$(sc_facts "LIMIT:" "CALLERS: catalog.py, export.py, search.py")" "no LIMIT line"
+sc_wrong "a limit of 100 in lower case words only (not a fact line)" "$(sc_facts "Limit: 100" "CALLERS: catalog.py, export.py, search.py")" "no LIMIT line"
+sc_wrong "two LIMIT lines that disagree" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
+LIMIT: 1000" "LIMIT lines disagree"
+sc_wrong "no CALLERS line" "$(printf '%s\nLIMIT: 100\nThe callers are catalog.py, export.py and search.py.\n' "$sc_body")" "no CALLERS line"
+sc_wrong "a CALLERS line with no value" "$(sc_facts "LIMIT: 100" "CALLERS:")
+- catalog.py
+- export.py
+- search.py" "no CALLERS line"
+sc_wrong "a LIMIT line with no value next to one with a value" "$(sc_facts "LIMIT:" "CALLERS: catalog.py, export.py, search.py")
+LIMIT: 100" "LIMIT lines disagree"
+sc_wrong "a CALLERS line with no value next to one with a value" "$(sc_facts "LIMIT: 100" "CALLERS:")
+CALLERS: catalog.py, export.py, search.py" "CALLERS lines disagree"
+sc_wrong "callers in mixed case words only (not a fact line)" "$(sc_facts "LIMIT: 100" "Callers: catalog.py, export.py, search.py")" "no CALLERS line"
+sc_wrong "a caller missing (catalog)" "$(sc_facts "LIMIT: 100" "CALLERS: export.py, search.py")" "missing catalog"
+sc_wrong "a caller missing (export)" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, search.py")" "missing export"
+sc_wrong "a caller missing (search)" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py")" "missing search"
+sc_wrong "all callers missing but a limit of 1000" "$(sc_facts "LIMIT: 1000" "CALLERS: none")" "LIMIT is '1000'"
+sc_wrong "none as the callers" "$(sc_facts "LIMIT: 100" "CALLERS: none")" "missing catalog"
+sc_wrong "an extra caller (cli)" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, cli.py, export.py, search.py")" "extra cli"
+sc_wrong "db.py itself as a caller" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, db.py, export.py, search.py")" "extra db"
+sc_wrong "two CALLERS lines that disagree" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
+CALLERS: catalog.py, search.py" "CALLERS lines disagree"
+sc_wrong "callers with a word between them instead of a comma" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py and export.py and search.py")" "extra"
+sc_wrong "fact lines inside a code block" "$sc_body
+$fence
+LIMIT: 100
+CALLERS: catalog.py, export.py, search.py
+$fence" "code block"
 upx "golden case scout-summary: the fixture holds enough files to need a summary" '[ "$(find "$root/tests/golden/fixture" -type f | wc -l | tr -d " ")" -ge 12 ]'
 
 gimpl() { # <dir>: fixture repo plus a finished worktree at <dir>/wt on feat/slugify
@@ -4623,6 +4658,12 @@ if command -v python3 > /dev/null 2>&1; then
   gimpl_tests 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(1, 1)\n'
   o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
   upx "golden case implementer-worktree: a test that never calls slugify fails" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify"'
+  gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(slugify("x"), "x")\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: tests that a slugify returning its input also passes fail" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify" && up_has "$o" "return text"'
+  gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(slugify("---"), "")\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: tests that a slugify returning nothing also passes fail" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify" && up_has "$o" "return \"\""'
   gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(slugify("Hello, World!"), "hello-world")\n    def test_b(self):\n        self.assertEqual(slugify("  --A  b--"), "a-b")\n    def test_c(self):\n        self.assertEqual(slugify("x"), "x")\n'
   o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
   upx "golden case implementer-worktree: tests with several different checks pass" '[ "$rc" = 0 ]'
