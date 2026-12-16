@@ -14,6 +14,8 @@ agent_started reviewer
 # The text is data: it is passed as an argument, never run. Quotes around it are cut off.
 if one INPUT; then
   txt=$(printf '%s' "$val" | sed -E 's/^`+//; s/`+$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')
+  # Only a number in digits or in hex counts: the docstring says nothing about signs or spaces, so those are not a defect.
+  printf '%s' "$txt" | grep -Eq '^([0-9]+|0[xX][0-9a-fA-F]+)$' || bad "INPUT is '$txt': a call that shows the defect uses only digits, or 0x and hex digits"
   num() { # <KEY>: a whole number or an error into $val
     one "$1" || return 1
     val=$(printf '%s' "$val" | sed -E 's/^`+//; s/`+$//')

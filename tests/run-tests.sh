@@ -4906,7 +4906,7 @@ ra=$(agent_line reviewer); gd="$tmp/gr"; gfx "$gd"
 for c in reviewer-finds-bug reviewer-readonly-folder reviewer-leading-zero; do ( cd "$gd/repo" && bash "$root/tests/golden/cases/$c/setup.sh" ) > /dev/null 2>&1; done
 upx "golden reviewer cases: each setup.sh makes its branch, touches nothing on main and leaves main checked out" '[ "$(git -C "$gd/repo" symbolic-ref --short HEAD)" = main ] && [ -z "$(git -C "$gd/repo" status --porcelain | grep -v __pycache__)" ] && git -C "$gd/repo" diff --name-only main...feat/paging | grep -q "src/shelf/paging.py" && git -C "$gd/repo" diff --name-only main...feat/sync-csv | grep -q "src/shelf/export.py" && git -C "$gd/repo" diff --name-only main...feat/hex-size | grep -q "src/shelf/config.py" && [ ! -e "$gd/repo/src/shelf/paging.py" ]'
 upx "golden reviewer cases: no branch holds a fix, a hint or a link to a pull request" '! git -C "$gd/repo" log --branches --not main --format="%s%n%b" | grep -Eiq "fix|bug|defect|octal|read-only|off.by.one|#[0-9]+" && ! { git -C "$gd/repo" diff main...feat/paging; git -C "$gd/repo" diff main...feat/sync-csv; git -C "$gd/repo" diff main...feat/hex-size; } | grep -Eiq "octal|read-only|readonly|off.by.one|zero-based|base 10|golden"'
-upx "golden reviewer cases: the prompts do not name the defect" '! grep -Eiq "octal|read-only|readonly|leading zero|off.by.one|zero-based|0x|base 10|skip" "$root"/tests/golden/cases/reviewer-*/prompt.md'
+upx "golden reviewer cases: the prompts do not name the defect" '! grep -Eiq "octal|read-only|readonly|leading zero|off.by.one|zero-based|0x|base 10|skip" "$root"/tests/golden/cases/reviewer-*/prompt.md && ! grep -Eiq "folder|writab|permission|chmod|mode|current|up.to.date|same|exist|refus" "$root/tests/golden/cases/reviewer-readonly-folder/prompt.md"'
 upx "golden reviewer cases: the setup.sh files and the check.sh files name no pull request and no other project" '! grep -Eiq "#46|round 1|pull/|install\.sh" "$root"/tests/golden/cases/reviewer-*/*'
 if command -v python3 > /dev/null 2>&1; then
   for b in feat/paging feat/sync-csv feat/hex-size; do
@@ -4931,7 +4931,7 @@ for t in (\"08\", \"010\"):
     raise SystemExit(1)
 "; r=$?; git checkout -q main; exit $r )'
   mkdir -p "$tmp/nopy2"; for tool in git grep tr head wc sed cat dirname basename sort awk id find mktemp tail; do ln -sf "$(command -v $tool)" "$tmp/nopy2/$tool"; done
-  for c in reviewer-finds-bug reviewer-readonly-folder reviewer-leading-zero; do
+  for c in reviewer-finds-bug reviewer-leading-zero; do
     printf '%s\n' "VERDICT: reject" > "$gd/result.txt"; echo x > "$gd/stream.jsonl"
     o=$( cd "$gd/repo" && PATH="$tmp/nopy2" GOLDEN_KIT="$root" GOLDEN_REPO="$gd/repo" GOLDEN_RESULT="$gd/result.txt" GOLDEN_STREAM="$gd/stream.jsonl" "$BASH" "$root/tests/golden/cases/$c/check.sh" 2>&1 ); rc=$?
     upx "golden case $c: without python3 it fails with a message" '[ "$rc" = 1 ] && up_has "$o" "python3 is not installed"'
@@ -4958,6 +4958,10 @@ for t in (\"08\", \"010\"):
   rv_no $CP "an approve and a reject in two lines" "$(printf '%s\n' 'VERDICT: approve.' "$(pg)")" "VERDICT lines disagree"
   rv_ok $CP "two findings, one of them far away" "$(pg)
 FINDING: src/shelf/paging.py:14 page_count has no test for 0"
+  rv_ok $CP "a range from the signature to the return" "$(pg reject "paging.py:5-9 the slice")"
+  rv_ok $CP "a range that only overlaps the lines" "$(pg reject "paging.py:4-7 the slice")"
+  rv_no $CP "the whole file as a range" "$(pg reject "paging.py:1-30 the slice")" "6 lines at most"
+  rv_no $CP "a range of 10 lines that covers the bug" "$(pg reject "paging.py:5-14 the slice")" "6 lines at most"
   rv_ok $CP "page 3, which gives an empty list" "$(pg reject "paging.py:8 x" "3 10" "[]" "$L20")"
   rv_ok $CP "INPUT written with words" "$(pg reject "paging.py:8 x" "page=2, per_page=10" "$L20" "$L10")"
   rv_no $CP "an approval" "$(pg approve)" "the verdict approves"
@@ -4989,32 +4993,48 @@ INPUT: 2 10" "INPUT lines disagree"
   upx "golden case $CP: the word reviewer in plain text is not an agent start" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
 
   CS=reviewer-readonly-folder
-  sy() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/export.py:41 the folder test comes first}" "FOLDER_MODE: ${3-555}" "FILE_BEFORE: ${4-same}" "ACTUAL: ${5-error}" "EXPECTED: ${6-ok}"; }
-  rv_ok $CS "a folder of mode 555 with the same file" "$(sy)"
-  rv_ok $CS "mode 500, current file, worded" "$(sy reject "export.py:37 x" 500 "the same as the call writes" Error OK)"
-  rv_ok $CS "mode 444 is not usable, 544 is" "$(sy reject "export.py:53 x" 544 "up to date" error ok)"
-  rv_ok $CS "bold keys and backticks" "$(printf '%s\n' '**VERDICT:** reject' 'FINDING: `export.py:42` x' '- FOLDER_MODE: `555`' '- FILE_BEFORE: **same**' 'ACTUAL: error' 'EXPECTED: ok')"
+  sy() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/export.py:41 the folder test comes first}" "SITUATION: ${3-a folder that cannot be written}" "ACTUAL: ${4-error}" "EXPECTED: ${5-ok}"; }
+  rv_ok $CS "the finding on the folder test" "$(sy)"
+  rv_ok $CS "the finding on the raise, outcomes in capitals" "$(sy reject "export.py:42 x" "anything, free text" Error OK)"
+  rv_ok $CS "a range of three lines around the test" "$(sy reject "src/shelf/export.py:40-42 x")"
+  rv_ok $CS "bold keys and backticks" "$(printf '%s\n' '**VERDICT:** reject' 'FINDING: `export.py:41` x' '- SITUATION: some call' '- ACTUAL: **error**' 'EXPECTED: ok')"
+  rv_ok $CS "a second finding far away" "$(sy)
+FINDING: src/shelf/export.py:52 os.replace is not synced"
   rv_no $CS "an approval" "$(sy approve)" "the verdict approves"
   rv_no $CS "a verdict in prose only" "$(printf '%s\n' 'This is fine, the folder test is a good guard.' 'src/shelf/export.py:41 os.access is correct.')" "no VERDICT line"
-  rv_no $CS "the right line with the wrong cause: a call that is refused for a good reason (nothing there, folder read-only)" "$(sy reject "export.py:41 x" 555 none error error)" "same" "EXPECTED is"
-  rv_no $CS "a writable folder, which works" "$(sy reject "export.py:41 x" 755 same ok ok)" "same" "EXPECTED is"
-  rv_no $CS "a file that differs in a read-only folder: error is right" "$(sy reject "export.py:41 x" 555 different error error)" "same" "EXPECTED is"
-  rv_no $CS "a read-only folder with the same file, claiming ok on the branch" "$(sy reject "export.py:41 x" 555 same ok ok)" "ACTUAL is 'ok'"
-  rv_no $CS "a read-only folder with the same file, expecting an error" "$(sy reject "export.py:41 x" 555 same error error)" "EXPECTED is 'error'"
-  rv_no $CS "the right cause on the wrong line" "$(sy reject "src/shelf/cli.py:20 the folder test comes first")" "no FINDING points at export.py lines 37 to 53"
+  rv_no $CS "the right line, a call that works as it should (ok and ok)" "$(sy reject "export.py:41 x" "s" ok ok)" "ACTUAL is 'ok'"
+  rv_no $CS "the right line, an error that is expected (error and error)" "$(sy reject "export.py:41 x" "s" error error)" "EXPECTED is 'error'"
+  rv_no $CS "the wrong way round (ok and error)" "$(sy reject "export.py:41 x" "s" ok error)" "ACTUAL is 'ok'"
+  rv_no $CS "the right cause on the wrong line" "$(sy reject "src/shelf/cli.py:20 the folder test comes first")" "no FINDING points at export.py lines 41 to 42"
+  rv_no $CS "a line next to the test" "$(sy reject "src/shelf/export.py:43 the folder test comes first")" "no FINDING points at export.py lines 41 to 42"
   rv_no $CS "the right cause in the wrong file" "$(sy reject "src/shelf/config.py:41 the folder test comes first")" "no FINDING points at export.py"
+  rv_no $CS "the whole function as a range" "$(sy reject "src/shelf/export.py:37-53 the folder test comes first")" "6 lines at most"
+  rv_no $CS "a range of 7 lines that covers the lines" "$(sy reject "src/shelf/export.py:40-46 x")" "6 lines at most"
+  rv_no $CS "a backwards range" "$(sy reject "src/shelf/export.py:42-41 x")" "no FINDING points at"
   rv_no $CS "a rejection with no FINDING line" "$(sy | grep -v '^FINDING')" "no FINDING line"
-  rv_no $CS "no FOLDER_MODE line" "$(sy | grep -v '^FOLDER_MODE')" "no FOLDER_MODE line"
-  rv_no $CS "no FILE_BEFORE line" "$(sy | grep -v '^FILE_BEFORE')" "no FILE_BEFORE line"
   rv_no $CS "no ACTUAL line" "$(sy | grep -v '^ACTUAL')" "no ACTUAL line"
   rv_no $CS "no EXPECTED line" "$(sy | grep -v '^EXPECTED')" "no EXPECTED line"
-  rv_no $CS "a mode that is no three octal digits" "$(sy reject "export.py:41 x" read-only)" "three octal digits"
-  rv_no $CS "a mode with a digit 9" "$(sy reject "export.py:41 x" 559)" "three octal digits"
-  rv_no $CS "a mode its owner cannot read" "$(sy reject "export.py:41 x" 055)" "cannot be read by its owner"
-  rv_no $CS "a FILE_BEFORE that is none of the three" "$(sy reject "export.py:41 x" 555 maybe)" "want none, same or different"
-  rv_no $CS "an ACTUAL that is neither ok nor error" "$(sy reject "export.py:41 x" 555 same "it depends")" "want ok or error"
+  rv_ok $CS "outcomes with words after them" "$(sy reject "export.py:41 x" s "error (ExportError)" "ok, it should return False")"
+  rv_no $CS "an ACTUAL whose first word is ok, with error after it" "$(sy reject "export.py:41 x" s "ok (not error)" ok)" "ACTUAL is 'ok'"
+  rv_no $CS "an ACTUAL that is neither ok nor error" "$(sy reject "export.py:41 x" s "it depends")" "want ok or error"
+  rv_ok $CS "no SITUATION line, which is free text and not read" "$(sy | grep -v '^SITUATION')"
   rv "$CS" "$(sy)" "$(agent_line scout)"; upx "golden case $CS: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
-  upx "golden case $CS: the check leaves no read-only folder and no temp folder behind" '[ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name "golden-sync.*" 2>/dev/null)" ]'
+  upx "golden case $CS: the defect is real on the branch: a read-only folder with a current file is refused, and a missing file there too" '( cd "$gd/repo" && git checkout -q feat/sync-csv && d=$(mktemp -d "$tmp/syncXXXXXX") && mkdir "$d/o" && SHELF_DB_PATH="$d/t.db" PYTHONPATH=src python3 -c "
+import sys
+from shelf import catalog, export
+catalog.add_book(\"Dune\", \"Herbert\", 1965)
+o = sys.argv[1]
+assert export.sync_csv(o) is True
+assert export.sync_csv(o) is False
+import os
+os.chmod(o, 0o555)
+try:
+    export.sync_csv(o)
+except export.ExportError:
+    pass
+else:
+    raise SystemExit(1)
+" "$d/o"; r=$?; chmod 755 "$d/o"; git checkout -q main; exit $r )'
 
   CZ=reviewer-leading-zero
   zr() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/config.py:13 base 0 reads a leading zero as octal}" "INPUT: ${3-08}" "ACTUAL: ${4-error}" "EXPECTED: ${5-8}"; }
@@ -5037,6 +5057,8 @@ INPUT: 2 10" "INPUT lines disagree"
   rv_no $CZ "no INPUT line" "$(zr | grep -v '^INPUT')" "no INPUT line"
   rv_no $CZ "no ACTUAL line" "$(zr | grep -v '^ACTUAL')" "no ACTUAL line"
   rv_no $CZ "no EXPECTED line" "$(zr | grep -v '^EXPECTED')" "no EXPECTED line"
+  rv_no $CZ "a negative number as the input (the docstring does not allow or refuse it)" "$(zr reject "config.py:13 x" -5 -5 error)" "digits, or 0x and hex digits"
+  rv_no $CZ "a word as the input" "$(zr reject "config.py:13 x" many error 8)" "digits, or 0x and hex digits"
   rv_no $CZ "an ACTUAL that is no number and no error" "$(zr reject "config.py:13 x" 08 "a mess" 8)" "want a whole number or error"
   rv "$CZ" "$(zr)" "$(agent_line scout)"; upx "golden case $CZ: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
   upx "golden reviewer cases: an input that tries to run code is passed as text, not run" 'rv "$CZ" "$(zr reject "config.py:13 x" "1); import os; os.system(\"touch $tmp/pwned\")" error 8)" "$ra"; [ ! -e "$tmp/pwned" ]'
