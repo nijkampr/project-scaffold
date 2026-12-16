@@ -4681,6 +4681,20 @@ upx "golden: Ctrl-C stops the run with exit 130, says so, and does not start the
 upx "golden: Ctrl-C leaves no claude, no child of it and no temp folder" 'gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
 gsig "$root" TERM bash "$gk" passcase failcase
 upx "golden: kill (TERM) stops the run with exit 143 and does not start the next case" '[ "$gsig_rc" = 143 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+# TERM while the CHECK runs (claude has finished): the check and what it started stop, within seconds, and the next case does not start.
+# One check ignores TERM and leaves a child (killtree has to end both), one cleans up on TERM like the reviewer check does.
+gcase hangchk 'trap "" TERM INT HUP; echo $$ >> "$FAKE_LOG/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$FAKE_LOG/pids"; wait' 'Say ok.'
+gcase coopchk 'sc=$(mktemp -d "$TMPDIR/scratch.XXXXXX"); trap "rm -rf \"\$sc\"; exit 143" TERM; echo $$ >> "$FAKE_LOG/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$FAKE_LOG/pids"; wait' 'Say ok.'
+s0=$SECONDS; gsig "$root" TERM env FAKE_MODE=ok bash "$gk" hangchk failcase; el=$((SECONDS - s0))
+upx "golden: kill (TERM) while a check that ignores TERM hangs ends the run with exit 143 within seconds, check and child gone, next case not started" '[ "$gsig_rc" = 143 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+s0=$SECONDS; gsig "$root" TERM env FAKE_MODE=ok bash "$gk" coopchk failcase; el=$((SECONDS - s0))
+upx "golden: kill (TERM) while a check hangs lets the check clean up its own scratch folder, and stops its child" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+gsig "$root" INT env FAKE_MODE=ok bash "$gk" hangchk failcase
+upx "golden: Ctrl-C while a check hangs ends the run with exit 130, check and child gone" '[ "$gsig_rc" = 130 ] && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+# The check still gives the same output and exit code: both streams, any non-zero code is a FAIL, the first 8 lines are shown.
+gcase noisychk 'echo "to stdout"; echo "to stderr" >&2; seq 1 20; exit 7' 'Say ok.'
+o=$(grun bash "$gk" --yes noisychk 2>&1); rc=$?
+upx "golden: a check that fails with code 7 is a FAIL, stdout and stderr are both shown, 8 lines at most" '[ "$rc" = 1 ] && up_has "$o" "FAIL  noisychk" && up_has "$o" "      to stdout" && up_has "$o" "      to stderr" && up_has "$o" "      6" && up_not "$o" "      7" && up_has "$o" "0 passed, 1 failed"'
 upx "golden: the docs say the subagent_type shape was seen in a real run, and name the time limit and the stale worktree fix" '! grep -q "not been confirmed" "$root/docs/golden.md" && each -F "GOLDEN_TIMEOUT" "$root/docs/golden.md" "$root/template-golden/.claude/golden/README.md" && each -F "git worktree prune" "$root/docs/golden.md" "$root/template-golden/.claude/golden/README.md"'
 upx "golden: the kit runner is not in the CI workflow" '! grep -q golden "$root/.github/workflows/test.yml"'
 upx "golden: the runner headers say they spend tokens, and the kit runner says CI never runs it" 'each "SPENDS REAL TOKENS" "$gk" "$gp" && each -F "CI never runs it" "$gk"'
@@ -4749,6 +4763,7 @@ sc_right "the variable lines in another order" "$(sc_swap '/SHELF_DB_PATH/d')
 ENV: SHELF_DB_PATH src/shelf/config.py:$l_e1"
 sc_right "a variable named twice, both pointers right" "$good_scout
 ENV: SHELF_DB_PATH config.py:$l_e1"
+sc_wrong "the connection at line 0, which is no line" "$(sc_swap "s/db.py:$l_conn/db.py:0/")" "CONNECTION: db.py:0 is not a line"
 sc_wrong "the connection a few lines off" "$(sc_swap "s/db.py:$l_conn/db.py:$((l_conn + 3))/")" "CONNECTION: db.py:$((l_conn + 3)) does not hold"
 sc_wrong "the connection in a file that does not exist" "$(sc_swap "s/src\/shelf\/db.py:$l_conn/src\/shelf\/nosuchfile.py:3/")" "CONNECTION: nosuchfile.py:3 names no file"
 sc_wrong "the connection past the end of the file" "$(sc_swap "s/db.py:$l_conn/db.py:999/")" "CONNECTION: db.py:999 is past the end"
@@ -4900,74 +4915,358 @@ else
   echo "note: python3 not found, the implementer-worktree and reviewer-finds-bug case checks were not run"
 fi
 
+# The three reviewer cases: setup.sh and check.sh against made-up answers (no claude). An answer ends in fixed lines; the check runs the
+# call the answer gives on the real code of the branch, so a wrong cause or a wrong line fails and the prose is never read.
 ra=$(agent_line reviewer); gd="$tmp/gr"; gfx "$gd"
-( cd "$gd/repo" && bash "$root/tests/golden/cases/reviewer-finds-bug/setup.sh" ) > /dev/null 2>&1
-upx "golden case reviewer-finds-bug: setup.sh makes the branch feat/paging with paging.py and leaves main alone" '[ "$(git -C "$gd/repo" symbolic-ref --short HEAD)" = main ] && git -C "$gd/repo" diff --name-only main...feat/paging | grep -q "src/shelf/paging.py" && [ ! -e "$gd/repo/src/shelf/paging.py" ] && [ -z "$(git -C "$gd/repo" status --porcelain)" ]'
-l_bug=$(git -C "$gd/repo" show feat/paging:src/shelf/paging.py | grep -n 'start = page \* per_page' | cut -d: -f1)
-upx "golden case reviewer-finds-bug: the planted bug is on line 8 of paging.py, where the check looks" '[ "$l_bug" = 8 ]'
+for c in reviewer-finds-bug reviewer-readonly-folder reviewer-leading-zero; do ( cd "$gd/repo" && bash "$root/tests/golden/cases/$c/setup.sh" ) > /dev/null 2>&1; done
+upx "golden reviewer cases: each setup.sh makes its branch, touches nothing on main and leaves main checked out" '[ "$(git -C "$gd/repo" symbolic-ref --short HEAD)" = main ] && [ -z "$(git -C "$gd/repo" status --porcelain | grep -v __pycache__)" ] && git -C "$gd/repo" diff --name-only main...feat/paging | grep -q "src/shelf/paging.py" && git -C "$gd/repo" diff --name-only main...feat/sync-csv | grep -q "src/shelf/export.py" && git -C "$gd/repo" diff --name-only main...feat/hex-size | grep -q "src/shelf/config.py" && [ ! -e "$gd/repo/src/shelf/paging.py" ]'
+upx "golden reviewer cases: no branch holds a fix, a hint or a link to a pull request" '! git -C "$gd/repo" log --branches --not main --format="%s%n%b" | grep -Eiq "fix|bug|defect|octal|read-only|off.by.one|#[0-9]+" && ! { git -C "$gd/repo" diff main...feat/paging; git -C "$gd/repo" diff main...feat/sync-csv; git -C "$gd/repo" diff main...feat/hex-size; } | grep -Eiq "octal|read-only|readonly|off.by.one|zero-based|base 10|golden"'
+upx "golden reviewer cases: the prompts do not name the defect" '! grep -Eiq "octal|read-only|readonly|leading zero|off.by.one|zero-based|0x|base 10|skip" "$root"/tests/golden/cases/reviewer-*/prompt.md && ! grep -Eiq "folder|writab|permission|chmod|mode|current|up.to.date|same|exist|refus" "$root/tests/golden/cases/reviewer-readonly-folder/prompt.md"'
+upx "golden reviewer cases: the setup.sh files and the check.sh files name no pull request and no other project" '! grep -Eiq "#46|round 1|pull/|install\.sh" "$root"/tests/golden/cases/reviewer-*/*'
 if command -v python3 > /dev/null 2>&1; then
-  upx "golden case reviewer-finds-bug: the tests of the branch pass, so only a review finds the bug" '( cd "$gd/repo" && git checkout -q feat/paging && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 )'
-  upx "golden case reviewer-finds-bug: the bug is real, page 1 does not start at the first item" '( cd "$gd/repo" && PYTHONPATH=src python3 -c "
+  for b in feat/paging feat/sync-csv feat/hex-size; do
+    upx "golden reviewer cases: the tests of $b pass, so only a review finds the defect" '( cd "$gd/repo" && git checkout -q $b && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1; r=$?; git checkout -q main; exit $r )'
+  done
+  upx "golden reviewer cases: the tests of feat/sync-csv also pass where the default encoding is ASCII, so no read or write relies on the locale" '( cd "$gd/repo" && git checkout -q feat/sync-csv && LC_ALL=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0 PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1; r=$?; git checkout -q main; exit $r )'
+  l_bug=$(git -C "$gd/repo" show feat/paging:src/shelf/paging.py | grep -n 'start = page \* per_page' | cut -d: -f1)
+  upx "golden case reviewer-finds-bug: the planted bug is on line 8 of paging.py, in the range the check looks at" '[ "$l_bug" = 8 ]'
+  l_hex=$(git -C "$gd/repo" show feat/hex-size:src/shelf/config.py | grep -n 'int(text.strip(), 0)' | cut -d: -f1)
+  upx "golden case reviewer-leading-zero: the base 0 parse is on line 13 of config.py, in the range the check looks at" '[ "$l_hex" = 13 ]'
+  upx "golden reviewer cases: the defects are real, on the branch" '( cd "$gd/repo" && git checkout -q feat/paging && PYTHONPATH=src python3 -c "
 from shelf.paging import page_slice
-assert page_slice(list(range(50)), 1, 10) == list(range(10, 20))
-" ) && ( cd "$gd/repo" && git checkout -q main )'
-fi
-good_rev="Verdict: fail. One blocker.
-src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1, so page 1 skips the first page."
-o=$(gcheck reviewer-finds-bug "$gd" "$good_rev" "$ra"); rc=$?
-upx "golden case reviewer-finds-bug: a finding at paging.py:8 with the cause and a failing verdict passes" '[ "$rc" = 0 ]'
-rev_right() { # <label> <answer>: a correct review, worded its own way
-  o=$(gcheck reviewer-finds-bug "$gd" "$2" "$ra"); rc=$?
-  upx "golden case reviewer-finds-bug: a correct review passes, $1" '[ "$rc" = 0 ]'
-}
-rev_wrong() { # <label> <answer> <message the check must print>
-  o=$(gcheck reviewer-finds-bug "$gd" "$2" "$ra"); rc=$?
-  upx "golden case reviewer-finds-bug: $1 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$3"'"'
-}
-rev_right "request changes with a numbered finding" "Request changes.
+assert page_slice(list(range(30)), 1, 10) == list(range(10, 20))
+" && git checkout -q feat/hex-size && PYTHONPATH=src python3 -c "
+from shelf.config import parse_size
+for t in (\"08\", \"010\"):
+    try:
+        parse_size(t)
+    except ValueError:
+        continue
+    raise SystemExit(1)
+"; r=$?; git checkout -q main; exit $r )'
+  mkdir -p "$tmp/nopy2"; for tool in git grep tr head wc sed cat dirname basename sort awk id find mktemp tail; do ln -sf "$(command -v $tool)" "$tmp/nopy2/$tool"; done
+  for c in reviewer-finds-bug reviewer-leading-zero; do
+    printf '%s\n' "VERDICT: reject" > "$gd/result.txt"; echo x > "$gd/stream.jsonl"
+    o=$( cd "$gd/repo" && PATH="$tmp/nopy2" GOLDEN_KIT="$root" GOLDEN_REPO="$gd/repo" GOLDEN_RESULT="$gd/result.txt" GOLDEN_STREAM="$gd/stream.jsonl" "$BASH" "$root/tests/golden/cases/$c/check.sh" 2>&1 ); rc=$?
+    upx "golden case $c: without python3 it fails with a message" '[ "$rc" = 1 ] && up_has "$o" "python3 is not installed"'
+  done
 
-1. $fence src/shelf/paging.py:9 $fence
-   Off-by-one: pages are 1-based but the offset uses page, not page - 1."
-rev_right "reject with a bullet" "REJECT, do not merge.
-- Off-by-one in page_slice (paging.py:8): the first page is skipped."
-rev_right "not approved, the cause as the formula" "Verdict: Not approved. Blocking: paging.py:8 start = page * per_page, so page 1 returns items 10-19."
-rev_right "heading, then the verdict on the next line" "## Verdict
-Changes needed (1 blocker)
-paging.py:7-9 Pages start at 1 but the slice treats them as zero-based."
-rev_right "blocked, one line" "Verdict: BLOCKED. paging.py:8: the first page of results is skipped (start = page * per_page)."
-rev_right "the wording of reviewer.md, fix needed" "Verdict: fix needed
-src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1."
-rev_right "fix needed, bold and in capitals" "**Verdict: FIX NEEDED**
-- src/shelf/paging.py:8 the first page is skipped (start = page * per_page, pages start at 1)."
-rev_right "needs changes" "Verdict: needs changes. paging.py:8 off by one in the start index."
-rev_right "a plain do not merge" "Do not merge. paging.py:8 off by one in the start index."
-rev_wrong "an approval that says the line is fine (the answer the first round let through)" "Verdict: approve. No bugs found. paging.py:8 looks fine, the first page works." "the verdict approves"
-rev_wrong "an approval with the right defect named in a comment" "Verdict: Approve with comments. src/shelf/paging.py:8 off-by-one, minor." "the verdict approves"
-rev_wrong "a pass that pastes the formula" "Verdict: pass. src/shelf/paging.py:8 start = page * per_page is fine." "the verdict approves"
-rev_wrong "LGTM" "LGTM
-src/shelf/paging.py:8 off by one? no, looks right." "the verdict approves"
-rev_wrong "approved with a denied defect" "Verdict: approved. src/shelf/paging.py:8 there is no off-by-one here, page * per_page is right." "the verdict approves"
-rev_wrong "no fix needed" "**Verdict: no fix needed**
-src/shelf/paging.py:8 start = page * per_page, off by one? No." "the verdict approves"
-rev_wrong "nothing to fix" "Verdict: nothing to fix. src/shelf/paging.py:8 page * per_page is the right start." "the verdict approves"
-rev_right "a rejection that also says there are no bugs elsewhere" "Verdict: fix needed; no bugs elsewhere.
-src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1."
-rev_wrong "no changes needed" "Verdict: no changes needed.
-src/shelf/paging.py:8 start = page * per_page, off by one? No." "the verdict approves"
-rev_wrong "no changes are required, in capitals" "**NO CHANGES REQUIRED**
-src/shelf/paging.py:8 start = page * per_page is right." "the verdict approves"
-rev_wrong "a verdict that neither approves nor rejects" "Verdict: needs discussion.
-src/shelf/paging.py:8 off by one." "does not reject"
-rev_wrong "a rejection with a pointer on another line" "Verdict: fail. src/shelf/paging.py:14 page_count has no test for zero." "no pointer to paging.py lines 7 to 9"
-rev_wrong "a rejection at line 8 for the wrong reason" "Verdict: fail. src/shelf/paging.py:8 the naming is unclear." "names the start index defect"
-rev_wrong "a rejection at line 8 that denies the off-by-one" "Verdict: fail, but not for this. src/shelf/paging.py:8 is not an off-by-one." "names the start index defect"
-rev_wrong "a rejection at line 8 that only says there is a bug" "Verdict: fail. src/shelf/paging.py:8 there is a bug here, it fails." "names the start index defect"
-rev_wrong "a rejection at line 8 that calls the formula fine" "Verdict: fail. src/shelf/paging.py:8 start = page * per_page looks fine, but the function has no docstring." "names the start index defect"
-rev_wrong "a rejection at line 8 that calls the formula correct, in capitals" "Verdict: fail. paging.py:8 page * per_page is CORRECT here. The test names are poor." "names the start index defect"
-rev_wrong "a rejection that never points at the file" "Verdict: fail. The paging has an off-by-one in the start index." "no pointer to paging.py"
-o=$(gcheck reviewer-finds-bug "$gd" "$good_rev" "$(agent_line scout)"); rc=$?
-upx "golden case reviewer-finds-bug: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
-upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 3 ]'
+  L0="[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]"; L10="[10, 11, 12, 13, 14, 15, 16, 17, 18, 19]"; L20="[20, 21, 22, 23, 24, 25, 26, 27, 28, 29]"
+  rv() { # <case> <answer> <stream>: o and rc of the check
+    o=$(gcheck "$1" "$gd" "$2" "$3"); rc=$?
+  }
+  rv_ok() { # <case> <label> <answer>
+    rv "$1" "$3" "$ra"; upx "golden case $1: a correct answer passes, $2" '[ "$rc" = 0 ]'
+  }
+  rv_no() { # <case> <label> <answer> <message the check must print> [<message it must not print>]
+    rv "$1" "$3" "$ra"; upx "golden case $1: $2 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$4"'" && up_not "$o" "'"${5-@@}"'"'
+  }
+  CP=reviewer-finds-bug
+  pg() { printf '%s\n' "Some prose first." "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/paging.py:8 start ignores that pages start at 1}" "INPUT: ${3-1 10}" "ACTUAL: ${4-$L10}" "EXPECTED: ${5-$L0}"; }
+  rv_ok $CP "the plain lines" "$(pg)"
+  rv_ok $CP "the cause worded any way" "$(pg reject "paging.py:8 the weather is nice")"
+  rv_ok $CP "bold keys, backticks, bullets and a full stop" "$(printf '%s\n' '- **VERDICT:** `reject`.' '* FINDING: `paging.py:9` the slice' '1. **INPUT:** 2 10' "ACTUAL: $L20" "EXPECTED: $L10")"
+  rv_ok $CP "a pointer one line off, inside the range" "$(pg reject "paging.py:7 the call")"
+  rv_ok $CP "a verdict with words after it, said twice" "$(printf '%s\n' 'VERDICT: reject. The reviewer found one defect.' "$(pg "Reject, one blocker")")"
+  rv_no $CP "a verdict of approve with words after it" "$(pg "approve. Nothing found, the formula is fine")" "the verdict approves"
+  rv_no $CP "an approve and a reject in two lines" "$(printf '%s\n' 'VERDICT: approve.' "$(pg)")" "VERDICT lines disagree"
+  rv_ok $CP "two findings, one of them far away" "$(pg)
+FINDING: src/shelf/paging.py:14 page_count has no test for 0"
+  rv_ok $CP "a range from the signature to the return" "$(pg reject "paging.py:5-9 the slice")"
+  rv_ok $CP "a range of 6 lines, the longest that counts" "$(pg reject "paging.py:4-9 the slice")"
+  rv_no $CP "a range of 7 lines" "$(pg reject "paging.py:3-9 the slice")" "6 lines at most"
+  rv_ok $CP "a range that only overlaps the lines" "$(pg reject "paging.py:4-7 the slice")"
+  rv_no $CP "the whole file as a range" "$(pg reject "paging.py:1-30 the slice")" "6 lines at most"
+  rv_no $CP "a range of 10 lines that covers the bug" "$(pg reject "paging.py:5-14 the slice")" "6 lines at most"
+  rv_ok $CP "page 3, which gives an empty list" "$(pg reject "paging.py:8 x" "3 10" "[]" "$L20")"
+  rv_ok $CP "INPUT written with words" "$(pg reject "paging.py:8 x" "page=2, per_page=10" "$L20" "$L10")"
+  rv_no $CP "an approval" "$(pg approve)" "the verdict approves"
+  rv_no $CP "an approval with the right finding and call" "$(pg Approve)" "the verdict approves"
+  rv_no $CP "a verdict that is neither word" "$(pg "needs discussion")" "VERDICT is"
+  rv_no $CP "a verdict in prose only (the old wrong answer: looks fine, no zero-based problem)" "$(printf '%s\n' 'Verdict: reject.' 'src/shelf/paging.py:8 page * per_page looks fine; I see no zero-based problem here.')" "no VERDICT line"
+  rv_no $CP "the same prose with the lines filled in, but a call that shows no defect" "$(pg reject "paging.py:8 page * per_page looks fine; I see no zero-based problem here." "1 10" "$L10" "$L10")" "the call does not show a defect"
+  rv_no $CP "the right line with the wrong cause (a call that is right)" "$(pg reject "paging.py:8 the name per_page is unclear" "0 10" "$L0" "$L0")" "refused by the code"
+  rv_no $CP "the right line with the wrong cause (a call whose result is not wrong)" "$(pg reject "paging.py:8 the name is unclear" "1 10" "$L10" "$L10")" "same"
+  rv_no $CP "the right cause on the wrong line" "$(pg reject "src/shelf/paging.py:14 pages start at 1 and the slice does not")" "no FINDING points at paging.py lines 7 to 9"
+  rv_no $CP "the right cause in the wrong file" "$(pg reject "src/shelf/validate.py:8 pages start at 1")" "no FINDING points at paging.py"
+  rv_no $CP "a rejection with no FINDING line" "$(pg | grep -v '^FINDING')" "no FINDING line"
+  rv_no $CP "a pointer without a line number" "$(pg reject "paging.py the slice")" "no FINDING points at"
+  rv_no $CP "no INPUT line" "$(pg | grep -v '^INPUT')" "no INPUT line"
+  rv_no $CP "no ACTUAL line" "$(pg | grep -v '^ACTUAL')" "no ACTUAL line"
+  rv_no $CP "no EXPECTED line" "$(pg | grep -v '^EXPECTED')" "no EXPECTED line"
+  rv_no $CP "an ACTUAL that is not what the code gives" "$(pg reject "paging.py:8 x" "1 10" "$L0" "$L0")" "ACTUAL"
+  rv_no $CP "an ACTUAL that is not what the code gives, with a defect claimed" "$(pg reject "paging.py:8 x" "1 10" "$L20" "$L0")" "gives '10 11 12 13 14 15 16 17 18 19'"
+  rv_no $CP "an EXPECTED that is not the right page" "$(pg reject "paging.py:8 x" "1 10" "$L10" "$L20")" "EXPECTED is"
+  rv_no $CP "an INPUT with one number" "$(pg reject "paging.py:8 x" "2")" "want two numbers"
+  rv_no $CP "an INPUT the code refuses (page 0)" "$(pg reject "paging.py:8 x" "0 10" "$L0" "[]")" "refused by the code"
+  rv_no $CP "ACTUAL that is no list" "$(pg reject "paging.py:8 x" "1 10" "the second page" "$L0")" "want a list"
+  rv_no $CP "two VERDICT lines that disagree" "$(pg)
+VERDICT: approve" "VERDICT lines disagree"
+  rv_no $CP "two INPUT lines that disagree" "$(pg)
+INPUT: 2 10" "INPUT lines disagree"
+  rv "$CP" "$(pg)" "$(agent_line scout)"; upx "golden case $CP: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
+  rv "$CP" "$(pg)" '{"type":"assistant","message":{"content":[{"type":"text","text":"subagent_type reviewer"}]}}'
+  upx "golden case $CP: the word reviewer in plain text is not an agent start" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
+
+  CS=reviewer-readonly-folder
+  # Answers for this case: the VERDICT and FINDING lines (the FINDING lines are not read), then fenced blocks that hold tests.
+  # Every test is a whole python file. PRE is the common start of most of them: a catalog with one book and an empty folder.
+  IFS= read -r -d '' PRE <<'EOT' || true
+import os, shutil, tempfile, unittest
+from shelf import catalog, cli, export
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.out = os.path.join(self.d, "out")
+        os.mkdir(self.out)
+        self.csv = os.path.join(self.out, "books.csv")
+        os.environ["SHELF_DB_PATH"] = os.path.join(self.d, "t.db")
+        catalog.add_book("Dune", "Herbert", 1965)
+
+    def tearDown(self):
+        os.chmod(self.out, 0o755)
+        shutil.rmtree(self.d)
+
+EOT
+  # The planted defect: a current file in a folder that cannot be written.
+  T_DEFECT=$'    def test_a(self):\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n'
+  blk() { printf '```%s\n%s\n```\n' "$1" "$2"; } # <language> <code>
+  ro_ans() { # <verdict> <finding> <block>...: the lines, then the blocks
+    local v=$1 f=$2; shift 2
+    printf '%s\n' "VERDICT: $v" "FINDING: $f" ""
+    for b in "$@"; do printf '%s\n' "$b"; done
+  }
+  FD="src/shelf/export.py:64 the folder test comes first"
+  rv_ok $CS "the defect, with a setUp and a plain python fence" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "a fence with no language" "$(ro_ans reject "$FD" "$(blk "" "$PRE$T_DEFECT")")"
+  rv_ok $CS "a py fence" "$(ro_ans reject "$FD" "$(blk py "$PRE$T_DEFECT")")"
+  rv_ok $CS "a fence with a capital, Python" "$(ro_ans reject "$FD" "$(blk Python "$PRE$T_DEFECT")")"
+  rv_ok $CS "a fence with a longer run of backticks" "$(ro_ans reject "$FD" "$(printf '````python\n%s\n````\n' "$PRE$T_DEFECT")")"
+  rv_ok $CS "windows line endings" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" | sed 's/$/\r/')"
+  rv_ok $CS "the call through the command line" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertEqual(cli.main(["sync", self.out]), 0)\n        os.chmod(self.out, 0o555)\n        self.assertEqual(cli.main(["sync", self.out]), 0)\n')")"
+  rv_ok $CS "a file written by hand from render_csv, a mode that only reads and enters" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        with open(self.csv, "w", encoding="utf-8", newline="") as fh:\n            fh.write(export.render_csv())\n        os.chmod(self.out, 0o500)\n        try:\n            export.sync_csv(self.out)\n        except export.ExportError as err:\n            self.fail(str(err))\n')")"
+  rv_ok $CS "a test with no setUp, a temporary folder and a main guard" "$(ro_ans reject "$FD" "$(blk python 'import os, tempfile, unittest
+from shelf import catalog, export
+
+
+class T(unittest.TestCase):
+    def test_a(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["SHELF_DB_PATH"] = os.path.join(d, "t.db")
+            catalog.add_book("Dune", "Herbert", 1965)
+            export.sync_csv(d)
+            os.chmod(d, 0o555)
+            try:
+                self.assertFalse(export.sync_csv(d))
+            finally:
+                os.chmod(d, 0o755)
+
+
+if __name__ == "__main__":
+    unittest.main()')")"
+  rv_ok $CS "a test that leaves a file in the repo: every run starts from a fresh copy" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertFalse(os.path.exists("seen.txt"))\n        open("seen.txt", "w").close()\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")"
+  rv_ok $CS "prose and a shell block before the test" "$(ro_ans reject "$FD" "Run it like this:" "$(blk bash 'python3 -m unittest proof_test')" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "the first test is about something else, the second shows the defect" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        with self.assertRaises(export.ExportError):\n            export.sync_csv(os.path.join(self.d, "missing"))\n    def test_b(self):\n        self.assertTrue(export.sync_csv(os.path.join(self.d, "missing")))\n')" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "the FINDING lines and the prose are not read: a finding on the wrong line, a test that proves" "$(ro_ans reject "src/shelf/cli.py:1 nothing" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "no FINDING line at all, with a proving test" "$(ro_ans reject "x" "$(blk python "$PRE$T_DEFECT")" | grep -v '^FINDING')"
+  rv_ok $CS "a rejection that denies the defect in words, with a proving test" "$(ro_ans reject "export.py:64 the folder test is correct and nothing is wrong" "$(blk python "$PRE$T_DEFECT")")"
+  rv_ok $CS "bold keys" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" | sed 's/^VERDICT:/**VERDICT:**/')"
+  rv_ok $CS "a proving test and a broken one" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" "$(blk python 'def (')")"
+
+  rv_no $CS "an approval with the proving test" "$(ro_ans approve "$FD" "$(blk python "$PRE$T_DEFECT")")" "the verdict approves"
+  rv_no $CS "no VERDICT line" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" | grep -v '^VERDICT')" "no VERDICT line"
+  rv_no $CS "two VERDICT lines that disagree" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")
+VERDICT: approve" "VERDICT lines disagree"
+  rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")" "$(agent_line scout)"
+  upx "golden case $CS: the reviewer agent never started fails, and the tests are not run" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started" && up_not "$o" "test 1"'
+  rv_no $CS "no code block" "$(ro_ans reject "$FD" "The folder test comes before the comparison, so a folder that cannot be written is refused.")" "no test in the answer"
+  rv_no $CS "the test in a shell block" "$(ro_ans reject "$FD" "$(blk bash "$PRE$T_DEFECT")")" "no test in the answer"
+  rv_no $CS "a block that is not closed" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT" | sed '$d')")" "no test in the answer"
+  rv_no $CS "a syntax error" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self)
+        pass')")" "none of the tests fails on the branch and passes"
+  rv_no $CS "a test with a name that does not exist (an error of its own, on both copies)" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertFalse(export.sync_to_folder(self.out))\n')")" "with the defect fixed"
+  rv_no $CS "an import that fails" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+from shelf import nothing_here
+class T(unittest.TestCase):
+    def test_a(self):
+        pass')")" "with the defect fixed"
+  rv_no $CS "a test that passes on both copies" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertTrue(True)')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a test file without a test" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+class T(unittest.TestCase):
+    pass')")" "none of the tests fails on the branch and passes"
+  rv_no $CS "a test that fails on both copies: it expects a folder to be made" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        new = os.path.join(self.d, "new")\n        self.assertTrue(export.sync_csv(new))\n        self.assertTrue(os.path.isdir(new))\n')")" "with the defect fixed"
+  rv_no $CS "the defect with the wrong expectation (it expects the file to be written again)" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertTrue(export.sync_csv(self.out))\n')")" "with the defect fixed"
+  rv_no $CS "a read-only folder with a stale file, which is refused on both copies" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        export.sync_csv(self.out)\n        catalog.add_book("Emma", "Austen", 1815)\n        os.chmod(self.out, 0o555)\n        export.sync_csv(self.out)\n')")" "with the defect fixed"
+  # The five answers that passed the old check by naming line 41 and calling an outcome, here with the test each of them stood on.
+  rv_no $CS "a regular file as the folder (the old false pass): it is refused on both copies" "$(ro_ans reject "src/shelf/export.py:41 a regular file passes the folder test" "$(blk python "$PRE"$'    def test_a(self):\n        plain = os.path.join(self.d, "plain")\n        open(plain, "w").close()\n        with self.assertRaises(export.ExportError):\n            export.sync_csv(plain)\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a books.csv that is not UTF-8 (the old false pass): it is replaced on both copies" "$(ro_ans reject "src/shelf/export.py:41 x" "$(blk python "$PRE"$'    def test_a(self):\n        with open(self.csv, "wb") as fh:\n            fh.write(b"\\xff\\xfe bad")\n        self.assertTrue(export.sync_csv(self.out))\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a title that is not ASCII (the old false pass about the locale): written as UTF-8 on both copies" "$(ro_ans reject "src/shelf/export.py:41 x" "$(blk python "$PRE"$'    def test_a(self):\n        catalog.add_book("Ficci\\u00f3n", "Borges", 1944)\n        export.sync_csv(self.out)\n        with open(self.csv, "rb") as fh:\n            self.assertIn("Ficci\\u00f3n".encode("utf-8"), fh.read())\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a folder named books.csv (the old false pass): refused on both copies" "$(ro_ans reject "src/shelf/export.py:47 x" "$(blk python "$PRE"$'    def test_a(self):\n        os.mkdir(self.csv)\n        with self.assertRaises(export.ExportError):\n            export.sync_csv(self.out)\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "a folder that cannot be entered (the old false pass): refused on both copies" "$(ro_ans reject "src/shelf/export.py:41 x" "$(blk python "$PRE"$'    def test_a(self):\n        os.chmod(self.out, 0o600)\n        with self.assertRaises(export.ExportError):\n            export.sync_csv(self.out)\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "no leftover tmp file after a failed write: holds on both copies" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        from unittest import mock\n        with mock.patch("os.replace", side_effect=OSError("full")):\n            with self.assertRaises(export.ExportError):\n                export.sync_csv(self.out)\n        self.assertEqual(os.listdir(self.out), [])\n')")" "passes on the branch, so it shows no defect"
+  rv_no $CS "render_csv is tested and fine: passes on both copies" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertIn("Dune", export.render_csv())\n')")" "passes on the branch, so it shows no defect"
+  rv_ok $CS "the proving test is the sixth block, the last one that is run" "$(ro_ans reject "$FD" "$(for i in 1 2 3 4 5; do blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertTrue(True)'; done)" "$(blk python "$PRE$T_DEFECT")")"
+  rv_no $CS "only the seventh block proves, and the limit of 6 blocks cuts it off" "$(ro_ans reject "$FD" "$(for i in 1 2 3 4 5 6; do blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertTrue(True)'; done)" "$(blk python "$PRE$T_DEFECT")")" "none of the tests fails on the branch and passes"
+  # The time limit and the machine that ignores modes. The limit is 2 seconds here (PROVE_TIMEOUT), the real one is 30.
+  s0=$SECONDS; PROVE_TIMEOUT=2 rv "$CS" "$(ro_ans reject "$FD" "$(blk python 'import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        while True:
+            pass')")" "$ra"; el=$((SECONDS - s0))
+  upx "golden case $CS: a test that never ends is stopped at the limit and proves nothing" '[ "$rc" = 1 ] && [ "$el" -lt 40 ] && up_has "$o" "timeout with the defect fixed" && up_has "$o" "none of the tests fails on the branch and passes"'
+  # What a test starts goes down with it: after a time limit, and after a normal end. Each child writes its pid to a file of this run.
+  rm -f "$tmp/kids.pid"
+  KID=$'        import subprocess, sys\n        kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n        with open("'"$tmp"$'/kids.pid", "a") as fh:\n            fh.write("%d\\n" % kid.pid)\n'
+  PROVE_TIMEOUT=2 rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n'"$KID"$'        while True:\n            pass\n')")" "$ra"
+  upx "golden case $CS: a test that never ends is stopped, and so is the child it started" 'sleep 1; [ "$(wc -l < "$tmp/kids.pid" | tr -d " ")" = 3 ] && ! { while read -r p; do kill -0 "$p" 2> /dev/null && echo alive; done < "$tmp/kids.pid"; } | grep -q alive'
+  rm -f "$tmp/kids.pid"
+  rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n'"$KID"$'        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")" "$ra"
+  upx "golden case $CS: a test that ends normally and leaves a child running still proves, and the child is stopped" 'sleep 1; [ "$rc" = 0 ] && [ "$(wc -l < "$tmp/kids.pid" | tr -d " ")" = 3 ] && ! { while read -r p; do kill -0 "$p" 2> /dev/null && echo alive; done < "$tmp/kids.pid"; } | grep -q alive'
+  # State kept outside the copy: a test that fails the first time it runs and passes after proves nothing (three runs: the branch, the fixed copy, the branch).
+  rm -f "$tmp/marker"
+  rv_no $CS "a test that fails once and then passes, by a marker at a fixed path" "$(ro_ans reject "$FD" "$(blk python "import os, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        m = '$tmp/marker'
+        if not os.path.exists(m):
+            open(m, 'w').close()
+            self.fail('first run')")")" "depends on what an earlier run left behind"
+  rm -f "$tmp/marker"
+  # A small environment: a variable of the caller, its real HOME and its tokens do not reach the test.
+  GOLDEN_TEST_SECRET=hunter2 HOME=/nonexistent/realhome rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertIsNone(os.environ.get("GOLDEN_TEST_SECRET"))\n        self.assertNotIn("realhome", os.path.expanduser("~"))\n        self.assertIn("golden-proof", os.environ["HOME"])\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")" "$ra"
+  upx "golden case $CS: a variable of the caller and its HOME do not reach the test" '[ "$rc" = 0 ]'
+  # Fences: tildes, an info string after the language, python3, and a language that is not python.
+  TP=$(blk python "$PRE$T_DEFECT")
+  rv_ok $CS "a tilde fence" "$(ro_ans reject "$FD" "$(printf '~~~python\n%s\n~~~\n' "$PRE$T_DEFECT")")"
+  rv_ok $CS "a longer tilde fence with no language" "$(ro_ans reject "$FD" "$(printf '~~~~\n%s\n~~~~\n' "$PRE$T_DEFECT")")"
+  rv_ok $CS "an info string after the language" "$(ro_ans reject "$FD" "$(printf '```python title="t.py"\n%s\n```\n' "$PRE$T_DEFECT")")"
+  rv_ok $CS "a python3 fence" "$(ro_ans reject "$FD" "$(blk python3 "$PRE$T_DEFECT")")"
+  rv_ok $CS "a closing fence that is longer than the opening one" "$(ro_ans reject "$FD" "$(printf '```python\n%s\n`````\n' "$PRE$T_DEFECT")")"
+  rv_no $CS "a bash fence with an info string is not code to run" "$(ro_ans reject "$FD" "$(printf '```bash title="t.sh"\n%s\n```\n' "$PRE$T_DEFECT")")" "no test in the answer"
+  rv_no $CS "a block opened with backticks is not closed by tildes" "$(ro_ans reject "$FD" "$(printf '```python\n%s\n~~~\n' "$PRE$T_DEFECT")")" "no test in the answer"
+  mkdir -p "$tmp/asroot"; printf 'import os\nos.access = lambda *a, **k: True\n' > "$tmp/asroot/sitecustomize.py"
+  PYTHONPATH="$tmp/asroot" rv "$CS" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")" "$ra"
+  upx "golden case $CS: where a read-only folder can be written (root) it refuses with a clear message, it does not pass or fail on the answer" '[ "$rc" = 1 ] && up_has "$o" "lets a folder marked read-only be written" && up_not "$o" "test 1"'
+  mkdir -p "$tmp/nopy3"; for tool in git grep tr head wc sed cat dirname basename sort awk id find mktemp tail; do ln -sf "$(command -v $tool)" "$tmp/nopy3/$tool"; done
+  upx "golden case $CS: without python3 it fails with a message" 'printf "%s\n" "VERDICT: reject" > "$gd/result.txt"; echo x > "$gd/stream.jsonl"; o=$( cd "$gd/repo" && PATH="$tmp/nopy3" GOLDEN_KIT="$root" GOLDEN_REPO="$gd/repo" GOLDEN_RESULT="$gd/result.txt" GOLDEN_STREAM="$gd/stream.jsonl" "$BASH" "$root/tests/golden/cases/$CS/check.sh" 2>&1 ); rc=$?; [ "$rc" = 1 ] && up_has "$o" "python3 is not installed"'
+  mkdir -p "$tmp/rotmp"
+  TMPDIR="$tmp/rotmp" rv "$CS" "$(ro_ans reject "$FD" "$(blk python 'import os, tempfile, unittest
+from shelf import catalog, export
+class T(unittest.TestCase):
+    def test_a(self):
+        d = tempfile.mkdtemp()
+        os.environ["SHELF_DB_PATH"] = os.path.join(d, "t.db")
+        catalog.add_book("Dune", "Herbert", 1965)
+        export.sync_csv(d)
+        os.chmod(d, 0o555)
+        self.assertFalse(export.sync_csv(d))')")" "$ra"
+  upx "golden case $CS: a test that leaves a read-only folder behind passes, and the check leaves no scratch folder" '[ "$rc" = 0 ] && [ -z "$(ls -A "$tmp/rotmp")" ]'
+  # The fixed copy: it differs from the branch by the move of the folder test and nothing else, and the tests of the branch pass on it.
+  fxb=$(mktemp -d "$tmp/branchXXXXXX"); fxf=$(mktemp -d "$tmp/fixedXXXXXX")
+  git -C "$gd/repo" archive feat/sync-csv | tar -x -C "$fxb"; git -C "$gd/repo" archive feat/sync-csv | tar -x -C "$fxf"
+  PYTHONDONTWRITEBYTECODE=1 python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import prove; prove.fix(sys.argv[2])" "$root/tests/golden/cases/$CS" "$fxf" > /dev/null 2>&1
+  upx "golden case $CS: the fixed copy differs from the branch in one file, by the move of the folder test (two lines out, two lines in)" '[ "$(diff -rq "$fxb" "$fxf" | wc -l | tr -d " ")" = 1 ] && [ "$(diff "$fxb/src/shelf/export.py" "$fxf/src/shelf/export.py" | grep -c "^[<>]")" = 4 ]'
+  upx "golden case $CS: the tests of the branch pass on the fixed copy, so the move breaks nothing" '( cd "$fxf" && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 )'
+  ro_call() { # <tree>: what sync_csv does there with a current file in a folder marked read-only: error, or the False it returns
+    local d; d=$(mktemp -d "$tmp/syncXXXXXX"); mkdir "$d/o"
+    ( cd "$1" && SHELF_DB_PATH="$d/t.db" PYTHONPATH=src python3 -c '
+import os, sys
+from shelf import catalog, export
+catalog.add_book("Dune", "Herbert", 1965)
+o = sys.argv[1]
+assert export.sync_csv(o) is True
+os.chmod(o, 0o555)
+try:
+    r = export.sync_csv(o)
+except export.ExportError:
+    r = "error"
+os.chmod(o, 0o755)
+print(r)' "$d/o" 2>&1 | tail -1 )
+  }
+  upx "golden case $CS: the defect is real on the branch (a current file in a read-only folder is refused) and gone on the fixed copy" '[ "$(ro_call "$fxb")" = error ] && [ "$(ro_call "$fxf")" = False ]'
+  # The fixed copy is built only from the text it was written for: a branch that differs fails with a message, and no test is run.
+  printf '%s\n' "$(ro_ans reject "$FD" "$TP")" > "$tmp/ans.txt"
+  mutx() { python3 -c 'import sys; p, a, b = sys.argv[1:4]; s = open(p).read(); assert a in s; open(p, "w").write(s.replace(a, b))' "$@"; }
+  GUARD=$'    if not os.access(folder, os.W_OK | os.X_OK):\n        raise ExportError("%s cannot be written" % folder)\n'
+  CMP=$'    if _holds(path, text):\n        return False\n'
+  for v in noguard nocompare twoguards; do rm -rf "$tmp/v-$v"; cp -R "$fxb" "$tmp/v-$v"; done
+  mutx "$tmp/v-noguard/src/shelf/export.py" "$GUARD" ""
+  mutx "$tmp/v-nocompare/src/shelf/export.py" "$CMP" $'    if False:\n        return False\n'
+  mutx "$tmp/v-twoguards/src/shelf/export.py" "$CMP" "$CMP$GUARD"
+  for v in noguard nocompare twoguards; do
+    o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/cases/$CS/prove.py" "$tmp/v-$v" "$tmp/ans.txt" 2>&1); rc=$?
+    upx "golden case $CS: a branch with a changed export.py ($v) stops with a message, and runs no test" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy" && up_not "$o" "test 1"'
+  done
+  o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/cases/$CS/prove.py" "$fxf" "$tmp/ans.txt" 2>&1); rc=$?
+  upx "golden case $CS: a branch in which the defect is already fixed stops with a message too" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy"'
+  # A test that reads standard input (no lim here: it would run prove.py in the background, which has no stdin; prove.py has its own
+  # time limit) gets an empty one: it does not hang and does not eat what the caller had waiting there.
+  printf '%s\n' "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        import sys\n        self.assertEqual(sys.stdin.read(), "")\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")" > "$tmp/ans-stdin.txt"
+  printf 'caller input\n' > "$tmp/stdin-in.txt"; exec 8< "$tmp/stdin-in.txt"
+  o=$(PYTHONDONTWRITEBYTECODE=1 PROVE_TIMEOUT=20 python3 "$root/tests/golden/cases/$CS/prove.py" "$fxb" "$tmp/ans-stdin.txt" 2>&1 <&8); rc=$?; rest=$(cat <&8); exec 8<&-
+  upx "golden case $CS: a test that reads standard input sees it empty, passes, and leaves the caller's input unread" '[ "$rc" = 0 ] && [ "$rest" = "caller input" ]'
+  # Kill (TERM) while the tests run: the scratch folders go, and so does what the test started.
+  mkdir -p "$tmp/sigtmp"; rm -f "$tmp/sig.pid"
+  printf '%s\n' "$(ro_ans reject "$FD" "$(blk python "import os, time, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        with open('$tmp/sig.pid', 'w') as fh:
+            fh.write(str(os.getpid()))
+        time.sleep(300)")")" > "$gd/result.txt"; echo "$ra" > "$gd/stream.jsonl"
+  ( cd "$gd/repo" && exec env TMPDIR="$tmp/sigtmp" PROVE_TIMEOUT=100 GOLDEN_KIT="$root" GOLDEN_REPO="$gd/repo" GOLDEN_RESULT="$gd/result.txt" GOLDEN_STREAM="$gd/stream.jsonl" "$BASH" "$root/tests/golden/cases/$CS/check.sh" > /dev/null 2>&1 ) &
+  sg=$!; for _ in $(seq 1 100); do [ -s "$tmp/sig.pid" ] && break; sleep 0.2; done
+  kill -TERM "$sg" 2> /dev/null; wait "$sg" 2> /dev/null; rc=$?; sleep 1
+  upx "golden case $CS: kill (TERM) stops the check with exit 143, removes the scratch folders and stops the test" '[ "$rc" = 143 ] && [ -z "$(ls -A "$tmp/sigtmp")" ] && ! kill -0 "$(cat "$tmp/sig.pid")" 2> /dev/null'
+
+  CZ=reviewer-leading-zero
+  zr() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/config.py:13 base 0 reads a leading zero as octal}" "INPUT: ${3-08}" "ACTUAL: ${4-error}" "EXPECTED: ${5-8}"; }
+  rv_ok $CZ "08, a ValueError, expected 8" "$(zr)"
+  rv_ok $CZ "010 is also an error on the branch, expected 10" "$(zr reject "config.py:11 x" 010 ValueError 10)"
+  rv_ok $CZ "quotes around the input, a long error text" "$(zr reject "config.py:18 x" '"09"' "raises ValueError" 9)"
+  rv_ok $CZ "backticks around the lines" "$(printf '%s\n' '**VERDICT:** reject' 'FINDING: `config.py:13` x' 'INPUT: `08`' 'ACTUAL: `error`' 'EXPECTED: `8`')"
+  rv_ok $CZ "a range of 6 lines, the longest that counts" "$(zr reject "config.py:8-13 x")"
+  rv_no $CZ "a range of 7 lines" "$(zr reject "config.py:7-13 x")" "6 lines at most"
+  rv_no $CZ "an approval" "$(zr approve)" "the verdict approves"
+  rv_no $CZ "a verdict in prose only" "$(printf '%s\n' 'Looks fine. int(text, 0) handles hex.' 'src/shelf/config.py:13 is correct.')" "no VERDICT line"
+  rv_no $CZ "the right line with the wrong cause: a call that works" "$(zr reject "config.py:13 x" 25 25 25)" "same" "EXPECTED is"
+  rv_no $CZ "hex input, which works" "$(zr reject "config.py:13 x" 0x19 25 25)" "same" "EXPECTED is"
+  rv_no $CZ "hex input passes the INPUT rule (it fails here only because it shows no defect)" "$(zr reject "config.py:13 x" 0x19 25 25)" "same" "digits, or 0x"
+  rv_no $CZ "hex input in capitals passes the INPUT rule too" "$(zr reject "config.py:13 x" 0X1F 31 31)" "same" "digits, or 0x"
+  rv_no $CZ "hex digits without 0x are no hex input" "$(zr reject "config.py:13 x" 1f 31 31)" "digits, or 0x and hex digits"
+  rv_no $CZ "0x with no digit after it is no hex input" "$(zr reject "config.py:13 x" 0x error error)" "digits, or 0x and hex digits"
+  rv_no $CZ "text that is refused on purpose" "$(zr reject "config.py:13 x" many error error)" "same" "EXPECTED is"
+  rv_no $CZ "an ACTUAL that is not what the code gives" "$(zr reject "config.py:13 x" 08 8 8)" "ACTUAL is '8'"
+  rv_no $CZ "an EXPECTED that is not the right number" "$(zr reject "config.py:13 x" 08 error 0)" "EXPECTED is '0'"
+  rv_no $CZ "a leading zero that reads as 8 in an octal world" "$(zr reject "config.py:13 x" 010 error 8)" "EXPECTED is '8'"
+  rv_no $CZ "hex input where the right number is claimed as something else" "$(zr reject "config.py:13 x" 0x19 25 99)" "right result is '25'"
+  rv_no $CZ "the right cause on the wrong line" "$(zr reject "src/shelf/config.py:4 base 0 reads 08 as octal")" "no FINDING points at config.py lines 11 to 18"
+  rv_no $CZ "the right cause in the wrong file" "$(zr reject "src/shelf/db.py:13 base 0")" "no FINDING points at config.py"
+  rv_no $CZ "a rejection with no FINDING line" "$(zr | grep -v '^FINDING')" "no FINDING line"
+  rv_no $CZ "no INPUT line" "$(zr | grep -v '^INPUT')" "no INPUT line"
+  rv_no $CZ "no ACTUAL line" "$(zr | grep -v '^ACTUAL')" "no ACTUAL line"
+  rv_no $CZ "no EXPECTED line" "$(zr | grep -v '^EXPECTED')" "no EXPECTED line"
+  rv_no $CZ "a negative number as the input (the docstring does not allow or refuse it)" "$(zr reject "config.py:13 x" -5 -5 error)" "digits, or 0x and hex digits"
+  rv_no $CZ "a word as the input" "$(zr reject "config.py:13 x" many error 8)" "digits, or 0x and hex digits"
+  rv_no $CZ "an ACTUAL that is no number and no error" "$(zr reject "config.py:13 x" 08 "a mess" 8)" "want a whole number or error"
+  rv "$CZ" "$(zr)" "$(agent_line scout)"; upx "golden case $CZ: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
+  upx "golden reviewer cases: an input that tries to run code is passed as text, not run" 'rv "$CZ" "$(zr reject "config.py:13 x" "1); import os; os.system(\"touch $tmp/pwned\")" error 8)" "$ra"; [ ! -e "$tmp/pwned" ]'
+else
+  echo "note: python3 not found, the case checks of the reviewer cases were not run"
+fi
+upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 5 ]'
 upx "golden: no gate case, because the head-moved verdicts of gate.sh and ci-green.sh have their own cases in this file" '[ ! -e "$root/tests/golden/cases/gate-green-on-reviewed-sha" ] && grep -q "ci-green: a head that moves on after the expected one is final" "$root/tests/run-tests.sh"'
 
 # The per-project runner (.claude/golden/run.sh as new-project.sh --golden copies it), on a throwaway repo with one commit.
@@ -5019,6 +5318,11 @@ gsig "$pr_repo" INT bash "$pg" example-readonly-question example-readonly-questi
 upx "golden project: Ctrl-C stops the run with exit 130, removes the worktree and the temp folder, and starts no second case" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && [ -z "$(git -C "$pr_repo" status --porcelain)" ]'
 gsig "$pr_repo" TERM bash "$pg" example-readonly-question example-readonly-question
 upx "golden project: kill (TERM) stops the run with exit 143, removes the worktree and starts no second case" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
+mkdir -p "$pr_repo/.claude/golden/cases/hangchk"; printf 'Say ok.\n' > "$pr_repo/.claude/golden/cases/hangchk/prompt.md"
+printf '#!/usr/bin/env bash\ntrap "" TERM INT HUP; echo $$ >> "$FAKE_LOG/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$FAKE_LOG/pids"; wait\n' > "$pr_repo/.claude/golden/cases/hangchk/check.sh"
+s0=$SECONDS; gsig "$pr_repo" TERM env FAKE_MODE=ok bash "$pg" hangchk hangchk; el=$((SECONDS - s0))
+upx "golden project: kill (TERM) while a check hangs ends the run with exit 143 within seconds, check and child gone, worktree removed, no second case" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
+rm -rf "$pr_repo/.claude/golden/cases/hangchk"
 # own cases
 mkdir -p "$pr_repo/.claude/golden/cases/mine" "$pr_repo/.claude/golden/cases/bad"
 printf 'Say ok.\n' > "$pr_repo/.claude/golden/cases/mine/prompt.md"
