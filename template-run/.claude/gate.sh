@@ -10,6 +10,8 @@
 #   Without CI_CHECK a skipped check also counts as fine, and a check that the PR removed is not there to fail. A
 #   builder that disables the failing job, or deletes it from the workflow, gets GREEN. Set CI_CHECK for every run in
 #   which agents open the PRs, and review changes to the workflows.
+#   A run without CI_CHECK (environment and gate.conf) says so in one line on stderr. Without a gate.conf that line also names the
+#   missing file, and ci-green.sh prints it once per wait. The verdict, the exit code and the JSON on stdout do not change.
 #
 # The JSON names the repository it judged ("repo": owner/name, from the url of the PR). With GH_REPO set, gh reads the PR with that
 #   number in that repository, whatever the checkout is: check the field before you merge, a note on stderr says GH_REPO is set.
@@ -130,7 +132,7 @@ if [ "${CI_APPROVAL_ACTORS+set}" = set ] && [ -z "$CI_APPROVAL_ACTORS" ]; then e
 # The same for a set but empty CI_CHECK: it would beat gate.conf and make every check count.
 if [ "${CI_CHECK+set}" = set ] && [ -z "$CI_CHECK" ]; then echo "error: CI_CHECK is set but empty: give the check name, or unset it so gate.conf or 'every check counts' applies" >&2; exit 2; fi
 # gate.conf: parsed line by line, never sourced. A variable set in the environment (even empty) is left alone.
-conf="$dir/gate.conf"; conf_read=""
+conf="$dir/gate.conf"; conf_read=""; noconf=0
 if [ -e "$conf" ] || [ -L "$conf" ]; then
   [ -f "$conf" ] && [ -r "$conf" ] || { echo "error: $conf is not a readable file" >&2; exit 2; }
   exec 3< "$conf" || { echo "error: could not open $conf" >&2; exit 2; }
@@ -153,6 +155,18 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
   done <&3
   exec 3<&-
 else
+  noconf=1
+fi
+# One line on stderr for a run that has no CI_CHECK (environment or gate.conf): every check counts and a removed job goes unseen. Without a
+# gate.conf the same line says so, so there is never a second note about it. ci-green.sh sets GATE_NOTE_DONE after its first poll, and the
+# gate honours it only with --ci-only, so ci-green prints the note once per wait while a direct run (the one that decides a merge) always
+# prints it. Only this note is muted: GH_REPO and the others come with every poll.
+if [ -z "${CI_CHECK:-}" ]; then
+  if ! { [ "$ci_only" = 1 ] && [ "${GATE_NOTE_DONE:-}" = 1 ]; }; then
+    if [ "$noconf" = 1 ]; then echo "note: CI_CHECK is not set and there is no $conf, so every check counts and a removed job goes unseen. Create that file with the line CI_CHECK=ci-ok (the job that needs all the others)" >&2
+    else echo "note: CI_CHECK is not set, so every check counts and a removed job goes unseen. Set it in .claude/gate.conf to the job that needs all the others, for example CI_CHECK=ci-ok" >&2; fi
+  fi
+elif [ "$noconf" = 1 ]; then
   echo "note: no gate.conf at $conf, so CI_CHECK and CI_APPROVAL_LABEL come from the environment only" >&2
 fi
 # The logins that may add the label: GitHub logins (letters, digits, - _ . and [bot]), separated by commas, no empty one.

@@ -443,6 +443,8 @@ def cap_gate():
             (d / "events.json").write_text(json.dumps(events or []))
             (d / "activity.json").write_text(json.dumps(activity or []))
             e = {"PATH": f"{d / 'bin'}:{sb.env['PATH']}", "FAKE_GH_DIR": str(d)}
+            # The examples show a good setup: CI_CHECK is set unless a scenario is about another value.
+            e["CI_CHECK"] = "ci-ok"
             e.update(env or {})
             code, out = sb.run(["bash", gate, "12", expect], env=e)
             return {"comment": comment, "cmd": cmd or "", "out": [x for x in out.split("\n") if x], "exit": code}
@@ -452,7 +454,7 @@ def cap_gate():
         sc = {}
         sc["green"] = scenario("all checks pass")
         sc["red"] = scenario("a check failed", {"statusCheckRollup": [check("test", conclusion="FAILURE"), check("ci-ok", conclusion="FAILURE")]})
-        sc["pending"] = scenario("still running", {"statusCheckRollup": [check("test", "IN_PROGRESS", ""), check("ci-ok")]})
+        sc["pending"] = scenario("still running", {"statusCheckRollup": [check("test"), check("ci-ok", "IN_PROGRESS", "")]})
         sc["moved"] = scenario("the PR got a commit after the review", {"headRefOid": HEAD_B})
         sc["typo"] = scenario("CI_CHECK=ci_ok, a typo for ci-ok", {"statusCheckRollup": [check("ci-ok"), check("lint"), check("test")]},
                               env={"CI_CHECK": "ci_ok"})
