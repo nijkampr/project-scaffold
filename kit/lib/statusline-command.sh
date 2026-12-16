@@ -143,8 +143,9 @@ add2() { [ -n "$l2" ] && l2+="$SEP"; l2+="$1"; }
 # The documentation (2.1.336 and later) calls it the share of the auto-compact window that total_input_tokens fills. Checked once in
 # a live session (2.1.347, 200k window): 29118 tokens gave 15. /context shows its own estimate, which was a little lower (13%).
 # Compaction starts at CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of that window. Claude Code's countdown in that session fitted this
-# with the variable at 25. The session was not filled until it compacted. So the plain figure never gets past 30% with the kit's 30: when the variable is a
-# number from 1 to 100, the bar and its colour are scaled to it. The text is the token count (total_input_tokens) when Claude Code sends it, else the percentage.
+# with the variable at 25. The session was not filled until it compacted. So the plain figure never gets past 30% with the kit's 30:
+# when the variable is a number from 1 to 100, the bar and its colour are scaled to it. The text is the token count
+# (total_input_tokens) when Claude Code sends it, else the percentage.
 if [ -n "$ctx" ]; then
   pct=$ctx; ap=${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-}
   case "$ap" in ''|*[!0-9]*|0) ;; *) if [ "${#ap}" -le 3 ] && [ "$ap" -le 100 ]; then pct=$(awk -v u="$ctx" -v a="$ap" 'BEGIN { p = u * 100 / a; if (p > 100) p = 100; printf "%d", p }'); fi ;; esac
