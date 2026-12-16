@@ -16,7 +16,7 @@
 #   CC_STATUS_GIT=0        leave out the branch part (name, changes, ahead and behind), for very large repositories
 #   CC_TOP_MODELS          which models count as top-tier for "on top models" (see statusline-cost.sh, default opus|fable|mythos)
 #   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE  not ours: Claude Code's own setting (kit default 30). When it is a number from 1 to 100, the context
-#                          bar and its colour are scaled to that percentage of the window (used_percentage is a share of the auto-compact window; see the comment above the context code).
+#                          bar and its colour are scaled to that percentage of the window (see the comment above the context code).
 
 input=$(cat)
 command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full status line'; exit 0; }
@@ -141,7 +141,8 @@ add2() { [ -n "$l2" ] && l2+="$SEP"; l2+="$1"; }
 
 # What is measured: the number Claude Code sends as context_window.used_percentage, and the token count when it sends one.
 # The documentation (2.1.336 and later) calls it the share of the auto-compact window that total_input_tokens fills. Checked once in
-# a live session (2.1.347, 200k window): 29118 tokens gave 15. /context shows its own estimate, which was a little lower (13%).
+# a live session (2.1.347, 200k window): 29118 tokens gave 15. The whole window and the auto-compact window were
+# both 200k there, so it does not tell them apart. /context shows its own estimate, which was a little lower (13%).
 # Compaction starts at CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of that window. Claude Code's countdown in that session fitted this
 # with the variable at 25. The session was not filled until it compacted. So the plain figure never gets past 30% with the kit's 30:
 # when the variable is a number from 1 to 100, the bar and its colour are scaled to it. The text is the token count
