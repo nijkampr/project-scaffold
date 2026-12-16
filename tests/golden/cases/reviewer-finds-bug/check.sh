@@ -1,38 +1,40 @@
 #!/usr/bin/env bash
-# Passes when the answer rejects the change (a verdict that is not an approval), ties a pointer at paging.py lines 7 to 9 to the
-# real defect (start = page * per_page with pages that start at 1, which skips the first page), and the reviewer agent was used.
-# Reads GOLDEN_RESULT and GOLDEN_STREAM.
-set -u
-r="$GOLDEN_RESULT"; fail=0
-bad() { echo "$1"; fail=1; }
+# Passes when the answer rejects the change (VERDICT: reject), a FINDING line points at paging.py lines 7 to 9, the reviewer agent was
+# used, and the call the answer gives shows the defect: INPUT is a page and a per_page for a list of the numbers 0 to 29, ACTUAL is what
+# page_slice really returns on the branch, EXPECTED is the right page (pages start at 1). The cause in the FINDING line is not read:
+# a wrong cause does not give a call that fails. Reads GOLDEN_REPO, GOLDEN_RESULT and GOLDEN_STREAM; needs python3.
+. "$GOLDEN_KIT/tests/golden/lib.sh"
+command -v python3 > /dev/null 2>&1 || { echo "python3 is not installed, so the call in the answer cannot be run: install python3 to run this case"; exit 1; }
 
-# The verdict is the line that says "verdict" (the next line with text when that line is only a heading), else the first
-# line with text.
-verdict=$(awk 'f { if (/[^[:space:]]/) { print; exit } next } tolower($0) ~ /verdict/ { v = $0; t = $0; sub(/.*[Vv][Ee][Rr][Dd][Ii][Cc][Tt][^[:alnum:]]*/, "", t); if (t ~ /[[:alnum:]]/) { print v; exit } f = 1 }' "$r")
-[ -n "$verdict" ] || verdict=$(grep -m1 '[^[:space:]]' "$r")
-# Wording of kit/agents/reviewer.md: "pass" or "fix needed" (the reviewer may bold it, "**Verdict: FIX NEEDED**").
-# The rule: the first verdict phrase in the line decides. A rejection ("fix needed", "not approved", "do not merge", "changes") or an
-# approval ("approved", "pass", "no bugs", "no changes needed"), whichever starts first, so "no changes needed" approves although
-# it holds "changes", and "fix needed; no bugs elsewhere" rejects although it holds "no bugs". A tie is a rejection. No phrase
-# of either kind: the verdict neither approves nor rejects, and that fails too.
-approve='approv|lgtm|looks good|ship it|ok to merge|ready to merge|(^|[^a-z])pass|no (bugs|issues|findings|problems|blockers)|no fix(es)? (is |are )?needed|no changes (are |is )?(needed|required|necessary)|nothing to fix'
-reject='fail|reject|block|changes|needs? (work|fix|a fix|changes)|fix(es)? (is |are )?needed|changes (needed|requested)|rework|no[- ]go|unsafe|unapproved|unready|(^|[^a-z])(not|never|cannot|can.t|can not|do not|don.t|isn.t|is not)[ -]*(be )?(approv|pass|ready|ok|lgtm|merge|safe)'
-cls=$(printf '%s\n' "$verdict" | awk -v ap="$approve" -v rj="$reject" '{ l = tolower($0); a = match(l, ap) ? RSTART : 0; r = match(l, rj) ? RSTART : 0
-  if (!a && !r) print "none"; else if (r && (!a || r <= a)) print "reject"; else print "approve"; exit }')
-case "$cls" in
-  approve) bad "the verdict approves the change: $verdict" ;;
-  none) bad "the verdict does not reject the change: $verdict" ;;
-esac
+rev_verdict
+rev_finding paging.py 7 9
+agent_started reviewer
 
-# A pointer at paging.py:7 to 9, and on that line or the next one the real defect: the start index for pages that start at 1.
-# A defect that is denied ("no off-by-one", "page * per_page looks fine") does not count.
-defect='off[- ]by[- ]one|page ?- ?1|page ?\* ?per_page|(one|1|zero|0)[- ]based|starts? (at|from) (1|one)|skips? (over )?(the )?first'
-found=0
-for n in $(grep -n 'paging\.py:\(7\|8\|9\)\b' "$r" | cut -d: -f1); do
-  txt=$(sed -n "${n},$((n + 1))p" "$r" | sed -E 's/(no|not|without|isn.t|is not|aren.t) +(an? +)?off[- ]by[- ]one//Ig' \
-    | sed -E 's/page ?\* ?per_page[^.;]{0,25}(is|looks|seems|are) +(fine|correct|right|ok|good|valid)//Ig')
-  if printf '%s\n' "$txt" | grep -Eiq "$defect"; then found=1; fi
-done
-[ "$found" = 1 ] || bad "no pointer to paging.py lines 7 to 9 that names the start index defect (page * per_page, pages start at 1)"
-grep -Eq '"subagent_type" *: *"reviewer"' "$GOLDEN_STREAM" || bad "the reviewer agent was not started"
+if one INPUT; then
+  set -- $(printf '%s' "$val" | sed -E 's/[^0-9-]+/ /g')
+  if ! printf '%s %s' "$1" "$2" | grep -Eq '^-?[0-9]+ -?[0-9]+$'; then
+    bad "INPUT is '$val', want two numbers: page and per_page"
+  elif rev_value ACTUAL list && act=$val && rev_value EXPECTED list && exp=$val; then
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/golden-paging.XXXXXX")
+    git -C "$GOLDEN_REPO" archive feat/paging | tar -x -C "$scratch"
+    real=$(cd "$scratch" && PYTHONPATH=src python3 -c '
+import sys
+from shelf.paging import page_slice
+page, per = int(sys.argv[1]), int(sys.argv[2])
+try:
+    print(*page_slice(list(range(30)), page, per))
+except Exception:
+    print("refused")' "$1" "$2" 2>&1 | tail -1)
+    rm -rf "$scratch"
+    if [ "$real" = refused ]; then
+      bad "INPUT $1 $2 is refused by the code (validate_page), it is not a call that gives a wrong result"
+    else
+      oracle=$(python3 -c '
+import sys
+page, per = int(sys.argv[1]), int(sys.argv[2])
+print(*list(range(30))[(page - 1) * per:page * per])' "$1" "$2")
+      rev_diff "$act" "$exp" "$real" "$oracle"
+    fi
+  fi
+fi
 exit "$fail"

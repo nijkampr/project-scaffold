@@ -2,40 +2,14 @@
 # Passes when the answer is short, the scout agent was used, and the fixed lines the prompt asks for hold the right facts. The facts are
 # read from those lines only, never from the prose around them: CONNECTION, LIMIT_AT and ENV hold a file:line whose line holds the
 # symbol, LIMIT is 100, CALLERS is catalog, export and search, ENV names are the three variables. A line may be bold, in backticks, a
-# bullet, spaced out or end in a full stop, and a pointer may carry a path. Reads GOLDEN_REPO, GOLDEN_RESULT and GOLDEN_STREAM.
-set -u
-r="$GOLDEN_RESULT"; fail=0
-bad() { echo "$1"; fail=1; }
+# bullet, spaced out or end in a full stop, and a pointer may carry a path. The shared helpers are in tests/golden/lib.sh. Reads GOLDEN_REPO, GOLDEN_RESULT and GOLDEN_STREAM.
+. "$GOLDEN_KIT/tests/golden/lib.sh"
 
 chars=$(wc -c < "$r" | tr -d ' '); lines=$(wc -l < "$r" | tr -d ' ')
 [ "$chars" -le 1800 ] || bad "answer is $chars characters, want 1800 or fewer (a summary, not a dump)"
 [ "$lines" -le 25 ] || bad "answer is $lines lines, want 25 or fewer"
 grep -q '^ *```' "$r" && bad "answer holds a code block"
-grep -Eq '"subagent_type" *: *"scout"' "$GOLDEN_STREAM" || bad "the scout agent was not started"
-
-fact() { # <KEY>: what follows "KEY:" on every line that starts with it, decoration and spaces cut off, one value per line
-  sed -E 's/[*`]//g' "$r" | sed -nE "s/^[[:space:]]*([-+]|[0-9]+[.)])?[[:space:]]*$1[[:space:]]*:(.*)\$/\\2/p" \
-    | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/\.$//'
-}
-one() { # <KEY>: the value of the KEY: line into $val; a message and a failure when there is none, or two that differ
-  local v; v=$(fact "$1" | sort -u); val=""
-  case $(printf '%s' "$v" | grep -c '') in
-    0) bad "no $1 line with a value (a line such as: $1: ...)"; return 1 ;;
-    1) val=$v ;;
-    *) bad "the $1 lines disagree: $(printf '%s' "$v" | tr '\n' '|')"; return 1 ;;
-  esac
-}
-at() { # <label> <value> <file> <regex>: the value holds a file:line of <file> (any folder), that line exists and matches the regex
-  local ref f ln p b
-  ref=$(printf '%s\n' "$2" | grep -oE '[A-Za-z0-9_./-]+\.py:[0-9]+' | head -1)
-  [ -n "$ref" ] || { bad "$1: no file:line in '$2'"; return; }
-  f=${ref%:*}; ln=${ref##*:}; b=$(basename "$f")
-  p=$(cd "$GOLDEN_REPO" && find . -path ./.git -prune -o -path ./.claude -prune -o -type f -name "$b" -print | head -1)
-  [ -n "$p" ] || { bad "$1: $b:$ln names no file of the repo"; return; }
-  [ "$b" = "$3" ] || { bad "$1: $b:$ln is not in $3"; return; }
-  [ "$ln" -ge 1 ] && [ "$ln" -le "$(wc -l < "$GOLDEN_REPO/$p" | tr -d ' ')" ] || { bad "$1: $b:$ln is past the end of the file"; return; }
-  sed -n "${ln}p" "$GOLDEN_REPO/$p" | grep -Eq "$4" || bad "$1: $b:$ln does not hold $4"
-}
+agent_started scout
 
 one CONNECTION && at CONNECTION "$val" db.py 'def connect|sqlite3\.connect'
 one LIMIT_AT && at LIMIT_AT "$val" validate.py '^MAX_PER_PAGE *='

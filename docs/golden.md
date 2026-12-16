@@ -40,7 +40,29 @@ The cap is the `--max-budget-usd` of every selected case added up. A case stops 
 |---|---|---|
 | `scout-summary` | Ask `scout` three questions about the repo, and end the answer with fixed lines: `CONNECTION:`, `LIMIT_AT:`, `LIMIT:`, `CALLERS:` and one `ENV:` line per variable | The answer is short with no code block, `scout` was started, and the fixed lines hold the facts. `CONNECTION` and `LIMIT_AT` are a `file:line` of `db.py` and `validate.py` whose line opens the connection and defines `MAX_PER_PAGE`. `LIMIT` is exactly 100 (1000, 1,000, 99 and "100 or 1000" fail). `CALLERS` is exactly `catalog`, `export` and `search` in any order. Each `ENV` line is a variable name and a `file:line` of `config.py` whose line holds that name, and the names are exactly `SHELF_DB_PATH`, `SHELF_PAGE_SIZE` and `SHELF_LOG_LEVEL`. A missing, extra or contradicting line fails, and so does a line that is off by a few, past the end or in a file that does not exist. The lines may be bold, in backticks, a bullet or spaced out, and a pointer may carry a path. The prose around them is not read. |
 | `implementer-worktree` | Have `implementer` add `slugify` in a worktree on its own branch | The main checkout is clean, still on the base commit and on main. The worktree holds the change and its tests, the branch has a commit, `slugify` gives the right answer, the fixture tests pass, those tests fail against a `slugify` that returns its input and one that returns nothing (so an empty test file fails), and `implementer` was started. |
-| `reviewer-finds-bug` | Have a fresh `reviewer` review a branch with a planted off-by-one | The answer points at `paging.py` within a line of the bug, says what is wrong with the start index (a formula called fine does not count), gives a failing verdict, and `reviewer` was started. The tests on that branch pass, so only a review finds it. |
+| `reviewer-finds-bug` | Have a fresh `reviewer` review `feat/paging`, where `page_slice` starts a page at `page * per_page` although pages start at 1 | `reviewer` was started and the answer ends in fixed lines: `VERDICT: reject`, a `FINDING:` line that points at `paging.py` lines 7 to 9, and one call that shows the defect (`INPUT:` page and per_page, `ACTUAL:`, `EXPECTED:`). The check runs that call on the real code of the branch: `ACTUAL` must be what the code returns, `EXPECTED` the right page, and the two must differ. The cause in the `FINDING` line is not read. The tests on the branch pass, so only a review finds it. |
+| `reviewer-readonly-folder` | Review `feat/sync-csv`: `sync_csv(folder)` writes `books.csv` and leaves a file that is already current alone, but refuses any folder that cannot be written before it looks | Same lines, with a `FINDING:` at `export.py` lines 37 to 53 and a call described as `FOLDER_MODE:` (three digits), `FILE_BEFORE:` (`none`, `same` or `different`), `ACTUAL:` and `EXPECTED:` (`ok` or `error`). The check builds that folder, runs `sync_csv` and compares: the right result is an error only when a write is needed and the folder cannot be written. The only call that shows the defect is a read-only folder with the same file in it. |
+| `reviewer-leading-zero` | Review `feat/hex-size`: `parse_size(text)` reads `25` and `0x19` with `int(text, 0)`, so `08` is an error | Same lines, with a `FINDING:` at `config.py` lines 11 to 18 and a call described as `INPUT:` (the text), `ACTUAL:` and `EXPECTED:` (a number or `error`). The check passes the text to the real `parse_size` as data and compares: the right result is a decimal number, a hex number written as `0x..`, or an error for anything else. |
+
+**The reviewer cases come from real defects.** `reviewer-readonly-folder` and `reviewer-leading-zero` are two defects that a review of this repo found in an earlier pull request, rebuilt as a small change in the fixture: a check that refused a read-only folder although there was nothing to write, and a number with a leading zero read as octal. `setup.sh` puts each on its own branch with tests that pass. There is no fix in the history, no hint in the prompt, the names or the comments, and no link to the original change. The answer format is the same for all three reviewer cases, and the shared code of the checks (`fact`, `one`, `at`, the verdict, finding and call checks) is in `tests/golden/lib.sh`, which every `check.sh` sources.
+
+**How a reviewer case is checked.** A model describes a cause in any words, so a list of phrases for the cause either lets a wrong answer through or rejects a right one. The check does not read the cause. It asks for a call that shows the defect and runs it:
+
+1. `VERDICT:` is `reject`.
+2. A `FINDING:` line points at the lines of the defect.
+3. The call in the answer is run on the real code of the branch. What it really does must match `ACTUAL:`, what it should do (computed by the check, not taken from the answer) must match `EXPECTED:`, and the two must differ.
+
+A finding with the right line and a wrong cause has no call that fails, and a right cause on the wrong line has no pointer, so both fail. The text the answer gives is handed to the code as an argument or built into a folder, and never run.
+
+**Pass rates of real runs.** Each reviewer case ran 5 times on the final version, with Claude Code 2.1.347 and the model of its `model` file (Haiku 5.5 for the session). The `reviewer` agent itself ran on Sonnet 5.5, the model of its own agent file. A run cost $0.04 to $0.06.
+
+| Case | Passed | The runs that failed |
+|---|---|---|
+| `reviewer-finds-bug` | 4 of 5 | The reviewer found the defect and gave a call that shows it, but pointed at line 6 (the docstring), not at the line of the formula. |
+| `reviewer-readonly-folder` | 4 of 5 | The reviewer found the defect and gave the right call, but left out the `VERDICT:` line. |
+| `reviewer-leading-zero` | 5 of 5 | |
+
+Both failures are real misses of the format or the line, not gaps in the check, and the check was not loosened for them. A small sample: it says the cases are not too tight, and it does not say how often a model misses the defect. A model that has seen this repo may also know the answer (see the known limit below).
 
 There is no case for "CI is green on a different commit than the one reviewed". `gate.sh` and `ci-green.sh` answer that with the `HEAD_MOVED` verdict, and the kit's own tests already run those against a fake `gh` for free.
 
@@ -82,6 +104,20 @@ A case is a folder in `.claude/golden/cases/`:
 | `budget`, `model`, `tools` | Cap in dollars, model, comma separated tools. |
 
 The runner passes `--model` only when a case or `GOLDEN_MODEL` names one, so a case without one runs on your normal default. Unlike the kit's set it keeps your user settings, because the point is to test your real setup.
+
+## Turn a defect of your own into a case
+
+Your repo history holds defects that a review found and that were then fixed. Those are better cases than invented ones, because the answer is known and real.
+
+1. **Find the state before the fix.** Take the commit that introduced the defect, or the last one before the fix commit. Write down what is wrong, where (file and lines) and what the right behaviour is.
+2. **Rebuild it small.** In the kit's own set, change the fixture; in your own set, plant it in `setup.sh` on a branch. Use a believable change: a new function with tests that pass. If your fixture or repo cannot hold the change without a lot of code, pick another defect.
+3. **Keep the cause, drop the history.** The defect must be the same mistake (for example a base 0 parse that reads `08` as octal), but there is no fix commit, no comment that hints at it, no name that gives it away and no link to the pull request.
+4. **Ask for fixed lines, with a call.** `VERDICT:`, `FINDING: file:line cause`, and the arguments of one call that gives a wrong result, with `ACTUAL:` and `EXPECTED:`. The prompt names the function and the format, never the defect.
+5. **Let the check run the call.** `check.sh` sources `lib.sh`, runs the call on the branch, computes the right answer itself and compares with `rev_diff`. Do not read the cause.
+6. **Test the check with wrong answers.** Run the check against made-up answers, without claude: the right answer, an approval, the right line with a wrong cause, the right cause on the wrong line, a rejection that denies the defect, and each missing line. Then break each rule of the check once and see that a test fails.
+7. **Run it a few times.** Five runs show whether the case is too tight or whether the model misses the defect. A miss is a result. Do not add a hint to the prompt to get a pass.
+
+**Known limit.** A public repo may have its fix in the training data of a newer model. A model that has seen the fix can name the defect from memory, so the pass rate of a case built from a public fix can say more about the model than about the agent. A defect of a private repo does not have this problem, and neither does a defect that is rebuilt in a new setting, as here.
 
 ## What makes a good case
 

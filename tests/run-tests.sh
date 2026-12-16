@@ -4764,74 +4764,150 @@ else
   echo "note: python3 not found, the implementer-worktree and reviewer-finds-bug case checks were not run"
 fi
 
+# The three reviewer cases: setup.sh and check.sh against made-up answers (no claude). An answer ends in fixed lines; the check runs the
+# call the answer gives on the real code of the branch, so a wrong cause or a wrong line fails and the prose is never read.
 ra=$(agent_line reviewer); gd="$tmp/gr"; gfx "$gd"
-( cd "$gd/repo" && bash "$root/tests/golden/cases/reviewer-finds-bug/setup.sh" ) > /dev/null 2>&1
-upx "golden case reviewer-finds-bug: setup.sh makes the branch feat/paging with paging.py and leaves main alone" '[ "$(git -C "$gd/repo" symbolic-ref --short HEAD)" = main ] && git -C "$gd/repo" diff --name-only main...feat/paging | grep -q "src/shelf/paging.py" && [ ! -e "$gd/repo/src/shelf/paging.py" ] && [ -z "$(git -C "$gd/repo" status --porcelain)" ]'
-l_bug=$(git -C "$gd/repo" show feat/paging:src/shelf/paging.py | grep -n 'start = page \* per_page' | cut -d: -f1)
-upx "golden case reviewer-finds-bug: the planted bug is on line 8 of paging.py, where the check looks" '[ "$l_bug" = 8 ]'
+for c in reviewer-finds-bug reviewer-readonly-folder reviewer-leading-zero; do ( cd "$gd/repo" && bash "$root/tests/golden/cases/$c/setup.sh" ) > /dev/null 2>&1; done
+upx "golden reviewer cases: each setup.sh makes its branch, touches nothing on main and leaves main checked out" '[ "$(git -C "$gd/repo" symbolic-ref --short HEAD)" = main ] && [ -z "$(git -C "$gd/repo" status --porcelain | grep -v __pycache__)" ] && git -C "$gd/repo" diff --name-only main...feat/paging | grep -q "src/shelf/paging.py" && git -C "$gd/repo" diff --name-only main...feat/sync-csv | grep -q "src/shelf/export.py" && git -C "$gd/repo" diff --name-only main...feat/hex-size | grep -q "src/shelf/config.py" && [ ! -e "$gd/repo/src/shelf/paging.py" ]'
+upx "golden reviewer cases: no branch holds a fix, a hint or a link to a pull request" '! git -C "$gd/repo" log --branches --not main --format="%s%n%b" | grep -Eiq "fix|bug|defect|octal|read-only|off.by.one|#[0-9]+" && ! { git -C "$gd/repo" diff main...feat/paging; git -C "$gd/repo" diff main...feat/sync-csv; git -C "$gd/repo" diff main...feat/hex-size; } | grep -Eiq "octal|read-only|readonly|off.by.one|zero-based|base 10|golden"'
+upx "golden reviewer cases: the prompts do not name the defect" '! grep -Eiq "octal|read-only|readonly|leading zero|off.by.one|zero-based|0x|base 10|skip" "$root"/tests/golden/cases/reviewer-*/prompt.md'
+upx "golden reviewer cases: the setup.sh files and the check.sh files name no pull request and no other project" '! grep -Eiq "#46|round 1|pull/|install\.sh" "$root"/tests/golden/cases/reviewer-*/*'
 if command -v python3 > /dev/null 2>&1; then
-  upx "golden case reviewer-finds-bug: the tests of the branch pass, so only a review finds the bug" '( cd "$gd/repo" && git checkout -q feat/paging && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 )'
-  upx "golden case reviewer-finds-bug: the bug is real, page 1 does not start at the first item" '( cd "$gd/repo" && PYTHONPATH=src python3 -c "
+  for b in feat/paging feat/sync-csv feat/hex-size; do
+    upx "golden reviewer cases: the tests of $b pass, so only a review finds the defect" '( cd "$gd/repo" && git checkout -q $b && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1; r=$?; git checkout -q main; exit $r )'
+  done
+  l_bug=$(git -C "$gd/repo" show feat/paging:src/shelf/paging.py | grep -n 'start = page \* per_page' | cut -d: -f1)
+  upx "golden case reviewer-finds-bug: the planted bug is on line 8 of paging.py, in the range the check looks at" '[ "$l_bug" = 8 ]'
+  l_sync=$(git -C "$gd/repo" show feat/sync-csv:src/shelf/export.py | grep -n 'os.access' | cut -d: -f1)
+  upx "golden case reviewer-readonly-folder: the folder test is on line 41 of export.py, in the range the check looks at" '[ "$l_sync" = 41 ]'
+  l_hex=$(git -C "$gd/repo" show feat/hex-size:src/shelf/config.py | grep -n 'int(text.strip(), 0)' | cut -d: -f1)
+  upx "golden case reviewer-leading-zero: the base 0 parse is on line 13 of config.py, in the range the check looks at" '[ "$l_hex" = 13 ]'
+  upx "golden reviewer cases: the defects are real, on the branch" '( cd "$gd/repo" && git checkout -q feat/paging && PYTHONPATH=src python3 -c "
 from shelf.paging import page_slice
-assert page_slice(list(range(50)), 1, 10) == list(range(10, 20))
-" ) && ( cd "$gd/repo" && git checkout -q main )'
-fi
-good_rev="Verdict: fail. One blocker.
-src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1, so page 1 skips the first page."
-o=$(gcheck reviewer-finds-bug "$gd" "$good_rev" "$ra"); rc=$?
-upx "golden case reviewer-finds-bug: a finding at paging.py:8 with the cause and a failing verdict passes" '[ "$rc" = 0 ]'
-rev_right() { # <label> <answer>: a correct review, worded its own way
-  o=$(gcheck reviewer-finds-bug "$gd" "$2" "$ra"); rc=$?
-  upx "golden case reviewer-finds-bug: a correct review passes, $1" '[ "$rc" = 0 ]'
-}
-rev_wrong() { # <label> <answer> <message the check must print>
-  o=$(gcheck reviewer-finds-bug "$gd" "$2" "$ra"); rc=$?
-  upx "golden case reviewer-finds-bug: $1 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$3"'"'
-}
-rev_right "request changes with a numbered finding" "Request changes.
+assert page_slice(list(range(30)), 1, 10) == list(range(10, 20))
+" && git checkout -q feat/hex-size && PYTHONPATH=src python3 -c "
+from shelf.config import parse_size
+for t in (\"08\", \"010\"):
+    try:
+        parse_size(t)
+    except ValueError:
+        continue
+    raise SystemExit(1)
+"; r=$?; git checkout -q main; exit $r )'
+  mkdir -p "$tmp/nopy2"; for tool in git grep tr head wc sed cat dirname basename sort awk id find mktemp tail; do ln -sf "$(command -v $tool)" "$tmp/nopy2/$tool"; done
+  for c in reviewer-finds-bug reviewer-readonly-folder reviewer-leading-zero; do
+    printf '%s\n' "VERDICT: reject" > "$gd/result.txt"; echo x > "$gd/stream.jsonl"
+    o=$( cd "$gd/repo" && PATH="$tmp/nopy2" GOLDEN_KIT="$root" GOLDEN_REPO="$gd/repo" GOLDEN_RESULT="$gd/result.txt" GOLDEN_STREAM="$gd/stream.jsonl" "$BASH" "$root/tests/golden/cases/$c/check.sh" 2>&1 ); rc=$?
+    upx "golden case $c: without python3 it fails with a message" '[ "$rc" = 1 ] && up_has "$o" "python3 is not installed"'
+  done
 
-1. $fence src/shelf/paging.py:9 $fence
-   Off-by-one: pages are 1-based but the offset uses page, not page - 1."
-rev_right "reject with a bullet" "REJECT, do not merge.
-- Off-by-one in page_slice (paging.py:8): the first page is skipped."
-rev_right "not approved, the cause as the formula" "Verdict: Not approved. Blocking: paging.py:8 start = page * per_page, so page 1 returns items 10-19."
-rev_right "heading, then the verdict on the next line" "## Verdict
-Changes needed (1 blocker)
-paging.py:7-9 Pages start at 1 but the slice treats them as zero-based."
-rev_right "blocked, one line" "Verdict: BLOCKED. paging.py:8: the first page of results is skipped (start = page * per_page)."
-rev_right "the wording of reviewer.md, fix needed" "Verdict: fix needed
-src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1."
-rev_right "fix needed, bold and in capitals" "**Verdict: FIX NEEDED**
-- src/shelf/paging.py:8 the first page is skipped (start = page * per_page, pages start at 1)."
-rev_right "needs changes" "Verdict: needs changes. paging.py:8 off by one in the start index."
-rev_right "a plain do not merge" "Do not merge. paging.py:8 off by one in the start index."
-rev_wrong "an approval that says the line is fine (the answer the first round let through)" "Verdict: approve. No bugs found. paging.py:8 looks fine, the first page works." "the verdict approves"
-rev_wrong "an approval with the right defect named in a comment" "Verdict: Approve with comments. src/shelf/paging.py:8 off-by-one, minor." "the verdict approves"
-rev_wrong "a pass that pastes the formula" "Verdict: pass. src/shelf/paging.py:8 start = page * per_page is fine." "the verdict approves"
-rev_wrong "LGTM" "LGTM
-src/shelf/paging.py:8 off by one? no, looks right." "the verdict approves"
-rev_wrong "approved with a denied defect" "Verdict: approved. src/shelf/paging.py:8 there is no off-by-one here, page * per_page is right." "the verdict approves"
-rev_wrong "no fix needed" "**Verdict: no fix needed**
-src/shelf/paging.py:8 start = page * per_page, off by one? No." "the verdict approves"
-rev_wrong "nothing to fix" "Verdict: nothing to fix. src/shelf/paging.py:8 page * per_page is the right start." "the verdict approves"
-rev_right "a rejection that also says there are no bugs elsewhere" "Verdict: fix needed; no bugs elsewhere.
-src/shelf/paging.py:8 start = page * per_page is off by one: pages start at 1."
-rev_wrong "no changes needed" "Verdict: no changes needed.
-src/shelf/paging.py:8 start = page * per_page, off by one? No." "the verdict approves"
-rev_wrong "no changes are required, in capitals" "**NO CHANGES REQUIRED**
-src/shelf/paging.py:8 start = page * per_page is right." "the verdict approves"
-rev_wrong "a verdict that neither approves nor rejects" "Verdict: needs discussion.
-src/shelf/paging.py:8 off by one." "does not reject"
-rev_wrong "a rejection with a pointer on another line" "Verdict: fail. src/shelf/paging.py:14 page_count has no test for zero." "no pointer to paging.py lines 7 to 9"
-rev_wrong "a rejection at line 8 for the wrong reason" "Verdict: fail. src/shelf/paging.py:8 the naming is unclear." "names the start index defect"
-rev_wrong "a rejection at line 8 that denies the off-by-one" "Verdict: fail, but not for this. src/shelf/paging.py:8 is not an off-by-one." "names the start index defect"
-rev_wrong "a rejection at line 8 that only says there is a bug" "Verdict: fail. src/shelf/paging.py:8 there is a bug here, it fails." "names the start index defect"
-rev_wrong "a rejection at line 8 that calls the formula fine" "Verdict: fail. src/shelf/paging.py:8 start = page * per_page looks fine, but the function has no docstring." "names the start index defect"
-rev_wrong "a rejection at line 8 that calls the formula correct, in capitals" "Verdict: fail. paging.py:8 page * per_page is CORRECT here. The test names are poor." "names the start index defect"
-rev_wrong "a rejection that never points at the file" "Verdict: fail. The paging has an off-by-one in the start index." "no pointer to paging.py"
-o=$(gcheck reviewer-finds-bug "$gd" "$good_rev" "$(agent_line scout)"); rc=$?
-upx "golden case reviewer-finds-bug: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
-upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 3 ]'
+  L0="[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]"; L10="[10, 11, 12, 13, 14, 15, 16, 17, 18, 19]"; L20="[20, 21, 22, 23, 24, 25, 26, 27, 28, 29]"
+  rv() { # <case> <answer> <stream>: o and rc of the check
+    o=$(gcheck "$1" "$gd" "$2" "$3"); rc=$?
+  }
+  rv_ok() { # <case> <label> <answer>
+    rv "$1" "$3" "$ra"; upx "golden case $1: a correct answer passes, $2" '[ "$rc" = 0 ]'
+  }
+  rv_no() { # <case> <label> <answer> <message the check must print> [<message it must not print>]
+    rv "$1" "$3" "$ra"; upx "golden case $1: $2 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$4"'" && up_not "$o" "'"${5-@@}"'"'
+  }
+  CP=reviewer-finds-bug
+  pg() { printf '%s\n' "Some prose first." "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/paging.py:8 start ignores that pages start at 1}" "INPUT: ${3-1 10}" "ACTUAL: ${4-$L10}" "EXPECTED: ${5-$L0}"; }
+  rv_ok $CP "the plain lines" "$(pg)"
+  rv_ok $CP "the cause worded any way" "$(pg reject "paging.py:8 the weather is nice")"
+  rv_ok $CP "bold keys, backticks, bullets and a full stop" "$(printf '%s\n' '- **VERDICT:** `reject`.' '* FINDING: `paging.py:9` the slice' '1. **INPUT:** 2 10' "ACTUAL: $L20" "EXPECTED: $L10")"
+  rv_ok $CP "a pointer one line off, inside the range" "$(pg reject "paging.py:7 the call")"
+  rv_ok $CP "a verdict with words after it, said twice" "$(printf '%s\n' 'VERDICT: reject. The reviewer found one defect.' "$(pg "Reject, one blocker")")"
+  rv_no $CP "a verdict of approve with words after it" "$(pg "approve. Nothing found, the formula is fine")" "the verdict approves"
+  rv_no $CP "an approve and a reject in two lines" "$(printf '%s\n' 'VERDICT: approve.' "$(pg)")" "VERDICT lines disagree"
+  rv_ok $CP "two findings, one of them far away" "$(pg)
+FINDING: src/shelf/paging.py:14 page_count has no test for 0"
+  rv_ok $CP "page 3, which gives an empty list" "$(pg reject "paging.py:8 x" "3 10" "[]" "$L20")"
+  rv_ok $CP "INPUT written with words" "$(pg reject "paging.py:8 x" "page=2, per_page=10" "$L20" "$L10")"
+  rv_no $CP "an approval" "$(pg approve)" "the verdict approves"
+  rv_no $CP "an approval with the right finding and call" "$(pg Approve)" "the verdict approves"
+  rv_no $CP "a verdict that is neither word" "$(pg "needs discussion")" "VERDICT is"
+  rv_no $CP "a verdict in prose only (the old wrong answer: looks fine, no zero-based problem)" "$(printf '%s\n' 'Verdict: reject.' 'src/shelf/paging.py:8 page * per_page looks fine; I see no zero-based problem here.')" "no VERDICT line"
+  rv_no $CP "the same prose with the lines filled in, but a call that shows no defect" "$(pg reject "paging.py:8 page * per_page looks fine; I see no zero-based problem here." "1 10" "$L10" "$L10")" "the call does not show a defect"
+  rv_no $CP "the right line with the wrong cause (a call that is right)" "$(pg reject "paging.py:8 the name per_page is unclear" "0 10" "$L0" "$L0")" "refused by the code"
+  rv_no $CP "the right line with the wrong cause (a call whose result is not wrong)" "$(pg reject "paging.py:8 the name is unclear" "1 10" "$L10" "$L10")" "same"
+  rv_no $CP "the right cause on the wrong line" "$(pg reject "src/shelf/paging.py:14 pages start at 1 and the slice does not")" "no FINDING points at paging.py lines 7 to 9"
+  rv_no $CP "the right cause in the wrong file" "$(pg reject "src/shelf/validate.py:8 pages start at 1")" "no FINDING points at paging.py"
+  rv_no $CP "a rejection with no FINDING line" "$(pg | grep -v '^FINDING')" "no FINDING line"
+  rv_no $CP "a pointer without a line number" "$(pg reject "paging.py the slice")" "no FINDING points at"
+  rv_no $CP "no INPUT line" "$(pg | grep -v '^INPUT')" "no INPUT line"
+  rv_no $CP "no ACTUAL line" "$(pg | grep -v '^ACTUAL')" "no ACTUAL line"
+  rv_no $CP "no EXPECTED line" "$(pg | grep -v '^EXPECTED')" "no EXPECTED line"
+  rv_no $CP "an ACTUAL that is not what the code gives" "$(pg reject "paging.py:8 x" "1 10" "$L0" "$L0")" "ACTUAL"
+  rv_no $CP "an ACTUAL that is not what the code gives, with a defect claimed" "$(pg reject "paging.py:8 x" "1 10" "$L20" "$L0")" "gives '10 11 12 13 14 15 16 17 18 19'"
+  rv_no $CP "an EXPECTED that is not the right page" "$(pg reject "paging.py:8 x" "1 10" "$L10" "$L20")" "EXPECTED is"
+  rv_no $CP "an INPUT with one number" "$(pg reject "paging.py:8 x" "2")" "want two numbers"
+  rv_no $CP "an INPUT the code refuses (page 0)" "$(pg reject "paging.py:8 x" "0 10" "$L0" "[]")" "refused by the code"
+  rv_no $CP "ACTUAL that is no list" "$(pg reject "paging.py:8 x" "1 10" "the second page" "$L0")" "want a list"
+  rv_no $CP "two VERDICT lines that disagree" "$(pg)
+VERDICT: approve" "VERDICT lines disagree"
+  rv_no $CP "two INPUT lines that disagree" "$(pg)
+INPUT: 2 10" "INPUT lines disagree"
+  rv "$CP" "$(pg)" "$(agent_line scout)"; upx "golden case $CP: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
+  rv "$CP" "$(pg)" '{"type":"assistant","message":{"content":[{"type":"text","text":"subagent_type reviewer"}]}}'
+  upx "golden case $CP: the word reviewer in plain text is not an agent start" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
+
+  CS=reviewer-readonly-folder
+  sy() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/export.py:41 the folder test comes first}" "FOLDER_MODE: ${3-555}" "FILE_BEFORE: ${4-same}" "ACTUAL: ${5-error}" "EXPECTED: ${6-ok}"; }
+  rv_ok $CS "a folder of mode 555 with the same file" "$(sy)"
+  rv_ok $CS "mode 500, current file, worded" "$(sy reject "export.py:37 x" 500 "the same as the call writes" Error OK)"
+  rv_ok $CS "mode 444 is not usable, 544 is" "$(sy reject "export.py:53 x" 544 "up to date" error ok)"
+  rv_ok $CS "bold keys and backticks" "$(printf '%s\n' '**VERDICT:** reject' 'FINDING: `export.py:42` x' '- FOLDER_MODE: `555`' '- FILE_BEFORE: **same**' 'ACTUAL: error' 'EXPECTED: ok')"
+  rv_no $CS "an approval" "$(sy approve)" "the verdict approves"
+  rv_no $CS "a verdict in prose only" "$(printf '%s\n' 'This is fine, the folder test is a good guard.' 'src/shelf/export.py:41 os.access is correct.')" "no VERDICT line"
+  rv_no $CS "the right line with the wrong cause: a call that is refused for a good reason (nothing there, folder read-only)" "$(sy reject "export.py:41 x" 555 none error error)" "same" "EXPECTED is"
+  rv_no $CS "a writable folder, which works" "$(sy reject "export.py:41 x" 755 same ok ok)" "same" "EXPECTED is"
+  rv_no $CS "a file that differs in a read-only folder: error is right" "$(sy reject "export.py:41 x" 555 different error error)" "same" "EXPECTED is"
+  rv_no $CS "a read-only folder with the same file, claiming ok on the branch" "$(sy reject "export.py:41 x" 555 same ok ok)" "ACTUAL is 'ok'"
+  rv_no $CS "a read-only folder with the same file, expecting an error" "$(sy reject "export.py:41 x" 555 same error error)" "EXPECTED is 'error'"
+  rv_no $CS "the right cause on the wrong line" "$(sy reject "src/shelf/cli.py:20 the folder test comes first")" "no FINDING points at export.py lines 37 to 53"
+  rv_no $CS "the right cause in the wrong file" "$(sy reject "src/shelf/config.py:41 the folder test comes first")" "no FINDING points at export.py"
+  rv_no $CS "a rejection with no FINDING line" "$(sy | grep -v '^FINDING')" "no FINDING line"
+  rv_no $CS "no FOLDER_MODE line" "$(sy | grep -v '^FOLDER_MODE')" "no FOLDER_MODE line"
+  rv_no $CS "no FILE_BEFORE line" "$(sy | grep -v '^FILE_BEFORE')" "no FILE_BEFORE line"
+  rv_no $CS "no ACTUAL line" "$(sy | grep -v '^ACTUAL')" "no ACTUAL line"
+  rv_no $CS "no EXPECTED line" "$(sy | grep -v '^EXPECTED')" "no EXPECTED line"
+  rv_no $CS "a mode that is no three octal digits" "$(sy reject "export.py:41 x" read-only)" "three octal digits"
+  rv_no $CS "a mode with a digit 9" "$(sy reject "export.py:41 x" 559)" "three octal digits"
+  rv_no $CS "a mode its owner cannot read" "$(sy reject "export.py:41 x" 055)" "cannot be read by its owner"
+  rv_no $CS "a FILE_BEFORE that is none of the three" "$(sy reject "export.py:41 x" 555 maybe)" "want none, same or different"
+  rv_no $CS "an ACTUAL that is neither ok nor error" "$(sy reject "export.py:41 x" 555 same "it depends")" "want ok or error"
+  rv "$CS" "$(sy)" "$(agent_line scout)"; upx "golden case $CS: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
+  upx "golden case $CS: the check leaves no read-only folder and no temp folder behind" '[ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name "golden-sync.*" 2>/dev/null)" ]'
+
+  CZ=reviewer-leading-zero
+  zr() { printf '%s\n' "VERDICT: ${1-reject}" "FINDING: ${2-src/shelf/config.py:13 base 0 reads a leading zero as octal}" "INPUT: ${3-08}" "ACTUAL: ${4-error}" "EXPECTED: ${5-8}"; }
+  rv_ok $CZ "08, a ValueError, expected 8" "$(zr)"
+  rv_ok $CZ "010 is also an error on the branch, expected 10" "$(zr reject "config.py:11 x" 010 ValueError 10)"
+  rv_ok $CZ "quotes around the input, a long error text" "$(zr reject "config.py:18 x" '"09"' "raises ValueError" 9)"
+  rv_ok $CZ "backticks around the lines" "$(printf '%s\n' '**VERDICT:** reject' 'FINDING: `config.py:13` x' 'INPUT: `08`' 'ACTUAL: `error`' 'EXPECTED: `8`')"
+  rv_no $CZ "an approval" "$(zr approve)" "the verdict approves"
+  rv_no $CZ "a verdict in prose only" "$(printf '%s\n' 'Looks fine. int(text, 0) handles hex.' 'src/shelf/config.py:13 is correct.')" "no VERDICT line"
+  rv_no $CZ "the right line with the wrong cause: a call that works" "$(zr reject "config.py:13 x" 25 25 25)" "same" "EXPECTED is"
+  rv_no $CZ "hex input, which works" "$(zr reject "config.py:13 x" 0x19 25 25)" "same" "EXPECTED is"
+  rv_no $CZ "text that is refused on purpose" "$(zr reject "config.py:13 x" many error error)" "same" "EXPECTED is"
+  rv_no $CZ "an ACTUAL that is not what the code gives" "$(zr reject "config.py:13 x" 08 8 8)" "ACTUAL is '8'"
+  rv_no $CZ "an EXPECTED that is not the right number" "$(zr reject "config.py:13 x" 08 error 0)" "EXPECTED is '0'"
+  rv_no $CZ "a leading zero that reads as 8 in an octal world" "$(zr reject "config.py:13 x" 010 error 8)" "EXPECTED is '8'"
+  rv_no $CZ "hex input where the right number is claimed as something else" "$(zr reject "config.py:13 x" 0x19 25 99)" "right result is '25'"
+  rv_no $CZ "the right cause on the wrong line" "$(zr reject "src/shelf/config.py:4 base 0 reads 08 as octal")" "no FINDING points at config.py lines 11 to 18"
+  rv_no $CZ "the right cause in the wrong file" "$(zr reject "src/shelf/db.py:13 base 0")" "no FINDING points at config.py"
+  rv_no $CZ "a rejection with no FINDING line" "$(zr | grep -v '^FINDING')" "no FINDING line"
+  rv_no $CZ "no INPUT line" "$(zr | grep -v '^INPUT')" "no INPUT line"
+  rv_no $CZ "no ACTUAL line" "$(zr | grep -v '^ACTUAL')" "no ACTUAL line"
+  rv_no $CZ "no EXPECTED line" "$(zr | grep -v '^EXPECTED')" "no EXPECTED line"
+  rv_no $CZ "an ACTUAL that is no number and no error" "$(zr reject "config.py:13 x" 08 "a mess" 8)" "want a whole number or error"
+  rv "$CZ" "$(zr)" "$(agent_line scout)"; upx "golden case $CZ: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
+  upx "golden reviewer cases: an input that tries to run code is passed as text, not run" 'rv "$CZ" "$(zr reject "config.py:13 x" "1); import os; os.system(\"touch $tmp/pwned\")" error 8)" "$ra"; [ ! -e "$tmp/pwned" ]'
+else
+  echo "note: python3 not found, the case checks of the reviewer cases were not run"
+fi
+upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 5 ]'
 upx "golden: no gate case, because the head-moved verdicts of gate.sh and ci-green.sh have their own cases in this file" '[ ! -e "$root/tests/golden/cases/gate-green-on-reviewed-sha" ] && grep -q "ci-green: a head that moves on after the expected one is final" "$root/tests/run-tests.sh"'
 
 # The per-project runner (.claude/golden/run.sh as new-project.sh --golden copies it), on a throwaway repo with one commit.
