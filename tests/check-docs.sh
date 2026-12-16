@@ -250,8 +250,8 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     v="$(printf '%s' "$m" | sed 's/What happened: \([0-9]*\) .*/\1/')"; [ "$v" = "$inst" ] || say docs/install.md "$n" "the sample says $v files added, a fresh install adds $inst"
   done
   grep -qE 'What happened: [0-9]+ file\(s\) added, [0-9]+ skipped' docs/install.md || say docs/install.md 1 "no sample 'What happened: N file(s) added, 0 skipped' line"
-  # --- the two hooks: who sees what, and how to try them
-  for h in session-bloat-warn.sh delegation-nudge.sh; do
+  # --- the hooks: who sees what, and how to try them
+  for h in session-bloat-warn.sh delegation-nudge.sh agent-guard.sh; do
     awk -v h="### $h" '$0 == h { f = 1; next } /^#{1,3} / { f = 0 } f && /^\*\*Who sees it\.\*\*/ { ok = 1 } END { exit !ok }' docs/reference.md || say docs/reference.md 1 "the section of $h has no paragraph starting '**Who sees it.**'"
     grep -qF "bash ~/.claude/hooks/$h" docs/troubleshooting.md || say docs/troubleshooting.md 1 "no command that tries $h by hand: bash ~/.claude/hooks/$h"
   done

@@ -33,8 +33,9 @@ Something that should warn you, or sign off, does not.
 | Problem | Fix |
 |---|---|
 | No warnings, no status line | You had a `settings.json` and have not merged `settings.scaffold.json` yet, see [install](install.md#settings-the-merge-flow). Start a new session: that is the sure way to load new hooks and settings. |
-| The session warning never shows | The hook reads the session transcript, a file layout Anthropic does not document. If an update changed it, the hook fails silent. See the [reference](reference.md#session-bloat-warnsh). It also needs jq. Check `SCAFFOLD_CONTEXT_WARN` too: `off` silences it, and `model` shows nothing to you. The size warning comes once per 50k tokens of growth, so a second prompt at the same size is quiet on purpose. To see the hook work, [run it by hand](#try-the-two-hooks-by-hand). |
-| The reminder to delegate never shows | It is a note for Claude, and you do not see it at any setting, so lowering `CC_DELEGATE_AT` will not make it appear. It fires once, after the sixth heavy read since your last prompt or the last helper, and it needs jq. Reads with `tail`, `head`, `sed -n` or `grep` on one file do not count. MCP tools count when the tool name contains `search` or `query`; add others with `CC_HEAVY_MCP`. To see the hook work, [run it by hand](#try-the-two-hooks-by-hand). |
+| The session warning never shows | The hook reads the session transcript, a file layout Anthropic does not document. If an update changed it, the hook fails silent. See the [reference](reference.md#session-bloat-warnsh). It also needs jq. Check `SCAFFOLD_CONTEXT_WARN` too: `off` silences it, and `model` shows nothing to you. The size warning comes once per 50k tokens of growth, so a second prompt at the same size is quiet on purpose. To see the hook work, [run it by hand](#try-the-hooks-by-hand). |
+| The reminder to delegate never shows | It is a note for Claude, and you do not see it at any setting, so lowering `CC_DELEGATE_AT` will not make it appear. It fires once, after the sixth heavy read since your last prompt or the last helper, and it needs jq. Reads with `tail`, `head`, `sed -n` or `grep` on one file do not count. MCP tools count when the tool name contains `search` or `query`; add others with `CC_HEAVY_MCP`. To see the hook work, [run it by hand](#try-the-hooks-by-hand). |
+| A helper agent says a command was refused by the agent guard | That is the guard working: the helper tried `gh pr merge` or a push to the default branch. Tell the coordinating session to merge, and have the helper push a feature branch. To switch the guard off, set `CC_AGENT_GUARD_OFF=1`, see the [reference](reference.md#agent-guardsh). |
 | Commits or PRs get a sign-off line you did not want | The `attribution` block from the kit settings is not active. Merge it in, see the [reference](reference.md#settings-line-by-line). |
 
 ## The status line
@@ -68,9 +69,9 @@ A field is missing, or shows less than you expected.
 | GitHub's merge box waits for a check that never comes | The required check never reported: the job does not exist yet, was never run, has another name, or a path filter skipped its workflow. Require a summary job that always runs and has run once, see [protect the default branch](run-kit.md#protect-the-default-branch-in-github). |
 | `gate.sh` says RED but the PR looks fine | Run it by hand and read `not_green`. If your repo has a [summary check](glossary.md#summary-check), set `CI_CHECK`, see [run kit](run-kit.md#the-ci-scripts). |
 
-## Try the two hooks by hand
+## Try the hooks by hand
 
-Both hooks read one line of JSON on standard input and print JSON, so you can run them from a shell, without Claude Code. They need jq. This is the way to see that a hook works, and the only way to see the delegation reminder, because Claude Code does not show it to you.
+All three hooks read one line of JSON on standard input and print JSON, so you can run them from a shell, without Claude Code. They need jq. This is the way to see that a hook works, and the only way to see the delegation reminder, because Claude Code does not show it to you.
 
 **The session warning.** This feeds it a transcript that ends in about 205k tokens of context:
 
@@ -119,6 +120,27 @@ done | jq .
 ```
 
 The session id has to be new on each try. `$$` does that. With a fixed id a second run prints nothing, because the counter file in `cc-scaffold-<uid>` in your temp folder is already past six.
+
+**The agent guard.** A call from a helper agent (`agent_id` is set) that tries to merge. The same line without `agent_id` is a call from the main session and prints nothing:
+
+```bash
+echo '{"tool_name":"Bash","agent_id":"demo","cwd":"/tmp","tool_input":{"command":"gh pr merge 5"}}' |
+  bash ~/.claude/hooks/agent-guard.sh | jq .
+```
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "Refused by the agent guard: gh pr merge. A helper agent does not
+      merge pull requests. Report to the coordinating session that the pull request is ready:
+      it merges."
+  }
+}
+```
+
+The command is only read, never run. The hook prints one compact line, `jq .` spreads it out.
 
 If a command prints nothing at all, check `jq --version`, and that the file exists at that path: `ls ~/.claude/hooks`.
 

@@ -11,6 +11,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 - [The two skills](#the-two-skills)
 - [Tool limits](#tool-limits-and-why) and [your own MCP servers](#connect-your-own-mcp-servers)
 - [The two hooks](#the-two-hooks): [session-bloat-warn.sh](#session-bloat-warnsh) and [delegation-nudge.sh](#delegation-nudgesh)
+- [The agent guard](#the-agent-guard): [agent-guard.sh](#agent-guardsh), which refuses merges and pushes to the default branch from a helper agent
 - [The output style](#the-output-style): `Direct`, installed and off until you switch it on
 - [The status line](#the-status-line): the fields and the switches
 - [Settings, line by line](#settings-line-by-line)
@@ -25,6 +26,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 | Six helper agents | `~/.claude/agents/` | [below](#the-six-agents) |
 | Two skills | `~/.claude/skills/<name>/SKILL.md` | [below](#the-two-skills) |
 | Two warning hooks | `~/.claude/hooks/` | [below](#the-two-hooks) |
+| One guard hook | `~/.claude/hooks/` | [below](#the-agent-guard) |
 | One output style (off until you switch it on) | `~/.claude/output-styles/direct.md` | [below](#the-output-style) |
 | Status line | `~/.claude/statusline-command.sh` and `~/.claude/lib/statusline-cost.sh` | [below](#the-status-line) |
 | Settings | `~/.claude/settings.json` or `settings.scaffold.json` | [below](#settings-line-by-line) |
@@ -40,6 +42,7 @@ Every part can go without the others. Set a variable in the `env` block of `sett
 | To stop | Do this |
 |---|---|
 | The delegation reminder | `CC_DELEGATE_OFF=1` |
+| The agent guard | `CC_AGENT_GUARD_OFF=1` |
 | The session warning, for you and for Claude | `SCAFFOLD_CONTEXT_WARN=off`. `user` keeps it for you only, `model` for Claude only |
 | The usage part of the status line | `CC_STATUS_USAGE=off` |
 | The whole status line | Delete the `statusLine` block from `settings.json` |
@@ -145,7 +148,7 @@ Keep names of your company, projects and servers in your own copy, not in the ki
 
 ## The two hooks
 
-Hooks are small scripts Claude Code runs at set moments. Both live in [kit/hooks/](../kit/hooks/), both need jq and do nothing without it, and neither ever blocks a prompt or a tool call.
+Hooks are small scripts Claude Code runs at set moments. The two below warn: both live in [kit/hooks/](../kit/hooks/), both need jq and do nothing without it, and neither ever blocks a prompt or a tool call. The third, [the agent guard](#the-agent-guard), is the only one that can refuse a call.
 
 ### session-bloat-warn.sh
 
@@ -202,7 +205,7 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 
 At the sixth heavy call since your last prompt or the last agent spawn, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. Other tool calls in between do not reset the count. It fires **once per [streak](glossary.md#streak)**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs. When Claude runs several calls from one `REPL` call (Code Mode), the hook sees each inner call under its own name and counts those, not the `REPL` call around them.
 
-**Who sees it.** This reminder is for Claude. The hook prints only `hookSpecificOutput.additionalContext`, text for the model, and no `systemMessage` for you. Claude Code did not show the added context of this hook on the screen, also not after ctrl+o (checked on 2.1.347), so do not wait for it to appear, and do not lower `CC_DELEGATE_AT` to see it. To see what the hook prints, run it by hand: [troubleshooting](troubleshooting.md#try-the-two-hooks-by-hand).
+**Who sees it.** This reminder is for Claude. The hook prints only `hookSpecificOutput.additionalContext`, text for the model, and no `systemMessage` for you. Claude Code did not show the added context of this hook on the screen, also not after ctrl+o (checked on 2.1.347), so do not wait for it to appear, and do not lower `CC_DELEGATE_AT` to see it. To see what the hook prints, run it by hand: [troubleshooting](troubleshooting.md#try-the-hooks-by-hand).
 
 It also checks spawns, because a helper on the same expensive model as the main session only moves the spend. It warns when:
 
@@ -230,6 +233,38 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 - Set it like the other `CC_` variables, in the `env` block of `settings.json` or in the shell that starts Claude Code. The value is only used as a pattern: it is never run as a command and never matched against file names.
 
 A value that is not a plain number falls back to the default. The hook keeps a small counter file per session in its state folder, `cc-scaffold-<uid>` in your temp folder, made with mode 700. A folder under that name that is a symlink or belongs to someone else is not used: the hook then keeps no count and never nudges for a streak. Files that nobody touched for 7 days are removed when a new one is made, and only names the hook makes itself (`delegate-*`; the session warning has `bloat-*` in the same folder). It has no lock: when Claude Code runs tool calls in parallel a count can be lost, so the reminder can come a call late or, rarely, twice. Code Mode is a Claude Code mode in which the main session calls its tools from scripts. The hook still sees each call there under its own name and counts it.
+
+## The agent guard
+
+### agent-guard.sh
+
+Runs before every Bash call (`PreToolUse`, matcher `Bash`). It is the one hook of the kit that can say no, and only to a helper agent: it acts when the hook input has an `agent_id`, which Claude Code sets for calls made inside a helper (the same field `delegation-nudge.sh` uses). Your own session is never affected. The rule that a builder never merges was only an instruction, and `reviewer` and `scout` have no Edit or Write tool but do have Bash. Rules that matter go in code, see [why it is built this way](why.md).
+
+**What it refuses**, from a helper agent:
+
+- `gh pr merge`, with any flags and any `-R` or `--repo`
+- a merge through `gh api`: a call to the `pulls/<n>/merge` endpoint that is not a plain GET, and anything that names the `mergePullRequest` mutation
+- a `git push` that targets the default branch, forced or not: `git push origin main`, `HEAD:main`, `+main`, `refs/heads/main`, a delete (`--delete main`, `:main`), and a push with no branch named (`git push`, `git push origin`, `git push origin HEAD`) while the checkout is on the default branch
+
+The default branch is read from the repository (`refs/remotes/origin/HEAD`), else it is `main` or `master`, whichever exists. No network call is made.
+
+**What it lets through.** A push to any other branch. A `git push --tags`. Commands that only mention the words: `grep "gh pr merge" docs`, an `echo`, a commit message, a PR body, a heredoc. It splits the command on `;`, `&&`, `||`, `|`, `&` and newlines (not inside quotes, and not the body of a heredoc) and looks at the start of each part, after variable assignments, `cd x &&`, `command`, `git -C dir`, `gh -R repo` and similar. It does not parse all of bash. When in doubt it allows: a refusal in the middle of a build costs more than a missed odd spelling.
+
+**What you see.** The call does not run, and the helper gets a line like this, so it can change course:
+
+```text
+Refused by the agent guard: git push to the default branch (main). A helper agent does not push to the default branch. Push a feature branch instead (git push origin <feature-branch>) and report to the coordinating session.
+```
+
+**What it does not do.** This catches mistakes. It is not a security boundary, because Bash offers ways around it: a script that holds the command, a variable or `eval`, a tool that calls git for you, `git push` through an alias, a call to the GitHub API with `curl`. The boundary is the ruleset on GitHub, see [protect the default branch](run-kit.md#protect-the-default-branch-in-github). A read-only agent that writes files through Bash is not covered either: that stays an instruction in the agent file.
+
+**Who sees it.** Claude, inside the helper that made the call: the refusal is the reason Claude Code hands back for the denied call (`permissionDecision` `deny` with a `permissionDecisionReason`). We have not checked what the screen shows you for a denied call. The main session sees nothing.
+
+| Variable | Default | Does |
+|---|---|---|
+| `CC_AGENT_GUARD_OFF` | 0 | Set to 1 to turn it off |
+
+**Cost.** In the main session and for a command that holds neither `merge` nor `push` it exits before it starts jq or git, in about 4 ms (measured on macOS, jq 1.7). A helper's push to a feature branch costs about 25 ms because it asks git for the current branch. With no jq, odd input, a call that is not Bash or a command over 30000 characters it exits quietly and allows.
 
 ## The output style
 
@@ -335,6 +370,7 @@ Dollar amounts are estimates at list price, not your bill. On Pro, Max and Ultra
 | `env.ENABLE_TOOL_SEARCH` = `true` | Turns on tool search, so tool definitions from MCP servers load on demand instead of all up front. |
 | `hooks.UserPromptSubmit` | Runs `session-bloat-warn.sh` when you submit a prompt. Timeout 10 seconds. |
 | `hooks.PreToolUse`, matcher `*` | Runs `delegation-nudge.sh` before every tool call. Timeout 5 seconds. `*` is the documented form of "match everything". |
+| `hooks.PreToolUse`, matcher `Bash` | Runs `agent-guard.sh` before every Bash call. Timeout 5 seconds. |
 | `statusLine` | Runs `statusline-command.sh` for the status line. |
 | `attribution` | See below. |
 | `model` = `opus` | Default model. |
@@ -401,7 +437,7 @@ After `install.sh`, and after one `--update` that replaced a file:
 ```text
 ~/.claude/agents/              six agents
 ~/.claude/skills/              handoff/SKILL.md, pickup/SKILL.md
-~/.claude/hooks/               session-bloat-warn.sh, delegation-nudge.sh
+~/.claude/hooks/               agent-guard.sh, session-bloat-warn.sh, delegation-nudge.sh
 ~/.claude/output-styles/       direct.md
 ~/.claude/lib/                 statusline-cost.sh
 ~/.claude/statusline-command.sh

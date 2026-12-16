@@ -887,8 +887,8 @@ def fig_install(C):
     h = tight_h(y - 8)
     return diagram(
         h, "What install.sh prints on a clean home folder",
-        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 14 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
-        "14 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
+        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 15 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
+        "15 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
         body)
 
 
@@ -1148,7 +1148,7 @@ def fig_tree(C):
     body += text(PAD, py2 + 86, "Faded lines appear later, when the situation calls for them.", "lbl", size=12)
     return diagram(
         h, "What install.sh and new-project.sh put where",
-        "Two panels. Once per machine, install.sh puts six agents, two skills, two hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
+        "Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
         "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
         "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
         "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "

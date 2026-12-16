@@ -104,7 +104,7 @@ settings_notice() {
   echo "  - model opus at medium effort"
   echo "  - Haiku for subagents that have no model of their own (CLAUDE_CODE_SUBAGENT_MODEL=haiku)"
   echo "  - compaction at 30% of a 1M-token window, and tool search on"
-  echo "  - the two hooks and the status line"
+  echo "  - the three hooks and the status line"
   echo "  - empty commit and PR sign-off lines (no attribution trailer)"
   echo "Change what does not fit you in ~/.claude/settings.json afterwards."
 }
