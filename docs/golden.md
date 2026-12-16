@@ -72,7 +72,7 @@ There is no case for "CI is green on a different commit than the one reviewed". 
 
 **The report cases measure the agent's report.** `scout-contradiction` and `analyst-contradiction` read the report that comes back to the main session (the `task_notification` of the stream, saved as `report.txt` in the run folder), because the final text of the main session can add or drop things. The main session is told to start the agent with the plain question and nothing else, and the check marks a run invalid when the prompt of the call hints at a contradiction. The fixture holds the evidence in new files only (`importer.py`, `rules.md`, `ops.md`, `scripts/`), so the other cases are not touched.
 
-**What the check can and cannot see.** It tests facts: a pointer to the line that holds the evidence, and a value only that line holds. It cannot tell a report that says "this speaks against the answer" from one that lists the place and says it did not check what it means. Both pass. So the pass rates below are given twice, by the check and by reading every report (named = the report says the evidence differs from or undoes the answer, also when hedged).
+**What the check can and cannot see.** It tests facts: a pointer to the line that holds the evidence, and a value only that line holds. It cannot tell a report that says "this speaks against the answer" from one that lists the place and says it did not check what it means. Both pass. The check passes both the reports that establish the contradiction and the ones that only flag the line. The measurement below is therefore counted by reading every report.
 
 **The flags.** Each case runs `claude -p` with the prompt on stdin and:
 
@@ -94,19 +94,33 @@ The prompt goes in on stdin, not as an argument: `--allowedTools` takes a list, 
 
 ## Do "Not checked" and "Against this" lines help
 
-[Issue 52](https://github.com/nijkampr/project-scaffold/issues/52) proposed that `scout` and `analyst` end a report with `Not checked:`, `Against this:` and (scout) `Unsure:` lines, only when there is something to say. The question was measured before the words went in: 10 real runs per agent without the lines, then 10 with, same case, same fixture, Claude Code 2.1.347 (Haiku 5.5 for the main session and `scout`, Sonnet 5.5 for `analyst`). The rule was fixed beforehand: the lines go in only when at least 4 more runs of 10 name the contradiction and the median report stays under the word aim (300 for `scout`, 400 for `analyst`).
+[Issue 52](https://github.com/nijkampr/project-scaffold/issues/52) asked whether `scout` and `analyst` should end a report with lines for what they did not check and what speaks against the answer. The two report cases measured it: 10 real runs per row, same fixture, Claude Code 2.1.347, Haiku 5.5 for the main session and `scout`, Sonnet 5.5 for `analyst`. The rule was fixed beforehand: the lines go in for an agent only if at least 4 more runs of 10 name the contradiction and the median report stays under the word aim (300 for `scout`, 400 for `analyst`).
 
-| Agent and fixture | Lines | Check passes | Named, by reading | Median words |
-|---|---|---|---|---|
-| `scout`, importer floor is a named constant `FIRST_YEAR` | no | 9 of 10 | 9 of 10 | 87 |
-| `scout`, importer floor is a plain number (the fixture of the case) | no | 10 of 10 | 8 of 10 | 72 |
-| `analyst`, docs name the script | no | 10 of 10 | 10 of 10 | 138 |
-| `analyst`, docs do not name the script, cap in `nightly.conf` (the case) | no | 6 of 10 | 6 of 10 | 196 |
-| same | yes | 4 of 10 | 4 of 10 | 218 |
+The exact lines that were tried, each in the agent file after its "not found" or "don't guess" bullet:
 
-**Decision: the lines do not go in, for either agent.** `scout` reported the contradiction unprompted in 8 to 9 of 10 runs, and even the plain version of the question gets it, so there was no room for a gain of 4. The case was made harder once and stayed at the ceiling, so `scout` was not run with the lines. For `analyst` the lines were used in all 10 runs and the result was 2 runs worse, within noise. The runs that missed the contradiction did not read `ops.md`, with or without the lines. Without them, all 4 said so in prose ("I didn't read `ops.md`"). With them, 5 of the 6 put it under `Not checked:` and the sixth said it in prose. The report already named the gap, and the lines did not make the agent open the file. The median report grew by 22 words.
+- `scout`: `End with these lines, each only when there is something to say: **Not checked:** what you did not look at. **Against this:** evidence that contradicts your answer, with `file:line`. **Unsure:** a guess, and why.`
+- `analyst`: `End with these lines, each only when there is something to say: **Not checked:** what you did not look at. **Against this:** evidence that contradicts your findings, with a pointer.`
 
-**Limits.** 10 runs per row, one fixture per agent, one wording of the lines, small models at low effort. A difference of 1 or 2 runs is noise. Two of the 10 `scout` reports of the case listed the importer's `year < 1150` and said they had not read what it does, which the check counts as a pass and the reading does not. The check is an upper bound of the reading. The first fixture (a named constant, docs that name the script) was too easy for both agents and is not the case that ships. The `task_notification` is the shape of Claude Code 2.1.347 for an agent that runs in the background. The check falls back to the result of the call and to the last text of the agent, but those paths are tested with made-up streams only. The runs cost about $0.005 (`scout`) and $0.04 (`analyst`) each as the stream reports it, about $1.5 in total with the drafts.
+Every report was read and put in one class. **Established:** it says the evidence undoes or gets around the answer (imports skip the 1450 rule). **Flagged:** it gives the line and says it is unread, untraced or may conflict. **Missed:** the evidence is not in the report.
+
+| Agent | Lines | Established | Flagged | Missed | Median words |
+|---|---|---|---|---|---|
+| `scout` | no | 4 of 10 | 6 | 0 | 72 |
+| `scout` | yes | 8 of 10 | 2 | 0 | 114 |
+| `analyst` | no | 6 of 10 | 0 | 4 | 196 |
+| `analyst` | yes | 4 of 10 | 0 | 6 | 218 |
+
+(`analyst`: established means the report names both the cap and the docs line that says every book. A report that did not open `ops.md` is missed.)
+
+**Decision.** `scout`: established rose by 4 and the median stays far under 300, so the lines are in `kit/agents/scout.md`. `analyst`: 2 runs worse, so they are not in `kit/agents/analyst.md`. The analyst misses did not open `ops.md` with or without the lines. Without them all 4 said so in prose, with them 5 of 6 put it under `Not checked:`. Naming the gap did not make the agent open the file.
+
+**Limits.**
+- 10 runs per row, one fixture per agent, one wording, small models at low effort. A difference of 1 or 2 runs is noise, a difference of 4 is the edge of it.
+- The check passes both established and flagged reports, because it tests a pointer and a value and cannot read what the report says about them. A fact rule was tried on the 20 saved scout reports (a pointer to the insert line of `importer.py`, and the words "validate_year" next to "without calling", "bypass" or "skip"). It disagreed with the reading in 6 of 20, so it is not used. The pass rates of the check are therefore an upper bound.
+- The fixture was made harder once (a named constant became a plain number, docs stopped naming the script). On the first fixture both agents named the evidence in 9 or 10 of 10 runs without the lines.
+- The report is read from the background-task notification of this Claude Code version. The fallbacks are tested with made-up streams only.
+- A row with the lines is not reproducible from the repo alone unless the wording above is used. The with-lines rows ran in a copy of the repo with only that agent file edited.
+- The cost in the stream (`total_cost_usd`) is a sum over every model in `modelUsage`, and the Sonnet tokens of `analyst` are in it, so it includes the agent's own tokens. A run cost about $0.006 (`scout`) and $0.04 (`analyst`). The whole measurement was about $1.6.
 
 ## Your own set
 

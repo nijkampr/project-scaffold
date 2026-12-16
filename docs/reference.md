@@ -56,7 +56,7 @@ Claude picks an agent by its description, or you name it ("use scout to ..."). H
 
 | Agent | Model, effort | Can write files | What it does |
 |---|---|---|---|
-| `scout` | Haiku, low | No | Reads many files, searches, pulls logs, looks things up. Returns conclusions with `file:line` pointers, never the raw text. |
+| `scout` | Haiku, low | No | Reads many files, searches, pulls logs, looks things up. Returns conclusions with `file:line` pointers, never the raw text, and ends with `Not checked:`, `Against this:` and `Unsure:` lines when there is something to say. |
 | `analyst` | Sonnet, low | Yes | Reading that needs judgment: triage, comparing two configs, drafting a mechanical change. |
 | `implementer` | Sonnet, medium | Yes | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Does not merge and does not post on the ticket. |
 | `reviewer` | Sonnet, medium | No | Reviews a finished change as one or more personas. Always started fresh, so it has no bias from the build. For a change in behaviour it runs the tests and odd inputs in a scratch copy of the tree and marks each verdict `executed` or `read only`. |
