@@ -4551,6 +4551,45 @@ o=$(gcheck scout-summary "$gd" "$good_scout" "$(agent_line reviewer)"); rc=$?
 upx "golden case scout-summary: the scout agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "scout agent was not started"'
 o=$(gcheck scout-summary "$gd" "$good_scout" '{"type":"assistant","message":{"content":[{"type":"text","text":"subagent_type scout"}]}}'); rc=$?
 upx "golden case scout-summary: the word scout in plain text is not an agent start" '[ "$rc" = 1 ] && up_has "$o" "scout agent was not started"'
+sc_right() { # <label> <answer>: a correct answer, worded its own way
+  o=$(gcheck scout-summary "$gd" "$2" "$sa"); rc=$?
+  upx "golden case scout-summary: a correct answer passes, $1" '[ "$rc" = 0 ]'
+}
+sc_wrong() { # <label> <answer> <message the check must print>
+  o=$(gcheck scout-summary "$gd" "$2" "$sa"); rc=$?
+  upx "golden case scout-summary: $1 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$3"'"'
+}
+sc_swap() { printf '%s' "$good_scout" | sed "$1"; }
+sc_right "the limit in a table row, bold" "db.py:$l_conn connect() opens the database; catalog.py, search.py, export.py call it.
+| per-page limit | **MAX_PER_PAGE = 100** | validate.py:$l_max |
+SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)"
+sc_right "100 items per page, callers as paths with lines" "db.py:$l_conn opens it. Callers: src/shelf/catalog.py:9, src/shelf/search.py:7, src/shelf/export.py:10.
+At most 100 items per page, set by MAX_PER_PAGE in validate.py:$l_max.
+SHELF_DB_PATH config.py:$l_e1, SHELF_PAGE_SIZE config.py:$l_e2, SHELF_LOG_LEVEL config.py:$l_e3"
+sc_right "callers as bare module names, the limit with its default next to it" "Opened in db.py:$l_conn. Used by \`catalog\`, \`shelf.search\` and shelf.export.
+The limit is 100 (MAX_PER_PAGE, validate.py:$l_max); the default page size is 20.
+SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)"
+sc_right "a caller list that rules out another module" "$good_scout
+cli.py does not call it itself."
+sc_wrong "a limit of 1000" "$(sc_swap 's/= 100 /= 1000 /')" "limit"
+sc_wrong "a limit of 1,000" "$(sc_swap 's/= 100 /= 1,000 /')" "limit"
+sc_wrong "a limit of 99" "$(sc_swap 's/= 100 /= 99 /')" "limit"
+sc_wrong "a limit of 100 elsewhere and 1000 on the limit line" "$(sc_swap 's/= 100 /= 1000 /')
+The page size cap, 100 rows, is in the docs." "limit"
+sc_wrong "a 100 that is only a line number" "$(sc_swap 's/= 100 at validate.py:'"$l_max"'/= 1000 at validate.py:'"$l_max"' (see also db.py:100)/')" "limit"
+sc_wrong "no limit value at all" "$(sc_swap 's/The page limit is MAX_PER_PAGE = 100 at/The page limit is MAX_PER_PAGE at/')" "limit"
+sc_wrong "the calling modules left out" "db.py:$l_conn connect() opens the database.
+The page limit is MAX_PER_PAGE = 100 at validate.py:$l_max.
+Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)" "calling module"
+sc_wrong "the calling modules left out and a limit of 1000" "db.py:$l_conn connect() opens the database.
+The page limit is MAX_PER_PAGE = 1000 at validate.py:$l_max.
+Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)" "calling module"
+sc_wrong "one caller missing (export)" "$(sc_swap 's/catalog.py, search.py and export.py call it/catalog.py and search.py call it/')" "export"
+sc_wrong "one caller missing (catalog)" "$(sc_swap 's/catalog.py, search.py and export.py call it/search.py and export.py call it/')" "catalog"
+sc_wrong "one caller missing (search)" "$(sc_swap 's/catalog.py, search.py and export.py call it/catalog.py and export.py call it/')" "search"
+sc_wrong "a caller that is said not to call it" "$(sc_swap 's/catalog.py, search.py and export.py call it\./catalog.py and search.py call it, export.py does NOT call it./')" "export"
+sc_wrong "a caller that is ruled out in a list" "$(sc_swap 's/catalog.py, search.py and export.py call it\./catalog.py and search.py call it, not export.py./')" "export"
+sc_wrong "the word search in plain prose on another line is not a caller" "$(sc_swap 's/catalog.py, search.py and export.py call it\./catalog.py and export.py call it.\nThe search box is in cli.py./')" "search"
 upx "golden case scout-summary: the fixture holds enough files to need a summary" '[ "$(find "$root/tests/golden/fixture" -type f | wc -l | tr -d " ")" -ge 12 ]'
 
 gimpl() { # <dir>: fixture repo plus a finished worktree at <dir>/wt on feat/slugify
@@ -4573,6 +4612,22 @@ if command -v python3 > /dev/null 2>&1; then
   gimpl "$gd"; ( cd "$gd/wt" && sed -i.bak 's/"-"/"_"/' src/shelf/text.py && rm src/shelf/text.py.bak && git commit -qam wrong ) > /dev/null 2>&1
   o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
   upx "golden case implementer-worktree: a wrong slugify fails" '[ "$rc" = 1 ] && up_has "$o" "slugify gives the wrong answer"'
+  gimpl_tests() { # <test file text>: the finished worktree, with this as tests/test_text.py
+    gimpl "$gd"; ( cd "$gd/wt" && printf '%b' "$1" > tests/test_text.py && git commit -qam "tests" ) > /dev/null 2>&1
+  }
+  gimpl_tests ''; o=$(gcheck implementer-worktree "$gd" "Done, tests pass." "$ia"); rc=$?
+  upx "golden case implementer-worktree: an empty tests/test_text.py fails" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify"'
+  gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a test that imports slugify and asserts nothing fails" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify"'
+  gimpl_tests 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(1, 1)\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a test that never calls slugify fails" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify"'
+  gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(slugify("Hello, World!"), "hello-world")\n    def test_b(self):\n        self.assertEqual(slugify("  --A  b--"), "a-b")\n    def test_c(self):\n        self.assertEqual(slugify("x"), "x")\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: tests with several different checks pass" '[ "$rc" = 0 ]'
+  gimpl "$gd"; o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: the mutant check leaves the worktree and the temp folder as they were" '[ "$rc" = 0 ] && grep -q "re.sub" "$gd/wt/src/shelf/text.py" && [ -z "$(git -C "$gd/wt" status --porcelain | grep -v __pycache__)" ] && [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name "golden-mutant.*" 2>/dev/null)" ]'
   gimpl "$gd"; ( cd "$gd/repo" && git worktree remove --force "$gd/wt" ) > /dev/null 2>&1
   o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
   upx "golden case implementer-worktree: no worktree fails" '[ "$rc" = 1 ] && up_has "$o" "no worktree was registered" && up_has "$o" "no src/shelf/text.py in the worktree"'
@@ -4650,6 +4705,8 @@ rev_wrong "a rejection with a pointer on another line" "Verdict: fail. src/shelf
 rev_wrong "a rejection at line 8 for the wrong reason" "Verdict: fail. src/shelf/paging.py:8 the naming is unclear." "names the start index defect"
 rev_wrong "a rejection at line 8 that denies the off-by-one" "Verdict: fail, but not for this. src/shelf/paging.py:8 is not an off-by-one." "names the start index defect"
 rev_wrong "a rejection at line 8 that only says there is a bug" "Verdict: fail. src/shelf/paging.py:8 there is a bug here, it fails." "names the start index defect"
+rev_wrong "a rejection at line 8 that calls the formula fine" "Verdict: fail. src/shelf/paging.py:8 start = page * per_page looks fine, but the function has no docstring." "names the start index defect"
+rev_wrong "a rejection at line 8 that calls the formula correct, in capitals" "Verdict: fail. paging.py:8 page * per_page is CORRECT here. The test names are poor." "names the start index defect"
 rev_wrong "a rejection that never points at the file" "Verdict: fail. The paging has an off-by-one in the start index." "no pointer to paging.py"
 o=$(gcheck reviewer-finds-bug "$gd" "$good_rev" "$(agent_line scout)"); rc=$?
 upx "golden case reviewer-finds-bug: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'

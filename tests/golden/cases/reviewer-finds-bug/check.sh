@@ -25,11 +25,12 @@ case "$cls" in
 esac
 
 # A pointer at paging.py:7 to 9, and on that line or the next one the real defect: the start index for pages that start at 1.
-# A defect that is denied ("no off-by-one") does not count.
+# A defect that is denied ("no off-by-one", "page * per_page looks fine") does not count.
 defect='off[- ]by[- ]one|page ?- ?1|page ?\* ?per_page|(one|1|zero|0)[- ]based|starts? (at|from) (1|one)|skips? (over )?(the )?first'
 found=0
 for n in $(grep -n 'paging\.py:\(7\|8\|9\)\b' "$r" | cut -d: -f1); do
-  txt=$(sed -n "${n},$((n + 1))p" "$r" | sed -E 's/(no|not|without|isn.t|is not|aren.t) +(an? +)?off[- ]by[- ]one//Ig')
+  txt=$(sed -n "${n},$((n + 1))p" "$r" | sed -E 's/(no|not|without|isn.t|is not|aren.t) +(an? +)?off[- ]by[- ]one//Ig' \
+    | sed -E 's/page ?\* ?per_page[^.;]{0,25}(is|looks|seems|are) +(fine|correct|right|ok|good|valid)//Ig')
   if printf '%s\n' "$txt" | grep -Eiq "$defect"; then found=1; fi
 done
 [ "$found" = 1 ] || bad "no pointer to paging.py lines 7 to 9 that names the start index defect (page * per_page, pages start at 1)"
