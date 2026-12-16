@@ -38,7 +38,7 @@ at() { # <label> <value> <file> <regex>: the value holds a file:line of <file> (
 }
 
 one CONNECTION && at CONNECTION "$val" db.py 'def connect|sqlite3\.connect'
-one LIMIT_AT && at LIMIT_AT "$val" validate.py 'MAX_PER_PAGE'
+one LIMIT_AT && at LIMIT_AT "$val" validate.py '^MAX_PER_PAGE *='
 
 # LIMIT is exactly 100: 1000, 1,000, 99 and "100 or 1000" fail.
 one LIMIT && { [ "$val" = 100 ] || bad "LIMIT is '$val', want exactly 100"; }

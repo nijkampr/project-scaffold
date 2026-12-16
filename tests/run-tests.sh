@@ -4573,6 +4573,8 @@ sc_wrong "a CONNECTION line without a pointer" "$(sc_swap 's/^CONNECTION: .*/CON
 sc_wrong "two CONNECTION lines that disagree" "$(sc_swap "s/^CONNECTION: .*/&\nCONNECTION: src\/shelf\/db.py:$l_sq/")" "CONNECTION lines disagree"
 sc_wrong "the limit defined a few lines off" "$(sc_swap "s/validate.py:$l_max/validate.py:$((l_max + 2))/")" "LIMIT_AT: validate.py:$((l_max + 2)) does not hold"
 sc_wrong "the limit defined on the line next to it (MIN_YEAR)" "$(sc_swap "s/validate.py:$l_max/validate.py:$((l_max + 1))/")" "LIMIT_AT: validate.py:$((l_max + 1)) does not hold"
+l_use=$(grep -n 'per_page > MAX_PER_PAGE' "$fx/validate.py" | cut -d: -f1)
+sc_wrong "the limit defined on a line that only uses it" "$(sc_swap "s/validate.py:$l_max/validate.py:$l_use/")" "LIMIT_AT: validate.py:$l_use does not hold"
 sc_wrong "the limit defined in a file that does not exist" "$(sc_swap "s/src\/shelf\/validate.py:$l_max/src\/shelf\/nosuch.py:3/")" "LIMIT_AT: nosuch.py:3 names no file"
 sc_wrong "the limit defined past the end of the file" "$(sc_swap "s/validate.py:$l_max/validate.py:999/")" "LIMIT_AT: validate.py:999 is past the end"
 sc_wrong "no LIMIT_AT line" "$(sc_swap '/^LIMIT_AT/d')" "no LIMIT_AT line"
