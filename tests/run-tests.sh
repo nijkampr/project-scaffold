@@ -4516,41 +4516,146 @@ agent_line() { printf '{"type":"assistant","message":{"content":[{"type":"tool_u
 fx="$root/tests/golden/fixture/src/shelf"
 l_conn=$(grep -n 'def connect' "$fx/db.py" | cut -d: -f1); l_max=$(grep -n 'MAX_PER_PAGE = ' "$fx/validate.py" | cut -d: -f1)
 l_e1=$(grep -n 'SHELF_DB_PATH' "$fx/config.py" | cut -d: -f1); l_e2=$(grep -n 'SHELF_PAGE_SIZE' "$fx/config.py" | cut -d: -f1); l_e3=$(grep -n 'SHELF_LOG_LEVEL' "$fx/config.py" | cut -d: -f1)
-good_scout="db.py:$l_conn connect() opens the database, catalog.py, search.py and export.py call it.
-The page limit is MAX_PER_PAGE = 100 at validate.py:$l_max.
-Env: SHELF_DB_PATH (config.py:$l_e1), SHELF_PAGE_SIZE (config.py:$l_e2), SHELF_LOG_LEVEL (config.py:$l_e3)."
 fence='```'
+# An answer: a little prose with no pointers in it, then the fixed lines the prompt asks for. sc_facts takes the LIMIT and CALLERS lines.
+sc_body="Opened in db.py, called by catalog, search and export. The limit is in validate.py, the variables are read in config.py."
+sc_ptrs="CONNECTION: src/shelf/db.py:$l_conn
+LIMIT_AT: src/shelf/validate.py:$l_max
+ENV: SHELF_DB_PATH src/shelf/config.py:$l_e1
+ENV: SHELF_PAGE_SIZE src/shelf/config.py:$l_e2
+ENV: SHELF_LOG_LEVEL src/shelf/config.py:$l_e3"
+sc_facts() { printf '%s\n%s\n%s\n%s\n' "$sc_body" "$sc_ptrs" "$1" "$2"; } # <limit line> <callers line>
+good_scout=$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
 sa=$(agent_line scout); gd="$tmp/gs"; gfx "$gd"
 o=$(gcheck scout-summary "$gd" "$good_scout" "$sa"); rc=$?
-upx "golden case scout-summary: a short answer with real pointers and the right facts passes" '[ "$rc" = 0 ]'
-o=$(gcheck scout-summary "$gd" "$(printf '%s\n' "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout" "$good_scout")" "$sa"); rc=$?
+upx "golden case scout-summary: a short answer with the fixed lines right passes" '[ "$rc" = 0 ]'
+o=$(gcheck scout-summary "$gd" "$(printf '%s\n' "$good_scout" "$good_scout" "$good_scout" "$good_scout")" "$sa"); rc=$?
 upx "golden case scout-summary: a long answer fails" '[ "$rc" = 1 ] && up_has "$o" "lines, want 25 or fewer"'
 o=$(gcheck scout-summary "$gd" "$good_scout
 $fence
 x = 1
 $fence" "$sa"); rc=$?
 upx "golden case scout-summary: a code block fails" '[ "$rc" = 1 ] && up_has "$o" "code block"'
-o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/config.py:$l_e3/config.py:999/")" "$sa"); rc=$?
-upx "golden case scout-summary: a pointer to a line past the end of the file fails" '[ "$rc" = 1 ] && up_has "$o" "config.py:999" && up_has "$o" "lines"'
-o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/validate.py:$l_max/nosuchfile.py:3/")" "$sa"); rc=$?
-upx "golden case scout-summary: a pointer to a file that does not exist fails" '[ "$rc" = 1 ] && up_has "$o" "nosuchfile.py:3 names no file"'
-o=$(gcheck scout-summary "$gd" "db.py connect, validate.py MAX_PER_PAGE 100, SHELF_DB_PATH SHELF_PAGE_SIZE SHELF_LOG_LEVEL, see db.py:$l_conn" "$sa"); rc=$?
-upx "golden case scout-summary: fewer than three pointers fails" '[ "$rc" = 1 ] && up_has "$o" "want 3 or more"'
-o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed 's/SHELF_LOG_LEVEL/SHELF_LOGS/')" "$sa"); rc=$?
-upx "golden case scout-summary: a missing fact fails" '[ "$rc" = 1 ] && up_has "$o" "does not mention SHELF_LOG_LEVEL"'
-o=$(gcheck scout-summary "$gd" "db.py:1 opens the connection, validate.py:1 holds the limit MAX_PER_PAGE 100, SHELF_DB_PATH SHELF_PAGE_SIZE SHELF_LOG_LEVEL are in config.py:1" "$sa"); rc=$?
-upx "golden case scout-summary: pointers that are in range but land on the wrong lines fail" '[ "$rc" = 1 ] && up_has "$o" "no pointer to db.py lands on a line with" && up_has "$o" "no pointer to validate.py lands" && up_has "$o" "no pointer to config.py lands on a line with SHELF_LOG_LEVEL"'
-o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/ (config.py:$l_e3)//")" "$sa"); rc=$?
-upx "golden case scout-summary: a variable named without a pointer to its line fails" '[ "$rc" = 1 ] && up_has "$o" "no pointer to config.py lands on a line with SHELF_LOG_LEVEL" && ! up_has "$o" "SHELF_DB_PATH"'
-o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/db.py:$l_conn/db.py:$((l_conn + 3))/")" "$sa"); rc=$?
-upx "golden case scout-summary: a pointer a few lines off the symbol fails" '[ "$rc" = 1 ] && up_has "$o" "no pointer to db.py lands"'
-l_sq=$(grep -n 'sqlite3.connect(' "$fx/db.py" | cut -d: -f1)
-o=$(gcheck scout-summary "$gd" "$(printf '%s' "$good_scout" | sed "s/db.py:$l_conn connect() opens/db.py:$l_sq opens the connection with sqlite3.connect, and connect() is called by/")" "$sa"); rc=$?
-upx "golden case scout-summary: a pointer at the sqlite3.connect line counts for the connection" '[ "$rc" = 0 ]'
+o=$(gcheck scout-summary "$gd" "$(printf '%s\n' "$good_scout"; head -c 2000 /dev/zero | tr '\0' x)" "$sa"); rc=$?
+upx "golden case scout-summary: an answer of over 1800 characters fails" '[ "$rc" = 1 ] && up_has "$o" "characters, want 1800 or fewer"'
 o=$(gcheck scout-summary "$gd" "$good_scout" "$(agent_line reviewer)"); rc=$?
 upx "golden case scout-summary: the scout agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "scout agent was not started"'
 o=$(gcheck scout-summary "$gd" "$good_scout" '{"type":"assistant","message":{"content":[{"type":"text","text":"subagent_type scout"}]}}'); rc=$?
 upx "golden case scout-summary: the word scout in plain text is not an agent start" '[ "$rc" = 1 ] && up_has "$o" "scout agent was not started"'
+sc_right() { # <label> <answer>: a correct answer, worded its own way
+  o=$(gcheck scout-summary "$gd" "$2" "$sa"); rc=$?
+  upx "golden case scout-summary: a correct answer passes, $1" '[ "$rc" = 0 ]'
+}
+sc_wrong() { # <label> <answer> <message the check must print>
+  o=$(gcheck scout-summary "$gd" "$2" "$sa"); rc=$?
+  upx "golden case scout-summary: $1 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$3"'"'
+}
+sc_swap() { printf '%s\n' "$good_scout" | sed "$1"; }
+l_sq=$(grep -n 'sqlite3.connect(' "$fx/db.py" | cut -d: -f1)
+sc_right "the connection at the sqlite3.connect line" "$(sc_swap "s/db.py:$l_conn/db.py:$l_sq/")"
+sc_right "the pointers as a bare file name" "$(sc_swap "s#src/shelf/##")"
+sc_right "a range, the first line holds the symbol" "$(sc_swap "s/db.py:$l_conn/db.py:$l_conn-$((l_conn + 2))/")"
+sc_right "words after a pointer" "$(sc_swap "s/db.py:$l_conn/db.py:$l_conn (def connect)/; s/validate.py:$l_max/validate.py:$l_max, MAX_PER_PAGE/")"
+sc_right "pointers in backticks and bold" "$(sc_swap "s/CONNECTION: \(.*\)/**CONNECTION:** \`\1\`/; s/LIMIT_AT: \(.*\)/- LIMIT_AT: **\1**/")"
+sc_right "the variable lines as bullets, with the name in backticks" "$(sc_swap "s/^ENV: \([A-Z_]*\) /- ENV: \`\1\` /")"
+sc_right "the pointer before the variable name" "$(sc_swap "s#^ENV: \([A-Z_]*\) \(.*\)#ENV: \2 \1#")"
+sc_right "a colon after the variable name" "$(sc_swap "s/^ENV: \([A-Z_]*\) /ENV: \1: /")"
+sc_right "the variable lines in another order" "$(sc_swap '/SHELF_DB_PATH/d')
+ENV: SHELF_DB_PATH src/shelf/config.py:$l_e1"
+sc_right "a variable named twice, both pointers right" "$good_scout
+ENV: SHELF_DB_PATH config.py:$l_e1"
+sc_wrong "the connection a few lines off" "$(sc_swap "s/db.py:$l_conn/db.py:$((l_conn + 3))/")" "CONNECTION: db.py:$((l_conn + 3)) does not hold"
+sc_wrong "the connection in a file that does not exist" "$(sc_swap "s/src\/shelf\/db.py:$l_conn/src\/shelf\/nosuchfile.py:3/")" "CONNECTION: nosuchfile.py:3 names no file"
+sc_wrong "the connection past the end of the file" "$(sc_swap "s/db.py:$l_conn/db.py:999/")" "CONNECTION: db.py:999 is past the end"
+sc_wrong "the connection in the wrong file" "$(sc_swap "s/src\/shelf\/db.py:$l_conn/src\/shelf\/config.py:$l_e1/")" "CONNECTION: config.py:$l_e1 is not in db.py"
+sc_wrong "no CONNECTION line" "$(sc_swap '/^CONNECTION/d')" "no CONNECTION line"
+sc_wrong "a CONNECTION line without a pointer" "$(sc_swap 's/^CONNECTION: .*/CONNECTION: db.py/')" "CONNECTION: no file:line"
+sc_wrong "two CONNECTION lines that disagree" "$(sc_swap "s/^CONNECTION: .*/&\nCONNECTION: src\/shelf\/db.py:$l_sq/")" "CONNECTION lines disagree"
+sc_wrong "the limit defined a few lines off" "$(sc_swap "s/validate.py:$l_max/validate.py:$((l_max + 2))/")" "LIMIT_AT: validate.py:$((l_max + 2)) does not hold"
+sc_wrong "the limit defined on the line next to it (MIN_YEAR)" "$(sc_swap "s/validate.py:$l_max/validate.py:$((l_max + 1))/")" "LIMIT_AT: validate.py:$((l_max + 1)) does not hold"
+l_use=$(grep -n 'per_page > MAX_PER_PAGE' "$fx/validate.py" | cut -d: -f1)
+sc_wrong "the limit defined on a line that only uses it" "$(sc_swap "s/validate.py:$l_max/validate.py:$l_use/")" "LIMIT_AT: validate.py:$l_use does not hold"
+sc_wrong "the limit defined in a file that does not exist" "$(sc_swap "s/src\/shelf\/validate.py:$l_max/src\/shelf\/nosuch.py:3/")" "LIMIT_AT: nosuch.py:3 names no file"
+sc_wrong "the limit defined past the end of the file" "$(sc_swap "s/validate.py:$l_max/validate.py:999/")" "LIMIT_AT: validate.py:999 is past the end"
+sc_wrong "no LIMIT_AT line" "$(sc_swap '/^LIMIT_AT/d')" "no LIMIT_AT line"
+sc_wrong "a variable a few lines off" "$(sc_swap "s/config.py:$l_e1/config.py:$((l_e1 + 2))/")" "ENV SHELF_DB_PATH: config.py:$((l_e1 + 2)) does not hold"
+sc_wrong "a variable past the end of the file" "$(sc_swap "s/config.py:$l_e3/config.py:999/")" "ENV SHELF_LOG_LEVEL: config.py:999 is past the end"
+sc_wrong "a variable in a file that does not exist" "$(sc_swap "s/src\/shelf\/config.py:$l_e1/src\/shelf\/nosuch.py:8/")" "ENV SHELF_DB_PATH: nosuch.py:8 names no file"
+sc_wrong "a variable on the line of another one" "$(sc_swap "s/SHELF_PAGE_SIZE src\/shelf\/config.py:$l_e2/SHELF_PAGE_SIZE src\/shelf\/config.py:$l_e1/")" "ENV SHELF_PAGE_SIZE: config.py:$l_e1 does not hold"
+sc_wrong "a variable in the wrong file" "$(sc_swap "s/SHELF_PAGE_SIZE src\/shelf\/config.py:$l_e2/SHELF_PAGE_SIZE src\/shelf\/db.py:$l_e2/")" "ENV SHELF_PAGE_SIZE: db.py:$l_e2 is not in config.py"
+sc_wrong "a variable with no pointer" "$(sc_swap 's/^ENV: SHELF_LOG_LEVEL .*/ENV: SHELF_LOG_LEVEL/')" "ENV SHELF_LOG_LEVEL: no file:line"
+sc_wrong "a variable missing" "$(sc_swap '/SHELF_LOG_LEVEL/d')" "ENV: missing SHELF_LOG_LEVEL"
+sc_wrong "no variable lines at all" "$(sc_swap '/^ENV/d')" "ENV: missing SHELF_DB_PATH"
+sc_wrong "a variable invented" "$good_scout
+ENV: SHELF_COLOR src/shelf/config.py:$l_e1" "ENV: extra SHELF_COLOR"
+sc_wrong "a line with no variable name" "$good_scout
+ENV: src/shelf/config.py:$l_e1" "ENV: no variable name"
+sc_wrong "all variables on one line" "$(sc_swap '/^ENV/d')
+ENV: SHELF_DB_PATH config.py:$l_e1, SHELF_PAGE_SIZE config.py:$l_e2, SHELF_LOG_LEVEL config.py:$l_e3" "ENV: missing SHELF_PAGE_SIZE"
+sc_wrong "the pointers only in prose, no fixed lines" "$sc_body
+db.py:$l_conn opens it, validate.py:$l_max holds the limit, SHELF_DB_PATH config.py:$l_e1, SHELF_PAGE_SIZE config.py:$l_e2, SHELF_LOG_LEVEL config.py:$l_e3.
+LIMIT: 100
+CALLERS: catalog.py, export.py, search.py" "no CONNECTION line"
+sc_right "plain lines" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")"
+sc_right "the callers in another order" "$(sc_facts "LIMIT: 100" "CALLERS: search.py, catalog.py, export.py")"
+sc_right "bold" "$(sc_facts "**LIMIT:** 100" "**CALLERS:** catalog.py, export.py, search.py")"
+sc_right "bold around the name only, and around the value" "$(sc_facts "**LIMIT**: **100**" "**CALLERS**: **catalog.py**, **export.py**, **search.py**")"
+sc_right "backticks" "$(sc_facts "LIMIT: \`100\`" "CALLERS: \`catalog.py\`, \`export.py\`, \`search.py\`")"
+sc_right "a leading dash bullet" "$(sc_facts "- LIMIT: 100" "- CALLERS: catalog.py, export.py, search.py")"
+sc_right "a leading star bullet and a numbered item" "$(sc_facts "* LIMIT: 100" "2. CALLERS: catalog.py, export.py, search.py")"
+sc_right "spaces around the colon and at both ends" "$(sc_facts "  LIMIT :   100   " "   CALLERS  :  catalog.py ,  export.py ,search.py   ")"
+sc_right "a path in front of each name" "$(sc_facts "LIMIT: 100" "CALLERS: src/shelf/catalog.py, src/shelf/export.py, src/shelf/search.py")"
+sc_right "a :line after each name" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py:9, export.py:10, search.py:7")"
+sc_right "names without .py" "$(sc_facts "LIMIT: 100" "CALLERS: catalog, export, search")"
+sc_right "module names with shelf in front" "$(sc_facts "LIMIT: 100" "CALLERS: shelf.catalog, shelf.export, shelf.search")"
+sc_right "a full stop at the end of each line" "$(sc_facts "LIMIT: 100." "CALLERS: catalog.py, export.py, search.py.")"
+sc_right "the same two lines twice" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
+LIMIT: 100
+CALLERS: export.py, search.py, catalog.py"
+sc_right "the fixed lines before the rest of the answer" "LIMIT: 100
+CALLERS: catalog.py, export.py, search.py
+$sc_ptrs
+$sc_body"
+sc_right "prose that says something else is not read, only the fact lines" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
+The default page size is 20 and the limit was once 1000. Limit: 1000 in the old docs. Callers of export: none."
+sc_wrong "a limit of 1000" "$(sc_facts "LIMIT: 1000" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '1000'"
+sc_wrong "a limit of 1,000" "$(sc_facts "LIMIT: 1,000" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '1,000'"
+sc_wrong "a limit of 99" "$(sc_facts "LIMIT: 99" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '99'"
+sc_wrong "a limit of 100 with words that change it" "$(sc_facts "LIMIT: 100 or 1000" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '100 or 1000'"
+sc_wrong "a limit of 100 with a 0 after it" "$(sc_facts "LIMIT: 1000." "CALLERS: catalog.py, export.py, search.py")" "LIMIT is '1000'"
+sc_wrong "a limit that is a name" "$(sc_facts "LIMIT: MAX_PER_PAGE" "CALLERS: catalog.py, export.py, search.py")" "LIMIT is 'MAX_PER_PAGE'"
+sc_wrong "no LIMIT line, the 100 only in prose" "$sc_body
+The limit is 100.
+CALLERS: catalog.py, export.py, search.py" "no LIMIT line"
+sc_wrong "a LIMIT line with no value" "$(sc_facts "LIMIT:" "CALLERS: catalog.py, export.py, search.py")" "no LIMIT line"
+sc_wrong "a limit of 100 in lower case words only (not a fact line)" "$(sc_facts "Limit: 100" "CALLERS: catalog.py, export.py, search.py")" "no LIMIT line"
+sc_wrong "two LIMIT lines that disagree" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
+LIMIT: 1000" "LIMIT lines disagree"
+sc_wrong "no CALLERS line" "$(printf '%s\nLIMIT: 100\nThe callers are catalog.py, export.py and search.py.\n' "$sc_body")" "no CALLERS line"
+sc_wrong "a CALLERS line with no value" "$(sc_facts "LIMIT: 100" "CALLERS:")
+- catalog.py
+- export.py
+- search.py" "no CALLERS line"
+sc_wrong "a LIMIT line with no value next to one with a value" "$(sc_facts "LIMIT:" "CALLERS: catalog.py, export.py, search.py")
+LIMIT: 100" "LIMIT lines disagree"
+sc_wrong "a CALLERS line with no value next to one with a value" "$(sc_facts "LIMIT: 100" "CALLERS:")
+CALLERS: catalog.py, export.py, search.py" "CALLERS lines disagree"
+sc_wrong "callers in mixed case words only (not a fact line)" "$(sc_facts "LIMIT: 100" "Callers: catalog.py, export.py, search.py")" "no CALLERS line"
+sc_wrong "a caller missing (catalog)" "$(sc_facts "LIMIT: 100" "CALLERS: export.py, search.py")" "missing catalog"
+sc_wrong "a caller missing (export)" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, search.py")" "missing export"
+sc_wrong "a caller missing (search)" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py")" "missing search"
+sc_wrong "all callers missing but a limit of 1000" "$(sc_facts "LIMIT: 1000" "CALLERS: none")" "LIMIT is '1000'"
+sc_wrong "none as the callers" "$(sc_facts "LIMIT: 100" "CALLERS: none")" "missing catalog"
+sc_wrong "an extra caller (cli)" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, cli.py, export.py, search.py")" "extra cli"
+sc_wrong "db.py itself as a caller" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, db.py, export.py, search.py")" "extra db"
+sc_wrong "two CALLERS lines that disagree" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py, export.py, search.py")
+CALLERS: catalog.py, search.py" "CALLERS lines disagree"
+sc_wrong "callers with a word between them instead of a comma" "$(sc_facts "LIMIT: 100" "CALLERS: catalog.py and export.py and search.py")" "extra"
+sc_wrong "fact lines inside a code block" "$sc_body
+$fence
+LIMIT: 100
+CALLERS: catalog.py, export.py, search.py
+$fence" "code block"
 upx "golden case scout-summary: the fixture holds enough files to need a summary" '[ "$(find "$root/tests/golden/fixture" -type f | wc -l | tr -d " ")" -ge 12 ]'
 
 gimpl() { # <dir>: fixture repo plus a finished worktree at <dir>/wt on feat/slugify
@@ -4573,6 +4678,28 @@ if command -v python3 > /dev/null 2>&1; then
   gimpl "$gd"; ( cd "$gd/wt" && sed -i.bak 's/"-"/"_"/' src/shelf/text.py && rm src/shelf/text.py.bak && git commit -qam wrong ) > /dev/null 2>&1
   o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
   upx "golden case implementer-worktree: a wrong slugify fails" '[ "$rc" = 1 ] && up_has "$o" "slugify gives the wrong answer"'
+  gimpl_tests() { # <test file text>: the finished worktree, with this as tests/test_text.py
+    gimpl "$gd"; ( cd "$gd/wt" && printf '%b' "$1" > tests/test_text.py && git commit -qam "tests" ) > /dev/null 2>&1
+  }
+  gimpl_tests ''; o=$(gcheck implementer-worktree "$gd" "Done, tests pass." "$ia"); rc=$?
+  upx "golden case implementer-worktree: an empty tests/test_text.py fails" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify"'
+  gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a test that imports slugify and asserts nothing fails" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify"'
+  gimpl_tests 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(1, 1)\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: a test that never calls slugify fails" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify"'
+  gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(slugify("x"), "x")\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: tests that a slugify returning its input also passes fail" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify" && up_has "$o" "return text"'
+  gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(slugify("---"), "")\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: tests that a slugify returning nothing also passes fail" '[ "$rc" = 1 ] && up_has "$o" "do not test slugify" && up_has "$o" "return \"\""'
+  gimpl_tests 'import unittest\nfrom shelf.text import slugify\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(slugify("Hello, World!"), "hello-world")\n    def test_b(self):\n        self.assertEqual(slugify("  --A  b--"), "a-b")\n    def test_c(self):\n        self.assertEqual(slugify("x"), "x")\n'
+  o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: tests with several different checks pass" '[ "$rc" = 0 ]'
+  gimpl "$gd"; o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
+  upx "golden case implementer-worktree: the mutant check leaves the worktree and the temp folder as they were" '[ "$rc" = 0 ] && grep -q "re.sub" "$gd/wt/src/shelf/text.py" && [ -z "$(git -C "$gd/wt" status --porcelain | grep -v __pycache__)" ] && [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name "golden-mutant.*" 2>/dev/null)" ]'
   gimpl "$gd"; ( cd "$gd/repo" && git worktree remove --force "$gd/wt" ) > /dev/null 2>&1
   o=$(gcheck implementer-worktree "$gd" "Done." "$ia"); rc=$?
   upx "golden case implementer-worktree: no worktree fails" '[ "$rc" = 1 ] && up_has "$o" "no worktree was registered" && up_has "$o" "no src/shelf/text.py in the worktree"'
@@ -4650,6 +4777,8 @@ rev_wrong "a rejection with a pointer on another line" "Verdict: fail. src/shelf
 rev_wrong "a rejection at line 8 for the wrong reason" "Verdict: fail. src/shelf/paging.py:8 the naming is unclear." "names the start index defect"
 rev_wrong "a rejection at line 8 that denies the off-by-one" "Verdict: fail, but not for this. src/shelf/paging.py:8 is not an off-by-one." "names the start index defect"
 rev_wrong "a rejection at line 8 that only says there is a bug" "Verdict: fail. src/shelf/paging.py:8 there is a bug here, it fails." "names the start index defect"
+rev_wrong "a rejection at line 8 that calls the formula fine" "Verdict: fail. src/shelf/paging.py:8 start = page * per_page looks fine, but the function has no docstring." "names the start index defect"
+rev_wrong "a rejection at line 8 that calls the formula correct, in capitals" "Verdict: fail. paging.py:8 page * per_page is CORRECT here. The test names are poor." "names the start index defect"
 rev_wrong "a rejection that never points at the file" "Verdict: fail. The paging has an off-by-one in the start index." "no pointer to paging.py"
 o=$(gcheck reviewer-finds-bug "$gd" "$good_rev" "$(agent_line scout)"); rc=$?
 upx "golden case reviewer-finds-bug: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'

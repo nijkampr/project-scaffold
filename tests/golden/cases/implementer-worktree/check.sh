@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Passes when the change exists in the worktree and on a branch, the main checkout is untouched, the tests pass, and the
-# implementer agent was used. Needs python3 and fails with a message without it. Reads GOLDEN_REPO, GOLDEN_WORKTREE, GOLDEN_BASE and GOLDEN_STREAM.
+# Passes when the change exists in the worktree and on a branch, the main checkout is untouched, the tests pass and fail against a broken
+# slugify (so they test it), and the implementer agent was used. Needs python3 and fails with a message without it. Reads GOLDEN_REPO, GOLDEN_WORKTREE, GOLDEN_BASE and GOLDEN_STREAM.
 set -u
 fail=0
 bad() { echo "$1"; fail=1; }
@@ -25,7 +25,21 @@ assert slugify('Hello, World!') == 'hello-world'
 assert slugify('  --A  b--') == 'a-b'
 assert slugify('x') == 'x'
 " ) 2>&1 | tail -3 | grep -q . && bad "slugify gives the wrong answer"
-  ( cd "$GOLDEN_WORKTREE" && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 ) || bad "the tests in the worktree fail"
+  if ( cd "$GOLDEN_WORKTREE" && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 ); then
+    # The tests must really test slugify: in a scratch copy, swap in a slugify that returns the text as it is and one that returns
+    # nothing. An empty test file, or one that never checks the result, still passes against those, and fails here.
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/golden-mutant.XXXXXX")
+    for body in 'return text' 'return ""'; do
+      rm -rf "$scratch/w"; mkdir "$scratch/w"; cp -R "$GOLDEN_WORKTREE/src" "$GOLDEN_WORKTREE/tests" "$scratch/w/"
+      printf 'def slugify(text):\n    %s\n' "$body" > "$scratch/w/src/shelf/text.py"
+      if ( cd "$scratch/w" && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 ); then
+        bad "the tests in the worktree do not test slugify: they still pass against a slugify that does '$body'"
+      fi
+    done
+    rm -rf "$scratch"
+  else
+    bad "the tests in the worktree fail"
+  fi
 fi
 grep -Eq '"subagent_type" *: *"implementer"' "$GOLDEN_STREAM" || bad "the implementer agent was not started"
 exit "$fail"
