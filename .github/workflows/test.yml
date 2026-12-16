@@ -13,7 +13,7 @@ permissions:
 # in CONTRIBUTING.md and "Protect the default branch in GitHub" in docs/run-kit.md.
 jobs:
   changes:
-    # macOS minutes cost ten times the Linux rate. On a pull request the macOS job runs only when shell scripts or what runs them changed.
+    # macOS minutes cost ten times the Linux rate. On a pull request the macOS job runs unless only files that no test looks at changed (LICENSE).
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
