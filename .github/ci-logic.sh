@@ -16,9 +16,9 @@ case "${1:-}" in
     #   docs/ (pages and assets)                              check-docs.sh, make-figures.py and the run-kit
     #                                                         cases read them                                  macOS
     #   README.md, CHANGELOG.md, CONTRIBUTING.md, VERSION     read by check-docs.sh and the new-project tests   macOS
-    #   LICENSE                                               no test reads it                                 left out
+    #   LICENSE                                               a test copies it, none reads its content        left out
     # So a pull request that changes only LICENSE leaves macOS out, and anything else runs it. Add a path to the left-out list below
-    # only after grep shows that no file in tests/ reads it. A name with a control character (a newline, a tab) also counts: fail
+    # only after grep shows that no file in tests/ looks at its content. A name with a control character (a newline, a tab) also counts: fail
     # closed, run macOS.
     export LC_ALL=C
     need=false

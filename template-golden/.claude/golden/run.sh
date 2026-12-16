@@ -55,7 +55,9 @@ case "$names" in *[![:space:]]*) ;; *) echo "error: no cases found in $cases_dir
 # One case at most runs this long (seconds). A hung claude is stopped, with everything it started, and the case is a FAIL.
 # Works without timeout(1), which a stock macOS does not have: claude runs in the background and a watchdog kills it.
 limit="${GOLDEN_TIMEOUT:-600}"
-case "$limit" in ''|*[!0-9]*|0) echo "error: GOLDEN_TIMEOUT is not a number of seconds: $limit" >&2; exit 2 ;; esac
+case "$limit" in ''|*[!0-9]*) echo "error: GOLDEN_TIMEOUT is not a number of seconds: $limit" >&2; exit 2 ;; esac
+# Base 10: bash reads 08 as a bad octal number and 010 as 8, and the watchdog would die or run short with no word.
+limit=$((10#$limit)); [ "$limit" -gt 0 ] || { echo "error: GOLDEN_TIMEOUT is not a number of seconds: ${GOLDEN_TIMEOUT:-}" >&2; exit 2; }
 
 total=0
 for c in $names; do

@@ -160,14 +160,32 @@ if [ -s "$tmpd/links" ]; then
   echo "Replace the link with a real folder (or run the kit from the folder it points to), then run this again. Nothing was changed." >&2
   exit 1
 fi
-# A folder that cannot be written would make the first mkdir or cp fail with its own message, half way, and a dry run would promise
-# what a real run cannot do. Say it once, naming the folder, before anything is written or listed. Only folders that exist are looked
-# at: the others are made inside one of these.
-for p in "" .claude docs docs/adr docs/personas; do
-  d="$dst${p:+/$p}"
-  [ -d "$d" ] && [ ! -L "$d" ] && [ ! -w "$d" ] || continue
-  echo "error: $d cannot be written (no permission, or a read-only folder), so the kit's files cannot be added to $dst. Make it writable (chmod u+w \"$d\") and run this again. Nothing was changed." >&2; exit 1
-done
+# A folder that cannot be written makes the first mkdir or cp fail with its own message, half way, and a dry run would promise what a real
+# run cannot do. Say it once, naming the folder, before anything is written or listed. Only a folder this run would write into counts: a
+# kit file that is missing there, or a temp file of a killed run to remove. A read-only folder that has nothing to take stays as it is.
+# A folder that does not exist yet is made inside the nearest one that does, so that one is the folder looked at.
+{ { for s in $sets; do kit_list "$s"; done; if [ "$personas" = 1 ]; then kit_list kit/personas | sed 's|^|docs/personas/|'; fi; echo .claude/scaffold-version
+    # The template goes to .claude/scaffold-CLAUDE.md when CLAUDE.md exists and is not the template (or an older one), or AGENTS.md exists.
+    for s in $sets; do
+      kit_list "$s" | grep -qx CLAUDE.md || continue
+      if [ -f "$dst/CLAUDE.md" ] && [ ! -r "$dst/CLAUDE.md" ]; then :
+      elif [ -f "$dst/CLAUDE.md" ] && cmp -s "$here/$s/CLAUDE.md" "$dst/CLAUDE.md"; then :
+      elif old_template "$dst/CLAUDE.md"; then :
+      elif [ -e "$dst/CLAUDE.md" ] || [ -L "$dst/CLAUDE.md" ] || [ -e "$dst/AGENTS.md" ] || [ -L "$dst/AGENTS.md" ]; then echo .claude/scaffold-CLAUDE.md; fi
+    done
+  } | while IFS= read -r f; do
+    t="$dst/$f"
+    if [ "$f" = .claude/PROGRESS.md ] && { [ -e "$dst/PROGRESS.md" ] || [ -L "$dst/PROGRESS.md" ]; }; then continue; fi
+    if [ ! -e "$t" ] && [ ! -L "$t" ]; then echo "$t"; continue; fi
+    for g in "$t".scaffold-tmp.*; do [ -f "$g" ] && [ ! -L "$g" ] && { echo "$g"; break; }; done
+  done; } | while IFS= read -r t; do
+  d=${t%/*}; while [ ! -e "$d" ] && [ ! -L "$d" ] && [ "$d" != / ] && [ -n "$d" ]; do d=${d%/*}; done
+  echo "${d:-/}"
+done | sort -u > "$tmpd/wdirs"
+while IFS= read -r d; do
+  [ -d "$d" ] && [ ! -w "$d" ] || continue
+  echo "error: $d cannot be written (no permission, or a read-only folder), and this run has to add files there. Make it writable (chmod u+w \"$d\") and run this again. Nothing was changed." >&2; exit 1
+done < "$tmpd/wdirs"
 # A run that was killed (kill -9, a power cut) leaves <file>.scaffold-tmp.<pid> next to the file it was writing, where it could get committed.
 # Remove those for the files this run would write: a regular file, not a symlink, a pid that no process has, and older than 5 minutes.
 # Where ps -p is not supported (busybox) or cannot see the process (a container), a run that is still alive would look gone: its young

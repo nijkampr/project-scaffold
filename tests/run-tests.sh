@@ -1361,6 +1361,8 @@ printf -- '---\r\nname: crlfnomodel\r\ndescription: x\r\n---\r\nbody\r\n' > "$tm
 printf -- '---\nname: x\n---\n' > "$tmp/hhome/x.md"
 # model: only counts in the front matter that starts on line 1 (here the first line is text, a later block is not front matter).
 printf -- 'intro\nname: late\nmodel: haiku\n---\n' > "$tmp/hhome/.claude/agents/late.md"
+# Same, with a closing --- and no model: taken for an agent it would warn (no model means the session's model), taken for text it is silent.
+printf -- 'intro\n---\nname: late2\n---\n' > "$tmp/hhome/.claude/agents/late2.md"
 printf -- '---\nname: cmtscout\nmodel: haiku # cheap\n---\n' > "$tmp/hhome/.claude/agents/cmtscout.md"
 printf -- '---\nname: cmtinherit\nmodel: inherit # follow the session\n---\n' > "$tmp/hhome/.claude/agents/cmtinherit.md"
 printf -- '---\nname: cmtexpert\nmodel: opus # reviewer\n---\n' > "$tmp/hhome/.claude/agents/cmtexpert.md"
@@ -1396,6 +1398,7 @@ HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and a model i
 HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and no model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfnomodel"')" "Delegation check" ""
 HOME="$tmp/hhome" hookis "nudge: claude-code-guide is exempt, even with an agent file that has no model" delegation-nudge.sh "$(hspawn '"subagent_type":"claude-code-guide"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: a file whose first line is not --- has no front matter and is no agent" delegation-nudge.sh "$(hspawn '"subagent_type":"late"')" "" ""
+HOME="$tmp/hhome" hookis "nudge: a name: after a later --- line in a file with no front matter is no agent, so no warning for a model it does not have" delegation-nudge.sh "$(hspawn '"subagent_type":"late2"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: model with a trailing comment is read" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtscout"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: inherit with a trailing comment is still inherit" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtinherit"')" "Delegation check" ""
 HOME="$tmp/hhome" hookis "nudge: top model with a trailing comment is still top-tier" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtexpert","model":"opus"')" "" ""
@@ -1927,6 +1930,9 @@ ln -s "$tmp/swtarget/f" "$sws/delegate-link"; touch -h -t 202001010000 "$sws/del
 printf '%s' "$(pcall sw1 p1)" | TMPDIR="$swp" bash "$root/kit/hooks/delegation-nudge.sh" > /dev/null 2>&1
 upx "nudge sweep: old delegate files go, the other hook's files, foreign names, a folder, a symlink and fresh files stay" '[ ! -e "$sws/delegate-old" ] && [ ! -e "$sws/delegate-old.turn" ] && [ -e "$sws/bloat-old" ] && [ -e "$sws/bloat-old.idle" ] && [ -e "$sws/other-old.txt" ] && [ -d "$sws/delegate-dir" ] && [ -f "$tmp/swtarget/f" ] && [ -f "$sws/delegate-fresh" ] && [ -f "$sws/delegate-sw1" ]'
 upx "nudge sweep: the folder is set to mode 700 when a new file is made" '[ "$(dls "$sws")" = "drwx------" ]'
+bsw="$tmp/bsw"; rm -rf "$bsw"; mkdir -p "$bsw"; bsd="$bsw/cc-scaffold-$(id -u)"; mkdir -m 755 "$bsd"
+printf '%s' "$(transcript 5 0 200000 0 | jq -c --arg s bsw1 ". + {session_id: \$s}")" | TMPDIR="$bsw" bash "$root/kit/hooks/session-bloat-warn.sh" > /dev/null 2>&1
+upx "bloat sweep: the folder is set to mode 700 when a new file is made" '[ -f "$bsd/bloat-bsw1" ] && [ "$(dls "$bsd")" = "drwx------" ]'
 echo x > "$sws/delegate-old2"; touch -t 202001010000 "$sws/delegate-old2"
 printf '%s' "$(pcall sw1 p1)" | TMPDIR="$swp" bash "$root/kit/hooks/delegation-nudge.sh" > /dev/null 2>&1
 upx "nudge sweep: nothing is removed when the call makes no new file" '[ -e "$sws/delegate-old2" ]'
@@ -2721,6 +2727,10 @@ upx "uninstall: \$CLAUDE_CONFIG_DIR that is this folder (with a trailing slash) 
 uh="$tmp/ssp4"; ss_plant "$uh" 'bash '"$uh"'/.claude/hooks/delegation-nudge.sh'
 o=$(HOME="$uh/" bash "$root/install.sh" --uninstall 2>&1)
 upx "uninstall: a HOME with a trailing slash still lists the absolute path of a kit hook" 'up_has "$o" "hooks[0].command: bash $uh/.claude/hooks/delegation-nudge.sh"'
+# ".." that climbs out of the folder is not undone against another "..": ~/../../.claude is not ~/.claude.
+uh="$tmp/ssp6"; ss_plant "$uh" 'bash ~/../../.claude/hooks/delegation-nudge.sh' 'bash ~/x/../.claude/hooks/session-bloat-warn.sh'
+o=$(up_inst --uninstall)
+upx "uninstall: ~/../../.claude/<file> climbs out of the home folder and is not listed, ~/x/../.claude/<file> still is" 'up_not "$o" "hooks[0].command" && up_has "$o" "hooks[1].command"'
 # The test gaps: only the command field counts (a statusMessage that names the path does not), and only the shape of a real hook entry
 # (hooks.<event>[].hooks[].command): a command right in the group, or one level too deep, is no hook that Claude Code runs.
 uh="$tmp/ssp5"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
@@ -3015,6 +3025,23 @@ uh="$tmp/reffail"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'my ow
 o=$(PATH="$rb/reffail:$PATH" up_inst --update); rc=$?
 upx "update: the move to the backup fails: exit 1, the message of mv is printed, your file stays where it was" '[ "$rc" = 1 ] && up_has "$o" "mv: disk on fire" && up_has "$o" "could not move .claude/agents/scout.md into the backup folder" && up_has "$o" "Your copy is still at .claude/agents/scout.md, unchanged" && [ "$(cat "$uh/.claude/agents/scout.md")" = "my own scout" ] && [ ! -L "$uh/.claude/agents/scout.md" ]'
 
+# A different regular file, or a dangling symlink, that shows up where the file was moved away from: the kit does not write over it, and the
+# message says where your old copy is. A chmod that finds the file gone (another run moved it) is not an error.
+mkdir -p "$rb/refreg" "$rb/refdang" "$rb/refchmod"
+printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$2" in */agents/scout.md) %s "$@" || exit 1; printf "someone else\\n" > "$2"; exit 0 ;; esac; fi\nexec %s "$@"\n' "$realmv" "$realmv" > "$rb/refreg/mv"
+printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$2" in */agents/scout.md) %s "$@" || exit 1; ln -s "%s/none/at/all" "$2"; exit 0 ;; esac; fi\nexec %s "$@"\n' "$realmv" "$tmp" "$realmv" > "$rb/refdang/mv"
+printf '#!/bin/sh\ncase "$2" in *.sh) rm -f "$2"; echo "chmod: $2: No such file or directory" >&2; exit 1 ;; esac\nexec /bin/chmod "$@"\n' > "$rb/refchmod/chmod"
+chmod +x "$rb/refreg/mv" "$rb/refdang/mv" "$rb/refchmod/chmod"
+uh="$tmp/refreg"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'my own scout\n' > "$uh/.claude/agents/scout.md"
+o=$(PATH="$rb/refreg:$PATH" up_inst --update); rc=$?
+upx "update: a different file shows up during the move: exit 1, it is left alone, the message names the backup with your old copy" '[ "$rc" = 1 ] && [ "$(cat "$uh/.claude/agents/scout.md")" = "someone else" ] && up_has "$o" "was replaced by something else" && up_has "$o" "Your old copy is at .claude/backups/scaffold-" && up_not "$o" "still at" && [ "$(cat "$uh"/.claude/backups/scaffold-*/agents/scout.md)" = "my own scout" ]'
+uh="$tmp/refdang"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf 'my own scout\n' > "$uh/.claude/agents/scout.md"
+o=$(PATH="$rb/refdang:$PATH" up_inst --update); rc=$?
+upx "update: a dangling symlink shows up during the move: exit 1, the symlink is not replaced, the message names the backup" '[ "$rc" = 1 ] && [ -L "$uh/.claude/agents/scout.md" ] && up_has "$o" "was replaced by something else" && up_has "$o" "Your old copy is at .claude/backups/scaffold-" && [ "$(cat "$uh"/.claude/backups/scaffold-*/agents/scout.md)" = "my own scout" ]'
+uh="$tmp/refchmod"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '#!/bin/sh\necho mine\n' > "$uh/.claude/hooks/delegation-nudge.sh"
+o=$(PATH="$rb/refchmod:$PATH" up_inst --update 2>&1); rc=$?
+upx "update: a file that another run moved away before chmod is no error: exit 0, no chmod message, the summary is there" '[ "$rc" = 0 ] && up_not "$o" "chmod:" && up_has "$o" "What happened:"'
+
 # M7: run as root with the HOME of another user. The id shim says 0; the HOME folder belongs to the test user.
 printf '#!/bin/sh\nif [ "$1" = -u ]; then echo 0; else exec %s "$@"; fi\n' "$realid" > "$rb/bin/id"; chmod +x "$rb/bin/id"
 uh="$tmp/m7"; rm -rf "$uh"; mkdir "$uh"
@@ -3177,6 +3204,63 @@ else
   uh="$tmp/rohome3"; rm -rf "$uh"; mkdir -p "$uh/.claude/agents"; chmod 555 "$uh/.claude/agents"; o=$(up_inst); rc=$?
   upx "read-only agents folder in ~/.claude: it is named before any file is written" '[ "$rc" = 1 ] && up_has "$o" "error: $uh/.claude/agents cannot be written" && [ ! -e "$uh/.claude/hooks" ]'
   chmod 755 "$uh/.claude/agents"
+  # A read-only folder matters only when this run has to write in it. With nothing to write there, install, --update and --check work as
+  # before (a read-only folder that is yours on purpose). Where a kit file is missing, or --update has to replace one, the folder is named.
+  uh="$tmp/rowork"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; skn=$(ls "$uh/.claude/skills" | head -1)
+  for ro in "" agents skills/$skn hooks output-styles lib backups; do
+    [ "$ro" != backups ] || mkdir "$uh/.claude/backups"
+    chmod 555 "$uh/.claude${ro:+/$ro}"
+    o1=$(up_inst 2>&1); rc1=$?; o2=$(up_inst --update 2>&1); rc2=$?; o3=$(up_inst --check 2>&1); rc3=$?
+    chmod 755 "$uh/.claude${ro:+/$ro}"
+    upx "read-only ${ro:-~/.claude} with nothing to write: install, --update and --check work, nothing is refused" '[ "$rc1" = 0 ] && [ "$rc2" = 0 ] && [ "$rc3" = 0 ] && up_not "$o1$o2$o3" "cannot be written" && up_has "$o2" "The install is up to date"'
+  done
+  for ro in "" agents skills/$skn hooks output-styles lib; do
+    uh="$tmp/rowrite"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+    case "$ro" in
+      "") f=statusline-command.sh ;; skills/*) f="$ro/SKILL.md" ;;
+      lib) f=lib/statusline-cost.sh ;; *) f="$ro/$(ls "$uh/.claude/$ro" | head -1)" ;;
+    esac
+    rm -f "$uh/.claude/$f"; chmod 555 "$uh/.claude${ro:+/$ro}"
+    o1=$(up_inst 2>&1); rc1=$?; o2=$(up_inst --update 2>&1); rc2=$?
+    chmod 755 "$uh/.claude${ro:+/$ro}"
+    upx "read-only ${ro:-~/.claude} where a kit file is missing: install and --update exit 1 and name it, nothing written" '[ "$rc1" = 1 ] && [ "$rc2" = 1 ] && up_has "$o1" "error: $uh/.claude${ro:+/$ro} cannot be written" && up_has "$o2" "error: $uh/.claude${ro:+/$ro} cannot be written" && up_has "$o1" "Nothing was changed" && [ ! -e "$uh/.claude/$f" ]'
+  done
+  for ro in "" agents skills/$skn hooks output-styles lib; do
+    uh="$tmp/rowupd"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null
+    case "$ro" in
+      "") f=statusline-command.sh ;; skills/*) f="$ro/SKILL.md" ;;
+      lib) f=lib/statusline-cost.sh ;; *) f="$ro/$(ls "$uh/.claude/$ro" | head -1)" ;;
+    esac
+    printf '# mine\n' >> "$uh/.claude/$f"; chmod 555 "$uh/.claude${ro:+/$ro}"
+    o1=$(up_inst 2>&1); rc1=$?; o2=$(up_inst --update 2>&1); rc2=$?
+    chmod 755 "$uh/.claude${ro:+/$ro}"
+    upx "read-only ${ro:-~/.claude} where --update has to replace a file: plain install leaves it, --update names the folder, your file stays" '[ "$rc1" = 0 ] && [ "$rc2" = 1 ] && up_has "$o2" "error: $uh/.claude${ro:+/$ro} cannot be written" && grep -q "# mine" "$uh/.claude/$f" && [ ! -d "$uh/.claude/backups" ]'
+  done
+  uh="$tmp/robk"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '# mine\n' >> "$uh/.claude/agents/scout.md"; mkdir "$uh/.claude/backups"; chmod 555 "$uh/.claude/backups"
+  o=$(up_inst --update 2>&1); rc=$?; chmod 755 "$uh/.claude/backups"
+  upx "read-only ~/.claude/backups where --update has to save a file: the backups folder is named, your file stays" '[ "$rc" = 1 ] && up_has "$o" "error: $uh/.claude/backups cannot be written" && grep -q "# mine" "$uh/.claude/agents/scout.md"'
+  uh="$tmp/rounin"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; chmod 555 "$uh/.claude/hooks"
+  o=$(up_inst --uninstall 2>&1); rc=$?; chmod 755 "$uh/.claude/hooks"
+  upx "read-only hooks folder where --uninstall has to remove files: it is named, nothing is removed" '[ "$rc" = 1 ] && up_has "$o" "error: $uh/.claude/hooks cannot be written" && [ -f "$uh/.claude/hooks/delegation-nudge.sh" ] && [ -f "$uh/.claude/agents/scout.md" ]'
+  # new-project.sh: the same rule. A repo that is set up already and has a read-only folder works; a missing file in it is refused.
+  npnew; lim 60 bash "$P" --personas --run "$np" > /dev/null 2>&1
+  for ro in "" .claude docs docs/adr docs/personas; do
+    chmod 555 "$np${ro:+/$ro}"
+    o1=$(lim 60 bash "$P" --personas --run "$np" 2>&1); rc1=$?; o2=$(lim 60 bash "$P" --personas --run --dry-run "$np" 2>&1); rc2=$?
+    chmod 755 "$np${ro:+/$ro}"
+    npis "read-only ${ro:-the repo} with nothing to add: new-project.sh works, also with --dry-run" '[ "$rc1" = 0 ] && [ "$rc2" = 0 ] && [[ "$o1$o2" != *"cannot be written"* ]] && [[ "$o1" == *"0 file(s) added"* ]]'
+  done
+  for ro in "" .claude docs docs/adr docs/personas; do
+    npnew; lim 60 bash "$P" --personas --run "$np" > /dev/null 2>&1
+    f=$(cd "$np${ro:+/$ro}" && ls -p | grep -v / | head -1); rm -f "$np${ro:+/$ro}/$f"; chmod 555 "$np${ro:+/$ro}"
+    o1=$(lim 60 bash "$P" --personas --run "$np" 2>&1); rc1=$?; o2=$(lim 60 bash "$P" --personas --run --dry-run "$np" 2>&1); rc2=$?
+    chmod 755 "$np${ro:+/$ro}"
+    npis "read-only ${ro:-the repo} where a kit file is missing: new-project.sh and --dry-run exit 1 and name the folder, nothing written" '[ -n "$f" ] && [ "$rc1" = 1 ] && [ "$rc2" = 1 ] && [[ "$o1" == *"error: $np${ro:+/$ro} cannot be written"* ]] && [[ "$o2" == *"error: $np${ro:+/$ro} cannot be written"* ]] && [ ! -e "$np${ro:+/$ro}/$f" ]'
+  done
+  # CLAUDE.md that is the repo's own: the template goes to .claude/scaffold-CLAUDE.md, so a read-only .claude is refused there too.
+  npnew; lim 60 bash "$P" --run "$np" > /dev/null 2>&1; printf 'my own rules\n' > "$np/CLAUDE.md"; chmod 555 "$np/.claude"
+  o1=$(lim 60 bash "$P" --run "$np" 2>&1); rc1=$?; chmod 755 "$np/.claude"
+  npis "read-only .claude where the template has to go to scaffold-CLAUDE.md (CLAUDE.md is the repo's own): it is named" '[ "$rc1" = 1 ] && [[ "$o1" == *"error: $np/.claude cannot be written"* ]]'
 fi
 
 # --- approval label: with CI_APPROVAL_LABEL set, gate.sh wants that label on a green PR, added after the head was pushed.
@@ -4093,7 +4177,7 @@ ci_case() { # name, expected exit code, expected output, then the command to run
   count=$((count + 1))
   if [ "$rc" = "$want" ] && [ "$got" = "$wout" ]; then echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name (exit $rc, output '$got')"; fi
 }
-# The cautious rule: a path that a test reads needs macOS, one per path. Only LICENSE, which no test reads, leaves it out.
+# The cautious rule: a path that a test reads needs macOS, one per path. Only LICENSE leaves it out: a test copies it into a fixture, none looks at its content.
 CI_IN=$'README.md'                                  ci_case "ci-logic macos: README.md is read by check-docs.sh, needs macOS" 0 true bash "$cl" macos
 CI_IN=$'docs/reference.md'                          ci_case "ci-logic macos: a docs page is read by check-docs.sh, needs macOS" 0 true bash "$cl" macos
 CI_IN=$'docs/assets/figure.svg'                     ci_case "ci-logic macos: a docs figure is read by the figure check, needs macOS" 0 true bash "$cl" macos
@@ -4103,7 +4187,7 @@ CI_IN=$'VERSION'                                    ci_case "ci-logic macos: VER
 CI_IN=$'template/CLAUDE.md'                         ci_case "ci-logic macos: template/ is copied by the new-project tests, needs macOS" 0 true bash "$cl" macos
 CI_IN=$'template-docs/docs/adr/README.md'           ci_case "ci-logic macos: a non-shell file of template-docs/ is copied by the tests, needs macOS" 0 true bash "$cl" macos
 CI_IN=$'template-golden/.claude/golden/README.md'   ci_case "ci-logic macos: template-golden/ is read by check-docs.sh, needs macOS" 0 true bash "$cl" macos
-CI_IN=$'LICENSE'                                    ci_case "ci-logic macos: LICENSE alone, which no test reads, does not need macOS" 0 false bash "$cl" macos
+CI_IN=$'LICENSE'                                    ci_case "ci-logic macos: LICENSE alone, whose content no test looks at, does not need macOS" 0 false bash "$cl" macos
 CI_IN=$'LICENSE\nREADME.md'                         ci_case "ci-logic macos: LICENSE next to a path a test reads needs macOS" 0 true bash "$cl" macos
 CI_IN=$'README.md\nLICENSE'                         ci_case "ci-logic macos: and in the other order" 0 true bash "$cl" macos
 CI_IN=$'unknown-file.txt'                           ci_case "ci-logic macos: a path nobody has looked at needs macOS (when unsure, it runs)" 0 true bash "$cl" macos
@@ -4385,6 +4469,12 @@ o=$(grun env GOLDEN_TIMEOUT=0 bash "$gk" --yes passcase 2>&1); rc=$?
 up_case "golden: GOLDEN_TIMEOUT=0 is a usage error" [ "$rc" = 2 ]
 o=$(grun env GOLDEN_TIMEOUT=45 bash "$gk" --list passcase 2>&1)
 upx "golden: --list says how long a case may run" 'up_has "$o" "longer than 45s"'
+for v in 08:8 09:9 010:10 0060:60; do
+  o=$(grun env GOLDEN_TIMEOUT="${v%%:*}" bash "$gk" --list passcase 2>&1); rc=$?
+  upx "golden: GOLDEN_TIMEOUT=${v%%:*} is ${v##*:} seconds, base 10 (not an octal error, not 8)" '[ "$rc" = 0 ] && up_has "$o" "longer than ${v##*:}s" && up_not "$o" "value too great" && up_not "$o" "syntax error"'
+done
+o=$(grun env GOLDEN_TIMEOUT=00 bash "$gk" --yes passcase 2>&1); rc=$?
+upx "golden: GOLDEN_TIMEOUT=00 is zero, a usage error" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
 
 # A run that is interrupted: the runner starts in its own job (so it takes a signal the way a terminal sends it), the fake claude
 # hangs, and the signal goes in as soon as the fake has started. gsig <dir> <signal> <runner args...>, then gsig_rc and gsig_out.
@@ -4605,6 +4695,12 @@ o=$(prun env GOLDEN_TIMEOUT=abc bash "$pg" --yes 2>&1); rc=$?
 upx "golden project: a GOLDEN_TIMEOUT that is no number of seconds is a usage error, claude is never called" '[ "$rc" = 2 ] && up_has "$o" "GOLDEN_TIMEOUT" && [ "$(gcalls)" = 0 ]'
 o=$(prun env GOLDEN_TIMEOUT=45 bash "$pg" --list 2>&1)
 upx "golden project: --list says how long a case may run" 'up_has "$o" "longer than 45s"'
+for v in 08:8 09:9 010:10 0060:60; do
+  o=$(prun env GOLDEN_TIMEOUT="${v%%:*}" bash "$pg" --list 2>&1); rc=$?
+  upx "golden project: GOLDEN_TIMEOUT=${v%%:*} is ${v##*:} seconds, base 10 (not an octal error, not 8)" '[ "$rc" = 0 ] && up_has "$o" "longer than ${v##*:}s" && up_not "$o" "value too great" && up_not "$o" "syntax error"'
+done
+o=$(prun env GOLDEN_TIMEOUT=00 bash "$pg" --yes 2>&1); rc=$?
+upx "golden project: GOLDEN_TIMEOUT=00 is zero, a usage error" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
 gsig "$pr_repo" INT bash "$pg" example-readonly-question example-readonly-question
 upx "golden project: Ctrl-C stops the run with exit 130, removes the worktree and the temp folder, and starts no second case" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && [ -z "$(git -C "$pr_repo" status --porcelain)" ]'
 gsig "$pr_repo" TERM bash "$pg" example-readonly-question example-readonly-question
