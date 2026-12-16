@@ -1331,6 +1331,7 @@ if [ -z "$o" ] && [ ! -e "$tmp/nhome/.claude" ]; then echo "ok    cost: no jq pr
 
 # --- hooks
 mkdir -p "$tmp/hooktmp"
+sd="$tmp/hooktmp/cc-scaffold-$(id -u)"; mkdir -p "$sd"; chmod 700 "$sd"   # the state folder of the hooks
 hook() { TMPDIR="$tmp/hooktmp" bash "$root/kit/hooks/$1" 2>&1; }
 hookis() { # <description> <hook> <input> <must contain, "" = nothing at all> <must not contain>
   local o; o=$(printf '%s' "$3" | hook "$2"); count=$((count + 1))
@@ -1359,7 +1360,7 @@ printf -- '---\r\nname: crlfnomodel\r\ndescription: x\r\n---\r\nbody\r\n' > "$tm
 # Where "../../x" would land if the name check were gone: an agent file without a model, so the case warns without the check.
 printf -- '---\nname: x\n---\n' > "$tmp/hhome/x.md"
 # model: only counts in the front matter that starts on line 1 (here the first line is text, a later block is not front matter).
-printf -- 'intro\nmodel: haiku\n---\n' > "$tmp/hhome/.claude/agents/late.md"
+printf -- 'intro\nname: late\nmodel: haiku\n---\n' > "$tmp/hhome/.claude/agents/late.md"
 printf -- '---\nname: cmtscout\nmodel: haiku # cheap\n---\n' > "$tmp/hhome/.claude/agents/cmtscout.md"
 printf -- '---\nname: cmtinherit\nmodel: inherit # follow the session\n---\n' > "$tmp/hhome/.claude/agents/cmtinherit.md"
 printf -- '---\nname: cmtexpert\nmodel: opus # reviewer\n---\n' > "$tmp/hhome/.claude/agents/cmtexpert.md"
@@ -1394,7 +1395,7 @@ HOME="$tmp/hhome" hookis "nudge: agent file with inherit and a top model paramet
 HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and a model is quiet" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfscout"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: agent file with CRLF line endings and no model warns" delegation-nudge.sh "$(hspawn '"subagent_type":"crlfnomodel"')" "Delegation check" ""
 HOME="$tmp/hhome" hookis "nudge: claude-code-guide is exempt, even with an agent file that has no model" delegation-nudge.sh "$(hspawn '"subagent_type":"claude-code-guide"')" "" ""
-HOME="$tmp/hhome" hookis "nudge: a model: line after the front matter is not read (first line is not ---)" delegation-nudge.sh "$(hspawn '"subagent_type":"late"')" "Delegation check" ""
+HOME="$tmp/hhome" hookis "nudge: a file whose first line is not --- has no front matter and is no agent" delegation-nudge.sh "$(hspawn '"subagent_type":"late"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: model with a trailing comment is read" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtscout"')" "" ""
 HOME="$tmp/hhome" hookis "nudge: inherit with a trailing comment is still inherit" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtinherit"')" "Delegation check" ""
 HOME="$tmp/hhome" hookis "nudge: top model with a trailing comment is still top-tier" delegation-nudge.sh "$(hspawn '"subagent_type":"cmtexpert","model":"opus"')" "" ""
@@ -1423,7 +1424,7 @@ CC_DELEGATE_AT=2 hookis "nudge: third heavy call is quiet"  delegation-nudge.sh 
 
 # The counter lives in a file in the temp folder: only digits count, anything else is 0, and nothing runs.
 rcall() { printf '{"session_id":"%s","tool_name":"Read","tool_input":{}}' "$1"; }
-state() { printf '%s' "$2" > "$tmp/hooktmp/cc-delegate-$1"; }
+state() { printf '%s' "$2" > "$sd/delegate-$1"; }
 state inj "$(printf 'a[$(touch "%s")]' "$pwn")"
 CC_DELEGATE_AT=1 hookis "nudge: counter file with a command in it counts as 0" delegation-nudge.sh "$(rcall inj)" "1 heavy" "xpected"
 expect_no_pwn "counter file content was not executed"
@@ -1473,8 +1474,8 @@ CC_DELEGATE_AT=abc hookis "nudge: CC_DELEGATE_AT that is text uses the default" 
 
 # A FIFO where a state file goes must not hang the hook (opening a FIFO blocks until someone writes to it).
 fifocase() { # <description> <suffix of the state file that is a FIFO, "" for the counter> <hook input for session ff>
-  local f="$tmp/hooktmp/cc-delegate-ff$2" done="$tmp/fifodone" n=0
-  rm -f "$tmp/hooktmp"/cc-delegate-ff* "$done"; mkfifo "$f"
+  local f="$sd/delegate-ff$2" done="$tmp/fifodone" n=0
+  rm -f "$sd"/delegate-ff* "$done"; mkfifo "$f"
   ( printf '%s' "$3" | hook delegation-nudge.sh >/dev/null 2>&1; : > "$done" ) & local pid=$!
   while [ ! -e "$done" ] && [ "$n" -lt 25 ]; do sleep 0.2; n=$((n + 1)); done
   count=$((count + 1))
@@ -1575,7 +1576,7 @@ CC_DELEGATE_AT=2 hookis "nudge: a call without prompt_id does not reset the coun
 hookis "nudge: a Task spawn is checked like an Agent spawn" delegation-nudge.sh '{"session_id":"tk","tool_name":"Task","tool_input":{"subagent_type":"fork"}}' "Delegation check: a fork" ""
 hookis "nudge: a tool that is neither Agent nor Task is no spawn" delegation-nudge.sh '{"session_id":"tk2","tool_name":"Edit","tool_input":{"subagent_type":"fork"}}' "" ""
 CC_DELEGATE_AT=1 hookis "nudge: input without a session id uses one shared state file" delegation-nudge.sh '{"tool_name":"Read","tool_input":{}}' "1 heavy" ""
-count=$((count + 1)); if [ -f "$tmp/hooktmp/cc-delegate-x" ]; then echo "ok    nudge: the state file of a call without session id is cc-delegate-x"; else failed=$((failed + 1)); echo "FAIL  nudge: no cc-delegate-x file after a call without session id"; fi
+count=$((count + 1)); if [ -f "$sd/delegate-x" ]; then echo "ok    nudge: the state file of a call without session id is delegate-x"; else failed=$((failed + 1)); echo "FAIL  nudge: no delegate-x file after a call without session id"; fi
 state big9 5; CC_DELEGATE_AT=99999999999999999999 hookis "nudge: CC_DELEGATE_AT of 20 digits uses the default" delegation-nudge.sh "$(rcall big9)" "6 heavy" "xpected"
 printf -- '---\nname: gp\nmodel: opus\n---\n' > "$tmp/hhome/.claude/agents/general-purpose.md"
 printf -- '---\nname: qin\nmodel: "inherit"\n---\n' > "$tmp/hhome/.claude/agents/qin.md"
@@ -1607,7 +1608,7 @@ done
 
 # A symlink where the state file goes is never written through.
 nolink() { # <description> <suffix of the state file that is a symlink, "" for the counter> <hook input for session lk>
-  local tgt="$tmp/linktarget" o; rm -f "$tmp/hooktmp"/cc-delegate-lk*; echo keep > "$tgt"; ln -s "$tgt" "$tmp/hooktmp/cc-delegate-lk$2"
+  local tgt="$tmp/linktarget" o; rm -f "$sd"/delegate-lk*; echo keep > "$tgt"; ln -s "$tgt" "$sd/delegate-lk$2"
   printf '%s' "$3" | hook delegation-nudge.sh >/dev/null; count=$((count + 1)); o=$(cat "$tgt")
   if [ "$o" = keep ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: the file behind the symlink now says: $o"; fi
 }
@@ -1618,14 +1619,14 @@ nolink "nudge: turn file that is a symlink is not written"    ".turn" '{"session
 o=$(printf '%s' "$(rcall tmpx)" | CC_DELEGATE_AT=1 TMPDIR="$tmp/no/such/dir" bash "$root/kit/hooks/delegation-nudge.sh" 2>&1 >/dev/null); rc=$?; count=$((count + 1))
 if [ "$rc" = 0 ] && [ -z "$o" ]; then echo "ok    nudge: a missing temp folder keeps stderr clean and exits 0"; else failed=$((failed + 1)); echo "FAIL  nudge: missing temp folder: exit $rc, stderr: $o"; fi
 # A session id with slashes must not point the state files somewhere else.
-mkdir -p "$tmp/hooktmp/cc-delegate-d"; rm -f "$tmp/hooktmp/esc"
+mkdir -p "$sd/delegate-d"; rm -f "$tmp/hooktmp/esc"
 hookis "nudge: session id with a path in it" delegation-nudge.sh '{"session_id":"d/../esc","tool_name":"Read","tool_input":{}}' "" ""
 count=$((count + 1)); if [ ! -e "$tmp/hooktmp/esc" ]; then echo "ok    nudge: session id with slashes stays in its own file"; else failed=$((failed + 1)); echo "FAIL  nudge: session id with slashes wrote outside its state file"; fi
 
 stamp() { # <seconds ago>: UTC time as the transcript writes it
   local e=$(( $(date -u +%s) - $1 )); date -u -r "$e" +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || date -u -d "@$e" +%Y-%m-%dT%H:%M:%S.000Z; }
 transcript() { # <seconds ago> <input> <cache read> <cache write>
-  printf '{"timestamp":"%s","message":{"usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s}}}\n' "$(stamp "$1")" "$2" "$3" "$4" > "$tmp/t.jsonl"
+  printf '{"timestamp":"%s","type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s}}}\n' "$(stamp "$1")" "$2" "$3" "$4" > "$tmp/t.jsonl"
   printf '{"transcript_path":"%s"}' "$tmp/t.jsonl"; }
 bloat() { hookis "$1" session-bloat-warn.sh "$2" "$3" "$4"; }
 bloat "bloat: below the first threshold is quiet" "$(transcript 5 1000 100000 48000)" "" ""
@@ -1671,15 +1672,15 @@ bloat "bloat: idle with 99999 tokens is quiet"          "$(transcript 7200 0 999
 bloat "bloat: a time in the future is not idle"         "$(transcript -3600 0 200000 0)" "Context ~200k" "Idle"
 bloat "bloat: idle size is the sum of the three counts" "$(transcript 7200 1000 150000 49000)" "~200k tokens" ""
 tj() { printf '%s' "$1" > "$tmp/t.jsonl"; printf '{"transcript_path":"%s"}' "$tmp/t.jsonl"; }
-bloat "bloat: a timestamp that is no date skips the idle check" "$(tj '{"timestamp":"garbage","message":{"usage":{"input_tokens":200000}}}')" "Context ~200k" "rror"
-bloat "bloat: a record without timestamp skips the idle check" "$(tj '{"message":{"usage":{"input_tokens":200000}}}')" "Context ~200k" "Idle"
-tsj=$(stamp 7200 | sed 's/\.000Z/Z/'); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"input_tokens\":200000}}}"; tpj=$(tj "$tsj"); bloat "bloat: a timestamp without fraction is read" "$tpj" "Idle 2h" ""
-tsj=$(stamp 7200 | sed 's/\.000Z//'); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"input_tokens\":200000}}}"; tpj=$(tj "$tsj"); bloat "bloat: a timestamp without Z is read" "$tpj" "Idle 2h" ""
+bloat "bloat: a timestamp that is no date skips the idle check" "$(tj '{"timestamp":"garbage","type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":200000}}}')" "Context ~200k" "rror"
+bloat "bloat: a record without timestamp skips the idle check" "$(tj '{"type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":200000}}}')" "Context ~200k" "Idle"
+tsj=$(stamp 7200 | sed 's/\.000Z/Z/'); tsj="{\"timestamp\":\"$tsj\",\"type\":\"assistant\",\"message\":{\"model\":\"claude-test\",\"usage\":{\"input_tokens\":200000}}}"; tpj=$(tj "$tsj"); bloat "bloat: a timestamp without fraction is read" "$tpj" "Idle 2h" ""
+tsj=$(stamp 7200 | sed 's/\.000Z//'); tsj="{\"timestamp\":\"$tsj\",\"type\":\"assistant\",\"message\":{\"model\":\"claude-test\",\"usage\":{\"input_tokens\":200000}}}"; tpj=$(tj "$tsj"); bloat "bloat: a timestamp without Z is read" "$tpj" "Idle 2h" ""
 TZ=Asia/Kolkata bloat "bloat: the stamp is read as UTC east of UTC (TZ=Asia/Kolkata)" "$(transcript 7200 0 200000 0)" "Idle 2h" ""
 TZ=America/Los_Angeles bloat "bloat: the stamp is read as UTC west of UTC (TZ=America/Los_Angeles)" "$(transcript 7200 0 200000 0)" "Idle 2h" ""
-bloat "bloat: the last record with usage counts, not the first" "$(tj "$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":400000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":1000}}}\n{"type":"user"}\n' "$(stamp 5)" "$(stamp 5)")")" "" ""
+bloat "bloat: the last record with usage counts, not the first" "$(tj "$(printf '{"timestamp":"%s","type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":400000}}}\n{"timestamp":"%s","type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":1000}}}\n{"type":"user"}\n' "$(stamp 5)" "$(stamp 5)")")" "" ""
 bloat "bloat: a transcript without usage is quiet" "$(tj '{"type":"user"}')" "" ""
-tsj=$(stamp 5); tsj="{\"timestamp\":\"$tsj\",\"message\":{\"usage\":{\"cache_read_input_tokens\":160000}}}"; tpj=$(tj "$tsj"); bloat "bloat: only cache reads count when nothing else is there" "$tpj" "~160k" "rror"
+tsj=$(stamp 5); tsj="{\"timestamp\":\"$tsj\",\"type\":\"assistant\",\"message\":{\"model\":\"claude-test\",\"usage\":{\"cache_read_input_tokens\":160000}}}"; tpj=$(tj "$tsj"); bloat "bloat: only cache reads count when nothing else is there" "$tpj" "~160k" "rror"
 bloat "bloat: input without a transcript_path is quiet" '{}' "" ""
 CC_PRICE_PER_MTOK=3 bloat "bloat: a price adds a dollar figure to the idle warning" "$(transcript 7200 0 200000 0)" 'about $0.60' ""
 bloat "bloat: no price, no dollar figure" "$(transcript 7200 0 200000 0)" "Idle" "about"
@@ -1691,7 +1692,7 @@ CC_PRICE_PER_MTOK=0.5 bloat "bloat: a price with a decimal part is used" "$(tran
 CC_PRICE_PER_MTOK=3 bloat "bloat: the price is not part of the size warning" "$(transcript 5 0 200000 0)" "Context ~200k" "about"
 if [ -n "$loc" ]; then LC_ALL=$loc CC_PRICE_PER_MTOK=3 bloat "bloat: the dollar figure keeps its point under $loc" "$(transcript 7200 0 200000 0)" 'about $0.60' "0,60"
 else skipn "bloat dollar figure under a comma locale: SKIPPED, no locale on this machine makes awk print a comma (mawk and gawk keep the point whatever the locale, so on most Linux machines there is nothing to guard)"; fi
-tsj=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n{"timestamp":"%s","message":{"usage":{"input_tokens":200000}}}\n' "$(stamp 7200)" "$(stamp 5)"); tpj=$(tj "$tsj")
+tsj=$(printf '{"timestamp":"%s","type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":200000}}}\n{"timestamp":"%s","type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":200000}}}\n' "$(stamp 7200)" "$(stamp 5)"); tpj=$(tj "$tsj")
 bloat "bloat: the idle time comes from the last record" "$tpj" "Context ~200k" "Idle"
 CC_IDLE_WARN_MIN=10 bloat "bloat: idle exactly at the limit warns" "$(transcript 605 0 200000 0)" "Idle 10m" ""
 bloat "bloat: idle 40 days is shown in days" "$(transcript 3456000 0 200000 0)" "Idle 40d" ""
@@ -1741,7 +1742,7 @@ for spec in "5 0 150000 0" "5 0 260000 0" "5 0 320000 0" "7200 0 200000 0"; do
   bloat "warn: no '/clear' or '/compact' in the text ($spec)" "$(transcript $spec)" "/handoff" "/c"
 done
 # One warning per 50k tokens of growth, not on every prompt. The count is kept per session.
-rm -f "$tmp/hooktmp"/cc-bloat-*
+rm -f "$sd"/bloat-*
 bloat "warn once: the first prompt over the limit warns"       "$(withsid "$(transcript 5 0 150000 0)" w1)" "Context ~150k" ""
 bloat "warn once: the next prompt, same size, is quiet"        "$(withsid "$(transcript 5 0 152000 0)" w1)" "" ""
 bloat "warn once: 49999 tokens of growth is still quiet"       "$(withsid "$(transcript 5 0 199999 0)" w1)" "" ""
@@ -1765,32 +1766,32 @@ CC_BLOAT_WARN_AT=100000 bloat "warn once: idle warning at the threshold from the
 CC_BLOAT_WARN_AT=100000 bloat "warn once: and it counts as the last warning" "$(withsid "$(transcript 5 0 120000 0)" w9)" "" ""
 bloat "warn once: without a session id it warns every time (1)" "$(transcript 5 0 200000 0)" "Context ~200k" ""
 bloat "warn once: without a session id it warns every time (2)" "$(transcript 5 0 200000 0)" "Context ~200k" ""
-echo 'junk; touch '"$tmp"'/pwn2' > "$tmp/hooktmp/cc-bloat-w3"
+echo 'junk; touch '"$tmp"'/pwn2' > "$sd/bloat-w3"
 bloat "warn once: a state file with text in it counts as 0" "$(withsid "$(transcript 5 0 160000 0)" w3)" "Context ~160k" "xpected"
 count=$((count + 1)); if [ ! -e "$tmp/pwn2" ]; then echo "ok    warn once: a command in the state file did not run"; else failed=$((failed + 1)); echo "FAIL  warn once: a command in the state file ran"; fi
 SCAFFOLD_CONTEXT_WARN=model bloat "warn once: model mode is limited the same way (first)"  "$(withsid "$(transcript 5 0 160000 0)" w4)" "additionalContext" ""
 SCAFFOLD_CONTEXT_WARN=model bloat "warn once: model mode is limited the same way (second)" "$(withsid "$(transcript 5 0 161000 0)" w4)" "" ""
 # A session id is cleaned before it becomes part of a file name: the state file lands flat in the temp folder, and nothing is
-# written outside it. A folder named cc-bloat-.. is there so that an uncleaned "../x" would find a place to write to.
+# written outside it. A folder named bloat-.. is there so that an uncleaned "../x" would find a place to write to.
 sidcase() { # <description> <session id> <expected state file name>
-  local d="$tmp/sid"; rm -rf "$d"; mkdir -p "$d/t/cc-bloat-.." "$d/t/cc-bloat-a"
+  local d="$tmp/sid" u; u=$(id -u); rm -rf "$d"; mkdir -p "$d/t/cc-scaffold-$u/bloat-.." "$d/t/cc-scaffold-$u/bloat-a"
   printf '%s' "$(withsid "$(transcript 5 0 160000 0)" "$2")" | TMPDIR="$d/t" bash "$root/kit/hooks/session-bloat-warn.sh" >/dev/null 2>&1; count=$((count + 1))
   local flat; flat=$(cd "$d/t" && find . -type f | sort | tr '\n' ' ')
   local outside; outside=$(cd "$d" && find . -type f -not -path './t/*' | tr '\n' ' ')
-  if [ "$flat" = "./$3 " ] && [ -z "$outside" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: files in the temp folder: '$flat', outside it: '$outside'"; fi
+  if [ "$flat" = "./cc-scaffold-$u/$3 " ] && [ -z "$outside" ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: files in the temp folder: '$flat', outside it: '$outside'"; fi
 }
-sidcase "warn once: a session id of ../x stays flat in the temp folder" "../x" "cc-bloat-___x"
-sidcase "warn once: a session id with a slash stays flat" "a/b" "cc-bloat-a_b"
-sidcase "warn once: a session id with a space is one plain name" "a b" "cc-bloat-a_b"
-sidcase "warn once: a session id with a newline is one plain name" $'a\nb' "cc-bloat-a_b"
+sidcase "warn once: a session id of ../x stays flat in the temp folder" "../x" "bloat-___x"
+sidcase "warn once: a session id with a slash stays flat" "a/b" "bloat-a_b"
+sidcase "warn once: a session id with a space is one plain name" "a b" "bloat-a_b"
+sidcase "warn once: a session id with a newline is one plain name" $'a\nb' "bloat-a_b"
 # A symlink where the state file goes is never written through.
-rm -f "$tmp/hooktmp"/cc-bloat-w5; echo keep > "$tmp/linktarget2"; ln -s "$tmp/linktarget2" "$tmp/hooktmp/cc-bloat-w5"
+rm -f "$sd"/bloat-w5; echo keep > "$tmp/linktarget2"; ln -s "$tmp/linktarget2" "$sd/bloat-w5"
 printf '%s' "$(withsid "$(transcript 5 0 160000 0)" w5)" | hook session-bloat-warn.sh >/dev/null; count=$((count + 1))
 if [ "$(cat "$tmp/linktarget2")" = keep ]; then echo "ok    warn once: a state file that is a symlink is not written"; else failed=$((failed + 1)); echo "FAIL  warn once: wrote through a symlink"; fi
 
 # After /compact the transcript has a compact boundary line (compactMetadata.postTokens) and no usage record, so the last
 # usage line is older than the boundary and holds the size from before. The layout is not documented: this follows its description.
-ul=$(printf '{"timestamp":"%s","message":{"usage":{"input_tokens":0,"cache_read_input_tokens":200000,"cache_creation_input_tokens":0}}}' "$(stamp 7200)")
+ul=$(printf '{"timestamp":"%s","type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":0,"cache_read_input_tokens":200000,"cache_creation_input_tokens":0}}}' "$(stamp 7200)")
 cb() { printf '{"type":"system","subtype":"compact_boundary","timestamp":"%s","compactMetadata":{"trigger":"manual","preTokens":200000%s}}' "$(stamp 5)" "${1:+,\"postTokens\":$1}"; }
 bloat "bloat: after a compact the old size and the idle warning are gone" "$(tj "$ul"$'\n'"$(cb 20000)")" "" ""
 bloat "bloat: without the compact boundary the same transcript is idle" "$(tj "$ul")" "Idle 2h" ""
@@ -1809,7 +1810,7 @@ bloat "bloat: a compact boundary with a small postTokens and no usage is quiet" 
 # runs on every prompt; reading all of it (twice) took 3.5 seconds at 337 MB and was cut off by the hook's own time limit at 1 GB.
 # fill N: N lines of about 100 KB with no usage record in them (a long run of big tool results).
 fill() { perl -e 'my $b = "x" x 99900; for (1 .. $ARGV[0]) { print qq({"type":"user","message":{"content":"$b"}}\n) }' "$1"; }
-usel() { printf '{"timestamp":"%s","message":{"usage":{"input_tokens":0,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$(stamp "$2")" "$1"; }
+usel() { printf '{"timestamp":"%s","type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":0,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$(stamp "$2")" "$1"; }
 bigin() { printf '{"session_id":"%s","transcript_path":"%s"}' "$1" "$bigtp"; }
 bigtp="$tmp/big.jsonl"
 fill 5000 > "$bigtp"; usel 160000 5 >> "$bigtp"
@@ -1888,6 +1889,137 @@ done
 for c in 'cat > out.txt <<EOF' 'cat <<EOF > out.txt' 'cargo run -- --arg 1' 'echo "$arg done"' 'git commit -m "find the bug"' 'echo "x" >> notes.txt'; do
   i=$((i + 1)); CC_DELEGATE_AT=1 hookis "nudge: light Bash command does not count: $c" delegation-nudge.sh "$(bcall "hq$i" "$c")" "" ""
 done
+
+# --- leftovers (issue 42): status line and hooks
+# The perl time limit of the status line's cost helper kills its own process group, perl included, so its status at the limit is 137.
+cpl="$tmp/cpl"; rm -rf "$cpl"; mkdir -p "$cpl"
+cps=$(awk '/perl -e \x27/ { f = 1; sub(/.*perl -e \x27/, "") } f { if (index($0, "\x27 \"$limit\"")) { sub(/\x27 "\$limit".*/, ""); print; exit } print }' "$root/kit/lib/statusline-cost.sh")
+printf '#!/bin/sh\nsleep 60 &\necho $! > "$1"\nwait\n' > "$cpl/hang.sh"
+lim 30 perl -e "$cps" 1 sh "$cpl/hang.sh" "$cpl/pids" > /dev/null 2>&1; rcl=$?; sleep 1
+upx "cost limit: the perl fallback at the limit exits 137 (it kills its own group), and the child is gone" '[ -n "$cps" ] && [ "$rcl" = 137 ] && [ -s "$cpl/pids" ] && ! kill -0 "$(cat "$cpl/pids")" 2>/dev/null'
+upx "cost limit: the comments name 137 for the perl limit, not 142 or a perl 124" 'grep -qF "137 from the perl limit" "$root/kit/lib/statusline-cost.sh" && ! grep -q "142" "$root/kit/lib/statusline-cost.sh" && ! grep -qF "124 is the status" "$root/kit/lib/statusline-cost.sh"'
+# A date that knows only +FORMAT (busybox rejects -v, -d, -j and -r): no step may need them.
+bbd="$tmp/bbdate"; mkdir -p "$bbd"
+printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -v*|-d|-d*|-j|-r) exit 1 ;; esac; done\nexec %s "$@"\n' "$(command -v date)" > "$bbd/date"; chmod +x "$bbd/date"
+rm -f "$tmp/cclog"; PATH="$bbd:$PATH" CCLOG="$tmp/cclog" BLOCKS= cost >/dev/null; want=$(date -v-7d +%Y%m%d 2>/dev/null || date -d '7 days ago' +%Y%m%d)
+upx "cost: the 7 day start is computed without date -v or date -d (busybox date)" '[ "$(cat "$tmp/cclog" 2>/dev/null)" = "claude daily --since $want --json --offline" ]'
+
+# Hook state: a folder of its own per user, mode 700, never through a symlink, old files removed when a new one is made.
+dls() { ls -ld "$1" | cut -c1-10; }
+sdt="$tmp/sdt"; rm -rf "$sdt"; mkdir -p "$sdt"; usd="$sdt/cc-scaffold-$(id -u)"
+printf '%s' "$(rcall st1)" | TMPDIR="$sdt" CC_DELEGATE_AT=1 bash "$root/kit/hooks/delegation-nudge.sh" > /dev/null 2>&1
+upx "nudge state: a fresh temp folder gets cc-scaffold-<uid> with mode 700 and the counter in it, nothing at the top" '[ "$(dls "$usd")" = "drwx------" ] && [ -f "$usd/delegate-st1" ] && [ -z "$(ls "$sdt" | grep -v "^cc-scaffold-")" ]'
+printf '%s' "$(transcript 5 0 200000 0 | jq -c --arg s st2 ". + {session_id: \$s}")" | TMPDIR="$sdt" bash "$root/kit/hooks/session-bloat-warn.sh" > /dev/null 2>&1
+upx "bloat state: the size baseline is in the same folder, as bloat-<id>" '[ -f "$usd/bloat-st2" ] && [ -z "$(ls "$sdt" | grep -v "^cc-scaffold-")" ]'
+# a symlink under the folder name: nothing is written through it, no noise, exit 0
+sdl="$tmp/sdl"; rm -rf "$sdl" "$tmp/victim"; mkdir -p "$sdl" "$tmp/victim"; ln -s "$tmp/victim" "$sdl/cc-scaffold-$(id -u)"
+o=$(printf '%s' "$(rcall sl1)" | TMPDIR="$sdl" bash "$root/kit/hooks/delegation-nudge.sh" 2>&1); rcn=$?
+o2=$(printf '%s' "$(transcript 5 0 200000 0 | jq -c --arg s sl2 ". + {session_id: \$s}")" | TMPDIR="$sdl" bash "$root/kit/hooks/session-bloat-warn.sh" 2>&1); rcb=$?
+upx "state folder that is a symlink: neither hook writes through it, exit 0, and the bloat warning still shows" '[ "$rcn" = 0 ] && [ "$rcb" = 0 ] && [ -z "$(ls -A "$tmp/victim")" ] && [ -z "$o" ] && [[ "$o2" == *"Context ~200k"* ]]'
+# a temp folder where the state folder cannot be made: no state, no noise
+o=$(printf '%s' "$(rcall sl3)" | TMPDIR="$tmp/nonexistent/x" bash "$root/kit/hooks/delegation-nudge.sh" 2>&1); rcn=$?
+upx "state folder that cannot be made: the hook stays quiet and exits 0" '[ "$rcn" = 0 ] && [ -z "$o" ] && [ ! -e "$tmp/nonexistent" ]'
+# the sweep: only the hook's own names, only plain files, only old ones, only when a new file is made
+swp="$tmp/swp"; rm -rf "$swp"; mkdir -p "$swp"; sws="$swp/cc-scaffold-$(id -u)"; mkdir -m 755 "$sws"; mkdir "$sws/delegate-dir" "$tmp/swtarget" 2>/dev/null
+echo precious > "$tmp/swtarget/f"
+for f in delegate-old delegate-old.turn bloat-old bloat-old.idle other-old.txt; do echo x > "$sws/$f"; touch -t 202001010000 "$sws/$f"; done
+ln -s "$tmp/swtarget/f" "$sws/delegate-link"; touch -h -t 202001010000 "$sws/delegate-link" 2>/dev/null; touch -t 202001010000 "$sws/delegate-dir"; echo fresh > "$sws/delegate-fresh"
+printf '%s' "$(pcall sw1 p1)" | TMPDIR="$swp" bash "$root/kit/hooks/delegation-nudge.sh" > /dev/null 2>&1
+upx "nudge sweep: old delegate files go, the other hook's files, foreign names, a folder, a symlink and fresh files stay" '[ ! -e "$sws/delegate-old" ] && [ ! -e "$sws/delegate-old.turn" ] && [ -e "$sws/bloat-old" ] && [ -e "$sws/bloat-old.idle" ] && [ -e "$sws/other-old.txt" ] && [ -d "$sws/delegate-dir" ] && [ -f "$tmp/swtarget/f" ] && [ -f "$sws/delegate-fresh" ] && [ -f "$sws/delegate-sw1" ]'
+upx "nudge sweep: the folder is set to mode 700 when a new file is made" '[ "$(dls "$sws")" = "drwx------" ]'
+echo x > "$sws/delegate-old2"; touch -t 202001010000 "$sws/delegate-old2"
+printf '%s' "$(pcall sw1 p1)" | TMPDIR="$swp" bash "$root/kit/hooks/delegation-nudge.sh" > /dev/null 2>&1
+upx "nudge sweep: nothing is removed when the call makes no new file" '[ -e "$sws/delegate-old2" ]'
+printf '%s' "$(transcript 5 0 200000 0 | jq -c --arg s sw2 ". + {session_id: \$s}")" | TMPDIR="$swp" bash "$root/kit/hooks/session-bloat-warn.sh" > /dev/null 2>&1
+upx "bloat sweep: old bloat files go (the idle file too), the other hook's and foreign files stay" '[ ! -e "$sws/bloat-old" ] && [ ! -e "$sws/bloat-old.idle" ] && [ -e "$sws/delegate-old2" ] && [ -e "$sws/other-old.txt" ] && [ -f "$sws/bloat-sw2" ]'
+
+# Cache lifetime from the usage record (cache_creation per lifetime).
+lrec() { # <seconds ago> <cache read> <5m write> <1h write>: one assistant record
+  printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-test","usage":{"input_tokens":1,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"cache_creation":{"ephemeral_5m_input_tokens":%s,"ephemeral_1h_input_tokens":%s}}}}\n' "$(stamp "$1")" "$2" "$(( $3 + $4 ))" "$3" "$4"; }
+bloat "cache lifetime: a record that wrote 5 minute tokens warns after 10 idle minutes" "$(tj "$(lrec 600 200000 500 0)")" "Idle 10m" ""
+bloat "cache lifetime: a record that wrote 5 minute tokens is quiet at 3 idle minutes" "$(tj "$(lrec 180 200000 500 0)")" "Context ~200k" "Idle"
+bloat "cache lifetime: a record that wrote 1 hour tokens is quiet at 10 idle minutes" "$(tj "$(lrec 600 200000 0 500)")" "Context ~200k" "Idle"
+bloat "cache lifetime: a record that wrote 1 hour tokens warns after 65 idle minutes" "$(tj "$(lrec 3900 200000 0 500)")" "Idle 65m" ""
+bloat "cache lifetime: both kinds written counts as 1 hour" "$(tj "$(lrec 600 200000 100 500)")" "Context ~200k" "Idle"
+bloat "cache lifetime: a pure cache read looks back to the newest record that wrote 5 minute tokens" "$(tj "$(lrec 3000 100 500 0; lrec 900 200000 0 0)")" "Idle 15m" ""
+bloat "cache lifetime: a pure cache read looks back to the newest record that wrote 1 hour tokens" "$(tj "$(lrec 3000 100 0 500; lrec 900 200000 0 0)")" "Context ~200k" "Idle"
+bloat "cache lifetime: the newest writing record wins over an older one" "$(tj "$(lrec 5000 100 0 500; lrec 3000 100 500 0; lrec 900 200000 0 0)")" "Idle 15m" ""
+bloat "cache lifetime: a pure cache read with no record to look back to keeps 60 minutes (quiet at 10)" "$(tj "$(lrec 600 200000 0 0)")" "Context ~200k" "Idle"
+bloat "cache lifetime: a pure cache read with no record to look back to warns at 65 minutes" "$(tj "$(lrec 3900 200000 0 0)")" "Idle 65m" ""
+bloat "cache lifetime: a user line that quotes 5 minute tokens is no record to look back to" "$(tj "$(printf '{"type":"user","toolUseResult":{"usage":{"cache_creation":{"ephemeral_5m_input_tokens":500,"ephemeral_1h_input_tokens":0}}}}\n'; lrec 900 200000 0 0)")" "Context ~200k" "Idle"
+CC_IDLE_WARN_MIN=30 bloat "cache lifetime: CC_IDLE_WARN_MIN wins over a 5 minute record" "$(tj "$(lrec 600 200000 500 0)")" "Context ~200k" "Idle"
+CC_IDLE_WARN_MIN=5 bloat "cache lifetime: CC_IDLE_WARN_MIN=5 warns for a 1 hour record" "$(tj "$(lrec 600 200000 0 500)")" "Idle 10m" ""
+CC_IDLE_WARN_MIN=abc bloat "cache lifetime: a CC_IDLE_WARN_MIN that is text counts as not set" "$(tj "$(lrec 600 200000 500 0)")" "Idle 10m" ""
+# The timestamp is read without GNU or BSD only date flags.
+PATH="$bbd:$PATH" bloat "bloat: the idle time is read with a date that has no -j and no -d (busybox)" "$(transcript 7200 0 200000 0)" "Idle 2h" ""
+
+# Only an assistant message with a real model and a usage object counts. Each of these as the last line of the transcript
+# must leave the size at the 200000 of the record before it.
+srcs=(
+  '{"type":"attachment","timestamp":"2099-01-01T00:00:00.000Z","attachment":{"type":"x","usage":{"input_tokens":7}}}'
+  '{"type":"user","toolUseResult":{"status":"completed","usage":{"input_tokens":7,"cache_read_input_tokens":0}},"message":{"role":"user","content":"x"}}'
+  '{"type":"user","toolUseResult":{"type":"assistant","usage":{"input_tokens":7}}}'
+  '{"type":"system","content":"{\"type\":\"assistant\",\"usage\":{\"input_tokens\":7}}"}'
+  '{"type":"assistant","message":{"model":"<synthetic>","usage":{"input_tokens":0}}}'
+  '{"type":"assistant","message":{"usage":{"input_tokens":7}}}'
+  '{"type":"assistant","message":{"model":"","usage":{"input_tokens":7}}}'
+  '{"type":"assistant","message":{"model":"claude-test","usage":"x"}}'
+)
+si=0
+for ln in "${srcs[@]}"; do
+  si=$((si + 1))
+  bloat "usage source $si as the last line does not count" "$(tj "$(lrec 5 200000 0 0; printf '%s\n' "$ln")")" "Context ~200k" ""
+done
+bloat "usage source: an assistant line with a real model after the others does count" "$(tj "$(lrec 5 200000 0 0; printf '%s\n' "${srcs[0]}"; lrec 4 300000 0 0)")" "Context ~300k" ""
+
+# Agent files are found by the name: line of the front matter, in the project folder first and then the user folder.
+ahome="$tmp/ahome"; aproj="$tmp/aproj"; rm -rf "$ahome" "$aproj"; mkdir -p "$ahome/.claude/agents" "$aproj/.claude/agents/team"
+printf -- '---\nname: renamed\nmodel: inherit\n---\nx\n' > "$aproj/.claude/agents/other-file.md"
+printf -- '---\r\nname: "crlf-q"\r\nmodel: inherit\r\n---\r\nx\r\n' > "$aproj/.claude/agents/crlf.md"
+printf -- "---\nname: 'single' # note\nmodel: 'inherit'\n---\nx\n" > "$aproj/.claude/agents/single.md"
+printf -- '---\nmodel: inherit\nname: lastline\n---\nx\n' > "$aproj/.claude/agents/team/deep.md"
+printf -- '---\nname: dup\nmodel: haiku\n---\nx\n' > "$aproj/.claude/agents/dup.md"
+printf -- '---\nname: dup\nmodel: inherit\n---\nx\n' > "$ahome/.claude/agents/dup.md"
+printf -- '---\nname: userside\nmodel: inherit\n---\nx\n' > "$ahome/.claude/agents/whatever.md"
+printf -- '---\nname: ghost-real\nmodel: inherit\n---\nx\n' > "$aproj/.claude/agents/ghost.md"
+printf -- '---\ndescription: no name here\nmodel: inherit\n---\nx\n' > "$aproj/.claude/agents/noname.md"
+printf -- '---\ndescription: d\n---\nname: body-only\nmodel: inherit\n' > "$aproj/.claude/agents/body.md"
+printf -- 'no front matter\nname: nofm\nmodel: inherit\n' > "$aproj/.claude/agents/nofm.md"
+printf -- '---\nname: topfile\nmodel: opus\n---\nx\n' > "$aproj/.claude/agents/topfile.md"
+printf -- '---\nname: lowfile\nmodel: haiku\n---\nx\n' > "$aproj/.claude/agents/lowfile.md"
+aspawn() { printf '{"session_id":"as%s","cwd":"%s","tool_name":"Agent","tool_input":{%s}}' "$RANDOM" "$aproj" "$1"; }
+hh() { HOME="$ahome" "$@"; }
+hh hookis "agent name: a file whose name differs from its name: line is found by the name: line" delegation-nudge.sh "$(aspawn '"subagent_type":"renamed"')" "same model as this session" ""
+hh hookis "agent name: CRLF line ends and a quoted name are read" delegation-nudge.sh "$(aspawn '"subagent_type":"crlf-q"')" "same model as this session" ""
+hh hookis "agent name: single quotes, a comment after the name and a quoted model are read" delegation-nudge.sh "$(aspawn '"subagent_type":"single"')" "same model as this session" ""
+hh hookis "agent name: a file in a subfolder is found, with name: after model:" delegation-nudge.sh "$(aspawn '"subagent_type":"lastline"')" "same model as this session" ""
+hh hookis "agent name: the project file wins over the user file of the same name" delegation-nudge.sh "$(aspawn '"subagent_type":"dup"')" "" ""
+hh hookis "agent name: a file in the user folder is found by its name: line" delegation-nudge.sh "$(aspawn '"subagent_type":"userside"')" "same model as this session" ""
+hh hookis "agent name: the file name does not count when the name: line says otherwise" delegation-nudge.sh "$(aspawn '"subagent_type":"ghost"')" "" ""
+hh hookis "agent name: the name from the file name works through name: ghost-real" delegation-nudge.sh "$(aspawn '"subagent_type":"ghost-real"')" "same model as this session" ""
+hh hookis "agent name: a file without a name: line is no agent" delegation-nudge.sh "$(aspawn '"subagent_type":"noname"')" "" ""
+hh hookis "agent name: a name: line below the front matter does not count" delegation-nudge.sh "$(aspawn '"subagent_type":"body-only"')" "" ""
+hh hookis "agent name: a file without front matter does not count" delegation-nudge.sh "$(aspawn '"subagent_type":"nofm"')" "" ""
+hh hookis "agent name: a top-tier model in the file is left alone" delegation-nudge.sh "$(aspawn '"subagent_type":"topfile"')" "" ""
+hh hookis "agent name: a spawn that passes a top-tier model for a cheap file warns" delegation-nudge.sh "$(aspawn '"subagent_type":"lowfile","model":"opus"')" "runs on opus" ""
+hh hookis "agent name: a spawn that passes a top-tier model for a top-tier file is left alone" delegation-nudge.sh "$(aspawn '"subagent_type":"topfile","model":"opus"')" "" ""
+hh hookis "agent name: a spawn with a cheap model needs no file and stays quiet" delegation-nudge.sh "$(aspawn '"subagent_type":"renamed","model":"haiku"')" "" ""
+hh hookis "agent name: a name that only looks like a pattern finds nothing" delegation-nudge.sh "$(aspawn '"subagent_type":"re.*"')" "" ""
+
+# CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1: Claude Code ignores the model parameter and the model: line, and every subagent runs on
+# CLAUDE_CODE_SUBAGENT_MODEL (a fork stays on the session model). Without the model variable that is the session model.
+fo() { CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 "$@"; }
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku fo hookis "force: a top-tier model parameter is ignored, the variable is cheap, so no warning" delegation-nudge.sh "$(spawn '"model":"opus"')" "" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=haiku fo hookis "force: a file that says inherit is ignored too" delegation-nudge.sh "$(aspawn '"subagent_type":"renamed"')" "" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=opus fo hookis "force: a top-tier variable beats a cheap model parameter and warns, naming FORCE" delegation-nudge.sh "$(spawn '"model":"haiku"')" "CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1" ""
+HOME="$ahome" CLAUDE_CODE_SUBAGENT_MODEL=opus fo hookis "force: a top-tier variable beats a cheap agent file and warns" delegation-nudge.sh "$(aspawn '"subagent_type":"lowfile"')" "is set to opus" ""
+HOME="$tmp/hhome" fo hookis "force: without the model variable a cheap model parameter does not help, the session model is used" delegation-nudge.sh "$(spawn '"model":"haiku"')" "CLAUDE_CODE_SUBAGENT_MODEL is not" ""
+HOME="$tmp/hhome" fo hookis "force: without the model variable a named agent with a cheap model: line still runs on the session model" delegation-nudge.sh "$(spawn '"subagent_type":"scout"')" "CLAUDE_CODE_SUBAGENT_MODEL is not" ""
+HOME="$tmp/hhome" fo hookis "force: without the model variable the built-in Explore agent keeps its own model" delegation-nudge.sh "$(spawn '"subagent_type":"Explore"')" "" ""
+HOME="$tmp/hhome" fo hookis "force: a fork still gets the fork warning" delegation-nudge.sh "$(spawn '"subagent_type":"fork"')" "a fork" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL=inherit fo hookis "force: a variable that says inherit counts as not set" delegation-nudge.sh "$(spawn '"model":"haiku"')" "CLAUDE_CODE_SUBAGENT_MODEL is not" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL_FORCE=0 hookis "force: FORCE=0 is off, a top-tier model parameter warns as before" delegation-nudge.sh "$(spawn '"model":"opus"')" "runs on opus" ""
+HOME="$tmp/hhome" CLAUDE_CODE_SUBAGENT_MODEL_FORCE=true hookis "force: only 1 turns it on (the documented value)" delegation-nudge.sh "$(spawn '"model":"haiku"')" "" ""
 
 # --- gate.sh: the optional quality-gate line is for information only
 mkdir -p "$tmp/sbin"

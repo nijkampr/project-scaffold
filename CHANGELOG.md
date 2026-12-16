@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- Leftovers 2: hooks and status line: the delegation hook finds agent files by their name: line and follows CLAUDE_CODE_SUBAGENT_MODEL_FORCE, the idle warning reads the cache lifetime (5 minutes or 1 hour) from the usage record and counts only assistant lines with a real model, hook state moves to a private per-user folder (mode 700, no symlinks, files older than 7 days removed), dates use date +%s arithmetic and jq so busybox works, and the cost helper's perl limit exit code is documented as 137 (#45)
 - Leftovers 1: the gate keeps twin jobs of one run and a NEUTRAL result replaces nothing, the JSON names the repo, uninstall survives a malformed settings.json and skips .bak and .old hooks, temp files of killed runs are swept with care for a live run (also in new-project.sh), pr-text-check flags remote error, fatal and warning lines, two docs fixes (#44)
 - Docs: protect the default branch in GitHub with a ruleset and merge settings, what the gate is and is not, up to date or not, one summary check (#43)
 - Script sweep from the scripts review: gate.conf read from the real script folder, one paged GraphQL question as the only source of the gate (host from the PR's url, same-thing rule for duplicates, a skipped run never hides a failure), safe copies and a manifest in install.sh, symlink and stray-file guards in new-project.sh, optional CI_APPROVAL_ACTORS, leftover temp files swept (#40)
