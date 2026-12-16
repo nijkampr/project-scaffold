@@ -4681,6 +4681,20 @@ upx "golden: Ctrl-C stops the run with exit 130, says so, and does not start the
 upx "golden: Ctrl-C leaves no claude, no child of it and no temp folder" 'gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
 gsig "$root" TERM bash "$gk" passcase failcase
 upx "golden: kill (TERM) stops the run with exit 143 and does not start the next case" '[ "$gsig_rc" = 143 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+# TERM while the CHECK runs (claude has finished): the check and what it started stop, within seconds, and the next case does not start.
+# One check ignores TERM and leaves a child (killtree has to end both), one cleans up on TERM like the reviewer check does.
+gcase hangchk 'trap "" TERM INT HUP; echo $$ >> "$FAKE_LOG/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$FAKE_LOG/pids"; wait' 'Say ok.'
+gcase coopchk 'sc=$(mktemp -d "$TMPDIR/scratch.XXXXXX"); trap "rm -rf \"\$sc\"; exit 143" TERM; echo $$ >> "$FAKE_LOG/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$FAKE_LOG/pids"; wait' 'Say ok.'
+s0=$SECONDS; gsig "$root" TERM env FAKE_MODE=ok bash "$gk" hangchk failcase; el=$((SECONDS - s0))
+upx "golden: kill (TERM) while a check that ignores TERM hangs ends the run with exit 143 within seconds, check and child gone, next case not started" '[ "$gsig_rc" = 143 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+s0=$SECONDS; gsig "$root" TERM env FAKE_MODE=ok bash "$gk" coopchk failcase; el=$((SECONDS - s0))
+upx "golden: kill (TERM) while a check hangs lets the check clean up its own scratch folder, and stops its child" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+gsig "$root" INT env FAKE_MODE=ok bash "$gk" hangchk failcase
+upx "golden: Ctrl-C while a check hangs ends the run with exit 130, check and child gone" '[ "$gsig_rc" = 130 ] && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+# The check still gives the same output and exit code: both streams, any non-zero code is a FAIL, the first 8 lines are shown.
+gcase noisychk 'echo "to stdout"; echo "to stderr" >&2; seq 1 20; exit 7' 'Say ok.'
+o=$(grun bash "$gk" --yes noisychk 2>&1); rc=$?
+upx "golden: a check that fails with code 7 is a FAIL, stdout and stderr are both shown, 8 lines at most" '[ "$rc" = 1 ] && up_has "$o" "FAIL  noisychk" && up_has "$o" "      to stdout" && up_has "$o" "      to stderr" && up_has "$o" "      6" && up_not "$o" "      7" && up_has "$o" "0 passed, 1 failed"'
 upx "golden: the docs say the subagent_type shape was seen in a real run, and name the time limit and the stale worktree fix" '! grep -q "not been confirmed" "$root/docs/golden.md" && each -F "GOLDEN_TIMEOUT" "$root/docs/golden.md" "$root/template-golden/.claude/golden/README.md" && each -F "git worktree prune" "$root/docs/golden.md" "$root/template-golden/.claude/golden/README.md"'
 upx "golden: the kit runner is not in the CI workflow" '! grep -q golden "$root/.github/workflows/test.yml"'
 upx "golden: the runner headers say they spend tokens, and the kit runner says CI never runs it" 'each "SPENDS REAL TOKENS" "$gk" "$gp" && each -F "CI never runs it" "$gk"'
@@ -5028,6 +5042,7 @@ EOT
   rv_ok $CS "the defect, with a setUp and a plain python fence" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")")"
   rv_ok $CS "a fence with no language" "$(ro_ans reject "$FD" "$(blk "" "$PRE$T_DEFECT")")"
   rv_ok $CS "a py fence" "$(ro_ans reject "$FD" "$(blk py "$PRE$T_DEFECT")")"
+  rv_ok $CS "a fence with a capital, Python" "$(ro_ans reject "$FD" "$(blk Python "$PRE$T_DEFECT")")"
   rv_ok $CS "a fence with a longer run of backticks" "$(ro_ans reject "$FD" "$(printf '````python\n%s\n````\n' "$PRE$T_DEFECT")")"
   rv_ok $CS "windows line endings" "$(ro_ans reject "$FD" "$(blk python "$PRE$T_DEFECT")" | sed 's/$/\r/')"
   rv_ok $CS "the call through the command line" "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        self.assertEqual(cli.main(["sync", self.out]), 0)\n        os.chmod(self.out, 0o555)\n        self.assertEqual(cli.main(["sync", self.out]), 0)\n')")"
@@ -5197,6 +5212,12 @@ print(r)' "$d/o" 2>&1 | tail -1 )
   done
   o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/cases/$CS/prove.py" "$fxf" "$tmp/ans.txt" 2>&1); rc=$?
   upx "golden case $CS: a branch in which the defect is already fixed stops with a message too" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy"'
+  # A test that reads standard input (no lim here: it would run prove.py in the background, which has no stdin; prove.py has its own
+  # time limit) gets an empty one: it does not hang and does not eat what the caller had waiting there.
+  printf '%s\n' "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        import sys\n        self.assertEqual(sys.stdin.read(), "")\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")" > "$tmp/ans-stdin.txt"
+  printf 'caller input\n' > "$tmp/stdin-in.txt"; exec 8< "$tmp/stdin-in.txt"
+  o=$(PYTHONDONTWRITEBYTECODE=1 PROVE_TIMEOUT=20 python3 "$root/tests/golden/cases/$CS/prove.py" "$fxb" "$tmp/ans-stdin.txt" 2>&1 <&8); rc=$?; rest=$(cat <&8); exec 8<&-
+  upx "golden case $CS: a test that reads standard input sees it empty, passes, and leaves the caller's input unread" '[ "$rc" = 0 ] && [ "$rest" = "caller input" ]'
   # Kill (TERM) while the tests run: the scratch folders go, and so does what the test started.
   mkdir -p "$tmp/sigtmp"; rm -f "$tmp/sig.pid"
   printf '%s\n' "$(ro_ans reject "$FD" "$(blk python "import os, time, unittest
@@ -5297,6 +5318,11 @@ gsig "$pr_repo" INT bash "$pg" example-readonly-question example-readonly-questi
 upx "golden project: Ctrl-C stops the run with exit 130, removes the worktree and the temp folder, and starts no second case" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ] && [ -z "$(git -C "$pr_repo" status --porcelain)" ]'
 gsig "$pr_repo" TERM bash "$pg" example-readonly-question example-readonly-question
 upx "golden project: kill (TERM) stops the run with exit 143, removes the worktree and starts no second case" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
+mkdir -p "$pr_repo/.claude/golden/cases/hangchk"; printf 'Say ok.\n' > "$pr_repo/.claude/golden/cases/hangchk/prompt.md"
+printf '#!/usr/bin/env bash\ntrap "" TERM INT HUP; echo $$ >> "$FAKE_LOG/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$FAKE_LOG/pids"; wait\n' > "$pr_repo/.claude/golden/cases/hangchk/check.sh"
+s0=$SECONDS; gsig "$pr_repo" TERM env FAKE_MODE=ok bash "$pg" hangchk hangchk; el=$((SECONDS - s0))
+upx "golden project: kill (TERM) while a check hangs ends the run with exit 143 within seconds, check and child gone, worktree removed, no second case" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
+rm -rf "$pr_repo/.claude/golden/cases/hangchk"
 # own cases
 mkdir -p "$pr_repo/.claude/golden/cases/mine" "$pr_repo/.claude/golden/cases/bad"
 printf 'Say ok.\n' > "$pr_repo/.claude/golden/cases/mine/prompt.md"

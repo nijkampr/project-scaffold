@@ -92,7 +92,7 @@ passed=0; failed=0; spent=0
 # Kill a process and all it started (a snapshot of the tree first, so nothing is left to be adopted by init).
 descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; descendants "$c"; done; }
 killtree() { local p; for p in $(descendants "$1") "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
-cur_claude=""; cur_dog=""; cur_w=""; cur_repo=""; cur_wt=""
+cur_claude=""; cur_dog=""; cur_check=""; cur_w=""; cur_repo=""; cur_wt=""
 # fd 3 is the real stderr: the handler can run while the wait below has stderr silenced. claude and the watchdog do not get it,
 # so a process they leave behind cannot keep a pipe of ours open.
 exec 3>&2
@@ -101,6 +101,13 @@ on_signal() { # <exit code>
   trap '' INT TERM
   [ -z "$cur_claude" ] || killtree "$cur_claude"
   [ -z "$cur_dog" ] || { [ -z "$cur_w" ] || : > "$cur_w/dogstop"; killtree "$cur_dog"; }
+  # The check gets TERM first so that it can clean up (the reviewer check passes it on to its tests). What is still running
+  # after 3 seconds, and everything that ran under it when TERM went out, is killed.
+  if [ -n "$cur_check" ]; then
+    kids="$(descendants "$cur_check")"; kill -TERM "$cur_check" 2>/dev/null
+    for _i in $(seq 1 30); do kill -0 "$cur_check" 2>/dev/null || break; sleep 0.1; done
+    for _k in $kids "$cur_check"; do kill -KILL "$_k" 2>/dev/null; done
+  fi
   [ -z "$cur_repo" ] || git -C "$cur_repo" worktree remove --force "$cur_wt" >/dev/null 2>&1
   [ -z "$cur_w" ] || rm -rf "$cur_w"
   echo >&3; echo "interrupted: the running case was stopped and its worktree removed, nothing else ran" >&3
@@ -152,8 +159,11 @@ run_case() { # <case>
     git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
     return 1
   fi
-  out="$( cd "$repo" && GOLDEN_REPO="$repo" GOLDEN_WORKTREE="$wt" GOLDEN_RESULT="$w/result.txt" GOLDEN_STREAM="$w/stream.jsonl" \
-      GOLDEN_BASE="$base" GOLDEN_KIT="$root" bash "$cd/check.sh" 2>&1 )"; crc=$?
+  # In the background, so that a signal reaches the trap while the check runs (bash holds a trap until a foreground command ends).
+  ( cd "$repo" && exec env GOLDEN_REPO="$repo" GOLDEN_WORKTREE="$wt" GOLDEN_RESULT="$w/result.txt" GOLDEN_STREAM="$w/stream.jsonl" GOLDEN_BASE="$base" GOLDEN_KIT="$root" bash "$cd/check.sh" ) > "$w/check.txt" 2>&1 3>&- &
+  cur_check=$!
+  { wait "$cur_check"; crc=$?; } 2>/dev/null
+  cur_check=""; out="$(cat "$w/check.txt")"
   git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
   if [ "$crc" = 0 ]; then
     echo "PASS  $name (\$$cost)"

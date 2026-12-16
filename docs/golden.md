@@ -30,7 +30,7 @@ GOLDEN=1 tests/golden/run-golden.sh   # runs for real (or pass --yes)
 
 The cap is the `--max-budget-usd` of every selected case added up. A case stops when it reaches its own cap. The usual spend is lower, but the runner cannot know it in advance, so it says "cap", not "estimate". Cases default to Haiku where the task allows it. `GOLDEN_MODEL=<model>` overrides the model of every case.
 
-**Time limit and Ctrl-C.** A case that runs longer than `GOLDEN_TIMEOUT` seconds (default 600) is stopped together with everything it started, and counts as a FAIL. This needs no `timeout` command, so it works on a stock macOS. The limit also holds when something kills the timer from outside: the timer starts again for the time that is left. Ctrl-C or `kill` stops the running case, removes its worktree and ends the run with exit 130 (INT) or 143 (TERM). The next case does not start, so nothing more is spent. A kill that cannot be caught (`kill -9`, a power cut) can leave a stale worktree entry in the project runner: `git worktree prune` clears it.
+**Time limit and Ctrl-C.** A case that runs longer than `GOLDEN_TIMEOUT` seconds (default 600) is stopped together with everything it started, and counts as a FAIL. This needs no `timeout` command, so it works on a stock macOS. The limit also holds when something kills the timer from outside: the timer starts again for the time that is left. Ctrl-C or `kill` stops the running case, removes its worktree and ends the run with exit 130 (INT) or 143 (TERM). This holds while claude runs and while the check runs: the check gets TERM first so it can clean up, and what is still running 3 seconds later is killed. `GOLDEN_TIMEOUT` covers claude only, not the check: a check that runs model-written tests has its own limits (the reviewer-readonly-folder check stops each test after 30 seconds). The next case does not start, so nothing more is spent. A kill that cannot be caught (`kill -9`, a power cut) can leave a stale worktree entry in the project runner: `git worktree prune` clears it.
 
 ## The kit's own set
 
@@ -79,6 +79,8 @@ There is no case for "CI is green on a different commit than the one reviewed". 
 | `--setting-sources project` | Your own user settings, hooks and agents do not leak into the result. The kit agents come from the copy. |
 | `--no-session-persistence` | A run leaves no session behind. |
 | `--add-dir <case folder>` | The prompt can ask for a worktree next to the repo copy. |
+
+Tests that come from an answer (the `reviewer-readonly-folder` check runs them) run as your own user. Files and network are open to them, and the small environment (own HOME, own temp folder, no tokens) is not a sandbox. The agents' Bash tool can read the machine too, this repo included.
 
 The prompt goes in on stdin, not as an argument: `--allowedTools` takes a list, so a prompt after it would be read as one more tool name.
 
