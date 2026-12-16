@@ -87,7 +87,7 @@ limited() {
   if command -v timeout >/dev/null 2>&1; then timeout "$limit" "$@"
   elif command -v perl >/dev/null 2>&1; then
     # The command runs in a group of its own, and the group is killed at the limit, so the child of a wrapper that does not exec
-    # (a shell script, a node launcher) goes too. 124 is the status of timeout(1).
+    # (a shell script, a node launcher) goes too. The group includes this perl, so its own status at the limit is 137 (killed by KILL), not the 124 of timeout(1): both mean a timeout.
     perl -e 'my $t = shift; setpgrp(0, 0); my $p = fork; if (!$p) { exec @ARGV or exit 127 }
       $SIG{TERM} = "IGNORE"; $SIG{ALRM} = sub { kill "TERM", -$$; select(undef, undef, undef, 0.2); kill "KILL", -$$; exit 124 };
       alarm $t; waitpid($p, 0); my $s = $?; exit(($s & 127) ? 128 + ($s & 127) : $s >> 8)' "$limit" "$@"
@@ -128,14 +128,15 @@ refresh() {
   trap 'exit 1' HUP INT TERM
   tmp="$cache_file.tmp.$$"
   today=$(date +%Y-%m-%d)          # with dashes, to match the day in the answer
-  # BSD date (-v) first, GNU date (-d) as the fallback.
-  since=$(date -v-7d +%Y%m%d 2>/dev/null || date -d '7 days ago' +%Y%m%d)
+  # 7 days back from date +%s, formatted by jq (local time): date -v is BSD only, date -d is GNU only and busybox rejects it.
+  since=$(jq -nr --argjson n "$(date +%s)" '$n - 7 * 86400 | strflocaltime("%Y%m%d")' 2>/dev/null)
+  case "$since" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) touch "$fail_marker" 2>/dev/null; return 1 ;; esac
 
   # daily, last 7 days: per-day totals and the model mix, for f2, f6 and f7.
   days=$(ccu daily --since "$since" --json)
   if [ -z "$days" ]; then
     # No answer. When the claude subcommand does not exist (ccusage 18 and older) the plain command is Claude Code alone.
-    # A timeout (124 from timeout, 142 from the alarm) or any signal is a failure, not a missing command.
+    # A timeout (124 from timeout(1), 137 from the perl limit) or any signal is a failure, not a missing command.
     limited ccusage claude --help >/dev/null 2>&1; _rc=$?
     if [ "$_rc" -ne 0 ] && [ "$_rc" -ne 124 ] && [ "$_rc" -lt 128 ]; then old_form=1; days=$(ccu daily --since "$since" --json); fi
   fi

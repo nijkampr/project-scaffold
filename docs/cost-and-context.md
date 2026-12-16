@@ -46,7 +46,7 @@ You can change it. Set `promptCacheTtl` in `settings.json`, or the environment v
 
 **Coming back after the cache expired?** The next message pays full price for everything. If the work is not finished, finish the current step, run `/handoff`, start a fresh session and run `/pickup` there: the fresh session starts small and the progress log carries the state. If you want to stay in this session, type `/compact` first: it costs the same once, and every later message is much smaller.
 
-The session warning shows this when you return after 60 minutes, which fits a subscription. On an API key, lower `CC_IDLE_WARN_MIN` to 5, see the [session warning](reference.md#session-bloat-warnsh).
+The session warning shows this when you return after the cache lifetime: it reads the lifetime (5 minutes or 1 hour) from the last usage record, so it fits a subscription and an API key alike. You can pin it with `CC_IDLE_WARN_MIN`, see the [session warning](reference.md#session-bloat-warnsh).
 
 On a subscription, a helper agent's own cache lives 5 minutes, so a helper that runs long and then pauses pays full price for its context again. This is one more reason to give helpers a self-contained task and let them finish.
 

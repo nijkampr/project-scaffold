@@ -374,7 +374,7 @@ def hook_run(sb, tokens, idle_min=0, sid="x", extra=None):
     ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(NOW - idle_min * 60))
     tp = sb.tmp / f"t-{sid}.jsonl"
     usage = {"input_tokens": 1200, "cache_read_input_tokens": tokens - 1200 - 6100, "cache_creation_input_tokens": 6100}
-    tp.write_text(json.dumps({"timestamp": ts, "message": {"usage": usage}}) + "\n")
+    tp.write_text(json.dumps({"type": "assistant", "timestamp": ts, "message": {"model": "claude-test", "usage": usage}}) + "\n")
     (sb.tmp / "tmp").mkdir(exist_ok=True)
     env = clock_env(sb, {**sb.env, "TMPDIR": str(sb.tmp / "tmp")})
     env.update(extra or {})
@@ -1360,7 +1360,7 @@ def fig_reread():
     cy0 = yy + 22
     b.append(f'<rect x="28" y="{cy0}" width="884" height="32" rx="6" fill="#1F2125" stroke="{KIND["wait"]}"/>')
     b.append(f'<text x="470" y="{cy0 + 20.5:g}" text-anchor="middle" font-size="12">cache: cheap while warm, full price after 1 hour (subscription) or 5 minutes (API key)</text>')
-    s, hh = lever(470, cy0 + 32 + 22, ["idle warning: after 60 minutes without a message, it tells you to run /handoff"], 560)
+    s, hh = lever(470, cy0 + 32 + 22, ["idle warning: once the cache has expired, it tells you to run /handoff"], 560)
     b.append(line(f"M470 {cy0 + 32} V{cy0 + 54}"))
     b.append(s)
     h = cy0 + 54 + hh + 52
@@ -1401,7 +1401,7 @@ def fig_ladder(K):
     cx_, cy_ = 52, y + 22
     b.append(f'<circle cx="{cx_}" cy="{cy_}" r="14" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>'
              f'<path d="M{cx_} {cy_ - 8} V{cy_} L{cx_ + 6} {cy_ + 4}" fill="none" stroke="#9A9DA2" stroke-width="1.5" stroke-linecap="round"/>')
-    b.append(text(ax + 30, y + 14, "After 60 minutes without a message, from 100k tokens up", "b"))
+    b.append(text(ax + 30, y + 14, "Once the cache has expired, from 100k tokens up", "b"))
     b.append(runs(ax + 30, y + 38, [(K["idle_free"], "")], 12))
     b.append(runs(ax + 30, y + 60, [("With CC_PRICE_PER_MTOK=18.75 it adds the cost: ", "d"), ("(about $3.85)", "d")], 12))
     h = int(y + 84)
@@ -1409,7 +1409,7 @@ def fig_ladder(K):
         h, "The session warnings: size and idle time",
         "A scale of the tokens that every turn re-sends, from 0 to 300k. From 100k up, an expired cache is worth a warning. At 150k the line reads: Context about "
         "152k tokens, re-sent every turn. At 200k: and climbing. At 250k: getting large. At 300k: very large. Each ends: finish this step, run /handoff, then "
-        "/pickup in a fresh session. At 300k the kit's settings also compact the conversation by themselves (30% of a 1M window), so the last step is seen when compaction is later or off. Below the scale, after 60 minutes without a message "
+        "/pickup in a fresh session. At 300k the kit's settings also compact the conversation by themselves (30% of a 1M window), so the last step is seen when compaction is later or off. Below the scale, once the cache has expired (5 minutes or 1 hour, read from the transcript) "
         "the idle warning says the cache expired and how many tokens are re-sent.",
         "\n".join(b) + "\n", w)
 

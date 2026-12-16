@@ -9,7 +9,9 @@
 # Calls made by a subagent (agent_id present) are ignored: that is where grunt-work belongs.
 # It also warns when an Agent spawn would run on the same model as this session, or on a top-tier model by name.
 # A spawn of a named agent (scout, analyst, your own) runs on the model in that agent's file, so it only warns when
-# the file (~/.claude/agents/<name>.md, or .claude/agents/<name>.md in the project) has no model: line or says inherit.
+# the file has no model: line or says inherit. The file is found the way Claude Code finds it: by the name: line in its
+# front matter (the file name does not have to match), in .claude/agents of the project first, then in ~/.claude/agents,
+# subfolders included. A file without a name: line is not an agent and is skipped.
 # Left alone on purpose:
 #   - a named agent whose file names a top-tier model (the kit's expert-reviewer does): you chose that cost.
 #     This holds when the spawn passes a top-tier model parameter too, for example a restart of that agent on opus.
@@ -36,8 +38,16 @@
 #                         (the kit's settings example sets it to haiku, so there the "same model as this session"
 #                         warning for model-less spawns does not fire: such a spawn runs on haiku). If the variable
 #                         names a top-tier model (see CC_TOP_MODELS), a model-less spawn warns and names the variable.
+#   CLAUDE_CODE_SUBAGENT_MODEL_FORCE  Claude Code's own switch (=1, v2.1.257 and later). While it is on, Claude Code ignores the model
+#                         parameter of a spawn and the model: line of an agent file, and every subagent runs on
+#                         CLAUDE_CODE_SUBAGENT_MODEL, except a fork, which stays on the model of the session. The hook follows that:
+#                         with the model variable set it warns only when the variable names a top-tier model; without the variable
+#                         every spawn runs on the model of the session, so it warns (the built-in Explore agent keeps its own model).
 #   CLAUDE_PROJECT_DIR    where to look for .claude/agents when the hook input has no cwd (then the current folder)
 # A setting that is not plain digits falls back to its default.
+# State (the streak counter and the prompt id of the last turn) is kept in $TMPDIR/cc-scaffold-<uid>, a folder of your own with
+# mode 700. A folder that is a symlink or belongs to someone else is not used: the hook then keeps no state and never nudges
+# about a streak. Files there that were not touched for 7 days are removed when the hook makes a new one (only its own, delegate-*).
 
 [ "${CC_DELEGATE_OFF:-0}" = "1" ] && exit 0
 # Hooks must never break a session: no jq means no nudge, silently.
@@ -58,7 +68,6 @@ IFS=$'\x1f' read -r kind agent SID TOOL TURN M T CWDIN <<<"$(jq -r '
 [ -n "$agent" ] && exit 0
 
 SID="${SID//[^A-Za-z0-9_-]/_}"; SID="${SID:0:64}"   # 64 characters at most, so the file name stays short enough
-STATE="${TMPDIR:-/tmp}/cc-delegate-$SID"
 AT="${CC_DELEGATE_AT:-6}"
 case "$AT" in ''|*[!0-9]*) AT=6 ;; esac
 [ "${#AT}" -le 9 ] || AT=6
@@ -68,13 +77,31 @@ TOP="${CC_TOP_MODELS:-opus|fable|mythos}"
 [[ "" =~ $TOP ]]; [ $? -eq 2 ] && TOP="opus|fable|mythos"
 # inherit means the same as not set (the model of the main session).
 SUBMODEL="${CLAUDE_CODE_SUBAGENT_MODEL:-}"; [ "$SUBMODEL" = inherit ] && SUBMODEL=""
+FORCE=0; [ "${CLAUDE_CODE_SUBAGENT_MODEL_FORCE:-}" = 1 ] && FORCE=1
 
-# The state file name comes from the input: keep it to one plain name, and never write through a symlink
-# (the temp folder is shared, so someone else could have planted one). A path that exists but is not a regular file
-# (a FIFO, a device) is neither read nor written: opening it could block the hook for good.
-# A temp folder that does not exist makes the write fail: stderr stays clean and the hook just cannot count.
-save() { [ -L "$2" ] && return; { [ ! -e "$2" ] || [ -f "$2" ]; } && { printf '%s\n' "$1" >"$2"; } 2>/dev/null; return 0; }
-load() { [ -f "$1" ] && cat "$1" 2>/dev/null; }
+# The state folder is $TMPDIR/cc-scaffold-<uid>, made with mode 700. The shared temp folder is not trusted: when the name is a
+# symlink, or a folder that belongs to someone else, there is no state (SD stays empty) and the hook never writes through it.
+# [ -L ] and [ -O ] are shell built-ins, so a call that finds the folder in place starts no extra process.
+SD="${TMPDIR:-/tmp}/cc-scaffold-$UID"
+if [ -L "$SD" ]; then SD=""; else
+  [ -d "$SD" ] || mkdir -m 700 "$SD" 2>/dev/null
+  { [ -d "$SD" ] && [ -O "$SD" ]; } || SD=""
+fi
+# Files of this hook that are older than 7 days go when a new file is made (once per run), and the folder is set back to
+# mode 700 then. Only names this hook makes (delegate-*), only plain files.
+swept=0
+sweep() {
+  [ "$swept" = 1 ] && return 0; swept=1
+  chmod 700 "$SD" 2>/dev/null
+  find "$SD" -maxdepth 1 -type f -name 'delegate-*' -mmin +10080 -exec rm -f {} + 2>/dev/null
+  return 0
+}
+STATE=""; [ -n "$SD" ] && STATE="$SD/delegate-$SID"
+# The state file name comes from the input: it is one plain name (see above), and nothing is written through a symlink.
+# A path that exists but is not a regular file (a FIFO, a device) is neither read nor written: opening it could block the hook
+# for good. A folder that cannot be written makes the write fail: stderr stays clean and the hook just cannot count.
+save() { [ -n "$SD" ] || return 0; [ -L "$2" ] && return 0; [ -e "$2" ] || sweep; { [ ! -e "$2" ] || [ -f "$2" ]; } && { printf '%s\n' "$1" >"$2"; } 2>/dev/null; return 0; }
+load() { [ -n "$SD" ] && [ -f "$1" ] && cat "$1" 2>/dev/null; }
 
 # New user turn (prompt_id changes) resets the streak; falls back to per-session if absent.
 if [ -n "$TURN" ] && [ "$TURN" != "$(load "$STATE.turn")" ]; then
@@ -90,6 +117,7 @@ is_top() { local r; shopt -s nocasematch; [[ "$1" =~ $TOP ]]; r=$?; shopt -u noc
 #   2. the model: field of the agent file (inherit means: go on to the session model, step 4)
 #   3. CLAUDE_CODE_SUBAGENT_MODEL (settings.json env)
 #   4. the model of the main session, which may be the most expensive one
+# While CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 steps 1 and 2 are skipped (see the header), and a fork still takes the session model.
 # The hook warns when step 4 is reached: a spawn with no agent type or general-purpose and no variable, a named agent
 # whose file says inherit, or a named agent whose file has no model: line while the variable is not set.
 # A fork always runs on the parent's model with the full context (its model setting is ignored), so it is the
@@ -101,31 +129,44 @@ if [ "$TOOL" = "Agent" ] || [ "$TOOL" = "Task" ]; then
     WARN="Delegation check: a fork is a subagent on the same model as this session that inherits this entire context (the model parameter is ignored). That makes it the most expensive subagent there is. For grunt-work use subagent_type scout (Haiku) or analyst (Sonnet) with a self-contained prompt instead."
   elif [ "$T" != "claude-code-guide" ]; then
     inherits=0; am=""; found=0; viavar=0
-    if [[ "$T" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] && [ "$T" != "general-purpose" ]; then
-      # A plain agent name only: no slash or dots, so the lookup cannot leave the agents folders.
-      CWD="${CLAUDE_PROJECT_DIR:-${CWDIN:-$PWD}}"   # cwd moves with every cd, the project folder does not
-      for f in "$CWD/.claude/agents/$T.md" "$HOME/.claude/agents/$T.md"; do
-        [ -f "$f" ] || continue
-        # model: from the front matter only (the first --- block), not from the text below it.
-        am="$(awk '{ sub(/\r$/, "") } NR == 1 { if ($0 != "---") exit; next } /^---[ \t]*$/ { exit } /^model:/ { sub(/^model:/, ""); sub(/(^|[ \t])#.*$/, ""); gsub(/["'"'"' \t\r]/, ""); print; exit }' "$f")"
-        found=1
-        break
-      done
-    fi
-    if [ -z "$M" ]; then
-      if [ -z "$T" ] || [ "$T" = "general-purpose" ]; then if [ -z "$SUBMODEL" ]; then inherits=1; else viavar=1; fi
-      elif [ "$found" = 1 ]; then
-        case "$am" in
-          inherit) inherits=1 ;;
-          '') if [ -z "$SUBMODEL" ]; then inherits=1; else viavar=1; fi ;;
-        esac
+    if [ "$FORCE" = 1 ]; then
+      # The model parameter and the agent file do not count, so there is nothing to look up.
+      if [ -n "$SUBMODEL" ]; then viavar=1; elif [ "$T" != Explore ]; then inherits=1; fi
+    else
+      # The agent file is needed when the spawn has no model, or a top-tier one (the file may name a top-tier model on purpose).
+      if [[ "$T" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] && [ "$T" != "general-purpose" ] && { [ -z "$M" ] || is_top "$M"; }; then
+        # A plain agent name only (it is passed to awk as text). Claude Code goes by the name: line of the front matter, not by the file name,
+        # so one awk reads the front matter of every .md file in the project folder first and then the user folder, and stops at the
+        # first file whose name: is T. It prints F and the model: value (empty when the line is missing). find -L follows symlinked
+        # files like Claude Code does; head -1 keeps the first answer when find splits the files over several awk runs.
+        CWD="${CLAUDE_PROJECT_DIR:-${CWDIN:-$PWD}}"   # cwd moves with every cd, the project folder does not
+        res="$(find -L "$CWD/.claude/agents" "$HOME/.claude/agents" -name '*.md' -type f -exec awk -v want="$T" '
+          function clean(v) { sub(/(^|[ \t])#.*$/, "", v); gsub(/["'"'"' \t\r]/, "", v); return v }
+          { sub(/\r$/, "") }
+          FNR == 1 { st = ($0 == "---"); nm = ""; md = ""; next }
+          !st { next }
+          /^---[ \t]*$/ { if (nm == want) { print "F" md; exit } st = 0; next }
+          /^name:/ { v = $0; sub(/^name:/, "", v); nm = clean(v) }
+          /^model:/ { v = $0; sub(/^model:/, "", v); md = clean(v) }' {} + 2>/dev/null | head -n 1)"
+        case "$res" in F*) found=1; am="${res#F}" ;; esac
+      fi
+      if [ -z "$M" ]; then
+        if [ -z "$T" ] || [ "$T" = "general-purpose" ]; then if [ -z "$SUBMODEL" ]; then inherits=1; else viavar=1; fi
+        elif [ "$found" = 1 ]; then
+          case "$am" in
+            inherit) inherits=1 ;;
+            '') if [ -z "$SUBMODEL" ]; then inherits=1; else viavar=1; fi ;;
+          esac
+        fi
       fi
     fi
     if [ "$inherits" = 1 ]; then
       WARN="Delegation check: this Agent spawn names no model, so it runs on the same model as this session. If that is a top-tier model, the subagent only moves the spend. Unless the task needs this session's level of reasoning, use subagent_type scout (Haiku) / analyst (Sonnet) or pass model haiku/sonnet."
+      [ "$FORCE" = 1 ] && WARN="Delegation check: CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 is set but CLAUDE_CODE_SUBAGENT_MODEL is not, so every subagent runs on the model of this session, whatever its file or the model parameter says. If that is a top-tier model, each spawn only moves the spend. Set CLAUDE_CODE_SUBAGENT_MODEL to a cheaper model."
     elif [ "$viavar" = 1 ] && is_top "$SUBMODEL"; then
       WARN="Delegation check: CLAUDE_CODE_SUBAGENT_MODEL is set to $SUBMODEL, a top-tier model, so this Agent spawn runs on it and only moves the spend. Set the variable to a cheaper model, or pass model haiku/sonnet, unless the task needs that level of reasoning."
-    elif [ -n "$M" ] && is_top "$M" && ! { [ -n "$am" ] && is_top "$am"; }; then
+      [ "$FORCE" = 1 ] && WARN="Delegation check: CLAUDE_CODE_SUBAGENT_MODEL is set to $SUBMODEL, a top-tier model, and CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 puts every subagent on it whatever its file or the model parameter says, so each spawn only moves the spend. Set the variable to a cheaper model."
+    elif [ "$FORCE" = 0 ] && [ -n "$M" ] && is_top "$M" && ! { [ -n "$am" ] && is_top "$am"; }; then
       WARN="Delegation check: this Agent spawn runs on $M, a top-tier model, so the subagent only moves the spend. Unless the task needs that level of reasoning, use subagent_type scout (Haiku) / analyst (Sonnet) or pass model haiku/sonnet."
     fi
   fi

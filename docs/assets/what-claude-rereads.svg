@@ -30,6 +30,6 @@
 <rect x="28" y="327" width="884" height="32" rx="6" fill="#1F2125" stroke="#E0B35A"/>
 <text x="470" y="347.5" text-anchor="middle" font-size="12">cache: cheap while warm, full price after 1 hour (subscription) or 5 minutes (API key)</text>
 <path d="M470 359 V381" fill="none" stroke="#9A9DA2" stroke-width="1.5"/>
-<rect x="190" y="381" width="560" height="31" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="470" y="399" text-anchor="middle" font-size="11">idle warning: after 60 minutes without a message, it tells you to run /handoff</text>
+<rect x="190" y="381" width="560" height="31" rx="6" fill="#1F2125" stroke="#6FC3C9"/><text x="470" y="399" text-anchor="middle" font-size="11">idle warning: once the cache has expired, it tells you to run /handoff</text>
 <rect x="28" y="433" width="16" height="11" rx="3" fill="#1F2125" stroke="#3A3D43"/><text x="51" y="442" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">what is re-sent</text><rect x="185" y="433" width="16" height="11" rx="3" fill="#1F2125" stroke="#6FC3C9"/><text x="208" y="442" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">what the kit does about it</text><rect x="422" y="433" width="16" height="11" rx="3" fill="#1F2125" stroke="#E0B35A"/><text x="445" y="442" fill="#9A9DA2" font-size="12" text-anchor="start" xml:space="preserve">the cache</text>
 </svg>
