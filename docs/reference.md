@@ -200,9 +200,9 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 
 `tail`, `head`, `sed -n` and `grep` on one named file (without `-r`) do not count. They are bounded reads, such as following a test log or reading a status.
 
-At the sixth heavy call since your last prompt or the last agent spawn, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. Other tool calls in between do not reset the count. It fires **once per [streak](glossary.md#streak)**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs.
+At the sixth heavy call since your last prompt or the last agent spawn, it adds one reminder: if more reading is coming, hand it to `scout` or `analyst` and take back conclusions only. Other tool calls in between do not reset the count. It fires **once per [streak](glossary.md#streak)**. The streak resets on the next agent spawn or the next prompt you type. Calls made inside helper agents are ignored, since that is where the reading belongs. When Claude runs several calls from one `REPL` call (Code Mode), the hook sees each inner call under its own name and counts those, not the `REPL` call around them.
 
-**Who sees it.** This reminder is for Claude. The hook prints only `hookSpecificOutput.additionalContext`, text for the model, and no `systemMessage` for you. Whether Claude Code also shows added context on your screen we have not checked, so do not wait for it to appear, and do not lower `CC_DELEGATE_AT` to see it. To see what the hook prints, run it by hand: [troubleshooting](troubleshooting.md#try-the-two-hooks-by-hand).
+**Who sees it.** This reminder is for Claude. The hook prints only `hookSpecificOutput.additionalContext`, text for the model, and no `systemMessage` for you. Claude Code does not show added context on your screen, also not after ctrl+o (checked on 2.1.347), so do not wait for it to appear, and do not lower `CC_DELEGATE_AT` to see it. To see what the hook prints, run it by hand: [troubleshooting](troubleshooting.md#try-the-two-hooks-by-hand).
 
 It also checks spawns, because a helper on the same expensive model as the main session only moves the spend. It warns when:
 

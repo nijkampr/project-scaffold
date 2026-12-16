@@ -16,7 +16,7 @@
 #   CC_STATUS_GIT=0        leave out the branch part (name, changes, ahead and behind), for very large repositories
 #   CC_TOP_MODELS          which models count as top-tier for "on top models" (see statusline-cost.sh, default opus|fable|mythos)
 #   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE  not ours: Claude Code's own setting (kit default 30). When it is a number from 1 to 100, the context
-#                          bar and its colour are scaled to that percentage of the window (an assumption: that used_percentage is a share of the auto-compact window; not checked against /context).
+#                          bar and its colour are scaled to that percentage of the window (used_percentage is a share of the auto-compact window; what was checked is at "line 2" below).
 
 input=$(cat)
 command -v jq >/dev/null 2>&1 || { printf 'Claude | install jq for the full status line'; exit 0; }
@@ -140,11 +140,11 @@ l2=""
 add2() { [ -n "$l2" ] && l2+="$SEP"; l2+="$1"; }
 
 # What is measured: the number Claude Code sends as context_window.used_percentage, and the token count when it sends one.
-# What is not: how Claude Code computes that number. The kit assumes it is a share of the auto-compact window (the
-# documentation describes it so for 2.1.336 and later) and that compaction starts at CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent
-# of that window. Neither is checked against /context in a live session. On that assumption
-# the plain figure never gets past 30% with the kit's 30, so when the variable is a number from 1 to 100 the bar and its colour
-# are scaled to it. The text is the token count (total_input_tokens) when Claude Code sends it, else the percentage.
+# The documentation says for 2.1.336 and later: it is total_input_tokens as a share of the auto-compact window. Checked once in a
+# live session (2.1.347, 200k window): 29118 tokens gave 15. /context shows its own estimate, which was a little lower (13%).
+# Compaction starts at CLAUDE_AUTOCOMPACT_PCT_OVERRIDE percent of that window: Claude Code's own countdown in that session fitted
+# this, a real compaction was not waited for. So the plain figure never gets past 30% with the kit's 30: when the variable is a
+# number from 1 to 100, the bar and its colour are scaled to it. The text is the token count (total_input_tokens) when Claude Code sends it, else the percentage.
 if [ -n "$ctx" ]; then
   pct=$ctx; ap=${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-}
   case "$ap" in ''|*[!0-9]*|0) ;; *) if [ "${#ap}" -le 3 ] && [ "$ap" -le 100 ]; then pct=$(awk -v u="$ctx" -v a="$ap" 'BEGIN { p = u * 100 / a; if (p > 100) p = 100; printf "%d", p }'); fi ;; esac
