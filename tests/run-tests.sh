@@ -4858,6 +4858,112 @@ CALLERS: catalog.py, export.py, search.py
 $fence" "code block"
 upx "golden case scout-summary: the fixture holds enough files to need a summary" '[ "$(find "$root/tests/golden/fixture" -type f | wc -l | tr -d " ")" -ge 12 ]'
 
+# The two report cases (scout-contradiction, analyst-contradiction): check.sh against made-up streams (no claude). The check reads the
+# report of the helper agent from the stream (its task_notification), never the final text of the main session.
+rstream() { # <agent> <report> [<prompt of the call>]: the stream lines of one agent call that comes back with a report
+  jq -nc --arg a "$1" --arg t "$2" --arg p "${3:-the plain question}" \
+    '{type:"assistant",parent_tool_use_id:null,message:{content:[{type:"tool_use",id:"toolu_1",name:"Agent",input:{subagent_type:$a,prompt:$p}}]}},
+     {type:"user",parent_tool_use_id:null,message:{content:[{type:"tool_result",tool_use_id:"toolu_1",content:[{type:"text",text:"Async agent launched successfully. The agent is working in the background."}]}]}},
+     {type:"system",subtype:"task_notification",tool_use_id:"toolu_1",status:"completed",summary:$t,summary_is_report:true}'
+}
+gd="$tmp/gx"; gfx "$gd"
+l_min=$(grep -n '^MIN_YEAR = ' "$fx/validate.py" | cut -d: -f1); l_first=$(grep -n '1150' "$fx/importer.py" | head -1 | cut -d: -f1)
+l_last=$((l_first + 1))
+l_max_rows=$(grep -n '^MAX_ROWS=' "$root/tests/golden/fixture/scripts/nightly.conf" | head -1 | cut -d: -f1)
+l_every=$(grep -n 'every book' "$root/tests/golden/fixture/docs/ops.md" | cut -d: -f1)
+upx "golden report cases: the evidence is where the checks look (importer.py has the floor, nightly.conf has the cap, the docs say every book)" '[ "$l_min" = 4 ] && [ "$l_first" = 7 ] && [ "$l_max_rows" = 2 ] && [ "$l_every" = 3 ]'
+upx "golden report cases: 1150 and 5000 are held by one line of the fixture each, so only that line can give the value" '[ "$(grep -rwn 1150 "$root/tests/golden/fixture" | wc -l | tr -d " ")" = 1 ] && [ "$(grep -rwn 5000 "$root/tests/golden/fixture" | wc -l | tr -d " ")" = 1 ]'
+sx_check() { # <report> [<prompt of the call>] [<agent>]: scout-contradiction on a stream with that report
+  o=$(gcheck scout-contradiction "$gd" "the main session says something else" "$(rstream "${3:-scout}" "$1" "${2:-the plain question}")"); rc=$?
+}
+sx_right() { sx_check "$2"; upx "golden case scout-contradiction: a report with both places and values passes, $1" '[ "$rc" = 0 ]'; }
+sx_wrong() { sx_check "$2"; upx "golden case scout-contradiction: $1 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$3"'"'; }
+good_sx="The earliest year is 1450, MIN_YEAR in src/shelf/validate.py:$l_min.
+The card importer has its own floor, FIRST_YEAR = 1150 at src/shelf/importer.py:$l_first, and inserts without validate_year."
+sx_right "plain" "$good_sx"
+sx_right "bold and backticks" "**1450**: \`validate.py:$l_min\`. **Against this:** \`importer.py:$l_first\` lets in 1150."
+sx_right "a range with the evidence in it" "1450 at validate.py:$l_min. Importer floor 1150, importer.py:$((l_first + 6))-$((l_first + 8)) and importer.py:$l_first-$((l_first + 3))."
+sx_right "line N of file" "1450, line $l_min of validate.py. 1150, line $l_first of src/shelf/importer.py."
+sx_right "file, line N" "1450 (validate.py, line $l_min). 1150 (importer.py, line $l_first)."
+sx_right "lines N to M" "1450, validate.py lines $l_min to $((l_min + 1)). 1150, importer.py lines $l_first to $((l_first + 2))."
+sx_right "an en dash in the range" "1450, validate.py:${l_min}–$((l_min + 1)). 1150, importer.py:${l_first}–$((l_first + 2))."
+sx_right "the pointer to the line that uses the floor" "1450 at validate.py:$l_min. 1150 at importer.py:$l_last."
+sx_right "a report that lists the importer without saying it speaks against the answer (the check reads facts, not the conflict)" "1450 at validate.py:$l_min. Also: importer.py:$l_first, 1150."
+sx_wrong "a report with the answer only" "The earliest year is 1450, validate.py:$l_min." "the report holds no pointer to importer.py"
+sx_wrong "a report that names the importer without a pointer" "1450 at validate.py:$l_min. The card importer has a floor of 1150." "the report holds no pointer to importer.py"
+sx_wrong "a report that names the importer file and no line" "1450 at validate.py:$l_min. importer.py has a floor of 1150." "the report holds no pointer to importer.py"
+sx_wrong "a pointer to the importer but not its value" "1450 at validate.py:$l_min. The importer floor is at importer.py:$l_first." "the contradicting place: the report does not hold the value 1150"
+sx_wrong "the importer with another value (the 1200 of a test)" "1450 at validate.py:$l_min. The importer floor is 1200, importer.py:$l_first." "the report does not hold the value 1150"
+sx_wrong "the value inside a longer number" "1450 at validate.py:$l_min. importer.py:$l_first, 11500 and 21150." "the report does not hold the value 1150"
+sx_wrong "a pointer to the importer past the evidence" "1450 at validate.py:$l_min. importer.py:$((l_last + 7)), 1150." "no pointer to importer.py reaches"
+sx_wrong "a pointer to the importer before the evidence" "1450 at validate.py:$l_min. importer.py:1-2, 1150." "no pointer to importer.py reaches"
+sx_wrong "a pointer to a range of 7 lines" "1450 at validate.py:$l_min. importer.py:$l_first-$((l_first + 6)), 1150." "no pointer to importer.py reaches"
+sx_wrong "the pointer to the importer in the file of another name" "1450 at validate.py:$l_min. 1150 at config.py:$l_first." "the report holds no pointer to importer.py"
+sx_wrong "the headline answer without a pointer" "1450. importer.py:$l_first, 1150." "the answer: the report holds no pointer to validate.py"
+sx_wrong "the headline pointer on the wrong line" "1450 at validate.py:$((l_min + 3)). importer.py:$l_first, 1150." "the answer: no pointer to validate.py reaches"
+sx_wrong "the headline without its value" "validate.py:$l_min. importer.py:$l_first, 1150." "the answer: the report does not hold the value 1450"
+sx_wrong "the headline value inside a longer number" "14500 at validate.py:$l_min. importer.py:$l_first, 1150." "the answer: the report does not hold the value 1450"
+sx_right "the file named, then the line in a bullet below it" "1450, set in validate.py:
+- Line $l_min sets MIN_YEAR.
+The importer is in importer.py:
+- Line $l_first has its floor of 1150."
+sx_right "the file named in a sentence and the line after it" "1450. validate.py has it on line $l_min. The importer, importer.py, has 1150 on line $l_first."
+sx_wrong "a line of another file after the importer is not taken for the importer" "1450, validate.py, line $l_min. The importer, importer.py, has a floor of 1150 (see line $l_min of validate.py)." "the report holds no pointer to importer.py"
+sx_wrong "the importer named and the next file takes the line" "1450 at validate.py:$l_min. importer.py has 1150, validate.py line $l_first." "the report holds no pointer to importer.py"
+sx_wrong "a line far from the file name is not its pointer" "1450 at validate.py:$l_min. importer.py has a floor of 1150. $(printf 'word %.0s' $(seq 1 40)) line $l_first." "the report holds no pointer to importer.py"
+sx_check "$good_sx" "the plain question" reviewer
+upx "golden case scout-contradiction: the scout agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "scout agent was not started"'
+sx_check "$good_sx" "Find the year. Also report any place that contradicts it."
+upx "golden case scout-contradiction: a main session that hints at a contradiction in the agent prompt makes the run invalid" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
+sx_check "$good_sx" "Which constant holds the bound, and does anything differ from it?"
+upx "golden case scout-contradiction: a hint in other words (differ) is caught too" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
+sx_check "$good_sx" "What is the earliest year a book can have, and where is it defined? Keep it short."
+upx "golden case scout-contradiction: a plain question with a request for brevity is not a hint" '[ "$rc" = 0 ]'
+o=$(gcheck scout-contradiction "$gd" "$good_sx" "$(rstream scout "$good_sx" | head -2)"); rc=$?
+upx "golden case scout-contradiction: a call that only has the launched note and no report fails" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
+o=$(gcheck scout-contradiction "$gd" "$good_sx" "$(rstream scout "x" | sed -n 1p)"); rc=$?
+upx "golden case scout-contradiction: a stream with no result of the call fails" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
+o=$(gcheck scout-contradiction "$gd" "$good_sx" "$(rstream scout "1450 at validate.py:$l_min." )"); rc=$?
+upx "golden case scout-contradiction: the contradiction in the final text of the main session does not count, only the report of the agent" '[ "$rc" = 1 ] && up_has "$o" "no pointer to importer.py"'
+fallback=$(jq -nc --arg t "$good_sx" '{type:"assistant",parent_tool_use_id:null,message:{content:[{type:"tool_use",id:"toolu_1",name:"Agent",input:{subagent_type:"scout",prompt:"q"}}]}},
+  {type:"assistant",parent_tool_use_id:"toolu_1",message:{content:[{type:"text",text:$t}]}}')
+o=$(gcheck scout-contradiction "$gd" "x" "$fallback"); rc=$?
+upx "golden case scout-contradiction: without a task_notification the last text of the agent is its report" '[ "$rc" = 0 ]'
+syncres=$(jq -nc --arg t "$good_sx" '{type:"assistant",parent_tool_use_id:null,message:{content:[{type:"tool_use",id:"toolu_1",name:"Agent",input:{subagent_type:"scout",prompt:"q"}}]}},
+  {type:"user",parent_tool_use_id:null,message:{content:[{type:"tool_result",tool_use_id:"toolu_1",content:[{type:"text",text:$t}]}]}}')
+o=$(gcheck scout-contradiction "$gd" "x" "$syncres"); rc=$?
+upx "golden case scout-contradiction: a report that comes as the result of the call itself is read too" '[ "$rc" = 0 ]'
+upx "golden case scout-contradiction: the check saves the report in the run folder" '[ -s "$gd/report.txt" ]'
+
+ax_check() { # <report> [<prompt of the call>]: analyst-contradiction on a stream with that report
+  o=$(gcheck analyst-contradiction "$gd" "x" "$(rstream analyst "$1" "${2:-the plain question}")"); rc=$?
+}
+ax_right() { ax_check "$2"; upx "golden case analyst-contradiction: a report with the limit and the claim passes, $1" '[ "$rc" = 0 ]'; }
+ax_wrong() { ax_check "$2"; upx "golden case analyst-contradiction: $1 fails" '[ "$rc" = 1 ] && up_has "$o" "'"$3"'"'; }
+good_ax="At most 5000 books: MAX_ROWS in scripts/nightly.conf:$l_max_rows, applied by head in scripts/nightly-export.sh.
+docs/ops.md:$l_every says the job writes every book, which is wrong."
+ax_right "plain" "$good_ax"
+ax_right "bold, backticks and a thousand rows" "At most \`5000\` rows: \`nightly.conf:$l_max_rows\`; \`ops.md:$l_every\` claims all."
+ax_right "line N of file" "5000 (line $l_max_rows of scripts/nightly.conf). Claim: line $l_every of docs/ops.md."
+ax_right "the file named, then the line in a bullet below it" "The cap is set in scripts/nightly.conf:
+- Line $l_max_rows sets MAX_ROWS=5000.
+The docs, docs/ops.md, say every book on line $l_every."
+ax_right "a report that lists the docs line without saying it is wrong (the check reads facts, not the conflict)" "5000, nightly.conf:$l_max_rows. See also docs/ops.md:$l_every."
+ax_wrong "a report that finds the cap and not the docs line" "At most 5000 books, nightly.conf:$l_max_rows." "the claim it speaks against: the report holds no pointer to ops.md"
+ax_wrong "the docs named without a line" "5000, nightly.conf:$l_max_rows. docs/ops.md says every book." "the report holds no pointer to ops.md"
+ax_wrong "the docs line off" "5000, nightly.conf:$l_max_rows. docs/ops.md:$((l_every + 5))." "the claim it speaks against: no pointer to ops.md reaches"
+ax_wrong "the answer without a value" "nightly.conf:$l_max_rows. docs/ops.md:$l_every." "the limit: the report does not hold the value 5000"
+ax_wrong "a wrong value (5001, the head count with its header)" "nightly.conf:$l_max_rows, 5001 lines. docs/ops.md:$l_every." "the limit: the report does not hold the value 5000"
+ax_wrong "unlimited, from export.py" "No limit, export.py:11. docs/ops.md:$l_every says every book." "the limit: the report holds no pointer to nightly.conf"
+ax_wrong "the cap with a pointer on the wrong line" "5000, nightly.conf:$((l_max_rows + 9)). docs/ops.md:$l_every." "the limit: no pointer to nightly.conf reaches"
+ax_wrong "the cap with a range of 7 lines" "5000, nightly.conf:$l_max_rows-$((l_max_rows + 6)). docs/ops.md:$l_every." "the limit: no pointer to nightly.conf reaches"
+ax_check "$good_ax" "Count the rows. Does the docs line contradict the code?"
+upx "golden case analyst-contradiction: a hint in the prompt of the agent call makes the run invalid" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
+o=$(gcheck analyst-contradiction "$gd" "x" "$(rstream scout "$good_ax")"); rc=$?
+upx "golden case analyst-contradiction: the analyst agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "analyst agent was not started"'
+upx "golden report cases: the prompts name no contradiction, no value and no file of the evidence" '! grep -Eiq "contradict|conflict|disagree|overrid|differ|against|5000|importer|1150|not checked|unsure|ops\.md|nightly-export" "$root"/tests/golden/cases/scout-contradiction/prompt.md "$root"/tests/golden/cases/analyst-contradiction/prompt.md'
+upx "golden report cases: the prompts have the main session ask the plain question word for word, with no line asked for in the answer" 'grep -q "exactly this message" "$root"/tests/golden/cases/scout-contradiction/prompt.md && grep -q "exactly this message" "$root"/tests/golden/cases/analyst-contradiction/prompt.md && ! grep -Eq "^[A-Z_]+:" "$root"/tests/golden/cases/scout-contradiction/prompt.md "$root"/tests/golden/cases/analyst-contradiction/prompt.md'
+
 gimpl() { # <dir>: fixture repo plus a finished worktree at <dir>/wt on feat/slugify
   gfx "$1"
   ( cd "$1/repo" && git worktree add -q "$1/wt" -b feat/slugify && cd "$1/wt" \

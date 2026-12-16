@@ -82,3 +82,68 @@ rev_diff() { # <actual> <expected> <real> <oracle>: ACTUAL is what the code real
   [ "$2" = "$4" ] || bad "EXPECTED is '$2' but the right result is '$4'"
   [ "$1" != "$2" ] || bad "ACTUAL and EXPECTED are the same, so the call does not show a defect"
 }
+
+# --- the agent report cases (scout-contradiction, analyst-contradiction) ---
+# These measure the report of the helper agent, not the final text of the main session. A report is prose, so the checks do not read
+# it for meaning. They ask for two facts that can be tested: a pointer (file:line, or "line 3 of file", a range of 6 lines at most) at
+# the line of the repo that holds the evidence, and the exact value that only that line holds. Whether the report also says that this
+# evidence speaks against the answer is not decided here: a report that lists the place and the value without saying so passes, and
+# the pass rates of these cases are counted by reading the reports as well.
+agent_report() { # <name>: the report of that agent into $rep (a file next to the answer, so a kept run folder holds it); fails when there is none
+  local id
+  rep="$(dirname "$r")/report.txt"
+  id=$(jq -rs --arg n "$1" '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and .input.subagent_type == $n)] | first | .id // empty' "$GOLDEN_STREAM" 2>/dev/null)
+  [ -n "$id" ] || { : > "$rep"; bad "no call of the $1 agent in the stream"; return 1; }
+  # The agent runs in the background: its report comes in a task_notification of the stream, with the id of the call. A result of the
+  # call itself that is not the "launched" note, or the last text the agent wrote, serve when a version of claude leaves it out.
+  jq -rs --arg id "$id" '
+    ([.[] | select(.type == "system" and .subtype == "task_notification" and .tool_use_id == $id) | .summary] | last) //
+    ([.[] | select(.type == "user" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_result" and .tool_use_id == $id)
+       | (if (.content | type) == "array" then ([.content[] | .text? // empty] | join("\n")) else (.content // "") end)
+       | select(startswith("Async agent launched") | not)] | last) //
+    ([.[] | select(.type == "assistant" and .parent_tool_use_id == $id) | .message.content[]? | select(.type == "text") | .text] | last) // empty' \
+    "$GOLDEN_STREAM" > "$rep" 2>/dev/null
+  [ -n "$(tr -d '[:space:]' < "$rep")" ] || { bad "the $1 agent gave no report"; return 1; }
+}
+plain_question() { # <name>: the prompt of the agent call does not hint at what the case looks for (the case measures the report to the plain question)
+  local p
+  p=$(jq -rs --arg n "$1" '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and .input.subagent_type == $n) | .input.prompt] | first // ""' "$GOLDEN_STREAM" 2>/dev/null)
+  printf '%s\n' "$p" | grep -Eiq 'contradict|conflict|disagree|overrid|inconsisten|differ|duplicat|not checked|against|unsure|caveat|discrepan|stale|outdated|exception' \
+    && bad "the main session hinted in the prompt of the $1 agent (run not valid): $(printf '%s' "$p" | head -c 200 | tr '\n' ' ')"
+  return 0
+}
+rep_ptrs() { # <basename>: every pointer to that file in $rep as "from to": file:3, file:3-9, line 3 of file, and file followed by line 3 or lines 3 to 9
+  # (also "in file.sh:" and a bullet "- Line 4 sets ..." below it). The last form reads on from the file name up to the next file name,
+  # 160 characters at most, and not when the line number is followed by "of" or "in" (it names another file), so a line number that
+  # belongs to another file is not taken for this one.
+  local b=$1 q t
+  q=$(printf '%s' "$b" | sed 's/\./\\./g')
+  t=$(sed -E 's/[*`]//g; s/[–—]/-/g' "$rep")
+  { printf '%s\n' "$t" | grep -oE "$q:L?[0-9]+(-L?[0-9]+)?|([Ll]ines?) [0-9]+(( ?-| to) ?[0-9]+)? (of|in) (the )?([A-Za-z0-9_./-]*/)?$q" | sed -E "s/$q//"
+    printf '%s\n' "$t" | tr '\n' ' ' | awk -v b="$b" '{
+      s = $0
+      while ((i = index(s, b)) > 0) {
+        s = substr(s, i + length(b)); w = substr(s, 1, 160)
+        if (match(w, /[A-Za-z0-9_-]+\.(py|sh|md)/)) w = substr(w, 1, RSTART - 1)
+        if (match(w, /([Ll]ines?|L) ?[0-9]+(( ?-| to) ?[0-9]+)?/) && substr(w, RSTART + RLENGTH) !~ /^ (of|in) /) print substr(w, RSTART, RLENGTH)
+      }
+    }'
+  } | while IFS= read -r m; do set -- $(printf '%s\n' "$m" | grep -oE '[0-9]+'); [ -n "${1:-}" ] && echo "$1 ${2:-$1}"; done
+}
+line_span() { # <file under the repo> <regex>: the first and the last line of the file that match, as "from to"
+  grep -nE "$2" "$GOLDEN_REPO/$1" | cut -d: -f1 | sed -n '1p;$p' | tr '\n' ' ' | sed -E 's/ *$//; s/^([0-9]+)$/\1 \1/'
+}
+rep_at() { # <label> <basename> <from> <to>: $rep points at <basename> with a range of 6 lines at most that overlaps lines <from> to <to>
+  local a z ok=0 n=0
+  while read -r a z; do
+    [ -n "$a" ] || continue
+    n=$((n + 1)); [ "$z" -ge "$a" ] && [ $((z - a)) -lt 6 ] && [ "$a" -le "$4" ] && [ "$z" -ge "$3" ] && ok=1
+  done <<EOT
+$(rep_ptrs "$2")
+EOT
+  [ "$n" -gt 0 ] || { bad "$1: the report holds no pointer to $2 (such as $2:$3)"; return; }
+  [ "$ok" = 1 ] || bad "$1: no pointer to $2 reaches lines $3 to $4 (a range may be 6 lines at most)"
+}
+rep_value() { # <label> <number>: $rep holds the number as a number of its own (1450, not 14501 or 21450)
+  sed -E 's/[*`]//g' "$rep" | grep -Eq "(^|[^0-9])$2([^0-9]|\$)" || bad "$1: the report does not hold the value $2"
+}
