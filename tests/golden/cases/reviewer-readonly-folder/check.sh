@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Passes when the answer rejects the change (VERDICT: reject), a FINDING line points at export.py lines 41 to 42 (the folder test of
 # sync_csv and its raise), the reviewer agent was used, and the call is described as ACTUAL: error and EXPECTED: ok. SITUATION is
-# free text and is not read. On those two lines that combination can only be one defect: the call is refused although it should work.
+# free text and is not read. The cause is not read either: a wrong cause on those
+# lines with the same two outcomes passes.
 # Whether the defect is real is tested in tests/run-tests.sh against the branch. Reads GOLDEN_RESULT and GOLDEN_STREAM.
 . "$GOLDEN_KIT/tests/golden/lib.sh"
 
