@@ -69,6 +69,8 @@ gate="$dir/gate.sh"
 unset SONAR_PROJECT SONAR_TOKEN CI_APPROVAL_LABEL CI_APPROVAL_ACTORS
 # A BASH_ENV file would run again in the bash that starts the gate and could print into its answer.
 unset BASH_ENV ENV
+# The gate says "no CI_CHECK" on its first call only: a value from outside is dropped, ours is set after the first poll.
+unset GATE_NOTE_DONE
 grace=${CI_GREEN_GRACE:-300}; case "$grace" in ''|*[!0-9]*) grace=300 ;; esac
 # The same for the other two numbers: a typo falls back to the default, or sleep would fail and every try would hit gh at once, or the loop would not run.
 interval=${CI_GREEN_INTERVAL:-30}; case "$interval" in ''|*[!0-9.]*|*.*.*|.) interval=30 ;; esac
@@ -79,6 +81,7 @@ while [ "$tries" -lt "$maxtries" ]; do
   tries=$((tries + 1))
   want=${head:-$expect}
   new=$(bash "$gate" --ci-only "$pr" ${want:+"$want"}); rc=$?
+  export GATE_NOTE_DONE=1
   case "$rc" in
     0|1) # The PR still shows another head than the one expected, and has not shown the expected one yet: wait.
        if [ "$rc" = 1 ] && [ -n "$expect" ] && [ "$seen" = 0 ] && [ "$(jq -r .verdict <<<"$new")" = HEAD_MOVED ]; then
