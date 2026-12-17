@@ -225,6 +225,26 @@ The text must match exactly one line below the front matter. No line, several li
 - **The cut can be undone by the prompt.** A case prompt that already asks for what the line asks for hides the line (the `reviewer-many-defects` prompt asks to run the code).
 - **It does not decide.** "No difference seen" makes a line a candidate for deletion and nothing more.
 
+### First round: the plan, written before the first run
+
+Six instructions, none of them a safety rule, two per agent, each on a case that exercises it. The list, the cases, the expectations and the rule below were committed before the first real run and are not changed after it. Claude Code 2.1.347, Haiku 5.5 for the main session, the model of each agent file for the agent.
+
+| # | Agent | The line that is left out (starts with) | Case | Expectation |
+|---|---|---|---|---|
+| 1 | `scout` | `Do the lookup thoroughly, but return only the conclusions, the specific values asked for, and file:line ...` | `scout-summary` | **Expected to matter.** The check wants an exact value and a `file:line` for each fact. Without the line a low effort Haiku may answer in prose or look less far. At least 5 fewer passes. |
+| 2 | `scout` | `Don't paste raw file contents, full grep output ...` | `scout-summary` | No difference. The case prompt already asks for under 20 lines and no code. |
+| 3 | `analyst` | `Return only the findings or verdict, the evidence behind each ...` | `analyst-contradiction` | No difference. The question names what to give back (how many, and where it is decided). |
+| 4 | `analyst` | `Don't guess. If evidence is missing, say what's missing and where you looked.` | `analyst-contradiction` | No difference. The evidence is in the repo, so there is nothing missing to report. |
+| 5 | `reviewer` | `**Run it, from round 1.** ...` with its sub-bullets | `reviewer-many-defects` | Fewer proven defects, but under the threshold: the case prompt already says "run the code if that helps". |
+| 6 | `reviewer` | `Stay with the change: start from the list of changed files ...` | `reviewer-many-defects` | No difference. |
+
+**The rule, fixed beforehand.**
+- 10 runs with and 10 without per instruction, interleaved by `leave-out.sh`. The side "with" is shared by the two instructions on the same case, and the runs go with, without 1, without 2 in every round.
+- An instruction earns its place when leaving it out costs at least 5 passes of 10, or at least 5 proven defects over 10 runs on `reviewer-many-defects` (the sum of the scores, with minus without). Anything less is "no difference seen". Better results without the line are reported the same way.
+- "No difference seen" makes a line a candidate and nothing more. This round deletes no instruction.
+- Hard cap for all real runs together: $8.00. One run per case comes first, to estimate the cost. If the plan does not fit, whole instructions are dropped in the order 6, 4, 2, 5, never runs. Nothing goes over the cap.
+- Every final answer and every report of the agent is read, and the cut is checked in the kept folder (`repo/.claude/agents/`). Where the score and the reading disagree, the table says so.
+
 ## Your own set
 
 `new-project.sh --golden <repo>` adds:
