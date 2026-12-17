@@ -37,6 +37,14 @@ The article's point: harness structure that patched an old model's weakness (ins
 
 **The article's advice depends on the model.** Its examples are about newer models, for example that verification rituals can be removed "starting with the Opus 5 release", and it says the right amount of structure "changes from model to model". If you run an older model, some of the kit's omissions (no verification instructions, short prompts) may hurt. Check on your own work.
 
+## A limit of the fresh reviewer
+
+**Fresh context removes the bias of the build session. It does not remove what the model itself tends to miss.** A `reviewer` has not seen the build, but it runs on the same kind of model as the builder, and a blind spot goes with the model.
+
+The measured example is in [golden](golden.md#does-a-reviewer-that-has-to-try-to-break-the-change-find-more). On a change with 6 planted defects, the Sonnet reviewer proved the same 4 in 19 of 20 runs (one run had 3) and never proved the other two (a page size that ignores its setting, two lends at the same moment). Two Sonnet reviews together found the same 4. An instruction to write a failing test for each suspect and try to break the change did not change that (40 against 39 defects in 10 runs each). An Opus reviewer saw the page-size defect in 3 of 6 reviews and proved it in 1, at 2.6 times the cost; the same-moment defect stayed unseen in all 26 runs. One fixture and small numbers, so read it as an example, not a rate.
+
+So a verdict of `pass` means that nothing was found that this model finds. For a change where a miss is expensive, ask for `expert-reviewer`, and read what it flags as not sure.
+
 ## Beyond the article
 
 Two choices come from the author's experience, not from the article:
