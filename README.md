@@ -109,6 +109,7 @@ What "usage" means depends on how you pay, so the line shows what Claude Code re
 | [Decisions and docs](docs/decisions-and-docs.md) | ADRs, the brief, the docs rule and the check that keeps the ADR index honest |
 | [The run kit](docs/run-kit.md) | Long builds: the handoff file, rules of engagement, builders in worktrees, the CI gate, the merge |
 | [Golden cases](docs/golden.md) | Pass or fail checks that run real tasks through `claude -p`: the kit's own set, yours, the cost rule |
+| [The kit against plain Claude Code](docs/kit-vs-plain.md) | A paid comparison you run yourself: the same five tasks with and without the kit, a hidden check, the rule that decides, the cost cap. No results yet |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and what to do about them |
 | [Reference](docs/reference.md) | Every agent, warning, status line switch and setting |
 | [Glossary](docs/glossary.md) | The terms the docs use, from ADR to worktree, and the model sizes |

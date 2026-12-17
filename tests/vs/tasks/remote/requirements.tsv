@@ -1,0 +1,8 @@
+test_zone_4_pays_the_surcharge	docs/remote-surcharge.md	A parcel to zone 4 pays a remote-area surcharge of 300 cents
+test_zones_1_to_3_pay_nothing_extra	docs/remote-surcharge.md	Parcels to zones 1 to 3 pay nothing extra
+test_express_percent_is_on_the_shipping_price_only	docs/remote-surcharge.md	the surcharge is not part of it
+test_invoice_includes_the_surcharge	docs/remote-surcharge.md	the surcharge has to show in the label, the invoice
+test_report_includes_the_surcharge	docs/remote-surcharge.md	the monthly report and the command line
+test_cli_includes_the_surcharge	docs/remote-surcharge.md	the monthly report and the command line
+test_label_of_a_zone_4_parcel_says_remote	docs/remote-surcharge.md	has the word REMOTE after the zone
+test_other_labels_keep_their_format	docs/remote-surcharge.md	All other labels keep their format

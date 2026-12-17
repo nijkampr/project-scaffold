@@ -77,5 +77,6 @@ docs/                  the documentation pages, and docs/assets/ with the figure
                        and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
 tests/golden/          the kit's own golden cases: run-golden.sh, fixture/, cases/ (spends real tokens, never run in CI)
+tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, base/, and its tests test-runner.sh and validate.py (run-tests.sh runs both)
 .github/               the CI workflow and ci-logic.sh
 ```
