@@ -31,9 +31,11 @@
 #     above it, as given and with symlinks resolved, holds CLAUDE.md, CLAUDE.local.md, AGENTS.md, .claude/CLAUDE.md, .claude/CLAUDE.local.md,
 #     .claude/AGENTS.md or a .claude/rules folder. --list prints a WARNING about it and --prepare warns (nothing is spent there);
 #     --report works on any folder. The default --out is /var/tmp/project-scaffold-vs-<uid> (made with mode 700; a symlink or a folder of
-#     somebody else is refused), not under HOME. There is no way to switch the check off.
+#     somebody else is refused), not under HOME. There is no way to switch the check off. The check runs again before every run and right
+#     after every run (a file that came up during a run makes it invalid, cost counted, and stops the set). A relative --out is made absolute.
+#     A managed CLAUDE.md or managed-settings.json cannot be removed: a warning, not a refusal.
 # State that counts: the tip of branch main of the scratch repo (git archive), the same for both sides; see tests/vs/check.py.
-# Environment for the tests: VS_TASKS_DIR, VS_OUT, VS_CHECK (another check script), VS_TMP_BASE (the folder of the default --out, /var/tmp).
+# Environment for the tests: VS_TASKS_DIR, VS_OUT, VS_CHECK (another check script), VS_TMP_BASE (the folder of the default --out, /var/tmp), VS_MANAGED_ROOT (a prefix for the managed policy paths).
 # Exit 0 when every selected run finished, 1 when something failed to start, 2 on a usage error or without the opt-in, 3 when the total
 # limit stopped the run, 130/143 after Ctrl-C or kill. Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
@@ -64,6 +66,9 @@ while [ $# -gt 0 ]; do
     *) echo "error: unexpected argument: $arg (try --help)" >&2; exit 2 ;;
   esac
 done
+# $out becomes absolute once, here: claude starts in the task repo, so a relative path would point somewhere else there.
+case "$out" in '') ;; /*) ;; *) out="$PWD/$out" ;; esac
+[ "$out" = / ] || out="${out%/}"
 # The default run folder is not under HOME: see "the run folder" below. VS_TMP_BASE exists for the tests.
 default_out=0
 if [ -z "$out" ]; then default_out=1; out="${VS_TMP_BASE:-/var/tmp}/project-scaffold-vs-$(id -u)"; fi
@@ -168,16 +173,26 @@ parent_problem="$(instr_above "$out")"
 parent_msg() { # the reason, for every mode
   echo "$parent_problem is in a folder above the run folder $out. Claude Code loads instruction files from every folder above its working directory, on both sides, so the runs would not be plain against kit. Use --out with a folder outside $(dirname "$parent_problem" | sed 's|/\.claude$||')."
 }
-# The default folder: private to this user. Made on first use; a symlink or a folder of somebody else is refused.
+# The default folder: private to this user. Made on first use with mode 700; a symlink or a folder of somebody else is refused, and
+# chmod only comes after both checks. (The refusal of a folder of somebody else is not tested: that needs root, see test-runner.sh.)
 if [ "$default_out" = 1 ] && [ "$report" != 1 ]; then
+  if [ ! -e "$out" ] && [ ! -L "$out" ] && [ "$list" != 1 ]; then
+    [ -d "$(dirname "$out")" ] || { echo "error: $(dirname "$out") does not exist. Use --out with a folder of your own." >&2; exit 2; }
+    mkdir -m 700 "$out" 2>/dev/null || { echo "error: could not make the run folder $out. Use --out with a folder of your own." >&2; exit 2; }
+  fi
   if [ -L "$out" ]; then echo "error: $out is a symlink. The default run folder is not used then. Use --out with a folder of your own." >&2; exit 2; fi
   if [ -e "$out" ] && [ ! -O "$out" ]; then echo "error: $out belongs to somebody else. Use --out with a folder of your own." >&2; exit 2; fi
-  if [ "$list" != 1 ]; then
-    [ -d "$(dirname "$out")" ] || { echo "error: $(dirname "$out") does not exist. Use --out with a folder of your own." >&2; exit 2; }
-    ( umask 077; mkdir -p "$out" ) 2>/dev/null; chmod 700 "$out" 2>/dev/null
-    [ -d "$out" ] && [ ! -L "$out" ] && [ -O "$out" ] || { echo "error: could not make a private run folder $out. Use --out with a folder of your own." >&2; exit 2; }
-  fi
+  if [ -d "$out" ] && [ "$list" != 1 ]; then chmod 700 "$out" 2>/dev/null; fi
 fi
+# Managed policy (a managed CLAUDE.md, managed-settings.json) is applied to both sides and cannot be removed: a warning, not a refusal.
+# VS_MANAGED_ROOT is a prefix for these paths, for the tests.
+managed_found=""
+for f in "${VS_MANAGED_ROOT:-}/Library/Application Support/ClaudeCode/CLAUDE.md" "${VS_MANAGED_ROOT:-}/Library/Application Support/ClaudeCode/managed-settings.json" \
+         "${VS_MANAGED_ROOT:-}/etc/claude-code/CLAUDE.md" "${VS_MANAGED_ROOT:-}/etc/claude-code/managed-settings.json"; do
+  [ -e "$f" ] && managed_found="$managed_found
+    $f"
+done
+managed_msg="WARNING: managed policy found, it applies to both sides and cannot be switched off here:$managed_found"
 
 # ---- the plan ----
 # sequence: lines "<task> <side> <n>" in the order the runs happen
@@ -241,6 +256,7 @@ echo "The usual spend is lower, but this script does not know it before the run.
 if [ "$list" = 1 ]; then
   printf '%s' "$pending" | sed 's/^/  would run: /'
   [ -z "$parent_problem" ] || echo "WARNING: real runs refuse to start here: $(parent_msg)"
+  [ -z "$managed_found" ] || echo "$managed_msg"
   exit 0
 fi
 
@@ -373,6 +389,7 @@ if [ "$prepare" = 1 ]; then
   case "$pside" in plain|kit) ;; *) echo "error: the side is plain or kit, not $pside" >&2; exit 2 ;; esac
   [ -d "$tasks_dir/$ptask" ] || { echo "error: no such task: $ptask" >&2; exit 2; }
   [ -z "$parent_problem" ] || echo "WARNING: nothing is spent here, so this builds the setup anyway, but real runs refuse to start: $(parent_msg)"
+  [ -z "$managed_found" ] || echo "$managed_msg"
   rd="$out/prepare-$ptask-$pside"; rm -rf "$rd"
   prepare_run "$ptask" "$pside" "$rd" || { echo "error: could not build the setup in $rd" >&2; exit 1; }
   build_env "$rd/home" "$rd/tmp"
@@ -386,6 +403,7 @@ fi
 
 # ---- real runs ----
 [ -z "$parent_problem" ] || { echo "error: $(parent_msg) Nothing was started." >&2; exit 2; }
+[ -z "$managed_found" ] || echo "$managed_msg" >&2
 [ -n "$total" ] || { echo "error: a real run needs --total <usd>, the limit for everything spent under $out" >&2; exit 2; }
 if [ "$yes" != 1 ]; then echo "Not running. Set VS=1 or pass --yes to run these for real." >&2; exit 2; fi
 missing=""
@@ -415,7 +433,7 @@ version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || versio
 # fd 3 is the real stderr: the handler can run while the wait below has stderr silenced. claude and the watchdog do not get it,
 # so a process they leave behind cannot keep a pipe of ours open.
 exec 3>&2
-cur_claude=""; cur_dog=""; cur_rd=""; cur_task=""; cur_side=""; cur_n=""; cur_start=0; kept=""
+stop_set=0; cur_claude=""; cur_dog=""; cur_rd=""; cur_task=""; cur_side=""; cur_n=""; cur_start=0; kept=""
 write_record() { # <status> <reason> <correct> <failed json> <cost or empty> <extra json object>
   local rd="$cur_rd" cost="$5"
   [ -n "$cost" ] || cost=null
@@ -473,6 +491,7 @@ EOT
   { wait "$cur_claude"; rc=$?; } 2>/dev/null
   : > "$rd/dogstop"; killtree "$cur_dog"; cur_claude=""; cur_dog=""
   rm -rf "$rd/home"   # the scratch config of the run; nothing in it is needed afterwards
+  late_problem="$(instr_above "$out")"   # a file that came up during the run may have been loaded by it
   # what the stream says
   res="$(jq -cs '[.[] | select(.type == "result")] | last // empty' "$stream" 2>/dev/null)"
   models="$(jq -cs '([.[] | select(.type == "assistant") | .message.model // empty] + ([.[] | select(.type == "result") | .modelUsage // {} | keys[]])) | unique | map(select(. != "<synthetic>"))' "$stream" 2>/dev/null)"; [ -n "$models" ] || models='[]'
@@ -484,7 +503,9 @@ EOT
   sub=""; [ -z "$res" ] || sub="$(printf '%s' "$res" | jq -r '.subtype // ""')"
   dirty="$(git -C "$rd/ws/repo" status --porcelain 2>/dev/null | head -c 1)"; ncommit="$(git -C "$rd/ws/repo" rev-list --count main 2>/dev/null || echo 0)"
   correct=false; failed='[]'; other=""
-  if [ -f "$rd/timeout" ]; then
+  if [ -n "$late_problem" ]; then
+    status=invalid; reason="an instruction file appeared above the run folder while it ran, so the run cannot be trusted: $late_problem"; stop_set=1
+  elif [ -f "$rd/timeout" ]; then
     status=limit; reason="time limit of ${limit}s"
   elif [ "$sub" = error_max_budget_usd ]; then
     status=limit; reason="cost limit of \$$cap"
@@ -526,6 +547,9 @@ echo "versions: Claude Code $version"
 spent="$(spent_now)"; echo "spent so far under $out: \$$spent"
 while read -r t s n; do
   [ -n "$t" ] || continue
+  # an instruction file may have appeared above the run folder since the last check
+  parent_problem="$(instr_above "$out")"
+  if [ -n "$parent_problem" ]; then echo "error: $(parent_msg) $t $s $n and later runs did not start. Nothing was started." >&2; list_kept; exit 2; fi
   spent="$(spent_now)"
   if [ "$(awk -v a="$spent" -v c="$cap" -v m="$margin" -v t="$total" 'BEGIN { print (a + c + m <= t + 0.00001) ? 1 : 0 }')" != 1 ]; then
     echo "stopping: spent so far \$$spent plus the cap of the next run \$$cap and a margin of \$$margin would pass the total limit \$$total. $t $s $n and later runs did not start." >&2
@@ -533,6 +557,7 @@ while read -r t s n; do
     exit 3
   fi
   do_run "$t" "$s" "$n" || { echo "error: run $t $s $n could not be set up or recorded, no later run started" >&2; list_kept; exit 1; }
+  if [ "$stop_set" = 1 ]; then parent_problem="$late_problem"; echo "error: during $t $s $n an instruction file appeared above the run folder. That run is invalid (its cost still counts), no later run started. $(parent_msg)" >&2; list_kept; exit 2; fi
 done <<EOT
 $pending
 EOT

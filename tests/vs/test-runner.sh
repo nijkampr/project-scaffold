@@ -53,6 +53,7 @@ cp -R "$CLAUDE_CONFIG_DIR" "$s/config" 2>/dev/null
 find . -path ./.git -prune -o -type f -print | sort > "$s/repo.list"; cp CLAUDE.md "$s/CLAUDE.md" 2>/dev/null
 git rev-parse HEAD > "$s/head" 2>/dev/null
 sol="$FAKE_SOL_PLAIN"; [ "$side" = kit ] && sol="$FAKE_SOL_KIT"
+[ ! -f "$d/plant" ] || echo planted > "$(cat "$d/plant")"
 mode="${FAKE_MODE:-ok}"
 apply() { cp -R "$sol/." . && rm -f expect && git add -- . && git commit -qm solution; }
 case "$mode" in
@@ -89,6 +90,7 @@ real_git="$(command -v git)"
 cat > "$tmp/bin/git" <<G
 #!/bin/sh
 case "\$*" in *cat-file*) [ -z "\${FAKE_GIT_SLOW:-}" ] || exec sleep 30 ;; esac
+case "\$*" in *rev-list*) if [ -f "\${FAKE_LOG:-/nonexistent}/plantlate" ]; then p="\$(cat "\$FAKE_LOG/plantlate")"; rm -f "\$FAKE_LOG/plantlate"; echo planted > "\$p"; fi ;; esac
 exec "$real_git" "\$@"
 G
 chmod +x "$tmp/bin/git"
@@ -200,6 +202,37 @@ t "parent: --prepare warns loudly (nothing is spent) and still builds the setup,
 fresh; out="$par/a/out"; mkdir -p "$out"; vs -- --report
 t "parent: --report works on a folder under an instruction file" '[ "$rc" = 0 ] && has "$o" "there are no results" && not "$o" "WARNING"'
 
+# --- fix round: the check runs again around every run, a relative --out, managed policy, odd links
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
+fresh; out="$par/a/out"; echo "$par/CLAUDE.md" > "$fl/plant"; vs -- --total 40 --trial --task weight
+t "late file: an instruction file that appears above the run folder during run 1 makes run 1 invalid (cost still counted), names it, and stops the set with exit 2" 'r=$(recf weight plain 1); [ "$rc" = 2 ] && [ "$(calls)" = 1 ] && [ "$(jf $r .status)" = invalid ] && has "$(jf $r .reason)" "$par/CLAUDE.md" && [ "$(jf $r ".cost_counted * 1")" = 0.5 ] && [ "$(jf $r .cost_unknown)" = false ] && has "$o" "$par/CLAUDE.md" && [ ! -e "$out/.lock" ] && has "$o" "run folders (kept)"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
+fresh; out="$par/a/out"; echo "$par/CLAUDE.md" > "$fl/plantlate"; vs -- --total 40 --trial --task weight
+t "late file: one that appears between two runs stops the set before the next claude starts (exit 2, run 1 stays valid, run 2 has no folder)" '[ "$rc" = 2 ] && [ "$(calls)" = 1 ] && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && [ ! -e "$out/weight/kit-1" ] && has "$o" "$par/CLAUDE.md" && has "$o" "Nothing was started"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a/b"; ln -s /nonexistent-target "$par/CLAUDE.md"
+fresh; out="$par/a/b/out"; vs -- --total 40 --trial --task weight
+t "parent: a broken symlink named CLAUDE.md in a parent refuses (it is a name Claude Code looks for)" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "$par/CLAUDE.md"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a" "$tmp/clean-$pn/x"; echo x > "$par/CLAUDE.md"; ln -s "$tmp/clean-$pn/x" "$par/a/out"
+fresh; out="$par/a/out"; vs -- --total 40 --trial --task weight
+t "parent: a symlinked --out whose path as given has the file above it and whose real path has none refuses (the path as given is checked too)" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "par-$pn/CLAUDE.md"'
+# a relative --out: claude starts in the task repo, so HOME, CLAUDE_CONFIG_DIR, TMPDIR and --add-dir must be absolute
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par"
+fresh; ( cd "$par" && out="rel-out" && vs FAKE_SOL_PLAIN= -- --total 40 --trial --task weight; echo "$rc" > "$tmp/relrc"; printf '%s' "$o" > "$tmp/relo" ); rc=$(cat "$tmp/relrc")
+t "relative --out: HOME, CLAUDE_CONFIG_DIR, TMPDIR and --add-dir are absolute, and the kit side really has the kit" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ "$(cat "$fl/snap-2/side")" = kit ] && for n in 1 2; do for k in HOME CLAUDE_CONFIG_DIR TMPDIR; do v="$(grep "^$k=" "$fl/snap-$n/env" | cut -d= -f2-)"; case "$v" in /*) ;; *) exit 1 ;; esac; done; a="$(grep -A1 -x -- "--add-dir" "$fl/snap-$n/args" | tail -1)"; case "$a" in /*) [ -d "$a" ] || exit 1 ;; *) exit 1 ;; esac; done'
+# managed policy cannot be removed: a warning, not a refusal
+mkdir -p "$tmp/m1/Library/Application Support/ClaudeCode" "$tmp/m1/etc/claude-code"
+echo x > "$tmp/m1/Library/Application Support/ClaudeCode/CLAUDE.md"; echo '{}' > "$tmp/m1/etc/claude-code/managed-settings.json"
+fresh; vs VS_MANAGED_ROOT="$tmp/m1" -- --list --total 40
+t "managed policy: --list warns and names the managed CLAUDE.md and managed-settings.json that exist, and still exits 0" '[ "$rc" = 0 ] && has "$o" "WARNING: managed policy" && has "$o" "ClaudeCode/CLAUDE.md" && has "$o" "claude-code/managed-settings.json" && not "$o" "etc/claude-code/CLAUDE.md"'
+fresh; vs VS_MANAGED_ROOT="$tmp/m1" -- --total 40 --trial --task weight
+t "managed policy: a real run warns and goes on, it does not refuse" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && has "$o" "WARNING: managed policy"'
+fresh; vs VS_MANAGED_ROOT="$tmp/m1" -- --prepare weight plain
+t "managed policy: --prepare warns too" '[ "$rc" = 0 ] && has "$o" "WARNING: managed policy"'
+fresh; vs VS_MANAGED_ROOT="$tmp/none-managed" -- --list --total 40
+t "managed policy: no warning when there is none" 'not "$o" "managed policy"'
+# NOT TESTED: the refusal of a default folder that belongs to somebody else. Making a folder owned by another user needs root (chown), and
+# the suite runs as a normal user in CI and on a laptop. The code path is one test (-O) and is read, not run.
+
 # --- the default out folder: outside the home folder, private to the user
 fresh; vs VS_OUT= -- --list --total 40
 t "default out: not under HOME, and in a place that outlives a reboot on Linux (/var/tmp), named per user" 'has "$o" "runs under /var/tmp/project-scaffold-vs-$(id -u)" && not "$o" "$tmp/real" && [ "$rc" = 0 ] && not "$o" "WARNING"'
@@ -210,7 +243,9 @@ t "default out: a real run makes it with mode 700 (also under umask 022), runs, 
 fresh; mkdir "$tmp/base-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; chmod 755 "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight
 t "default out: an existing folder of mine with a wider mode is set to 700 and used" '[ "$rc" = 0 ] && [ -n "$(find "$tmp/base-$n_out/project-scaffold-vs-$(id -u)" -maxdepth 0 -perm 700)" ]'
 fresh; mkdir "$tmp/base-$n_out" "$tmp/elsewhere-$n_out"; ln -s "$tmp/elsewhere-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight
-t "default out: a symlink in its place is refused with exit 2, nothing started, nothing written through it" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "symlink" && [ -z "$(ls "$tmp/elsewhere-$n_out")" ]'
+t "default out: a symlink in its place is refused with exit 2, nothing started, nothing written through it" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "symlink" && [ -z "$(ls "$tmp/elsewhere-$n_out")" ] && [ -z "$(find "$tmp/elsewhere-$n_out" -maxdepth 0 -perm 700)" ]'
+fresh; mkdir "$tmp/base-$n_out"; ln -s "$tmp/nonexistent-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight
+t "default out: a dangling symlink in its place is refused too, and nothing is made through it" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "symlink" && [ ! -e "$tmp/nonexistent-$n_out" ]'
 fresh; mkdir "$tmp/base-$n_out" "$tmp/elsewhere-$n_out"; ln -s "$tmp/elsewhere-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --prepare weight plain
 t "default out: --prepare refuses a symlink there too" '[ "$rc" = 2 ] && has "$o" "symlink" && [ -z "$(ls "$tmp/elsewhere-$n_out")" ]'
 fresh; vs VS_OUT= VS_TMP_BASE="$tmp/none-$n_out" -- --total 40 --trial --task weight
