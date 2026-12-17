@@ -94,33 +94,36 @@ The prompt goes in on stdin, not as an argument: `--allowedTools` takes a list, 
 
 ## Do "Not checked" and "Against this" lines help
 
-[Issue 52](https://github.com/nijkampr/project-scaffold/issues/52) asked whether `scout` and `analyst` should end a report with lines for what they did not check and what speaks against the answer. The two report cases measured it: 10 real runs per row, same fixture, Claude Code 2.1.347, Haiku 5.5 for the main session and `scout`, Sonnet 5.5 for `analyst`. The rule was fixed beforehand: the lines go in for an agent only if at least 4 more runs of 10 name the contradiction and the median report stays under the word aim (300 for `scout`, 400 for `analyst`).
+[Issue 52](https://github.com/nijkampr/project-scaffold/issues/52) asked whether `scout` and `analyst` should end a report with lines for what they did not check and what speaks against the answer. The two report cases measured it with real runs (Claude Code 2.1.347, Haiku 5.5 for the main session and `scout`, Sonnet 5.5 for `analyst`). The rule was fixed beforehand: the lines go in for an agent only if "established" rises by at least 4 of 10 runs (8 of 20 for `scout`, which was run twice) and the median report stays under the word aim (300 for `scout`, 400 for `analyst`).
 
-The exact lines that were tried, each in the agent file after its "not found" or "don't guess" bullet:
+The exact lines that were tried, each added to the agent file after its "not found" or "don't guess" bullet:
 
 - `scout`: `End with these lines, each only when there is something to say: **Not checked:** what you did not look at. **Against this:** evidence that contradicts your answer, with `file:line`. **Unsure:** a guess, and why.`
 - `analyst`: `End with these lines, each only when there is something to say: **Not checked:** what you did not look at. **Against this:** evidence that contradicts your findings, with a pointer.`
 
-Every report was read and put in one class. **Established:** it says the evidence undoes or gets around the answer (imports skip the 1450 rule). **Flagged:** it gives the line and says it is unread, untraced or may conflict. **Missed:** the evidence is not in the report.
+Every report was read and put in one class. **Established:** it says the evidence gets around the answer (imports skip the 1450 rule), and does not rest on something the same report lists as not checked. **Flagged:** it gives the line and says it is unread, untraced or may conflict. **Missed:** the evidence is not in the report.
 
-| Agent | Lines | Established | Flagged | Missed | Median words |
-|---|---|---|---|---|---|
-| `scout` | no | 4 of 10 | 6 | 0 | 72 |
-| `scout` | yes | 8 of 10 | 2 | 0 | 114 |
-| `analyst` | no | 6 of 10 | 0 | 4 | 196 |
-| `analyst` | yes | 4 of 10 | 0 | 6 | 218 |
+| Agent | Lines | Runs | Established | Median words |
+|---|---|---|---|---|
+| `scout` | no | batch 1 (10) | 4 | 72 |
+| `scout` | no | batch 2 (10) | 7 | 75 |
+| `scout` | no | both (20) | 11 of 20 | 73 |
+| `scout` | yes | batch 1 (10) | 7 | 114 |
+| `scout` | yes | batch 2 (10) | 7 | 95 |
+| `scout` | yes | both (20) | 14 of 20 | 99 |
+| `analyst` | no | 10 | 6 of 10 | 196 |
+| `analyst` | yes | 10 | 4 of 10 | 218 |
 
-(`analyst`: established means the report names both the cap and the docs line that says every book. A report that did not open `ops.md` is missed.)
+The first `scout` batch landed on the threshold (4 against 8, then 4 against 7 after one debatable report was moved to flagged), so it was repeated once, with the two arms alternating. The second batch showed 7 against 7. Over the 20 runs the difference is 3, short of 8.
 
-**Decision.** `scout`: established rose by 4 and the median stays far under 300, so the lines are in `kit/agents/scout.md`. `analyst`: 2 runs worse, so they are not in `kit/agents/analyst.md`. The analyst misses did not open `ops.md` with or without the lines. Without them all 4 said so in prose, with them 5 of 6 put it under `Not checked:`. Naming the gap did not make the agent open the file.
+**Decision.** The lines are in neither agent file. For `scout` the gain is inside the noise of two batches that differ by 3 runs in the arm without lines. For `analyst` the result was 2 runs worse, and the misses did not open `ops.md` with or without the lines.
 
 **Limits.**
-- 10 runs per row, one fixture per agent, one wording, small models at low effort. A difference of 1 or 2 runs is noise, a difference of 4 is the edge of it.
-- The check passes both established and flagged reports, because it tests a pointer and a value and cannot read what the report says about them. A fact rule was tried on the 20 saved scout reports (a pointer to the insert line of `importer.py`, and the words "validate_year" next to "without calling", "bypass" or "skip"). It disagreed with the reading in 6 of 20, so it is not used. The pass rates of the check are therefore an upper bound.
-- The fixture was made harder once (a named constant became a plain number, docs stopped naming the script). On the first fixture both agents named the evidence in 9 or 10 of 10 runs without the lines.
+- This is one question on one fixture, with small models at low effort and one wording. The reading is mine, and the borderline reports (a claim that the same report lists as unchecked) decide a few runs. A difference of 3 to 4 runs is noise.
+- The check passes both established and flagged reports, because it tests a pointer and a value and cannot read what the report says about them. A fact rule was tried on the saved reports (a pointer to the insert line of `importer.py`, and "validate_year" next to "without calling", "bypass" or "skip"). It disagreed with the reading in 6 of 20, so it is not used. The check's pass rates are an upper bound.
+- The fixture was made harder once. On the first fixture (a named constant, docs that name the script) both agents named the evidence in 9 or 10 of 10 runs without the lines.
 - The report is read from the background-task notification of this Claude Code version. The fallbacks are tested with made-up streams only.
-- A row with the lines is not reproducible from the repo alone unless the wording above is used. The with-lines rows ran in a copy of the repo with only that agent file edited.
-- The cost in the stream (`total_cost_usd`) is a sum over every model in `modelUsage`, and the Sonnet tokens of `analyst` are in it, so it includes the agent's own tokens. A run cost about $0.006 (`scout`) and $0.04 (`analyst`). The whole measurement was about $1.6.
+- `total_cost_usd` is a sum over every model in `modelUsage`, so it includes the agent's own tokens. A run cost about $0.006 (`scout`) and $0.04 (`analyst`).
 
 ## Your own set
 
