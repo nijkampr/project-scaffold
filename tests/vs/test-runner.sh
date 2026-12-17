@@ -11,6 +11,19 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 vsd="$root/tests/vs"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/vs-test.XXXXXX")" || exit 1
 trap 'rm -rf "$tmp"' EXIT
+# The runner refuses a run folder that has an instruction file in a parent folder. The cases below build their own parents inside $tmp,
+# so $tmp itself must have none: if TMPDIR sits under a folder with a CLAUDE.md (a home folder with ~/.claude/CLAUDE.md), use /var/tmp.
+dirty_parent() { # <dir>: succeeds when the folder or one above it holds an instruction file or rules folder
+  local d f; d="$(cd "$1" && pwd -P)"
+  while :; do
+    for f in CLAUDE.md CLAUDE.local.md AGENTS.md .claude/CLAUDE.md .claude/CLAUDE.local.md .claude/AGENTS.md .claude/rules; do [ -e "${d%/}/$f" ] && return 0; done
+    [ "$d" = / ] && return 1; d="$(dirname "$d")"
+  done
+}
+if dirty_parent "$tmp"; then
+  rm -rf "$tmp"; tmp="$(mktemp -d /var/tmp/vs-test.XXXXXX)" || exit 1
+  dirty_parent "$tmp" && { echo "error: no temp folder without an instruction file in a parent folder (TMPDIR and /var/tmp both have one)" >&2; exit 1; }
+fi
 count=0; failed=0
 lim() {
   local secs=$1 p w rc; shift
@@ -86,7 +99,7 @@ fresh() { n_out=$((n_out + 1)); out="$tmp/out-$n_out"; rm -rf "$fl"; mkdir -p "$
 vs() {
   local extra=()
   while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
-  o="$(env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 ANTHROPIC_API_KEY=testkey FAKE_LOG="$fl" \
+  o="$(lim 240 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 ANTHROPIC_API_KEY=testkey FAKE_LOG="$fl" \
       VS_PASS_ENV="$export_vars" VS_OUT="$out" ${extra[@]+"${extra[@]}"} bash "$vsd/run-vs.sh" "$@" 2>&1)"; rc=$?
 }
 calls() { cat "$fl/n" 2>/dev/null || echo 0; }
@@ -143,6 +156,65 @@ t "trial: both runs are valid and correct, with a record" '[ "$(jf "$(recf disco
 t "trial: the record holds cost, time, model names, version, agents and the failed list" 'r=$(recf discount kit 1); [ "$(jf $r ".cost * 1")" = 0.5 ] && [ "$(jf $r ".secs | type")" = number ] && [ "$(jf $r ".models | join(\",\")")" = "claude-haiku-test,claude-opus-test" ] && [ "$(jf $r .claude_version)" = "9.9.9 (Claude Code)" ] && [ "$(jf $r ".agents | join(\",\")")" = scout ] && [ "$(jf $(recf discount plain 1) ".agents | length")" = 0 ] && [ "$(jf $r ".failed | length")" = 0 ] && [ "$(jf $r .main_model)" = opus ]'
 t "trial: the run folders are kept and listed, the scratch config is removed" 'has "$o" "run folders (kept):" && has "$o" "$out/discount/kit-1" && [ -f "$out/discount/kit-1/stream.jsonl" ] && [ ! -d "$out/discount/kit-1/home" ]'
 t "trial: it prints a line per run, with cost" 'has "$o" "CORRECT  discount plain 1 \$0.5" && has "$o" "CORRECT  discount kit 1 \$0.5"'
+
+# --- instruction files in a parent folder of the run folder: Claude Code loads them from every folder above its working directory
+pn=0
+parent_case() { # <description> <file or folder that is made in the parent> [<what the message must name, default the same>]
+  pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a/b"
+  case "$2" in */) mkdir -p "$par/$2" ;; */*) mkdir -p "$par/$(dirname "$2")"; echo "PARENT-SENTINEL" > "$par/$2" ;; *) echo "PARENT-SENTINEL" > "$par/$2" ;; esac
+  want="${3:-${2%/}}"
+  fresh; out="$par/a/b/out"; vs -- --total 40 --trial --task weight
+  t "parent: $1 in a parent folder refuses with exit 2, names it, says to use --out, starts no claude, makes no run folder" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "$par/$want" && has "$o" "--out" && [ ! -d "$out/weight" ] && [ ! -e "$out/.lock" ]'
+}
+parent_case "CLAUDE.md" CLAUDE.md
+parent_case "CLAUDE.local.md" CLAUDE.local.md
+parent_case "AGENTS.md" AGENTS.md
+parent_case ".claude/CLAUDE.md" .claude/CLAUDE.md
+parent_case ".claude/CLAUDE.local.md" .claude/CLAUDE.local.md
+parent_case ".claude/AGENTS.md" .claude/AGENTS.md
+parent_case "a .claude/rules folder" .claude/rules/
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a/b/out"; echo x > "$par/a/b/out/CLAUDE.md"
+fresh; out="$par/a/b/out"; vs -- --total 40 --trial --task weight
+t "parent: an instruction file in the out folder itself refuses too (the run folders are below it)" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "$par/a/b/out/CLAUDE.md"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/real/x"; echo x > "$par/real/CLAUDE.md"; ln -s "$par/real/x" "$tmp/link-$pn"
+fresh; out="$tmp/link-$pn"; vs -- --total 40 --trial --task weight
+t "parent: a symlinked --out whose real path has an instruction file in a parent refuses and names that file" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "real/CLAUDE.md"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"; echo x > "$par/CLAUDE.md"
+fresh; out="$par/a/../a/out"; vs -- --total 40 --trial --task weight
+t "parent: a path with .. in it is checked too" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ]'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"; echo x > "$par/CLAUDE.md"; cd "$par/a" && fresh && out="out" && vs -- --total 40 --trial --task weight; cd "$root"
+t "parent: a relative --out is made absolute and checked" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "par-$pn/CLAUDE.md"'
+# what Claude Code does not find in a parent of a git repo (docs: settings, sub-agents, skills, mcp): no refusal, the scratch repo is its own root
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a/b/.claude/agents" "$par/.claude/skills/s" "$par/.claude/agents"
+echo '{}' > "$par/.claude/settings.json"; echo '{}' > "$par/.claude/settings.local.json"; echo '{}' > "$par/.mcp.json"; echo x > "$par/.claude/agents/a.md"; echo x > "$par/.claude/skills/s/SKILL.md"
+fresh; out="$par/a/b/out"; vs -- --total 40 --trial --task weight
+t "parent: settings, agents, skills and .mcp.json in a parent do not refuse (Claude Code reads them only up to the repository root, and the scratch repo is one)" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ]'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
+fresh; out="$par/a/out"; vs -- --total 40 --trial --task weight; vs -- --total 40 --task weight
+t "parent: a clean folder runs, and the instruction files of the scratch repos inside it (the kit side has a CLAUDE.md) do not count as parents on the next call" '[ "$rc" = 0 ] && [ "$(calls)" = 6 ]'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"; echo x > "$par/CLAUDE.md"
+fresh; out="$par/a/out"; vs -- --list --total 40
+t "parent: --list shows the problem before anything is paid, and still spends nothing" '[ "$rc" = 0 ] && has "$o" "WARNING" && has "$o" "$par/CLAUDE.md" && has "$o" "refuse" && [ "$(calls)" = 0 ] && [ ! -d "$out" ]'
+fresh; out="$par/a/out"; vs -- --prepare weight kit
+t "parent: --prepare warns loudly (nothing is spent) and still builds the setup, no claude" '[ "$rc" = 0 ] && has "$o" "WARNING" && has "$o" "$par/CLAUDE.md" && has "$o" "setup built" && [ "$(calls)" = 0 ]'
+fresh; out="$par/a/out"; mkdir -p "$out"; vs -- --report
+t "parent: --report works on a folder under an instruction file" '[ "$rc" = 0 ] && has "$o" "there are no results" && not "$o" "WARNING"'
+
+# --- the default out folder: outside the home folder, private to the user
+fresh; vs VS_OUT= -- --list --total 40
+t "default out: not under HOME, and in a place that outlives a reboot on Linux (/var/tmp), named per user" 'has "$o" "runs under /var/tmp/project-scaffold-vs-$(id -u)" && not "$o" "$tmp/real" && [ "$rc" = 0 ] && not "$o" "WARNING"'
+fresh; vs VS_OUT= XDG_CACHE_HOME="$tmp/real/.cache" -- --list --total 40
+t "default out: XDG_CACHE_HOME and HOME play no part in it" 'has "$o" "runs under /var/tmp/" && not "$o" ".cache"'
+fresh; mkdir "$tmp/base-$n_out"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight; dd="$tmp/base-$n_out/project-scaffold-vs-$(id -u)"
+t "default out: a real run makes it with mode 700 (also under umask 022), runs, and the records are in it" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ -n "$(find "$dd" -maxdepth 0 -perm 700 2>/dev/null)" ] && [ -f "$dd/weight/plain-1/record.json" ] && has "$o" "$dd"'
+fresh; mkdir "$tmp/base-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; chmod 755 "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight
+t "default out: an existing folder of mine with a wider mode is set to 700 and used" '[ "$rc" = 0 ] && [ -n "$(find "$tmp/base-$n_out/project-scaffold-vs-$(id -u)" -maxdepth 0 -perm 700)" ]'
+fresh; mkdir "$tmp/base-$n_out" "$tmp/elsewhere-$n_out"; ln -s "$tmp/elsewhere-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight
+t "default out: a symlink in its place is refused with exit 2, nothing started, nothing written through it" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "symlink" && [ -z "$(ls "$tmp/elsewhere-$n_out")" ]'
+fresh; mkdir "$tmp/base-$n_out" "$tmp/elsewhere-$n_out"; ln -s "$tmp/elsewhere-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --prepare weight plain
+t "default out: --prepare refuses a symlink there too" '[ "$rc" = 2 ] && has "$o" "symlink" && [ -z "$(ls "$tmp/elsewhere-$n_out")" ]'
+fresh; vs VS_OUT= VS_TMP_BASE="$tmp/none-$n_out" -- --total 40 --trial --task weight
+t "default out: a temp base that does not exist is a usage error, not a run" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ]'
 
 # --- isolation from the real HOME
 fresh; mkdir -p "$tmp/real/.claude/agents" "$tmp/real/.claude/skills/x"

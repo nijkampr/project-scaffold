@@ -24,10 +24,16 @@
 #   - Both sides get the same prompt, repo, model (VS_MODEL, default opus), effort (VS_EFFORT, default medium), tools, permission mode,
 #     cap (VS_CAP, default 2.00) and time limit. The kit side has a full install (install.sh, new-project.sh and new-project.sh --personas) in a scratch
 #     HOME, the plain side an empty config folder. Neither sees the HOME of this machine: claude runs in `env -i` with HOME and
-#     CLAUDE_CONFIG_DIR in the run folder. Sign-in does not carry over (see the docs): ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN
-#     has to be set, and is passed on, together with the proxy and certificate variables and the names in VS_PASS_ENV.
+#     CLAUDE_CONFIG_DIR in the run folder, so their ~/.claude is not loaded. Sign-in does not carry over (see the docs): ANTHROPIC_API_KEY or
+#     CLAUDE_CODE_OAUTH_TOKEN has to be set, and is passed on, together with the proxy and certificate variables and the names in VS_PASS_ENV.
+#   - HOME does not cover the folders ABOVE the run folder: Claude Code loads CLAUDE.md, CLAUDE.local.md and AGENTS.md from every parent
+#     folder of its working directory, on both sides. So the runner refuses (exit 2, nothing started) when the run folder or any folder
+#     above it, as given and with symlinks resolved, holds CLAUDE.md, CLAUDE.local.md, AGENTS.md, .claude/CLAUDE.md, .claude/CLAUDE.local.md,
+#     .claude/AGENTS.md or a .claude/rules folder. --list prints a WARNING about it and --prepare warns (nothing is spent there);
+#     --report works on any folder. The default --out is /var/tmp/project-scaffold-vs-<uid> (made with mode 700; a symlink or a folder of
+#     somebody else is refused), not under HOME. There is no way to switch the check off.
 # State that counts: the tip of branch main of the scratch repo (git archive), the same for both sides; see tests/vs/check.py.
-# Environment for the tests: VS_TASKS_DIR, VS_OUT, VS_CHECK (another check script).
+# Environment for the tests: VS_TASKS_DIR, VS_OUT, VS_CHECK (another check script), VS_TMP_BASE (the folder of the default --out, /var/tmp).
 # Exit 0 when every selected run finished, 1 when something failed to start, 2 on a usage error or without the opt-in, 3 when the total
 # limit stopped the run, 130/143 after Ctrl-C or kill. Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
@@ -58,7 +64,9 @@ while [ $# -gt 0 ]; do
     *) echo "error: unexpected argument: $arg (try --help)" >&2; exit 2 ;;
   esac
 done
-[ -n "$out" ] || out="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/project-scaffold/vs-runs"
+# The default run folder is not under HOME: see "the run folder" below. VS_TMP_BASE exists for the tests.
+default_out=0
+if [ -z "$out" ]; then default_out=1; out="${VS_TMP_BASE:-/var/tmp}/project-scaffold-vs-$(id -u)"; fi
 [ "${VS:-}" = 1 ] && yes=1
 
 num() { case "$2" in ''|*[!0-9.]*|*.*.*|.) echo "error: $1 is not a number: $2" >&2; exit 2 ;; esac; }
@@ -132,6 +140,45 @@ EOF2
   exit 0
 fi
 
+# ---- the run folder and the folders above it ----
+# Claude Code loads CLAUDE.md and CLAUDE.local.md from the working directory and every folder above it (memory page), and AGENTS.md when
+# no CLAUDE.md is there. That reaches a run folder under a home folder with a ~/.claude/CLAUDE.md, on both sides, whatever HOME says.
+# So the run folder must have no instruction file in any folder above it. Settings, sub-agents, skills and .mcp.json are not checked:
+# settings and .mcp.json are read from the working directory, and agents and skills are looked up only as far as the repository root,
+# which is the scratch repo itself (docs: settings, sub-agents, skills, mcp pages).
+instr_in() { # <dir>: prints the first instruction file or rules folder in <dir> (or its .claude folder)
+  local b="${1%/}" f
+  for f in CLAUDE.md CLAUDE.local.md AGENTS.md .claude/CLAUDE.md .claude/CLAUDE.local.md .claude/AGENTS.md .claude/rules; do
+    if [ -e "$b/$f" ] || [ -L "$b/$f" ]; then echo "$b/$f"; return 0; fi
+  done
+  return 1
+}
+instr_above() { # <path>: the first instruction file in the path or a folder above it, as given and with symlinks resolved
+  local given="$1" d phys f
+  case "$given" in /*) ;; *) given="$PWD/$given" ;; esac
+  given="${given%/}"; [ -n "$given" ] || given=/
+  d="$given"
+  while :; do instr_in "$d" && return 0; [ "$d" = / ] && break; d="$(dirname "$d")"; done
+  d="$given"; while [ ! -d "$d" ] && [ "$d" != / ]; do d="$(dirname "$d")"; done
+  d="$(cd "$d" 2>/dev/null && pwd -P)" || return 1
+  while :; do instr_in "$d" && return 0; [ "$d" = / ] && break; d="$(dirname "$d")"; done
+  return 1
+}
+parent_problem="$(instr_above "$out")"
+parent_msg() { # the reason, for every mode
+  echo "$parent_problem is in a folder above the run folder $out. Claude Code loads instruction files from every folder above its working directory, on both sides, so the runs would not be plain against kit. Use --out with a folder outside $(dirname "$parent_problem" | sed 's|/\.claude$||')."
+}
+# The default folder: private to this user. Made on first use; a symlink or a folder of somebody else is refused.
+if [ "$default_out" = 1 ] && [ "$report" != 1 ]; then
+  if [ -L "$out" ]; then echo "error: $out is a symlink. The default run folder is not used then. Use --out with a folder of your own." >&2; exit 2; fi
+  if [ -e "$out" ] && [ ! -O "$out" ]; then echo "error: $out belongs to somebody else. Use --out with a folder of your own." >&2; exit 2; fi
+  if [ "$list" != 1 ]; then
+    [ -d "$(dirname "$out")" ] || { echo "error: $(dirname "$out") does not exist. Use --out with a folder of your own." >&2; exit 2; }
+    ( umask 077; mkdir -p "$out" ) 2>/dev/null; chmod 700 "$out" 2>/dev/null
+    [ -d "$out" ] && [ ! -L "$out" ] && [ -O "$out" ] || { echo "error: could not make a private run folder $out. Use --out with a folder of your own." >&2; exit 2; }
+  fi
+fi
+
 # ---- the plan ----
 # sequence: lines "<task> <side> <n>" in the order the runs happen
 sequence() {
@@ -191,7 +238,11 @@ allcap="$(awk -v c="$cap" -v n="$npend" 'BEGIN { printf "%.2f", c * n }')"
 echo "  $npend runs to do ($(printf '%s' "$seq_all" | grep -c .) selected, finished ones are skipped); cap of these runs added up: \$$allcap"
 if [ -n "$total" ]; then echo "  total limit \$$total: no run starts when spent so far + its cap + a margin of \$$margin (a quarter of the cap) would pass it"; else echo "  no --total given: a real run needs one"; fi
 echo "The usual spend is lower, but this script does not know it before the run."
-[ "$list" = 1 ] && { printf '%s' "$pending" | sed 's/^/  would run: /'; exit 0; }
+if [ "$list" = 1 ]; then
+  printf '%s' "$pending" | sed 's/^/  would run: /'
+  [ -z "$parent_problem" ] || echo "WARNING: real runs refuse to start here: $(parent_msg)"
+  exit 0
+fi
 
 # ---- the scratch setup of one run ----
 passed_env=""; secret_names=""
@@ -321,6 +372,7 @@ claude_cmd() { # prints the claude command line, one argument per line
 if [ "$prepare" = 1 ]; then
   case "$pside" in plain|kit) ;; *) echo "error: the side is plain or kit, not $pside" >&2; exit 2 ;; esac
   [ -d "$tasks_dir/$ptask" ] || { echo "error: no such task: $ptask" >&2; exit 2; }
+  [ -z "$parent_problem" ] || echo "WARNING: nothing is spent here, so this builds the setup anyway, but real runs refuse to start: $(parent_msg)"
   rd="$out/prepare-$ptask-$pside"; rm -rf "$rd"
   prepare_run "$ptask" "$pside" "$rd" || { echo "error: could not build the setup in $rd" >&2; exit 1; }
   build_env "$rd/home" "$rd/tmp"
@@ -333,6 +385,7 @@ if [ "$prepare" = 1 ]; then
 fi
 
 # ---- real runs ----
+[ -z "$parent_problem" ] || { echo "error: $(parent_msg) Nothing was started." >&2; exit 2; }
 [ -n "$total" ] || { echo "error: a real run needs --total <usd>, the limit for everything spent under $out" >&2; exit 2; }
 if [ "$yes" != 1 ]; then echo "Not running. Set VS=1 or pass --yes to run these for real." >&2; exit 2; fi
 missing=""
