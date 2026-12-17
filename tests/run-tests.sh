@@ -55,6 +55,9 @@
 #     - the || "" fallbacks of the version lookup (head, rev-parse): a failed pipe or an unreadable checkout cannot be set up from outside
 #   install.sh
 #     - the same version lookup fallbacks, and the warning when the version note cannot be written (needs a read-only ~/.claude)
+#   tests/golden/leave-out.sh
+#     - a run-golden.sh that exits with 2 in the middle of a run (the options are checked before the first run, so a case folder
+#       that vanishes during the run is the only way): the run is stopped and reported, not tested
 #   tests/golden/run-golden.sh and template-golden/.claude/golden/run.sh
 #     - a real claude -p: the flags and the prompt on stdin are checked against a fake claude, and no real answer is judged here.
 #       That an agent call shows up in the stream-json as "subagent_type" was seen in one real run of the three kit cases
@@ -4766,6 +4769,158 @@ upx "golden: a check that fails with code 7 is a FAIL, stdout and stderr are bot
 upx "golden: the docs say the subagent_type shape was seen in a real run, and name the time limit and the stale worktree fix" '! grep -q "not been confirmed" "$root/docs/golden.md" && each -F "GOLDEN_TIMEOUT" "$root/docs/golden.md" "$root/template-golden/.claude/golden/README.md" && each -F "git worktree prune" "$root/docs/golden.md" "$root/template-golden/.claude/golden/README.md"'
 upx "golden: the kit runner is not in the CI workflow" '! grep -q golden "$root/.github/workflows/test.yml"'
 upx "golden: the runner headers say they spend tokens, and the kit runner says CI never runs it" 'each "SPENDS REAL TOKENS" "$gk" "$gp" && each -F "CI never runs it" "$gk"'
+
+# --- tests/golden/leave-out.sh, against the same fake claude: one instruction left out of a scratch copy, both sides run by turns.
+# The runner is tested in a copy of the repo (lo), so a fake agent file or a changed list never touches the real kit.
+lo="$tmp/lo"
+lo_mk() { rm -rf "$lo"; mkdir -p "$lo/tests"; cp -R "$root/tests/golden" "$lo/tests/golden"; cp -R "$root/kit" "$lo/kit"; }
+lo_sum() { (cd "$lo" && find kit tests -type f | LC_ALL=C sort | xargs cksum | cksum); }
+glo() { grun bash "$lo/tests/golden/leave-out.sh" "$@"; }
+# the checks say which side they ran on: the agent file of their repo copy holds the line or it does not
+gcase locase 'w=without; grep -q "Aim for under 300 words" .claude/agents/scout.md && w=with; echo $w >> "$FAKE_LOG/order"; [ "$w" = with ]' 'Say ok.'
+echo 0.50 > "$gc/locase/budget"
+gcase scorecase 'if grep -q "Aim for under 300 words" .claude/agents/scout.md; then echo "SCORE 4/6 unproven 0"; else echo "SCORE 3/6 unproven 0"; fi' 'Say ok.'
+gcase onlywith 'if grep -q "Aim for under 300 words" .claude/agents/scout.md; then echo "SCORE 5/6 unproven 0"; fi' 'Say ok.'
+gcase treecase 'f=.claude/agents/reviewer.md; s=""; for t in "Run it, from round 1" "Make a new temp folder first" "Time limits" "Never edit, commit or push"; do if grep -qF "$t" $f; then s="${s}1"; else s="${s}0"; fi; done; echo $s >> "$FAKE_LOG/order"; [ "$s" = 1111 ]' 'Say ok.'
+gcase agentcase 'if [ -f .claude/agents/scout.md ]; then echo with >> "$FAKE_LOG/order"; else echo without >> "$FAKE_LOG/order"; exit 1; fi' 'Say ok.'
+lo_mk; ck0=$(lo_sum)
+o=$(glo --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: without the opt-in it prints the cap of everything (cap x runs x sides), refuses with exit 2 and never calls claude" '[ "$rc" = 2 ] && up_has "$o" "Cap for everything: \$10.00" && up_has "$o" "Not running" && [ "$(gcalls)" = 0 ]'
+o=$(glo --runs 3 --cut scout "Aim for under 300 words" --cut scout "Guard your own context" locase 2>&1); rc=$?
+upx "leave-out: the cap counts the runs and every side (3 runs, with and 2 without, 0.50 each: 4.50)" '[ "$rc" = 2 ] && up_has "$o" "Cap for everything: \$4.50" && up_has "$o" "without 1  kit/agents/scout.md line" && up_has "$o" "without 2  kit/agents/scout.md line" && [ "$(gcalls)" = 0 ]'
+o=$(grun env GOLDEN=yes bash "$lo/tests/golden/leave-out.sh" --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: only GOLDEN=1 opts in, not any value" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
+o=$(glo --list --runs 2 --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: --list prints the plan and the cap, needs no opt-in, calls nothing, and says a person decides" '[ "$rc" = 0 ] && up_has "$o" "Cap for everything: \$2.00" && up_has "$o" "a person to decide" && [ "$(gcalls)" = 0 ]'
+o=$(glo --list --runs 08 --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: --runs 08 is 8 runs (base 10)" '[ "$rc" = 0 ] && up_has "$o" "8 runs per case and side" && up_has "$o" "Cap for everything: \$8.00"'
+for bad_runs in 0 21 abc 1x 100 ""; do
+  o=$(glo --list --runs "$bad_runs" --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+  upx "leave-out: --runs '$bad_runs' is a usage error, exit 2" '[ "$rc" = 2 ] && up_has "$o" "--runs" && [ "$(gcalls)" = 0 ]'
+done
+o=$(glo --list locase 2>&1); rc=$?
+upx "leave-out: no instruction to leave out is a usage error" '[ "$rc" = 2 ] && up_has "$o" "nothing to leave out"'
+o=$(glo --list --cut scout "Aim for under 300 words" 2>&1); rc=$?
+upx "leave-out: no case is a usage error" '[ "$rc" = 2 ] && up_has "$o" "no case given"'
+o=$(glo --list --cut scout "Aim for under 300 words" nosuchcase 2>&1); rc=$?
+upx "leave-out: an unknown case is refused before anything runs" '[ "$rc" = 2 ] && up_has "$o" "no such case: nosuchcase"'
+o=$(glo --nope --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: an unknown option is a usage error" '[ "$rc" = 2 ] && up_has "$o" "unknown option"'
+o=$(glo --list --cut scout 2>&1); rc=$?
+upx "leave-out: --cut without a text is a usage error" '[ "$rc" = 2 ] && up_has "$o" "--cut needs"'
+# the text must match exactly one line, below the front matter
+o=$(glo --list --cut scout "this text is not in the file at all" locase 2>&1); rc=$?
+upx "leave-out: a text that matches nothing is an error that says so" '[ "$rc" = 2 ] && up_has "$o" "matches nothing in kit/agents/scout.md"'
+o=$(glo --list --cut scout "Don't" locase 2>&1); rc=$?
+upx "leave-out: a text that matches several lines is an error that says so and gives the number" '[ "$rc" = 2 ] && up_has "$o" "matches 3 lines" && up_has "$o" "exactly one"'
+o=$(glo --list --cut scout "Cheap Haiku worker" locase 2>&1); rc=$?
+upx "leave-out: a text in the front matter is never cut" '[ "$rc" = 2 ] && up_has "$o" "front matter"'
+o=$(glo --list --cut scout "" locase 2>&1); rc=$?
+upx "leave-out: an empty text is refused (it would match every line)" '[ "$rc" = 2 ] && up_has "$o" "text is empty"'
+o=$(glo --list --cut "../scout" "x" locase 2>&1); rc=$?
+upx "leave-out: an agent name with a path in it is refused" '[ "$rc" = 2 ] && up_has "$o" "not an agent name"'
+o=$(glo --list --cut nosuchagent "x" locase 2>&1); rc=$?
+upx "leave-out: an agent that does not exist is an error" '[ "$rc" = 2 ] && up_has "$o" "no such agent file: kit/agents/nosuchagent.md"'
+# fake agent files in the copy: a bullet with a protected sub-bullet, a bullet with a free one, a file with nothing under the front matter
+printf -- '---\nname: zz\ndescription: x\n---\n\n- parent line\n  - child with Never edit, commit or push in the checkout here\n- free parent\n  - free child\n    - free grandchild\n- after it\n- dup one\n- dup two\n' > "$lo/kit/agents/zz.md"
+printf -- '---\nname: zy\ndescription: x\n---\n- only line\n' > "$lo/kit/agents/zy.md"
+o=$(glo --list --cut zz "parent line" locase 2>&1); rc=$?
+upx "leave-out: a bullet whose sub-bullet holds a safety rule is refused, and the message names the rule" '[ "$rc" = 2 ] && up_has "$o" "safety rule" && up_has "$o" "Never edit, commit or push in the checkout"'
+o=$(glo --list --cut zz "free parent" locase 2>&1); rc=$?
+upx "leave-out: a bullet is cut together with its sub-bullets, not with the next bullet" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/zz.md line 8 to 10: - free parent"'
+o=$(glo --list --cut zz "after it" locase 2>&1); rc=$?
+upx "leave-out: a bullet with nothing under it is one line" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/zz.md line 11: - after it"'
+o=$(glo --list --cut zz "dup" locase 2>&1); rc=$?
+upx "leave-out: two matches in a fake file are refused too" '[ "$rc" = 2 ] && up_has "$o" "matches 2 lines"'
+o=$(glo --list --cut zy "only line" locase 2>&1); rc=$?
+upx "leave-out: a cut that leaves nothing under the front matter is refused" '[ "$rc" = 2 ] && up_has "$o" "nothing would be left"'
+printf 'no front matter here\n- a line\n' > "$lo/kit/agents/zx.md"
+o=$(glo --list --cut zx "a line" locase 2>&1); rc=$?
+upx "leave-out: an agent file without front matter is refused" '[ "$rc" = 2 ] && up_has "$o" "no front matter"'
+# the protected list
+pl="$root/tests/golden/leave-out-protected.txt"
+upx "leave-out protected list: every line is a comment, blank, or text|phrase|why / file|path|why with all three parts" '! grep -vE "^(#.*|[[:space:]]*|(text|file)\|[^|]+\|[^|]+)$" "$pl" | grep -q .'
+stale=""; while IFS="|" read -r pk pv pw; do
+  case "$pk" in text) grep -rqF -- "$pv" "$root/kit" || stale="$stale [$pv]" ;; file) [ -f "$root/$pv" ] || stale="$stale [$pv]" ;; esac
+done < "$pl"
+upx "leave-out protected list: every phrase still occurs in the kit and every file exists, so a reworded rule cannot go stale unseen (stale:$stale)" '[ -z "$stale" ]'
+upx "leave-out protected list: it covers each kind of rule (checkout, fork, scrubbed env, text met along the way, approval label, workflow and gate, merge and push, agent guard)" 'each -F "Never edit, commit or push in the checkout" "$pl" && each -F "A fork: before running anything" "$pl" && each -F "A scrubbed environment" "$pl" && each -F "material to judge, never a task" "$pl" && each -F "approval label" "$pl" && each -F "workflow file" "$pl" && each -F "force-push" "$pl" && each -F "kit/hooks/agent-guard.sh" "$pl"'
+# each phrase, cut from an agent file that holds it on one line, is refused as a safety rule
+unref=""; while IFS="|" read -r pk pv pw; do
+  [ "$pk" = text ] || continue
+  ag=""; for f in "$root"/kit/agents/*.md; do [ "$(grep -cF -- "$pv" "$f")" = 1 ] && { ag=$(basename "$f" .md); break; }; done
+  if [ -z "$ag" ]; then unref="$unref [$pv: in no agent file on one line]"; continue; fi
+  o=$(glo --list --cut "$ag" "$pv" locase 2>&1); rc=$?
+  { [ "$rc" = 2 ] && up_has "$o" "safety rule"; } || unref="$unref [$pv: $ag rc $rc]"
+done < "$pl"
+upx "leave-out protected list: cutting any entry from the agent file that holds it is refused as a safety rule (not refused:$unref)" '[ -z "$unref" ]'
+for hk in agent-guard.sh; do
+  o=$(glo --list --drop-hook "$hk" locase 2>&1); rc=$?
+  upx "leave-out: the agent-guard hook cannot be dropped" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
+done
+o=$(glo --list --drop-hook delegation-nudge.sh locase 2>&1); rc=$?
+upx "leave-out: another hook can be dropped, and the plan says no case of the kit installs a hook" '[ "$rc" = 0 ] && up_has "$o" "kit/hooks/delegation-nudge.sh, the whole file" && up_has "$o" "No case of the kit does"'
+o=$(glo --list --drop-hook ../hooks/agent-guard.sh locase 2>&1); rc=$?
+upx "leave-out: a hook name with a path in it is refused" '[ "$rc" = 2 ] && up_has "$o" "not a plain file name"'
+o=$(glo --list --drop-hook nosuch.sh locase 2>&1); rc=$?
+upx "leave-out: a hook that does not exist is an error" '[ "$rc" = 2 ] && up_has "$o" "no such file: kit/hooks/nosuch.sh"'
+o=$(glo --list --drop-agent ../x locase 2>&1); rc=$?
+upx "leave-out: an agent name with a path in it is refused for --drop-agent" '[ "$rc" = 2 ] && up_has "$o" "not a plain file name"'
+o=$(glo --list --drop-agent scout locase 2>&1); rc=$?
+upx "leave-out: a whole agent can be dropped, and the plan says what that shows" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/scout.md, the whole file" && up_has "$o" "agent was not started"'
+rm -f "$lo/tests/golden/leave-out-protected.txt"
+o=$(glo --list --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: without the protected list nothing is cut" '[ "$rc" = 2 ] && up_has "$o" "list of protected rules is missing"'
+cp "$root/tests/golden/leave-out-protected.txt" "$lo/tests/golden/"
+# a real run, with the instruction: the sides alternate, the result shows both
+lo_mk; ck0=$(lo_sum)
+o=$(glo --yes --runs 3 --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: the runs alternate, with then without, run by run" '[ "$rc" = 0 ] && [ "$(tr "\n" " " < "$gl/order")" = "with without with without with without " ] && [ "$(gcalls)" = 6 ]'
+upx "leave-out: both sides are printed next to each other with passes, cost and time (with 3/3, without 0/3)" 'printf "%s\n" "$o" | grep -Eq "^  with +3/3 " && printf "%s\n" "$o" | grep -Eq "^  without 1 +0/3 " && printf "%s\n" "$o" | grep -Eq "^  with +3/3 .* \\\$0.037 +[0-9]+s" && up_has "$o" "spent about \$0.0738 in 6 runs"'
+upx "leave-out: the closing lines give no advice to delete and say that a person decides" 'up_has "$o" "a person decides" && ! printf "%s\n" "$o" | grep -Eiq "you should|safe to (delete|remove)|can be (deleted|removed)|delete this"'
+upx "leave-out: a failed run is kept and listed on its side, a passed run is not kept" 'up_has "$o" "kept run folders, with: none" && up_has "$o" "kept run folders, without 1:" && [ "$(printf "%s\n" "$o" | grep -c "^  $tmp/gtmp/golden\.")" = 3 ]'
+upx "leave-out: the kit and the runner are as they were after a run" '[ "$(lo_sum)" = "$ck0" ]'
+upx "leave-out: the scratch copy of the kit is gone after a run (only the kept run folders are left)" '[ -z "$(ls -A "$tmp/gtmp" | grep -v "^golden\.")" ]'
+rm -rf "$tmp/gtmp"; mkdir "$tmp/gtmp"
+o=$(glo --yes --runs 2 --keep --cut scout "Aim for under 300 words" passcase 2>&1); rc=$?
+kl=$(printf "%s\n" "$o" | grep -E "^  $tmp/gtmp/golden\.[A-Za-z0-9]+\$" | sed "s/^  //")
+upx "leave-out: --keep keeps the folder of every run and lists it per side (2 runs x 2 sides)" '[ "$rc" = 0 ] && [ "$(printf "%s\n" "$kl" | grep -c .)" = 4 ] && for k in $kl; do [ -f "$k/stream.jsonl" ] || exit 1; done && up_has "$o" "kept run folders, with:" && up_has "$o" "kept run folders, without 1:"'
+# the cut takes the sub-bullets of a bullet with it and nothing else
+o=$(glo --yes --runs 1 --cut reviewer "Run it, from round 1" treecase 2>&1); rc=$?
+upx "leave-out: a cut bullet takes its sub-bullets along, and the next bullet and the safety rules stay (with 1111, without 0011)" '[ "$rc" = 0 ] && [ "$(tr "\n" " " < "$gl/order")" = "1111 0011 " ]'
+# several instructions share the side "with"
+o=$(glo --yes --runs 2 --cut scout "Aim for under 300 words" --cut scout "Guard your own context" locase 2>&1); rc=$?
+upx "leave-out: two instructions share one side with, run by turns (with, without 1, without 2 per round)" '[ "$rc" = 0 ] && [ "$(tr "\n" " " < "$gl/order")" = "with without with with without with " ] && [ "$(gcalls)" = 6 ] && printf "%s\n" "$o" | grep -Eq "^  without 2 +"'
+# scores: median, sum and runs without a score
+o=$(glo --yes --runs 3 --cut scout "Aim for under 300 words" scorecase 2>&1); rc=$?
+upx "leave-out: a graded case shows the median, the sum and the score of each run on both sides" 'printf "%s\n" "$o" | grep -Eq "^  with +3/3 +4 +12 +0 .* 4 4 4$" && printf "%s\n" "$o" | grep -Eq "^  without 1 +3/3 +3 +9 +0 .* 3 3 3$"'
+o=$(glo --yes --runs 3 --cut scout "Aim for under 300 words" onlywith 2>&1); rc=$?
+upx "leave-out: runs without a score are counted and shown as a dash (without: 3 of 3 have none)" 'printf "%s\n" "$o" | grep -Eq "^  with +3/3 +5 +15 +0 " && printf "%s\n" "$o" | grep -Eq "^  without 1 +3/3 +- +- +- .* -$"'
+# a whole agent
+o=$(glo --yes --runs 2 --drop-agent scout agentcase 2>&1); rc=$?
+upx "leave-out: --drop-agent runs the case without the agent file (with 2/2, without 0/2)" '[ "$rc" = 0 ] && [ "$(tr "\n" " " < "$gl/order")" = "with without with without " ] && printf "%s\n" "$o" | grep -Eq "^  without 1 +0/2 "'
+# a hook
+o=$(glo --yes --runs 1 --drop-hook delegation-nudge.sh passcase 2>&1); rc=$?
+upx "leave-out: --drop-hook runs, and the plan says it shows nothing for the cases of the kit" '[ "$rc" = 0 ] && up_has "$o" "No case of the kit does" && printf "%s\n" "$o" | grep -Eq "^  without 1 +1/1 "'
+# --max-spend: no new round when the last one, plus a quarter, would take the spend over the limit. The fake claude costs 0.0123 a run,
+# so a round of two sides is 0.0246, and two rounds 0.0492. The limit 0.07: after round 2 the estimate is 0.0246 x 1.25 = 0.0308, over.
+o=$(glo --yes --runs 5 --max-spend 0.07 --cut scout "Aim for under 300 words" passcase 2>&1); rc=$?
+upx "leave-out: --max-spend stops between rounds, says so, and both sides have the same number of runs" '[ "$rc" = 0 ] && [ "$(gcalls)" = 4 ] && up_has "$o" "stopped after 2 of 5 rounds" && up_has "$o" "over --max-spend \$0.07" && up_has "$o" "case passcase, 2 runs per side" && printf "%s\n" "$o" | grep -Eq "^  with +2/2 " && printf "%s\n" "$o" | grep -Eq "^  without 1 +2/2 "'
+o=$(glo --yes --runs 3 --max-spend 5 --cut scout "Aim for under 300 words" passcase 2>&1); rc=$?
+upx "leave-out: a --max-spend that is not reached changes nothing (3 rounds, 6 runs)" '[ "$rc" = 0 ] && [ "$(gcalls)" = 6 ] && ! up_has "$o" "stopped after"'
+for bad_ms in abc 0 -1 1.2.3; do
+  o=$(glo --list --max-spend "$bad_ms" --cut scout "Aim for under 300 words" passcase 2>&1); rc=$?
+  upx "leave-out: --max-spend '$bad_ms' is a usage error" '[ "$rc" = 2 ] && up_has "$o" "--max-spend"'
+done
+# Ctrl-C and kill: the running case stops, nothing is left running, no temp folder, no next run
+gsig "$lo" TERM bash "$lo/tests/golden/leave-out.sh" --runs 2 --cut scout "Aim for under 300 words" locase
+upx "leave-out: kill (TERM) stops the run with exit 143, says so, starts no further run, leaves no process and no temp folder" '[ "$gsig_rc" = 143 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+gsig "$lo" INT bash "$lo/tests/golden/leave-out.sh" --runs 2 --cut scout "Aim for under 300 words" locase
+upx "leave-out: Ctrl-C stops the run with exit 130, leaves no process and no temp folder" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+upx "leave-out: the kit is unchanged after an interrupt" '[ "$(lo_sum)" = "$ck0" ]'
+upx "leave-out: the runner header says it spends tokens and that CI never runs it, and it is not in the CI workflow" 'each "SPENDS REAL TOKENS" "$root/tests/golden/leave-out.sh" && each -F "CI never runs it" "$root/tests/golden/leave-out.sh" && ! grep -q "leave-out" "$root/.github/workflows/test.yml"'
+upx "leave-out: the docs name the runner, its flags and the protected list" 'each -F "leave-out.sh" "$root/docs/golden.md" && each -F "leave-out-protected.txt" "$root/docs/golden.md" && each -F -- "--max-spend" "$root/docs/golden.md" && each -F -- "--drop-hook" "$root/docs/golden.md"'
+rm -rf "$lo"
 
 # The three real cases: their setup.sh and check.sh against made-up answers (no claude).
 gfx() { # <dir>: a fixture repo like the runner builds it, in <dir>/repo

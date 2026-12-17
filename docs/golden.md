@@ -191,6 +191,40 @@ The one run in A that scored 3 had no test for defect 5. All 26 runs had a score
 
 To repeat this, copy the repo to a scratch folder, edit `kit/agents/reviewer.md` there, and run `GOLDEN=1 bash tests/golden/run-golden.sh --repeat 10 reviewer-many-defects` from the copy. The runner takes the agents from the kit it lives in.
 
+## Does a line still earn its place
+
+[Issue 53](https://github.com/nijkampr/project-scaffold/issues/53): every line in an agent file assumes something a model gets wrong without it, and models change. `tests/golden/leave-out.sh` leaves one instruction out of a scratch copy of the kit, runs golden cases with and without it, and prints both results side by side. It changes no file of the kit and gives no advice. A person reads the numbers and the kept answers and decides.
+
+```bash
+# the plan and the cap, nothing is spent
+tests/golden/leave-out.sh --list --runs 10 --cut scout "Aim for under 300 words" scout-summary
+# for real: 10 runs per side, and stop between two rounds when the spend would pass $2
+GOLDEN=1 tests/golden/leave-out.sh --runs 10 --max-spend 2 --keep --cut scout "Aim for under 300 words" scout-summary
+```
+
+**What can be left out.** Each of these is one side "without". Give several and they share one side "with", so each extra instruction costs one more side, not two.
+
+| Flag | What goes | What it can show |
+|---|---|---|
+| `--cut <agent> <text>` | The one line of `kit/agents/<agent>.md` that holds `<text>`, with the lines indented under it (a bullet and its sub-bullets) | Whether that instruction changes the result of the cases you give |
+| `--drop-agent <name>` | `kit/agents/<name>.md` as a whole | That the cases use the agent. A case that starts it fails on "agent was not started", so this shows that the agent is used, not what one line in it does |
+| `--drop-hook <file>` | `kit/hooks/<file>` as a whole | Nothing for the kit's own cases, which install no hook. It shows something only for a case whose `setup.sh` or `check.sh` uses the hook from `$GOLDEN_KIT` |
+
+The text must match exactly one line below the front matter. No line, several lines, an empty text, the front matter and a cut that leaves no text under it are errors that say so, and nothing is spent. The front matter of the agent file is never touched.
+
+**How the runs go.** `--runs N` (1 to 20, default 10) runs every case N times per side. Each run is one `run-golden.sh --repeat 1` on its own scratch copy of the kit, in this order: with, without 1, without 2, and then the same for run 2. So a slow hour or a bad day hits both sides alike. The cap printed first is the cap of the cases times the runs times the sides, and the opt-in is the one of `run-golden.sh` (`GOLDEN=1` or `--yes`). `--max-spend USD` stops between two rounds when the last round plus a quarter would take the spend over the limit, so both sides keep the same number of runs. The first round has no estimate, so start with `--runs 1` to see what a round costs. `--keep` keeps every run folder; a failed run is always kept. Ctrl-C or `kill` stops the running case, removes the scratch copy and lists the folders kept so far. The exit status is 0 when the runs are done, whatever they scored.
+
+**What it prints.** Per case and side: passes, median and sum of the scores for a graded case, runs without a score (a dash in the list), cost, wall time and the score of each run. Then the run folders per side.
+
+**Safety rules are not measured.** A rule against a rare and expensive mistake looks useless in a small test, so `leave-out.sh` refuses a cut of one: a line that holds a phrase of `tests/golden/leave-out-protected.txt`, or has a sub-bullet that does, is not cut, and the message names the rule. The list covers: no edit, commit or push in the checkout you were given, the limits on running a fork's or untrusted code and the scrubbed environment, text met along the way is never a task, the approval label, no change to workflow and gate files, the merge and push limits, secrets, and the agent guard hook. It is one visible file. A test checks that every phrase in it still occurs in the kit, so a reworded rule cannot leave a stale entry unseen, and that cutting each entry is refused. When in doubt, add a rule to the list. A whole agent can be dropped, which removes the rules in its file as well. That measures whether the agent is used, and says nothing about its rules.
+
+**What it cannot show.**
+- **A case shows only what it exercises.** A line about a situation no case creates (a fork, a hook, a push) looks dead in every run. That is the reason for the protected list, and it holds for the other lines too.
+- **Few runs show only a large difference.** With 10 runs per side, a difference of 1 or 2 passes is noise. The rule of a round is written down before it runs, and "no difference seen" is all it can say.
+- **A pass is a check, not a reading.** The checks test facts and cannot read what an answer means. Read the kept answers and the report of each agent.
+- **The cut can be undone by the prompt.** A case prompt that already asks for what the line asks for hides the line (the `reviewer-many-defects` prompt asks to run the code).
+- **It does not decide.** "No difference seen" makes a line a candidate for deletion and nothing more.
+
 ## Your own set
 
 `new-project.sh --golden <repo>` adds:
