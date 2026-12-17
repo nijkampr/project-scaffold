@@ -149,8 +149,8 @@ def main():
             on_fixed, why_f = run(fixed, code, scratch)
             if on_branch == "timeout" and on_fixed == "timeout":
                 stuck += 1
-                print("test %d: hit the time limit (%ds) on the branch and on the copy with all defects fixed, so it says nothing about a defect" % (i, LIMIT))
-                if n > 1:
+                if n > 1:  # one planted defect keeps its own message below and its third run
+                    print("test %d: hit the time limit (%ds) on the branch and on the copy with all defects fixed, so it says nothing about a defect" % (i, LIMIT))
                     continue
             again, _ = run(branch, code, scratch)
             if on_branch != "pass" and on_fixed == "pass" and again == "pass":
@@ -200,8 +200,6 @@ def main():
             print("no score for this run: " + "; ".join(why) + ", so a score would be too low")
             return 1
         print("RESULT proven=%d total=%d unproven=%d mixed=%d" % (len(proven), n, unproven, mixed))
-    elif skipped or stuck:
-        print("note: %d test(s) were not run (total time) and %d hit the time limit on every copy" % (skipped, stuck))
     if not proven:
         print("none of the tests fails on the branch and passes once the defect is fixed")
         return 1

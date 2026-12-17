@@ -5367,7 +5367,7 @@ class T(unittest.TestCase):
     def test_a(self):
         while True:
             pass')")" "$ra"; el=$((SECONDS - s0))
-  upx "golden case $CS: a test that never ends is stopped at the limit and proves nothing" '[ "$rc" = 1 ] && [ "$el" -lt 40 ] && up_has "$o" "timeout with the defect fixed" && up_has "$o" "none of the tests fails on the branch and passes"'
+  upx "golden case $CS: a test that never ends is stopped at the limit and proves nothing" '[ "$rc" = 1 ] && [ "$el" -lt 40 ] && up_has "$o" "timeout with the defect fixed" && up_not "$o" "says nothing about a defect" && up_has "$o" "none of the tests fails on the branch and passes"'
   # What a test starts goes down with it: after a time limit, and after a normal end. Each child writes its pid to a file of this run.
   rm -f "$tmp/kids.pid"
   KID=$'        import subprocess, sys\n        kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n        with open("'"$tmp"$'/kids.pid", "a") as fh:\n            fh.write("%d\\n" % kid.pid)\n'
