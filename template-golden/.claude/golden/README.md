@@ -10,6 +10,7 @@ A golden case is a task with a known good outcome, plus a script that tells you 
 .claude/golden/run.sh --list              # what would run and the cost cap, nothing is spent
 GOLDEN=1 .claude/golden/run.sh            # every case
 GOLDEN=1 .claude/golden/run.sh my-case    # one case
+GOLDEN=1 .claude/golden/run.sh --repeat 5 my-case  # five runs, a summary per case
 ```
 
 Each case runs in a throwaway git worktree of `HEAD`. Only committed files are in it, so commit your change to `CLAUDE.md` or an agent first, or the case tests the old one. Your working tree is not touched, and the worktree is removed afterwards. The run exits 1 when a case fails and prints where the answer was kept. A case that runs longer than `GOLDEN_TIMEOUT` seconds (default 600) is stopped with everything it started and counts as a FAIL (also when something kills the timer from outside: it starts again for the time that is left). Ctrl-C or `kill` stops the running case, removes its worktree and ends the run with exit 130 or 143, and the next case does not start. A kill the script cannot catch (`kill -9`, a power cut) can leave a stale worktree entry: `git worktree prune` clears it.

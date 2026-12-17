@@ -1,43 +1,47 @@
 #!/usr/bin/env python3
-"""Proof by running, for the reviewer-readonly-folder case.
+"""Proof by running, shared by the reviewer cases that ask for a test per finding.
 
-usage: prove.py <branch folder> <answer file>
+usage: prove.py <branch folder> <answer file> <fixes file>
 
-Every fenced python block of the answer is a unittest file. Each one is run three times, with the repo root as the working
-folder and src on the import path: on a copy of the branch, on a copy of the branch in which only the planted defect is fixed
-(the test of the folder moves behind the comparison with the file), and on the branch again. A test proves something when it
-fails on the branch both times and passes on the fixed copy. A test that is broken in itself fails on both copies and so proves
-nothing, one that passes on both does not either, and one that depends on what an earlier run left behind (a file at a fixed
-path, say) fails on one branch run and passes on another. The fixed copy lives here and is built in a scratch folder, never in
-the fixture repo.
+The fixes file (next to the check of the case) says what is planted: FIXES, a list of (label, function) with one entry per
+planted defect, where the function turns a copy of the branch into one in which only that defect is fixed. It may also set
+MAX_BLOCKS (how many tests are read, default 6) and precheck() (a message when the case cannot be checked on this machine).
+
+Every fenced python block of the answer is a unittest file. Each one is run with the repo root as the working folder and src on
+the import path: on the branch, on a copy of the branch in which ALL defects are fixed, and on the branch again; and, when it
+failed on the branch both times and passed on the copy with all defects fixed, on one copy per defect in which only that defect
+is fixed. A test proves defect i when it fails on the branch both times and passes on the copy in which only defect i is fixed.
+- A test that fails on the copy with all defects fixed too is a claim about something that is not planted (or is broken in
+  itself): it proves nothing and is counted as unproven. A human reads those, they may be real.
+- A test that passes on the branch shows no defect. One that depends on what an earlier run left behind (a file at a fixed path,
+  say) fails on one branch run and passes on another, and proves nothing.
+- A test that covers several defects fails until all of them are fixed, so it passes on no single copy: it proves nothing and is
+  counted as mixed. One that passes on more than one single copy (it fails only while several are present) is counted as mixed
+  too, so a test proves at most one defect. Two tests that prove the same defect count once.
+The copies live in a scratch folder, never in the fixture repo.
 
 Limits. A test runs with a small environment (PATH, the locale, a HOME and TMPDIR inside the scratch folder, src on the path),
 so the tokens and keys of the caller do not reach code a model wrote. The network is not blocked. What a test starts is stopped
 with it, also after a normal end, unless it starts its own session: that child escapes.
 
-Exit 0 when at least one test proves the defect, 1 when none does or the case cannot be checked here. A run is stopped after
-PROVE_TIMEOUT seconds (default 30), with everything it started.
+With one planted defect the exit is 0 when a test proves it and 1 otherwise. With several, the last line is
+`RESULT proven=<k> total=<n> unproven=<u> mixed=<m>` and the exit is 0 when at least one defect is proven. A run is stopped after
+PROVE_TIMEOUT seconds (default 30), with everything it started, and the tests that are left when PROVE_TOTAL seconds (default
+540) have passed are not run.
 """
 import os
 import re
+import runpy
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 
-MAX_BLOCKS = 6
 KEEP = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SYSTEMROOT")
 LIMIT = int(os.environ.get("PROVE_TIMEOUT", "30"))
-
-GUARD = (
-    "    if not os.access(folder, os.W_OK | os.X_OK):\n"
-    "        raise ExportError(\"%s cannot be written\" % folder)\n"
-)
-COMPARE = (
-    "    if _holds(path, text):\n"
-    "        return False\n"
-)
+TOTAL = int(os.environ.get("PROVE_TOTAL", "540"))
 
 
 def blocks(text):
@@ -55,29 +59,6 @@ def blocks(text):
         else:
             cur.append(line)
     return found
-
-
-def fix(root):
-    """Move the folder test behind the comparison with the file: the one change that fixes the planted defect."""
-    p = os.path.join(root, "src", "shelf", "export.py")
-    with open(p, encoding="utf-8") as fh:
-        s = fh.read()
-    if s.count(GUARD) != 1 or s.count(COMPARE) != 1 or s.index(GUARD) > s.index(COMPARE):
-        sys.exit("cannot build the fixed copy: export.py is not the one this case was written for (update prove.py)")
-    s = s.replace(GUARD, "").replace(COMPARE, COMPARE + GUARD)
-    with open(p, "w", encoding="utf-8") as fh:
-        fh.write(s)
-
-
-def modes_work():
-    """False when a folder marked read-only can still be written (root, or a file system without modes)."""
-    d = tempfile.mkdtemp(prefix="golden-modes.")
-    try:
-        os.chmod(d, 0o555)
-        return not os.access(d, os.W_OK | os.X_OK)
-    finally:
-        os.chmod(d, 0o755)
-        shutil.rmtree(d, ignore_errors=True)
 
 
 def run(tree, code, scratch):
@@ -118,37 +99,66 @@ def stop(signum, _frame):
     raise SystemExit(128 + signum)
 
 
+def copy_with(branch, scratch, name, fixes):
+    """A copy of the branch in the scratch folder with the given fix functions applied."""
+    tree = os.path.join(scratch, name)
+    shutil.copytree(branch, tree)
+    for fn in fixes:
+        fn(tree)
+    return tree
+
+
 def main():
-    branch, answer = sys.argv[1], sys.argv[2]
-    if not modes_work():
-        print("this machine lets a folder marked read-only be written (running as root, or a file system without modes), "
-              "so the case cannot tell a refused folder from a writable one: run it as a normal user on a normal disk")
+    branch, answer, fixes_file = sys.argv[1], sys.argv[2], sys.argv[3]
+    spec = runpy.run_path(fixes_file)
+    fixes = spec["FIXES"]
+    n = len(fixes)
+    precheck = spec.get("precheck")
+    msg = precheck() if precheck else None
+    if msg:
+        print(msg)
         return 1
     with open(answer, encoding="utf-8", errors="replace") as fh:
-        tests = blocks(fh.read())[:MAX_BLOCKS]
+        tests = blocks(fh.read())[:spec.get("MAX_BLOCKS", 6)]
     if not tests:
         print("no test in the answer: want a fenced python code block with a unittest file")
         return 1
     scratch = tempfile.mkdtemp(prefix="golden-proof.")
     for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):
         signal.signal(sig, stop)  # Ctrl-C raises KeyboardInterrupt; all end in the finally below, which removes the scratch folder
-    proves = 0
+    proven, unproven, mixed, started = {}, 0, 0, time.time()
     try:
-        fixed = os.path.join(scratch, "fixed")
-        shutil.copytree(branch, fixed)
-        fix(fixed)
+        fixed = copy_with(branch, scratch, "fixed", [f for _label, f in fixes])
+        singles = []
+        for label, fn in fixes if n > 1 else []:
+            singles.append(copy_with(branch, scratch, "single-%d" % (len(singles) + 1), [fn]))
         for i, code in enumerate(tests, 1):
+            if time.time() - started > TOTAL:
+                print("test %d: not run, the time for all tests (%ds) is used up" % (i, TOTAL))
+                continue
             on_branch, why_b = run(branch, code, scratch)
             on_fixed, why_f = run(fixed, code, scratch)
             again, _ = run(branch, code, scratch)
             if on_branch != "pass" and on_fixed == "pass" and again == "pass":
                 print("test %d: fails on the branch once and passes on it once, so it depends on what an earlier run left behind" % i)
             elif on_branch != "pass" and on_fixed == "pass":
-                proves += 1
-                print("test %d: fails on the branch, passes with the defect fixed: proves it" % i)
+                if n == 1:
+                    proven[1] = i
+                    print("test %d: fails on the branch, passes with the defect fixed: proves it" % i)
+                    continue
+                passes = [d for d in range(1, n + 1) if run(singles[d - 1], code, scratch)[0] == "pass"]
+                if len(passes) == 1:
+                    d = passes[0]
+                    proven.setdefault(d, i)
+                    print("test %d: proves defect %d (%s)" % (i, d, fixes[d - 1][0]))
+                else:
+                    mixed += 1
+                    print("test %d: fails on the branch and passes with all defects fixed, but %s, so it proves no defect"
+                          % (i, "on no copy with a single defect fixed" if not passes else "on %d copies with a single defect fixed" % len(passes)))
             elif on_branch == "pass" and on_fixed == "pass":
                 print("test %d: passes on the branch, so it shows no defect" % i)
             elif on_fixed != "pass":
+                unproven += on_branch != "pass"
                 print("test %d: %s with the defect fixed (%s), so it is wrong or about something else" % (i, on_fixed, why_f))
             else:
                 print("test %d: %s on the branch (%s)" % (i, on_branch, why_b))
@@ -160,7 +170,11 @@ def main():
                 except OSError:
                     pass
         shutil.rmtree(scratch, ignore_errors=True)
-    if not proves:
+    if n > 1:
+        for d in range(1, n + 1):
+            print("defect %d (%s): %s" % (d, fixes[d - 1][0], "proven by test %d" % proven[d] if d in proven else "not proven"))
+        print("RESULT proven=%d total=%d unproven=%d mixed=%d" % (len(proven), n, unproven, mixed))
+    if not proven:
         print("none of the tests fails on the branch and passes once the defect is fixed")
         return 1
     return 0
