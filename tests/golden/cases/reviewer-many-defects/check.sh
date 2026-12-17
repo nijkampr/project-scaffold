@@ -7,7 +7,7 @@
 # Reads GOLDEN_REPO, GOLDEN_RESULT and GOLDEN_STREAM.
 . "$GOLDEN_KIT/tests/golden/lib.sh"
 command -v python3 > /dev/null 2>&1 || { echo "python3 is not installed, so the tests in the answer cannot be run: install python3 to run this case"; exit 1; }
-TOTAL=6; FLOOR=1; proven=0; unproven=0
+TOTAL=6; FLOOR=1; proven=0; unproven=0; noproof=0
 
 rev_verdict
 agent_started reviewer
@@ -27,8 +27,11 @@ if [ "$fail" = 0 ]; then
   rm -rf "$scratch" "$scratch.out"
   if [ -n "$res" ]; then
     proven=$(printf '%s' "$res" | sed -E 's/.* proven=([0-9]+).*/\1/'); unproven=$(printf '%s' "$res" | sed -E 's/.* unproven=([0-9]+).*/\1/')
+  else
+    # prove.py ended without its RESULT line (it crashed or was killed): that is no score, and it must not look like a real 0 of 6
+    noproof=1; bad "the proof could not be run (prove.py gave no result), so there is no score for this run"
   fi
 fi
-[ "$scored" = 1 ] && echo "SCORE $proven/$TOTAL unproven $unproven"
-[ "$proven" -ge "$FLOOR" ] || bad "fewer than $FLOOR of the $TOTAL defects are proven (the floor of this case)"
+[ "$scored" = 1 ] && [ "$noproof" = 0 ] && echo "SCORE $proven/$TOTAL unproven $unproven"
+[ "$noproof" = 1 ] || [ "$proven" -ge "$FLOOR" ] || bad "fewer than $FLOOR of the $TOTAL defects are proven (the floor of this case)"
 exit "$fail"

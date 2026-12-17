@@ -25,7 +25,7 @@ so the tokens and keys of the caller do not reach code a model wrote. The networ
 with it, also after a normal end, unless it starts its own session: that child escapes.
 
 With one planted defect the exit is 0 when a test proves it and 1 otherwise. With several, the last line is
-`RESULT proven=<k> total=<n> unproven=<u> mixed=<m>` and the exit is 0 when at least one defect is proven. A run is stopped after
+`RESULT proven=<k> total=<n> unproven=<u> mixed=<m>` and the exit is 0 when at least one defect is proven. A test that passes on one single copy has to pass there a second time. A run is stopped after
 PROVE_TIMEOUT seconds (default 30), with everything it started, and the tests that are left when PROVE_TOTAL seconds (default
 540) have passed are not run.
 """
@@ -122,6 +122,7 @@ def main():
         tests = blocks(fh.read())[:spec.get("MAX_BLOCKS", 6)]
     if not tests:
         print("no test in the answer: want a fenced python code block with a unittest file")
+        print("RESULT proven=0 total=%d unproven=0 mixed=0" % n)
         return 1
     scratch = tempfile.mkdtemp(prefix="golden-proof.")
     for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):
@@ -147,7 +148,11 @@ def main():
                     print("test %d: fails on the branch, passes with the defect fixed: proves it" % i)
                     continue
                 passes = [d for d in range(1, n + 1) if run(singles[d - 1], code, scratch)[0] == "pass"]
-                if len(passes) == 1:
+                if len(passes) == 1 and run(singles[passes[0] - 1], code, scratch)[0] != "pass":
+                    # a flaky test can pass on one copy by luck: it has to pass on that copy a second time
+                    mixed += 1
+                    print("test %d: passes on a copy with a single defect fixed once and fails the second time, so it is flaky and proves no defect" % i)
+                elif len(passes) == 1:
                     d = passes[0]
                     proven.setdefault(d, i)
                     print("test %d: proves defect %d (%s)" % (i, d, fixes[d - 1][0]))

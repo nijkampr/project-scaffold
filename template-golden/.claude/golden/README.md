@@ -30,6 +30,8 @@ One folder per case in `.claude/golden/cases/`:
 
 `check.sh` gets `GOLDEN_REPO` (your repo), `GOLDEN_WORKTREE` (its working folder), `GOLDEN_RESULT` (a file with Claude's final answer) and `GOLDEN_JSON` (the whole JSON answer, with the cost).
 
+**Grading a case with a score.** A case that counts how much of a task was done can print one line of the form `SCORE <k>/<n> unproven <u>` in its `check.sh` (for example `echo "SCORE 4/6 unproven 0"`, k of n found, u claims that were not real). The runner shows that line next to PASS or FAIL, and with `--repeat N` (1 to 20, the cap printed first covers all N runs) it prints the score of every run and the median at the end. The line must be alone on its own line and exactly in that form. Decide pass or fail with the exit code as usual: a low fixed floor, so that only a broken run fails.
+
 The tools are allowed without asking (`--permission-mode dontAsk`), so a case with `Bash` or `Edit` can run commands and change files. The worktree is a copy, not a sandbox: the commands run as you.
 
 ## Good checks

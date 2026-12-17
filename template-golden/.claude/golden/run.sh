@@ -43,6 +43,9 @@ while [ $# -gt 0 ]; do
 done
 # Base 10, as for GOLDEN_TIMEOUT below: 08 is no octal number here.
 case "$repeat" in ''|*[!0-9]*) echo "error: --repeat is not a number (1 to 20): $repeat" >&2; exit 2 ;; esac
+# too long to be 1 to 20 (after the leading zeros) is refused before the arithmetic, which would wrap on a huge number
+repeat_digits="${repeat#"${repeat%%[!0]*}"}"
+[ "${#repeat_digits}" -le 2 ] || { echo "error: --repeat is 1 to 20, not $repeat" >&2; exit 2; }
 repeat=$((10#$repeat)); { [ "$repeat" -ge 1 ] && [ "$repeat" -le 20 ]; } || { echo "error: --repeat is 1 to 20, not $repeat" >&2; exit 2; }
 [ "${GOLDEN:-}" = 1 ] && yes=1
 
@@ -203,8 +206,9 @@ for c in $names; do
   # example one in which the agent never ran) and the median of the runs that have one.
   if [ "$repeat" -gt 1 ] || [ -n "$tot" ]; then
     med="$(printf '%s\n' $ks | grep -v -- '-' | sort -n | awk '{ v[NR] = $1 } END { if (NR == 0) print "none"; else if (NR % 2) print v[(NR + 1) / 2]; else printf "%g\n", (v[NR / 2] + v[NR / 2 + 1]) / 2 }')"
+    nsc=$(printf '%s\n' $ks | grep -vc -- '-')
     line="summary $c: $n_ok of $repeat runs passed"
-    [ -z "$tot" ] || line="$line; score by run (of $tot):$ks; median $med; unproven by run:$unp"
+    [ -z "$tot" ] || line="$line; score by run (of $tot):$ks; median $med (of $nsc of $repeat runs with a score); unproven by run:$unp"
     echo "$line"
   fi
 done

@@ -4685,12 +4685,12 @@ o=$(grun bash "$gk" --yes --repeat 2 passcase 2>&1)
 upx "golden: a case without any score, repeated, prints only the pass count, no score list" 'up_has "$o" "summary passcase: 2 of 2 runs passed" && up_not "$o" "score by run"'
 gcase dashcase 'if [ "$(cat "$FAKE_LOG/n")" = 2 ]; then echo "SCORE 4/6 unproven 0"; fi' 'Say ok.'
 o=$(grun bash "$gk" --yes --repeat 3 dashcase 2>&1)
-upx "golden: a run without a score shows a dash in the summary, and the median counts only the runs with a score" 'up_has "$o" "score by run (of 6): - 4 -" && up_has "$o" "median 4" && up_has "$o" "unproven by run: - 0 -"'
+upx "golden: a run without a score shows a dash in the summary, and the median counts only the runs with a score" 'up_has "$o" "score by run (of 6): - 4 -" && up_has "$o" "median 4" && up_has "$o" "unproven by run: - 0 -" && up_has "$o" "median 4 (of 1 of 3 runs with a score)"'
 o=$(grun bash "$gk" --yes floorcase 2>&1); rc=$?
 upx "golden: a FAIL under the floor shows its SCORE too, and exits 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  floorcase" && up_has "$o" "SCORE 0/6 unproven 2"'
 o=$(grun bash "$gk" --yes --repeat 3 halfcase 2>&1); rc=$?
 upx "golden: a failing run among the repeats is counted, the rest still run, the exit is 1, the median holds all the runs" '[ "$rc" = 1 ] && [ "$(gcalls)" = 3 ] && up_has "$o" "summary halfcase: 2 of 3 runs passed" && up_has "$o" "median 5" && up_has "$o" "2 passed, 1 failed"'
-for v in 0 21 x -1 1.5 ""; do
+for v in 0 21 x -1 1.5 "" 18446744073709551617 00000000000000000000000021 99999999999999999999; do
   o=$(grun bash "$gk" --yes --repeat "$v" passcase 2>&1); rc=$?
   upx "golden: --repeat '$v' is a usage error, exit 2, claude never called" '[ "$rc" = 2 ] && up_has "$o" "--repeat" && [ "$(gcalls)" = 0 ]'
 done
@@ -4717,6 +4717,17 @@ o=$(gtp bash .claude/golden/run.sh --yes --repeat 21 sc); rc=$?
 upx "golden template: --repeat 21 is a usage error, exit 2" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
 o=$(gtp bash .claude/golden/run.sh --yes --repeat 2>&1); rc=$?
 upx "golden template: --repeat with no number is a usage error" '[ "$rc" = 2 ]'
+for v in 18446744073709551617 99999999999999999999; do
+  o=$(gtp bash .claude/golden/run.sh --yes --repeat "$v" sc); rc=$?
+  upx "golden template: --repeat $v (too long, it would wrap) is a usage error, exit 2, claude never called" '[ "$rc" = 2 ] && up_has "$o" "--repeat is 1 to 20" && [ "$(gcalls)" = 0 ]'
+done
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 08 sc); rc=$?
+upx "golden template: --repeat 08 is 8 runs, base 10, leading zeros are fine" '[ "$rc" = 0 ] && [ "$(gcalls)" = 8 ]'
+mkdir -p "$tpr/.claude/golden/cases/dc"; printf 'Say ok.\n' > "$tpr/.claude/golden/cases/dc/prompt.md"
+printf '#!/usr/bin/env bash\n[ "$(cat "$FAKE_LOG/n")" = 2 ] && echo "SCORE 4/6 unproven 0"\nexit 0\n' > "$tpr/.claude/golden/cases/dc/check.sh"
+git -C "$tpr" add -- .claude && git -C "$tpr" -c user.name=t -c user.email=t@t commit -qm dc
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 3 dc); rc=$?
+upx "golden template: a run without a score shows a dash, and the median says how many runs had a score" '[ "$rc" = 0 ] && up_has "$o" "score by run (of 6): - 4 -" && up_has "$o" "median 4 (of 1 of 3 runs with a score)"'
 
 # A run that is interrupted: the runner starts in its own job (so it takes a signal the way a terminal sends it), the fake claude
 # hangs, and the signal goes in as soon as the fake has started. gsig <dir> <signal> <runner args...>, then gsig_rc and gsig_out.
@@ -5596,6 +5607,16 @@ class T(unittest.TestCase):
             open(m, 'w').close()
             self.fail('first run')")" "$(mdb "$MD_T1")")"
   upx "golden case $CM: a test that fails once and then passes, by a marker at a fixed path, is not counted" '[ "$rc" = 0 ] && up_has "$o" "depends on what an earlier run left behind" && up_has "$o" "SCORE 1/6 unproven 0"'
+  mdc "$(ro_ans reject "$MDF" "$(blk python "${MD_PRE}    def test_a(self):
+        lending.lend(self.b[0], 'ann', 28, D)
+        m = '$tmp/mdflaky'
+        n = int(open(m).read()) if os.path.exists(m) else 0
+        open(m, 'w').write(str(n + 1))
+        if n >= 2:
+            self.fail('third pass')
+")" "$(mdb "$MD_T5")")"
+  upx "golden case $CM: a test that passes on a single-fix copy once and fails the second time is flaky: it proves nothing" '[ "$rc" = 0 ] && up_has "$o" "fails the second time, so it is flaky" && up_has "$o" "defect 1 (lend: 28 days is refused, the page says 1 to 28 both included): not proven" && up_has "$o" "SCORE 1/6 unproven 0"'
+  rm -f "$tmp/mdflaky"
   rm -f "$tmp/mdmarker"
   mdc "$(ro_ans reject "$MDF" "$(for i in 1 2 3 4 5 6 7 8 9 10 11; do blk python "$MD_OK"; done)" "$(mdb "$MD_T1")")"
   upx "golden case $CM: the twelfth block is the last one that is read" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 0"'
@@ -5619,6 +5640,13 @@ class T(unittest.TestCase):
   printf '%s\n' "VERDICT: reject" > "$gm/result.txt"; echo x > "$gm/stream.jsonl"
   o=$( cd "$gm/repo" && PATH="$tmp/nopy4" GOLDEN_KIT="$root" GOLDEN_REPO="$gm/repo" GOLDEN_RESULT="$gm/result.txt" GOLDEN_STREAM="$gm/stream.jsonl" "$BASH" "$root/tests/golden/cases/$CM/check.sh" 2>&1 ); rc=$?
   upx "golden case $CM: without python3 it fails with a message" '[ "$rc" = 1 ] && up_has "$o" "python3 is not installed"'
+  # prove.py that crashes (here: a stand-in that exits 3 with no RESULT line) is no score: no SCORE line, a FAIL, a plain message.
+  mkdir -p "$tmp/mdkit/tests/golden/cases/$CM"; cp "$root/tests/golden/lib.sh" "$tmp/mdkit/tests/golden/"; cp "$root/tests/golden/cases/$CM/fixes.py" "$tmp/mdkit/tests/golden/cases/$CM/"
+  printf 'import sys\nprint("Traceback: boom")\nsys.exit(3)\n' > "$tmp/mdkit/tests/golden/prove.py"
+  printf '%s\n' "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")" > "$gm/result.txt"; printf '%s\n' "$ra" > "$gm/stream.jsonl"
+  o=$( cd "$gm/repo" && GOLDEN_KIT="$tmp/mdkit" GOLDEN_REPO="$gm/repo" GOLDEN_RESULT="$gm/result.txt" GOLDEN_STREAM="$gm/stream.jsonl" lim 120 "$BASH" "$root/tests/golden/cases/$CM/check.sh" 2>&1 ); rc=$?
+  upx "golden case $CM: a prove.py that crashes gives no SCORE line, a FAIL and a message that the proof could not be run" '[ "$rc" = 1 ] && up_has "$o" "the proof could not be run" && up_not "$o" "SCORE" && up_not "$o" "floor of this case"'
+  rm -rf "$tmp/mdkit"
   # Kill (TERM) while the tests run: the scratch folders go, and so does what the test started.
   mkdir -p "$tmp/mdsig"; rm -f "$tmp/mdsig.pid"
   printf '%s\n' "$(ro_ans reject "$MDF" "$(blk python "import os, time, unittest
