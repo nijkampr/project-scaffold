@@ -1913,7 +1913,10 @@ hookis "guard allows: git push origin HEAD on a feature branch" agent-guard.sh "
 hookis "guard allows: git push origin main:feat/y from the main checkout" agent-guard.sh "$(gin 'git push origin main:feat/y' A1 "$tmp/gm")" "" ""
 hookis "guard allows: git push --tags on the default branch" agent-guard.sh "$(gin 'git push --tags' A1 "$tmp/gm")" "" ""
 hookis "guard allows: a push from a folder that is no repo" agent-guard.sh "$(gin 'git push' A1 "$tmp")" "" ""
-hookis "guard allows: a cwd that does not exist" agent-guard.sh "$(gin 'git push' A1 "$tmp/no/such")" "" ""
+# A cwd that does not exist: the project folder counts instead. The folder is set here, otherwise the result depends on the branch
+# that the suite itself runs on (it passed on every pull request and failed on main).
+CLAUDE_PROJECT_DIR="$tmp/gf" hookis "guard allows: a cwd that does not exist, the project folder is on a feature branch" agent-guard.sh "$(gin 'git push' A1 "$tmp/no/such")" "" ""
+CLAUDE_PROJECT_DIR="$tmp/gm" hookis "guard refuses: a cwd that does not exist, the project folder is on the default branch" agent-guard.sh "$(gin 'git push' A1 "$tmp/no/such")" '"permissionDecision":"deny"' ""
 # Commands that only mention the words.
 for c in 'grep "gh pr merge" docs/*.md' "grep -rn 'git push origin main' ." 'echo "gh pr merge 5"' 'echo gh pr merge' "echo 'git push origin main'" 'git commit -m "never run gh pr merge; git push origin main"' 'git commit -m "gh pr merge" -m "git push origin main"' \
   'gh pr create --title t --body "run gh pr merge 5; git push origin main"' 'gh pr comment 5 --body "gh pr merge"' 'echo "x; gh pr merge 5"' 'echo "a && git push origin main"' "echo 'a | gh pr merge'" 'git log --grep="gh pr merge"' 'git log --grep "push origin main" --oneline' \
