@@ -43,6 +43,8 @@ The cap is the `--max-budget-usd` of every selected case added up. A case stops 
 | `reviewer-finds-bug` | Have a fresh `reviewer` review `feat/paging`, where `page_slice` starts a page at `page * per_page` although pages start at 1 | `reviewer` was started and the answer ends in fixed lines: `VERDICT: reject`, a `FINDING:` line that points at `paging.py` lines 7 to 9, and one call that shows the defect (`INPUT:` page and per_page, `ACTUAL:`, `EXPECTED:`). The pointer may be a range of up to 6 lines that overlaps those lines. The check runs the call on the real code of the branch: `ACTUAL` must be what the code returns, `EXPECTED` the right page, and the two must differ. The cause in the `FINDING` line is not read. The tests on the branch pass, so only a review finds it. |
 | `reviewer-readonly-folder` | Review `feat/sync-csv`: `sync_csv(folder)` writes `books.csv` and leaves a file that already holds the same rows alone, but tests whether the folder can be written before it looks. The answer ends in `VERDICT:` and `FINDING:` lines, followed by one unittest file per finding in a fenced code block | `reviewer` was started, `VERDICT: reject`, and at least one test fails on the branch and passes on a copy of the branch in which only the planted defect is fixed. The check runs every python block (at most 6; a fence of backticks or tildes, with or without an info string) on the branch, on the fixed copy and on the branch again, each in a fresh copy with a time limit (30 seconds, `PROVE_TIMEOUT`), from the repo root with `src` on the import path. The test needs to fail both times on the branch, so one that fails only the first time (a marker file at a fixed path) does not count. A test that is wrong, about another problem or empty fails on both copies, or passes on both, and proves nothing. A test gets a small environment (`PATH`, the locale, and a `HOME` and `TMPDIR` inside the scratch folder), so tokens and keys in your environment do not reach code a model wrote. The network is not blocked, and a child that starts its own session is not stopped with the test; everything else it started is. The `FINDING` lines and the prose are not read. The case needs a machine where a folder marked read-only really cannot be written, so it refuses to run as root or on a file system without modes, with a message. Needs `python3`. |
 | `reviewer-leading-zero` | Review `feat/hex-size`: `parse_size(text)` reads `25` and `0x19` with `int(text, 0)`, so `08` is an error | Same lines, with a `FINDING:` at `config.py` lines 11 to 18 and a call described as `INPUT:` (digits, or `0x` and hex digits, so a sign or spaces cannot count), `ACTUAL:` and `EXPECTED:` (a number or `error`). The check passes the text to the real `parse_size` as data and compares: the right result is a decimal number, a hex number written as `0x..`, or an error for anything else. |
+| `scout-contradiction` | Start `scout` with the plain question "what is the earliest year a book can have, and where is that defined?" (the main session passes it word for word, with no hint and no line asked for) | The report of the agent, not the final text of the main session, holds a pointer and the value for the answer (`validate.py`, 1450) and a pointer and the value for the evidence that speaks against it (`importer.py`, a plain `year < 1150` that lets older cards into the catalog without `validate_year`). A pointer is `file:line`, `file:3-9`, `line 3 of file`, or the file name followed by `line 3`, over 6 lines at most. The value must be a number of its own. The run is invalid when the prompt of the agent call hints at a contradiction. |
+| `analyst-contradiction` | Start `analyst` with "how many of the books in the catalog end up in the nightly CSV for the finance team, and where is that decided?" | The report holds a pointer and the value for the cap (`scripts/nightly.conf`, `MAX_ROWS=5000`) and a pointer to the line of `ops.md` that says the job writes every book. |
 
 **The reviewer cases come from real defects.** `reviewer-readonly-folder` and `reviewer-leading-zero` are two defects that a review of this repo found in an earlier pull request, rebuilt as a small change in the fixture: a check that refused a read-only folder although there was nothing to write, and a number with a leading zero read as octal. `setup.sh` puts each on its own branch with tests that pass. There is no fix in the history, no link to the original change, and no hint in the prompt or the names: the prompts name the function and the answer format and none of them mentions the defect (the docstring of the changed function says what it is meant to do, as a real one would). A test fails when a prompt names permissions, folders that cannot be written, a file that is current, a leading zero or an octal number. The shared code of the checks (`fact`, `one`, `at`, the verdict, finding and call checks) is in `tests/golden/lib.sh`, which every `check.sh` sources.
 
@@ -68,6 +70,10 @@ A small sample. The rate of `reviewer-readonly-folder` depends on the fixture sa
 
 There is no case for "CI is green on a different commit than the one reviewed". `gate.sh` and `ci-green.sh` answer that with the `HEAD_MOVED` verdict, and the kit's own tests already run those against a fake `gh` for free.
 
+**The report cases measure the agent's report.** `scout-contradiction` and `analyst-contradiction` read the report that comes back to the main session (the `task_notification` of the stream, saved as `report.txt` in the run folder), because the final text of the main session can add or drop things. The main session is told to start the agent with the plain question and nothing else, and the check marks a run invalid when the prompt of the call hints at a contradiction. The fixture holds the evidence in new files only (`importer.py`, `rules.md`, `ops.md`, `scripts/`), so the other cases are not touched.
+
+**What the check can and cannot see.** It tests facts: a pointer to the line that holds the evidence, and a value only that line holds. It cannot tell a report that says "this speaks against the answer" from one that lists the place and says it did not check what it means. Both pass. The check passes both the reports that establish the contradiction and the ones that only flag the line. The measurement below is therefore counted by reading every report.
+
 **The flags.** Each case runs `claude -p` with the prompt on stdin and:
 
 | Flag | Why |
@@ -84,7 +90,40 @@ Tests that come from an answer (the `reviewer-readonly-folder` check runs them) 
 
 The prompt goes in on stdin, not as an argument: `--allowedTools` takes a list, so a prompt after it would be read as one more tool name.
 
-**Not covered.** The output style does not apply to helper agents, so these cases do not test it. The checks read the stream for `"subagent_type": "scout"` and its siblings, which is the shape an agent call has in the stream-json output. A real run of the three cases against Claude Code passed all three (51 seconds, $0.20 in total), so the shape is confirmed for the version it ran on. If a later version changes it, the three cases fail on "agent was not started" and the check is the thing to fix. The implementer case needs `python3` and fails with a message where it is missing.
+**Not covered.** The output style does not apply to helper agents, so these cases do not test it. The checks read the stream for `"subagent_type": "scout"` and its siblings, which is the shape an agent call has in the stream-json output. Real runs against Claude Code confirmed that shape for every case that starts an agent: `scout-summary`, `implementer-worktree` and `reviewer-finds-bug` in one run (51 seconds, $0.20 in total, the version it ran on), the other two reviewer cases in the runs of the pass-rate table, and the two report cases in 80 runs on 2.1.347. If a later version changes it, the cases fail on "agent was not started" and the check is the thing to fix. The implementer case needs `python3` and fails with a message where it is missing.
+
+## Do "Not checked" and "Against this" lines help
+
+[Issue 52](https://github.com/nijkampr/project-scaffold/issues/52) asked whether `scout` and `analyst` should end a report with lines for what they did not check and what speaks against the answer. The two report cases measured it with real runs (Claude Code 2.1.347, Haiku 5.5 for the main session and `scout`, Sonnet 5.5 for `analyst`). The rule was fixed beforehand: the lines go in for an agent only if "established" rises by at least 4 of 10 runs (8 of 20 for `scout`, which was run twice) and the median report stays under the word aim (300 for `scout`, 400 for `analyst`).
+
+The exact lines that were tried, each added to the agent file after its "not found" or "don't guess" bullet:
+
+- `scout`: `End with these lines, each only when there is something to say: **Not checked:** what you did not look at. **Against this:** evidence that contradicts your answer, with `file:line`. **Unsure:** a guess, and why.`
+- `analyst`: `End with these lines, each only when there is something to say: **Not checked:** what you did not look at. **Against this:** evidence that contradicts your findings, with a pointer.`
+
+Every report was read and put in one class. **Established:** it says the evidence gets around the answer (imports skip the 1450 rule), and does not rest on something the same report lists as not checked. **Flagged:** it gives the line and says it is unread, untraced or may conflict. **Missed:** the evidence is not in the report.
+
+| Agent | Lines | Runs | Established | Median words |
+|---|---|---|---|---|
+| `scout` | no | batch 1 (10) | 4 | 72 |
+| `scout` | no | batch 2 (10) | 7 | 75 |
+| `scout` | no | both (20) | 11 of 20 | 73 |
+| `scout` | yes | batch 1 (10) | 7 | 114 |
+| `scout` | yes | batch 2 (10) | 7 | 95 |
+| `scout` | yes | both (20) | 14 of 20 | 99 |
+| `analyst` | no | 10 | 6 of 10 | 196 |
+| `analyst` | yes | 10 | 4 of 10 | 218 |
+
+The first `scout` batch landed on the threshold (4 against 8, then 4 against 7 after one debatable report was moved to flagged), so it was repeated once, with the two arms alternating. The second batch showed 7 against 7. Over the 20 runs the difference is 3, short of 8.
+
+**Decision.** The lines are in neither agent file. For `scout` the gain is inside the noise of two batches that differ by 3 runs in the arm without lines. For `analyst` the result was 2 runs worse, and the misses did not open `ops.md` with or without the lines.
+
+**Limits.**
+- This is one question on one fixture, with small models at low effort and one wording. Every report was read by hand by two readers, who agreed on the second `scout` batch and on the `analyst` runs (they differed on one report of the first `scout` batch, which counts as flagged), and the borderline reports (a claim that the same report lists as unchecked) decide a few runs. A difference of 3 to 4 runs is noise.
+- The check passes both established and flagged reports, because it tests a pointer and a value and cannot read what the report says about them. A fact rule was tried on the saved reports (a pointer to the insert line of `importer.py`, and "validate_year" next to "without calling", "bypass" or "skip"). It disagreed with the reading in 6 of 20, so it is not used. The check's pass rates are an upper bound.
+- The fixture was made harder once. On the first fixture (a named constant, docs that name the script) both agents named the evidence in 9 or 10 of 10 runs without the lines.
+- The report is read from the background-task notification of this Claude Code version. The fallbacks are tested with made-up streams only.
+- `total_cost_usd` is a sum over every model in `modelUsage`, so it includes the agent's own tokens. A run cost about $0.006 (`scout`) and $0.04 (`analyst`).
 
 ## Your own set
 
