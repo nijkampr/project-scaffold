@@ -287,7 +287,10 @@ if vals and os.path.isdir(gitdir):
     except Exception:
         ok = False
     files = {}
-    for d, ds, fs in os.walk(gitdir):
+    def unreadable(e):
+        global ok
+        ok = False
+    for d, ds, fs in os.walk(gitdir, onerror=unreadable):
         if d == gitdir and "objects" in ds:
             ds.remove("objects")
         for f in fs:

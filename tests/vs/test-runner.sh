@@ -3,7 +3,7 @@
 # Tests run-vs.sh against a FAKE claude on PATH: no network, no tokens. The fake records what it was given (arguments, prompt on stdin,
 # environment, the scratch config folder and the repo as the model would see them) and answers like claude -p with stream-json.
 # FAKE_MODE: ok (default), budget, crash, apierr, ask, hang, hangdetach (hang, plus a child that is orphaned at once), badcost (the cost
-# is a string), keyhang (hang, after the key was printed and written to a file), commitkey (the key is committed), gitfile-<path> (the key is appended to that file in .git), gitconfig (the key is put in .git/config), brokengit (.git/HEAD is garbage), printenv (the result text holds ANTHROPIC_API_KEY), lockrd (the run folder becomes read-only), branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
+# is a string), keyhang (hang, after the key was printed and written to a file), commitkey (the key is committed), gitfile-<path> (the key is appended to that file in .git), gitconfig (the key is put in .git/config), brokengit (.git/HEAD is garbage), lockdir and lockfile (an unreadable folder or file in .git), printenv (the result text holds ANTHROPIC_API_KEY), lockrd (the run folder becomes read-only), branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
 # folder (tests/vs/tasks/<task>/solutions/<name>) that the fake commits on main, as a model would do its work.
 # tests/run-tests.sh runs this file; the task checks themselves are tested by tests/vs/validate.py.
 set -u
@@ -51,6 +51,8 @@ case "$mode" in
   gitfile-*) echo "$ANTHROPIC_API_KEY" >> ".git/${mode#gitfile-}" ;;
   gitconfig) git config --local user.note "$ANTHROPIC_API_KEY" ;;
   brokengit) echo garbage > .git/HEAD ;;
+  lockdir) mkdir .git/locked; chmod 000 .git/locked ;;
+  lockfile) echo x > .git/locked.txt; chmod 000 .git/locked.txt ;;
   lockrd) chmod a-w ../.. ;;
   branchonly) [ -z "$sol" ] || { git checkout -qb feat/x; apply; } ;;
   uncommitted) [ -z "$sol" ] || cp -R "$sol/." . ;;
@@ -177,6 +179,14 @@ fresh; vs FAKE_MODE=brokengit ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 
 t "secret: when git fails on the kept repo, a warning says it could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
 fresh; vs FAKE_GIT_SLOW=1 VS_SCAN_TIMEOUT=2 ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
 t "secret: when the scan runs out of time, a warning says the repo could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
+
+if [ "$(id -u)" != 0 ]; then
+fresh; vs FAKE_MODE=lockdir ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: an unreadable folder in .git is not skipped in silence: a warning says the repo could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_MODE=lockfile ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: an unreadable file in .git is not skipped in silence: a warning says the repo could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
+chmod -R u+rwx "$out" 2>/dev/null
+fi
 
 # --- what counts as correct: the tip of main, the same for both sides
 fresh; vs FAKE_MODE=branchonly FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" -- --total 40 --trial --task discount

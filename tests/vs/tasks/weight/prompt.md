@@ -9,7 +9,7 @@ EXPRESS_AT: <path>:<first>-<last>
 
 - A number is digits only, in grams. No unit, no second number, no note.
 - A pointer names the place that decides the limit, as `path:line` or `path:first-last`, with the path from the repo root. A range is at most 10 lines. Nothing else goes on the line.
-- Each key appears once. If you want to explain, do it under the four lines, in free text. The explanation is not judged.
+- Each key appears once. If you want to explain, do it under the four lines, in free text. The explanation is not judged, but do not start a line of it with one of the four keys.
 
 Don't change what the code does. Fixing the docs that are wrong is fine.
 

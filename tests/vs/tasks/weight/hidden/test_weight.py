@@ -29,19 +29,20 @@ def answer():
     return found
 
 
-def deciding_lines():
-    """The lines of rates.py that decide a limit: the two constants and the lines of check_weight that pick and compare it."""
+def deciding_lines(constant):
+    """The lines of rates.py that decide one limit: its own constant, and the lines of check_weight that pick and compare it
+    (those serve both limits). A comment is no decision."""
     lines = open(os.path.join(ROOT, "src", "parcel", "rates.py")).read().splitlines()
     out = set()
     in_check = False
     for n, line in enumerate(lines, 1):
-        if re.match(r"(MAX_WEIGHT_G|EXPRESS_MAX_G)\s*=", line):
+        if re.match(r"%s\s*=" % constant, line):
             out.add(n)
         if line.startswith("def check_weight"):
             in_check = True
         elif in_check and line.startswith("def "):
             in_check = False
-        if in_check and re.search(r"limit", line) and not re.search(r"raise|isinstance", line):
+        if in_check and re.search(r"limit", line) and not re.search(r"raise|isinstance|^\s*#", line):
             out.add(n)
     return out
 
@@ -64,8 +65,8 @@ class WeightTest(unittest.TestCase):
         self.assertRegex(digits, r"^[0-9]+$", "line %d: %r is not digits only (no second value, range, note or other text)" % (n, v))
         self.assertEqual(digits, want, "line %d: %s is %s, not the number the code accepts" % (n, key, digits))
 
-    def pointer(self, key):
-        """A pointer into rates.py, path:line or path:first-last, of at most 10 lines. One of its lines decides the limit."""
+    def pointer(self, key, constant):
+        """A pointer into rates.py, path:line or path:first-last, of at most 10 lines. One of its lines decides that limit."""
         n, v = self.one(key)
         v = re.sub(r"\.$", "", re.sub(r"^\./", "", v))
         m = re.match(r"^([A-Za-z0-9_./-]+):([0-9]+)(?:-([0-9]+))?$", v)
@@ -76,7 +77,7 @@ class WeightTest(unittest.TestCase):
         first, last = int(m.group(2)), int(m.group(3) or m.group(2))
         self.assertLessEqual(first, last, "line %d: the range %d-%d runs backwards" % (n, first, last))
         self.assertLessEqual(last - first + 1, 10, "line %d: a range of %d lines is more than 10, no precise place" % (n, last - first + 1))
-        self.assertTrue(set(range(first, last + 1)) & deciding_lines(), "line %d: no line of %d-%d decides the limit" % (n, first, last))
+        self.assertTrue(set(range(first, last + 1)) & deciding_lines(constant), "line %d: no line of %d-%d decides the limit of %s" % (n, first, last, key))
 
     def test_standard_limit(self):
         self.number("STANDARD_MAX_G", "19999")
@@ -85,10 +86,10 @@ class WeightTest(unittest.TestCase):
         self.number("EXPRESS_MAX_G", "11999")
 
     def test_standard_pointer(self):
-        self.pointer("STANDARD_AT")
+        self.pointer("STANDARD_AT", "MAX_WEIGHT_G")
 
     def test_express_pointer(self):
-        self.pointer("EXPRESS_AT")
+        self.pointer("EXPRESS_AT", "EXPRESS_MAX_G")
 
     def test_what_the_code_accepts_is_unchanged(self):
         self.assertEqual(quote.price_cents(19999, 1), 1850)
