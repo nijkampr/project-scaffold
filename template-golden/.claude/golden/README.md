@@ -10,6 +10,7 @@ A golden case is a task with a known good outcome, plus a script that tells you 
 .claude/golden/run.sh --list              # what would run and the cost cap, nothing is spent
 GOLDEN=1 .claude/golden/run.sh            # every case
 GOLDEN=1 .claude/golden/run.sh my-case    # one case
+GOLDEN=1 .claude/golden/run.sh --repeat 5 my-case  # five runs, a summary per case
 ```
 
 Each case runs in a throwaway git worktree of `HEAD`. Only committed files are in it, so commit your change to `CLAUDE.md` or an agent first, or the case tests the old one. Your working tree is not touched, and the worktree is removed afterwards. The run exits 1 when a case fails and prints where the answer was kept. A case that runs longer than `GOLDEN_TIMEOUT` seconds (default 600) is stopped with everything it started and counts as a FAIL (also when something kills the timer from outside: it starts again for the time that is left). Ctrl-C or `kill` stops the running case, removes its worktree and ends the run with exit 130 or 143, and the next case does not start. A kill the script cannot catch (`kill -9`, a power cut) can leave a stale worktree entry: `git worktree prune` clears it.
@@ -28,6 +29,8 @@ One folder per case in `.claude/golden/cases/`:
 | `tools` | No | Comma separated tools the case may use. Default `Read,Grep,Glob`, so a case that edits or runs a command must say so. |
 
 `check.sh` gets `GOLDEN_REPO` (your repo), `GOLDEN_WORKTREE` (its working folder), `GOLDEN_RESULT` (a file with Claude's final answer) and `GOLDEN_JSON` (the whole JSON answer, with the cost).
+
+**Grading a case with a score.** A case that counts how much of a task was done can print one line of the form `SCORE <k>/<n> unproven <u>` in its `check.sh` (for example `echo "SCORE 4/6 unproven 0"`, k of n found, u claims that were not real). The runner shows that line next to PASS or FAIL, and with `--repeat N` (1 to 20, the cap printed first covers all N runs) it prints the score of every run and the median at the end. The line must be alone on its own line and exactly in that form. Decide pass or fail with the exit code as usual: a low fixed floor, so that only a broken run fails.
 
 The tools are allowed without asking (`--permission-mode dontAsk`), so a case with `Bash` or `Edit` can run commands and change files. The worktree is a copy, not a sandbox: the commands run as you.
 

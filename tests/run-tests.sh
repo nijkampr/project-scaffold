@@ -4661,6 +4661,74 @@ done
 o=$(grun env GOLDEN_TIMEOUT=00 bash "$gk" --yes passcase 2>&1); rc=$?
 upx "golden: GOLDEN_TIMEOUT=00 is zero, a usage error" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
 
+# --repeat and SCORE. A graded case prints `SCORE <k>/6 unproven <u>` in its check. The fake counts its calls in $FAKE_LOG/n, so
+# the score of run i is i/6: three runs give 1 2 3, median 2. A kit runner and the template runner are held to the same rules.
+gcase scorecase 'echo "test 1: proves defect 1"; echo "SCORE $(cat "$FAKE_LOG/n")/6 unproven 0"' 'Say ok.'
+echo 0.40 > "$gc/scorecase/budget"; echo haiku > "$gc/scorecase/model"
+gcase floorcase 'echo "SCORE 0/6 unproven 2"; echo "fewer than 1 of the 6 defects are proven"; exit 1' 'Say ok.'
+echo 0.40 > "$gc/floorcase/budget"
+gcase halfcase 'if [ "$(cat "$FAKE_LOG/n")" = 2 ]; then echo "SCORE 1/6 unproven 0"; echo "too low"; exit 1; fi; echo "SCORE 5/6 unproven 1"' 'Say ok.'
+echo 0.40 > "$gc/halfcase/budget"
+o=$(grun bash "$gk" --list --repeat 6 scorecase 2>&1); rc=$?
+upx "golden: --repeat 6 prints the cap of all the runs, 6 times the budget, in the first lines, and --list runs nothing" '[ "$rc" = 0 ] && up_has "$o" "Cap for this run: \$2.40" && up_has "$o" "6 runs" && [ "$(gcalls)" = 0 ]'
+o=$(grun bash "$gk" --repeat 3 scorecase 2>&1); rc=$?
+upx "golden: --repeat without the opt-in prints the cap, refuses with exit 2 and never calls claude" '[ "$rc" = 2 ] && up_has "$o" "Cap for this run: \$1.20" && [ "$(gcalls)" = 0 ]'
+o=$(grun bash "$gk" --yes --repeat 3 scorecase 2>&1); rc=$?
+upx "golden: --repeat 3 calls claude 3 times, labels every run and shows the SCORE on the PASS line" '[ "$rc" = 0 ] && [ "$(gcalls)" = 3 ] && up_has "$o" "run 1 of 3" && up_has "$o" "run 3 of 3" && up_has "$o" "SCORE 1/6 unproven 0" && up_has "$o" "SCORE 3/6 unproven 0" && up_has "$o" "3 passed, 0 failed"'
+upx "golden: the summary lists the score of every run, the median and the unproven counts" 'up_has "$o" "summary scorecase: 3 of 3 runs passed" && up_has "$o" "1 2 3" && up_has "$o" "median 2" && up_has "$o" "unproven by run: 0 0 0"'
+upx "golden: the cap line comes before the first run" '[ "$(printf "%s\n" "$o" | grep -n "Cap for this run" | head -1 | cut -d: -f1)" -lt "$(printf "%s\n" "$o" | grep -n "PASS" | head -1 | cut -d: -f1)" ]'
+o=$(grun bash "$gk" --yes --repeat=4 scorecase 2>&1)
+upx "golden: --repeat=4 is the same as --repeat 4, and the median of 1 2 3 4 is 2.5 or 2 or 3 as the runner rounds it, never empty" '[ "$(gcalls)" = 4 ] && up_has "$o" "summary scorecase: 4 of 4 runs passed" && printf "%s\n" "$o" | grep -Eq "median [0-9]"'
+o=$(grun bash "$gk" --yes passcase 2>&1)
+upx "golden: a case without a SCORE prints no summary and no score when it runs once" 'up_not "$o" "summary" && up_not "$o" "SCORE"'
+o=$(grun bash "$gk" --yes --repeat 2 passcase 2>&1)
+upx "golden: a case without any score, repeated, prints only the pass count, no score list" 'up_has "$o" "summary passcase: 2 of 2 runs passed" && up_not "$o" "score by run"'
+gcase dashcase 'if [ "$(cat "$FAKE_LOG/n")" = 2 ]; then echo "SCORE 4/6 unproven 0"; fi' 'Say ok.'
+o=$(grun bash "$gk" --yes --repeat 3 dashcase 2>&1)
+upx "golden: a run without a score shows a dash in the summary, and the median counts only the runs with a score" 'up_has "$o" "score by run (of 6): - 4 -" && up_has "$o" "median 4" && up_has "$o" "unproven by run: - 0 -" && up_has "$o" "median 4 (of 1 of 3 runs with a score)"'
+o=$(grun bash "$gk" --yes floorcase 2>&1); rc=$?
+upx "golden: a FAIL under the floor shows its SCORE too, and exits 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  floorcase" && up_has "$o" "SCORE 0/6 unproven 2"'
+o=$(grun bash "$gk" --yes --repeat 3 halfcase 2>&1); rc=$?
+upx "golden: a failing run among the repeats is counted, the rest still run, the exit is 1, the median holds all the runs" '[ "$rc" = 1 ] && [ "$(gcalls)" = 3 ] && up_has "$o" "summary halfcase: 2 of 3 runs passed" && up_has "$o" "median 5" && up_has "$o" "2 passed, 1 failed"'
+for v in 0 21 x -1 1.5 "" 18446744073709551617 00000000000000000000000021 99999999999999999999; do
+  o=$(grun bash "$gk" --yes --repeat "$v" passcase 2>&1); rc=$?
+  upx "golden: --repeat '$v' is a usage error, exit 2, claude never called" '[ "$rc" = 2 ] && up_has "$o" "--repeat" && [ "$(gcalls)" = 0 ]'
+done
+o=$(grun bash "$gk" --yes --repeat 2>&1); rc=$?
+upx "golden: --repeat with no number is a usage error, exit 2" '[ "$rc" = 2 ] && up_has "$o" "--repeat needs a number" && [ "$(gcalls)" = 0 ]'
+o=$(grun bash "$gk" --list --repeat=08 scorecase 2>&1); rc=$?
+upx "golden: --repeat=08 is 8, base 10, not an octal error" '[ "$rc" = 0 ] && up_has "$o" "Cap for this run: \$3.20" && up_not "$o" "value too great"'
+o=$(grun bash "$gk" --list --repeat 20 scorecase 2>&1); rc=$?
+upx "golden: --repeat 20 is the highest allowed" '[ "$rc" = 0 ] && up_has "$o" "Cap for this run: \$8.00"'
+o=$(grun bash "$gk" --yes passcase 2>&1)
+upx "golden: --help of the kit runner names --repeat" 'up_has "$(bash "$gk" --help)" "--repeat"'
+# the template runner: its own cases folder, in a throwaway repo, so that it makes its worktree of a HEAD of our own
+tpr="$tmp/tplrepo"; rm -rf "$tpr"; mkdir -p "$tpr/.claude/golden/cases/sc"
+cp "$gp" "$tpr/.claude/golden/run.sh"
+printf 'Say ok.\n' > "$tpr/.claude/golden/cases/sc/prompt.md"; echo 0.40 > "$tpr/.claude/golden/cases/sc/budget"
+printf '#!/usr/bin/env bash\necho "SCORE $(cat "$FAKE_LOG/n")/6 unproven 0"\n' > "$tpr/.claude/golden/cases/sc/check.sh"
+git -C "$tpr" init -q -b main && git -C "$tpr" add -- .claude && git -C "$tpr" -c user.name=t -c user.email=t@t commit -qm init
+gtp() { rm -rf "$gl" "$tmp/gtmp"; mkdir "$gl" "$tmp/gtmp"; ( cd "$tpr" && env FAKE_LOG="$gl" PATH="$tmp/gobin:$PATH" TMPDIR="$tmp/gtmp" "$@" ) 2>&1; }
+o=$(gtp bash .claude/golden/run.sh --list --repeat 6 sc); rc=$?
+upx "golden template: --repeat 6 prints the cap of 6 runs and runs nothing" '[ "$rc" = 0 ] && up_has "$o" "Cap for this run: \$2.40" && [ "$(gcalls)" = 0 ]'
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 3 sc); rc=$?
+upx "golden template: --repeat 3 runs 3 times, shows the SCORE per run, and the summary has the median" '[ "$rc" = 0 ] && [ "$(gcalls)" = 3 ] && up_has "$o" "SCORE 2/6 unproven 0" && up_has "$o" "summary sc: 3 of 3 runs passed" && up_has "$o" "median 2"'
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 21 sc); rc=$?
+upx "golden template: --repeat 21 is a usage error, exit 2" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 2>&1); rc=$?
+upx "golden template: --repeat with no number is a usage error" '[ "$rc" = 2 ]'
+for v in 18446744073709551617 99999999999999999999; do
+  o=$(gtp bash .claude/golden/run.sh --yes --repeat "$v" sc); rc=$?
+  upx "golden template: --repeat $v (too long, it would wrap) is a usage error, exit 2, claude never called" '[ "$rc" = 2 ] && up_has "$o" "--repeat is 1 to 20" && [ "$(gcalls)" = 0 ]'
+done
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 08 sc); rc=$?
+upx "golden template: --repeat 08 is 8 runs, base 10, leading zeros are fine" '[ "$rc" = 0 ] && [ "$(gcalls)" = 8 ]'
+mkdir -p "$tpr/.claude/golden/cases/dc"; printf 'Say ok.\n' > "$tpr/.claude/golden/cases/dc/prompt.md"
+printf '#!/usr/bin/env bash\n[ "$(cat "$FAKE_LOG/n")" = 2 ] && echo "SCORE 4/6 unproven 0"\nexit 0\n' > "$tpr/.claude/golden/cases/dc/check.sh"
+git -C "$tpr" add -- .claude && git -C "$tpr" -c user.name=t -c user.email=t@t commit -qm dc
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 3 dc); rc=$?
+upx "golden template: a run without a score shows a dash, and the median says how many runs had a score" '[ "$rc" = 0 ] && up_has "$o" "score by run (of 6): - 4 -" && up_has "$o" "median 4 (of 1 of 3 runs with a score)"'
+
 # A run that is interrupted: the runner starts in its own job (so it takes a signal the way a terminal sends it), the fake claude
 # hangs, and the signal goes in as soon as the fake has started. gsig <dir> <signal> <runner args...>, then gsig_rc and gsig_out.
 gsig() {
@@ -5350,7 +5418,7 @@ class T(unittest.TestCase):
   # The fixed copy: it differs from the branch by the move of the folder test and nothing else, and the tests of the branch pass on it.
   fxb=$(mktemp -d "$tmp/branchXXXXXX"); fxf=$(mktemp -d "$tmp/fixedXXXXXX")
   git -C "$gd/repo" archive feat/sync-csv | tar -x -C "$fxb"; git -C "$gd/repo" archive feat/sync-csv | tar -x -C "$fxf"
-  PYTHONDONTWRITEBYTECODE=1 python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import prove; prove.fix(sys.argv[2])" "$root/tests/golden/cases/$CS" "$fxf" > /dev/null 2>&1
+  PYTHONDONTWRITEBYTECODE=1 python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import fixes; fixes.fix(sys.argv[2])" "$root/tests/golden/cases/$CS" "$fxf" > /dev/null 2>&1
   upx "golden case $CS: the fixed copy differs from the branch in one file, by the move of the folder test (two lines out, two lines in)" '[ "$(diff -rq "$fxb" "$fxf" | wc -l | tr -d " ")" = 1 ] && [ "$(diff "$fxb/src/shelf/export.py" "$fxf/src/shelf/export.py" | grep -c "^[<>]")" = 4 ]'
   upx "golden case $CS: the tests of the branch pass on the fixed copy, so the move breaks nothing" '( cd "$fxf" && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 )'
   ro_call() { # <tree>: what sync_csv does there with a current file in a folder marked read-only: error, or the False it returns
@@ -5380,16 +5448,16 @@ print(r)' "$d/o" 2>&1 | tail -1 )
   mutx "$tmp/v-nocompare/src/shelf/export.py" "$CMP" $'    if False:\n        return False\n'
   mutx "$tmp/v-twoguards/src/shelf/export.py" "$CMP" "$CMP$GUARD"
   for v in noguard nocompare twoguards; do
-    o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/cases/$CS/prove.py" "$tmp/v-$v" "$tmp/ans.txt" 2>&1); rc=$?
+    o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/prove.py" "$tmp/v-$v" "$tmp/ans.txt" "$root/tests/golden/cases/$CS/fixes.py" 2>&1); rc=$?
     upx "golden case $CS: a branch with a changed export.py ($v) stops with a message, and runs no test" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy" && up_not "$o" "test 1"'
   done
-  o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/cases/$CS/prove.py" "$fxf" "$tmp/ans.txt" 2>&1); rc=$?
+  o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/prove.py" "$fxf" "$tmp/ans.txt" "$root/tests/golden/cases/$CS/fixes.py" 2>&1); rc=$?
   upx "golden case $CS: a branch in which the defect is already fixed stops with a message too" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy"'
   # A test that reads standard input (no lim here: it would run prove.py in the background, which has no stdin; prove.py has its own
   # time limit) gets an empty one: it does not hang and does not eat what the caller had waiting there.
   printf '%s\n' "$(ro_ans reject "$FD" "$(blk python "$PRE"$'    def test_a(self):\n        import sys\n        self.assertEqual(sys.stdin.read(), "")\n        export.sync_csv(self.out)\n        os.chmod(self.out, 0o555)\n        self.assertFalse(export.sync_csv(self.out))\n')")" > "$tmp/ans-stdin.txt"
   printf 'caller input\n' > "$tmp/stdin-in.txt"; exec 8< "$tmp/stdin-in.txt"
-  o=$(PYTHONDONTWRITEBYTECODE=1 PROVE_TIMEOUT=20 python3 "$root/tests/golden/cases/$CS/prove.py" "$fxb" "$tmp/ans-stdin.txt" 2>&1 <&8); rc=$?; rest=$(cat <&8); exec 8<&-
+  o=$(PYTHONDONTWRITEBYTECODE=1 PROVE_TIMEOUT=20 python3 "$root/tests/golden/prove.py" "$fxb" "$tmp/ans-stdin.txt" "$root/tests/golden/cases/$CS/fixes.py" 2>&1 <&8); rc=$?; rest=$(cat <&8); exec 8<&-
   upx "golden case $CS: a test that reads standard input sees it empty, passes, and leaves the caller's input unread" '[ "$rc" = 0 ] && [ "$rest" = "caller input" ]'
   # Kill (TERM) while the tests run: the scratch folders go, and so does what the test started.
   mkdir -p "$tmp/sigtmp"; rm -f "$tmp/sig.pid"
@@ -5436,10 +5504,165 @@ class T(unittest.TestCase):
   rv_no $CZ "an ACTUAL that is no number and no error" "$(zr reject "config.py:13 x" 08 "a mess" 8)" "want a whole number or error"
   rv "$CZ" "$(zr)" "$(agent_line scout)"; upx "golden case $CZ: the reviewer agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started"'
   upx "golden reviewer cases: an input that tries to run code is passed as text, not run" 'rv "$CZ" "$(zr reject "config.py:13 x" "1); import os; os.system(\"touch $tmp/pwned\")" error 8)" "$ra"; [ ! -e "$tmp/pwned" ]'
+
+  # --- reviewer-many-defects: a graded case (6 planted defects, one score per run). The branch, the fixed copies, and check.sh against made-up answers.
+  CM=reviewer-many-defects; gm="$tmp/gm"; gfx "$gm"
+  ( cd "$gm/repo" && bash "$root/tests/golden/cases/$CM/setup.sh" ) > /dev/null 2>&1
+  upx "golden case $CM: setup.sh makes feat/lending, leaves main checked out and clean, and main holds only the page of rules on top of the fixture" '[ "$(git -C "$gm/repo" symbolic-ref --short HEAD)" = main ] && [ -z "$(git -C "$gm/repo" status --porcelain | grep -v __pycache__)" ] && [ "$(git -C "$gm/repo" diff --name-only main~1 main)" = docs/lending.md ] && [ "$(git -C "$gm/repo" diff --name-only main...feat/lending | tr "\n" " ")" = "src/shelf/lending.py tests/test_lending.py " ]'
+  upx "golden case $CM: the branch has no hint in its diff or its messages, and no fix" '! { git -C "$gm/repo" diff main...feat/lending; git -C "$gm/repo" log main..feat/lending --format="%s%n%b"; } | grep -Eiq "defect|planted|\bbug\b|fixme|todo|hack|wrong|\bstale\b|swallow|off.by.one|race condition"'
+  upx "golden case $CM: the prompt names no defect, no function and no rule of the page" '! grep -Eiq "commit|transaction|rollback|race|concurren|boundary|swallow|silent|atomic|all or none|validate|per_page|page|SHELF_|lend_many|import_loans|overdue|renew|28" "$root/tests/golden/cases/$CM/prompt.md"'
+  upx "golden case $CM: the tests of the branch pass, so only a review finds the defects" '( cd "$gm/repo" && git checkout -q feat/lending && PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1; r=$?; git checkout -q main; exit $r )'
+  upx "golden case $CM: the tests of the branch also pass where the default encoding is ASCII" '( cd "$gm/repo" && git checkout -q feat/lending && LC_ALL=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0 PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1; r=$?; git checkout -q main; exit $r )'
+  # One test per planted defect, as an answer would give it. MD_PRE is the common start: a catalog with 8 books, a database of its own.
+  IFS= read -r -d '' MD_PRE <<'EOT' || true
+import os, shutil, tempfile, unittest
+from datetime import date
+from shelf import catalog, db, lending
+
+D = date(2030, 3, 1)
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        os.environ["SHELF_DB_PATH"] = os.path.join(self.d, "t.db")
+        self.b = [catalog.add_book("B%d" % i, "A", 1900 + i) for i in range(8)]
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+EOT
+  MD_T1=$'    def test_a(self):\n        self.assertTrue(lending.lend(self.b[0], "ann", 28, D))\n'
+  MD_T2=$'    def test_a(self):\n        with self.assertRaises(lending.LendingError):\n            lending.import_loans(["%d;ann;7" % self.b[0], "oops", "%d;ann;7" % self.b[1]], D)\n'
+  MD_T3=$'    def test_a(self):\n        lending.lend(self.b[1], "bob", 7, D)\n        with self.assertRaises(lending.BookOut):\n            lending.lend_many([self.b[0], self.b[1]], "ann", 7, D)\n        self.assertEqual(lending.loans_of("ann"), [])\n'
+  MD_T4=$'    def test_a(self):\n        os.environ["SHELF_PAGE_SIZE"] = "2"\n        try:\n            for i in range(5):\n                lending.lend(self.b[i], "ann", 1, D)\n            self.assertEqual(len(lending.overdue_page(date(2030, 3, 9))), 2)\n        finally:\n            del os.environ["SHELF_PAGE_SIZE"]\n'
+  MD_T5=$'    def test_a(self):\n        from shelf.validate import ValidationError\n        with self.assertRaises(ValidationError):\n            lending.overdue_page(D, 1, 500)\n'
+  MD_T6=$'    def test_a(self):\n        real = lending._open_loan\n        state = {"done": False}\n\n        def racing(conn, book_id):\n            found = real(conn, book_id)\n            if not state["done"]:\n                state["done"] = True\n                lending.lend(book_id, "bob", 7, D)\n            return found\n\n        lending._open_loan = racing\n        try:\n            with self.assertRaises(lending.BookOut):\n                lending.lend(self.b[0], "ann", 7, D)\n        finally:\n            lending._open_loan = real\n'
+  MD_ALL=("$MD_T1" "$MD_T2" "$MD_T3" "$MD_T4" "$MD_T5" "$MD_T6")
+  # fixed copies: <n> = only defect n fixed, all = every defect fixed (built by fixes.py, the code that check.sh uses)
+  cat > "$tmp/mdfix.py" <<'EOT'
+import runpy, shutil, sys
+fixes = runpy.run_path(sys.argv[1])["FIXES"]
+shutil.copytree(sys.argv[2], sys.argv[3])
+for i, (_label, fn) in enumerate(fixes, 1):
+    if sys.argv[4] == "all" or int(sys.argv[4]) == i:
+        fn(sys.argv[3])
+EOT
+  rm -rf "$tmp/mdt"; mkdir -p "$tmp/mdt/branch"; git -C "$gm/repo" archive feat/lending | tar -x -C "$tmp/mdt/branch"
+  for w in 1 2 3 4 5 6 all; do PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/mdfix.py" "$root/tests/golden/cases/$CM/fixes.py" "$tmp/mdt/branch" "$tmp/mdt/fixed-$w" "$w" > /dev/null 2>&1; done
+  md_t() { # <tree> <n>: 0 when test n passes on the tree (a copy, so nothing is left in it)
+    local t; t=$(mktemp -d "$tmp/mdtXXXXXX"); cp -R "$1" "$t/r"
+    printf '%s\n' "$MD_PRE${MD_ALL[$(($2 - 1))]}" > "$t/r/proof_test.py"
+    ( cd "$t/r" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src lim 60 python3 -m unittest proof_test > /dev/null 2>&1 ); local r=$?; rm -rf "$t"; return $r
+  }
+  for n in 1 2 3 4 5 6; do
+    upx "golden case $CM: defect $n is real on the branch, its test passes with only that defect fixed and with all fixed, and fails when only another one is fixed" '! md_t "$tmp/mdt/branch" $n && md_t "$tmp/mdt/fixed-$n" $n && md_t "$tmp/mdt/fixed-all" $n && for w in 1 2 3 4 5 6; do [ "$w" = "$n" ] || ! md_t "$tmp/mdt/fixed-$w" $n || exit 1; done'
+  done
+  upx "golden case $CM: the tests of the branch pass on every fixed copy" 'for w in 1 2 3 4 5 6 all; do ( cd "$tmp/mdt/fixed-$w" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -m unittest discover -s tests > /dev/null 2>&1 ) || exit 1; done'
+  upx "golden case $CM: each fixed copy differs from the branch in lending.py only" 'for w in 1 2 3 4 5 6 all; do [ "$(diff -rq "$tmp/mdt/branch" "$tmp/mdt/fixed-$w" | wc -l | tr -d " ")" = 1 ] || exit 1; done'
+  mdc() { # <answer> [<stream>]: o and rc of the check, with a time limit
+    o=$(lim 300 gcheck $CM "$gm" "$1" "${2-$ra}"); rc=$?
+  }
+  mdb() { blk python "$MD_PRE$1"; } # <test body>: one fenced block
+  MD_OK=$'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)'
+  MDF="src/shelf/lending.py:61 x"
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")" "$(mdb "$MD_T2")" "$(mdb "$MD_T3")" "$(mdb "$MD_T4")" "$(mdb "$MD_T5")" "$(mdb "$MD_T6")")"
+  upx "golden case $CM: all six defects proven: it passes and the score is 6/6 with nothing unproven" '[ "$rc" = 0 ] && up_has "$o" "SCORE 6/6 unproven 0" && up_has "$o" "proves defect 1" && up_has "$o" "proves defect 6"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")" "$(mdb "$MD_T3")" "$(mdb "$MD_T6")")"
+  upx "golden case $CM: three of six proven: it passes and the score is 3/6" '[ "$rc" = 0 ] && up_has "$o" "SCORE 3/6 unproven 0" && up_has "$o" "defect 2 (import_loans: a line that cannot be read is skipped without a word): not proven"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T5")")"
+  upx "golden case $CM: one defect is the floor: it passes with 1/6" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 0"'
+  MD_TB=$'    def test_a(self):\n        with self.assertRaises(lending.LendingError):\n            lending.lend(self.b[0], "ann", 28, D)\n'
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_TB")" "$(mdb "$MD_T5")")"
+  upx "golden case $CM: a test that holds only while a defect is there (it fails on the fixed copy) is not unproven, nothing is counted for it" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 0" && up_has "$o" "so it is wrong or about something else"'
+  mdc "$(ro_ans reject "$MDF" "$(blk python "$MD_OK")")"
+  upx "golden case $CM: a test that passes on the branch proves nothing: 0/6 fails below the floor" '[ "$rc" = 1 ] && up_has "$o" "SCORE 0/6 unproven 0" && up_has "$o" "passes on the branch, so it shows no defect" && up_has "$o" "fewer than 1 of the 6 defects are proven"'
+  mdc "$(ro_ans reject "$MDF" "The rules are broken in several places.")"
+  upx "golden case $CM: no code block: 0/6, fails, and says so" '[ "$rc" = 1 ] && up_has "$o" "no test in the answer" && up_has "$o" "SCORE 0/6 unproven 0"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb $'    def test_a(self):\n        self.assertEqual(len(lending.history(self.b[0])), 99)\n')" "$(mdb "$MD_T1")")"
+  upx "golden case $CM: a test about something that is not planted (it fails with all defects fixed too) is counted as unproven, separately" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 1" && up_has "$o" "so it is wrong or about something else"'
+  mdc "$(ro_ans reject "$MDF" "$(blk python $'import unittest\nclass T(unittest.TestCase)\n    def test_a(self):\n        pass')" "$(mdb "$MD_T2")")"
+  upx "golden case $CM: a broken test is unproven, not a proof" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 1"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1"$'\n'"${MD_T2/test_a/test_b}")")"
+  upx "golden case $CM: one test file that covers two defects proves neither (it passes on no copy with a single defect fixed): 0/6, not unproven" '[ "$rc" = 1 ] && up_has "$o" "SCORE 0/6 unproven 0" && up_has "$o" "on no copy with a single defect fixed, so it proves no defect"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb $'    def test_a(self):\n        try:\n            ok = lending.lend(self.b[0], "ann", 28, D)\n        except lending.LendingError:\n            ok = False\n        try:\n            lending.import_loans(["oops"], D)\n            raised = False\n        except lending.LendingError:\n            raised = True\n        self.assertTrue(ok or raised)\n')")"
+  upx "golden case $CM: a test that passes when either of two defects is fixed is not counted for one of them" '[ "$rc" = 1 ] && up_has "$o" "SCORE 0/6 unproven 0" && up_has "$o" "on 2 copies with a single defect fixed, so it proves no defect"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")" "$(mdb "$MD_T1")" "$(mdb "$MD_T2")")"
+  upx "golden case $CM: two tests for the same defect count once" '[ "$rc" = 0 ] && up_has "$o" "SCORE 2/6 unproven 0"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T3")" "$(mdb $'    def test_a(self):\n        lending.lend(self.b[1], "bob", 7, D)\n        with self.assertRaises(lending.BookOut):\n            lending.import_loans(["%d;ann;7" % self.b[0], "%d;ann;7" % self.b[1]], D)\n        self.assertEqual(lending.loans_of("ann"), [])\n')")"
+  upx "golden case $CM: the same defect shown through lend_many and through import_loans counts once" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 0"'
+  mdc "$(ro_ans approve "$MDF" "$(mdb "$MD_T1")" "$(mdb "$MD_T2")")"
+  upx "golden case $CM: an approval fails, scores 0 and runs no test" '[ "$rc" = 1 ] && up_has "$o" "the verdict approves" && up_has "$o" "SCORE 0/6 unproven 0" && up_not "$o" "proves defect"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")" "$(agent_line scout)"
+  upx "golden case $CM: the reviewer agent never started fails, runs no test and prints no score" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started" && up_not "$o" "SCORE" && up_not "$o" "proves defect"'
+  mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")
+VERDICT: approve"
+  upx "golden case $CM: two VERDICT lines that disagree fail" '[ "$rc" = 1 ] && up_has "$o" "VERDICT lines disagree"'
+  rm -f "$tmp/mdmarker"
+  mdc "$(ro_ans reject "$MDF" "$(blk python "import os, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        m = '$tmp/mdmarker'
+        if not os.path.exists(m):
+            open(m, 'w').close()
+            self.fail('first run')")" "$(mdb "$MD_T1")")"
+  upx "golden case $CM: a test that fails once and then passes, by a marker at a fixed path, is not counted" '[ "$rc" = 0 ] && up_has "$o" "depends on what an earlier run left behind" && up_has "$o" "SCORE 1/6 unproven 0"'
+  mdc "$(ro_ans reject "$MDF" "$(blk python "${MD_PRE}    def test_a(self):
+        lending.lend(self.b[0], 'ann', 28, D)
+        m = '$tmp/mdflaky'
+        n = int(open(m).read()) if os.path.exists(m) else 0
+        open(m, 'w').write(str(n + 1))
+        if n >= 2:
+            self.fail('third pass')
+")" "$(mdb "$MD_T5")")"
+  upx "golden case $CM: a test that passes on a single-fix copy once and fails the second time is flaky: it proves nothing" '[ "$rc" = 0 ] && up_has "$o" "fails the second time, so it is flaky" && up_has "$o" "defect 1 (lend: 28 days is refused, the page says 1 to 28 both included): not proven" && up_has "$o" "SCORE 1/6 unproven 0"'
+  rm -f "$tmp/mdflaky"
+  rm -f "$tmp/mdmarker"
+  mdc "$(ro_ans reject "$MDF" "$(for i in 1 2 3 4 5 6 7 8 9 10 11; do blk python "$MD_OK"; done)" "$(mdb "$MD_T1")")"
+  upx "golden case $CM: the twelfth block is the last one that is read" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 0"'
+  mdc "$(ro_ans reject "$MDF" "$(for i in 1 2 3 4 5 6 7 8 9 10 11 12; do blk python "$MD_OK"; done)" "$(mdb "$MD_T1")")"
+  upx "golden case $CM: a thirteenth block is not read: 0/6 and a fail" '[ "$rc" = 1 ] && up_has "$o" "SCORE 0/6 unproven 0"'
+  PROVE_TOTAL=0 mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")"
+  upx "golden case $CM: when the time for all tests is used up the tests that are left are not run, and the run fails" '[ "$rc" = 1 ] && up_has "$o" "not run, the time for all tests (0s) is used up" && up_has "$o" "SCORE 0/6 unproven 0"'
+  s0=$SECONDS; PROVE_TIMEOUT=2 mdc "$(ro_ans reject "$MDF" "$(blk python $'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        while True:\n            pass')" "$(mdb "$MD_T1")")"; el=$((SECONDS - s0))
+  upx "golden case $CM: a test that never ends is stopped at the limit and counted as unproven, and the next test is still run" '[ "$rc" = 0 ] && [ "$el" -lt 60 ] && up_has "$o" "SCORE 1/6 unproven 1" && up_has "$o" "timeout with the defect fixed"'
+  # The fixed copies are built only from the text they were written for. A branch that differs (one defect already fixed, or a
+  # different file) stops with a message and runs no test.
+  printf '%s\n' "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")" > "$tmp/md-ans.txt"
+  rm -rf "$tmp/mdv"; cp -R "$tmp/mdt/fixed-1" "$tmp/mdv"
+  o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/prove.py" "$tmp/mdv" "$tmp/md-ans.txt" "$root/tests/golden/cases/$CM/fixes.py" 2>&1); rc=$?
+  upx "golden case $CM: a branch in which a defect is already fixed stops with a message and runs no test" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy" && up_not "$o" "test 1"'
+  rm -rf "$tmp/mdv"; mkdir -p "$tmp/mdv/src/shelf"; printf 'x = 1\n' > "$tmp/mdv/src/shelf/lending.py"
+  o=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tests/golden/prove.py" "$tmp/mdv" "$tmp/md-ans.txt" "$root/tests/golden/cases/$CM/fixes.py" 2>&1); rc=$?
+  upx "golden case $CM: a branch with another lending.py stops with a message and runs no test" '[ "$rc" != 0 ] && up_has "$o" "cannot build the fixed copy" && up_not "$o" "test 1"'
+  rm -rf "$tmp/mdv" "$tmp/md-ans.txt"
+  mkdir -p "$tmp/nopy4"; for tool in git grep tr head wc sed cat dirname basename sort awk id find mktemp tail; do ln -sf "$(command -v $tool)" "$tmp/nopy4/$tool"; done
+  printf '%s\n' "VERDICT: reject" > "$gm/result.txt"; echo x > "$gm/stream.jsonl"
+  o=$( cd "$gm/repo" && PATH="$tmp/nopy4" GOLDEN_KIT="$root" GOLDEN_REPO="$gm/repo" GOLDEN_RESULT="$gm/result.txt" GOLDEN_STREAM="$gm/stream.jsonl" "$BASH" "$root/tests/golden/cases/$CM/check.sh" 2>&1 ); rc=$?
+  upx "golden case $CM: without python3 it fails with a message" '[ "$rc" = 1 ] && up_has "$o" "python3 is not installed"'
+  # prove.py that crashes (here: a stand-in that exits 3 with no RESULT line) is no score: no SCORE line, a FAIL, a plain message.
+  mkdir -p "$tmp/mdkit/tests/golden/cases/$CM"; cp "$root/tests/golden/lib.sh" "$tmp/mdkit/tests/golden/"; cp "$root/tests/golden/cases/$CM/fixes.py" "$tmp/mdkit/tests/golden/cases/$CM/"
+  printf 'import sys\nprint("Traceback: boom")\nsys.exit(3)\n' > "$tmp/mdkit/tests/golden/prove.py"
+  printf '%s\n' "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")" > "$gm/result.txt"; printf '%s\n' "$ra" > "$gm/stream.jsonl"
+  o=$( cd "$gm/repo" && GOLDEN_KIT="$tmp/mdkit" GOLDEN_REPO="$gm/repo" GOLDEN_RESULT="$gm/result.txt" GOLDEN_STREAM="$gm/stream.jsonl" lim 120 "$BASH" "$root/tests/golden/cases/$CM/check.sh" 2>&1 ); rc=$?
+  upx "golden case $CM: a prove.py that crashes gives no SCORE line, a FAIL and a message that the proof could not be run" '[ "$rc" = 1 ] && up_has "$o" "the proof could not be run" && up_not "$o" "SCORE" && up_not "$o" "floor of this case"'
+  rm -rf "$tmp/mdkit"
+  # Kill (TERM) while the tests run: the scratch folders go, and so does what the test started.
+  mkdir -p "$tmp/mdsig"; rm -f "$tmp/mdsig.pid"
+  printf '%s\n' "$(ro_ans reject "$MDF" "$(blk python "import os, time, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        with open('$tmp/mdsig.pid', 'w') as fh:
+            fh.write(str(os.getpid()))
+        time.sleep(300)")")" > "$gm/result.txt"; echo "$ra" > "$gm/stream.jsonl"
+  ( cd "$gm/repo" && exec env TMPDIR="$tmp/mdsig" PROVE_TIMEOUT=100 GOLDEN_KIT="$root" GOLDEN_REPO="$gm/repo" GOLDEN_RESULT="$gm/result.txt" GOLDEN_STREAM="$gm/stream.jsonl" "$BASH" "$root/tests/golden/cases/$CM/check.sh" > /dev/null 2>&1 ) &
+  sg=$!; for _ in $(seq 1 100); do [ -s "$tmp/mdsig.pid" ] && break; sleep 0.2; done
+  kill -TERM "$sg" 2> /dev/null; wait "$sg" 2> /dev/null; rc=$?; sleep 1
+  upx "golden case $CM: kill (TERM) stops the check with exit 143, removes the scratch folders and stops the test" '[ "$rc" = 143 ] && [ -z "$(ls -A "$tmp/mdsig")" ] && ! kill -0 "$(cat "$tmp/mdsig.pid")" 2> /dev/null'
 else
   echo "note: python3 not found, the case checks of the reviewer cases were not run"
 fi
-upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 7 ]'
+upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 8 ]'
 upx "golden: no gate case, because the head-moved verdicts of gate.sh and ci-green.sh have their own cases in this file" '[ ! -e "$root/tests/golden/cases/gate-green-on-reviewed-sha" ] && grep -q "ci-green: a head that moves on after the expected one is final" "$root/tests/run-tests.sh"'
 
 # The per-project runner (.claude/golden/run.sh as new-project.sh --golden copies it), on a throwaway repo with one commit.

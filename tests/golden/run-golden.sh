@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: GOLDEN=1 bash tests/golden/run-golden.sh [--yes] [--list] [--keep] [case ...]
+# Usage: GOLDEN=1 bash tests/golden/run-golden.sh [--yes] [--list] [--keep] [--repeat N] [case ...]
 # The golden set of the kit: does Claude Code still behave as the kit promises? It runs each case in tests/golden/cases/ with a
 # real headless `claude -p` against a fresh copy of tests/golden/fixture/ (a small git repo, built in a temp folder) with the
 # kit agents loaded from the copy's .claude/agents/. A case is a folder with prompt.md and check.sh (exit 0 = pass, 1 = fail).
@@ -13,6 +13,10 @@
 #     FAIL. No timeout(1) is needed, so it works on a stock macOS.
 #   - Ctrl-C or kill stops the running case, removes its worktree and temp folder and ends the run: exit 130 (INT) or 143 (TERM).
 #   - --keep keeps the temp folder of every case (a failed case is always kept, its path is printed).
+#   - --repeat N runs every selected case N times (1 to 20) and prints a summary per case. The cap printed first is the cap of
+#     one run times N. A case that grades its answer prints a line `SCORE <k>/<n> unproven <u>` in its check: the runner shows it
+#     on the PASS or FAIL line, and the summary lists the k of every run and their median. The case still passes or fails
+#     as always (a graded case passes at a low floor), so the exit status keeps its meaning.
 #   - GOLDEN_MODEL=<model> overrides the model of every case. GOLDEN_CASES_DIR and GOLDEN_FIXTURE point at other folders
 #     (the tests do that, with a fake claude).
 # Per case: claude -p (prompt on stdin) --model --max-budget-usd --output-format stream-json --verbose
@@ -29,17 +33,26 @@ root="$(cd "$here/../.." && pwd)"
 cases_dir="${GOLDEN_CASES_DIR:-$here/cases}"
 fixture="${GOLDEN_FIXTURE:-$here/fixture}"
 
-yes=0; list=0; keep=0; sel=""
-for arg in "$@"; do
+yes=0; list=0; keep=0; sel=""; repeat=1
+while [ $# -gt 0 ]; do
+  arg="$1"; shift
   case "$arg" in
     -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     --yes) yes=1 ;;
     --list) list=1 ;;
     --keep) keep=1 ;;
+    --repeat) [ $# -gt 0 ] || { echo "error: --repeat needs a number (1 to 20)" >&2; exit 2; }; repeat="$1"; shift ;;
+    --repeat=*) repeat="${arg#--repeat=}" ;;
     -*) echo "error: unknown option: $arg (try --help)" >&2; exit 2 ;;
     *) sel="$sel $arg" ;;
   esac
 done
+# Base 10, as for GOLDEN_TIMEOUT below: 08 is no octal number here.
+case "$repeat" in ''|*[!0-9]*) echo "error: --repeat is not a number (1 to 20): $repeat" >&2; exit 2 ;; esac
+# too long to be 1 to 20 (after the leading zeros) is refused before the arithmetic, which would wrap on a huge number
+repeat_digits="${repeat#"${repeat%%[!0]*}"}"
+[ "${#repeat_digits}" -le 2 ] || { echo "error: --repeat is 1 to 20, not $repeat" >&2; exit 2; }
+repeat=$((10#$repeat)); { [ "$repeat" -ge 1 ] && [ "$repeat" -le 20 ]; } || { echo "error: --repeat is 1 to 20, not $repeat" >&2; exit 2; }
 [ "${GOLDEN:-}" = 1 ] && yes=1
 
 # one value from a file of the case, or the default
@@ -70,11 +83,16 @@ total=0
 for c in $names; do
   b="$(rd "$cases_dir/$c/budget" 1.00)"
   case "$b" in ''|*[!0-9.]*) echo "error: case $c: budget is not a number: $b" >&2; exit 2 ;; esac
-  total="$(awk -v a="$total" -v b="$b" 'BEGIN { printf "%.2f", a + b }')"
-  printf '  %-28s model %-7s cap $%s\n' "$c" "${GOLDEN_MODEL:-$(rd "$cases_dir/$c/model" haiku)}" "$b"
+  total="$(awk -v a="$total" -v b="$b" -v n="$repeat" 'BEGIN { printf "%.2f", a + b * n }')"
+  printf '  %-28s model %-7s cap $%s' "$c" "${GOLDEN_MODEL:-$(rd "$cases_dir/$c/model" haiku)}" "$b"
+  if [ "$repeat" -gt 1 ]; then printf ' x %s runs\n' "$repeat"; else printf '\n'; fi
 done
 echo
-echo "This spends real tokens. Cap for this run: \$$total (the --max-budget-usd of the cases added up). A case stops at its cap."
+if [ "$repeat" -gt 1 ]; then
+  echo "This spends real tokens. Cap for this run: \$$total (the --max-budget-usd of the cases added up, each times $repeat runs). A run stops at its cap."
+else
+  echo "This spends real tokens. Cap for this run: \$$total (the --max-budget-usd of the cases added up). A case stops at its cap."
+fi
 echo "The usual spend is lower, but this script does not know it before the run."
 echo "A case that runs longer than ${limit}s is stopped and counts as a FAIL (GOLDEN_TIMEOUT, in seconds)."
 [ "$list" = 1 ] && exit 0
@@ -87,7 +105,7 @@ missing=""
 for t in claude git jq; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
 if [ -n "$missing" ]; then echo "error: missing required tools:$missing" >&2; exit 1; fi
 
-passed=0; failed=0; spent=0
+passed=0; failed=0; spent=0; last_score=""
 
 # Kill a process and all it started (a snapshot of the tree first, so nothing is left to be adopted by init).
 descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; descendants "$c"; done; }
@@ -115,8 +133,9 @@ on_signal() { # <exit code>
 }
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
-run_case() { # <case>
-  local name=$1 cd="$cases_dir/$1" w repo wt model budget tools prompt base rc cost out crc
+run_case() { # <case> [<label>]: the label (default: the case) is what the PASS or FAIL line shows; last_score is "k/n unproven u" or empty
+  local name=${2:-$1} cd="$cases_dir/$1" w repo wt model budget tools prompt base rc cost out crc sc
+  last_score=""
   w="$(mktemp -d "${TMPDIR:-/tmp}/golden.XXXXXX")" || { echo "FAIL  $name: no temp folder"; return 1; }
   repo="$w/repo"; wt="$w/wt"; cur_w="$w"; cur_repo="$repo"; cur_wt="$wt"
   if ! { mkdir "$repo" && cp -R "$fixture/." "$repo/" && mkdir -p "$repo/.claude/agents" && cp "$root"/kit/agents/*.md "$repo/.claude/agents/"; }; then
@@ -164,13 +183,15 @@ run_case() { # <case>
   cur_check=$!
   { wait "$cur_check"; crc=$?; } 2>/dev/null
   cur_check=""; out="$(cat "$w/check.txt")"
+  sc="$(grep -m1 '^SCORE [0-9]*/[0-9]* unproven [0-9]*$' "$w/check.txt" | tr -d '\r')"; last_score="${sc#SCORE }"
+  [ -z "$sc" ] || sc="  $sc"
   git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
   if [ "$crc" = 0 ]; then
-    echo "PASS  $name (\$$cost)"
+    echo "PASS  $name (\$$cost)$sc"
     if [ "$keep" = 1 ]; then echo "      kept: $w"; else rm -rf "$w"; fi
     return 0
   fi
-  echo "FAIL  $name (\$$cost)"
+  echo "FAIL  $name (\$$cost)$sc"
   printf '%s\n' "$out" | head -8 | sed 's/^/      /'
   echo "      kept: $w (stream.jsonl, result.txt; rm -rf it when done)"
   return 1
@@ -178,8 +199,27 @@ run_case() { # <case>
 
 echo
 for c in $names; do
-  if run_case "$c"; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
-  cur_w=""; cur_repo=""; cur_wt=""
+  ks=""; tot=""; unp=""; n_ok=0; i=1
+  while [ "$i" -le "$repeat" ]; do
+    label="$c"; [ "$repeat" -gt 1 ] && label="$c (run $i of $repeat)"
+    if run_case "$c" "$label"; then passed=$((passed + 1)); n_ok=$((n_ok + 1)); else failed=$((failed + 1)); fi
+    cur_w=""; cur_repo=""; cur_wt=""
+    if [ -n "$last_score" ]; then
+      ks="$ks ${last_score%%/*}"; unp="$unp ${last_score##* }"; tot="${last_score#*/}"; tot="${tot%% *}"
+    else
+      ks="$ks -"; unp="$unp -"
+    fi
+    i=$((i + 1))
+  done
+  # A summary per case for repeated runs, and for any case that grades: the score of every run (a dash is a run with no score, for
+  # example one in which the agent never ran) and the median of the runs that have one.
+  if [ "$repeat" -gt 1 ] || [ -n "$tot" ]; then
+    med="$(printf '%s\n' $ks | grep -v -- '-' | sort -n | awk '{ v[NR] = $1 } END { if (NR == 0) print "none"; else if (NR % 2) print v[(NR + 1) / 2]; else printf "%g\n", (v[NR / 2] + v[NR / 2 + 1]) / 2 }')"
+    nsc=$(printf '%s\n' $ks | grep -vc -- '-')
+    line="summary $c: $n_ok of $repeat runs passed"
+    [ -z "$tot" ] || line="$line; score by run (of $tot):$ks; median $med (of $nsc of $repeat runs with a score); unproven by run:$unp"
+    echo "$line"
+  fi
 done
 echo
 echo "$passed passed, $failed failed, spent about \$$spent"
