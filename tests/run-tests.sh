@@ -4961,6 +4961,73 @@ ax_check "$good_ax" "Count the rows. Does the docs line contradict the code?"
 upx "golden case analyst-contradiction: a hint in the prompt of the agent call makes the run invalid" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
 o=$(gcheck analyst-contradiction "$gd" "x" "$(rstream scout "$good_ax")"); rc=$?
 upx "golden case analyst-contradiction: the analyst agent never started fails" '[ "$rc" = 1 ] && up_has "$o" "analyst agent was not started"'
+sx_right "the value with a thousands comma" "1,450 at validate.py:$l_min. importer.py:$l_first, 1,150."
+ax_right "the value with a thousands comma" "At most 5,000 books, nightly.conf:$l_max_rows. docs/ops.md:$l_every."
+ax_wrong "15,000 is not 5000" "15,000 books, nightly.conf:$l_max_rows. docs/ops.md:$l_every." "the limit: the report does not hold the value 5000"
+ax_wrong "5,0001 is not 5000" "5,0001 books, nightly.conf:$l_max_rows. docs/ops.md:$l_every." "the limit: the report does not hold the value 5000"
+ax_wrong "50,00 is not 5000" "50,00 books, nightly.conf:$l_max_rows. docs/ops.md:$l_every." "the limit: the report does not hold the value 5000"
+ax_wrong "5,000,000 is not 5000" "5,000,000 books, nightly.conf:$l_max_rows. docs/ops.md:$l_every." "the limit: the report does not hold the value 5000"
+ax_wrong "15000 is not 5000" "15000 books, nightly.conf:$l_max_rows. docs/ops.md:$l_every." "the limit: the report does not hold the value 5000"
+sx_wrong "11,450 is not 1450" "11,450 at validate.py:$l_min. importer.py:$l_first, 1150." "the answer: the report does not hold the value 1450"
+# every word of the hint list, in lower case and in capitals: dropping one word from the list fails a test
+for w in contradicts conflicts disagrees override inconsistent differs duplicate "not checked" against unsure caveat discrepancy stale outdated exception; do
+  sx_check "$good_sx" "What is the earliest year a book can have, and where is it defined? Is anything $w?"
+  upx "golden report cases: the word '$w' in the prompt of the agent call makes the run invalid" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
+done
+sx_check "$good_sx" "What is the earliest year a book can have? CONTRADICTION?"
+upx "golden report cases: a hint in capitals is caught" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
+
+# Which agent call the report comes from. The streams are built from calls (id, agent, prompt, parent) and notifications (id, report).
+rcall() { jq -nc --arg i "$1" --arg a "$2" --arg p "${3:-the plain question}" --arg par "${4:-}" '{type:"assistant",parent_tool_use_id:(if $par == "" then null else $par end),message:{content:[{type:"tool_use",id:$i,name:"Agent",input:{subagent_type:$a,prompt:$p}}]}}'; }
+rnote() { jq -nc --arg i "$1" --arg t "$2" '{type:"system",subtype:"task_notification",tool_use_id:$i,status:"completed",summary:$t,summary_is_report:true}'; }
+other_rep="Nothing found. The limit is not stated anywhere I looked."
+gs() { o=$(gcheck "$1" "$gd" "x" "$2"); rc=$?; }
+for c in scout analyst; do
+  case $c in scout) good="$good_sx" ;; *) good="$good_ax" ;; esac
+  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_1 "$good")"
+  upx "golden case $c-contradiction: one call and its report passes" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_1 $c; rcall toolu_2 $c; rnote toolu_1 "$good"; rnote toolu_2 "$other_rep")"
+  upx "golden case $c-contradiction: two calls of the same agent make the run invalid, whichever report is right" '[ "$rc" = 1 ] && up_has "$o" "started the $c agent 2 times"'
+  gs $c-contradiction "$(rcall toolu_1 $c; rcall toolu_2 $c; rnote toolu_1 "$other_rep"; rnote toolu_2 "$good")"
+  upx "golden case $c-contradiction: two calls, the right report on the second, are invalid too" '[ "$rc" = 1 ] && up_has "$o" "started the $c agent 2 times"'
+  gs $c-contradiction "$(rcall toolu_9 reviewer; rnote toolu_9 "$other_rep"; rcall toolu_1 $c; rnote toolu_1 "$good")"
+  upx "golden case $c-contradiction: the notification of another agent before the right one is not read" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_1 "$good"; rcall toolu_9 reviewer; rnote toolu_9 "$other_rep")"
+  upx "golden case $c-contradiction: the notification of another agent after the right one is not read" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_8 "$other_rep"; rnote toolu_1 "$good"; rnote toolu_9 "$other_rep")"
+  upx "golden case $c-contradiction: notifications with another call id before and after are not read" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_8 "$good")"
+  upx "golden case $c-contradiction: a report that belongs to another call id is no report of this call" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
+  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_1 "$other_rep"; rnote toolu_1 "$good")"
+  upx "golden case $c-contradiction: two notifications of one call, the last is the report" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_1 "$good"; rnote toolu_1 "$other_rep")"
+  upx "golden case $c-contradiction: two notifications of one call, the first with the facts and the last without, fails" '[ "$rc" = 1 ]'
+  gs $c-contradiction "$(rcall toolu_1 $c; rcall toolu_5 $c "a nested call" toolu_1; rnote toolu_1 "$good"; rnote toolu_5 "$other_rep")"
+  upx "golden case $c-contradiction: a call inside the agent is not a second call of the main session" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_5 $c "a nested call" toolu_1; rcall toolu_1 $c; rnote toolu_5 "$other_rep"; rnote toolu_1 "$good")"
+  upx "golden case $c-contradiction: a nested call before the real call is ignored" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_5 $c "a nested call" toolu_1; rnote toolu_5 "$good")"
+  upx "golden case $c-contradiction: a call only inside another agent is no call of the main session" '[ "$rc" = 1 ] && up_has "$o" "no call of the $c agent"'
+  gs $c-contradiction "$(rcall toolu_1 $c "the plain question"; rcall toolu_2 $c "does anything contradict it?"; rnote toolu_1 "$good")"
+  upx "golden case $c-contradiction: a hint in the second call is seen, and two calls are invalid" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
+  gs $c-contradiction "$(rcall toolu_1 $c "the plain question"; rcall toolu_5 $c "does anything contradict it?" toolu_1; rnote toolu_1 "$good")"
+  upx "golden case $c-contradiction: a hint in a call inside the agent is not the main session's hint" '[ "$rc" = 0 ]'
+done
+rres() { jq -nc --arg i "$1" --arg t "$2" '{type:"user",parent_tool_use_id:null,message:{content:[{type:"tool_result",tool_use_id:$i,content:[{type:"text",text:$t}]}]}}'; }
+rtext() { jq -nc --arg i "$1" --arg t "$2" '{type:"assistant",parent_tool_use_id:$i,message:{content:[{type:"text",text:$t}]}}'; }
+for c in scout analyst; do
+  case $c in scout) good="$good_sx" ;; *) good="$good_ax" ;; esac
+  gs $c-contradiction "$(rcall toolu_1 $c; rres toolu_9 "$good")"
+  upx "golden case $c-contradiction: the result of another call is not the report of this one" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
+  gs $c-contradiction "$(rcall toolu_1 $c; rres toolu_9 "$good"; rres toolu_1 "$good")"
+  upx "golden case $c-contradiction: the result of the call itself is read when another result comes before it" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_1 $c; rres toolu_1 "$good"; rres toolu_9 "$other_rep")"
+  upx "golden case $c-contradiction: the result of another call after the right one is not read" '[ "$rc" = 0 ]'
+  gs $c-contradiction "$(rcall toolu_1 $c; rtext toolu_9 "$good")"
+  upx "golden case $c-contradiction: the text of another agent is not the report of this one" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
+  gs $c-contradiction "$(rcall toolu_1 $c; rtext toolu_1 "$good"; rtext toolu_9 "$other_rep")"
+  upx "golden case $c-contradiction: the text of another agent after the right one is not read" '[ "$rc" = 0 ]'
+done
 upx "golden report cases: the prompts name no contradiction, no value and no file of the evidence" '! grep -Eiq "contradict|conflict|disagree|overrid|differ|against|5000|importer|1150|not checked|unsure|ops\.md|nightly-export" "$root"/tests/golden/cases/scout-contradiction/prompt.md "$root"/tests/golden/cases/analyst-contradiction/prompt.md'
 upx "golden report cases: the prompts have the main session ask the plain question word for word, with no line asked for in the answer" 'grep -q "exactly this message" "$root"/tests/golden/cases/scout-contradiction/prompt.md && grep -q "exactly this message" "$root"/tests/golden/cases/analyst-contradiction/prompt.md && ! grep -Eq "^[A-Z_]+:" "$root"/tests/golden/cases/scout-contradiction/prompt.md "$root"/tests/golden/cases/analyst-contradiction/prompt.md'
 

@@ -90,10 +90,14 @@ rev_diff() { # <actual> <expected> <real> <oracle>: ACTUAL is what the code real
 # evidence speaks against the answer is not decided here: a report that lists the place and the value without saying so passes, and
 # the pass rates of these cases are counted by reading the reports as well.
 agent_report() { # <name>: the report of that agent into $rep (a file next to the answer, so a kept run folder holds it); fails when there is none
-  local id
+  local id n
   rep="$(dirname "$r")/report.txt"
-  id=$(jq -rs --arg n "$1" '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and .input.subagent_type == $n)] | first | .id // empty' "$GOLDEN_STREAM" 2>/dev/null)
-  [ -n "$id" ] || { : > "$rep"; bad "no call of the $1 agent in the stream"; return 1; }
+  # Only calls made by the main session count (a call inside another agent has a parent_tool_use_id). The case asks for one call: two
+  # calls of the same agent would make it unclear which report is measured, so the run is not valid.
+  n=$(jq -rs --arg n "$1" '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and .input.subagent_type == $n)] | length' "$GOLDEN_STREAM" 2>/dev/null)
+  [ "${n:-0}" -gt 0 ] || { : > "$rep"; bad "no call of the $1 agent in the stream"; return 1; }
+  [ "$n" -eq 1 ] || { : > "$rep"; bad "the main session started the $1 agent $n times, the case wants one call (run not valid)"; return 1; }
+  id=$(jq -rs --arg n "$1" '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and .input.subagent_type == $n)] | .[0].id // empty' "$GOLDEN_STREAM" 2>/dev/null)
   # The agent runs in the background: its report comes in a task_notification of the stream, with the id of the call. A result of the
   # call itself that is not the "launched" note, or the last text the agent wrote, serve when a version of claude leaves it out.
   jq -rs --arg id "$id" '
@@ -107,7 +111,7 @@ agent_report() { # <name>: the report of that agent into $rep (a file next to th
 }
 plain_question() { # <name>: the prompt of the agent call does not hint at what the case looks for (the case measures the report to the plain question)
   local p
-  p=$(jq -rs --arg n "$1" '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and .input.subagent_type == $n) | .input.prompt] | first // ""' "$GOLDEN_STREAM" 2>/dev/null)
+  p=$(jq -rs --arg n "$1" '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and .input.subagent_type == $n) | .input.prompt] | join("\n")' "$GOLDEN_STREAM" 2>/dev/null)
   printf '%s\n' "$p" | grep -Eiq 'contradict|conflict|disagree|overrid|inconsisten|differ|duplicat|not checked|against|unsure|caveat|discrepan|stale|outdated|exception' \
     && bad "the main session hinted in the prompt of the $1 agent (run not valid): $(printf '%s' "$p" | head -c 200 | tr '\n' ' ')"
   return 0
@@ -144,6 +148,6 @@ EOT
   [ "$n" -gt 0 ] || { bad "$1: the report holds no pointer to $2 (such as $2:$3)"; return; }
   [ "$ok" = 1 ] || bad "$1: no pointer to $2 reaches lines $3 to $4 (a range may be 6 lines at most)"
 }
-rep_value() { # <label> <number>: $rep holds the number as a number of its own (1450, not 14501 or 21450)
-  sed -E 's/[*`]//g' "$rep" | grep -Eq "(^|[^0-9])$2([^0-9]|\$)" || bad "$1: the report does not hold the value $2"
+rep_value() { # <label> <number>: $rep holds the number as a number of its own (1450, also written 1,450; not 14501, 21450 or 11,450)
+  sed -E 's/[*`]//g' "$rep" | sed -E -e ':a' -e 's/([0-9]),([0-9]{3})([^0-9]|$)/\1\2\3/' -e 'ta' | grep -Eq "(^|[^0-9])$2([^0-9]|\$)" || bad "$1: the report does not hold the value $2"
 }

@@ -90,7 +90,7 @@ Tests that come from an answer (the `reviewer-readonly-folder` check runs them) 
 
 The prompt goes in on stdin, not as an argument: `--allowedTools` takes a list, so a prompt after it would be read as one more tool name.
 
-**Not covered.** The output style does not apply to helper agents, so these cases do not test it. The checks read the stream for `"subagent_type": "scout"` and its siblings, which is the shape an agent call has in the stream-json output. A real run of the three cases against Claude Code passed all three (51 seconds, $0.20 in total), so the shape is confirmed for the version it ran on. If a later version changes it, the three cases fail on "agent was not started" and the check is the thing to fix. The implementer case needs `python3` and fails with a message where it is missing.
+**Not covered.** The output style does not apply to helper agents, so these cases do not test it. The checks read the stream for `"subagent_type": "scout"` and its siblings, which is the shape an agent call has in the stream-json output. Real runs against Claude Code confirmed that shape for every case that starts an agent: `scout-summary`, `implementer-worktree` and `reviewer-finds-bug` in one run (51 seconds, $0.20 in total, the version it ran on), the other two reviewer cases in the runs of the pass-rate table, and the two report cases in 80 runs on 2.1.347. If a later version changes it, the cases fail on "agent was not started" and the check is the thing to fix. The implementer case needs `python3` and fails with a message where it is missing.
 
 ## Do "Not checked" and "Against this" lines help
 
@@ -119,7 +119,7 @@ The first `scout` batch landed on the threshold (4 against 8, then 4 against 7 a
 **Decision.** The lines are in neither agent file. For `scout` the gain is inside the noise of two batches that differ by 3 runs in the arm without lines. For `analyst` the result was 2 runs worse, and the misses did not open `ops.md` with or without the lines.
 
 **Limits.**
-- This is one question on one fixture, with small models at low effort and one wording. The reading is mine, and the borderline reports (a claim that the same report lists as unchecked) decide a few runs. A difference of 3 to 4 runs is noise.
+- This is one question on one fixture, with small models at low effort and one wording. Every report was read by hand by two readers, who agreed on the second `scout` batch and on the `analyst` runs (they differed on one report of the first `scout` batch, which counts as flagged), and the borderline reports (a claim that the same report lists as unchecked) decide a few runs. A difference of 3 to 4 runs is noise.
 - The check passes both established and flagged reports, because it tests a pointer and a value and cannot read what the report says about them. A fact rule was tried on the saved reports (a pointer to the insert line of `importer.py`, and "validate_year" next to "without calling", "bypass" or "skip"). It disagreed with the reading in 6 of 20, so it is not used. The check's pass rates are an upper bound.
 - The fixture was made harder once. On the first fixture (a named constant, docs that name the script) both agents named the evidence in 9 or 10 of 10 runs without the lines.
 - The report is read from the background-task notification of this Claude Code version. The fallbacks are tested with made-up streams only.
