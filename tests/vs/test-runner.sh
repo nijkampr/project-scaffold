@@ -3,7 +3,7 @@
 # Tests run-vs.sh against a FAKE claude on PATH: no network, no tokens. The fake records what it was given (arguments, prompt on stdin,
 # environment, the scratch config folder and the repo as the model would see them) and answers like claude -p with stream-json.
 # FAKE_MODE: ok (default), budget, crash, apierr, ask, hang, hangdetach (hang, plus a child that is orphaned at once), badcost (the cost
-# is a string), printenv (the result text holds ANTHROPIC_API_KEY), lockrd (the run folder becomes read-only), branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
+# is a string), keyhang (hang, after the key was printed and written to a file), commitkey (the key is committed), printenv (the result text holds ANTHROPIC_API_KEY), lockrd (the run folder becomes read-only), branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
 # folder (tests/vs/tasks/<task>/solutions/<name>) that the fake commits on main, as a model would do its work.
 # tests/run-tests.sh runs this file; the task checks themselves are tested by tests/vs/validate.py.
 set -u
@@ -46,6 +46,8 @@ case "$mode" in
   crash) echo "boom: not logged in" >&2; exit 1 ;;
   hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
   hangdetach) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; ( sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids" ); wait ;;
+  keyhang) trap '' TERM INT HUP; echo "leak $ANTHROPIC_API_KEY"; echo "$ANTHROPIC_API_KEY" > leak.txt; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
+  commitkey) echo "$ANTHROPIC_API_KEY" > leak.txt; git add leak.txt; git commit -qm leak ;;
   lockrd) chmod a-w ../.. ;;
   branchonly) [ -z "$sol" ] || { git checkout -qb feat/x; apply; } ;;
   uncommitted) [ -z "$sol" ] || cp -R "$sol/." . ;;
@@ -53,7 +55,7 @@ case "$mode" in
 esac
 cost="${FAKE_COST:-0.50}"; text="${FAKE_ASK:-done}"; sub=success; err=false
 [ "$mode" != badcost ] || cost='"abc"'
-[ "$mode" != printenv ] || text="my key is $(env | grep '^ANTHROPIC_API_KEY=' | cut -d= -f2-)"
+[ "$mode" != printenv ] || text="my key is $(env | grep '^ANTHROPIC_API_KEY=' | cut -d= -f2-) and $(env | grep '^MY_ODD_NAME=' | cut -d= -f2-)"
 [ "$mode" = budget ] && { sub=error_max_budget_usd; err=true; }
 [ "$mode" = apierr ] && { err=true; text="API Error: 529 overloaded"; }
 echo '{"type":"system","subtype":"init","model":"claude-opus-test"}'
@@ -145,6 +147,14 @@ rm -rf "$tmp/real/.claude" "$tmp/real/.claude.json"
 # --- no Python cache in the home folder: with only the system PATH python3 is Apple's on a Mac, which writes a .pyc cache to HOME
 fresh; vs PATH="$tmp/bin:/usr/bin:/bin:$(dirname "$(command -v jq)")" -- --total 40 --trial --task weight
 t "python: the checks leave no .pyc, __pycache__ or Library folder in the home folder (PATH of the system only)" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ -z "$(find "$tmp/real" \( -name "*.pyc" -o -name __pycache__ -o -name Library \) | head -1)" ]'
+# --- secrets: every name in VS_PASS_ENV, short values, a key in a git object
+fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=sk-live-ABCDEF123456 MY_ODD_NAME=odd-value-123456789 VS_PASS_ENV="$export_vars MY_ODD_NAME" -- --total 40 --trial --task weight
+t "secret: a variable named in VS_PASS_ENV is treated as a secret whatever its name" '! grep -rqF "odd-value-123456789" "$out" && grep -qF "<redacted:MY_ODD_NAME>" "$out/weight/plain-1/stream.jsonl"'
+fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=abc123 -- --total 40 --trial --task weight
+t "secret: a value under 8 characters is not replaced, the runner says which variable, never the value" 'has "$o" "ANTHROPIC_API_KEY is too short" && ! has "$o" "abc123" && grep -qF "abc123" "$out/weight/plain-1/stream.jsonl"'
+fresh; vs FAKE_MODE=commitkey ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: a key that was committed is found in the git objects: a warning names the variable and not the value, the working tree is clean of it" 'has "$o" "ANTHROPIC_API_KEY is in a git object" && ! has "$o" "sk-live-ABCDEF123456" && ! grep -qF "sk-live-ABCDEF123456" "$out/weight/plain-1/ws/repo/leak.txt"'
+
 # --- what counts as correct: the tip of main, the same for both sides
 fresh; vs FAKE_MODE=branchonly FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" -- --total 40 --trial --task discount
 t "state: work only on another branch counts as wrong, for both sides" '[ "$(jf "$(recf discount plain 1)" .correct)" = false ] && [ "$(jf "$(recf discount kit 1)" .correct)" = false ] && [ "$(jf "$(recf discount kit 1)" ".failed | length")" -gt 0 ]'
@@ -255,11 +265,11 @@ fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 4
 t "secret: the value of the key is in no kept file, the placeholder is there, the run is valid" '! grep -rqF "sk-live-ABCDEF123456" "$out" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/weight/plain-1/stream.jsonl" && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && ! has "$o" "sk-live-ABCDEF123456"'
 
 # --- signals
-sigrun() { # <signal>: the runner in its own job (so it takes a signal as a terminal sends it), the fake hangs, the signal goes in
-  local sig=$1 p i
+sigrun() { # <signal> [fake mode, default hang]: the runner in its own job (so it takes a signal as a terminal sends it), the fake hangs, the signal goes in
+  local sig=$1 p i mode=${2:-hang}
   fresh; rm -rf "$tmp/t"/*
   { set -m
-    ( exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' -- env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" VS=1 ANTHROPIC_API_KEY=k FAKE_LOG="$fl" FAKE_MODE=hang \
+    ( exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' -- env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" VS=1 ANTHROPIC_API_KEY=sk-sig-ABCDEF123456 FAKE_LOG="$fl" FAKE_MODE="$mode" \
         VS_PASS_ENV="$export_vars" VS_OUT="$out" bash "$vsd/run-vs.sh" --total 40 --trial --task weight ) > "$tmp/sig.out" 2>&1 &
     p=$!; set +m
     for i in $(seq 1 100); do [ -s "$fl/pids" ] && [ "$(wc -l < "$fl/pids")" -ge 2 ] && break; sleep 0.1; done
@@ -270,6 +280,8 @@ sigrun() { # <signal>: the runner in its own job (so it takes a signal as a term
 }
 sigrun INT
 t "Ctrl-C: exit 130, says so, nothing left running, the run folder is kept and listed, the next run did not start" '[ "$sig_rc" = 130 ] && has "$sig_out" "interrupted" && gdead && [ "$(calls)" = 1 ] && has "$sig_out" "$out/weight/plain-1" && [ "$(jf "$(recf weight plain 1)" .status)" = invalid ] && has "$(jf "$(recf weight plain 1)" .reason)" interrupted'
+sigrun INT keyhang
+t "secret: a run that is interrupted after the key was printed and written leaves no key in its kept files" '[ "$sig_rc" = 130 ] && [ -f "$out/weight/plain-1/ws/repo/leak.txt" ] && ! grep -rqF "sk-sig-ABCDEF123456" "$out" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/weight/plain-1/ws/repo/leak.txt" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/weight/plain-1/stream.jsonl"'
 sigrun TERM
 t "kill (TERM): exit 143, nothing left running, one call only" '[ "$sig_rc" = 143 ] && gdead && [ "$(calls)" = 1 ] && has "$sig_out" "interrupted"'
 

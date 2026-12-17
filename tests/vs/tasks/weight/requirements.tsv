@@ -1,5 +1,5 @@
-test_standard_limit	prompt	heaviest weight in whole grams that
-test_express_limit	prompt	for a standard parcel and for an express parcel
-test_standard_pointer	prompt	STANDARD_AT: <file:line that decides it>
-test_express_pointer	prompt	EXPRESS_AT: <file:line that decides it>
+test_standard_limit	prompt	Each number is one number
+test_express_limit	prompt	Each number is one number
+test_standard_pointer	prompt	a range of at most 10 lines
+test_express_pointer	prompt	a range of at most 10 lines
 test_what_the_code_accepts_is_unchanged	prompt	Don't change what the code does

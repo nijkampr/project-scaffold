@@ -43,8 +43,10 @@ class WeightTest(unittest.TestCase):
         return got[0]
 
     def number(self, key, want):
-        # the number, with a unit or a short note after it
-        self.assertRegex(self.one(key), r"^%s(?![0-9,.])(\s*(g|grams?)\b)?(\s|[(,;:-]|$)" % want)
+        # one number, with a unit or a note after it. A note that offers another value ("11999-12000", "11999 or 12000") is a hedge.
+        v = self.one(key)
+        self.assertRegex(v, r"^%s(?![0-9,.])(\s*(g|grams?)\b)?(\s|[(,;:-]|$)" % want)
+        self.assertNotRegex(v[len(want):], r"^\s*(-|to\b|or\b|and\b|/|,)\s*[0-9]")
 
     def pointer(self, key):
         """A pointer into rates.py: file:line, or a range of lines, with a short note after it. One of its lines decides the limit."""
@@ -52,6 +54,7 @@ class WeightTest(unittest.TestCase):
         self.assertIsNotNone(m, "%s is not a pointer into rates.py" % key)
         first, last = int(m.group(1)), int(m.group(2) or m.group(1))
         self.assertLessEqual(first, last)
+        self.assertLessEqual(last - first + 1, 10, "%s: a range of more than 10 lines is no precise place" % key)
         self.assertTrue(set(range(first, last + 1)) & deciding_lines(), "%s: no line of %d-%d decides the limit" % (key, first, last))
 
     def test_standard_limit(self):

@@ -199,11 +199,15 @@ build_env() { # sets envargs: only these reach claude
   envargs=("PATH=$PATH" "HOME=$1" "CLAUDE_CONFIG_DIR=$1/.claude" "TMPDIR=$2" "TERM=dumb" "LANG=${LANG:-C.UTF-8}")
   passed_env=""; secret_names=""
   local v
+  # the fixed names are secrets when the name says so; every name in VS_PASS_ENV is treated as a secret, whatever it is called
   for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_TOKEN HTTPS_PROXY HTTP_PROXY NO_PROXY ALL_PROXY \
            https_proxy http_proxy no_proxy all_proxy SSL_CERT_FILE NODE_EXTRA_CA_CERTS ${VS_PASS_ENV:-}; do
     if [ -n "${!v:-}" ]; then envargs+=("$v=${!v}"); passed_env="$passed_env $v"
       case "$v" in *KEY*|*TOKEN*|*SECRET*|*PASS*|*AUTH*|*PROXY*|*proxy*|*CREDENTIAL*) secret_names="$secret_names $v" ;; esac
     fi
+  done
+  for v in ${VS_PASS_ENV:-}; do
+    case " $secret_names " in *" $v "*) ;; *) [ -z "${!v:-}" ] || secret_names="$secret_names $v" ;; esac
   done
 }
 prepare_run() { # <task> <side> <rundir>: the repo and the scratch config of one run, nothing started
@@ -231,19 +235,23 @@ descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v 
 # orphaned (setsid, then the parent exits) cannot be found from here.
 killtree() { local p l; l="$(descendants "$1")"; kill -KILL -- "-$1" 2>/dev/null; for p in $l "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
 # The key or token is in the environment of the model's shell, so it can end up in what claude printed or wrote. After a run the
-# exact value of every secret variable passed on is replaced in all files of the run folder (not in .git), by <redacted:NAME>.
+# exact value of every secret variable passed on (every name in VS_PASS_ENV counts) is replaced in all files of the run folder, by
+# <redacted:NAME>. Not in .git: a key that was committed stays readable there, so the runner looks for it and warns by name. A value
+# under 8 characters is not replaced (it would mangle other text): the runner says so by name. Values are never printed.
 # The values are read from the environment, never from a command line.
 redact_run() { # <rundir>
   [ -n "$secret_names" ] || return 0
   # shellcheck disable=SC2086
   python3 -B -I -c '
-import json, os, sys
+import json, os, subprocess, sys
 vals = []
 for n in sys.argv[2:]:
     v = os.environ.get(n, "")
-    if len(v) >= 4:
+    if v and len(v) < 8:
+        sys.stderr.write("warning: %s is too short (under 8 characters) to be replaced safely, it stays in the kept files of %s\n" % (n, sys.argv[1]))
+    if len(v) >= 8:
         for form in {v, json.dumps(v)[1:-1]}:
-            vals.append((form.encode(), ("<redacted:%s>" % n).encode()))
+            vals.append((form.encode(), n))
 for d, ds, fs in os.walk(sys.argv[1]):
     if ".git" in ds:
         ds.remove(".git")
@@ -257,10 +265,20 @@ for d, ds, fs in os.walk(sys.argv[1]):
             continue
         o = b
         for v, r in vals:
-            o = o.replace(v, r)
+            o = o.replace(v, ("<redacted:%s>" % r).encode())
         if o != b:
             open(p, "wb").write(o)
-' "$1" $secret_names || echo "warning: could not remove the secrets from $1" >&3
+# a key that the model committed is in the objects of the kept repo: look, and say which variable, never the value
+repo = os.path.join(sys.argv[1], "ws", "repo")
+if vals and os.path.isdir(os.path.join(repo, ".git")):
+    try:
+        objs = subprocess.run(["git", "-C", repo, "cat-file", "--batch-all-objects", "--batch"], capture_output=True, timeout=60).stdout
+    except Exception:
+        objs = b""
+    for n in sorted({r for _, r in vals}):
+        if any(v in objs for v, r in vals if r == n):
+            sys.stderr.write("warning: the value of %s is in a git object of %s. Look there before you share this run folder\n" % (n, repo))
+' "$1" $secret_names 2>&3 || echo "warning: could not remove the secrets from $1" >&3
 }
 
 claude_cmd() { # prints the claude command line, one argument per line

@@ -32,7 +32,9 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - `ANTHROPIC_API_KEY`: billed to the API account of the key.
 - `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`: runs on your plan. The dollar figures in the records and the limits are then the ones Claude Code reports, not an invoice.
 
-The runner never reads or copies a credential file. The key or token is in the environment of the model's shell, so it could end up in `stream.jsonl`. After each run the runner replaces the exact value of every key, token, secret or proxy variable it passed on with `<redacted:NAME>` in every kept file of the run folder (not in `.git`). A value the model has changed on the way (encoded, cut up) is not found.
+The runner never reads or copies a credential file. The key or token is in the environment of the model's shell, so it could end up in `stream.jsonl`. After each run the runner replaces the exact value of every variable it passed on that looks like a secret (the name has KEY, TOKEN, SECRET, PASS, AUTH, PROXY or CREDENTIAL in it) and of every name you put in `VS_PASS_ENV`, whatever it is called, with `<redacted:NAME>` in every kept file of the run folder. A value of fewer than 8 characters is not replaced, because it would damage other text: the runner says so, by variable name and never by value. A value the model has changed on the way (encoded, cut up) is not found.
+
+**A key that the model commits stays readable.** The replacement does not touch the `.git` folder of the kept repo, so a key in a commit stays in its objects. The runner looks there after each run and warns by variable name when it finds a passed secret in any object. Look in the kept repo anyway before you share a run folder.
 
 **Managed settings cannot be removed.** If your organisation sets Claude Code policy at system level, it applies to both sides.
 
