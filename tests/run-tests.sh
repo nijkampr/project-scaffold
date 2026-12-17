@@ -4793,8 +4793,8 @@ upx "leave-out: only GOLDEN=1 opts in, not any value" '[ "$rc" = 2 ] && [ "$(gca
 o=$(glo --list --runs 2 --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
 upx "leave-out: --list prints the plan and the cap, needs no opt-in, calls nothing, and says a person decides" '[ "$rc" = 0 ] && up_has "$o" "Cap for everything: \$2.00" && up_has "$o" "a person to decide" && [ "$(gcalls)" = 0 ]'
 o=$(glo --list --runs 08 --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
-upx "leave-out: --runs 08 is 8 runs (base 10)" '[ "$rc" = 0 ] && up_has "$o" "8 runs per case and side" && up_has "$o" "Cap for everything: \$8.00"'
-for bad_runs in 0 21 abc 1x 100 ""; do
+upx "leave-out: --runs 08 is 8 runs (base 10)" '[ "$rc" = 0 ] && up_has "$o" ", 8 runs per case and side" && up_has "$o" "Cap for everything: \$8.00"'
+for bad_runs in 0 21 abc 1x 100 18446744073709551617 ""; do
   o=$(glo --list --runs "$bad_runs" --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
   upx "leave-out: --runs '$bad_runs' is a usage error, exit 2" '[ "$rc" = 2 ] && up_has "$o" "--runs" && [ "$(gcalls)" = 0 ]'
 done
@@ -4814,7 +4814,7 @@ upx "leave-out: a text that matches nothing is an error that says so" '[ "$rc" =
 o=$(glo --list --cut scout "Don't" locase 2>&1); rc=$?
 upx "leave-out: a text that matches several lines is an error that says so and gives the number" '[ "$rc" = 2 ] && up_has "$o" "matches 3 lines" && up_has "$o" "exactly one"'
 o=$(glo --list --cut scout "Cheap Haiku worker" locase 2>&1); rc=$?
-upx "leave-out: a text in the front matter is never cut" '[ "$rc" = 2 ] && up_has "$o" "front matter"'
+upx "leave-out: a text in the front matter is never cut" '[ "$rc" = 2 ] && up_has "$o" "is in the front matter"'
 o=$(glo --list --cut scout "" locase 2>&1); rc=$?
 upx "leave-out: an empty text is refused (it would match every line)" '[ "$rc" = 2 ] && up_has "$o" "text is empty"'
 o=$(glo --list --cut "../scout" "x" locase 2>&1); rc=$?
@@ -4837,6 +4837,12 @@ upx "leave-out: a cut that leaves nothing under the front matter is refused" '[ 
 printf 'no front matter here\n- a line\n' > "$lo/kit/agents/zx.md"
 o=$(glo --list --cut zx "a line" locase 2>&1); rc=$?
 upx "leave-out: an agent file without front matter is refused" '[ "$rc" = 2 ] && up_has "$o" "no front matter"'
+printf 'file|kit/agents/zz.md|a protected file for the test\n' >> "$lo/tests/golden/leave-out-protected.txt"
+o=$(glo --list --cut zz "after it" locase 2>&1); rc=$?
+upx "leave-out: a cut in a file that the list protects is refused" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
+o=$(glo --list --drop-agent zz locase 2>&1); rc=$?
+upx "leave-out: a protected file cannot be dropped as an agent either" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
+cp "$root/tests/golden/leave-out-protected.txt" "$lo/tests/golden/"
 # the protected list
 pl="$root/tests/golden/leave-out-protected.txt"
 upx "leave-out protected list: every line is a comment, blank, or text|phrase|why / file|path|why with all three parts" '! grep -vE "^(#.*|[[:space:]]*|(text|file)\|[^|]+\|[^|]+)$" "$pl" | grep -q .'
@@ -4872,6 +4878,10 @@ rm -f "$lo/tests/golden/leave-out-protected.txt"
 o=$(glo --list --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
 upx "leave-out: without the protected list nothing is cut" '[ "$rc" = 2 ] && up_has "$o" "list of protected rules is missing"'
 cp "$root/tests/golden/leave-out-protected.txt" "$lo/tests/golden/"
+sed 's/Cap for this run:/The cap is/' "$root/tests/golden/run-golden.sh" > "$lo/tests/golden/run-golden.sh"
+o=$(glo --list --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: when the cap cannot be read from the output of run-golden.sh, nothing runs" '[ "$rc" = 2 ] && up_has "$o" "could not read the cost cap"'
+cp "$root/tests/golden/run-golden.sh" "$lo/tests/golden/"
 # a real run, with the instruction: the sides alternate, the result shows both
 lo_mk; ck0=$(lo_sum)
 o=$(glo --yes --runs 3 --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
@@ -4919,7 +4929,7 @@ gsig "$lo" INT bash "$lo/tests/golden/leave-out.sh" --runs 2 --cut scout "Aim fo
 upx "leave-out: Ctrl-C stops the run with exit 130, leaves no process and no temp folder" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
 upx "leave-out: the kit is unchanged after an interrupt" '[ "$(lo_sum)" = "$ck0" ]'
 upx "leave-out: the runner header says it spends tokens and that CI never runs it, and it is not in the CI workflow" 'each "SPENDS REAL TOKENS" "$root/tests/golden/leave-out.sh" && each -F "CI never runs it" "$root/tests/golden/leave-out.sh" && ! grep -q "leave-out" "$root/.github/workflows/test.yml"'
-upx "leave-out: the docs name the runner, its flags and the protected list" 'each -F "leave-out.sh" "$root/docs/golden.md" && each -F "leave-out-protected.txt" "$root/docs/golden.md" && each -F -- "--max-spend" "$root/docs/golden.md" && each -F -- "--drop-hook" "$root/docs/golden.md"'
+upx "leave-out: the docs name the runner, its flags and the protected list" 'each -F "leave-out.sh" "$root/docs/golden.md" && each -F "leave-out-protected.txt" "$root/docs/golden.md" && each -F "max-spend" "$root/docs/golden.md" && each -F "drop-hook" "$root/docs/golden.md"'
 rm -rf "$lo"
 
 # The three real cases: their setup.sh and check.sh against made-up answers (no claude).

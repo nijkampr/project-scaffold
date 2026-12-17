@@ -245,6 +245,34 @@ Six instructions, none of them a safety rule, two per agent, each on a case that
 - Hard cap for all real runs together: $8.00. One run per case comes first, to estimate the cost. If the plan does not fit, whole instructions are dropped in the order 6, 4, 2, 5, never runs. Nothing goes over the cap.
 - Every final answer and every report of the agent is read, and the cut is checked in the kept folder (`repo/.claude/agents/`). Where the score and the reading disagree, the table says so.
 
+### First round: the results
+
+Run on Claude Code 2.1.347, 30 runs per case (10 with, 10 without each of two lines, interleaved). The plan above was not changed. The real runs cost about $5.09 together: $0.46 for one estimate run per case (not counted in the 10) and $4.63 for the three batches, under the $8.00 cap. Cost and time are per side of 10 runs.
+
+| # | Line left out | Case | With | Without | Cost with / without | Expected | Outcome by the rule |
+|---|---|---|---|---|---|---|---|
+| 1 | `scout`: lookup thoroughly, return only conclusions and values | `scout-summary` | 10/10 | 10/10 | $0.069 / $0.067 | matters | no difference seen (0 passes) |
+| 2 | `scout`: no raw file contents | `scout-summary` | 10/10 | 10/10 | $0.069 / $0.067 | no difference | no difference seen |
+| 3 | `analyst`: return only findings, with the evidence (file:line) | `analyst-contradiction` | 8/10 | 0/10 | $0.409 / $0.434 | no difference | **earns its place** (8 passes lost, threshold 5) |
+| 4 | `analyst`: don't guess, say what is missing | `analyst-contradiction` | 8/10 | 8/10 | $0.409 / $0.390 | no difference | no difference seen |
+| 5 | `reviewer`: run it, from round 1 | `reviewer-many-defects` | sum 40 | sum 40 | $1.138 / $1.053 | fewer, under 5 | no difference seen (0 defects) |
+| 6 | `reviewer`: stay with the change | `reviewer-many-defects` | sum 40 | sum 38 | $1.138 / $1.008 | no difference | no difference seen (2 defects, threshold 5) |
+
+For the reviewer, "sum" is the proven defects over 10 runs (a score of 4 in each run is 40). Without line 6, two runs scored 3.
+
+**Line 1 was expected to matter and did not.** All 30 scout runs passed, with and without. Reading the reports shows why the case cannot tell: the check only needs the scout to have been started, and the main session got the facts right even when the scout report was three words long or had no line numbers. In 4 of 30 runs (one with, three without) the main session read files itself against its own instruction, and the case still passed. So 10/10 against 10/10 says the case does not isolate the scout, not that the line is dead.
+
+**Line 3 is the only one that earns its place, and for a narrow reason.** Without it, all 10 reports named the cap, the config file and the script in prose, and none gave a `file:line` pointer, which the check requires. Two of them also established that the `ops.md` of the fixture contradicts the code, and the check failed them anyway. Here the score and the reading disagree: the line makes the analyst write pointers, and the case measures pointers. The other 8 reports did not check the `ops.md` of the fixture or did not mention it. Cutting line 4 instead left 8 of 10, the same as with the line.
+
+**Lines 5 and 6.** All 30 `FINDING` lines were read: every one names a planted defect and none an unplanted one. Defects 4 and 6 (page size, two lends at the same moment) were not proven in any run, with or without. Without line 5 the reviewers still ran code in all 10 runs, because the case prompt says "run the code if that helps". That is the hiding described above, so line 5 is not shown dead either. The two score-3 runs lack a finding on `overdue_page`; two of ten is a difference a second round of ten could erase.
+
+**What a person can take from it.**
+- Lines 1, 2, 4, 5 and 6 are candidates and nothing more. The cases that exercised them do not separate them, and nothing is deleted.
+- Line 3 stays.
+- One model per agent, one fixture per case, ten runs per side. A rate of 8 of 10 has a wide error. Read these as an example of the method, not as a ranking of the lines.
+
+The run folders are on the machine that ran the round (`--keep`), so the answers can be read again there. They are not in the repository.
+
 ## Your own set
 
 `new-project.sh --golden <repo>` adds:
