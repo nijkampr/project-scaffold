@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: GOLDEN=1 bash tests/golden/leave-out.sh [--yes] [--list] [--keep] [--runs N] <what to leave out>... <case> [case ...]
+# Usage: GOLDEN=1 bash tests/golden/leave-out.sh [--yes] [--list] [--keep] [--runs N] [--max-spend USD] <what to leave out>... <case> [case ...]
 # Does a line of the kit still earn its place? This leaves one instruction out of a scratch copy of the kit, runs golden cases with
 # and without it, alternating run by run, and prints both results next to each other. It changes no file of the kit and gives no
 # advice: a person reads the numbers and the kept runs and decides.
@@ -10,7 +10,8 @@
 #   --drop-agent <name>    kit/agents/<name>.md as a whole. The cases that start that agent then fail on "agent was not started".
 #   --drop-hook <file>     kit/hooks/<file> as a whole. No case of the kit installs a hook, so this changes nothing for them; it
 #                          shows something only for a case whose setup.sh or check.sh uses the hook from $GOLDEN_KIT.
-# Safety rules are refused: the list is in tests/golden/leave-out-protected.txt. A line that holds one of its phrases is not cut.
+# Safety rules are refused: the list is in tests/golden/leave-out-protected.txt. A line that holds one of its phrases is not cut, and
+# neither is a sub-bullet whose parent bullet holds one. A file name must match a file of the kit exactly, case included.
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - It prints the cost cap first (the cap of the cases times --runs times the number of sides) and stops with exit 2 unless
@@ -20,7 +21,8 @@
 #   - --max-spend USD stops between two rounds when the next round (the cost of the last one, plus a quarter) would take the spend
 #     over USD, so both sides always have the same number of runs. The first round is not estimated: start with --runs 1.
 #   - --keep keeps the folder of every run (a failed run is always kept). The kept folders are listed per side at the end.
-#   - Ctrl-C or kill stops the running case, removes the scratch copy and ends with exit 130 (INT) or 143 (TERM).
+#   - Ctrl-C or kill stops the running case, removes the scratch copy and ends with exit 130 (INT) or 143 (TERM). A case that
+#     ignores TERM is killed after LEAVE_OUT_TERM_WAIT seconds (default 15).
 #   - GOLDEN_MODEL, GOLDEN_TIMEOUT, GOLDEN_CASES_DIR and GOLDEN_FIXTURE are passed on to run-golden.sh.
 # Exit 0 when the runs are done (whatever they scored), 1 when a run could not be done, 2 on a usage error or without the opt-in.
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash.
@@ -83,6 +85,23 @@ holds_protected_text() { # <file with the lines that would go>
   return 1
 }
 
+# A name must be the name of a file in the folder, case included: a filesystem that ignores case would otherwise take
+# Agent-Guard.sh for agent-guard.sh and miss the protected entry.
+exact_file() { # <folder> <name>
+  local e
+  for e in "$1"/* "$1"/.[!.]*; do [ -e "$e" ] || [ -L "$e" ] || continue; [ "${e##*/}" = "$2" ] && return 0; done
+  return 1
+}
+# The same bytes as a protected file: a symlink, a hard link or a copy of it is as protected as the file.
+same_as_protected() { # <side folder> <file inside it>
+  local kind val why
+  while IFS='|' read -r kind val why; do
+    [ "$kind" = file ] && [ -f "$1/$val" ] || continue
+    if [ "$1/$val" -ef "$2" ] || cmp -s "$1/$val" "$2"; then prot_why="$why ($val)"; return 0; fi
+  done < "$protected"
+  return 1
+}
+
 scratch=""
 cleanup() { [ -z "$scratch" ] || rm -rf "$scratch"; }
 trap cleanup EXIT
@@ -95,7 +114,10 @@ cut_line() { # <side folder> <agent> <text>: the line with the text, and what is
   case "$agent" in ''|*[!A-Za-z0-9_-]*) die "--cut: not an agent name: $agent" ;; esac
   [ -n "$text" ] || die "--cut: the text is empty (it would match every line)"
   rel="kit/agents/$agent.md"; f="$d/$rel"
+  exact_file "$d/kit/agents" "$agent.md" || die "--cut: no such agent file: $rel (the name must match a file exactly, case included)"
   [ -f "$f" ] || die "--cut: no such agent file: $rel"
+  [ ! -L "$f" ] || die "--cut: $rel is a symlink, so no cut is made"
+  same_as_protected "$d" "$f" && die "--cut: $rel is protected ($prot_why)"
   # the front matter: the first line is --- and the next --- closes it
   fm=$(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { print NR; exit }' "$f")
   [ -n "$fm" ] || die "$rel has no front matter (--- ... ---), so no cut is made"
@@ -114,6 +136,14 @@ cut_line() { # <side folder> <agent> <text>: the line with the text, and what is
   if holds_protected_text "$scratch/gone.txt"; then
     die "--cut: refused, the lines $s to $e of $rel hold a safety rule ($prot_why), protected text: $prot_hit"
   fi
+  # the bullets above it that it sits under (a sub-bullet is part of its parent's rule)
+  awk -v s="$s" -v fm="$fm" 'function ind(l) { match(l, /^ */); return RLENGTH }
+    NR == s { cur = ind($0); next }
+    { line[NR] = $0 }
+    END { for (i = s - 1; i > fm; i--) { if (line[i] ~ /^[[:space:]]*$/) continue; if (ind(line[i]) < cur) { print line[i]; cur = ind(line[i]) } } }' "$f" > "$scratch/parents.txt"
+  if holds_protected_text "$scratch/parents.txt"; then
+    die "--cut: refused, the line $s of $rel is under a bullet that holds a safety rule ($prot_why), protected text: $prot_hit"
+  fi
   tmp="$f.cut"; sed "${s},${e}d" "$f" > "$tmp" && mv "$tmp" "$f" || die "--cut: could not write the scratch copy"
   # still a valid agent file: the front matter is exactly as it was, and some text is left under it
   [ "$(head -n "$fm" "$f")" = "$(head -n "$fm" "$root/$rel")" ] || die "--cut: the front matter of $rel changed, so the cut is refused"
@@ -124,8 +154,10 @@ drop_file() { # <side folder> <kind: agent|hook> <name>
   local d="$1" kind="$2" name="$3" rel
   case "$name" in ''|.*|*/*|*[!A-Za-z0-9_.-]*) die "--drop-$kind: not a plain file name: $name" ;; esac
   if [ "$kind" = agent ]; then rel="kit/agents/$name.md"; else rel="kit/hooks/$name"; fi
+  exact_file "$d/${rel%/*}" "${rel##*/}" || die "--drop-$kind: no such file: $rel (the name must match a file exactly, case included)"
   [ -f "$d/$rel" ] || die "--drop-$kind: no such file: $rel"
   is_protected_file "$rel" && die "--drop-$kind: $rel is protected ($prot_why)"
+  same_as_protected "$d" "$d/$rel" && die "--drop-$kind: $rel is protected ($prot_why)"
   rm -f "$d/$rel"
   cut_desc="$rel, the whole file"
 }
@@ -180,6 +212,8 @@ descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v 
 killtree() { local p; for p in $(descendants "$1") "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
 exec 3>&2
 child=""
+# tenths of a second to wait for TERM to work before the kill
+case "${LEAVE_OUT_TERM_WAIT:-15}" in ''|*[!0-9]*) term_wait=150 ;; *) term_wait=$((${LEAVE_OUT_TERM_WAIT:-15} * 10)) ;; esac
 arm_name() { if [ "$1" = 0 ]; then echo with; else echo "without $1"; fi; }
 list_kept() { # the kept run folders per side, on stdout
   local a c f k any
@@ -197,7 +231,7 @@ on_signal() { # <exit code>
   trap '' INT TERM
   if [ -n "$child" ]; then
     kill -TERM "$child" 2>/dev/null
-    for _i in $(seq 1 150); do kill -0 "$child" 2>/dev/null || break; sleep 0.1; done
+    for _i in $(seq 1 "$term_wait"); do kill -0 "$child" 2>/dev/null || break; sleep 0.1; done
     killtree "$child"
   fi
   echo >&3; echo "interrupted: the running case was stopped and nothing else ran" >&3
@@ -247,8 +281,11 @@ done
 # --- the report: both sides next to each other
 median() { grep -v -- '-' | sort -n | awk '{ v[NR] = $1 } END { if (NR == 0) print "-"; else if (NR % 2) print v[(NR + 1) / 2]; else printf "%g\n", (v[NR / 2] + v[NR / 2 + 1]) / 2 }'; }
 echo
+if [ -n "$aborted" ]; then
+  echo "The round was cut short: run-golden.sh failed, so the sides may have unequal runs. The runs column shows what each side did."
+fi
 for c in $cases; do
-  echo "case $c, $rounds runs per side"
+  if [ -n "$aborted" ]; then echo "case $c, cut short"; else echo "case $c, $rounds runs per side"; fi
   printf '  %-10s %-7s %-7s %-5s %-9s %-8s %-6s %s\n' side passes median sum "no score" cost time "score by run"
   for a in $(seq 0 "$nv"); do
     f="$scratch/rec.$a.$c"

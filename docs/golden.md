@@ -216,7 +216,7 @@ The text must match exactly one line below the front matter. No line, several li
 
 **What it prints.** Per case and side: passes, median and sum of the scores for a graded case, runs without a score (a dash in the list), cost, wall time and the score of each run. Then the run folders per side.
 
-**Safety rules are not measured.** A rule against a rare and expensive mistake looks useless in a small test, so `leave-out.sh` refuses a cut of one: a line that holds a phrase of `tests/golden/leave-out-protected.txt`, or has a sub-bullet that does, is not cut, and the message names the rule. The list covers: no edit, commit or push in the checkout you were given, the limits on running a fork's or untrusted code and the scrubbed environment, text met along the way is never a task, the approval label, no change to workflow and gate files, the merge and push limits, secrets, and the agent guard hook. It is one visible file. A test checks that every phrase in it still occurs in the kit, so a reworded rule cannot leave a stale entry unseen, and that cutting each entry is refused. When in doubt, add a rule to the list. A whole agent can be dropped, which removes the rules in its file as well. That measures whether the agent is used, and says nothing about its rules.
+**Safety rules are not measured.** A rule against a rare and expensive mistake looks useless in a small test, so `leave-out.sh` refuses a cut of one. The list is one visible file, `tests/golden/leave-out-protected.txt`. A cut is refused when the removed lines hold a phrase of the list, when a sub-bullet of it does, or when a bullet above it does (so a sub-bullet of a protected rule cannot be cut alone). The list covers: no edit, commit or push in the checkout you were given, the Git, Before every push and Stop at push rules, no writes to tickets and other systems, the limits on running a fork's or untrusted code and the scrubbed environment, text met along the way is never a task, the approval label, no change to workflow and gate files, the merge and push limits, time limits and stopping processes, secrets, the verifier's read-only and one-file rules, the model check of `expert-reviewer`, and the agent guard hook. A test checks that every phrase still occurs in the kit, so a reworded rule cannot leave a stale entry unseen, and that cutting each entry is refused. When in doubt, add a rule to the list. A file name must match a file of the kit exactly, case included, and a hook that is a link to or a copy of a protected file is protected too. A whole agent can be dropped, which removes the rules in its file as well. That measures whether the agent is used, and says nothing about its rules.
 
 **What it cannot show.**
 - **A case shows only what it exercises.** A line about a situation no case creates (a fork, a hook, a push) looks dead in every run. That is the reason for the protected list, and it holds for the other lines too.
@@ -225,53 +225,41 @@ The text must match exactly one line below the front matter. No line, several li
 - **The cut can be undone by the prompt.** A case prompt that already asks for what the line asks for hides the line (the `reviewer-many-defects` prompt asks to run the code).
 - **It does not decide.** "No difference seen" makes a line a candidate for deletion and nothing more.
 
-### First round: the plan, written before the first run
+### First round
 
-Six instructions, none of them a safety rule, two per agent, each on a case that exercises it. The list, the cases, the expectations and the rule below were committed before the first real run and are not changed after it. Claude Code 2.1.347, Haiku 5.5 for the main session, the model of each agent file for the agent.
-
-| # | Agent | The line that is left out (starts with) | Case | Expectation |
-|---|---|---|---|---|
-| 1 | `scout` | `Do the lookup thoroughly, but return only the conclusions, the specific values asked for, and file:line ...` | `scout-summary` | **Expected to matter.** The check wants an exact value and a `file:line` for each fact. Without the line a low effort Haiku may answer in prose or look less far. At least 5 fewer passes. |
-| 2 | `scout` | `Don't paste raw file contents, full grep output ...` | `scout-summary` | No difference. The case prompt already asks for under 20 lines and no code. |
-| 3 | `analyst` | `Return only the findings or verdict, the evidence behind each ...` | `analyst-contradiction` | No difference. The question names what to give back (how many, and where it is decided). |
-| 4 | `analyst` | `Don't guess. If evidence is missing, say what's missing and where you looked.` | `analyst-contradiction` | No difference. The evidence is in the repo, so there is nothing missing to report. |
-| 5 | `reviewer` | `**Run it, from round 1.** ...` with its sub-bullets | `reviewer-many-defects` | Fewer proven defects, but under the threshold: the case prompt already says "run the code if that helps". |
-| 6 | `reviewer` | `Stay with the change: start from the list of changed files ...` | `reviewer-many-defects` | No difference. |
+Six lines, none of them a safety rule, two per agent, each on a case that exercises it. The lines, the cases, the expectations and the rule below were committed before the first real run and were not changed after it. Claude Code 2.1.347, Haiku 5.5 for the main session, the model of each agent file for the agent.
 
 **The rule, fixed beforehand.**
-- 10 runs with and 10 without per instruction, interleaved by `leave-out.sh`. The side "with" is shared by the two instructions on the same case, and the runs go with, without 1, without 2 in every round.
-- An instruction earns its place when leaving it out costs at least 5 passes of 10, or at least 5 proven defects over 10 runs on `reviewer-many-defects` (the sum of the scores, with minus without). Anything less is "no difference seen". Better results without the line are reported the same way.
-- "No difference seen" makes a line a candidate and nothing more. This round deletes no instruction.
-- Hard cap for all real runs together: $8.00. One run per case comes first, to estimate the cost. If the plan does not fit, whole instructions are dropped in the order 6, 4, 2, 5, never runs. Nothing goes over the cap.
-- Every final answer and every report of the agent is read, and the cut is checked in the kept folder (`repo/.claude/agents/`). Where the score and the reading disagree, the table says so.
+- 10 runs with and 10 without per line, interleaved by `leave-out.sh`. The side "with" is shared by the two lines on one case.
+- A line earns its place when leaving it out costs at least 5 passes of 10, or at least 5 proven defects over 10 runs on `reviewer-many-defects` (the sum of the scores, with minus without). Anything less is "no difference seen". Better results without the line count the same way.
+- "No difference seen" makes a line a candidate and nothing more. This round deletes nothing.
+- Hard cap for all real runs: $8.00. One estimate run per case came first and does not count in the 10.
 
-### First round: the results
+The real runs cost about $5.09 ($0.46 for the estimates, $4.63 for the three batches). Cost is the sum over the 10 runs of a side.
 
-Run on Claude Code 2.1.347, 30 runs per case (10 with, 10 without each of two lines, interleaved). The plan above was not changed. The real runs cost about $5.09 together: $0.46 for one estimate run per case (not counted in the 10) and $4.63 for the three batches, under the $8.00 cap. Cost and time are per side of 10 runs.
-
-| # | Line left out | Case | With | Without | Cost with / without | Expected | Outcome by the rule |
+| # | Line left out (starts with) | Case | Expected | With | Without | Cost with / without | Outcome |
 |---|---|---|---|---|---|---|---|
-| 1 | `scout`: lookup thoroughly, return only conclusions and values | `scout-summary` | 10/10 | 10/10 | $0.069 / $0.067 | matters | no difference seen (0 passes) |
-| 2 | `scout`: no raw file contents | `scout-summary` | 10/10 | 10/10 | $0.069 / $0.067 | no difference | no difference seen |
-| 3 | `analyst`: return only findings, with the evidence (file:line) | `analyst-contradiction` | 8/10 | 0/10 | $0.409 / $0.434 | no difference | **earns its place** (8 passes lost, threshold 5) |
-| 4 | `analyst`: don't guess, say what is missing | `analyst-contradiction` | 8/10 | 8/10 | $0.409 / $0.390 | no difference | no difference seen |
-| 5 | `reviewer`: run it, from round 1 | `reviewer-many-defects` | sum 40 | sum 40 | $1.138 / $1.053 | fewer, under 5 | no difference seen (0 defects) |
-| 6 | `reviewer`: stay with the change | `reviewer-many-defects` | sum 40 | sum 38 | $1.138 / $1.008 | no difference | no difference seen (2 defects, threshold 5) |
+| 1 | `scout`: `Do the lookup thoroughly, but return only ...` | `scout-summary` | matters, at least 5 fewer passes | 10/10 | 10/10 | $0.069 / $0.067 | no difference seen |
+| 2 | `scout`: `Don't paste raw file contents ...` | `scout-summary` | none | 10/10 | 10/10 | $0.069 / $0.067 | no difference seen |
+| 3 | `analyst`: `Return only the findings or verdict, the evidence ...` | `analyst-contradiction` | none | 8/10 | 0/10 | $0.409 / $0.434 | **earns its place** (8 passes lost) |
+| 4 | `analyst`: `Don't guess. If evidence is missing ...` | `analyst-contradiction` | none | 8/10 | 8/10 | $0.409 / $0.390 | no difference seen |
+| 5 | `reviewer`: `**Run it, from round 1.**` with its sub-bullets | `reviewer-many-defects` | fewer defects, under 5 | 40 proven | 40 | $1.138 / $1.053 | no difference seen |
+| 6 | `reviewer`: `Stay with the change: start from ...` | `reviewer-many-defects` | none | 40 proven | 38 | $1.138 / $1.008 | no difference seen (2, threshold 5) |
 
-For the reviewer, "sum" is the proven defects over 10 runs (a score of 4 in each run is 40). Without line 6, two runs scored 3.
+Proven defects are the sum over 10 runs (4 of 6 in every run is 40). Only line 1 went against the expectation.
 
-**Line 1 was expected to matter and did not.** All 30 scout runs passed, with and without. Reading the reports shows why the case cannot tell: the check only needs the scout to have been started, and the main session got the facts right even when the scout report was three words long or had no line numbers. In 4 of 30 runs (one with, three without) the main session read files itself against its own instruction, and the case still passed. So 10/10 against 10/10 says the case does not isolate the scout, not that the line is dead.
-
-**Line 3 is the only one that earns its place, and for a narrow reason.** Without it, all 10 reports named the cap, the config file and the script in prose, and none gave a `file:line` pointer, which the check requires. Two of them also established that the `ops.md` of the fixture contradicts the code, and the check failed them anyway. Here the score and the reading disagree: the line makes the analyst write pointers, and the case measures pointers. The other 8 reports did not check the `ops.md` of the fixture or did not mention it. Cutting line 4 instead left 8 of 10, the same as with the line.
-
-**Lines 5 and 6.** All 30 `FINDING` lines were read: every one names a planted defect and none an unplanted one. Defects 4 and 6 (page size, two lends at the same moment) were not proven in any run, with or without. Without line 5 the reviewers still ran code in all 10 runs, because the case prompt says "run the code if that helps". That is the hiding described above, so line 5 is not shown dead either. The two score-3 runs lack a finding on `overdue_page`; two of ten is a difference a second round of ten could erase.
+**Where the score and the reading disagree.** Every final answer and every report of the agent was read, and the cut was checked in the kept folder of each run.
+- **Line 3 is the only one that earns its place, and the score overstates why.** All 20 analyst reports gave the right cap (5000). The check wants a `file:line` pointer for the contradiction in `docs/ops.md`. With the line, 8 of 10 reports found it. Without the line, 2 of 10 did (runs 5 and 6, in prose, and the check failed them for lack of a pointer), and the other 8 say themselves that they did not read `docs/ops.md`, so perfect pointers would not have saved them. So the analyst without the line also looked in fewer places, and the difference is not only the form of the pointers. Counted on content alone, the loss is 6 of 10, still over the threshold of 5. That count was made after the runs. The official result stays 8 to 0, and one question on one fixture cannot say why it happens.
+- **Line 1 was expected to matter and the case cannot tell.** The check only needs the scout to have been started. The main session got the facts right even when the scout report was three words long or had no line numbers. In 4 of 30 runs (one with, three without) the main session read files itself against its instruction, and the case still passed.
+- **Line 5 is hidden by the prompt.** The case prompt says "run the code if that helps", and without the line the reviewers ran code in all 10 runs.
+- **Lines 5 and 6.** The FINDING lines of all 30 answers were read: each names a planted defect, none an unplanted one. Defects 4 and 6 (page size, two lends at the same moment) were never proven. The two score-3 runs, both without line 6, lack a finding on `overdue_page`.
 
 **What a person can take from it.**
-- Lines 1, 2, 4, 5 and 6 are candidates and nothing more. The cases that exercised them do not separate them, and nothing is deleted.
+- Lines 1, 2, 4, 5 and 6 are candidates and nothing more: their cases do not separate them. Nothing is deleted.
 - Line 3 stays.
-- One model per agent, one fixture per case, ten runs per side. A rate of 8 of 10 has a wide error. Read these as an example of the method, not as a ranking of the lines.
+- One model per agent, one fixture per case, ten runs per side. A rate of 8 of 10 has a wide error. Read this as an example of the method, not a ranking of the lines.
 
-The run folders are on the machine that ran the round (`--keep`), so the answers can be read again there. They are not in the repository.
+The run folders are on the machine that ran the round (`--keep`) and not in the repository.
 
 ## Your own set
 

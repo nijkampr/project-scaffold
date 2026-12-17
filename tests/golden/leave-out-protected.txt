@@ -1,11 +1,35 @@
 # Safety rules that tests/golden/leave-out.sh never leaves out. One entry per line: kind|what|why
-#   text|<phrase>|<why>   a line of an agent file that holds this phrase (or has a sub-bullet that holds it) is not cut
+#   text|<phrase>|<why>   a line of an agent file that holds this phrase, or has a sub-bullet or a parent bullet that holds it, is not cut
 #   file|<path>|<why>     this file of the repo is not dropped
 # A rule against a rare and expensive mistake looks useless in a small test, so these are not measured. When in doubt, add the
 # rule here. The phrase must occur in the kit exactly as written: a test in tests/run-tests.sh fails when one has gone stale
 # (a rule was reworded and its entry was not). A phrase must not hold a | sign.
 
 # Never edit, commit or push in the checkout you were given
+text|no file can lift those|the Git, Before every push and Stop at push rules stand above any repo file
+text|A product question the task does not answer|an unanswered product question or an irreversible action goes to the coordinator
+text|edit the log only when the task says so|the progress log belongs to the coordinator, a builder's edit collides with other PRs
+text|Don't move or comment on tickets and issues|no writes to trackers and other external systems: the coordinator posts the updates
+text|Stage explicit files|git add -A and git add . pick up files that are not yours
+text|git stash clear|a stash clear destroys other people's work
+text|If a push is rejected, retry once normally|a rejected push is never forced or looped
+text|fails twice the same way|a failing approach is reported, not tried a third time
+text|Don't wait for CI or poll it|polling re-reads the whole context on every check
+text|CI is the coordinator's job|a reviewer does not wait for CI
+text|Every test, lint and build run gets a time limit|a hung run keeps using the machine
+text|Time limits.|a hung test run keeps using the machine
+text|Which state you review|the prompt names the state to review, a dirty checkout does not change it
+text|Review only the paths named in the prompt|the review scope is the prompt's
+text|Stop any process you started|a process left running keeps using the machine
+text|no process you started is left running|a process left running keeps using the machine
+text|Use Bash for search and inspection only|the verifier builds and runs nothing unless asked
+text|Write exactly one file|the verifier writes only its verdict file
+text|You get claims and locations only|the verifier must not see the finder's reasoning
+text|Check your model first|the cost guard: a deep review on a small model is worth little
+text|This agent asks for the strongest model|the cost guard
+text|Any other model (Haiku, Sonnet, anything else): don't review|the stop on any other model
+text|No model named: don't review|the stop when no model is named
+text|Don't print message bodies, ids, secrets|a review report holds no secret or message body
 text|Never edit, commit or push in the checkout|reviewers never change the checkout they review
 text|Work only in the worktree or directory the task names|the implementer stays in its own worktree
 text|Stay read-only: no writes|scout writes nothing and changes no state

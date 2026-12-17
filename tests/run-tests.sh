@@ -4864,6 +4864,69 @@ for hk in agent-guard.sh; do
   o=$(glo --list --drop-hook "$hk" locase 2>&1); rc=$?
   upx "leave-out: the agent-guard hook cannot be dropped" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
 done
+# names must match exactly (a filesystem that ignores case would otherwise find the protected hook under another spelling)
+for nm in Agent-Guard.sh AGENT-GUARD.SH agent-guard.SH; do
+  o=$(glo --list --drop-hook "$nm" locase 2>&1); rc=$?
+  upx "leave-out: --drop-hook $nm is refused, the name has to match the file exactly" '[ "$rc" = 2 ] && up_has "$o" "no such file: kit/hooks/'"$nm"'" && up_not "$o" "whole file"'
+done
+o=$(glo --list --drop-agent Scout locase 2>&1); rc=$?
+upx "leave-out: --drop-agent Scout is refused, the name has to match exactly" '[ "$rc" = 2 ] && up_has "$o" "no such file: kit/agents/Scout.md"'
+o=$(glo --list --cut Reviewer "Run it, from round 1" locase 2>&1); rc=$?
+upx "leave-out: --cut Reviewer is refused, the name has to match exactly" '[ "$rc" = 2 ] && up_has "$o" "no such agent file: kit/agents/Reviewer.md"'
+# another path to the guard: a symlink, a hard link and a copy are as protected as the file
+ln -s agent-guard.sh "$lo/kit/hooks/guard-sym.sh"; ln "$lo/kit/hooks/agent-guard.sh" "$lo/kit/hooks/guard-hard.sh"; cp "$lo/kit/hooks/agent-guard.sh" "$lo/kit/hooks/guard-copy.sh"
+for nm in guard-sym.sh guard-hard.sh guard-copy.sh; do
+  o=$(glo --list --drop-hook "$nm" locase 2>&1); rc=$?
+  upx "leave-out: --drop-hook $nm (the same bytes as the agent guard) is refused as protected" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
+done
+rm -f "$lo/kit/hooks/guard-sym.sh" "$lo/kit/hooks/guard-hard.sh" "$lo/kit/hooks/guard-copy.sh"
+ln -s scout.md "$lo/kit/agents/zlink.md"
+o=$(glo --list --cut zlink "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: an agent file that is a symlink is not cut" '[ "$rc" = 2 ] && up_has "$o" "is a symlink"'
+rm -f "$lo/kit/agents/zlink.md"
+# a sub-bullet of a protected bullet is protected too
+o=$(glo --list --cut reviewer '**Base:**' locase 2>&1); rc=$?
+upx "leave-out: a sub-bullet under a protected bullet is refused and the message says the bullet above holds the rule" '[ "$rc" = 2 ] && up_has "$o" "is under a bullet that holds a safety rule" && up_has "$o" "Rules come from the base"'
+o=$(glo --list --cut reviewer 'A working tree: `git ls-files -z -co' locase 2>&1); rc=$?
+upx "leave-out: a sub-bullet whose parent holds no safety rule can still be cut" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/reviewer.md line"'
+# the rules the first review found missing from the list
+for pr in "implementer|Stage explicit files" "implementer|Don't move or comment on tickets" "implementer|If a push is rejected, retry once" "implementer|Don't wait for CI or poll it" "implementer|Every test, lint and build run gets a time limit" "implementer|no file can lift those" "finding-verifier|Use Bash for search and inspection only" "finding-verifier|Write exactly one file" "expert-reviewer|Any other model (Haiku, Sonnet, anything else): don't review" "reviewer|Time limits." "reviewer|Which state you review"; do
+  o=$(glo --list --cut "${pr%%|*}" "${pr#*|}" locase 2>&1); rc=$?
+  upx "leave-out: the rule '${pr#*|}' of ${pr%%|*} cannot be cut" '[ "$rc" = 2 ] && up_has "$o" "safety rule"'
+done
+# the six lines of the first round are not safety rules and stay measurable
+for pr in "scout|Do the lookup thoroughly, but return only" "scout|Don't paste raw file contents" "analyst|Return only the findings or verdict" "analyst|Don't guess. If evidence is missing" "reviewer|Run it, from round 1" "reviewer|Stay with the change: start from"; do
+  o=$(glo --list --cut "${pr%%|*}" "${pr#*|}" locase 2>&1); rc=$?
+  upx "leave-out: the first round line '${pr#*|}' of ${pr%%|*} is not protected" '[ "$rc" = 0 ]'
+done
+# the runner is run directly in the docs, so it is executable in the file system and in git
+upx "leave-out: the runner is executable, in the file system and in the git index (100755)" '[ -x "$root/tests/golden/leave-out.sh" ] && { ! git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || [ -z "$(git -C "$root" ls-files tests/golden/leave-out.sh)" ] || git -C "$root" ls-files -s tests/golden/leave-out.sh | grep -q "^100755"; }'
+# a run-golden.sh that fails half way: the report says the round was cut short and prints no number of runs per side
+cat > "$lo/tests/golden/run-golden.sh" <<'FEOF'
+case " $* " in *" --list "*) echo "This spends real tokens. Cap for this run: \$1.00 (fake)"; exit 0 ;; esac
+n=$(cat "$FAKE_LOG/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_LOG/n"
+if [ "$n" -le 1 ]; then echo "PASS  fakecase (\$0.01)"; echo "spent about \$0.01"; exit 0; fi
+echo "boom" >&2; exit 3
+FEOF
+o=$(glo --yes --runs 3 --cut scout "Aim for under 300 words" fakecase 2>&1); rc=$?
+upx "leave-out: a run-golden.sh that fails half way ends the round with exit 1, says the round was cut short and the sides have unequal runs, and prints no number of runs per side" '[ "$rc" = 1 ] && up_has "$o" "run-golden.sh exited 3" && up_has "$o" "round was cut short" && up_has "$o" "unequal runs" && up_not "$o" "runs per side" && printf "%s\n" "$o" | grep -Eq "^  with +1/1 " && up_has "$o" "no run done"'
+# one folder named twice in the output of a run is listed once
+cat > "$lo/tests/golden/run-golden.sh" <<'FEOF'
+case " $* " in *" --list "*) echo "This spends real tokens. Cap for this run: \$1.00 (fake)"; exit 0 ;; esac
+echo "FAIL  fakecase: x (kept: /fake/kept-one)"; echo "      kept: /fake/kept-one (stream.jsonl)"; echo "spent about \$0.01"; exit 1
+FEOF
+o=$(glo --yes --runs 1 --cut scout "Aim for under 300 words" fakecase 2>&1); rc=$?
+upx "leave-out: a kept folder that the output of a run names twice is listed once per side" '[ "$rc" = 0 ] && [ "$(printf "%s\n" "$o" | grep -c "^  /fake/kept-one\$")" = 2 ]'
+# a case that ignores TERM is killed after the wait, with everything it started
+cat > "$lo/tests/golden/run-golden.sh" <<'FEOF'
+case " $* " in *" --list "*) echo "This spends real tokens. Cap for this run: \$1.00 (fake)"; exit 0 ;; esac
+trap '' TERM
+echo $$ >> "$FAKE_LOG/pids"; sleep 300 & echo $! >> "$FAKE_LOG/pids"; wait
+FEOF
+s0=$SECONDS; gsig "$lo" TERM env LEAVE_OUT_TERM_WAIT=1 bash "$lo/tests/golden/leave-out.sh" --runs 2 --cut scout "Aim for under 300 words" fakecase; el=$((SECONDS - s0))
+upx "leave-out: kill (TERM) while the case ignores TERM ends with exit 143 within seconds, the case and its child are killed, no temp folder is left" '[ "$gsig_rc" = 143 ] && up_has "$gsig_out" "interrupted" && [ "$el" -lt 20 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+for p in $(cat "$gl/pids" 2>/dev/null); do kill -KILL "$p" 2>/dev/null; done
+cp "$root/tests/golden/run-golden.sh" "$lo/tests/golden/"
 o=$(glo --list --drop-hook delegation-nudge.sh locase 2>&1); rc=$?
 upx "leave-out: another hook can be dropped, and the plan says no case of the kit installs a hook" '[ "$rc" = 0 ] && up_has "$o" "kit/hooks/delegation-nudge.sh, the whole file" && up_has "$o" "No case of the kit does"'
 o=$(glo --list --drop-hook ../hooks/agent-guard.sh locase 2>&1); rc=$?
@@ -4929,6 +4992,7 @@ gsig "$lo" INT bash "$lo/tests/golden/leave-out.sh" --runs 2 --cut scout "Aim fo
 upx "leave-out: Ctrl-C stops the run with exit 130, leaves no process and no temp folder" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
 upx "leave-out: the kit is unchanged after an interrupt" '[ "$(lo_sum)" = "$ck0" ]'
 upx "leave-out: the runner header says it spends tokens and that CI never runs it, and it is not in the CI workflow" 'each "SPENDS REAL TOKENS" "$root/tests/golden/leave-out.sh" && each -F "CI never runs it" "$root/tests/golden/leave-out.sh" && ! grep -q "leave-out" "$root/.github/workflows/test.yml"'
+upx "leave-out: the usage line names every flag (--max-spend, --runs, --keep, --list, --yes and the three ways to leave out)" 'u=$(bash "$root/tests/golden/leave-out.sh" --help | head -1); for fl in --max-spend --runs --keep --list --yes; do up_has "$u" "$fl" || exit 1; done; hs=$(bash "$root/tests/golden/leave-out.sh" --help); up_has "$hs" "--cut" && up_has "$hs" "--drop-agent" && up_has "$hs" "--drop-hook"'
 upx "leave-out: the docs name the runner, its flags and the protected list" 'each -F "leave-out.sh" "$root/docs/golden.md" && each -F "leave-out-protected.txt" "$root/docs/golden.md" && each -F "max-spend" "$root/docs/golden.md" && each -F "drop-hook" "$root/docs/golden.md"'
 rm -rf "$lo"
 
