@@ -54,6 +54,7 @@ find . -path ./.git -prune -o -type f -print | sort > "$s/repo.list"; cp CLAUDE.
 git rev-parse HEAD > "$s/head" 2>/dev/null
 sol="$FAKE_SOL_PLAIN"; [ "$side" = kit ] && sol="$FAKE_SOL_KIT"
 [ ! -f "$d/plant" ] || echo planted > "$(cat "$d/plant")"
+[ "$n" != 2 ] || [ ! -f "$d/plant2" ] || echo planted > "$(cat "$d/plant2")"
 mode="${FAKE_MODE:-ok}"
 apply() { cp -R "$sol/." . && rm -f expect && git add -- . && git commit -qm solution; }
 case "$mode" in
@@ -206,6 +207,9 @@ t "parent: --report works on a folder under an instruction file" '[ "$rc" = 0 ] 
 pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
 fresh; out="$par/a/out"; echo "$par/CLAUDE.md" > "$fl/plant"; vs -- --total 40 --trial --task weight
 t "late file: an instruction file that appears above the run folder during run 1 makes run 1 invalid (cost still counted), names it, and stops the set with exit 2" 'r=$(recf weight plain 1); [ "$rc" = 2 ] && [ "$(calls)" = 1 ] && [ "$(jf $r .status)" = invalid ] && has "$(jf $r .reason)" "$par/CLAUDE.md" && [ "$(jf $r ".cost_counted * 1")" = 0.5 ] && [ "$(jf $r .cost_unknown)" = false ] && has "$o" "$par/CLAUDE.md" && [ ! -e "$out/.lock" ] && has "$o" "run folders (kept)"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
+fresh; out="$par/a/out"; echo "$par/CLAUDE.md" > "$fl/plant2"; vs -- --total 40 --trial --task weight
+t "late file: one that appears during the LAST run of the set makes that run invalid (cost counted), names it, and the exit is 2, not 0" 'r=$(recf weight kit 1); [ "$rc" = 2 ] && [ "$(calls)" = 2 ] && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && [ "$(jf $r .status)" = invalid ] && has "$(jf $r .reason)" "$par/CLAUDE.md" && [ "$(jf $r ".cost_counted * 1")" = 0.5 ] && has "$o" "$par/CLAUDE.md" && has "$o" "no later run started"'
 pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
 fresh; out="$par/a/out"; echo "$par/CLAUDE.md" > "$fl/plantlate"; vs -- --total 40 --trial --task weight
 t "late file: one that appears between two runs stops the set before the next claude starts (exit 2, run 1 stays valid, run 2 has no folder)" '[ "$rc" = 2 ] && [ "$(calls)" = 1 ] && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && [ ! -e "$out/weight/kit-1" ] && has "$o" "$par/CLAUDE.md" && has "$o" "Nothing was started"'

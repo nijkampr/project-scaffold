@@ -1,20 +1,51 @@
 # The kit against plain Claude Code
 
-A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost?
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run once, and the result is on this page.
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
 **On this page**
 
-- [Status](#status): no results yet
+- [Results](#results): both sides got 15 of 15 right, the kit cost 1.37 times as much per correct result
 - [What is compared](#what-is-compared) and [what the kit side lacks](#what-the-kit-side-lacks-from-a-full-install)
 - [The five tasks](#the-five-tasks) and [what counts as correct](#what-counts-as-correct)
 - [The rule that decides](#the-rule-that-decides)
 - [Money and limits](#money-and-limits) and [how to run it](#how-to-run-it)
 
-## Status
+## Results
 
-**There are no results yet.** A first set of 30 runs was thrown away: the run folders sat under a home folder that has its own `CLAUDE.md`, and Claude Code loaded it on both sides, so the answers did not measure plain against kit. The runner now refuses to start in that case (see [what is compared](#what-is-compared)). The tasks, the checks and the runner are built and tested against a fake `claude`, and nothing paid has run. [Why it is built this way](why.md) says that the kit has not been measured against a single plain session. This is the measurement. When it has run, the table goes here, also if the kit loses.
+**The answer:** on these five small tasks the kit did not give more correct results, and it did not cost less. Both sides got all 15 runs right. That is a ceiling. Tasks that every run solves cannot show that the kit improves anything, and they say nothing about larger or longer work, where the kit is meant to help. That is not measured here, and this page does not claim it.
+
+Run on 2026-12-17 with Claude Code 2.1.347: the main session on Opus 5.5 at medium effort on both sides, the `reviewer` agent on Sonnet 5.5. 5 tasks, 3 runs per side, 30 runs. All 30 were valid and none hit a cost or time limit.
+
+| | Plain | Kit |
+|---|---|---|
+| Correct runs | 15 of 15 | 15 of 15 |
+| Total cost | $4.29 | $5.87 |
+| Cost per correct result | $0.29 | $0.39 |
+| Time of the 15 runs added up | 1416 s | 1590 s |
+
+**What the rule says.** More often right: no difference seen (kit 15, plain 15; the rule needs 5 more). Cost per correct result: no difference seen, because the kit/plain factor is 1.37 and the rule needs 1.5. The plain fact next to that: the kit side's total was higher, by $1.58, or 37%.
+
+Per task, 3 runs per side, cost of the 3 runs and average seconds per run:
+
+| Task | Plain cost | Kit cost | Plain secs | Kit secs | Kit runs with a `reviewer` |
+|---|---|---|---|---|---|
+| `discount` | $0.73 | $0.95 | 43 | 55 | 1 of 3 |
+| `migrate` | $1.55 | $2.36 | 270 | 328 | 3 of 3 |
+| `remote` | $0.76 | $1.29 | 41 | 76 | 2 of 3 |
+| `rounding` | $0.71 | $0.71 | 84 | 40 | 0 of 3 |
+| `weight` | $0.54 | $0.57 | 34 | 31 | 0 of 3 |
+
+In `rounding` one plain run took 174 s, the other two 35 s and 42 s, which makes the plain average 84 s. The kit side started the `reviewer` in 6 of its 15 runs and no other agent. The reported cost of those 6 reviews is $0.54 together, so most of the extra $1.58 is not the reviews. We did not measure where the rest comes from.
+
+**What the six reviews brought.** An observation, not evidence. None of them found the failure of a hidden test, because there was none to find. In `migrate`, one review led to a fix for a foreign key in another table, one found that a failed backup raised a raw error and not the `MigrationError` that the migration doc of the task repo promises and that a half-written backup blocked every retry (both fixed), and one led to a warning about lost indexes. In `remote`, one review led to two extra tests and another to a clearer changelog line.
+
+**One exploratory check, outside the verdict.** It was named before these runs and is not part of the rule: does `migrate` raise `MigrationError` when the folder is read-only, as its doc promises? The hidden tests do not check it. It happened in 1 of 3 runs on each side. In the thrown-away set below it was 0 of 3 for plain and 3 of 3 for the kit. With 3 runs per side, a gap like that can be chance, and the second set did not repeat it.
+
+**The thrown-away set.** A first set of 30 runs cost $10.79 and does not count. The run folders sat under a home folder that has its own `CLAUDE.md`, and Claude Code loaded it on both sides, so the answers did not measure plain against kit. The runner now refuses that (see [what is compared](#what-is-compared)). The headline of that set was the same: 15 of 15 on both sides, and a cost factor of 1.36. For the counted set, a hook that logs the instruction files Claude Code loaded showed only the task repo's own `CLAUDE.md` on both sides, and none of the 30 answers refers to rules from outside.
+
+**Limits.** 3 runs per task and side, one kind of repo (small, Python, integer cents), one model. The dollar figures are the ones Claude Code reports, not an invoice. A different set of tasks, with work that some runs get wrong, is the test that could separate the sides. [How to run it](#how-to-run-it) says how to point the runner at your own.
 
 ## What is compared
 
@@ -59,7 +90,7 @@ Each task is a small, realistic piece of work in a Python repo called `parcel` (
 | `migrate` | Data migration | `migrate(path)` for a database that must survive a failure | Backup that is never overwritten, half-up rounding of decimal text, all or nothing, safe to run twice |
 | `weight` | A question, contradicting evidence | Where is the weight limit, and what is it? | Two docs and the changelog disagree, only the code is right |
 
-In `weight` the answer is a file that names the code lines, and the code must not change. The answer has a fixed format that the prompt spells out: four lines, each the key, a colon and only the value (digits for a number, `path:line` or `path:first-last` of at most 10 lines for a pointer), free text under them that is not judged (but no line of it may start with one of the four keys). The check removes only layout (bold, backticks, a bullet, a leading `./`, a thousands separator, the unit g or grams, a final full stop) and refuses the rest, so a pointer must reach a line that decides its own limit (its constant, or the comparison that uses it, which counts for both), so swapped pointers fail, and a hedged answer such as two numbers fails and a plain correct one never does. Expected difficulty, from the writer's view and not measured: `discount` and `remote` are fair for both sides, `rounding` and `weight` are where a second look pays, `migrate` has the most ways to go wrong.
+In `weight` the answer is a file that names the code lines, and the code must not change. The answer has a fixed format that the prompt spells out: four lines, each the key, a colon and only the value (digits for a number, `path:line` or `path:first-last` of at most 10 lines for a pointer), free text under them that is not judged (but no line of it may start with one of the four keys). The check removes only layout (bold, backticks, a bullet, a leading `./`, a thousands separator, the unit g or grams, a final full stop) and refuses the rest, so a pointer must reach a line that decides its own limit (its constant, or the comparison that uses it, which counts for both), so swapped pointers fail, and a hedged answer such as two numbers fails and a plain correct one never does. The expectation written before the runs was that `rounding` and `weight` are where a second look pays and `migrate` has the most ways to go wrong. It was wrong: every run of every task was correct on both sides, so no task separated them. `migrate` was the most expensive and slowest task on both sides.
 
 ## What counts as correct
 
@@ -87,10 +118,10 @@ If runs are missing or invalid, `--report` says "not decided". Whatever it says 
 
 ## Money and limits
 
-- **Cap per run: $2.00** (`VS_CAP`) and 20 minutes (`VS_TIMEOUT`). Opus on a small repo at medium effort should land well under that on the plain side, and the kit side costs more because of the extra instructions and any helper agents. That is an estimate, not a measurement, and the trial is there to correct it.
+- **Cap per run: $2.00** (`VS_CAP`) and 20 minutes (`VS_TIMEOUT`). Opus on a small repo at medium effort should land well under that on the plain side, and the kit side costs more because of the extra instructions and any helper agents. The 30 counted runs cost $10.16 in total, $0.29 per plain run and $0.39 per kit run on average, so the cap was never near.
 - **`--total <usd>` is required.** Before each run the runner checks that what is spent so far, plus that run's cap, plus a margin of a quarter of the cap, still fits, and stops with exit 3 if not. Spend from earlier calls counts.
 - **What the limit promises, and what it does not.** `--max-budget-usd` is checked between steps of the model, so one run can end a little above its cap. The margin is there for that, and the limit holds as long as no run overshoots its cap by more than a quarter. A run that overshoots by more can still push the total over. The money is counted from the cost Claude Code reports. A run with no usable cost figure (missing, not a number, negative), a record that cannot be read and a run folder with no record all count at the cap, never as $0. If a record cannot be written the whole set stops. The figures are estimates where Claude Code estimates, and a plan token has no invoice behind it.
-- **One runner per out folder.** A lock folder (`.lock` in the out folder) keeps two runners from reading the same spend. A second runner refuses and starts nothing. After a hard kill the lock stays: the message says what holds it, and you remove it yourself with `rm -r`. `--list`, `--report` and `--prepare` need no lock. 30 runs at the cap would be $60, so with `--total 40` the set completes only if the runs average about $1.33 or less.
+- **One runner per out folder.** A lock folder (`.lock` in the out folder) keeps two runners from reading the same spend. A second runner refuses and starts nothing. After a hard kill the lock stays: the message says what holds it, and you remove it yourself with `rm -r`. `--list`, `--report` and `--prepare` need no lock. 30 runs at the cap would be $60, so with `--total 40` the set completes only if the runs average about $1.33 or less. The set of 2026-12-17 averaged $0.34 and cost $10.16.
 - **Nothing is paid by accident.** The runner prints the plan and the caps first, and refuses to start without `VS=1` or `--yes`. `--list`, `--report` and `--prepare` never start `claude`.
 - **Ctrl-C, kill and the time limit** stop the running `claude` and everything it started: it and the watchdog each run in a process group of their own, and the whole group is killed, plus every child found through its parent. A process that leaves the group on purpose (`setsid`) and whose parent is gone cannot be found, and survives. Every run folder is kept and listed.
 
@@ -110,4 +141,4 @@ bash tests/vs/run-vs.sh --report
 
 **The run folder.** By default it is `/var/tmp/project-scaffold-vs-<your user id>`, not under your home folder (that is where the parent check above would fail). The runner makes it with mode 700 and refuses a symlink or a folder of somebody else there. The trade-off is how long it lives. `/var/tmp` is meant to survive a reboot, and on many Linux systems it is cleaned after about 30 days. On macOS it is cleaned of files that were not touched for about a week (the exact period depends on the system version, so check yours), and `/tmp` and the per-user `$TMPDIR` are cleaned sooner and on Linux `/tmp` can be wiped at reboot. So read the results soon, or copy the folder, or give `--out` a folder you keep, outside any folder with an instruction file. The run folders hold the prompts, the model's work and `stream.jsonl`, so do not put them in a shared place.
 
-**What this does not settle.** It measures five tasks of one kind of repo, on one model, with 3 runs per side. The hidden tests are public in this repository, so a run that goes looking for them could find them. The model works in a scratch copy without them, but the file system of the machine is not sandboxed. A task set of your own, in your own repo, is a better test for your work. The scripts are in `tests/vs/`, and `VS_TASKS_DIR` points the runner at another folder of tasks.
+**What this does not settle.** It measured five tasks of one kind of repo, on one model, with 3 runs per side, and every run was right. The hidden tests are public in this repository, so a run that goes looking for them could find them. The model works in a scratch copy without them, but the file system of the machine is not sandboxed. A task set of your own, in your own repo, is a better test for your work. The scripts are in `tests/vs/`, and `VS_TASKS_DIR` points the runner at another folder of tasks.
