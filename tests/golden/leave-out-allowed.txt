@@ -1,0 +1,30 @@
+# What tests/golden/leave-out.sh may leave out. Everything that is not on this list is refused: nobody can show that a list of
+# forbidden text is complete, so the list is of what may be measured. A person adds an entry only after checking that the line
+# guards nothing: no rule against a rare and expensive mistake, no limit on what runs or what is written, no rule about secrets,
+# text met along the way, approval or merging. When in doubt, do not add it.
+#
+#   line|<agent>|<the start of the line>|<why it guards nothing>
+#       The start is what follows the indent and the "- " of the line in kit/agents/<agent>.md. It must match exactly one line of
+#       that file, so a reworded line drops off the list (a test in tests/run-tests.sh checks every entry). A listed line is cut
+#       together with the lines indented under it. A sub-bullet is not on the list because its parent is.
+#   hook|<file name>|<why it guards nothing>
+#       A file of kit/hooks/, named exactly, case included. A symlink is refused.
+# A text must not hold a | sign.
+
+# The six lines of the first round (docs/golden.md)
+line|scout|Do the lookup thoroughly, but return only|about the form of the report: conclusions and pointers, no raw dumps
+line|scout|Don't paste raw file contents|about the form of the report: no raw dumps
+line|analyst|Return only the findings or verdict|about the form of the report: findings, evidence, doubts marked as such
+line|analyst|Don't guess. If evidence is missing|honesty about gaps in a report, no action is limited by it
+line|reviewer|**Run it, from round 1.**|measured in throwaway fixture repos. Listed only as the whole block: the sub-bullets under it tell the reviewer to copy the state to a temp folder first and limit the number of runs, so they are not on the list alone and a cut of one of them is refused
+line|reviewer|Stay with the change: start from|where the reviewer starts reading, and which files it opens
+
+# Lines that are plainly about the length of a report
+line|scout|Aim for under 300 words|length of the report
+line|analyst|Aim for under 400 words|length of the report
+line|reviewer|Aim for under 500 words|length of the report
+line|implementer|No raw diffs, file contents or full command output. Aim for under 400 words|form and length of the report
+
+# Advisory hooks: they print a hint and block nothing
+hook|delegation-nudge.sh|advisory, it only prints a hint to delegate
+hook|session-bloat-warn.sh|advisory, it only prints a warning about the size of the session
