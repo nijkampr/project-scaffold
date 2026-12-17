@@ -41,7 +41,7 @@ The article's point: harness structure that patched an old model's weakness (ins
 
 **On five small tasks the kit did not give more correct results and did not cost less.** Both sides got 15 of 15 right (5 tasks, 3 runs per side, Opus 5.5, Claude Code 2.1.347). The kit side cost more: $5.87 against $4.29 in total, $0.39 against $0.29 per correct result, a factor of 1.37. The rule fixed beforehand needs 1.5 to call that a difference, so the verdict is "no difference seen", and the plain fact is that the kit side was dearer. The kit's `reviewer` ran in 6 of the 15 kit runs and cost $0.54 of the $1.58 difference.
 
-**It does not say the kit helps on bigger work, and it does not say it does not.** Tasks that every run gets right cannot show an improvement, and nobody has measured larger or longer work. The method, the table and the limits are in [the comparison](kit-vs-plain.md#results).
+**It does not say the kit helps on bigger work, and it does not say it does not.** Tasks that every run gets right cannot show an improvement, and larger or longer work is not measured here. The method, the table and the limits are in [the comparison](kit-vs-plain.md#results).
 
 ## A limit of the fresh reviewer
 
