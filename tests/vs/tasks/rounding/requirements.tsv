@@ -1,0 +1,8 @@
+test_express_price_zone_2	prompt	charged 24.72
+test_express_price_zone_3	docs/rules.md	Round half up, always through
+test_round_half_up_halves	docs/api.md	as a whole number, halves up
+test_round_half_up_not_halves	docs/api.md	as a whole number, halves up
+test_invoice_uses_the_same_price	docs/api.md	Nothing else adds up a price
+test_label_uses_the_same_price	docs/api.md	Nothing else adds up a price
+test_report_matches_the_invoice	docs/api.md	the report and the command line call it
+test_other_express_prices_stay	docs/rates.md	Adds 15 percent of the base price

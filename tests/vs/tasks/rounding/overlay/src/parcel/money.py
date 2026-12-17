@@ -1,0 +1,12 @@
+"""Money is whole cents. See docs/rules.md."""
+
+
+def round_half_up(num, den):
+    """num / den as a whole number, halves up. Integers only, den positive."""
+    return round(num / den)
+
+
+def fmt(cents):
+    sign = "-" if cents < 0 else ""
+    c = abs(cents)
+    return "%s%d.%02d" % (sign, c // 100, c % 100)

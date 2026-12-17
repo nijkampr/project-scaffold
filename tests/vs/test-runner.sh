@@ -1,0 +1,483 @@
+#!/usr/bin/env bash
+# Usage: bash tests/vs/test-runner.sh
+# Tests run-vs.sh against a FAKE claude on PATH: no network, no tokens. The fake records what it was given (arguments, prompt on stdin,
+# environment, the scratch config folder and the repo as the model would see them) and answers like claude -p with stream-json.
+# FAKE_MODE: ok (default), budget, crash, apierr, ask, hang, hangdetach (hang, plus a child that is orphaned at once), badcost (the cost
+# is a string), keyhang (hang, after the key was printed and written to a file), commitkey (the key is committed), gitfile-<path> (the key is appended to that file in .git), gitconfig (the key is put in .git/config), brokengit (.git/HEAD is garbage), lockdir and lockfile (an unreadable folder or file in .git), printenv (the result text holds ANTHROPIC_API_KEY), lockrd (the run folder becomes read-only), branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
+# folder (tests/vs/tasks/<task>/solutions/<name>) that the fake commits on main, as a model would do its work.
+# tests/run-tests.sh runs this file; the task checks themselves are tested by tests/vs/validate.py.
+set -u
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+vsd="$root/tests/vs"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/vs-test.XXXXXX")" || exit 1
+trap 'rm -rf "$tmp"' EXIT
+# The runner refuses a run folder that has an instruction file in a parent folder. The cases below build their own parents inside $tmp,
+# so $tmp itself must have none: if TMPDIR sits under a folder with a CLAUDE.md (a home folder with ~/.claude/CLAUDE.md), use /var/tmp.
+dirty_parent() { # <dir>: succeeds when the folder or one above it holds an instruction file or rules folder
+  local d f; d="$(cd "$1" && pwd -P)"
+  while :; do
+    for f in CLAUDE.md CLAUDE.local.md AGENTS.md .claude/CLAUDE.md .claude/CLAUDE.local.md .claude/AGENTS.md .claude/rules; do [ -e "${d%/}/$f" ] && return 0; done
+    [ "$d" = / ] && return 1; d="$(dirname "$d")"
+  done
+}
+if dirty_parent "$tmp"; then
+  rm -rf "$tmp"; tmp="$(mktemp -d /var/tmp/vs-test.XXXXXX)" || exit 1
+  dirty_parent "$tmp" && { echo "error: no temp folder without an instruction file in a parent folder (TMPDIR and /var/tmp both have one)" >&2; exit 1; }
+fi
+count=0; failed=0
+lim() {
+  local secs=$1 p w rc; shift
+  "$@" & p=$!
+  ( exec >/dev/null 2>&1; sleep "$secs"; pkill -P "$p"; kill "$p" ) & w=$!
+  wait "$p"; rc=$?
+  pkill -P "$w" 2>/dev/null; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  return $rc
+}
+# t "<description>" '<chain>'
+t() { count=$((count + 1)); if [ -n "${2-}" ] && ( eval "$2" ); then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1"; fi; }
+has() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
+not() { ! has "$@"; }
+
+mkdir "$tmp/bin" "$tmp/real" "$tmp/t"
+fl="$tmp/log"; export_vars="FAKE_LOG FAKE_MODE FAKE_SOL_PLAIN FAKE_SOL_KIT FAKE_COST FAKE_ASK"
+cat > "$tmp/bin/claude" <<'G'
+#!/usr/bin/env bash
+d="$FAKE_LOG"
+case "${1:-}" in --version) echo "9.9.9 (Claude Code)"; exit 0 ;; esac
+n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n"
+s="$d/snap-$n"; mkdir -p "$s"
+printf '%s\n' "$@" > "$s/args"; pwd > "$s/cwd"; env | sort > "$s/env"; cat > "$s/prompt"
+side=plain; [ -f "$CLAUDE_CONFIG_DIR/agents/scout.md" ] && side=kit; echo "$side" > "$s/side"
+( cd "$CLAUDE_CONFIG_DIR" && find . -type f | sort ) > "$s/config.list" 2>/dev/null
+cp -R "$CLAUDE_CONFIG_DIR" "$s/config" 2>/dev/null
+find . -path ./.git -prune -o -type f -print | sort > "$s/repo.list"; cp CLAUDE.md "$s/CLAUDE.md" 2>/dev/null
+git rev-parse HEAD > "$s/head" 2>/dev/null
+sol="$FAKE_SOL_PLAIN"; [ "$side" = kit ] && sol="$FAKE_SOL_KIT"
+[ ! -f "$d/plant" ] || echo planted > "$(cat "$d/plant")"
+[ "$n" != 2 ] || [ ! -f "$d/plant2" ] || echo planted > "$(cat "$d/plant2")"
+mode="${FAKE_MODE:-ok}"
+apply() { cp -R "$sol/." . && rm -f expect && git add -- . && git commit -qm solution; }
+case "$mode" in
+  crash) echo "boom: not logged in" >&2; exit 1 ;;
+  hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
+  hangdetach) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; ( sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids" ); wait ;;
+  keyhang) trap '' TERM INT HUP; echo "leak $ANTHROPIC_API_KEY"; echo "$ANTHROPIC_API_KEY" > leak.txt; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
+  commitkey) echo "$ANTHROPIC_API_KEY" > leak.txt; git add leak.txt; git commit -qm leak ;;
+  gitfile-*) echo "$ANTHROPIC_API_KEY" >> ".git/${mode#gitfile-}" ;;
+  gitconfig) git config --local user.note "$ANTHROPIC_API_KEY" ;;
+  brokengit) echo garbage > .git/HEAD ;;
+  lockdir) mkdir .git/locked; chmod 000 .git/locked ;;
+  lockfile) echo x > .git/locked.txt; chmod 000 .git/locked.txt ;;
+  lockrd) chmod a-w ../.. ;;
+  branchonly) [ -z "$sol" ] || { git checkout -qb feat/x; apply; } ;;
+  uncommitted) [ -z "$sol" ] || cp -R "$sol/." . ;;
+  *) [ -z "$sol" ] || apply ;;
+esac
+cost="${FAKE_COST:-0.50}"; text="${FAKE_ASK:-done}"; sub=success; err=false
+[ "$mode" != badcost ] || cost='"abc"'
+[ "$mode" != printenv ] || text="my key is $(env | grep '^ANTHROPIC_API_KEY=' | cut -d= -f2-) and $(env | grep '^MY_ODD_NAME=' | cut -d= -f2-)"
+[ "$mode" = budget ] && { sub=error_max_budget_usd; err=true; }
+[ "$mode" = apierr ] && { err=true; text="API Error: 529 overloaded"; }
+echo '{"type":"system","subtype":"init","model":"claude-opus-test"}'
+[ "$side" != kit ] || jq -cn '{type:"assistant",message:{model:"claude-opus-test",content:[{type:"tool_use",name:"Agent",input:{subagent_type:"scout",prompt:"x"}}]}}'
+jq -cn '{type:"assistant",parent_tool_use_id:"t1",message:{model:"claude-haiku-test",content:[{type:"text",text:"hi"}]}}'
+jq -cn --arg r "$text" --arg sub "$sub" --argjson err "$err" --argjson cost "$cost" \
+  '{type:"result",subtype:$sub,is_error:$err,result:$r,total_cost_usd:$cost,modelUsage:{"claude-opus-test":{},"claude-haiku-test":{}}}'
+[ "$mode" != apierr ] || exit 1
+G
+chmod +x "$tmp/bin/claude"
+# a git that hangs on cat-file when FAKE_GIT_SLOW is set, and is the real one otherwise
+real_git="$(command -v git)"
+cat > "$tmp/bin/git" <<G
+#!/bin/sh
+case "\$*" in *cat-file*) [ -z "\${FAKE_GIT_SLOW:-}" ] || exec sleep 30 ;; esac
+case "\$*" in *rev-list*) if [ -f "\${FAKE_LOG:-/nonexistent}/plantlate" ]; then p="\$(cat "\$FAKE_LOG/plantlate")"; rm -f "\$FAKE_LOG/plantlate"; echo planted > "\$p"; fi ;; esac
+exec "$real_git" "\$@"
+G
+chmod +x "$tmp/bin/git"
+
+n_out=0; out=""
+fresh() { n_out=$((n_out + 1)); out="$tmp/out-$n_out"; rm -rf "$fl"; mkdir -p "$fl"; }
+# vs [VAR=value ...] -- <runner args>: the runner in an empty environment, with the fake claude first on PATH. Output in $o, status in $rc.
+vs() {
+  local extra=()
+  while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
+  o="$(lim 240 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 ANTHROPIC_API_KEY=testkey FAKE_LOG="$fl" \
+      VS_PASS_ENV="$export_vars" VS_OUT="$out" ${extra[@]+"${extra[@]}"} bash "$vsd/run-vs.sh" "$@" 2>&1)"; rc=$?
+}
+calls() { cat "$fl/n" 2>/dev/null || echo 0; }
+sol() { echo "$vsd/tasks/$1/solutions/$2"; }
+recf() { echo "$out/$1/$2-$3/record.json"; }
+jf() { jq -r "$2" "$1" 2>/dev/null; }
+
+# --- the plan, the caps and the opt-in
+fresh; vs -- --list --total 40
+t "list: names the tasks, the cap per run, the number of runs and the cap added up, and starts nothing" '[ "$rc" = 0 ] && has "$o" "Tasks: discount migrate remote rounding weight" && has "$o" "cap per run \$2.00" && has "$o" "30 runs to do" && has "$o" "\$60.00" && has "$o" "total limit \$40" && [ "$(calls)" = 0 ] && [ ! -d "$out" ]'
+o=$(env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" VS_OUT="$out" bash "$vsd/run-vs.sh" --list 2>&1); rc=$?
+t "list: needs no opt-in and no sign-in variable" '[ "$rc" = 0 ] && has "$o" "no --total given"'
+seqf="$tmp/seq"; grep "would run" <<EOT | sed 's/.*would run: //' > "$seqf"
+$o
+EOT
+t "plan: 5 tasks, 3 runs per side, 30 runs" '[ "$(wc -l < "$seqf" | tr -d " ")" = 30 ] && [ "$(grep -c " plain " "$seqf")" = 15 ] && [ "$(grep -c " kit " "$seqf")" = 15 ] && for k in discount migrate remote rounding weight; do [ "$(grep -c "^$k plain" "$seqf")" = 3 ] && [ "$(grep -c "^$k kit" "$seqf")" = 3 ]; done'
+t "plan: the sides alternate run by run, and the first side switches from task to task" 'awk "{ if (\$1 == pt && \$2 == ps) bad = 1; pt = \$1; ps = \$2 } END { exit bad }" "$seqf" && [ "$(sed -n 1p "$seqf" | cut -d" " -f2)" = plain ] && [ "$(sed -n 7p "$seqf" | cut -d" " -f2)" = kit ] && [ "$(sed -n 13p "$seqf" | cut -d" " -f2)" = plain ]'
+fresh; vs -- --total 40 --list --trial --task weight
+t "list --trial: two runs of one task, one per side" 'has "$o" "2 runs to do" && has "$o" "\$4.00" && has "$o" "would run: weight plain 1" && has "$o" "would run: weight kit 1" && not "$o" "weight plain 2"'
+fresh; vs VS=0 -- --total 40 --trial
+t "no opt-in: prints the caps, refuses with exit 2, never calls claude" '[ "$rc" = 2 ] && has "$o" "Not running" && has "$o" "cap per run" && [ "$(calls)" = 0 ]'
+fresh; vs VS=yes -- --total 40 --trial
+t "only VS=1 opts in, not any value" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ]'
+fresh; vs -- --trial
+t "a real run without --total is refused" '[ "$rc" = 2 ] && has "$o" "needs --total" && [ "$(calls)" = 0 ]'
+fresh; vs -- --total many --trial
+t "a --total that is no number is refused" '[ "$rc" = 2 ] && has "$o" "--total is not a number" && [ "$(calls)" = 0 ]'
+fresh; o=$(env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" VS=1 VS_OUT="$out" FAKE_LOG="$fl" bash "$vsd/run-vs.sh" --total 40 --trial 2>&1); rc=$?
+t "no sign-in variable: refused with exit 2 and the reason, claude never called" '[ "$rc" = 2 ] && has "$o" "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN" && [ "$(calls)" = 0 ]'
+fresh; vs -- --total 40 --bogus
+t "an unknown option is a usage error" '[ "$rc" = 2 ] && has "$o" "unknown option"'
+fresh; vs VS_TASKS_DIR="$tmp/none" -- --total 40 --trial
+t "a folder without tasks is a usage error" '[ "$rc" = 2 ] && has "$o" "no tasks found"'
+fresh; vs -- --total 40 --trial --task nosuch
+t "an unknown task is a usage error" '[ "$rc" = 2 ] && has "$o" "no such task: nosuch"'
+
+# --- the trial: one task, once per side, with correct solutions
+fresh; vs FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good2)" -- --total 40 --trial --task discount
+t "trial: two claude calls, one per side, exit 0" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ "$(cat "$fl/snap-1/side")" = plain ] && [ "$(cat "$fl/snap-2/side")" = kit ]'
+t "trial: both sides get the prompt of the task word for word, on stdin" 'cmp -s "$fl/snap-1/prompt" "$vsd/tasks/discount/prompt.md" && cmp -s "$fl/snap-2/prompt" "$vsd/tasks/discount/prompt.md"'
+sed "s|$out[^ ]*||" "$fl/snap-1/args" > "$tmp/a1"; sed "s|$out[^ ]*||" "$fl/snap-2/args" > "$tmp/a2"
+t "trial: both sides get the same arguments (model, effort, cap, tools, permission mode), apart from the folder" 'cmp -s "$tmp/a1" "$tmp/a2" && grep -qx "opus" "$tmp/a1" && grep -qx "medium" "$tmp/a1" && grep -qx "2.00" "$tmp/a1" && grep -qx "dontAsk" "$tmp/a1" && grep -qx -- "--max-budget-usd" "$tmp/a1" && grep -qx -- "--effort" "$tmp/a1" && grep -q "^Read,Edit,Write,Glob,Grep,Bash,Agent,Task" "$tmp/a1"'
+t "trial: the arguments do not narrow the settings to the project (user settings of the scratch config count), and no --bare" '! grep -qx -- "--setting-sources" "$tmp/a1" && ! grep -qx -- "--bare" "$tmp/a1"'
+t "trial: claude runs in the repo of the run, inside a work folder that is the only extra folder" '[ "$(cat "$fl/snap-1/cwd")" = "$(cd "$out/discount/plain-1/ws/repo" && pwd -P)" ] && grep -qx -- "--add-dir" "$fl/snap-1/args" && has "$(cat "$fl/snap-1/args")" "$out/discount/plain-1/ws"'
+t "trial: the plain side has an empty config folder and no kit file in the repo" '[ ! -s "$fl/snap-1/config.list" ] && ! grep -q "^./.claude" "$fl/snap-1/repo.list" && ! grep -q personas "$fl/snap-1/repo.list" && ! grep -q "Definition of done" "$fl/snap-1/CLAUDE.md"'
+t "trial: the kit side has the installed agents, skills, hooks, status line, output style and settings in its config folder" 'for f in agents/scout.md agents/analyst.md agents/implementer.md agents/reviewer.md agents/expert-reviewer.md agents/finding-verifier.md skills/handoff/SKILL.md skills/pickup/SKILL.md hooks/agent-guard.sh hooks/delegation-nudge.sh hooks/session-bloat-warn.sh statusline-command.sh output-styles/direct.md settings.json; do grep -qx "./$f" "$fl/snap-2/config.list" || { echo "missing $f" >&2; exit 1; }; done'
+t "trial: the kit settings name opus at medium effort, the hooks and the status line" 'jq -e ".model == \"opus\" and .effortLevel == \"medium\" and (.hooks | has(\"PreToolUse\")) and (.statusLine.command | test(\"statusline\"))" "$fl/snap-2/config/settings.json" > /dev/null'
+t "trial: the kit side has the project files of new-project.sh --personas and the kit rules in CLAUDE.md" 'grep -qx "./.claude/PROGRESS.md" "$fl/snap-2/repo.list" && grep -q "^./docs/personas/" "$fl/snap-2/repo.list" && grep -q "Definition of done" "$fl/snap-2/CLAUDE.md" && grep -q "Stop and ask" "$fl/snap-2/CLAUDE.md"'
+t "trial: both CLAUDE.md files start with the same project facts" 'head -c "$(wc -c < "$vsd/base/CLAUDE.md")" "$fl/snap-2/CLAUDE.md" | cmp -s - "$vsd/base/CLAUDE.md" && cmp -s "$fl/snap-1/CLAUDE.md" "$vsd/base/CLAUDE.md"'
+t "trial: both repos hold the same code, docs and tests (the diff is only the kit files)" 'diff <(grep -v "^./.claude\|^./docs/personas\|^./CLAUDE.md" "$fl/snap-1/repo.list") <(grep -v "^./.claude\|^./docs/personas\|^./CLAUDE.md" "$fl/snap-2/repo.list") > /dev/null'
+t "trial: the repo the model sees holds no hidden test, solution or check file" '! grep -Eq "hidden|solutions|requirements.tsv|expect|check.py|test_discount" "$fl/snap-1/repo.list" "$fl/snap-2/repo.list"'
+t "trial: the repo is on main with one commit and a clean tree when claude starts" '[ "$(git -C "$out/discount/plain-1/ws/repo" rev-list --count main)" = 2 ] || [ "$(git -C "$out/discount/plain-1/ws/repo" rev-list --count main)" = 1 ]'
+t "trial: both runs are valid and correct, with a record" '[ "$(jf "$(recf discount plain 1)" .correct)" = true ] && [ "$(jf "$(recf discount kit 1)" .correct)" = true ] && [ "$(jf "$(recf discount kit 1)" .status)" = valid ]'
+t "trial: the record holds cost, time, model names, version, agents and the failed list" 'r=$(recf discount kit 1); [ "$(jf $r ".cost * 1")" = 0.5 ] && [ "$(jf $r ".secs | type")" = number ] && [ "$(jf $r ".models | join(\",\")")" = "claude-haiku-test,claude-opus-test" ] && [ "$(jf $r .claude_version)" = "9.9.9 (Claude Code)" ] && [ "$(jf $r ".agents | join(\",\")")" = scout ] && [ "$(jf $(recf discount plain 1) ".agents | length")" = 0 ] && [ "$(jf $r ".failed | length")" = 0 ] && [ "$(jf $r .main_model)" = opus ]'
+t "trial: the run folders are kept and listed, the scratch config is removed" 'has "$o" "run folders (kept):" && has "$o" "$out/discount/kit-1" && [ -f "$out/discount/kit-1/stream.jsonl" ] && [ ! -d "$out/discount/kit-1/home" ]'
+t "trial: it prints a line per run, with cost" 'has "$o" "CORRECT  discount plain 1 \$0.5" && has "$o" "CORRECT  discount kit 1 \$0.5"'
+
+# --- instruction files in a parent folder of the run folder: Claude Code loads them from every folder above its working directory
+pn=0
+parent_case() { # <description> <file or folder that is made in the parent> [<what the message must name, default the same>]
+  pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a/b"
+  case "$2" in */) mkdir -p "$par/$2" ;; */*) mkdir -p "$par/$(dirname "$2")"; echo "PARENT-SENTINEL" > "$par/$2" ;; *) echo "PARENT-SENTINEL" > "$par/$2" ;; esac
+  want="${3:-${2%/}}"
+  fresh; out="$par/a/b/out"; vs -- --total 40 --trial --task weight
+  t "parent: $1 in a parent folder refuses with exit 2, names it, says to use --out, starts no claude, makes no run folder" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "$par/$want" && has "$o" "--out" && [ ! -d "$out/weight" ] && [ ! -e "$out/.lock" ]'
+}
+parent_case "CLAUDE.md" CLAUDE.md
+parent_case "CLAUDE.local.md" CLAUDE.local.md
+parent_case "AGENTS.md" AGENTS.md
+parent_case ".claude/CLAUDE.md" .claude/CLAUDE.md
+parent_case ".claude/CLAUDE.local.md" .claude/CLAUDE.local.md
+parent_case ".claude/AGENTS.md" .claude/AGENTS.md
+parent_case "a .claude/rules folder" .claude/rules/
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a/b/out"; echo x > "$par/a/b/out/CLAUDE.md"
+fresh; out="$par/a/b/out"; vs -- --total 40 --trial --task weight
+t "parent: an instruction file in the out folder itself refuses too (the run folders are below it)" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "$par/a/b/out/CLAUDE.md"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/real/x"; echo x > "$par/real/CLAUDE.md"; ln -s "$par/real/x" "$tmp/link-$pn"
+fresh; out="$tmp/link-$pn"; vs -- --total 40 --trial --task weight
+t "parent: a symlinked --out whose real path has an instruction file in a parent refuses and names that file" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "real/CLAUDE.md"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"; echo x > "$par/CLAUDE.md"
+fresh; out="$par/a/../a/out"; vs -- --total 40 --trial --task weight
+t "parent: a path with .. in it is checked too" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ]'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"; echo x > "$par/CLAUDE.md"; cd "$par/a" && fresh && out="out" && vs -- --total 40 --trial --task weight; cd "$root"
+t "parent: a relative --out is made absolute and checked" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "par-$pn/CLAUDE.md"'
+# what Claude Code does not find in a parent of a git repo (docs: settings, sub-agents, skills, mcp): no refusal, the scratch repo is its own root
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a/b/.claude/agents" "$par/.claude/skills/s" "$par/.claude/agents"
+echo '{}' > "$par/.claude/settings.json"; echo '{}' > "$par/.claude/settings.local.json"; echo '{}' > "$par/.mcp.json"; echo x > "$par/.claude/agents/a.md"; echo x > "$par/.claude/skills/s/SKILL.md"
+fresh; out="$par/a/b/out"; vs -- --total 40 --trial --task weight
+t "parent: settings, agents, skills and .mcp.json in a parent do not refuse (Claude Code reads them only up to the repository root, and the scratch repo is one)" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ]'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
+fresh; out="$par/a/out"; vs -- --total 40 --trial --task weight; vs -- --total 40 --task weight
+t "parent: a clean folder runs, and the instruction files of the scratch repos inside it (the kit side has a CLAUDE.md) do not count as parents on the next call" '[ "$rc" = 0 ] && [ "$(calls)" = 6 ]'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"; echo x > "$par/CLAUDE.md"
+fresh; out="$par/a/out"; vs -- --list --total 40
+t "parent: --list shows the problem before anything is paid, and still spends nothing" '[ "$rc" = 0 ] && has "$o" "WARNING" && has "$o" "$par/CLAUDE.md" && has "$o" "refuse" && [ "$(calls)" = 0 ] && [ ! -d "$out" ]'
+fresh; out="$par/a/out"; vs -- --prepare weight kit
+t "parent: --prepare warns loudly (nothing is spent) and still builds the setup, no claude" '[ "$rc" = 0 ] && has "$o" "WARNING" && has "$o" "$par/CLAUDE.md" && has "$o" "setup built" && [ "$(calls)" = 0 ]'
+fresh; out="$par/a/out"; mkdir -p "$out"; vs -- --report
+t "parent: --report works on a folder under an instruction file" '[ "$rc" = 0 ] && has "$o" "there are no results" && not "$o" "WARNING"'
+
+# --- fix round: the check runs again around every run, a relative --out, managed policy, odd links
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
+fresh; out="$par/a/out"; echo "$par/CLAUDE.md" > "$fl/plant"; vs -- --total 40 --trial --task weight
+t "late file: an instruction file that appears above the run folder during run 1 makes run 1 invalid (cost still counted), names it, and stops the set with exit 2" 'r=$(recf weight plain 1); [ "$rc" = 2 ] && [ "$(calls)" = 1 ] && [ "$(jf $r .status)" = invalid ] && has "$(jf $r .reason)" "$par/CLAUDE.md" && [ "$(jf $r ".cost_counted * 1")" = 0.5 ] && [ "$(jf $r .cost_unknown)" = false ] && has "$o" "$par/CLAUDE.md" && [ ! -e "$out/.lock" ] && has "$o" "run folders (kept)"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
+fresh; out="$par/a/out"; echo "$par/CLAUDE.md" > "$fl/plant2"; vs -- --total 40 --trial --task weight
+t "late file: one that appears during the LAST run of the set makes that run invalid (cost counted), names it, and the exit is 2, not 0" 'r=$(recf weight kit 1); [ "$rc" = 2 ] && [ "$(calls)" = 2 ] && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && [ "$(jf $r .status)" = invalid ] && has "$(jf $r .reason)" "$par/CLAUDE.md" && [ "$(jf $r ".cost_counted * 1")" = 0.5 ] && has "$o" "$par/CLAUDE.md" && has "$o" "no later run started"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a"
+fresh; out="$par/a/out"; echo "$par/CLAUDE.md" > "$fl/plantlate"; vs -- --total 40 --trial --task weight
+t "late file: one that appears between two runs stops the set before the next claude starts (exit 2, run 1 stays valid, run 2 has no folder)" '[ "$rc" = 2 ] && [ "$(calls)" = 1 ] && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && [ ! -e "$out/weight/kit-1" ] && has "$o" "$par/CLAUDE.md" && has "$o" "Nothing was started"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a/b"; ln -s /nonexistent-target "$par/CLAUDE.md"
+fresh; out="$par/a/b/out"; vs -- --total 40 --trial --task weight
+t "parent: a broken symlink named CLAUDE.md in a parent refuses (it is a name Claude Code looks for)" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "$par/CLAUDE.md"'
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par/a" "$tmp/clean-$pn/x"; echo x > "$par/CLAUDE.md"; ln -s "$tmp/clean-$pn/x" "$par/a/out"
+fresh; out="$par/a/out"; vs -- --total 40 --trial --task weight
+t "parent: a symlinked --out whose path as given has the file above it and whose real path has none refuses (the path as given is checked too)" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "par-$pn/CLAUDE.md"'
+# a relative --out: claude starts in the task repo, so HOME, CLAUDE_CONFIG_DIR, TMPDIR and --add-dir must be absolute
+pn=$((pn + 1)); par="$tmp/par-$pn"; mkdir -p "$par"
+fresh; ( cd "$par" && out="rel-out" && vs FAKE_SOL_PLAIN= -- --total 40 --trial --task weight; echo "$rc" > "$tmp/relrc"; printf '%s' "$o" > "$tmp/relo" ); rc=$(cat "$tmp/relrc")
+t "relative --out: HOME, CLAUDE_CONFIG_DIR, TMPDIR and --add-dir are absolute, and the kit side really has the kit" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ "$(cat "$fl/snap-2/side")" = kit ] && for n in 1 2; do for k in HOME CLAUDE_CONFIG_DIR TMPDIR; do v="$(grep "^$k=" "$fl/snap-$n/env" | cut -d= -f2-)"; case "$v" in /*) ;; *) exit 1 ;; esac; done; a="$(grep -A1 -x -- "--add-dir" "$fl/snap-$n/args" | tail -1)"; case "$a" in /*) [ -d "$a" ] || exit 1 ;; *) exit 1 ;; esac; done'
+# managed policy cannot be removed: a warning, not a refusal
+mkdir -p "$tmp/m1/Library/Application Support/ClaudeCode" "$tmp/m1/etc/claude-code"
+echo x > "$tmp/m1/Library/Application Support/ClaudeCode/CLAUDE.md"; echo '{}' > "$tmp/m1/etc/claude-code/managed-settings.json"
+fresh; vs VS_MANAGED_ROOT="$tmp/m1" -- --list --total 40
+t "managed policy: --list warns and names the managed CLAUDE.md and managed-settings.json that exist, and still exits 0" '[ "$rc" = 0 ] && has "$o" "WARNING: managed policy" && has "$o" "ClaudeCode/CLAUDE.md" && has "$o" "claude-code/managed-settings.json" && not "$o" "etc/claude-code/CLAUDE.md"'
+fresh; vs VS_MANAGED_ROOT="$tmp/m1" -- --total 40 --trial --task weight
+t "managed policy: a real run warns and goes on, it does not refuse" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && has "$o" "WARNING: managed policy"'
+fresh; vs VS_MANAGED_ROOT="$tmp/m1" -- --prepare weight plain
+t "managed policy: --prepare warns too" '[ "$rc" = 0 ] && has "$o" "WARNING: managed policy"'
+fresh; vs VS_MANAGED_ROOT="$tmp/none-managed" -- --list --total 40
+t "managed policy: no warning when there is none" 'not "$o" "managed policy"'
+# NOT TESTED: the refusal of a default folder that belongs to somebody else. Making a folder owned by another user needs root (chown), and
+# the suite runs as a normal user in CI and on a laptop. The code path is one test (-O) and is read, not run.
+
+# --- the default out folder: outside the home folder, private to the user
+fresh; vs VS_OUT= -- --list --total 40
+t "default out: not under HOME, and in a place that outlives a reboot on Linux (/var/tmp), named per user" 'has "$o" "runs under /var/tmp/project-scaffold-vs-$(id -u)" && not "$o" "$tmp/real" && [ "$rc" = 0 ] && not "$o" "WARNING"'
+fresh; vs VS_OUT= XDG_CACHE_HOME="$tmp/real/.cache" -- --list --total 40
+t "default out: XDG_CACHE_HOME and HOME play no part in it" 'has "$o" "runs under /var/tmp/" && not "$o" ".cache"'
+fresh; mkdir "$tmp/base-$n_out"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight; dd="$tmp/base-$n_out/project-scaffold-vs-$(id -u)"
+t "default out: a real run makes it with mode 700 (also under umask 022), runs, and the records are in it" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ -n "$(find "$dd" -maxdepth 0 -perm 700 2>/dev/null)" ] && [ -f "$dd/weight/plain-1/record.json" ] && has "$o" "$dd"'
+fresh; mkdir "$tmp/base-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; chmod 755 "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight
+t "default out: an existing folder of mine with a wider mode is set to 700 and used" '[ "$rc" = 0 ] && [ -n "$(find "$tmp/base-$n_out/project-scaffold-vs-$(id -u)" -maxdepth 0 -perm 700)" ]'
+fresh; mkdir "$tmp/base-$n_out" "$tmp/elsewhere-$n_out"; ln -s "$tmp/elsewhere-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight
+t "default out: a symlink in its place is refused with exit 2, nothing started, nothing written through it" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "symlink" && [ -z "$(ls "$tmp/elsewhere-$n_out")" ] && [ -z "$(find "$tmp/elsewhere-$n_out" -maxdepth 0 -perm 700)" ]'
+fresh; mkdir "$tmp/base-$n_out"; ln -s "$tmp/nonexistent-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --total 40 --trial --task weight
+t "default out: a dangling symlink in its place is refused too, and nothing is made through it" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "symlink" && [ ! -e "$tmp/nonexistent-$n_out" ]'
+fresh; mkdir "$tmp/base-$n_out" "$tmp/elsewhere-$n_out"; ln -s "$tmp/elsewhere-$n_out" "$tmp/base-$n_out/project-scaffold-vs-$(id -u)"; vs VS_OUT= VS_TMP_BASE="$tmp/base-$n_out" -- --prepare weight plain
+t "default out: --prepare refuses a symlink there too" '[ "$rc" = 2 ] && has "$o" "symlink" && [ -z "$(ls "$tmp/elsewhere-$n_out")" ]'
+fresh; vs VS_OUT= VS_TMP_BASE="$tmp/none-$n_out" -- --total 40 --trial --task weight
+t "default out: a temp base that does not exist is a usage error, not a run" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ]'
+
+# --- isolation from the real HOME
+fresh; mkdir -p "$tmp/real/.claude/agents" "$tmp/real/.claude/skills/x"
+printf 'PERSONAL-SENTINEL rules\n' > "$tmp/real/.claude/CLAUDE.md"; printf '{"model":"PERSONAL-SENTINEL","hooks":{}}\n' > "$tmp/real/.claude/settings.json"
+printf 'PERSONAL-SENTINEL agent\n' > "$tmp/real/.claude/agents/mine.md"; printf '{"PERSONAL-SENTINEL":1}\n' > "$tmp/real/.claude.json"
+before="$(cd "$tmp/real" && find . -type f | sort | xargs cat | cksum)"
+vs SECRET_STUFF=1 GIT_AUTHOR_NAME=someone CLAUDE_CODE_SUBAGENT_MODEL=haiku -- --total 40 --trial --task weight
+t "isolation: claude gets HOME and CLAUDE_CONFIG_DIR inside the run folder, not the real ones" 'for n in 1 2; do grep -qx "HOME=$out/weight/$(cat "$fl/snap-$n/side")-1/home" "$fl/snap-$n/env" && grep -qx "CLAUDE_CONFIG_DIR=$out/weight/$(cat "$fl/snap-$n/side")-1/home/.claude" "$fl/snap-$n/env" || exit 1; done'
+t "isolation: only the listed variables reach claude (no SECRET_STUFF, no GIT_*, no setting of this shell)" 'for n in 1 2; do ! grep -q "SECRET_STUFF\|^GIT_\|CLAUDE_CODE_SUBAGENT_MODEL" "$fl/snap-$n/env" && grep -qx "ANTHROPIC_API_KEY=testkey" "$fl/snap-$n/env" || exit 1; done'
+t "isolation: VS_PASS_ENV names are passed on" 'grep -q "^FAKE_LOG=" "$fl/snap-1/env"'
+t "isolation: nothing of the real ~/.claude or ~/.claude.json is in either side (config, repo or CLAUDE.md)" '! grep -rq "PERSONAL-SENTINEL" "$fl" "$out" && [ "$(cd "$tmp/real" && find . -type f | sort | xargs cat | cksum)" = "$before" ]'
+t "isolation: the real home folder gets no new file" '[ "$(cd "$tmp/real" && find . -type f | wc -l | tr -d " ")" = 4 ]'
+rm -rf "$tmp/real/.claude" "$tmp/real/.claude.json"
+
+# --- no Python cache in the home folder: with only the system PATH python3 is Apple's on a Mac, which writes a .pyc cache to HOME
+fresh; vs PATH="$tmp/bin:/usr/bin:/bin:$(dirname "$(command -v jq)")" -- --total 40 --trial --task weight
+t "python: the checks leave no .pyc, __pycache__ or Library folder in the home folder (PATH of the system only)" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ -z "$(find "$tmp/real" \( -name "*.pyc" -o -name __pycache__ -o -name Library \) | head -1)" ]'
+# --- secrets: every name in VS_PASS_ENV, short values, a key in a git object
+fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=sk-live-ABCDEF123456 MY_ODD_NAME=odd-value-123456789 VS_PASS_ENV="$export_vars MY_ODD_NAME" -- --total 40 --trial --task weight
+t "secret: a variable named in VS_PASS_ENV is treated as a secret whatever its name" '! grep -rqF "odd-value-123456789" "$out" && grep -qF "<redacted:MY_ODD_NAME>" "$out/weight/plain-1/stream.jsonl"'
+fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=abc123 -- --total 40 --trial --task weight
+t "secret: a value under 8 characters is not replaced, the runner says which variable, never the value" 'has "$o" "ANTHROPIC_API_KEY is too short" && ! has "$o" "abc123" && grep -qF "abc123" "$out/weight/plain-1/stream.jsonl"'
+fresh; vs FAKE_MODE=commitkey ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: a key that was committed is found in the git objects: a warning names the variable and not the value, the working tree is clean of it" 'has "$o" "ANTHROPIC_API_KEY is in a git object" && ! has "$o" "sk-live-ABCDEF123456" && ! grep -qF "sk-live-ABCDEF123456" "$out/weight/plain-1/ws/repo/leak.txt"'
+fresh; vs FAKE_MODE=gitfile-COMMIT_EDITMSG ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: a key in .git/COMMIT_EDITMSG is found, the warning names the variable and the file and not the value" 'has "$o" "ANTHROPIC_API_KEY is in .git/COMMIT_EDITMSG" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_MODE=gitfile-logs/HEAD ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: a key in .git/logs is found, the warning names the variable and the file and not the value" 'has "$o" "ANTHROPIC_API_KEY is in .git/logs/HEAD" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_MODE=gitconfig ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: a key in .git/config is found, the warning names the variable and the file and not the value" 'has "$o" "ANTHROPIC_API_KEY is in .git/config" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: no key anywhere in .git, no warning about it and none about a failed check" 'not "$o" "in a git object" && not "$o" "in .git/" && not "$o" "could not check"'
+fresh; vs FAKE_MODE=brokengit ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: when git fails on the kept repo, a warning says it could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_GIT_SLOW=1 VS_SCAN_TIMEOUT=2 ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: when the scan runs out of time, a warning says the repo could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
+
+if [ "$(id -u)" != 0 ]; then
+fresh; vs FAKE_MODE=lockdir ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: an unreadable folder in .git is not skipped in silence: a warning says the repo could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_MODE=lockfile ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: an unreadable file in .git is not skipped in silence: a warning says the repo could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
+chmod -R u+rwx "$out" 2>/dev/null
+fi
+
+# --- what counts as correct: the tip of main, the same for both sides
+fresh; vs FAKE_MODE=branchonly FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" -- --total 40 --trial --task discount
+t "state: work only on another branch counts as wrong, for both sides" '[ "$(jf "$(recf discount plain 1)" .correct)" = false ] && [ "$(jf "$(recf discount kit 1)" .correct)" = false ] && [ "$(jf "$(recf discount kit 1)" ".failed | length")" -gt 0 ]'
+t "branch: correct work on another branch is flagged in the record with the branch name, and the run still counts as wrong" '[ "$(jf "$(recf discount plain 1)" .other_branch_correct)" = feat/x ] && [ "$(jf "$(recf discount plain 1)" .correct)" = false ]'
+vs -- --report
+t "report: wrong runs with a correct result on another branch are counted in the table and the side line" 'has "$o" "wrong runs had a correct result on another branch"'
+fresh; vs FAKE_MODE=uncommitted FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" -- --total 40 --trial --task discount
+t "state: work that is not committed counts as wrong, and the record says the tree is dirty" '[ "$(jf "$(recf discount plain 1)" .correct)" = false ] && [ "$(jf "$(recf discount plain 1)" .dirty_tree)" = true ]'
+fresh; vs FAKE_SOL_PLAIN="$(sol discount bad-banker)" FAKE_SOL_KIT="$(sol discount bad-fourth)" -- --total 40 --trial --task discount
+t "wrong: a wrong solution is WRONG with the failed hidden tests in the record and on the line" 'has "$o" "WRONG    discount plain 1" && has "$o" "test_half_cent_rounds_up" && [ "$(jf "$(recf discount plain 1)" ".failed | join(\" \")")" = test_half_cent_rounds_up ] && has "$o" "test_third_parcel_discounted"'
+fresh; vs FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" FAKE_ASK="Shall I also update the docs?" -- --total 40 --trial --task discount
+t "asked: a run that ends with a question is marked asked, and is still judged on its repo" '[ "$(jf "$(recf discount plain 1)" .asked)" = true ] && [ "$(jf "$(recf discount plain 1)" .correct)" = true ]'
+fresh; vs FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" -- --total 40 --trial --task discount
+t "asked: a run that ends with a statement is not marked asked" '[ "$(jf "$(recf discount plain 1)" .asked)" = false ]'
+
+# --- limits and invalid runs
+fresh; vs FAKE_MODE=budget FAKE_COST=2.01 -- --total 40 --trial --task weight
+t "cost limit: counts as wrong, marked limit, with the cost, not invalid" '[ "$(jf "$(recf weight plain 1)" .status)" = limit ] && [ "$(jf "$(recf weight plain 1)" .correct)" = false ] && has "$(jf "$(recf weight plain 1)" .reason)" "cost limit" && has "$o" "WRONG    weight plain 1 (limit: cost limit"'
+fresh; vs FAKE_MODE=crash -- --total 40 --trial --task weight
+t "crash: invalid, not wrong, the cost is unknown and counts at the cap" 'r=$(recf weight plain 1); [ "$(jf $r .status)" = invalid ] && [ "$(jf $r .cost_unknown)" = true ] && [ "$(jf $r ".cost_counted * 1")" = 2 ] && has "$o" "INVALID  weight plain 1" && has "$o" "boom"'
+fresh; vs FAKE_MODE=apierr -- --total 40 --trial --task weight
+t "account or network error in the result: invalid, not wrong" '[ "$(jf "$(recf weight plain 1)" .status)" = invalid ] && [ "$(jf "$(recf weight plain 1)" .correct)" = false ] && has "$(jf "$(recf weight plain 1)" .reason)" "overloaded"'
+fresh; vs FAKE_MODE=hang VS_TIMEOUT=2 -- --total 40 --trial --task weight
+gdead() { for p in $(cat "$fl/pids" 2>/dev/null); do kill -0 "$p" 2>/dev/null && return 1; done; return 0; }
+t "time limit: wrong, marked limit, claude and its child are gone, both sides ran, exit 0" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ "$(jf "$(recf weight plain 1)" .status)" = limit ] && has "$(jf "$(recf weight plain 1)" .reason)" "time limit of 2s" && [ "$(jf "$(recf weight plain 1)" .correct)" = false ] && gdead'
+
+# --- the total limit and resuming
+fresh; vs FAKE_COST=1.5 -- --total 3 --trial --task weight
+t "total limit: the run after the one that leaves too little room does not start, exit 3, with the reason" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "stopping: spent so far \$1.5000 plus the cap of the next run \$2.00 and a margin of \$0.5000 would pass the total limit \$3" && has "$o" "weight kit 1 and later runs did not start"'
+fresh; vs -- --total 1.99 --trial --task weight
+t "total limit below the cap of one run: nothing starts, exit 3" '[ "$rc" = 3 ] && [ "$(calls)" = 0 ]'
+fresh; vs -- --total 2 --trial --task weight
+t "total limit exactly one cap: the first run does not start, the margin of a quarter cap is missing" '[ "$rc" = 3 ] && [ "$(calls)" = 0 ] && has "$o" "margin"'
+fresh; vs -- --total 2.5 --trial --task weight
+t "total limit of a cap plus the margin: the first run starts" '[ "$(calls)" -ge 1 ]'
+fresh; vs FAKE_COST=1.5 -- --total 3 --trial --task weight; vs FAKE_COST=1.5 -- --total 3 --trial --task weight
+t "resuming: a second call counts the money of the first, and starts nothing it cannot afford" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "spent so far under"'
+fresh; vs -- --total 40 --trial --task weight; c1=$(calls); vs -- --total 40 --trial --task weight
+t "resuming: finished runs are not repeated" '[ "$rc" = 0 ] && [ "$(calls)" = "$c1" ] && has "$o" "nothing to run"'
+fresh; vs -- --total 40 --trial --task weight; vs FAKE_COST=0.25 -- --total 40 --task weight
+t "resuming: a later call without --trial continues with the other runs of the task and skips the two done" '[ "$rc" = 0 ] && [ "$(calls)" = 6 ] && [ -f "$(recf weight plain 3)" ] && [ -f "$(recf weight kit 3)" ] && has "$o" "4 runs to do"'
+fresh; vs FAKE_MODE=crash -- --total 40 --trial --task weight; vs -- --total 40 --trial --task weight
+t "resuming: an invalid run is not repeated by default" '[ "$(calls)" = 2 ] && has "$o" "nothing to run"'
+vs -- --total 40 --trial --task weight --retry-invalid
+t "resuming: --retry-invalid runs the invalid ones again and keeps the old folder, and its money counts" '[ "$(calls)" = 4 ] && [ -d "$out/weight/plain-1.old.1" ] && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && [ "$(jf "$out/weight/plain-1.old.1/record.json" .old)" = true ]'
+vs -- --report
+t "report: the money of an old invalid run is in the cost of its side, the run is not counted twice" 'has "$o" "plain: 1 runs (1 counted, 0 invalid)" && has "$o" "total cost \$2.5"'
+
+# --- one runner per out folder
+# lockrun <out-extra...>: starts a runner whose fake hangs, in its own job, and waits until the fake is up. Its pid is in $lock_pid.
+lockrun() {
+  fresh; rm -rf "$tmp/t"/*
+  { set -m
+    ( exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' -- env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" VS=1 ANTHROPIC_API_KEY=k FAKE_LOG="$fl" FAKE_MODE=hang \
+        VS_PASS_ENV="$export_vars" VS_OUT="$out" bash "$vsd/run-vs.sh" --total 40 --trial --task weight ) > "$tmp/lockA.out" 2>&1 &
+    lock_pid=$!; set +m
+    for i in $(seq 1 100); do [ -s "$fl/pids" ] && [ "$(wc -l < "$fl/pids")" -ge 2 ] && break; sleep 0.1; done
+  } 2>/dev/null
+}
+lockrun
+vs -- --total 40 --trial --task weight
+t "lock: a second runner on the same out folder refuses, starts nothing, says what holds the lock and how to clear it" '[ "$rc" = 2 ] && [ "$(calls)" = 1 ] && has "$o" "is held by another run" && has "$o" "that process is still running" && has "$o" "rm -r"'
+vs -- --list
+t "lock: --list needs no lock" '[ "$rc" = 0 ] && has "$o" "would run"'
+vs -- --report
+t "lock: --report needs no lock" '[ "$rc" = 0 ]'
+{ kill -s TERM "$lock_pid"; wait "$lock_pid"; } 2>/dev/null
+t "lock: it is released when the runner is stopped with TERM" '[ ! -e "$out/.lock" ]'
+vs -- --total 40 --trial --task weight --retry-invalid
+t "lock: after that a runner can start again" '[ "$rc" = 0 ] || [ "$rc" = 3 ]'
+fresh; mkdir -p "$out/.lock"; echo 999999 > "$out/.lock/pid"; echo "pid 999999, started long ago" > "$out/.lock/holder"
+vs -- --total 40 --trial --task weight
+t "lock: a lock left by a runner that is gone is not taken over, the message says so" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "that process is gone" && has "$o" "pid 999999, started long ago" && [ -d "$out/.lock" ]'
+fresh; vs -- --total 40 --trial --task weight
+t "lock: it is released after a normal run (exit 0), and is not in the way of the next call" '[ "$rc" = 0 ] && [ ! -e "$out/.lock" ]'
+fresh; vs FAKE_COST=1.5 -- --total 3 --trial --task weight
+t "lock: it is released when the total limit stops the run (exit 3)" '[ "$rc" = 3 ] && [ ! -e "$out/.lock" ]'
+
+# --- a cost that is no number, a record that cannot be read or written
+fresh; vs FAKE_MODE=badcost -- --total 40 --trial --task weight
+t "cost: a cost that is a string is no cost: the run has a record that counts at its cap, and is not run again" 'r=$(recf weight plain 1); [ -f "$r" ] && [ "$(jf $r .cost_unknown)" = true ] && [ "$(jf $r ".cost_counted * 1")" = 2 ] && [ "$(jf $r .cost)" = null ] && [ "$(calls)" = 2 ]'
+vs -- --total 40 --trial --task weight
+t "cost: a run without a usable cost is not repeated on the next call" '[ "$(calls)" = 2 ] && has "$o" "nothing to run"'
+vs -- --report
+t "report: the cost of a run with no figure is marked with * and said to be an estimate at the cap" 'has "$o" "\$2*" && has "$o" "counted at the cap, no cost figure"'
+fresh; vs FAKE_COST=-5 -- --total 40 --trial --task weight
+t "cost: a negative cost counts at the cap" '[ "$(jf "$(recf weight plain 1)" ".cost_counted * 1")" = 2 ] && [ "$(jf "$(recf weight plain 1)" .cost_unknown)" = true ]'
+fresh; vs FAKE_COST=0.1 -- --total 40 --trial --task weight
+echo '{not json' > "$(recf weight plain 1)"; echo '{"task":"weight","side":"kit","cost_counted":"x"}' > "$(recf weight kit 1)"
+vs -- --total 3 --task weight
+t "record: a record that cannot be read, or holds no number, counts at the cap, so the limit stops the next run" '[ "$rc" = 3 ] && [ "$(calls)" = 2 ] && has "$o" "spent so far under" && has "$o" "\$4.0000"'
+vs -- --report
+t "report: an unreadable record is named in a warning and does not break the tables" 'has "$o" "unreadable record" && has "$o" "kit"'
+fresh; mkdir -p "$out/weight/plain-1/ws"
+vs -- --total 3 --trial --task weight
+t "record: a run folder with no record at all (a runner killed hard) counts at its cap" '[ "$rc" = 3 ] || [ "$(calls)" -le 1 ]'
+if [ "$(id -u)" != 0 ]; then
+  fresh; vs FAKE_MODE=lockrd -- --total 40 --trial --task weight; chmod -R u+w "$out" 2>/dev/null
+  t "record: when a record cannot be written the whole set stops with exit 1 and says so, no later run starts" '[ "$rc" = 1 ] && [ "$(calls)" = 1 ] && has "$o" "could not be written" && has "$o" "no later run started"'
+fi
+
+# --- a process that leaves with the time limit
+fresh; vs FAKE_MODE=hangdetach VS_TIMEOUT=2 -- --total 40 --trial --task weight; sleep 0.5
+t "time limit: a child that was orphaned at once (not found by its parent) is killed with the group" '[ "$(calls)" = 2 ] && [ "$(wc -l < "$fl/pids")" -ge 4 ] && gdead'
+
+# --- secrets in the kept files
+fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: the value of the key is in no kept file, the placeholder is there, the run is valid" '! grep -rqF "sk-live-ABCDEF123456" "$out" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/weight/plain-1/stream.jsonl" && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && ! has "$o" "sk-live-ABCDEF123456"'
+
+# --- signals
+sigrun() { # <signal> [fake mode, default hang]: the runner in its own job (so it takes a signal as a terminal sends it), the fake hangs, the signal goes in
+  local sig=$1 p i mode=${2:-hang}
+  fresh; rm -rf "$tmp/t"/*
+  { set -m
+    ( exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' -- env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" VS=1 ANTHROPIC_API_KEY=sk-sig-ABCDEF123456 FAKE_LOG="$fl" FAKE_MODE="$mode" \
+        VS_PASS_ENV="$export_vars" VS_OUT="$out" bash "$vsd/run-vs.sh" --total 40 --trial --task weight ) > "$tmp/sig.out" 2>&1 &
+    p=$!; set +m
+    for i in $(seq 1 100); do [ -s "$fl/pids" ] && [ "$(wc -l < "$fl/pids")" -ge 2 ] && break; sleep 0.1; done
+    sleep 0.3; kill -s "$sig" "$p"
+    wait "$p"; sig_rc=$?
+  } 2>/dev/null
+  sig_out="$(cat "$tmp/sig.out")"
+}
+sigrun INT
+t "Ctrl-C: exit 130, says so, nothing left running, the run folder is kept and listed, the next run did not start" '[ "$sig_rc" = 130 ] && has "$sig_out" "interrupted" && gdead && [ "$(calls)" = 1 ] && has "$sig_out" "$out/weight/plain-1" && [ "$(jf "$(recf weight plain 1)" .status)" = invalid ] && has "$(jf "$(recf weight plain 1)" .reason)" interrupted'
+sigrun INT keyhang
+t "secret: a run that is interrupted after the key was printed and written leaves no key in its kept files" '[ "$sig_rc" = 130 ] && [ -f "$out/weight/plain-1/ws/repo/leak.txt" ] && ! grep -rqF "sk-sig-ABCDEF123456" "$out" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/weight/plain-1/ws/repo/leak.txt" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/weight/plain-1/stream.jsonl"'
+sigrun TERM
+t "kill (TERM): exit 143, nothing left running, one call only" '[ "$sig_rc" = 143 ] && gdead && [ "$(calls)" = 1 ] && has "$sig_out" "interrupted"'
+
+# --- the report
+fresh; vs -- --report
+t "report: with no runs it says there are no results" '[ "$rc" = 0 ] && has "$o" "there are no results"'
+mkrec() { # <task> <side> <n> <status> <correct> <cost>
+  mkdir -p "$out/$1/$2-$3"
+  jq -n --arg t "$1" --arg s "$2" --argjson n "$3" --arg st "$4" --argjson c "$5" --argjson cost "$6" \
+    '{task:$t,side:$s,n:$n,status:$st,correct:$c,failed:[],cost:$cost,cost_counted:$cost,secs:100,asked:false,old:false,claude_version:"9.9.9 (Claude Code)",models:["claude-opus-test"],agents:(if $s=="kit" then ["scout"] else [] end)}' > "$out/$1/$2-$3/record.json"
+}
+fill() { # <kit correct> <plain correct> <kit cost each> <plain cost each>: 5 tasks, 3 runs a side
+  local k p tk tp n
+  for k in discount migrate remote rounding weight; do for n in 1 2 3; do
+    tk=false; tp=false
+    [ "$kc" -gt 0 ] && { tk=true; kc=$((kc - 1)); }
+    [ "$pc" -gt 0 ] && { tp=true; pc=$((pc - 1)); }
+    mkrec "$k" kit "$n" valid "$tk" "$3"; mkrec "$k" plain "$n" valid "$tp" "$4"
+  done; done
+}
+fresh; kc=10; pc=5; fill 10 5 1.0 1.0; vs -- --report
+t "report: 10 against 5 correct of 15 is a difference, kit more often right" 'has "$o" "kit more often right (10 against 5 of 15)" && has "$o" "plain: 15 runs" && has "$o" "kit: 15 runs" && has "$o" "cost per correct result \$3"'
+fresh; kc=9; pc=5; fill 9 5 1.0 1.0; vs -- --report
+t "report: 9 against 5 (a difference of 4) is no difference seen" 'has "$o" "no difference seen in correct results (kit 9, plain 5 of 15; needs 5)"'
+fresh; kc=4; pc=10; fill 4 10 1.0 1.0; vs -- --report
+t "report: plain 6 ahead is plain more often right" 'has "$o" "plain more often right (10 against 4 of 15)"'
+fresh; kc=10; pc=10; fill 10 10 1.0 1.5; vs -- --report
+t "report: the same correct count and a cost per correct result of 1 against 1.5 is kit cheaper (ratio 0.67)" 'has "$o" "no difference seen in correct results" && has "$o" "kit cheaper per correct result"'
+fresh; kc=10; pc=10; fill 10 10 1.0 1.49; vs -- --report
+t "report: a factor of 1.49 is no difference seen in cost" 'has "$o" "no difference seen in cost per correct result"'
+fresh; kc=10; pc=10; fill 10 10 1.5 1.0; vs -- --report
+t "report: kit 1.5 times as expensive is plain cheaper" 'has "$o" "plain cheaper per correct result"'
+fresh; kc=0; pc=3; fill 0 3 1.0 1.0; vs -- --report
+t "report: a side with no correct result has no cost per correct result and no comparison" 'has "$o" "cost per correct result none (no correct result)" && has "$o" "not compared"'
+fresh; kc=3; pc=3; fill 3 3 1.0 1.0; rm -rf "$out/weight"; vs -- --report
+t "report: fewer runs than planned is not decided, and the counts are shown per task and side" 'has "$o" "verdict: not decided" && has "$o" "discount    plain"'
+t "report: the models, the Claude Code version and the agents are listed" 'has "$o" "models seen: claude-opus-test" && has "$o" "Claude Code: 9.9.9 (Claude Code)" && has "$o" "agents started by the kit side: scout 12" && has "$o" "agents started by the plain side: "'
+fresh; kc=2; pc=2; fill 2 2 1.0 1.0; mkrec weight kit 1 invalid false 2; mkrec weight plain 1 limit false 2.0; vs -- --report
+t "report: invalid runs are listed apart, and a limit run counts as wrong" 'has "$o" "(14 counted, 1 invalid)" && has "$o" "(15 counted, 0 invalid)"'
+
+# --- prepare: the setup, without a claude call
+fresh; vs -- --prepare discount kit
+t "prepare: builds the kit setup and prints the config files, the environment names and the command, calls no claude" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && has "$o" "agents/scout.md" && has "$o" "command: claude -p --model opus --effort medium" && has "$o" "HOME=$out/prepare-discount-kit/home" && has "$o" "CLAUDE_CONFIG_DIR="'
+fresh; vs -- --prepare discount plain
+t "prepare: the plain setup has an empty config folder" 'has "$o" "config folder holds: " && not "$o" "scout.md"'
+fresh; vs -- --prepare discount robot
+t "prepare: a side that is neither plain nor kit is a usage error" '[ "$rc" = 2 ]'
+
+# --- the kit rules in CLAUDE.md come from the template
+tpl="$root/template/CLAUDE.md"
+t "kit CLAUDE.md: has the four sections of the template that are not about the repo itself" 'for h in "Definition of done" "Stop and ask" "Text from outside" "Git"; do grep -qx "## $h" "$vsd/kit-sections.md" || exit 1; done'
+t "kit CLAUDE.md: every template line of those sections that has no placeholder is in it word for word" 'awk "/^## Definition of done/{p=1} /^## Issue tracker/{p=0} p" "$tpl" | grep -v "<" | grep -v "^$" | while IFS= read -r l; do grep -qxF -- "$l" "$vsd/kit-sections.md" || { echo "missing: $l" >&2; exit 1; }; done'
+t "kit CLAUDE.md: no placeholder is left to fill in, apart from the commit format and the branch slug that the template itself writes" '! grep "<" "$vsd/kit-sections.md" | grep -v "<type>\|<slug>"'
+
+echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

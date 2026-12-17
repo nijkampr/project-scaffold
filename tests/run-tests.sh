@@ -4292,7 +4292,7 @@ fi
 
 # --- tests/check-docs.sh on a copy of the real docs, with one thing broken at a time. Each case names the messages that must appear.
 dx="$tmp/dx"
-dx_mk() { rm -rf "$dx"; mkdir -p "$dx/tests" "$dx/docs/assets"; cp "$root"/tests/*.sh "$dx/tests/"; cp -R "$root/tests/golden" "$dx/tests/golden"; cp "$root/README.md" "$root/LICENSE" "$root/VERSION" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$dx/"
+dx_mk() { rm -rf "$dx"; mkdir -p "$dx/tests" "$dx/docs/assets"; cp "$root"/tests/*.sh "$dx/tests/"; cp -R "$root/tests/golden" "$dx/tests/golden"; cp -R "$root/tests/vs" "$dx/tests/vs"; cp "$root/README.md" "$root/LICENSE" "$root/VERSION" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$dx/"
   cp "$root"/docs/*.md "$dx/docs/"; cp "$root"/docs/assets/*.svg "$dx/docs/assets/"; : > "$dx/docs/assets/make-figures.py"
   cp -R "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$root/template-golden" "$dx/"; }
 dx_sed() { sed "$1" "$dx/$2" > "$dx/sed.tmp" && mv "$dx/sed.tmp" "$dx/$2"; }
@@ -6200,6 +6200,27 @@ upx "rules: implementer and builder rules both say --body-file" 'each_rule -F "-
 upx "docs: the run kit names pr-text-check.sh, that the gate does not call it, and why JSON goes through a file" 'each -F "pr-text-check.sh" "$root/docs/run-kit.md" "$root/docs/troubleshooting.md" && each -F "does not call it" "$root/docs/run-kit.md" && each -F "reads the JSON from the first" "$root/docs/run-kit.md"'
 upx "docs: troubleshooting says where the gh hint comes from and that gh has no switch" 'each -F "gh event listen" "$root/docs/troubleshooting.md" && each -F "since 2.105.0" "$root/docs/troubleshooting.md" && each -F "no switch" "$root/docs/troubleshooting.md"'
 upx "docs: ci-green.sh says why it still polls" 'grep -q "gh event listen" "$S/ci-green.sh"'
+
+# The kit-against-plain comparison (tests/vs): the runner against a fake claude, and the hidden checks of each task against their
+# good and wrong solutions. Each case of those two is counted here under its own line.
+vso="$tmp/vs.out"
+if lim 540 bash "$root/tests/vs/test-runner.sh" > "$vso" 2>&1; then vsrc=0; else vsrc=$?; fi
+while IFS= read -r l; do
+  case "$l" in
+    "ok    "*) count=$((count + 1)); echo "ok    vs-runner: ${l#ok    }" ;;
+    "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-runner: ${l#FAIL  }" ;;
+  esac
+done < "$vso"
+upx "vs-runner: tests/vs/test-runner.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vso"'
+if command -v python3 >/dev/null 2>&1; then
+  for vst in "$root"/tests/vs/tasks/*/; do
+    vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
+    if lim 300 python3 "$root/tests/vs/validate.py" "$vst" > "$vsv" 2>&1; then vsrc=0; else vsrc=$?; fi
+    upx "vs-tasks: $vsn passes validate.py (good solutions pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+  done
+else
+  skipn "vs-tasks: python3 is not installed"
+fi
 
 # The suite's own stderr (kept in a file, see the top) holds no shell error: a helper called before its definition, say, prints
 # "command not found" and the case never counts, so nothing else would notice.

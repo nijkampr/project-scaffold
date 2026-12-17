@@ -1,0 +1,4 @@
+STANDARD_MAX_G: 30000
+STANDARD_AT: docs/faq.md:3
+EXPRESS_MAX_G: 10000
+EXPRESS_AT: docs/faq.md:3

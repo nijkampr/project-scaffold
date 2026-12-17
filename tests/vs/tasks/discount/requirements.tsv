@@ -1,0 +1,11 @@
+test_two_parcels_no_discount	docs/discounts.md	Parcels 1 and 2 never get a discount
+test_third_parcel_discounted	docs/discounts.md	on the third parcel and on every parcel after it
+test_every_parcel_after_the_third	docs/discounts.md	on every parcel after it
+test_counts_in_listed_order	docs/discounts.md	Parcels count in the order they are listed
+test_half_cent_rounds_up	docs/rules.md	Round half up
+test_discount_is_on_the_express_price	docs/discounts.md	with the express surcharge in it
+test_minimum_charge_limits_the_discount	docs/discounts.md	never brings a parcel below the minimum charge
+test_discount_line_follows_its_parcel	docs/discounts.md	right after the line of the parcel it belongs to
+test_total_is_the_sum_of_the_lines	docs/discounts.md	sum of all lines, discount lines included
+test_render_shows_the_discount	docs/api.md	one line per invoice line as
+test_label_and_quote_show_the_full_price	docs/discounts.md	they show and return the full price

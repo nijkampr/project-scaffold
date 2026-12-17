@@ -1,0 +1,11 @@
+test_prices_become_cents_from_the_decimal_text	docs/migration.md	0.125 is 13 and 2.675 is 268
+test_version_2_columns_and_untouched_values	docs/migration.md	Ids and all other values are untouched
+test_user_version_is_2	docs/migration.md	becomes 2 together with the rest of the change
+test_backup_is_a_copy_of_the_version_1_file	docs/migration.md	it copies the database file to
+test_existing_backup_stops_the_migration	docs/migration.md	an old backup is never overwritten
+test_second_run_does_nothing	docs/migration.md	On a version 2 file it does nothing
+test_a_bad_row_changes_nothing	docs/migration.md	with no leftover table or column
+test_the_message_names_the_lowest_bad_id	docs/migration.md	names the id of the lowest bad order
+test_negative_and_infinite_prices_are_errors	docs/migration.md	negative or not finite is an error
+test_other_versions_and_other_files_are_refused	docs/migration.md	or a file without an
+test_version_2_file_is_left_alone	docs/migration.md	no backup either

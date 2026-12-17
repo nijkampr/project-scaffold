@@ -2,7 +2,7 @@
 
 An optional part of the kit: tasks with a known good outcome, run through a real headless `claude -p`, each with a script that says pass or fail. Add it to a repo with `new-project.sh --golden`, see [install](install.md#add-the-kit-to-a-repository).
 
-Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
+Back to the [README](../README.md). Next: [the kit against plain Claude Code](kit-vs-plain.md).
 
 ## Why
 

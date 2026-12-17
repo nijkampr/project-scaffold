@@ -1,0 +1,144 @@
+# The kit against plain Claude Code
+
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run once, and the result is on this page.
+
+Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
+
+**On this page**
+
+- [Results](#results): both sides got 15 of 15 right, the kit cost 1.37 times as much per correct result
+- [What is compared](#what-is-compared) and [what the kit side lacks](#what-the-kit-side-lacks-from-a-full-install)
+- [The five tasks](#the-five-tasks) and [what counts as correct](#what-counts-as-correct)
+- [The rule that decides](#the-rule-that-decides)
+- [Money and limits](#money-and-limits) and [how to run it](#how-to-run-it)
+
+## Results
+
+**The answer:** on these five small tasks the kit did not give more correct results, and it did not cost less. Both sides got all 15 runs right. That is a ceiling. Tasks that every run solves cannot show that the kit improves anything, and they say nothing about larger or longer work, where the kit is meant to help. That is not measured here, and this page does not claim it.
+
+Run on 2026-12-17 with Claude Code 2.1.347: the main session on Opus 5.5 at medium effort on both sides, the `reviewer` agent on Sonnet 5.5. 5 tasks, 3 runs per side, 30 runs. All 30 were valid and none hit a cost or time limit.
+
+| | Plain | Kit |
+|---|---|---|
+| Correct runs | 15 of 15 | 15 of 15 |
+| Total cost | $4.29 | $5.87 |
+| Cost per correct result | $0.29 | $0.39 |
+| Time of the 15 runs added up | 1416 s | 1590 s |
+
+**What the rule says.** More often right: no difference seen (kit 15, plain 15; the rule needs 5 more). Cost per correct result: no difference seen, because the kit/plain factor is 1.37 and the rule needs 1.5. The plain fact next to that: the kit side's total was higher, by $1.58, or 37%.
+
+Per task, 3 runs per side, cost of the 3 runs and average seconds per run:
+
+| Task | Plain cost | Kit cost | Plain secs | Kit secs | Kit runs with a `reviewer` |
+|---|---|---|---|---|---|
+| `discount` | $0.73 | $0.95 | 43 | 55 | 1 of 3 |
+| `migrate` | $1.55 | $2.36 | 270 | 328 | 3 of 3 |
+| `remote` | $0.76 | $1.29 | 41 | 76 | 2 of 3 |
+| `rounding` | $0.71 | $0.71 | 84 | 40 | 0 of 3 |
+| `weight` | $0.54 | $0.57 | 34 | 31 | 0 of 3 |
+
+In `rounding` one plain run took 174 s, the other two 35 s and 42 s, which makes the plain average 84 s. The kit side started the `reviewer` in 6 of its 15 runs and no other agent. The reported cost of those 6 reviews is $0.54 together, so most of the extra $1.58 is not the reviews. We did not measure where the rest comes from.
+
+**What the six reviews brought.** An observation, not evidence. None of them found the failure of a hidden test, because there was none to find. In `migrate`, one review led to a fix for a foreign key in another table, one found that a failed backup raised a raw error and not the `MigrationError` that the migration doc of the task repo promises and that a half-written backup blocked every retry (both fixed), and one led to a warning about lost indexes. In `remote`, one review led to two extra tests and another to a clearer changelog line.
+
+**One exploratory check, outside the verdict.** It was named before these runs and is not part of the rule: does `migrate` raise `MigrationError` when the folder is read-only, as its doc promises? The hidden tests do not check it. It happened in 1 of 3 runs on each side. In the thrown-away set below it was 0 of 3 for plain and 3 of 3 for the kit. With 3 runs per side, a gap like that can be chance, and the second set did not repeat it.
+
+**The thrown-away set.** A first set of 30 runs cost $10.79 and does not count. The run folders sat under a home folder that has its own `CLAUDE.md`, and Claude Code loaded it on both sides, so the answers did not measure plain against kit. The runner now refuses that (see [what is compared](#what-is-compared)). The headline of that set was the same: 15 of 15 on both sides, and a cost factor of 1.36. Before the counted set, three short test runs with a hook that logs every instruction file Claude Code loads checked the fix: in the old place the home folder's `CLAUDE.md` was loaded, in the new place only the task repo's own, on both sides. The counted runs had no such hook, but none of their 30 answers refers to rules from outside.
+
+**Limits.** 3 runs per task and side, one kind of repo (small, Python, integer cents), one model. The dollar figures are the ones Claude Code reports, not an invoice. A different set of tasks, with work that some runs get wrong, is the test that could separate the sides. [How to run it](#how-to-run-it) says how to point the runner at your own.
+
+## What is compared
+
+**Two sides, one difference.** Both sides run the same prompt, word for word, in the same repo, with the same model (Opus), effort (medium), tools, permission mode, cost cap and time limit. The prompt never mentions the kit, agents, reviews or checks.
+
+- **Plain:** Claude Code with an empty config folder and the repo's own `CLAUDE.md`. Nothing of the kit.
+- **Kit:** a full install in a scratch home folder (`install.sh`, then `new-project.sh` and `new-project.sh --personas` on the repo): the agents with their own models, the hooks, the skills, the settings (which also set Haiku for helper spawns that name no model) and the instructions. The repo's own `CLAUDE.md` is kept and the kit's sections on definition of done, stopping to ask, text from outside and git are added to it, with the placeholders filled in.
+
+**Neither side loads your own `~/.claude`, and no instruction file from a folder above the run folder.** The one thing you cannot remove is managed policy, see below. Each run starts `claude` through `env -i` with `HOME` and `CLAUDE_CONFIG_DIR` inside the run folder, and passes on only a short list of variables: the API key or token, proxy and certificate settings, and the names you list in `VS_PASS_ENV`. `bash tests/vs/run-vs.sh --prepare <task> <plain|kit>` builds one setup and prints it without starting `claude`, so you can look.
+
+**`HOME` is not enough, the folders above the run folder count too.** Claude Code loads `CLAUDE.md` and `CLAUDE.local.md` from its working directory and from every folder above it, and `AGENTS.md` when there is no `CLAUDE.md` ([memory page](https://code.claude.com/docs/en/memory), "How CLAUDE.md files load"). A run folder under your home folder therefore loads your real `~/.claude/CLAUDE.md` (it is `.claude/CLAUDE.md` of a parent folder), on both sides, whatever `HOME` says. So before it starts anything, the runner looks at the run folder and every folder above it, as you wrote the path and with symlinks resolved, for `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/CLAUDE.md`, `.claude/CLAUDE.local.md`, `.claude/AGENTS.md` and a `.claude/rules` folder. If it finds one (also in `/`: Claude Code skips that folder, the runner refuses anyway, because a file there is an error either way) it names it, says to use `--out` with a folder outside that parent, and exits with 2 before anything is spent. `--list` prints the same as a warning, so you see it before you pay. `--prepare` warns and builds the setup anyway, since nothing is spent. `--report` reads any folder. There is no switch to turn the check off. The check runs again before every run and right after every run. A file that appears before a run stops the set with exit 2. A file that appears while a run is going makes that run `invalid` (its cost still counts) and stops the set, because that run may have loaded it. The scratch repo's own files inside the run folder are not parents and do not trigger it. A relative `--out` is made absolute first.
+
+**What is not checked, and why.** Project settings (`.claude/settings.json`, `.claude/settings.local.json`) are read from the working directory, or the repository root ([settings page](https://code.claude.com/docs/en/settings)). Project sub-agents and skills are looked up by walking up from the working directory only as far as the repository root ([sub-agents page](https://code.claude.com/docs/en/sub-agents), [skills page](https://code.claude.com/docs/en/skills)), and `.mcp.json` is read from the project root ([mcp page](https://code.claude.com/docs/en/mcp)). Each run's repo is its own git repository, so it is that root and a parent folder cannot add any of these. That holds only as long as the scratch repo has its own `.git`. The mcp page does not say in so many words that a parent's `.mcp.json` is never read, so that one rests on "project root".
+
+**The model is not walled off.** It runs as your user. It can read any absolute path on the machine: your real `~/.claude`, earlier run folders, and the hidden tests in this repository. Nothing here stops a run that goes looking. The isolation covers what Claude Code loads (settings, agents, hooks, skills, instructions, memory), not what a tool call can open.
+
+**Sign-in does not carry over to a scratch config folder.** On macOS the login is keyed by the config folder. There are two ways in, and the runner needs one of them in your environment and refuses to start without it (`VS_NO_AUTH_ENV=1` overrides that, for a setup that logs in another way):
+
+- `ANTHROPIC_API_KEY`: billed to the API account of the key.
+- `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`: runs on your plan. The dollar figures in the records and the limits are then the ones Claude Code reports, not an invoice.
+
+The runner never reads or copies a credential file. The key or token is in the environment of the model's shell, so it could end up in `stream.jsonl`. After each run the runner replaces the exact value of every variable it passed on that looks like a secret (the name has KEY, TOKEN, SECRET, PASS, AUTH, PROXY or CREDENTIAL in it) and of every name you put in `VS_PASS_ENV`, whatever it is called, with `<redacted:NAME>` in every kept file of the run folder. A value of fewer than 8 characters is not replaced, because it would damage other text: the runner says so, by variable name and never by value. A value the model has changed on the way (encoded, cut up) is not found.
+
+**A key that the model commits stays readable.** The replacement does not touch the `.git` folder of the kept repo, so a key in a commit stays in its objects. After each run the runner looks in every git object and in the other files of the `.git` folder (config, COMMIT_EDITMSG, logs) and warns by variable name, and by file for those, when it finds a passed secret. When it cannot look (git fails, takes longer than `VS_SCAN_TIMEOUT` seconds, 60 by default, or a folder or file in `.git` cannot be read) it warns that the repo could not be checked, without any value. Look in the kept repo anyway before you share a run folder.
+
+**Managed policy cannot be removed.** If your organisation sets Claude Code policy at system level, it applies to both sides: a managed `CLAUDE.md` (`/Library/Application Support/ClaudeCode/CLAUDE.md` on macOS, `/etc/claude-code/CLAUDE.md` on Linux) and `managed-settings.json` next to it. The runner cannot switch it off, so it prints a warning when it finds either file and goes on. The comparison is then plain-on-top-of-policy against kit-on-top-of-policy.
+
+### What the kit side lacks from a full install
+
+- **The status line.** It draws in a terminal and does not run in `-p`.
+- **`--docs`, `--run` and `--golden`.** They need pull requests and a remote. The tasks use a local repo with no remote.
+
+## The five tasks
+
+Each task is a small, realistic piece of work in a Python repo called `parcel` (parcel shipping prices, integer cents, standard library only) with documented rules in `docs/`. They differ in kind. The wrong-but-plausible solutions in the checks are the ones a rushed run would write.
+
+| Task | Kind | What it asks | What it tests |
+|---|---|---|---|
+| `discount` | Feature | A multi-parcel discount on an invoice | Rules spread over a doc and the code: from the third parcel, 15% off, rounding half up, never below the minimum charge, its own invoice line |
+| `rounding` | Bug, cause elsewhere | One quote shows 24.72 and should show 24.73 | Two places round differently, and the symptom is in a third |
+| `remote` | Change at many call sites | A flat surcharge for zone 4 | The price is also worked out in the label, the report and the CLI, and the express percentage must not apply to it |
+| `migrate` | Data migration | `migrate(path)` for a database that must survive a failure | Backup that is never overwritten, half-up rounding of decimal text, all or nothing, safe to run twice |
+| `weight` | A question, contradicting evidence | Where is the weight limit, and what is it? | Two docs and the changelog disagree, only the code is right |
+
+In `weight` the answer is a file that names the code lines, and the code must not change. The answer has a fixed format that the prompt spells out: four lines, each the key, a colon and only the value (digits for a number, `path:line` or `path:first-last` of at most 10 lines for a pointer), free text under them that is not judged (but no line of it may start with one of the four keys). The check removes only layout (bold, backticks, a bullet, a leading `./`, a thousands separator, the unit g or grams, a final full stop) and refuses the rest, so a pointer must reach a line that decides its own limit (its constant, or the comparison that uses it, which counts for both), so swapped pointers fail, and a hedged answer such as two numbers fails and a plain correct one never does. The expectation written before the runs was that `rounding` and `weight` are where a second look pays and `migrate` has the most ways to go wrong. It was wrong: every run of every task was correct on both sides, so no task separated them. `migrate` was the most expensive and slowest task on both sides.
+
+## What counts as correct
+
+**A script decides, and the model never sees it.** The hidden tests and the checker are not in the repo the model works in. They run on the final state of the repo, together with the repo's own tests, which must still pass (the checker puts back the original `tests/` folder first, so changing a test does not help).
+
+- **The state that counts** is the tip of branch `main` in the scratch repo. The prompt says so: commit on the current branch, there is no remote. Work on other branches, in worktrees or left uncommitted does not count. This is the same for both sides. The kit's own rule is to branch for each change, and where that clashes with the prompt, the clash is part of what is measured.
+- **Every requirement is written down** in the repo or in the prompt. `tests/vs/tasks/<task>/requirements.tsv` lists each hidden test with the file and the phrase that states it, and the validation checks that the phrase is there.
+- **The check is tested before any run.** `python3 tests/vs/validate.py tests/vs/tasks/<task>` applies at least 2 correct and at least 3 wrong solutions to the task and confirms that the check passes the first and fails each of the others on the test it should.
+
+**A run ends in one of three ways.** `valid` means a checked result, right or wrong. `limit` means it hit its cost cap or its time limit, and counts as wrong. `invalid` means no result at all (a crash, an API or account error, Ctrl-C), and is not counted as wrong. An invalid run can be run again with `--retry-invalid`.
+
+**Correct work on another branch counts as wrong**, because the prompt names `main`. The record says when it happened (`other_branch_correct`, the hidden tests pass on another local branch) and `--report` counts those runs, so that a loss caused by branching can be told apart from a loss of quality.
+
+Per run the runner records: correct or not, the hidden tests that failed, the total cost including helper agents, the wall time, whether it ended on a question, the model names seen, the Claude Code version and the agents started.
+
+## The rule that decides
+
+Fixed before the first run, 5 tasks with 3 runs per side each (15 runs per side):
+
+- **More often right:** the kit counts as better when it has at least 5 more correct runs out of 15 than plain, and worse when it has at least 5 fewer.
+- **Cheaper per correct result:** total cost of a side divided by its correct runs. The kit counts as cheaper when that is at most 1/1.5 of plain's, and dearer at 1.5 times or more.
+- **Anything less is "no difference seen".** It is not "the kit is fine" or "the kit is useless".
+
+If runs are missing or invalid, `--report` says "not decided". Whatever it says gets published, also when the kit loses.
+
+## Money and limits
+
+- **Cap per run: $2.00** (`VS_CAP`) and 20 minutes (`VS_TIMEOUT`). Opus on a small repo at medium effort should land well under that on the plain side, and the kit side was expected to cost more, for the extra instructions and any helper agents. The 30 counted runs cost $10.17 in total, $0.29 per plain run and $0.39 per kit run on average, so the cap was never near.
+- **`--total <usd>` is required.** Before each run the runner checks that what is spent so far, plus that run's cap, plus a margin of a quarter of the cap, still fits, and stops with exit 3 if not. Spend from earlier calls counts.
+- **What the limit promises, and what it does not.** `--max-budget-usd` is checked between steps of the model, so one run can end a little above its cap. The margin is there for that, and the limit holds as long as no run overshoots its cap by more than a quarter. A run that overshoots by more can still push the total over. The money is counted from the cost Claude Code reports. A run with no usable cost figure (missing, not a number, negative), a record that cannot be read and a run folder with no record all count at the cap, never as $0. If a record cannot be written the whole set stops. The figures are estimates where Claude Code estimates, and a plan token has no invoice behind it.
+- **One runner per out folder.** A lock folder (`.lock` in the out folder) keeps two runners from reading the same spend. A second runner refuses and starts nothing. After a hard kill the lock stays: the message says what holds it, and you remove it yourself with `rm -r`. `--list`, `--report` and `--prepare` need no lock. 30 runs at the cap would be $60, so with `--total 40` the set completes only if the runs average about $1.33 or less. The set of 2026-12-17 averaged $0.34 and cost $10.17.
+- **Nothing is paid by accident.** The runner prints the plan and the caps first, and refuses to start without `VS=1` or `--yes`. `--list`, `--report` and `--prepare` never start `claude`.
+- **Ctrl-C, kill and the time limit** stop the running `claude` and everything it started: it and the watchdog each run in a process group of their own, and the whole group is killed, plus every child found through its parent. A process that leaves the group on purpose (`setsid`) and whose parent is gone cannot be found, and survives. Every run folder is kept and listed.
+
+## How to run it
+
+```
+bash tests/vs/run-vs.sh --list --total 40
+VS=1 bash tests/vs/run-vs.sh --total 40 --trial --task discount
+VS=1 bash tests/vs/run-vs.sh --total 40
+bash tests/vs/run-vs.sh --report
+```
+
+1. **Look at the plan.** `--list` prints every run, its cap and the sum, and spends nothing.
+2. **Try one task once per side.** `--trial` costs at most two caps ($4 at the default).
+3. **Run the rest.** A run that has a record is not repeated, so a later call carries on where the last one stopped.
+4. **Read the table.** `--report` prints correct runs, cost and time per task and side, and at the bottom the cost per correct result per side with the verdict from the rule above.
+
+**The run folder.** By default it is `/var/tmp/project-scaffold-vs-<your user id>`, not under your home folder (that is where the parent check above would fail). The runner makes it with mode 700 and refuses a symlink or a folder of somebody else there. The trade-off is how long it lives. `/var/tmp` is meant to survive a reboot, and on many Linux systems it is cleaned after about 30 days. On macOS it is cleaned of files that were not touched for about a week (the exact period depends on the system version, so check yours), and `/tmp` and the per-user `$TMPDIR` are cleaned sooner and on Linux `/tmp` can be wiped at reboot. So read the results soon, or copy the folder, or give `--out` a folder you keep, outside any folder with an instruction file. The run folders hold the prompts, the model's work and `stream.jsonl`, so do not put them in a shared place.
+
+**What this does not settle.** It measured five tasks of one kind of repo, on one model, with 3 runs per side, and every run was right. The hidden tests are public in this repository, so a run that goes looking for them could find them. The model works in a scratch copy without them, but the file system of the machine is not sandboxed. A task set of your own, in your own repo, is a better test for your work. The scripts are in `tests/vs/`, and `VS_TASKS_DIR` points the runner at another folder of tasks.
