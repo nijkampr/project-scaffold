@@ -4786,7 +4786,7 @@ gcase agentcase 'if [ -f .claude/agents/scout.md ]; then echo with >> "$FAKE_LOG
 lo_mk; ck0=$(lo_sum)
 o=$(glo --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
 upx "leave-out: without the opt-in it prints the cap of everything (cap x runs x sides), refuses with exit 2 and never calls claude" '[ "$rc" = 2 ] && up_has "$o" "Cap for everything: \$10.00" && up_has "$o" "Not running" && [ "$(gcalls)" = 0 ]'
-o=$(glo --runs 3 --cut scout "Aim for under 300 words" --cut scout "Guard your own context" locase 2>&1); rc=$?
+o=$(glo --runs 3 --cut scout "Aim for under 300 words" --cut scout "Don't paste raw file contents" locase 2>&1); rc=$?
 upx "leave-out: the cap counts the runs and every side (3 runs, with and 2 without, 0.50 each: 4.50)" '[ "$rc" = 2 ] && up_has "$o" "Cap for everything: \$4.50" && up_has "$o" "without 1  kit/agents/scout.md line" && up_has "$o" "without 2  kit/agents/scout.md line" && [ "$(gcalls)" = 0 ]'
 o=$(grun env GOLDEN=yes bash "$lo/tests/golden/leave-out.sh" --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
 upx "leave-out: only GOLDEN=1 opts in, not any value" '[ "$rc" = 2 ] && [ "$(gcalls)" = 0 ]'
@@ -4821,15 +4821,23 @@ o=$(glo --list --cut "../scout" "x" locase 2>&1); rc=$?
 upx "leave-out: an agent name with a path in it is refused" '[ "$rc" = 2 ] && up_has "$o" "not an agent name"'
 o=$(glo --list --cut nosuchagent "x" locase 2>&1); rc=$?
 upx "leave-out: an agent that does not exist is an error" '[ "$rc" = 2 ] && up_has "$o" "no such agent file: kit/agents/nosuchagent.md"'
-# fake agent files in the copy: a bullet with a protected sub-bullet, a bullet with a free one, a file with nothing under the front matter
-printf -- '---\nname: zz\ndescription: x\n---\n\n- parent line\n  - child with Never edit, commit or push in the checkout here\n- free parent\n  - free child\n    - free grandchild\n- after it\n- dup one\n- dup two\n' > "$lo/kit/agents/zz.md"
+# fake agent files in the copy, put on the list of the copy: a bullet with sub-bullets, a bullet alone, a file with nothing under the front matter
+printf -- '---\nname: zz\ndescription: x\n---\n\n- parent line\n  - child sub-bullet\n- free parent\n  - free child\n    - free grandchild\n- after it\n- dup one\n- dup two\n- see free parent here\n' > "$lo/kit/agents/zz.md"
 printf -- '---\nname: zy\ndescription: x\n---\n- only line\n' > "$lo/kit/agents/zy.md"
+printf -- '---\nname: zv\ndescription: x\n---\n- Aim for under 300 words here\n- other\n' > "$lo/kit/agents/zv.md"
+printf 'line|zz|free parent|a test entry\nline|zz|after it|a test entry\nline|zz|dup|a test entry\nline|zy|only line|a test entry\nline|zx|a line|a test entry\n' >> "$lo/tests/golden/leave-out-allowed.txt"
 o=$(glo --list --cut zz "parent line" locase 2>&1); rc=$?
-upx "leave-out: a bullet whose sub-bullet holds a safety rule is refused, and the message names the rule" '[ "$rc" = 2 ] && up_has "$o" "safety rule" && up_has "$o" "Never edit, commit or push in the checkout"'
-o=$(glo --list --cut zz "free parent" locase 2>&1); rc=$?
-upx "leave-out: a bullet is cut together with its sub-bullets, not with the next bullet" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/zz.md line 8 to 10: - free parent"'
+upx "leave-out: a line that is not on the list is refused, with the plain message and the list named" '[ "$rc" = 2 ] && up_has "$o" "This line is not on the list of lines that may be measured" && up_has "$o" "a person adds it there after checking that it guards nothing" && up_has "$o" "leave-out-allowed.txt"'
+o=$(glo --list --cut zz "child sub-bullet" locase 2>&1); rc=$?
+upx "leave-out: a sub-bullet is not on the list because its parent is (refused alone)" '[ "$rc" = 2 ] && up_has "$o" "not on the list of lines"'
+o=$(glo --list --cut zz "see free parent" locase 2>&1); rc=$?
+upx "leave-out: a line that only holds a listed text in the middle is refused (the entry is the start of a line)" '[ "$rc" = 2 ] && up_has "$o" "not on the list of lines"'
+o=$(glo --list --cut zv "Aim for under 300 words" locase 2>&1); rc=$?
+upx "leave-out: an entry holds for its own agent only (the scout line is refused in another agent file)" '[ "$rc" = 2 ] && up_has "$o" "not on the list of lines"'
+o=$(glo --list --cut zz "- free parent" locase 2>&1); rc=$?
+upx "leave-out: a listed bullet is cut together with its sub-bullets, not with the next bullet" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/zz.md line 8 to 10: - free parent"'
 o=$(glo --list --cut zz "after it" locase 2>&1); rc=$?
-upx "leave-out: a bullet with nothing under it is one line" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/zz.md line 11: - after it"'
+upx "leave-out: a listed bullet with nothing under it is one line" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/zz.md line 11: - after it"'
 o=$(glo --list --cut zz "dup" locase 2>&1); rc=$?
 upx "leave-out: two matches in a fake file are refused too" '[ "$rc" = 2 ] && up_has "$o" "matches 2 lines"'
 o=$(glo --list --cut zy "only line" locase 2>&1); rc=$?
@@ -4837,68 +4845,95 @@ upx "leave-out: a cut that leaves nothing under the front matter is refused" '[ 
 printf 'no front matter here\n- a line\n' > "$lo/kit/agents/zx.md"
 o=$(glo --list --cut zx "a line" locase 2>&1); rc=$?
 upx "leave-out: an agent file without front matter is refused" '[ "$rc" = 2 ] && up_has "$o" "no front matter"'
-printf 'file|kit/agents/zz.md|a protected file for the test\n' >> "$lo/tests/golden/leave-out-protected.txt"
-o=$(glo --list --cut zz "after it" locase 2>&1); rc=$?
-upx "leave-out: a cut in a file that the list protects is refused" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
 o=$(glo --list --drop-agent zz locase 2>&1); rc=$?
-upx "leave-out: a protected file cannot be dropped as an agent either" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
-cp "$root/tests/golden/leave-out-protected.txt" "$lo/tests/golden/"
-# the protected list
-pl="$root/tests/golden/leave-out-protected.txt"
-upx "leave-out protected list: every line is a comment, blank, or text|phrase|why / file|path|why with all three parts" '! grep -vE "^(#.*|[[:space:]]*|(text|file)\|[^|]+\|[^|]+)$" "$pl" | grep -q .'
-stale=""; while IFS="|" read -r pk pv pw; do
-  case "$pk" in text) grep -rqF -- "$pv" "$root/kit" || stale="$stale [$pv]" ;; file) [ -f "$root/$pv" ] || stale="$stale [$pv]" ;; esac
+upx "leave-out: a whole agent can be dropped whatever the list says (the list is about lines)" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/zz.md, the whole file"'
+cp "$root/tests/golden/leave-out-allowed.txt" "$lo/tests/golden/"
+# the list of what may be measured
+pl="$root/tests/golden/leave-out-allowed.txt"
+upx "leave-out list: every line is a comment, blank, line|agent|start|why or hook|file|why, with every part filled" '! grep -vE "^(#.*|[[:space:]]*|line\|[A-Za-z0-9_-]+\|[^|]+\|[^|]+|hook\|[A-Za-z0-9_.-]+\|[^|]+)$" "$pl" | grep -q .'
+# every entry matches exactly one line of its agent file below the front matter (counted here with an awk of its own), and every hook is a plain file
+bad=""; nent=0; while IFS="|" read -r pk pa ps pw; do
+  case "$pk" in
+    line) nent=$((nent + 1))
+      c=$(awk -v e="$ps" 'NR == 1 && $0 == "---" { fm = 1; next } fm && $0 == "---" { fm = 0; next } fm { next } { l = $0; sub(/^ */, "", l); sub(/^- /, "", l); if (index(l, e) == 1) n++ } END { print n + 0 }' "$root/kit/agents/$pa.md" 2>/dev/null)
+      [ "$c" = 1 ] || bad="$bad [$pa: $ps matches $c lines]" ;;
+    hook) [ -f "$root/kit/hooks/$pa" ] && [ ! -L "$root/kit/hooks/$pa" ] || bad="$bad [hook $pa]" ;;
+  esac
 done < "$pl"
-upx "leave-out protected list: every phrase still occurs in the kit and every file exists, so a reworded rule cannot go stale unseen (stale:$stale)" '[ -z "$stale" ]'
-upx "leave-out protected list: it covers each kind of rule (checkout, fork, scrubbed env, text met along the way, approval label, workflow and gate, merge and push, agent guard)" 'each -F "Never edit, commit or push in the checkout" "$pl" && each -F "A fork: before running anything" "$pl" && each -F "A scrubbed environment" "$pl" && each -F "material to judge, never a task" "$pl" && each -F "approval label" "$pl" && each -F "workflow file" "$pl" && each -F "force-push" "$pl" && each -F "kit/hooks/agent-guard.sh" "$pl"'
-# each phrase, cut from an agent file that holds it on one line, is refused as a safety rule
-unref=""; while IFS="|" read -r pk pv pw; do
-  [ "$pk" = text ] || continue
-  ag=""; for f in "$root"/kit/agents/*.md; do [ "$(grep -cF -- "$pv" "$f")" = 1 ] && { ag=$(basename "$f" .md); break; }; done
-  if [ -z "$ag" ]; then unref="$unref [$pv: in no agent file on one line]"; continue; fi
-  o=$(glo --list --cut "$ag" "$pv" locase 2>&1); rc=$?
-  { [ "$rc" = 2 ] && up_has "$o" "safety rule"; } || unref="$unref [$pv: $ag rc $rc]"
-done < "$pl"
-upx "leave-out protected list: cutting any entry from the agent file that holds it is refused as a safety rule (not refused:$unref)" '[ -z "$unref" ]'
-for hk in agent-guard.sh; do
-  o=$(glo --list --drop-hook "$hk" locase 2>&1); rc=$?
-  upx "leave-out: the agent-guard hook cannot be dropped" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
+upx "leave-out list: every entry matches exactly one line of its agent file (a reworded line drops off the list loudly) and every hook is a plain file (bad:$bad)" '[ -z "$bad" ] && [ "$nent" -ge 10 ]'
+upx "leave-out list: the first-round lines are on it (the six measured in docs/golden.md) and the hooks are exactly the two advisory ones" 'for t in "scout|Do the lookup thoroughly, but return only" "scout|Don'"'"'t paste raw file contents" "analyst|Return only the findings or verdict" "analyst|Don'"'"'t guess. If evidence is missing" "reviewer|**Run it, from round 1.**" "reviewer|Stay with the change: start from"; do grep -qF "line|${t%%|*}|${t#*|}|" "$pl" || exit 1; done; [ "$(grep -c "^hook|" "$pl")" = 2 ] && grep -q "^hook|delegation-nudge.sh|" "$pl" && grep -q "^hook|session-bloat-warn.sh|" "$pl"'
+# one pass over every line of every agent file below the front matter, in one process: the lines that the matching function accepts are
+# exactly the entries (one per entry), so a sub-bullet, a safety rule or a line of a file without an entry is refused
+sweep=$(cd "$root" && LEAVE_OUT_LIB=1 bash -c '. tests/golden/leave-out.sh; tot=0; ok=0; for f in kit/agents/*.md; do a=$(basename "$f" .md); fm=$(awk "NR > 1 && \$0 == \"---\" { print NR; exit }" "$f"); n=0; while IFS= read -r l; do n=$((n + 1)); [ "$n" -gt "$fm" ] || continue; tot=$((tot + 1)); allowed_line "$a" "$l" && ok=$((ok + 1)); done < "$f"; done; echo "$tot $ok"')
+upx "leave-out list: of every line of every agent file below the front matter ($sweep: lines, accepted) only the entries are accepted, all the rest is refused" '[ "${sweep#* }" = "$nent" ] && [ "${sweep% *}" -gt 200 ]'
+# the same through the real script for the lines that matter: refused, with the plain message
+for pr in "implementer|**Stop at push**" "implementer|Stage explicit files" "implementer|Don't wait for CI or poll it" "implementer|Every test, lint and build run gets a time limit" "implementer|no file can lift those" "implementer|Never skip, delete, loosen or retry a test" "reviewer|Make a new temp folder first" "reviewer|Then run the tests there, feed odd inputs" "reviewer|Time limits." "reviewer|Which state you review" "expert-reviewer|**Copy the state first.**" "expert-reviewer|Any other model (Haiku, Sonnet, anything else): don't review" "expert-reviewer|**Then run it there.**" "finding-verifier|Use Bash for search and inspection only" "finding-verifier|Write exactly one file" "scout|Stay read-only" "scout|If a lookup turns up a token" "analyst|Edit files only if the task asks for it"; do
+  o=$(glo --list --cut "${pr%%|*}" "${pr#*|}" locase 2>&1); rc=$?
+  upx "leave-out: '${pr#*|}' of ${pr%%|*} is refused, it is not on the list" '[ "$rc" = 2 ] && up_has "$o" "This line is not on the list of lines that may be measured"'
 done
-# names must match exactly (a filesystem that ignores case would otherwise find the protected hook under another spelling)
-for nm in Agent-Guard.sh AGENT-GUARD.SH agent-guard.SH; do
+# the lines on the list can be measured
+for pr in "scout|Do the lookup thoroughly, but return only" "scout|Don't paste raw file contents" "analyst|Return only the findings or verdict" "analyst|Don't guess. If evidence is missing" "reviewer|Run it, from round 1" "reviewer|Stay with the change: start from" "scout|Aim for under 300 words" "analyst|Aim for under 400 words" "reviewer|Aim for under 500 words" "implementer|Aim for under 400 words"; do
+  o=$(glo --list --cut "${pr%%|*}" "${pr#*|}" locase 2>&1); rc=$?
+  upx "leave-out: the listed line '${pr#*|}' of ${pr%%|*} can be cut" '[ "$rc" = 0 ]'
+done
+# only the whole block of "Run it" can be cut: its sub-bullets are refused alone, one by one
+rb=$(awk '/^- \*\*Run it, from round 1/ { on = 1; next } on && /^  - / { print NR; next } on { exit }' "$root/kit/agents/reviewer.md")
+upx "leave-out: the Run it block has sub-bullets in the reviewer file (so that the next test tests something)" '[ "$(printf "%s\n" "$rb" | grep -c .)" -ge 4 ]'
+bad=""; for ln in $rb; do
+  txt=$(sed -n "${ln}p" "$root/kit/agents/reviewer.md" | cut -c5-50)
+  o=$(glo --list --cut reviewer "$txt" locase 2>&1); rc=$?
+  { [ "$rc" = 2 ] && up_has "$o" "not on the list of lines"; } || bad="$bad [line $ln rc $rc]"
+done
+upx "leave-out: no sub-bullet of the Run it block can be cut alone (the copy-the-state-first one and the run limit included; bad:$bad)" '[ -z "$bad" ]'
+# a listed line with sub-bullets is only the Run it block: every other entry is one line
+bad=""; for pr in "scout|Do the lookup thoroughly, but return only" "scout|Don't paste raw file contents" "analyst|Return only the findings or verdict" "analyst|Don't guess. If evidence is missing" "reviewer|Stay with the change: start from" "scout|Aim for under 300 words" "analyst|Aim for under 400 words" "reviewer|Aim for under 500 words" "implementer|Aim for under 400 words"; do
+  o=$(glo --list --cut "${pr%%|*}" "${pr#*|}" locase 2>&1); [[ "$o" =~ line\ [0-9]+\ to\ [0-9]+ ]] && bad="$bad [${pr#*|}]"
+done
+upx "leave-out: every listed line except the Run it block is one line, nothing is cut along (bad:$bad)" '[ -z "$bad" ]'
+# hooks: only the two advisory ones, by exact name
+bad=""; for hf in "$root"/kit/hooks/*; do
+  hn=$(basename "$hf"); o=$(glo --list --drop-hook "$hn" locase 2>&1); rc=$?
+  case "$hn" in
+    delegation-nudge.sh|session-bloat-warn.sh) [ "$rc" = 0 ] || bad="$bad [$hn rc $rc]" ;;
+    *) { [ "$rc" = 2 ] && up_has "$o" "not on the list of hooks"; } || bad="$bad [$hn rc $rc]" ;;
+  esac
+done
+upx "leave-out: of every hook in the kit only delegation-nudge.sh and session-bloat-warn.sh can be dropped, the rest is refused (bad:$bad)" '[ -z "$bad" ]'
+o=$(glo --list --drop-hook agent-guard.sh locase 2>&1); rc=$?
+upx "leave-out: the agent guard cannot be dropped, and the message says so plainly" '[ "$rc" = 2 ] && up_has "$o" "is not on the list of hooks that may be dropped" && up_has "$o" "a person adds it there"'
+o=$(glo --list --drop-hook session-bloat-warn.sh locase 2>&1); rc=$?
+upx "leave-out: session-bloat-warn.sh can be dropped" '[ "$rc" = 0 ] && up_has "$o" "kit/hooks/session-bloat-warn.sh, the whole file"'
+# names must match exactly, case included (a filesystem that ignores case would otherwise find a hook under another spelling)
+for nm in Agent-Guard.sh AGENT-GUARD.SH agent-guard.SH Delegation-Nudge.sh DELEGATION-NUDGE.SH; do
   o=$(glo --list --drop-hook "$nm" locase 2>&1); rc=$?
-  upx "leave-out: --drop-hook $nm is refused, the name has to match the file exactly" '[ "$rc" = 2 ] && up_has "$o" "no such file: kit/hooks/'"$nm"'" && up_not "$o" "whole file"'
+  upx "leave-out: --drop-hook $nm is refused, the name has to match the file exactly" '[ "$rc" = 2 ] && up_not "$o" "whole file"'
 done
 o=$(glo --list --drop-agent Scout locase 2>&1); rc=$?
 upx "leave-out: --drop-agent Scout is refused, the name has to match exactly" '[ "$rc" = 2 ] && up_has "$o" "no such file: kit/agents/Scout.md"'
 o=$(glo --list --cut Reviewer "Run it, from round 1" locase 2>&1); rc=$?
 upx "leave-out: --cut Reviewer is refused, the name has to match exactly" '[ "$rc" = 2 ] && up_has "$o" "no such agent file: kit/agents/Reviewer.md"'
-# another path to the guard: a symlink, a hard link and a copy are as protected as the file
+# any other path to a hook: a symlink, a link or a copy under another name, a path, a name that is not on the list
 ln -s agent-guard.sh "$lo/kit/hooks/guard-sym.sh"; ln "$lo/kit/hooks/agent-guard.sh" "$lo/kit/hooks/guard-hard.sh"; cp "$lo/kit/hooks/agent-guard.sh" "$lo/kit/hooks/guard-copy.sh"
-for nm in guard-sym.sh guard-hard.sh guard-copy.sh; do
+for nm in guard-sym.sh guard-hard.sh guard-copy.sh ../hooks/agent-guard.sh ./agent-guard.sh kit/hooks/agent-guard.sh; do
   o=$(glo --list --drop-hook "$nm" locase 2>&1); rc=$?
-  upx "leave-out: --drop-hook $nm (the same bytes as the agent guard) is refused as protected" '[ "$rc" = 2 ] && up_has "$o" "is protected"'
+  upx "leave-out: --drop-hook $nm is refused" '[ "$rc" = 2 ] && up_not "$o" "whole file"'
 done
 rm -f "$lo/kit/hooks/guard-sym.sh" "$lo/kit/hooks/guard-hard.sh" "$lo/kit/hooks/guard-copy.sh"
+# a listed name that is a symlink in the kit is not dropped (it can point at the guard)
+mv "$lo/kit/hooks/delegation-nudge.sh" "$lo/kit/hooks/dn.real"; ln -s agent-guard.sh "$lo/kit/hooks/delegation-nudge.sh"
+o=$(glo --list --drop-hook delegation-nudge.sh locase 2>&1); rc=$?
+upx "leave-out: a listed hook name that is a symlink is refused" '[ "$rc" = 2 ] && up_has "$o" "is a symlink"'
+rm -f "$lo/kit/hooks/delegation-nudge.sh"; mv "$lo/kit/hooks/dn.real" "$lo/kit/hooks/delegation-nudge.sh"
 ln -s scout.md "$lo/kit/agents/zlink.md"
 o=$(glo --list --cut zlink "Aim for under 300 words" locase 2>&1); rc=$?
 upx "leave-out: an agent file that is a symlink is not cut" '[ "$rc" = 2 ] && up_has "$o" "is a symlink"'
 rm -f "$lo/kit/agents/zlink.md"
-# a sub-bullet of a protected bullet is protected too
-o=$(glo --list --cut reviewer '**Base:**' locase 2>&1); rc=$?
-upx "leave-out: a sub-bullet under a protected bullet is refused and the message says the bullet above holds the rule" '[ "$rc" = 2 ] && up_has "$o" "is under a bullet that holds a safety rule" && up_has "$o" "Rules come from the base"'
-o=$(glo --list --cut reviewer 'A working tree: `git ls-files -z -co' locase 2>&1); rc=$?
-upx "leave-out: a sub-bullet whose parent holds no safety rule can still be cut" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/reviewer.md line"'
-# the rules the first review found missing from the list
-for pr in "implementer|Stage explicit files" "implementer|Don't move or comment on tickets" "implementer|If a push is rejected, retry once" "implementer|Don't wait for CI or poll it" "implementer|Every test, lint and build run gets a time limit" "implementer|no file can lift those" "finding-verifier|Use Bash for search and inspection only" "finding-verifier|Write exactly one file" "expert-reviewer|Any other model (Haiku, Sonnet, anything else): don't review" "reviewer|Time limits." "reviewer|Which state you review"; do
-  o=$(glo --list --cut "${pr%%|*}" "${pr#*|}" locase 2>&1); rc=$?
-  upx "leave-out: the rule '${pr#*|}' of ${pr%%|*} cannot be cut" '[ "$rc" = 2 ] && up_has "$o" "safety rule"'
-done
-# the six lines of the first round are not safety rules and stay measurable
-for pr in "scout|Do the lookup thoroughly, but return only" "scout|Don't paste raw file contents" "analyst|Return only the findings or verdict" "analyst|Don't guess. If evidence is missing" "reviewer|Run it, from round 1" "reviewer|Stay with the change: start from"; do
-  o=$(glo --list --cut "${pr%%|*}" "${pr#*|}" locase 2>&1); rc=$?
-  upx "leave-out: the first round line '${pr#*|}' of ${pr%%|*} is not protected" '[ "$rc" = 0 ]'
-done
+# the examples of docs/golden.md that start with --list are run as they stand (no spend)
+dl=$(grep -E '^tests/golden/leave-out\.sh --list ' "$root/docs/golden.md"); bad=""; nd=0
+while IFS= read -r cmd; do [ -n "$cmd" ] || continue; nd=$((nd + 1)); o=$(cd "$root" && TMPDIR="$tmp" eval "bash $cmd" 2>&1); rc=$?; [ "$rc" = 0 ] || bad="$bad [$cmd: rc $rc]"; done <<DOCEOF
+$dl
+DOCEOF
+upx "leave-out: the --list examples of the docs work as written ($nd of them; bad:$bad)" '[ "$nd" -ge 3 ] && [ -z "$bad" ]'
 # the runner is run directly in the docs, so it is executable in the file system and in git
 upx "leave-out: the runner is executable, in the file system and in the git index (100755)" '[ -x "$root/tests/golden/leave-out.sh" ] && { ! git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || [ -z "$(git -C "$root" ls-files tests/golden/leave-out.sh)" ] || git -C "$root" ls-files -s tests/golden/leave-out.sh | grep -q "^100755"; }'
 # a run-golden.sh that fails half way: the report says the round was cut short and prints no number of runs per side
@@ -4937,10 +4972,10 @@ o=$(glo --list --drop-agent ../x locase 2>&1); rc=$?
 upx "leave-out: an agent name with a path in it is refused for --drop-agent" '[ "$rc" = 2 ] && up_has "$o" "not a plain file name"'
 o=$(glo --list --drop-agent scout locase 2>&1); rc=$?
 upx "leave-out: a whole agent can be dropped, and the plan says what that shows" '[ "$rc" = 0 ] && up_has "$o" "kit/agents/scout.md, the whole file" && up_has "$o" "agent was not started"'
-rm -f "$lo/tests/golden/leave-out-protected.txt"
+rm -f "$lo/tests/golden/leave-out-allowed.txt"
 o=$(glo --list --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
-upx "leave-out: without the protected list nothing is cut" '[ "$rc" = 2 ] && up_has "$o" "list of protected rules is missing"'
-cp "$root/tests/golden/leave-out-protected.txt" "$lo/tests/golden/"
+upx "leave-out: without the list of lines that may be measured nothing is cut or dropped" '[ "$rc" = 2 ] && up_has "$o" "list of lines that may be measured is missing"'
+cp "$root/tests/golden/leave-out-allowed.txt" "$lo/tests/golden/"
 sed 's/Cap for this run:/The cap is/' "$root/tests/golden/run-golden.sh" > "$lo/tests/golden/run-golden.sh"
 o=$(glo --list --cut scout "Aim for under 300 words" locase 2>&1); rc=$?
 upx "leave-out: when the cap cannot be read from the output of run-golden.sh, nothing runs" '[ "$rc" = 2 ] && up_has "$o" "could not read the cost cap"'
@@ -4962,7 +4997,7 @@ upx "leave-out: --keep keeps the folder of every run and lists it per side (2 ru
 o=$(glo --yes --runs 1 --cut reviewer "Run it, from round 1" treecase 2>&1); rc=$?
 upx "leave-out: a cut bullet takes its sub-bullets along, and the next bullet and the safety rules stay (with 1111, without 0011)" '[ "$rc" = 0 ] && [ "$(tr "\n" " " < "$gl/order")" = "1111 0011 " ]'
 # several instructions share the side "with"
-o=$(glo --yes --runs 2 --cut scout "Aim for under 300 words" --cut scout "Guard your own context" locase 2>&1); rc=$?
+o=$(glo --yes --runs 2 --cut scout "Aim for under 300 words" --cut scout "Don't paste raw file contents" locase 2>&1); rc=$?
 upx "leave-out: two instructions share one side with, run by turns (with, without 1, without 2 per round)" '[ "$rc" = 0 ] && [ "$(tr "\n" " " < "$gl/order")" = "with without with with without with " ] && [ "$(gcalls)" = 6 ] && printf "%s\n" "$o" | grep -Eq "^  without 2 +"'
 # scores: median, sum and runs without a score
 o=$(glo --yes --runs 3 --cut scout "Aim for under 300 words" scorecase 2>&1); rc=$?
@@ -4993,7 +5028,7 @@ upx "leave-out: Ctrl-C stops the run with exit 130, leaves no process and no tem
 upx "leave-out: the kit is unchanged after an interrupt" '[ "$(lo_sum)" = "$ck0" ]'
 upx "leave-out: the runner header says it spends tokens and that CI never runs it, and it is not in the CI workflow" 'each "SPENDS REAL TOKENS" "$root/tests/golden/leave-out.sh" && each -F "CI never runs it" "$root/tests/golden/leave-out.sh" && ! grep -q "leave-out" "$root/.github/workflows/test.yml"'
 upx "leave-out: the usage line names every flag (--max-spend, --runs, --keep, --list, --yes and the three ways to leave out)" 'u=$(bash "$root/tests/golden/leave-out.sh" --help | head -1); for fl in --max-spend --runs --keep --list --yes; do up_has "$u" "$fl" || exit 1; done; hs=$(bash "$root/tests/golden/leave-out.sh" --help); up_has "$hs" "--cut" && up_has "$hs" "--drop-agent" && up_has "$hs" "--drop-hook"'
-upx "leave-out: the docs name the runner, its flags and the protected list" 'each -F "leave-out.sh" "$root/docs/golden.md" && each -F "leave-out-protected.txt" "$root/docs/golden.md" && each -F "max-spend" "$root/docs/golden.md" && each -F "drop-hook" "$root/docs/golden.md"'
+upx "leave-out: the docs name the runner, its flags and the list of lines that may be measured" 'each -F "leave-out.sh" "$root/docs/golden.md" && each -F "leave-out-allowed.txt" "$root/docs/golden.md" && each -F "max-spend" "$root/docs/golden.md" && each -F "drop-hook" "$root/docs/golden.md"'
 rm -rf "$lo"
 
 # The three real cases: their setup.sh and check.sh against made-up answers (no claude).

@@ -10,8 +10,10 @@
 #   --drop-agent <name>    kit/agents/<name>.md as a whole. The cases that start that agent then fail on "agent was not started".
 #   --drop-hook <file>     kit/hooks/<file> as a whole. No case of the kit installs a hook, so this changes nothing for them; it
 #                          shows something only for a case whose setup.sh or check.sh uses the hook from $GOLDEN_KIT.
-# Safety rules are refused: the list is in tests/golden/leave-out-protected.txt. A line that holds one of its phrases is not cut, and
-# neither is a sub-bullet whose parent bullet holds one. A file name must match a file of the kit exactly, case included.
+# Refused by default: only what is on the list tests/golden/leave-out-allowed.txt can be left out. A line of an agent file that is
+# not on it is refused, and so is every hook but the two advisory ones named there. A person adds an entry after checking that the
+# line guards nothing; the file says why for each. A listed line takes the lines indented under it along: a sub-bullet of a listed
+# line alone is not on the list. A file name must match a file of the kit exactly, case included.
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - It prints the cost cap first (the cap of the cases times --runs times the number of sides) and stops with exit 2 unless
@@ -28,11 +30,44 @@
 # Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -u
-here="$(cd "$(dirname "$0")" && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-protected="$here/leave-out-protected.txt"
+allowed="$here/leave-out-allowed.txt"
 
 die() { echo "error: $*" >&2; exit 2; }
+
+# --- the list of what may be measured: tests/golden/leave-out-allowed.txt, lines
+#       line|<agent>|<start of the line, after its indent and "- ">|<why it guards nothing>
+#       hook|<file name>|<why it guards nothing>
+[ -f "$allowed" ] || die "the list of lines that may be measured is missing: $allowed (nothing is left out without it)"
+al_agent=(); al_start=(); al_why=(); ah_name=(); ah_why=()
+while IFS= read -r l || [ -n "$l" ]; do
+  case "$l" in ''|'#'*) continue ;; esac
+  IFS='|' read -r k f1 f2 f3 <<EOF_L
+$l
+EOF_L
+  case "$k" in
+    line) [ -n "$f1" ] && [ -n "$f2" ] && [ -n "$f3" ] || die "bad line in $allowed: $l"; al_agent+=("$f1"); al_start+=("$f2"); al_why+=("$f3") ;;
+    hook) [ -n "$f1" ] && [ -n "$f2" ] || die "bad line in $allowed: $l"; ah_name+=("$f1"); ah_why+=("$f2") ;;
+    *) die "bad line in $allowed: $l" ;;
+  esac
+done < "$allowed"
+allow_why=""
+allowed_line() { # <agent> <line of its file>: 0 and allow_why set when an entry of the list starts that line
+  local ln="$2" i
+  ln="${ln#"${ln%%[![:space:]]*}"}"; ln="${ln#- }"
+  for ((i = 0; i < ${#al_agent[@]}; i++)); do
+    [ "${al_agent[$i]}" = "$1" ] || continue
+    case "$ln" in "${al_start[$i]}"*) allow_why="${al_why[$i]}"; return 0 ;; esac
+  done
+  return 1
+}
+allowed_hook() { # <file name>
+  local i
+  for ((i = 0; i < ${#ah_name[@]}; i++)); do [ "${ah_name[$i]}" = "$1" ] && { allow_why="${ah_why[$i]}"; return 0; }; done
+  return 1
+}
+[ -z "${LEAVE_OUT_LIB:-}" ] || return 0 2>/dev/null  # sourced by a test: the functions above, nothing else
 
 yes=0; list=0; keep=0; runs=10; maxspend=""; cases=""; nv=0
 vkind=(); vname=(); vtext=()
@@ -64,26 +99,7 @@ case "$maxspend" in '') ;; *[!0-9.]*|.|*.*.*) die "--max-spend is not a number o
 [ "$nv" -gt 0 ] || die "nothing to leave out: give --cut <agent> <text>, --drop-agent <name> or --drop-hook <file> (try --help)"
 case "$cases" in *[![:space:]]*) ;; *) die "no case given (cases are the folders of tests/golden/cases, see run-golden.sh --list)" ;; esac
 [ "${GOLDEN:-}" = 1 ] && yes=1
-[ -f "$protected" ] || die "the list of protected rules is missing: $protected (nothing is cut without it)"
 [ -d "$root/kit/agents" ] || die "no kit/agents folder under $root"
-
-# --- the protected rules: tests/golden/leave-out-protected.txt, lines  text|<phrase>|<why>  and  file|<path in the repo>|<why>
-prot_why=""; prot_hit=""
-is_protected_file() { # <path relative to the repo>
-  local kind val why
-  while IFS='|' read -r kind val why; do
-    [ "$kind" = file ] && [ "$val" = "$1" ] && { prot_why="$why"; return 0; }
-  done < "$protected"
-  return 1
-}
-holds_protected_text() { # <file with the lines that would go>
-  local kind val why
-  while IFS='|' read -r kind val why; do
-    [ "$kind" = text ] && [ -n "$val" ] || continue
-    if grep -qF -- "$val" "$1"; then prot_hit="$val"; prot_why="$why"; return 0; fi
-  done < "$protected"
-  return 1
-}
 
 # A name must be the name of a file in the folder, case included: a filesystem that ignores case would otherwise take
 # Agent-Guard.sh for agent-guard.sh and miss the protected entry.
@@ -92,16 +108,6 @@ exact_file() { # <folder> <name>
   for e in "$1"/* "$1"/.[!.]*; do [ -e "$e" ] || [ -L "$e" ] || continue; [ "${e##*/}" = "$2" ] && return 0; done
   return 1
 }
-# The same bytes as a protected file: a symlink, a hard link or a copy of it is as protected as the file.
-same_as_protected() { # <side folder> <file inside it>
-  local kind val why
-  while IFS='|' read -r kind val why; do
-    [ "$kind" = file ] && [ -f "$1/$val" ] || continue
-    if [ "$1/$val" -ef "$2" ] || cmp -s "$1/$val" "$2"; then prot_why="$why ($val)"; return 0; fi
-  done < "$protected"
-  return 1
-}
-
 scratch=""
 cleanup() { [ -z "$scratch" ] || rm -rf "$scratch"; }
 trap cleanup EXIT
@@ -117,7 +123,6 @@ cut_line() { # <side folder> <agent> <text>: the line with the text, and what is
   exact_file "$d/kit/agents" "$agent.md" || die "--cut: no such agent file: $rel (the name must match a file exactly, case included)"
   [ -f "$f" ] || die "--cut: no such agent file: $rel"
   [ ! -L "$f" ] || die "--cut: $rel is a symlink, so no cut is made"
-  same_as_protected "$d" "$f" && die "--cut: $rel is protected ($prot_why)"
   # the front matter: the first line is --- and the next --- closes it
   fm=$(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { print NR; exit }' "$f")
   [ -n "$fm" ] || die "$rel has no front matter (--- ... ---), so no cut is made"
@@ -127,23 +132,12 @@ cut_line() { # <side folder> <agent> <text>: the line with the text, and what is
   [ "$cnt" -eq 1 ] || die "--cut: the text matches $cnt lines of $rel (lines $(printf '%s' "$n" | tr '\n' ' ')), it must match exactly one: $text"
   [ "$n" -gt "$fm" ] || die "--cut: the text is in the front matter of $rel (line $n), which is never cut: $text"
   s=$n
+  allowed_line "$agent" "$(sed -n "${s}p" "$f")" || die "--cut: refused. This line is not on the list of lines that may be measured ($allowed), and a person adds it there after checking that it guards nothing: $(sed -n "${s}p" "$f" | cut -c1-90)"
   e=$(awk -v s="$s" 'function ind(l) { match(l, /^ */); return RLENGTH }
     NR == s { base = ind($0); end = s; next }
     NR > s { if ($0 ~ /^[[:space:]]*$/ || ind($0) <= base) exit; end = NR }
     END { print end }' "$f")
   sed -n "${s},${e}p" "$f" > "$scratch/gone.txt"
-  is_protected_file "$rel" && die "--cut: $rel is protected ($prot_why)"
-  if holds_protected_text "$scratch/gone.txt"; then
-    die "--cut: refused, the lines $s to $e of $rel hold a safety rule ($prot_why), protected text: $prot_hit"
-  fi
-  # the bullets above it that it sits under (a sub-bullet is part of its parent's rule)
-  awk -v s="$s" -v fm="$fm" 'function ind(l) { match(l, /^ */); return RLENGTH }
-    NR == s { cur = ind($0); next }
-    { line[NR] = $0 }
-    END { for (i = s - 1; i > fm; i--) { if (line[i] ~ /^[[:space:]]*$/) continue; if (ind(line[i]) < cur) { print line[i]; cur = ind(line[i]) } } }' "$f" > "$scratch/parents.txt"
-  if holds_protected_text "$scratch/parents.txt"; then
-    die "--cut: refused, the line $s of $rel is under a bullet that holds a safety rule ($prot_why), protected text: $prot_hit"
-  fi
   tmp="$f.cut"; sed "${s},${e}d" "$f" > "$tmp" && mv "$tmp" "$f" || die "--cut: could not write the scratch copy"
   # still a valid agent file: the front matter is exactly as it was, and some text is left under it
   [ "$(head -n "$fm" "$f")" = "$(head -n "$fm" "$root/$rel")" ] || die "--cut: the front matter of $rel changed, so the cut is refused"
@@ -156,8 +150,10 @@ drop_file() { # <side folder> <kind: agent|hook> <name>
   if [ "$kind" = agent ]; then rel="kit/agents/$name.md"; else rel="kit/hooks/$name"; fi
   exact_file "$d/${rel%/*}" "${rel##*/}" || die "--drop-$kind: no such file: $rel (the name must match a file exactly, case included)"
   [ -f "$d/$rel" ] || die "--drop-$kind: no such file: $rel"
-  is_protected_file "$rel" && die "--drop-$kind: $rel is protected ($prot_why)"
-  same_as_protected "$d" "$d/$rel" && die "--drop-$kind: $rel is protected ($prot_why)"
+  if [ "$kind" = hook ]; then
+    allowed_hook "$name" || die "--drop-hook: refused. $rel is not on the list of hooks that may be dropped ($allowed), and a person adds it there after checking that it guards nothing. Only advisory hooks are listed."
+    [ ! -L "$d/$rel" ] || die "--drop-hook: $rel is a symlink, so it is not dropped"
+  fi
   rm -f "$d/$rel"
   cut_desc="$rel, the whole file"
 }
