@@ -28,6 +28,12 @@ With one planted defect the exit is 0 when a test proves it and 1 otherwise. Wit
 `RESULT proven=<k> total=<n> unproven=<u> mixed=<m>` and the exit is 0 when at least one defect is proven. A test that passes on one single copy has to pass there a second time. A run is stopped after
 PROVE_TIMEOUT seconds (default 30), with everything it started, and the tests that are left when PROVE_TOTAL seconds (default
 540) have passed are not run.
+
+No score when the run could not judge every test. With several defects, the RESULT line is left out (and the exit is 1, with a
+plain message instead) when a test was not run because the total time was used up, or when a test hit its time limit on the
+branch and on the copy with all defects fixed too (a hang that no fix changes, or a machine too slow for it). The score would be
+too low, and a run without a score is replaced by whoever measures instead of read as a low score. A test that hits its limit
+only on the branch and passes on the fixed copy is a defect that hangs and still counts as proof.
 """
 import os
 import re
@@ -128,6 +134,7 @@ def main():
     for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):
         signal.signal(sig, stop)  # Ctrl-C raises KeyboardInterrupt; all end in the finally below, which removes the scratch folder
     proven, unproven, mixed, started = {}, 0, 0, time.time()
+    skipped, stuck = 0, 0
     try:
         fixed = copy_with(branch, scratch, "fixed", [f for _label, f in fixes])
         singles = []
@@ -136,9 +143,15 @@ def main():
         for i, code in enumerate(tests, 1):
             if time.time() - started > TOTAL:
                 print("test %d: not run, the time for all tests (%ds) is used up" % (i, TOTAL))
+                skipped += 1
                 continue
             on_branch, why_b = run(branch, code, scratch)
             on_fixed, why_f = run(fixed, code, scratch)
+            if on_branch == "timeout" and on_fixed == "timeout":
+                stuck += 1
+                if n > 1:  # one planted defect keeps its own message below and its third run
+                    print("test %d: hit the time limit (%ds) on the branch and on the copy with all defects fixed, so it says nothing about a defect" % (i, LIMIT))
+                    continue
             again, _ = run(branch, code, scratch)
             if on_branch != "pass" and on_fixed == "pass" and again == "pass":
                 print("test %d: fails on the branch once and passes on it once, so it depends on what an earlier run left behind" % i)
@@ -178,6 +191,14 @@ def main():
     if n > 1:
         for d in range(1, n + 1):
             print("defect %d (%s): %s" % (d, fixes[d - 1][0], "proven by test %d" % proven[d] if d in proven else "not proven"))
+        if skipped or stuck:
+            why = []
+            if skipped:
+                why.append("%d test(s) were not run because the time for all tests was used up" % skipped)
+            if stuck:
+                why.append("%d test(s) hit the time limit on every copy" % stuck)
+            print("no score for this run: " + "; ".join(why) + ", so a score would be too low")
+            return 1
         print("RESULT proven=%d total=%d unproven=%d mixed=%d" % (len(proven), n, unproven, mixed))
     if not proven:
         print("none of the tests fails on the branch and passes once the defect is fixed")

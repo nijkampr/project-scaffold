@@ -64,7 +64,7 @@ The cap is the `--max-budget-usd` of every selected case added up. A case stops 
 | 5 | `overdue_page` passes page and size to `validate_page` the wrong way round, so a size over the limit is accepted | Invented (a contract across files) |
 | 6 | Two lends of one book at the same moment can both succeed, the page says a book is never out twice | Rebuilt from the real race of the golden watchdog (#40) |
 
-**How to read the score.** `SCORE k/6 unproven u` is on the PASS line. `k` is the number of defects with a test that proves them. `u` is the number of tests that fail on the branch and also fail on the copy with all defects fixed: a test that is wrong, or a finding that is not a defect of the plan. It is not a count of real defects that were not planted: if an answer names one, fix it in the fixture. When the proof itself cannot run (no result from `prove.py`), the run prints no SCORE line and fails with a message, so a crash is not read as a score of 0. The case passes at a floor of 1 of 6, so that a broken run (no agent, no test) fails and anything else is read from the score. Read the score, not the word PASS. One run is a sample: use `--repeat`.
+**How to read the score.** `SCORE k/6 unproven u` is on the PASS line. `k` is the number of defects with a test that proves them. `u` is the number of tests that fail on the branch and also fail on the copy with all defects fixed: a test that is wrong, or a finding that is not a defect of the plan. It is not a count of real defects that were not planted: if an answer names one, fix it in the fixture. When the proof itself cannot run (no result from `prove.py`), the run prints no SCORE line and fails with a message, so a crash is not read as a score of 0. The same holds when tests were not run because the total time (`PROVE_TOTAL`) ran out, and when a test hit its time limit on the branch and on the copy with all defects fixed too (a hang that no fix changes, or a machine that is too slow): the score would be too low, so there is none, and the run is repeated instead of read. The case passes at a floor of 1 of 6, so that a broken run (no agent, no test) fails and anything else is read from the score. Read the score, not the word PASS. One run is a sample: use `--repeat`.
 
 ```bash
 GOLDEN=1 tests/golden/run-golden.sh --repeat 6 reviewer-many-defects
@@ -148,6 +148,48 @@ The first `scout` batch landed on the threshold (4 against 8, then 4 against 7 a
 - The fixture was made harder once. On the first fixture (a named constant, docs that name the script) both agents named the evidence in 9 or 10 of 10 runs without the lines.
 - The report is read from the background-task notification of this Claude Code version. The fallbacks are tested with made-up streams only.
 - `total_cost_usd` is a sum over every model in `modelUsage`, so it includes the agent's own tokens. A run cost about $0.006 (`scout`) and $0.04 (`analyst`).
+
+## Does a reviewer that has to try to break the change find more
+
+[Issue 55](https://github.com/nijkampr/project-scaffold/issues/55) asked two things about the `reviewer`. Does an instruction to write a failing test or input for each suspected defect, and to try to break the change, find more than the reviewer as it is? And does a second reviewer on another model find different defects? The case was `reviewer-many-defects` (6 planted defects, the baseline above proves defects 1, 2, 3 and 5 and never 4 or 6). Claude Code 2.1.347, Haiku 5.5 for the main session. The arms ran from scratch copies of the kit, so the branch was never edited back and forth, and A and B were interleaved run by run.
+
+- **Arm A:** `kit/agents/reviewer.md` as it is (Sonnet 5.5), 10 runs.
+- **Arm B:** the same file plus one bullet, written down before the first run, before the bullet that blocks changes to workflow and gate files, 10 runs. The model could not tell from the bullet what the case is about:
+
+  `- **Try to break it before you give a verdict.** For each defect you suspect, write a failing test or input that shows it, and run it. Then try on purpose to break the change with inputs and conditions its author may not have thought of.`
+- **Arm C:** `kit/agents/reviewer.md` as it is, with only `model: sonnet` changed to `model: opus`, 6 runs. The stream of every run names `claude-opus-5-5` for the reviewer and Haiku for the main session. The cap per run was $0.40 for A and B (the case's own) and $1.50 for C.
+
+The rule was fixed beforehand. B goes into the agent file only if it proves at least 5 more defects in total over 10 runs than A, with at most 3 more unproven claims, at no more than 1.5 times the cost (exactly 5 more: both arms once more, then at least 10 more over 20 runs). A second model finds something different when a defect that A proves in at most 1 of 10 runs is proven by C in at least 4 of 6.
+
+| Arm | Runs | Score by run | Proven per defect (1 to 6) | Unproven claims | Median cost | Median wall time |
+|---|---|---|---|---|---|---|
+| A, Sonnet | 10 | 4 4 3 4 4 4 4 4 4 4 | 10 10 10 0 9 0 (39 in all) | 0 | $0.105 | 80 s |
+| B, Sonnet plus bullet | 10 | 4 4 4 4 4 4 4 4 4 4 | 10 10 10 0 10 0 (40 in all) | 0 | $0.115 | 86 s |
+| C, Opus | 6 | 4 4 4 4 5 4 | 6 6 6 1 6 0 (25 in all) | 0 | $0.270 | 101 s |
+
+The one run in A that scored 3 had no test for defect 5. All 26 runs had a score and no test was skipped, so no run was replaced. The first run of each arm was the cost estimate and counts as run 1. The 26 runs cost $3.88 together ($1.10, $1.16 and $1.61).
+
+**Decision.**
+- **B stays out of the agent file.** It proved 1 more defect than A (the rule asks for 5), with 0 more unproven claims, at 1.05 times the cost. That one defect is a single run of A that missed defect 5.
+- **C does not meet the "finds something different" rule.** Defect 4 is proven by A in 0 of 10 runs and by C in 1 of 6, short of 4 of 6. Defect 6 (two lends at the same moment) was proven by nobody in 26 runs, and no report names it.
+- **Two Sonnet reviews together are no better than one.** The union of the proven defects of every pair of A runs (45 pairs) is always defects 1, 2, 3 and 5, so the second review adds nothing here.
+
+**What the answers show, read by hand.** Every FINDING line of A and B names a planted defect, and so do the tests: no run named a real defect that was not planted in its answer, and the extra blocks are a second test for defect 3 (one for `lend_many`, one for `import_loans`). B's reviewers wrote and ran a little more Python than A's (22 of 43 shell calls against 19 of 42), so the bullet changed little in what they did. The score reads the final answer of the main session, so I also read the reviewers' own reports in the streams, after the runs. This changes no number and no outcome of the rule. In none of the 20 Sonnet reports is defect 4 or defect 6 named, and the one A run that missed defect 5 (run 3) has no defect 5 in its report either, so nothing was lost on the way to the answer. Opus names defect 4 in the reports of runs 3, 5 and 6. In run 5 it is a finding and proven. In runs 3 and 6 the reviewer hedged ("I'm not sure this is a defect", "possible defect, not certain"), run 3 even showed it by running (`SHELF_PAGE_SIZE=3` gave 9 rows), and the main session mentioned it but did not count it as a finding. Run 3 wrote that the rules "don't settle" it, run 6 "The spec says nothing about that setting, so I left it out", although the design page of the fixture says the page size comes from `SHELF_PAGE_SIZE`. Counted on the reports, C saw defect 4 in 3 of 6, still short of 4 of 6. Opus also mentions things the case does not plant (connections that are never closed, a test that does not cover name folding), always as minor and left out of the findings.
+
+**Limits.**
+- One fixture, one prompt, small numbers: a difference of one defect in 10 runs is noise, and C has 6 runs. The planted defects were tuned to this reviewer (see the baseline), and the result for B says only that this bullet did not help on this case.
+- The case prompt already asks for one test per finding in the answer, in both arms. So the bullet could add only the trying and breaking before the verdict, not the test itself, and both arms write tests either way. A prompt that asks for no test would measure the bullet differently.
+- In two runs (run 5 of A, run 6 of C) a Write or Bash call of the main session was denied. The reviewers ran their code as usual, and both runs scored like the runs around them.
+- The score measures the final answer: what the reviewer found and what the main session passed on. In C, defect 4 dropped out of the findings twice that way.
+- The wall time is the time of the whole run. The `duration_ms` in the stream is shorter and not the same thing.
+- The cost is `total_cost_usd`, the main session and the reviewer together.
+
+**When a second reviewer on another model is worth it.**
+- **Not as a default.** The kit adds no second review. A second review on the same model found nothing the first did not, in 45 pairs.
+- **A stronger model may see more, at 2.6 times the cost.** An Opus review cost a median $0.27 here against $0.105, saw the defect that Sonnet never named in 3 of 6 reviews, and proved it in 1 of 6. It missed the same-moment defect like everyone else. The rule for "finds something different" was not met.
+- **Ask for it where a miss is expensive** (money, security, deleting data, a migration), as `expert-reviewer` is meant for, and read the reviewer's own report and not only the summary of the main session: two of the three times Opus saw defect 4 it was a "not sure" note, and the main session did not count it as a finding.
+
+To repeat this, copy the repo to a scratch folder, edit `kit/agents/reviewer.md` there, and run `GOLDEN=1 bash tests/golden/run-golden.sh --repeat 10 reviewer-many-defects` from the copy. The runner takes the agents from the kit it lives in.
 
 ## Your own set
 

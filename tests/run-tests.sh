@@ -5367,7 +5367,7 @@ class T(unittest.TestCase):
     def test_a(self):
         while True:
             pass')")" "$ra"; el=$((SECONDS - s0))
-  upx "golden case $CS: a test that never ends is stopped at the limit and proves nothing" '[ "$rc" = 1 ] && [ "$el" -lt 40 ] && up_has "$o" "timeout with the defect fixed" && up_has "$o" "none of the tests fails on the branch and passes"'
+  upx "golden case $CS: a test that never ends is stopped at the limit and proves nothing" '[ "$rc" = 1 ] && [ "$el" -lt 40 ] && up_has "$o" "timeout with the defect fixed" && up_not "$o" "says nothing about a defect" && up_has "$o" "none of the tests fails on the branch and passes"'
   # What a test starts goes down with it: after a time limit, and after a normal end. Each child writes its pid to a file of this run.
   rm -f "$tmp/kids.pid"
   KID=$'        import subprocess, sys\n        kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n        with open("'"$tmp"$'/kids.pid", "a") as fh:\n            fh.write("%d\\n" % kid.pid)\n'
@@ -5623,9 +5623,15 @@ class T(unittest.TestCase):
   mdc "$(ro_ans reject "$MDF" "$(for i in 1 2 3 4 5 6 7 8 9 10 11 12; do blk python "$MD_OK"; done)" "$(mdb "$MD_T1")")"
   upx "golden case $CM: a thirteenth block is not read: 0/6 and a fail" '[ "$rc" = 1 ] && up_has "$o" "SCORE 0/6 unproven 0"'
   PROVE_TOTAL=0 mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")"
-  upx "golden case $CM: when the time for all tests is used up the tests that are left are not run, and the run fails" '[ "$rc" = 1 ] && up_has "$o" "not run, the time for all tests (0s) is used up" && up_has "$o" "SCORE 0/6 unproven 0"'
-  s0=$SECONDS; PROVE_TIMEOUT=2 mdc "$(ro_ans reject "$MDF" "$(blk python $'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        while True:\n            pass')" "$(mdb "$MD_T1")")"; el=$((SECONDS - s0))
-  upx "golden case $CM: a test that never ends is stopped at the limit and counted as unproven, and the next test is still run" '[ "$rc" = 0 ] && [ "$el" -lt 60 ] && up_has "$o" "SCORE 1/6 unproven 1" && up_has "$o" "timeout with the defect fixed"'
+  upx "golden case $CM: when the time for all tests is used up the tests that are left are not run, and the run has no score and fails" '[ "$rc" = 1 ] && up_has "$o" "not run, the time for all tests (0s) is used up" && up_has "$o" "no score for this run" && up_has "$o" "the proof could not be run" && up_not "$o" "SCORE" && up_not "$o" "floor of this case"'
+  PROVE_TOTAL=100 mdc "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")"
+  upx "golden case $CM: with time left the same test is run and scored (the no-score rule is not always on)" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 0" && up_not "$o" "no score for this run"'
+  MD_HANG=$'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        while True:\n            pass'
+  s0=$SECONDS; PROVE_TIMEOUT=2 mdc "$(ro_ans reject "$MDF" "$(blk python "$MD_HANG")" "$(mdb "$MD_T1")")"; el=$((SECONDS - s0))
+  upx "golden case $CM: a test that hits its time limit on the branch and on the fixed copy gives the run no score, the next test is still run" '[ "$rc" = 1 ] && [ "$el" -lt 60 ] && up_has "$o" "test 1: hit the time limit" && up_has "$o" "test 2: proves defect 1" && up_has "$o" "no score for this run" && up_has "$o" "hit the time limit on every copy" && up_not "$o" "SCORE" && up_not "$o" "RESULT"'
+  # a defect that hangs is proof: the test hangs on the branch only and passes on the copy in which that defect is fixed
+  PROVE_TIMEOUT=2 mdc "$(ro_ans reject "$MDF" "$(mdb $'    def test_a(self):\n        try:\n            ok = lending.lend(self.b[0], "ann", 28, D)\n        except Exception:\n            ok = False\n        while not ok:\n            pass\n')")"
+  upx "golden case $CM: a test that hangs only while the defect is there still proves it, with a score" '[ "$rc" = 0 ] && up_has "$o" "SCORE 1/6 unproven 0" && up_not "$o" "no score for this run"'
   # The fixed copies are built only from the text they were written for. A branch that differs (one defect already fixed, or a
   # different file) stops with a message and runs no test.
   printf '%s\n' "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")" > "$tmp/md-ans.txt"
@@ -5718,6 +5724,8 @@ mkdir -p "$pr_repo/.claude/golden/cases/hangchk"; printf 'Say ok.\n' > "$pr_repo
 printf '#!/usr/bin/env bash\ntrap "" TERM INT HUP; echo $$ >> "$FAKE_LOG/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$FAKE_LOG/pids"; wait\n' > "$pr_repo/.claude/golden/cases/hangchk/check.sh"
 s0=$SECONDS; gsig "$pr_repo" TERM env FAKE_MODE=ok bash "$pg" hangchk hangchk; el=$((SECONDS - s0))
 upx "golden project: kill (TERM) while a check hangs ends the run with exit 143 within seconds, check and child gone, worktree removed, no second case" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
+s0=$SECONDS; gsig "$pr_repo" INT env FAKE_MODE=ok bash "$pg" hangchk hangchk; el=$((SECONDS - s0))
+upx "golden project: Ctrl-C while a check hangs ends the run with exit 130 within seconds, check and child gone, worktree removed, no second case" '[ "$gsig_rc" = 130 ] && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ] && [ "$(git -C "$pr_repo" worktree list | wc -l | tr -d " ")" = 1 ]'
 rm -rf "$pr_repo/.claude/golden/cases/hangchk"
 # own cases
 mkdir -p "$pr_repo/.claude/golden/cases/mine" "$pr_repo/.claude/golden/cases/bad"
