@@ -43,6 +43,8 @@ The article's point: harness structure that patched an old model's weakness (ins
 
 The measured example is in [golden](golden.md#does-a-reviewer-that-has-to-try-to-break-the-change-find-more). On a change with 6 planted defects, the Sonnet reviewer proved the same 4 in 19 of 20 runs (one run had 3) and never proved the other two (a page size that ignores its setting, two lends at the same moment). Two Sonnet reviews together found the same 4. An instruction to write a failing test for each suspect and try to break the change did not change that (40 against 39 defects in 10 runs each). An Opus reviewer saw the page-size defect in 3 of 6 reports and proved it in 1, at 2.6 times the cost (in two runs the main session did not count the hedged note as a finding, so read the reviewer's own report); the same-moment defect stayed unseen in all 26 runs. One fixture and small numbers, so read it as an example, not a rate.
 
+Whether a single line of an agent file still earns its place can be measured the same way, with and without it: see [golden](golden.md#does-a-line-still-earn-its-place). In the first round, 1 of 6 lines did (the analyst line that asks for evidence with `file:line`: 8 passes of 10 lost, 6 counted on content alone, and one question on one fixture cannot say why). For the other 5 the answer was "no difference seen", which is a reason to look again and not to delete.
+
 So a verdict of `pass` means that nothing was found that this model finds. For a change where a miss is expensive, ask for `expert-reviewer`, and read what it flags as not sure.
 
 ## Beyond the article

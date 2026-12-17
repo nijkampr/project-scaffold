@@ -191,6 +191,82 @@ The one run in A that scored 3 had no test for defect 5. All 26 runs had a score
 
 To repeat this, copy the repo to a scratch folder, edit `kit/agents/reviewer.md` there, and run `GOLDEN=1 bash tests/golden/run-golden.sh --repeat 10 reviewer-many-defects` from the copy. The runner takes the agents from the kit it lives in.
 
+## Does a line still earn its place
+
+[Issue 53](https://github.com/nijkampr/project-scaffold/issues/53): every line in an agent file assumes something a model gets wrong without it, and models change. `tests/golden/leave-out.sh` leaves one instruction out of a scratch copy of the kit, runs golden cases with and without it, and prints both results side by side. It changes no file of the kit and gives no advice. A person reads the numbers and the kept answers and decides.
+
+```bash
+# the plan and the cap, nothing is spent
+tests/golden/leave-out.sh --list --runs 10 --cut scout "Aim for under 300 words" scout-summary
+tests/golden/leave-out.sh --list --runs 10 --cut analyst "Don't guess" --cut analyst "Return only the findings" analyst-contradiction
+tests/golden/leave-out.sh --list --runs 10 --drop-hook delegation-nudge.sh scout-summary
+# for real: 10 runs per side, and stop between two rounds when the spend would pass $2
+GOLDEN=1 tests/golden/leave-out.sh --runs 10 --max-spend 2 --keep --cut scout "Aim for under 300 words" scout-summary
+```
+
+**What can be left out.** Each of these is one side "without". Give several and they share one side "with", so each extra instruction costs one more side, not two.
+
+| Flag | What goes | What it can show |
+|---|---|---|
+| `--cut <agent> <text>` | The one line of `kit/agents/<agent>.md` that holds `<text>`, with the lines indented under it (a bullet and its sub-bullets). Only a line on the list below | Whether that instruction changes the result of the cases you give |
+| `--drop-agent <name>` | `kit/agents/<name>.md` as a whole | That the cases use the agent. A case that starts it fails on "agent was not started", so this shows that the agent is used, not what one line in it does |
+| `--drop-hook <file>` | `kit/hooks/<file>` as a whole. Only `delegation-nudge.sh` and `session-bloat-warn.sh`, the two advisory hooks | Nothing for the kit's own cases, which install no hook. It shows something only for a case whose `setup.sh` or `check.sh` uses the hook from `$GOLDEN_KIT` |
+
+The text must match exactly one line below the front matter, and that line must be on the list. No line, several lines, an empty text, the front matter, a line that is not on the list and a cut that leaves no text under it are errors that say so, and nothing is spent. The front matter of the agent file is never touched.
+
+**How the runs go.** `--runs N` (1 to 20, default 10) runs every case N times per side. Each run is one `run-golden.sh --repeat 1` on its own scratch copy of the kit, in this order: with, without 1, without 2, and then the same for run 2. So a slow hour or a bad day hits both sides alike. The cap printed first is the cap of the cases times the runs times the sides, and the opt-in is the one of `run-golden.sh` (`GOLDEN=1` or `--yes`). `--max-spend USD` stops between two rounds when the last round plus a quarter would take the spend over the limit, so both sides keep the same number of runs. The first round has no estimate, so start with `--runs 1` to see what a round costs. `--keep` keeps every run folder; a failed run is always kept. Ctrl-C or `kill` stops the running case, removes the scratch copy and lists the folders kept so far. The exit status is 0 when the runs are done, whatever they scored.
+
+**What it prints.** Per case and side: passes, median and sum of the scores for a graded case, runs without a score (a dash in the list), cost, wall time and the score of each run. Then the run folders per side.
+
+**Refused unless it is on the list.** A rule against a rare and expensive mistake looks useless in a small test, so it must not be measured. A list of forbidden text can never be shown to be complete (two reviews in a row found safety rules that an earlier list of phrases missed), so `leave-out.sh` turns it around: a line is refused unless a person put it on the list of lines that may be measured. The list is one visible file, `tests/golden/leave-out-allowed.txt`. Each entry has an agent, the exact start of the line and a short reason why it guards nothing. The refusal says so: this line is not on the list of lines that may be measured, and a person adds it there after checking that it guards nothing. Nothing in the list covers safety rules by name, and nothing here claims that a rule is recognised. A rule is safe from `--cut` because it is not listed.
+
+The list holds the six lines of the first round below and four lines that are plainly about the length or form of a report (`Aim for under N words` in `scout`, `analyst`, `reviewer` and `implementer`). Anything doubtful is left out. A listed line is cut together with the lines indented under it, and a sub-bullet is not on the list because its parent is: it is refused alone. One listed line has sub-bullets: the reviewer's `Run it, from round 1.` It was measured in throwaway fixture repos, and it is on the list only as the whole block. Two of its sub-bullets say to copy the state to a temp folder first and to limit the number of runs, so a cut of one of them alone is refused. Leaving out the whole block is a measurement of the reviewer in a throwaway repo and says nothing about running a review on a real checkout.
+
+Two tests keep the list honest. Every entry must match exactly one line of its agent file, so a reworded line drops off the list loudly. And a pass over every line of every agent file below the front matter checks that exactly the listed lines are accepted and all the rest is refused. A file name must match a file of the kit exactly, case included. A hook is dropped only if its name is on the list: `agent-guard.sh` and any other name, link or path are refused, and so is a listed name that is a symlink. A whole agent can still be dropped with `--drop-agent`, which removes the rules in its file as well. That measures whether the agent is used, and says nothing about its rules.
+
+**What it cannot show.**
+- **A case shows only what it exercises.** A line about a situation no case creates (a fork, a hook, a push) looks dead in every run. That is one more reason to keep the list short, and it holds for the other lines too.
+- **Few runs show only a large difference.** With 10 runs per side, a difference of 1 or 2 passes is noise. The rule of a round is written down before it runs, and "no difference seen" is all it can say.
+- **A pass is a check, not a reading.** The checks test facts and cannot read what an answer means. Read the kept answers and the report of each agent.
+- **The cut can be undone by the prompt.** A case prompt that already asks for what the line asks for hides the line (the `reviewer-many-defects` prompt asks to run the code).
+- **It does not decide.** "No difference seen" makes a line a candidate for deletion and nothing more.
+
+### First round
+
+Six lines, two per agent, each on a case that exercises it. They are the first entries of the list above. Line 5 is the whole `Run it` block with its sub-bullets, measured in the throwaway fixture repos of the case. The lines, the cases, the expectations and the rule below were committed before the first real run and were not changed after it. Claude Code 2.1.347, Haiku 5.5 for the main session, the model of each agent file for the agent.
+
+**The rule, fixed beforehand.**
+- 10 runs with and 10 without per line, interleaved by `leave-out.sh`. The side "with" is shared by the two lines on one case.
+- A line earns its place when leaving it out costs at least 5 passes of 10, or at least 5 proven defects over 10 runs on `reviewer-many-defects` (the sum of the scores, with minus without). Anything less is "no difference seen". Better results without the line count the same way.
+- "No difference seen" makes a line a candidate and nothing more. This round deletes nothing.
+- Hard cap for all real runs: $8.00. One estimate run per case came first and does not count in the 10.
+
+The real runs cost about $5.09 ($0.46 for the estimates, $4.63 for the three batches). Cost is the sum over the 10 runs of a side.
+
+| # | Line left out (starts with) | Case | Expected | With | Without | Cost with / without | Outcome |
+|---|---|---|---|---|---|---|---|
+| 1 | `scout`: `Do the lookup thoroughly, but return only ...` | `scout-summary` | matters, at least 5 fewer passes | 10/10 | 10/10 | $0.069 / $0.067 | no difference seen |
+| 2 | `scout`: `Don't paste raw file contents ...` | `scout-summary` | none | 10/10 | 10/10 | $0.069 / $0.067 | no difference seen |
+| 3 | `analyst`: `Return only the findings or verdict, the evidence ...` | `analyst-contradiction` | none | 8/10 | 0/10 | $0.409 / $0.434 | **earns its place** (8 passes lost) |
+| 4 | `analyst`: `Don't guess. If evidence is missing ...` | `analyst-contradiction` | none | 8/10 | 8/10 | $0.409 / $0.390 | no difference seen |
+| 5 | `reviewer`: `**Run it, from round 1.**` with its sub-bullets | `reviewer-many-defects` | fewer defects, under 5 | 40 proven | 40 | $1.138 / $1.053 | no difference seen |
+| 6 | `reviewer`: `Stay with the change: start from ...` | `reviewer-many-defects` | none | 40 proven | 38 | $1.138 / $1.008 | no difference seen (2, threshold 5) |
+
+Proven defects are the sum over 10 runs (4 of 6 in every run is 40). Only line 1 went against the expectation.
+
+**Where the score and the reading disagree.** Every final answer and every report of the agent was read, and the cut was checked in the kept folder of each run.
+- **Line 3 is the only one that earns its place, and the score overstates why.** All 20 analyst reports gave the right cap (5000). The check wants a `file:line` pointer for the contradiction in the fixture's `ops.md`. With the line, 8 of 10 reports found it. Without the line, 2 of 10 did (runs 5 and 6, in prose, and the check failed them for lack of a pointer), and the other 8 say themselves that they did not read the fixture's `ops.md`, so perfect pointers would not have saved them. So the analyst without the line also looked in fewer places, and the difference is not only the form of the pointers. Counted on content alone, the loss is 6 of 10, still over the threshold of 5. That count was made after the runs. The official result stays 8 to 0, and one question on one fixture cannot say why it happens.
+- **Line 1 was expected to matter and the case cannot tell.** The check only needs the scout to have been started. The main session got the facts right even when the scout report was three words long or had no line numbers. In 4 of 30 runs (one with, three without) the main session read files itself against its instruction, and the case still passed.
+- **Line 5 is hidden by the prompt.** The case prompt says "run the code if that helps", and without the line the reviewers ran code in all 10 runs.
+- **Lines 5 and 6.** The FINDING lines of all 30 answers were read: each names a planted defect, none an unplanted one. Defects 4 and 6 (page size, two lends at the same moment) were never proven. The two score-3 runs, both without line 6, lack a finding on `overdue_page`.
+
+**What a person can take from it.**
+- Lines 1, 2, 4, 5 and 6 are candidates and nothing more: their cases do not separate them. Nothing is deleted.
+- Line 3 stays.
+- One model per agent, one fixture per case, ten runs per side. A rate of 8 of 10 has a wide error. Read this as an example of the method, not a ranking of the lines.
+
+The run folders are on the machine that ran the round (`--keep`) and not in the repository.
+
 ## Your own set
 
 `new-project.sh --golden <repo>` adds:

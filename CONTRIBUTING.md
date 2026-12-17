@@ -76,6 +76,6 @@ template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.s
 docs/                  the documentation pages, and docs/assets/ with the figures
                        and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
-tests/golden/          the kit's own golden cases: run-golden.sh, fixture/, cases/ (spends real tokens, never run in CI)
+tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (one instruction left out, both sides run), fixture/, cases/ (spends real tokens, never run in CI)
 .github/               the CI workflow and ci-logic.sh
 ```
