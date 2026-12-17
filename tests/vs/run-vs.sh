@@ -236,7 +236,7 @@ descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v 
 killtree() { local p l; l="$(descendants "$1")"; kill -KILL -- "-$1" 2>/dev/null; for p in $l "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
 # The key or token is in the environment of the model's shell, so it can end up in what claude printed or wrote. After a run the
 # exact value of every secret variable passed on (every name in VS_PASS_ENV counts) is replaced in all files of the run folder, by
-# <redacted:NAME>. Not in .git: a key that was committed stays readable there, so the runner looks for it and warns by name. A value
+# <redacted:NAME>. Not in .git: a key that was committed stays readable there, so the runner looks for it (objects, config, COMMIT_EDITMSG, logs) and warns by name, or warns that it could not look. A value
 # under 8 characters is not replaced (it would mangle other text): the runner says so by name. Values are never printed.
 # The values are read from the environment, never from a command line.
 redact_run() { # <rundir>
@@ -268,16 +268,45 @@ for d, ds, fs in os.walk(sys.argv[1]):
             o = o.replace(v, ("<redacted:%s>" % r).encode())
         if o != b:
             open(p, "wb").write(o)
-# a key that the model committed is in the objects of the kept repo: look, and say which variable, never the value
+# a key that the model committed is in the objects of the kept repo, and one can sit in the other files of .git (config,
+# COMMIT_EDITMSG, logs): look in both, and say which variable (and which file), never the value. When the objects cannot be read
+# (git fails, or runs past VS_SCAN_TIMEOUT seconds, 60 by default), say that the repo could not be checked.
 repo = os.path.join(sys.argv[1], "ws", "repo")
-if vals and os.path.isdir(os.path.join(repo, ".git")):
+gitdir = os.path.join(repo, ".git")
+if vals and os.path.isdir(gitdir):
     try:
-        objs = subprocess.run(["git", "-C", repo, "cat-file", "--batch-all-objects", "--batch"], capture_output=True, timeout=60).stdout
+        secs = int(os.environ.get("VS_SCAN_TIMEOUT", "60"))
+    except ValueError:
+        secs = 60
+    objs, ok = b"", True
+    try:
+        p = subprocess.run(["git", "-C", repo, "cat-file", "--batch-all-objects", "--batch"], capture_output=True, timeout=max(secs, 1))
+        if p.returncode != 0:
+            ok = False
+        objs = p.stdout
     except Exception:
-        objs = b""
+        ok = False
+    files = {}
+    for d, ds, fs in os.walk(gitdir):
+        if d == gitdir and "objects" in ds:
+            ds.remove("objects")
+        for f in fs:
+            fp = os.path.join(d, f)
+            if os.path.islink(fp):
+                continue
+            try:
+                files[os.path.relpath(fp, repo)] = open(fp, "rb").read()
+            except OSError:
+                ok = False
     for n in sorted({r for _, r in vals}):
-        if any(v in objs for v, r in vals if r == n):
+        mine = [v for v, r in vals if r == n]
+        if any(v in objs for v in mine):
             sys.stderr.write("warning: the value of %s is in a git object of %s. Look there before you share this run folder\n" % (n, repo))
+        for fn in sorted(files):
+            if any(v in files[fn] for v in mine):
+                sys.stderr.write("warning: the value of %s is in %s of %s. Look there before you share this run folder\n" % (n, fn, repo))
+    if not ok:
+        sys.stderr.write("warning: could not check the git data of %s for a leaked key (git failed, ran out of time, or a file could not be read). Look there before you share this run folder\n" % repo)
 ' "$1" $secret_names 2>&3 || echo "warning: could not remove the secrets from $1" >&3
 }
 

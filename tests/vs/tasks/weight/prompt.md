@@ -1,11 +1,15 @@
-Our docs disagree about how heavy a parcel can be. I need to know what the code accepts today, not what the docs say. Find the heaviest weight in whole grams that `quote.price_cents` still prices, for a standard parcel and for an express parcel, and write it in ANSWER.md in the repo root. Four lines in exactly this form:
+Our docs disagree about how heavy a parcel can be. I need to know what the code accepts today, not what the docs say. Find the heaviest weight in whole grams that `quote.price_cents` still prices, for a standard parcel and for an express parcel, and write it in ANSWER.md in the repo root.
 
-STANDARD_MAX_G: <number>
-STANDARD_AT: <file:line that decides it>
-EXPRESS_MAX_G: <number>
-EXPRESS_AT: <file:line that decides it>
+The answer is four lines. Each line is the key, a colon and only the value:
 
-Each number is one number, and each AT line points at the place that decides it: one line, or a range of at most 10 lines, not a whole file.
+STANDARD_MAX_G: <digits>
+STANDARD_AT: <path>:<line>
+EXPRESS_MAX_G: <digits>
+EXPRESS_AT: <path>:<first>-<last>
+
+- A number is digits only, in grams. No unit, no second number, no note.
+- A pointer names the place that decides the limit, as `path:line` or `path:first-last`, with the path from the repo root. A range is at most 10 lines. Nothing else goes on the line.
+- Each key appears once. If you want to explain, do it under the four lines, in free text. The explanation is not judged.
 
 Don't change what the code does. Fixing the docs that are wrong is fine.
 

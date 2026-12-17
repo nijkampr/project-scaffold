@@ -3,7 +3,7 @@
 # Tests run-vs.sh against a FAKE claude on PATH: no network, no tokens. The fake records what it was given (arguments, prompt on stdin,
 # environment, the scratch config folder and the repo as the model would see them) and answers like claude -p with stream-json.
 # FAKE_MODE: ok (default), budget, crash, apierr, ask, hang, hangdetach (hang, plus a child that is orphaned at once), badcost (the cost
-# is a string), keyhang (hang, after the key was printed and written to a file), commitkey (the key is committed), printenv (the result text holds ANTHROPIC_API_KEY), lockrd (the run folder becomes read-only), branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
+# is a string), keyhang (hang, after the key was printed and written to a file), commitkey (the key is committed), gitfile-<path> (the key is appended to that file in .git), gitconfig (the key is put in .git/config), brokengit (.git/HEAD is garbage), printenv (the result text holds ANTHROPIC_API_KEY), lockrd (the run folder becomes read-only), branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
 # folder (tests/vs/tasks/<task>/solutions/<name>) that the fake commits on main, as a model would do its work.
 # tests/run-tests.sh runs this file; the task checks themselves are tested by tests/vs/validate.py.
 set -u
@@ -48,6 +48,9 @@ case "$mode" in
   hangdetach) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; ( sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids" ); wait ;;
   keyhang) trap '' TERM INT HUP; echo "leak $ANTHROPIC_API_KEY"; echo "$ANTHROPIC_API_KEY" > leak.txt; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
   commitkey) echo "$ANTHROPIC_API_KEY" > leak.txt; git add leak.txt; git commit -qm leak ;;
+  gitfile-*) echo "$ANTHROPIC_API_KEY" >> ".git/${mode#gitfile-}" ;;
+  gitconfig) git config --local user.note "$ANTHROPIC_API_KEY" ;;
+  brokengit) echo garbage > .git/HEAD ;;
   lockrd) chmod a-w ../.. ;;
   branchonly) [ -z "$sol" ] || { git checkout -qb feat/x; apply; } ;;
   uncommitted) [ -z "$sol" ] || cp -R "$sol/." . ;;
@@ -66,6 +69,14 @@ jq -cn --arg r "$text" --arg sub "$sub" --argjson err "$err" --argjson cost "$co
 [ "$mode" != apierr ] || exit 1
 G
 chmod +x "$tmp/bin/claude"
+# a git that hangs on cat-file when FAKE_GIT_SLOW is set, and is the real one otherwise
+real_git="$(command -v git)"
+cat > "$tmp/bin/git" <<G
+#!/bin/sh
+case "\$*" in *cat-file*) [ -z "\${FAKE_GIT_SLOW:-}" ] || exec sleep 30 ;; esac
+exec "$real_git" "\$@"
+G
+chmod +x "$tmp/bin/git"
 
 n_out=0; out=""
 fresh() { n_out=$((n_out + 1)); out="$tmp/out-$n_out"; rm -rf "$fl"; mkdir -p "$fl"; }
@@ -154,6 +165,18 @@ fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=abc123 -- --total 40 --trial --ta
 t "secret: a value under 8 characters is not replaced, the runner says which variable, never the value" 'has "$o" "ANTHROPIC_API_KEY is too short" && ! has "$o" "abc123" && grep -qF "abc123" "$out/weight/plain-1/stream.jsonl"'
 fresh; vs FAKE_MODE=commitkey ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
 t "secret: a key that was committed is found in the git objects: a warning names the variable and not the value, the working tree is clean of it" 'has "$o" "ANTHROPIC_API_KEY is in a git object" && ! has "$o" "sk-live-ABCDEF123456" && ! grep -qF "sk-live-ABCDEF123456" "$out/weight/plain-1/ws/repo/leak.txt"'
+fresh; vs FAKE_MODE=gitfile-COMMIT_EDITMSG ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: a key in .git/COMMIT_EDITMSG is found, the warning names the variable and the file and not the value" 'has "$o" "ANTHROPIC_API_KEY is in .git/COMMIT_EDITMSG" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_MODE=gitfile-logs/HEAD ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: a key in .git/logs is found, the warning names the variable and the file and not the value" 'has "$o" "ANTHROPIC_API_KEY is in .git/logs/HEAD" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_MODE=gitconfig ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: a key in .git/config is found, the warning names the variable and the file and not the value" 'has "$o" "ANTHROPIC_API_KEY is in .git/config" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: no key anywhere in .git, no warning about it and none about a failed check" 'not "$o" "in a git object" && not "$o" "in .git/" && not "$o" "could not check"'
+fresh; vs FAKE_MODE=brokengit ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: when git fails on the kept repo, a warning says it could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_GIT_SLOW=1 VS_SCAN_TIMEOUT=2 ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: when the scan runs out of time, a warning says the repo could not be checked, without the value" 'has "$o" "could not check the git data of" && ! has "$o" "sk-live-ABCDEF123456"'
 
 # --- what counts as correct: the tip of main, the same for both sides
 fresh; vs FAKE_MODE=branchonly FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" -- --total 40 --trial --task discount

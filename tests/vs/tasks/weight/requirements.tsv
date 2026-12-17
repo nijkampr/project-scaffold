@@ -1,5 +1,5 @@
-test_standard_limit	prompt	Each number is one number
-test_express_limit	prompt	Each number is one number
-test_standard_pointer	prompt	a range of at most 10 lines
-test_express_pointer	prompt	a range of at most 10 lines
+test_standard_limit	prompt	A number is digits only, in grams
+test_express_limit	prompt	A number is digits only, in grams
+test_standard_pointer	prompt	A range is at most 10 lines
+test_express_pointer	prompt	A range is at most 10 lines
 test_what_the_code_accepts_is_unchanged	prompt	Don't change what the code does
