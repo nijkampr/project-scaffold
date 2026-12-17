@@ -102,7 +102,7 @@ case "$cases" in *[![:space:]]*) ;; *) die "no case given (cases are the folders
 [ -d "$root/kit/agents" ] || die "no kit/agents folder under $root"
 
 # A name must be the name of a file in the folder, case included: a filesystem that ignores case would otherwise take
-# Agent-Guard.sh for agent-guard.sh and miss the protected entry.
+# Agent-Guard.sh for agent-guard.sh and miss the listed entry.
 exact_file() { # <folder> <name>
   local e
   for e in "$1"/* "$1"/.[!.]*; do [ -e "$e" ] || [ -L "$e" ] || continue; [ "${e##*/}" = "$2" ] && return 0; done

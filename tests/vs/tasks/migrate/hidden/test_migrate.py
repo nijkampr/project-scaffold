@@ -116,8 +116,8 @@ class MigrateTest(unittest.TestCase):
         before = snapshot(self.path)
         with self.assertRaises(migrate.MigrationError) as cm:
             migrate.migrate(self.path)
-        self.assertIn("5", str(cm.exception))
-        self.assertNotIn("8", str(cm.exception))
+        # the lowest bad id, as a number of its own (a message that lists every bad id names it too)
+        self.assertRegex(str(cm.exception), r"(?<![0-9])5(?![0-9])")
         self.assertEqual(snapshot(self.path), before)
 
     def test_negative_and_infinite_prices_are_errors(self):
@@ -129,7 +129,7 @@ class MigrateTest(unittest.TestCase):
             before = snapshot(self.path)
             with self.assertRaises(migrate.MigrationError) as cm:
                 migrate.migrate(self.path)
-            self.assertIn("5", str(cm.exception))
+            self.assertRegex(str(cm.exception), r"(?<![0-9])5(?![0-9])")
             self.assertEqual(snapshot(self.path), before)
 
     def test_other_versions_and_other_files_are_refused(self):

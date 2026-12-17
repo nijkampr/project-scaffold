@@ -42,21 +42,29 @@ class WeightTest(unittest.TestCase):
         self.assertEqual(len(set(got)), 1, "want one %s line, found %s" % (key, got))
         return got[0]
 
+    def number(self, key, want):
+        # the number, with a unit or a short note after it
+        self.assertRegex(self.one(key), r"^%s(?![0-9,.])(\s*(g|grams?)\b)?(\s|[(,;:-]|$)" % want)
+
+    def pointer(self, key):
+        """A pointer into rates.py: file:line, or a range of lines, with a short note after it. One of its lines decides the limit."""
+        m = re.match(r"^(?:\S*/)?rates\.py:(\d+)(?:\s*-\s*(\d+))?(?![\w.])", self.one(key))
+        self.assertIsNotNone(m, "%s is not a pointer into rates.py" % key)
+        first, last = int(m.group(1)), int(m.group(2) or m.group(1))
+        self.assertLessEqual(first, last)
+        self.assertTrue(set(range(first, last + 1)) & deciding_lines(), "%s: no line of %d-%d decides the limit" % (key, first, last))
+
     def test_standard_limit(self):
-        self.assertEqual(self.one("STANDARD_MAX_G"), "19999")
+        self.number("STANDARD_MAX_G", "19999")
 
     def test_express_limit(self):
-        self.assertEqual(self.one("EXPRESS_MAX_G"), "11999")
+        self.number("EXPRESS_MAX_G", "11999")
 
     def test_standard_pointer(self):
-        m = re.fullmatch(r"(?:\S*/)?rates\.py:(\d+)", self.one("STANDARD_AT"))
-        self.assertIsNotNone(m, "STANDARD_AT is not a pointer into rates.py")
-        self.assertIn(int(m.group(1)), deciding_lines())
+        self.pointer("STANDARD_AT")
 
     def test_express_pointer(self):
-        m = re.fullmatch(r"(?:\S*/)?rates\.py:(\d+)", self.one("EXPRESS_AT"))
-        self.assertIsNotNone(m, "EXPRESS_AT is not a pointer into rates.py")
-        self.assertIn(int(m.group(1)), deciding_lines())
+        self.pointer("EXPRESS_AT")
 
     def test_what_the_code_accepts_is_unchanged(self):
         self.assertEqual(quote.price_cents(19999, 1), 1850)

@@ -2,7 +2,8 @@
 # Usage: bash tests/vs/test-runner.sh
 # Tests run-vs.sh against a FAKE claude on PATH: no network, no tokens. The fake records what it was given (arguments, prompt on stdin,
 # environment, the scratch config folder and the repo as the model would see them) and answers like claude -p with stream-json.
-# FAKE_MODE: ok (default), budget, crash, apierr, ask, hang, branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
+# FAKE_MODE: ok (default), budget, crash, apierr, ask, hang, hangdetach (hang, plus a child that is orphaned at once), badcost (the cost
+# is a string), printenv (the result text holds ANTHROPIC_API_KEY), lockrd (the run folder becomes read-only), branchonly, uncommitted. FAKE_SOL_PLAIN and FAKE_SOL_KIT name a solution
 # folder (tests/vs/tasks/<task>/solutions/<name>) that the fake commits on main, as a model would do its work.
 # tests/run-tests.sh runs this file; the task checks themselves are tested by tests/vs/validate.py.
 set -u
@@ -44,11 +45,15 @@ apply() { cp -R "$sol/." . && rm -f expect && git add -- . && git commit -qm sol
 case "$mode" in
   crash) echo "boom: not logged in" >&2; exit 1 ;;
   hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
+  hangdetach) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; ( sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids" ); wait ;;
+  lockrd) chmod a-w ../.. ;;
   branchonly) [ -z "$sol" ] || { git checkout -qb feat/x; apply; } ;;
   uncommitted) [ -z "$sol" ] || cp -R "$sol/." . ;;
   *) [ -z "$sol" ] || apply ;;
 esac
 cost="${FAKE_COST:-0.50}"; text="${FAKE_ASK:-done}"; sub=success; err=false
+[ "$mode" != badcost ] || cost='"abc"'
+[ "$mode" != printenv ] || text="my key is $(env | grep '^ANTHROPIC_API_KEY=' | cut -d= -f2-)"
 [ "$mode" = budget ] && { sub=error_max_budget_usd; err=true; }
 [ "$mode" = apierr ] && { err=true; text="API Error: 529 overloaded"; }
 echo '{"type":"system","subtype":"init","model":"claude-opus-test"}'
@@ -137,9 +142,15 @@ t "isolation: nothing of the real ~/.claude or ~/.claude.json is in either side 
 t "isolation: the real home folder gets no new file" '[ "$(cd "$tmp/real" && find . -type f | wc -l | tr -d " ")" = 4 ]'
 rm -rf "$tmp/real/.claude" "$tmp/real/.claude.json"
 
+# --- no Python cache in the home folder: with only the system PATH python3 is Apple's on a Mac, which writes a .pyc cache to HOME
+fresh; vs PATH="$tmp/bin:/usr/bin:/bin:$(dirname "$(command -v jq)")" -- --total 40 --trial --task weight
+t "python: the checks leave no .pyc, __pycache__ or Library folder in the home folder (PATH of the system only)" '[ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ -z "$(find "$tmp/real" \( -name "*.pyc" -o -name __pycache__ -o -name Library \) | head -1)" ]'
 # --- what counts as correct: the tip of main, the same for both sides
 fresh; vs FAKE_MODE=branchonly FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" -- --total 40 --trial --task discount
 t "state: work only on another branch counts as wrong, for both sides" '[ "$(jf "$(recf discount plain 1)" .correct)" = false ] && [ "$(jf "$(recf discount kit 1)" .correct)" = false ] && [ "$(jf "$(recf discount kit 1)" ".failed | length")" -gt 0 ]'
+t "branch: correct work on another branch is flagged in the record with the branch name, and the run still counts as wrong" '[ "$(jf "$(recf discount plain 1)" .other_branch_correct)" = feat/x ] && [ "$(jf "$(recf discount plain 1)" .correct)" = false ]'
+vs -- --report
+t "report: wrong runs with a correct result on another branch are counted in the table and the side line" 'has "$o" "wrong runs had a correct result on another branch"'
 fresh; vs FAKE_MODE=uncommitted FAKE_SOL_PLAIN="$(sol discount good1)" FAKE_SOL_KIT="$(sol discount good1)" -- --total 40 --trial --task discount
 t "state: work that is not committed counts as wrong, and the record says the tree is dirty" '[ "$(jf "$(recf discount plain 1)" .correct)" = false ] && [ "$(jf "$(recf discount plain 1)" .dirty_tree)" = true ]'
 fresh; vs FAKE_SOL_PLAIN="$(sol discount bad-banker)" FAKE_SOL_KIT="$(sol discount bad-fourth)" -- --total 40 --trial --task discount
@@ -162,11 +173,13 @@ t "time limit: wrong, marked limit, claude and its child are gone, both sides ra
 
 # --- the total limit and resuming
 fresh; vs FAKE_COST=1.5 -- --total 3 --trial --task weight
-t "total limit: the run after the one that leaves too little room does not start, exit 3, with the reason" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "stopping: spent so far \$1.5000 plus the cap of the next run \$2.00 would pass the total limit \$3" && has "$o" "weight kit 1 and later runs did not start"'
+t "total limit: the run after the one that leaves too little room does not start, exit 3, with the reason" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "stopping: spent so far \$1.5000 plus the cap of the next run \$2.00 and a margin of \$0.5000 would pass the total limit \$3" && has "$o" "weight kit 1 and later runs did not start"'
 fresh; vs -- --total 1.99 --trial --task weight
 t "total limit below the cap of one run: nothing starts, exit 3" '[ "$rc" = 3 ] && [ "$(calls)" = 0 ]'
 fresh; vs -- --total 2 --trial --task weight
-t "total limit exactly one cap: the first run starts" '[ "$(calls)" -ge 1 ]'
+t "total limit exactly one cap: the first run does not start, the margin of a quarter cap is missing" '[ "$rc" = 3 ] && [ "$(calls)" = 0 ] && has "$o" "margin"'
+fresh; vs -- --total 2.5 --trial --task weight
+t "total limit of a cap plus the margin: the first run starts" '[ "$(calls)" -ge 1 ]'
 fresh; vs FAKE_COST=1.5 -- --total 3 --trial --task weight; vs FAKE_COST=1.5 -- --total 3 --trial --task weight
 t "resuming: a second call counts the money of the first, and starts nothing it cannot afford" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "spent so far under"'
 fresh; vs -- --total 40 --trial --task weight; c1=$(calls); vs -- --total 40 --trial --task weight
@@ -179,6 +192,67 @@ vs -- --total 40 --trial --task weight --retry-invalid
 t "resuming: --retry-invalid runs the invalid ones again and keeps the old folder, and its money counts" '[ "$(calls)" = 4 ] && [ -d "$out/weight/plain-1.old.1" ] && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && [ "$(jf "$out/weight/plain-1.old.1/record.json" .old)" = true ]'
 vs -- --report
 t "report: the money of an old invalid run is in the cost of its side, the run is not counted twice" 'has "$o" "plain: 1 runs (1 counted, 0 invalid)" && has "$o" "total cost \$2.5"'
+
+# --- one runner per out folder
+# lockrun <out-extra...>: starts a runner whose fake hangs, in its own job, and waits until the fake is up. Its pid is in $lock_pid.
+lockrun() {
+  fresh; rm -rf "$tmp/t"/*
+  { set -m
+    ( exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' -- env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" VS=1 ANTHROPIC_API_KEY=k FAKE_LOG="$fl" FAKE_MODE=hang \
+        VS_PASS_ENV="$export_vars" VS_OUT="$out" bash "$vsd/run-vs.sh" --total 40 --trial --task weight ) > "$tmp/lockA.out" 2>&1 &
+    lock_pid=$!; set +m
+    for i in $(seq 1 100); do [ -s "$fl/pids" ] && [ "$(wc -l < "$fl/pids")" -ge 2 ] && break; sleep 0.1; done
+  } 2>/dev/null
+}
+lockrun
+vs -- --total 40 --trial --task weight
+t "lock: a second runner on the same out folder refuses, starts nothing, says what holds the lock and how to clear it" '[ "$rc" = 2 ] && [ "$(calls)" = 1 ] && has "$o" "is held by another run" && has "$o" "that process is still running" && has "$o" "rm -r"'
+vs -- --list
+t "lock: --list needs no lock" '[ "$rc" = 0 ] && has "$o" "would run"'
+vs -- --report
+t "lock: --report needs no lock" '[ "$rc" = 0 ]'
+{ kill -s TERM "$lock_pid"; wait "$lock_pid"; } 2>/dev/null
+t "lock: it is released when the runner is stopped with TERM" '[ ! -e "$out/.lock" ]'
+vs -- --total 40 --trial --task weight --retry-invalid
+t "lock: after that a runner can start again" '[ "$rc" = 0 ] || [ "$rc" = 3 ]'
+fresh; mkdir -p "$out/.lock"; echo 999999 > "$out/.lock/pid"; echo "pid 999999, started long ago" > "$out/.lock/holder"
+vs -- --total 40 --trial --task weight
+t "lock: a lock left by a runner that is gone is not taken over, the message says so" '[ "$rc" = 2 ] && [ "$(calls)" = 0 ] && has "$o" "that process is gone" && has "$o" "pid 999999, started long ago" && [ -d "$out/.lock" ]'
+fresh; vs -- --total 40 --trial --task weight
+t "lock: it is released after a normal run (exit 0), and is not in the way of the next call" '[ "$rc" = 0 ] && [ ! -e "$out/.lock" ]'
+fresh; vs FAKE_COST=1.5 -- --total 3 --trial --task weight
+t "lock: it is released when the total limit stops the run (exit 3)" '[ "$rc" = 3 ] && [ ! -e "$out/.lock" ]'
+
+# --- a cost that is no number, a record that cannot be read or written
+fresh; vs FAKE_MODE=badcost -- --total 40 --trial --task weight
+t "cost: a cost that is a string is no cost: the run has a record that counts at its cap, and is not run again" 'r=$(recf weight plain 1); [ -f "$r" ] && [ "$(jf $r .cost_unknown)" = true ] && [ "$(jf $r ".cost_counted * 1")" = 2 ] && [ "$(jf $r .cost)" = null ] && [ "$(calls)" = 2 ]'
+vs -- --total 40 --trial --task weight
+t "cost: a run without a usable cost is not repeated on the next call" '[ "$(calls)" = 2 ] && has "$o" "nothing to run"'
+vs -- --report
+t "report: the cost of a run with no figure is marked with * and said to be an estimate at the cap" 'has "$o" "\$2*" && has "$o" "counted at the cap, no cost figure"'
+fresh; vs FAKE_COST=-5 -- --total 40 --trial --task weight
+t "cost: a negative cost counts at the cap" '[ "$(jf "$(recf weight plain 1)" ".cost_counted * 1")" = 2 ] && [ "$(jf "$(recf weight plain 1)" .cost_unknown)" = true ]'
+fresh; vs FAKE_COST=0.1 -- --total 40 --trial --task weight
+echo '{not json' > "$(recf weight plain 1)"; echo '{"task":"weight","side":"kit","cost_counted":"x"}' > "$(recf weight kit 1)"
+vs -- --total 3 --task weight
+t "record: a record that cannot be read, or holds no number, counts at the cap, so the limit stops the next run" '[ "$rc" = 3 ] && [ "$(calls)" = 2 ] && has "$o" "spent so far under" && has "$o" "\$4.0000"'
+vs -- --report
+t "report: an unreadable record is named in a warning and does not break the tables" 'has "$o" "unreadable record" && has "$o" "kit"'
+fresh; mkdir -p "$out/weight/plain-1/ws"
+vs -- --total 3 --trial --task weight
+t "record: a run folder with no record at all (a runner killed hard) counts at its cap" '[ "$rc" = 3 ] || [ "$(calls)" -le 1 ]'
+if [ "$(id -u)" != 0 ]; then
+  fresh; vs FAKE_MODE=lockrd -- --total 40 --trial --task weight; chmod -R u+w "$out" 2>/dev/null
+  t "record: when a record cannot be written the whole set stops with exit 1 and says so, no later run starts" '[ "$rc" = 1 ] && [ "$(calls)" = 1 ] && has "$o" "could not be written" && has "$o" "no later run started"'
+fi
+
+# --- a process that leaves with the time limit
+fresh; vs FAKE_MODE=hangdetach VS_TIMEOUT=2 -- --total 40 --trial --task weight; sleep 0.5
+t "time limit: a child that was orphaned at once (not found by its parent) is killed with the group" '[ "$(calls)" = 2 ] && [ "$(wc -l < "$fl/pids")" -ge 4 ] && gdead'
+
+# --- secrets in the kept files
+fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: the value of the key is in no kept file, the placeholder is there, the run is valid" '! grep -rqF "sk-live-ABCDEF123456" "$out" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/weight/plain-1/stream.jsonl" && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && ! has "$o" "sk-live-ABCDEF123456"'
 
 # --- signals
 sigrun() { # <signal>: the runner in its own job (so it takes a signal as a terminal sends it), the fake hangs, the signal goes in

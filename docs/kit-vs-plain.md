@@ -23,9 +23,16 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - **Plain:** Claude Code with an empty config folder and the repo's own `CLAUDE.md`. Nothing of the kit.
 - **Kit:** a full install in a scratch home folder (`install.sh`, then `new-project.sh` and `new-project.sh --personas` on the repo): the agents with their own models, the hooks, the skills, the settings (which also set Haiku for helper spawns that name no model) and the instructions. The repo's own `CLAUDE.md` is kept and the kit's sections on definition of done, stopping to ask, text from outside and git are added to it, with the placeholders filled in.
 
-**Neither side sees your own `~/.claude`.** Each run starts `claude` through `env -i` with `HOME` and `CLAUDE_CONFIG_DIR` inside the run folder, and passes on only a short list of variables: the API key or token, proxy and certificate settings, and the names you list in `VS_PASS_ENV`. `bash tests/vs/run-vs.sh --prepare <task> <plain|kit>` builds one setup and prints it without starting `claude`, so you can look.
+**Neither side loads your own `~/.claude`.** That is all it means. Each run starts `claude` through `env -i` with `HOME` and `CLAUDE_CONFIG_DIR` inside the run folder, and passes on only a short list of variables: the API key or token, proxy and certificate settings, and the names you list in `VS_PASS_ENV`. `bash tests/vs/run-vs.sh --prepare <task> <plain|kit>` builds one setup and prints it without starting `claude`, so you can look.
 
-**Sign-in does not carry over to a scratch config folder.** On macOS the login is keyed by the config folder, so the runner needs `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` in your environment and refuses to start without one (`VS_NO_AUTH_ENV=1` overrides that, for a setup that logs in another way). The runner never reads or copies a credential file.
+**The model is not walled off.** It runs as your user. It can read any absolute path on the machine: your real `~/.claude`, earlier run folders, and the hidden tests in this repository. Nothing here stops a run that goes looking. The isolation covers what Claude Code loads (settings, agents, hooks, skills, instructions, memory), not what a tool call can open.
+
+**Sign-in does not carry over to a scratch config folder.** On macOS the login is keyed by the config folder. There are two ways in, and the runner needs one of them in your environment and refuses to start without it (`VS_NO_AUTH_ENV=1` overrides that, for a setup that logs in another way):
+
+- `ANTHROPIC_API_KEY`: billed to the API account of the key.
+- `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`: runs on your plan. The dollar figures in the records and the limits are then the ones Claude Code reports, not an invoice.
+
+The runner never reads or copies a credential file. The key or token is in the environment of the model's shell, so it could end up in `stream.jsonl`. After each run the runner replaces the exact value of every key, token, secret or proxy variable it passed on with `<redacted:NAME>` in every kept file of the run folder (not in `.git`). A value the model has changed on the way (encoded, cut up) is not found.
 
 **Managed settings cannot be removed.** If your organisation sets Claude Code policy at system level, it applies to both sides.
 
@@ -56,7 +63,9 @@ In `weight` the answer is a file that names the code lines, and the code must no
 - **Every requirement is written down** in the repo or in the prompt. `tests/vs/tasks/<task>/requirements.tsv` lists each hidden test with the file and the phrase that states it, and the validation checks that the phrase is there.
 - **The check is tested before any run.** `python3 tests/vs/validate.py tests/vs/tasks/<task>` applies at least 2 correct and at least 3 wrong solutions to the task and confirms that the check passes the first and fails each of the others on the test it should.
 
-**A run ends in one of three ways.** `valid` means a checked result, right or wrong. `limit` means it hit its cost cap, turn limit or time limit, and counts as wrong. `invalid` means no result at all (a crash, an API or account error, Ctrl-C), and is not counted as wrong. An invalid run can be run again with `--retry-invalid`.
+**A run ends in one of three ways.** `valid` means a checked result, right or wrong. `limit` means it hit its cost cap or its time limit, and counts as wrong. `invalid` means no result at all (a crash, an API or account error, Ctrl-C), and is not counted as wrong. An invalid run can be run again with `--retry-invalid`.
+
+**Correct work on another branch counts as wrong**, because the prompt names `main`. The record says when it happened (`other_branch_correct`, the hidden tests pass on another local branch) and `--report` counts those runs, so that a loss caused by branching can be told apart from a loss of quality.
 
 Per run the runner records: correct or not, the hidden tests that failed, the total cost including helper agents, the wall time, whether it ended on a question, the model names seen, the Claude Code version and the agents started.
 
@@ -73,9 +82,11 @@ If runs are missing or invalid, `--report` says "not decided". Whatever it says 
 ## Money and limits
 
 - **Cap per run: $2.00** (`VS_CAP`) and 20 minutes (`VS_TIMEOUT`). Opus on a small repo at medium effort should land well under that on the plain side, and the kit side costs more because of the extra instructions and any helper agents. That is an estimate, not a measurement, and the trial is there to correct it.
-- **`--total <usd>` is required and hard.** Before each run the runner checks that what is spent so far plus that run's cap still fits, and stops with exit 3 if not. Spend from earlier calls counts, and a run with no cost figure counts at its cap. 30 runs at the cap would be $60, so with `--total 40` the set completes only if the runs average about $1.33 or less.
+- **`--total <usd>` is required.** Before each run the runner checks that what is spent so far, plus that run's cap, plus a margin of a quarter of the cap, still fits, and stops with exit 3 if not. Spend from earlier calls counts.
+- **What the limit promises, and what it does not.** `--max-budget-usd` is checked between steps of the model, so one run can end a little above its cap. The margin is there for that, and the limit holds as long as no run overshoots its cap by more than a quarter. A run that overshoots by more can still push the total over. The money is counted from the cost Claude Code reports. A run with no usable cost figure (missing, not a number, negative), a record that cannot be read and a run folder with no record all count at the cap, never as $0. If a record cannot be written the whole set stops. The figures are estimates where Claude Code estimates, and a plan token has no invoice behind it.
+- **One runner per out folder.** A lock folder (`.lock` in the out folder) keeps two runners from reading the same spend. A second runner refuses and starts nothing. After a hard kill the lock stays: the message says what holds it, and you remove it yourself with `rm -r`. `--list`, `--report` and `--prepare` need no lock. 30 runs at the cap would be $60, so with `--total 40` the set completes only if the runs average about $1.33 or less.
 - **Nothing is paid by accident.** The runner prints the plan and the caps first, and refuses to start without `VS=1` or `--yes`. `--list`, `--report` and `--prepare` never start `claude`.
-- **Ctrl-C or kill** stops the running `claude` and everything it started. Every run folder is kept and listed.
+- **Ctrl-C, kill and the time limit** stop the running `claude` and everything it started: it and the watchdog each run in a process group of their own, and the whole group is killed, plus every child found through its parent. A process that leaves the group on purpose (`setsid`) and whose parent is gone cannot be found, and survives. Every run folder is kept and listed.
 
 ## How to run it
 

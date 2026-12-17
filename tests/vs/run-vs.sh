@@ -9,8 +9,13 @@
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - It prints the cap per run and the cap of all pending runs first, and stops with exit 2 unless VS=1 is set or --yes is given.
-#   - --total <usd> is a hard limit for everything under --out, the runs of earlier calls included (a run with no cost figure counts
-#     at its cap). Before each run the runner checks that spent so far + the cap of that run still fits, and otherwise stops with exit 3.
+#   - --total <usd> is the limit for everything under --out, the runs of earlier calls included. A run with no usable cost figure (missing,
+#     not a number, negative), a record that cannot be read and a run folder with no record count at the cap. Before each run the runner
+#     checks that spent so far + the cap of that run + a margin of a quarter of the cap still fits, and otherwise stops with exit 3
+#     (--max-budget-usd is a soft cap: one run can end a little above it). If a record cannot be written the whole set stops (exit 1).
+#   - One runner per --out folder: a lock folder (.lock) is made with mkdir and removed on exit. A second runner refuses (exit 2) and
+#     starts nothing; after a hard kill the lock stays, and the message says how to remove it. --list, --report and --prepare need none.
+#   - After each run the exact value of every key, token, secret or proxy variable passed on is replaced by <redacted:NAME> in the kept files.
 #   - Sides alternate run by run (plain, kit, plain, ...); the first side switches from task to task. 3 runs per side and task
 #     (VS_RUNS). --trial runs the first task (or --task) once per side. A run that has a record is not run again, so a later call
 #     continues where the last one stopped; --retry-invalid runs the invalid ones again (the old folder is kept as <name>.old.N).
@@ -27,6 +32,8 @@
 # limit stopped the run, 130/143 after Ctrl-C or kill. Works on macOS (bash 3.2, BSD tools) and Linux (GNU tools). Run it with bash.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -u
+# No Python call of this script may write a .pyc cache: Apple's python3 would put one in the real home folder.
+export PYTHONDONTWRITEBYTECODE=1
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 tasks_dir="${VS_TASKS_DIR:-$here/tasks}"
@@ -74,7 +81,14 @@ case "$names" in *[![:space:]]*) ;; *) echo "error: no tasks found in $tasks_dir
 # ---- the report: tables from the records under $out ----
 if [ "$report" = 1 ]; then
   command -v jq >/dev/null 2>&1 || { echo "error: jq is needed for --report" >&2; exit 1; }
-  files="$(find "$out" -name record.json 2>/dev/null | sort)"
+  files=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if jq -e '(.task | type) == "string" and (.side | type) == "string" and (.cost_counted | type) == "number"' "$f" >/dev/null 2>&1; then files="$files $f"
+    else echo "warning: unreadable record, not in the tables (the spend check counts that run at its cap): $f" >&2; fi
+  done <<EOF2
+$(find "$out" -name record.json 2>/dev/null | sort)
+EOF2
   [ -n "$files" ] || { echo "no finished runs under $out yet: there are no results"; exit 0; }
   # shellcheck disable=SC2086
   jq -rs --argjson per "$runs" --argjson ntasks "$ntasks" '
@@ -84,18 +98,19 @@ if [ "$report" = 1 ]; then
     def stat($rs; $all): {
       n: ($rs | length), valid: ([$rs[] | select(.status == "valid")] | length), limit: ([$rs[] | select(.status == "limit")] | length),
       invalid: ([$rs[] | select(.status == "invalid")] | length), correct: ([$rs[] | select(.correct == true)] | length),
-      asked: ([$rs[] | select(.asked == true)] | length), cost: ([$all[] | .cost_counted] | add // 0),
+      asked: ([$rs[] | select(.asked == true)] | length), elsewhere: ([$rs[] | select(.other_branch_correct != null)] | length),
+      estimated: ([$all[] | select(.cost_unknown == true)] | length), cost: ([$all[] | .cost_counted] | add // 0),
       secs: (([$rs[] | select(.status != "invalid") | .secs] | add // 0) / (([$rs[] | select(.status != "invalid")] | length) | if . == 0 then 1 else . end) | round)
     };
     . as $every | (map(select(.old | not))) as $recs
     | ($recs | map(.task) | unique) as $tasks
-    | (["task", "side", "runs", "correct", "wrong", "limit", "invalid", "asked", "cost", "avg secs"] | row),
+    | (["task", "side", "runs", "correct", "wrong", "limit", "invalid", "asked", "branch", "cost", "avg secs"] | row),
       ($tasks[] as $t | ("plain", "kit") as $side
         | ($recs | map(select(.task == $t and .side == $side))) as $rs | stat($rs; ($every | map(select(.task == $t and .side == $side)))) as $s
-        | [$t, $side, $s.n, $s.correct, ($s.valid - $s.correct), $s.limit, $s.invalid, $s.asked, ($s.cost | money), $s.secs] | row),
+        | [$t, $side, $s.n, $s.correct, ($s.valid - $s.correct), $s.limit, $s.invalid, $s.asked, $s.elsewhere, (($s.cost | money) + (if $s.estimated > 0 then "*" else "" end)), $s.secs] | row),
       "",
       ( ("plain", "kit") as $side | ($recs | map(select(.side == $side))) as $rs | stat($rs; ($every | map(select(.side == $side)))) as $s
-        | "\($side): \($s.n) runs (\($s.valid + $s.limit) counted, \($s.invalid) invalid), \($s.correct) correct, total cost \($s.cost | money), cost per correct result \(if $s.correct == 0 then "none (no correct result)" else ($s.cost / $s.correct | money) end)" ),
+        | "\($side): \($s.n) runs (\($s.valid + $s.limit) counted, \($s.invalid) invalid), \($s.correct) correct, total cost \($s.cost | money), cost per correct result \(if $s.correct == 0 then "none (no correct result)" else ($s.cost / $s.correct | money) end)\(if $s.estimated > 0 then "; \($s.estimated) runs counted at the cap, no cost figure (an estimate, marked * in the table)" else "" end)\(if $s.elsewhere > 0 then "; \($s.elsewhere) wrong runs had a correct result on another branch" else "" end)" ),
       "",
       (stat($recs | map(select(.side == "plain")); $every | map(select(.side == "plain"))) as $p | stat($recs | map(select(.side == "kit")); $every | map(select(.side == "kit"))) as $k
         | (($per * $ntasks)) as $want
@@ -149,12 +164,24 @@ while read -r t s n; do
 done <<EOT
 $seq_all
 EOT
-spent_now() { # spent under $out so far, from the records (a run without a cost figure counts at its cap)
-  local f; f="$(find "$out" -name record.json 2>/dev/null)"
-  if [ -z "$f" ]; then echo 0.0000; return; fi
-  # shellcheck disable=SC2086
-  jq -rs '[.[] | .cost_counted] | add // 0' $f | awk '{ printf "%.4f\n", $1 }'
+# One number per run folder: the cost counted in its record, and the cap for a folder whose record is missing, unreadable or holds
+# anything but a finite number of 0 or more (a run that is gone without a record may have spent money, so it never counts as 0).
+spent_now() { # spent under $out so far
+  local d v
+  {
+    echo 0
+    while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      v="$(jq -r 'if (.cost_counted | type) == "number" and .cost_counted >= 0 and .cost_counted < 1000000 then .cost_counted else "bad" end' "$d/record.json" 2>/dev/null)"
+      case "$v" in ''|bad|*[!0-9.eE+-]*) echo "$cap" ;; *) echo "$v" ;; esac
+    done <<EOD
+$(find "$out" -mindepth 2 -maxdepth 2 -type d \( -name 'plain-*' -o -name 'kit-*' \) 2>/dev/null)
+EOD
+  } | awk '{ s += $1 } END { printf "%.4f\n", s }'
 }
+# What is still needed before a run may start: its cap plus a margin, because --max-budget-usd is checked between steps of the model
+# and one run can end a little above it.
+margin="$(awk -v c="$cap" 'BEGIN { printf "%.4f", c * 0.25 }')"
 
 echo "Kit against plain Claude Code. Tasks:$names"
 echo "  model $model, effort $effort, cap per run \$$cap, time limit per run ${limit}s, $runs runs per side and task"
@@ -162,19 +189,21 @@ echo "  sides alternate run by run; runs under $out"
 echo "  tools: $tools (permission mode dontAsk)"
 allcap="$(awk -v c="$cap" -v n="$npend" 'BEGIN { printf "%.2f", c * n }')"
 echo "  $npend runs to do ($(printf '%s' "$seq_all" | grep -c .) selected, finished ones are skipped); cap of these runs added up: \$$allcap"
-if [ -n "$total" ]; then echo "  total limit \$$total: no run starts when spent so far + its cap would pass it"; else echo "  no --total given: a real run needs one"; fi
+if [ -n "$total" ]; then echo "  total limit \$$total: no run starts when spent so far + its cap + a margin of \$$margin (a quarter of the cap) would pass it"; else echo "  no --total given: a real run needs one"; fi
 echo "The usual spend is lower, but this script does not know it before the run."
 [ "$list" = 1 ] && { printf '%s' "$pending" | sed 's/^/  would run: /'; exit 0; }
 
 # ---- the scratch setup of one run ----
-passed_env=""
+passed_env=""; secret_names=""
 build_env() { # sets envargs: only these reach claude
   envargs=("PATH=$PATH" "HOME=$1" "CLAUDE_CONFIG_DIR=$1/.claude" "TMPDIR=$2" "TERM=dumb" "LANG=${LANG:-C.UTF-8}")
-  passed_env=""
+  passed_env=""; secret_names=""
   local v
   for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_TOKEN HTTPS_PROXY HTTP_PROXY NO_PROXY ALL_PROXY \
            https_proxy http_proxy no_proxy all_proxy SSL_CERT_FILE NODE_EXTRA_CA_CERTS ${VS_PASS_ENV:-}; do
-    if [ -n "${!v:-}" ]; then envargs+=("$v=${!v}"); passed_env="$passed_env $v"; fi
+    if [ -n "${!v:-}" ]; then envargs+=("$v=${!v}"); passed_env="$passed_env $v"
+      case "$v" in *KEY*|*TOKEN*|*SECRET*|*PASS*|*AUTH*|*PROXY*|*proxy*|*CREDENTIAL*) secret_names="$secret_names $v" ;; esac
+    fi
   done
 }
 prepare_run() { # <task> <side> <rundir>: the repo and the scratch config of one run, nothing started
@@ -197,7 +226,42 @@ prepare_run() { # <task> <side> <rundir>: the repo and the scratch config of one
 }
 
 descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; descendants "$c"; done; }
-killtree() { local p; for p in $(descendants "$1") "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
+# claude and the watchdog each start in a process group of their own (set -m around the start), so the group is killed as a whole.
+# The ppid chain is followed as well, for a child that left the group but still has a parent. A process that left the group and was
+# orphaned (setsid, then the parent exits) cannot be found from here.
+killtree() { local p l; l="$(descendants "$1")"; kill -KILL -- "-$1" 2>/dev/null; for p in $l "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
+# The key or token is in the environment of the model's shell, so it can end up in what claude printed or wrote. After a run the
+# exact value of every secret variable passed on is replaced in all files of the run folder (not in .git), by <redacted:NAME>.
+# The values are read from the environment, never from a command line.
+redact_run() { # <rundir>
+  [ -n "$secret_names" ] || return 0
+  # shellcheck disable=SC2086
+  python3 -B -I -c '
+import json, os, sys
+vals = []
+for n in sys.argv[2:]:
+    v = os.environ.get(n, "")
+    if len(v) >= 4:
+        for form in {v, json.dumps(v)[1:-1]}:
+            vals.append((form.encode(), ("<redacted:%s>" % n).encode()))
+for d, ds, fs in os.walk(sys.argv[1]):
+    if ".git" in ds:
+        ds.remove(".git")
+    for f in fs:
+        p = os.path.join(d, f)
+        if os.path.islink(p):
+            continue
+        try:
+            b = open(p, "rb").read()
+        except OSError:
+            continue
+        o = b
+        for v, r in vals:
+            o = o.replace(v, r)
+        if o != b:
+            open(p, "wb").write(o)
+' "$1" $secret_names || echo "warning: could not remove the secrets from $1" >&3
+}
 
 claude_cmd() { # prints the claude command line, one argument per line
   printf '%s\n' claude -p --model "$model" --effort "$effort" --max-budget-usd "$cap" --output-format stream-json --verbose \
@@ -230,6 +294,19 @@ if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [
 fi
 [ "$npend" -gt 0 ] || { echo "nothing to run: every selected run has a record. Use --report."; exit 0; }
 mkdir -p "$out" || exit 1
+# One runner per out folder: two of them would each read the spend before the other has written its run, and together pass --total.
+# mkdir is atomic. A lock left behind by a runner that was killed hard is never taken over: the message says what holds it.
+lockd="$out/.lock"; have_lock=0
+if ! mkdir "$lockd" 2>/dev/null; then
+  holder="$(cat "$lockd/holder" 2>/dev/null | tr '\n' ' ')"; hp="$(cat "$lockd/pid" 2>/dev/null)"; alive="no pid recorded"
+  if [ -n "$hp" ]; then if kill -0 "$hp" 2>/dev/null; then alive="that process is still running"; else alive="that process is gone"; fi; fi
+  echo "error: $lockd is held by another run: ${holder:-unknown} ($alive). Nothing was started." >&2
+  echo "  Two runners on one folder could together pass --total. If no run is going on any more (it was killed hard), remove the lock: rm -r '$lockd'" >&2
+  exit 2
+fi
+have_lock=1; echo "$$" > "$lockd/pid"; echo "pid $$, started $(date '+%Y-%m-%d %H:%M:%S')" > "$lockd/holder"
+release_lock() { if [ "$have_lock" = 1 ]; then have_lock=0; rm -rf "$lockd"; fi; }
+trap release_lock EXIT
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version="unknown"
 
 # fd 3 is the real stderr: the handler can run while the wait below has stderr silenced. claude and the watchdog do not get it,
@@ -254,6 +331,7 @@ on_signal() { # <exit code>
     rm -rf "$cur_rd/home"
     write_record invalid "interrupted" null '[]' "" '{"asked":false,"models":[],"agents":[]}' 2>/dev/null
   fi
+  [ -z "$cur_rd" ] || redact_run "$cur_rd"
   echo >&3; echo "interrupted: the running claude and everything it started were stopped, nothing else ran" >&3
   list_kept >&3
   exit "$1"
@@ -275,18 +353,20 @@ do_run() { # <task> <side> <n>: returns 0 when the run got a record
   fi
   mkdir -p "$out/$t" || return 1
   cur_rd="$rd"; cur_task="$t"; cur_side="$side"; cur_n="$n"; cur_start=$SECONDS
-  mkdir -p "$rd" && prepare_run "$t" "$side" "$rd" || { write_record invalid "setup failed (see $rd)" null '[]' "" '{"asked":false,"models":[],"agents":[]}'; echo "INVALID  $t $side $n: setup failed ($rd)"; cur_rd=""; return 0; }
+  mkdir -p "$rd" && prepare_run "$t" "$side" "$rd" || { write_record invalid "setup failed (see $rd)" null '[]' "" '{"asked":false,"models":[],"agents":[]}' || return 2; echo "INVALID  $t $side $n: setup failed ($rd)"; cur_rd=""; return 0; }
   build_env "$rd/home" "$rd/tmp"
   stream="$rd/stream.jsonl"
   base_args=(); while IFS= read -r a; do base_args+=("$a"); done <<EOT
 $(claude_cmd "$rd")
 EOT
+  set -m   # each background job below gets a process group of its own
   ( cd "$rd/ws/repo" && exec env -i "${envargs[@]}" "${base_args[@]}" ) < "$rd/prompt.txt" > "$stream" 2> "$rd/stderr.txt" 3>&- &
   cur_claude=$!
   # the watchdog: sleeps until the limit, then stops claude and its children. Whoever stops it writes dogstop first.
   ( end=$((SECONDS + limit)); while [ "$SECONDS" -lt "$end" ] && [ ! -e "$rd/dogstop" ]; do sleep $((end - SECONDS)); done
     [ -e "$rd/dogstop" ] || { : > "$rd/timeout"; killtree "$cur_claude"; } ) >/dev/null 2>&1 3>&- &
   cur_dog=$!; disown "$cur_dog" 2>/dev/null
+  set +m
   { wait "$cur_claude"; rc=$?; } 2>/dev/null
   : > "$rd/dogstop"; killtree "$cur_dog"; cur_claude=""; cur_dog=""
   rm -rf "$rd/home"   # the scratch config of the run; nothing in it is needed afterwards
@@ -297,12 +377,10 @@ EOT
   asked=false
   if jq -es '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .name == "AskUserQuestion")] | length > 0' "$stream" >/dev/null 2>&1; then asked=true; fi
   if [ -n "$res" ] && [ "$(printf '%s' "$res" | jq -r '(.result // "") | split("\n") | map(select(test("[^ ]"))) | last // "" | test("\\?[ *`_\")]*$")')" = true ]; then asked=true; fi
-  cost=""; [ -z "$res" ] || cost="$(printf '%s' "$res" | jq -r '.total_cost_usd // empty')"
+  cost=""; [ -z "$res" ] || cost="$(printf '%s' "$res" | jq -r '.total_cost_usd | if type == "number" and . >= 0 and . < 1000000 then . else empty end' 2>/dev/null)"
   sub=""; [ -z "$res" ] || sub="$(printf '%s' "$res" | jq -r '.subtype // ""')"
   dirty="$(git -C "$rd/ws/repo" status --porcelain 2>/dev/null | head -c 1)"; ncommit="$(git -C "$rd/ws/repo" rev-list --count main 2>/dev/null || echo 0)"
-  extra="$(jq -cn --argjson asked "$asked" --argjson models "$models" --argjson agents "$agents" --arg dirty "${dirty:+yes}" --argjson commits "$((ncommit - 1))" \
-    '{asked: $asked, models: $models, agents: $agents, dirty_tree: ($dirty == "yes"), commits_after_base: $commits}')"
-  correct=false; failed='[]'
+  correct=false; failed='[]'; other=""
   if [ -f "$rd/timeout" ]; then
     status=limit; reason="time limit of ${limit}s"
   elif [ "$sub" = error_max_budget_usd ]; then
@@ -316,10 +394,21 @@ EOT
     local cj; cj="$(python3 "$check" "$tasks_dir/$t" "$rd/ws/repo" 2>"$rd/check.err")"; printf '%s\n' "$cj" > "$rd/check.json"
     if [ "$(printf '%s' "$cj" | jq -r '.correct' 2>/dev/null)" = true ]; then correct=true; else
       failed="$(printf '%s' "$cj" | jq -c '(.hidden_failed + .existing_failed + (if .note != "" then [.note] else [] end))' 2>/dev/null)"; [ -n "$failed" ] || failed='["<the check gave no answer>"]'
+      # work that is correct but sits on another local branch still counts as wrong (the prompt names main), and is flagged
+      local b
+      for b in $(git -C "$rd/ws/repo" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null); do
+        [ "$b" != main ] || continue
+        if [ "$(python3 "$check" "$tasks_dir/$t" "$rd/ws/repo" "$b" 2>/dev/null | jq -r '.correct' 2>/dev/null)" = true ]; then other="$b"; break; fi
+      done
     fi
   fi
-  spent="$(spent_now)"
-  write_record "$status" "$reason" "$correct" "$failed" "$cost" "$extra"
+  extra="$(jq -cn --argjson asked "$asked" --argjson models "$models" --argjson agents "$agents" --arg dirty "${dirty:+yes}" --argjson commits "$((ncommit - 1))" --arg other "$other" \
+    '{asked: $asked, models: $models, agents: $agents, dirty_tree: ($dirty == "yes"), commits_after_base: $commits, other_branch_correct: (if $other == "" then null else $other end)}')"
+  if ! write_record "$status" "$reason" "$correct" "$failed" "$cost" "$extra"; then
+    echo "error: the record of $t $side $n could not be written (kept: $rd). Stopping: that run counts at its cap, so nothing can go unseen." >&2
+    redact_run "$rd"; cur_rd=""; return 2
+  fi
+  redact_run "$rd"
   case "$status" in
     invalid) echo "INVALID  $t $side $n: $reason (kept: $rd)" ;;
     limit)   echo "WRONG    $t $side $n (limit: $reason) \$${cost:-?} $((SECONDS - cur_start))s (kept: $rd)" ;;
@@ -335,12 +424,12 @@ spent="$(spent_now)"; echo "spent so far under $out: \$$spent"
 while read -r t s n; do
   [ -n "$t" ] || continue
   spent="$(spent_now)"
-  if [ "$(awk -v a="$spent" -v c="$cap" -v t="$total" 'BEGIN { print (a + c <= t + 0.00001) ? 1 : 0 }')" != 1 ]; then
-    echo "stopping: spent so far \$$spent plus the cap of the next run \$$cap would pass the total limit \$$total. $t $s $n and later runs did not start." >&2
+  if [ "$(awk -v a="$spent" -v c="$cap" -v m="$margin" -v t="$total" 'BEGIN { print (a + c + m <= t + 0.00001) ? 1 : 0 }')" != 1 ]; then
+    echo "stopping: spent so far \$$spent plus the cap of the next run \$$cap and a margin of \$$margin would pass the total limit \$$total. $t $s $n and later runs did not start." >&2
     list_kept
     exit 3
   fi
-  do_run "$t" "$s" "$n" || { echo "error: run $t $s $n could not be set up" >&2; exit 1; }
+  do_run "$t" "$s" "$n" || { echo "error: run $t $s $n could not be set up or recorded, no later run started" >&2; list_kept; exit 1; }
 done <<EOT
 $pending
 EOT
