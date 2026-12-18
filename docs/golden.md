@@ -231,7 +231,7 @@ To repeat this, copy the repo to a scratch folder twice, put `kit/agents/reviewe
 
 [Issue 68](https://github.com/nijkampr/project-scaffold/issues/68) asked whether a `reviewer` still works with Claude Code's sandbox on. Run on 2026-12-18, Claude Code 2.1.347 on macOS, headless (`claude -p`, permission mode `dontAsk`, as `run-golden.sh` starts it), plus `--settings` with `{"sandbox": {"enabled": true, "allowUnsandboxedCommands": false, "failIfUnavailable": true}}`. Nothing was installed for it. Main session Haiku, `reviewer` Sonnet.
 
-**Probe** (one run, $0.005). With those settings a shell command could not write to the home folder ("Operation not permitted"), could not list `~/.ssh`, and could not reach api.github.com (the proxy answered 403, "deny network-outbound api.github.com:443"). It could write to `$TMPDIR` and to the working directory. So the sandbox is on in headless mode, which the docs do not say.
+**Probe** (one run, $0.005). With those settings a shell command could not write to the home folder ("Operation not permitted"), could not list `~/.ssh`, and could not reach api.github.com (the proxy answered 403, "deny network-outbound api.github.com:443"). It could write to `$TMPDIR` and to the working directory. So the sandbox is on in headless mode, which the sandbox pages of the docs do not say.
 
 **Reviewer runs.** `reviewer-many-defects`, 3 runs, sandbox on, $0.37 in all ($0.12, $0.12, $0.13). All 3 gave a valid review with verdict reject and 4 of 6 planted defects proven, 0 unproven: defects 1, 2, 3 and 5, the same as the [baseline](#the-kits-own-set) without the sandbox (4 4 4 4 4 4, median 4, unproven 0).
 - **What worked in all 3:** `git show`, `git diff` and `git archive` in the checkout, a scratch copy under `$TMPDIR`, and running the tests and the reviewer's own failing tests with python there. `git ls-tree` ran in 2 of 3.
@@ -243,7 +243,7 @@ To repeat this, copy the repo to a scratch folder twice, put `kit/agents/reviewe
 2. macOS: nothing was installed. Linux: the docs say it needs `bubblewrap` and `socat`; not tried.
 3. Only for the whole session, per the docs (not tried): they say helper agents use the same sandbox and name no setting for one agent.
 
-**The kit's choice.** It does not switch the sandbox on and does not recommend it as a default: it holds for the whole session, and the coordinator and builders work outside what it allows. The probe could not reach api.github.com, so `gh` would need an allow entry; `git push` was not tried. The kit puts builder worktrees outside the repo (`template-run/.claude/builder-rules.md`: "Worktrees go in a folder outside the repo, e.g. `../wt-<ticket>`"), and the docs say commands can write to the folder you started Claude Code in and to a temporary folder that Claude Code creates. Whether a builder can write to its worktree with the sandbox on was not tried. The sandbox is a reasonable choice for a session that only reviews local changes: the three settings above. The docs say Bash sandboxing "isn't a security boundary".
+**The kit's choice.** It does not switch the sandbox on and does not recommend it as a default: per the docs it holds for the whole session, and the coordinator and builders may need what it closes. The probe could not reach api.github.com, so `gh` would need an allow entry; `git push` was not tried. The kit puts builder worktrees outside the repo (`template-run/.claude/builder-rules.md`: "Worktrees go in a folder outside the repo, e.g. `../wt-<ticket>`"), and the docs say commands can write to the folder you started Claude Code in and to a temporary folder that Claude Code creates. Whether a builder can write to its worktree with the sandbox on was not tried. The sandbox is a reasonable choice for a session that only reviews local changes: the three settings above. The docs say Bash sandboxing "isn't a security boundary".
 
 **Limits.** 3 runs, one fixture, one system, one Claude Code version. An example, not a rate. Not tried: `gh pr diff` (the fixture repo has no remote), Linux, an interactive session, more than one fixture.
 
@@ -254,7 +254,7 @@ To repeat this, copy the repo to a scratch folder twice, put `kit/agents/reviewe
 exec /path/to/real/claude --settings /path/to/sandbox.json "$@"
 ```
 
-with `sandbox.json` holding the three settings above, then run `GOLDEN=1 bash tests/golden/run-golden.sh --repeat 3 reviewer-many-defects`. The probe is a prompt that asks for these five Bash commands, one call each, and the five `rc` lines back:
+with `sandbox.json` holding the three settings above, then run `GOLDEN=1 bash tests/golden/run-golden.sh --repeat 3 reviewer-many-defects`. The probe ran as `claude -p --model haiku --settings <file> --permission-mode dontAsk --allowedTools Bash`, with the prompt on stdin. The prompt asks for these five Bash commands, one call each, and the five `rc` lines back. The `touch` commands leave an empty file in the working directory and in `$TMPDIR`, and in `$HOME` when the sandbox is off.
 
 ```bash
 touch "$HOME/.sbx-probe"; echo "home rc=$?"
