@@ -120,6 +120,9 @@ $(find "$out" -name record.json 2>/dev/null | sort)
 EOF2
   [ "${#files[@]}" -gt 0 ] || { echo "no finished runs under $out yet: there are no results"; exit 0; }
   if [ -f "$out/.screen" ]; then
+    for f in "${files[@]}"; do
+      jq -e '.screen == true' "$f" >/dev/null 2>&1 || { echo "error: $out is a screening folder, but $f is not a screening run. One table would mix runs that do not count with runs that do. Move that record away, or use another --out." >&2; exit 2; }
+    done
     # shellcheck disable=SC2086
     jq -rs --argjson per "${VS_RUNS:-4}" --arg names "$([ "$screen" = 1 ] && echo "$names")" '
       def pad($n): tostring | . + (" " * ($n - length));

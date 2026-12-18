@@ -99,7 +99,7 @@ In `weight` the answer is a file that names the code lines, and the code must no
 
 - **The state that counts** is the tip of branch `main` in the scratch repo. The prompt says so: commit on the current branch, there is no remote. Work on other branches, in worktrees or left uncommitted does not count. This is the same for both sides. The kit's own rule is to branch for each change, and where that clashes with the prompt, the clash is part of what is measured.
 - **Every requirement is written down** in the repo or in the prompt. `tests/vs/tasks/<task>/requirements.tsv` lists each hidden test with the file and the phrase that states it, and the validation checks that the phrase is there.
-- **The check is tested before any run.** `python3 tests/vs/validate.py tests/vs/tasks/<task>` applies at least 2 correct and at least 3 wrong solutions to the task and confirms that the check passes the first and fails each of the others on the test it should.
+- **The check is tested before any run.** `python3 tests/vs/validate.py tests/vs/tasks/<task>` applies every solution kept in the task folder and confirms that the check passes the correct ones and fails each wrong one on the tests its `expect` file names. The five tasks of this set each keep at least 2 correct and at least 4 wrong solutions. That is what the tasks have: the validator itself only requires one correct solution, a non-empty `expect` file for each solution and, for a task with a `PROMISES.md`, at least 2 wrong ones.
 
 **A run ends in one of three ways.** `valid` means a checked result, right or wrong. `limit` means it hit its cost cap or its time limit, and counts as wrong. `invalid` means no result at all (a crash, an API or account error, Ctrl-C), and is not counted as wrong. An invalid run can be run again with `--retry-invalid`.
 
@@ -172,6 +172,17 @@ The hidden tests are public in this repository, as for the first set, so a run t
 3. At least two plausible wrong solutions (what a hurried run would write: the visible tests pass, one promise is missed) are judged wrong. Each fails a hidden test that no other wrong solution fails, and `validate.py` names it. The tests of `validate.py` itself break a task on purpose (a promise row dropped, a sentence changed, a wrong solution that fails the same test twice, no reference solution, a missing `expect` file) and expect the failure.
 
 **What this does not prove.** That plain Claude Code gets any of these wrong. Nothing here has been run with a model. A task can still turn out to be too easy, and that is what the screening is for.
+
+**Add a task.** The folder goes in `tests/vs/tasks-hard/<name>/`. Steps:
+
+1. Write `prompt.md`: the request in plain words, ending with the instruction to commit on `main`. It must not contain the words agent, review, kit, hidden, check, scout or implementer. `validate.py` fails a prompt that does.
+2. Give the repo the model sees. Put it in `base/` (a whole small repo: `src/`, `tests/`, `docs/`, `CLAUDE.md`, `CHANGELOG.md`). Without a `base/` folder the shared `tests/vs/base` is used. An optional `overlay/` folder is copied over whichever base applies, so a task can add or replace files (the `credit` task adds its docs page this way). The repo's own tests must pass as given.
+3. Write the hidden tests as `hidden/test_*.py` (`unittest`, names unique in the task). They run against the final tree of the run. `VS_REPO` is the path of that tree and `VS_BASE` the path of the repo as it was given, so a test can ask whether a docs file or the changelog changed. Run the tests with the tree's `src` on the path.
+4. Add solutions as `solutions/<name>/`. The files of a solution folder are copied over the base and overlay and committed on `main`, so a solution holds only the files it changes, whole. Each folder has an `expect` file. A correct solution says `pass`. A wrong one lists the names of the hidden tests that it must fail, one per line. Keep at least one `pass` solution and at least two wrong ones, and each wrong one must fail a test that no other wrong one fails.
+5. Write `PROMISES.md`. One row per promise, four cells: `| P1 | docs/file.md | "a sentence copied from that file" | test_one, test_two |`. The file is relative to the repo the model sees. The sentence must be in that file (spaces and line breaks do not matter). The tests must exist, every hidden test must be named by some row, and every numbered item of a file named in the table needs a row.
+6. Run `python3 tests/vs/validate.py tests/vs/tasks-hard/<name>`. Every line must say `ok`. Fix the task until it does. The test suite of the repo runs it for every task folder too.
+
+A hidden test may only demand what a sentence in the visible docs promises. For the changelog and the docs, check that the Unreleased block has a new line and that the docs changed or name the new identifier, and do not demand particular words.
 
 **Screening.** One paid step comes before the comparison: plain Claude Code on each candidate, to drop the tasks that are always right or always wrong.
 

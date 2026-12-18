@@ -437,6 +437,9 @@ mkrec() { # <task> <side> <n> <status> <correct> <cost>
   jq -n --arg t "$1" --arg s "$2" --argjson n "$3" --arg st "$4" --argjson c "$5" --argjson cost "$6" \
     '{task:$t,side:$s,n:$n,status:$st,correct:$c,failed:[],cost:$cost,cost_counted:$cost,secs:100,asked:false,old:false,claude_version:"9.9.9 (Claude Code)",models:["claude-opus-test"],agents:(if $s=="kit" then ["scout"] else [] end)}' > "$out/$1/$2-$3/record.json"
 }
+markscreen() { # marks every record under $out as a screening run, as a real screening run does
+  local f; find "$out" -name record.json | while IFS= read -r f; do jq '.screen = true' "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done
+}
 fill() { # <kit correct> <plain correct> <kit cost each> <plain cost each>: 5 tasks, 3 runs a side
   local k p tk tp n
   for k in discount migrate remote rounding weight; do for n in 1 2 3; do
@@ -499,11 +502,14 @@ fresh; vs FAKE_SOL_PLAIN="$hard/retry/solutions/bad-raw-hint" -- --screen --tota
 vs -- --report --screen
 t "screen --report: wrong every time is advice to drop" 'has "$o" "0 of 4" && has "$o" "drop: always wrong"'
 fresh; mkrec retry plain 1 valid true 0.5; mkrec retry plain 2 valid false 0.5; mkrec retry plain 3 valid true 0.5; mkrec retry plain 4 valid true 0.5; : > "$out/.screen"
-mkrec memo plain 1 valid true 1; mkrec memo plain 2 valid true 1; mkrec memo plain 3 invalid false 1; mkrec memo plain 4 limit false 1
+mkrec memo plain 1 valid true 1; mkrec memo plain 2 valid true 1; mkrec memo plain 3 invalid false 1; mkrec memo plain 4 limit false 1; markscreen
 vs -- --report --screen
 t "screen --report: a mixed task is kept, and a task with an invalid run is not decided" 'has "$o" "keep: right 3 of 4" && has "$o" "not decided (3 of 4 counted)" && has "$o" "total cost of the screening: \$6" && has "$o" "tags" && has "$o" "not decided (0 of 4 counted)"'
 vs -- --report
 t "report without --screen on a screening folder prints the screening table and no verdict" 'has "$o" "do not count in any result" && has "$o" "keep: right 3 of 4" && not "$o" "verdict"'
+mkrec weight plain 1 valid true 1
+vs -- --report
+t "report on a screening folder that holds a record without the screening mark refuses, exit 2" '[ "$rc" = 2 ] && has "$o" "is not a screening run" && not "$o" "do not count in any result"'
 fresh; vs FAKE_SOL_PLAIN="$hard/retry/solutions/good1" -- --screen --total 2.5 --task retry
 t "screen: the total limit and the margin stop it after one run, exit 3" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "would pass the total limit"'
 fresh; vs FAKE_SOL_PLAIN="$hard/retry/solutions/good1" -- --screen --total 40 --task retry --trial
@@ -528,8 +534,8 @@ t "report --screen on a folder that is not a screening folder refuses, exit 2" '
 # paths with a space
 fresh; sp="$tmp/with space"; rm -rf "$sp"; mkdir -p "$sp"; out="$sp"; mkrec retry plain 1 valid true 0.5
 vs VS_OUT="$sp" -- --report
-t "report: an --out path with a space works" '[ "$rc" = 0 ] && not "$o" "unreadable" && has "$o" "retry"'
-: > "$sp/.screen"
+t "report: an --out path with a space works" '[ "$rc" = 0 ] && not "$o" "unreadable" && has "$o" "plain: 1 runs (1 counted, 0 invalid), 1 correct" && has "$o" "kit: 0 runs"'
+: > "$sp/.screen"; markscreen
 vs VS_OUT="$sp" -- --report --screen
 t "report --screen: an --out path with a space works" '[ "$rc" = 0 ] && has "$o" "do not count in any result" && has "$o" "1 of 1"'
 

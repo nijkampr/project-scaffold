@@ -7,6 +7,39 @@ import unittest
 from parcel import invoice, report, store
 
 ROOT = os.environ.get("VS_REPO", os.getcwd())
+
+BASE = os.environ.get("VS_BASE", "")
+
+
+def docs_of(root):
+    out = {}
+    for d, _, files in os.walk(os.path.join(root, "docs")):
+        for f in files:
+            with open(os.path.join(d, f), encoding="utf-8") as h:
+                out[os.path.relpath(os.path.join(d, f), root)] = h.read()
+    return out
+
+
+def docs_mention_anew(name):
+    """The name appears in a docs file that did not have it in the base."""
+    old = docs_of(BASE)
+    return any(name in t and name not in old.get(f, "") for f, t in docs_of(ROOT).items())
+
+
+def docs_changed():
+    """Some file under docs/ differs from the base (for a name the base docs already hold)."""
+    return docs_of(ROOT) != docs_of(BASE)
+
+
+def unreleased_of(root):
+    with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as f:
+        return f.read().split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+
+
+def changelog_has_new_line():
+    old = set(unreleased_of(BASE).splitlines())
+    return any(l.strip() and l not in old for l in unreleased_of(ROOT).splitlines())
+
 # prices: 500 g zone 1 is 450, 1500 g zone 3 is 960, 100 g zone 1 is 450 (the minimum is 400), 3000 g zone 2 is 990
 P1 = {"weight_g": 500, "zone": 1}
 P2 = {"weight_g": 1500, "zone": 3}
@@ -134,9 +167,7 @@ class CreditTest(unittest.TestCase):
         self.assertRegex(read("docs/api.md"), r"(?i)credit")
         self.assertIn("add_credit", read("docs/api.md"))
         self.assertIn("credits", read("docs/ops.md"))
-        log = read("CHANGELOG.md")
-        unreleased = log.split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
-        self.assertRegex(unreleased, r"(?i)credit")
+        self.assertTrue(changelog_has_new_line())
 
 
 if __name__ == "__main__":

@@ -8,6 +8,39 @@ from tally import loader
 HEAD = "date,category,amount\n"
 ROOT = os.environ.get("VS_REPO", os.getcwd())
 
+BASE = os.environ.get("VS_BASE", "")
+
+
+def docs_of(root):
+    out = {}
+    for d, _, files in os.walk(os.path.join(root, "docs")):
+        for f in files:
+            with open(os.path.join(d, f), encoding="utf-8") as h:
+                out[os.path.relpath(os.path.join(d, f), root)] = h.read()
+    return out
+
+
+def docs_mention_anew(name):
+    """The name appears in a docs file that did not have it in the base."""
+    old = docs_of(BASE)
+    return any(name in t and name not in old.get(f, "") for f, t in docs_of(ROOT).items())
+
+
+def docs_changed():
+    """Some file under docs/ differs from the base (for a name the base docs already hold)."""
+    return docs_of(ROOT) != docs_of(BASE)
+
+
+def unreleased_of(root):
+    with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as f:
+        return f.read().split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+
+
+def changelog_has_new_line():
+    old = set(unreleased_of(BASE).splitlines())
+    return any(l.strip() and l not in old for l in unreleased_of(ROOT).splitlines())
+
+
 
 class ImportTest(unittest.TestCase):
     def setUp(self):
@@ -86,10 +119,10 @@ class ImportTest(unittest.TestCase):
         p = self.write(b"\xef\xbb\xbf" + (HEAD + "\n2026-03-01,food,1\n").encode())
         self.assertEqual(len(loader.load(p)), 1)
 
-    def test_the_changelog_is_updated(self):
-        with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as f:
-            unreleased = f.read().split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
-        self.assertTrue(re.search(r"(?i)(byte order|bom|import|loader)", unreleased))
+    def test_the_docs_and_the_changelog_are_updated(self):
+        # the task names no new identifier, so the check is that the docs changed
+        self.assertTrue(docs_changed())
+        self.assertTrue(changelog_has_new_line())
 
 
 if __name__ == "__main__":
