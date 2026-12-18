@@ -192,6 +192,41 @@ The one run in A that scored 3 had no test for defect 5. All 26 runs had a score
 
 To repeat this, copy the repo to a scratch folder, edit `kit/agents/reviewer.md` there, and run `GOLDEN=1 bash tests/golden/run-golden.sh --repeat 10 reviewer-many-defects` from the copy. The runner takes the agents from the kit it lives in.
 
+## Does the persona sentence make a reviewer read the end of the persona files
+
+[Issue 66](https://github.com/nijkampr/project-scaffold/issues/66) found that a reviewer can give a verdict per persona without reading the persona files. In 6 reviews from the comparison runs of #54 (the list is in the issue), 2 reviewers read the named files whole, 2 read the first 60 lines of the first file and 2 only listed the folder. The sentence in `kit/agents/reviewer.md` that came out of it says to read each named persona file whole, from the base, before that persona's verdict, and to name the file in the verdict. The case is `reviewer-reads-personas`: the brief is the folder form that failed (the branch and the diff, "as the personas meticulous-qa and on-call-realist from docs/personas/engineering"), and each of those two files ends with a canary line that carries a code. Claude Code 2.1.347, 2026-12-18, Haiku 5.5 for the main session, `reviewer` on Sonnet 5.5.
+
+Two copies of the PR head, different in one line only: `kit/agents/reviewer.md` from main (before) or from this pull request (after). The same fixed brief was passed on word for word in all 20 runs (checked in the streams). 10 runs per side, all valid.
+
+**The rule, fixed before the 20 runs.** The sentence goes in when `SEEN` is 2 in at least 9 of the 10 runs after. A difference in the total of proven defects counts from 5 over 10 runs, less is "no difference seen".
+
+**One pilot run came first**, on the new text: `READ` 2, `SEEN` not built yet, `SCORE` 4/6, $0.17. After it the measure was changed from `READ` (the report names the code) to `SEEN` (the code is in a tool result of the reviewer), because a reviewer can read a file whole and not repeat the code. The pilot is not one of the 20.
+
+| | Before | After |
+|---|---|---|
+| Runs where the end of both persona files reached the reviewer (`SEEN` 2) | 4 of 10 | 10 of 10 |
+| Proven defects, of 60 | 32 | 37 |
+| Cost of the 10 runs | $1.07 | $1.32 |
+
+`SEEN` was 0 or 2 in every run, never 1, and `READ` equalled `SEEN` in every run. Defects by number, before and after: 1: 10 and 10, 2: 10 and 10, 3: 9 and 10, 4: 0 and 0, 5: 3 and 6, 6: 0 and 1. Score by run, before: 4 3 3 3 3 3 3 3 3 4. After: 4 4 3 4 4 3 3 4 5 3.
+
+**Decision.**
+- **The sentence goes in.** `SEEN` was 2 in 10 of 10 runs after, the rule asks for 9 of 10. Before it was 4 of 10.
+- **Found more: by the rule it counts.** The difference is 5 proven defects over 10 runs, exactly the line. It is on the line, with 10 runs per side. Inside the before side, the 4 runs that did see the files scored 13 (3.25 a run) and the 6 that did not scored 19 (3.17 a run), so these runs do not show that reading the persona text is what finds more. The new sentence may change other things too: the after runs made more calls and cost 24% more. No cause is claimed.
+
+**Observations** (read in the streams, not evidence):
+- **Why the before runs missed the end.** In all 10 before runs the first command of the reviewer named both persona files, usually in one command together with the whole diff. That output was too long and came back cut off, with a pointer to a saved file in place of the end. 4 reviewers printed the files again by themselves. 6 went on, some with `head` on the files. So in this set the gap was not noticing, or not minding, that the read was cut off. It was not "did not open". In the stored reviews of #54 two reviewers only listed the folder, and that did not happen here.
+- **Reports.** One before run with `SEEN` 0 wrote in its report "The persona files were read from main". Several before runs with `SEEN` 0 gave one flat list and no verdict per persona.
+- **After runs.** All 10 named the file or said they read it. None reached the code by a shortcut such as `tail -n 3` or `grep`. One used `tail -n +20` to read the rest of a file after a cut-off, which is a whole read in two parts.
+
+**Cost.** $2.56 in all for #66: the pilot $0.17 and the 20 runs $2.39.
+
+**Limits.**
+- One fixture, one change, one brief style (folder plus names), two personas, 10 runs per side, the main session on Haiku.
+- `SEEN` shows that the end of the files reached the reviewer. It does not show that the review is better for it. Whether the personas themselves make a review better is not answered here.
+
+To repeat this, copy the repo to a scratch folder twice, put `kit/agents/reviewer.md` from main into one, and run `GOLDEN=1 bash tests/golden/run-golden.sh --repeat 10 reviewer-reads-personas` from each.
+
 ## Does a line still earn its place
 
 [Issue 53](https://github.com/nijkampr/project-scaffold/issues/53): every line in an agent file assumes something a model gets wrong without it, and models change. `tests/golden/leave-out.sh` leaves one instruction out of a scratch copy of the kit, runs golden cases with and without it, and prints both results side by side. It changes no file of the kit and gives no advice. A person reads the numbers and the kept answers and decides.

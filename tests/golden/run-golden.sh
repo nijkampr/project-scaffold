@@ -107,7 +107,7 @@ missing=""
 for t in claude git jq; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
 if [ -n "$missing" ]; then echo "error: missing required tools:$missing" >&2; exit 1; fi
 
-passed=0; failed=0; spent=0; last_score=""; last_read=""; last_seen=""; last_seen=""
+passed=0; failed=0; spent=0; last_score=""; last_read=""; last_seen=""
 
 # Kill a process and all it started (a snapshot of the tree first, so nothing is left to be adopted by init).
 descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; descendants "$c"; done; }
