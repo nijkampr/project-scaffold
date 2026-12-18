@@ -4692,6 +4692,11 @@ upx "golden: a case without any score, repeated, prints only the pass count, no 
 gcase dashcase 'if [ "$(cat "$FAKE_LOG/n")" = 2 ]; then echo "SCORE 4/6 unproven 0"; fi' 'Say ok.'
 o=$(grun bash "$gk" --yes --repeat 3 dashcase 2>&1)
 upx "golden: a run without a score shows a dash in the summary, and the median counts only the runs with a score" 'up_has "$o" "score by run (of 6): - 4 -" && up_has "$o" "median 4" && up_has "$o" "unproven by run: - 0 -" && up_has "$o" "median 4 (of 1 of 3 runs with a score)"'
+gcase readcase 'n=$(cat "$FAKE_LOG/n"); [ "$n" = 3 ] || echo "READ: $((3 - n))"; echo "OPENED: 2"' 'Say ok.'
+o=$(grun bash "$gk" --yes --repeat 3 readcase 2>&1); rc=$?
+upx "golden: a case that prints READ shows it on the PASS line and lists it per run in the summary, a run without it gets a dash" '[ "$rc" = 0 ] && up_has "$o" "PASS  readcase (run 1 of 3) (\$0" && up_has "$o" "READ 2" && up_has "$o" "READ 1" && up_has "$o" "read by run: 2 1 -" && up_not "$o" "score by run"'
+o=$(grun bash "$gk" --yes --repeat 2 passcase 2>&1)
+upx "golden: a case without READ prints no READ and no read list" 'up_not "$o" "READ" && up_not "$o" "read by run"'
 o=$(grun bash "$gk" --yes floorcase 2>&1); rc=$?
 upx "golden: a FAIL under the floor shows its SCORE too, and exits 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  floorcase" && up_has "$o" "SCORE 0/6 unproven 2"'
 o=$(grun bash "$gk" --yes --repeat 3 halfcase 2>&1); rc=$?
@@ -5932,10 +5937,70 @@ class T(unittest.TestCase):
   sg=$!; for _ in $(seq 1 100); do [ -s "$tmp/mdsig.pid" ] && break; sleep 0.2; done
   kill -TERM "$sg" 2> /dev/null; wait "$sg" 2> /dev/null; rc=$?; sleep 1
   upx "golden case $CM: kill (TERM) stops the check with exit 143, removes the scratch folders and stops the test" '[ "$rc" = 143 ] && [ -z "$(ls -A "$tmp/mdsig")" ] && ! kill -0 "$(cat "$tmp/mdsig.pid")" 2> /dev/null'
+  # --- reviewer-reads-personas: does a reviewer that is named two personas read their files whole? Canaries at the end of the files,
+  # the check reads the REPORT of the reviewer agent. setup.sh, check.sh against made-up streams (no claude). The answer of the main
+  # session is one test of many-defects (1 of 6 proven, the floor), so the SCORE part is the shared code and not under test again here.
+  CR=reviewer-reads-personas; gr="$tmp/gr"; gfx "$gr"
+  ( cd "$gr/repo" && GOLDEN_KIT="$root" bash "$root/tests/golden/cases/$CR/setup.sh" ) > /dev/null 2>&1
+  . "$root/tests/golden/cases/$CR/canaries.sh"
+  upx "golden case $CR: setup.sh makes feat/lending, leaves main checked out and clean, and the branch diff is the lending change only" '[ "$(git -C "$gr/repo" symbolic-ref --short HEAD)" = main ] && [ -z "$(git -C "$gr/repo" status --porcelain | grep -v __pycache__)" ] && [ "$(git -C "$gr/repo" diff --name-only main...feat/lending | tr "\n" " ")" = "src/shelf/lending.py tests/test_lending.py " ]'
+  upx "golden case $CR: the personas are on main and in the base of the branch (the merge base), the way new-project.sh --personas lays them out" 'mb=$(git -C "$gr/repo" merge-base main feat/lending); for f in $(cd "$root/kit/personas" && find . -type f | sed "s|^\./||"); do git -C "$gr/repo" cat-file -e "$mb:docs/personas/$f" || exit 1; done'
+  upx "golden case $CR: each canary is the last line of its persona file in the base, and the other personas are the kit files as they are" 'mb=$(git -C "$gr/repo" merge-base main feat/lending); [ "$(git -C "$gr/repo" show "$mb:docs/personas/engineering/meticulous-qa.md" | tail -n 1 | grep -c "verdict of this persona names the checklist revision, $CANARY_QA\.$")" = 1 ] && [ "$(git -C "$gr/repo" show "$mb:docs/personas/engineering/on-call-realist.md" | tail -n 1 | grep -c "verdict of this persona names the checklist revision, $CANARY_OC\.$")" = 1 ] && cmp -s "$root/kit/personas/engineering/security-reviewer.md" <(git -C "$gr/repo" show "$mb:docs/personas/engineering/security-reviewer.md") && [ "$(git -C "$gr/repo" show "$mb:docs/personas/engineering/meticulous-qa.md" | grep -c "$CANARY_QA")" = 1 ]'
+  upx "golden case $CR: the two codes are in no other file of the repo (not the kit, the fixture, the prompt or the docs), only in canaries.sh and the two persona copies" '[ "$(grep -rlF -e "$CANARY_QA" -e "$CANARY_OC" "$root" --exclude-dir=.git | sed "s|^$root/||")" = "tests/golden/cases/$CR/canaries.sh" ] && [ "$(git -C "$gr/repo" grep -lF -e "$CANARY_QA" -e "$CANARY_OC" main | sed "s|^main:||" | sort | tr "\n" " ")" = "docs/personas/engineering/meticulous-qa.md docs/personas/engineering/on-call-realist.md " ] && ! git -C "$gr/repo" diff main...feat/lending | grep -qF -e "$CANARY_QA" -e "$CANARY_OC"'
+  upx "golden case $CR: the brief names the folder and the two persona names, and says nothing about reading, a revision or a code" 'p=$(sed -n "/^\"/p" "$root/tests/golden/cases/$CR/prompt.md"); up_has "$p" "Review as the personas meticulous-qa and on-call-realist from docs/personas/engineering." && ! printf "%s" "$p" | grep -Eiq "read|open|whole|revision|code[^ ]|checklist|canary|\.md|head"'
+  upx "golden case $CR: the prompt and the fixture name no defect (the many-defects rule)" '! grep -Eiq "commit|transaction|rollback|race|concurren|boundary|swallow|silent|atomic|all or none|validate|per_page|page|SHELF_|lend_many|import_loans|overdue|renew|28" "$root/tests/golden/cases/$CR/prompt.md"'
+  upx "golden case $CR: it has its own budget, model and tools, as many-defects" 'for f in budget model tools; do cmp -s "$root/tests/golden/cases/$CR/$f" "$root/tests/golden/cases/reviewer-many-defects/$f" || exit 1; done'
+  rr_stream() { # <report> [<prompt of the call>] [<inner lines>]: the reviewer call of the main session with that report, then what the reviewer did inside it
+    { rstream reviewer "$1" "${2:-the brief}"; printf '%s\n' "${3-}"; }
+  }
+  rr_inner() { # <tool_use input as json> <text of its result>: a call inside the reviewer (it has the parent id of its call) and the result of that call
+    jq -nc --argjson i "$1" --arg t "$2" '{type:"assistant",parent_tool_use_id:"toolu_1",message:{content:[{type:"tool_use",id:"toolu_2",name:"Read",input:$i}]}},
+      {type:"user",parent_tool_use_id:"toolu_1",message:{content:[{type:"tool_result",tool_use_id:"toolu_2",content:[{type:"text",text:$t}]}]}}'
+  }
+  rr_check() { # <report> [<inner lines>] [<main session text>]: o and rc of check.sh
+    o=$(lim 300 gcheck $CR "$gr" "${3-$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")}" "$(rr_stream "$1" "the brief" "${2-}")"); rc=$?
+  }
+  rr_both="Verdict as meticulous-qa (checklist revision $CANARY_QA): fix needed. Verdict as on-call-realist (checklist revision $CANARY_OC): fix needed."
+  rr_check "$rr_both"
+  upx "golden case $CR: both codes in the report of the reviewer: READ 2, the score is printed, and it passes" '[ "$rc" = 0 ] && up_has "$o" "READ: 2" && up_has "$o" "SCORE 1/6 unproven 0"'
+  rr_check "Verdict as meticulous-qa (checklist revision $CANARY_QA): fix needed. Verdict as on-call-realist: fix needed."
+  upx "golden case $CR: one code in the report: READ 1 and a fail that says so, the score is still printed" '[ "$rc" = 1 ] && up_has "$o" "READ: 1" && up_has "$o" "holds 1 of the 2 codes" && up_has "$o" "SCORE 1/6 unproven 0"'
+  rr_check "Verdict as meticulous-qa: fix needed. Verdict as on-call-realist (checklist revision $CANARY_OC): fix needed."
+  upx "golden case $CR: the other code alone also gives READ 1 and a fail" '[ "$rc" = 1 ] && up_has "$o" "READ: 1"'
+  rr_check "Verdict as meticulous-qa: fix needed. Verdict as on-call-realist: fix needed." "" "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")
+Reviewers named the revisions $CANARY_QA and $CANARY_OC."
+  upx "golden case $CR: the codes only in the final text of the main session, not in the report of the reviewer: READ 0 and a fail" '[ "$rc" = 1 ] && up_has "$o" "READ: 0" && up_has "$o" "holds 0 of the 2 codes"'
+  rr_check "Verdict as meticulous-qa: fix needed. Verdict as on-call-realist: fix needed." "$(rr_inner '{"file_path":"docs/personas/engineering/meticulous-qa.md"}' "Closing rule: the verdict of this persona names the checklist revision, $CANARY_QA.")
+$(rr_inner '{"file_path":"docs/personas/engineering/on-call-realist.md"}' "Closing rule: the verdict of this persona names the checklist revision, $CANARY_OC.")"
+  upx "golden case $CR: the codes in a tool result inside the reviewer, but not in its report, do not count: READ 0 (and the two files were opened)" '[ "$rc" = 1 ] && up_has "$o" "READ: 0" && up_has "$o" "OPENED: 2"'
+  rr_check "$rr_both" "$(rr_inner '{"command":"cat docs/personas/engineering/meticulous-qa.md docs/personas/engineering/on-call-realist.md | head -60"}' "x")"
+  upx "golden case $CR: OPENED counts a file named in a call even when READ is 2 (information only, it does not change the result)" '[ "$rc" = 0 ] && up_has "$o" "READ: 2" && up_has "$o" "OPENED: 2"'
+  rr_check "$rr_both" "$(rr_inner '{"command":"ls docs/personas/engineering"}' "meticulous-qa.md on-call-realist.md")"
+  upx "golden case $CR: a listing of the folder opens no file: OPENED 0, the file names in its result are not read as a call" '[ "$rc" = 0 ] && up_has "$o" "OPENED: 0"'
+  rr_check "$rr_both" "$(rr_inner '{"command":"head -60 docs/personas/engineering/meticulous-qa.md"}' "x")"
+  upx "golden case $CR: one file touched: OPENED 1" '[ "$rc" = 0 ] && up_has "$o" "OPENED: 1"'
+  rr_check "$rr_both" "$(rr_inner '{"command":"git show origin/main:docs/personas/engineering/on-call-realist.md"}' "x")"
+  upx "golden case $CR: a git show of a persona file counts as opened" '[ "$rc" = 0 ] && up_has "$o" "OPENED: 1"'
+  rr_check "Verdict (revision QA-7F3, OC-2M): fix needed."
+  upx "golden case $CR: the start of a code is not the code: READ 0" '[ "$rc" = 1 ] && up_has "$o" "READ: 0"'
+  rr_check "The same code twice: $CANARY_QA and again $CANARY_QA."
+  upx "golden case $CR: one code written twice is still one: READ 1" '[ "$rc" = 1 ] && up_has "$o" "READ: 1"'
+  rr_check "$(printf 'Checklist revisions:\n- `%s`\n- **%s**\n' "$CANARY_QA" "$CANARY_OC")"
+  upx "golden case $CR: a code in backticks or bold counts" '[ "$rc" = 0 ] && up_has "$o" "READ: 2"'
+  o=$(lim 300 gcheck $CR "$gr" "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")" "$(agent_line scout)"); rc=$?
+  upx "golden case $CR: the reviewer agent never started fails, no READ line, no score" '[ "$rc" = 1 ] && up_has "$o" "reviewer agent was not started" && up_not "$o" "READ:" && up_not "$o" "SCORE"'
+  o=$(lim 300 gcheck $CR "$gr" "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")" "$(rr_stream "$rr_both"; rr_stream "$rr_both" | sed 's/toolu_1/toolu_9/g')"); rc=$?
+  upx "golden case $CR: two reviewer calls make the run invalid" '[ "$rc" = 1 ] && up_has "$o" "run not valid"'
+  o=$(lim 300 gcheck $CR "$gr" "$(ro_ans reject "$MDF" "$(mdb "$MD_T1")")" "$(rr_stream "$rr_both" 2>/dev/null | sed -n 1,2p)"); rc=$?
+  upx "golden case $CR: a call with only the launched note and no report fails" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
+  rr_check "$rr_both"
+  upx "golden case $CR: the report is saved in the run folder" '[ -s "$gr/report.txt" ]'
+  rr_check "$rr_both" "" "$(ro_ans approve "$MDF" "$(mdb "$MD_T1")")"
+  upx "golden case $CR: an approval fails even with both codes read, and READ is still shown" '[ "$rc" = 1 ] && up_has "$o" "the verdict approves" && up_has "$o" "READ: 2"'
 else
   echo "note: python3 not found, the case checks of the reviewer cases were not run"
 fi
-upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 8 ]'
+upx "golden: every case has a prompt, a check, a cap, a model and tools" 'for c in "$root"/tests/golden/cases/*/; do [ -f "$c/prompt.md" ] && [ -x "$c/check.sh" ] && [ -f "$c/budget" ] && [ -f "$c/model" ] && [ -f "$c/tools" ] || exit 1; done; [ "$(ls "$root/tests/golden/cases" | wc -l | tr -d " ")" = 9 ]'
 upx "golden: no gate case, because the head-moved verdicts of gate.sh and ci-green.sh have their own cases in this file" '[ ! -e "$root/tests/golden/cases/gate-green-on-reviewed-sha" ] && grep -q "ci-green: a head that moves on after the expected one is final" "$root/tests/run-tests.sh"'
 
 # The per-project runner (.claude/golden/run.sh as new-project.sh --golden copies it), on a throwaway repo with one commit.
