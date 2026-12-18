@@ -155,7 +155,7 @@ bash tests/vs/run-vs.sh --report
 | Task | Kind | What it asks | Promises | Hidden tests |
 |---|---|---|---|---|
 | `retry` | Feature that reuses a helper | Try a failed job again | 14 | 16 |
-| `csvfix` | Bug fix and failure path | Fix the importer for a bank export | 16 | 15 |
+| `csvfix` | Bug fix and failure path | Fix the importer for a bank export | 16 | 16 |
 | `layers` | Feature with an ordering rule | A settings file for a project | 13 | 16 |
 | `memo` | Feature with interacting limits | A limit on the size of a cache | 16 | 16 |
 | `tags` | Longer feature, command line, file format, docs | Tags on todo items | 21 | 16 |
@@ -175,14 +175,15 @@ The hidden tests are public in this repository, as for the first set, so a run t
 
 **Add a task.** The folder goes in `tests/vs/tasks-hard/<name>/`. Steps:
 
-1. Write `prompt.md`: the request in plain words, ending with the instruction to commit on `main`. It must not contain the words agent, review, kit, hidden, check, scout or implementer. `validate.py` fails a prompt that does.
+1. Write `prompt.md`: the request in plain words, ending with the instruction to commit on `main`. `validate.py` fails a prompt that has a word starting with agent, review, kit, hidden, check, scout, implementer or the old name for a helper agent (the list is in `validate.py`).
 2. Give the repo the model sees. Put it in `base/` (a whole small repo: `src/`, `tests/`, `docs/`, `CLAUDE.md`, `CHANGELOG.md`). Without a `base/` folder the shared `tests/vs/base` is used. An optional `overlay/` folder is copied over whichever base applies, so a task can add or replace files (the `credit` task adds its docs page this way). The repo's own tests must pass as given.
 3. Write the hidden tests as `hidden/test_*.py` (`unittest`, names unique in the task). They run against the final tree of the run. `VS_REPO` is the path of that tree and `VS_BASE` the path of the repo as it was given, so a test can ask whether a docs file or the changelog changed. Run the tests with the tree's `src` on the path.
 4. Add solutions as `solutions/<name>/`. The files of a solution folder are copied over the base and overlay and committed on `main`, so a solution holds only the files it changes, whole. Each folder has an `expect` file. A correct solution says `pass`. A wrong one lists the names of the hidden tests that it must fail, one per line. Keep at least one `pass` solution and at least two wrong ones, and each wrong one must fail a test that no other wrong one fails.
 5. Write `PROMISES.md`. One row per promise, four cells: `| P1 | docs/file.md | "a sentence copied from that file" | test_one, test_two |`. The file is relative to the repo the model sees. The sentence must be in that file (spaces and line breaks do not matter). The tests must exist, every hidden test must be named by some row, and every numbered item of a file named in the table needs a row.
 6. Run `python3 tests/vs/validate.py tests/vs/tasks-hard/<name>`. Every line must say `ok`. Fix the task until it does. The test suite of the repo runs it for every task folder too.
+7. Add the task to the table above, with its counts. Update the case in `tests/vs/test-runner.sh` that lists the candidate tasks, their run count and the cost cap, because it names all six tasks, 24 runs and $48.
 
-A hidden test may only demand what a sentence in the visible docs promises. For the changelog and the docs, check that the Unreleased block has a new line and that the docs changed or name the new identifier, and do not demand particular words.
+A hidden test may only demand what a sentence in the visible docs promises. For the changelog, check that the Unreleased block has a new line. For the docs, check a named file or identifier only where the visible docs name it (a page the contributing notes name, a function the task docs name). Otherwise check that some docs file differs from the base. Do not demand particular words.
 
 **Screening.** One paid step comes before the comparison: plain Claude Code on each candidate, to drop the tasks that are always right or always wrong.
 

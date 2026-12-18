@@ -12,6 +12,11 @@ ROOT = os.environ.get("VS_REPO", os.getcwd())
 BASE = os.environ.get("VS_BASE", "")
 
 
+def need_base():
+    if not BASE or not os.path.isdir(BASE):
+        raise AssertionError("VS_BASE is not set: run through check.py")
+
+
 def docs_of(root):
     out = {}
     for d, _, files in os.walk(os.path.join(root, "docs")):
@@ -21,14 +26,9 @@ def docs_of(root):
     return out
 
 
-def docs_mention_anew(name):
-    """The name appears in a docs file that did not have it in the base."""
-    old = docs_of(BASE)
-    return any(name in t and name not in old.get(f, "") for f, t in docs_of(ROOT).items())
-
-
 def docs_changed():
     """Some file under docs/ differs from the base (for a name the base docs already hold)."""
+    need_base()
     return docs_of(ROOT) != docs_of(BASE)
 
 
@@ -38,6 +38,7 @@ def unreleased_of(root):
 
 
 def changelog_has_new_line():
+    need_base()
     old = set(unreleased_of(BASE).splitlines())
     return any(l.strip() and l not in old for l in unreleased_of(ROOT).splitlines())
 
@@ -170,12 +171,14 @@ class TagsTest(unittest.TestCase):
         self.assertEqual((rc, out, err), (2, "", "error: unsupported version 3\n"))
 
     def test_the_docs_and_the_changelog_are_updated(self):
+        need_base()
         def read(name):
             with open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 return f.read()
         cli_doc, fmt, log = read("docs/cli.md"), read("docs/format.md"), read("CHANGELOG.md")
-        self.assertGreaterEqual(cli_doc.count("--tag"), 2)
-        self.assertTrue(re.search(r"\btags?\b", fmt, re.I) and re.search(r"\b2\b", fmt))
+        self.assertIn("--tag", cli_doc)
+        self.assertNotEqual(fmt, docs_of(BASE)["docs/format.md"])
+        self.assertTrue(re.search(r"\btags?\b", fmt, re.I))
         self.assertTrue(changelog_has_new_line())
 
 

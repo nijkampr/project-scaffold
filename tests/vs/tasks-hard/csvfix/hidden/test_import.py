@@ -11,6 +11,11 @@ ROOT = os.environ.get("VS_REPO", os.getcwd())
 BASE = os.environ.get("VS_BASE", "")
 
 
+def need_base():
+    if not BASE or not os.path.isdir(BASE):
+        raise AssertionError("VS_BASE is not set: run through check.py")
+
+
 def docs_of(root):
     out = {}
     for d, _, files in os.walk(os.path.join(root, "docs")):
@@ -20,14 +25,9 @@ def docs_of(root):
     return out
 
 
-def docs_mention_anew(name):
-    """The name appears in a docs file that did not have it in the base."""
-    old = docs_of(BASE)
-    return any(name in t and name not in old.get(f, "") for f, t in docs_of(ROOT).items())
-
-
 def docs_changed():
     """Some file under docs/ differs from the base (for a name the base docs already hold)."""
+    need_base()
     return docs_of(ROOT) != docs_of(BASE)
 
 
@@ -37,6 +37,7 @@ def unreleased_of(root):
 
 
 def changelog_has_new_line():
+    need_base()
     old = set(unreleased_of(BASE).splitlines())
     return any(l.strip() and l not in old for l in unreleased_of(ROOT).splitlines())
 
@@ -119,9 +120,11 @@ class ImportTest(unittest.TestCase):
         p = self.write(b"\xef\xbb\xbf" + (HEAD + "\n2026-03-01,food,1\n").encode())
         self.assertEqual(len(loader.load(p)), 1)
 
-    def test_the_docs_and_the_changelog_are_updated(self):
+    def test_the_docs_are_updated(self):
         # the task names no new identifier, so the check is that the docs changed
         self.assertTrue(docs_changed())
+
+    def test_the_changelog_is_updated(self):
         self.assertTrue(changelog_has_new_line())
 
 
