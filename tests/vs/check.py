@@ -3,7 +3,7 @@
 
 Prints one JSON object. The checked state is the tip of <branch> (default main) of the repo, exported with git archive: what is only
 in the working folder, on another branch or in a worktree does not count, for either side. Two things are run on a copy of it:
-  1. the tests that existed before the run (base + the task's overlay, tests/ folder), put back in place of the tests of the run;
+  1. the tests that existed before the run (base + the task's overlay, tests/ folder; the base is <task>/base when that folder exists, else tests/vs/base), put back in place of the tests of the run;
   2. the hidden tests of the task (<task>/hidden/test_*.py), which are never in the repo the model sees.
 Correct = every test of both runs passes. How the work was done is not looked at. Exit 0 whenever it could decide.
 """
@@ -28,6 +28,12 @@ print(json.dumps({"total": res.testsRun, "failed": sorted(set(bad))}))
 """
 
 
+def base_dir(task):
+    """The repo a task starts from: its own base/ folder when it has one, the shared base/ of tests/vs otherwise."""
+    own = os.path.join(task, "base")
+    return own if os.path.isdir(own) else os.path.join(HERE, "base")
+
+
 def run_tests(tree, tests_dir):
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.path.join(tree, "src"), "PYTHONDONTWRITEBYTECODE": "1",
            "VS_REPO": tree, "HOME": tree}
@@ -50,7 +56,7 @@ def main(argv):
     work = tempfile.mkdtemp(prefix="vs-check.")
     try:
         pristine = os.path.join(work, "pristine")
-        shutil.copytree(os.path.join(HERE, "base"), pristine)
+        shutil.copytree(base_dir(task), pristine)
         overlay = os.path.join(task, "overlay")
         if os.path.isdir(overlay):
             shutil.copytree(overlay, pristine, dirs_exist_ok=True)

@@ -4,6 +4,10 @@ Prints one line per condition (ok or FAIL) and exits 1 when one failed. It check
   - the repo as it is given to the model (base + overlay) passes its own tests and fails the check (the task is not done yet);
   - every solution folder in solutions/ is committed on main of a fresh copy and judged as its expect file says: `pass` for a
     correct solution, or the names of hidden tests that must fail for a wrong one (the check must say wrong, and name those tests);
+  - a task with a PROMISES.md (the harder tasks): every row of its table (| P1 | file | sentence | tests |) quotes a sentence that is in that
+    file of the repo the model sees, names hidden tests that exist, and every hidden test is named by some row; every numbered item of
+    a file that the table names is covered by a row; a wrong solution passes the repo's own tests, there are at least 2 of them, and
+    each fails a hidden test that no other wrong solution fails
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
 """
@@ -32,7 +36,8 @@ def git(repo, *args):
 
 
 def make_repo(dest, task):
-    shutil.copytree(os.path.join(HERE, "base"), dest)
+    own = os.path.join(task, "base")
+    shutil.copytree(own if os.path.isdir(own) else os.path.join(HERE, "base"), dest)
     if os.path.isdir(os.path.join(task, "overlay")):
         shutil.copytree(os.path.join(task, "overlay"), dest, dirs_exist_ok=True)
     git(dest, "init", "-q", "-b", "main")
@@ -47,6 +52,55 @@ def judge(task, repo):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
+def norm(text):
+    return " ".join(text.split())
+
+
+def promises_check(task, name, repo, names, actual):
+    path = os.path.join(task, "PROMISES.md")
+    if not os.path.exists(path):
+        report(os.path.exists(os.path.join(task, "requirements.tsv")), "%s: has requirements.tsv or PROMISES.md" % name)
+        return
+    rows = []
+    for l in open(path):
+        cells = [c.strip() for c in l.strip().strip("|").split("|")]
+        if l.lstrip().startswith("| P") and len(cells) == 4:
+            rows.append(cells)
+    report(len(rows) > 0, "%s: PROMISES.md has promise rows" % name)
+    used = set()
+    covered = {}
+    for pid, f, phrase, tests in rows:
+        phrase = phrase.strip('"')
+        try:
+            text = norm(open(os.path.join(repo, f)).read())
+        except OSError:
+            text = ""
+        report(phrase != "" and norm(phrase) in text, "%s: %s quotes %s" % (name, pid, f), "no such text: %s" % phrase)
+        covered.setdefault(f, []).append(norm(phrase))
+        ts = tests.replace(",", " ").split()
+        report(len(ts) > 0 and all(t in names for t in ts), "%s: %s names hidden tests that exist" % (name, pid), "tests %s" % ts)
+        used.update(ts)
+    report(used == set(names), "%s: every hidden test belongs to a promise" % name, "not named: %s" % sorted(set(names) - used))
+    # every numbered item of a promised file is covered by a row (a promise nobody tests is a defect of the task)
+    for f, phrases in sorted(covered.items()):
+        for line in open(os.path.join(repo, f)):
+            if re.match(r"\d+\. ", line):
+                report(any(p in norm(line) for p in phrases), "%s: item of %s has a promise row" % (name, f), line.strip()[:70])
+    # the wrong solutions
+    sols = os.path.join(task, "solutions")
+    bad = {}
+    for s_ in sorted(os.listdir(sols)):
+        want = open(os.path.join(sols, s_, "expect")).read().split()
+        if want != ["pass"]:
+            bad[s_] = set(want)
+    report(len(bad) >= 2, "%s: at least 2 wrong solutions" % name, "found %d" % len(bad))
+    for s_, w in bad.items():
+        others = set().union(*[v for k, v in bad.items() if k != s_]) if len(bad) > 1 else set()
+        same = [k for k in bad if k != s_ and actual.get(k) == actual.get(s_)]
+        report(not same, "%s: wrong solution %s fails a set of hidden tests that no other wrong solution fails" % (name, s_), "same as %s" % same)
+        report(bool(w - others), "%s: wrong solution %s fails a hidden test that no other wrong solution fails" % (name, s_), "expect %s" % sorted(w))
+
+
 def main(task):
     task = os.path.abspath(task)
     name = os.path.basename(task)
@@ -58,6 +112,7 @@ def main(task):
         report(r["existing_total"] > 0 and not r["existing_failed"], "%s: the repo as given passes its own tests" % name, str(r))
         report(not r["correct"] and r["hidden_failed"], "%s: the repo as given fails the check (the task is not done)" % name, str(r))
         sols = os.path.join(task, "solutions")
+        actual = {}
         for s in sorted(os.listdir(sols)):
             d = os.path.join(work, "s-" + s)
             make_repo(d, task)
@@ -65,11 +120,13 @@ def main(task):
             git(d, "add", "--", ".")
             git(d, "commit", "-q", "-m", "solution")
             r = judge(task, d)
+            actual[s] = frozenset(r["hidden_failed"]) | frozenset(r["existing_failed"])
             want = open(os.path.join(sols, s, "expect")).read().split()
             if want == ["pass"]:
                 report(r["correct"], "%s: solution %s is judged correct" % (name, s), str(r))
             else:
-                report(not r["correct"] and set(want) <= set(r["hidden_failed"]) | set(r["existing_failed"]),
+                own_ok = not r["existing_failed"] or not os.path.exists(os.path.join(task, "PROMISES.md"))
+                report(own_ok and not r["correct"] and set(want) <= set(r["hidden_failed"]) | set(r["existing_failed"]),
                        "%s: wrong solution %s is judged wrong, with %s failing" % (name, s, " ".join(want)), str(r))
         # a task whose hidden folder holds no test is never judged correct (a lost folder must not pass everything)
         empty = os.path.join(work, "empty-task")
@@ -81,16 +138,19 @@ def main(task):
         for f in sorted(os.listdir(os.path.join(task, "hidden"))):
             names += re.findall(r"def (test_\w+)\(", open(os.path.join(task, "hidden", f)).read())
         report(len(names) == len(set(names)), "%s: hidden test names are unique" % name)
-        rows = [l.rstrip("\n").split("\t") for l in open(os.path.join(task, "requirements.tsv")) if l.strip()]
-        report(sorted(r[0] for r in rows) == sorted(names), "%s: requirements.tsv lists every hidden test once" % name,
-               "tsv %s, tests %s" % (sorted(r[0] for r in rows), sorted(names)))
-        for t, f, phrase in rows:
-            src = os.path.join(task, "prompt.md") if f == "prompt" else os.path.join(repo, f)
-            try:
-                found = phrase in open(src).read().replace("\n", " ")
-            except OSError:
-                found = False
-            report(found, "%s: %s is documented in %s" % (name, t, f), "no such text: %s" % phrase)
+        tsv = os.path.join(task, "requirements.tsv")
+        if os.path.exists(tsv):
+            rows = [l.rstrip("\n").split("\t") for l in open(tsv) if l.strip()]
+            report(sorted(r[0] for r in rows) == sorted(names), "%s: requirements.tsv lists every hidden test once" % name,
+                   "tsv %s, tests %s" % (sorted(r[0] for r in rows), sorted(names)))
+            for t, f, phrase in rows:
+                src = os.path.join(task, "prompt.md") if f == "prompt" else os.path.join(repo, f)
+                try:
+                    found = phrase in open(src).read().replace("\n", " ")
+                except OSError:
+                    found = False
+                report(found, "%s: %s is documented in %s" % (name, t, f), "no such text: %s" % phrase)
+        promises_check(task, name, repo, names, actual)
         # the prompt never names the kit, agents, reviews or the checks
         prompt = open(os.path.join(task, "prompt.md")).read().lower()
         bad = [w for w in ("agent", "review", "kit", "hidden", "check", "subagent", "scout", "implementer") if re.search(r"\b%s" % w, prompt)]
