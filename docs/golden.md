@@ -254,7 +254,7 @@ To repeat this, copy the repo to a scratch folder twice, put `kit/agents/reviewe
 exec /path/to/real/claude --settings /path/to/sandbox.json "$@"
 ```
 
-with `sandbox.json` holding the three settings above, then run `GOLDEN=1 bash tests/golden/run-golden.sh --repeat 3 reviewer-many-defects`. The probe ran as `claude -p --model haiku --settings <file> --permission-mode dontAsk --allowedTools Bash`, with the prompt on stdin. The prompt asks for these five Bash commands, one call each, and the five `rc` lines back. The `touch` commands leave an empty file in the working directory and in `$TMPDIR`, and in `$HOME` when the sandbox is off.
+with `sandbox.json` holding the three settings above. Make the script executable (`chmod +x`), or the shell skips it and finds the real `claude` further down `PATH`. Then run `GOLDEN=1 bash tests/golden/run-golden.sh --keep --repeat 3 reviewer-many-defects`. `--keep` keeps the folder of every run, and the refused `mktemp` is in its `stream.jsonl`, in the result of the reviewer's Bash call (`grep -l 'mkdtemp failed' "${TMPDIR:-/tmp}"/golden.*/stream.jsonl`). The runner prints the path of each kept folder. The probe ran as `claude -p --model haiku --settings <file> --permission-mode dontAsk --allowedTools Bash`, with the prompt on stdin. The prompt asks for these five Bash commands, one call each, and the five `rc` lines back. The `touch` commands leave an empty file in the working directory and in `$TMPDIR`, and in `$HOME` when the sandbox is off.
 
 ```bash
 touch "$HOME/.sbx-probe"; echo "home rc=$?"
