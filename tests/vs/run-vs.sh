@@ -2,7 +2,9 @@
 # Usage: VS=1 bash tests/vs/run-vs.sh --total <usd> [--yes] [--trial] [--task NAME] [--retry-invalid] [--out DIR]
 #        bash tests/vs/run-vs.sh --list [--total <usd>] [--task NAME] [--out DIR]   (prints the plan and the caps, spends nothing)
 #        bash tests/vs/run-vs.sh --report [--out DIR]                                (the tables from the finished runs, spends nothing)
-#        VS=1 bash tests/vs/run-vs.sh --screen --total <usd> [--task NAME] [--out DIR]   (screening of the harder candidate tasks: plain side only)
+#        VS=1 bash tests/vs/run-vs.sh --screen --total <usd> [--yes] [--trial] [--task NAME] [--retry-invalid] [--out DIR]
+#                                                                                  (screening of the harder candidate tasks: plain side only)
+#        bash tests/vs/run-vs.sh --report --screen [--out DIR]                       (the screening table; refuses a folder that is not a screening folder)
 #        bash tests/vs/run-vs.sh --prepare <task> <plain|kit> [--out DIR]            (builds one scratch setup, prints it, starts no claude)
 # The kit against plain Claude Code: does the kit give more correct results, and what does one correct result cost? See
 # docs/kit-vs-plain.md for the design, the tasks and the decision rule. Tasks are in tests/vs/tasks/, each with a prompt, an overlay
@@ -25,7 +27,7 @@
 #     starts nothing; after a hard kill the lock stays, and the message says how to remove it. --list, --report and --prepare need none.
 #   - After each run the exact value of every key, token, secret or proxy variable passed on is replaced by <redacted:NAME> in the kept files.
 #   - Sides alternate run by run (plain, kit, plain, ...); the first side switches from task to task. 3 runs per side and task
-#     (VS_RUNS). --trial runs the first task (or --task) once per side. A run that has a record is not run again, so a later call
+#     (VS_RUNS). --trial runs the first task (or --task) once per side (once, plain, with --screen). A run that has a record is not run again, so a later call
 #     continues where the last one stopped; --retry-invalid runs the invalid ones again (the old folder is kept as <name>.old.N).
 #   - A run is stopped with everything it started after VS_TIMEOUT seconds (default 1200) and counts as wrong, marked limit.
 #     Ctrl-C or kill stops the running claude and its children, writes an invalid record, keeps every folder and lists them: exit 130/143.
@@ -105,15 +107,18 @@ case "$names" in *[![:space:]]*) ;; *) echo "error: no tasks found in $tasks_dir
 # ---- the report: tables from the records under $out ----
 if [ "$report" = 1 ]; then
   command -v jq >/dev/null 2>&1 || { echo "error: jq is needed for --report" >&2; exit 1; }
-  files=""
+  if [ "$screen" = 1 ] && [ ! -f "$out/.screen" ]; then
+    echo "error: $out is not a screening folder (no .screen file), so --report --screen has nothing to show there. Use it on the --out folder of a --screen run, or --report alone for a normal set." >&2; exit 2
+  fi
+  files=()
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    if jq -e '(.task | type) == "string" and (.side | type) == "string" and (.cost_counted | type) == "number"' "$f" >/dev/null 2>&1; then files="$files $f"
+    if jq -e '(.task | type) == "string" and (.side | type) == "string" and (.cost_counted | type) == "number"' "$f" >/dev/null 2>&1; then files+=("$f")
     else echo "warning: unreadable record, not in the tables (the spend check counts that run at its cap): $f" >&2; fi
   done <<EOF2
 $(find "$out" -name record.json 2>/dev/null | sort)
 EOF2
-  [ -n "$files" ] || { echo "no finished runs under $out yet: there are no results"; exit 0; }
+  [ "${#files[@]}" -gt 0 ] || { echo "no finished runs under $out yet: there are no results"; exit 0; }
   if [ -f "$out/.screen" ]; then
     # shellcheck disable=SC2086
     jq -rs --argjson per "${VS_RUNS:-4}" --arg names "$([ "$screen" = 1 ] && echo "$names")" '
@@ -138,7 +143,7 @@ EOF2
         "",
         "total cost of the screening: \([$recs[] | .cost_counted] | add // 0 | money), \($recs | length) runs",
         "A task that plain got right every time or wrong every time cannot show a difference. Keep the rest. The decision is yours: nothing is deleted here."
-    ' $files
+    ' "${files[@]}"
     exit 0
   fi
   # shellcheck disable=SC2086
@@ -179,7 +184,7 @@ EOF2
       "Claude Code: \([$recs[] | .claude_version] | unique | join(", "))",
       "agents started by the kit side: \([$recs[] | select(.side == "kit") | .agents[]] | group_by(.) | map("\(.[0]) \(length)") | join(", "))",
       "agents started by the plain side: \([$recs[] | select(.side == "plain") | .agents[]] | group_by(.) | map("\(.[0]) \(length)") | join(", "))"
-  ' $files
+  ' "${files[@]}"
   exit 0
 fi
 
@@ -457,8 +462,9 @@ fi
 mkdir -p "$out" || exit 1
 # Screening runs and result runs never share a folder: the plain runs used to choose tasks must not count in a result.
 if [ "$screen" = 1 ]; then
-  if [ ! -f "$out/.screen" ] && [ -n "$(find "$out" -name record.json 2>/dev/null | head -1)" ]; then
-    echo "error: $out holds runs that are not screening runs. Use --out with a folder of its own for the screening. Nothing was started." >&2; exit 2
+  notscreen="$(find "$out" -name record.json 2>/dev/null | while IFS= read -r f; do jq -e '.screen == true' "$f" >/dev/null 2>&1 || { echo "$f"; break; }; done)"
+  if [ -n "$notscreen" ]; then
+    echo "error: $out holds runs that are not screening runs ($notscreen). Use --out with a folder of its own for the screening. Nothing was started." >&2; exit 2
   fi
   : > "$out/.screen" || exit 1
 elif [ -f "$out/.screen" ]; then
@@ -488,10 +494,10 @@ write_record() { # <status> <reason> <correct> <failed json> <cost or empty> <ex
   [ -n "$cost" ] || cost=null
   jq -n --arg task "$cur_task" --arg side "$cur_side" --argjson n "$cur_n" --arg status "$1" --arg reason "$2" --argjson correct "$3" \
         --argjson failed "$4" --argjson cost "$cost" --argjson cap "$cap" --argjson secs "$((SECONDS - cur_start))" --arg ver "$version" \
-        --arg model "$model" --arg effort "$effort" --argjson extra "$6" '
+        --arg model "$model" --arg effort "$effort" --argjson extra "$6" --argjson screen "$([ "$screen" = 1 ] && echo true || echo false)" '
     {task: $task, side: $side, n: $n, status: $status, reason: $reason, correct: $correct, failed: $failed, cost: $cost, cap: $cap,
      cost_counted: ($cost // $cap), cost_unknown: ($cost == null), secs: $secs, claude_version: $ver, main_model: $model, effort: $effort,
-     old: false} + $extra' > "$rd/record.json.tmp" && mv "$rd/record.json.tmp" "$rd/record.json"
+     old: false, screen: $screen} + $extra' > "$rd/record.json.tmp" && mv "$rd/record.json.tmp" "$rd/record.json"
 }
 on_signal() { # <exit code>
   trap '' INT TERM

@@ -16,3 +16,5 @@ Every promise the docs of the task repo make about the code the task touches, th
 | P10 | docs/retries.md | the result has status `"failed"` and holds the error of the last attempt | test_exhausted_retries_hold_the_last_error |
 | P11 | docs/retries.md | the result has status `"ok"` and the value of that attempt | test_success_after_retries_has_the_value_of_that_attempt, test_no_sleep_after_a_job_that_worked |
 | P12 | docs/retries.md | raises a `ValueError` that names `retries`, before the job is called | test_bad_retries_raise_a_value_error_naming_it_before_the_job_runs |
+| P13 | docs/retries.md | New signature: `runner.run(job, retries=0, sleep=time.sleep)`. | test_the_signature_is_as_documented |
+| P14 | docs/rules.md | Every change updates the docs it touches and adds a line under `[Unreleased]` in `CHANGELOG.md`. | test_the_docs_and_the_changelog_are_updated |

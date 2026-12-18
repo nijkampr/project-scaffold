@@ -106,7 +106,13 @@ class CreditTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "old.db")
             conn = sqlite3.connect(p)
-            conn.execute(store.SCHEMA)
+            conn.execute("""CREATE TABLE orders (
+  id INTEGER PRIMARY KEY,
+  created TEXT NOT NULL,
+  weight_g INTEGER NOT NULL,
+  zone INTEGER NOT NULL,
+  price_cents INTEGER NOT NULL
+)""")
             conn.execute("INSERT INTO orders (created, weight_g, zone, price_cents) VALUES ('2026-03-01', 500, 1, 450)")
             conn.execute("PRAGMA user_version = 2")
             conn.commit()

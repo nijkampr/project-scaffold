@@ -9,3 +9,5 @@
 **`done <id>`** marks the item done and prints `done 3`. An id that does not exist is an error.
 
 **Errors.** An error prints one line `error: <message>` on `err`, nothing on `out`, returns 2 and leaves the file as it was.
+
+**Tags** are not built yet, see `tags.md`. A tag is made of the letters a to z, digits and hyphens.

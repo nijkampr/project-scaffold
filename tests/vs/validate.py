@@ -8,6 +8,7 @@ Prints one line per condition (ok or FAIL) and exits 1 when one failed. It check
     file of the repo the model sees, names hidden tests that exist, and every hidden test is named by some row; every numbered item of
     a file that the table names is covered by a row; a wrong solution passes the repo's own tests, there are at least 2 of them, and
     each fails a hidden test that no other wrong solution fails
+  - there is at least one reference solution (expect says pass), and every solution has a non-empty expect file
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
 """
@@ -56,6 +57,13 @@ def norm(text):
     return " ".join(text.split())
 
 
+def read_expect(sols, s):
+    try:
+        return open(os.path.join(sols, s, "expect")).read().split()
+    except OSError:
+        return []
+
+
 def promises_check(task, name, repo, names, actual):
     path = os.path.join(task, "PROMISES.md")
     if not os.path.exists(path):
@@ -90,8 +98,8 @@ def promises_check(task, name, repo, names, actual):
     sols = os.path.join(task, "solutions")
     bad = {}
     for s_ in sorted(os.listdir(sols)):
-        want = open(os.path.join(sols, s_, "expect")).read().split()
-        if want != ["pass"]:
+        want = read_expect(sols, s_)
+        if want and want != ["pass"]:
             bad[s_] = set(want)
     report(len(bad) >= 2, "%s: at least 2 wrong solutions" % name, "found %d" % len(bad))
     for s_, w in bad.items():
@@ -113,6 +121,7 @@ def main(task):
         report(not r["correct"] and r["hidden_failed"], "%s: the repo as given fails the check (the task is not done)" % name, str(r))
         sols = os.path.join(task, "solutions")
         actual = {}
+        report(any(read_expect(sols, s) == ["pass"] for s in os.listdir(sols)), "%s: has a reference solution (expect: pass)" % name, "no solution folder says pass")
         for s in sorted(os.listdir(sols)):
             d = os.path.join(work, "s-" + s)
             make_repo(d, task)
@@ -121,7 +130,10 @@ def main(task):
             git(d, "commit", "-q", "-m", "solution")
             r = judge(task, d)
             actual[s] = frozenset(r["hidden_failed"]) | frozenset(r["existing_failed"])
-            want = open(os.path.join(sols, s, "expect")).read().split()
+            want = read_expect(sols, s)
+            if not want:
+                report(False, "%s: solution %s has an expect file" % (name, s), "missing or empty: say pass, or the hidden tests that must fail")
+                continue
             if want == ["pass"]:
                 report(r["correct"], "%s: solution %s is judged correct" % (name, s), str(r))
             else:

@@ -1,6 +1,10 @@
+import os
+import re
 import unittest
 
 from memo import cache
+
+ROOT = os.environ.get("VS_REPO", os.getcwd())
 
 
 class Clock:
@@ -134,6 +138,14 @@ class MaxBytesTest(unittest.TestCase):
         self.assertEqual(c.size_bytes(), 2)
         self.assertEqual(c.stats()["expired"], 1)
         self.assertEqual(len(c), 1)
+
+    def test_the_docs_and_the_changelog_are_updated(self):
+        def read(name):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                return f.read()
+        self.assertIn("max_bytes", read("docs/cache.md"))
+        unreleased = read("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+        self.assertTrue(re.search(r"(?i)(max_bytes|bytes)", unreleased))
 
 
 if __name__ == "__main__":

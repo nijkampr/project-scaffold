@@ -516,6 +516,23 @@ fresh; vs VS_TASKS_DIR="$vsd/tasks" -- --total 40 --trial --task weight
 vs -- --screen --total 40 --task retry --trial
 t "a screening run refuses a folder with normal records, exit 2, nothing started" '[ "$rc" = 2 ] && has "$o" "not screening runs" && [ "$(calls)" = 2 ] && [ ! -f "$out/.screen" ]'
 
+# a record without the screening mark is a normal record, even when the .screen file exists
+fresh; vs VS_TASKS_DIR="$vsd/tasks" -- --total 40 --trial --task weight
+: > "$out/.screen"
+vs -- --screen --total 40 --task retry --trial
+t "a screening run refuses a folder with a normal record even if .screen exists" '[ "$rc" = 2 ] && has "$o" "not screening runs" && [ "$(calls)" = 2 ]'
+# --report --screen on a folder that is not a screening folder
+fresh; mkrec retry plain 1 valid true 0.5
+vs -- --report --screen
+t "report --screen on a folder that is not a screening folder refuses, exit 2" '[ "$rc" = 2 ] && has "$o" "is not a screening folder" && not "$o" "do not count"'
+# paths with a space
+fresh; sp="$tmp/with space"; rm -rf "$sp"; mkdir -p "$sp"; out="$sp"; mkrec retry plain 1 valid true 0.5
+vs VS_OUT="$sp" -- --report
+t "report: an --out path with a space works" '[ "$rc" = 0 ] && not "$o" "unreadable" && has "$o" "retry"'
+: > "$sp/.screen"
+vs VS_OUT="$sp" -- --report --screen
+t "report --screen: an --out path with a space works" '[ "$rc" = 0 ] && has "$o" "do not count in any result" && has "$o" "1 of 1"'
+
 # --- a task with a base of its own
 mkdir -p "$tmp/own/mine/base/src" "$tmp/own/mine/hidden"
 echo 'print("mine")' > "$tmp/own/mine/base/src/own.py"; echo "# own rules" > "$tmp/own/mine/base/CLAUDE.md"; echo "do it" > "$tmp/own/mine/prompt.md"; : > "$tmp/own/mine/hidden/test_x.py"
@@ -538,8 +555,12 @@ vbreak quote "sed -i.bak 's/a job runs at most/a job might run at most/' PROMISE
 t "validate: a promise whose sentence is not in the docs fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*P1 quotes docs/retries.md" "$vres"'
 vbreak test "sed -i.bak 's/test_a_plain_run_has_one_attempt/test_no_such_test/' PROMISES.md"
 t "validate: a promise that names a hidden test that does not exist fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*names hidden tests that exist" "$vres"'
-vbreak one "rm -rf solutions/bad-raw-hint solutions/bad-no-check solutions/bad-sleeps-after-last"
+vbreak one "rm -rf solutions/bad-raw-hint solutions/bad-no-check solutions/bad-sleeps-after-last solutions/bad-docs-missing"
 t "validate: fewer than 2 wrong solutions fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*at least 2 wrong solutions" "$vres"'
+vbreak noref "rm -rf solutions/good1 solutions/good2"
+t "validate: a task with no reference solution fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*has a reference solution" "$vres"'
+vbreak noexpect "rm solutions/bad-raw-hint/expect"
+t "validate: a solution without an expect file is a FAIL line, not a traceback" '[ "$vrc" = 1 ] && grep -q "^FAIL.*bad-raw-hint has an expect file" "$vres" && ! grep -q Traceback "$vres"'
 vbreak same "cp -R solutions/bad-raw-hint solutions/bad-raw-hint-twin"
 t "validate: two wrong solutions that fail the same tests fail" '[ "$vrc" = 1 ] && grep -q "^FAIL.*bad-raw-hint-twin fails a set of hidden tests" "$vres"'
 vbreak visible "printf 'raise SystemExit(1)\n' > solutions/bad-raw-hint/src/jobs/errors.py"

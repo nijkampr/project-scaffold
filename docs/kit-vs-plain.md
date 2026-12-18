@@ -154,22 +154,22 @@ bash tests/vs/run-vs.sh --report
 
 | Task | Kind | What it asks | Promises | Hidden tests |
 |---|---|---|---|---|
-| `retry` | Feature that reuses a helper | Try a failed job again | 12 | 14 |
-| `csvfix` | Bug fix and failure path | Fix the importer for a bank export | 15 | 14 |
-| `layers` | Feature with an ordering rule | A settings file for a project | 11 | 14 |
-| `memo` | Feature with interacting limits | A limit on the size of a cache | 15 | 15 |
-| `tags` | Longer feature, command line, file format, docs | Tags on todo items | 19 | 14 |
+| `retry` | Feature that reuses a helper | Try a failed job again | 14 | 16 |
+| `csvfix` | Bug fix and failure path | Fix the importer for a bank export | 16 | 15 |
+| `layers` | Feature with an ordering rule | A settings file for a project | 13 | 16 |
+| `memo` | Feature with interacting limits | A limit on the size of a cache | 16 | 16 |
+| `tags` | Longer feature, command line, file format, docs | Tags on todo items | 21 | 16 |
 | `credit` | Longer feature, invoice, report, database, docs | Credit notes for damaged parcels | 19 | 16 |
 
 The hidden tests are public in this repository, as for the first set, so a run that goes looking for them could find them. The model works in a scratch copy without them, and the file system of the machine is not sandboxed.
 
-**Every promise has a test.** Each task folder has a `PROMISES.md` that is not copied into the repo the model works in. Each row names a promise, the sentence of the task repo's docs it comes from and the hidden tests that check it. A promise with no test is a defect of the task, and so is a hidden test that belongs to no promise. `validate.py` checks that every quoted sentence is in the docs of the repo the model sees, that every named test exists, that every hidden test is named and that every numbered item of a promised doc has a row.
+**Every promise has a test.** Each task folder has a `PROMISES.md` that is not copied into the repo the model works in. Each row names a promise, the sentence of the task repo's docs it comes from and the hidden tests that check it. A promise with no test is a defect of the task, and so is a hidden test that belongs to no promise. `validate.py` checks that every quoted sentence is in the docs of the repo the model sees, that every named test exists, that every hidden test is named and that every numbered item of a promised doc has a row. Numbered doc items are the only promises that `validate.py` forces rows for, so a promise made in plain prose has to be added by hand.
 
 **How a task is proven sound, without a model.** `python3 tests/vs/validate.py tests/vs/tasks-hard/<task>` runs all of this for each candidate, and the test suite of the repo runs it too, each run under a time limit:
 
 1. The repo as given passes its own tests and fails the hidden check.
-2. At least one reference solution passes every hidden test and the visible tests. The solutions are kept in the task folder, away from the scratch copy.
-3. At least two plausible wrong solutions (what a hurried run would write: the visible tests pass, one promise is missed) are judged wrong. Each fails a hidden test that no other wrong solution fails, and `validate.py` names it. The tests of `validate.py` itself break a task on purpose (a promise row dropped, a sentence changed, a wrong solution that fails the same test twice) and expect the failure.
+2. At least one reference solution (a solution whose `expect` file says `pass`) must exist, and it passes every hidden test and the visible tests. Where the repo's contributing notes ask for a changelog line and a docs mention, a hidden test checks both. The solutions are kept in the task folder, away from the scratch copy.
+3. At least two plausible wrong solutions (what a hurried run would write: the visible tests pass, one promise is missed) are judged wrong. Each fails a hidden test that no other wrong solution fails, and `validate.py` names it. The tests of `validate.py` itself break a task on purpose (a promise row dropped, a sentence changed, a wrong solution that fails the same test twice, no reference solution, a missing `expect` file) and expect the failure.
 
 **What this does not prove.** That plain Claude Code gets any of these wrong. Nothing here has been run with a model. A task can still turn out to be too easy, and that is what the screening is for.
 

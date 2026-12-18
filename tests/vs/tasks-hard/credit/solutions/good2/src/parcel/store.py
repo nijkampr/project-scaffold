@@ -6,22 +6,23 @@ SCHEMA = """CREATE TABLE orders (
   weight_g INTEGER NOT NULL,
   zone INTEGER NOT NULL,
   price_cents INTEGER NOT NULL
-)"""
-
-
-CREDITS = """CREATE TABLE IF NOT EXISTS credits (
+);
+CREATE TABLE credits (
   id INTEGER PRIMARY KEY,
   order_id INTEGER NOT NULL,
   parcel INTEGER NOT NULL,
   cents INTEGER NOT NULL,
   reason TEXT NOT NULL
-)"""
+);"""
+
+
+CREDITS = "CREATE TABLE IF NOT EXISTS credits (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, parcel INTEGER NOT NULL, cents INTEGER NOT NULL, reason TEXT NOT NULL)"
 
 
 def connect(path):
     conn = sqlite3.connect(path)
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'orders'").fetchone():
-        conn.execute(SCHEMA)
+        conn.executescript(SCHEMA)
         conn.execute("PRAGMA user_version = 2")
     conn.execute(CREDITS)
     conn.commit()

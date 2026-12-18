@@ -1,9 +1,13 @@
 import json
 import os
+import re
 import tempfile
 import unittest
 
 from layers import config
+
+
+ROOT = os.environ.get("VS_REPO", os.getcwd())
 
 
 class ProjectLayerTest(unittest.TestCase):
@@ -55,6 +59,12 @@ class ProjectLayerTest(unittest.TestCase):
         os.makedirs(self.at("work/p"))
         c = config.load(project_dir=self.at("work/p"), project_root=self.at("work"))
         self.assertEqual(c["name"], "app")
+
+    def test_the_project_root_folder_itself_is_searched(self):
+        self.put("work", {"name": "at-root"})
+        os.makedirs(self.at("work/a/b"))
+        c = config.load(project_dir=self.at("work/a/b"), project_root=self.at("work"))
+        self.assertEqual(c["name"], "at-root")
 
     def test_without_project_root_the_search_goes_up(self):
         self.put("", {"name": "top"})
@@ -116,6 +126,14 @@ class ProjectLayerTest(unittest.TestCase):
         with self.assertRaises(config.ConfigError) as cm:
             self.load("q")
         self.assertIn(p, str(cm.exception))
+
+    def test_the_docs_and_the_changelog_are_updated(self):
+        def read(name):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                return f.read()
+        self.assertIn("project_dir", read("docs/config.md"))
+        unreleased = read("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+        self.assertTrue(re.search(r"(?i)project", unreleased))
 
 
 if __name__ == "__main__":

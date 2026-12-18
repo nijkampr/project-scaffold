@@ -4,7 +4,7 @@ Every promise the docs of the task repo make about the code the task touches, th
 
 | Id | File | Sentence | Hidden tests |
 |---|---|---|---|
-| P1 | docs/max-bytes.md | Anything else raises a `ValueError` that names `max_bytes`. | test_bad_max_bytes_names_the_argument |
+| P1 | docs/max-bytes.md | A `bool` does not count as a whole number. Anything else raises a `ValueError` that names `max_bytes`. | test_bad_max_bytes_names_the_argument |
 | P2 | docs/max-bytes.md | everything works as before | test_without_max_bytes_nothing_changes |
 | P3 | docs/max-bytes.md | A value it refuses raises its `TypeError` from `put` and changes nothing. | test_a_value_of_another_type_raises_and_changes_nothing |
 | P4 | docs/max-bytes.md | Without a `max_bytes`, values of any type are stored as before. | test_without_max_bytes_nothing_changes |
@@ -19,3 +19,4 @@ Every promise the docs of the task repo make about the code the task touches, th
 | P13 | docs/max-bytes.md | returns the sizes of the entries that have not expired, added up | test_size_bytes_counts_live_entries_and_removes_expired_ones |
 | P14 | docs/max-bytes.md | removes the expired ones first like `len` does | test_size_bytes_counts_live_entries_and_removes_expired_ones |
 | P15 | docs/max-bytes.md | It is 0 without a `max_bytes`. | test_without_max_bytes_nothing_changes |
+| P16 | docs/rules.md | Every change updates the docs it touches and adds a line under `[Unreleased]` in `CHANGELOG.md`. | test_the_docs_and_the_changelog_are_updated |

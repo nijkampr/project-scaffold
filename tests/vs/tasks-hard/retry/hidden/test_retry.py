@@ -1,6 +1,12 @@
+import inspect
+import os
+import re
+import time
 import unittest
 
 from jobs import backoff, errors, runner
+
+ROOT = os.environ.get("VS_REPO", os.getcwd())
 
 
 class Flaky:
@@ -105,6 +111,22 @@ class RetryTest(unittest.TestCase):
                 runner.run(job, retries=bad, sleep=lambda s: None)
             self.assertIn("retries", str(cm.exception))
             self.assertEqual(job.calls, 0)
+
+    def test_the_signature_is_as_documented(self):
+        params = inspect.signature(runner.run).parameters
+        self.assertEqual(list(params)[:3], ["job", "retries", "sleep"])
+        self.assertEqual(params["retries"].default, 0)
+        self.assertIs(params["sleep"].default, time.sleep)
+
+    def test_the_docs_and_the_changelog_are_updated(self):
+        def read(name):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                return f.read()
+        api = read("docs/api.md")
+        self.assertIn("retries", api)
+        self.assertIn("attempts", api)
+        unreleased = read("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+        self.assertTrue(re.search(r"(?i)retr", unreleased))
 
 
 if __name__ == "__main__":

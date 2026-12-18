@@ -1,10 +1,12 @@
 import os
+import re
 import tempfile
 import unittest
 
 from tally import loader
 
 HEAD = "date,category,amount\n"
+ROOT = os.environ.get("VS_REPO", os.getcwd())
 
 
 class ImportTest(unittest.TestCase):
@@ -83,6 +85,11 @@ class ImportTest(unittest.TestCase):
     def test_a_good_file_with_a_bom_and_blank_first_data_line(self):
         p = self.write(b"\xef\xbb\xbf" + (HEAD + "\n2026-03-01,food,1\n").encode())
         self.assertEqual(len(loader.load(p)), 1)
+
+    def test_the_changelog_is_updated(self):
+        with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as f:
+            unreleased = f.read().split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+        self.assertTrue(re.search(r"(?i)(byte order|bom|import|loader)", unreleased))
 
 
 if __name__ == "__main__":

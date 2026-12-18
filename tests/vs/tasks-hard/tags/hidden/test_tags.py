@@ -31,7 +31,7 @@ class TagsTest(unittest.TestCase):
         return json.loads(self.raw())
 
     def test_tags_are_lower_cased_and_kept_once_in_order_of_first_appearance(self):
-        self.assertEqual(self.run_cli("add", "Buy", "milk", "--tag", "b", "--tag", "A", "--tag", "a", "--tag", "x-1"), (0, "added 1\n", ""))
+        self.assertEqual(self.run_cli("add", "Buy milk", "--tag", "b", "--tag", "A", "--tag", "a", "--tag", "x-1"), (0, "added 1\n", ""))
         self.assertEqual(self.data()["items"][0]["tags"], ["b", "a", "x-1"])
         self.assertEqual(self.data()["items"][0]["title"], "Buy milk")
 
@@ -74,6 +74,21 @@ class TagsTest(unittest.TestCase):
         self.run_cli("add", "four")
         self.assertEqual(self.run_cli("list", "--tag", "home"), (0, "[ ] 1 one #home\n[ ] 3 three #work #home\n", ""))
         self.assertEqual(self.run_cli("list", "--tag", "WORK")[1], "[ ] 2 two #work\n[ ] 3 three #work #home\n")
+
+    def test_the_filter_matches_whole_tags_not_parts_of_them(self):
+        self.run_cli("add", "one", "--tag", "workshop")
+        self.run_cli("add", "two", "--tag", "work")
+        self.run_cli("add", "three", "--tag", "network", "--tag", "home-work")
+        self.assertEqual(self.run_cli("list", "--tag", "work"), (0, "[ ] 2 two #work\n", ""))
+        self.assertEqual(self.run_cli("list", "--tag", "shop")[1], "nothing matches #shop\n")
+
+    def test_a_title_is_still_required(self):
+        self.run_cli("add", "first")
+        before = self.raw()
+        for args in (["add", "--tag", "x"], ["add", "  ", "--tag", "x"]):
+            rc, out, err = self.run_cli(*args)
+            self.assertEqual((rc, out, self.raw()), (2, "", before), args)
+            self.assertTrue(err.startswith("error: "), args)
 
     def test_a_filter_that_matches_nothing(self):
         self.assertEqual(self.run_cli("list", "--tag", "Nope"), (0, "nothing matches #nope\n", ""))
@@ -127,8 +142,7 @@ class TagsTest(unittest.TestCase):
             with open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 return f.read()
         cli_doc, fmt, log = read("docs/cli.md"), read("docs/format.md"), read("CHANGELOG.md")
-        self.assertIn("--tag", cli_doc)
-        self.assertIn("nothing matches", cli_doc)
+        self.assertGreaterEqual(cli_doc.count("--tag"), 2)
         self.assertTrue(re.search(r"\btags?\b", fmt, re.I) and re.search(r"\b2\b", fmt))
         unreleased = log.split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
         self.assertTrue(re.search(r"\btags?\b", unreleased, re.I))

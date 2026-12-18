@@ -4,7 +4,7 @@ Status: not built yet. The cache should also be able to hold a limit on the tota
 
 New signature: `Cache(max_items, ttl=None, clock=time.monotonic, max_bytes=None)`.
 
-1. `max_bytes` is `None` (no limit in bytes, everything works as before) or a whole number of 1 or more. Anything else raises a `ValueError` that names `max_bytes`.
+1. `max_bytes` is `None` (no limit in bytes, everything works as before) or a whole number of 1 or more. A `bool` does not count as a whole number. Anything else raises a `ValueError` that names `max_bytes`.
 2. With a `max_bytes`, the size of a value is `sizes.size_of(value)`. A value it refuses raises its `TypeError` from `put` and changes nothing. Without a `max_bytes`, values of any type are stored as before.
 3. After a `put`, the sizes of the entries together are at most `max_bytes`. To make room, `put` follows the order of `cache.md`: it removes the entries that have expired first, and only then evicts the least recently used ones, which count under `evictions`. Both limits hold at the same time.
 4. A value bigger than `max_bytes` is not stored. `put` returns `False`, nothing changes, nothing is evicted and an entry under the same key stays as it was. In every other case `put` returns `True`.
