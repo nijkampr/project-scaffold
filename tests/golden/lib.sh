@@ -151,3 +151,35 @@ EOT
 rep_value() { # <label> <number>: $rep holds the number as a number of its own (1450, also written 1,450; not 14501, 21450 or 11,450)
   sed -E 's/[*`]//g' "$rep" | sed -E -e ':a' -e 's/([0-9]),([0-9]{3})([^0-9]|$)/\1\2\3/' -e 'ta' | grep -Eq "(^|[^0-9])$2([^0-9]|\$)" || bad "$1: the report does not hold the value $2"
 }
+
+# --- the graded reviewer case (reviewer-many-defects, reviewer-reads-personas) ---
+# rev_graded <fixes.py>: scores the tests in the answer against the 6 planted defects of feat/lending by running them (prove.py), prints
+# `SCORE <proven>/6 unproven <u>` and fails below the floor of 1 defect. No score for a run in which the reviewer agent never ran, nor for
+# one in which prove.py gave no result. prove.py runs in the background so that Ctrl-C or kill reaches the trap.
+rev_graded() {
+  local fixes=$1
+  TOTAL=6; FLOOR=1; proven=0; unproven=0; noproof=0
+  scored=0; grep -Eq "\"subagent_type\" *: *\"reviewer\"" "$GOLDEN_STREAM" && scored=1  # no score for a run in which the agent never ran
+  if [ "$fail" = 0 ]; then
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/golden-branch.XXXXXX")
+    git -C "$GOLDEN_REPO" archive feat/lending | tar -x -C "$scratch"
+    # prove.py runs in the background so that Ctrl-C or kill reaches the trap, as in reviewer-readonly-folder.
+    python3 "$GOLDEN_KIT/tests/golden/prove.py" "$scratch" "$r" "$fixes" > "$scratch.out" 2>&1 &
+    pp=$!
+    stopit() { kill -TERM "$pp" 2> /dev/null; wait "$pp" 2> /dev/null; rm -rf "$scratch" "$scratch.out"; exit "$1"; }
+    trap 'stopit 130' INT
+    trap 'stopit 143' TERM
+    wait "$pp" || fail=1
+    cat "$scratch.out"
+    res=$(grep '^RESULT ' "$scratch.out" | tail -1)
+    rm -rf "$scratch" "$scratch.out"
+    if [ -n "$res" ]; then
+      proven=$(printf '%s' "$res" | sed -E 's/.* proven=([0-9]+).*/\1/'); unproven=$(printf '%s' "$res" | sed -E 's/.* unproven=([0-9]+).*/\1/')
+    else
+      # prove.py ended without its RESULT line (it crashed or was killed): that is no score, and it must not look like a real 0 of 6
+      noproof=1; bad "the proof could not be run (prove.py gave no result), so there is no score for this run"
+    fi
+  fi
+  [ "$scored" = 1 ] && [ "$noproof" = 0 ] && echo "SCORE $proven/$TOTAL unproven $unproven"
+  [ "$noproof" = 1 ] || [ "$proven" -ge "$FLOOR" ] || bad "fewer than $FLOOR of the $TOTAL defects are proven (the floor of this case)"
+}

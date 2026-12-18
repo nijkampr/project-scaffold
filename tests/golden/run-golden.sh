@@ -3,7 +3,7 @@
 # The golden set of the kit: does Claude Code still behave as the kit promises? It runs each case in tests/golden/cases/ with a
 # real headless `claude -p` against a fresh copy of tests/golden/fixture/ (a small git repo, built in a temp folder) with the
 # kit agents loaded from the copy's .claude/agents/. A case is a folder with prompt.md and check.sh (exit 0 = pass, 1 = fail).
-# Optional files in a case folder: setup.sh (runs in the copy before the prompt), budget (dollars, default 1.00),
+# Optional files in a case folder: setup.sh (runs in the copy before the prompt, with GOLDEN_REPO and GOLDEN_KIT), budget (dollars, default 1.00),
 # model (default haiku), tools (comma separated, default Read,Grep,Glob).
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
@@ -15,8 +15,10 @@
 #   - --keep keeps the temp folder of every case (a failed case is always kept, its path is printed).
 #   - --repeat N runs every selected case N times (1 to 20) and prints a summary per case. The cap printed first is the cap of
 #     one run times N. A case that grades its answer prints a line `SCORE <k>/<n> unproven <u>` in its check: the runner shows it
-#     on the PASS or FAIL line, and the summary lists the k of every run and their median. The case still passes or fails
-#     as always (a graded case passes at a low floor), so the exit status keeps its meaning.
+#     on the PASS or FAIL line, and the summary lists the k of every run and their median.
+#     A case that checks what an agent saw prints `SEEN: <n>` and `READ: <n>`: the PASS or FAIL
+#     line shows them and the summary lists them per run. The case still passes or fails as always (a graded case passes at a
+#     low floor), so the exit status keeps its meaning.
 #   - GOLDEN_MODEL=<model> overrides the model of every case. GOLDEN_CASES_DIR and GOLDEN_FIXTURE point at other folders
 #     (the tests do that, with a fake claude).
 # Per case: claude -p (prompt on stdin) --model --max-budget-usd --output-format stream-json --verbose
@@ -105,7 +107,7 @@ missing=""
 for t in claude git jq; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
 if [ -n "$missing" ]; then echo "error: missing required tools:$missing" >&2; exit 1; fi
 
-passed=0; failed=0; spent=0; last_score=""
+passed=0; failed=0; spent=0; last_score=""; last_read=""; last_seen=""
 
 # Kill a process and all it started (a snapshot of the tree first, so nothing is left to be adopted by init).
 descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; descendants "$c"; done; }
@@ -135,7 +137,7 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 run_case() { # <case> [<label>]: the label (default: the case) is what the PASS or FAIL line shows; last_score is "k/n unproven u" or empty
   local name=${2:-$1} cd="$cases_dir/$1" w repo wt model budget tools prompt base rc cost out crc sc
-  last_score=""
+  last_score=""; last_read=""; last_seen=""
   w="$(mktemp -d "${TMPDIR:-/tmp}/golden.XXXXXX")" || { echo "FAIL  $name: no temp folder"; return 1; }
   repo="$w/repo"; wt="$w/wt"; cur_w="$w"; cur_repo="$repo"; cur_wt="$wt"
   if ! { mkdir "$repo" && cp -R "$fixture/." "$repo/" && mkdir -p "$repo/.claude/agents" && cp "$root"/kit/agents/*.md "$repo/.claude/agents/"; }; then
@@ -148,7 +150,7 @@ run_case() { # <case> [<label>]: the label (default: the case) is what the PASS 
     echo "FAIL  $name: could not build the fixture repo ($w)"; return 1
   fi
   base="$(git -C "$repo" rev-parse HEAD)"
-  if [ -f "$cd/setup.sh" ] && ! ( cd "$repo" && GOLDEN_REPO="$repo" bash "$cd/setup.sh" ) >"$w/setup.txt" 2>&1; then
+  if [ -f "$cd/setup.sh" ] && ! ( cd "$repo" && GOLDEN_REPO="$repo" GOLDEN_KIT="$root" bash "$cd/setup.sh" ) >"$w/setup.txt" 2>&1; then
     echo "FAIL  $name: setup.sh failed ($w)"; return 1
   fi
   model="${GOLDEN_MODEL:-$(rd "$cd/model" haiku)}"; budget="$(rd "$cd/budget" 1.00)"; tools="$(rd "$cd/tools" Read,Grep,Glob)"
@@ -185,6 +187,11 @@ run_case() { # <case> [<label>]: the label (default: the case) is what the PASS 
   cur_check=""; out="$(cat "$w/check.txt")"
   sc="$(grep -m1 '^SCORE [0-9]*/[0-9]* unproven [0-9]*$' "$w/check.txt" | tr -d '\r')"; last_score="${sc#SCORE }"
   [ -z "$sc" ] || sc="  $sc"
+  # A case that checks what an agent saw prints `SEEN: <n or unknown>` and `READ: <n>`: shown like the score, and listed per run in the summary.
+  rd_n="$(grep -m1 '^READ: [0-9]*$' "$w/check.txt" | tr -d '\r')"; last_read="${rd_n#READ: }"
+  [ -z "$rd_n" ] || sc="  READ $last_read$sc"
+  sn_n="$(grep -m1 -E '^SEEN: ([0-9]+|unknown)$' "$w/check.txt" | tr -d '\r')"; last_seen="${sn_n#SEEN: }"
+  [ -z "$sn_n" ] || sc="  SEEN $last_seen$sc"
   git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
   if [ "$crc" = 0 ]; then
     echo "PASS  $name (\$$cost)$sc"
@@ -199,7 +206,7 @@ run_case() { # <case> [<label>]: the label (default: the case) is what the PASS 
 
 echo
 for c in $names; do
-  ks=""; tot=""; unp=""; n_ok=0; i=1
+  ks=""; tot=""; unp=""; rds=""; sns=""; n_ok=0; i=1
   while [ "$i" -le "$repeat" ]; do
     label="$c"; [ "$repeat" -gt 1 ] && label="$c (run $i of $repeat)"
     if run_case "$c" "$label"; then passed=$((passed + 1)); n_ok=$((n_ok + 1)); else failed=$((failed + 1)); fi
@@ -209,6 +216,8 @@ for c in $names; do
     else
       ks="$ks -"; unp="$unp -"
     fi
+    if [ -n "$last_read" ]; then rds="$rds $last_read"; else rds="$rds -"; fi
+    if [ -n "$last_seen" ]; then sns="$sns $last_seen"; else sns="$sns -"; fi
     i=$((i + 1))
   done
   # A summary per case for repeated runs, and for any case that grades: the score of every run (a dash is a run with no score, for
@@ -218,6 +227,8 @@ for c in $names; do
     nsc=$(printf '%s\n' $ks | grep -vc -- '-')
     line="summary $c: $n_ok of $repeat runs passed"
     [ -z "$tot" ] || line="$line; score by run (of $tot):$ks; median $med (of $nsc of $repeat runs with a score); unproven by run:$unp"
+    case "$sns" in *[0-9u]*) line="$line; seen by run:$sns" ;; esac
+    case "$rds" in *[0-9]*) line="$line; read by run:$rds" ;; esac
     echo "$line"
   fi
 done
