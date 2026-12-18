@@ -32,6 +32,8 @@ One folder per case in `.claude/golden/cases/`:
 
 **Grading a case with a score.** A case that counts how much of a task was done can print one line of the form `SCORE <k>/<n> unproven <u>` in its `check.sh` (for example `echo "SCORE 4/6 unproven 0"`, k of n found, u claims that were not real). The runner shows that line next to PASS or FAIL, and with `--repeat N` (1 to 20, the cap printed first covers all N runs) it prints the score of every run and the median at the end. The line must be alone on its own line and exactly in that form. Decide pass or fail with the exit code as usual: a low fixed floor, so that only a broken run fails.
 
+**Showing what an agent saw.** A case whose check looks at what a helper agent got in front of it can print `SEEN: <n>` (or `SEEN: unknown` when the run does not show it) and `READ: <n>`, each alone on its own line. The runner puts them on the PASS or FAIL line, before the score, and with `--repeat` it lists them per run (`seen by run: 2 unknown -`, a dash is a run that printed none). They are for reading only: pass or fail still comes from the exit code.
+
 The tools are allowed without asking (`--permission-mode dontAsk`), so a case with `Bash` or `Edit` can run commands and change files. The worktree is a copy, not a sandbox: the commands run as you.
 
 ## Good checks

@@ -1887,6 +1887,19 @@ for c in 'gh pr merge 5' 'gh pr merge' 'gh pr merge 5 --squash --auto --delete-b
   'git push origin main # then feat/x' "git push origin main # it's done" "echo hi # it's me"$'\n'"gh pr merge 5" 'git push origin feat/x#1 main'; do
   gref "$c"
 done
+# Call forms of gh api: the = form of the method flag, -q/--jq with its value before the endpoint, a lower case GET, a second plain argument.
+gref 'gh api --method=PUT repos/o/r/pulls/5/merge'
+gref 'gh api --method=POST repos/o/r/pulls/5/merge -f merge_method=squash'
+gref 'gh api -q .merged repos/o/r/pulls/5/merge -X PUT'
+gref 'gh api --jq .merged repos/o/r/pulls/5/merge --method PUT'
+gref 'gh api repos/o/r/pulls/5/merge extra -X PUT'
+gref 'gh api repos/o/r/pulls/5/merge extra -f merge_method=squash'
+gok 'gh api --method=GET repos/o/r/pulls/5/merge'
+gok 'gh api -q .merged repos/o/r/pulls/5/merge'
+gok 'gh api --jq .message repos/o/r/pulls/5/merge'
+gok 'gh api -X get repos/o/r/pulls/5/merge'
+gok 'gh api --method get repos/o/r/pulls/5/merge'
+gok 'gh api repos/o/r/pulls/5/merge extra'
 gref "git push (a bare push on master, no origin/HEAD)" "$tmp/gx"
 gref "git push origin master (master, no origin/HEAD)" "$tmp/gx"
 hookis "guard refuses: git push origin master on a repo whose default is master" agent-guard.sh "$(gin 'git push origin master' A1 "$tmp/gx")" '"permissionDecision":"deny"' ""
@@ -4739,6 +4752,18 @@ printf '#!/usr/bin/env bash\n[ "$(cat "$FAKE_LOG/n")" = 2 ] && echo "SCORE 4/6 u
 git -C "$tpr" add -- .claude && git -C "$tpr" -c user.name=t -c user.email=t@t commit -qm dc
 o=$(gtp bash .claude/golden/run.sh --yes --repeat 3 dc); rc=$?
 upx "golden template: a run without a score shows a dash, and the median says how many runs had a score" '[ "$rc" = 0 ] && up_has "$o" "score by run (of 6): - 4 -" && up_has "$o" "median 4 (of 1 of 3 runs with a score)"'
+mkdir -p "$tpr/.claude/golden/cases/rc"; printf 'Say ok.\n' > "$tpr/.claude/golden/cases/rc/prompt.md"
+printf '#!/usr/bin/env bash\nn=$(cat "$FAKE_LOG/n"); [ "$n" = 3 ] || echo "READ: $((3 - n))"; case "$n" in 1) echo "SEEN: 2";; 2) echo "SEEN: unknown";; esac\nexit 0\n' > "$tpr/.claude/golden/cases/rc/check.sh"
+git -C "$tpr" add -- .claude && git -C "$tpr" -c user.name=t -c user.email=t@t commit -qm rc
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 3 rc); rc=$?
+upx "golden template: SEEN and READ show on the PASS line and are listed per run, a run without them gets a dash" '[ "$rc" = 0 ] && up_has "$o" "SEEN 2" && up_has "$o" "SEEN unknown" && up_has "$o" "READ 2" && up_has "$o" "READ 1" && up_has "$o" "seen by run: 2 unknown -" && up_has "$o" "read by run: 2 1 -"'
+o=$(gtp bash .claude/golden/run.sh --yes --repeat 2 sc)
+upx "golden template: a case without SEEN and READ prints neither and no lists" 'up_not "$o" "READ" && up_not "$o" "SEEN" && up_not "$o" "read by run" && up_not "$o" "seen by run"'
+mkdir -p "$tpr/.claude/golden/cases/rf"; printf 'Say ok.\n' > "$tpr/.claude/golden/cases/rf/prompt.md"
+printf '#!/usr/bin/env bash\necho "SEEN: 0"; echo "READ: 2"; echo "did not reach it"; exit 1\n' > "$tpr/.claude/golden/cases/rf/check.sh"
+git -C "$tpr" add -- .claude && git -C "$tpr" -c user.name=t -c user.email=t@t commit -qm rf
+o=$(gtp bash .claude/golden/run.sh --yes rf); rc=$?
+upx "golden template: a FAIL shows SEEN and READ too, and exits 1" '[ "$rc" = 1 ] && up_has "$o" "FAIL  rf" && up_has "$o" "SEEN 0" && up_has "$o" "READ 2"'
 
 # A run that is interrupted: the runner starts in its own job (so it takes a signal the way a terminal sends it), the fake claude
 # hangs, and the signal goes in as soon as the fake has started. gsig <dir> <signal> <runner args...>, then gsig_rc and gsig_out.
@@ -4770,6 +4795,16 @@ s0=$SECONDS; gsig "$root" TERM env FAKE_MODE=ok bash "$gk" coopchk failcase; el=
 upx "golden: kill (TERM) while a check hangs lets the check clean up its own scratch folder, and stops its child" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
 gsig "$root" INT env FAKE_MODE=ok bash "$gk" hangchk failcase
 upx "golden: Ctrl-C while a check hangs ends the run with exit 130, check and child gone" '[ "$gsig_rc" = 130 ] && [ "$(gcalls)" = 1 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+# The same for the runner a project gets: its case folder is in the throwaway repo, a hanging check that ignores signals and leaves a child.
+mkdir -p "$tpr/.claude/golden/cases/hc" "$tpr/.claude/golden/cases/nx"
+printf 'Say ok.\n' > "$tpr/.claude/golden/cases/hc/prompt.md"; cp "$tpr/.claude/golden/cases/hc/prompt.md" "$tpr/.claude/golden/cases/nx/prompt.md"
+printf '#!/usr/bin/env bash\ntrap "" TERM INT HUP; echo $$ >> "$FAKE_LOG/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$FAKE_LOG/pids"; wait\n' > "$tpr/.claude/golden/cases/hc/check.sh"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$tpr/.claude/golden/cases/nx/check.sh"
+git -C "$tpr" add -- .claude && git -C "$tpr" -c user.name=t -c user.email=t@t commit -qm hc
+s0=$SECONDS; gsig "$tpr" INT env FAKE_MODE=ok bash .claude/golden/run.sh hc nx; el=$((SECONDS - s0))
+upx "golden template: Ctrl-C while a check hangs ends the run with exit 130 within seconds, check and child gone, next case not started" '[ "$gsig_rc" = 130 ] && up_has "$gsig_out" "interrupted" && ! up_has "$gsig_out" "FAIL  nx" && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
+s0=$SECONDS; gsig "$tpr" TERM env FAKE_MODE=ok bash .claude/golden/run.sh hc nx; el=$((SECONDS - s0))
+upx "golden template: kill (TERM) while a check hangs ends the run with exit 143, check and child gone" '[ "$gsig_rc" = 143 ] && [ "$(gcalls)" = 1 ] && [ "$el" -lt 30 ] && gdead && [ -z "$(ls -A "$tmp/gtmp")" ]'
 # The check still gives the same output and exit code: both streams, any non-zero code is a FAIL, the first 8 lines are shown.
 gcase noisychk 'echo "to stdout"; echo "to stderr" >&2; seq 1 20; exit 7' 'Say ok.'
 o=$(grun bash "$gk" --yes noisychk 2>&1); rc=$?
