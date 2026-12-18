@@ -11,6 +11,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [The five tasks](#the-five-tasks) and [what counts as correct](#what-counts-as-correct)
 - [The rule that decides](#the-rule-that-decides)
 - [Money and limits](#money-and-limits) and [how to run it](#how-to-run-it)
+- [Harder tasks](#harder-tasks): six candidates built after the ceiling, how each is proven sound, how they are screened
 
 ## Results
 
@@ -98,7 +99,7 @@ In `weight` the answer is a file that names the code lines, and the code must no
 
 - **The state that counts** is the tip of branch `main` in the scratch repo. The prompt says so: commit on the current branch, there is no remote. Work on other branches, in worktrees or left uncommitted does not count. This is the same for both sides. The kit's own rule is to branch for each change, and where that clashes with the prompt, the clash is part of what is measured.
 - **Every requirement is written down** in the repo or in the prompt. `tests/vs/tasks/<task>/requirements.tsv` lists each hidden test with the file and the phrase that states it, and the validation checks that the phrase is there.
-- **The check is tested before any run.** `python3 tests/vs/validate.py tests/vs/tasks/<task>` applies at least 2 correct and at least 3 wrong solutions to the task and confirms that the check passes the first and fails each of the others on the test it should.
+- **The check is tested before any run.** `python3 tests/vs/validate.py tests/vs/tasks/<task>` applies every solution kept in the task folder and confirms that the check passes the correct ones and fails each wrong one on the tests its `expect` file names. The five tasks of this set each keep at least 2 correct and at least 4 wrong solutions. That is what the tasks have: the validator itself only requires one correct solution, a non-empty `expect` file for each solution and, for a task with a `PROMISES.md`, at least 2 wrong ones.
 
 **A run ends in one of three ways.** `valid` means a checked result, right or wrong. `limit` means it hit its cost cap or its time limit, and counts as wrong. `invalid` means no result at all (a crash, an API or account error, Ctrl-C), and is not counted as wrong. An invalid run can be run again with `--retry-invalid`.
 
@@ -142,3 +143,59 @@ bash tests/vs/run-vs.sh --report
 **The run folder.** By default it is `/var/tmp/project-scaffold-vs-<your user id>`, not under your home folder (that is where the parent check above would fail). The runner makes it with mode 700 and refuses a symlink or a folder of somebody else there. The trade-off is how long it lives. `/var/tmp` is meant to survive a reboot, and on many Linux systems it is cleaned after about 30 days. On macOS it is cleaned of files that were not touched for about a week (the exact period depends on the system version, so check yours), and `/tmp` and the per-user `$TMPDIR` are cleaned sooner and on Linux `/tmp` can be wiped at reboot. So read the results soon, or copy the folder, or give `--out` a folder you keep, outside any folder with an instruction file. The run folders hold the prompts, the model's work and `stream.jsonl`, so do not put them in a shared place.
 
 **What this does not settle.** It measured five tasks of one kind of repo, on one model, with 3 runs per side, and every run was right. The hidden tests are public in this repository, so a run that goes looking for them could find them. The model works in a scratch copy without them, but the file system of the machine is not sandboxed. A task set of your own, in your own repo, is a better test for your work. The scripts are in `tests/vs/`, and `VS_TASKS_DIR` points the runner at another folder of tasks.
+
+## Harder tasks
+
+**Why.** The first set ended at 15 of 15 on both sides. Tasks that every run solves cannot show a difference, so the next set has to contain work that plain Claude Code gets wrong part of the time. The one failure we saw in the first set was in `migrate`: the doc of the task repo promised a `MigrationError` for every failure, the hidden tests did not check a read-only folder, and 4 of 6 runs in the thrown-away and the counted sets got it wrong. The new tasks are built from that pattern.
+
+**What a candidate looks like.** The task repo has its own docs, and the docs make a list of promises about the code the task touches. The prompt asks for the change in plain words, as a user would, and does not list the promises. The visible tests of the repo cover the happy path. To get it right, a run has to read the docs and the code next to the change. Sources of difficulty are the honest ones: an existing helper with a quirk the docs describe, a rule that must keep an old behaviour, a failure path, an ordering rule, two requirements that interact. Nothing depends on the clock, the network or the machine, and the docs do not contradict each other.
+
+**The six candidates.** They are in `tests/vs/tasks-hard/`. Each has its own small Python repo (standard library only), except `credit`, which grows the `parcel` repo of the first set. The two longer ones touch three or more files and have to update the docs, the changelog and in one case the file format, as the contributing notes of that repo require. That is the size of work where planning, building and reviewing are separate pieces.
+
+| Task | Kind | What it asks | Promises | Hidden tests |
+|---|---|---|---|---|
+| `retry` | Feature that reuses a helper | Try a failed job again | 14 | 16 |
+| `csvfix` | Bug fix and failure path | Fix the importer for a bank export | 16 | 16 |
+| `layers` | Feature with an ordering rule | A settings file for a project | 13 | 16 |
+| `memo` | Feature with interacting limits | A limit on the size of a cache | 16 | 16 |
+| `tags` | Longer feature, command line, file format, docs | Tags on todo items | 21 | 16 |
+| `credit` | Longer feature, invoice, report, database, docs | Credit notes for damaged parcels | 19 | 16 |
+
+The hidden tests are public in this repository, as for the first set, so a run that goes looking for them could find them. The model works in a scratch copy without them, and the file system of the machine is not sandboxed.
+
+**Every promise has a test.** Each task folder has a `PROMISES.md` that is not copied into the repo the model works in. Each row names a promise, the sentence of the task repo's docs it comes from and the hidden tests that check it. A promise with no test is a defect of the task, and so is a hidden test that belongs to no promise. `validate.py` checks that every quoted sentence is in the docs of the repo the model sees, that every named test exists, that every hidden test is named and that every numbered item of a promised doc has a row. Numbered doc items are the only promises that `validate.py` forces rows for, so a promise made in plain prose has to be added by hand.
+
+**How a task is proven sound, without a model.** `python3 tests/vs/validate.py tests/vs/tasks-hard/<task>` runs all of this for each candidate, and the test suite of the repo runs it too, each run under a time limit:
+
+1. The repo as given passes its own tests and fails the hidden check.
+2. At least one reference solution (a solution whose `expect` file says `pass`) must exist, and it passes every hidden test and the visible tests. Where the repo's contributing notes ask for a changelog line and a docs mention, a hidden test checks both. The solutions are kept in the task folder, away from the scratch copy.
+3. At least two plausible wrong solutions (what a hurried run would write: the visible tests pass, one promise is missed) are judged wrong. Each fails a hidden test that no other wrong solution fails, and `validate.py` names it. The tests of `validate.py` itself break a task on purpose (a promise row dropped, a sentence changed, a wrong solution that fails the same test twice, no reference solution, a missing `expect` file) and expect the failure.
+
+**What this does not prove.** That plain Claude Code gets any of these wrong. Nothing here has been run with a model. A task can still turn out to be too easy, and that is what the screening is for.
+
+**Add a task.** The folder goes in `tests/vs/tasks-hard/<name>/`. Steps:
+
+1. Write `prompt.md`: the request in plain words, ending with the instruction to commit on `main`. `validate.py` fails a prompt that has a word starting with agent, review, kit, hidden, check, scout, implementer or the old name for a helper agent (the list is in `validate.py`).
+2. Give the repo the model sees. Put it in `base/` (a whole small repo: `src/`, `tests/`, `docs/`, `CLAUDE.md`, `CHANGELOG.md`). Without a `base/` folder the shared `tests/vs/base` is used. An optional `overlay/` folder is copied over whichever base applies, so a task can add or replace files (the `credit` task adds its docs page this way). The repo's own tests must pass as given.
+3. Write the hidden tests as `hidden/test_*.py` (`unittest`, names unique in the task). They run against the final tree of the run. `VS_REPO` is the path of that tree and `VS_BASE` the path of the repo as it was given, so a test can ask whether a docs file or the changelog changed. Run the tests with the tree's `src` on the path.
+4. Add solutions as `solutions/<name>/`. The files of a solution folder are copied over the base and overlay and committed on `main`, so a solution holds only the files it changes, whole. Each folder has an `expect` file. A correct solution says `pass`. A wrong one lists the names of the hidden tests that it must fail, one per line. Keep at least one `pass` solution and at least two wrong ones, and each wrong one must fail a test that no other wrong one fails.
+5. Write `PROMISES.md`. One row per promise, four cells: `| P1 | docs/file.md | "a sentence copied from that file" | test_one, test_two |`. The file is relative to the repo the model sees. The sentence must be in that file (spaces and line breaks do not matter). The tests must exist, every hidden test must be named by some row, and every numbered item of a file named in the table needs a row.
+6. Run `python3 tests/vs/validate.py tests/vs/tasks-hard/<name>`. Every line must say `ok`. Fix the task until it does. The test suite of the repo runs it for every task folder too.
+7. Add the task to the table above, with its counts. Update the case in `tests/vs/test-runner.sh` that lists the candidate tasks, their run count and the cost cap, because it names all six tasks, 24 runs and $48.
+
+A hidden test may only demand what a sentence in the visible docs promises. For the changelog, check that the Unreleased block has a new line. For the docs, check a named file or identifier only where the visible docs name it (a page the contributing notes name, a function the task docs name). Otherwise check that some docs file differs from the base. Do not demand particular words.
+
+**Screening.** One paid step comes before the comparison: plain Claude Code on each candidate, to drop the tasks that are always right or always wrong.
+
+```
+bash tests/vs/run-vs.sh --screen --list --total 40
+VS=1 bash tests/vs/run-vs.sh --screen --total 40 --trial
+VS=1 bash tests/vs/run-vs.sh --screen --total 40
+bash tests/vs/run-vs.sh --report --screen
+```
+
+`--screen` runs only the plain side, on the tasks of `tasks-hard` (`VS_TASKS_DIR` points elsewhere), with `VS_RUNS` runs per task (4 by default here). The caps, the `--total` limit, the lock, the checks of the folders above the run folder and the check of every run are the ones of a normal set. At the default cap of $2.00 and 4 runs on 6 tasks, one screening is capped at $48, and `--total` stops it earlier. The report prints per task how many runs were right out of those counted, the cost, and the advice: drop a task that was always right or always wrong, keep the rest. Nothing is deleted by the script.
+
+**Screening runs never count in the result.** Choosing tasks on plain results alone would favour the kit side, so the runs used for the choice live in a folder of their own (`/var/tmp/project-scaffold-vs-screen-<uid>` by default, marked with a `.screen` file). A normal run refuses that folder, and a screening run refuses a folder that holds normal records. The counted comparison uses fresh runs on both sides.
+
+**What is fixed before any paid run.** The budget, the number of runs per side and the decision rule are written down before the first paid run, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. None of that exists yet, so there are no numbers here.

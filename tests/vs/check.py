@@ -3,8 +3,9 @@
 
 Prints one JSON object. The checked state is the tip of <branch> (default main) of the repo, exported with git archive: what is only
 in the working folder, on another branch or in a worktree does not count, for either side. Two things are run on a copy of it:
-  1. the tests that existed before the run (base + the task's overlay, tests/ folder), put back in place of the tests of the run;
-  2. the hidden tests of the task (<task>/hidden/test_*.py), which are never in the repo the model sees.
+  1. the tests that existed before the run (base + the task's overlay, tests/ folder; the base is <task>/base when that folder exists, else tests/vs/base), put back in place of the tests of the run;
+  2. the hidden tests of the task (<task>/hidden/test_*.py), which are never in the repo the model sees. They get VS_REPO (the checked tree)
+and VS_BASE (the repo as it was given, base + overlay), so a test can ask whether the docs or the changelog changed.
 Correct = every test of both runs passes. How the work was done is not looked at. Exit 0 whenever it could decide.
 """
 import json
@@ -28,9 +29,15 @@ print(json.dumps({"total": res.testsRun, "failed": sorted(set(bad))}))
 """
 
 
-def run_tests(tree, tests_dir):
+def base_dir(task):
+    """The repo a task starts from: its own base/ folder when it has one, the shared base/ of tests/vs otherwise."""
+    own = os.path.join(task, "base")
+    return own if os.path.isdir(own) else os.path.join(HERE, "base")
+
+
+def run_tests(tree, tests_dir, base):
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.path.join(tree, "src"), "PYTHONDONTWRITEBYTECODE": "1",
-           "VS_REPO": tree, "HOME": tree}
+           "VS_REPO": tree, "VS_BASE": base, "HOME": tree}
     try:
         p = subprocess.run([sys.executable, "-c", RUN, tests_dir], cwd=tree, env=env, capture_output=True, text=True, timeout=LIMIT)
     except subprocess.TimeoutExpired:
@@ -50,7 +57,7 @@ def main(argv):
     work = tempfile.mkdtemp(prefix="vs-check.")
     try:
         pristine = os.path.join(work, "pristine")
-        shutil.copytree(os.path.join(HERE, "base"), pristine)
+        shutil.copytree(base_dir(task), pristine)
         overlay = os.path.join(task, "overlay")
         if os.path.isdir(overlay):
             shutil.copytree(overlay, pristine, dirs_exist_ok=True)
@@ -68,12 +75,12 @@ def main(argv):
         shutil.copytree(tree, old)
         shutil.rmtree(os.path.join(old, "tests"), ignore_errors=True)
         shutil.copytree(os.path.join(pristine, "tests"), os.path.join(old, "tests"))
-        r = run_tests(old, os.path.join(old, "tests"))
+        r = run_tests(old, os.path.join(old, "tests"), pristine)
         out["existing_total"], out["existing_failed"] = r["total"], r["failed"]
         # 2. the hidden tests, against the final tree
         hid = os.path.join(work, "hidden")
         shutil.copytree(os.path.join(task, "hidden"), hid)
-        r = run_tests(tree, hid)
+        r = run_tests(tree, hid, pristine)
         out["hidden_total"], out["hidden_failed"] = r["total"], r["failed"]
         out["correct"] = out["hidden_total"] > 0 and not out["hidden_failed"] and out["existing_total"] > 0 and not out["existing_failed"]
         print(json.dumps(out))

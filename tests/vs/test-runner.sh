@@ -437,6 +437,9 @@ mkrec() { # <task> <side> <n> <status> <correct> <cost>
   jq -n --arg t "$1" --arg s "$2" --argjson n "$3" --arg st "$4" --argjson c "$5" --argjson cost "$6" \
     '{task:$t,side:$s,n:$n,status:$st,correct:$c,failed:[],cost:$cost,cost_counted:$cost,secs:100,asked:false,old:false,claude_version:"9.9.9 (Claude Code)",models:["claude-opus-test"],agents:(if $s=="kit" then ["scout"] else [] end)}' > "$out/$1/$2-$3/record.json"
 }
+markscreen() { # marks every record under $out as a screening run, as a real screening run does
+  local f; find "$out" -name record.json | while IFS= read -r f; do jq '.screen = true' "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done
+}
 fill() { # <kit correct> <plain correct> <kit cost each> <plain cost each>: 5 tasks, 3 runs a side
   local k p tk tp n
   for k in discount migrate remote rounding weight; do for n in 1 2 3; do
@@ -479,5 +482,99 @@ tpl="$root/template/CLAUDE.md"
 t "kit CLAUDE.md: has the four sections of the template that are not about the repo itself" 'for h in "Definition of done" "Stop and ask" "Text from outside" "Git"; do grep -qx "## $h" "$vsd/kit-sections.md" || exit 1; done'
 t "kit CLAUDE.md: every template line of those sections that has no placeholder is in it word for word" 'awk "/^## Definition of done/{p=1} /^## Issue tracker/{p=0} p" "$tpl" | grep -v "<" | grep -v "^$" | while IFS= read -r l; do grep -qxF -- "$l" "$vsd/kit-sections.md" || { echo "missing: $l" >&2; exit 1; }; done'
 t "kit CLAUDE.md: no placeholder is left to fill in, apart from the commit format and the branch slug that the template itself writes" '! grep "<" "$vsd/kit-sections.md" | grep -v "<type>\|<slug>"'
+
+
+# --- screening: the plain side only, on the candidate tasks, in a folder of its own
+hard="$vsd/tasks-hard"
+fresh; vs -- --screen --list --total 40
+t "screen --list: the six candidate tasks, plain only, 4 runs each, 24 runs and the cap added up" '[ "$rc" = 0 ] && has "$o" "Tasks: credit csvfix layers memo retry tags" && has "$o" "24 runs to do" && has "$o" "\$48.00" && has "$o" "plain side only" && not "$o" "kit" && [ "$(calls)" = 0 ]'
+fresh; vs VS_RUNS=2 -- --screen --list --total 40
+t "screen --list: VS_RUNS sets the runs per task" 'has "$o" "12 runs to do" && has "$o" "2 runs per task"'
+fresh; vs -- --list --total 40 --task retry
+t "a normal --list never picks up the hard tasks" 'has "$o" "no such task" || [ "$rc" = 2 ]'
+fresh; vs VS_TMP_BASE="$tmp/t" VS_OUT= -- --screen --list --total 40
+t "screen: the default run folder has a name of its own" 'has "$o" "project-scaffold-vs-screen-"'
+fresh; vs FAKE_SOL_PLAIN="$hard/retry/solutions/good1" -- --screen --total 40 --task retry
+t "screen: 4 plain runs of one task, all with the plain config, all right, marked as a screening folder" '[ "$rc" = 0 ] && [ "$(calls)" = 4 ] && [ "$(grep -l "^plain$" "$fl"/snap-*/side | wc -l | tr -d " ")" = 4 ] && [ -f "$out/.screen" ] && [ "$(jf "$(recf retry plain 4)" .correct)" = true ] && has "$o" "CORRECT  retry plain 4" && not "$o" " kit "'
+vs -- --report --screen
+t "screen --report: right every time is advice to drop, and it says the runs do not count" 'has "$o" "do not count in any result" && has "$o" "retry" && has "$o" "4 of 4" && has "$o" "drop: always right" && not "$o" "verdict"'
+fresh; vs FAKE_SOL_PLAIN="$hard/retry/solutions/bad-raw-hint" -- --screen --total 40 --task retry
+vs -- --report --screen
+t "screen --report: wrong every time is advice to drop" 'has "$o" "0 of 4" && has "$o" "drop: always wrong"'
+fresh; mkrec retry plain 1 valid true 0.5; mkrec retry plain 2 valid false 0.5; mkrec retry plain 3 valid true 0.5; mkrec retry plain 4 valid true 0.5; : > "$out/.screen"
+mkrec memo plain 1 valid true 1; mkrec memo plain 2 valid true 1; mkrec memo plain 3 invalid false 1; mkrec memo plain 4 limit false 1; markscreen
+vs -- --report --screen
+t "screen --report: a mixed task is kept, and a task with an invalid run is not decided" 'has "$o" "keep: right 3 of 4" && has "$o" "not decided (3 of 4 counted)" && has "$o" "total cost of the screening: \$6" && has "$o" "tags" && has "$o" "not decided (0 of 4 counted)"'
+vs -- --report
+t "report without --screen on a screening folder prints the screening table and no verdict" 'has "$o" "do not count in any result" && has "$o" "keep: right 3 of 4" && not "$o" "verdict"'
+mkrec weight plain 1 valid true 1
+vs -- --report
+t "report on a screening folder that holds a record without the screening mark refuses, exit 2" '[ "$rc" = 2 ] && has "$o" "is not a screening run" && not "$o" "do not count in any result"'
+fresh; vs FAKE_SOL_PLAIN="$hard/retry/solutions/good1" -- --screen --total 2.5 --task retry
+t "screen: the total limit and the margin stop it after one run, exit 3" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "would pass the total limit"'
+fresh; vs FAKE_SOL_PLAIN="$hard/retry/solutions/good1" -- --screen --total 40 --task retry --trial
+t "screen --trial: one run" '[ "$(calls)" = 1 ]'
+# screening runs and result runs do not share a folder
+fresh; vs FAKE_SOL_PLAIN="$hard/retry/solutions/good1" -- --screen --total 40 --task retry --trial
+vs VS_TASKS_DIR="$vsd/tasks" -- --total 40 --trial --task weight
+t "a normal run refuses a screening folder, exit 2, nothing started" '[ "$rc" = 2 ] && has "$o" "is a screening folder" && [ "$(calls)" = 1 ]'
+fresh; vs VS_TASKS_DIR="$vsd/tasks" -- --total 40 --trial --task weight
+vs -- --screen --total 40 --task retry --trial
+t "a screening run refuses a folder with normal records, exit 2, nothing started" '[ "$rc" = 2 ] && has "$o" "not screening runs" && [ "$(calls)" = 2 ] && [ ! -f "$out/.screen" ]'
+
+# a record without the screening mark is a normal record, even when the .screen file exists
+fresh; vs VS_TASKS_DIR="$vsd/tasks" -- --total 40 --trial --task weight
+: > "$out/.screen"
+vs -- --screen --total 40 --task retry --trial
+t "a screening run refuses a folder with a normal record even if .screen exists" '[ "$rc" = 2 ] && has "$o" "not screening runs" && [ "$(calls)" = 2 ]'
+# --report --screen on a folder that is not a screening folder
+fresh; mkrec retry plain 1 valid true 0.5
+vs -- --report --screen
+t "report --screen on a folder that is not a screening folder refuses, exit 2" '[ "$rc" = 2 ] && has "$o" "is not a screening folder" && not "$o" "do not count"'
+# paths with a space
+fresh; sp="$tmp/with space"; rm -rf "$sp"; mkdir -p "$sp"; out="$sp"; mkrec retry plain 1 valid true 0.5
+vs VS_OUT="$sp" -- --report
+t "report: an --out path with a space works" '[ "$rc" = 0 ] && not "$o" "unreadable" && has "$o" "plain: 1 runs (1 counted, 0 invalid), 1 correct" && has "$o" "kit: 0 runs"'
+: > "$sp/.screen"; markscreen
+vs VS_OUT="$sp" -- --report --screen
+t "report --screen: an --out path with a space works" '[ "$rc" = 0 ] && has "$o" "do not count in any result" && has "$o" "1 of 1"'
+
+# --- a task with a base of its own
+mkdir -p "$tmp/own/mine/base/src" "$tmp/own/mine/hidden"
+echo 'print("mine")' > "$tmp/own/mine/base/src/own.py"; echo "# own rules" > "$tmp/own/mine/base/CLAUDE.md"; echo "do it" > "$tmp/own/mine/prompt.md"; : > "$tmp/own/mine/hidden/test_x.py"
+fresh; vs VS_TASKS_DIR="$tmp/own" -- --prepare mine plain
+t "a task with a base/ folder starts from it and not from the shared base" '[ "$rc" = 0 ] && [ -f "$out/prepare-mine-plain/ws/repo/src/own.py" ] && [ ! -f "$out/prepare-mine-plain/ws/repo/src/parcel/quote.py" ]'
+fresh; vs -- --prepare weight plain
+t "a task without a base/ folder still starts from the shared base" '[ -f "$out/prepare-weight-plain/ws/repo/src/parcel/quote.py" ]'
+
+
+# --- validate.py on the harder tasks: each way a task can be unsound is caught
+vdir="$tmp/vtask"; vres="$tmp/vres"
+vbreak() { # <name> <shell snippet run in the copy of the retry task>: copies the task, breaks it, validates
+  rm -rf "$vdir"; cp -R "$hard/retry" "$vdir"; ( cd "$vdir" && eval "$2" ); lim 120 python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1; vrc=$?
+}
+vbreak none ':'
+t "validate: the retry task as it is passes" '[ "$vrc" = 0 ] && ! grep -q "^FAIL" "$vres" && grep -q "every hidden test belongs to a promise" "$vres"'
+vbreak row "grep -v '^| P12 ' PROMISES.md > P.tmp && mv P.tmp PROMISES.md"
+t "validate: a promise row removed leaves a numbered item and a hidden test without a promise" '[ "$vrc" = 1 ] && grep -q "^FAIL.*item of docs/retries.md has a promise row" "$vres" && grep -q "^FAIL.*every hidden test belongs to a promise" "$vres"'
+vbreak quote "sed -i.bak 's/a job runs at most/a job might run at most/' PROMISES.md"
+t "validate: a promise whose sentence is not in the docs fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*P1 quotes docs/retries.md" "$vres"'
+vbreak test "sed -i.bak 's/test_a_plain_run_has_one_attempt/test_no_such_test/' PROMISES.md"
+t "validate: a promise that names a hidden test that does not exist fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*names hidden tests that exist" "$vres"'
+vbreak one "rm -rf solutions/bad-raw-hint solutions/bad-no-check solutions/bad-sleeps-after-last solutions/bad-docs-missing"
+t "validate: fewer than 2 wrong solutions fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*at least 2 wrong solutions" "$vres"'
+vbreak noref "rm -rf solutions/good1 solutions/good2"
+t "validate: a task with no reference solution fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*has a reference solution" "$vres"'
+vbreak noexpect "rm solutions/bad-raw-hint/expect"
+t "validate: a solution without an expect file is a FAIL line, not a traceback" '[ "$vrc" = 1 ] && grep -q "^FAIL.*bad-raw-hint has an expect file" "$vres" && ! grep -q Traceback "$vres"'
+vbreak same "cp -R solutions/bad-raw-hint solutions/bad-raw-hint-twin"
+t "validate: two wrong solutions that fail the same tests fail" '[ "$vrc" = 1 ] && grep -q "^FAIL.*bad-raw-hint-twin fails a set of hidden tests" "$vres"'
+vbreak visible "printf 'raise SystemExit(1)\n' > solutions/bad-raw-hint/src/jobs/errors.py"
+t "validate: a wrong solution that also breaks the repo own tests fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*bad-raw-hint is judged wrong" "$vres"'
+vbreak good "sed -i.bak 's/sleep(backoff.delay_seconds(attempt, e.retry_after))/sleep(1)/' solutions/good1/src/jobs/runner.py"
+t "validate: a reference solution that misses a promise fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*good1 is judged correct" "$vres"'
+vbreak base "sed -i.bak 's/^    def test_ok/    def test_ok_x/' base/tests/test_runner.py; rm -f base/tests/test_runner.py.bak; echo 'def f(' > base/tests/test_broken.py"
+t "validate: a task repo whose own tests fail fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*the repo as given passes its own tests" "$vres"'
+rm -rf "$vdir"
 
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
