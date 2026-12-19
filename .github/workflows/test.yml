@@ -5,6 +5,11 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A new push to a pull request cancels the run of the commit it replaces. A run on main is never cancelled: every merge keeps its own full
+# result. A cancelled `ci-ok` on a superseded commit is expected, the run of the newest commit is the one that counts.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # A pull request can change its own CI. On a pull_request event this workflow file comes from the PR, and so do .github/ci-logic.sh and
 # the tests that the jobs run: a PR can edit the check that judges it, and the `changes` and `ci-ok` jobs below run the PR's copy of
 # ci-logic.sh. A base copy of the script alone would protect little, because the workflow that calls it is the PR's too. Branch
