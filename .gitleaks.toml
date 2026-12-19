@@ -1,0 +1,13 @@
+# gitleaks: the default rules, plus the known false positives of this repo.
+# The fake key below is test data: tests/vs/test-runner.sh uses it to prove the runner redacts secrets.
+# ${SONAR_TOKEN} in template-run/.claude/gate.sh is a variable reference, not a value.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake keys in the tests and variable references"
+regexTarget = "match"
+regexes = [
+  '''sk-(live|sig)-ABCDEF''',
+  '''-u\s+"\$\{SONAR_''',
+]
