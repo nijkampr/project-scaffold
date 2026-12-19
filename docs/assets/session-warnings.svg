@@ -28,6 +28,6 @@
 <line x1="28" y1="286.0" x2="912" y2="286.0" stroke="#2C2E33"/>
 <circle cx="52" cy="326.0" r="14" fill="none" stroke="#9A9DA2" stroke-width="1.5"/><path d="M52 318.0 V326.0 L58 330.0" fill="none" stroke="#9A9DA2" stroke-width="1.5" stroke-linecap="round"/>
 <text x="126" y="318" font-weight="600" xml:space="preserve">Once the cache has expired, from 100k tokens up</text>
-<text x="126" y="342"  font-size="12" xml:space="preserve">Idle 3h: cache expired, ~205k tokens re-sent. Run /handoff, then /pickup in a fresh session.</text>
+<text x="126" y="342"  font-size="12" xml:space="preserve">Idle 3h: cache expired, ~205k tokens re-sent. /compact to carry on, or /handoff then /pickup.</text>
 <text x="126" y="364" fill="#9A9DA2" font-size="12" xml:space="preserve">With CC_PRICE_PER_MTOK=18.75 it adds the cost:</text><text x="466.569" y="364" fill="#9A9DA2" font-size="12" xml:space="preserve">(about $3.85)</text>
 </svg>

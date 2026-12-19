@@ -1694,7 +1694,7 @@ bloat "bloat: third tier" "$(transcript 5 0 260000 0)" "getting large" "climbing
 bloat "bloat: third tier says to keep the log current" "$(transcript 5 0 260000 0)" "then /pickup in a fresh session" "don't /clear"
 bloat "bloat: very large tier" "$(transcript 5 0 320000 0)" "very large" "getting large"
 bloat "bloat: very large tier says not to clear mid-build" "$(transcript 5 0 320000 0)" "Finish this step, run /handoff" "carry on."
-bloat "bloat: after an hour idle, compact first" "$(transcript 7200 0 200000 0)" "/handoff, then /pickup in a fresh session" "Context ~"
+bloat "bloat: after an hour idle, names /compact and /handoff then /pickup" "$(transcript 7200 0 200000 0)" "/compact to carry on, or /handoff then /pickup" "Context ~"
 bloat "bloat: after an hour idle, clear is for unrelated work" "$(transcript 7200 0 200000 0)" "cache expired" "Context ~"
 bloat "bloat: idle but small is quiet" "$(transcript 7200 0 90000 0)" "" ""
 bloat "bloat: 59 minutes is not idle" "$(transcript 3540 0 120000 0)" "" "Idle"
@@ -1793,9 +1793,10 @@ for spec in "5 0 150000 0" "5 0 200000 0" "5 0 250000 0" "5 0 300000 0" "5 0 999
   if [ -n "$o" ] && [ "${#o}" -lt 110 ] && [[ "$o" != *$'\n'* ]] && [[ "$o" == *"/handoff"* ]] && [[ "$o" == *"/pickup"* ]]; then echo "ok    warn: one short line with the way out ($spec, ${#o} characters)"; else failed=$((failed + 1)); echo "FAIL  warn: line for '$spec' (${#o}): $o"; fi
 done
 # The advice says what to do. The old "don't /clear" and "/compact first" are gone from every text.
-for spec in "5 0 150000 0" "5 0 260000 0" "5 0 320000 0" "7200 0 200000 0"; do
-  bloat "warn: no '/clear' or '/compact' in the text ($spec)" "$(transcript $spec)" "/handoff" "/c"
+for spec in "5 0 150000 0" "5 0 260000 0" "5 0 320000 0"; do
+  bloat "warn: no '/clear' or '/compact' in the size text ($spec)" "$(transcript $spec)" "/handoff" "/c"
 done
+bloat "warn: no '/clear' in the idle text" "$(transcript 7200 0 200000 0)" "/handoff" "/clear"
 # One warning per 50k tokens of growth, not on every prompt. The count is kept per session.
 rm -f "$sd"/bloat-*
 bloat "warn once: the first prompt over the limit warns"       "$(withsid "$(transcript 5 0 150000 0)" w1)" "Context ~150k" ""
@@ -2027,6 +2028,21 @@ bloat "bloat idle once: a later reply that is idle again warns"        "$(withsi
 bloat "bloat idle once: without a session id it warns every time (1)"  "$idl" "Idle 2h" ""
 bloat "bloat idle once: without a session id it warns every time (2)"  "$idl" "Idle 2h" ""
 SCAFFOLD_CONTEXT_WARN=model bloat "bloat idle once: the model text names the age of the reply, not the user" "$(withsid "$idl" io3)" "The last reply is 2h old" "The user"
+# CC_IDLE_MIN_CTX: the smallest context that gets the idle warning, validated like the other thresholds.
+CC_IDLE_MIN_CTX=150000 bloat "bloat: CC_IDLE_MIN_CTX raised, a context under it is quiet" "$(transcript 7200 0 120000 0)" "" "Idle"
+CC_IDLE_MIN_CTX=150000 bloat "bloat: CC_IDLE_MIN_CTX raised, a context at it warns" "$(transcript 7200 0 150000 0)" "Idle 2h" ""
+CC_IDLE_MIN_CTX=50000 bloat "bloat: CC_IDLE_MIN_CTX lowered, a context over it warns" "$(transcript 7200 0 60000 0)" "Idle 2h" ""
+CC_IDLE_MIN_CTX=50000 bloat "bloat: CC_IDLE_MIN_CTX lowered, a context under it is quiet" "$(transcript 7200 0 49999 0)" "" ""
+for v in abc -5 1.5 "" 1e5 1234567890; do
+  CC_IDLE_MIN_CTX="$v" bloat "bloat: CC_IDLE_MIN_CTX='$v' uses the default (warns at 100000)" "$(transcript 7200 0 100000 0)" "Idle 2h" "xpected"
+  CC_IDLE_MIN_CTX="$v" bloat "bloat: CC_IDLE_MIN_CTX='$v' uses the default (quiet at 99999)" "$(transcript 7200 0 99999 0)" "" ""
+done
+# The idle message names both ways: /compact for a session you come straight back to, /handoff then /pickup for a fresh start.
+bloat "bloat: the idle line names /compact" "$(transcript 7200 0 200000 0)" "/compact" ""
+bloat "bloat: the idle line names /handoff and /pickup" "$(transcript 7200 0 200000 0)" "/handoff then /pickup" ""
+SCAFFOLD_CONTEXT_WARN=user bloat "bloat: the idle line for the user names /compact" "$(transcript 7200 0 200000 0)" "/compact" "additionalContext"
+SCAFFOLD_CONTEXT_WARN=model bloat "bloat: the idle text for the model names /compact and /handoff" "$(transcript 7200 0 200000 0)" "run /compact; otherwise finish up, run /handoff" "systemMessage"
+SCAFFOLD_CONTEXT_WARN=model bloat "bloat: the size text for the model does not name /compact" "$(transcript 5 0 200000 0)" "run /handoff" "/compact"
 CC_IDLE_WARN_MIN=0 bloat "bloat: an idle limit of 0 counts as not set" "$(transcript 1 0 120000 0)" "" "Idle"
 
 # A drop of less than 10% is not a /compact: 152000 then 151999 is one warning. A bigger drop starts the count again.

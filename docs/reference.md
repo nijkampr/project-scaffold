@@ -159,7 +159,7 @@ Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the liv
 </p>
 
 - **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, from 150k to 300k tokens. The advice is the same each time, the wording gets firmer, as the table below shows.
-- **You come back after a pause.** If the context is at least 100k and the last assistant message is older than the cache lifetime (60 minutes for a 1 hour cache, 5 minutes for a 5 minute one, see the table below), it says the cache expired and how many tokens are re-sent. With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
+- **You come back after a pause.** If the context is at least 100k (`CC_IDLE_MIN_CTX`) and the last assistant message is older than the cache lifetime (60 minutes for a 1 hour cache, 5 minutes for a 5 minute one, see the table below), it says the cache expired and how many tokens are re-sent, and names two ways out: `/compact` if you come straight back, `/handoff` then `/pickup` for a fresh start. With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
 
 The line for you is one line, under 110 characters, so it reads well on a phone.
 
@@ -184,6 +184,7 @@ After a `/compact` the transcript has a line for the compaction (it carries `com
 | `CC_BLOAT_TIER2_AT` | 200000 | Step 2, `Context ~205k tokens and climbing.` |
 | `CC_BLOAT_TIER3_AT` | 250000 | Step 3, `Context ~262k tokens, getting large.` |
 | `CC_BLOAT_NAG_AT` | 300000 | Step 4, `Context ~318k tokens, very large.` |
+| `CC_IDLE_MIN_CTX` | 100000 | Smallest context, in tokens, that gets the idle warning. Below it an expired cache costs too little to mention. |
 | `CC_IDLE_WARN_MIN` | from the transcript | Minutes of pause before the idle warning. Not set (or 0, or not a plain number): the hook reads the cache lifetime from the last usage record, see below. |
 | `CC_PRICE_PER_MTOK` | unset | Your cache-write price in dollars per million tokens. Adds a dollar figure to the idle warning. |
 

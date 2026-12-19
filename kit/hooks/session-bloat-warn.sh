@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # session-bloat-warn.sh, UserPromptSubmit hook.
 # Reads the size of the conversation from the transcript and warns when every turn re-sends a lot of tokens.
-# Needs jq; without it the hook does nothing. The advice is the same at every size and after a pause: finish the
+# Needs jq; without it the hook does nothing. The advice is the same at every size: finish the
 # current step, run /handoff, start a fresh session and run /pickup there. The progress log carries the state.
+# After a pause the message also names /compact, for a session you come straight back to: it costs the same one-off re-send
+# without a fresh start.
 #
 # Who sees the warning (SCAFFOLD_CONTEXT_WARN):
 #   both   (default) one line for you (systemMessage) and a short instruction for the model (additionalContext)
@@ -29,6 +31,8 @@
 #   CC_BLOAT_TIER2_AT=200000  firmer wording
 #   CC_BLOAT_TIER3_AT=250000  firmer again
 #   CC_BLOAT_NAG_AT=300000    "very large"
+#   CC_IDLE_MIN_CTX=100000    smallest context, in tokens, that gets the idle warning. Below it an expired cache costs too
+#                             little to mention. Plain digits (up to 9) only, anything else falls back to the default.
 #   CC_IDLE_WARN_MIN          minutes of idle time after which the cache counts as expired. Not set (or not a positive plain
 #                             number): the lifetime is read from the last usage record, see below.
 #   CC_PRICE_PER_MTOK         your cache-write price in dollars per million tokens, for an estimated dollar figure in
@@ -68,8 +72,8 @@ emit() {
     + (if $mode != "user" then {hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $m}} else {} end)'
 }
 # The instruction for the model. It must not interrupt the step it is in.
-model_text() { # $1 = what happened
-  echo "$1 Do not interrupt the current step. At the next natural stopping point, propose to the user in one sentence: finish up, run /handoff, start a fresh session and run /pickup there."
+model_text() { # $1 = what happened, $2 = the advice to propose (optional)
+  echo "$1 Do not interrupt the current step. At the next natural stopping point, propose to the user in one sentence: ${2:-finish up, run /handoff, start a fresh session and run /pickup there.}"
 }
 
 input=$(cat)
@@ -161,8 +165,8 @@ esac
 # Idle gap: after a long pause the prompt cache has expired and this turn re-sends the whole context
 # without it. The cache lasts 5 minutes or 1 hour, depending on your plan and settings: the usage record says which (see
 # the top). CC_IDLE_WARN_MIN, when it is a positive plain number, overrides that.
-# Below IDLE_MIN_CTX tokens an expired cache costs too little to mention.
-IDLE_MIN_CTX=100000
+# Below IDLE_MIN_CTX tokens (CC_IDLE_MIN_CTX) an expired cache costs too little to mention.
+IDLE_MIN_CTX=$(digits_or "${CC_IDLE_MIN_CTX:-}" 100000)
 # The lifetime in minutes, from the last record's cache writes (w5, w1h). When it wrote neither (a pure cache read), the
 # newest record in the tail that did is used, and without one the default of 60 stays.
 cache_minutes() {
@@ -199,8 +203,8 @@ if [ -n "$last" ] && [ "$ctx" -ge "$IDLE_MIN_CTX" ] && [ "$(load_from "$IDLE_STA
       fi
       # Minutes up to 2 hours, then hours up to 2 days, then days.
       if [ "$idle" -lt 120 ]; then idle_txt="${idle}m"; elif [ "$idle" -lt 2880 ]; then idle_txt="$((idle / 60))h"; else idle_txt="$((idle / 1440))d"; fi
-      msg="Idle ${idle_txt}: cache expired, ~${k}k tokens re-sent${cost}. Run /handoff, then /pickup in a fresh session."
-      emit "$msg" "$(model_text "The last reply is ${idle_txt} old, so the prompt cache expired and this turn re-sends the whole context (~${ctx} tokens)${cost}.")"
+      msg="Idle ${idle_txt}: cache expired, ~${k}k tokens re-sent${cost}. /compact to carry on, or /handoff then /pickup."
+      emit "$msg" "$(model_text "The last reply is ${idle_txt} old, so the prompt cache expired and this turn re-sends the whole context (~${ctx} tokens)${cost}." "if the user comes straight back, run /compact; otherwise finish up, run /handoff, start a fresh session and run /pickup there.")"
       save_to "$IDLE_STATE" "$last"
       # Below the first size threshold there is no size warning to hold back, so the baseline stays where it was.
       [ "$ctx" -ge "$WARN_AT" ] && save "$ctx"
