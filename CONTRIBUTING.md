@@ -65,6 +65,7 @@ The rule is cautious: **a path that a test reads or runs needs macOS, and a path
 install.sh             once per machine (--update, --check, --uninstall)
 new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs]
                        [--personas] [--golden] <repo>
+AGENTS.md, CLAUDE.md   the rules for an agent working on this repo (CLAUDE.md only imports AGENTS.md; the install scripts copy neither)
 VERSION                the kit version, one line
 kit/                   agents, skills, hooks, output-styles, lib (status line), settings.example.json:
                        install.sh copies these to ~/.claude

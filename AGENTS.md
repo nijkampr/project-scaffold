@@ -40,4 +40,4 @@ Plain, direct wording. No sign-off line of any tool in a commit message, tag or 
 5. Bring a branch up to date with a merge commit. No rebase, no force push.
 6. A change under `.github/` gets a person's look before the merge: the gate cannot see it.
 
-The roles are in `kit/agents/implementer.md` and `kit/agents/reviewer.md`. The run kit is explained in [docs/run-kit.md](docs/run-kit.md).
+The roles are in `kit/agents/implementer.md` and `kit/agents/reviewer.md`. The run kit is explained in [run kit](docs/run-kit.md).
