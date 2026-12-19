@@ -1617,6 +1617,27 @@ CC_HEAVY_MCP="a\`>pwnmark\`" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_MCP with o
 absent "nudge: CC_HEAVY_MCP backticks did not run" "$mpwn2"
 cd "$here"
 CC_HEAVY_MCP=getA hookis "nudge: CC_HEAVY_MCP does not change other tools (Edit)" delegation-nudge.sh "$(mcall Edit)" "" ""
+# CC_HEAVY_BASH: an extended regular expression that adds to the built-in Bash rule, never replaces it.
+CC_HEAVY_BASH='az rest|logcli' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH counts a command that matches (az rest)" delegation-nudge.sh "$(bcall hbx1 "az rest --url https://x")" "1 heavy" ""
+CC_HEAVY_BASH='az rest|logcli' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH counts a command that matches (second alternative)" delegation-nudge.sh "$(bcall hbx2 "logcli query '{a=\"b\"}'")" "1 heavy" ""
+CC_HEAVY_BASH='az rest|logcli' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH leaves a command that does not match alone" delegation-nudge.sh "$(bcall hbx3 "az account show")" "" ""
+CC_HEAVY_BASH='az rest|logcli' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH keeps the built-in rule (curl)" delegation-nudge.sh "$(bcall hbx4 "curl https://x")" "1 heavy" ""
+CC_HEAVY_BASH='az rest|logcli' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH keeps the built-in rule (a bounded read stays light)" delegation-nudge.sh "$(bcall hbx5 "tail -n 5 test.log")" "" ""
+CC_HEAVY_BASH='kubectl get .* -o json' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH matches a regular expression with a wildcard" delegation-nudge.sh "$(bcall hbx6 "kubectl get pods -n x -o json")" "1 heavy" ""
+CC_HEAVY_BASH='az rest' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH matches case sensitive" delegation-nudge.sh "$(bcall hbx7 "AZ REST --url x")" "" ""
+CC_HEAVY_BASH='az rest' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH does not make a non-Bash tool heavy" delegation-nudge.sh "$(mcall Edit)" "" ""
+CC_HEAVY_BASH='[' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH that does not compile keeps the built-in rule, no error" delegation-nudge.sh "$(bcall hbx8 "curl https://x")" "1 heavy" "rror"
+CC_HEAVY_BASH='[' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH that does not compile counts nothing extra, no error" delegation-nudge.sh "$(bcall hbx9 "az rest --url x")" "" "rror"
+CC_HEAVY_BASH='a(' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH with an open group counts nothing extra, no error" delegation-nudge.sh "$(bcall hbx10 "a( b")" "" "rror"
+CC_HEAVY_BASH='' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH empty keeps the built-in rule" delegation-nudge.sh "$(bcall hbx11 "curl https://x")" "1 heavy" ""
+CC_HEAVY_BASH='' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH empty adds nothing" delegation-nudge.sh "$(bcall hbx12 "az rest --url x")" "" ""
+CC_HEAVY_BASH='-x' CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH that starts with a dash is a pattern, not an option" delegation-nudge.sh "$(bcall hbx13 "ls -x")" "1 heavy" "rror"
+CC_HEAVY_BASH='az rest' CC_DELEGATE_AT=2 hookis "nudge: CC_HEAVY_BASH counts toward the streak (first call is quiet)" delegation-nudge.sh "$(bcall hbx14 "az rest a")" "" ""
+CC_HEAVY_BASH='az rest' CC_DELEGATE_AT=2 hookis "nudge: CC_HEAVY_BASH counts toward the streak (second call reminds)" delegation-nudge.sh "$(bcall hbx14 "az rest b")" "2 heavy" ""
+cd "$mglob"; mpwn3="$mglob/pwnmark3"; rm -f "$mpwn3"
+CC_HEAVY_BASH="\$(>pwnmark3)" CC_DELEGATE_AT=1 hookis "nudge: CC_HEAVY_BASH is never run as a command" delegation-nudge.sh "$(bcall hbx15 "ls")" "" "rror"
+absent "nudge: a CC_HEAVY_BASH command substitution did not run" "$mpwn3"
+cd "$here"
 # Input that is no JSON object is no hook call: no output and no error.
 for j in '[1]' '"s"' '42' 'null' ''; do hookis "nudge: input $j is ignored quietly" delegation-nudge.sh "$j" "" ""; done
 hookis "nudge: tool_input that is a string is ignored quietly" delegation-nudge.sh '{"session_id":"ti","tool_name":"Agent","tool_input":"x"}' "Delegation check" "rror"
@@ -2863,7 +2884,7 @@ upx "install: the closing text says agents and status line, not subagents and st
 # Closing text: a restart is only asked for when something was added, and the command starts with bash.
 upx "install: files were added, so it says to restart and names the bash command" 'up_has "$o" "1. Restart Claude Code" && up_has "$o" "bash $root/new-project.sh <repo>" && up_has "$o" "--help lists the sizes"'
 o=$(up_inst)
-upx "install: nothing added, so no restart line, and the steps are numbered 1 and 2" 'up_not "$o" "Restart Claude Code" && up_has "$o" "  1. Optional:" && up_has "$o" "  2. New project: bash"'
+upx "install: nothing added, so no restart line, and the steps are numbered 1, 2 and 3, and step 2 names CC_HEAVY_MCP and CC_HEAVY_BASH" 'up_not "$o" "Restart Claude Code" && up_has "$o" "  1. Optional:" && up_has "$o" "  2. Optional: the delegation reminder" && up_has "$o" "CC_HEAVY_MCP (an issue tracker and a wiki: getJiraIssue,getConfluencePage)" && up_has "$o" "CC_HEAVY_BASH (a regex:" && up_has "$o" "  3. New project: bash"'
 # --uninstall: your own settings.json is yours, not something to delete by hand.
 uh="$tmp/ss6"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst --uninstall); rc=$?
 upx "uninstall: your own settings.json is listed as yours, never touched, and kept" '[ "$rc" = 0 ] && up_has "$o" "yours, never touched: .claude/settings.json" && [ "$(cat "$uh/.claude/settings.json")" = "{\"mine\":true}" ]'

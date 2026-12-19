@@ -142,7 +142,7 @@ disallowedTools: mcp__<server>__<tool that writes>
 
 All agents but `finding-verifier` list `ToolSearch`, and the settings turn tool search on. We have not tested those agents without it, so keep it in the list.
 
-If you also use `mcp__...` tools for heavy reading, list them in `CC_HEAVY_MCP` so they count towards the reminder (see below).
+If you also use `mcp__...` tools or Bash commands for heavy reading, list them in `CC_HEAVY_MCP` (for example `getJiraIssue,getConfluencePage`, an issue tracker and a wiki) and `CC_HEAVY_BASH` (for example `az rest|logcli`) so they count towards the reminder (see below).
 
 Keep names of your company, projects and servers in your own copy, not in the kit.
 
@@ -199,7 +199,7 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 
 - `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`
 - MCP tools whose name, after the `mcp__<server>__` prefix, contains `search` or `query` in any case (`searchJiraIssues`, `slack_search_public`, `run_query`), and `get_file_contents`. A server whose own name contains `search` does not count by that. Other tools, such as `getJiraIssue`, count only when you list them in `CC_HEAVY_MCP`
-- Bash commands that start with, or after `;`, `&` or `|` continue with, `cat`, `curl`, `jq`, `rg` or `find`, and commands with `kubectl logs`, `gh api`, `grep -r` (also `-R`, `-rn`) or `git grep` anywhere in them. A word inside an argument does not count (`git commit -m "find the bug"`), and `cat > file` or a here-document is a write, not a read
+- Bash commands that start with, or after `;`, `&` or `|` continue with, `cat`, `curl`, `jq`, `rg` or `find`, and commands with `kubectl logs`, `gh api`, `grep -r` (also `-R`, `-rn`) or `git grep` anywhere in them. A word inside an argument does not count (`git commit -m "find the bug"`), and `cat > file` or a here-document is a write, not a read. Reads that are not in this list, such as `az rest` or `logcli`, count when you set `CC_HEAVY_BASH`
 
 `tail`, `head`, `sed -n` and `grep` on one named file (without `-r`) do not count. They are bounded reads, such as following a test log or reading a status.
 
@@ -222,7 +222,15 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 | `CC_DELEGATE_AT` | 6 | Heavy calls before the reminder. 0 counts as not set. |
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
 | `CC_HEAVY_MCP` | empty | Extra MCP tools that count as heavy, added to the built-in ones (it never replaces them). Glob patterns separated by spaces or commas, for example `getConfluencePage get*`. |
+| `CC_HEAVY_BASH` | empty | Extra Bash commands that count as heavy, added to the built-in ones (it never replaces them). One extended regular expression, matched against the whole command, for example `az rest\|logcli\|kubectl get .* -o json`. |
 | `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. An expression that does not compile counts as not set. The status line uses the same variable. `mythos` is a further top-tier model name in the default list: a model of that name is treated like Opus and Fable, and the entry does nothing if you have no such model. |
+
+`CC_HEAVY_BASH` works like this:
+
+- It is an extended regular expression, as `grep -E` reads it, matched case sensitive against the whole command. A command that matches counts as one heavy call. Use `|` for several: `az rest|logcli`.
+- An empty value adds nothing. An expression that does not compile adds nothing either, and the built-in rules stay on. The hook exits 0 and prints no error.
+- Keep it narrow. An expression that matches most commands (`.`, or one with an empty branch such as `a|`) makes every Bash call count.
+- The value is only used as a pattern: it is never run as a command. Set it like `CC_HEAVY_MCP`.
 
 `CC_HEAVY_MCP` patterns work like this:
 

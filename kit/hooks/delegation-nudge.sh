@@ -32,6 +32,10 @@
 #                         anywhere in it, so research_notes counts too. Set it in the env block of settings.json or in
 #                         the shell that starts Claude Code, like the other CC_ variables.
 #                         Unset, empty or only separators adds nothing. The value is never run as a command.
+#   CC_HEAVY_BASH         extra Bash commands that count as heavy, added to the built-in rule (never replacing it).
+#                         Value: one extended regular expression, matched (grep -E, case sensitive) against the whole command,
+#                         for example "az rest|logcli|kubectl get .* -o json". Unset or empty adds nothing. An expression that
+#                         does not compile adds nothing and the built-in rule still works. The value is never run as a command.
 #   CC_TOP_MODELS         which model names count as top-tier: a regular expression matched ignoring case,
 #                         default opus|fable|mythos (the same variable and default as statusline-cost.sh)
 #   CLAUDE_CODE_SUBAGENT_MODEL  if you set it, a spawn without a model runs on that one and does not warn
@@ -203,7 +207,11 @@ case "$TOOL" in
     # tail, head, sed -n and grep on one named file (no -r) are bounded reads, such as following a test log: not heavy.
     # cat, curl, jq, rg and find count where a command starts (line start, or after ; & |), so a word inside an argument
     # (git commit -m "find the bug", echo "$arg done") does not. cat > file and a here-document are writes. grep -r also as -Rn, and git grep.
-    grep -qE '(^|[;&|] *)(cat [^><]|curl |jq |rg |find )|kubectl[^|]* logs|gh +api |grep -[a-zA-Z]*[rR]|git grep' <<<"$CMD" && heavy=1 ;;
+    grep -qE '(^|[;&|] *)(cat [^><]|curl |jq |rg |find )|kubectl[^|]* logs|gh +api |grep -[a-zA-Z]*[rR]|git grep' <<<"$CMD" && heavy=1
+    # CC_HEAVY_BASH adds to the rule above. grep exits 2 on an expression that does not compile: that counts as no match, and
+    # its message goes nowhere. The value is only ever a pattern for grep, never a command.
+    if [ "$heavy" = 0 ] && [ -n "${CC_HEAVY_BASH:-}" ]; then grep -qE -e "$CC_HEAVY_BASH" <<<"$CMD" 2>/dev/null && heavy=1; fi
+    ;;
 esac
 [ "$heavy" = 1 ] || exit 0
 
