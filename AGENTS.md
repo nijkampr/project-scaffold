@@ -15,7 +15,7 @@ A starter kit that other people install. Keep every doc and comment generic: no 
 
 ## Test rules
 
-- Every test run has a time limit. In `tests/run-tests.sh` use the `lim` helper, never a bare `timeout`. From a script, run `timeout 540 bash tests/run-tests.sh`.
+- Every test run has a time limit. In `tests/run-tests.sh` use the `lim` helper, never a bare `timeout`. From a script, give the run a time limit as in [contributing](CONTRIBUTING.md#run-the-tests). `timeout` is not on a stock macOS.
 - Never run `install.sh` or `new-project.sh` against your real home folder or a real repo. Use a throwaway `HOME` and a throwaway target folder.
 - Write the failing test first, then the code. For a new guard, remove the guard in a scratch copy and check that a case fails.
 - Paid model runs (`tests/golden/`, `tests/vs/`) need a budget agreed beforehand. A builder or a reviewer never starts one.
@@ -35,9 +35,17 @@ Plain, direct wording. No sign-off line of any tool in a commit message, tag or 
 
 1. Every change goes through a pull request. Docs and a changelog line are in the same pull request as the code.
 2. The builder pushes a branch and opens the pull request. It does not merge.
-3. A fresh reviewer that did not see the build reviews the pull request, with a verdict per persona lens. It runs in parallel with CI. After fixes, a new reviewer does the next round.
-4. Merge only when CI is green and the review passed. Run the gate on the head commit first: `CI_CHECK=ci-ok bash template-run/.claude/gate.sh <pr> <head sha>`. Then `gh pr merge <pr> --squash --match-head-commit <head sha>`. The coordinating session merges, a builder or reviewer never does.
-5. Bring a branch up to date with a merge commit. No rebase, no force push.
-6. A change under `.github/` gets a person's look before the merge: the gate cannot see it.
+3. A fresh reviewer reviews the pull request: a separate agent that did not see the build session. The building session never reviews its own work. The reviewer gives a verdict per persona lens, runs in parallel with CI, and a new reviewer does each later round.
+4. A contributor's agent never merges. The repo maintainer's coordinating session does, and only when CI is green and the review passed.
+5. Before the merge, run the gate from a checkout of the base branch, not from the pull request's own checkout: a pull request can change `template-run/.claude/gate.sh`. See [the gate worktree](docs/run-kit.md#the-gate-worktree). Then check the PR text, then merge pinned to the head commit:
+
+```bash
+CI_CHECK=ci-ok bash template-run/.claude/gate.sh <pr> <head sha> \
+  && bash template-run/.claude/pr-text-check.sh <pr> \
+  && gh pr merge <pr> --squash --match-head-commit <head sha>
+```
+
+6. Bring a branch up to date with a merge commit. No rebase, no force push.
+7. A change under `.github/` gets a look from a person or a reviewer before the merge: the gate cannot see it.
 
 The roles are in `kit/agents/implementer.md` and `kit/agents/reviewer.md`. The run kit is explained in [run kit](docs/run-kit.md).
