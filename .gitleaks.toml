@@ -1,13 +1,22 @@
-# gitleaks: the default rules, plus the known false positives of this repo.
-# The fake key below is test data: tests/vs/test-runner.sh uses it to prove the runner redacts secrets.
-# ${SONAR_TOKEN} in template-run/.claude/gate.sh is a variable reference, not a value.
+# gitleaks: the default rules, plus the known false positives of this repo. Each entry allows one exact
+# string, and only in the one file it belongs to: the same text anywhere else is still reported.
 [extend]
 useDefault = true
 
+# The fake keys sk-live-ABCDEF123456 and sk-sig-ABCDEF123456, only in tests/vs/test-runner.sh.
+# They are test data: the runner tests use them to prove that secrets are redacted.
 [[allowlists]]
-description = "Fake keys in the tests and variable references"
+description = "Fake keys of the runner tests"
+condition = "AND"
+paths = ['''^tests/vs/test-runner\.sh$''']
 regexTarget = "match"
-regexes = [
-  '''sk-(live|sig)-ABCDEF''',
-  '''-u\s+"\$\{SONAR_''',
-]
+regexes = ['''ANTHROPIC_API_KEY=sk-(live|sig)-ABCDEF123456\s*$''']
+
+# The old line curl -s -u "${SONAR_TOKEN}:" in template-run/.claude/gate.sh, in history only.
+# It is a variable reference, not a value.
+[[allowlists]]
+description = "Sonar token variable reference in the old gate.sh"
+condition = "AND"
+paths = ['''^template-run/\.claude/gate\.sh$''']
+regexTarget = "match"
+regexes = ['''^curl -s -u "\$\{SONAR_TOKEN\}:"\s*$''']
