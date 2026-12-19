@@ -4508,6 +4508,7 @@ rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" 
 upx "run-linux: --rebuild alone rebuilds both default images" '[ "$rc" = 0 ] && [ "$(grep -c "^build" "$rl/bin/calls")" = 2 ]'
 rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" --nope 22.04 2>&1); rc=$?
 upx "run-linux: an unknown option is exit 2 and nothing runs" '[ "$rc" = 2 ] && [[ "$o" == *"unknown option: --nope"* ]] && [ ! -e "$rl/bin/calls" ]'
+upx "workflow: a concurrency group per pull request, and only pull requests cancel the older run" 'grep -q "^concurrency:" "$root/.github/workflows/test.yml" && grep -qF "group: \${{ github.workflow }}-\${{ github.event.pull_request.number || github.ref }}" "$root/.github/workflows/test.yml" && grep -qF "cancel-in-progress: \${{ github.event_name == '\''pull_request'\'' }}" "$root/.github/workflows/test.yml"'
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 
 # --- output style: kit/output-styles/direct.md goes to ~/.claude/output-styles/direct.md in every install.sh mode, and is not switched on
