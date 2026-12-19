@@ -2,6 +2,8 @@
 
 How to change the kit itself. If you only want to use it, start at the [README](README.md).
 
+The rules for agents working on this repo are in [AGENTS.md](AGENTS.md).
+
 Every change goes through a pull request. Put the docs it affects and a line in [CHANGELOG.md](CHANGELOG.md) in the same pull request (one line, the subject of the squash commit on main, as `git log --first-parent --format=%s main` prints it), and write the tests before the code. Do not add a sign-off line from a tool to commit messages or pull request descriptions.
 
 ## Run the tests
@@ -63,6 +65,7 @@ The rule is cautious: **a path that a test reads or runs needs macOS, and a path
 install.sh             once per machine (--update, --check, --uninstall)
 new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs]
                        [--personas] [--golden] <repo>
+AGENTS.md, CLAUDE.md   the rules for an agent working on this repo (CLAUDE.md only imports AGENTS.md; the install scripts copy neither)
 VERSION                the kit version, one line
 kit/                   agents, skills, hooks, output-styles, lib (status line), settings.example.json:
                        install.sh copies these to ~/.claude

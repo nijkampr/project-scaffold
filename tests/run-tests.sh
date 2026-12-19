@@ -4321,7 +4321,7 @@ fi
 
 # --- tests/check-docs.sh on a copy of the real docs, with one thing broken at a time. Each case names the messages that must appear.
 dx="$tmp/dx"
-dx_mk() { rm -rf "$dx"; mkdir -p "$dx/tests" "$dx/docs/assets"; cp "$root"/tests/*.sh "$dx/tests/"; cp -R "$root/tests/golden" "$dx/tests/golden"; cp -R "$root/tests/vs" "$dx/tests/vs"; cp "$root/README.md" "$root/LICENSE" "$root/VERSION" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$dx/"
+dx_mk() { rm -rf "$dx"; mkdir -p "$dx/tests" "$dx/docs/assets"; cp "$root"/tests/*.sh "$dx/tests/"; cp -R "$root/tests/golden" "$dx/tests/golden"; cp -R "$root/tests/vs" "$dx/tests/vs"; cp "$root/README.md" "$root/LICENSE" "$root/VERSION" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$root/AGENTS.md" "$root/CLAUDE.md" "$dx/"
   cp "$root"/docs/*.md "$dx/docs/"; cp "$root"/docs/assets/*.svg "$dx/docs/assets/"; : > "$dx/docs/assets/make-figures.py"
   cp -R "$root/kit" "$root/template" "$root/template-run" "$root/template-docs" "$root/template-golden" "$dx/"; }
 dx_sed() { sed "$1" "$dx/$2" > "$dx/sed.tmp" && mv "$dx/sed.tmp" "$dx/$2"; }

@@ -116,7 +116,7 @@ What "usage" means depends on how you pay, so the line shows what Claude Code re
 | [Why it is built this way](docs/why.md) | The harness guidance behind each choice, and where the kit deviates from it |
 | [Personas](kit/personas/README.md) | The twelve reviewer and planner roles and the process they assume |
 
-What changed in the kit is in the [changelog](CHANGELOG.md). If you want to change the kit itself, start with [contributing](CONTRIBUTING.md).
+What changed in the kit is in the [changelog](CHANGELOG.md). If you want to change the kit itself, start with [contributing](CONTRIBUTING.md). Agents working on the kit follow [AGENTS.md](AGENTS.md).
 
 ## Remove it
 

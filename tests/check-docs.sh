@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: bash tests/check-docs.sh
 # Checks the documentation. Prints one line per problem as file:line: problem and exits 1, or exits 0.
-# Looks at README.md, docs/*.md, kit/personas, kit/agents, kit/skills, kit/output-styles, template, template-run, template-docs and
+# Looks at README.md, AGENTS.md, docs/*.md, kit/personas, kit/agents, kit/skills, kit/output-styles, template, template-run, template-docs and
 # template-golden (*.md).
 #   - no em dash or en dash
 #   - no line that starts with a bold lead-in right under a line of text, a list item, a quote or a table row (a blank line
@@ -41,8 +41,8 @@ cd -- "$(dirname "$0")/.." >/dev/null || exit 2
 out="$(mktemp "${TMPDIR:-/tmp}/check-docs.XXXXXX")"; trap 'rm -f "$out"' EXIT
 say() { printf '%s:%s: %s\n' "$1" "$2" "$3" >> "$out"; }
 
-all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md CHANGELOG.md CONTRIBUTING.md 2>/dev/null; find kit/personas kit/agents kit/skills kit/output-styles template template-run template-docs template-golden -name '*.md' 2>/dev/null; } | sort; }
-user_md() { { [ -f README.md ] && echo README.md; ls docs/*.md CHANGELOG.md CONTRIBUTING.md 2>/dev/null; } | sort; }
+all_md() { { [ -f README.md ] && echo README.md; ls docs/*.md AGENTS.md CHANGELOG.md CONTRIBUTING.md 2>/dev/null; find kit/personas kit/agents kit/skills kit/output-styles template template-run template-docs template-golden -name '*.md' 2>/dev/null; } | sort; }
+user_md() { { [ -f README.md ] && echo README.md; ls docs/*.md AGENTS.md CHANGELOG.md CONTRIBUTING.md 2>/dev/null; } | sort; }
 # The pages the reader meets as documentation: the README and docs/*.md.
 page_md() { { [ -f README.md ] && echo README.md; ls docs/*.md 2>/dev/null; } | sort; }
 # The file with every line inside a code fence blanked, so line numbers stay the same.
