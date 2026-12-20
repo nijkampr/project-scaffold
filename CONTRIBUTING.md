@@ -2,6 +2,8 @@
 
 How to change the kit itself. If you only want to use it, start at the [README](README.md).
 
+The rules for agents working on this repo are in [AGENTS.md](AGENTS.md).
+
 Every change goes through a pull request. Put the docs it affects and a line in [CHANGELOG.md](CHANGELOG.md) in the same pull request (one line, the subject of the squash commit on main, as `git log --first-parent --format=%s main` prints it), and write the tests before the code. Do not add a sign-off line from a tool to commit messages or pull request descriptions.
 
 ## Run the tests
@@ -16,7 +18,7 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
                              # (an image is reused once it exists).
 ```
 
-The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 600 bash tests/run-tests.sh`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
+The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 1800 bash tests/run-tests.sh`. A full run takes about 10 minutes on a Mac laptop (3458 cases at the last count), so a limit of 600 seconds cuts it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -53,6 +55,8 @@ Commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--ch
 
 The rule is cautious: **a path that a test reads or runs needs macOS, and a path that nobody has looked at needs it too.** The tests read the docs, the README, `CHANGELOG.md`, `CONTRIBUTING.md`, `VERSION`, `template/`, `template-docs/` and `template-golden/` (`tests/check-docs.sh`, the figure check, the new-project cases and `check-adrs.sh` run from them), so a docs-only pull request runs macOS as well. Only `LICENSE` leaves it out: a test copies it into a fixture, but none looks at its content. A renamed file counts under its old and its new path, and a control character (a newline, a tab) in a changed file name runs macOS. On a private repo macOS minutes are billed at ten times the Linux rate, so a path may leave macOS out only when `grep` shows that no file in `tests/` looks at its content. The rule, with the choice per path next to it, lives in `.github/ci-logic.sh`.
 
+**A new push to a pull request cancels the run of the commit it replaces** (a `concurrency` group per pull request). A run on `main` is never cancelled. The cancelled `ci-ok` of a superseded commit shows as failed, and the run of the newest commit is the one that counts.
+
 **`ci-ok` is the one check to require.** It needs the `changes` and `test` jobs, fails when either failed, was cancelled or was skipped, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`.
 
 **A pull request can change its own CI.** On a `pull_request` event the workflow file comes from the pull request, and the `changes` and `ci-ok` jobs run that pull request's copy of `ci-logic.sh`. A base copy of the script alone would protect little, since the workflow that calls it is the PR's too, so the jobs are left as they are. The guard is a person or a reviewer: **a change under `.github/` gets a look before the merge**, and the gate cannot see it. CODEOWNERS on `.github/` with a required code-owner review makes it a rule.
@@ -63,6 +67,7 @@ The rule is cautious: **a path that a test reads or runs needs macOS, and a path
 install.sh             once per machine (--update, --check, --uninstall)
 new-project.sh         per repo: [--dry-run] [--run] [--docs | --no-docs]
                        [--personas] [--golden] <repo>
+AGENTS.md, CLAUDE.md   the rules for an agent working on this repo (CLAUDE.md only imports AGENTS.md; the install scripts copy neither)
 VERSION                the kit version, one line
 kit/                   agents, skills, hooks, output-styles, lib (status line), settings.example.json:
                        install.sh copies these to ~/.claude

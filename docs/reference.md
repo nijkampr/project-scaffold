@@ -142,7 +142,7 @@ disallowedTools: mcp__<server>__<tool that writes>
 
 All agents but `finding-verifier` list `ToolSearch`, and the settings turn tool search on. We have not tested those agents without it, so keep it in the list.
 
-If you also use `mcp__...` tools for heavy reading, list them in `CC_HEAVY_MCP` so they count towards the reminder (see below).
+If you also use `mcp__...` tools or Bash commands for heavy reading, list them in `CC_HEAVY_MCP` (for example `getJiraIssue,getConfluencePage`, an issue tracker and a wiki) and `CC_HEAVY_BASH` (for example `az rest|logcli`) so they count towards the reminder (see below).
 
 Keep names of your company, projects and servers in your own copy, not in the kit.
 
@@ -159,7 +159,7 @@ Runs when you submit a prompt (`UserPromptSubmit`). It reads the size of the liv
 </p>
 
 - **The conversation is large.** It sums the input, cache read and cache creation tokens of the last assistant usage record, which is what the next turn will re-send. It warns in four steps, from 150k to 300k tokens. The advice is the same each time, the wording gets firmer, as the table below shows.
-- **You come back after a pause.** If the context is at least 100k and the last assistant message is older than the cache lifetime (60 minutes for a 1 hour cache, 5 minutes for a 5 minute one, see the table below), it says the cache expired and how many tokens are re-sent. With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
+- **You come back after a pause.** If the context is at least 100k (`CC_IDLE_MIN_CTX`) and the last assistant message is older than the cache lifetime (60 minutes for a 1 hour cache, 5 minutes for a 5 minute one, see the table below), it says the cache expired and how many tokens are re-sent, and names two ways out: `/compact` if you come straight back, `/handoff` then `/pickup` for a fresh start. With `CC_PRICE_PER_MTOK` set it adds a dollar figure. This message replaces the size message.
 
 The line for you is one line, under 110 characters, so it reads well on a phone.
 
@@ -184,6 +184,7 @@ After a `/compact` the transcript has a line for the compaction (it carries `com
 | `CC_BLOAT_TIER2_AT` | 200000 | Step 2, `Context ~205k tokens and climbing.` |
 | `CC_BLOAT_TIER3_AT` | 250000 | Step 3, `Context ~262k tokens, getting large.` |
 | `CC_BLOAT_NAG_AT` | 300000 | Step 4, `Context ~318k tokens, very large.` |
+| `CC_IDLE_MIN_CTX` | 100000 | Smallest context, in tokens, that gets the idle warning. Below it an expired cache costs too little to mention. |
 | `CC_IDLE_WARN_MIN` | from the transcript | Minutes of pause before the idle warning. Not set (or 0, or not a plain number): the hook reads the cache lifetime from the last usage record, see below. |
 | `CC_PRICE_PER_MTOK` | unset | Your cache-write price in dollars per million tokens. Adds a dollar figure to the idle warning. |
 
@@ -199,7 +200,7 @@ Runs before every tool call (`PreToolUse`, matcher `*`). It counts **heavy inlin
 
 - `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`
 - MCP tools whose name, after the `mcp__<server>__` prefix, contains `search` or `query` in any case (`searchJiraIssues`, `slack_search_public`, `run_query`), and `get_file_contents`. A server whose own name contains `search` does not count by that. Other tools, such as `getJiraIssue`, count only when you list them in `CC_HEAVY_MCP`
-- Bash commands that start with, or after `;`, `&` or `|` continue with, `cat`, `curl`, `jq`, `rg` or `find`, and commands with `kubectl logs`, `gh api`, `grep -r` (also `-R`, `-rn`) or `git grep` anywhere in them. A word inside an argument does not count (`git commit -m "find the bug"`), and `cat > file` or a here-document is a write, not a read
+- Bash commands that start with, or after `;`, `&` or `|` continue with, `cat`, `curl`, `jq`, `rg` or `find`, and commands with `kubectl logs`, `gh api`, `grep -r` (also `-R`, `-rn`) or `git grep` anywhere in them. A word inside an argument does not count (`git commit -m "find the bug"`), and `cat > file` or a here-document is a write, not a read. Reads that are not in this list, such as `az rest` or `logcli`, count when you set `CC_HEAVY_BASH`
 
 `tail`, `head`, `sed -n` and `grep` on one named file (without `-r`) do not count. They are bounded reads, such as following a test log or reading a status.
 
@@ -222,7 +223,15 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 | `CC_DELEGATE_AT` | 6 | Heavy calls before the reminder. 0 counts as not set. |
 | `CC_DELEGATE_OFF` | 0 | Set to 1 to turn it off |
 | `CC_HEAVY_MCP` | empty | Extra MCP tools that count as heavy, added to the built-in ones (it never replaces them). Glob patterns separated by spaces or commas, for example `getConfluencePage get*`. |
+| `CC_HEAVY_BASH` | empty | Extra Bash commands that count as heavy, added to the built-in ones (it never replaces them). One extended regular expression, matched against the whole command, for example `az rest\|logcli\|kubectl get .* -o json`. |
 | `CC_TOP_MODELS` | `opus\|fable\|mythos` | Which model names count as top-tier: a regular expression, matched ignoring case. An expression that does not compile counts as not set. The status line uses the same variable. `mythos` is a further top-tier model name in the default list: a model of that name is treated like Opus and Fable, and the entry does nothing if you have no such model. |
+
+`CC_HEAVY_BASH` works like this:
+
+- It is an extended regular expression, as `grep -E` reads it, matched case sensitive against the whole command. A command that matches counts as one heavy call. Use `|` for several: `az rest|logcli`.
+- An empty value adds nothing. An expression that does not compile adds nothing either, and the built-in rules stay on. The hook exits 0 and prints no error.
+- Keep it narrow. An expression that matches most commands (`.`, or one with an empty branch such as `a|`) makes every Bash call count.
+- The value is only used as a pattern: it is never run as a command. Set it like `CC_HEAVY_MCP`.
 
 `CC_HEAVY_MCP` patterns work like this:
 
