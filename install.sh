@@ -609,5 +609,6 @@ echo "What next:"
 n=1
 if [ "$added" -gt 0 ]; then echo "  $n. Restart Claude Code to load the agents, skills and hooks."; n=$((n + 1)); fi
 echo "  $n. Optional: the status line cost fields need ccusage (npm i -g ccusage). Without it they are simply hidden."; n=$((n + 1))
+echo "  $n. Optional: the delegation reminder counts only search and query MCP tools and a fixed set of Bash reads. For other heavy reads set CC_HEAVY_MCP (an issue tracker and a wiki: getJiraIssue,getConfluencePage) and CC_HEAVY_BASH (a regex: 'az rest|logcli'). See $qh/docs/reference.md."; n=$((n + 1))
 echo "  $n. New project: bash $qh/new-project.sh <repo>  (bash $qh/new-project.sh --help lists the sizes)"
 echo "  Undo: $qh/install.sh --uninstall"
