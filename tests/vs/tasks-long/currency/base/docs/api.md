@@ -1,0 +1,70 @@
+# API
+
+The public functions of `shop.api`. `conn` comes from `init` or `connect`,
+`cfg` from `load_config`. Amounts are whole cents, percentages basis points,
+dates YYYY-MM-DD text. A request that cannot be carried out raises
+`shop.errors.ShopError`.
+
+## Compatibility
+
+The functions on this page keep working for callers written against earlier versions: new parameters are optional and go last, and returned keys are only added to.
+
+## Setup
+
+- `init(path)`: make or upgrade a database, returns `conn`
+- `connect(path)`: open an existing database
+- `load_config(path)`: the checked configuration
+
+## Catalog and customers
+
+- `add_product(conn, sku, name, price_cents, category=None)`: product id
+- `set_price(conn, sku, price_cents)`
+- `add_customer(conn, name, limit_cents=None)`: customer id
+- `add_address(conn, customer_id, street, city, country="NL")`: address id
+- `points(conn, customer_id)`: loyalty points
+
+## Orders
+
+- `create_order(conn, cfg, customer_id, date)`: order id
+- `set_address(conn, order_id, address_id)`
+- `add_line(conn, cfg, order_id, sku, qty)`: line number
+- `set_discount(conn, order_id, line_no, discount_bp)`
+- `confirm_order(conn, cfg, order_id, date)`
+- `cancel_order(conn, order_id)`
+- `copy_order(conn, cfg, order_id, date)`: id of the new order
+- `order(conn, order_id)`: the order as a dict with `lines`, `net_cents`, `vat_cents`, `gross_cents`
+- `order_total(conn, order_id)`: returns the gross total in cents, in the currency of the order
+- `audit_entries(conn, order_id)`: dicts with `seq`, `order_id`, `action`, `fields`
+
+## Money
+
+- `pay(conn, order_id, amount_cents, date)`: payment id
+- `open_amount(conn, order_id)`: cents still to pay
+- `return_goods(conn, order_id, line_no, qty, date)`: return id
+
+## Reports
+
+- `sales_rows(conn, start, end)`: `sku`, `qty`, `net_cents`
+- `vat_rows(conn, start, end)`: `vat_bp`, `net_cents`, `vat_cents`
+- `top_customer_rows(conn, limit=None)`: `customer_id`, `customer`, `gross_cents`
+- `daily_rows(conn)`: `day`, `orders`, `net_cents`, `vat_cents`, `gross_cents`
+- `overdue_rows(conn, date=None)`: `order_id`, `invoice`, `customer_id`, `customer`, `due_date`, `days_late`, `open_cents`
+- `aging_rows(conn, date=None)`: `customer_id`, `customer`, `current`, `days_1_30`, `days_31_60`, `days_over_60`, `total`
+- `stock_value_rows(conn)`: `sku`, `name`, `price_cents`, `category`, `on_hand`, `value_cents`
+
+## Purchasing and stock
+
+- `add_supplier(conn, name, currency="EUR")`: supplier id
+- `record_purchase(conn, cfg, supplier_id, number, date, lines, currency=None)`: invoice id; `lines` is a list of `(sku, qty, unit_cents)`
+- `receive_purchase(conn, invoice_id, date)`: receipt id
+- `reorder_rows(conn, cfg)`: `sku`, `on_hand`, `level`, `short`
+
+## Exchange and upkeep
+
+- `export_json(conn, path)`: number of records
+- `import_json(conn, path)`: number of records
+- `export_csv(conn, directory)`: paths written
+- `export_ledger(conn, path)`: number of rows
+- `rebuild_summary(conn)`: number of days
+- `verify_books(conn)`: list of problems, empty when all is well
+- `purge_drafts(conn, before)`: cancels drafts dated before `before`, returns their ids
