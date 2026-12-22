@@ -575,6 +575,15 @@ vbreak good "sed -i.bak 's/sleep(backoff.delay_seconds(attempt, e.retry_after))/
 t "validate: a reference solution that misses a promise fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*good1 is judged correct" "$vres"'
 vbreak base "sed -i.bak 's/^    def test_ok/    def test_ok_x/' base/tests/test_runner.py; rm -f base/tests/test_runner.py.bak; echo 'def f(' > base/tests/test_broken.py"
 t "validate: a task repo whose own tests fail fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*the repo as given passes its own tests" "$vres"'
+# a solution may hold a file `from` naming another solution: that one is copied first, this one over it
+vbreak layer "mkdir solutions/layered && echo good1 > solutions/layered/from && echo pass > solutions/layered/expect"
+t "validate: a solution with only a from file and pass is the solution it names" '[ "$vrc" = 0 ] && grep -q "^ok .*solution layered is judged correct" "$vres"'
+vbreak over "mkdir -p solutions/layered/src/jobs && echo good1 > solutions/layered/from && echo pass > solutions/layered/expect && cp solutions/bad-raw-hint/src/jobs/runner.py solutions/layered/src/jobs/"
+t "validate: the files of a solution with a from file win over the ones it takes" '[ "$vrc" = 1 ] && grep -q "^FAIL.*solution layered is judged correct" "$vres" && grep -q "test_retry_after_goes_through_the_backoff_helper" "$vres"'
+vbreak lost "mkdir solutions/layered && echo no-such-solution > solutions/layered/from && echo pass > solutions/layered/expect"
+t "validate: a from file that names no solution folder is a FAIL line, not a traceback" '[ "$vrc" = 1 ] && grep -q "^FAIL.*layered: from names another solution" "$vres" && ! grep -q Traceback "$vres"'
+vbreak outsidefrom "mkdir solutions/layered && echo ../base > solutions/layered/from && echo pass > solutions/layered/expect"
+t "validate: a from file that points outside solutions/ is a FAIL line" '[ "$vrc" = 1 ] && grep -q "^FAIL.*layered: from names another solution" "$vres"'
 rm -rf "$vdir"
 
 # --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.

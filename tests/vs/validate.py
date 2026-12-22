@@ -4,6 +4,8 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
   - the repo as it is given to the model (base + overlay) passes its own tests and fails the check (the task is not done yet);
   - every solution folder in solutions/ is committed on main of a fresh copy and judged as its expect file says: `pass` for a
     correct solution, or the names of hidden tests that must fail for a wrong one (the check must say wrong, and name those tests).
+    A solution folder may hold a file `from` naming another solution folder: that one is copied first (without its expect and from),
+    then this one over it, so a wrong solution holds only the files it takes back;
     As root, a named test that skipped cannot fail (root ignores file permissions): a `skip` line says what was not checked;
   - a task with a PROMISES.md (the harder tasks): every row of its table (| P1 | file | sentence | tests |) quotes a sentence that is in that
     file of the repo the model sees, names hidden tests that exist, and every hidden test is named by some row; every numbered item of
@@ -65,6 +67,21 @@ def read_expect(sols, s):
         return open(os.path.join(sols, s, "expect")).read().split()
     except OSError:
         return []
+
+
+def copy_solution(sols, s, dest):
+    """Copies the solution over the repo. With a file `from` in it, the solution named there goes first. False: no such folder."""
+    skip = shutil.ignore_patterns("expect", "from")
+    try:
+        first = open(os.path.join(sols, s, "from")).read().strip()
+    except OSError:
+        first = ""
+    else:
+        if first == s or first not in os.listdir(sols) or not os.path.isdir(os.path.join(sols, first)):
+            return False
+        shutil.copytree(os.path.join(sols, first), dest, dirs_exist_ok=True, ignore=skip)
+    shutil.copytree(os.path.join(sols, s), dest, dirs_exist_ok=True, ignore=skip)
+    return True
 
 
 def promises_check(task, name, repo, names, actual):
@@ -149,7 +166,9 @@ def main(task):
         for s in sorted(os.listdir(sols)):
             d = os.path.join(work, "s-" + s)
             make_repo(d, task)
-            shutil.copytree(os.path.join(sols, s), d, dirs_exist_ok=True, ignore=shutil.ignore_patterns("expect"))
+            if not copy_solution(sols, s, d):
+                report(False, "%s: solution %s: from names another solution folder" % (name, s), "see %s/from" % s)
+                continue
             git(d, "add", "--", ".")
             git(d, "commit", "-q", "-m", "solution")
             r = judge(task, d)
