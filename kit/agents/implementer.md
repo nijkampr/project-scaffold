@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: "Sonnet builder at medium effort for delegated code changes: implement one ticket, issue or task in its own git worktree, tests first, docs and changelog in the same PR, push and open the PR when asked. Use instead of general-purpose for any ticket-sized code or doc change. Returns conclusions, not dumps."
+description: "Sonnet builder for one ticket-sized code or doc change in its own git worktree, tests first, docs and changelog included. Pushes and opens the PR when asked. Use instead of general-purpose."
 model: sonnet
 effort: medium
 maxTurns: 200
