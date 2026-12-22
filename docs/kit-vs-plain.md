@@ -1,21 +1,24 @@
 # The kit against plain Claude Code
 
-A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run once, and the result is on this page.
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5.
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
 **On this page**
 
-- [Results](#results): both sides got 15 of 15 right, the kit cost 1.37 times as much per correct result
+- [Results](#results) of the first comparison: both sides got 15 of 15 right, the kit cost 1.37 times as much per correct result
 - [What is compared](#what-is-compared) and [what the kit side lacks](#what-the-kit-side-lacks-from-a-full-install)
 - [The five tasks](#the-five-tasks) and [what counts as correct](#what-counts-as-correct)
 - [The rule that decides](#the-rule-that-decides)
 - [Money and limits](#money-and-limits) and [how to run it](#how-to-run-it)
 - [Harder tasks](#harder-tasks): six candidates built after the ceiling, how each is proven sound, how they are screened
-- [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed
+- [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed at that point
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
+- [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 
 ## Results
+
+**The first comparison.** There is a later one, on a newer model: [the second result](#second-comparison-the-result).
 
 **The answer:** on these five small tasks the kit did not give more correct results, and it did not cost less. Both sides got all 15 runs right. That is a ceiling. Tasks that every run solves cannot show that the kit improves anything, and they say nothing about larger or longer work, where the kit is meant to help. That is not measured here, and this page does not claim it.
 
@@ -145,7 +148,7 @@ bash tests/vs/run-vs.sh --report
 
 **The run folder.** By default it is `/var/tmp/project-scaffold-vs-<your user id>`, not under your home folder (that is where the parent check above would fail). The runner makes it with mode 700 and refuses a symlink or a folder of somebody else there. The trade-off is how long it lives. `/var/tmp` is meant to survive a reboot, and on many Linux systems it is cleaned after about 30 days. On macOS it is cleaned of files that were not touched for about a week (the exact period depends on the system version, so check yours), and `/tmp` and the per-user `$TMPDIR` are cleaned sooner and on Linux `/tmp` can be wiped at reboot. So read the results soon, or copy the folder, or give `--out` a folder you keep, outside any folder with an instruction file. The run folders hold the prompts, the model's work and `stream.jsonl`, so do not put them in a shared place.
 
-**What this does not settle.** It measured five tasks of one kind of repo, on one model, with 3 runs per side, and every run was right. The hidden tests are public in this repository, so a run that goes looking for them could find them. The model works in a scratch copy without them, but the file system of the machine is not sandboxed. A task set of your own, in your own repo, is a better test for your work. The scripts are in `tests/vs/`, and `VS_TASKS_DIR` points the runner at another folder of tasks.
+**What this does not settle.** The first comparison measured five tasks of one kind of repo, on one model, with 3 runs per side, and every run was right. The hidden tests are public in this repository, so a run that goes looking for them could find them. The model works in a scratch copy without them, but the file system of the machine is not sandboxed. A task set of your own, in your own repo, is a better test for your work. The scripts are in `tests/vs/`, and `VS_TASKS_DIR` points the runner at another folder of tasks.
 
 ## Harder tasks
 
@@ -202,7 +205,7 @@ bash tests/vs/run-vs.sh --report --screen
 
 **Screening runs never count in the result.** Choosing tasks on plain results alone would favour the kit side, so the runs used for the choice live in a folder of their own (`/var/tmp/project-scaffold-vs-screen-<uid>` by default, marked with a `.screen` file). A normal run refuses that folder, and a screening run refuses a folder that holds normal records. The counted comparison uses fresh runs on both sides.
 
-**What is fixed before a paid comparison.** The budget, the number of runs per side and the decision rule are written down before the first paid run of a comparison, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. No comparison has been run on these tasks. For the next one, all of that is in [the plan of the second comparison](#second-comparison-the-plan).
+**What is fixed before a paid comparison.** The budget, the number of runs per side and the decision rule are written down before the first paid run of a comparison, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. For the comparison that includes these tasks, all of that is in [the plan of the second comparison](#second-comparison-the-plan), and the outcome in [its result](#second-comparison-the-result).
 
 ## Screening of the harder tasks
 
@@ -219,7 +222,7 @@ Run on 2026-12-22 with Claude Code 2.1.354 at medium effort: the plain side only
 
 **The `csvfix` failures.** All 7 wrong runs failed only `test_the_docs_are_updated`. That test was faulty: the docs of the task repo already describe the fixed behaviour, so a correct fix has no doc to change. It has been removed. The four Opus answers were read: all four passed the other 15 hidden tests and added a changelog line. Three left the docs alone, one wrote down two choices the doc leaves open. The Sonnet answers were not read. For the other five tasks one Opus run each was checked against its diff.
 
-**Conclusion.** With that test set aside, plain got every task right in all 4 runs on both models. "Set aside" means the same runs scored again without the test, not a rerun. The `csvfix` row of the table is scored with the test, which has since been removed. With no wrong runs to separate the sides on correctness, no comparison was run. Four runs per task cannot rule out an occasional failure: a task that fails one time in five still goes 4 of 4 about 41% of the time. The tasks are small: one to three source files, 15 or 16 hidden tests, 25 to 170 seconds per run.
+**Conclusion.** With that test set aside, plain got every task right in all 4 runs on both models. "Set aside" means the same runs scored again without the test, not a rerun. The `csvfix` row of the table is scored with the test, which has since been removed. With no wrong runs to separate the sides on correctness, no comparison was run at that point. The [second comparison](#second-comparison-the-result) came later and is mainly about cost. Four runs per task cannot rule out an occasional failure: a task that fails one time in five still goes 4 of 4 about 41% of the time. The tasks are small: one to three source files, 15 or 16 hidden tests, 25 to 170 seconds per run.
 
 **A second screening, the same day.** The `migrate` task of the first set is the only one where plain was seen failing before: its docs promise a `MigrationError` for every failure and the hidden tests did not check a read-only folder. A copy of the task got three more hidden tests that rest on that promise: a read-only folder, an unreadable file and a file that is not a database, and in each case the database file must stay as it was. In that copy the three reference solutions were changed to raise `MigrationError` for these failures, and they pass all 14 hidden tests. The screening ran on that copy, before either was in this repo. Both are in `tests/vs/tasks/migrate` now, together with two more wrong solutions: one lets the error of the read-only folder through unchanged, the other the database errors of an unreadable file and of a file that is not a database.
 
@@ -289,3 +292,102 @@ VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --ou
 **Limits known beforehand.** Small tasks in one kind of repo, and one model for the main session. We expect a ceiling on correctness. So this says nothing about long work over several sessions. The dollar figures are what Claude Code reports.
 
 **Publishing.** The result is published whichever way it falls. No run of this comparison had been started at the time of the pull request that added this plan.
+
+## Second comparison: the result
+
+**The answer:** both sides got all 55 runs right, and the kit side cost more. By the rule fixed in [the plan](#second-comparison-the-plan) there is no difference seen, neither in correct results nor in cost per correct result. Outside that rule, and just as true: **the kit side cost more on every one of the 11 tasks, $17.15 against $14.81 over both sets, about 16% more per run** ($0.31 against $0.27). Per set that is 14% and 17%; the 16% is the two sets together and is not a verdict of the rule. "Every task" compares the 5 runs of a side on a task added up, not every single run with every other. No helper agent ran in these runs, so the cost of a review round was not measured in them.
+
+Run on 2026-12-22 with Claude Code 2.1.354, the main session on `claude-opus-5-6` at medium effort on both sides. All counted runs ran from one commit of this repo, `e89dd16`, and the checkout was clean at the start and at the end of each set. Each set was one call. All 110 runs were valid, none was retried or replaced, none was counted at the cap and no run folder was left without a record. So the totals that `--report` prints are also the cost of the counted runs alone. The run records are not in the repo.
+
+| | Set 1 plain | Set 1 kit | Set 2 plain | Set 2 kit | Both plain | Both kit |
+|---|---|---|---|---|---|---|
+| Runs | 25 | 25 | 30 | 30 | 55 | 55 |
+| Correct | 25 | 25 | 30 | 30 | 55 | 55 |
+| Total cost | $6.75 | $7.72 | $8.06 | $9.43 | $14.81 | $17.15 |
+| Cost per run | $0.27 | $0.31 | $0.27 | $0.31 | $0.27 | $0.31 |
+| Cost per correct result | $0.27 | $0.31 | $0.27 | $0.31 | $0.27 | $0.31 |
+| Kit/plain factor | | 1.14 | | 1.17 | | 1.16 |
+| Time of the runs added up | 912 s | 989 s | 1247 s | 1484 s | 2159 s | 2473 s |
+
+The factor of total cost and the factor of cost per correct result are the same number, because both sides have the same number of correct runs.
+
+**What the rule says.** The rule is per set, so there is no verdict for both sets together.
+
+- Set 1: "no difference seen in correct results (kit 25, plain 25 of 25; needs 9)" and "no difference seen in cost per correct result (kit/plain 1.14)".
+- Set 2: "no difference seen in correct results (kit 30, plain 30 of 30; needs 10)" and "no difference seen in cost per correct result (kit/plain 1.17)".
+
+Per task, 5 runs per side, cost of the 5 runs added up:
+
+| Set | Task | Plain cost | Kit cost | Kit/plain |
+|---|---|---|---|---|
+| 1 | `discount` | $1.15 | $1.39 | 1.21 |
+| 1 | `migrate` | $2.28 | $2.50 | 1.10 |
+| 1 | `remote` | $1.35 | $1.47 | 1.09 |
+| 1 | `rounding` | $1.11 | $1.30 | 1.17 |
+| 1 | `weight` | $0.86 | $1.05 | 1.22 |
+| 2 | `credit` | $1.79 | $2.00 | 1.12 |
+| 2 | `csvfix` | $1.19 | $1.46 | 1.23 |
+| 2 | `layers` | $1.39 | $1.69 | 1.22 |
+| 2 | `memo` | $1.17 | $1.37 | 1.17 |
+| 2 | `retry` | $1.09 | $1.38 | 1.27 |
+| 2 | `tags` | $1.44 | $1.52 | 1.06 |
+
+**What these tasks cannot show.**
+
+- **Whether the kit helps or hurts correctness.** Every run on both sides was correct.
+- **What a review round costs.** No helper agent started on either side, so no `reviewer` ran. The cost figures above are those of the main session with and without the kit.
+
+The two comparisons side by side. They differ in model, Claude Code version, the state of the kit, the runs per task and, for `migrate`, the hidden tests, so do not read the two factors as a before and after.
+
+| | First comparison | Second comparison |
+|---|---|---|
+| Model of the main session | Opus 5.5 | Opus 5.6 |
+| Claude Code | 2.1.347 | 2.1.354 |
+| Tasks, runs per side and task | 5, 3 | 11, 5 |
+| Correct, each side | 15 of 15 | 55 of 55 |
+| Kit/plain cost factor | 1.37 | 1.14 (set 1), 1.17 (set 2) |
+| Kit runs with a `reviewer` | 6 of 15 | 0 of 55 |
+
+**Trials and money.** Before the sets, one `--trial` per set checked the setup. All four runs were correct and no fix was needed. They count in no result.
+
+| Trial | Task | Plain | Kit | Together |
+|---|---|---|---|---|
+| Set 1 | `discount` | $0.24 | $0.27 | $0.51 |
+| Set 2 | `credit` | $0.37 | $0.38 | $0.75 |
+
+The counted sets cost $31.96 ($14.48 and $17.49) under limits of $40 and $45. The plan expected about $45. The trials cost $1.26 on top, outside that budget. Both sets were started at the same time, so whether set 2 ran did not depend on what set 1 showed. The trial of set 2 ran `credit`, which uses the list of docs of the `parcel` repo. For the tasks with a repo of their own, the kept repos of the kit runs hold the list of that repo.
+
+### Exploratory: where the extra cost comes from
+
+Nothing here is part of the verdict. The plan named three points beforehand (where the extra cost comes from, as a split per model; in how many kit runs a helper agent starts, which was none; and seconds per run), and everything else here, from the split by kind of token and the first request size to the request and tool counts and the "asked" runs, was added after the results were known.
+
+**The extra $0.0425 per kit run, split by kind of token.** The records hold no price per token. A least squares fit of the 110 run costs on their four token counts gives $4 per million tokens of input, $8 for cache write, $0.20 for cache read and $20 for output, with every run matched to within $0.000001. These prices are fitted from the run costs. The records mark the cost basis as list price and all cache writes are one-hour writes, and the four figures equal the [published list prices](https://platform.claude.com/docs/en/about-claude/pricing) for Claude Opus 5.6 on 2026-12-22.
+
+| Part of the difference, both sets | Per run | Share |
+|---|---|---|
+| Larger first request: extra context, written to the cache once | $0.0140 | 33% |
+| The same extra context read again on later requests | $0.0011 | 3% |
+| Other cache reads | $0.0002 | 1% |
+| Cache writes after the first request | $0.0150 | 35% |
+| Output | $0.0121 | 28% |
+
+The rows are rounded. Uncached input makes no visible difference. The split moves between the sets: later cache writes are 47% of the difference in set 1 and 27% in set 2, output 15% and 38%.
+
+**First request.** 20,633 tokens on the plain side and 22,387 on the kit side on average, so the kit adds 1,754 tokens before any work is done. The smallest and largest were 20,574 and 20,912 for plain, 22,324 and 22,661 for kit.
+
+**No extra requests.** A run made 4.16 model requests on average on the plain side and 4.11 on the kit side. The only tool used in any run was Bash, 200 calls for plain and 198 for kit.
+
+**Seconds per run**, on average: 36 against 40 in set 1, 42 against 49 in set 2, 39 against 45 over both (plain, then kit). Read them with the first limit below.
+
+**Interpretation, not shown by the records.** The extra tokens of the first request most likely come from what the install adds to it: agent descriptions, the `handoff` and `pickup` skills and the added `CLAUDE.md` sections. The start of each run lists the extra agents and skills, but the records do not split the tokens by source. Cache writes after the first request hold what a run added to its context, tool output and the model's own earlier output, and both were larger on the kit side (tool output 20,121 characters per run against 16,559, output 5,548 tokens against 4,945). The tool output is in the streams, but nobody traced which text accounts for the difference. We have no explanation for the extra output.
+
+**Questions at the end.** A run counts as "asked" when it called the question tool or its final message ends in a question mark. No run called the tool. It happened only in `layers`: 4 of 5 kit runs and 1 of 5 plain runs. Each of those five had committed its work, was scored correct and ended by asking whether to also fix an older bug it had found and left alone.
+
+### Limits of the second comparison
+
+- **The two sets ran at the same time.** 90 of the 110 runs overlapped a run of the other set, so the seconds were measured with another run going.
+- **Runs shared the temp folder of the machine.** 32 plain runs and 22 kit runs wrote a scratch file under `/tmp`, outside their repo. File names repeated between runs, but no two runs that overlapped in time used the same name. That rests on a text search of the commands, not on an audit of the file system.
+- **Short tasks.** Every run took under two minutes. This says nothing about long work or work over several sessions.
+- **One model, one effort level, small Python repos.**
+- **The kit side installs from the checkout**, so the result is about the kit as it was at `e89dd16`.
+- **Dollar figures** are the ones Claude Code reports, not an invoice.
