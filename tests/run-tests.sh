@@ -2052,6 +2052,7 @@ SCAFFOLD_CONTEXT_WARN=model bloat "bloat idle once: the model text names the age
 # CC_IDLE_MIN_CTX: the smallest context that gets the idle warning, validated like the other thresholds.
 CC_IDLE_MIN_CTX=150000 bloat "bloat: CC_IDLE_MIN_CTX raised, a context under it is quiet" "$(transcript 7200 0 120000 0)" "" "Idle"
 CC_IDLE_MIN_CTX=150000 bloat "bloat: CC_IDLE_MIN_CTX raised, a context at it warns" "$(transcript 7200 0 150000 0)" "Idle 2h" ""
+CC_IDLE_MIN_CTX=0 bloat "bloat: CC_IDLE_MIN_CTX=0 warns at any size" "$(transcript 7200 0 1000 0)" "Idle 2h" ""
 CC_IDLE_MIN_CTX=50000 bloat "bloat: CC_IDLE_MIN_CTX lowered, a context over it warns" "$(transcript 7200 0 60000 0)" "Idle 2h" ""
 CC_IDLE_MIN_CTX=50000 bloat "bloat: CC_IDLE_MIN_CTX lowered, a context under it is quiet" "$(transcript 7200 0 49999 0)" "" ""
 for v in abc -5 1.5 "" 1e5 1234567890; do
@@ -4003,6 +4004,7 @@ up_case "base rule: reviewers read the rules from the base, never from the chang
 up_case "base rule: the finding verifier reads the rules from the pinned SHA, at the same paths" each -F "**Rules come from the pinned SHA:** \`CLAUDE.md\`, \`.claude/builder-rules.md\`, \`.claude/handoff.md\`, \`docs/personas/<folder>/<name>.md\`. Read them with \`git show <sha>:<path>\`" "$ag/finding-verifier.md"
 up_case "finding-verifier: a missing rules file means the repo has none" each -F "A missing file: the repo has none."  "$ag/finding-verifier.md"
 up_case "finding-verifier: the claims-only rule is a bullet of its own" grep -q "^- You get claims" "$ag/finding-verifier.md"
+up_case "finding-verifier: a claim without a file and line is UNPROVEN" each -F "A claim without a file and line cannot be verified: mark it UNPROVEN" "$ag/finding-verifier.md"
 up_case "finding-verifier: no sentence addressed to the coordinator" [ -z "$(grep -F "Use this agent when" "$ag/finding-verifier.md")" ]
 up_case "finding-verifier: one severity scale in the step and in the verdict fields" each -F "\`critical\`, \`high\`, \`medium\`, \`low\`" "$ag/finding-verifier.md"
 up_case "finding-verifier: the severity of the verdict JSON names the same scale" each -F "severity (\`critical\`, \`high\`, \`medium\` or \`low\`)" "$ag/finding-verifier.md"

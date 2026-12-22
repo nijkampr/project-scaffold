@@ -1,5 +1,7 @@
 # gitleaks: the default rules, plus the known false positives of this repo. Each entry allows one exact
 # string, and only in the one file it belongs to: the same text anywhere else is still reported.
+# Needs gitleaks 8.25.0 or later, the first version that reads a top-level [[allowlists]].
+# Usage: run `gitleaks git .` in the repo root, gitleaks picks up this file there.
 [extend]
 useDefault = true
 
