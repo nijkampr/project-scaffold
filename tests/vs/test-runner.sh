@@ -577,4 +577,39 @@ vbreak base "sed -i.bak 's/^    def test_ok/    def test_ok_x/' base/tests/test_
 t "validate: a task repo whose own tests fail fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*the repo as given passes its own tests" "$vres"'
 rm -rf "$vdir"
 
+# --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.
+# The uid is faked, and the test is made to skip whatever the real uid, so these cases mean the same on every machine.
+vas() { # <uid> <shell snippet run in the copy of the migrate task>: copies the task, makes its permission tests skip, validates
+  rm -rf "$vdir"; cp -R "$vsd/tasks/migrate" "$vdir"
+  ( cd "$vdir" && sed -i.bak 's/if hasattr(os, "geteuid") and os.geteuid() == 0:/if True:/' hidden/test_migrate.py && rm hidden/test_migrate.py.bak && eval "$2" )
+  lim 300 env PYTHONDONTWRITEBYTECODE=1 python3 -c 'import os, runpy, sys; uid = int(sys.argv[1]); os.geteuid = lambda: uid; sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$1" "$vsd/validate.py" "$vdir" > "$vres" 2>&1; vrc=$?
+}
+vas 0 ':'
+t "validate as root: a wrong solution whose only tests skipped is listed as not checked, not as a FAIL" '[ "$vrc" = 0 ] && ! grep -q "^FAIL" "$vres" && grep -q "^skip  .*bad-raw-oserror.*test_a_read_only_folder_is_a_migration_error" "$vres"'
+vas 1000 ':'
+t "validate: a skipped test excuses nothing for a user who is not root" '[ "$vrc" = 1 ] && grep -q "^FAIL.*bad-raw-oserror is judged wrong" "$vres" && ! grep -q "^skip  " "$vres"'
+vas 0 'echo test_user_version_is_2 >> solutions/bad-raw-oserror/expect'
+t "validate as root: a wrong solution must still fail its tests that did not skip" '[ "$vrc" = 1 ] && grep -q "^FAIL.*bad-raw-oserror is judged wrong" "$vres"'
+rm -rf "$vdir"
+
+# --- a task with a repo of its own has the kit sections filled in for that repo; every other task gets the shared file
+tail_is() { [ "$(tail -n "$(wc -l < "$1" | tr -d ' ')" "$2")" = "$(cat "$1")" ]; } # <file> <CLAUDE.md>: it ends in that file
+fresh; vs VS_TASKS_DIR="$hard" -- --prepare retry kit
+t "prepare: a task with its own kit-sections.md gets that file, not the shared one" '[ "$rc" = 0 ] && tail_is "$hard/retry/kit-sections.md" "$out/prepare-retry-kit/ws/repo/CLAUDE.md" && ! grep -q "docs/rates.md" "$out/prepare-retry-kit/ws/repo/CLAUDE.md"'
+fresh; vs VS_TASKS_DIR="$hard" -- --prepare credit kit
+t "prepare: a task without one gets the shared kit-sections.md" '[ "$rc" = 0 ] && tail_is "$vsd/kit-sections.md" "$out/prepare-credit-kit/ws/repo/CLAUDE.md"'
+fresh; vs VS_TASKS_DIR="$hard" -- --prepare retry plain
+t "prepare: the plain side gets no kit sections at all" '[ "$rc" = 0 ] && ! grep -q "Definition of done" "$out/prepare-retry-plain/ws/repo/CLAUDE.md"'
+vbreak outside "sed -i.bak 's/No review after every step./Review after every step./' kit-sections.md && rm kit-sections.md.bak"
+t "validate: a kit-sections.md of a task that differs from the shared one outside its list fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*kit-sections.md differs from the shared one only in the list" "$vres"'
+vbreak nopage "sed -i.bak 's|docs/backoff.md|docs/no-such-page.md|' kit-sections.md && rm kit-sections.md.bak"
+t "validate: a kit-sections.md of a task that names a page its repo does not have fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*names only files of its repo.*no-such-page" "$vres"'
+rm -rf "$vdir"
+
+# a task with a repo of its own and no kit-sections.md would be told to update the docs of another repo
+for d in "$hard"/*/; do
+  [ -d "${d}base" ] || continue
+  t "kit sections: $(basename "$d") has a repo of its own and a kit-sections.md for it" '[ -f "${d}kit-sections.md" ]'
+done
+
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]
