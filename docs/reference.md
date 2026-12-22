@@ -127,6 +127,16 @@ So the reviewers also:
 
 Next to Bash every agent lists `Monitor` and `TaskStop`. Claude Code tells an agent to watch a long command (a test run, a CI wait) with Monitor and to stop it with TaskStop. An agent whose list lacks them tries anyway, gets "No such tool available: Monitor" and loses a turn. Monitor runs a shell command, as Bash does, and TaskStop only stops a running task, so neither lets an agent change anything it could not already change with Bash. A name your Claude Code version does not know is ignored.
 
+**Code mode.** Code mode is experimental: the session runs code through a `REPL` tool. No `tools:` line in the kit names `REPL`, and none needs to. This was tried on 2026-12-22 with Claude Code 2.1.354:
+
+- Headless runs (`claude -p`), main session on Haiku, one run per agent and mode. Code mode was switched on through the `env` block of `--settings`, with `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` set to `1`. Set only in the shell, a headless run prints a warning and starts with the ordinary tools.
+- Plain session: each of the six kit agents reported `Read` and `Bash` among its direct tools and ran a shell command with `Bash`.
+- Code mode: the main session reported `REPL` as its only direct tool. Each of the six kit agents, with its `tools:` line unchanged, reported `REPL` as its only direct tool and ran the same shell command through it. So a kit agent is not left without tools in code mode.
+- A probe agent with the line `tools: Read, Grep, Glob, Bash, REPL, Poll` started without an error in a plain session and had `Read` and `Bash`: the names the session does not know were ignored.
+- What a script in `REPL` can call, tried the same day on the same version, headless in code mode, two runs per agent. For `reviewer`, which has no `Edit` or `Write` in its `tools:` line, the list of tools callable inside `REPL` was exactly that line (`Read`, `Bash`, `Monitor`, `TaskStop`, `Skill`, `ToolSearch`, `Glob`, `Grep`). An attempt to write a file through the write helper of `REPL`, without the shell, was refused in 2 of 2 runs, and no file was created.
+- For `scout`, neither `Write` nor `Edit` was among the tools callable inside `REPL` in 2 of 2 runs. One of the two runs tried the write and it did not go through, the other did not try. So in these runs the `tools:` line still limited what a script could call.
+- Not tried: an interactive session, MCP tools from a helper agent in code mode (so also whether an MCP tool left out of the line stays out of reach), other Claude Code versions. Code mode is experimental, so this can change.
+
 Narrow tool lists are the part of the design that enforces a boundary. A rule about method ("read the tests first") is something Claude can usually decide itself.
 
 ## Connect your own MCP servers

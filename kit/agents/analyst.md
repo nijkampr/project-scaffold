@@ -1,6 +1,6 @@
 ---
 name: analyst
-description: "Sonnet worker at low effort for delegated work that needs real judgment but not the main model: triaging an investigation, comparing configs or environments, reading a diff for a summary (a review goes to reviewer), drafting a mechanical change, summarizing a messy thread into findings. Returns findings, not dumps."
+description: "Sonnet worker for work that needs judgment but not the main model: triaging an investigation, comparing configs or environments, summarizing a diff or a messy thread (a review goes to reviewer), drafting a mechanical change."
 model: sonnet
 effort: low
 maxTurns: 40

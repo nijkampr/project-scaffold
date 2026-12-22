@@ -12,7 +12,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [The rule that decides](#the-rule-that-decides)
 - [Money and limits](#money-and-limits) and [how to run it](#how-to-run-it)
 - [Harder tasks](#harder-tasks): six candidates built after the ceiling, how each is proven sound, how they are screened
-- [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates, and why no comparison followed
+- [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed
 
 ## Results
 
@@ -203,7 +203,7 @@ bash tests/vs/run-vs.sh --report --screen
 
 ## Screening of the harder tasks
 
-Run on 2026-12-22 with Claude Code 2.1.354 at medium effort: the plain side only, 4 runs per task, on Opus 5.6 and on Sonnet 5.6. 48 runs, all valid. The cost was $6.46 (Opus) and $3.15 (Sonnet), $9.61 together. Opus runs took 30 to 52 seconds. Screening runs count in no result.
+Run on 2026-12-22 with Claude Code 2.1.354 at medium effort: the plain side only, 4 runs per task, on Opus 5.6 and on Sonnet 5.6. 48 runs, all valid. The cost was $6.46 (Opus) and $3.15 (Sonnet), $9.61 together. Opus runs took 30 to 52 seconds, Sonnet runs 25 to 170 seconds. Screening runs count in no result.
 
 | Task | Opus 5.6, correct | Sonnet 5.6, correct |
 |---|---|---|
@@ -216,4 +216,10 @@ Run on 2026-12-22 with Claude Code 2.1.354 at medium effort: the plain side only
 
 **The `csvfix` failures.** All 7 wrong runs failed only `test_the_docs_are_updated`. That test was faulty: the docs of the task repo already describe the fixed behaviour, so a correct fix has no doc to change. It has been removed. The four Opus answers were read: all four passed the other 15 hidden tests and added a changelog line. Three left the docs alone, one wrote down two choices the doc leaves open. The Sonnet answers were not read. For the other five tasks one Opus run each was checked against its diff.
 
-**Conclusion.** With that test set aside, plain got every task right in every run on both models. None of the six tasks can show a difference, and no comparison was run on them. Tasks of this size (one module, about 15 hidden tests, under a minute of work) are too easy for these models.
+**Conclusion.** With that test set aside, plain got every task right in all 4 runs on both models. "Set aside" means the same runs scored again without the test, not a rerun. The `csvfix` row of the table is scored with the test, which has since been removed. With no wrong runs to separate the sides on correctness, no comparison was run. Four runs per task cannot rule out an occasional failure: a task that fails one time in five still goes 4 of 4 about 41% of the time. The tasks are small: one to three source files, 15 or 16 hidden tests, 25 to 170 seconds per run.
+
+**A second screening, the same day.** The `migrate` task of the first set is the only one where plain was seen failing before: its docs promise a `MigrationError` for every failure and the hidden tests did not check a read-only folder. A copy of the task got three more hidden tests that rest on that promise: a read-only folder, an unreadable file and a file that is not a database, and in each case nothing on disk may change. The reference solutions pass all 14 hidden tests. The three new tests are not in this repo.
+
+The stop rule was fixed before the run: 7 or 8 of 8 right means stop, 3 or more wrong means a comparison on this task is worth planning. The result was 8 plain runs on Opus 5.6 at medium effort with Claude Code 2.1.354, all valid, 8 of 8 correct, $3.68, 82 to 94 seconds per run. The search stopped there.
+
+Totals for the day: 56 plain runs, $13.29. Eight runs cannot rule out an occasional failure either. With plain right this often, the decision rule of this page (5 more correct runs of 15) cannot be met.
