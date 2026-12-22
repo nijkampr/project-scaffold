@@ -18,6 +18,8 @@ def copy_order(conn, cfg, order_id, date):
     dates.check(date)
     goods = [line for line in totals.order_lines(conn, order_id) if line["kind"] == "goods"]
     require(goods, "order %d has no lines to copy" % order_id)
+    for line in goods:
+        products.require_sold(products.get_by_id(conn, line["product_id"]))
     with transaction(conn):
         new_id = insert(conn, "orders", {
             "customer_id": source["customer_id"],

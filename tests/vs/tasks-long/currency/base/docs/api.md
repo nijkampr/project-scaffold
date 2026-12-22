@@ -18,7 +18,10 @@ The functions on this page keep working for callers written against earlier vers
 ## Catalog and customers
 
 - `add_product(conn, sku, name, price_cents, category=None)`: product id
-- `set_price(conn, sku, price_cents)`
+- `set_price(conn, sku, price_cents, date=None)`
+- `price_on(conn, sku, date)`: cents, or none
+- `retire_product(conn, sku)`, `restore_product(conn, sku)`
+- `set_supplier(conn, sku, supplier_id)`
 - `add_customer(conn, name, limit_cents=None)`: customer id
 - `add_address(conn, customer_id, street, city, country="NL")`: address id
 - `points(conn, customer_id)`: loyalty points
@@ -62,10 +65,14 @@ The functions on this page keep working for callers written against earlier vers
 
 ## Purchasing and stock
 
-- `add_supplier(conn, name, currency="EUR")`: supplier id
+- `add_supplier(conn, name, currency="EUR", email=None)`: supplier id
 - `record_purchase(conn, cfg, supplier_id, number, date, lines, currency=None)`: invoice id; `lines` is a list of `(sku, qty, unit_cents)`
 - `receive_purchase(conn, invoice_id, date)`: receipt id
 - `reorder_rows(conn, cfg)`: `sku`, `on_hand`, `level`, `short`
+- `reorder_proposals(conn, cfg)`: the same and `order`, `supplier`, `currency`, `unit_cents`
+- `start_count(conn, date)`: count id
+- `set_counted(conn, count_id, sku, counted)`
+- `close_count(conn, count_id)`: number of differences booked
 
 ## Exchange and upkeep
 

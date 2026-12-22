@@ -25,7 +25,19 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | Command | Does |
 |---|---|
 | `product add SKU NAME PRICE [--category NAME] [--reorder-level N]` | add a product, prints the SKU |
-| `product price SKU PRICE` | change the price |
+| `product price SKU PRICE [--date D]` | change the price |
+| `product list [--retired]` | the products on sale |
+| `product show SKU` | one product |
+| `product history SKU` | every price change |
+| `product price-list --date D` | the prices of a day |
+| `product rename SKU NAME` | change the name |
+| `product category SKU NAME` | put into a category |
+| `product supplier SKU SUPPLIER` | choose the usual supplier |
+| `product retire SKU` | stop selling |
+| `product restore SKU` | sell again |
+| `category list` | categories with the number of products |
+| `category rename OLD NEW` | rename |
+| `category raise NAME PERCENT [--date D]` | raise every price of a category |
 | `customer add NAME [--limit AMT]` | add a customer, prints the id |
 | `customer points CUSTOMER` | prints the loyalty points |
 | `customer list [--blocked]` | the customers, or the blocked ones |
@@ -58,6 +70,32 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `pay ORDER AMOUNT --date D` | book a payment, prints what is open |
 | `return ORDER LINE QTY --date D` | take goods back, prints the return id |
 
+## Purchasing
+
+| Command | Does |
+|---|---|
+| `supplier add NAME [--invoices-in CODE] [--email ADDRESS]` | add a supplier, prints the id |
+| `supplier list` | the suppliers |
+| `supplier edit SUPPLIER --email ADDRESS` | change the mail address |
+| `purchase add SUPPLIER NUMBER --date D --line SKU:QTY:PRICE [--invoiced-in CODE]` | enter an invoice, prints the id; repeat `--line` |
+| `purchase show INVOICE` | lines, totals and receipt |
+| `purchase list [--outstanding]` | invoices, or those whose goods have not arrived |
+| `purchase receive INVOICE --date D` | book the goods into stock |
+
+## Stock
+
+| Command | Does |
+|---|---|
+| `stock show [SKU]` | stock on hand |
+| `stock movements SKU` | the movements of a product |
+| `stock backorders` | products sold beyond stock |
+| `stock reorder` | what to order and from whom |
+| `stock count-start --date D` | start a count, prints its id |
+| `stock count-set COUNT SKU QTY` | enter a counted quantity |
+| `stock count-show COUNT` | expected, counted and difference |
+| `stock count-list` | every count |
+| `stock count-close COUNT` | book the differences |
+
 ## Documents
 
 | Command | Does |
@@ -68,6 +106,7 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `doc creditnote RETURN` | the credit note of a return |
 | `doc statement CUSTOMER` | the statement of account |
 | `doc packing ORDER` | the packing slip |
+| `doc count-sheet COUNT` | the sheet for a stock count, no amounts |
 
 ## Reports
 
@@ -88,5 +127,3 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `export csv DIR` | `orders.csv` and `order_lines.csv` into a folder |
 | `export ledger F` | the journal into a CSV file |
 | `import json F` | load a JSON export into an empty database |
-
-Supplier invoices and stock are entered through the [API](api.md).

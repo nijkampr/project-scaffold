@@ -149,3 +149,23 @@ ORDER_AND_CONTACT_COLUMNS = (
         text TEXT NOT NULL
     )""",
 )
+
+CATALOG_AND_STOCK = (
+    "ALTER TABLE price_history ADD COLUMN date TEXT",
+    "ALTER TABLE products ADD COLUMN retired INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE products ADD COLUMN supplier_id INTEGER REFERENCES suppliers(id)",
+    "ALTER TABLE suppliers ADD COLUMN email TEXT",
+    """CREATE TABLE stock_counts (
+        id INTEGER PRIMARY KEY,
+        date TEXT NOT NULL,
+        closed INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE TABLE stock_count_lines (
+        id INTEGER PRIMARY KEY,
+        count_id INTEGER NOT NULL REFERENCES stock_counts(id),
+        product_id INTEGER NOT NULL REFERENCES products(id),
+        expected INTEGER NOT NULL,
+        counted INTEGER NOT NULL,
+        UNIQUE (count_id, product_id)
+    )""",
+)

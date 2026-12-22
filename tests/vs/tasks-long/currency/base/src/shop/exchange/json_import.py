@@ -17,9 +17,12 @@ REQUIRED = object()
 # table -> field -> the value used when a record does not have the field
 TABLES = (
     ("categories", {"id": REQUIRED, "name": REQUIRED}),
+    ("suppliers", {"id": REQUIRED, "name": REQUIRED, "currency": REQUIRED, "email": None}),
     ("products", {"id": REQUIRED, "sku": REQUIRED, "name": REQUIRED, "price_cents": REQUIRED,
-                  "category_id": REQUIRED, "reorder_level": None}),
-    ("price_history", {"id": REQUIRED, "product_id": REQUIRED, "price_cents": REQUIRED}),
+                  "category_id": REQUIRED, "reorder_level": None, "retired": 0,
+                  "supplier_id": None}),
+    ("price_history", {"id": REQUIRED, "product_id": REQUIRED, "price_cents": REQUIRED,
+                       "date": None}),
     ("customers", {"id": REQUIRED, "name": REQUIRED, "limit_cents": None, "contact": None,
                    "email": None, "phone": None, "blocked_reason": None}),
     ("addresses", {"id": REQUIRED, "customer_id": REQUIRED, "street": REQUIRED,
@@ -39,7 +42,6 @@ TABLES = (
     ("returns", {"id": REQUIRED, "order_id": REQUIRED, "date": REQUIRED}),
     ("return_lines", {"id": REQUIRED, "return_id": REQUIRED, "line_no": REQUIRED,
                       "qty": REQUIRED, "net_cents": REQUIRED, "vat_cents": REQUIRED}),
-    ("suppliers", {"id": REQUIRED, "name": REQUIRED, "currency": REQUIRED}),
     ("purchase_invoices", {"id": REQUIRED, "supplier_id": REQUIRED, "number": REQUIRED,
                            "date": REQUIRED, "currency": REQUIRED, "fx_ppm": REQUIRED}),
     ("purchase_lines", {"id": REQUIRED, "invoice_id": REQUIRED, "line_no": REQUIRED,
@@ -47,6 +49,9 @@ TABLES = (
     ("receipts", {"id": REQUIRED, "invoice_id": REQUIRED, "date": REQUIRED}),
     ("stock_movements", {"id": REQUIRED, "product_id": REQUIRED, "qty": REQUIRED,
                          "reason": REQUIRED, "ref": REQUIRED, "date": REQUIRED}),
+    ("stock_counts", {"id": REQUIRED, "date": REQUIRED, "closed": REQUIRED}),
+    ("stock_count_lines", {"id": REQUIRED, "count_id": REQUIRED, "product_id": REQUIRED,
+                           "expected": REQUIRED, "counted": REQUIRED}),
 )
 
 
@@ -64,7 +69,8 @@ def _load(path):
     return content
 
 
-_NUMBERS = ("id", "qty", "line_no", "orders", "ref", "copied_from", "reorder_level")
+_NUMBERS = ("id", "qty", "line_no", "orders", "ref", "copied_from", "reorder_level",
+            "retired", "closed", "expected", "counted")
 _NUMBER_ENDINGS = ("_id", "_cents", "_bp", "_ppm")
 
 

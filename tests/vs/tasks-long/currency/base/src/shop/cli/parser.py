@@ -2,7 +2,8 @@
 import argparse
 
 from ..errors import ShopError
-from . import catalog, customers, exchange, maintenance, money, orders, reports
+from . import (catalog, customers, exchange, maintenance, money, orders, purchasing, reports,
+               stock)
 
 
 class Parser(argparse.ArgumentParser):
@@ -35,6 +36,10 @@ _ORDER = _arg("order", type=int, metavar="ORDER")
 _CUSTOMER = _arg("customer", type=int, metavar="CUSTOMER")
 _DATE = _arg("--date", required=True, metavar="D", help="YYYY-MM-DD")
 _AS_OF = _arg("--date", metavar="D", help="YYYY-MM-DD")
+_SKU = _arg("sku", metavar="SKU")
+_INVOICE = _arg("invoice", type=int, metavar="INVOICE")
+_SUPPLIER = _arg("supplier", type=int, metavar="SUPPLIER")
+_COUNT = _arg("count", type=int, metavar="COUNT")
 _LINE = _arg("line", type=int, metavar="LINE")
 _PERIOD = (
     _arg("--from", dest="start", required=True, metavar="D", help="first day"),
@@ -49,12 +54,71 @@ def _catalog_commands(commands):
              _arg("price", metavar="PRICE"), _arg("--category", metavar="NAME"),
              _arg("--reorder-level", type=int, metavar="N"))
     _command(product, "price", catalog.product_price, "change a price",
-             _arg("sku", metavar="SKU"), _arg("price", metavar="PRICE"))
+             _arg("sku", metavar="SKU"), _arg("price", metavar="PRICE"), _AS_OF)
+    _product_commands(commands, product)
     customer = _group(commands, "customer", "customers")
     _command(customer, "add", catalog.customer_add, "add a customer and print the id",
              _arg("name", metavar="NAME"), _arg("--limit", metavar="AMT", help="credit limit"))
     _command(customer, "points", catalog.customer_points, "print the loyalty points", _CUSTOMER)
     _customer_commands(customer, commands)
+
+
+def _product_commands(commands, product):
+    _command(product, "list", catalog.product_list, "list the products",
+             _arg("--retired", action="store_true", help="retired ones too"))
+    _command(product, "show", catalog.product_show, "print one product", _SKU)
+    _command(product, "history", catalog.product_history, "print the price changes", _SKU)
+    _command(product, "price-list", catalog.price_list, "print the prices of a day", _DATE)
+    _command(product, "rename", catalog.product_rename, "change the name", _SKU,
+             _arg("name", metavar="NAME"))
+    _command(product, "category", catalog.product_category, "put into a category", _SKU,
+             _arg("name", metavar="NAME"))
+    _command(product, "supplier", catalog.product_supplier, "choose the usual supplier",
+             _SKU, _SUPPLIER)
+    _command(product, "retire", catalog.product_retire, "stop selling a product", _SKU)
+    _command(product, "restore", catalog.product_restore, "sell a retired product again", _SKU)
+    category = _group(commands, "category", "product categories")
+    _command(category, "list", catalog.category_list, "list the categories")
+    _command(category, "rename", catalog.category_rename, "rename a category",
+             _arg("old", metavar="OLD"), _arg("new", metavar="NEW"))
+    _command(category, "raise", catalog.category_raise, "raise the prices of a category",
+             _arg("name", metavar="NAME"), _arg("percent", metavar="PERCENT"), _AS_OF)
+
+
+def _purchasing_commands(commands):
+    supplier = _group(commands, "supplier", "suppliers")
+    _command(supplier, "add", purchasing.supplier_add, "add a supplier and print the id",
+             _arg("name", metavar="NAME"),
+             _arg("--invoices-in", default="EUR", metavar="CODE"),
+             _arg("--email", metavar="ADDRESS"))
+    _command(supplier, "list", purchasing.supplier_list, "list the suppliers")
+    _command(supplier, "edit", purchasing.supplier_edit, "change the mail address",
+             _SUPPLIER, _arg("--email", required=True, metavar="ADDRESS"))
+    purchase = _group(commands, "purchase", "supplier invoices")
+    _command(purchase, "add", purchasing.add, "enter a supplier invoice and print the id",
+             _SUPPLIER, _arg("number", metavar="NUMBER"), _DATE,
+             _arg("--line", action="append", required=True, metavar="SKU:QTY:PRICE"),
+             _arg("--invoiced-in", metavar="CODE"))
+    _command(purchase, "show", purchasing.show, "print a supplier invoice", _INVOICE)
+    _command(purchase, "list", purchasing.list_all, "list the supplier invoices",
+             _arg("--outstanding", action="store_true", help="goods not arrived"))
+    _command(purchase, "receive", purchasing.receive, "book the goods into stock",
+             _INVOICE, _DATE)
+
+
+def _stock_commands(commands):
+    group = _group(commands, "stock", "stock")
+    _command(group, "show", stock.show, "print the stock",
+             _arg("sku", nargs="?", metavar="SKU"))
+    _command(group, "movements", stock.movements, "print the movements of a product", _SKU)
+    _command(group, "backorders", stock.backorders, "products sold beyond stock")
+    _command(group, "reorder", stock.proposals, "what to order and from whom")
+    _command(group, "count-start", stock.count_start, "start a count and print its id", _DATE)
+    _command(group, "count-set", stock.count_set, "enter a counted quantity",
+             _COUNT, _SKU, _arg("qty", type=int, metavar="QTY"))
+    _command(group, "count-show", stock.count_show, "print a count", _COUNT)
+    _command(group, "count-list", stock.count_list, "list the counts")
+    _command(group, "count-close", stock.count_close, "book the differences", _COUNT)
 
 
 def _customer_commands(customer, commands):
@@ -112,6 +176,7 @@ def _order_commands(commands):
              _arg("return_id", type=int, metavar="RETURN"))
     _command(doc, "statement", orders.statement, "print a statement", _CUSTOMER)
     _command(doc, "packing", orders.packing, "print the packing slip", _ORDER)
+    _command(doc, "count-sheet", stock.count_sheet, "print the sheet of a count", _COUNT)
 
 
 def _money_commands(commands):
@@ -162,6 +227,8 @@ def build():
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.required = True
     _catalog_commands(commands)
+    _purchasing_commands(commands)
+    _stock_commands(commands)
     _order_commands(commands)
     _money_commands(commands)
     _report_commands(commands)

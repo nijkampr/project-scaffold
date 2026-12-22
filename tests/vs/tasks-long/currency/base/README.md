@@ -43,6 +43,7 @@ Docs are in `docs/`. Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing som
 | [documents](docs/documents.md) | invoices, credit notes, statements, mails |
 | [reporting](docs/reporting.md) | the reports |
 | [accounting](docs/accounting.md) | the journal |
+| [catalog](docs/catalog.md) | products, prices, categories |
 | [customers](docs/customers.md) | addresses, credit limits, points |
 | [purchasing](docs/purchasing.md) | supplier invoices |
 | [inventory](docs/inventory.md) | stock |

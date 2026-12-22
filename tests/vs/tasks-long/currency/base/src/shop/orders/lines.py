@@ -45,6 +45,7 @@ def add_line(conn, cfg, order_id, sku, qty):
     create.get_draft(conn, order_id)
     require(0 < qty <= MAX_QTY, "quantity must be from 1 to %d" % MAX_QTY)
     product = products.get(conn, sku)
+    products.require_sold(product)
     with transaction(conn):
         return insert_line(conn, order_id, product["id"], product["name"], qty,
                            product["price_cents"], cfg.vat_bp)

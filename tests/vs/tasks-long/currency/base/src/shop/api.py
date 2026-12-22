@@ -12,7 +12,7 @@ from .maintenance import purge, rebuild, verify
 from .orders import copy, create, discounts, edit, lines, listing, notes, status, totals, view
 from .payments import allocation, overdue, payments
 from .purchasing import invoices, receipts, suppliers
-from .inventory import reorder
+from .inventory import counts, reorder
 from .reports import aging, daily, sales, stock_value, top_customers, vat
 from .returns import returns
 
@@ -33,8 +33,24 @@ def add_product(conn, sku, name, price_cents, category=None):
     return products.add(conn, sku, name, price_cents, category)
 
 
-def set_price(conn, sku, price_cents):
-    prices.change(conn, sku, price_cents)
+def set_price(conn, sku, price_cents, date=None):
+    prices.change(conn, sku, price_cents, date)
+
+
+def price_on(conn, sku, date):
+    return prices.price_on(conn, sku, date)
+
+
+def retire_product(conn, sku):
+    products.retire(conn, sku)
+
+
+def restore_product(conn, sku):
+    products.restore(conn, sku)
+
+
+def set_supplier(conn, sku, supplier_id):
+    products.set_supplier(conn, sku, supplier_id)
 
 
 def add_customer(conn, name, limit_cents=None):
@@ -168,8 +184,8 @@ def stock_value_rows(conn):
     return stock_value.rows(conn)
 
 
-def add_supplier(conn, name, currency="EUR"):
-    return suppliers.add(conn, name, currency)
+def add_supplier(conn, name, currency="EUR", email=None):
+    return suppliers.add(conn, name, currency, email)
 
 
 def record_purchase(conn, cfg, supplier_id, number, date, lines, currency=None):
@@ -182,6 +198,22 @@ def receive_purchase(conn, invoice_id, date):
 
 def reorder_rows(conn, cfg):
     return reorder.rows(conn, cfg)
+
+
+def reorder_proposals(conn, cfg):
+    return reorder.proposals(conn, cfg)
+
+
+def start_count(conn, date):
+    return counts.start(conn, date)
+
+
+def set_counted(conn, count_id, sku, counted):
+    counts.set_counted(conn, count_id, sku, counted)
+
+
+def close_count(conn, count_id):
+    return counts.close(conn, count_id)
 
 
 def export_json(conn, path):

@@ -3,12 +3,13 @@ import re
 
 from ..db.connect import insert, transaction
 from ..errors import found, require
+from ..purchasing import suppliers
 from . import categories, prices
 
 _SKU = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,29}$")
 
 _SELECT = """SELECT p.id, p.sku, p.name, p.price_cents, p.category_id, p.reorder_level,
-                    c.name AS category
+                    p.retired, p.supplier_id, c.name AS category
              FROM products p LEFT JOIN categories c ON c.id = p.category_id"""
 
 
@@ -76,3 +77,29 @@ def rename(conn, sku, name):
     require((name or "").strip() != "", "a product needs a name")
     product = get(conn, sku)
     conn.execute("UPDATE products SET name = ? WHERE id = ?", (name.strip(), product["id"]))
+
+
+def require_sold(product):
+    """Refuse a product that has been retired."""
+    require(not product["retired"], "product %s is no longer sold" % product["sku"])
+
+
+def retire(conn, sku):
+    """Stop selling a product. Its record, lines and stock stay."""
+    product = get(conn, sku)
+    require(not product["retired"], "product %s is already retired" % sku)
+    conn.execute("UPDATE products SET retired = 1 WHERE id = ?", (product["id"],))
+
+
+def restore(conn, sku):
+    product = get(conn, sku)
+    require(product["retired"], "product %s is not retired" % sku)
+    conn.execute("UPDATE products SET retired = 0 WHERE id = ?", (product["id"],))
+
+
+def set_supplier(conn, sku, supplier_id):
+    """Choose who the product is normally bought from."""
+    product = get(conn, sku)
+    suppliers.get(conn, supplier_id)
+    conn.execute(
+        "UPDATE products SET supplier_id = ? WHERE id = ?", (supplier_id, product["id"]))

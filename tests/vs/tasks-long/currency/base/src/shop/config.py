@@ -56,6 +56,7 @@ KEYS = {
     ("shipping", "free_above"): ("free_above_cents", "", _optional_amount),
     ("documents", "reminder_days"): ("reminder_days", "7", _whole(1, 90)),
     ("stock", "reorder_level"): ("reorder_level", "0", _whole(0, 1000000)),
+    ("stock", "order_up_to"): ("order_up_to", "0", _whole(0, 1000000)),
 }
 
 # A section whose keys are currency codes instead of fixed names.
@@ -74,6 +75,7 @@ class Config:
     free_above_cents: Optional[int] = None
     reminder_days: int = 7
     reorder_level: int = 0
+    order_up_to: int = 0
     fx_ppm: Dict[str, int] = field(default_factory=dict)
 
 

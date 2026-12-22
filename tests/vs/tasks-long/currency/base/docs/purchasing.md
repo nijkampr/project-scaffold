@@ -1,12 +1,18 @@
 # Purchasing
 
-Purchasing is what the shop buys. It is entered through the [API](api.md),
-usually by a script that the bookkeeper runs.
+Purchasing is what the shop buys. It is entered with the `supplier` and
+`purchase` [commands](cli.md), or by a script through the [API](api.md).
 
 ## Suppliers
 
 `api.add_supplier(conn, name, currency)` adds a supplier with the currency it
 normally invoices in, `EUR` unless given.
+
+`supplier add` takes it as `--invoices-in`, and a mail address for questions
+with `--email`.
+
+A product can name its usual supplier with `product supplier`, which the
+[reorder proposal](inventory.md) uses.
 
 ## Supplier invoices
 

@@ -10,8 +10,10 @@ FORMAT = 1
 # table -> the fields of its records, in the order they are written
 TABLES = (
     ("categories", ("id", "name")),
-    ("products", ("id", "sku", "name", "price_cents", "category_id", "reorder_level")),
-    ("price_history", ("id", "product_id", "price_cents")),
+    ("suppliers", ("id", "name", "currency", "email")),
+    ("products", ("id", "sku", "name", "price_cents", "category_id", "reorder_level",
+                  "retired", "supplier_id")),
+    ("price_history", ("id", "product_id", "price_cents", "date")),
     ("customers", ("id", "name", "limit_cents", "contact", "email", "phone",
                    "blocked_reason")),
     ("addresses", ("id", "customer_id", "street", "city", "country")),
@@ -24,11 +26,12 @@ TABLES = (
     ("payments", ("id", "order_id", "date", "amount_cents")),
     ("returns", ("id", "order_id", "date")),
     ("return_lines", ("id", "return_id", "line_no", "qty", "net_cents", "vat_cents")),
-    ("suppliers", ("id", "name", "currency")),
     ("purchase_invoices", ("id", "supplier_id", "number", "date", "currency", "fx_ppm")),
     ("purchase_lines", ("id", "invoice_id", "line_no", "product_id", "qty", "unit_cents")),
     ("receipts", ("id", "invoice_id", "date")),
     ("stock_movements", ("id", "product_id", "qty", "reason", "ref", "date")),
+    ("stock_counts", ("id", "date", "closed")),
+    ("stock_count_lines", ("id", "count_id", "product_id", "expected", "counted")),
 )
 
 

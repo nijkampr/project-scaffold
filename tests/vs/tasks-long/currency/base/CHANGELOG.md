@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Products can be listed, renamed and retired, price changes keep their day,
+  and `product price-list` prints the prices of a day.
+- Suppliers, their invoices and receipts are entered from the command line.
+- Stock can be shown and counted, and `stock reorder` proposes what to buy.
+  New setting `stock.order_up_to`.
 - Orders take the customer's own order number and dated notes, and drafts can
   have a quantity changed or a line removed. `order list` and `order history`
   show where orders stand.

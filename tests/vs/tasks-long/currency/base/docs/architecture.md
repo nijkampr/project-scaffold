@@ -16,7 +16,7 @@ over to the area modules, so a rule that lives in an area holds for both.
 
 | Folder | Holds |
 |---|---|
-| `catalog` | products, categories, price changes |
+| `catalog` | products, categories, price changes and price lists |
 | `customers` | customers, addresses, credit limits, points |
 | `orders` | drafts, lines, discounts, confirm, cancel, copy, totals, view |
 | `shipping` | the shipping fee and packing slips |
@@ -26,7 +26,7 @@ over to the area modules, so a rule that lives in an area holds for both.
 | `reports` | the reports and the stored daily summary |
 | `maintenance` | rebuild, verify, purge |
 | `purchasing` | suppliers, their invoices, receipts |
-| `inventory` | stock movements, stock on hand, reordering |
+| `inventory` | stock movements, stock on hand, counts, reordering |
 | `exchange` | JSON export and import, CSV, the journal |
 
 Beside them are `config.py`, `money.py`, `fx.py`, `dates.py`, `errors.py` and
