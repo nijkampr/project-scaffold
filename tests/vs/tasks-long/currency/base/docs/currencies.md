@@ -21,7 +21,8 @@ and `api.set_currency(conn, cfg, order_id, code)`.
 ## The rate
 
 The order keeps the rate of the moment its currency was set, in millionths
-(`fx_ppm`). A later change of the config does not touch it. An EUR order has
+(`fx_ppm`). A later change of the config does not touch it. A copy is a new
+order: its currency is set when the copy is made. An EUR order has
 `currency` `EUR` and `fx_ppm` `1000000`. Both are columns of `orders`.
 
 ## Prices
