@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- `docs/kit-vs-plain.md` has the screening result of the long task `currency`: plain Claude Code on Opus 5.6 was right in 6 of 6 runs, so by the stop rule fixed beforehand no comparison follows. It also reports an exploratory check of the seven solutions, and the second comparison gains what the kit runs said about review, the thinking tokens and tighter wording on requests and timing. `docs/why.md` follows (#94)
 - The result of the second comparison of the kit against plain Claude Code is in `docs/kit-vs-plain.md`: on 11 small tasks on Opus 5.6 both sides got 55 of 55 runs right and the kit cost more on every task, 14% and 17% per run in the two sets, which the rule fixed beforehand calls no difference seen. No helper agent started, so the cost of a review round was not measured. `README.md` and `docs/why.md` say the same (#93)
 - A long comparison task, `currency` in `tests/vs/tasks-long/`: one change across a repo of about 6,500 lines, tests included, with its rules spread over the doc pages, 68 hidden tests, two reference solutions and 43 wrong ones, and its screening plan in `docs/kit-vs-plain.md`. No run has been made (#92)
 - `validate.py` judges up to 4 solutions of a comparison task at a time, and the test suite gives the long task 900 seconds, after a slow CI runner hit the 300 second limit (#92)

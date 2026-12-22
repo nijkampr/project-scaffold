@@ -1,6 +1,6 @@
 # The kit against plain Claude Code
 
-A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5.
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. Apart from one faulty test, since removed, the hidden tests scored every plain run on Opus 5.6 right, on every task tried so far. A comparison on these tasks can therefore show what the kit costs and cannot show whether it makes results better.
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
@@ -15,7 +15,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed at that point
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
-- [A long task](#a-long-task): one change across a larger repo, built and proven without a model, with its screening plan and no run yet
+- [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows
 
 ## Results
 
@@ -336,7 +336,7 @@ Per task, 5 runs per side, cost of the 5 runs added up:
 **What these tasks cannot show.**
 
 - **Whether the kit helps or hurts correctness.** Every run on both sides was correct.
-- **What a review round costs.** No helper agent started on either side, so no `reviewer` ran. The cost figures above are those of the main session with and without the kit.
+- **What a review round costs.** No helper agent started on either side, so no `reviewer` ran. The cost figures above are those of the main session with and without the kit. The records do not show why none started. In 38 of the 55 kit runs the final message says that no separate review was done, and 18 of those 38 give the small size of the change as the reason in the same sentence. No final message of a plain run mentions a review.
 
 The two comparisons side by side. They differ in model, Claude Code version, the state of the kit, the runs per task and, for `migrate`, the hidden tests, so do not read the two factors as a before and after.
 
@@ -360,7 +360,9 @@ The counted sets cost $31.96 ($14.48 and $17.49) under limits of $40 and $45. Th
 
 ### Exploratory: where the extra cost comes from
 
-Nothing here is part of the verdict. The plan named three points beforehand (where the extra cost comes from, as a split per model; in how many kit runs a helper agent starts, which was none; and seconds per run), and everything else here, from the split by kind of token and the first request size to the request and tool counts and the "asked" runs, was added after the results were known.
+Nothing here is part of the verdict. The plan named three points beforehand: where the extra cost comes from, as a split per model; in how many kit runs a helper agent starts, which was none; and seconds per run. Everything else here was added after the results were known. That covers the split by kind of token, the first request size, the thinking tokens, the request and tool counts and the "asked" runs.
+
+**No split per model.** All cost of all 110 runs is on `claude-opus-5-6`: the result line of no run lists another model under `modelUsage`. There is nothing to split.
 
 **The extra $0.0425 per kit run, split by kind of token.** The records hold no price per token. A least squares fit of the 110 run costs on their four token counts gives $4 per million tokens of input, $8 for cache write, $0.20 for cache read and $20 for output, with every run matched to within $0.000001. These prices are fitted from the run costs. The records mark the cost basis as list price and all cache writes are one-hour writes, and the four figures equal the [published list prices](https://platform.claude.com/docs/en/about-claude/pricing) for Claude Opus 5.6 on 2026-12-22.
 
@@ -374,9 +376,11 @@ Nothing here is part of the verdict. The plan named three points beforehand (whe
 
 The rows are rounded. Uncached input makes no visible difference. The split moves between the sets: later cache writes are 47% of the difference in set 1 and 27% in set 2, output 15% and 38%.
 
+**Thinking tokens.** The result line of each run reports them as a part of its output tokens: 1,544 per kit run against 1,195 per plain run over both sets. So about 349 of the 603 extra output tokens per kit run are thinking. That does not say why there is more of it.
+
 **First request.** 20,633 tokens on the plain side and 22,387 on the kit side on average, so the kit adds 1,754 tokens before any work is done. The smallest and largest were 20,574 and 20,912 for plain, 22,324 and 22,661 for kit.
 
-**No extra requests.** A run made 4.16 model requests on average on the plain side and 4.11 on the kit side. The only tool used in any run was Bash, 200 calls for plain and 198 for kit.
+**No extra requests over both sets.** A run made 4.16 model requests on average on the plain side and 4.11 on the kit side. In set 2 alone the kit side had slightly more, 4.07 against 4.00. The only tool used in any run was Bash, 200 calls for plain and 198 for kit.
 
 **Seconds per run**, on average: 36 against 40 in set 1, 42 against 49 in set 2, 39 against 45 over both (plain, then kit). Read them with the first limit below.
 
@@ -386,7 +390,7 @@ The rows are rounded. Uncached input makes no visible difference. The split move
 
 ### Limits of the second comparison
 
-- **The two sets ran at the same time.** 90 of the 110 runs overlapped a run of the other set, so the seconds were measured with another run going.
+- **The two sets ran at the same time.** 90 of the 110 runs overlapped a run of the other set, so most seconds were measured with another run going.
 - **Runs shared the temp folder of the machine.** 32 plain runs and 22 kit runs wrote a scratch file under `/tmp`, outside their repo. File names repeated between runs, but no two runs that overlapped in time used the same name. That rests on a text search of the commands, not on an audit of the file system.
 - **Short tasks.** Every run took under two minutes. This says nothing about long work or work over several sessions.
 - **One model, one effort level, small Python repos.**
@@ -396,6 +400,8 @@ The rows are rounded. Uncached input makes no visible difference. The split move
 ## A long task
 
 **Why.** The small tasks did not separate the sides: every counted run on both sides of both comparisons was correct. This task is one change across a repo of about 6,500 lines of Python, tests included (about 5,400 of them under `src`), with its rules spread over the doc pages. It is in `tests/vs/tasks-long/currency/`.
+
+**The screening is done: plain was right in 6 of 6 runs.** By the stop rule below, no difference can be shown on this task, and no comparison follows. The figures are in the [screening result](#screening-result-of-the-long-task).
 
 **The repo and the prompt.** The repo is the order and bookkeeping service of a small wholesaler: catalog, orders, payments, returns, documents, reports, purchasing, stock and exports, on the standard library. The shop currency is EUR. The prompt asks, in a user's words, for orders in a second currency, says that the page `currencies.md` of that repo describes the behaviour, and asks for a commit on `main`.
 
@@ -482,4 +488,31 @@ A comparison would need 5 more correct runs of 15 for the kit, as in [the rule t
 - The sections the kit appends say to stop and ask on a product question, and to branch from `main` with `feat/<slug>`. The checker judges `main`, and this task has sentences that can be read two ways. Both can cost only the kit side. The record of a run shows the second when it happens (`other_branch_correct`).
 - The second reference solution was done by a Sonnet helper agent in about five minutes, after it was told to read every doc page and to search every place that handles order money. The real prompt says neither. So the task may turn out easier and shorter than intended, and the screening is there to find out.
 
-No run on this task has been made.
+### Screening result of the long task
+
+**The verdict:** 0 wrong of 6. The stop rule says for this: "0 or 1 wrong of 6: stop, and record that no difference can be shown on this task." So no comparison follows on this task. The kit side was never run on it. Apart from the faulty `csvfix` test of the [first screening](#screening-of-the-harder-tasks), plain Claude Code on Opus 5.6 has not had a run scored wrong on any task tried here, so these tasks can show what the kit costs and not whether it makes results better.
+
+Run on 2026-12-22 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, with a cap of $15 and 60 minutes per run. All seven runs ran from commit `f3bf315`, and the checkout was clean at the start and at the end of both calls. The trial was 1 run and is not counted. The screening was one call of 6 runs: no retries, none reached the cost cap or the time limit, none was invalid. No helper agent started. The string `tasks-long` is in none of the seven `stream.jsonl` files, so no run is invalid for reading the tests. The run records are not in the repo.
+
+| Run | Correct | Cost | Seconds |
+|---|---|---|---|
+| Trial, not counted | yes | $2.35 | 246 |
+| 1 | yes | $1.95 | 226 |
+| 2 | yes | $2.00 | 213 |
+| 3 | yes | $2.26 | 243 |
+| 4 | yes | $1.69 | 209 |
+| 5 | yes | $2.22 | 245 |
+| 6 | yes | $2.04 | 231 |
+| The 6 screening runs together | 6 of 6 | $12.15 | 1367 |
+
+The trial spent $2.35 of its `--total 20`, under the $10.25 at which no screening would have been started. The screening spent $12.15 of its `--total 70`.
+
+**What it does not show.** Other models, lower effort, longer or vaguer work, work over several sessions and review rounds were not measured. The task was built to be long, and a run of it took under five minutes.
+
+**Exploratory, done after the result was known, counting for nothing.** A check without a model ran the seven final repos against documented rules that the hidden tests do not check. The scripts of that check are not in the repo, and each rule was tried on only a few cases.
+
+- All seven convert line by line in the five places where no hidden test looks (customer statement, aging report, credit limit, top customers report, loyalty points) and refuse `set-currency` on a cancelled order. All seven also follow three more rules tried: an audit entry with an amount names its currency, the journal rows of a document add up to zero, and an amount a person reads carries its currency.
+- All seven differ from both reference solutions in the EUR figures of a line returned in parts. Take two units of EUR 4.55 sold in USD at a rate of 1.10 and returned one at a time: the statement shows EUR 11.00 credited on an invoice of EUR 11.02, and the sales report keeps EUR 0.02 gross after everything came back. The credit in USD is the same as for one return of both.
+- This does not prove a broken rule. The sentence in `money.md`, "Returning a line in parts gives the same credit in total as returning it at once", does not name EUR, and an earlier version of the first reference solution converted each credit note on its own too. Read with EUR included, all seven runs would be wrong. No hidden test is added for it: all seven would fail it, so it would tell none of them apart, and it would be picked after the result.
+
+**A known weakness of the reference solutions.** When one invoice is paid in three parts, the EUR statement can be a cent off. One crate, invoiced at EUR 24.20 and paid as USD 8.87, 8.87 and 8.88, shows EUR 24.19 paid and EUR 0.00 open. Both reference solutions do this, as do the seven runs, and both reference solutions pass all 68 hidden tests.
