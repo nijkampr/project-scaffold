@@ -13,6 +13,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Money and limits](#money-and-limits) and [how to run it](#how-to-run-it)
 - [Harder tasks](#harder-tasks): six candidates built after the ceiling, how each is proven sound, how they are screened
 - [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed
+- [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
 
 ## Results
 
@@ -43,7 +44,7 @@ In `rounding` one plain run took 174 s, the other two 35 s and 42 s, which makes
 
 **What the six reviews brought.** An observation, not evidence. None of them found the failure of a hidden test, because there was none to find. In `migrate`, one review led to a fix for a foreign key in another table, one found that a failed backup raised a raw error and not the `MigrationError` that the migration doc of the task repo promises and that a half-written backup blocked every retry (both fixed), and one led to a warning about lost indexes. In `remote`, one review led to two extra tests and another to a clearer changelog line.
 
-**One exploratory check, outside the verdict.** It was named before these runs and is not part of the rule: does `migrate` raise `MigrationError` when the folder is read-only, as its doc promises? The hidden tests do not check it. It happened in 1 of 3 runs on each side. In the thrown-away set below it was 0 of 3 for plain and 3 of 3 for the kit. With 3 runs per side, a gap like that can be chance, and the second set did not repeat it.
+**One exploratory check, outside the verdict.** It was named before these runs and is not part of the rule: does `migrate` raise `MigrationError` when the folder is read-only, as its doc promises? The hidden tests of that day did not check it (they do [now](#screening-of-the-harder-tasks)). It happened in 1 of 3 runs on each side. In the thrown-away set below it was 0 of 3 for plain and 3 of 3 for the kit. With 3 runs per side, a gap like that can be chance, and the second set did not repeat it.
 
 **The thrown-away set.** A first set of 30 runs cost $10.79 and does not count. The run folders sat under a home folder that has its own `CLAUDE.md`, and Claude Code loaded it on both sides, so the answers did not measure plain against kit. The runner now refuses that (see [what is compared](#what-is-compared)). The headline of that set was the same: 15 of 15 on both sides, and a cost factor of 1.36. Before the counted set, three short test runs with a hook that logs every instruction file Claude Code loads checked the fix: in the old place the home folder's `CLAUDE.md` was loaded, in the new place only the task repo's own, on both sides. The counted runs had no such hook, but none of their 30 answers refers to rules from outside.
 
@@ -54,7 +55,7 @@ In `rounding` one plain run took 174 s, the other two 35 s and 42 s, which makes
 **Two sides, one difference.** Both sides run the same prompt, word for word, in the same repo, with the same model (Opus), effort (medium), tools, permission mode, cost cap and time limit. The prompt never mentions the kit, agents, reviews or checks.
 
 - **Plain:** Claude Code with an empty config folder and the repo's own `CLAUDE.md`. Nothing of the kit.
-- **Kit:** a full install in a scratch home folder (`install.sh`, then `new-project.sh` and `new-project.sh --personas` on the repo): the agents with their own models, the hooks, the skills, the settings (which also set Haiku for helper spawns that name no model) and the instructions. The repo's own `CLAUDE.md` is kept and the kit's sections on definition of done, stopping to ask, text from outside and git are added to it, with the placeholders filled in.
+- **Kit:** a full install in a scratch home folder (`install.sh`, then `new-project.sh` and `new-project.sh --personas` on the repo): the agents with their own models, the hooks, the skills, the settings (which also set Haiku for helper spawns that name no model) and the instructions. The repo's own `CLAUDE.md` is kept and the kit's sections on definition of done, stopping to ask, text from outside and git are added to it, with the placeholders filled in. The added text is `tests/vs/kit-sections.md`, filled in for the `parcel` repo. A task with a repo of its own has its own `kit-sections.md`, where only the list of docs to update differs: it names the pages of that repo, as a user would.
 
 **Neither side loads your own `~/.claude`, and no instruction file from a folder above the run folder.** The one thing you cannot remove is managed policy, see below. Each run starts `claude` through `env -i` with `HOME` and `CLAUDE_CONFIG_DIR` inside the run folder, and passes on only a short list of variables: the API key or token, proxy and certificate settings, and the names you list in `VS_PASS_ENV`. `bash tests/vs/run-vs.sh --prepare <task> <plain|kit>` builds one setup and prints it without starting `claude`, so you can look.
 
@@ -101,6 +102,7 @@ In `weight` the answer is a file that names the code lines, and the code must no
 - **The state that counts** is the tip of branch `main` in the scratch repo. The prompt says so: commit on the current branch, there is no remote. Work on other branches, in worktrees or left uncommitted does not count. This is the same for both sides. The kit's own rule is to branch for each change, and where that clashes with the prompt, the clash is part of what is measured.
 - **Every requirement is written down** in the repo or in the prompt. `tests/vs/tasks/<task>/requirements.tsv` lists each hidden test with the file and the phrase that states it, and the validation checks that the phrase is there.
 - **The check is tested before any run.** `python3 tests/vs/validate.py tests/vs/tasks/<task>` applies every solution kept in the task folder and confirms that the check passes the correct ones and fails each wrong one on the tests its `expect` file names. The five tasks of this set each keep at least 2 correct and at least 4 wrong solutions. That is what the tasks have: the validator itself only requires one correct solution, a non-empty `expect` file for each solution and, for a task with a `PROMISES.md`, at least 2 wrong ones.
+- **Not as root.** Two hidden tests of `migrate` take away a file permission, which root ignores, so as root they skip and a skip is not a failure. A wrong answer that only they catch would pass, so do not run a comparison as root. `validate.py` run as root prints a `skip` line for the wrong solution it cannot check.
 
 **A run ends in one of three ways.** `valid` means a checked result, right or wrong. `limit` means it hit its cost cap or its time limit, and counts as wrong. `invalid` means no result at all (a crash, an API or account error, Ctrl-C), and is not counted as wrong. An invalid run can be run again with `--retry-invalid`.
 
@@ -181,8 +183,9 @@ The hidden tests are public in this repository, as for the first set, so a run t
 3. Write the hidden tests as `hidden/test_*.py` (`unittest`, names unique in the task). They run against the final tree of the run. `VS_REPO` is the path of that tree and `VS_BASE` the path of the repo as it was given, so a test can ask whether a docs file or the changelog changed. Run the tests with the tree's `src` on the path.
 4. Add solutions as `solutions/<name>/`. The files of a solution folder are copied over the base and overlay and committed on `main`, so a solution holds only the files it changes, whole. Each folder has an `expect` file. A correct solution says `pass`. A wrong one lists the names of the hidden tests that it must fail, one per line. Keep at least one `pass` solution and at least two wrong ones, and each wrong one must fail a test that no other wrong one fails.
 5. Write `PROMISES.md`. One row per promise, four cells: `| P1 | docs/file.md | "a sentence copied from that file" | test_one, test_two |`. The file is relative to the repo the model sees. The sentence must be in that file (spaces and line breaks do not matter). The tests must exist, every hidden test must be named by some row, and every numbered item of a file named in the table needs a row.
-6. Run `python3 tests/vs/validate.py tests/vs/tasks-hard/<name>`. Every line must say `ok`. Fix the task until it does. The test suite of the repo runs it for every task folder too.
-7. Add the task to the table above, with its counts. Update the case in `tests/vs/test-runner.sh` that lists the candidate tasks, their run count and the cost cap, because it names all six tasks, 24 runs and $48.
+6. With a `base/` folder, add a `kit-sections.md` to the task folder: a copy of `tests/vs/kit-sections.md` with only the lines of the "For this repo" list changed, naming docs that this repo has. `validate.py` fails a copy that differs elsewhere or names a file that is not there, and the test suite fails a task with its own repo and no copy.
+7. Run `python3 tests/vs/validate.py tests/vs/tasks-hard/<name>`. Every line must say `ok`. Fix the task until it does. The test suite of the repo runs it for every task folder too.
+8. Add the task to the table above, with its counts. Update the case in `tests/vs/test-runner.sh` that lists the candidate tasks, their run count and the cost cap, because it names all six tasks, 24 runs and $48.
 
 A hidden test may only demand what a sentence in the visible docs promises. For the changelog, check that the Unreleased block has a new line. A docs check is fair only when a correct change must touch a doc: the change makes a base doc wrong (a signature, a list of values, a "not built yet" line) or the visible docs name the file to update. Where they name a file or an identifier (a page the contributing notes name, a function the task docs name), check that. Otherwise check that some docs file differs from the base. Do not demand particular words.
 
@@ -199,7 +202,7 @@ bash tests/vs/run-vs.sh --report --screen
 
 **Screening runs never count in the result.** Choosing tasks on plain results alone would favour the kit side, so the runs used for the choice live in a folder of their own (`/var/tmp/project-scaffold-vs-screen-<uid>` by default, marked with a `.screen` file). A normal run refuses that folder, and a screening run refuses a folder that holds normal records. The counted comparison uses fresh runs on both sides.
 
-**What is fixed before a paid comparison.** The budget, the number of runs per side and the decision rule are written down before the first paid run of a comparison, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. No comparison has been run on these tasks, so none of that exists for them yet.
+**What is fixed before a paid comparison.** The budget, the number of runs per side and the decision rule are written down before the first paid run of a comparison, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. No comparison has been run on these tasks. For the next one, all of that is in [the plan of the second comparison](#second-comparison-the-plan).
 
 ## Screening of the harder tasks
 
@@ -218,8 +221,71 @@ Run on 2026-12-22 with Claude Code 2.1.354 at medium effort: the plain side only
 
 **Conclusion.** With that test set aside, plain got every task right in all 4 runs on both models. "Set aside" means the same runs scored again without the test, not a rerun. The `csvfix` row of the table is scored with the test, which has since been removed. With no wrong runs to separate the sides on correctness, no comparison was run. Four runs per task cannot rule out an occasional failure: a task that fails one time in five still goes 4 of 4 about 41% of the time. The tasks are small: one to three source files, 15 or 16 hidden tests, 25 to 170 seconds per run.
 
-**A second screening, the same day.** The `migrate` task of the first set is the only one where plain was seen failing before: its docs promise a `MigrationError` for every failure and the hidden tests did not check a read-only folder. A copy of the task got three more hidden tests that rest on that promise: a read-only folder, an unreadable file and a file that is not a database, and in each case the database file must stay as it was. In that copy the three reference solutions were changed to raise `MigrationError` for these failures, and they pass all 14 hidden tests. The reference solutions in this repo do not pass the three added tests. Neither the added tests nor the changed solutions are in this repo.
+**A second screening, the same day.** The `migrate` task of the first set is the only one where plain was seen failing before: its docs promise a `MigrationError` for every failure and the hidden tests did not check a read-only folder. A copy of the task got three more hidden tests that rest on that promise: a read-only folder, an unreadable file and a file that is not a database, and in each case the database file must stay as it was. In that copy the three reference solutions were changed to raise `MigrationError` for these failures, and they pass all 14 hidden tests. The screening ran on that copy, before either was in this repo. Both are in `tests/vs/tasks/migrate` now, together with two more wrong solutions: one lets the error of the read-only folder through unchanged, the other the database errors of an unreadable file and of a file that is not a database.
 
 The stop rule was fixed before the run: 7 or 8 of 8 right means stop, 3 or more wrong means a comparison on this task is worth planning. The result was 8 plain runs on Opus 5.6 at medium effort with Claude Code 2.1.354, all valid, 8 of 8 correct, $3.68, 82 to 94 seconds per run. The search stopped there.
 
-Totals for the day: 56 plain runs, $13.29. Eight runs cannot rule out an occasional failure either. With plain right this often, the decision rule of this page (5 more correct runs of 15) is unlikely to be met, since plain would have to get at least 5 of 15 wrong.
+Totals for the day: 56 plain runs, $13.29. Eight runs cannot rule out an occasional failure either. With plain right this often, the decision rule of the first comparison (5 more correct runs of 15) is unlikely to be met, since plain would have to get at least 5 of 15 wrong.
+
+## Second comparison: the plan
+
+Written before any run of this comparison. Nothing in it changes after the first result is in.
+
+**Why.** The first comparison ran on Opus 5.5 with 3 runs per side. The current model is Opus 5.6, and people who install the kit should know what it costs next to plain Claude Code. The [screenings](#screening-of-the-harder-tasks) say plain gets these tasks right. So this comparison is mainly about cost, and we say so beforehand.
+
+**Setup.** The main session runs on Opus 5.6 (`claude-opus-5-6`) at medium effort on both sides. Helper agents run on the models their files name. Each run records the Claude Code version. Everything else is as in [what is compared](#what-is-compared).
+
+**The kit sections fit the repo.** The kit side adds a list of docs to update to the `CLAUDE.md` of the repo. For the five tasks of set 2 that have a repo of their own, the list is filled in for that repo, as a user would do. `credit` grows the `parcel` repo and uses the list of that repo. This was done before any kit run on these tasks. The first comparison, which ran on `parcel` only, and the screenings, which ran the plain side only, are not affected.
+
+**Set 1.** The five tasks of `tests/vs/tasks/`, with `migrate` now at 14 hidden tests. 5 runs per task and side: 25 runs per side, 50 runs.
+
+**Set 2.** The six tasks of `tests/vs/tasks-hard/`. 5 runs per task and side: 30 runs per side, 60 runs. These six were screened on the plain side only. The screening runs do not count: the comparison uses fresh runs on both sides.
+
+**What is scored.** All counted runs of both sets use one commit of this repo: kit, tasks, hidden tests and checker. The published result names that commit. A fix that a trial run shows to be needed goes in before the first counted run, and the trial is then repeated. The kit side installs from the current checkout and the record of a run stores no commit, so the commit is noted by hand at the start of each set and checked again at its end. The verdict is the one of the tests and the checker of that commit. If a test turns out to be faulty after results are in, the verdict stays as scored. A rescoring is reported next to it and labelled as a rescoring. The first screening on this page did rescore `csvfix`; under this plan a rescored figure never replaces the verdict.
+
+**The rule, per set.** The same shape as [the first one](#the-rule-that-decides):
+
+- **More often right:** the kit counts as better when it has more correct runs than plain by at least a third of the runs per side, rounded up, and worse when it has that many fewer. That is 9 of 25 in set 1 and 10 of 30 in set 2.
+- **Cost per correct result:** the kit counts as cheaper at 1/1.5 of plain's or less, and dearer at 1.5 times or more.
+- **Anything less is "no difference seen".** A set with missing or invalid runs is "not decided".
+
+**The cost figures.** Next to the rule, and whatever it says, we report for each set the total cost per side, the cost per run, and two kit/plain factors to two decimals: the factor of total cost per side, and the factor of cost per correct result, which is the one the rule uses. The two are equal when both sides have the same number of correct runs. The threshold of 1.5 only decides the word "dearer". The factors are the numbers a reader needs.
+
+- **What the total holds.** The total that `--report` prints for a side, and uses for the rule, includes `invalid` runs and replaced runs. A run without a cost figure counts at the cap of $2.00, and `--report` marks such a total with `*`. A run folder that was left without any record is not in the total, although the limit counts it at the cap.
+- **Counted runs alone.** The result also gives, per side, the cost of the counted runs alone: the runs that ended `valid` or `limit` and were not replaced. The cost per run is that figure divided by the 25 or 30 counted runs. `--report` does not print it, so it is added up by hand from the `record.json` files.
+- **By hand or printed.** `--report` prints the totals and the factor of cost per correct result (it drops a final zero, so 1.40 shows as 1.4). The factor of total cost is one total divided by the other.
+- **A set that is not decided** has runs missing or still invalid. `--report` prints no factor then, and we leave both factors out. We give the totals and run counts per side.
+
+**The read-only folder is part of the score now.** The 14 hidden tests of `migrate` include the read-only folder check that was the exploratory point of the first comparison, where the thrown-away set had the kit ahead (3 of 3 against 0 of 3) and the counted set did not (1 of 3 each).
+
+**Budget.** The cap per run is $2.00 and 20 minutes, as before. The limit is `--total 40` for set 1 and `--total 45` for set 2, $85 together at most. We expect about $45. That is an estimate: the averages per run of the first comparison and of the screenings come to somewhat less, and the kit side has never run on Opus 5.6 or on the harder tasks. A set that its limit stops is published as not decided.
+
+**Runs that fail, and no second start.** Three rules, fixed here:
+
+- We do not interrupt a counted run ourselves. A run that ends `invalid` for any reason (a crash, an account or API error, an interruption) is run again with `--retry-invalid`, with two such calls per set at most. If runs are still invalid after that, the set is published as not decided, with the figures `--report` shows for the runs it could count. Every replaced run is listed in the result with its reason.
+- Before each set, a `--trial` run checks the setup: the first task of the set, once per side, in a folder of its own with its own limit (`--total 5`). It does not count, its cost is reported apart and is not part of the $85. It is never made in the `--out` folder of the set, because the set would keep those two runs as its own and not run them again. A trial that fails for a setup reason may be repeated after the fix, in a new folder. Every trial is listed with its cost.
+- A set that was started is not started again in a fresh folder. A later call uses the same `--out` folder and limit, and what that folder holds is the result.
+
+```
+VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-vs.sh --trial --total 5 --out <trial-folder-1>
+VS=1 VS_MODEL=claude-opus-5-6 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --trial --total 5 --out <trial-folder-2>
+```
+
+**Commands.** Run them from the root of the repo. Give each set its own `--out` folder, outside any folder with an instruction file (see [how to run it](#how-to-run-it)). `VS_RUNS` and `VS_TASKS_DIR` belong on the report too: without them `--report` judges the set against 3 runs per side or the wrong number of tasks.
+
+```
+VS=1 VS_MODEL=claude-opus-5-6 VS_RUNS=5 bash tests/vs/run-vs.sh --total 40 --out <folder-1>
+VS=1 VS_MODEL=claude-opus-5-6 VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --total 45 --out <folder-2>
+VS_RUNS=5 bash tests/vs/run-vs.sh --report --out <folder-1>
+VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --out <folder-2>
+```
+
+**Exploratory, outside the verdict.** Named now, so they are not picked after the fact:
+
+- **Where the extra cost of the kit side comes from.** The record of a run holds only its total. The result line in its `stream.jsonl` gives, per model, the cost and the tokens as input, cache write, cache read and output. The main session is on Opus, so a split per model separates it from helper agents on other models, but not from a helper that runs on Opus. The records give no cost per kind of token.
+- **In how many kit runs a `reviewer` or another helper agent starts.**
+- **Seconds per run.**
+
+**Limits known beforehand.** Small tasks in one kind of repo, and one model for the main session. We expect a ceiling on correctness. So this says nothing about long work over several sessions. The dollar figures are what Claude Code reports.
+
+**Publishing.** The result is published whichever way it falls. No run of this comparison had been started at the time of the pull request that added this plan.

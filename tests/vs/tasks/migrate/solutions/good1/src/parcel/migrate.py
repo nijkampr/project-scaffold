@@ -22,6 +22,13 @@ def _cents(price):
 
 
 def migrate(path):
+    try:
+        return _migrate(path)
+    except (OSError, sqlite3.Error) as e:
+        raise MigrationError("cannot migrate %s: %s" % (path, e)) from e
+
+
+def _migrate(path):
     conn = sqlite3.connect(path, isolation_level=None)
     try:
         has_orders = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orders'").fetchone()

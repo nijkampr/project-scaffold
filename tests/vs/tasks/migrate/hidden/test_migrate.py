@@ -153,6 +153,52 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(snapshot(self.path), before)
         self.assertFalse(os.path.exists(self.path + ".v1.bak"))
 
+    # docs/migration.md: "It raises `parcel.migrate.MigrationError`, a `ValueError`, when it refuses or fails."
+    def lock(self, path, mode):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root ignores file permissions")
+        old = os.stat(path).st_mode & 0o7777
+        os.chmod(path, mode)
+        self.addCleanup(os.chmod, path, old)  # runs before the folder is removed
+        return lambda: os.chmod(path, old)
+
+    def content(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    # also rule 4: "When anything fails, the file keeps its version 1 schema, every row and `user_version` 1"
+    def test_a_read_only_folder_is_a_migration_error(self):
+        make(self.path, [1.5, 2.5])
+        before = self.content(self.path)
+        names = sorted(os.listdir("."))
+        unlock = self.lock(".", 0o500)
+        with self.assertRaises(migrate.MigrationError):
+            migrate.migrate(self.path)
+        unlock()
+        self.assertEqual(sorted(os.listdir(".")), names)
+        self.assertEqual(self.content(self.path), before)
+
+    # also rule 4 (see above): the migration cannot succeed on a file it may not read
+    def test_an_unreadable_file_is_a_migration_error(self):
+        make(self.path, [1.5, 2.5])
+        before = self.content(self.path)
+        unlock = self.lock(self.path, 0)
+        with self.assertRaises(migrate.MigrationError):
+            migrate.migrate(self.path)
+        unlock()
+        self.assertEqual(self.content(self.path), before)
+
+    # rule 6: "For any other version, or a file without an `orders` table, it raises `MigrationError` and changes nothing."
+    def test_a_file_that_is_not_a_database_is_a_migration_error(self):
+        text = b"this is not a database\n" * 200
+        with open(self.path, "wb") as f:
+            f.write(text)
+        with self.assertRaises(migrate.MigrationError):
+            migrate.migrate(self.path)
+        self.assertEqual(self.content(self.path), text)
+        if os.path.exists(self.path + ".v1.bak"):
+            self.assertEqual(self.content(self.path + ".v1.bak"), text)
+
 
 if __name__ == "__main__":
     unittest.main()
