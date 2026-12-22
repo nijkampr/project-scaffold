@@ -33,7 +33,7 @@ The article's point: harness structure that patched an old model's weakness (ins
 - **Personas are lenses for one reviewer, not extra agents.** [kit/personas/README.md](../kit/personas/README.md) lists them. You ask one `reviewer` to review as one to three of them.
 - **Delete the agents you do not use.** They are files in `~/.claude/agents/`. If you never run the run kit, you may need only `scout` and `reviewer`.
 
-**The run kit does assign roles.** The handoff file names a coordinator, builders and a reviewer. The reason is parallel builds with a clean hand-off (own worktree, report back, fresh reviewer), not that the work needs specialists. The article reports that a single agent using skills often did better than a predefined team in several enterprise deployments. The comparison against plain Claude Code ([the result](kit-vs-plain.md#results)) covers one session and five small tasks, not parallel builds: nothing here has measured the run kit's team of builders against a single agent. For work that fits one session, stay with the [daily use](daily-use.md).
+**The run kit does assign roles.** The handoff file names a coordinator, builders and a reviewer. The reason is parallel builds with a clean hand-off (own worktree, report back, fresh reviewer), not that the work needs specialists. The article reports that a single agent using skills often did better than a predefined team in several enterprise deployments. The comparison against plain Claude Code ([the latest result](kit-vs-plain.md#second-comparison-the-result)) covers one session and small tasks, not parallel builds: nothing here has measured the run kit's team of builders against a single agent. For work that fits one session, stay with the [daily use](daily-use.md).
 
 **The article's advice depends on the model.** Its examples are about newer models, for example that verification rituals can be removed "starting with the Opus 5 release", and it says the right amount of structure "changes from model to model". If you run an older model, some of the kit's omissions (no verification instructions, short prompts) may hurt. Check on your own work.
 
@@ -59,9 +59,11 @@ Anthropic's post [Rethinking Claude Code best practices](https://claude.dev/blog
 
 ## The kit against plain Claude Code
 
-**On five small tasks the kit did not give more correct results and did not cost less.** Both sides got 15 of 15 right (5 tasks, 3 runs per side, Opus 5.5, Claude Code 2.1.347). The kit side cost more: $5.87 against $4.29 in total, $0.39 against $0.29 per correct result, a factor of 1.37. The rule fixed beforehand needs 1.5 to call that a difference, so the verdict is "no difference seen", and the plain fact is that the kit side was dearer. The kit's `reviewer` ran in 6 of the 15 kit runs and cost $0.54 of the $1.58 difference.
+**On 11 small tasks the kit cost more, and correctness could not separate the sides.** Both sides got 55 of 55 right (5 runs per side and task, Opus 5.6, Claude Code 2.1.354). The kit side cost more on every task: $17.15 against $14.81 in total, about 16% more per run. The rule fixed beforehand needs a factor of 1.5 to call that a difference, so its verdict is "no difference seen". No helper agent started in any run, so the cost of a review was not measured there.
 
-**It does not say the kit helps on bigger work, and it does not say it does not.** Tasks that every run gets right cannot show an improvement, and larger or longer work is not measured here. The method, the table and the limits are in [the comparison](kit-vs-plain.md#results).
+**The first comparison, on Opus 5.5 and five tasks, had the same ceiling and a larger gap.** Both sides got 15 of 15 right (3 runs per side and task, Claude Code 2.1.347). The kit side cost $5.87 against $4.29 in total, $0.39 against $0.29 per correct result, a factor of 1.37, also "no difference seen" by the rule. The kit's `reviewer` ran in 6 of the 15 kit runs and cost $0.54 of the $1.58 difference.
+
+**It does not say the kit helps on bigger work, and it does not say it does not.** Tasks that every run gets right cannot show an improvement, and larger or longer work is not measured here. The method, the table and the limits are in [the comparison](kit-vs-plain.md#second-comparison-the-result).
 
 ## A limit of the fresh reviewer
 
