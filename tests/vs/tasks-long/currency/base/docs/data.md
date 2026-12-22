@@ -16,8 +16,8 @@ text written YYYY-MM-DD.
 | `order_notes` | `id`, `order_id`, `date`, `text` |
 | `order_lines` | `id`, `order_id`, `line_no`, `product_id`, `description`, `qty`, `unit_cents`, `discount_bp`, `vat_bp`, `kind` |
 | `audit` | `id`, `order_id`, `action`, `fields` |
-| `payments` | `id`, `order_id`, `date`, `amount_cents` |
-| `returns` | `id`, `order_id`, `date` |
+| `payments` | `id`, `order_id`, `date`, `amount_cents`, `reference` |
+| `returns` | `id`, `order_id`, `date`, `reason`, `restock` |
 | `return_lines` | `id`, `return_id`, `line_no`, `qty`, `net_cents`, `vat_cents` |
 | `daily_sales` | `day`, `orders`, `net_cents`, `vat_cents`, `gross_cents` |
 | `suppliers` | `id`, `name`, `currency`, `email` |
@@ -55,6 +55,9 @@ The defaults are:
 | `products.supplier_id` | none |
 | `price_history.date` | none |
 | `suppliers.email` | none |
+| `payments.reference` | none |
+| `returns.reason` | none |
+| `returns.restock` | `1`, put back into stock |
 | `customers.contact`, `email`, `phone` | none |
 | `customers.blocked_reason` | none, the customer is not blocked |
 

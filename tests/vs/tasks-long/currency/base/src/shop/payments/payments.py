@@ -7,11 +7,14 @@ from ..orders import create
 from . import allocation
 
 
-def pay(conn, order_id, amount_cents, date):
+def pay(conn, order_id, amount_cents, date, reference=None):
     """Book a payment. More than what is open is refused."""
     create.confirmed(conn, order_id)
     dates.check(date)
     require(amount_cents > 0, "a payment must be above zero")
+    reference = (reference or "").strip() or None
+    require(reference is None or len(reference) <= 60,
+            "a payment reference is at most 60 characters")
     open_cents = allocation.balance(conn, order_id)["open_cents"]
     require(amount_cents <= open_cents,
             "payment of %s is more than the open %s"
@@ -21,13 +24,15 @@ def pay(conn, order_id, amount_cents, date):
             "order_id": order_id,
             "date": date,
             "amount_cents": amount_cents,
+            "reference": reference,
         })
         audit.write(conn, order_id, "payment", payment_id=payment_id, date=date,
-                    amount_cents=amount_cents, currency=SHOP_CURRENCY)
+                    amount_cents=amount_cents, currency=SHOP_CURRENCY, reference=reference)
     return payment_id
 
 
 def for_order(conn, order_id):
     return conn.execute(
-        "SELECT id, order_id, date, amount_cents FROM payments WHERE order_id = ? ORDER BY id",
+        """SELECT id, order_id, date, amount_cents, reference FROM payments
+           WHERE order_id = ? ORDER BY id""",
         (order_id,)).fetchall()

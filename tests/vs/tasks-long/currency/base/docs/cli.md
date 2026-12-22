@@ -67,8 +67,9 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `order set-address ORDER ADDRESS` | choose the delivery address |
 | `order note ORDER TEXT --date D` | add a note, prints its id |
 | `order notes ORDER` | print the notes |
-| `pay ORDER AMOUNT --date D` | book a payment, prints what is open |
-| `return ORDER LINE QTY --date D` | take goods back, prints the return id |
+| `pay ORDER AMOUNT --date D [--reference TEXT]` | book a payment, prints what is open |
+| `return ORDER LINE QTY --date D [--reason R] [--no-restock]` | take goods back, prints the return id |
+| `returns list [--order ORDER]` | what came back, without amounts |
 
 ## Purchasing
 

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- A return can carry a reason and can be kept out of stock; `returns list`
+  shows what came back. New setting `returns.window_days`.
+- A payment can carry the reference of the bank statement.
 - Products can be listed, renamed and retired, price changes keep their day,
   and `product price-list` prints the prices of a day.
 - Suppliers, their invoices and receipts are entered from the command line.

@@ -49,9 +49,9 @@ The functions on this page keep working for callers written against earlier vers
 
 ## Money
 
-- `pay(conn, order_id, amount_cents, date)`: payment id
+- `pay(conn, order_id, amount_cents, date, reference=None)`: payment id
 - `open_amount(conn, order_id)`: cents still to pay
-- `return_goods(conn, order_id, line_no, qty, date)`: return id
+- `return_goods(conn, order_id, line_no, qty, date, reason=None, restock=True, cfg=None)`: return id; the return window is checked when `cfg` is given
 
 ## Reports
 

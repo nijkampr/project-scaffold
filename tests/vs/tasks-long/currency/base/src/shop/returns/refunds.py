@@ -6,7 +6,7 @@ from ..payments import allocation
 def credit_note(conn, return_id):
     """The return, its lines and the totals of its credit note."""
     row = conn.execute(
-        "SELECT id, order_id, date FROM returns WHERE id = ?", (return_id,)).fetchone()
+        "SELECT id, order_id, date, reason FROM returns WHERE id = ?", (return_id,)).fetchone()
     note = dict(found(row, "return", return_id))
     rows = conn.execute(
         """SELECT l.line_no, l.qty, l.net_cents, l.vat_cents, o.description, o.vat_bp, p.sku

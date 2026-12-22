@@ -9,7 +9,7 @@ product, each with a reason, a date and a reference.
 |---|---|---|
 | `sale` | an order is confirmed, negative | order |
 | `cancel` | a confirmed order is cancelled | order |
-| `return` | goods come back | return |
+| `return` | goods come back and are restocked | return |
 | `receipt` | goods of a supplier invoice arrive | receipt |
 | `count` | a count of the shelf differs | product |
 

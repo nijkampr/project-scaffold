@@ -169,3 +169,9 @@ CATALOG_AND_STOCK = (
         UNIQUE (count_id, product_id)
     )""",
 )
+
+RETURN_AND_PAYMENT_COLUMNS = (
+    "ALTER TABLE returns ADD COLUMN reason TEXT",
+    "ALTER TABLE returns ADD COLUMN restock INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE payments ADD COLUMN reference TEXT",
+)

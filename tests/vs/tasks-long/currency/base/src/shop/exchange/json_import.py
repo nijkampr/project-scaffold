@@ -38,8 +38,9 @@ TABLES = (
                      "text": REQUIRED}),
     ("audit", {"id": REQUIRED, "order_id": REQUIRED, "action": REQUIRED, "fields": REQUIRED}),
     ("payments", {"id": REQUIRED, "order_id": REQUIRED, "date": REQUIRED,
-                  "amount_cents": REQUIRED}),
-    ("returns", {"id": REQUIRED, "order_id": REQUIRED, "date": REQUIRED}),
+                  "amount_cents": REQUIRED, "reference": None}),
+    ("returns", {"id": REQUIRED, "order_id": REQUIRED, "date": REQUIRED, "reason": None,
+                 "restock": 1}),
     ("return_lines", {"id": REQUIRED, "return_id": REQUIRED, "line_no": REQUIRED,
                       "qty": REQUIRED, "net_cents": REQUIRED, "vat_cents": REQUIRED}),
     ("purchase_invoices", {"id": REQUIRED, "supplier_id": REQUIRED, "number": REQUIRED,
@@ -70,7 +71,7 @@ def _load(path):
 
 
 _NUMBERS = ("id", "qty", "line_no", "orders", "ref", "copied_from", "reorder_level",
-            "retired", "closed", "expected", "counted")
+            "retired", "restock", "closed", "expected", "counted")
 _NUMBER_ENDINGS = ("_id", "_cents", "_bp", "_ppm")
 
 

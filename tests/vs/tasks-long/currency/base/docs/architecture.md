@@ -21,7 +21,7 @@ over to the area modules, so a rule that lives in an area holds for both.
 | `orders` | drafts, lines, discounts, confirm, cancel, copy, totals, view |
 | `shipping` | the shipping fee and packing slips |
 | `payments` | payments, what is open, what is overdue |
-| `returns` | returns, credit amounts, refunds |
+| `returns` | returns, reasons, credit amounts, refunds |
 | `documents` | invoice, credit note, statement and the two mails |
 | `reports` | the reports and the stored daily summary |
 | `maintenance` | rebuild, verify, purge |

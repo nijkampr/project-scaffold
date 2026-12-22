@@ -12,6 +12,8 @@ def render(conn, cfg, return_id):
     text = layout.letter_head(cfg, "Credit note %s" % layout.credit_note_number(return_id))
     text.append("Date: %s" % note["date"])
     text.append("For invoice: %s" % layout.invoice_number(order["id"]))
+    if note["reason"]:
+        text.append("Reason: %s" % note["reason"])
     text.append("")
     text.extend(layout.recipient(conn, order["customer_id"], order["address_id"]))
     text.append("")

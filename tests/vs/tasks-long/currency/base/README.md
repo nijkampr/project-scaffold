@@ -40,6 +40,7 @@ Docs are in `docs/`. Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing som
 | [money](docs/money.md) | amounts and rounding |
 | [data](docs/data.md) | tables, export and import |
 | [orders](docs/orders.md) | the life of an order |
+| [returns](docs/returns.md) | returns, reasons, payments |
 | [documents](docs/documents.md) | invoices, credit notes, statements, mails |
 | [reporting](docs/reporting.md) | the reports |
 | [accounting](docs/accounting.md) | the journal |

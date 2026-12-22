@@ -3,7 +3,7 @@ import argparse
 
 from ..errors import ShopError
 from . import (catalog, customers, exchange, maintenance, money, orders, purchasing, reports,
-               stock)
+               returns, stock)
 
 
 class Parser(argparse.ArgumentParser):
@@ -181,10 +181,16 @@ def _order_commands(commands):
 
 def _money_commands(commands):
     _command(commands, "pay", money.pay, "book a payment",
-             _ORDER, _arg("amount", metavar="AMOUNT"), _DATE)
+             _ORDER, _arg("amount", metavar="AMOUNT"), _DATE,
+             _arg("--reference", metavar="TEXT", help="bank statement reference"))
     _command(commands, "return", money.take_back, "take goods back and print the return id",
              _ORDER, _arg("line", type=int, metavar="LINE"),
-             _arg("qty", type=int, metavar="QTY"), _DATE)
+             _arg("qty", type=int, metavar="QTY"), _DATE,
+             _arg("--reason", metavar="R", help="damaged, wrong-item, unwanted or other"),
+             _arg("--no-restock", action="store_true", help="do not put back into stock"))
+    group = _group(commands, "returns", "returns so far")
+    _command(group, "list", returns.list_all, "list what came back",
+             _arg("--order", type=int, metavar="ORDER"))
 
 
 def _report_commands(commands):

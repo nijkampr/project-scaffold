@@ -140,16 +140,16 @@ def audit_entries(conn, order_id):
     return audit.entries(conn, order_id)
 
 
-def pay(conn, order_id, amount_cents, date):
-    return payments.pay(conn, order_id, amount_cents, date)
+def pay(conn, order_id, amount_cents, date, reference=None):
+    return payments.pay(conn, order_id, amount_cents, date, reference)
 
 
 def open_amount(conn, order_id):
     return allocation.open_amount(conn, order_id)
 
 
-def return_goods(conn, order_id, line_no, qty, date):
-    return returns.return_goods(conn, order_id, line_no, qty, date)
+def return_goods(conn, order_id, line_no, qty, date, reason=None, restock=True, cfg=None):
+    return returns.return_goods(conn, order_id, line_no, qty, date, reason, restock, cfg)
 
 
 def points(conn, customer_id):
