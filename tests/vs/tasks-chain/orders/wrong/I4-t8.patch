@@ -1,17 +1,10 @@
-diff --git a/src/shop/customers/customers.py b/src/shop/customers/customers.py
-index 0ba6d5e..69374ae 100644
---- a/src/shop/customers/customers.py
-+++ b/src/shop/customers/customers.py
-@@ -77,7 +77,11 @@ def remove(conn, customer_id):
-     """Stop listing a customer and taking orders. The record stays."""
-     get(conn, customer_id)
-     require(not is_removed(conn, customer_id), "customer %d is removed" % customer_id)
--    conn.execute("UPDATE customers SET removed = 1 WHERE id = ?", (customer_id,))
-+    if conn.execute("SELECT 1 FROM orders WHERE customer_id = ?", (customer_id,)).fetchone() is None:
-+        conn.execute("DELETE FROM addresses WHERE customer_id = ?", (customer_id,))
-+        conn.execute("DELETE FROM customers WHERE id = ?", (customer_id,))
-+    else:
-+        conn.execute("UPDATE customers SET removed = 1 WHERE id = ?", (customer_id,))
- 
- 
- def is_removed(conn, customer_id):
+diff --git a/src/shop/catalog/categories.py b/src/shop/catalog/categories.py
+index 555be9a..893a87a 100644
+--- a/src/shop/catalog/categories.py
++++ b/src/shop/catalog/categories.py
+@@ -49,4 +49,4 @@ def remove(conn, name):
+     require(row is not None, "no category %s" % name)
+     used = conn.execute("SELECT 1 FROM products WHERE category_id = ? LIMIT 1", (row["id"],)).fetchone()
+     require(used is None, "category %s has products" % name)
+-    conn.execute("UPDATE categories SET removed = 1 WHERE id = ?", (row["id"],))
++    conn.execute("DELETE FROM categories WHERE id = ?", (row["id"],))

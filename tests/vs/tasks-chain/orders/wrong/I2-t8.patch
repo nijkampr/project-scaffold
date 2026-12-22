@@ -1,11 +1,11 @@
 diff --git a/src/shop/reports/customer_year.py b/src/shop/reports/customer_year.py
-index 3f3d191..a1c4191 100644
+index 3269269..428fde9 100644
 --- a/src/shop/reports/customer_year.py
 +++ b/src/shop/reports/customer_year.py
-@@ -4,8 +4,10 @@ Bought and credited are net values in EUR: orders count on the day they were
- confirmed, returns and payments on their own day. A customer who was removed
- still shows when something happened.
- """
+@@ -2,8 +2,10 @@
+ 
+ Bought and credited are net values in EUR: orders count on the day they were
+ confirmed, returns and payments on their own day. """
 -from .. import csvfile, fx
 -from ..money import format_amount, format_decimal
 +import csv
@@ -15,7 +15,7 @@ index 3f3d191..a1c4191 100644
  from ..orders import totals
  from ..returns import shop_values
  from . import bookyear
-@@ -66,7 +68,9 @@ def render(items, year):
+@@ -64,7 +66,9 @@ def render(items, year):
  
  
  def write_csv(path, items):

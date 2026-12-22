@@ -1,8 +1,8 @@
 diff --git a/src/shop/reports/customer_year.py b/src/shop/reports/customer_year.py
-index 3f3d191..7e27050 100644
+index 3269269..1c0e3ac 100644
 --- a/src/shop/reports/customer_year.py
 +++ b/src/shop/reports/customer_year.py
-@@ -15,7 +15,7 @@ COLUMNS = ("customer", "name", "bought", "credited", "paid")
+@@ -13,7 +13,7 @@ COLUMNS = ("customer", "name", "bought", "credited", "paid")
  
  def rows(conn, year):
      """The customers with activity in the year, by number."""

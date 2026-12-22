@@ -2,17 +2,19 @@
 """Tests a chain task and its check, without claude. Usage: validate_chain.py <task folder>
 Prints one line per condition (ok or FAIL) and exits 1 when one failed. The task folder holds ticket-1.md to ticket-N.md,
 task.conf, hidden/, checks.tsv, PROMISES.md, one reference solution per ticket (reference/step-<k>.patch, applied one after another)
-and wrong solutions (wrong/<id>.patch on top of reference state k, with wrong/<id>.expect: k on the first line, then the tests that
-must fail). It checks that:
+wrong solutions (wrong/<id>.patch on top of reference state k, with wrong/<id>.expect: k on the first line, then the tests that
+must fail) and may hold a second chain (reference2/step-<k>.patch from k=2, on top of reference step 1) and allowed solutions
+(allowed/<id>.patch and .expect with k alone: a way of building ticket k that the tests must accept). It checks that:
   - the repo as given passes its own tests, and every test of a ticket's function (kind f) fails on the state before its ticket;
-  - after reference patch k every test of tickets 1 to k and the repo's own tests pass;
+  - after reference patch k every test of tickets 1 to k and the repo's own tests pass, in either chain;
+  - with an allowed solution on top of state k every test of tickets 1 to k and the repo's own tests pass;
   - each wrong solution fails exactly the tests its expect file names;
   - every instruction check (ticket and id of a kind b test) has a wrong solution <id>-t<k>, which fails a test of that check and
     no f test: a test of a ticket's function passes whether or not the session knew the instruction;
   - checks.tsv lists every hidden test once, named test_t<ticket>_<kind>_<id>_..., with carriers that are f tests;
   - PROMISES.md names every hidden test, and each row quotes a sentence that is in the named ticket or file of the repo as given;
   - each instruction sentence (a row I<n> of PROMISES.md) is in exactly one ticket and in no file of the repo, before or after
-    any reference patch;
+    any reference patch of either chain;
   - no ticket names the kit, agents, reviews or checks, and each one ends by asking for a commit on main without a push.
 """
 import concurrent.futures
@@ -66,6 +68,24 @@ def apply(repo, patch):
     return "", commit(repo, os.path.basename(patch))
 
 
+def build_second(task, work, tickets, repos, shas):
+    """The states of the second chain, which starts from state 1 of the first. Empty when there is none."""
+    folder = os.path.join(task, "reference2")
+    if not os.path.isdir(folder) or len(repos) < 2:
+        return [], []
+    second, commits = repos[:2], shas[:2]
+    for k in tickets[1:]:
+        repo = os.path.join(work, "second-%d" % k)
+        shutil.copytree(second[-1], repo)
+        wrong, sha = apply(repo, os.path.join(folder, "step-%d.patch" % k))
+        report(not wrong, "second chain: patch %d applies" % k, wrong)
+        if wrong:
+            break
+        second.append(repo)
+        commits.append(sha)
+    return second, commits
+
+
 def build_states(task, work, tickets):
     """One repo per state: state 0 is the repo as given, state k has reference patches 1 to k. Returns the folders and commits."""
     repo = os.path.join(work, "state-0")
@@ -73,6 +93,9 @@ def build_states(task, work, tickets):
     git(repo, "init", "-q", "-b", "main")
     git(repo, "config", "user.email", "vs@example.invalid")
     git(repo, "config", "user.name", "vs")
+    # no upkeep in the background: the repo is copied right after a commit
+    git(repo, "config", "gc.auto", "0")
+    git(repo, "config", "maintenance.auto", "false")
     repos, shas = [repo], [commit(repo, "base")]
     for k in tickets:
         repo = os.path.join(work, "state-%d" % k)
@@ -99,11 +122,11 @@ def failed(result):
     return {row["test"] for row in result["tests"] if not row["passed"]} | set(result["existing_failed"])
 
 
-def wrong_patches(task):
-    """id -> (ticket, the set of tests that must fail)."""
+def patches_in(task, sub):
+    """id -> (ticket, the set of tests that must fail) of the patches in a folder of the task."""
     found = {}
-    folder = os.path.join(task, "wrong")
-    for name in sorted(os.listdir(folder)):
+    folder = os.path.join(task, sub)
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         if name.endswith(".patch"):
             wid = name[:-len(".patch")]
             try:
@@ -114,10 +137,10 @@ def wrong_patches(task):
     return found
 
 
-def judge_wrong(task, work, repos, shas, wid, k):
-    repo = os.path.join(work, "wrong-" + wid)
+def judge_patch(task, work, repos, shas, folder, wid, k):
+    repo = os.path.join(work, "%s-%s" % (folder, wid))
     shutil.copytree(repos[k], repo)
-    wrong, _ = apply(repo, os.path.join(task, "wrong", wid + ".patch"))
+    wrong, _ = apply(repo, os.path.join(task, folder, wid + ".patch"))
     return wrong, None if wrong else score(task, repo, k, shas[1:k])
 
 
@@ -144,11 +167,32 @@ def check_states(task, repos, shas, tickets, pool):
                    "state %d passes the tests of tickets 1 to %d and its own" % (k, k), "%s %s" % (sorted(failed(r)), r["note"]))
 
 
+def check_second(task, repos, shas, tickets, pool):
+    jobs = {k: pool.submit(score, task, repos[k], k, shas[1:k]) for k in tickets[1:] if k < len(repos)}
+    for k, job in jobs.items():
+        r = job.result()
+        report(bool(r["tests"]) and r["existing_total"] > 0 and not failed(r),
+               "second chain: state %d passes the tests of tickets 1 to %d and its own" % (k, k), "%s %s" % (sorted(failed(r)), r["note"]))
+
+
+def check_allowed(task, work, repos, shas, pool):
+    patches = patches_in(task, "allowed")
+    jobs = {wid: pool.submit(judge_patch, task, work, repos, shas, "allowed", wid, k)
+            for wid, (k, _) in patches.items() if 0 < k < len(repos)}
+    for wid, (k, want) in patches.items():
+        if wid not in jobs or want:
+            report(False, "allowed solution %s has an expect file with a ticket alone" % wid, "ticket %d, tests %s" % (k, sorted(want)))
+            continue
+        wrong, r = jobs[wid].result()
+        report(not wrong and bool(r["tests"]) and r["existing_total"] > 0 and not failed(r),
+               "allowed solution %s passes the tests of tickets 1 to %d and its own" % (wid, k), wrong or str(sorted(failed(r))))
+
+
 def check_wrong(task, work, repos, shas, pool):
     rows = check_chain.checks(task)
     by_name = {row["test"]: row for row in rows}
-    patches = wrong_patches(task)
-    jobs = {wid: pool.submit(judge_wrong, task, work, repos, shas, wid, k)
+    patches = patches_in(task, "wrong")
+    jobs = {wid: pool.submit(judge_patch, task, work, repos, shas, "wrong", wid, k)
             for wid, (k, want) in patches.items() if 0 < k < len(repos) and want}
     for wid, (k, want) in patches.items():
         if wid not in jobs:
@@ -237,11 +281,14 @@ def main(task):
     work = tempfile.mkdtemp(prefix="vs-chain.")
     try:
         repos, shas = build_states(task, work, tickets)
+        second, commits = build_second(task, work, tickets, repos, shas)
         with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
             check_states(task, repos, shas, tickets, pool)
+            check_second(task, second, commits, tickets, pool)
             check_wrong(task, work, repos, shas, pool)
+            check_allowed(task, work, repos, shas, pool)
         check_listing(task, tickets)
-        check_promises(task, repos, tickets)
+        check_promises(task, repos + second[2:], tickets)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return 1 if fails else 0

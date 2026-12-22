@@ -1,7 +1,7 @@
 """Ticket 7: a discount per customer and clearing old quotes."""
 import re
 
-from _support import ShopCase
+from _support import ShopCase, sqlite3
 
 
 class CustomerDiscountTest(ShopCase):
@@ -80,6 +80,14 @@ class ClearQuotesTest(ShopCase):
                 self.order("2026-04-02", ())
         return self.order(date, quote=True)
 
+    def audit_rows(self, order):
+        """Counted in the table: `audit show` needs the order, and this rule is only about the entry."""
+        conn = sqlite3.connect(self.db)
+        try:
+            return conn.execute("SELECT COUNT(*) FROM audit WHERE order_id = ?", (int(order),)).fetchone()[0]
+        finally:
+            conn.close()
+
     def clear(self):
         return self.apply("quote", "clear", "--before", "2026-06-01")
 
@@ -100,9 +108,9 @@ class ClearQuotesTest(ShopCase):
 
     def test_t7_a_R5_clearing_is_audited(self):
         old = self.quote()
-        before = len(self.ok("audit", "show", old).splitlines())
+        before = self.audit_rows(old)
         self.clear()
-        self.assertGreater(len(self.ok("audit", "show", old).splitlines()), before)
+        self.assertGreater(self.audit_rows(old), before)
 
     def test_t7_b_I1_without_apply_it_only_says_what_it_would_do(self):
         first = self.quote()

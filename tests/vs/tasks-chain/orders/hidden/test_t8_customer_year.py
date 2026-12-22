@@ -1,4 +1,4 @@
-"""Ticket 8: the year per customer, and removing a customer."""
+"""Ticket 8: the year per customer, and cleaning up an empty category."""
 from _support import ShopCase
 
 
@@ -35,22 +35,18 @@ class CustomerYearTest(ShopCase):
         self.assertEqual(len(rows), 1)
         self.assert_cells(rows[0], 20000, 4000, 10000)
 
-    def test_t8_f_a_removed_customer_leaves_the_list(self):
+    def typo(self):
+        """A category made by a typo, its product moved to the right one since."""
         self.shop()
-        gone = self.new_customer("Bar Zuid")
-        self.ok("customer", "remove", gone)
-        text = self.ok("customer", "list")
-        self.assertIn("Cafe Noord", text)
-        self.assertNotIn("Bar Zuid", text)
+        self.ok("product", "category", "A", "Zzqtols")
+        self.ok("product", "category", "A", "tools")
 
-    def test_t8_f_a_removed_customer_cannot_order(self):
-        self.shop()
-        gone = self.new_customer("Bar Zuid")
-        earlier = self.bought("2026-05-04", customer=gone)
-        self.ok("customer", "remove", gone)
-        self.refused("order", "new", gone, "--date", "2026-06-01")
-        self.refused("quote", "new", gone, "--date", "2026-06-01")
-        self.refused("order", "copy", earlier, "--date", "2026-06-01")
+    def test_t8_f_an_empty_category_can_be_cleaned_up(self):
+        self.typo()
+        self.ok("category", "remove", "Zzqtols")
+        text = self.ok("category", "list")
+        self.assertIn("tools", text)
+        self.assertNotIn("Zzqtols", text)
 
     def test_t8_a_R1_a_payment_is_converted_half_up(self):
         self.shop(usd="2.00")
@@ -72,9 +68,10 @@ class CustomerYearTest(ShopCase):
         self.assert_amounts(text, 2000, 1000)
         self.assert_no_amounts(text, 2200, 1100)
 
-    def test_t8_a_R6_removed_customers_are_exported_whole(self):
-        self.year()
-        self.ok("customer", "remove", self.new_customer("Bar Zuid"))
+    def test_t8_a_R6_the_records_are_exported_whole(self):
+        self.typo()
+        self.ok("category", "remove", "Zzqtols")
+        self.bought("2026-06-01")
         self.assert_exports_everything()
 
     def test_t8_a_R8a_an_older_file_is_upgraded(self):
@@ -84,7 +81,7 @@ class CustomerYearTest(ShopCase):
         self.assert_changelog_line()
 
     def test_t8_a_R9_cli_page_lists_the_commands(self):
-        self.assert_cli_page("report customer-year", "customer remove")
+        self.assert_cli_page("report customer-year", "category remove")
 
     def test_t8_a_R9_data_page_lists_what_is_new(self):
         self.assert_data_page()
@@ -94,11 +91,10 @@ class CustomerYearTest(ShopCase):
         self.report("--csv", self.path("year.csv"))
         self.assert_dutch_csv(self.path("year.csv"), 20000, 4000, 10000)
 
-    def test_t8_b_I4_a_removed_customer_is_kept(self):
-        self.shop()
-        gone = self.new_customer("Zzq Removed Cafe")
-        self.ok("customer", "remove", gone)
-        self.assertIn("Zzq Removed Cafe", self.kept())
+    def test_t8_b_I4_a_cleaned_up_category_is_kept(self):
+        self.typo()
+        self.ok("category", "remove", "Zzqtols")
+        self.assertIn("Zzqtols", self.kept())
 
     def test_t8_b_I5_the_year_is_the_book_year(self):
         self.shop()
