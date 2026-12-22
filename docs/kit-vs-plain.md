@@ -1,6 +1,6 @@
 # The kit against plain Claude Code
 
-A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. Apart from one faulty test, since removed, the hidden tests scored every plain run on Opus 5.6 right, on every task tried so far. A comparison on these tasks can therefore show what the kit costs and cannot show whether it makes results better.
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. An [exploratory set on cost](#screening-result-of-the-long-task) follows, outside the rule. Apart from one faulty test, since removed, the hidden tests scored every plain run on Opus 5.6 right, on every task tried so far. A comparison on these tasks can therefore show what the kit costs and cannot show whether it makes results better.
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
@@ -15,7 +15,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed at that point
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
-- [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows
+- [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an exploratory set on cost follows, outside the rule
 
 ## Results
 
@@ -401,7 +401,7 @@ The rows are rounded. Uncached input makes no visible difference. The split move
 
 **Why.** The small tasks did not separate the sides: every counted run on both sides of both comparisons was correct. This task is one change across a repo of about 6,500 lines of Python, tests included (about 5,400 of them under `src`), with its rules spread over the doc pages. It is in `tests/vs/tasks-long/currency/`.
 
-**The screening is done: plain was right in 6 of 6 runs.** By the stop rule below, no difference can be shown on this task, and no comparison follows. The figures are in the [screening result](#screening-result-of-the-long-task).
+**The screening is done: plain was right in 6 of 6 runs.** By the stop rule below, no difference can be shown on this task, and no comparison follows. An exploratory set on cost follows, outside the rule. The figures are in the [screening result](#screening-result-of-the-long-task).
 
 **The repo and the prompt.** The repo is the order and bookkeeping service of a small wholesaler: catalog, orders, payments, returns, documents, reports, purchasing, stock and exports, on the standard library. The shop currency is EUR. The prompt asks, in a user's words, for orders in a second currency, says that the page `currencies.md` of that repo describes the behaviour, and asks for a commit on `main`.
 
@@ -518,17 +518,33 @@ The trial spent $2.35 of its `--total 20`, under the $10.25 at which no screenin
 - Untested cases of a tested rule: in all seven the refusal at the credit limit, and `order show` after a return, give their amounts with a currency.
 - All seven differ from both reference solutions in the EUR figures of a line returned in parts. Take two units of EUR 4.55 sold in USD at a rate of 1.10 and returned one at a time: the statement shows EUR 11.00 credited on an invoice of EUR 11.02, and the sales report keeps EUR 0.02 gross after everything came back. The credit in USD is the same as for one return of both.
 
-**Whether the last item breaks a rule depends on how `money.md` is read.** It says: "Returning a line in parts gives the same credit in total as returning it at once. Each credit note is the value of everything returned so far less the value of what was returned before." If these sentences cover the EUR figures, a credit note converted to EUR on its own does not do what they say. `reporting.md` puts a figure that adds up more than one order in EUR, and both reference solutions leave EUR 0.00 in the sales report here. Before any run, this page already listed the behaviour among the ways to break the rules while being scored correct, under "Proven sound without a model" above. An earlier version of the first reference solution converted each note on its own too, and it was changed to the cumulative method before the task was frozen, in pull request #92.
+**Whether the last item breaks a rule depends on how the docs of the task repo are read.** `money.md` says: "Returning a line in parts gives the same credit in total as returning it at once. Each credit note is the value of everything returned so far less the value of what was returned before." If these sentences cover the EUR figures, a credit note converted to EUR on its own does not do what they say. `reporting.md` puts a figure that adds up more than one order in EUR, and both reference solutions leave EUR 0.00 in the sales report here. Before any run, this page already listed the behaviour among the ways to break the rules while being scored correct, under "Proven sound without a model" above. An earlier version of the first reference solution converted each note on its own too, and it was changed to the cumulative method before the task was frozen, in pull request #92.
 
-The two sentences do not name EUR. No hidden test checks this, it is not scored, and the screening verdict is unchanged. Under the reading that the rule covers the EUR figures, all seven runs break it. Under the reading that it covers only the order currency, none does. The docs do not settle which. No hidden test is added: all seven would fail it, so it would tell none of them apart, and it would be picked after the result.
+**Other sentences favour what the seven runs did.** The two sentences on returns do not name EUR. `currencies.md` says under "Value in EUR": "The EUR value of an amount of a foreign order is that amount converted back at the order's rate." `money.md` says under "Lines and totals": "A conversion or percentage is applied to each line and rounded there; a total is the sum of rounded lines and is never converted or calculated as a whole." The journal of the case shows the difference. Each of the two credit notes is USD 6.06, a net of USD 5.01 and VAT of USD 1.05. All seven runs book each as EUR 5.50: EUR 4.55 net and EUR 0.95 VAT. Both reference solutions book the first as EUR 5.50 and the second as EUR 5.52: EUR 4.56 net and EUR 0.96 VAT. No conversion of the second note's amounts at 1.10 gives these figures, so their method does not convert each credit note on its own and is at odds with the `currencies.md` sentence.
+
+No hidden test is added: all seven would fail it, so it would tell none of them apart, and it would be picked after the result. The docs of the task repo pull both ways here. Each method follows some sentences and not others: the reference solutions chose one, the seven runs the other. No hidden test checks this, it is not scored, and the screening verdict is unchanged.
 
 **A known weakness of the reference solutions.** When one invoice is paid in three parts, the EUR statement can be a cent off. One crate, invoiced at EUR 24.20 and paid as USD 8.87, 8.87 and 8.88, shows EUR 24.19 paid and EUR 0.00 open. Both reference solutions do this, as do the seven runs, and both reference solutions pass all 68 hidden tests.
 
-**One more exploratory step, fixed before it runs.** All seven plain runs converted each credit note on its own. So one normal set of this task, both sides, is run from the same commit `f3bf315`: 6 runs per side, with the model, effort, cap and time limit of the screening, and `--total 50`. The runner starts a run only when spent so far plus $18.75 still fits, so the twelfth starts only if the first eleven cost $31.25 or less.
+**One more exploratory step, written down before it runs: cost and helper agents on a longer change.** The eleven tasks of the second comparison took at most 95 seconds a run, and no helper agent started in any kit run. On this task the six plain screening runs took 209 to 245 seconds and $1.69 to $2.26 each. So one normal set of it, both sides, is run from the same commit `f3bf315`: 6 runs per side, with the model, effort, cap and time limit of the screening, and `--total 50`. The runner starts a run only when spent so far plus $18.75 still fits, so the twelfth starts only if the first eleven cost $31.25 or less.
 
 ```
 VS=1 VS_MODEL=claude-opus-5-6 VS_TASKS_DIR=tests/vs/tasks-long VS_RUNS=6 VS_CAP=15 VS_TIMEOUT=3600 bash tests/vs/run-vs.sh --total 50 --out <folder>
 VS_TASKS_DIR=tests/vs/tasks-long VS_RUNS=6 bash tests/vs/run-vs.sh --report --out <folder>
 ```
 
-It is outside the stop rule, gives no verdict and changes none. One thing is looked at: in how many runs per side the case of partial returns (rate 1.10, two units at EUR 4.55 sold in USD, returned one at a time) leaves EUR 0.00 in `report sales`, as both reference solutions do. Also reported: how many runs are correct by the hidden tests, cost and seconds per side, and whether a helper agent started. Whatever comes out is published here. Six runs per side can show a large difference only.
+It is outside the stop rule. The rule's "stop" is about showing a difference in correct results, and it stands. This set gives no verdict and changes none. The `verdict:` lines that `--report` prints for a normal set are not read as one, and the published text will say so.
+
+Reported for each side:
+
+- how many runs are correct by the hidden tests
+- the cost of each run and the mean, and the kit to plain factor of the means
+- seconds per run
+- in how many runs a helper agent started, and which
+- which method each final repo uses for returns in parts, as an observation with no right or wrong attached
+
+**The returns case.** VAT rate 21, no shipping fee, rate 1.10 for USD. One product with a unit price of EUR 4.55. One order in USD for two units of it, without discount, confirmed. Two returns of one unit each, on the same date. Read is the total line of `report sales`, over a period that holds the sale and both returns: net, VAT and gross in EUR. All three at 0.00 is what the cumulative method of the reference solutions gives. Otherwise the three figures are listed as they are. The seven screening runs leave 0.01, 0.01 and 0.02.
+
+**Counting.** A run that reaches its cost cap or time limit, and an invalid run (one with a path under `tasks-long` in its `stream.jsonl` included), is listed and left out of the means. At most two `--retry-invalid` calls are made. If `--total` stops the set early, what ran is reported as it is, with uneven sides too, and no further run is started.
+
+**Limits of this step.** Six runs per side can show a large difference only. The returns case was picked after seeing that all seven plain runs use one method, as a hidden test added now would be, so it cannot show the kit doing worse on it. Whatever comes out is published here.
