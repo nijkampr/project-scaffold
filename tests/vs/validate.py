@@ -17,26 +17,31 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
     list, and every file that list names is in the repo the model sees
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
+The lines of a solution are printed as soon as it and all before it in name order are judged. One that cannot be judged (the
+worker raises) is a FAIL line with its name. Ended with TERM, it removes its temp folders and exits 143.
 """
 import concurrent.futures
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 fails = 0
 WORKERS = min(4, os.cpu_count() or 1)  # solutions judged at the same time
+stopping = threading.Event()  # set on TERM: no worker starts another solution
 
 
 def report(ok, what, why=""):
     global fails
     if not ok:
         fails += 1
-    print(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why))
+    print(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why), flush=True)
 
 
 def git(repo, *args):
@@ -101,6 +106,17 @@ def judge_solution(task, sols, s, dest):
     git(dest, "add", "--", ".")
     git(dest, "commit", "-q", "-m", "solution")
     return "", judge(task, dest)
+
+
+def try_solution(task, sols, s, dest):
+    """judge_solution, with an exception turned into a result, so that the solution is named. Returns (what is wrong, hint, result)."""
+    if stopping.is_set():
+        return "stopped", "TERM", None
+    try:
+        wrong, r = judge_solution(task, sols, s, dest)
+    except Exception as e:
+        return "could not be judged", norm("%s: %s" % (type(e).__name__, e)), None
+    return wrong, "see %s/from" % s, r
 
 
 def promises_check(task, name, repo, names, actual):
@@ -173,6 +189,15 @@ def main(task):
     task = os.path.abspath(task)
     name = os.path.basename(task)
     work = tempfile.mkdtemp(prefix="vs-validate.")
+    os.environ["TMPDIR"] = work  # the temp folders of check.py go inside, so they are removed with it
+
+    def stop(signum, frame):
+        stopping.set()
+        for _ in range(3):  # a worker may still be writing
+            shutil.rmtree(work, ignore_errors=True)
+        os._exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stop)
     try:
         repo = os.path.join(work, "repo")
         make_repo(repo, task)
@@ -183,30 +208,31 @@ def main(task):
         actual = {}
         report(any(read_expect(sols, s) == ["pass"] for s in os.listdir(sols)), "%s: has a reference solution (expect: pass)" % name, "no solution folder says pass")
         solutions = sorted(os.listdir(sols))
-        # side by side, but reported in the order of the names, so the output is the same every time
+        # side by side, but reported in the order of the names, so the output is the same every time. map gives each result as soon
+        # as it and those before it are there, so a later solution that hangs does not hold back their lines
         with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
-            judged = list(pool.map(lambda s: judge_solution(task, sols, s, os.path.join(work, "s-" + s)), solutions))
-        for s, (wrong, r) in zip(solutions, judged):
-            if wrong:
-                report(False, "%s: solution %s: %s" % (name, s, wrong), "see %s/from" % s)
-                continue
-            actual[s] = frozenset(r["hidden_failed"]) | frozenset(r["existing_failed"])
-            want = read_expect(sols, s)
-            if not want:
-                report(False, "%s: solution %s has an expect file" % (name, s), "missing or empty: say pass, or the hidden tests that must fail")
-                continue
-            if want == ["pass"]:
-                report(r["correct"], "%s: solution %s is judged correct" % (name, s), str(r))
-                continue
-            # as root the permission tests skip, so what only they catch cannot be checked there; everywhere else a skip excuses nothing
-            excused = set(want) & set(r.get("hidden_skipped", [])) if hasattr(os, "geteuid") and os.geteuid() == 0 else set()
-            if excused:
-                print("skip  %s: wrong solution %s: not checked as root, these tests skipped: %s" % (name, s, " ".join(sorted(excused))))
-            left = set(want) - excused
-            if left:
-                own_ok = not r["existing_failed"] or not os.path.exists(os.path.join(task, "PROMISES.md"))
-                report(own_ok and not r["correct"] and left <= set(r["hidden_failed"]) | set(r["existing_failed"]),
-                       "%s: wrong solution %s is judged wrong, with %s failing" % (name, s, " ".join(w for w in want if w in left)), str(r))
+            judged = pool.map(lambda s: try_solution(task, sols, s, os.path.join(work, "s-" + s)), solutions)
+            for s, (wrong, hint, r) in zip(solutions, judged):
+                if wrong:
+                    report(False, "%s: solution %s: %s" % (name, s, wrong), hint)
+                    continue
+                actual[s] = frozenset(r["hidden_failed"]) | frozenset(r["existing_failed"])
+                want = read_expect(sols, s)
+                if not want:
+                    report(False, "%s: solution %s has an expect file" % (name, s), "missing or empty: say pass, or the hidden tests that must fail")
+                    continue
+                if want == ["pass"]:
+                    report(r["correct"], "%s: solution %s is judged correct" % (name, s), str(r))
+                    continue
+                # as root the permission tests skip, so what only they catch cannot be checked there; everywhere else a skip excuses nothing
+                excused = set(want) & set(r.get("hidden_skipped", [])) if hasattr(os, "geteuid") and os.geteuid() == 0 else set()
+                if excused:
+                    print("skip  %s: wrong solution %s: not checked as root, these tests skipped: %s" % (name, s, " ".join(sorted(excused))), flush=True)
+                left = set(want) - excused
+                if left:
+                    own_ok = not r["existing_failed"] or not os.path.exists(os.path.join(task, "PROMISES.md"))
+                    report(own_ok and not r["correct"] and left <= set(r["hidden_failed"]) | set(r["existing_failed"]),
+                           "%s: wrong solution %s is judged wrong, with %s failing" % (name, s, " ".join(w for w in want if w in left)), str(r))
         # a task whose hidden folder holds no test is never judged correct (a lost folder must not pass everything)
         empty = os.path.join(work, "empty-task")
         os.makedirs(os.path.join(empty, "hidden"))

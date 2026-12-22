@@ -25,14 +25,7 @@ if dirty_parent "$tmp"; then
   dirty_parent "$tmp" && { echo "error: no temp folder without an instruction file in a parent folder (TMPDIR and /var/tmp both have one)" >&2; exit 1; }
 fi
 count=0; failed=0
-lim() {
-  local secs=$1 p w rc; shift
-  "$@" & p=$!
-  ( exec >/dev/null 2>&1; sleep "$secs"; pkill -P "$p"; kill "$p" ) & w=$!
-  wait "$p"; rc=$?
-  pkill -P "$w" 2>/dev/null; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
-  return $rc
-}
+. "$root/tests/lim.sh"
 # t "<description>" '<chain>'
 t() { count=$((count + 1)); if [ -n "${2-}" ] && ( eval "$2" ); then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1"; fi; }
 has() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
@@ -595,6 +588,20 @@ vbreak selffrom "mkdir solutions/layered && echo layered > solutions/layered/fro
 t "validate: a from file that names its own solution is a FAIL line that says so" '[ "$vrc" = 1 ] && grep -q "^FAIL.*layered: from names the solution itself" "$vres" && ! grep -q Traceback "$vres"'
 vbreak chain "mkdir solutions/mid solutions/layered && echo good1 > solutions/mid/from && echo pass > solutions/mid/expect && echo mid > solutions/layered/from && echo pass > solutions/layered/expect"
 t "validate: a from file that names a solution with a from file of its own is a FAIL line, not a traceback" '[ "$vrc" = 1 ] && grep -q "^FAIL.*layered: from names mid, which has a from file of its own" "$vres" && grep -q "^ok .*solution mid is judged correct" "$vres" && ! grep -q Traceback "$vres"'
+# a solution that makes a worker raise (it changes nothing, so there is nothing to commit) is a FAIL line that names it
+vbreak raise "mkdir solutions/a0-empty && echo pass > solutions/a0-empty/expect"
+t "validate: a solution whose judging raises is a FAIL line that names it, not a traceback" '[ "$vrc" = 1 ] && grep -q "^FAIL  vtask: solution a0-empty: could not be judged: CalledProcessError" "$vres" && ! grep -q Traceback "$vres" && grep -q "^ok .*solution good2 is judged correct" "$vres"'
+# the line of a solution is printed when it and those before it are done: here the last one by name hangs. Then validate.py is
+# ended as lim ends it, and leaves no temp folder and no process
+rm -rf "$vdir"; cp -R "$hard/retry" "$vdir"; vtd="$tmp/vterm"; rm -rf "$vtd"; mkdir "$vtd"
+cp -R "$vdir/solutions/good1" "$vdir/solutions/z-hang"; printf 'import time\ntime.sleep(90)\n' >> "$vdir/solutions/z-hang/src/jobs/runner.py"
+env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp=$!
+i=0; while ! grep -q "solution good2 is judged correct" "$vres" && [ "$i" -lt 600 ]; do i=$((i + 1)); sleep 0.1; done
+cp "$vres" "$vres.early"; vleft=$(ls -A "$vtd")
+lim_kill "$vp"; wait "$vp" 2>/dev/null; vrc=$?
+i=0; while pgrep -f "$vtd" > /dev/null && [ "$i" -lt 30 ]; do i=$((i + 1)); sleep 0.1; done
+t "validate: the lines of the solutions before one that hangs are printed while it hangs" '[ -n "$vleft" ] && grep -q "^ok .*solution bad-raw-hint is judged wrong" "$vres.early" && grep -q "^ok .*solution good2 is judged correct" "$vres.early" && ! grep -q "solution z-hang" "$vres.early"'
+t "validate: ended with TERM it exits 143 and leaves no temp folder and no process" '[ "$vrc" = 143 ] && [ -n "$vleft" ] && [ -z "$(ls -A "$vtd")" ] && ! pgrep -f "$vtd" > /dev/null'
 rm -rf "$vdir"
 
 # --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.

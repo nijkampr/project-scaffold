@@ -131,16 +131,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp/x
 failed=0; count=0; skipped=0
 # skipn "<what>: <why>": a case that cannot run on this machine. It is counted and shown in the summary line, so a skip cannot pass unseen.
 skipn() { skipped=$((skipped + 1)); echo "skip  $1"; }
-# lim <seconds> <command...>: runs the command and kills it after the limit, so a hang fails a case instead of the whole run.
-# (timeout(1) is not on a stock macOS.) The watchdog closes its output at once, or a command substitution would wait for its sleep.
-lim() {
-  local secs=$1 p w rc; shift
-  "$@" & p=$!
-  ( exec >/dev/null 2>&1; sleep "$secs"; pkill -P "$p"; kill "$p" ) & w=$!
-  wait "$p"; rc=$?
-  pkill -P "$w" 2>/dev/null; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
-  return $rc
-}
+# lim <seconds> <command...>: kills a command and everything below it after the limit, see tests/lim.sh.
+. "$root/tests/lim.sh"
 
 # upx "<description>" '<chain>': like up_case for a whole chain (a && b && c) as one counted condition. Written bare, only the first command of a chain is counted and the rest run uncounted. An empty or blank chain fails, so a lost chain cannot pass.
 upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:space:]]/}" ] && eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
@@ -6476,6 +6468,20 @@ upx "rules: implementer and builder rules both say --body-file" 'each_rule -F "-
 upx "docs: the run kit names pr-text-check.sh, that the gate does not call it, and why JSON goes through a file" 'each -F "pr-text-check.sh" "$root/docs/run-kit.md" "$root/docs/troubleshooting.md" && each -F "does not call it" "$root/docs/run-kit.md" && each -F "reads the JSON from the first" "$root/docs/run-kit.md"'
 upx "docs: troubleshooting says where the gh hint comes from and that gh has no switch" 'each -F "gh event listen" "$root/docs/troubleshooting.md" && each -F "since 2.105.0" "$root/docs/troubleshooting.md" && each -F "no switch" "$root/docs/troubleshooting.md"'
 upx "docs: ci-green.sh says why it still polls" 'grep -q "gh event listen" "$S/ci-green.sh"'
+
+# lim itself: a hang fails a case and leaves nothing running, however deep below the command it sits. tree.sh starts a child
+# that starts a sleep; the second one ignores TERM, as a hung process may.
+lt="$tmp/limtree"; mkdir "$lt"
+printf '%s\n' 'bash -c '\''sleep 60 & echo $! > "$1"; wait'\'' child "$1" &' 'wait' > "$lt/tree.sh"
+printf '%s\n' 'bash -c '\''trap "" TERM; sleep 60 & echo $! > "$1"; wait'\'' child "$1" &' 'wait' > "$lt/deaf.sh"
+gone() { local i=0; [ -s "$1" ] || return 1; while kill -0 "$(cat "$1")" 2>/dev/null; do i=$((i + 1)); [ "$i" -lt 30 ] || return 1; sleep 0.1; done; }
+lim 2 bash "$lt/tree.sh" "$lt/tree.pid" > /dev/null 2>&1; ltrc=$?
+upx "lim: a command over the limit returns 143 and the sleep its child started is gone" '[ "$ltrc" = 143 ] && gone "$lt/tree.pid"'
+lim 2 bash "$lt/deaf.sh" "$lt/deaf.pid" > /dev/null 2>&1; ltrc=$?
+upx "lim: a grandchild that ignores TERM is killed too, and the command still returns 143" '[ "$ltrc" = 143 ] && gone "$lt/deaf.pid"'
+for f in "$lt"/*.pid; do kill -KILL "$(cat "$f")" 2>/dev/null; done
+lim 20 bash -c 'exit 3'; ltrc=$?
+upx "lim: a command that ends in time keeps its own exit code" '[ "$ltrc" = 3 ]'
 
 # The kit-against-plain comparison (tests/vs): the runner against a fake claude, and the hidden checks of each task against their
 # good and wrong solutions. Each case of those two is counted here under its own line.
