@@ -18,7 +18,8 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
 The lines of a solution are printed as soon as it and all before it in name order are judged. One that cannot be judged (the
-worker raises) is a FAIL line with its name. Ended with TERM, it removes its temp folders and exits 143.
+worker raises) is a FAIL line with its name. Ended with TERM, it starts nothing more, ends the checks that run, removes its temp
+folders when they are gone and exits 143.
 """
 import concurrent.futures
 import json
@@ -34,7 +35,52 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 fails = 0
 WORKERS = min(4, os.cpu_count() or 1)  # solutions judged at the same time
-stopping = threading.Event()  # set on TERM: no worker starts another solution
+stopping = threading.Event()  # set on TERM: no child is started any more
+children = set()  # the running children
+lock = threading.RLock()  # held to start a child and to stop, so no child can appear after the handler looked
+
+
+class Stopped(Exception):
+    pass
+
+
+def run_child(cmd, timeout=None, check=False, **kw):
+    """subprocess.run with captured output, for a child that TERM has to reach. Raises Stopped instead of starting one after TERM,
+    and instead of returning what a child ended by it left."""
+    with lock:
+        if stopping.is_set():
+            raise Stopped()
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+        children.add(p)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:
+        p.kill()
+        p.wait()
+        raise
+    finally:
+        with lock:
+            children.discard(p)
+    if stopping.is_set():
+        raise Stopped()
+    if check and p.returncode:
+        raise subprocess.CalledProcessError(p.returncode, cmd, out, err)
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def stop(signum, frame):
+    """The TERM handler. It runs in the main thread, which only waits for main(): that one removes the temp folder, after its
+    workers are done."""
+    with lock:
+        stopping.set()
+        live = list(children)
+    for p in live:
+        p.terminate()
+    for p in live:
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
 
 
 def report(ok, what, why=""):
@@ -45,8 +91,8 @@ def report(ok, what, why=""):
 
 
 def git(repo, *args):
-    subprocess.run(["git", "-C", repo] + list(args), check=True, capture_output=True,
-                   env={"PATH": os.environ["PATH"], "HOME": repo, "GIT_CONFIG_NOSYSTEM": "1"})
+    run_child(["git", "-C", repo] + list(args), check=True,
+              env={"PATH": os.environ["PATH"], "HOME": repo, "GIT_CONFIG_NOSYSTEM": "1"})
 
 
 def make_repo(dest, task):
@@ -62,7 +108,7 @@ def make_repo(dest, task):
 
 
 def judge(task, repo):
-    p = subprocess.run([sys.executable, os.path.join(HERE, "check.py"), task, repo], capture_output=True, text=True, timeout=300)
+    p = run_child([sys.executable, os.path.join(HERE, "check.py"), task, repo], universal_newlines=True, timeout=300)
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
@@ -110,10 +156,10 @@ def judge_solution(task, sols, s, dest):
 
 def try_solution(task, sols, s, dest):
     """judge_solution, with an exception turned into a result, so that the solution is named. Returns (what is wrong, hint, result)."""
-    if stopping.is_set():
-        return "stopped", "TERM", None
     try:
         wrong, r = judge_solution(task, sols, s, dest)
+    except Stopped:
+        raise
     except Exception as e:
         return "could not be judged", norm("%s: %s" % (type(e).__name__, e)), None
     return wrong, "see %s/from" % s, r
@@ -191,13 +237,6 @@ def main(task):
     work = tempfile.mkdtemp(prefix="vs-validate.")
     os.environ["TMPDIR"] = work  # the temp folders of check.py go inside, so they are removed with it
 
-    def stop(signum, frame):
-        stopping.set()
-        for _ in range(3):  # a worker may still be writing
-            shutil.rmtree(work, ignore_errors=True)
-        os._exit(128 + signum)
-
-    signal.signal(signal.SIGTERM, stop)
     try:
         repo = os.path.join(work, "repo")
         make_repo(repo, task)
@@ -267,4 +306,11 @@ def main(task):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    signal.signal(signal.SIGTERM, stop)
+    # main() runs in a thread: the handler then never interrupts a thread that holds the lock
+    with concurrent.futures.ThreadPoolExecutor(1) as one:
+        try:
+            code = one.submit(main, sys.argv[1]).result()
+        except Stopped:
+            pass
+    sys.exit(128 + signal.SIGTERM if stopping.is_set() else code)

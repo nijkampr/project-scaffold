@@ -6479,7 +6479,17 @@ lim 2 bash "$lt/tree.sh" "$lt/tree.pid" > /dev/null 2>&1; ltrc=$?
 upx "lim: a command over the limit returns 143 and the sleep its child started is gone" '[ "$ltrc" = 143 ] && gone "$lt/tree.pid"'
 lim 2 bash "$lt/deaf.sh" "$lt/deaf.pid" > /dev/null 2>&1; ltrc=$?
 upx "lim: a grandchild that ignores TERM is killed too, and the command still returns 143" '[ "$ltrc" = 143 ] && gone "$lt/deaf.pid"'
+# the command gets its TERM while those below it are still frozen, so its handler runs before it can see them die
+printf '%s\n' 'sleep 60 & c=$!; echo $c > "$1"' 'trap '\''ps -o state= -p $c > "$2"; exit 143'\'' TERM' 'wait' > "$lt/first.sh"
+lim 2 bash "$lt/first.sh" "$lt/first.pid" "$lt/first.state" > /dev/null 2>&1; ltrc=$?
+upx "lim: the command handles its TERM while the process below it is still frozen, which is gone afterwards" '[ "$ltrc" = 143 ] && grep -q "^ *T" "$lt/first.state" && gone "$lt/first.pid"'
+# a process below that starts another one while it is being killed: the second list finds it
+printf '%s\n' 'bash -c '\''trap "sleep 60 & echo \$! > $1" TERM; while :; do sleep 0.1; done'\'' child "$1" &' 'wait' > "$lt/late.sh"
+lim 2 bash "$lt/late.sh" "$lt/late.pid" > /dev/null 2>&1; ltrc=$?
+upx "lim: a process started during the kill is killed too" '[ "$ltrc" = 143 ] && gone "$lt/late.pid"'
 for f in "$lt"/*.pid; do kill -KILL "$(cat "$f")" 2>/dev/null; done
+mkdir "$lt/nobin"; ltw=$(env -i PATH="$lt/nobin" "$BASH" -c '. "$1"; . "$1"' x "$root/tests/lim.sh" 2>&1)
+upx "lim: without pgrep it warns, once, that processes below a command survive" '[ "$(printf "%s\n" "$ltw" | grep -c "^warning: .*pgrep")" = 1 ]'
 lim 20 bash -c 'exit 3'; ltrc=$?
 upx "lim: a command that ends in time keeps its own exit code" '[ "$ltrc" = 3 ]'
 

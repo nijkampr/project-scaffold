@@ -596,13 +596,50 @@ t "validate: a solution whose judging raises is a FAIL line that names it, not a
 rm -rf "$vdir"; cp -R "$hard/retry" "$vdir"; vtd="$tmp/vterm"; rm -rf "$vtd"; mkdir "$vtd"
 cp -R "$vdir/solutions/good1" "$vdir/solutions/z-hang"; printf 'import time\ntime.sleep(90)\n' >> "$vdir/solutions/z-hang/src/jobs/runner.py"
 env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp=$!
+# vwait: waits for validate.py, at most 30 seconds, and leaves its exit code in vrc
+vwait() { local i=0; while kill -0 "$vp" 2>/dev/null && [ "$i" -lt 300 ]; do i=$((i + 1)); sleep 0.1; done; kill -KILL "$vp" 2>/dev/null; wait "$vp" 2>/dev/null; vrc=$?; }
 i=0; while ! grep -q "solution good2 is judged correct" "$vres" && [ "$i" -lt 600 ]; do i=$((i + 1)); sleep 0.1; done
 cp "$vres" "$vres.early"; vleft=$(ls -A "$vtd")
-lim_kill "$vp"; wait "$vp" 2>/dev/null; vrc=$?
+lim_kill "$vp"; vwait
 i=0; while pgrep -f "$vtd" > /dev/null && [ "$i" -lt 30 ]; do i=$((i + 1)); sleep 0.1; done
 t "validate: the lines of the solutions before one that hangs are printed while it hangs" '[ -n "$vleft" ] && grep -q "^ok .*solution bad-raw-hint is judged wrong" "$vres.early" && grep -q "^ok .*solution good2 is judged correct" "$vres.early" && ! grep -q "solution z-hang" "$vres.early"'
 t "validate: ended with TERM it exits 143 and leaves no temp folder and no process" '[ "$vrc" = 143 ] && [ -n "$vleft" ] && [ -z "$(ls -A "$vtd")" ] && ! pgrep -f "$vtd" > /dev/null'
+# more solutions than workers, each slow, so that solutions are still queued when validate.py is stopped. Each first writes many
+# files into its temp folder, so removing that folder takes long enough for a worker to start another check in the meantime
+vqueue() { # a copy of the retry task with 10 such solutions in $vdir, an empty temp folder in $vtd
+  local n; rm -rf "$vdir" "$vtd"; cp -R "$hard/retry" "$vdir"; mkdir "$vtd"; mv "$vdir/solutions/good1" "$vdir/good1"; rm -rf "$vdir/solutions"; mkdir "$vdir/solutions"
+  printf 'import time\nfor i in range(5000):\n    open("filler%%d" %% i, "w").close()\ntime.sleep(30)\n' >> "$vdir/good1/src/jobs/runner.py"
+  for n in 0 1 2 3 4 5 6 7 8 9; do cp -R "$vdir/good1" "$vdir/solutions/slow$n"; done
+}
+# nothing left: no temp folder, and no process with the private temp folder in its command line
+vclean() { sleep 1; vleft=$(ls -A "$vtd"); vprocs=$(pgrep -f "$vtd"); [ -z "$vleft$vprocs" ]; }
+vqueue; lim 10 env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1; vrc=$?
+t "validate: cut off by lim with solutions queued, it exits 143 and leaves no process and no temp folder" '[ "$vrc" = 143 ] && vclean && ! grep -q "solution slow" "$vres"'
+vqueue; env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp=$!
+i=0; while ! pgrep -f "$vtd/.*/vs-check" > /dev/null && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+sleep 3; kill "$vp"; vwait
+t "validate: TERM to it alone stops the running checks and starts no queued one: 143, no process, no temp folder" '[ "$vrc" = 143 ] && vclean && ! grep -q "solution slow" "$vres"'
 rm -rf "$vdir"
+# run directly, because a run of validate.py meets these two moments only by chance: a child asked for after TERM, and a child
+# that was running when TERM came
+# (a file, not stdin: lim runs the command in the background, where stdin is /dev/null)
+cat > "$tmp/vrun.py" <<'PY'
+import sys, threading
+sys.path.insert(0, sys.argv[1])
+import validate as v
+def run(code):
+    try:
+        v.run_child([sys.executable, "-c", code] + sys.argv[2:])
+        return "returned"
+    except v.Stopped:
+        return "Stopped"
+threading.Timer(0.3, v.stopping.set).start()
+print("running:", run("import time; time.sleep(1.5)"))
+print("after:", run("import sys; open(sys.argv[1], 'w')"))
+PY
+rm -f "$tmp/started"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vrun.py" "$vsd" "$tmp/started" > "$vres" 2>&1; vrc=$?
+t "validate: once stopping, no child is started" '[ "$vrc" = 0 ] && grep -qx "after: Stopped" "$vres" && [ ! -e "$tmp/started" ]'
+t "validate: what a child left that ran while TERM came is not used" '[ "$vrc" = 0 ] && grep -qx "running: Stopped" "$vres"'
 
 # --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.
 # The uid is faked, and the test is made to skip whatever the real uid, so these cases mean the same on every machine.

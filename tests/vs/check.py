@@ -11,6 +11,7 @@ Correct = every test of both runs passes. A skipped test is not a failure; hidde
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -92,4 +93,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # on TERM, end as on an error: subprocess.run kills the tests it started and the temp folder is removed
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     sys.exit(main(sys.argv[1:]))
