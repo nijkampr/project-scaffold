@@ -21,7 +21,7 @@ Add it to a repo with `new-project.sh --run`, see [install](install.md#add-the-k
 
 **You do not copy the handoff file and fill it in by hand. You ask Claude to write it.** In the main session:
 
-> Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (that decides the Review starts line), then stop.
+> Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (for the Usual CI time line), then stop.
 
 Claude reads the template and the repo, writes `.claude/handoff-<topic>.md`, creates the progress log named on its `Progress log:` line (for example `.claude/PROGRESS-<topic>.md`, from `.claude/PROGRESS.md`) and asks you what it could not work out: the goal's edges, the budget, who may merge and how long CI usually takes. Answer, read the handoff, fix what is wrong.
 
@@ -49,7 +49,7 @@ This is why Claude reads the ADRs before it writes the handoff: the list in the 
 
 - **Coordinator** (the main session): plans, starts builders, runs `ci-green.sh` in the background, runs `gate.sh`, starts reviewers, merges if you allow it, keeps the progress log and posts every update on the tickets.
 - **Builders** (`implementer`): one ticket each, in its own **worktree**, following `builder-rules.md`. They stop at "pushed, PR open, local checks green" and report to the coordinator: PR number, [head SHA](glossary.md#head-sha), test result, anything unfinished. They do not edit the progress log (a question for you goes to the coordinator, who writes it there), wait for CI, merge or post on tickets.
-- **Reviewer** (`reviewer`): once per PR, on the finished change, fresh every round. When it starts is set by the `Review starts` line in the handoff: in parallel with CI (the default) or after CI is green. It runs the code in a scratch copy from the first round (see [daily use](daily-use.md#one-review-at-the-end)) and marks each verdict `executed` or `read only`.
+- **Reviewer** (`reviewer`): once per PR, on the finished change, fresh every round. It starts in parallel with CI, unless the owner wrote something else on the `Review starts` line of the handoff. It runs the code in a scratch copy from the first round (see [daily use](daily-use.md#one-review-at-the-end)) and marks each verdict `executed` or `read only`.
 - **Readers** (`scout`, `analyst`): when the material is big and only the conclusion matters.
 
 A worktree is a second checkout of the repo in another folder (`git worktree add`). Builders each get one, so they do not overwrite each other. `builder-rules.md` puts them outside the repo, for example `../wt-<ticket>`.
@@ -58,7 +58,7 @@ A worktree is a second checkout of the repo in another folder (`git worktree add
 
 ## The loop
 
-The figure shows one round on one pull request. By default the reviewer starts at once, in parallel with CI.
+The figure shows one round on one pull request. The reviewer starts at once, in parallel with CI.
 
 <p align="center">
   <img src="assets/run-kit-review.svg" width="940" alt="You tell the coordinator to read the handoff and execute it. The coordinator sends the implementer a ticket, a worktree and the builder rules. The implementer pushes and opens the PR and returns the PR number and head SHA. Then, by default, two things happen at the same time: the coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head, and a fresh reviewer gets the diff and the personas and returns a verdict per persona. If the handoff says review after CI is green, the reviewer starts after the green result. Only if CI went red or a finding blocks, the implementer fixes it and pushes, CI runs again and a new reviewer looks at the new head. Then the coordinator runs gate.sh with the PR and the SHA, CI answers exit 0 with the same head, and the coordinator hands the merge to you, or merges itself if allowed.">
@@ -67,7 +67,7 @@ The figure shows one round on one pull request. By default the reviewer starts a
 1. The coordinator gives a ticket to an `implementer` with the worktree path and `.claude/builder-rules.md`.
 2. The builder works tests first, pushes, opens the PR and reports the PR number and head SHA.
 3. The coordinator starts `.claude/ci-green.sh <pr> <pushed sha>` in the background and carries on with something else.
-4. The coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas. By default that happens at once, in parallel with CI. If the handoff says "after CI is green", it waits for `ci-green.sh` to report green on that head.
+4. The coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas. That happens at once, in parallel with CI. If the owner wrote "after CI is green" in the handoff, it waits for `ci-green.sh` to report green on that head.
 5. If the reviewer finds something that blocks, or CI goes red, the builder fixes it, pushes, and CI runs again on the new head. A **new** reviewer looks at the new head. After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder, briefed from the progress log and the review findings, because the first builder's context is large by then.
 6. Before the merge the coordinator runs `gate.sh <pr> <sha the reviewer saw>`. It fails when CI is not green or the PR moved since the review. Run it from [the gate worktree](#the-gate-worktree), not from the PR's branch.
 7. Read the PR text with `.claude/pr-text-check.sh <pr>`: it fails on pasted tool output, a Claude sign-off or an empty description, see [the PR text check](#the-pr-text-check).
@@ -85,7 +85,7 @@ Replace `--squash` with the merge method your repo uses.
 
 **If you limit the reviewer.** If you tell a reviewer not to run things (the test suite, say, because something else is using the machine), it says so at the top of its verdict and marks the lenses it could not run `read only`. A pass like that means less. The coordinator makes up for it: a later round, before the merge, where a reviewer runs the change in a scratch copy.
 
-**Review in parallel or after CI.** Parallel saves the CI wait on every round. It costs one wasted review when CI goes red, because the fix is a new head and needs a new reviewer. After CI is green fits fast CI, or changes that often fail in CI. It is a choice per project, written in the handoff (the coordinator acts on it, `gate.sh` does not). Claude asks for the usual CI time when it writes the handoff. The merge rule is the same either way: `gate.sh` checks CI and the head SHA (and the label, when you set one), and the merge uses `--match-head-commit`. That a review passed on that SHA is the coordinator's entry in the progress log, or the label: the gate does not know. In a run every PR is reviewed, whatever `CLAUDE.md` says about small changes.
+**Review runs in parallel with CI.** That saves the CI wait on every round. It costs one wasted review when CI goes red, because the fix is a new head and needs a new reviewer. An owner who wants the reviewer to wait writes "after CI is green" on the `Review starts` line (the coordinator acts on it, `gate.sh` does not). Claude asks for the usual CI time when it writes the handoff, for the `Usual CI time` line, which the wait for CI and the time budget use. The merge rule is the same either way: `gate.sh` checks CI and the head SHA (and the label, when you set one), and the merge uses `--match-head-commit`. That a review passed on that SHA is the coordinator's entry in the progress log, or the label: the gate does not know. In a run every PR is reviewed, whatever `CLAUDE.md` says about small changes.
 
 `--match-head-commit` makes GitHub refuse the merge if a new commit arrived after the check, so the guard holds even in the seconds between the two commands. The handoff says who may merge: you only, or the coordinator once the review passed.
 
