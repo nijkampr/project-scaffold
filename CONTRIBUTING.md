@@ -82,7 +82,7 @@ docs/                  the documentation pages, and docs/assets/ with the figure
                        and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
 tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (one instruction left out, both sides run), fixture/, cases/ (spends real tokens, never run in CI)
-tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), base/, and its tests test-runner.sh and validate.py (run-tests.sh runs both)
+tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py (run-tests.sh runs both)
 .github/               the CI workflow and ci-logic.sh
 ```
 

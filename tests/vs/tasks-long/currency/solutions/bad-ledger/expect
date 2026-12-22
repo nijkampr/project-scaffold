@@ -1,0 +1,3 @@
+test_ledger_amounts_are_eur
+test_ledger_carries_original_currency
+test_ledger_payment_and_credit_note_carry_original

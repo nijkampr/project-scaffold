@@ -4,6 +4,9 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
   - the repo as it is given to the model (base + overlay) passes its own tests and fails the check (the task is not done yet);
   - every solution folder in solutions/ is committed on main of a fresh copy and judged as its expect file says: `pass` for a
     correct solution, or the names of hidden tests that must fail for a wrong one (the check must say wrong, and name those tests).
+    A solution folder may hold a file `from` naming another solution folder: that one is copied first (without its expect and from),
+    then this one over it, so a wrong solution holds only the files it takes back. One step only: the solution named has no from
+    file, and a solution does not name itself;
     As root, a named test that skipped cannot fail (root ignores file permissions): a `skip` line says what was not checked;
   - a task with a PROMISES.md (the harder tasks): every row of its table (| P1 | file | sentence | tests |) quotes a sentence that is in that
     file of the repo the model sees, names hidden tests that exist, and every hidden test is named by some row; every numbered item of
@@ -15,6 +18,7 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
 """
+import concurrent.futures
 import json
 import os
 import re
@@ -25,6 +29,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 fails = 0
+WORKERS = min(4, os.cpu_count() or 1)  # solutions judged at the same time
 
 
 def report(ok, what, why=""):
@@ -65,6 +70,37 @@ def read_expect(sols, s):
         return open(os.path.join(sols, s, "expect")).read().split()
     except OSError:
         return []
+
+
+def copy_solution(sols, s, dest):
+    """Copies the solution over the repo. With a file `from` in it, the solution named there goes first.
+    Returns what is wrong with the from file, or "" after copying."""
+    skip = shutil.ignore_patterns("expect", "from")
+    try:
+        first = open(os.path.join(sols, s, "from")).read().strip()
+    except OSError:
+        first = ""
+    else:
+        if first == s:
+            return "from names the solution itself"
+        if first not in os.listdir(sols) or not os.path.isdir(os.path.join(sols, first)):
+            return "from names no solution folder"
+        if os.path.exists(os.path.join(sols, first, "from")):
+            return "from names %s, which has a from file of its own" % first
+        shutil.copytree(os.path.join(sols, first), dest, dirs_exist_ok=True, ignore=skip)
+    shutil.copytree(os.path.join(sols, s), dest, dirs_exist_ok=True, ignore=skip)
+    return ""
+
+
+def judge_solution(task, sols, s, dest):
+    """Builds the repo of one solution and judges it. Returns (what is wrong with its from file, result). Runs in a worker thread."""
+    make_repo(dest, task)
+    wrong = copy_solution(sols, s, dest)
+    if wrong:
+        return wrong, None
+    git(dest, "add", "--", ".")
+    git(dest, "commit", "-q", "-m", "solution")
+    return "", judge(task, dest)
 
 
 def promises_check(task, name, repo, names, actual):
@@ -146,13 +182,14 @@ def main(task):
         sols = os.path.join(task, "solutions")
         actual = {}
         report(any(read_expect(sols, s) == ["pass"] for s in os.listdir(sols)), "%s: has a reference solution (expect: pass)" % name, "no solution folder says pass")
-        for s in sorted(os.listdir(sols)):
-            d = os.path.join(work, "s-" + s)
-            make_repo(d, task)
-            shutil.copytree(os.path.join(sols, s), d, dirs_exist_ok=True, ignore=shutil.ignore_patterns("expect"))
-            git(d, "add", "--", ".")
-            git(d, "commit", "-q", "-m", "solution")
-            r = judge(task, d)
+        solutions = sorted(os.listdir(sols))
+        # side by side, but reported in the order of the names, so the output is the same every time
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            judged = list(pool.map(lambda s: judge_solution(task, sols, s, os.path.join(work, "s-" + s)), solutions))
+        for s, (wrong, r) in zip(solutions, judged):
+            if wrong:
+                report(False, "%s: solution %s: %s" % (name, s, wrong), "see %s/from" % s)
+                continue
             actual[s] = frozenset(r["hidden_failed"]) | frozenset(r["existing_failed"])
             want = read_expect(sols, s)
             if not want:
