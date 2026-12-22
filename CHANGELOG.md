@@ -4,7 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
-- The result of the second comparison of the kit against plain Claude Code is in `docs/kit-vs-plain.md`: on 11 small tasks on Opus 5.6 both sides got 55 of 55 runs right and the kit cost more on every task, about 16% per run, which the rule fixed beforehand calls no difference seen. No helper agent started, so the cost of a review round was not measured. `README.md` and `docs/why.md` say the same (#93)
+- The result of the second comparison of the kit against plain Claude Code is in `docs/kit-vs-plain.md`: on 11 small tasks on Opus 5.6 both sides got 55 of 55 runs right and the kit cost more on every task, 14% and 17% per run in the two sets, which the rule fixed beforehand calls no difference seen. No helper agent started, so the cost of a review round was not measured. `README.md` and `docs/why.md` say the same (#93)
 - The kit side of a comparison task with a repo of its own gets the kit sections filled in for that repo (`kit-sections.md` in the task folder), not the docs list of the `parcel` repo, checked by `validate.py` (#91)
 - The plan for a second comparison of the kit against plain Claude Code, on Opus 5.6 with 5 runs per task and side, is written in `docs/kit-vs-plain.md` before any of its runs: two task sets, the rule per set, the cost figures it reports and the budget (#91)
 - The comparison task `migrate` has three more hidden tests (read-only folder, unreadable file, file that is not a database), its reference solutions raise `MigrationError` for those failures and two more wrong solutions are kept. The two permission tests skip as root, and `validate.py` run as root says which wrong solution it could not check (#91)

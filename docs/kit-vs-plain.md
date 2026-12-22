@@ -1,6 +1,6 @@
 # The kit against plain Claude Code
 
-A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run. The rule fixed beforehand calls that no difference seen, because it needs a factor of 1.5.
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5.
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
@@ -12,7 +12,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [The rule that decides](#the-rule-that-decides)
 - [Money and limits](#money-and-limits) and [how to run it](#how-to-run-it)
 - [Harder tasks](#harder-tasks): six candidates built after the ceiling, how each is proven sound, how they are screened
-- [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed
+- [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed at that point
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 
@@ -295,7 +295,7 @@ VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --ou
 
 ## Second comparison: the result
 
-**The answer:** both sides got all 55 runs right, and the kit side cost more. By the rule fixed in [the plan](#second-comparison-the-plan) there is no difference seen, neither in correct results nor in cost per correct result. Outside that rule, and just as true: **the kit side cost more on every one of the 11 tasks, $17.15 against $14.81 over both sets, about 16% more per run** ($0.31 against $0.27). That compares the 5 runs of a side on a task added up, not every single run with every other.
+**The answer:** both sides got all 55 runs right, and the kit side cost more. By the rule fixed in [the plan](#second-comparison-the-plan) there is no difference seen, neither in correct results nor in cost per correct result. Outside that rule, and just as true: **the kit side cost more on every one of the 11 tasks, $17.15 against $14.81 over both sets, about 16% more per run** ($0.31 against $0.27). Per set that is 14% and 17%; the 16% is the two sets together and is not a verdict of the rule. "Every task" compares the 5 runs of a side on a task added up, not every single run with every other. No helper agent ran in these runs, so the cost of a review round was not measured in them.
 
 Run on 2026-12-22 with Claude Code 2.1.354, the main session on `claude-opus-5-6` at medium effort on both sides. All counted runs ran from one commit of this repo, `e89dd16`, and the checkout was clean at the start and at the end of each set. Each set was one call. All 110 runs were valid, none was retried or replaced, none was counted at the cap and no run folder was left without a record. So the totals that `--report` prints are also the cost of the counted runs alone. The run records are not in the repo.
 
@@ -359,9 +359,9 @@ The counted sets cost $31.96 ($14.48 and $17.49) under limits of $40 and $45. Th
 
 ### Exploratory: where the extra cost comes from
 
-Nothing here is part of the verdict.
+Nothing here is part of the verdict. The plan named three points beforehand (where the extra cost comes from, as a split per model; in how many kit runs a helper agent starts, which was none; and seconds per run), and everything else here, from the split by kind of token and the first request size to the request and tool counts and the "asked" runs, was added after the results were known.
 
-**The extra $0.0425 per kit run, split by kind of token.** The records hold no price per token. A least squares fit of the 110 run costs on their four token counts gives $4 per million tokens of input, $8 for cache write, $0.20 for cache read and $20 for output, with every run matched to within $0.000001. These prices are fitted from the run costs, they are not list prices.
+**The extra $0.0425 per kit run, split by kind of token.** The records hold no price per token. A least squares fit of the 110 run costs on their four token counts gives $4 per million tokens of input, $8 for cache write, $0.20 for cache read and $20 for output, with every run matched to within $0.000001. These prices are fitted from the run costs. The records mark the cost basis as list price and all cache writes are one-hour writes, and the four figures equal the [published list prices](https://platform.claude.com/docs/en/about-claude/pricing) for Claude Opus 5.6 on 2026-12-22.
 
 | Part of the difference, both sets | Per run | Share |
 |---|---|---|
@@ -379,7 +379,7 @@ The rows are rounded. Uncached input makes no visible difference. The split move
 
 **Seconds per run**, on average: 36 against 40 in set 1, 42 against 49 in set 2, 39 against 45 over both (plain, then kit). Read them with the first limit below.
 
-**Interpretation, not shown by the records.** The extra tokens of the first request most likely come from what the install adds to it: agent descriptions, the `handoff` and `pickup` skills and the added `CLAUDE.md` sections. The start of each run lists the extra agents and skills, but the records do not split the tokens by source. The extra later cache writes go with more tool output on the kit side (20,121 characters per run against 16,559). The records do not say which text accounts for it. We have no explanation for the extra output.
+**Interpretation, not shown by the records.** The extra tokens of the first request most likely come from what the install adds to it: agent descriptions, the `handoff` and `pickup` skills and the added `CLAUDE.md` sections. The start of each run lists the extra agents and skills, but the records do not split the tokens by source. Cache writes after the first request hold what a run added to its context, tool output and the model's own earlier output, and both were larger on the kit side (tool output 20,121 characters per run against 16,559, output 5,548 tokens against 4,945). The tool output is in the streams, but nobody traced which text accounts for the difference. We have no explanation for the extra output.
 
 **Questions at the end.** A run counts as "asked" when it called the question tool or its final message ends in a question mark. No run called the tool. It happened only in `layers`: 4 of 5 kit runs and 1 of 5 plain runs. Each of those five had committed its work, was scored correct and ended by asking whether to also fix an older bug it had found and left alone.
 
