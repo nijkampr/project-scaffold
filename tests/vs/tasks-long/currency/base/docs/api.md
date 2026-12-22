@@ -62,6 +62,21 @@ The functions on this page keep working for callers written against earlier vers
 - `overdue_rows(conn, date=None)`: `order_id`, `invoice`, `customer_id`, `customer`, `due_date`, `days_late`, `open_cents`
 - `aging_rows(conn, date=None)`: `customer_id`, `customer`, `current`, `days_1_30`, `days_31_60`, `days_over_60`, `total`
 - `stock_value_rows(conn)`: `sku`, `name`, `price_cents`, `category`, `on_hand`, `value_cents`
+- `unit_rows(conn, start, end)`: `sku`, `sold`, `returned`
+- `movement_rows(conn, start, end)`: `sku`, `in`, `out`
+- `return_rows(conn, start, end)`: `sku`, `reason`, `qty`
+- `price_change_rows(conn, start, end)`: `date`, `sku`, `old_cents`, `new_cents`
+- `category_rows(conn)`: `category`, `products`, `on_hand`
+- `purchase_rows(conn, start, end)`: `supplier_id`, `supplier`, `invoices`, `shop_cents`
+- `unsold_rows(conn, start, end)`: `sku`, `name`
+- `backorder_rows(conn)`: `sku`, `short`, `orders`
+
+## Lists and imports
+
+- `import_products(conn, path, date=None)`: `added`, `repriced`
+- `import_customers(conn, path)`: number added
+- `remove_address(conn, address_id)`
+- `find(conn, text)`: (kind, key, name) tuples
 
 ## Purchasing and stock
 

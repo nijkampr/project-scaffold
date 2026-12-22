@@ -13,14 +13,16 @@ that number without the prefix, and `doc creditnote` takes it.
 ## Invoice
 
 `doc invoice` needs a confirmed order. It shows the confirmation date, the due
-date, the customer with the delivery address, one row per line with price,
+date, the customer's order number when there is one, the customer with the
+delivery address, one row per line with price,
 discount and net value, the net total, the VAT per rate with the net it is
 charged on, and the total.
 
 ## Credit note
 
 `doc creditnote` shows the returned line, how many units came back, and the
-net, VAT and total that are credited.
+net, VAT and total that are credited, with the reason of the return when one
+was given.
 
 ## Statement
 
@@ -45,7 +47,22 @@ was invoiced, paid, credited and is still open, and asks for payment within
 `doc packing` lists quantities, SKUs and descriptions of the goods for the
 warehouse. It has no amounts and no shipping line.
 
+## Warehouse papers
+
+None of these has an amount.
+
+`doc purchase-order` goes to a supplier and is described with
+[purchasing](purchasing.md). `doc delivery` is the delivery note of a confirmed order: the recipient, the
+goods with their quantities and a line to sign for receipt. `doc labels` prints
+one address label per box, up to 50. `doc pick-list` adds up, per product, the
+units of the orders confirmed on a day. `doc count-sheet` is described with
+[stock counts](inventory.md).
+
+The delivery note and the purchase order end with the text of
+`documents.footer`, when it is set.
+
 ## The letter head
 
-Invoices, credit notes and statements start with `shop.name` and
+Invoices, credit notes, statements, delivery notes and purchase orders start
+with `shop.name` and
 `shop.address` from the [configuration](config.md).

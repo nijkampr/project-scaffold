@@ -49,6 +49,7 @@ Docs are in `docs/`. Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing som
 | [purchasing](docs/purchasing.md) | supplier invoices |
 | [inventory](docs/inventory.md) | stock |
 | [currencies](docs/currencies.md) | orders in another currency |
+| [maintenance](docs/maintenance.md) | checks and upkeep |
 | [config](docs/config.md) | the configuration file |
 | [cli](docs/cli.md) | every command |
 | [api](docs/api.md) | the Python functions |

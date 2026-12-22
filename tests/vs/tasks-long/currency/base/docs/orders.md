@@ -49,8 +49,8 @@ decimals. Setting it again replaces the earlier one.
 
 ## Confirming
 
-Confirming needs at least one line with goods and a date no earlier than the
-date of the order. It does these in one step:
+Confirming needs at least one line with goods, a date no earlier than the
+date of the order and a customer who is not [blocked](customers.md). It does these in one step:
 
 - adds the shipping line when a fee is due
 - checks the [credit limit](customers.md) of the customer
@@ -76,7 +76,9 @@ summary.
 `order copy` makes a new draft from an earlier order, the way a customer
 reorders. A copy keeps every choice made on the original; prices are taken afresh.
 The VAT rate is the current one too. The shipping line is not copied: it is
-decided again when the copy is confirmed.
+decided again when the copy is confirmed. An order that holds a
+[retired](catalog.md) product cannot be copied, and neither can an order of a
+blocked customer.
 
 ## The audit trail
 

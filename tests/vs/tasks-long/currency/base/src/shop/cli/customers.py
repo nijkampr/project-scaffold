@@ -1,5 +1,5 @@
 """Commands for customer records and their addresses."""
-from ..customers import addresses, contacts, customers, listing
+from ..customers import addresses, contacts, customers, importing, listing
 from ..money import parse_amount
 
 
@@ -34,3 +34,12 @@ def address_add(conn, cfg, args):
 
 def address_list(conn, cfg, args):
     return listing.render_addresses(conn, args.customer)
+
+
+def address_remove(conn, cfg, args):
+    addresses.remove(conn, args.address)
+    return "removed address %d" % args.address
+
+
+def import_csv(conn, cfg, args):
+    return "added %d" % importing.load(conn, args.path)

@@ -46,7 +46,32 @@ is left of the invoice total after payments and credit notes. Date basis: days
 past due are counted at `--date`; without it, at the newest date on record of
 any order, payment or return.
 
-## Stock value
+## Stock value: `report stock-value`
 
-`api.stock_value_rows` values the stock on hand at today's selling price. It
-reads products and stock movements only.
+Figures: per product the units on hand and their value at today's selling
+price, and the total value. A product below zero counts as nothing. It reads
+products and stock movements only.
+
+## Quantity reports
+
+These count units and show no amounts.
+
+| Command | Figures | Date basis |
+|---|---|---|
+| `report units` | per SKU the units sold and returned | confirmation date, return date |
+| `report returns` | returned units per SKU and reason | return date |
+| `report unsold` | products on sale without a sale | confirmation date |
+| `report backorders` | per SKU what is short and the confirmed orders that hold it | all dates |
+| `report movements` | per SKU the units in and out of stock | date of the movement |
+
+## Catalog reports
+
+`report price-changes` lists each price change with a day in the period, with
+the old and the new price. `report categories` shows the number of products and
+the units on hand per category.
+
+## Purchases: `report purchases`
+
+Figures: per supplier the number of invoices and their value in EUR, and the
+total. Each invoice is converted at its own rate, line by line, as on the
+[purchasing](purchasing.md) page. Date basis: the invoice date.

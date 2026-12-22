@@ -1,4 +1,5 @@
 """Commands for suppliers, their invoices and receipts."""
+from ..documents import purchaseorder
 from ..purchasing import invoices, receipts, suppliers, views
 
 
@@ -31,3 +32,15 @@ def list_all(conn, cfg, args):
 
 def receive(conn, cfg, args):
     return "receipt %d" % receipts.receive(conn, args.invoice, args.date)
+
+
+def supplier_show(conn, cfg, args):
+    return views.render_supplier(conn, args.supplier)
+
+
+def receipt_list(conn, cfg, args):
+    return views.render_receipts(conn)
+
+
+def purchase_order(conn, cfg, args):
+    return purchaseorder.render(conn, cfg, args.supplier)

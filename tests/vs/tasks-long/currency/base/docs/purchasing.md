@@ -14,6 +14,10 @@ with `--email`.
 A product can name its usual supplier with `product supplier`, which the
 [reorder proposal](inventory.md) uses.
 
+`supplier show` prints one supplier with the products bought from it and the
+invoices whose goods are awaited. `doc purchase-order` writes what the reorder
+proposal wants from that supplier, with quantities and no prices.
+
 ## Supplier invoices
 
 `api.record_purchase` takes the supplier's own invoice number, the date and a
@@ -39,7 +43,7 @@ with `product price`.
 
 `api.receive_purchase(conn, invoice_id, date)` books the goods of an invoice
 into stock. An invoice is received once, and in full. A short delivery is
-corrected with a stock count.
+corrected with a stock count. `purchase receipts` lists what came in.
 
 ## In the journal
 

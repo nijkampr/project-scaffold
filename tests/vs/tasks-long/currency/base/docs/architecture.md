@@ -22,15 +22,15 @@ over to the area modules, so a rule that lives in an area holds for both.
 | `shipping` | the shipping fee and packing slips |
 | `payments` | payments, what is open, what is overdue |
 | `returns` | returns, reasons, credit amounts, refunds |
-| `documents` | invoice, credit note, statement and the two mails |
+| `documents` | invoice, credit note, statement, the two mails and the warehouse papers |
 | `reports` | the reports and the stored daily summary |
-| `maintenance` | rebuild, verify, purge |
+| `maintenance` | rebuild, verify, purge, record counts |
 | `purchasing` | suppliers, their invoices, receipts |
 | `inventory` | stock movements, stock on hand, counts, reordering |
 | `exchange` | JSON export and import, CSV, the journal |
 
-Beside them are `config.py`, `money.py`, `fx.py`, `dates.py`, `errors.py` and
-`audit.py`, which the areas share.
+Beside them are `config.py`, `money.py`, `fx.py`, `dates.py`, `errors.py`,
+`audit.py`, `csvfile.py` and `search.py`, which the areas share.
 
 ## Where records live
 

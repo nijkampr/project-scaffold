@@ -49,3 +49,20 @@ def columns(rows, right=()):
 def label(name, value):
     """A line of the totals block."""
     return "%-22s %s" % (name + ":", value)
+
+
+def rule(width=40):
+    """A line that separates two parts on one sheet."""
+    return "-" * width
+
+
+def signature(*titles):
+    """Lines to write on, one per title."""
+    return ["%-14s ______________________" % (title + ":") for title in titles]
+
+
+def footer(cfg):
+    """The closing text of the warehouse papers, nothing when none is set."""
+    if not cfg.document_footer:
+        return []
+    return ["", cfg.document_footer]

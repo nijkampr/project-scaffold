@@ -1,9 +1,10 @@
 """The commands and their options."""
 import argparse
+import functools
 
 from ..errors import ShopError
 from . import (catalog, customers, exchange, maintenance, money, orders, purchasing, reports,
-               returns, stock)
+               returns, stock, warehouse)
 
 
 class Parser(argparse.ArgumentParser):
@@ -77,6 +78,10 @@ def _product_commands(commands, product):
              _SKU, _SUPPLIER)
     _command(product, "retire", catalog.product_retire, "stop selling a product", _SKU)
     _command(product, "restore", catalog.product_restore, "sell a retired product again", _SKU)
+    _command(product, "import", catalog.product_import,
+             "add and reprice products from a CSV file", _arg("path", metavar="F"), _AS_OF)
+    _command(commands, "find", catalog.find, "look a word up in the names",
+             _arg("text", metavar="TEXT"))
     category = _group(commands, "category", "product categories")
     _command(category, "list", catalog.category_list, "list the categories")
     _command(category, "rename", catalog.category_rename, "rename a category",
@@ -94,7 +99,9 @@ def _purchasing_commands(commands):
     _command(supplier, "list", purchasing.supplier_list, "list the suppliers")
     _command(supplier, "edit", purchasing.supplier_edit, "change the mail address",
              _SUPPLIER, _arg("--email", required=True, metavar="ADDRESS"))
+    _command(supplier, "show", purchasing.supplier_show, "print one supplier", _SUPPLIER)
     purchase = _group(commands, "purchase", "supplier invoices")
+    _command(purchase, "receipts", purchasing.receipt_list, "list the receipts")
     _command(purchase, "add", purchasing.add, "enter a supplier invoice and print the id",
              _SUPPLIER, _arg("number", metavar="NUMBER"), _DATE,
              _arg("--line", action="append", required=True, metavar="SKU:QTY:PRICE"),
@@ -137,6 +144,10 @@ def _customer_commands(customer, commands):
              _CUSTOMER, _arg("street", metavar="STREET"), _arg("city", metavar="CITY"),
              _arg("--country", default="NL", metavar="CC", help="two capital letters"))
     _command(address, "list", customers.address_list, "list the addresses", _CUSTOMER)
+    _command(address, "remove", customers.address_remove, "delete an unused address",
+             _arg("address", type=int, metavar="ADDRESS"))
+    _command(customer, "import", customers.import_csv, "add customers from a CSV file",
+             _arg("path", metavar="F"))
 
 
 def _order_edit_commands(order):
@@ -176,6 +187,12 @@ def _order_commands(commands):
              _arg("return_id", type=int, metavar="RETURN"))
     _command(doc, "statement", orders.statement, "print a statement", _CUSTOMER)
     _command(doc, "packing", orders.packing, "print the packing slip", _ORDER)
+    _command(doc, "delivery", warehouse.delivery_note, "print the delivery note", _ORDER)
+    _command(doc, "labels", warehouse.address_labels, "print the address labels", _ORDER,
+             _arg("--boxes", type=int, default=1, metavar="N"))
+    _command(doc, "pick-list", warehouse.pick_list, "print what to pick for a day", _DATE)
+    _command(doc, "purchase-order", purchasing.purchase_order,
+             "print what to order from a supplier", _SUPPLIER)
     _command(doc, "count-sheet", stock.count_sheet, "print the sheet of a count", _COUNT)
 
 
@@ -202,6 +219,19 @@ def _report_commands(commands):
     _command(report, "overdue", reports.overdue_report, "invoices with an open amount", _AS_OF)
     _command(report, "daily", reports.daily_report, "sales per day")
     _command(report, "aging", reports.aging_report, "open amounts by age", _AS_OF)
+    _product_report_commands(report)
+
+
+def _product_report_commands(report):
+    _command(report, "stock-value", reports.stock_value_report, "stock at selling price")
+    _command(report, "units", reports.units_report, "units sold and returned", *_PERIOD)
+    _command(report, "movements", reports.movements_report, "units in and out", *_PERIOD)
+    _command(report, "returns", reports.returns_report, "returned units by reason", *_PERIOD)
+    _command(report, "price-changes", reports.price_changes_report, "price changes", *_PERIOD)
+    _command(report, "categories", reports.categories_report, "products per category")
+    _command(report, "purchases", reports.purchases_report, "purchases per supplier", *_PERIOD)
+    _command(report, "unsold", reports.unsold_report, "products without sales", *_PERIOD)
+    _command(report, "backorders", reports.backorders_report, "products sold beyond stock")
 
 
 def _exchange_commands(commands):
@@ -221,12 +251,21 @@ def _maintenance_commands(commands):
     _command(commands, "init", maintenance.init, "create or upgrade the database")
     group = _group(commands, "maintenance", "upkeep")
     _command(group, "rebuild", maintenance.rebuild_summary, "recompute the daily summary")
+    _command(group, "verify", maintenance.verify_books, "check that the records agree")
+    _command(group, "purge", maintenance.purge_drafts, "cancel old drafts",
+             _arg("--before", required=True, metavar="D", help="YYYY-MM-DD"))
+    _command(group, "stats", maintenance.record_counts, "count the records")
     audit = _group(commands, "audit", "the audit trail")
     _command(audit, "show", maintenance.audit_show, "print the entries of an order", _ORDER)
 
 
+@functools.lru_cache(maxsize=None)
 def build():
-    """The parser of the whole command line."""
+    """The parser of the whole command line.
+
+    Building it takes longer than most commands, and parsing does not change
+    it, so it is made once.
+    """
     parser = Parser(prog="shop", description="Orders and bookkeeping of a small wholesaler.")
     parser.add_argument("--db", required=True, metavar="F", help="the database file")
     parser.add_argument("--config", required=True, metavar="F", help="the INI file")

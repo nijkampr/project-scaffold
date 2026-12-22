@@ -22,6 +22,7 @@ command line prints the message and exits with code 2.
 | `shipping.free_above` | amount in EUR | empty | empty (never free) or an amount |
 | `returns.window_days` | whole number | `0` | 0 to 365; `0` is no limit |
 | `documents.reminder_days` | whole number | `7` | 1 to 90 |
+| `documents.footer` | text | empty | at most 200 characters |
 | `stock.reorder_level` | whole number | `0` | 0 to 1000000 |
 | `stock.order_up_to` | whole number | `0` | 0 to 1000000 |
 

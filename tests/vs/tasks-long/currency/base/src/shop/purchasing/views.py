@@ -69,3 +69,36 @@ def render_list(conn, outstanding=False):
             row["id"], row["date"], suppliers.get(conn, row["supplier_id"])["name"],
             row["number"], format_amount(totals["orig_cents"], row["currency"])))
     return "\n".join(text)
+
+
+def render_supplier(conn, supplier_id):
+    """One supplier with the products bought from it and what is on the way."""
+    row = suppliers.get(conn, supplier_id)
+    text = ["Supplier %d: %s" % (row["id"], row["name"]),
+            "Invoices in: %s" % row["currency"]]
+    if row["email"]:
+        text.append("Email: %s" % row["email"])
+    supplies = [item["sku"] for item in products.all_products(conn)
+                if item["supplier_id"] == supplier_id]
+    if supplies:
+        text.append("Supplies: %s" % ", ".join(supplies))
+    waiting = set(receipts.outstanding(conn))
+    numbers = [invoice["number"] for invoice in invoices.all_invoices(conn)
+               if invoice["supplier_id"] == supplier_id and invoice["id"] in waiting]
+    if numbers:
+        text.append("Goods awaited: %s" % ", ".join(numbers))
+    return "\n".join(text)
+
+
+def render_receipts(conn):
+    """Every receipt with the invoice it belongs to and the number of units."""
+    rows = receipts.all_receipts(conn)
+    if not rows:
+        return "No receipts."
+    text = []
+    for row in rows:
+        units = sum(line["qty"] for line in invoices.lines_of(conn, row["invoice_id"]))
+        number = invoices.get(conn, row["invoice_id"])["number"]
+        text.append("receipt %d  %s  invoice %d  %s  %d units" % (
+            row["id"], row["date"], row["invoice_id"], number, units))
+    return "\n".join(text)

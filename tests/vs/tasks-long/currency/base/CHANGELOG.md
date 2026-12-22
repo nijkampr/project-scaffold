@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Products and customers can be imported from CSV files, and `find` looks a
+  name up.
+- A supplier page, a purchase order, a receipt list, and reports on unsold
+  products and backorders. An unused address can be removed.
+- Delivery notes, address labels and a pick list for the warehouse. New setting
+  `documents.footer`.
+- Reports on stock value, units, movements, returns, price changes, categories
+  and purchases.
+- `maintenance verify` checks stock movements, prices and the audit trail too;
+  `maintenance purge` and `maintenance stats` are new.
 - A return can carry a reason and can be kept out of stock; `returns list`
   shows what came back. New setting `returns.window_days`.
 - A payment can carry the reference of the bank statement.

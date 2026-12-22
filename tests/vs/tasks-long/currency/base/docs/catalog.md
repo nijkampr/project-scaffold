@@ -28,6 +28,16 @@ change.
 change entered with a day on or before D. A change without a day counts for
 every day.
 
+## Importing
+
+`product import` reads a CSV file with the columns `sku`, `name` and `price`,
+and optionally `category`. A new SKU is added; a known one gets the price from
+the file, recorded with `--date` when given, and keeps its name and category.
+One bad row refuses the whole file and names the line.
+
+`find` looks a word up in the names of products, customers and suppliers. It
+also finds a record by its SKU or number.
+
 ## Categories
 
 A category only groups products. It is made the first time it is named, by

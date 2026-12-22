@@ -56,6 +56,7 @@ KEYS = {
     ("shipping", "free_above"): ("free_above_cents", "", _optional_amount),
     ("returns", "window_days"): ("return_window_days", "0", _whole(0, 365)),
     ("documents", "reminder_days"): ("reminder_days", "7", _whole(1, 90)),
+    ("documents", "footer"): ("document_footer", "", _free_text),
     ("stock", "reorder_level"): ("reorder_level", "0", _whole(0, 1000000)),
     ("stock", "order_up_to"): ("order_up_to", "0", _whole(0, 1000000)),
 }
@@ -76,6 +77,7 @@ class Config:
     free_above_cents: Optional[int] = None
     reminder_days: int = 7
     return_window_days: int = 0
+    document_footer: str = ""
     reorder_level: int = 0
     order_up_to: int = 0
     fx_ppm: Dict[str, int] = field(default_factory=dict)

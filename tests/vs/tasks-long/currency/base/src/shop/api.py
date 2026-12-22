@@ -3,9 +3,11 @@
 Each one hands over to the module of its area. Amounts are integer cents,
 dates are YYYY-MM-DD text and `cfg` is what load_config returns.
 """
-from . import audit, config
+from . import audit, config, search
+from .catalog import importing as product_import
 from .catalog import prices, products
 from .customers import addresses, contacts, customers, loyalty
+from .customers import importing as customer_import
 from .db import connect as database
 from .exchange import csv_export, json_export, json_import, ledger
 from .maintenance import purge, rebuild, verify
@@ -13,7 +15,8 @@ from .orders import copy, create, discounts, edit, lines, listing, notes, status
 from .payments import allocation, overdue, payments
 from .purchasing import invoices, receipts, suppliers
 from .inventory import counts, reorder
-from .reports import aging, daily, sales, stock_value, top_customers, vat
+from .reports import (aging, daily, product_data, purchases, quantities, sales, stock_value,
+                      top_customers, vat)
 from .returns import returns
 
 
@@ -182,6 +185,54 @@ def aging_rows(conn, date=None):
 
 def stock_value_rows(conn):
     return stock_value.rows(conn)
+
+
+def unit_rows(conn, start, end):
+    return quantities.unit_rows(conn, start, end)
+
+
+def movement_rows(conn, start, end):
+    return quantities.movement_rows(conn, start, end)
+
+
+def return_rows(conn, start, end):
+    return quantities.return_rows(conn, start, end)
+
+
+def price_change_rows(conn, start, end):
+    return product_data.price_change_rows(conn, start, end)
+
+
+def category_rows(conn):
+    return product_data.category_rows(conn)
+
+
+def purchase_rows(conn, start, end):
+    return purchases.rows(conn, start, end)
+
+
+def unsold_rows(conn, start, end):
+    return quantities.unsold_rows(conn, start, end)
+
+
+def backorder_rows(conn):
+    return quantities.backorder_rows(conn)
+
+
+def import_products(conn, path, date=None):
+    return product_import.load(conn, path, date)
+
+
+def import_customers(conn, path):
+    return customer_import.load(conn, path)
+
+
+def remove_address(conn, address_id):
+    addresses.remove(conn, address_id)
+
+
+def find(conn, text):
+    return search.rows(conn, text)
 
 
 def add_supplier(conn, name, currency="EUR", email=None):

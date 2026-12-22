@@ -41,3 +41,12 @@ def default_id(conn, customer_id):
 def lines(row):
     """The address as the lines of a letter head."""
     return [row["street"], "%s, %s" % (row["city"], row["country"])]
+
+
+def remove(conn, address_id):
+    """Delete an address that no order is delivered to."""
+    get(conn, address_id)
+    used = conn.execute(
+        "SELECT 1 FROM orders WHERE address_id = ? LIMIT 1", (address_id,)).fetchone()
+    require(used is None, "address %d is used by an order" % address_id)
+    conn.execute("DELETE FROM addresses WHERE id = ?", (address_id,))

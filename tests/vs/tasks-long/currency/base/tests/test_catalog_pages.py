@@ -1,7 +1,5 @@
 from _support import ShopCase
 
-from shop import api
-
 
 class CatalogPageTests(ShopCase):
 

@@ -1,5 +1,6 @@
 """Commands for products and customers."""
-from ..catalog import categories, listing, prices, products
+from .. import search
+from ..catalog import categories, importing, listing, prices, products
 from ..customers import customers, loyalty
 from ..money import parse_amount, parse_percent
 
@@ -76,3 +77,12 @@ def category_rename(conn, cfg, args):
 def category_raise(conn, cfg, args):
     raised = prices.raise_category(conn, args.name, parse_percent(args.percent), args.date)
     return "raised %d prices" % len(raised)
+
+
+def product_import(conn, cfg, args):
+    counts = importing.load(conn, args.path, args.date)
+    return "added %d, repriced %d" % (counts["added"], counts["repriced"])
+
+
+def find(conn, cfg, args):
+    return search.render(search.rows(conn, args.text))

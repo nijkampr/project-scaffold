@@ -27,3 +27,8 @@ def outstanding(conn):
            LEFT JOIN receipts r ON r.invoice_id = i.id
            WHERE r.id IS NULL ORDER BY i.id""").fetchall()
     return [row["id"] for row in rows]
+
+
+def all_receipts(conn):
+    """Every receipt, by number."""
+    return conn.execute("SELECT id, invoice_id, date FROM receipts ORDER BY id").fetchall()

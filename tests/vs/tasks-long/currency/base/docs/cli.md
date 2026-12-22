@@ -18,6 +18,9 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 |---|---|
 | `init` | make the database, or upgrade it |
 | `maintenance rebuild` | recompute the daily summary |
+| `maintenance verify` | list what does not agree |
+| `maintenance purge --before D` | cancel drafts dated before D |
+| `maintenance stats` | the schema version and the number of records |
 | `audit show ORDER` | the audit entries of an order, one `SEQ ACTION name=value ...` per line |
 
 ## Products and customers
@@ -35,6 +38,8 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `product supplier SKU SUPPLIER` | choose the usual supplier |
 | `product retire SKU` | stop selling |
 | `product restore SKU` | sell again |
+| `product import F [--date D]` | add and reprice products from a CSV file |
+| `find TEXT` | products, customers and suppliers by name |
 | `category list` | categories with the number of products |
 | `category rename OLD NEW` | rename |
 | `category raise NAME PERCENT [--date D]` | raise every price of a category |
@@ -47,6 +52,8 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `customer unblock CUSTOMER` | let the customer order again |
 | `address add CUSTOMER STREET CITY [--country CC]` | add a delivery address, prints the id |
 | `address list CUSTOMER` | the addresses, default first |
+| `address remove ADDRESS` | delete an address no order uses |
+| `customer import F` | add customers from a CSV file |
 
 ## Orders
 
@@ -77,6 +84,8 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 |---|---|
 | `supplier add NAME [--invoices-in CODE] [--email ADDRESS]` | add a supplier, prints the id |
 | `supplier list` | the suppliers |
+| `supplier show SUPPLIER` | one supplier, its products and awaited goods |
+| `purchase receipts` | every receipt |
 | `supplier edit SUPPLIER --email ADDRESS` | change the mail address |
 | `purchase add SUPPLIER NUMBER --date D --line SKU:QTY:PRICE [--invoiced-in CODE]` | enter an invoice, prints the id; repeat `--line` |
 | `purchase show INVOICE` | lines, totals and receipt |
@@ -107,6 +116,10 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `doc creditnote RETURN` | the credit note of a return |
 | `doc statement CUSTOMER` | the statement of account |
 | `doc packing ORDER` | the packing slip |
+| `doc delivery ORDER` | the delivery note, no amounts |
+| `doc labels ORDER [--boxes N]` | address labels for the boxes |
+| `doc pick-list --date D` | what to pick for the orders of a day |
+| `doc purchase-order SUPPLIER` | what to order, no amounts |
 | `doc count-sheet COUNT` | the sheet for a stock count, no amounts |
 
 ## Reports
@@ -119,6 +132,15 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `report overdue [--date D]` | open invoices |
 | `report daily` | sales per day |
 | `report aging [--date D]` | open amounts by age |
+| `report stock-value` | stock at selling price |
+| `report units --from D --to D` | units sold and returned |
+| `report movements --from D --to D` | units in and out of stock |
+| `report returns --from D --to D` | returned units by reason |
+| `report price-changes --from D --to D` | price changes |
+| `report categories` | products and stock per category |
+| `report purchases --from D --to D` | purchases per supplier |
+| `report unsold --from D --to D` | products without sales |
+| `report backorders` | products sold beyond stock |
 
 ## Export and import
 
