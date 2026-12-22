@@ -597,7 +597,8 @@ rm -rf "$vdir"; cp -R "$hard/retry" "$vdir"; vtd="$tmp/vterm"; rm -rf "$vtd"; mk
 cp -R "$vdir/solutions/good1" "$vdir/solutions/z-hang"; printf 'import time\ntime.sleep(90)\n' >> "$vdir/solutions/z-hang/src/jobs/runner.py"
 env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp=$!
 # vwait: waits for validate.py, at most 30 seconds, and leaves its exit code in vrc
-vwait() { local i=0; while kill -0 "$vp" 2>/dev/null && [ "$i" -lt 300 ]; do i=$((i + 1)); sleep 0.1; done; kill -KILL "$vp" 2>/dev/null; wait "$vp" 2>/dev/null; vrc=$?; }
+# A validate.py still running then is killed with everything below it, so a hang leaves no process behind
+vwait() { local i=0; while kill -0 "$vp" 2>/dev/null && [ "$i" -lt 300 ]; do i=$((i + 1)); sleep 0.1; done; if kill -0 "$vp" 2>/dev/null; then lim_kill "$vp"; kill -KILL "$vp" 2>/dev/null; fi; wait "$vp" 2>/dev/null; vrc=$?; }
 i=0; while ! grep -q "solution good2 is judged correct" "$vres" && [ "$i" -lt 600 ]; do i=$((i + 1)); sleep 0.1; done
 cp "$vres" "$vres.early"; vleft=$(ls -A "$vtd")
 lim_kill "$vp"; vwait
@@ -619,6 +620,17 @@ vqueue; env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp
 i=0; while ! pgrep -f "$vtd/.*/vs-check" > /dev/null && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
 sleep 3; kill "$vp"; vwait
 t "validate: TERM to it alone stops the running checks and starts no queued one: 143, no process, no temp folder" '[ "$vrc" = 143 ] && vclean && ! grep -q "solution slow" "$vres"'
+# Ctrl-C (INT) ends it as TERM does. (A command in the background of a script has INT ignored: validate.py takes it anyway.)
+vqueue; env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp=$!
+i=0; while ! pgrep -f "$vtd/.*/vs-check" > /dev/null && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+sleep 3; vs0=$SECONDS; kill -INT "$vp"; vwait; vsecs=$((SECONDS - vs0))
+t "validate: INT stops the running checks and starts no queued one: 130 within seconds, no process, no temp folder" '[ "$vrc" = 130 ] && [ "$vsecs" -lt 20 ] && vclean && ! grep -q "solution slow" "$vres"'
+rm -rf "$vdir"
+# check.py killed with no chance to clean up: its temp folder is inside the one of validate.py, and goes with that
+rm -rf "$vdir" "$vtd"; cp -R "$hard/retry" "$vdir"; mkdir "$vtd"; mkdir "$vdir/solutions/a0-kill"; cp -R "$vdir/solutions/good1/." "$vdir/solutions/a0-kill/"
+printf 'import os, signal\nos.kill(os.getppid(), signal.SIGKILL)\n' >> "$vdir/solutions/a0-kill/src/jobs/runner.py"
+lim 120 env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1; vrc=$?
+t "validate: the temp folder of a check.py that was killed is gone with its own" '[ "$vrc" = 1 ] && grep -q "^FAIL.*a0-kill: could not be judged" "$vres" && [ -z "$(ls -A "$vtd")" ]'
 rm -rf "$vdir"
 # run directly, because a run of validate.py meets these two moments only by chance: a child asked for after TERM, and a child
 # that was running when TERM came
@@ -656,6 +668,54 @@ sys.exit(v.run("unused"))
 PY
 lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vthread.py" "$vsd" > "$vres" 2>&1; vrc=$?
 t "validate: a TERM taken by a worker thread is handled at once, and it exits 143" '[ "$vrc" = 143 ] && grep -qx "handled: True" "$vres"'
+
+# TERM that arrives while a child is being started: the child is recorded first and then ended, whichever thread starts it
+cat > "$tmp/vstart.py" <<'PY'
+import os, signal, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import validate as v
+real = subprocess.Popen
+def slow_popen(*args, **kw):
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(0.5)
+    return real(*args, **kw)
+def main(task):
+    v.subprocess.Popen = slow_popen
+    v.run_child([sys.executable, "-c", "import time; time.sleep(60)"])
+    return 0
+v.main = main
+sys.exit(v.run("unused"))
+PY
+vs0=$SECONDS; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vstart.py" "$vsd" > "$vres" 2>&1; vrc=$?; vsecs=$((SECONDS - vs0))
+# (the time: cut off by lim it would return 143 as well)
+t "validate: a TERM while a child is being started ends that child too" '[ "$vrc" = 143 ] && [ "$vsecs" -lt 20 ]'
+# a child over its time limit is killed, and so is one that ignores the TERM of a stopping run
+cat > "$tmp/vdeaf.py" <<'PY'
+import signal, subprocess, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import validate as v
+started = []
+real = subprocess.Popen
+def popen(*args, **kw):
+    started.append(real(*args, **kw))
+    return started[-1]
+v.subprocess.Popen = popen
+def run(code, **kw):
+    try:
+        v.run_child([sys.executable, "-c", code], **kw)
+        print("returned")
+    except (v.Stopped, subprocess.TimeoutExpired) as e:
+        print(type(e).__name__, "child ended:", started[-1].poll() is not None)
+run("import time; time.sleep(60)", timeout=1)
+t = threading.Thread(target=run, args=("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",))
+t.start()
+time.sleep(1)
+v.stop(signal.SIGTERM, None)
+t.join(5)
+PY
+lim 40 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vdeaf.py" "$vsd" > "$vres" 2>&1; vrc=$?
+t "validate: a child over its time limit is killed" '[ "$vrc" = 0 ] && grep -qx "TimeoutExpired child ended: True" "$vres"'
+t "validate: a child that ignores TERM is killed when the run stops" '[ "$vrc" = 0 ] && grep -qx "Stopped child ended: True" "$vres"'
 
 # --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.
 # The uid is faked, and the test is made to skip whatever the real uid, so these cases mean the same on every machine.

@@ -93,6 +93,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    # on TERM, end as on an error: subprocess.run kills the tests it started and the temp folder is removed
+    # on TERM (from validate.py, when that is stopped), end as on an error: subprocess.run kills the tests it started and the temp folder is removed
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     sys.exit(main(sys.argv[1:]))

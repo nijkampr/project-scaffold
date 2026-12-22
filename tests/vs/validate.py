@@ -18,8 +18,8 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
 The lines of a solution are printed as soon as it and all before it in name order are judged. One that cannot be judged (the
-worker raises) is a FAIL line with its name. Ended with TERM, it starts nothing more, ends the checks that run, removes its temp
-folders when they are gone and exits 143.
+worker raises) is a FAIL line with its name. Ended with TERM or INT (Ctrl-C), it starts nothing more, ends the checks that run,
+removes its temp folders when they are gone and exits 128 plus the signal (143 or 130).
 """
 import concurrent.futures
 import json
@@ -35,7 +35,8 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 fails = 0
 WORKERS = min(4, os.cpu_count() or 1)  # solutions judged at the same time
-stopping = threading.Event()  # set on TERM: no child is started any more
+stopping = threading.Event()  # set on TERM or INT: no child is started any more
+stopped_by = [signal.SIGTERM]  # the signal that set it
 children = set()  # the running children
 lock = threading.RLock()  # held to start a child and to stop, so no child can appear after the handler looked
 
@@ -45,7 +46,7 @@ class Stopped(Exception):
 
 
 def run_child(cmd, timeout=None, check=False, **kw):
-    """subprocess.run with captured output, for a child that TERM has to reach. Raises Stopped instead of starting one after TERM,
+    """subprocess.run with captured output, for a child that stop() has to reach. Raises Stopped instead of starting one after it,
     and instead of returning what a child ended by it left."""
     with lock:
         if stopping.is_set():
@@ -69,9 +70,10 @@ def run_child(cmd, timeout=None, check=False, **kw):
 
 
 def stop(signum, frame):
-    """The TERM handler. It runs in the main thread, which only waits for main(): that one removes the temp folder, after its
+    """The TERM and INT handler. It runs in the main thread, which only waits for main(): that one removes the temp folder, after its
     workers are done."""
     with lock:
+        stopped_by[0] = signum
         stopping.set()
         live = list(children)
     for p in live:
@@ -306,20 +308,21 @@ def main(task):
 
 
 def run(task):
-    """main() with the TERM handler. Returns the exit code."""
+    """main() with the TERM and INT handler. Returns the exit code."""
     signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     # main() runs in a thread: the handler then never interrupts a thread that holds the lock
     with concurrent.futures.ThreadPoolExecutor(1) as one:
         try:
             job = one.submit(main, task)
-            # never wait without a limit: a TERM that a worker thread takes (Linux, after a STOP and CONT) does not wake this thread,
+            # never wait without a limit: a signal that a worker thread takes (Linux, after a STOP and CONT) does not wake this thread,
             # and the handler runs only here
             while not concurrent.futures.wait([job], timeout=0.05).done:
                 pass
             code = job.result()
         except Stopped:
             pass
-    return 128 + signal.SIGTERM if stopping.is_set() else code
+    return 128 + stopped_by[0] if stopping.is_set() else code
 
 
 if __name__ == "__main__":

@@ -6487,6 +6487,18 @@ upx "lim: the command handles its TERM while the process below it is still froze
 printf '%s\n' 'bash -c '\''trap "sleep 60 & echo \$! > $1" TERM; while :; do sleep 0.1; done'\'' child "$1" &' 'wait' > "$lt/late.sh"
 lim 2 bash "$lt/late.sh" "$lt/late.pid" > /dev/null 2>&1; ltrc=$?
 upx "lim: a process started during the kill is killed too" '[ "$ltrc" = 143 ] && gone "$lt/late.pid"'
+# with job control on, bash 5 returns from wait when the job is only stopped, which lim_kill does first: lim has to wait on
+printf '%s\n' '. "$1"; set -m' 'lim 1 sleep 5; a=$?' 'lim 1 bash -c '\''sleep 5; :'\''; b=$?' 'lim 1 bash -c '\''trap "exit 7" TERM; sleep 5 & wait'\''; c=$?' 'lim 5 bash -c '\''exit 147'\''; d=$?' 'echo "codes $a $b $c $d"' > "$lt/jobs.sh"
+ltj=$(lim 60 "$BASH" "$lt/jobs.sh" "$root/tests/lim.sh" 2>/dev/null)
+upx "lim: under set -m a command cut off returns 143, and one with its own TERM trap or exit its own code, 147 too" 'case "$ltj" in *"codes 143 143 7 147"*) ;; *) false ;; esac'
+# what the command itself starts while it cleans up, and leaves running for more than a second, is killed too
+printf '%s\n' 'trap '\''sleep 60 & echo $! > "$1"; sleep 3; exit 143'\'' TERM' 'sleep 60 & wait' > "$lt/own.sh"
+lim 2 bash "$lt/own.sh" "$lt/own.pid" > /dev/null 2>&1; ltrc=$?
+upx "lim: a process the command starts after its TERM, and still has a second later, is killed" '[ "$ltrc" = 143 ] && gone "$lt/own.pid"'
+# a command that ends in time: its watchdog is ended and never starts to kill
+: > "$lt/killed"
+( lim_kill() { echo "$1" >> "$lt/killed"; }; i=0; while [ "$i" -lt 20 ]; do lim 30 sleep 0.05; i=$((i + 1)); done )
+upx "lim: a command that ends in time is never followed by a kill" '[ -f "$lt/killed" ] && [ ! -s "$lt/killed" ]'
 for f in "$lt"/*.pid; do kill -KILL "$(cat "$f")" 2>/dev/null; done
 mkdir "$lt/nobin"; ltw=$(env -i PATH="$lt/nobin" "$BASH" -c '. "$1"; . "$1"' x "$root/tests/lim.sh" 2>&1)
 upx "lim: without pgrep it warns, once, that processes below a command survive" '[ "$(printf "%s\n" "$ltw" | grep -c "^warning: .*pgrep")" = 1 ]'
