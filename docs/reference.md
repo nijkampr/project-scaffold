@@ -194,7 +194,7 @@ After a `/compact` the transcript has a line for the compaction (it carries `com
 | `CC_BLOAT_TIER2_AT` | 200000 | Step 2, `Context ~205k tokens and climbing.` |
 | `CC_BLOAT_TIER3_AT` | 250000 | Step 3, `Context ~262k tokens, getting large.` |
 | `CC_BLOAT_NAG_AT` | 300000 | Step 4, `Context ~318k tokens, very large.` |
-| `CC_IDLE_MIN_CTX` | 100000 | Smallest context, in tokens, that gets the idle warning. Below it an expired cache costs too little to mention. |
+| `CC_IDLE_MIN_CTX` | 100000 | Smallest context, in tokens, that gets the idle warning. Below it an expired cache costs too little to mention. `0` warns at any size. An invalid value (not a plain number, or more than 9 digits) falls back to 100000. |
 | `CC_IDLE_WARN_MIN` | from the transcript | Minutes of pause before the idle warning. Not set (or 0, or not a plain number): the hook reads the cache lifetime from the last usage record, see below. |
 | `CC_PRICE_PER_MTOK` | unset | Your cache-write price in dollars per million tokens. Adds a dollar figure to the idle warning. |
 
@@ -240,7 +240,7 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 
 - It is an extended regular expression, as `grep -E` reads it, matched case sensitive against the whole command. A command that matches counts as one heavy call. Use `|` for several: `az rest|logcli`.
 - An empty value adds nothing. An expression that does not compile adds nothing either, and the built-in rules stay on. The hook exits 0 and prints no error.
-- Keep it narrow. An expression that matches most commands (`.`, or one with an empty branch such as `a|`) makes every Bash call count.
+- Keep it narrow. An expression that matches most commands, such as `.`, makes every Bash call count. Avoid an empty branch such as `a|`: GNU grep (Linux) matches every command with it, BSD grep (macOS) rejects it, so it adds nothing.
 - The value is only used as a pattern: it is never run as a command. Set it like `CC_HEAVY_MCP`.
 
 `CC_HEAVY_MCP` patterns work like this:
