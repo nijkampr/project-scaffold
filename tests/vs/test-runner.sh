@@ -584,6 +584,10 @@ vbreak lost "mkdir solutions/layered && echo no-such-solution > solutions/layere
 t "validate: a from file that names no solution folder is a FAIL line, not a traceback" '[ "$vrc" = 1 ] && grep -q "^FAIL.*layered: from names another solution" "$vres" && ! grep -q Traceback "$vres"'
 vbreak outsidefrom "mkdir solutions/layered && echo ../base > solutions/layered/from && echo pass > solutions/layered/expect"
 t "validate: a from file that points outside solutions/ is a FAIL line" '[ "$vrc" = 1 ] && grep -q "^FAIL.*layered: from names another solution" "$vres"'
+vbreak selffrom "mkdir solutions/layered && echo layered > solutions/layered/from && echo pass > solutions/layered/expect"
+t "validate: a from file that names its own solution is a FAIL line that says so" '[ "$vrc" = 1 ] && grep -q "^FAIL.*layered: from names the solution itself" "$vres" && ! grep -q Traceback "$vres"'
+vbreak chain "mkdir solutions/mid solutions/layered && echo good1 > solutions/mid/from && echo pass > solutions/mid/expect && echo mid > solutions/layered/from && echo pass > solutions/layered/expect"
+t "validate: a from file that names a solution with a from file of its own is a FAIL line, not a traceback" '[ "$vrc" = 1 ] && grep -q "^FAIL.*layered: from names mid, which has a from file of its own" "$vres" && grep -q "^ok .*solution mid is judged correct" "$vres" && ! grep -q Traceback "$vres"'
 rm -rf "$vdir"
 
 # --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.

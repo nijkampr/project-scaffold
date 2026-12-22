@@ -5,7 +5,8 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
   - every solution folder in solutions/ is committed on main of a fresh copy and judged as its expect file says: `pass` for a
     correct solution, or the names of hidden tests that must fail for a wrong one (the check must say wrong, and name those tests).
     A solution folder may hold a file `from` naming another solution folder: that one is copied first (without its expect and from),
-    then this one over it, so a wrong solution holds only the files it takes back;
+    then this one over it, so a wrong solution holds only the files it takes back. One step only: the solution named has no from
+    file, and a solution does not name itself;
     As root, a named test that skipped cannot fail (root ignores file permissions): a `skip` line says what was not checked;
   - a task with a PROMISES.md (the harder tasks): every row of its table (| P1 | file | sentence | tests |) quotes a sentence that is in that
     file of the repo the model sees, names hidden tests that exist, and every hidden test is named by some row; every numbered item of
@@ -70,18 +71,23 @@ def read_expect(sols, s):
 
 
 def copy_solution(sols, s, dest):
-    """Copies the solution over the repo. With a file `from` in it, the solution named there goes first. False: no such folder."""
+    """Copies the solution over the repo. With a file `from` in it, the solution named there goes first.
+    Returns what is wrong with the from file, or "" after copying."""
     skip = shutil.ignore_patterns("expect", "from")
     try:
         first = open(os.path.join(sols, s, "from")).read().strip()
     except OSError:
         first = ""
     else:
-        if first == s or first not in os.listdir(sols) or not os.path.isdir(os.path.join(sols, first)):
-            return False
+        if first == s:
+            return "from names the solution itself"
+        if first not in os.listdir(sols) or not os.path.isdir(os.path.join(sols, first)):
+            return "from names another solution folder"
+        if os.path.exists(os.path.join(sols, first, "from")):
+            return "from names %s, which has a from file of its own" % first
         shutil.copytree(os.path.join(sols, first), dest, dirs_exist_ok=True, ignore=skip)
     shutil.copytree(os.path.join(sols, s), dest, dirs_exist_ok=True, ignore=skip)
-    return True
+    return ""
 
 
 def promises_check(task, name, repo, names, actual):
@@ -166,8 +172,9 @@ def main(task):
         for s in sorted(os.listdir(sols)):
             d = os.path.join(work, "s-" + s)
             make_repo(d, task)
-            if not copy_solution(sols, s, d):
-                report(False, "%s: solution %s: from names another solution folder" % (name, s), "see %s/from" % s)
+            wrong = copy_solution(sols, s, d)
+            if wrong:
+                report(False, "%s: solution %s: %s" % (name, s, wrong), "see %s/from" % s)
                 continue
             git(d, "add", "--", ".")
             git(d, "commit", "-q", "-m", "solution")
