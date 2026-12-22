@@ -1,0 +1,22 @@
+"""docs/config.md: every key is listed there and checked when the program starts."""
+from _support import ShopCase
+
+
+class ConfigTest(ShopCase):
+
+    def stops(self, **config):
+        self.configure(currencies=None)
+        self.ok("init")
+        self.configure(**config)
+        code, out, err = self.run_shop("report", "daily")
+        self.assertEqual(code, 2)
+        self.assertIn("sales.currencies", err)
+
+    def test_unrated_currency_stops_at_start(self):
+        self.stops(currencies="USD, NOK")
+
+    def test_malformed_code_list_stops_at_start(self):
+        self.stops(currencies="USD;GBP")
+
+    def test_config_page_lists_new_key(self):
+        self.assertIn("sales.currencies", self.repo_file("docs/config.md"))
