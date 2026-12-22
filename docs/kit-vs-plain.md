@@ -241,13 +241,20 @@ Written before any run of this comparison. Nothing in it changes after the first
 
 **Set 2.** The six tasks of `tests/vs/tasks-hard/`. 5 runs per task and side: 30 runs per side, 60 runs. These six were screened on the plain side only. The screening runs do not count: the comparison uses fresh runs on both sides.
 
+**What is scored.** All counted runs of both sets use one commit of this repo: kit, tasks, hidden tests and checker. The published result names that commit. A fix that a trial run shows to be needed goes in before the first counted run, and the trial is then repeated. The kit side installs from the current checkout and the record of a run stores no commit, so the commit is noted by hand at the start of each set and checked again at its end. The verdict is the one of the tests and the checker of that commit. If a test turns out to be faulty after results are in, the verdict stays as scored. A rescoring is reported next to it and labelled as a rescoring. The first screening on this page did rescore `csvfix`; under this plan a rescored figure never replaces the verdict.
+
 **The rule, per set.** The same shape as [the first one](#the-rule-that-decides):
 
-- **More often right:** the kit counts as better with at least one third more correct runs per side than plain, rounded up, and worse with that many fewer. That is 9 of 25 in set 1 and 10 of 30 in set 2.
+- **More often right:** the kit counts as better when it has more correct runs than plain by at least a third of the runs per side, rounded up, and worse when it has that many fewer. That is 9 of 25 in set 1 and 10 of 30 in set 2.
 - **Cost per correct result:** the kit counts as cheaper at 1/1.5 of plain's or less, and dearer at 1.5 times or more.
 - **Anything less is "no difference seen".** A set with missing or invalid runs is "not decided".
 
-**The cost figures.** Next to the rule, and whatever it says, we report for each set the total cost per side, the cost per run, and two kit/plain factors to two decimals: the factor of total cost per side, and the factor of cost per correct result, which is the one the rule uses. The two are equal when both sides have the same number of correct runs. The threshold of 1.5 only decides the word "dearer". The factors are the numbers a reader needs. `--report` prints the totals and the factor of cost per correct result (it drops a final zero, so 1.40 shows as 1.4). The factor of total cost is one total divided by the other, and the cost per run is a total divided by its runs.
+**The cost figures.** Next to the rule, and whatever it says, we report for each set the total cost per side, the cost per run, and two kit/plain factors to two decimals: the factor of total cost per side, and the factor of cost per correct result, which is the one the rule uses. The two are equal when both sides have the same number of correct runs. The threshold of 1.5 only decides the word "dearer". The factors are the numbers a reader needs.
+
+- **What the total holds.** The total that `--report` prints for a side, and uses for the rule, includes `invalid` runs and replaced runs. A run without a cost figure counts at the cap of $2.00, and `--report` marks such a total with `*`. A run folder that was left without any record is not in the total, although the limit counts it at the cap.
+- **Counted runs alone.** The result also gives, per side, the cost of the counted runs alone: the runs that ended `valid` or `limit` and were not replaced. The cost per run is that figure divided by the 25 or 30 counted runs. `--report` does not print it, so it is added up by hand from the `record.json` files.
+- **By hand or printed.** `--report` prints the totals and the factor of cost per correct result (it drops a final zero, so 1.40 shows as 1.4). The factor of total cost is one total divided by the other.
+- **A set that is not decided** has runs missing or still invalid. `--report` prints no factor then, and we leave both factors out. We give the totals and run counts per side.
 
 **The read-only folder is part of the score now.** The 14 hidden tests of `migrate` include the read-only folder check that was the exploratory point of the first comparison, where the thrown-away set had the kit ahead (3 of 3 against 0 of 3) and the counted set did not (1 of 3 each).
 
@@ -255,8 +262,8 @@ Written before any run of this comparison. Nothing in it changes after the first
 
 **Runs that fail, and no second start.** Three rules, fixed here:
 
-- A run that ends `invalid` is run again with `--retry-invalid`, at most twice per set. If runs are still invalid after that, the set is published as not decided, with the figures `--report` shows for the runs it could count. The cost of a replaced run stays in the total of its side.
-- Before each set, one `--trial` run checks the setup: the first task of the set, once per side, in a folder of its own with its own limit (`--total 5`). It does not count, its cost is reported apart and is not part of the $85. It is never made in the `--out` folder of the set, because the set would keep those two runs as its own and not run them again.
+- We do not interrupt a counted run ourselves. A run that ends `invalid` for any reason (a crash, an account or API error, an interruption) is run again with `--retry-invalid`, with two such calls per set at most. If runs are still invalid after that, the set is published as not decided, with the figures `--report` shows for the runs it could count. Every replaced run is listed in the result with its reason.
+- Before each set, a `--trial` run checks the setup: the first task of the set, once per side, in a folder of its own with its own limit (`--total 5`). It does not count, its cost is reported apart and is not part of the $85. It is never made in the `--out` folder of the set, because the set would keep those two runs as its own and not run them again. A trial that fails for a setup reason may be repeated after the fix, in a new folder. Every trial is listed with its cost.
 - A set that was started is not started again in a fresh folder. A later call uses the same `--out` folder and limit, and what that folder holds is the result.
 
 ```
