@@ -1,7 +1,7 @@
 # Handoff: <topic>
 
 <!-- Claude writes this file; you do not fill it in by hand. Ask for it in the main session:
-     Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (that decides the Review starts line), then stop.
+     Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (for the Usual CI time line), then stop.
      Claude saves the result as .claude/handoff-<topic>.md and creates the progress log named on the Progress log line from .claude/PROGRESS.md. Delete this comment in the result. -->
 
 Coordinator = your main Claude Code session. Worktree = a second checkout of the repo made with `git worktree add`, so builders do not collide.
@@ -39,10 +39,10 @@ The coordinator cannot read `/usage` or the status line: they are displays for t
 - Builders (`implementer`): one ticket each, own worktree, follow `.claude/builder-rules.md`, stop at "pushed, PR open".
 - Reviewer (`reviewer`): once per PR, on the finished change, whatever `CLAUDE.md` says about small changes: in a run every PR is reviewed. When it starts is the next line. If it finds something that blocks, the builder fixes it and a new reviewer looks at the new head: one that already said "fix needed" looks for its own points and misses the rest. A reviewer runs the change in a scratch copy from round 1 and marks each verdict `executed` or `read only`. If you limit it (do not run the tests, the machine is busy), it says so at the top of its verdict, and you make up for it in a later round before the merge. After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder, briefed from the progress log and the review findings, because the first builder's context is large by then.
 - Reading and lookups: `scout` or `analyst` when the material is big and only the conclusion matters.
-- Review starts: <in parallel with CI | after CI is green>
+- Review starts: in parallel with CI
 - Usual CI time: <minutes> minutes
 
-Keep "in parallel" unless CI is fast or changes often fail in it. Parallel saves the CI wait on every round. It costs one wasted review when CI goes red, because the fix is a new head and needs a new reviewer. After CI is green fits fast CI, or changes that often fail in CI. The merge rule is the same either way: the gate (`.claude/gate.sh <pr> <sha>`) checks CI and the head SHA, and the label when you set one. That a review passed on that SHA is the coordinator's entry in the progress log, or the label. Merge with `--match-head-commit`.
+The reviewer starts without waiting for CI, which saves the CI wait on every round. It costs one wasted review when CI goes red, because the fix is a new head and needs a new reviewer. An owner who wants the reviewer to wait writes "after CI is green" on that line. The merge rule is the same either way: the gate (`.claude/gate.sh <pr> <sha>`) checks CI and the head SHA, and the label when you set one. That a review passed on that SHA is the coordinator's entry in the progress log, or the label. Merge with `--match-head-commit`.
 
 ## Merge
 
