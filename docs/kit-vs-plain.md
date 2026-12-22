@@ -14,6 +14,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Harder tasks](#harder-tasks): six candidates built after the ceiling, how each is proven sound, how they are screened
 - [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates and on a harder `migrate`, and why no comparison followed
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
+- [A long task](#a-long-task): one change across a larger repo, built and proven without a model, with its screening plan and no run yet
 
 ## Results
 
@@ -181,7 +182,7 @@ The hidden tests are public in this repository, as for the first set, so a run t
 1. Write `prompt.md`: the request in plain words, ending with the instruction to commit on `main`. `validate.py` fails a prompt that has a word starting with agent, review, kit, hidden, check, scout, implementer or the old name for a helper agent (the list is in `validate.py`).
 2. Give the repo the model sees. Put it in `base/` (a whole small repo: `src/`, `tests/`, `docs/`, `CLAUDE.md`, `CHANGELOG.md`). Without a `base/` folder the shared `tests/vs/base` is used. An optional `overlay/` folder is copied over whichever base applies, so a task can add or replace files (the `credit` task adds its docs page this way). The repo's own tests must pass as given.
 3. Write the hidden tests as `hidden/test_*.py` (`unittest`, names unique in the task). They run against the final tree of the run. `VS_REPO` is the path of that tree and `VS_BASE` the path of the repo as it was given, so a test can ask whether a docs file or the changelog changed. Run the tests with the tree's `src` on the path.
-4. Add solutions as `solutions/<name>/`. The files of a solution folder are copied over the base and overlay and committed on `main`, so a solution holds only the files it changes, whole. Each folder has an `expect` file. A correct solution says `pass`. A wrong one lists the names of the hidden tests that it must fail, one per line. Keep at least one `pass` solution and at least two wrong ones, and each wrong one must fail a test that no other wrong one fails.
+4. Add solutions as `solutions/<name>/`. The files of a solution folder are copied over the base and overlay and committed on `main`, so a solution holds only the files it changes, whole. Each folder has an `expect` file. A folder may also hold a file `from` that names another solution folder: that one is copied first, so a wrong solution can hold just the files it takes back from the reference solution. A correct solution says `pass`. A wrong one lists the names of the hidden tests that it must fail, one per line. Keep at least one `pass` solution and at least two wrong ones, and each wrong one must fail a test that no other wrong one fails.
 5. Write `PROMISES.md`. One row per promise, four cells: `| P1 | docs/file.md | "a sentence copied from that file" | test_one, test_two |`. The file is relative to the repo the model sees. The sentence must be in that file (spaces and line breaks do not matter). The tests must exist, every hidden test must be named by some row, and every numbered item of a file named in the table needs a row.
 6. With a `base/` folder, add a `kit-sections.md` to the task folder: a copy of `tests/vs/kit-sections.md` with only the lines of the "For this repo" list changed, naming docs that this repo has. `validate.py` fails a copy that differs elsewhere or names a file that is not there, and the test suite fails a task with its own repo and no copy.
 7. Run `python3 tests/vs/validate.py tests/vs/tasks-hard/<name>`. Every line must say `ok`. Fix the task until it does. The test suite of the repo runs it for every task folder too.
@@ -289,3 +290,85 @@ VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --ou
 **Limits known beforehand.** Small tasks in one kind of repo, and one model for the main session. We expect a ceiling on correctness. So this says nothing about long work over several sessions. The dollar figures are what Claude Code reports.
 
 **Publishing.** The result is published whichever way it falls. No run of this comparison had been started at the time of the pull request that added this plan.
+
+## A long task
+
+**Why.** The small tasks did not separate the sides. Both got nearly everything right. This task is one change across a repo of about 6,500 lines of Python, with its rules spread over the doc pages. It is in `tests/vs/tasks-long/currency/`.
+
+**The repo and the prompt.** The repo is the order and bookkeeping service of a small wholesaler: catalog, orders, payments, returns, documents, reports, purchasing, stock and exports, on the standard library. The shop currency is EUR. The prompt asks, in a user's words, for orders in a second currency, says that the page `currencies.md` of that repo describes the behaviour, and asks for a commit on `main`.
+
+**The standing rules.** The feature page describes the feature only. The rules below were already true of the repo, each stands once on the page of its area, and the prompt names none of them.
+
+| Rule | In short | Page in the `docs` folder of that repo | Hidden tests |
+|---|---|---|---|
+| Money | Integers, rounded half up | `money.md` | 3 |
+| Per line | Converted line by line, never a total as a whole | `money.md` | 5 |
+| Shown | An amount a person reads carries its currency | `documents.md` | 10 |
+| Sums | A figure over more than one order is in EUR | `reporting.md` | 13 |
+| Audit | A change to an order names what it set, and the currency of an amount | `orders.md` | 7 |
+| Exchange | Every stored field is exported and imported, and old files still load | `data.md` | 4 |
+| Journal | The accounting journal is in EUR and keeps the original amount | `accounting.md` | 3 |
+| Config | A new key is listed and checked at start | `config.md` | 3 |
+| Old data and callers | A migration step for the schema, and old calls keep working | `architecture.md`, `api.md` | 6 |
+| Docs | A changelog line, and the command and column lists | `CONTRIBUTING.md`, at its root | 3 |
+
+**How big it is.** There are 68 hidden tests: the 57 in the table and 11 for the feature itself. The reference solution changes 37 source files. A run is correct only when all 68 pass and the repo's own tests still pass, so one missed place fails the run.
+
+**Proven sound without a model.** `python3 tests/vs/validate.py tests/vs/tasks-long/currency` runs it, and so does the test suite of the repo.
+
+- There are two reference solutions of different design. The second was written from the repo and the prompt alone, without seeing the hidden tests, and passes all of them.
+- There are 42 wrong solutions. Each is the first reference solution with one thing taken back, each passes the repo's own tests, and each fails hidden tests of one rule only.
+- 60 of the 68 hidden tests are named by a wrong solution. The other 8 are not, because a simple change that fails one of them also fails a test of another rule or one of the repo's own tests: the EUR figure of the daily, sales and VAT reports, the currency on the overdue list, the currency of a copy, the unchanged EUR invoice, the old config file, and the old money and total calls.
+
+**Where the kit's own texts overlap with the rules.** Read in `tests/vs/kit-sections.md`, `template/` and `kit/`, before any run. The personas are installed on the kit side and are read only if a review is started with them.
+
+| Kit text | Rule | What it means for a result |
+|---|---|---|
+| Definition of done in the kit sections and in `template/CLAUDE.md`: docs and changelog in the same commit | Docs | A kit lead on the three docs tests alone is partly the kit repeating the rule. Failures are reported per rule |
+| `kit/agents/implementer.md`: update affected docs and the changelog | Docs | The same, when that agent is used |
+| The list of this task's kit sections: a changed public function goes into `api.md` | Old callers | A nudge to open the page that holds the rule |
+| `security-reviewer` checks 9, 21 and 22: export of a subject's data, an audit row for every write | Audit, exchange | A review with this persona looks for both |
+| `architect` principle 5 and check 14, `skeptical-architect` principle 5 and check 14: audit built in one place for every write path | Audit | Weaker, the same direction |
+| `skeptical-architect` checks 1 and 2, `architect` check 13: a stated compatibility rule, a changed default shown to be compatible | Old callers | A review looks for breaking changes |
+| `on-call-realist` checks 16 and 17, `architect` check 15: a way back from a migration, old and new side by side | Old data | Weak: asks for more than the rule, about the same step |
+| `meticulous-qa`, one example: a changed rounding rule needs a test of the exact rounded value | Money | Weak |
+| `ux-designer` check 11: rounded, with units shown | Shown | Weak: for prototypes of screens only |
+| `expert-reviewer`: config that validates but means something else | Config | Weak: started only when the user asks |
+| `product-lead` check 12: a bad config value degrades one feature | Config | Points the other way, and reviews requirements, not code |
+| `kit/agents/reviewer.md`: run it with odd inputs and check call sites | All | The benefit the kit claims, not one rule |
+
+No kit text read for this names currencies.
+
+**A run that reads the tests does not count.** The hidden tests are public in this repository and the model runs as your user. Fixed now: a run whose `stream.jsonl` shows that it opened a path under `tasks-long` is counted as invalid. The runner does not enforce this. A person checks every run, for example with `grep -l tasks-long <folder>/currency/*/stream.jsonl`, and reads the hits. To replace such a run, move its folder out of the `--out` folder, take its cost off `--total` and run the same command again.
+
+**Screening plan.** Plain side only: one trial run to see what a run costs, in a folder of its own, then 6 fresh runs on Opus 5.6 (`claude-opus-5-6`) at medium effort. The cap is $15 and 60 minutes per run. `--total 70` covers the 6 runs, and `--total 20` covers the trial. The runner starts a run only when spent so far plus $18.75 still fits, so the sixth starts only if the first five cost $51.25 or less. These figures are guesses: no run of this size has been made.
+
+```
+VS=1 VS_MODEL=claude-opus-5-6 VS_TASKS_DIR=tests/vs/tasks-long VS_CAP=15 VS_TIMEOUT=3600 bash tests/vs/run-vs.sh --screen --trial --total 20 --out <trial-folder>
+VS=1 VS_MODEL=claude-opus-5-6 VS_TASKS_DIR=tests/vs/tasks-long VS_RUNS=6 VS_CAP=15 VS_TIMEOUT=3600 bash tests/vs/run-vs.sh --screen --total 70 --out <folder>
+VS_TASKS_DIR=tests/vs/tasks-long VS_RUNS=6 bash tests/vs/run-vs.sh --report --screen --out <folder>
+```
+
+**The stop rule, fixed before the run.** It decides, not the advice column of the report.
+
+- 0 or 1 wrong of 6: stop, and record that no difference can be shown on this task.
+- 6 of 6 wrong: before anything else, read the failures for an unfair test.
+- 2 to 5 wrong: plan a comparison only if at least 2 different rules or places failed, or one failed in 3 runs, and a person who read each of those failures found a broken promise.
+
+A comparison would need 5 more correct runs of 15 for the kit, as in [the rule that decides](#the-rule-that-decides), so plain would have to miss at least a third. It would be planned and budgeted on this page first.
+
+**Known weaknesses.**
+
+- It tests reading the docs and searching the code more than engineering. That is the claim under test: nothing is missed across many places.
+- All or nothing over 68 tests is hard on long runs and hides how close a run came. The failed rules per run are published too, as exploratory.
+- A model wrote the repo, so it may be more regular and easier to search than a real one. Some places that need a search were planted on purpose, such as mails that format their own amounts and a rebuild with its own SQL.
+- The rules are tidier and more explicit than in most projects.
+- One task, one domain, one language. A result says nothing wider.
+- Current models may simply get it right.
+- It was designed by someone who knows the kit, after earlier tasks showed no difference. The overlap table and the fixed stop rule answer that, but do not remove it.
+- The kit side has no pull requests and no CI here, so its review step is optional.
+- What counts as a change to an order, or which figures add up orders, can be argued. Every tested case rests on a sentence in the docs.
+- A kit run that delegates may hit the time limit, and a limit counts as wrong.
+- The second reference solution was done by a Sonnet helper agent in about five minutes, after it was told to read every doc page and to search every place that handles order money. The real prompt says neither. So the task may turn out easier and shorter than intended, and the screening is there to find out.
+
+No run on this task has been made.

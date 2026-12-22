@@ -616,7 +616,7 @@ t "validate: a kit-sections.md of a task that names a page its repo does not hav
 rm -rf "$vdir"
 
 # a task with a repo of its own and no kit-sections.md would be told to update the docs of another repo
-for d in "$hard"/*/; do
+for d in "$hard"/*/ "$vsd"/tasks-long/*/; do
   [ -d "${d}base" ] || continue
   t "kit sections: $(basename "$d") has a repo of its own and a kit-sections.md for it" '[ -f "${d}kit-sections.md" ]'
 done

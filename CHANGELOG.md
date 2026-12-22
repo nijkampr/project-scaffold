@@ -4,6 +4,8 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- A long comparison task, `currency` in `tests/vs/tasks-long/`: one change across a repo of about 6,500 lines with its rules spread over the doc pages, 68 hidden tests, two reference solutions and 42 wrong ones, and its screening plan in `docs/kit-vs-plain.md`. No run has been made (#92)
+- A solution of a comparison task may hold a file `from` naming another solution, which `validate.py` copies first (#92)
 - The kit side of a comparison task with a repo of its own gets the kit sections filled in for that repo (`kit-sections.md` in the task folder), not the docs list of the `parcel` repo, checked by `validate.py` (#91)
 - The plan for a second comparison of the kit against plain Claude Code, on Opus 5.6 with 5 runs per task and side, is written in `docs/kit-vs-plain.md` before any of its runs: two task sets, the rule per set, the cost figures it reports and the budget (#91)
 - The comparison task `migrate` has three more hidden tests (read-only folder, unreadable file, file that is not a database), its reference solutions raise `MigrationError` for those failures and two more wrong solutions are kept. The two permission tests skip as root, and `validate.py` run as root says which wrong solution it could not check (#91)
