@@ -4,8 +4,8 @@ A confirmed order is added to the day it was confirmed. Cancelling takes it
 out of that day again. A return takes its value off the day of the return.
 A day on which nothing is left has no row.
 """
-from .. import fx
 from ..orders import totals
+from ..returns import shop_values
 
 
 def _apply(conn, day, orders, net, vat):
@@ -44,12 +44,12 @@ def on_cancel(conn, order_id):
 def on_return(conn, return_id):
     day = conn.execute("SELECT date FROM returns WHERE id = ?", (return_id,)).fetchone()["date"]
     lines = conn.execute(
-        """SELECT l.net_cents, l.vat_cents, o.fx_ppm
+        """SELECT l.id, o.fx_ppm
            FROM return_lines l
            JOIN returns r ON r.id = l.return_id
            JOIN orders o ON o.id = r.order_id
            WHERE l.return_id = ? ORDER BY l.id""",
         (return_id,)).fetchall()
-    amounts = [fx.shop_amounts(line, line["fx_ppm"]) for line in lines]
+    amounts = [shop_values.of(conn, line["id"], line["fx_ppm"]) for line in lines]
     _apply(conn, day, 0, -sum(item["net_cents"] for item in amounts),
            -sum(item["vat_cents"] for item in amounts))

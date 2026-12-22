@@ -3,13 +3,14 @@ from .. import fx
 from ..errors import require
 from ..money import format_amount
 from ..orders import totals
+from ..returns import shop_values
 
 _BOUGHT = """SELECT o.customer_id, l.qty, l.unit_cents, l.discount_bp, l.vat_bp, o.fx_ppm
              FROM order_lines l JOIN orders o ON o.id = l.order_id
              WHERE o.status = 'confirmed'
              ORDER BY l.id"""
 
-_CREDITED = """SELECT o.customer_id, l.net_cents, l.vat_cents, o.fx_ppm
+_CREDITED = """SELECT l.id, o.customer_id, o.fx_ppm
                FROM return_lines l
                JOIN returns r ON r.id = l.return_id
                JOIN orders o ON o.id = r.order_id
@@ -24,7 +25,7 @@ def rows(conn, limit=None):
         value = fx.shop_amounts(totals.line_amounts(row), row["fx_ppm"])["gross_cents"]
         gross[row["customer_id"]] = gross.get(row["customer_id"], 0) + value
     for row in conn.execute(_CREDITED):
-        value = fx.shop_amounts(row, row["fx_ppm"])["gross_cents"]
+        value = shop_values.of(conn, row["id"], row["fx_ppm"])["gross_cents"]
         gross[row["customer_id"]] = gross.get(row["customer_id"], 0) - value
     result = []
     for customer_id, cents in gross.items():

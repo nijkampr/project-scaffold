@@ -6,6 +6,7 @@ return.
 from .. import dates, fx
 from ..money import format_amount, format_percent
 from ..orders import totals
+from ..returns import shop_values
 
 
 def rows(conn, start, end):
@@ -27,7 +28,7 @@ def rows(conn, start, end):
         amounts = fx.shop_amounts(totals.line_amounts(line), line["fx_ppm"])
         add(line["vat_bp"], amounts["net_cents"], amounts["vat_cents"])
     credited = conn.execute(
-        """SELECT o.vat_bp, l.net_cents, l.vat_cents, s.fx_ppm
+        """SELECT l.id, o.vat_bp, s.fx_ppm
            FROM return_lines l
            JOIN returns r ON r.id = l.return_id
            JOIN orders s ON s.id = r.order_id
@@ -35,7 +36,7 @@ def rows(conn, start, end):
            WHERE r.date BETWEEN ? AND ?
            ORDER BY l.id""", (start, end)).fetchall()
     for line in credited:
-        amounts = fx.shop_amounts(line, line["fx_ppm"])
+        amounts = shop_values.of(conn, line["id"], line["fx_ppm"])
         add(line["vat_bp"], -amounts["net_cents"], -amounts["vat_cents"])
     return [per_rate[rate] for rate in sorted(per_rate)]
 

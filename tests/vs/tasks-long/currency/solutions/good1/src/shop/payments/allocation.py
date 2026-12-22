@@ -7,6 +7,7 @@ the customer.
 from .. import fx
 from ..money import SHOP_CURRENCY
 from ..orders import create, totals
+from ..returns import shop_values
 
 
 def paid(conn, order_id):
@@ -55,9 +56,9 @@ def in_shop(conn, item):
     result["paid_cents"] = sum(fx.to_shop(row["amount_cents"], ppm) for row in conn.execute(
         "SELECT amount_cents FROM payments WHERE order_id = ? ORDER BY id", (order_id,)))
     result["credited_cents"] = sum(
-        fx.to_shop(row["net_cents"], ppm) + fx.to_shop(row["vat_cents"], ppm)
+        shop_values.of(conn, row["id"], ppm)["gross_cents"]
         for row in conn.execute(
-            """SELECT l.net_cents, l.vat_cents FROM return_lines l
+            """SELECT l.id FROM return_lines l
                JOIN returns r ON r.id = l.return_id
                WHERE r.order_id = ? ORDER BY l.id""", (order_id,)))
     rest = result["gross_cents"] - result["paid_cents"] - result["credited_cents"]

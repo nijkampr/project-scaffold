@@ -9,6 +9,7 @@ from .. import fx
 from ..documents import layout
 from ..money import SHOP_CURRENCY
 from ..orders import totals
+from ..returns import shop_values
 from ..purchasing import invoices
 
 COLUMNS = ("date", "doc", "account", "amount", "orig_currency", "orig_amount")
@@ -69,9 +70,9 @@ def _credit_notes(conn):
            FROM returns r JOIN orders o ON o.id = r.order_id ORDER BY r.id""").fetchall()
     for note in notes:
         lines = conn.execute(
-            "SELECT net_cents, vat_cents FROM return_lines WHERE return_id = ? ORDER BY id",
+            "SELECT id, net_cents, vat_cents FROM return_lines WHERE return_id = ? ORDER BY id",
             (note["id"],)).fetchall()
-        converted = [fx.shop_amounts(line, note["fx_ppm"]) for line in lines]
+        converted = [shop_values.of(conn, line["id"], note["fx_ppm"]) for line in lines]
         net = sum(item["net_cents"] for item in converted)
         vat = sum(item["vat_cents"] for item in converted)
         own_net = sum(line["net_cents"] for line in lines)

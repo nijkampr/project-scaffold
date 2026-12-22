@@ -18,6 +18,7 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
 """
+import concurrent.futures
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 fails = 0
+WORKERS = min(4, os.cpu_count() or 1)  # solutions judged at the same time
 
 
 def report(ok, what, why=""):
@@ -88,6 +90,17 @@ def copy_solution(sols, s, dest):
         shutil.copytree(os.path.join(sols, first), dest, dirs_exist_ok=True, ignore=skip)
     shutil.copytree(os.path.join(sols, s), dest, dirs_exist_ok=True, ignore=skip)
     return ""
+
+
+def judge_solution(task, sols, s, dest):
+    """Builds the repo of one solution and judges it. Returns (what is wrong with its from file, result). Runs in a worker thread."""
+    make_repo(dest, task)
+    wrong = copy_solution(sols, s, dest)
+    if wrong:
+        return wrong, None
+    git(dest, "add", "--", ".")
+    git(dest, "commit", "-q", "-m", "solution")
+    return "", judge(task, dest)
 
 
 def promises_check(task, name, repo, names, actual):
@@ -169,16 +182,14 @@ def main(task):
         sols = os.path.join(task, "solutions")
         actual = {}
         report(any(read_expect(sols, s) == ["pass"] for s in os.listdir(sols)), "%s: has a reference solution (expect: pass)" % name, "no solution folder says pass")
-        for s in sorted(os.listdir(sols)):
-            d = os.path.join(work, "s-" + s)
-            make_repo(d, task)
-            wrong = copy_solution(sols, s, d)
+        solutions = sorted(os.listdir(sols))
+        # side by side, but reported in the order of the names, so the output is the same every time
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            judged = list(pool.map(lambda s: judge_solution(task, sols, s, os.path.join(work, "s-" + s)), solutions))
+        for s, (wrong, r) in zip(solutions, judged):
             if wrong:
                 report(False, "%s: solution %s: %s" % (name, s, wrong), "see %s/from" % s)
                 continue
-            git(d, "add", "--", ".")
-            git(d, "commit", "-q", "-m", "solution")
-            r = judge(task, d)
             actual[s] = frozenset(r["hidden_failed"]) | frozenset(r["existing_failed"])
             want = read_expect(sols, s)
             if not want:

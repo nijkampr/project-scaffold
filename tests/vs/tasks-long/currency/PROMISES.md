@@ -10,7 +10,8 @@ Rows P1 to P12 are the standing rules (and the copy rule), P13 to P32 the senten
 
 Known gaps: the hidden tests do not catch every way to break these rows, so a run can be scored correct while it breaks one.
 
-- P2: a statement, aging report or credit limit that converts an order total, or what is open on it, as a whole passes. Line by line is tested for the VAT, sales and daily reports, the rebuild and the journal only.
+- P2: a statement, aging report, credit limit, top customers report or loyalty points figure that converts an order total, or what is open on it, as a whole passes. Line by line is tested for the VAT, sales and daily reports, the rebuild and the journal only.
+- P2 and `docs/money.md`, partial returns: converting each credit note to EUR on its own passes. It can leave a cent behind in EUR after everything is returned.
 - P19: `order set-currency` on a cancelled order passes. Only a confirmed order is tried.
 
 | Id | File | Sentence | Hidden tests |

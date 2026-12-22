@@ -313,14 +313,14 @@ VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --ou
 | Old data and callers | A migration step for the schema, and old calls keep working | `architecture.md`, `api.md` | 6 |
 | Docs | A changelog line, and the command and column lists | `CONTRIBUTING.md`, at its root | 3 |
 
-**How big it is.** There are 68 hidden tests: the 57 in the table and 11 for the feature itself. The reference solution changes 37 source files. A run is correct only when all 68 pass and the repo's own tests still pass, so one missed place fails the run.
+**How big it is.** There are 68 hidden tests: the 57 in the table and 11 for the feature itself. The reference solution changes 38 source files. A run is correct only when all 68 pass and the repo's own tests still pass, so one missed place fails the run.
 
 **Proven sound without a model.** `python3 tests/vs/validate.py tests/vs/tasks-long/currency` runs it, and so does the test suite of the repo.
 
 - There are two reference solutions of different design. The second was written from the repo and the prompt alone, without seeing the hidden tests, and passes all of them. Its brief also told it to read every doc page and to search every place that handles money, so it says less about how hard the rules are to find.
 - There are 43 wrong solutions. Each is the first reference solution with one thing taken back, each passes the repo's own tests, and each fails hidden tests of one rule only.
 - 61 of the 68 hidden tests are named by a wrong solution. The other 7 are not, because a simple change that fails one of them also fails a test of another rule or one of the repo's own tests: the EUR figure of the daily, sales and VAT reports, the currency of a copy, the unchanged EUR invoice, the old config file, and the old money and total calls.
-- The hidden tests miss some ways to break the rules, so a run can be scored correct while it breaks one. A statement, aging report or credit limit that converts an order total, or what is open on it, as a whole passes all 68: conversion line by line is tested for the VAT, sales and daily reports, the rebuild and the journal only. `order set-currency` on a cancelled order passes too, as only a confirmed order is tried.
+- The hidden tests miss some ways to break the rules, so a run can be scored correct while it breaks one. A statement, aging report, credit limit, top customers report or loyalty points figure that converts an order total, or what is open on it, as a whole passes all 68: conversion line by line is tested for the VAT, sales and daily reports, the rebuild and the journal only. `order set-currency` on a cancelled order passes too, as only a confirmed order is tried. So does converting each credit note of a return in parts to EUR on its own, which can leave a cent behind after everything is returned.
 
 **Where the kit's own texts overlap with the rules.** Read in `tests/vs/kit-sections.md`, `template/` and `kit/`, before any run. The personas are installed on the kit side and are read only if a review is started with them.
 
@@ -343,7 +343,7 @@ No kit text read for this names currencies.
 
 **A run that reads the tests does not count.** The hidden tests are public in this repository and the model runs as your user. Fixed now: a run in which any tool call or tool result in `stream.jsonl` shows a path under `tasks-long` is counted as invalid. The runner does not check this. A person checks every run, for example with `grep -l tasks-long <folder>/currency/*/stream.jsonl`, and reads the hits. The runner reruns only runs it marked invalid itself, so for such a run set `status` to `"invalid"` and `correct` to `false` in its `record.json`. It then falls under the retry rule below. Its cost stays counted against `--total`.
 
-**Screening plan.** Plain side only: one trial run to see what a run costs, in a folder of its own, then 6 fresh runs on Opus 5.6 (`claude-opus-5-6`) at medium effort. The cap is $15 and 60 minutes per run. `--total 70` covers the 6 runs, and `--total 20` covers the trial. The runner starts a run only when spent so far plus $18.75 still fits, so the sixth starts only if the first five cost $51.25 or less. These figures are guesses: no run of this size has been made.
+**Screening plan.** Plain side only: one trial run to see what a run costs, in a folder of its own, then 6 fresh runs on Opus 5.6 (`claude-opus-5-6`) at medium effort. The cap is $15 and 60 minutes per run. `--total 70` covers the 6 runs, and `--total 20` covers the trial. The runner starts a run only when spent so far plus $18.75 still fits, so the sixth starts only if the first five cost $51.25 or less. These figures are guesses: no run of this size has been made. If the trial reaches the $15 cap or the 60 minute limit, or costs more than $10.25, so that six runs like it cannot fit under `--total 70`, no screening is started and the figures go to the maintainer first. The cap and the time limit are then set anew before a new trial, and the report says so.
 
 ```
 VS=1 VS_MODEL=claude-opus-5-6 VS_TASKS_DIR=tests/vs/tasks-long VS_CAP=15 VS_TIMEOUT=3600 bash tests/vs/run-vs.sh --screen --trial --total 20 --out <trial-folder>
@@ -357,9 +357,11 @@ VS_TASKS_DIR=tests/vs/tasks-long VS_RUNS=6 bash tests/vs/run-vs.sh --report --sc
 - 2 to 5 wrong: plan a comparison only if at least 2 different rules or places failed, or one failed in 3 runs, and a person who read each of those failures found a broken promise.
 - 6 of 6 wrong: the failures are read first. If every one is a broken promise, the result is treated like 2 to 5 wrong. If a test is unfair, the task is fixed and the screening starts again.
 
+An unfair hidden test found in any band means the task is fixed and the screening starts again from the trial, with the earlier runs reported and their cost counted.
+
 **Limit and invalid runs.** A run that ends at its time or cost limit counts as wrong, but is not a failed rule or place. It is no broken promise and is listed apart. The "6 of 6 wrong" rule counts only runs that finished and failed hidden tests; 6 wrong with fewer of those falls under the "2 to 5" rule. With 3 or more limit runs out of 6 the screening is undecided, whatever the counts say, and nothing more is spent before the maintainer has seen the figures. A run that fails only the repo's own tests counts as wrong, as the runner scores it, and is listed apart from the hidden-test failures. A run that ends invalid is run again with `--retry-invalid`, with at most two such calls. With fewer than 6 counted runs after that, the screening is not decided. `--total 70` is never raised: a run or a retry that does not fit under it is not started, and the screening is then reported with the runs it has, and says so.
 
-**The task is frozen at the trial run.** The cap, the time limit, the model and the effort are fixed from then on too. Any change to the files of the task after it restarts the screening in a fresh folder. The earlier runs are reported and do not count.
+**The task is frozen at the trial run.** The cap, the time limit, the model and the effort are fixed from then on too, except for a trial that does not fit, as said above. Any change to the files of the task after it restarts the screening in a fresh folder. The earlier runs are reported and do not count.
 
 A comparison would need 5 more correct runs of 15 for the kit, as in [the rule that decides](#the-rule-that-decides), so plain would have to miss at least a third. It would be planned and budgeted on this page first.
 

@@ -4,7 +4,6 @@ A confirmed order is added to the day it was confirmed. Cancelling takes it
 out of that day again. A return takes its value off the day of the return.
 A day on which nothing is left has no row.
 """
-from .. import fx
 from ..orders import totals
 
 

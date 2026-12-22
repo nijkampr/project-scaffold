@@ -5,6 +5,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 ## [Unreleased]
 
 - A long comparison task, `currency` in `tests/vs/tasks-long/`: one change across a repo of about 6,500 lines, tests included, with its rules spread over the doc pages, 68 hidden tests, two reference solutions and 43 wrong ones, and its screening plan in `docs/kit-vs-plain.md`. No run has been made (#92)
+- `validate.py` judges up to 4 solutions of a comparison task at a time, and the test suite gives the long task 900 seconds, after a slow CI runner hit the 300 second limit (#92)
 - A solution of a comparison task may hold a file `from` naming another solution, which `validate.py` copies first (#92)
 - The kit side of a comparison task with a repo of its own gets the kit sections filled in for that repo (`kit-sections.md` in the task folder), not the docs list of the `parcel` repo, checked by `validate.py` (#91)
 - The plan for a second comparison of the kit against plain Claude Code, on Opus 5.6 with 5 runs per task and side, is written in `docs/kit-vs-plain.md` before any of its runs: two task sets, the rule per set, the cost figures it reports and the budget (#91)

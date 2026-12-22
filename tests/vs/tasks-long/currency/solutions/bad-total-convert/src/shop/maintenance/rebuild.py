@@ -19,10 +19,19 @@ _SOLD = """SELECT o.confirm_date AS day, COUNT(DISTINCT o.id) AS orders,
            WHERE o.status = 'confirmed'
            GROUP BY o.confirm_date""" % (_SHOP % ("SUM(%s)" % _LINE_NET), _SHOP % ("SUM(%s)" % _LINE_VAT))
 
-_RETURNED = """SELECT r.date AS day, SUM(%s) AS net, SUM(%s) AS vat
-               FROM returns r JOIN return_lines l ON l.return_id = r.id
-               JOIN orders o ON o.id = r.order_id
-               GROUP BY r.date""" % (_SHOP % "l.net_cents", _SHOP % "l.vat_cents")
+# Each return line with what was returned of its order line up to and with it: the
+# EUR value is the difference of the two converted running sums.
+_SO_FAR = """SELECT r.date, r.order_id, l.net_cents, l.vat_cents,
+                    SUM(l.net_cents) OVER line AS net_so_far,
+                    SUM(l.vat_cents) OVER line AS vat_so_far
+             FROM return_lines l JOIN returns r ON r.id = l.return_id
+             WINDOW line AS (PARTITION BY r.order_id, l.line_no ORDER BY l.id)"""
+
+_RETURNED = ("""SELECT l.date AS day, SUM(%s - %s) AS net, SUM(%s - %s) AS vat
+                FROM (""" + _SO_FAR + """) l JOIN orders o ON o.id = l.order_id
+                GROUP BY l.date""") % (
+    _SHOP % "l.net_so_far", _SHOP % "(l.net_so_far - l.net_cents)",
+    _SHOP % "l.vat_so_far", _SHOP % "(l.vat_so_far - l.vat_cents)")
 
 
 def compute(conn):

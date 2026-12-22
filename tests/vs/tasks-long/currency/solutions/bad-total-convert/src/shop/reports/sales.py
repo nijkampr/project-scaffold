@@ -18,6 +18,7 @@ def _later(amounts, line, key):
     return {"net_cents": after[0] - before[0], "vat_cents": after[1] - before[1]}
 from ..money import format_amount
 from ..orders import totals
+from ..returns import shop_values
 
 SHIPPING_KEY = "shipping"
 
@@ -34,7 +35,7 @@ def _sold(conn, start, end):
 
 def _returned(conn, start, end):
     return conn.execute(
-        """SELECT p.sku, l.qty, l.net_cents, l.vat_cents, s.fx_ppm
+        """SELECT l.id, p.sku, l.qty, s.fx_ppm
            FROM return_lines l
            JOIN returns r ON r.id = l.return_id
            JOIN orders s ON s.id = r.order_id
@@ -60,7 +61,7 @@ def _collect(conn, start, end):
         amounts = _later(totals.line_amounts(line), line, line["sku"])
         add(line["sku"], line["qty"], amounts["net_cents"], amounts["vat_cents"])
     for line in _returned(conn, start, end):
-        amounts = fx.shop_amounts(line, line["fx_ppm"])
+        amounts = shop_values.of(conn, line["id"], line["fx_ppm"])
         add(line["sku"], -line["qty"], -amounts["net_cents"], -amounts["vat_cents"])
     return [per_sku[key] for key in sorted(per_sku)]
 
