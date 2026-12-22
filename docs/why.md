@@ -63,7 +63,7 @@ Anthropic's post [Rethinking Claude Code best practices](https://claude.dev/blog
 
 **The first comparison, on Opus 5.5 and five tasks, also ended at the ceiling.** Both sides got 15 of 15 right (3 runs per side and task, Claude Code 2.1.347). The kit side cost $5.87 against $4.29 in total, $0.39 against $0.29 per correct result, a factor of 1.37, also "no difference seen" by the rule. The kit's `reviewer` ran in 6 of the 15 kit runs and cost $0.54 of the $1.58 difference. Do not read its factor and the newer one as a before and after: the model, Claude Code version, kit, run count and `migrate` tests differ, and no `reviewer` ran in the newer runs.
 
-**It does not say the kit helps on bigger work, and it does not say it does not.** Tasks that every run gets right cannot show an improvement, and the kit has not been run on larger or longer work. One longer task was tried with plain Claude Code alone and came out right in 6 of 6 runs, so [no comparison was run on it](kit-vs-plain.md#screening-result-of-the-long-task). The method, the table and the limits are in [the comparison](kit-vs-plain.md#second-comparison-the-result).
+**It does not say the kit helps on bigger work, and it does not say it does not.** Tasks that every run gets right cannot show an improvement, and the kit has not been measured on larger or longer work. One longer task was tried with plain Claude Code alone and came out right in 6 of 6 runs, so [no comparison was run on it](kit-vs-plain.md#screening-result-of-the-long-task). The method, the table and the limits are in [the comparison](kit-vs-plain.md#second-comparison-the-result).
 
 ## A limit of the fresh reviewer
 

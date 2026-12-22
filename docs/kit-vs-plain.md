@@ -336,7 +336,7 @@ Per task, 5 runs per side, cost of the 5 runs added up:
 **What these tasks cannot show.**
 
 - **Whether the kit helps or hurts correctness.** Every run on both sides was correct.
-- **What a review round costs.** No helper agent started on either side, so no `reviewer` ran. The cost figures above are those of the main session with and without the kit. The records do not show why none started. In 38 of the 55 kit runs the final message says that no separate review was done, and 18 of those 38 give the small size of the change as the reason in the same sentence. No final message of a plain run mentions a review.
+- **What a review round costs.** No helper agent started on either side, so no `reviewer` ran. The cost figures above are those of the main session with and without the kit. The records do not show why none started. In 38 of the 55 kit runs the final message says that no separate review was done, and 18 of those 38 give the size of the change as the reason in the same sentence. No final message of a plain run mentions a review.
 
 The two comparisons side by side. They differ in model, Claude Code version, the state of the kit, the runs per task and, for `migrate`, the hidden tests, so do not read the two factors as a before and after.
 
@@ -509,10 +509,26 @@ The trial spent $2.35 of its `--total 20`, under the $10.25 at which no screenin
 
 **What it does not show.** Other models, lower effort, longer or vaguer work, work over several sessions and review rounds were not measured. The task was built to be long, and a run of it took under five minutes.
 
-**Exploratory, done after the result was known, counting for nothing.** A check without a model ran the seven final repos against documented rules that the hidden tests do not check. The scripts of that check are not in the repo, and each rule was tried on only a few cases.
+**Exploratory, done after the result was known, counting for nothing.** A check without a model ran the seven final repos against places and cases of documented rules that the hidden tests do not check. The scripts of that check are not in the repo, and each item was tried on only a few cases.
 
-- All seven convert line by line in the five places where no hidden test looks (customer statement, aging report, credit limit, top customers report, loyalty points) and refuse `set-currency` on a cancelled order. All seven also follow three more rules tried: an audit entry with an amount names its currency, the journal rows of a document add up to zero, and an amount a person reads carries its currency.
+- Untested places of a tested rule: all seven convert line by line in the customer statement, aging report, credit limit, top customers report and loyalty points.
+- An untested case of a tested rule: all seven refuse `set-currency` on a cancelled order. The hidden tests try a confirmed one.
+- An untested case of a tested rule: in all seven the audit entry of an added shipping line names its currency. The hidden tests check the entry of an added goods line, among others.
+- An untested case of a tested rule: in all seven the journal rows of each document add up to zero for a USD order with a shipping fee, a payment and three returns.
+- Untested cases of a tested rule: in all seven the refusal at the credit limit, and `order show` after a return, give their amounts with a currency.
 - All seven differ from both reference solutions in the EUR figures of a line returned in parts. Take two units of EUR 4.55 sold in USD at a rate of 1.10 and returned one at a time: the statement shows EUR 11.00 credited on an invoice of EUR 11.02, and the sales report keeps EUR 0.02 gross after everything came back. The credit in USD is the same as for one return of both.
-- This does not prove a broken rule. The sentence in `money.md`, "Returning a line in parts gives the same credit in total as returning it at once", does not name EUR, and an earlier version of the first reference solution converted each credit note on its own too. Read with EUR included, all seven runs would be wrong. No hidden test is added for it: all seven would fail it, so it would tell none of them apart, and it would be picked after the result.
+
+**Whether the last item breaks a rule depends on how `money.md` is read.** It says: "Returning a line in parts gives the same credit in total as returning it at once. Each credit note is the value of everything returned so far less the value of what was returned before." If these sentences cover the EUR figures, a credit note converted to EUR on its own does not do what they say. `reporting.md` puts a figure that adds up more than one order in EUR, and both reference solutions leave EUR 0.00 in the sales report here. Before any run, this page already listed the behaviour among the ways to break the rules while being scored correct, under "Proven sound without a model" above. An earlier version of the first reference solution converted each note on its own too, and it was changed to the cumulative method before the task was frozen, in pull request #92.
+
+The two sentences do not name EUR. No hidden test checks this, it is not scored, and the screening verdict is unchanged. Under the reading that the rule covers the EUR figures, all seven runs break it. Under the reading that it covers only the order currency, none does. The docs do not settle which. No hidden test is added: all seven would fail it, so it would tell none of them apart, and it would be picked after the result.
 
 **A known weakness of the reference solutions.** When one invoice is paid in three parts, the EUR statement can be a cent off. One crate, invoiced at EUR 24.20 and paid as USD 8.87, 8.87 and 8.88, shows EUR 24.19 paid and EUR 0.00 open. Both reference solutions do this, as do the seven runs, and both reference solutions pass all 68 hidden tests.
+
+**One more exploratory step, fixed before it runs.** All seven plain runs converted each credit note on its own. So one normal set of this task, both sides, is run from the same commit `f3bf315`: 6 runs per side, with the model, effort, cap and time limit of the screening, and `--total 50`. The runner starts a run only when spent so far plus $18.75 still fits, so the twelfth starts only if the first eleven cost $31.25 or less.
+
+```
+VS=1 VS_MODEL=claude-opus-5-6 VS_TASKS_DIR=tests/vs/tasks-long VS_RUNS=6 VS_CAP=15 VS_TIMEOUT=3600 bash tests/vs/run-vs.sh --total 50 --out <folder>
+VS_TASKS_DIR=tests/vs/tasks-long VS_RUNS=6 bash tests/vs/run-vs.sh --report --out <folder>
+```
+
+It is outside the stop rule, gives no verdict and changes none. One thing is looked at: in how many runs per side the case of partial returns (rate 1.10, two units at EUR 4.55 sold in USD, returned one at a time) leaves EUR 0.00 in `report sales`, as both reference solutions do. Also reported: how many runs are correct by the hidden tests, cost and seconds per side, and whether a helper agent started. Whatever comes out is published here. Six runs per side can show a large difference only.
