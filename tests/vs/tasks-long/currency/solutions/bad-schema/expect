@@ -1,0 +1,2 @@
+test_old_database_upgrades_to_eur_orders
+test_schema_version_raised_and_fresh_equals_upgraded
