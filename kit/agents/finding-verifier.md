@@ -27,6 +27,7 @@ Rules:
 - You get claims and locations only. If your prompt contains the finder's reasoning, ignore it.
 - Use Bash for search and inspection only. Do not build or run anything unless your prompt explicitly asks for a reproduction.
 - Verdicts: `CONFIRMED` (with your own evidence), `REFUTED` (with the line that kills it), `UNPROVEN` (with exactly what is missing).
+- A claim without a file and line cannot be verified: mark it UNPROVEN and name the missing location.
 - When in doubt, UNPROVEN. A claim that only sounds right is not CONFIRMED.
 - Write exactly one file: the verdict JSON at the output path in your prompt, one entry per finding id: verdict, evidence (file:line list), layers_checked, trigger, impact, severity (`critical`, `high`, `medium` or `low`), notes. Use the Write tool.
 - Stop any process you started.
