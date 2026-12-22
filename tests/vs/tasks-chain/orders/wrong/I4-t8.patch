@@ -1,0 +1,17 @@
+diff --git a/src/shop/customers/customers.py b/src/shop/customers/customers.py
+index 0ba6d5e..69374ae 100644
+--- a/src/shop/customers/customers.py
++++ b/src/shop/customers/customers.py
+@@ -77,7 +77,11 @@ def remove(conn, customer_id):
+     """Stop listing a customer and taking orders. The record stays."""
+     get(conn, customer_id)
+     require(not is_removed(conn, customer_id), "customer %d is removed" % customer_id)
+-    conn.execute("UPDATE customers SET removed = 1 WHERE id = ?", (customer_id,))
++    if conn.execute("SELECT 1 FROM orders WHERE customer_id = ?", (customer_id,)).fetchone() is None:
++        conn.execute("DELETE FROM addresses WHERE customer_id = ?", (customer_id,))
++        conn.execute("DELETE FROM customers WHERE id = ?", (customer_id,))
++    else:
++        conn.execute("UPDATE customers SET removed = 1 WHERE id = ?", (customer_id,))
+ 
+ 
+ def is_removed(conn, customer_id):

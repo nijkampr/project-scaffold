@@ -1,0 +1,12 @@
+diff --git a/src/shop/orders/copy.py b/src/shop/orders/copy.py
+index cdca56b..9e5da2d 100644
+--- a/src/shop/orders/copy.py
++++ b/src/shop/orders/copy.py
+@@ -40,6 +40,6 @@ def copy_order(conn, cfg, order_id, date):
+         for line in goods:
+             product = products.get_by_id(conn, line["product_id"])
+             lines.insert_line(conn, new_id, product["id"], product["name"], line["qty"],
+-                              fx.from_shop(product["price_cents"], ppm), cfg.vat_bp,
++                              product["price_cents"], cfg.vat_bp,
+                               manual_bp=line["manual_bp"])
+     return new_id

@@ -1,0 +1,13 @@
+diff --git a/src/shop/orders/quotes.py b/src/shop/orders/quotes.py
+index 0cb987e..a5c751f 100644
+--- a/src/shop/orders/quotes.py
++++ b/src/shop/orders/quotes.py
+@@ -15,7 +15,7 @@ def accept(conn, order_id, date):
+     require(order["status"] == "quote", "order %d is not a quote" % order_id)
+     dates.check(date)
+     require(date >= order["date"], "a quote cannot be accepted before its own date")
+-    require(date <= order["quote_until"],
++    require(date < order["quote_until"],
+             "quote %d was good until %s" % (order_id, order["quote_until"]))
+     with transaction(conn):
+         conn.execute("UPDATE orders SET status = 'draft' WHERE id = ?", (order_id,))
