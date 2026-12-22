@@ -38,6 +38,8 @@ def render(conn, cfg, order_id):
     text = layout.letter_head(cfg, "Invoice %s" % layout.invoice_number(order_id))
     text.append("Date: %s" % order["confirm_date"])
     text.append("Due: %s" % order["due_date"])
+    if order["reference"]:
+        text.append("Reference: %s" % order["reference"])
     text.append("")
     text.extend(layout.recipient(conn, order["customer_id"], order["address_id"]))
     text.append("")

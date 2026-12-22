@@ -3,11 +3,29 @@
 ## Records
 
 A customer has a number, a name and optionally a credit limit. `customer add`
-prints the number, which the other commands ask for.
+prints the number, which the other commands ask for. `customer edit` changes
+the name and the credit limit.
+
+`customer list` shows every customer by number, and with `--blocked` only the
+blocked ones. `customer show` prints one record with its addresses.
+
+## Contact data
+
+A customer can have a contact person, a mail address and a phone number, all
+set with `customer edit`. The mail address needs an `@` and a dot after it. A
+phone number is digits, spaces, brackets and hyphens, with a `+` in front if
+wanted. An empty text removes the value.
+
+## Blocking
+
+`customer block` needs a reason. A blocked customer cannot get a new order,
+have a draft confirmed or have an order copied. What was confirmed before stays
+as it is and can still be paid and returned. `customer unblock` lifts it.
 
 ## Addresses
 
-A customer can have several delivery addresses, added with `api.add_address`.
+A customer can have several delivery addresses, added with `address add` and
+listed with `address list`.
 The first one is the default: a new order takes it, and `api.set_address`
 chooses another while the order is a draft. An order without an address is
 collected by the customer.

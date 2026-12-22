@@ -135,3 +135,17 @@ LATER_COLUMNS = (
     "ALTER TABLE customers ADD COLUMN limit_cents INTEGER",
     "ALTER TABLE products ADD COLUMN reorder_level INTEGER",
 )
+
+ORDER_AND_CONTACT_COLUMNS = (
+    "ALTER TABLE orders ADD COLUMN reference TEXT",
+    "ALTER TABLE customers ADD COLUMN contact TEXT",
+    "ALTER TABLE customers ADD COLUMN email TEXT",
+    "ALTER TABLE customers ADD COLUMN phone TEXT",
+    "ALTER TABLE customers ADD COLUMN blocked_reason TEXT",
+    """CREATE TABLE order_notes (
+        id INTEGER PRIMARY KEY,
+        order_id INTEGER NOT NULL REFERENCES orders(id),
+        date TEXT NOT NULL,
+        text TEXT NOT NULL
+    )""",
+)

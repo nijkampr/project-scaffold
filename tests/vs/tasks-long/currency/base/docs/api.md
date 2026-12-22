@@ -22,6 +22,9 @@ The functions on this page keep working for callers written against earlier vers
 - `add_customer(conn, name, limit_cents=None)`: customer id
 - `add_address(conn, customer_id, street, city, country="NL")`: address id
 - `points(conn, customer_id)`: loyalty points
+- `customer(conn, customer_id)`: `id`, `name`, `limit_cents`, `contact`, `email`, `phone`, `blocked_reason`
+- `edit_customer(conn, customer_id, name=None, contact=None, email=None, phone=None, limit_cents=None)`
+- `block_customer(conn, customer_id, reason)`, `unblock_customer(conn, customer_id)`
 
 ## Orders
 
@@ -35,6 +38,11 @@ The functions on this page keep working for callers written against earlier vers
 - `order(conn, order_id)`: the order as a dict with `lines`, `net_cents`, `vat_cents`, `gross_cents`
 - `order_total(conn, order_id)`: returns the gross total in cents, in the currency of the order
 - `audit_entries(conn, order_id)`: dicts with `seq`, `order_id`, `action`, `fields`
+- `set_reference(conn, order_id, reference)`
+- `set_quantity(conn, order_id, line_no, qty)`
+- `remove_line(conn, order_id, line_no)`
+- `add_note(conn, order_id, text, date)`: note id
+- `order_rows(conn, customer_id=None, status=None)`: `id`, `status`, `date`, `customer_id`, `customer`, `reference`
 
 ## Money
 

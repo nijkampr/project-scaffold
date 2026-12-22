@@ -5,11 +5,11 @@ dates are YYYY-MM-DD text and `cfg` is what load_config returns.
 """
 from . import audit, config
 from .catalog import prices, products
-from .customers import addresses, customers, loyalty
+from .customers import addresses, contacts, customers, loyalty
 from .db import connect as database
 from .exchange import csv_export, json_export, json_import, ledger
 from .maintenance import purge, rebuild, verify
-from .orders import copy, create, discounts, lines, status, totals, view
+from .orders import copy, create, discounts, edit, lines, listing, notes, status, totals, view
 from .payments import allocation, overdue, payments
 from .purchasing import invoices, receipts, suppliers
 from .inventory import reorder
@@ -43,6 +43,43 @@ def add_customer(conn, name, limit_cents=None):
 
 def add_address(conn, customer_id, street, city, country="NL"):
     return addresses.add(conn, customer_id, street, city, country)
+
+
+def customer(conn, customer_id):
+    return dict(customers.get(conn, customer_id))
+
+
+def edit_customer(conn, customer_id, name=None, contact=None, email=None, phone=None,
+                  limit_cents=None):
+    contacts.edit(conn, customer_id, name, contact, email, phone, limit_cents)
+
+
+def block_customer(conn, customer_id, reason):
+    customers.block(conn, customer_id, reason)
+
+
+def unblock_customer(conn, customer_id):
+    customers.unblock(conn, customer_id)
+
+
+def set_reference(conn, order_id, reference):
+    edit.set_reference(conn, order_id, reference)
+
+
+def set_quantity(conn, order_id, line_no, qty):
+    edit.set_qty(conn, order_id, line_no, qty)
+
+
+def remove_line(conn, order_id, line_no):
+    edit.remove_line(conn, order_id, line_no)
+
+
+def add_note(conn, order_id, text, date):
+    return notes.add(conn, order_id, text, date)
+
+
+def order_rows(conn, customer_id=None, status=None):
+    return listing.rows(conn, customer_id, status)
 
 
 def create_order(conn, cfg, customer_id, date):

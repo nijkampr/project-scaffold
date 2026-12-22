@@ -19,6 +19,29 @@ order, and that number is what `order discount` and `return` ask for.
 
 A line keeps its price. A later price change of the product does not move it.
 
+## Changing a draft
+
+`order set-qty` changes the number of units of a line. `order remove-line`
+takes a line off, and the lines after it move up one number. `order
+set-address` picks another delivery address of the customer.
+
+`order reference` stores the customer's own order number, at most 40
+characters. It is shown by `order show` and on the invoice. An empty text
+removes it.
+
+## Notes
+
+`order note` adds a dated note to an order in any status, for the people who
+handle it. `order notes` prints them in the order they were entered. A note is
+not changed or removed, and it is not copied with the order.
+
+## Lists and history
+
+`order list` shows number, status, date, customer and reference, and can be
+narrowed with `--customer` and `--status`. `order history` shows the status
+changes of one order, read from the audit trail. A cancellation has no date, so
+`-` stands in its place.
+
 ## Discounts
 
 A discount is a percentage from 0 to 100 on one line, with at most two
@@ -61,5 +84,6 @@ Every change to an order writes an audit entry that names each field it set as `
 
 `audit show` prints one line per entry: the sequence number, the action and
 the fields. The actions are `create`, `copy`, `add-line`, `set-address`,
-`discount`, `confirm`, `cancel`, `payment` and `return`. A value with a space
+`set-reference`, `set-qty`, `remove-line`, `note`, `discount`, `confirm`,
+`cancel`, `payment` and `return`. A value with a space
 in it is quoted, and `-` stands for no value.

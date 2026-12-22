@@ -12,9 +12,10 @@ STEPS = (
     (2, "returns and the daily summary", schema.RETURN_TABLES),
     (3, "purchasing and stock", schema.PURCHASING_TABLES),
     (4, "line kinds, credit limits, reorder levels", schema.LATER_COLUMNS),
+    (5, "order references and notes, contact data", schema.ORDER_AND_CONTACT_COLUMNS),
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def version(conn):

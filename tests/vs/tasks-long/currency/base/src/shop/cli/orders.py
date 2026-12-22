@@ -6,7 +6,7 @@ from ..documents import reminder as reminder_mail
 from ..documents import statement as statement_document
 from ..money import format_amount, format_percent, parse_percent
 from ..orders import copy as order_copy
-from ..orders import create, discounts, lines, status, totals, view
+from ..orders import create, discounts, edit, lines, listing, notes, status, totals, view
 from ..shipping import packing as packing_slip
 
 
@@ -64,3 +64,39 @@ def statement(conn, cfg, args):
 
 def packing(conn, cfg, args):
     return packing_slip.render(conn, cfg, args.order)
+
+
+def list_orders(conn, cfg, args):
+    return listing.render(listing.rows(conn, args.customer, args.status))
+
+
+def history(conn, cfg, args):
+    return listing.render_history(listing.history(conn, args.order))
+
+
+def reference(conn, cfg, args):
+    edit.set_reference(conn, args.order, args.text)
+    return "order %d reference set" % args.order
+
+
+def set_qty(conn, cfg, args):
+    edit.set_qty(conn, args.order, args.line, args.qty)
+    return "line %d quantity %d" % (args.line, args.qty)
+
+
+def remove_line(conn, cfg, args):
+    edit.remove_line(conn, args.order, args.line)
+    return "removed line %d" % args.line
+
+
+def set_address(conn, cfg, args):
+    create.set_address(conn, args.order, args.address)
+    return "order %d delivers to address %d" % (args.order, args.address)
+
+
+def note(conn, cfg, args):
+    return str(notes.add(conn, args.order, args.text, args.date))
+
+
+def note_list(conn, cfg, args):
+    return notes.render(conn, args.order)

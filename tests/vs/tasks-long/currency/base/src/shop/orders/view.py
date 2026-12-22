@@ -27,6 +27,8 @@ def _heading(conn, order):
     if order["address_id"]:
         address = addresses.get(conn, order["address_id"])
         text.append("Deliver to: %s" % "; ".join(addresses.lines(address)))
+    if order["reference"]:
+        text.append("Reference: %s" % order["reference"])
     if order["copied_from"]:
         text.append("Copy of order %d" % order["copied_from"])
     return text

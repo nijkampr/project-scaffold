@@ -6,7 +6,7 @@ import csv
 import os
 
 ORDER_COLUMNS = ("id", "customer_id", "address_id", "status", "date", "confirm_date",
-                 "due_date", "copied_from")
+                 "due_date", "copied_from", "reference")
 LINE_COLUMNS = ("id", "order_id", "line_no", "product_id", "description", "qty",
                 "unit_cents", "discount_bp", "vat_bp", "kind")
 

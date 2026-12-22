@@ -4,7 +4,7 @@ An order goes from draft to confirmed, and from draft or confirmed to
 cancelled. Nothing comes back from cancelled.
 """
 from .. import audit, dates
-from ..customers import limits
+from ..customers import customers, limits
 from ..db.connect import transaction
 from ..errors import require
 from ..inventory import movements
@@ -18,6 +18,7 @@ def confirm(conn, cfg, order_id, date):
     order = create.get_draft(conn, order_id)
     dates.check(date)
     require(date >= order["date"], "an order cannot be confirmed before its own date")
+    customers.require_not_blocked(conn, order["customer_id"])
     lines = totals.order_lines(conn, order_id)
     require(any(line["kind"] == "goods" for line in lines), "order %d has no lines" % order_id)
     due = dates.add_days(date, cfg.payment_days)

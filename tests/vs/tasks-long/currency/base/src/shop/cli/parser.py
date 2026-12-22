@@ -2,7 +2,7 @@
 import argparse
 
 from ..errors import ShopError
-from . import catalog, exchange, maintenance, money, orders, reports
+from . import catalog, customers, exchange, maintenance, money, orders, reports
 
 
 class Parser(argparse.ArgumentParser):
@@ -35,6 +35,7 @@ _ORDER = _arg("order", type=int, metavar="ORDER")
 _CUSTOMER = _arg("customer", type=int, metavar="CUSTOMER")
 _DATE = _arg("--date", required=True, metavar="D", help="YYYY-MM-DD")
 _AS_OF = _arg("--date", metavar="D", help="YYYY-MM-DD")
+_LINE = _arg("line", type=int, metavar="LINE")
 _PERIOD = (
     _arg("--from", dest="start", required=True, metavar="D", help="first day"),
     _arg("--to", dest="end", required=True, metavar="D", help="last day"),
@@ -53,10 +54,47 @@ def _catalog_commands(commands):
     _command(customer, "add", catalog.customer_add, "add a customer and print the id",
              _arg("name", metavar="NAME"), _arg("--limit", metavar="AMT", help="credit limit"))
     _command(customer, "points", catalog.customer_points, "print the loyalty points", _CUSTOMER)
+    _customer_commands(customer, commands)
+
+
+def _customer_commands(customer, commands):
+    _command(customer, "list", customers.list_all, "list the customers",
+             _arg("--blocked", action="store_true", help="only the blocked ones"))
+    _command(customer, "show", customers.show, "print one customer", _CUSTOMER)
+    _command(customer, "edit", customers.edit, "change a customer record", _CUSTOMER,
+             _arg("--name", metavar="NAME"), _arg("--contact", metavar="NAME"),
+             _arg("--email", metavar="ADDRESS"), _arg("--phone", metavar="NUMBER"),
+             _arg("--limit", metavar="AMT", help="credit limit, 0 for none"))
+    _command(customer, "block", customers.block, "stop a customer from ordering", _CUSTOMER,
+             _arg("--reason", required=True, metavar="TEXT"))
+    _command(customer, "unblock", customers.unblock, "let a customer order again", _CUSTOMER)
+    address = _group(commands, "address", "delivery addresses")
+    _command(address, "add", customers.address_add, "add an address and print its id",
+             _CUSTOMER, _arg("street", metavar="STREET"), _arg("city", metavar="CITY"),
+             _arg("--country", default="NL", metavar="CC", help="two capital letters"))
+    _command(address, "list", customers.address_list, "list the addresses", _CUSTOMER)
+
+
+def _order_edit_commands(order):
+    _command(order, "list", orders.list_orders, "list orders",
+             _arg("--customer", type=int, metavar="CUSTOMER"),
+             _arg("--status", metavar="S", help="draft, confirmed or cancelled"))
+    _command(order, "history", orders.history, "print the status changes", _ORDER)
+    _command(order, "reference", orders.reference, "set the customer's order number",
+             _ORDER, _arg("text", metavar="TEXT"))
+    _command(order, "set-qty", orders.set_qty, "change the quantity of a line",
+             _ORDER, _LINE, _arg("qty", type=int, metavar="QTY"))
+    _command(order, "remove-line", orders.remove_line, "take a line off a draft", _ORDER, _LINE)
+    _command(order, "set-address", orders.set_address, "choose the delivery address",
+             _ORDER, _arg("address", type=int, metavar="ADDRESS"))
+    _command(order, "note", orders.note, "add a note and print its id",
+             _ORDER, _arg("text", metavar="TEXT"), _DATE)
+    _command(order, "notes", orders.note_list, "print the notes", _ORDER)
 
 
 def _order_commands(commands):
     order = _group(commands, "order", "orders")
+    _order_edit_commands(order)
     _command(order, "new", orders.new, "make a draft order and print its id", _CUSTOMER, _DATE)
     _command(order, "add", orders.add, "add a line",
              _ORDER, _arg("sku", metavar="SKU"), _arg("qty", type=int, metavar="QTY"))

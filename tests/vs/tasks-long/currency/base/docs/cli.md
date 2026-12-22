@@ -28,6 +28,13 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `product price SKU PRICE` | change the price |
 | `customer add NAME [--limit AMT]` | add a customer, prints the id |
 | `customer points CUSTOMER` | prints the loyalty points |
+| `customer list [--blocked]` | the customers, or the blocked ones |
+| `customer show CUSTOMER` | one customer with its addresses |
+| `customer edit CUSTOMER [--name NAME] [--contact NAME] [--email ADDRESS] [--phone NUMBER] [--limit AMT]` | change a record |
+| `customer block CUSTOMER --reason TEXT` | stop the customer from ordering |
+| `customer unblock CUSTOMER` | let the customer order again |
+| `address add CUSTOMER STREET CITY [--country CC]` | add a delivery address, prints the id |
+| `address list CUSTOMER` | the addresses, default first |
 
 ## Orders
 
@@ -40,6 +47,14 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
 | `order cancel ORDER` | cancel |
 | `order copy ORDER --date D` | new draft from an order, prints the id |
 | `order show ORDER` | print the order |
+| `order list [--customer CUSTOMER] [--status S]` | orders without amounts |
+| `order history ORDER` | the status changes |
+| `order reference ORDER TEXT` | set the customer's order number |
+| `order set-qty ORDER LINE QTY` | change the quantity of a line |
+| `order remove-line ORDER LINE` | take a line off a draft |
+| `order set-address ORDER ADDRESS` | choose the delivery address |
+| `order note ORDER TEXT --date D` | add a note, prints its id |
+| `order notes ORDER` | print the notes |
 | `pay ORDER AMOUNT --date D` | book a payment, prints what is open |
 | `return ORDER LINE QTY --date D` | take goods back, prints the return id |
 

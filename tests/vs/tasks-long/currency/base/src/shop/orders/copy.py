@@ -5,6 +5,7 @@ VAT rates are those of today's catalog and configuration.
 """
 from .. import audit, dates
 from ..catalog import products
+from ..customers import customers
 from ..db.connect import insert, transaction
 from ..errors import require
 from . import create, lines, totals
@@ -13,6 +14,7 @@ from . import create, lines, totals
 def copy_order(conn, cfg, order_id, date):
     """Make a draft with the goods of an earlier order and return its id."""
     source = create.get(conn, order_id)
+    customers.require_not_blocked(conn, source["customer_id"])
     dates.check(date)
     goods = [line for line in totals.order_lines(conn, order_id) if line["kind"] == "goods"]
     require(goods, "order %d has no lines to copy" % order_id)
@@ -23,10 +25,11 @@ def copy_order(conn, cfg, order_id, date):
             "status": "draft",
             "date": date,
             "copied_from": order_id,
+            "reference": source["reference"],
         })
         audit.write(conn, new_id, "copy", copied_from=order_id,
                     customer_id=source["customer_id"], date=date, status="draft",
-                    address_id=source["address_id"])
+                    address_id=source["address_id"], reference=source["reference"])
         for line in goods:
             product = products.get_by_id(conn, line["product_id"])
             lines.insert_line(conn, new_id, product["id"], product["name"], line["qty"],

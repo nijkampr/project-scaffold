@@ -10,9 +10,10 @@ text written YYYY-MM-DD.
 | `categories` | `id`, `name` |
 | `products` | `id`, `sku`, `name`, `price_cents`, `category_id`, `reorder_level` |
 | `price_history` | `id`, `product_id`, `price_cents` |
-| `customers` | `id`, `name`, `limit_cents` |
+| `customers` | `id`, `name`, `limit_cents`, `contact`, `email`, `phone`, `blocked_reason` |
 | `addresses` | `id`, `customer_id`, `street`, `city`, `country` |
-| `orders` | `id`, `customer_id`, `address_id`, `status`, `date`, `confirm_date`, `due_date`, `copied_from` |
+| `orders` | `id`, `customer_id`, `address_id`, `status`, `date`, `confirm_date`, `due_date`, `copied_from`, `reference` |
+| `order_notes` | `id`, `order_id`, `date`, `text` |
 | `order_lines` | `id`, `order_id`, `line_no`, `product_id`, `description`, `qty`, `unit_cents`, `discount_bp`, `vat_bp`, `kind` |
 | `audit` | `id`, `order_id`, `action`, `fields` |
 | `payments` | `id`, `order_id`, `date`, `amount_cents` |
@@ -47,6 +48,9 @@ The defaults are:
 | `products.reorder_level` | none, the level of the configuration counts |
 | `customers.limit_cents` | none, no credit limit |
 | `order_lines.kind` | `goods` |
+| `orders.reference` | none |
+| `customers.contact`, `email`, `phone` | none |
+| `customers.blocked_reason` | none, the customer is not blocked |
 
 An import is refused as a whole when the file holds a field that is not known,
 lacks a field without a default, or the database already has records.

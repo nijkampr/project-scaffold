@@ -4,7 +4,8 @@ from ..customers import addresses, customers
 from ..db.connect import insert, transaction
 from ..errors import found, require
 
-_COLUMNS = ("id, customer_id, address_id, status, date, confirm_date, due_date, copied_from")
+_COLUMNS = ("id, customer_id, address_id, status, date, confirm_date, due_date, copied_from, "
+            "reference")
 
 
 def get(conn, order_id):
@@ -37,7 +38,7 @@ def create_order(conn, cfg, customer_id, date):
     configuration.
     """
     dates.check(date)
-    customers.get(conn, customer_id)
+    customers.require_not_blocked(conn, customer_id)
     address_id = addresses.default_id(conn, customer_id)
     with transaction(conn):
         order_id = insert(conn, "orders", {

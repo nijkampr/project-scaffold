@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Orders take the customer's own order number and dated notes, and drafts can
+  have a quantity changed or a line removed. `order list` and `order history`
+  show where orders stand.
+- Customers have contact data, can be blocked, and are listed and edited from
+  the command line, as are their addresses.
 - `report aging` and `report overdue` take `--date` to look at the books as of a day.
 
 ## [1.3.0]
