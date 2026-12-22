@@ -46,7 +46,8 @@ def _balance(conn, order):
 def in_shop(conn, item):
     """The amounts of a balance in EUR, for figures that add up several orders.
 
-    The total is converted line by line, payments and credit notes one by one.
+    The total is converted line by line, payments and credit notes one by one,
+    and what is open or owed back is worked out from those.
     """
     order_id, ppm = item["order_id"], item["fx_ppm"]
     result = dict(item)
@@ -59,8 +60,11 @@ def in_shop(conn, item):
             """SELECT l.net_cents, l.vat_cents FROM return_lines l
                JOIN returns r ON r.id = l.return_id
                WHERE r.order_id = ? ORDER BY l.id""", (order_id,)))
-    result["open_cents"] = fx.to_shop(item["open_cents"], ppm)
-    result["refund_cents"] = fx.to_shop(item["refund_cents"], ppm)
+    rest = result["gross_cents"] - result["paid_cents"] - result["credited_cents"]
+    # Nothing open or owed in the order's currency is nothing in EUR either, so
+    # the cents that rounding leaves behind are never asked for.
+    result["open_cents"] = max(rest, 0) if item["open_cents"] else 0
+    result["refund_cents"] = max(-rest, 0) if item["refund_cents"] else 0
     result["currency"], result["fx_ppm"] = SHOP_CURRENCY, fx.PPM
     return result
 

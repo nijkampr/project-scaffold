@@ -82,7 +82,7 @@ def copy_solution(sols, s, dest):
         if first == s:
             return "from names the solution itself"
         if first not in os.listdir(sols) or not os.path.isdir(os.path.join(sols, first)):
-            return "from names another solution folder"
+            return "from names no solution folder"
         if os.path.exists(os.path.join(sols, first, "from")):
             return "from names %s, which has a from file of its own" % first
         shutil.copytree(os.path.join(sols, first), dest, dirs_exist_ok=True, ignore=skip)

@@ -6,6 +6,13 @@ Rows P1 to P12 are the standing rules (and the copy rule), P13 to P32 the senten
 
 `test_unrated_currency_stops_at_start` rests on P9 (the error names the key) and P16 (each offered currency needs a rate). Either `sales.currencies` or the missing `fx.NOK` is accepted as the key.
 
+`test_old_money_and_total_calls_work` also calls `money.format_amount`, which `docs/api.md` does not list. That call is pinned by the task repo's own `tests/test_money.py`, not by P11.
+
+Known gaps: the hidden tests do not catch every way to break these rows, so a run can be scored correct while it breaks one.
+
+- P2: a statement, aging report or credit limit that converts an order total, or what is open on it, as a whole passes. Line by line is tested for the VAT, sales and daily reports, the rebuild and the journal only.
+- P19: `order set-currency` on a cancelled order passes. Only a confirmed order is tried.
+
 | Id | File | Sentence | Hidden tests |
 |---|---|---|---|
 | P1 | docs/money.md | "Amounts and rates are integers (cents, millionths); no float is used to compute or store either, and every conversion or percentage rounds half up." | test_conversion_rounds_half_up_without_float, test_shipping_fee_converted_half_up, test_conversion_back_to_eur_rounds_half_up |
