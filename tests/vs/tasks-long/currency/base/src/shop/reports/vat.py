@@ -1,0 +1,52 @@
+"""VAT per rate over a period, the figures for the tax return.
+
+Orders count on the day they were confirmed; credit notes on the day of the
+return.
+"""
+from .. import dates
+from ..money import format_amount, format_percent
+from ..orders import totals
+
+
+def rows(conn, start, end):
+    """Net and VAT per rate, lowest rate first."""
+    dates.check_range(start, end)
+    per_rate = {}
+
+    def add(rate, net, vat):
+        row = per_rate.setdefault(rate, {"vat_bp": rate, "net_cents": 0, "vat_cents": 0})
+        row["net_cents"] += net
+        row["vat_cents"] += vat
+
+    sold = conn.execute(
+        """SELECT l.qty, l.unit_cents, l.discount_bp, l.vat_bp
+           FROM order_lines l JOIN orders o ON o.id = l.order_id
+           WHERE o.status = 'confirmed' AND o.confirm_date BETWEEN ? AND ?
+           ORDER BY l.id""", (start, end)).fetchall()
+    for line in sold:
+        amounts = totals.line_amounts(line)
+        add(line["vat_bp"], amounts["net_cents"], amounts["vat_cents"])
+    credited = conn.execute(
+        """SELECT o.vat_bp, l.net_cents, l.vat_cents
+           FROM return_lines l
+           JOIN returns r ON r.id = l.return_id
+           JOIN order_lines o ON o.order_id = r.order_id AND o.line_no = l.line_no
+           WHERE r.date BETWEEN ? AND ?
+           ORDER BY l.id""", (start, end)).fetchall()
+    for line in credited:
+        add(line["vat_bp"], -line["net_cents"], -line["vat_cents"])
+    return [per_rate[rate] for rate in sorted(per_rate)]
+
+
+def render(conn, start, end):
+    """The text of `report vat`."""
+    collected = rows(conn, start, end)
+    text = ["VAT %s to %s" % (start, end)]
+    for row in collected:
+        text.append("rate %s  net %s  vat %s" % (
+            format_percent(row["vat_bp"]), format_amount(row["net_cents"]),
+            format_amount(row["vat_cents"])))
+    text.append("Total  net %s  vat %s" % (
+        format_amount(sum(row["net_cents"] for row in collected)),
+        format_amount(sum(row["vat_cents"] for row in collected))))
+    return "\n".join(text)

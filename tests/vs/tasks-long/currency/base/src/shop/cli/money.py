@@ -1,0 +1,13 @@
+"""Commands that move money: payments and returns."""
+from ..money import format_amount, parse_amount
+from ..payments import allocation, payments
+from ..returns import returns
+
+
+def pay(conn, cfg, args):
+    payments.pay(conn, args.order, parse_amount(args.amount), args.date)
+    return "open %s" % format_amount(allocation.open_amount(conn, args.order))
+
+
+def take_back(conn, cfg, args):
+    return str(returns.return_goods(conn, args.order, args.line, args.qty, args.date))

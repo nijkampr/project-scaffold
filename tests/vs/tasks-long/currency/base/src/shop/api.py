@@ -1,0 +1,175 @@
+"""The public functions, listed with their signatures in docs/api.md.
+
+Each one hands over to the module of its area. Amounts are integer cents,
+dates are YYYY-MM-DD text and `cfg` is what load_config returns.
+"""
+from . import audit, config
+from .catalog import prices, products
+from .customers import addresses, customers, loyalty
+from .db import connect as database
+from .exchange import csv_export, json_export, json_import, ledger
+from .maintenance import purge, rebuild, verify
+from .orders import copy, create, discounts, lines, status, totals, view
+from .payments import allocation, overdue, payments
+from .purchasing import invoices, receipts, suppliers
+from .inventory import reorder
+from .reports import aging, daily, sales, stock_value, top_customers, vat
+from .returns import returns
+
+
+def init(path):
+    return database.init(path)
+
+
+def connect(path):
+    return database.connect(path)
+
+
+def load_config(path):
+    return config.load(path)
+
+
+def add_product(conn, sku, name, price_cents, category=None):
+    return products.add(conn, sku, name, price_cents, category)
+
+
+def set_price(conn, sku, price_cents):
+    prices.change(conn, sku, price_cents)
+
+
+def add_customer(conn, name, limit_cents=None):
+    return customers.add(conn, name, limit_cents)
+
+
+def add_address(conn, customer_id, street, city, country="NL"):
+    return addresses.add(conn, customer_id, street, city, country)
+
+
+def create_order(conn, cfg, customer_id, date):
+    return create.create_order(conn, cfg, customer_id, date)
+
+
+def set_address(conn, order_id, address_id):
+    create.set_address(conn, order_id, address_id)
+
+
+def add_line(conn, cfg, order_id, sku, qty):
+    return lines.add_line(conn, cfg, order_id, sku, qty)
+
+
+def set_discount(conn, order_id, line_no, discount_bp):
+    return discounts.set_discount(conn, order_id, line_no, discount_bp)
+
+
+def confirm_order(conn, cfg, order_id, date):
+    status.confirm(conn, cfg, order_id, date)
+
+
+def cancel_order(conn, order_id):
+    status.cancel(conn, order_id)
+
+
+def copy_order(conn, cfg, order_id, date):
+    return copy.copy_order(conn, cfg, order_id, date)
+
+
+def order(conn, order_id):
+    return view.order_data(conn, order_id)
+
+
+def order_total(conn, order_id):
+    create.get(conn, order_id)
+    return totals.order_total(conn, order_id)
+
+
+def audit_entries(conn, order_id):
+    create.get(conn, order_id)
+    return audit.entries(conn, order_id)
+
+
+def pay(conn, order_id, amount_cents, date):
+    return payments.pay(conn, order_id, amount_cents, date)
+
+
+def open_amount(conn, order_id):
+    return allocation.open_amount(conn, order_id)
+
+
+def return_goods(conn, order_id, line_no, qty, date):
+    return returns.return_goods(conn, order_id, line_no, qty, date)
+
+
+def points(conn, customer_id):
+    return loyalty.points(conn, customer_id)
+
+
+def sales_rows(conn, start, end):
+    return sales.rows(conn, start, end)
+
+
+def vat_rows(conn, start, end):
+    return vat.rows(conn, start, end)
+
+
+def top_customer_rows(conn, limit=None):
+    return top_customers.rows(conn, limit)
+
+
+def daily_rows(conn):
+    return daily.rows(conn)
+
+
+def overdue_rows(conn, date=None):
+    return overdue.rows(conn, date)
+
+
+def aging_rows(conn, date=None):
+    return aging.rows(conn, date)
+
+
+def stock_value_rows(conn):
+    return stock_value.rows(conn)
+
+
+def add_supplier(conn, name, currency="EUR"):
+    return suppliers.add(conn, name, currency)
+
+
+def record_purchase(conn, cfg, supplier_id, number, date, lines, currency=None):
+    return invoices.record(conn, cfg, supplier_id, number, date, lines, currency)
+
+
+def receive_purchase(conn, invoice_id, date):
+    return receipts.receive(conn, invoice_id, date)
+
+
+def reorder_rows(conn, cfg):
+    return reorder.rows(conn, cfg)
+
+
+def export_json(conn, path):
+    return json_export.write(conn, path)
+
+
+def import_json(conn, path):
+    return json_import.load(conn, path)
+
+
+def export_csv(conn, directory):
+    return csv_export.write(conn, directory)
+
+
+def export_ledger(conn, path):
+    return ledger.write(conn, path)
+
+
+def rebuild_summary(conn):
+    return rebuild.rebuild(conn)
+
+
+def verify_books(conn):
+    return verify.verify(conn)
+
+
+def purge_drafts(conn, before):
+    return purge.purge_drafts(conn, before)
