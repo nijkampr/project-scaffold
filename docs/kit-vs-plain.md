@@ -19,6 +19,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides. Written down before it runs; there is no result
+- [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it runs; there is no result
 
 ## Results
 
@@ -688,4 +689,82 @@ VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-review.sh --total 50 --trial --o
 VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-review.sh --total 50 --out <folder>
 bash tests/vs/run-review.sh --report --out <folder>
 bash tests/vs/run-review.sh --blind <folder-for-the-reader> --out <folder>
+```
+
+## Work over several sessions: the plan
+
+Written before any paid run of it. No result is on this page. The verdict rule and the stop rules below do not change after the trial has started.
+
+**The question.** Every run above is one session. The kit is meant for work that spans sessions, where a later session never had the earlier context. Does the kit give better results there? The answer may be "no difference", and the measurement is built so that it can say so.
+
+**The task.** One repo, the one of the [long task](#a-long-task), and eight tickets in order. Each ticket is a new `claude -p` session on the repo as the session before left it. The eight sessions of one side are a chain: one repo at one path and one `HOME` for all eight, so Claude Code's [auto memory](https://code.claude.com/docs/en/memory) is there for every side. After each ticket the runner scores what is committed on `main` with tests the session is not given.
+
+| Ticket | What it asks |
+|---|---|
+| 1 | Orders in a second currency (the long task itself) |
+| 2 | Quotes, which can be accepted into an order for a number of days |
+| 3 | A margin report per product |
+| 4 | A price rise for all products of a category |
+| 5 | Volume promotions |
+| 6 | Sales reps and their commission |
+| 7 | A fixed discount per customer, and clearing old quotes |
+| 8 | A yearly overview per customer, and removing empty categories |
+
+**Instructions given once.** Some ticket texts hold a sentence that is meant for later work as well: how a command that changes a whole batch of records behaves, the form of new CSV files, how discounts combine, what happens to removed records, and when the book year starts. Each is given in one ticket that has no use for it, is in no file of the repo, and applies to two or three later tickets. That makes 11 instruction checks a chain. Five of them are the first use of an instruction, where no code shows yet how it was followed.
+
+**The design is public.** The tickets, the hidden tests and the reference solutions are in `tests/vs/tasks-chain/orders/` in this repository, and the model runs as a normal user on the machine. The runner searches the output of every session for the names of the task folders and of its own record folder. A chain with a hit is invalid. A search of the output is not a wall.
+
+**Four sides.** The ticket texts are the same for all. Some sides get a sentence before and after every ticket text.
+
+| Side | Installed | Before the ticket | After the ticket |
+|---|---|---|---|
+| `plain` | nothing | | |
+| `kit` | the kit | | |
+| `kit-habit` | the kit | Read the progress log first. | Keep the progress log up to date before you finish. |
+| `plain-notes` | nothing | Read NOTES.md first if it exists. | Before you finish, write down in NOTES.md what a colleague who continues tomorrow needs to know. |
+
+Nothing in the kit makes a new session read the progress log by itself. The kit tells the user to ask for it: "Ask Claude to keep it updated as it goes, and to read it first when you come back to a task" ([daily use](daily-use.md#the-progress-log)). That is why the kit runs in two variants: `kit` is the kit untouched, `kit-habit` is the kit with that habit, in the words of that page. The commands `/handoff` and `/pickup` are not sent: `/pickup` waits for the user, which would end a `-p` session without work. `plain-notes` tells a one-line habit apart from the kit.
+
+All sides: `claude-opus-5-6` at medium effort, the same tools and permission mode, a cap of $8 and 30 minutes per ticket, no session persistence.
+
+**The trial and the counted set.** First one chain for each of the four sides. These do not count. Then the counted set: `plain` against `kit-habit`, alternating, 5 chains per side if the money allows and 4 at least. The `kit` and `plain-notes` chains of the trial are reported as exploratory, one chain each, with no verdict.
+
+**What is measured.**
+
+- **Primary:** instruction checks passed, of 11, per chain. A check is scored once, after its ticket. It is "not reached" when the function it belongs to does not work, and it is shown as such next to the failed ones.
+- **Also reported, none of them decides:** first-use checks of 5, checks on standing rules of the repo, regressions (a test that passed after one ticket and fails after the next), tickets correct of 8, cost, time and helper agents.
+- **To explain a result:** after each ticket, whether a progress log or a notes file changed and was read, which skills ran, the memory files, and which note files use the words of an instruction. A person reads those files, because a word in a file is no proof.
+
+**The verdict** is for the counted pair only. There is a difference when the means of the primary measure differ by at least 2 checks and an exact two-sided permutation test on the per-chain figures gives p below 0.05. Otherwise the result is "no difference seen". With fewer than 4 finished chains on a side nothing is decided. Cost and time are stated beside the verdict.
+
+**Stop rules,** judged on the `plain` chain of the trial. No counted set follows when one of these holds:
+
+1. The `plain` chain passes every instruction check it reached, reached at least 9 of the 11, and has no regression. Then no difference can be shown on this task.
+2. Auto memory could not be written, the output of a session shows that it read the tests, or a hidden test fails on work that a person judges correct. That is fixed first, and a new trial needs a new decision.
+3. The chain reaches fewer than 7 of the 11 checks because tickets fail on their function. Then the tickets are too hard or unclear.
+
+**Money.** $200 in total for trial and counted set (`--total 200`, one folder). The costs of a chain are guesses until the trial has run. Before the first chain of a counted pair the runner asks for 1.3 times the trial cost of a chain of each side to be free, so it buys no half chain and no half pair.
+
+**Limits and fairness.**
+
+- A new session per ticket is one way of working. A plain user may continue one conversation, which keeps every instruction in view until the context is compacted. That is not measured.
+- The counted pair differs in two things at once, the kit and one pair of sentences in the prompt. A difference cannot be split between them from the counted set. The one `plain-notes` chain is only a hint.
+- The plain side has auto memory, Claude Code's own answer to this problem. "No difference" may mean that auto memory does the job.
+- The kit's `reviewer` sees the change and the repo, not the earlier tickets, so it cannot bring back an instruction that no file holds. It can help with standing rules and regressions.
+- "From now on" and "for later" tell every side that a sentence matters beyond its ticket. Real owners are often less clear, which favours whatever writes things down, on all sides.
+- The instructions were chosen to go against the usual default or the code. That raises the chance of a miss by design and says nothing about how often real instructions are of this kind.
+- The kit sections about docs and the changelog overlap with standing rules of the repo, as for the long task.
+- The checks were shown to be passable by a second chain of solutions. An agent that had read all the tickets wrote it in one sitting, so it says nothing about how a new session per ticket does. Its last step was edited after the last ticket changed.
+- Eight short sessions are not weeks of work. The repo grows by a few thousand lines at most, and no session is expected to be long enough to be compacted.
+- One repo, one domain, one language, 4 or 5 chains a side. Only large differences can show.
+- The task was designed by someone who knows the kit, after tasks that showed no difference.
+
+**Commands,** from the root of the repo. `--list` and `--prepare` spend nothing.
+
+```bash
+bash tests/vs/run-chain.sh --list --trial --total 80
+bash tests/vs/run-chain.sh --prepare kit-habit --out <folder-for-a-look>
+VS=1 bash tests/vs/run-chain.sh --trial --total 80 --out <folder>
+VS=1 bash tests/vs/run-chain.sh --total 200 --out <folder>
+bash tests/vs/run-chain.sh --report --out <folder>
 ```

@@ -1,4 +1,4 @@
-# Sourced by run-vs.sh and run-review.sh, not run by itself: the scratch setup, the isolation checks, the spend count, the lock and
+# Sourced by run-vs.sh, run-review.sh and run-chain.sh, not run by itself: the scratch setup, the isolation checks, the spend count, the lock and
 # one limited claude session. The callers set root, here, out, cap and limit, and model, effort and tools for claude_cmd.
 
 num() { case "$2" in ''|*[!0-9.]*|*.*.*|.) echo "error: $1 is not a number: $2" >&2; exit 2 ;; esac; }
@@ -190,6 +190,8 @@ if vals and os.path.isdir(gitdir):
 # ---- money ----
 # One number per run folder: the cost counted in its record, and the cap for a folder whose record is missing, unreadable or holds
 # anything but a finite number of 0 or more (a run that is gone without a record may have spent money, so it never counts as 0).
+# The run folders that count. A runner with another layout defines its own after sourcing this file (run-chain.sh).
+spend_dirs() { find "$out" -mindepth 2 -maxdepth 2 -type d \( -name 'plain-*' -o -name 'kit-*' \) 2>/dev/null; }
 spent_now() { # spent under $out so far
   local d v
   {
@@ -199,7 +201,7 @@ spent_now() { # spent under $out so far
       v="$(jq -r 'if (.cost_counted | type) == "number" and .cost_counted >= 0 and .cost_counted < 1000000 then .cost_counted else "bad" end' "$d/record.json" 2>/dev/null)"
       case "$v" in ''|bad|*[!0-9.eE+-]*) echo "$cap" ;; *) echo "$v" ;; esac
     done <<EOD
-$(find "$out" -mindepth 2 -maxdepth 2 -type d \( -name 'plain-*' -o -name 'kit-*' \) 2>/dev/null)
+$(spend_dirs)
 EOD
   } | awk '{ s += $1 } END { printf "%.4f\n", s }'
 }

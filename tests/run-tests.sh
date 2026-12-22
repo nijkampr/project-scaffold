@@ -6498,7 +6498,22 @@ while IFS= read -r l; do
   esac
 done < "$vsro"
 upx "vs-review: tests/vs/test-review.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsro"'
+# The chain of tickets (tests/vs/run-chain.sh): the check, the validation, the runner and the report on three tiny tickets.
+vsc="$tmp/vs-chain.out"
+if lim 540 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then vsrc=0; else vsrc=$?; fi
+while IFS= read -r l; do
+  case "$l" in
+    "ok    "*) count=$((count + 1)); echo "ok    vs-chain: ${l#ok    }" ;;
+    "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-chain: ${l#FAIL  }" ;;
+  esac
+done < "$vsc"
+upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
 if command -v python3 >/dev/null 2>&1; then
+  for vst in "$root"/tests/vs/tasks-chain/*/; do
+    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"
+    if lim 300 python3 "$root/tests/vs/validate_chain.py" "$vst" > "$vsv" 2>&1; then vsrc=0; else vsrc=$?; fi
+    upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+  done
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
     # the long task has many solutions over a large repo: more room on a slow runner
