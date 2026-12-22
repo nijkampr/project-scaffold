@@ -1,6 +1,6 @@
 # Reporting
 
-A figure that adds up more than one order (a report, a statement, a limit, a threshold, points) is in EUR; an amount in another currency is converted before it is added.
+A figure that adds up more than one order (a report, a statement, a limit, a threshold, points) is in EUR; an amount in another currency is converted before it is added. A line about one order, in the overdue list or on a statement, is in that order's currency.
 
 Only confirmed orders count. A period includes both its first and its last day.
 

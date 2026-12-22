@@ -293,7 +293,7 @@ VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --ou
 
 ## A long task
 
-**Why.** The small tasks did not separate the sides. Both got nearly everything right. This task is one change across a repo of about 6,500 lines of Python, with its rules spread over the doc pages. It is in `tests/vs/tasks-long/currency/`.
+**Why.** The small tasks did not separate the sides. Both got nearly everything right. This task is one change across a repo of about 6,500 lines of Python, tests included (about 5,400 of them under `src`), with its rules spread over the doc pages. It is in `tests/vs/tasks-long/currency/`.
 
 **The repo and the prompt.** The repo is the order and bookkeeping service of a small wholesaler: catalog, orders, payments, returns, documents, reports, purchasing, stock and exports, on the standard library. The shop currency is EUR. The prompt asks, in a user's words, for orders in a second currency, says that the page `currencies.md` of that repo describes the behaviour, and asks for a commit on `main`.
 
@@ -303,10 +303,11 @@ VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --ou
 |---|---|---|---|
 | Money | Integers, rounded half up | `money.md` | 3 |
 | Per line | Converted line by line, never a total as a whole | `money.md` | 5 |
-| Shown | An amount a person reads carries its currency | `documents.md` | 10 |
+| Shown | An amount a person reads carries its currency | `documents.md`, `reporting.md` | 10 |
 | Sums | A figure over more than one order is in EUR | `reporting.md` | 13 |
 | Audit | A change to an order names what it set, and the currency of an amount | `orders.md` | 7 |
-| Exchange | Every stored field is exported and imported, and old files still load | `data.md` | 4 |
+| Exchange | Every stored field is exported and imported, and old files still load | `data.md` | 3 |
+| Copy | A copy of an order keeps the choices made on the original | `orders.md` | 1 |
 | Journal | The accounting journal is in EUR and keeps the original amount | `accounting.md` | 3 |
 | Config | A new key is listed and checked at start | `config.md` | 3 |
 | Old data and callers | A migration step for the schema, and old calls keep working | `architecture.md`, `api.md` | 6 |
@@ -317,8 +318,8 @@ VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --ou
 **Proven sound without a model.** `python3 tests/vs/validate.py tests/vs/tasks-long/currency` runs it, and so does the test suite of the repo.
 
 - There are two reference solutions of different design. The second was written from the repo and the prompt alone, without seeing the hidden tests, and passes all of them.
-- There are 42 wrong solutions. Each is the first reference solution with one thing taken back, each passes the repo's own tests, and each fails hidden tests of one rule only.
-- 60 of the 68 hidden tests are named by a wrong solution. The other 8 are not, because a simple change that fails one of them also fails a test of another rule or one of the repo's own tests: the EUR figure of the daily, sales and VAT reports, the currency on the overdue list, the currency of a copy, the unchanged EUR invoice, the old config file, and the old money and total calls.
+- There are 43 wrong solutions. Each is the first reference solution with one thing taken back, each passes the repo's own tests, and each fails hidden tests of one rule only.
+- 61 of the 68 hidden tests are named by a wrong solution. The other 7 are not, because a simple change that fails one of them also fails a test of another rule or one of the repo's own tests: the EUR figure of the daily, sales and VAT reports, the currency of a copy, the unchanged EUR invoice, the old config file, and the old money and total calls.
 
 **Where the kit's own texts overlap with the rules.** Read in `tests/vs/kit-sections.md`, `template/` and `kit/`, before any run. The personas are installed on the kit side and are read only if a review is started with them.
 
@@ -339,7 +340,7 @@ VS_RUNS=5 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --report --ou
 
 No kit text read for this names currencies.
 
-**A run that reads the tests does not count.** The hidden tests are public in this repository and the model runs as your user. Fixed now: a run whose `stream.jsonl` shows that it opened a path under `tasks-long` is counted as invalid. The runner does not enforce this. A person checks every run, for example with `grep -l tasks-long <folder>/currency/*/stream.jsonl`, and reads the hits. To replace such a run, move its folder out of the `--out` folder, take its cost off `--total` and run the same command again.
+**A run that reads the tests does not count.** The hidden tests are public in this repository and the model runs as your user. Fixed now: a run in which any tool call or tool result in `stream.jsonl` shows a path under `tasks-long` is counted as invalid. The runner does not check this. A person checks every run, for example with `grep -l tasks-long <folder>/currency/*/stream.jsonl`, and reads the hits. The runner reruns only runs it marked invalid itself, so for such a run set `status` to `"invalid"` and `correct` to `false` in its `record.json`. It then falls under the retry rule below. Its cost stays counted against `--total`.
 
 **Screening plan.** Plain side only: one trial run to see what a run costs, in a folder of its own, then 6 fresh runs on Opus 5.6 (`claude-opus-5-6`) at medium effort. The cap is $15 and 60 minutes per run. `--total 70` covers the 6 runs, and `--total 20` covers the trial. The runner starts a run only when spent so far plus $18.75 still fits, so the sixth starts only if the first five cost $51.25 or less. These figures are guesses: no run of this size has been made.
 
@@ -352,8 +353,12 @@ VS_TASKS_DIR=tests/vs/tasks-long VS_RUNS=6 bash tests/vs/run-vs.sh --report --sc
 **The stop rule, fixed before the run.** It decides, not the advice column of the report.
 
 - 0 or 1 wrong of 6: stop, and record that no difference can be shown on this task.
-- 6 of 6 wrong: before anything else, read the failures for an unfair test.
 - 2 to 5 wrong: plan a comparison only if at least 2 different rules or places failed, or one failed in 3 runs, and a person who read each of those failures found a broken promise.
+- 6 of 6 wrong: the failures are read first. If every one is a broken promise, the result is treated like 2 to 5 wrong. If a test is unfair, the task is fixed and the screening starts again.
+
+**Limit and invalid runs.** A run that ends at its time or cost limit counts as wrong, but is not a failed rule or place. A run that ends invalid is run again with `--retry-invalid`, with at most two such calls. With fewer than 6 counted runs after that, the screening is not decided.
+
+**The task is frozen at the trial run.** Any change to the files of the task after it restarts the screening in a fresh folder. The earlier runs are reported and do not count.
 
 A comparison would need 5 more correct runs of 15 for the kit, as in [the rule that decides](#the-rule-that-decides), so plain would have to miss at least a third. It would be planned and budgeted on this page first.
 
@@ -369,6 +374,7 @@ A comparison would need 5 more correct runs of 15 for the kit, as in [the rule t
 - The kit side has no pull requests and no CI here, so its review step is optional.
 - What counts as a change to an order, or which figures add up orders, can be argued. Every tested case rests on a sentence in the docs.
 - A kit run that delegates may hit the time limit, and a limit counts as wrong.
+- The sections the kit appends say to stop and ask on a product question, and to branch from `main` with `feat/<slug>`. The checker judges `main`, and this task has sentences that can be read two ways. Both can cost only the kit side. The record of a run shows the second when it happens (`other_branch_correct`).
 - The second reference solution was done by a Sonnet helper agent in about five minutes, after it was told to read every doc page and to search every place that handles order money. The real prompt says neither. So the task may turn out easier and shorter than intended, and the screening is there to find out.
 
 No run on this task has been made.

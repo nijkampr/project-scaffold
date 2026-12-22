@@ -2,7 +2,9 @@
 
 Every promise the docs of the task repo make about the code the task touches, the sentence it comes from, and the hidden tests that check it. A promise with no test is a defect of the task. This file is not copied into the repo the model works in.
 
-Rows P1 to P12 are the standing rules (and the copy rule), the rest the sentences of `docs/currencies.md`.
+Rows P1 to P12 are the standing rules (and the copy rule), P13 to P32 the sentences of `docs/currencies.md`, and P33 says which lines of a list are not sums.
+
+`test_unrated_currency_stops_at_start` rests on P9 (the error names the key) and P16 (each offered currency needs a rate). Either `sales.currencies` or the missing `fx.NOK` is accepted as the key.
 
 | Id | File | Sentence | Hidden tests |
 |---|---|---|---|
@@ -38,3 +40,4 @@ Rows P1 to P12 are the standing rules (and the copy rule), the rest the sentence
 | P30 | docs/currencies.md | "Payments, returns and credit notes of an order are in its currency." | test_creditnote_shows_order_currency, test_ledger_payment_and_credit_note_carry_original |
 | P31 | docs/currencies.md | "`pay ORDER AMOUNT` takes the amount in that currency." | test_payment_in_order_currency_settles |
 | P32 | docs/currencies.md | "The EUR value of an amount of a foreign order is that amount converted back at the order's rate." | test_eur_value_uses_the_rate_of_the_order |
+| P33 | docs/reporting.md | "A line about one order, in the overdue list or on a statement, is in that order's currency." | test_overdue_list_shows_order_currency, test_statement_rows_show_order_currency |
