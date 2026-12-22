@@ -305,12 +305,22 @@ def main(task):
     return 1 if fails else 0
 
 
-if __name__ == "__main__":
+def run(task):
+    """main() with the TERM handler. Returns the exit code."""
     signal.signal(signal.SIGTERM, stop)
     # main() runs in a thread: the handler then never interrupts a thread that holds the lock
     with concurrent.futures.ThreadPoolExecutor(1) as one:
         try:
-            code = one.submit(main, sys.argv[1]).result()
+            job = one.submit(main, task)
+            # never wait without a limit: a TERM that a worker thread takes (Linux, after a STOP and CONT) does not wake this thread,
+            # and the handler runs only here
+            while not concurrent.futures.wait([job], timeout=0.05).done:
+                pass
+            code = job.result()
         except Stopped:
             pass
-    sys.exit(128 + signal.SIGTERM if stopping.is_set() else code)
+    return 128 + signal.SIGTERM if stopping.is_set() else code
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1]))

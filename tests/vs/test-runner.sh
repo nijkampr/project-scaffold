@@ -641,6 +641,22 @@ rm -f "$tmp/started"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vrun.py
 t "validate: once stopping, no child is started" '[ "$vrc" = 0 ] && grep -qx "after: Stopped" "$vres" && [ ! -e "$tmp/started" ]'
 t "validate: what a child left that ran while TERM came is not used" '[ "$vrc" = 0 ] && grep -qx "running: Stopped" "$vres"'
 
+# a TERM that another thread than the main one takes, as Linux may hand it after a STOP and CONT: the handler still has to run
+cat > "$tmp/vthread.py" <<'PY'
+import signal, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import validate as v
+def main(task):
+    time.sleep(0.5)  # the main thread is waiting for this one by now
+    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+    print("handled:", v.stopping.wait(10), flush=True)
+    return 0
+v.main = main
+sys.exit(v.run("unused"))
+PY
+lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vthread.py" "$vsd" > "$vres" 2>&1; vrc=$?
+t "validate: a TERM taken by a worker thread is handled at once, and it exits 143" '[ "$vrc" = 143 ] && grep -qx "handled: True" "$vres"'
+
 # --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.
 # The uid is faked, and the test is made to skip whatever the real uid, so these cases mean the same on every machine.
 vas() { # <uid> <shell snippet run in the copy of the migrate task>: copies the task, makes its permission tests skip, validates
