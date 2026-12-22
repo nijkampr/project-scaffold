@@ -221,11 +221,11 @@ Run on 2026-12-22 with Claude Code 2.1.354 at medium effort: the plain side only
 
 **Conclusion.** With that test set aside, plain got every task right in all 4 runs on both models. "Set aside" means the same runs scored again without the test, not a rerun. The `csvfix` row of the table is scored with the test, which has since been removed. With no wrong runs to separate the sides on correctness, no comparison was run. Four runs per task cannot rule out an occasional failure: a task that fails one time in five still goes 4 of 4 about 41% of the time. The tasks are small: one to three source files, 15 or 16 hidden tests, 25 to 170 seconds per run.
 
-**A second screening, the same day.** The `migrate` task of the first set is the only one where plain was seen failing before: its docs promise a `MigrationError` for every failure and the hidden tests did not check a read-only folder. A copy of the task got three more hidden tests that rest on that promise: a read-only folder, an unreadable file and a file that is not a database, and in each case the database file must stay as it was. In that copy the three reference solutions were changed to raise `MigrationError` for these failures, and they pass all 14 hidden tests. The screening ran on that copy, before either was in this repo. Both are in `tests/vs/tasks/migrate` now, together with one more wrong solution, which lets the error of the read-only folder through unchanged.
+**A second screening, the same day.** The `migrate` task of the first set is the only one where plain was seen failing before: its docs promise a `MigrationError` for every failure and the hidden tests did not check a read-only folder. A copy of the task got three more hidden tests that rest on that promise: a read-only folder, an unreadable file and a file that is not a database, and in each case the database file must stay as it was. In that copy the three reference solutions were changed to raise `MigrationError` for these failures, and they pass all 14 hidden tests. The screening ran on that copy, before either was in this repo. Both are in `tests/vs/tasks/migrate` now, together with two more wrong solutions: one lets the error of the read-only folder through unchanged, the other the database errors of an unreadable file and of a file that is not a database.
 
 The stop rule was fixed before the run: 7 or 8 of 8 right means stop, 3 or more wrong means a comparison on this task is worth planning. The result was 8 plain runs on Opus 5.6 at medium effort with Claude Code 2.1.354, all valid, 8 of 8 correct, $3.68, 82 to 94 seconds per run. The search stopped there.
 
-Totals for the day: 56 plain runs, $13.29. Eight runs cannot rule out an occasional failure either. With plain right this often, the decision rule of this page (5 more correct runs of 15) is unlikely to be met, since plain would have to get at least 5 of 15 wrong.
+Totals for the day: 56 plain runs, $13.29. Eight runs cannot rule out an occasional failure either. With plain right this often, the decision rule of the first comparison (5 more correct runs of 15) is unlikely to be met, since plain would have to get at least 5 of 15 wrong.
 
 ## Second comparison: the plan
 
@@ -247,9 +247,22 @@ Written before any run of this comparison. Nothing in it changes after the first
 - **Cost per correct result:** the kit counts as cheaper at 1/1.5 of plain's or less, and dearer at 1.5 times or more.
 - **Anything less is "no difference seen".** A set with missing or invalid runs is "not decided".
 
-**The plain cost figures.** Next to the rule, and whatever it says, we report for each set the total cost per side, the cost per run, and the kit/plain factor to two decimals. The threshold of 1.5 only decides the word "dearer". The factor is the number a reader needs. `--report` prints the totals and the factor per correct result (it drops a final zero, so 1.40 shows as 1.4). The cost per run is the total divided by the runs.
+**The cost figures.** Next to the rule, and whatever it says, we report for each set the total cost per side, the cost per run, and two kit/plain factors to two decimals: the factor of total cost per side, and the factor of cost per correct result, which is the one the rule uses. The two are equal when both sides have the same number of correct runs. The threshold of 1.5 only decides the word "dearer". The factors are the numbers a reader needs. `--report` prints the totals and the factor of cost per correct result (it drops a final zero, so 1.40 shows as 1.4). The factor of total cost is one total divided by the other, and the cost per run is a total divided by its runs.
+
+**The read-only folder is part of the score now.** The 14 hidden tests of `migrate` include the read-only folder check that was the exploratory point of the first comparison, where the thrown-away set had the kit ahead (3 of 3 against 0 of 3) and the counted set did not (1 of 3 each).
 
 **Budget.** The cap per run is $2.00 and 20 minutes, as before. The limit is `--total 40` for set 1 and `--total 45` for set 2, $85 together at most. We expect about $45. That is an estimate: the averages per run of the first comparison and of the screenings come to somewhat less, and the kit side has never run on Opus 5.6 or on the harder tasks. A set that its limit stops is published as not decided.
+
+**Runs that fail, and no second start.** Three rules, fixed here:
+
+- A run that ends `invalid` is run again with `--retry-invalid`, at most twice per set. If runs are still invalid after that, the set is published as not decided, with the figures `--report` shows for the runs it could count. The cost of a replaced run stays in the total of its side.
+- Before each set, one `--trial` run checks the setup: the first task of the set, once per side, in a folder of its own with its own limit (`--total 5`). It does not count, its cost is reported apart and is not part of the $85. It is never made in the `--out` folder of the set, because the set would keep those two runs as its own and not run them again.
+- A set that was started is not started again in a fresh folder. A later call uses the same `--out` folder and limit, and what that folder holds is the result.
+
+```
+VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-vs.sh --trial --total 5 --out <trial-folder-1>
+VS=1 VS_MODEL=claude-opus-5-6 VS_TASKS_DIR=tests/vs/tasks-hard bash tests/vs/run-vs.sh --trial --total 5 --out <trial-folder-2>
+```
 
 **Commands.** Run them from the root of the repo. Give each set its own `--out` folder, outside any folder with an instruction file (see [how to run it](#how-to-run-it)). `VS_RUNS` and `VS_TASKS_DIR` belong on the report too: without them `--report` judges the set against 3 runs per side or the wrong number of tasks.
 
