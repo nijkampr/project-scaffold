@@ -338,7 +338,9 @@ prepare_run() { # <task> <side> <rundir>: the repo and the scratch config of one
   if [ -d "$td/base" ]; then cp -R "$td/base/." "$repo/" || return 1; else cp -R "${VS_BASE:-$here/base}/." "$repo/" || return 1; fi
   [ ! -d "$td/overlay" ] || cp -R "$td/overlay/." "$repo/" || return 1
   if [ "$side" = kit ]; then
-    { echo; cat "$here/kit-sections.md"; } >> "$repo/CLAUDE.md" || return 1
+    # a task with a repo of its own has its own copy, with the "For this repo" list filled in for that repo, as a user would
+    local sections="$here/kit-sections.md"; [ ! -f "$td/kit-sections.md" ] || sections="$td/kit-sections.md"
+    { echo; cat "$sections"; } >> "$repo/CLAUDE.md" || return 1
   fi
   ( cd "$repo" && git add -A && git commit -qm base ) >/dev/null 2>&1 || return 1
   cat "$td/prompt.md" > "$rd/prompt.txt"

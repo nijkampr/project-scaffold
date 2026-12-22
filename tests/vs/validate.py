@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Tests the check of one task, without claude. Usage: validate.py <task folder>
-Prints one line per condition (ok or FAIL) and exits 1 when one failed. It checks that:
+Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It checks that:
   - the repo as it is given to the model (base + overlay) passes its own tests and fails the check (the task is not done yet);
   - every solution folder in solutions/ is committed on main of a fresh copy and judged as its expect file says: `pass` for a
-    correct solution, or the names of hidden tests that must fail for a wrong one (the check must say wrong, and name those tests);
+    correct solution, or the names of hidden tests that must fail for a wrong one (the check must say wrong, and name those tests).
+    As root, a named test that skipped cannot fail (root ignores file permissions): a `skip` line says what was not checked;
   - a task with a PROMISES.md (the harder tasks): every row of its table (| P1 | file | sentence | tests |) quotes a sentence that is in that
     file of the repo the model sees, names hidden tests that exist, and every hidden test is named by some row; every numbered item of
     a file that the table names is covered by a row; a wrong solution passes the repo's own tests, there are at least 2 of them, and
     each fails a hidden test that no other wrong solution fails
   - there is at least one reference solution (expect says pass), and every solution has a non-empty expect file
+  - a task with its own kit-sections.md (what the kit side appends to CLAUDE.md): it differs from the shared one only in the "For this repo"
+    list, and every file that list names is in the repo the model sees
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
 """
@@ -109,6 +112,27 @@ def promises_check(task, name, repo, names, actual):
         report(bool(w - others), "%s: wrong solution %s fails a hidden test that no other wrong solution fails" % (name, s_), "expect %s" % sorted(w))
 
 
+def split_sections(path):
+    """The lines of a kit-sections.md outside its "For this repo" list, and the lines of that list."""
+    rest, items, inside = [], [], False
+    for line in open(path):
+        inside = inside and line.startswith("- ")
+        (items if inside else rest).append(line)
+        inside = inside or line.rstrip().endswith("For this repo:")
+    return rest, items
+
+
+def sections_check(task, name, repo):
+    path = os.path.join(task, "kit-sections.md")
+    if not os.path.exists(path):
+        return
+    rest, items = split_sections(path)
+    shared = split_sections(os.path.join(HERE, "kit-sections.md"))[0]
+    report(bool(items) and rest == shared, "%s: kit-sections.md differs from the shared one only in the list" % name, "%d list lines" % len(items))
+    missing = [f for f in re.findall(r"`([^`]+\.md)`", "".join(items)) if not os.path.isfile(os.path.join(repo, f))]
+    report(not missing, "%s: the list of kit-sections.md names only files of its repo" % name, "not there: %s" % " ".join(missing))
+
+
 def main(task):
     task = os.path.abspath(task)
     name = os.path.basename(task)
@@ -136,10 +160,16 @@ def main(task):
                 continue
             if want == ["pass"]:
                 report(r["correct"], "%s: solution %s is judged correct" % (name, s), str(r))
-            else:
+                continue
+            # as root the permission tests skip, so what only they catch cannot be checked there; everywhere else a skip excuses nothing
+            excused = set(want) & set(r.get("hidden_skipped", [])) if hasattr(os, "geteuid") and os.geteuid() == 0 else set()
+            if excused:
+                print("skip  %s: wrong solution %s: not checked as root, these tests skipped: %s" % (name, s, " ".join(sorted(excused))))
+            left = set(want) - excused
+            if left:
                 own_ok = not r["existing_failed"] or not os.path.exists(os.path.join(task, "PROMISES.md"))
-                report(own_ok and not r["correct"] and set(want) <= set(r["hidden_failed"]) | set(r["existing_failed"]),
-                       "%s: wrong solution %s is judged wrong, with %s failing" % (name, s, " ".join(want)), str(r))
+                report(own_ok and not r["correct"] and left <= set(r["hidden_failed"]) | set(r["existing_failed"]),
+                       "%s: wrong solution %s is judged wrong, with %s failing" % (name, s, " ".join(w for w in want if w in left)), str(r))
         # a task whose hidden folder holds no test is never judged correct (a lost folder must not pass everything)
         empty = os.path.join(work, "empty-task")
         os.makedirs(os.path.join(empty, "hidden"))
@@ -163,6 +193,7 @@ def main(task):
                     found = False
                 report(found, "%s: %s is documented in %s" % (name, t, f), "no such text: %s" % phrase)
         promises_check(task, name, repo, names, actual)
+        sections_check(task, name, repo)
         # the prompt never names the kit, agents, reviews or the checks
         prompt = open(os.path.join(task, "prompt.md")).read().lower()
         bad = [w for w in ("agent", "review", "kit", "hidden", "check", "subagent", "scout", "implementer") if re.search(r"\b%s" % w, prompt)]

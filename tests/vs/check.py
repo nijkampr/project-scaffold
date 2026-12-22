@@ -6,7 +6,7 @@ in the working folder, on another branch or in a worktree does not count, for ei
   1. the tests that existed before the run (base + the task's overlay, tests/ folder; the base is <task>/base when that folder exists, else tests/vs/base), put back in place of the tests of the run;
   2. the hidden tests of the task (<task>/hidden/test_*.py), which are never in the repo the model sees. They get VS_REPO (the checked tree)
 and VS_BASE (the repo as it was given, base + overlay), so a test can ask whether the docs or the changelog changed.
-Correct = every test of both runs passes. How the work was done is not looked at. Exit 0 whenever it could decide.
+Correct = every test of both runs passes. A skipped test is not a failure; hidden_skipped names the ones that skipped. How the work was done is not looked at. Exit 0 whenever it could decide.
 """
 import json
 import os
@@ -18,14 +18,15 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMIT = 120
 
-# Runs the test files of a folder in this process and prints {"total": n, "failed": [method names]} as the last line.
+# Runs the test files of a folder in this process and prints {"total": n, "failed": [method names], "skipped": [...]} as the last line.
 RUN = r"""
 import json, sys, unittest
 res = unittest.TestResult()
 suite = unittest.TestLoader().discover(sys.argv[1], pattern="test_*.py", top_level_dir=sys.argv[1])
 suite.run(res)
 bad = [t.id().split(".")[-1] for t, _ in res.failures + res.errors]
-print(json.dumps({"total": res.testsRun, "failed": sorted(set(bad))}))
+skipped = sorted({t.id().split(".")[-1] for t, _ in res.skipped})
+print(json.dumps({"total": res.testsRun, "failed": sorted(set(bad)), "skipped": skipped}))
 """
 
 
@@ -61,7 +62,7 @@ def main(argv):
         overlay = os.path.join(task, "overlay")
         if os.path.isdir(overlay):
             shutil.copytree(overlay, pristine, dirs_exist_ok=True)
-        out = {"correct": False, "hidden_total": 0, "hidden_failed": [], "existing_total": 0, "existing_failed": [], "note": ""}
+        out = {"correct": False, "hidden_total": 0, "hidden_failed": [], "hidden_skipped": [], "existing_total": 0, "existing_failed": [], "note": ""}
         tree = os.path.join(work, "final")
         os.mkdir(tree)
         arch = subprocess.run(["git", "-C", repo, "archive", branch], capture_output=True)
@@ -82,6 +83,7 @@ def main(argv):
         shutil.copytree(os.path.join(task, "hidden"), hid)
         r = run_tests(tree, hid, pristine)
         out["hidden_total"], out["hidden_failed"] = r["total"], r["failed"]
+        out["hidden_skipped"] = r.get("skipped", [])
         out["correct"] = out["hidden_total"] > 0 and not out["hidden_failed"] and out["existing_total"] > 0 and not out["existing_failed"]
         print(json.dumps(out))
         return 0
