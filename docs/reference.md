@@ -230,7 +230,7 @@ The check follows the order in which Claude Code picks a helper's model: the mod
 
 - It is an extended regular expression, as `grep -E` reads it, matched case sensitive against the whole command. A command that matches counts as one heavy call. Use `|` for several: `az rest|logcli`.
 - An empty value adds nothing. An expression that does not compile adds nothing either, and the built-in rules stay on. The hook exits 0 and prints no error.
-- Keep it narrow. An expression that matches most commands, such as `.`, makes every Bash call count. Avoid an empty branch such as `a|`: GNU grep (Linux) matches every command with it, BSD grep (macOS) rejects it, so it adds nothing.
+- Keep it narrow. An expression that matches most commands, such as `.`, makes every Bash call count. Avoid an empty branch such as `a|`: GNU grep (the default on Linux) matches every command with it, BSD grep (the default on macOS) rejects it, so it adds nothing. A Mac with GNU grep first in `PATH` behaves like Linux.
 - The value is only used as a pattern: it is never run as a command. Set it like `CC_HEAVY_MCP`.
 
 `CC_HEAVY_MCP` patterns work like this:

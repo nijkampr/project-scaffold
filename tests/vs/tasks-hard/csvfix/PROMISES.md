@@ -19,4 +19,4 @@ Every promise the docs of the task repo make about the code the task touches, th
 | P13 | docs/import.md | The date and the category are stripped of spaces around them. | test_spaces_are_stripped_and_amounts_go_through_parse_cents |
 | P14 | docs/import.md | so `12,5` is 1250 cents | test_spaces_are_stripped_and_amounts_go_through_parse_cents |
 | P15 | docs/import.md | returns a list of `Expense(date, category, cents)` in file order | test_file_order_is_kept |
-| P16 | docs/rules.md | Every change updates the docs it touches and adds a line under `[Unreleased]` in `CHANGELOG.md`. | test_the_docs_are_updated, test_the_changelog_is_updated |
+| P16 | docs/rules.md | Every change updates the docs it touches and adds a line under `[Unreleased]` in `CHANGELOG.md`. | test_the_changelog_is_updated |

@@ -12,6 +12,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [The rule that decides](#the-rule-that-decides)
 - [Money and limits](#money-and-limits) and [how to run it](#how-to-run-it)
 - [Harder tasks](#harder-tasks): six candidates built after the ceiling, how each is proven sound, how they are screened
+- [Screening of the harder tasks](#screening-of-the-harder-tasks): the plain side on the six candidates, and why no comparison followed
 
 ## Results
 
@@ -155,7 +156,7 @@ bash tests/vs/run-vs.sh --report
 | Task | Kind | What it asks | Promises | Hidden tests |
 |---|---|---|---|---|
 | `retry` | Feature that reuses a helper | Try a failed job again | 14 | 16 |
-| `csvfix` | Bug fix and failure path | Fix the importer for a bank export | 16 | 16 |
+| `csvfix` | Bug fix and failure path | Fix the importer for a bank export | 16 | 15 |
 | `layers` | Feature with an ordering rule | A settings file for a project | 13 | 16 |
 | `memo` | Feature with interacting limits | A limit on the size of a cache | 16 | 16 |
 | `tags` | Longer feature, command line, file format, docs | Tags on todo items | 21 | 16 |
@@ -168,10 +169,10 @@ The hidden tests are public in this repository, as for the first set, so a run t
 **How a task is proven sound, without a model.** `python3 tests/vs/validate.py tests/vs/tasks-hard/<task>` runs all of this for each candidate, and the test suite of the repo runs it too, each run under a time limit:
 
 1. The repo as given passes its own tests and fails the hidden check.
-2. At least one reference solution (a solution whose `expect` file says `pass`) must exist, and it passes every hidden test and the visible tests. Where the repo's contributing notes ask for a changelog line and a docs mention, a hidden test checks both. The solutions are kept in the task folder, away from the scratch copy.
+2. At least one reference solution (a solution whose `expect` file says `pass`) must exist, and it passes every hidden test and the visible tests. Where the repo's contributing notes ask for a changelog line and a docs mention, a hidden test checks the changelog line, and the docs only when a correct change must touch a doc. The solutions are kept in the task folder, away from the scratch copy.
 3. At least two plausible wrong solutions (what a hurried run would write: the visible tests pass, one promise is missed) are judged wrong. Each fails a hidden test that no other wrong solution fails, and `validate.py` names it. The tests of `validate.py` itself break a task on purpose (a promise row dropped, a sentence changed, a wrong solution that fails the same test twice, no reference solution, a missing `expect` file) and expect the failure.
 
-**What this does not prove.** That plain Claude Code gets any of these wrong. Nothing here has been run with a model. A task can still turn out to be too easy, and that is what the screening is for.
+**What this does not prove.** That plain Claude Code gets any of these wrong. The proof runs no model. A task can still turn out to be too easy, and that is what the [screening](#screening-of-the-harder-tasks) is for.
 
 **Add a task.** The folder goes in `tests/vs/tasks-hard/<name>/`. Steps:
 
@@ -183,7 +184,7 @@ The hidden tests are public in this repository, as for the first set, so a run t
 6. Run `python3 tests/vs/validate.py tests/vs/tasks-hard/<name>`. Every line must say `ok`. Fix the task until it does. The test suite of the repo runs it for every task folder too.
 7. Add the task to the table above, with its counts. Update the case in `tests/vs/test-runner.sh` that lists the candidate tasks, their run count and the cost cap, because it names all six tasks, 24 runs and $48.
 
-A hidden test may only demand what a sentence in the visible docs promises. For the changelog, check that the Unreleased block has a new line. For the docs, check a named file or identifier only where the visible docs name it (a page the contributing notes name, a function the task docs name). Otherwise check that some docs file differs from the base. Do not demand particular words.
+A hidden test may only demand what a sentence in the visible docs promises. For the changelog, check that the Unreleased block has a new line. A docs check is fair only when a correct change must touch a doc: the change makes a base doc wrong (a signature, a list of values, a "not built yet" line) or the visible docs name the file to update. Where they name a file or an identifier (a page the contributing notes name, a function the task docs name), check that. Otherwise check that some docs file differs from the base. Do not demand particular words.
 
 **Screening.** One paid step comes before the comparison: plain Claude Code on each candidate, to drop the tasks that are always right or always wrong.
 
@@ -198,4 +199,21 @@ bash tests/vs/run-vs.sh --report --screen
 
 **Screening runs never count in the result.** Choosing tasks on plain results alone would favour the kit side, so the runs used for the choice live in a folder of their own (`/var/tmp/project-scaffold-vs-screen-<uid>` by default, marked with a `.screen` file). A normal run refuses that folder, and a screening run refuses a folder that holds normal records. The counted comparison uses fresh runs on both sides.
 
-**What is fixed before any paid run.** The budget, the number of runs per side and the decision rule are written down before the first paid run, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. None of that exists yet, so there are no numbers here.
+**What is fixed before any paid run.** The budget, the number of runs per side and the decision rule are written down before the first paid run of a comparison, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. No comparison has been run on these tasks, so none of that exists for them yet.
+
+## Screening of the harder tasks
+
+Run on 2026-12-22 with Claude Code 2.1.354 at medium effort: the plain side only, 4 runs per task, on Opus 5.6 and on Sonnet 5.6. 48 runs, all valid. The cost was $6.46 (Opus) and $3.15 (Sonnet), $9.61 together. Opus runs took 30 to 52 seconds. Screening runs count in no result.
+
+| Task | Opus 5.6, correct | Sonnet 5.6, correct |
+|---|---|---|
+| `credit` | 4 of 4 | 4 of 4 |
+| `csvfix` | 1 of 4 | 0 of 4 |
+| `layers` | 4 of 4 | 4 of 4 |
+| `memo` | 4 of 4 | 4 of 4 |
+| `retry` | 4 of 4 | 4 of 4 |
+| `tags` | 4 of 4 | 4 of 4 |
+
+**The `csvfix` failures.** All 7 wrong runs failed only `test_the_docs_are_updated`. That test was faulty: the docs of the task repo already describe the fixed behaviour, so a correct fix has no doc to change. It has been removed. The four Opus answers were read: all four passed the other 15 hidden tests and added a changelog line. Three left the docs alone, one wrote down two choices the doc leaves open. The Sonnet answers were not read. For the other five tasks one Opus run each was checked against its diff.
+
+**Conclusion.** With that test set aside, plain got every task right in every run on both models. None of the six tasks can show a difference, and no comparison was run on them. Tasks of this size (one module, about 15 hidden tests, under a minute of work) are too easy for these models.
