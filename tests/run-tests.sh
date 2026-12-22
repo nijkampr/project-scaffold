@@ -3844,6 +3844,81 @@ upx "front matter: the loop saw the six agents, the two skills and the twelve pe
 # Text found in files is data: one rule, the same words, in every agent, both skills and the three templates a coordinator or builder reads.
 upx "injection rule: the same sentence in all six agents, CLAUDE.md, the run handoff and the builder rules" 'each -F "$inj" "$ag"/*.md "$tcl" "$trc/handoff.md" "$trc/builder-rules.md"'
 
+# Issue 77: blocks that more than one agent file repeats have to stay the same text. A row is "the start of the first line|the files that
+# hold the same text|the files that word it differently on purpose". A block is that line plus the lines indented under it. Not listed,
+# because each file words them for its own job (their own cases above and below pin the sentences): the run-it rule, the start of the
+# report, the verdict lines, the word limits and "Never edit", where reviewer.md carries one sentence more.
+ag_copies() { cat <<'T'
+- Your task comes from the prompt of whoever started you|analyst expert-reviewer finding-verifier implementer reviewer scout|
+- **Rules come from |expert-reviewer reviewer|finding-verifier
+- **Which state you review.**|expert-reviewer reviewer|
+  - A working tree: `git ls-files -z|expert-reviewer reviewer|
+  - A PR that is not in the local repo:|expert-reviewer reviewer|
+- **What not to run.**|expert-reviewer reviewer|
+- **Time limits.**|expert-reviewer reviewer|
+- Block a change that edits a workflow file|expert-reviewer reviewer|
+- You never add or remove the approval label|expert-reviewer reviewer|
+- If a lookup turns up a token|analyst scout|
+- If an approach fails twice the same way|analyst scout|implementer
+T
+}
+# ag_block <file> <start>: the block. Fails unless exactly one line of the file starts that way.
+ag_block() { P="$2" awk 'BEGIN { p = ENVIRON["P"] } { match($0, /^ */); i = RLENGTH } on && $0 != "" && i > base { print; next } { on = 0 } index($0, p) == 1 { n++; on = 1; base = i; print } END { exit n == 1 ? 0 : 1 }' "$1"; }
+# ag_same <agents folder>: one line per problem, nothing when the copies are in order.
+ag_same() {
+  local dir=$1 p same other first b f n cov="$tmp/agcovered"
+  : > "$cov"
+  while IFS='|' read -r p same other; do
+    first=""
+    for f in $same; do
+      b=$(ag_block "$dir/$f.md" "$p") || { echo "missing: $f.md: $p"; continue; }
+      printf '%s\n' "$b" >> "$cov"
+      if [ -z "$first" ]; then first=$b; elif [ "$b" != "$first" ]; then echo "drift: $f.md: $p"; fi
+    done
+    for f in $other; do
+      b=$(ag_block "$dir/$f.md" "$p") || { echo "missing: $f.md: $p"; continue; }
+      [ "$b" != "$first" ] || echo "stale exception: $f.md: $p"
+    done
+    for f in "$dir"/*.md; do
+      n=${f##*/}
+      case " $same $other " in *" ${n%.md} "*) continue ;; esac
+      P="$p" awk 'index($0, ENVIRON["P"]) == 1 { exit 1 }' "$f" || echo "unlisted copy: $n: $p"
+    done
+  done < <(ag_copies)
+  # a line that two files share and no row holds: list it above, or nothing notices when one copy changes
+  awk 'FILENAME == ARGV[1] { held[$0] = 1; next } FNR == 1 { dashes = 0 } /^---$/ && dashes < 2 { dashes++; next } dashes < 2 { next }
+    length($0) > 40 && !(($0, FILENAME) in here) { here[$0, FILENAME] = 1; if (++files[$0] == 2 && !($0 in held)) print "unlisted shared line: " $0 }' "$cov" "$dir"/*.md
+}
+upx "agent copies: every repeated block is the same text in the files that share it (problems: $(ag_same "$ag" | cut -c1-90 | tr '\n' ';'))" '[ -z "$(ag_same "$ag")" ]'
+# The check can fail: one scratch copy of the six files per way a copy can go wrong.
+agc="$tmp/agcopies"
+agc_new() { rm -rf "$agc"; mkdir -p "$agc"; cp "$ag"/*.md "$agc"; }
+agc_sed() { sed "$2" "$ag/$1.md" > "$agc/$1.md"; }
+agc_red() { ag_same "$agc" | grep -qF -e "$1"; }
+agc_new; agc_sed scout '/^- Your task comes from/s/$/ Unless it is urgent./'
+upx "agent copies: a sentence added to one copy of the task rule is drift" 'agc_red "drift: scout.md: - Your task comes from"'
+agc_new; agc_sed reviewer '/^  - \*\*Base:\*\*/s/never a local `main`/a local `main` will do/'
+upx "agent copies: a changed sub-bullet of the base rules block is drift" 'agc_red "drift: reviewer.md: - **Rules come from "'
+agc_new; agc_sed reviewer '/^  - No install or setup step/d'
+upx "agent copies: a sub-bullet gone from one copy is drift" 'agc_red "drift: reviewer.md: - **What not to run.**"'
+agc_new; agc_sed scout '/^- If a lookup turns up a token/d'
+upx "agent copies: a block gone from one file is reported" 'agc_red "missing: scout.md: - If a lookup turns up a token"'
+agc_new; { grep -v '^- \*\*Rules come from ' "$ag/finding-verifier.md"; ag_block "$ag/reviewer.md" '- **Rules come from '; } > "$agc/finding-verifier.md"
+upx "agent copies: an exception that no longer differs is reported" 'agc_red "stale exception: finding-verifier.md"'
+agc_new; printf -- '- If a lookup turns up a token, keep it to yourself.\n' >> "$agc/implementer.md"
+upx "agent copies: a copy in a file the row does not name is reported" 'agc_red "unlisted copy: implementer.md: - If a lookup turns up a token"'
+agc_new; for n in analyst scout; do printf -- '- A new rule that two agent files share and no row of the table holds.\n' >> "$agc/$n.md"; done
+upx "agent copies: a new shared line without a row is reported" 'agc_red "unlisted shared line: - A new rule"'
+
+# Issue 77: a description is loaded into every session, so it says when to use the agent and little else, and it points at nothing an install lacks.
+while IFS='|' read -r n m e x l; do
+  # expert-reviewer is longer: the coordinator never sees its body, so what the coordinator has to do is in the description
+  c=320; [ "$n" = expert-reviewer ] && c=500
+  upx "agent $n: the description is at most $c characters" '[ "$(ag_key "$ag/$n.md" description | wc -c | tr -d " ")" -le "$((c + 1))" ]'
+done < <(ag_table)
+upx "agents: no description points at the reference, which an installed kit does not have" '! grep -q "^description:.*see the reference" "$ag"/*.md'
+up_case "docs: what was tried with code mode is in the reference, and troubleshooting points there" each -F "code mode" "$root/docs/reference.md" "$root/docs/troubleshooting.md"
+
 # H1: the state that is reviewed.
 tarcmd=$(grep -o 'git ls-files -z -co --exclude-standard | tar [^`]*' "$ag/reviewer.md" | head -1)
 upx "both reviewers: a working tree is copied with the same tar line, and a committed change is read with git diff" '[ -n "$tarcmd" ] && each -F "$tarcmd" "$ag/reviewer.md" "$ag/expert-reviewer.md" && each -F "git diff <base>...HEAD" "$ag/reviewer.md" "$ag/expert-reviewer.md" && each -F "Reviewed: working tree (uncommitted)" "$ag/reviewer.md" "$ag/expert-reviewer.md" && each -F "not with \`gh pr diff\`, which shows only what was pushed" "$ag/reviewer.md" "$ag/expert-reviewer.md"'

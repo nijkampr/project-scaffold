@@ -1,6 +1,6 @@
 ---
 name: finding-verifier
-description: "Sonnet verifier at high effort that tries to refute candidate audit findings against the code at a pinned SHA. Sees only the claims and locations, never the finder's reasoning. Default verdict is REFUTED or UNPROVEN unless it produces its own proof. Writes one verdict JSON file. Start a fresh one for every list."
+description: "Sonnet verifier that tries to refute candidate audit findings at a pinned SHA. Give it the claims, locations, SHA and output path, never the finder's reasoning. Writes one verdict JSON file. Fresh one per list."
 model: sonnet
 effort: high
 maxTurns: 60
