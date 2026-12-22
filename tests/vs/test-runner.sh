@@ -645,7 +645,7 @@ def run(code):
         return "returned"
     except v.Stopped:
         return "Stopped"
-threading.Timer(0.3, v.stopping.set).start()
+threading.Timer(0.3, v.stopped_by.append, [15]).start()
 print("running:", run("import time; time.sleep(1.5)"))
 print("after:", run("import sys; open(sys.argv[1], 'w')"))
 PY
@@ -661,7 +661,10 @@ import validate as v
 def main(task):
     time.sleep(0.5)  # the main thread is waiting for this one by now
     signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
-    print("handled:", v.stopping.wait(10), flush=True)
+    end = time.time() + 10
+    while not v.stopped_by and time.time() < end:
+        time.sleep(0.01)
+    print("handled:", bool(v.stopped_by), flush=True)
     return 0
 v.main = main
 sys.exit(v.run("unused"))
@@ -716,6 +719,102 @@ PY
 lim 40 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vdeaf.py" "$vsd" > "$vres" 2>&1; vrc=$?
 t "validate: a child over its time limit is killed" '[ "$vrc" = 0 ] && grep -qx "TimeoutExpired child ended: True" "$vres"'
 t "validate: a child that ignores TERM is killed when the run stops" '[ "$vrc" = 0 ] && grep -qx "Stopped child ended: True" "$vres"'
+
+# a second TERM or INT can arrive at any line of the handler: one run per line, each with the second signal sent from that line
+cat > "$tmp/vnest.py" <<'PY'
+import os, signal, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+if len(sys.argv) == 2:
+    for k in range(1, 300):
+        r = subprocess.run([sys.executable, __file__, sys.argv[1], str(k)], stdout=subprocess.PIPE, universal_newlines=True)
+        if r.returncode or "done" not in r.stdout:
+            sys.exit("line event %d of the handler: exit %d" % (k, r.returncode))
+        if "fired" not in r.stdout:
+            print("handled a second signal at each of %d line events" % (k - 1))
+            sys.exit(0)
+    sys.exit("too many line events")
+import validate as v
+k, seen = int(sys.argv[2]), 0
+def trace(frame, event, arg):
+    global seen
+    f = frame
+    while f is not None and f.f_code is not v.stop.__code__:
+        f = f.f_back
+    if f is None:
+        return None
+    seen += 1
+    if seen == k:
+        print("fired", flush=True)
+        os.kill(os.getpid(), signal.SIGINT)
+    return trace
+signal.alarm(10)  # a deadlocked handler ignores TERM, so lim cannot end it: the default of ALRM does
+signal.signal(signal.SIGTERM, v.stop)
+signal.signal(signal.SIGINT, v.stop)
+v.children.add(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"]))
+sys.settrace(trace)
+os.kill(os.getpid(), signal.SIGTERM)
+for _ in range(10):
+    pass
+sys.settrace(None)
+print("done")
+PY
+lim 120 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vnest.py" "$vsd" > "$vres" 2>&1; vrc=$?
+t "validate: a second signal at any line of the handler does not hang it" '[ "$vrc" = 0 ] && grep -q "^handled a second signal at each of [1-9]" "$vres"'
+# a second signal does nothing: the running check gets one TERM, so its cleanup is not interrupted, and the exit code is the first one's
+cat > "$tmp/vtwice.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import validate as v
+child = """
+import os, signal, sys, time
+def term(*args):
+    with open(sys.argv[1], "a") as f:
+        f.write("term\\n")
+    os.kill(os.getppid(), signal.SIGINT)
+signal.signal(signal.SIGTERM, term)
+os.kill(os.getppid(), signal.SIGTERM)
+end = time.time() + 2
+while time.time() < end:
+    time.sleep(0.05)
+"""
+v.main = lambda task: v.run_child([sys.executable, "-c", child, sys.argv[2]])
+sys.exit(v.run("unused"))
+PY
+rm -f "$tmp/terms"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vtwice.py" "$vsd" "$tmp/terms" > "$vres" 2>&1; vrc=$?
+t "validate: a second signal sends the running check no second TERM, and the exit code stays that of the first" '[ "$vrc" = 143 ] && [ "$(grep -c term "$tmp/terms")" = 1 ]'
+# a signal while the interpreter shuts down, when Python has put its handlers back to the default: the exit code stays
+cat > "$tmp/vlate.py" <<'PY'
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import validate as v
+class Late:  # deleted while the modules are torn down
+    def __del__(self, kill=os.kill, pid=os.getpid(), signum=int(getattr(signal, sys.argv[2]))):
+        kill(pid, signum)
+late = Late()
+v.main = lambda task: 0
+sys.exit(v.run("unused"))
+PY
+for vsig in SIGTERM SIGINT; do
+  lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vlate.py" "$vsd" "$vsig" > "$vres" 2>&1; vrc=$?
+  t "validate: $vsig while the interpreter shuts down does not change the exit code" '[ "$vrc" = 0 ]'
+done
+# a burst of TERM and INT, microseconds apart, until it is gone
+cat > "$tmp/storm.py" <<'PY'
+import os, signal, sys, time
+pid, end, i = int(sys.argv[1]), time.time() + 3, 0
+while time.time() < end:
+    try:
+        os.kill(pid, (signal.SIGTERM, signal.SIGINT)[i % 3 % 2])
+    except ProcessLookupError:
+        break
+    i += 1
+    time.sleep(0.00002 * (i % 7))
+PY
+vqueue; env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp=$!
+i=0; while ! pgrep -f "$vtd/.*/vs-check" > /dev/null && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+sleep 1; lim 10 python3 "$tmp/storm.py" "$vp"; vwait
+t "validate: a burst of TERM and INT ends it with 143 or 130, no process, no temp folder" '{ [ "$vrc" = 143 ] || [ "$vrc" = 130 ]; } && vclean'
+rm -rf "$vdir"
 
 # --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.
 # The uid is faked, and the test is made to skip whatever the real uid, so these cases mean the same on every machine.

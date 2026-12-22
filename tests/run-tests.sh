@@ -6484,7 +6484,8 @@ printf '%s\n' 'sleep 60 & c=$!; echo $c > "$1"' 'trap '\''ps -o state= -p $c > "
 lim 2 bash "$lt/first.sh" "$lt/first.pid" "$lt/first.state" > /dev/null 2>&1; ltrc=$?
 upx "lim: the command handles its TERM while the process below it is still frozen, which is gone afterwards" '[ "$ltrc" = 143 ] && grep -q "^ *T" "$lt/first.state" && gone "$lt/first.pid"'
 # a process below that starts another one while it is being killed: the second list finds it
-printf '%s\n' 'bash -c '\''trap "sleep 60 & echo \$! > $1" TERM; while :; do sleep 0.1; done'\'' child "$1" &' 'wait' > "$lt/late.sh"
+# (the loop ends by itself after 30 seconds, so an interrupted run does not leave it for good)
+printf '%s\n' 'bash -c '\''trap "sleep 60 & echo \$! > $1" TERM; echo $$ > $1.loop; while [ $SECONDS -lt 30 ]; do sleep 0.1; done'\'' child "$1" &' 'wait' > "$lt/late.sh"
 lim 2 bash "$lt/late.sh" "$lt/late.pid" > /dev/null 2>&1; ltrc=$?
 upx "lim: a process started during the kill is killed too" '[ "$ltrc" = 143 ] && gone "$lt/late.pid"'
 # with job control on, bash 5 returns from wait when the job is only stopped, which lim_kill does first: lim has to wait on
@@ -6499,7 +6500,22 @@ upx "lim: a process the command starts after its TERM, and still has a second la
 : > "$lt/killed"
 ( lim_kill() { echo "$1" >> "$lt/killed"; }; i=0; while [ "$i" -lt 20 ]; do lim 30 sleep 0.05; i=$((i + 1)); done )
 upx "lim: a command that ends in time is never followed by a kill" '[ -f "$lt/killed" ] && [ ! -s "$lt/killed" ]'
-for f in "$lt"/*.pid; do kill -KILL "$(cat "$f")" 2>/dev/null; done
+# under set -e, as a bare call: a command that ends in time does not end the shell, one cut off ends it with 143
+printf '%s\n' '. "$1"; set -e -m' 'lim 5 true' 'echo in-time' 'lim 1 sleep 5' 'echo not-reached' > "$lt/errexit.sh"
+lte=$(lim 60 "$BASH" "$lt/errexit.sh" "$root/tests/lim.sh" 2>/dev/null); ltrc=$?
+upx "lim: under set -e a bare call ends the shell only when the command failed, with 143 when it was cut off" '[ "$ltrc" = 143 ] && [ "$lte" = in-time ]'
+# (a step of the kill may fail, here because the command has ended the process below itself: that must not end the watchdog)
+printf '%s\n' 'sleep 60 & c=$!' 'trap '\''kill $c; kill -CONT $c; wait $c; sleep 60 & echo $! > "$1"; sleep 3; exit 143'\'' TERM' 'wait' > "$lt/reap.sh"
+printf '%s\n' '. "$1"; set -e' 'lim 2 bash "$2" "$3"' > "$lt/errkill.sh"
+lim 60 "$BASH" "$lt/errkill.sh" "$root/tests/lim.sh" "$lt/reap.sh" "$lt/errkill.pid" > /dev/null 2>&1
+upx "lim: under set -e the kill runs to its end, past a step that fails" 'gone "$lt/errkill.pid"'
+# nothing below the command, and its TERM trap starts something long: that is ended after a second
+s0=$SECONDS; lim 1 bash -c 'trap "sleep 20; exit 3" TERM; while [ $SECONDS -lt 30 ]; do :; done' > /dev/null 2>&1; ltrc=$?; el=$((SECONDS - s0))
+upx "lim: what the TERM trap of a command with nothing below it starts is ended too" '[ "$ltrc" = 3 ] && [ "$el" -lt 10 ]'
+# a command that uses set -m itself must not see a process below it stop: it is frozen first
+lim 1 bash -c 'set -m; sleep 30 & wait $!; exit 5' > /dev/null 2>&1; ltrc=$?
+upx "lim: the command is frozen before those below it, so one with set -m does not go on when they stop" '[ "$ltrc" = 143 ]'
+for f in "$lt"/*.loop "$lt"/*.pid; do kill -KILL "$(cat "$f")" 2>/dev/null; done
 mkdir "$lt/nobin"; ltw=$(env -i PATH="$lt/nobin" "$BASH" -c '. "$1"; . "$1"' x "$root/tests/lim.sh" 2>&1)
 upx "lim: without pgrep it warns, once, that processes below a command survive" '[ "$(printf "%s\n" "$ltw" | grep -c "^warning: .*pgrep")" = 1 ]'
 lim 20 bash -c 'exit 3'; ltrc=$?

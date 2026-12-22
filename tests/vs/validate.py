@@ -35,8 +35,10 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 fails = 0
 WORKERS = min(4, os.cpu_count() or 1)  # solutions judged at the same time
-stopping = threading.Event()  # set on TERM or INT: no child is started any more
-stopped_by = [signal.SIGTERM]  # the signal that set it
+# the TERM or INT that stopped the run; once it holds one, no child is started any more. A plain list, because the handler sets it:
+# a second signal enters the handler again, and whatever it was doing with a lock that cannot be taken twice (threading.Event
+# has one) would wait for itself for good
+stopped_by = []
 children = set()  # the running children
 lock = threading.RLock()  # held to start a child and to stop, so no child can appear after the handler looked
 
@@ -49,7 +51,7 @@ def run_child(cmd, timeout=None, check=False, **kw):
     """subprocess.run with captured output, for a child that stop() has to reach. Raises Stopped instead of starting one after it,
     and instead of returning what a child ended by it left."""
     with lock:
-        if stopping.is_set():
+        if stopped_by:
             raise Stopped()
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
         children.add(p)
@@ -62,7 +64,7 @@ def run_child(cmd, timeout=None, check=False, **kw):
     finally:
         with lock:
             children.discard(p)
-    if stopping.is_set():
+    if stopped_by:
         raise Stopped()
     if check and p.returncode:
         raise subprocess.CalledProcessError(p.returncode, cmd, out, err)
@@ -71,10 +73,11 @@ def run_child(cmd, timeout=None, check=False, **kw):
 
 def stop(signum, frame):
     """The TERM and INT handler. It runs in the main thread, which only waits for main(): that one removes the temp folder, after its
-    workers are done."""
+    workers are done. A signal can arrive at any line of it and run it again, so it takes no lock but the RLock and prints nothing."""
     with lock:
-        stopped_by[0] = signum
-        stopping.set()
+        if stopped_by:
+            return
+        stopped_by.append(signum)
         live = list(children)
     for p in live:
         p.terminate()
@@ -322,7 +325,11 @@ def run(task):
             code = job.result()
         except Stopped:
             pass
-    return 128 + stopped_by[0] if stopping.is_set() else code
+    # the work is done. Ignored from here on: while Python shuts down it puts its own handlers back to the default, and a TERM or
+    # INT then would end the process by the signal. An ignored one stays ignored.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    return 128 + stopped_by[0] if stopped_by else code
 
 
 if __name__ == "__main__":
