@@ -4,6 +4,8 @@ A comparison you can run yourself: does a full install of the kit give more corr
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
+**What none of this measures: long work across sessions.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run reached [compaction](glossary.md#compaction), a second session or a handoff: `handoff` and `pickup` were never called, and no later session read a progress log. So the parts of the kit made for long work across sessions were not exercised, and nothing on this page says whether the kit helps there.
+
 **On this page**
 
 - [Results](#results) of the first comparison: both sides got 15 of 15 right, the kit cost 1.37 times as much per correct result
@@ -490,7 +492,7 @@ A comparison would need 5 more correct runs of 15 for the kit, as in [the rule t
 
 ### Screening result of the long task
 
-**The verdict:** 0 wrong of 6. The stop rule says for this: "0 or 1 wrong of 6: stop, and record that no difference can be shown on this task." So no comparison follows on this task. The kit side was never run on it. Apart from the faulty `csvfix` test of the [first screening](#screening-of-the-harder-tasks), plain Claude Code on Opus 5.6 has not had a run scored wrong on any task tried here, so these tasks can show what the kit costs and are unlikely to show whether it makes results better.
+**The verdict:** 0 wrong of 6. The stop rule says for this: "0 or 1 wrong of 6: stop, and record that no difference can be shown on this task." So no comparison follows on this task. The screening ran the plain side only. The kit side ran on this task later, in the [exploratory set](#exploratory-set-on-the-long-task-the-result), which is not a comparison with a verdict. Apart from the faulty `csvfix` test of the [first screening](#screening-of-the-harder-tasks), plain Claude Code on Opus 5.6 has not had a run scored wrong on any task tried here, so these tasks can show what the kit costs and are unlikely to show whether it makes results better.
 
 Run on 2026-12-22 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, with a cap of $15 and 60 minutes per run. All seven runs ran from commit `f3bf315`, and the checkout was clean at the start and at the end of both calls. The trial was 1 run and is not counted. The screening was one call of 6 runs: no retries, none reached the cost cap or the time limit, none was invalid. No helper agent started. The string `tasks-long` is in none of the seven `stream.jsonl` files, so no run is invalid for reading the tests. The run records are not in the repo.
 
@@ -555,6 +557,8 @@ To be reported for each side:
 
 Run on 2026-12-22 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort on both sides, with a cap of $15 and 60 minutes per run and `--total 50`. It was one call from commit `f3bf315`, and the checkout was clean at the start and at the end. All 12 runs were valid: none reached the cost cap or the time limit, none was invalid and none was retried. They cost $28.52. The string `tasks-long` is in none of the 12 `stream.jsonl` files. The run records are not in the repo.
 
+**Written down beforehand, or added after.** The [plan](#screening-result-of-the-long-task) named the correct runs, the cost and the factor, seconds, helper agents and the method for returns in parts. Everything else here was added after the results were known: what the reviews said and what each run did with it, what changed after each review, what the reviews cost and their share of the difference, the two readings, and what to take from it.
+
 | Run | Plain cost | Plain secs | Kit cost | Kit secs | Of which the `reviewer` |
 |---|---|---|---|---|---|
 | 1 | $1.89 | 213 | $2.74 | 385 | $0.44 |
@@ -570,7 +574,7 @@ There were no limit runs, so the means with and without them are the same. In ru
 
 **Helper agents.** The plain side started none. The kit side started one `reviewer`, on Sonnet 5.6, in each of its six runs. In the 110 runs of the [second comparison](#second-comparison-the-result) neither side started one. The reviews cost $2.53 together, $0.42 a run, which is 77% of the $3.27 by which the kit side's total is higher. The other $0.74 is on the main model.
 
-**What the reviews did with returns in parts.** In five of the six kit runs the `reviewer` reported the EUR difference on [returns in parts](#screening-result-of-the-long-task) as blocking. In the sixth it saw a cent and passed it, citing `money.md`: before the review, that run had itself written into the page that EUR parts can differ from the whole by a few cents.
+**What the reviews did with returns in parts.** This part and its table were added after the results were known. In five of the six kit runs the `reviewer` reported the EUR difference on [returns in parts](#screening-result-of-the-long-task) as blocking. In the sixth it saw a cent and passed it, citing `money.md`: before the review, that run had itself written into the page that EUR parts can differ from the whole by a few cents.
 
 | Kit run | The review on returns in parts | What the run did | Changed after the review |
 |---|---|---|---|
@@ -588,8 +592,10 @@ The five runs that kept conversion per credit note all wrote the cent difference
 **Both readings.** The docs of the task repo [pull both ways](#screening-result-of-the-long-task), and this page picks neither.
 
 - If leaving 0.00 is taken as right, the count here is kit 1 of 6 and plain 0 of 6. With the trial and the screening, plain is 0 of 13.
-- If conversion per credit note is taken as what the docs ask, the other eleven repos follow them, and the change in kit run 1 moved away from them.
+- If conversion per credit note is taken as what the docs ask, the count here is kit 5 of 6 and plain 6 of 6, and the change in kit run 1 moved away from the docs. With the trial and the screening, plain is 13 of 13.
+
+The plan said the method is reported with no right or wrong attached, so these conditional counts go a step past what was written down beforehand.
 
 With six runs per side and a case picked after the result of earlier runs was known, this shows nothing about which side is more correct.
 
-**What to take from it.** On a task of this size the kit does start its review step. Here it cost about a quarter more and took about half as long again. For the one finding that could be checked afterwards, one of the five runs whose review called it blocking changed its code. It is one task and six runs per side.
+**What to take from it.** On this task the kit started its review step in all six runs. Here it cost about a quarter more and took about half as long again. For the one finding that was checked afterwards, one of the five runs whose review called it blocking changed its code. It is one task and six runs per side.
