@@ -147,7 +147,7 @@ bash tests/vs/run-vs.sh --report
 
 ## Harder tasks
 
-**Why.** The first set ended at 15 of 15 on both sides. Tasks that every run solves cannot show a difference, so the next set has to contain work that plain Claude Code gets wrong part of the time. The one failure we saw in the first set was in `migrate`: the doc of the task repo promised a `MigrationError` for every failure, the hidden tests did not check a read-only folder, and 4 of 6 runs in the thrown-away and the counted sets got it wrong. The new tasks are built from that pattern.
+**Why.** The first set ended at 15 of 15 on both sides. Tasks that every run solves cannot show a difference, so the next set has to contain work that plain Claude Code gets wrong part of the time. The one failure we saw in the first set was in `migrate`: the doc of the task repo promised a `MigrationError` for every failure, the hidden tests did not check a read-only folder, and 7 of 12 runs in the thrown-away and the counted sets got it wrong (5 of 6 on the plain side). The new tasks are built from that pattern.
 
 **What a candidate looks like.** The task repo has its own docs, and the docs make a list of promises about the code the task touches. The prompt asks for the change in plain words, as a user would, and does not list the promises. The visible tests of the repo cover the happy path. To get it right, a run has to read the docs and the code next to the change. Sources of difficulty are the honest ones: an existing helper with a quirk the docs describe, a rule that must keep an old behaviour, a failure path, an ordering rule, two requirements that interact. Nothing depends on the clock, the network or the machine, and the docs do not contradict each other.
 
@@ -199,7 +199,7 @@ bash tests/vs/run-vs.sh --report --screen
 
 **Screening runs never count in the result.** Choosing tasks on plain results alone would favour the kit side, so the runs used for the choice live in a folder of their own (`/var/tmp/project-scaffold-vs-screen-<uid>` by default, marked with a `.screen` file). A normal run refuses that folder, and a screening run refuses a folder that holds normal records. The counted comparison uses fresh runs on both sides.
 
-**What is fixed before any paid run.** The budget, the number of runs per side and the decision rule are written down before the first paid run of a comparison, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. No comparison has been run on these tasks, so none of that exists for them yet.
+**What is fixed before a paid comparison.** The budget, the number of runs per side and the decision rule are written down before the first paid run of a comparison, on this page, and not changed after the results are in. The result is published whichever way it falls, as for the first set. No comparison has been run on these tasks, so none of that exists for them yet.
 
 ## Screening of the harder tasks
 
@@ -222,4 +222,4 @@ Run on 2026-12-22 with Claude Code 2.1.354 at medium effort: the plain side only
 
 The stop rule was fixed before the run: 7 or 8 of 8 right means stop, 3 or more wrong means a comparison on this task is worth planning. The result was 8 plain runs on Opus 5.6 at medium effort with Claude Code 2.1.354, all valid, 8 of 8 correct, $3.68, 82 to 94 seconds per run. The search stopped there.
 
-Totals for the day: 56 plain runs, $13.29. Eight runs cannot rule out an occasional failure either. With plain right this often, the decision rule of this page (5 more correct runs of 15) is very unlikely to be met, since plain would have to get at least 5 of 15 wrong.
+Totals for the day: 56 plain runs, $13.29. Eight runs cannot rule out an occasional failure either. With plain right this often, the decision rule of this page (5 more correct runs of 15) is unlikely to be met, since plain would have to get at least 5 of 15 wrong.
