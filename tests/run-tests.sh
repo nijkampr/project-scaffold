@@ -3871,12 +3871,12 @@ ag_same() {
   while IFS='|' read -r p same other; do
     first=""
     for f in $same; do
-      b=$(ag_block "$dir/$f.md" "$p") || { echo "missing: $f.md: $p"; continue; }
+      b=$(ag_block "$dir/$f.md" "$p") || { echo "not exactly once: $f.md: $p"; continue; }
       printf '%s\n' "$b" >> "$cov"
       if [ -z "$first" ]; then first=$b; elif [ "$b" != "$first" ]; then echo "drift: $f.md: $p"; fi
     done
     for f in $other; do
-      b=$(ag_block "$dir/$f.md" "$p") || { echo "missing: $f.md: $p"; continue; }
+      b=$(ag_block "$dir/$f.md" "$p") || { echo "not exactly once: $f.md: $p"; continue; }
       [ "$b" != "$first" ] || echo "stale exception: $f.md: $p"
     done
     for f in "$dir"/*.md; do
@@ -3902,7 +3902,9 @@ upx "agent copies: a changed sub-bullet of the base rules block is drift" 'agc_r
 agc_new; agc_sed reviewer '/^  - No install or setup step/d'
 upx "agent copies: a sub-bullet gone from one copy is drift" 'agc_red "drift: reviewer.md: - **What not to run.**"'
 agc_new; agc_sed scout '/^- If a lookup turns up a token/d'
-upx "agent copies: a block gone from one file is reported" 'agc_red "missing: scout.md: - If a lookup turns up a token"'
+upx "agent copies: a block gone from one file is reported" 'agc_red "not exactly once: scout.md: - If a lookup turns up a token"'
+agc_new; grep '^- If a lookup turns up a token' "$ag/implementer.md" "$ag/scout.md" -h >> "$agc/scout.md"
+upx "agent copies: a block that stands twice in one file is reported" 'agc_red "not exactly once: scout.md: - If a lookup turns up a token"'
 agc_new; { grep -v '^- \*\*Rules come from ' "$ag/finding-verifier.md"; ag_block "$ag/reviewer.md" '- **Rules come from '; } > "$agc/finding-verifier.md"
 upx "agent copies: an exception that no longer differs is reported" 'agc_red "stale exception: finding-verifier.md"'
 agc_new; printf -- '- If a lookup turns up a token, keep it to yourself.\n' >> "$agc/implementer.md"
@@ -3917,7 +3919,7 @@ while IFS='|' read -r n m e x l; do
   upx "agent $n: the description is at most $c characters" '[ "$(ag_key "$ag/$n.md" description | wc -c | tr -d " ")" -le "$((c + 1))" ]'
 done < <(ag_table)
 upx "agents: no description points at the reference, which an installed kit does not have" '! grep -q "^description:.*see the reference" "$ag"/*.md'
-up_case "docs: what was tried with code mode is in the reference, and troubleshooting points there" each -F "code mode" "$root/docs/reference.md" "$root/docs/troubleshooting.md"
+upx "docs: what was tried with code mode is in the reference, and the troubleshooting row points there" 'grep -q "Code mode" "$root/docs/reference.md" && grep -q "^| In code mode.*(reference.md#tool-limits-and-why)" "$root/docs/troubleshooting.md"'
 
 # H1: the state that is reviewed.
 tarcmd=$(grep -o 'git ls-files -z -co --exclude-standard | tar [^`]*' "$ag/reviewer.md" | head -1)

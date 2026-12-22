@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: "Independent Sonnet review of a PR, a diff, a branch or a working tree, with a verdict per persona. Runs changed code in a scratch copy, a fork's only if you say so. Start a fresh one for every round."
+description: "Independent Sonnet review of a PR, diff, branch or working tree, with a verdict per persona. Starts without your context and reads the change and persona files itself: pass pointers. Runs changed code in a scratch copy, a fork's only if you say so. Start a fresh one every round."
 model: sonnet
 effort: medium
 maxTurns: 120

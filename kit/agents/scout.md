@@ -1,6 +1,6 @@
 ---
 name: scout
-description: "Cheap Haiku worker for lookups with a lot to read where only the conclusion matters: files, grep sweeps, logs, GitHub through a CLI such as gh, web, prices. Use instead of general-purpose; do a small lookup yourself. A tracker or wiki behind a connector needs it added to tools in scout.md."
+description: "Read-only. Cheap Haiku worker for lookups with a lot to read where only the conclusion matters: files, grep sweeps, logs, GitHub through a CLI such as gh, web, prices. Use instead of general-purpose; do a small lookup yourself. A tracker or wiki behind a connector needs it added to tools in scout.md."
 model: haiku
 effort: low
 maxTurns: 40

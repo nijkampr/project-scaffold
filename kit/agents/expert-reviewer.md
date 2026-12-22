@@ -1,6 +1,6 @@
 ---
 name: expert-reviewer
-description: "For reviews where a miss is expensive or cannot be undone: money before go-live, a security boundary, data deletion, an irreversible migration. Costs far more: only when the user asks or agreed, and tell them the rough size (small, medium or large) and cost first. Pass on the model line of its report. If it stops on another model or does not start (not every plan has Fable), start it once more with model opus and effort xhigh; if that fails too, tell the user. Fresh one per review."
+description: "For reviews where a miss is expensive or cannot be undone: money before go-live, security, data deletion, irreversible migrations. Routine reviews go to reviewer. Costs far more: only when the user asks or agreed, after you tell them the rough size (small, medium or large) and cost. Pass on the model line of its report. If it stops on another model or does not start (not every plan has Fable), retry once with model opus, effort xhigh; if that fails, tell the user. Fresh one per review."
 # Why Fable with an Opus fallback, and why the text below starts with a model check:
 # The point of this agent is a stronger model than the one that wrote and reviewed the code.
 # Not every account has the strongest one. An organisation can block a model and a plan can

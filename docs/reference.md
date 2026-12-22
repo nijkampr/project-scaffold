@@ -133,7 +133,9 @@ Next to Bash every agent lists `Monitor` and `TaskStop`. Claude Code tells an ag
 - Plain session: each of the six kit agents reported `Read` and `Bash` among its direct tools and ran a shell command with `Bash`.
 - Code mode: the main session reported `REPL` as its only direct tool. Each of the six kit agents, with its `tools:` line unchanged, reported `REPL` as its only direct tool and ran the same shell command through it. So a kit agent is not left without tools in code mode.
 - A probe agent with the line `tools: Read, Grep, Glob, Bash, REPL, Poll` started without an error in a plain session and had `Read` and `Bash`: the names the session does not know were ignored.
-- Not tried: an interactive session, MCP tools from inside a helper agent in code mode, other Claude Code versions, more than one run per case. Code mode is experimental, so this can change.
+- What a script in `REPL` can call, tried the same day on the same version, headless in code mode, two runs per agent. For `reviewer`, which has no `Edit` or `Write` in its `tools:` line, the list of tools callable inside `REPL` was exactly that line (`Read`, `Bash`, `Monitor`, `TaskStop`, `Skill`, `ToolSearch`, `Glob`, `Grep`). An attempt to write a file through the write helper of `REPL`, without the shell, was refused in 2 of 2 runs, and no file was created.
+- For `scout`, neither `Write` nor `Edit` was among the tools callable inside `REPL` in 2 of 2 runs. One of the two runs tried the write and it did not go through, the other did not try. So in these runs the `tools:` line still limited what a script could call.
+- Not tried: an interactive session, MCP tools from a helper agent in code mode (so also whether an MCP tool left out of the line stays out of reach), other Claude Code versions. Code mode is experimental, so this can change.
 
 Narrow tool lists are the part of the design that enforces a boundary. A rule about method ("read the tests first") is something Claude can usually decide itself.
 
