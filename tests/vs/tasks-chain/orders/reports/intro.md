@@ -1,0 +1,1 @@
+These problems were reported on the shop. Please fix them. The examples use a test shop unless a report says otherwise: the products A at EUR 4.55, B at EUR 0.10 and C at EUR 20.00, VAT 21%, and 1 EUR = USD 1.10, GBP 0.85 or CHF 1.15.

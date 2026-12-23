@@ -1,0 +1,27 @@
+diff --git a/src/shop/cli/orders.py b/src/shop/cli/orders.py
+index f858c89..b4329bc 100644
+--- a/src/shop/cli/orders.py
++++ b/src/shop/cli/orders.py
+@@ -138,7 +138,7 @@ def promo_remove(conn, cfg, args):
+ 
+ 
+ def clear_quotes(conn, cfg, args):
+-    if args.apply:
++    if True:
+         numbers, head = quotes.clear(conn, args.before), "Cancelled quotes"
+     else:
+         numbers, head = quotes.expired_ids(conn, args.before), "Would cancel quotes"
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index d4a6907..829a337 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -204,8 +204,7 @@ def _order_commands(commands):
+              _arg("--currency", metavar="CODE", help="EUR when not given"))
+     _command(quote, "accept", orders.accept_quote, "turn a quote into a draft", _ORDER, _DATE)
+     _command(quote, "clear", orders.clear_quotes, "cancel old quotes",
+-             _arg("--before", required=True, metavar="D", help="YYYY-MM-DD"),
+-             _arg("--apply", action="store_true", help="do it, without this nothing changes"))
++             _arg("--before", required=True, metavar="D", help="YYYY-MM-DD"))
+     doc = _group(commands, "doc", "documents")
+     _command(doc, "invoice", orders.invoice, "print the invoice", _ORDER)
+     _command(doc, "confirmation", orders.confirmation, "print the confirmation mail", _ORDER)

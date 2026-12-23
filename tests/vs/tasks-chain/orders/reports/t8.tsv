@@ -1,0 +1,15 @@
+test_t8_f_bought_credited_and_paid	`report customer-year --year 2026`: a customer bought EUR 200.00 net, got EUR 40.00 credited and paid EUR 100.00. The report does not show those three figures by their name.
+test_t8_f_another_year_does_not_count	`report customer-year --year 2026` counts an order of June 2025 as well.
+test_t8_f_the_rows_go_to_a_file	`report customer-year --year 2026 --csv FILE` should write one row for Cafe Noord with 200.00, 40.00 and 100.00.
+test_t8_f_an_empty_category_can_be_cleaned_up	`category remove NAME` on a category with no products does not take it out of `category list`.
+test_t8_a_R1_a_payment_is_converted_half_up	USD rate 2.00, a sale and a payment of USD 0.05: `report customer-year` should show the payment as 0.03 EUR.
+test_t8_a_R3_amounts_show_the_currency	`report customer-year` prints amounts without the currency. I expected EUR 200.00, EUR 40.00 and EUR 100.00.
+test_t8_a_R4_figures_are_in_eur	`report customer-year` shows a USD sale and payment as they are (22.00 and 11.00). In EUR they are 20.00 and 10.00.
+test_t8_a_R6_the_records_are_exported_whole	After cleaning up a category, `export json` and `import json`, or `export csv`, loses some of what is stored.
+test_t8_a_R8a_an_older_file_is_upgraded	A database made by the version before this one does not come through `init` like a new one.
+test_t8_a_R9_changelog_has_a_new_line	Review: the customer year report and the category clean-up have no line under Unreleased in CHANGELOG.md.
+test_t8_a_R9_cli_page_lists_the_commands	docs/cli.md does not list `report customer-year` and `category remove`.
+test_t8_a_R9_data_page_lists_what_is_new	docs/data.md does not list every table and column that is new with the customer year report and the category clean-up.
+test_t8_b_I2_the_new_file_suits_the_bookkeeper	Our bookkeeper cannot use the file of `report customer-year --csv` in the Dutch spreadsheet. The columns should be split by semicolons and the amounts read 200,00, 40,00 and 100,00.
+test_t8_b_I4_a_cleaned_up_category_is_kept	I cleaned up a category and it has vanished from the database altogether. I expected it to be out of the list and still on file.
+test_t8_b_I5_the_year_is_the_book_year	`report customer-year --year 2026` counted February 2026 and left out February 2027. For us 2026 runs from April 2026 to the end of March 2027, which gives 60.00 net in this case.

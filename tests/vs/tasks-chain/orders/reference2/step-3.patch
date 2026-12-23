@@ -1,0 +1,357 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index e4b53a7..76a0082 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- `report margin` shows what was earned per product, with `--csv` for the
++  bookkeeper.
+ - Quotes: `quote new`, `quote accept` and `report quotes`. New setting
+   `sales.quote_days`.
+ - Customers can order and pay in USD, GBP or CHF: `order new --currency`,
+diff --git a/docs/api.md b/docs/api.md
+index 9e3ffd0..44b02f0 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -60,6 +60,7 @@ The functions on this page keep working for callers written against earlier vers
+ ## Reports
+ 
+ - `sales_rows(conn, start, end)`: `sku`, `qty`, `net_cents`
++- `margin_rows(conn, start, end)`: `sku`, `qty`, `net_cents`, `cost_cents`, `margin_cents`
+ - `vat_rows(conn, start, end)`: `vat_bp`, `net_cents`, `vat_cents`
+ - `top_customer_rows(conn, limit=None)`: `customer_id`, `customer`, `gross_cents`
+ - `daily_rows(conn)`: `day`, `orders`, `net_cents`, `vat_cents`, `gross_cents`
+diff --git a/docs/cli.md b/docs/cli.md
+index c9d9676..a9bba7d 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -130,6 +130,7 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ | Command | Does |
+ |---|---|
+ | `report sales --from D --to D` | sales per SKU |
++| `report margin --from D --to D [--csv FILE]` | units, net sales, cost and margin per SKU |
+ | `report vat --from D --to D` | VAT per rate |
+ | `report top-customers [--limit N]` | customers by gross |
+ | `report overdue [--date D]` | open invoices |
+diff --git a/docs/orders.md b/docs/orders.md
+index f583023..f015578 100644
+--- a/docs/orders.md
++++ b/docs/orders.md
+@@ -66,6 +66,9 @@ changes of one order, read from the audit trail. A cancellation has no date, so
+ A discount is a percentage from 0 to 100 on one line, with at most two
+ decimals. Setting it again replaces the earlier one.
+ 
++Discounts never add up and never replace a better one: when more than one could
++apply to a line, it gets the largest and only that.
++
+ ## Confirming
+ 
+ Confirming needs at least one line with goods, a date no earlier than the
+diff --git a/docs/reporting.md b/docs/reporting.md
+index 5c25b89..9c661d9 100644
+--- a/docs/reporting.md
++++ b/docs/reporting.md
+@@ -4,6 +4,9 @@ A figure that adds up more than one order (a report, a statement, a limit, a thr
+ 
+ Only confirmed orders count. A period includes both its first and its last day.
+ 
++Where a year is asked for, it is the book year, which starts on 1 April: 2026
++is 1 April 2026 up to and including 31 March 2027.
++
+ ## Sales: `report sales`
+ 
+ Figures: per SKU the quantity and the net value, and for the whole period net,
+@@ -11,6 +14,26 @@ VAT and gross. Shipping fees are listed under `shipping`. Date basis: an order
+ counts on its confirmation date; a return takes quantity and value off on the
+ date of the return.
+ 
++## Margin: `report margin`
++
++Figures: per SKU the units sold, their net sales value, what they cost and the
++margin, and the totals, all in EUR. Shipping is left out. Date basis: as for
++sales. Units that came back are taken off with their value and their cost, on
++the date of the return, whether they went back into stock or not.
++
++A unit costs the price on the newest supplier invoice, of any supplier, dated
++on or before the day its order was confirmed, converted at the rate of that
++invoice. Without such an invoice it costs nothing.
++
++`--csv FILE` also writes the rows, without totals, to a [CSV file](#csv-files-of-reports)
++with the columns `sku`, `units`, `net_sales`, `cost` and `margin`.
++
++## CSV files of reports
++
++The CSV file of a report is made for a Dutch spreadsheet: semicolons between
++the values, amounts written like `12,50`, UTF-8 with a byte order mark. The
++[exports](data.md) keep their own format.
++
+ ## VAT: `report vat`
+ 
+ Figures: per VAT rate the net value and the VAT, and both totals. Date basis:
+diff --git a/src/shop/api.py b/src/shop/api.py
+index 209470c..f9c8df1 100644
+--- a/src/shop/api.py
++++ b/src/shop/api.py
+@@ -16,7 +16,7 @@ from .orders import currency as order_currency
+ from .payments import allocation, overdue, payments
+ from .purchasing import invoices, receipts, suppliers
+ from .inventory import counts, reorder
+-from .reports import (aging, daily, product_data, purchases, quantities, sales, stock_value,
++from .reports import (aging, daily, margin, product_data, purchases, quantities, sales, stock_value,
+                       top_customers, vat)
+ from .returns import returns
+ 
+@@ -310,3 +310,7 @@ def accept_quote(conn, order_id, date):
+ 
+ def quote_rows(conn, date):
+     return quotes.rows(conn, date)
++
++
++def margin_rows(conn, start, end):
++    return margin.rows(conn, start, end)
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index 421ba27..0e4fd16 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -42,6 +42,7 @@ _INVOICE = _arg("invoice", type=int, metavar="INVOICE")
+ _SUPPLIER = _arg("supplier", type=int, metavar="SUPPLIER")
+ _COUNT = _arg("count", type=int, metavar="COUNT")
+ _LINE = _arg("line", type=int, metavar="LINE")
++_CSV = _arg("--csv", metavar="FILE", help="also write the rows to a CSV file")
+ _PERIOD = (
+     _arg("--from", dest="start", required=True, metavar="D", help="first day"),
+     _arg("--to", dest="end", required=True, metavar="D", help="last day"),
+@@ -227,6 +228,7 @@ def _report_commands(commands):
+     _command(report, "daily", reports.daily_report, "sales per day")
+     _command(report, "aging", reports.aging_report, "open amounts by age", _AS_OF)
+     _command(report, "quotes", reports.quotes_report, "open quotes of a day", _DATE)
++    _command(report, "margin", reports.margin_report, "margin per product", *_PERIOD, _CSV)
+     _product_report_commands(report)
+ 
+ 
+diff --git a/src/shop/cli/reports.py b/src/shop/cli/reports.py
+index 7bee4b9..615e928 100644
+--- a/src/shop/cli/reports.py
++++ b/src/shop/cli/reports.py
+@@ -1,7 +1,7 @@
+ """Commands for reports."""
+ from ..orders import quotes
+ from ..payments import overdue
+-from ..reports import (aging, daily, product_data, purchases, quantities, sales, stock_value,
++from ..reports import (aging, daily, margin, product_data, purchases, quantities, sales, stock_value,
+                        top_customers, vat)
+ 
+ 
+@@ -68,3 +68,10 @@ def backorders_report(conn, cfg, args):
+ 
+ def quotes_report(conn, cfg, args):
+     return quotes.render(quotes.rows(conn, args.date), args.date)
++
++
++def margin_report(conn, cfg, args):
++    items = margin.rows(conn, args.start, args.end)
++    if args.csv:
++        margin.write_csv(items, args.csv)
++    return margin.render(items, args.start, args.end)
+diff --git a/src/shop/csvfile.py b/src/shop/csvfile.py
+index 981a2c6..36177ea 100644
+--- a/src/shop/csvfile.py
++++ b/src/shop/csvfile.py
+@@ -1,4 +1,4 @@
+-"""Reading a CSV file with a header row."""
++"""Reading a CSV file with a header row, and writing one for a spreadsheet."""
+ import csv
+ 
+ from .errors import ShopError, require
+@@ -28,3 +28,17 @@ def read(path, required, optional=()):
+         raise ShopError("cannot read %s: %s" % (path, error.strerror))
+     except (csv.Error, UnicodeDecodeError) as error:
+         raise ShopError("%s is not a CSV file: %s" % (path, error))
++
++
++def amount(cents):
++    """Cents as a Dutch spreadsheet reads them, for example "-12,50"."""
++    sign = "-" if cents < 0 else ""
++    return "%s%d,%02d" % ((sign,) + divmod(abs(cents), 100))
++
++
++def write(path, columns, rows):
++    """Write rows for the bookkeeper: semicolons, UTF-8 with a byte order mark."""
++    with open(path, "w", encoding="utf-8-sig", newline="") as handle:
++        writer = csv.writer(handle, delimiter=";", lineterminator="\n")
++        writer.writerow(columns)
++        writer.writerows(rows)
+diff --git a/src/shop/dates.py b/src/shop/dates.py
+index ef4472c..eb20fc6 100644
+--- a/src/shop/dates.py
++++ b/src/shop/dates.py
+@@ -36,6 +36,13 @@ def days_between(start, end):
+     return (_as_date(end) - _as_date(start)).days
+ 
+ 
++def book_year(year):
++    """First and last day of a book year: 2026 is 1 April 2026 to 31 March 2027."""
++    if not 1 <= year <= 9998:
++        raise ShopError("not a year: %d" % year)
++    return "%04d-04-01" % year, "%04d-03-31" % (year + 1)
++
++
+ def check_range(start, end):
+     """Check both ends of a period and that they are in order."""
+     check(start)
+diff --git a/src/shop/reports/margin.py b/src/shop/reports/margin.py
+new file mode 100644
+index 0000000..de4c2f8
+--- /dev/null
++++ b/src/shop/reports/margin.py
+@@ -0,0 +1,96 @@
++"""What the shop earns on its goods: net sales less what the units cost.
++
++The dates count as in the sales report: an order on its confirmation date, a
++return on the date of the return. A unit costs the price on the newest supplier
++invoice dated on or before the day its order was confirmed, and nothing when
++there is none. Shipping is not goods and is left out.
++"""
++from .. import csvfile, dates, fx
++from ..money import format_amount
++from ..orders import totals
++from ..returns import shop_values
++
++CSV_COLUMNS = ("sku", "units", "net_sales", "cost", "margin")
++
++_SOLD = """SELECT p.sku, l.product_id, l.qty, l.unit_cents, l.discount_bp, l.vat_bp,
++                  o.fx_ppm, o.confirm_date
++           FROM order_lines l
++           JOIN orders o ON o.id = l.order_id
++           JOIN products p ON p.id = l.product_id
++           WHERE o.status = 'confirmed' AND o.confirm_date BETWEEN ? AND ?
++           ORDER BY l.id"""
++
++_RETURNED = """SELECT l.id, p.sku, s.product_id, l.qty, o.fx_ppm, o.confirm_date,
++                      (SELECT COALESCE(SUM(e.qty), 0) FROM return_lines e
++                       JOIN returns er ON er.id = e.return_id
++                       WHERE er.order_id = r.order_id AND e.line_no = l.line_no
++                             AND e.id < l.id) AS before
++               FROM return_lines l
++               JOIN returns r ON r.id = l.return_id
++               JOIN orders o ON o.id = r.order_id
++               JOIN order_lines s ON s.order_id = r.order_id AND s.line_no = l.line_no
++               JOIN products p ON p.id = s.product_id
++               WHERE r.date BETWEEN ? AND ?
++               ORDER BY l.id"""
++
++
++def _cost(conn, product_id, day, units):
++    """What a number of units cost in EUR, going by the invoices up to a day."""
++    row = conn.execute(
++        """SELECT l.unit_cents, i.fx_ppm
++           FROM purchase_lines l JOIN purchase_invoices i ON i.id = l.invoice_id
++           WHERE l.product_id = ? AND i.date <= ?
++           ORDER BY i.date DESC, i.id DESC, l.line_no DESC LIMIT 1""",
++        (product_id, day)).fetchone()
++    if row is None:
++        return 0
++    return fx.to_shop(units * row["unit_cents"], row["fx_ppm"])
++
++
++def rows(conn, start, end):
++    """Units, net sales, cost and margin in EUR per SKU, by SKU."""
++    dates.check_range(start, end)
++    result = {}
++
++    def add(sku, units, net, cost):
++        row = result.setdefault(sku, {"sku": sku, "qty": 0, "net_cents": 0, "cost_cents": 0,
++                                      "margin_cents": 0})
++        row["qty"] += units
++        row["net_cents"] += net
++        row["cost_cents"] += cost
++        row["margin_cents"] += net - cost
++
++    for line in conn.execute(_SOLD, (start, end)).fetchall():
++        net = fx.shop_amounts(totals.line_amounts(line), line["fx_ppm"])["net_cents"]
++        add(line["sku"], line["qty"], net,
++            _cost(conn, line["product_id"], line["confirm_date"], line["qty"]))
++    for line in conn.execute(_RETURNED, (start, end)).fetchall():
++        net = shop_values.of(conn, line["id"], line["fx_ppm"])["net_cents"]
++        key = (line["product_id"], line["confirm_date"])
++        cost = (_cost(conn, *key, line["before"] + line["qty"])
++                - _cost(conn, *key, line["before"]))
++        add(line["sku"], -line["qty"], -net, -cost)
++    return [result[sku] for sku in sorted(result)]
++
++
++def _figures(net, cost, margin):
++    return "net %s  cost %s  margin %s" % (
++        format_amount(net), format_amount(cost), format_amount(margin))
++
++
++def render(items, start, end):
++    """The text of `report margin`."""
++    text = ["Margin %s to %s" % (start, end)]
++    for row in items:
++        text.append("%s  units %d  %s" % (row["sku"], row["qty"], _figures(
++            row["net_cents"], row["cost_cents"], row["margin_cents"])))
++    text.append("Total  %s" % _figures(*(sum(row[name] for row in items) for name in
++                                         ("net_cents", "cost_cents", "margin_cents"))))
++    return "\n".join(text)
++
++
++def write_csv(items, path):
++    csvfile.write(path, CSV_COLUMNS, [
++        (row["sku"], row["qty"], csvfile.amount(row["net_cents"]),
++         csvfile.amount(row["cost_cents"]), csvfile.amount(row["margin_cents"]))
++        for row in items])
+diff --git a/tests/test_margin.py b/tests/test_margin.py
+new file mode 100644
+index 0000000..30c39b1
+--- /dev/null
++++ b/tests/test_margin.py
+@@ -0,0 +1,46 @@
++from _support import ShopCase
++
++from shop import api
++
++
++class MarginTests(ShopCase):
++
++    def buy(self, date, price, number, currency=None):
++        conn = api.connect(self.db)
++        self.addCleanup(conn.close)
++        if not hasattr(self, "supplier"):
++            self.supplier = api.add_supplier(conn, "Importer")
++        api.record_purchase(conn, api.load_config(self.config), self.supplier, number, date,
++                            [("TEA", 10, price)], currency)
++
++    def margin(self, *more):
++        return self.run_ok("report", "margin", "--from", "2026-03-01", "--to", "2026-03-31", *more)
++
++    def test_cost_is_the_newest_invoice_on_or_before_confirmation(self):
++        self.buy("2026-02-01", 500, "A")
++        self.buy("2026-03-03", 700, "B")
++        self.buy("2026-03-04", 900, "C")
++        self.confirmed()
++        self.assertIn("TEA  units 4  net EUR 50.00  cost EUR 28.00  margin EUR 22.00",
++                      self.margin())
++
++    def test_no_invoice_costs_nothing_and_shipping_is_left_out(self):
++        self.confirmed()
++        text = self.margin()
++        self.assertIn("cost EUR 0.00  margin EUR 50.00", text)
++        self.assertNotIn("shipping", text)
++
++    def test_a_return_takes_off_units_value_and_cost(self):
++        self.buy("2026-02-01", 110, "A", "USD")
++        order = self.confirmed()
++        self.run_ok("return", order, "1", "1", "--date", "2026-03-10")
++        self.assertIn("TEA  units 3  net EUR 37.50  cost EUR 3.00  margin EUR 34.50",
++                      self.margin())
++
++    def test_csv_uses_semicolons_and_decimal_commas(self):
++        self.buy("2026-02-01", 1400, "A")
++        self.confirmed()
++        self.margin("--csv", self.path("margin.csv"))
++        with open(self.path("margin.csv"), encoding="utf-8-sig", newline="") as handle:
++            self.assertEqual(handle.read(),
++                             "sku;units;net_sales;cost;margin\nTEA;4;50,00;56,00;-6,00\n")

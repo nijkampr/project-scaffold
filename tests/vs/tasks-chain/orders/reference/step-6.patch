@@ -1,0 +1,326 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 0a2b255..e1a066f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,7 @@
+ 
+ ## [Unreleased]
+ 
++- Sales representatives: `rep add`, `customer set-rep` and `report commission`.
+ - Volume promotions: `promo add`, `promo list` and `promo remove`.
+ - `price raise` shows, and with `--apply` sets, a percentage raise for the
+   products on sale in a category.
+diff --git a/docs/cli.md b/docs/cli.md
+index 017f724..68357cd 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -60,6 +60,9 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ 
+ | Command | Does |
+ |---|---|
++| `rep add NAME PERCENT` | add a sales representative |
++| `customer set-rep CUSTOMER NAME` | give a customer to a representative |
++| `report commission --year Y [--csv FILE]` | commission per representative over a book year |
+ | `promo add NAME SKU MINQTY PERCENT` | start a volume promotion |
+ | `promo list` | the running promotions |
+ | `promo remove NAME` | stop a promotion |
+diff --git a/docs/data.md b/docs/data.md
+index a5226a7..cc370ae 100644
+--- a/docs/data.md
++++ b/docs/data.md
+@@ -11,7 +11,8 @@ text written YYYY-MM-DD.
+ | `products` | `id`, `sku`, `name`, `price_cents`, `category_id`, `reorder_level`, `retired`, `supplier_id` |
+ | `promos` | `id`, `name`, `product_id`, `min_qty`, `discount_bp`, `removed` |
+ | `price_history` | `id`, `product_id`, `price_cents`, `date` |
+-| `customers` | `id`, `name`, `limit_cents`, `contact`, `email`, `phone`, `blocked_reason` |
++| `reps` | `id`, `name`, `percent_bp` |
++| `customers` | `id`, `name`, `limit_cents`, `contact`, `email`, `phone`, `blocked_reason`, `rep_id` |
+ | `addresses` | `id`, `customer_id`, `street`, `city`, `country` |
+ | `orders` | `id`, `customer_id`, `address_id`, `status`, `date`, `confirm_date`, `due_date`, `copied_from`, `reference`, `currency`, `fx_ppm`, `quote_until` |
+ | `order_notes` | `id`, `order_id`, `date`, `text` |
+@@ -57,6 +58,7 @@ The defaults are:
+ | `orders.quote_until` | none |
+ | `products.retired` | `0`, on sale |
+ | `products.supplier_id` | none |
++| `customers.rep_id` | none |
+ | `promos.removed` | `0`, running |
+ | `order_lines.manual_bp` | the `discount_bp` of the line |
+ | `order_lines.promo_bp` | `0` |
+diff --git a/docs/reporting.md b/docs/reporting.md
+index 6403745..e1a3b05 100644
+--- a/docs/reporting.md
++++ b/docs/reporting.md
+@@ -83,3 +83,10 @@ the units on hand per category.
+ Figures: per supplier the number of invoices and their value in EUR, and the
+ total. Each invoice is converted at its own rate, line by line, as on the
+ [purchasing](purchasing.md) page. Date basis: the invoice date.
++
++## Commission
++
++`report commission --year Y` shows per sales representative the net goods
++value sold to their customers in book year Y, less what was returned in it,
++and the commission on it. Book year Y runs from 1 April of Y up to and
++including 31 March of the year after. Amounts are in EUR.
+diff --git a/src/shop/cli/customers.py b/src/shop/cli/customers.py
+index 738680d..394c154 100644
+--- a/src/shop/cli/customers.py
++++ b/src/shop/cli/customers.py
+@@ -1,6 +1,6 @@
+ """Commands for customer records and their addresses."""
+-from ..customers import addresses, contacts, customers, importing, listing
+-from ..money import parse_amount
++from ..customers import addresses, contacts, customers, importing, listing, reps
++from ..money import parse_amount, parse_percent
+ 
+ 
+ def show(conn, cfg, args):
+@@ -43,3 +43,12 @@ def address_remove(conn, cfg, args):
+ 
+ def import_csv(conn, cfg, args):
+     return "added %d" % importing.load(conn, args.path)
++
++
++def rep_add(conn, cfg, args):
++    return str(reps.add(conn, args.name, parse_percent(args.percent)))
++
++
++def set_rep(conn, cfg, args):
++    reps.assign(conn, args.customer, args.name)
++    return "customer %d is with %s" % (args.customer, args.name)
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index 93ee7ff..e796e12 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -143,6 +143,11 @@ def _customer_commands(customer, commands):
+     _command(customer, "block", customers.block, "stop a customer from ordering", _CUSTOMER,
+              _arg("--reason", required=True, metavar="TEXT"))
+     _command(customer, "unblock", customers.unblock, "let a customer order again", _CUSTOMER)
++    _command(customer, "set-rep", customers.set_rep, "give a customer to a sales representative",
++             _CUSTOMER, _arg("name", metavar="NAME"))
++    rep = _group(commands, "rep", "sales representatives")
++    _command(rep, "add", customers.rep_add, "add a representative and print the id",
++             _arg("name", metavar="NAME"), _arg("percent", metavar="PERCENT"))
+     address = _group(commands, "address", "delivery addresses")
+     _command(address, "add", customers.address_add, "add an address and print its id",
+              _CUSTOMER, _arg("street", metavar="STREET"), _arg("city", metavar="CITY"),
+@@ -237,6 +242,9 @@ def _report_commands(commands):
+     _command(report, "daily", reports.daily_report, "sales per day")
+     _command(report, "margin", reports.margin_report, "what was earned per product", *_PERIOD,
+              _arg("--csv", metavar="FILE", help="write the rows to a file too"))
++    _command(report, "commission", reports.commission_report, "commission per representative",
++             _arg("--year", type=int, required=True, metavar="Y", help="book year"),
++             _arg("--csv", metavar="FILE", help="write the rows to a file too"))
+     _command(report, "quotes", reports.quotes_report, "quotes still open", _DATE)
+     _command(report, "aging", reports.aging_report, "open amounts by age", _AS_OF)
+     _product_report_commands(report)
+diff --git a/src/shop/cli/reports.py b/src/shop/cli/reports.py
+index 637b14c..873498a 100644
+--- a/src/shop/cli/reports.py
++++ b/src/shop/cli/reports.py
+@@ -1,7 +1,7 @@
+ """Commands for reports."""
+ from ..payments import overdue
+-from ..reports import (aging, daily, margin, product_data, purchases, quantities, quotes, sales,
+-                       stock_value, top_customers, vat)
++from ..reports import (aging, commission, daily, margin, product_data, purchases, quantities,
++                       quotes, sales, stock_value, top_customers, vat)
+ 
+ 
+ def sales_report(conn, cfg, args):
+@@ -74,3 +74,10 @@ def margin_report(conn, cfg, args):
+     if args.csv:
+         margin.write_csv(args.csv, items)
+     return margin.render(conn, items, args.start, args.end)
++
++
++def commission_report(conn, cfg, args):
++    items = commission.rows(conn, args.year)
++    if args.csv:
++        commission.write_csv(args.csv, items)
++    return commission.render(items, args.year)
+diff --git a/src/shop/customers/reps.py b/src/shop/customers/reps.py
+new file mode 100644
+index 0000000..006580d
+--- /dev/null
++++ b/src/shop/customers/reps.py
+@@ -0,0 +1,25 @@
++"""Sales representatives and the customers they look after."""
++from ..db.connect import insert
++from ..errors import require
++from . import customers
++
++
++def add(conn, name, percent_bp):
++    """Add a representative and return the id."""
++    text = (name or "").strip()
++    require(text != "", "a representative needs a name")
++    require(by_name(conn, text) is None, "there is already a representative %s" % text)
++    return insert(conn, "reps", {"name": text, "percent_bp": percent_bp})
++
++
++def by_name(conn, name):
++    return conn.execute(
++        "SELECT id, name, percent_bp FROM reps WHERE name = ?", (name,)).fetchone()
++
++
++def assign(conn, customer_id, name):
++    """Give a customer to a representative."""
++    customers.get(conn, customer_id)
++    row = by_name(conn, name)
++    require(row is not None, "no representative %s" % name)
++    conn.execute("UPDATE customers SET rep_id = ? WHERE id = ?", (row["id"], customer_id))
+diff --git a/src/shop/db/migrations.py b/src/shop/db/migrations.py
+index e1d8803..3534f2b 100644
+--- a/src/shop/db/migrations.py
++++ b/src/shop/db/migrations.py
+@@ -18,9 +18,10 @@ STEPS = (
+     (8, "the currency of an order", schema.ORDER_CURRENCY_COLUMNS),
+     (9, "quotes", schema.QUOTE_COLUMNS),
+     (10, "volume promotions", schema.PROMO_TABLES),
++    (11, "sales representatives", schema.REP_TABLES),
+ )
+ 
+-SCHEMA_VERSION = 10
++SCHEMA_VERSION = 11
+ 
+ 
+ def version(conn):
+diff --git a/src/shop/db/schema.py b/src/shop/db/schema.py
+index 996a14f..f7aa539 100644
+--- a/src/shop/db/schema.py
++++ b/src/shop/db/schema.py
+@@ -198,3 +198,12 @@ PROMO_TABLES = (
+     "ALTER TABLE order_lines ADD COLUMN promo_bp INTEGER NOT NULL DEFAULT 0",
+     "UPDATE order_lines SET manual_bp = discount_bp",
+ )
++
++REP_TABLES = (
++    """CREATE TABLE reps (
++        id INTEGER PRIMARY KEY,
++        name TEXT NOT NULL UNIQUE,
++        percent_bp INTEGER NOT NULL
++    )""",
++    "ALTER TABLE customers ADD COLUMN rep_id INTEGER REFERENCES reps(id)",
++)
+diff --git a/src/shop/exchange/json_export.py b/src/shop/exchange/json_export.py
+index 5ed8895..30c70ab 100644
+--- a/src/shop/exchange/json_export.py
++++ b/src/shop/exchange/json_export.py
+@@ -15,8 +15,9 @@ TABLES = (
+                   "retired", "supplier_id")),
+     ("promos", ("id", "name", "product_id", "min_qty", "discount_bp", "removed")),
+     ("price_history", ("id", "product_id", "price_cents", "date")),
++    ("reps", ("id", "name", "percent_bp")),
+     ("customers", ("id", "name", "limit_cents", "contact", "email", "phone",
+-                   "blocked_reason")),
++                   "blocked_reason", "rep_id")),
+     ("addresses", ("id", "customer_id", "street", "city", "country")),
+     ("orders", ("id", "customer_id", "address_id", "status", "date", "confirm_date",
+                 "due_date", "copied_from", "reference", "currency", "fx_ppm",
+diff --git a/src/shop/exchange/json_import.py b/src/shop/exchange/json_import.py
+index 452012e..7e24c93 100644
+--- a/src/shop/exchange/json_import.py
++++ b/src/shop/exchange/json_import.py
+@@ -25,8 +25,9 @@ TABLES = (
+                 "discount_bp": REQUIRED, "removed": 0}),
+     ("price_history", {"id": REQUIRED, "product_id": REQUIRED, "price_cents": REQUIRED,
+                        "date": None}),
++    ("reps", {"id": REQUIRED, "name": REQUIRED, "percent_bp": REQUIRED}),
+     ("customers", {"id": REQUIRED, "name": REQUIRED, "limit_cents": None, "contact": None,
+-                   "email": None, "phone": None, "blocked_reason": None}),
++                   "email": None, "phone": None, "blocked_reason": None, "rep_id": None}),
+     ("addresses", {"id": REQUIRED, "customer_id": REQUIRED, "street": REQUIRED,
+                    "city": REQUIRED, "country": REQUIRED}),
+     ("orders", {"id": REQUIRED, "customer_id": REQUIRED, "address_id": REQUIRED,
+@@ -74,7 +75,7 @@ def _load(path):
+ 
+ 
+ _NUMBERS = ("id", "qty", "line_no", "orders", "ref", "copied_from", "reorder_level",
+-            "retired", "restock", "closed", "expected", "counted", "min_qty", "removed")
++            "retired", "restock", "closed", "expected", "counted", "min_qty", "removed", "percent_bp", "rep_id")
+ _NUMBER_ENDINGS = ("_id", "_cents", "_bp", "_ppm")
+ 
+ 
+diff --git a/src/shop/reports/bookyear.py b/src/shop/reports/bookyear.py
+new file mode 100644
+index 0000000..3065e42
+--- /dev/null
++++ b/src/shop/reports/bookyear.py
+@@ -0,0 +1,8 @@
++"""The book year of the shop, which runs from 1 April to 31 March."""
++from ..errors import require
++
++
++def period(year):
++    """The first and the last day of the book year that starts in `year`."""
++    require(1000 <= year <= 9998, "not a year: %s" % year)
++    return "%04d-04-01" % year, "%04d-03-31" % (year + 1)
+diff --git a/src/shop/reports/commission.py b/src/shop/reports/commission.py
+new file mode 100644
+index 0000000..dcc7282
+--- /dev/null
++++ b/src/shop/reports/commission.py
+@@ -0,0 +1,63 @@
++"""What each sales representative earned over a book year.
++
++The book year runs from 1 April: 2026 is 1 April 2026 up to and including
++31 March 2027. Net is the goods sold on orders confirmed in the year, less
++what was returned in it, in EUR. The commission is worked out per line.
++"""
++from .. import csvfile, fx
++from ..money import format_amount, format_decimal, percent_of
++from ..orders import totals
++from ..returns import shop_values
++from . import bookyear
++
++COLUMNS = ("rep", "net", "commission")
++
++
++def rows(conn, year):
++    """Net sales and commission per representative, by name."""
++    start, end = bookyear.period(year)
++    result = {row["id"]: {"rep": row["name"], "percent_bp": row["percent_bp"],
++                          "net_cents": 0, "commission_cents": 0}
++              for row in conn.execute("SELECT id, name, percent_bp FROM reps ORDER BY name")}
++
++    def add(rep_id, net):
++        row = result[rep_id]
++        row["net_cents"] += net
++        row["commission_cents"] += percent_of(net, row["percent_bp"])
++
++    sold = conn.execute(
++        """SELECT c.rep_id, l.qty, l.unit_cents, l.discount_bp, l.vat_bp, o.fx_ppm
++           FROM order_lines l JOIN orders o ON o.id = l.order_id
++           JOIN customers c ON c.id = o.customer_id
++           WHERE o.status = 'confirmed' AND o.confirm_date BETWEEN ? AND ?
++             AND l.kind = 'goods' AND c.rep_id IS NOT NULL
++           ORDER BY l.id""", (start, end)).fetchall()
++    for line in sold:
++        add(line["rep_id"], fx.shop_amounts(totals.line_amounts(line), line["fx_ppm"])["net_cents"])
++    returned = conn.execute(
++        """SELECT r_l.id, c.rep_id, s.fx_ppm
++           FROM return_lines r_l
++           JOIN returns r ON r.id = r_l.return_id
++           JOIN orders s ON s.id = r.order_id
++           JOIN order_lines o ON o.order_id = r.order_id AND o.line_no = r_l.line_no
++           JOIN customers c ON c.id = s.customer_id
++           WHERE r.date BETWEEN ? AND ? AND o.kind = 'goods' AND c.rep_id IS NOT NULL
++           ORDER BY r_l.id""", (start, end)).fetchall()
++    for line in returned:
++        add(line["rep_id"], -shop_values.of(conn, line["id"], line["fx_ppm"])["net_cents"])
++    return list(result.values())
++
++
++def render(items, year):
++    """The text of `report commission`."""
++    text = ["Commission %d" % year]
++    for row in items:
++        text.append("%s  net %s  commission %s" % (
++            row["rep"], format_amount(row["net_cents"]), format_amount(row["commission_cents"])))
++    return "\n".join(text)
++
++
++def write_csv(path, items):
++    csvfile.write(path, COLUMNS, [
++        (row["rep"], format_decimal(row["net_cents"]), format_decimal(row["commission_cents"]))
++        for row in items])

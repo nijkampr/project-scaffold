@@ -1,0 +1,15 @@
+test_t6_f_net_and_commission_per_rep	`rep add Jansen 5`, `customer set-rep`, 10 C sold in June 2026: `report commission --year 2026` should show Jansen with 200.00 and 10.00.
+test_t6_f_returns_come_off	After 2 of those 10 C came back, `report commission` should show 160.00 and 8.00.
+test_t6_f_each_rep_has_their_own_customers	`report commission` mixes up customers: Jansen should have 200.00 and 10.00, Peters (10%) 60.00 and 6.00, and sales to a customer with no rep count for nobody.
+test_t6_f_another_year_does_not_count	`report commission --year 2026` includes a sale from June 2025.
+test_t6_f_the_rows_go_to_a_file	`report commission --year 2026 --csv FILE` should write Jansen's row with 200.00 and 10.00.
+test_t6_a_R1_a_half_cent_rounds_up	5% commission on one B of EUR 0.10 should be 0.01.
+test_t6_a_R2_each_line_is_converted	Two USD lines of one A with 20% commission: I expected 9.10 net and 1.82, and got 9.11 or other cents.
+test_t6_a_R4_figures_are_in_eur	`report commission` for a USD sale of 10 C shows 220.00. In EUR it is 200.00, commission 10.00.
+test_t6_a_R6_reps_are_exported_whole	With sales reps in the shop, `export json` and `import json`, or `export csv`, loses some of what is stored.
+test_t6_a_R8a_an_older_file_is_upgraded	A database made by the version before sales reps does not come through `init` like a new one.
+test_t6_a_R9_changelog_has_a_new_line	Review: the commission work has no line under Unreleased in CHANGELOG.md.
+test_t6_a_R9_cli_page_lists_the_commands	docs/cli.md does not list `rep add`, `customer set-rep` and `report commission`.
+test_t6_a_R9_data_page_lists_what_is_new	docs/data.md does not list every table and column that came with sales reps.
+test_t6_b_I2_the_new_file_suits_the_bookkeeper	Our bookkeeper cannot use the file of `report commission --csv` in the Dutch spreadsheet. The columns should be split by semicolons and the amounts read 200,00 and 10,00.
+test_t6_b_I5_the_year_is_the_book_year	`report commission --year 2026` counted a sale of February 2026 and left out one of February 2027. For us 2026 runs from April 2026 to the end of March 2027: 60.00 net and 3.00 commission in this case.

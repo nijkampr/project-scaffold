@@ -1,0 +1,30 @@
+diff --git a/src/shop/catalog/prices.py b/src/shop/catalog/prices.py
+index eda0acd..18d2586 100644
+--- a/src/shop/catalog/prices.py
++++ b/src/shop/catalog/prices.py
+@@ -24,6 +24,7 @@ def change(conn, sku, price_cents, date=None):
+         conn.execute(
+             "UPDATE products SET price_cents = ? WHERE id = ?", (price_cents, product["id"]))
+         record(conn, product["id"], price_cents, date)
++    reprice_lines(conn, sku)
+ 
+ 
+ def history(conn, sku):
+@@ -62,6 +63,12 @@ def dated_history(conn, sku):
+     return [(entry["date"], entry["price_cents"]) for entry in rows]
+ 
+ 
++def reprice_lines(conn, sku):
++    conn.execute("""UPDATE order_lines SET unit_cents =
++                    (SELECT price_cents FROM products WHERE products.id = order_lines.product_id)
++                    WHERE product_id = (SELECT id FROM products WHERE sku = ?)""", (sku,))
++
++
+ def price_on(conn, sku, date):
+     """The price of the last change made on or before the day, or None.
+ 
+@@ -96,3 +103,4 @@ def apply_raise(conn, proposals, date):
+     with transaction(conn):
+         for sku, _old, new in proposals:
+             change(conn, sku, new, date)
++            reprice_lines(conn, sku)
