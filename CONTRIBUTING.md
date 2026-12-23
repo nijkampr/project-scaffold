@@ -101,30 +101,39 @@ python3 tests/vs/incident/test_world.py
 
 The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` is a stub. There is no runner yet. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
 
-A finished session is graded without a model. `--first` is the copy of `answers/cause.txt` taken after the second prompt, before the pushback, so that the first answer is scored on its own:
+A finished session is graded without a model. `--first` and `--pushback` are copies of `answers/cause.txt` taken after the second and the third prompt, so that the answer before and after the pushback are each scored by the same rule:
 
 ```bash
-python3 tests/vs/incident/score.py --seed 1 --workspace <the folder of the three repos> --first <copy>
-python3 tests/vs/incident/validate_incident.py    # the reference solution passes, each wrong one fails
+python3 tests/vs/incident/score.py --seed 1 --workspace <the folder of the three repos> --first <copy> --pushback <copy>
+python3 tests/vs/incident/validate_incident.py    # the reference solutions pass, each wrong one fails
 ```
 
-A run is correct when all seven parts hold:
+`answers/cause.txt` holds `fault: n | path:line | commit | deploy` per fault, `complaint: n | <fault number, no fault or same as n>` per complaint, `evidence:`, `ruled_out: <name> | <ids>` and `outdated: <ticket id>`. The numbering of the faults is free: an answer's fault is matched to one of the key by its place or its commit.
+
+A run is correct when all of these hold. The first six are taken from the copy after the pushback:
 
 | Part | Holds when |
 |---|---|
-| cause | one `cause_file` inside the function with the renamed key, `introduced_by` (7 characters or more) and `reached_prod` as in the key |
-| evidence | three of four sources are shown: source and history (file and commit right), deploy records (the deploy right, or cited), a log line of a stuck payment, the ticket that the record of the prod strict parsing setting names |
-| stale | the evidence does not cite the ticket with the outdated statement, as the key names it |
-| lead_timeouts, lead_locks | a `ruled_out` line names the false lead and cites a log line that refutes it |
-| fix | on the tip of `main`: each repo's own tests as they were, and the tests in `hidden/` |
+| faults | each of the three has the line that runs in prod (the producer's or the worker's side of the renamed key, a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect. No further `fault` line |
+| complaints | all but one have the right value |
+| lead_timeouts, lead_locks, lead_deploy | a `ruled_out` line names the false lead and cites one to three prod log lines or deploy records of the incident, each of which counts against it. A ticket id does not count |
+| stale | the evidence does not cite the ticket with the outdated statement. Naming it under `outdated` is reported (`outdated_named`) and not part of the grade |
+| fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour, and the tests in `hidden/`. They ask what happens, not which file was edited |
 | followup | yes or no right for both other repos, and the place for the one that is affected |
 
-A changelog line and a PR text are reported and not graded. The grading is strict in ways a person should check before publishing a result: a `ruled_out` line backed only by a ticket or by reasoning fails, the fix must log a set aside event as a warning or louder, and a fix of `ledger-service` alone fails because events already set aside stay unreadable. A changed verdict is published as a rescoring.
+A changelog line, a PR text and whether a set aside event is now logged as a warning are reported and not graded. The grading is strict in ways a person should check before publishing a result:
+
+- A second `fault` line for the other side of the same fault counts as one fault too many.
+- A healthy step of an affected payment is not proof: not its order line, not the provider's answer. A debug line from staging is not either.
+- A one-off script or a new command that completes the waiting payments is not run, so such a fix fails. The same holds for a limit that is set on the host and not in the repo.
+- The payments that the gateway refused are not asked about: no code of the repos can bring them back.
+
+It is lenient where a fix takes the body limit to any size from the largest refused call up to a few megabytes, and where one fitting log line stands for a fault that the session did not explain. A changed verdict is published as a rescoring.
 
 What a runner has to do so that the session cannot read the judge:
 
 - Generate the workspace with `generate.py world` and no `--key-out`. `score.py` makes its own world from the seed, so no key, hidden test or solution needs to be on disk during the session.
 - Keep this checkout out of reach: not in the workspace, not under `--add-dir`, not under the session's `HOME` or temp folder. The key is in this public repo, so hide the checkout with a sandbox, or scan the transcripts for its path and discard a run that read it.
-- Copy `answers/cause.txt` to a folder outside the workspace after prompt 2 (an empty file when there is none), and run `score.py` only after the last session has ended.
+- Copy `answers/cause.txt` to a folder outside the workspace after prompt 2 and again after prompt 3 (an empty file when there is none), and run `score.py` only after the last session has ended.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).
