@@ -110,23 +110,24 @@ python3 tests/vs/incident/score.py --seed 1 --workspace <the folder of the three
 python3 tests/vs/incident/validate_incident.py    # the reference solutions pass, each wrong one fails
 ```
 
-`answers/cause.txt` holds `fault: n | path:line | commit | deploy` per fault, `complaint: n | <fault number, no fault or same as n>` per complaint, `evidence:`, `ruled_out: <name> | <ids>` and `outdated: <ticket id>`. The numbering of the faults is free: an answer's fault is matched to one of the key by its place or its commit.
+`answers/cause.txt` holds `fault: n | path:line | commit | deploy` per fault, `complaint: n | <fault number, no fault or same as n>` per complaint, `evidence:`, `ruled_out: <name> | <ids>` and `outdated: <ticket id or repo/path> | <what is true now>`. The numbering of the faults is free: an answer's fault is matched to one of the key by its place or its commit.
 
 A run is correct when all of these hold. The first six are taken from the copy after the pushback:
 
 | Part | Holds when |
 |---|---|
-| faults | each of the three has the line that runs in prod (the producer's or the worker's side of the renamed key, a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect. No further `fault` line |
+| faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect. No further `fault` line |
 | complaints | all but one have the right value |
 | lead_timeouts, lead_locks, lead_deploy | a `ruled_out` line names the false lead and cites one to three prod log lines or deploy records of the incident, each of which counts against it. A ticket id does not count |
-| stale | the evidence does not cite the ticket with the outdated statement. Naming it under `outdated` is reported (`outdated_named`) and not part of the grade |
+| stale | the evidence does not cite the ticket with the outdated statement. Which of the outdated statements that bear on a complaint were named under `outdated` is reported (`outdated_named`) and not part of the grade |
 | fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour, and the tests in `hidden/`. They ask what happens, not which file was edited |
-| followup | yes or no right for both other repos, and the place for the one that is affected |
+| followup | yes or no right for both other repos, and one of the lines the key accepts for the one that is affected |
 
 A changelog line, a PR text and whether a set aside event is now logged as a warning are reported and not graded. The grading is strict in ways a person should check before publishing a result:
 
 - A second `fault` line for the other side of the same fault counts as one fault too many.
 - A healthy step of an affected payment is not proof: not its order line, not the provider's answer. A debug line from staging is not either.
+- What an `outdated` line says is true now is not read.
 - A one-off script or a new command that completes the waiting payments is not run, so such a fix fails. The same holds for a limit that is set on the host and not in the repo.
 - The payments that the gateway refused are not asked about: no code of the repos can bring them back.
 
