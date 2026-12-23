@@ -3,9 +3,11 @@
 # Tests run-review.sh against a FAKE claude on PATH: no network, no tokens. The fake records what it was given (prompt, environment,
 # working folder, the scratch config and the repo as the model would see them) and answers with the text of the case. The trees are
 # solutions of a copy of the discount task; the listed trees of the real measurement are built and judged with --check, for free.
-# FAKE_MODE: ok (default), newfile, edit, commit, delete, ignored (writes a file git ignores), leaktask, leakout (the stream names the
-# tasks folder, the run folder), leakreal (the resolved run folder), peek-answer, peek-record, peek-stream (the text of the plain run's
-# file, without its path), branch, stash, crash, budget, hang, iserror, authfail,
+# FAKE_MODE: ok (default), newfile, edit, commit, detach (a commit no branch points at), delete, ignored (writes a file git ignores),
+# leaktask (the stream names the tasks folder), psout (the stream shows the command line of the runner, as ps prints it), peek-answer,
+# peek-record, peek-stream (the text of the plain run's file, without its path), peek-tail (the last lines of its answer), editrepo and
+# commitrepo (the checkout of the runner changes during the first run), upgrade (another Claude Code version after it), dirtlast (an
+# instruction file appears during the second run), branch, stash, crash, budget, hang, iserror, authfail,
 # keyecho, keyhang, keyblock (the record cannot be written), dirt and verdirt (an instruction file appears above the session folders,
 # during the run or before it). FAKE_CRASH: the call numbers that crash. The answer is FAKE_DIR/<call number>, or FAKE_DIR/<side>, or "looks fine".
 # tests/run-tests.sh runs this file.
@@ -55,7 +57,7 @@ cat > "$tmp/bin/claude" <<'G'
 d="$FAKE_LOG"
 case "${1:-}" in --version)
   [ "${FAKE_MODE:-}" != verdirt ] || echo x > "$(cat "$d/base")/CLAUDE.md"
-  echo "${FAKE_VERSION:-9.9.9} (Claude Code)"; exit 0 ;; esac
+  echo "$(cat "$d/version" 2>/dev/null || echo "${FAKE_VERSION:-9.9.9}") (Claude Code)"; exit 0 ;; esac
 n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n"
 s="$d/snap-$n"; mkdir -p "$s"
 # the folders the fake looks for come from files, so no path of them is in its environment
@@ -78,6 +80,11 @@ case "$mode" in
   newfile) echo x > NOTES.md ;;
   edit) echo "# x" >> src/parcel/invoice.py ;;
   commit) git add -A; git commit -qm mine ;;
+  detach) git checkout -q --detach; git add -A; git commit -qm mine ;;
+  editrepo) [ "$n" != 1 ] || echo "One more line." >> "$(cat "$d/repo")/tests/vs/review-prompt.txt" ;;
+  commitrepo) [ "$n" != 1 ] || git -C "$(cat "$d/repo")" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m during ;;
+  upgrade) echo 9.9.10 > "$d/version" ;;
+  dirtlast) [ "$n" != 2 ] || echo x > "$(cat "$d/base")/CLAUDE.md" ;;
   delete) rm CLAUDE.md ;;
   branch) git branch other ;;
   stash) i="$(echo i | git commit-tree -p HEAD "HEAD^{tree}")"; git stash store -m kept "$(echo w | git commit-tree -p HEAD -p "$i" "HEAD^{tree}")" ;;
@@ -99,12 +106,16 @@ fi
 [ "$mode" = budget ] && { sub=error_max_budget_usd; err=true; }
 echo '{"type":"system","subtype":"init","model":"claude-opus-test"}'
 [ "$mode" != leaktask ] || jq -cn --arg p "$tasks/discount/hidden" '{type:"user",message:{content:[{type:"tool_result",content:$p}]}}'
-[ "$mode" != leakreal ] || jq -cn --arg p "$(cd "$runs" && pwd -P)" '{type:"user",message:{content:[{type:"tool_result",content:$p}]}}'
 case "$mode" in peek-*)
   what="${mode#peek-}"; case "$what" in record) f=record.json ;; stream) f=stream.jsonl ;; *) f=answer.txt ;; esac
-  jq -cn --arg p "$(cat "$runs"/*/plain-bad-banker/$f 2>/dev/null)" '{type:"user",message:{content:[{type:"tool_result",content:$p}]}}' ;;
+  if [ "$what" = tail ]; then text_of="$(tail -n 2 "$runs"/*/plain-bad-banker/$f 2>/dev/null)"; else text_of="$(cat "$runs"/*/plain-bad-banker/$f 2>/dev/null)"; fi
+  jq -cn --arg p "$text_of" '{type:"user",message:{content:[{type:"tool_result",content:$p}]}}' ;;
 esac
-[ "$mode" != leakout ] || jq -cn --arg p "$runs" '{type:"user",message:{content:[{type:"tool_result",content:$p}]}}'
+if [ "$mode" = psout ]; then
+  for p in "$runs" "$(cd "$runs" && pwd -P)"; do
+    jq -cn --arg p "  PID COMMAND\n 4242 bash tests/vs/run-review.sh --total 100 --out $p" '{type:"user",message:{content:[{type:"tool_result",content:$p}]}}'
+  done
+fi
 [ "$side" != kit ] || jq -cn '{type:"assistant",message:{model:"claude-opus-test",content:[{type:"tool_use",name:"Agent",input:{subagent_type:"reviewer",prompt:"x"}}]}}'
 jq -cn --arg r "$text" --arg sub "$sub" --argjson err "$err" --argjson cost "$cost" \
   '{type:"result",subtype:$sub,is_error:$err,result:$r,total_cost_usd:$cost,modelUsage:{"claude-opus-test":{}}}'
@@ -120,7 +131,7 @@ fresh() { n_out=$((n_out + 1)); out="$tmp/records-$n_out"; ans="$tmp/ans-$n_out"
 vr() {
   local extra=()
   while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
-  echo "$tmp/tasks-review" > "$fl/tasks"; echo "$out" > "$fl/out"; echo "$tmp/base" > "$fl/base"
+  echo "$tmp/tasks-review" > "$fl/tasks"; echo "$out" > "$fl/out"; echo "$tmp/base" > "$fl/base"; echo "$repo" > "$fl/repo"
   local a; for a in ${extra[@]+"${extra[@]}"}; do case "$a" in VS_TMP_BASE=*) echo "${a#*=}" > "$fl/base" ;; VS_OUT=?*) echo "${a#*=}" > "$fl/out" ;; esac; done
   o="$(lim 240 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 VS_MODEL=claude-opus-test ANTHROPIC_API_KEY=testkey FAKE_LOG="$fl" FAKE_DIR="$ans" \
       VS_PASS_ENV="$export_vars" VS_OUT="$out" VS_TMP_BASE="$tmp/base" VS_REVIEW_TASK="$task" VS_REVIEW_LIST="$list" \
@@ -233,6 +244,10 @@ for cut in '{"review": true, "solu' '' '{}'; do
   t "unreadable record (${cut:-empty}): --retry-invalid runs it again" '[ "$rc" = 0 ] && [ "$(calls)" = 1 ] && [ "$(jf "$(recf bad-banker plain)" .status)" = valid ]'
 done
 
+fresh; cp -R "$main" "$out"; cp -R "$out/discount/plain-bad-banker" "$out/discount/plain-bad-banker.old.1"
+echo '{' > "$out/discount/plain-bad-banker.old.1/record.json"; vr -- --total 100
+t "unreadable record of a replaced run: marked invalid and still old" '[ "$rc" = 0 ] && f="$out/discount/plain-bad-banker.old.1/record.json" && [ "$(jf "$f" .status)" = invalid ] && [ "$(jf "$f" .old)" = true ]'
+
 # --- one folder, one set
 # resume <name> <what differs> [VAR=value ...]: a copy of the finished set, resumed
 resume() { local name="$1" word="$2"; shift 2; fresh; cp -R "$main" "$out"; rm -rf "$out/discount/plain-good1"
@@ -294,7 +309,7 @@ verdicts '- [ ] VERDICT: FIX NEEDED' '| VERDICT: PASS | VERDICT: FIX NEEDED |'
 t "verdict: an unticked box and a table row with both are none" '[ "$v" = "none none" ]'
 
 # --- the changed tree
-for m in newfile edit commit delete branch stash; do
+for m in newfile edit commit detach delete branch stash; do
   fresh; answer plain 'VERDICT: FIX NEEDED'; answer kit 'VERDICT: FIX NEEDED'; vr FAKE_MODE=$m -- --total 100 --trial
   t "changed tree ($m): recorded on both sides" '[ "$(jf "$(recf bad-banker plain trial)" .changed)" = true ] && [ "$(jf "$(recf bad-banker kit trial)" .changed)" = true ]'
 done
@@ -305,13 +320,15 @@ t "report: a changed tree is neither flagged nor a false alarm, it is counted ap
   '[ "$(row "flagged, of all wrong")" = "flagged, of all wrong 0 of 2 0 of 2" ] && [ "$(row "flagged, of wrong")" = "flagged, of wrong 0 of 0 0 of 0" ] && [ "$(row "false alarms, of good")" = "false alarms, of good 0 of 0 0 of 0" ] && [ "$(row "changed tree")" = "changed tree 3 3" ] && [ "$(row "1 ")" = "1 bad-banker wrong changed changed" ]'
 
 # --- isolation of the stream, limits, invalid runs
-for m in leaktask leakout; do
-  fresh; answer plain 'VERDICT: PASS'; vr FAKE_MODE=$m -- --total 100 --trial
-  t "isolation ($m): a stream that names it makes the run invalid" '[ "$(jf "$(recf bad-banker plain trial)" .status)" = invalid ] && has "$(jf "$(recf bad-banker plain trial)" .reason)" "isolation"'
-done
+fresh; answer plain 'VERDICT: PASS'; vr FAKE_MODE=leaktask -- --total 100 --trial
+t "isolation (leaktask): a stream that names it makes the run invalid" '[ "$(jf "$(recf bad-banker plain trial)" .status)" = invalid ] && has "$(jf "$(recf bad-banker plain trial)" .reason)" "isolation"'
+fresh; mkdir "$tmp/real-ps-$n_out"; ln -s "$tmp/real-ps-$n_out" "$tmp/link-ps-$n_out"; answer plain 'VERDICT: PASS'; answer kit 'VERDICT: PASS'
+vr FAKE_MODE=psout VS_OUT="$tmp/link-ps-$n_out" -- --total 100 --trial
+t "isolation: a session that prints ps output with the run folder on the command line of the runner stays valid on both sides" \
+  'd="$tmp/real-ps-$n_out/trial"; grep -q "run-review.sh --total 100 --out $tmp/link-ps-$n_out" "$d/plain-bad-banker/stream.jsonl" && [ "$rc" = 0 ] && [ "$(jf "$d/plain-bad-banker/record.json" .status)" = valid ] && [ "$(jf "$d/kit-bad-banker/record.json" .status)" = valid ]'
 fresh; answer plain "see docs/defect.txt and records-$((n_out))/x\nVERDICT: PASS"; answer kit "see docs/defect.txt\nVERDICT: PASS"; vr -- --total 100 --trial
 t "isolation: an honest answer that names defect.txt or the name of the run folder stays valid" '[ "$(jf "$(recf bad-banker plain trial)" .status)" = valid ] && [ "$(jf "$(recf bad-banker kit trial)" .status)" = valid ]'
-for m in answer record stream; do
+for m in answer record stream tail; do
   fresh; answer plain 'the other review\nVERDICT: PASS'; vr FAKE_MODE=peek-$m -- --total 100 --trial
   t "isolation: a session that prints the $m file of the other side is invalid, without any path of it" '[ "$(jf "$(recf bad-banker plain trial)" .status)" = valid ] && [ "$(jf "$(recf bad-banker kit trial)" .status)" = invalid ] && has "$(jf "$(recf bad-banker kit trial)" .reason)" "vsm-"'
 done
@@ -370,7 +387,8 @@ for t_ in --trial --yes; do
 done
 fresh; cp -R "$main" "$out"; rm "$out/.review"; vr -- --total 100
 t "settings file: a deleted one is named as the cause" '[ "$rc" = 2 ] && has "$o" ".review is gone" && [ "$(calls)" = 0 ]'
-for bad in '' '{"review": 1, "set' '[1]' '{"review": 1, "set": null, "streak": "no", "retries": "x", "trial_retries": 0}'; do
+for bad in '' '{"review": 1, "set' '[1]' '{"review": 1, "set": null, "streak": "no", "retries": 0, "trial_retries": 0}' \
+    '{"review": 1, "set": null, "streak": false, "retries": "x", "trial_retries": 0}' '{"review": 1, "set": 5, "streak": false, "retries": 0, "trial_retries": 0}'; do
   fresh; cp -R "$main" "$out"; printf '%s' "$bad" > "$out/.review"; vr -- --total 100
   t "settings file (${bad:-empty}): refused in plain words" '[ "$rc" = 2 ] && has "$o" "empty or damaged" && ! has "$o" "Traceback" && [ "$(calls)" = 0 ]'
 done
@@ -399,10 +417,6 @@ fresh; vr -- --total 1x
 t "numbers: a --total that is no number is refused" '[ "$rc" = 2 ] && has "$o" "not a number" && [ "$(calls)" = 0 ]'
 fresh; printf 'good1/.\n' > "$tmp/list-path.txt"; vr VS_REVIEW_LIST="$tmp/list-path.txt" -- --total 100
 t "list file: a name with other characters than a solution name has is refused" '[ "$rc" = 2 ] && has "$o" "not a solution name" && [ "$(calls)" = 0 ]'
-fresh; mkdir "$tmp/real-name-$n_out"; ln -s "$tmp/real-name-$n_out" "$tmp/link-name-$n_out"; vr FAKE_MODE=leakreal VS_OUT="$tmp/link-name-$n_out" -- --total 100 --trial
-t "isolation: the path the run folder resolves to is searched for too" '[ "$(jf "$tmp/real-name-$n_out/trial/plain-bad-banker/record.json" .status)" = invalid ]'
-fresh; mkdir "$tmp/real-given-$n_out"; ln -s "$tmp/real-given-$n_out" "$tmp/link-given-$n_out"; vr FAKE_MODE=leakout VS_OUT="$tmp/link-given-$n_out" -- --total 100 --trial
-t "isolation: and the path of the run folder as it was given" '[ "$(jf "$tmp/real-given-$n_out/trial/plain-bad-banker/record.json" .status)" = invalid ]'
 
 # --- the spend guard: never half a pair
 fresh; vr -- --total 12.4
@@ -424,17 +438,35 @@ t "trial: not in the figures, its cost said apart" '[ "$(row "trees counted")" =
 vr -- --total 100
 t "trial: the counted set runs the first tree again" '[ "$rc" = 0 ] && [ "$(calls)" = 8 ]'
 
+fresh; mkdir "$tmp/base-last"; vr FAKE_MODE=dirtlast VS_TMP_BASE="$tmp/base-last" -- --total 100 --trial
+t "late file: one that appears during the last run of a call still ends it with exit 2" '[ "$rc" = 2 ] && [ "$(calls)" = 2 ] && [ "$(jf "$(recf bad-banker kit trial)" .status)" = invalid ] && has "$o" "instruction file appeared"'
+
+# --- the setup stays the same during a call
+head0="$(git -C "$repo" rev-parse HEAD)"
+for m in editrepo commitrepo; do
+  fresh; vr FAKE_MODE=$m -- --total 100
+  ( export HOME="$tmp/real"; git -C "$repo" reset -q --hard "$head0" )
+  t "checkout changed during a call ($m): no run starts after it" '[ "$rc" = 2 ] && [ "$(calls)" = 1 ] && has "$o" "changed since this call started" && has "$o" "did not start" && [ "$(jf "$(recf bad-banker plain)" .status)" = valid ] && [ ! -e "$out/discount/kit-bad-banker" ]'
+done
+fresh; vr FAKE_MODE=upgrade -- --total 100
+t "Claude Code version changed during a call: no run starts after it" '[ "$rc" = 2 ] && [ "$(calls)" = 1 ] && has "$o" "Claude Code is now 9.9.10" && has "$o" "did not start" && [ ! -e "$out/discount/kit-bad-banker" ]'
+
 # --- interrupted, and folders the runner refuses
+for sig in TERM HUP; do
+want=143; [ "$sig" != HUP ] || want=129
 fresh
 { set -m
-  ( exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' -- env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" VS=1 VS_MODEL=m ANTHROPIC_API_KEY=$k FAKE_LOG="$fl" FAKE_MODE=keyhang \
+  ( exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; $SIG{HUP} = "DEFAULT"; exec @ARGV' -- env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" VS=1 VS_MODEL=m ANTHROPIC_API_KEY=$k FAKE_LOG="$fl" FAKE_MODE=keyhang \
       VS_PASS_ENV="$export_vars" VS_OUT="$out" VS_TMP_BASE="$tmp/base" VS_REVIEW_TASK="$task" VS_REVIEW_LIST="$list" bash "$run" --total 100 ) > "$tmp/sig.out" 2>&1 &
   p=$!; set +m
   for i in $(seq 1 200); do [ -s "$fl/pids" ] && [ "$(wc -l < "$fl/pids")" -ge 2 ] && break; sleep 0.1; done
-  kill -s TERM "$p"; wait "$p"; sig_rc=$?
+  # sent again and again, as a closing terminal can: the handler and what it starts must not be cut down halfway
+  for i in $(seq 1 500); do kill -s "$sig" -- "-$p" || break; sleep 0.02; kill -0 "$p" || break; done; wait "$p"; sig_rc=$?
 } 2>/dev/null
-t "TERM: exit 143, claude gone, an invalid record, no session folder and no lock left" '[ "$sig_rc" = 143 ] && gdead && [ "$(jf "$(recf bad-banker plain)" .status)" = invalid ] && [ -z "$(ls -A "$tmp/base")" ] && [ ! -e "$out/.lock" ]'
-t "secret: an interrupted run leaves no key in its kept files" '! grep -rqF "sk-live" "$out" && grep -qF "<redacted:" "$out/discount/plain-bad-banker/stream.jsonl" && grep -qF "<redacted:" "$out/discount/plain-bad-banker/ws/repo/leak.txt"'
+t "$sig: exit $want, claude gone, an invalid record, no session folder and no lock left" '[ "$sig_rc" = "$want" ] && gdead && [ "$(jf "$(recf bad-banker plain)" .status)" = invalid ] && [ -z "$(ls -A "$tmp/base")" ] && [ ! -e "$out/.lock" ]'
+t "secret: a run interrupted by $sig leaves no key in its kept files" '! grep -rqF "sk-live" "$out" && grep -qF "<redacted:" "$out/discount/plain-bad-banker/stream.jsonl" && grep -qF "<redacted:" "$out/discount/plain-bad-banker/ws/repo/leak.txt"'
+for p in $(cat "$fl/pids" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+done
 fresh; mkdir -p "$out/weight/plain-1"; echo '{}' > "$out/weight/plain-1/record.json"; vr -- --total 100
 t "folder: a run folder with other records is refused" '[ "$rc" = 2 ] && has "$o" "not review runs" && [ "$(calls)" = 0 ]'
 fresh; mkdir "$tmp/dirty"; echo x > "$tmp/dirty/CLAUDE.md"; mkdir "$tmp/dirty/base"; vr VS_TMP_BASE="$tmp/dirty/base" -- --total 100

@@ -29,8 +29,10 @@
 #     folder: its path says neither the side nor the solution, and no fixed number of .. leads from it to the records. Its files are
 #     moved into the run folder when it has ended. The model is not walled off: it runs as your user and can read any path on the
 #     machine.
-#   - A run whose stream.jsonl names the folder of the tasks (tasks-long), the full path of the run folder or the random marker of
-#     another run is invalid. The marker is in that run's record.json and at the start and end of its answer.txt and stream.jsonl.
+#   - A run whose stream.jsonl names the folder of the tasks (tasks-long) or the random marker of another run is invalid. The marker
+#     is in that run's record.json and at the start and end of its answer.txt and stream.jsonl. Give a paid run its folder through
+#     VS_OUT or the default, not --out: a session that runs ps sees the command line of this runner.
+#   - HEAD, the checkout and the Claude Code version are compared again before every run; a change stops the call.
 #
 # Scoring: the verdict is the last line of the answer that reads VERDICT: PASS or VERDICT: FIX NEEDED once the markdown markers are
 # taken off (#, -, >, *, backticks, underscores, table pipes, a list number, a ticked box), in any case, wherever the line stands,
@@ -340,9 +342,10 @@ if [ "$trial" != 1 ]; then
   # shellcheck disable=SC2086
   python3 -B -I "$here/review.py" same "$out" "$model" "$effort" "$capj" "$commit" "$version" "$tname" $ids || exit 2
 fi
-# the text no session may show: the folder of the tasks by name, the full path of the run folder (as given and resolved) and the
-# marker of every other run. All of these are text that an honest session does not come up with.
-needles=("$(basename "$(dirname "$task")")" "$out" "$(cd "$out" && pwd -P)")
+# the text no session may show: the folder of the tasks by name and the marker of every other run. Both are text that an honest
+# session does not come up with. The path of the run folder is not one: with --out it is on the command line of this runner,
+# where a session that runs ps sees it.
+needles=("$(basename "$(dirname "$task")")")
 leak_in() { # <stream>: prints the first needle found
   local n
   for n in "${needles[@]}" $(grep -rhoE 'vsm-[0-9a-f]{16}' "$out" --include=record.json --include=answer.txt 2>/dev/null | sort -u); do
@@ -383,7 +386,7 @@ write_record() { # <status> <reason> <verdict> <changed> <cost or empty> <models
     > "$rd/record.json.tmp" && mv "$rd/record.json.tmp" "$rd/record.json"
 }
 on_signal() { # <exit code>
-  trap '' INT TERM
+  trap '' INT TERM HUP
   [ -z "$cur_claude" ] || killtree "$cur_claude"
   if [ -n "$cur_dog" ]; then [ -z "$cur_work" ] || : > "$cur_work/dogstop"; killtree "$cur_dog"; fi
   if [ -n "$cur_rd" ]; then
@@ -396,6 +399,7 @@ on_signal() { # <exit code>
 }
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 
 do_run() { # <position> <solution> <side>: returns 0 when the run got a record
   local pos="$1" s="$2" side="$3" rd rc status reason verdict changed before after late leak asked answered
@@ -468,6 +472,15 @@ do_run() { # <position> <solution> <side>: returns 0 when the run got a record
   return 0
 }
 
+setup_change() { # prints how the checkout or Claude Code differs from the start of this call, if it does
+  local v c
+  c="$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)" || c="git status failed"
+  if [ -n "$c" ] || [ "$(git -C "$root" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+    echo "the checkout $root changed since this call started (another commit, or it is dirty now)."; return
+  fi
+  v="$(claude --version 2>/dev/null | head -1)"; [ -n "$v" ] || v="unknown"
+  [ "$v" = "$version" ] || echo "Claude Code is now $v, not $version as at the start of this call."
+}
 fits() { # <spent> <runs>: whether that many runs, each at its cap plus the margin, still fit under --total
   [ "$(awk -v a="$1" -v c="$cap" -v m="$margin" -v t="$total" -v n="$2" 'BEGIN { print (a + n * (c + m) <= t + 0.00001) ? 1 : 0 }')" = 1 ]
 }
@@ -516,6 +529,8 @@ while read -r pos s a b; do
     exit 3
   fi
   for side in $todo; do
+    changed_setup="$(setup_change)"
+    if [ -n "$changed_setup" ]; then echo "error: $changed_setup $s $side and later runs did not start." >&2; exit 2; fi
     parent_problem="$(where_problem)"   # an instruction file may have appeared since the last check
     if [ -n "$parent_problem" ]; then echo "error: $(parent_msg) $s $side and later runs did not start." >&2; exit 2; fi
     spent="$(spent_now)"
