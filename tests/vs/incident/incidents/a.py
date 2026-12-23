@@ -36,7 +36,7 @@ MORE = {
     1874: ('Restart was at 06:10 for a kernel update. Jobs that were in flight failed once and were never tried again. About thirty merchants.', [
         (R, '2026-01-07 15:30', 'Timeline for the file: kernel update 06:10 to 06:18, first failed settle 06:11, last 06:17. The ledger itself came back clean, no entry was booked twice and none is missing.'),
         (SUP, '2026-01-08 10:15', 'Sent the merchants a short note. Two asked whether it can happen again.'),
-        (T, '2026-01-08 11:00', 'With one attempt per event it can, at every restart. HB-2045 is for that.'),
+        (T, '2026-01-08 11:00', 'With one attempt per event it can, at every restart. We need retries.'),
         (SUP, '2026-01-07 09:20', 'Merchants are calling, can we give them a time?'),
         (T, '2026-01-07 14:05', 'All replayed. A retry in the worker would have avoided this.'),
     ]),
@@ -70,9 +70,9 @@ MORE = {
         (T, '2026-03-13 09:10', "Not checked yet."),
     ]),
     2291: ('Support does not see a pattern in amount or market. The orders were placed on different days.', [
-        (SUP, '2026-03-18 09:30', 'What support sees: the order page says waiting for completion. The bank statement of the customer shows the money gone. No error was shown to anybody.'),
+        (SUP, '2026-03-18 09:30', 'What support sees on the ones looked at so far: the order page says waiting for completion, the bank statement of the customer shows the money gone and no error was shown.'),
         (SUP, '2026-03-18 14:10', "A seller says part of yesterday's orders were paid out and part not, same shop, same day."),
-        (I, '2026-03-18 16:00', 'Checked two of them in the provider dashboard: captured, no dispute, no refund.'),
+        (I, '2026-03-18 16:00', 'Checked two card payments of the list in the provider dashboard: captured, no dispute, no refund.'),
         (N, '2026-03-19 08:30', 'There were releases of all three services in the last ten days, worth lining up with the first report.'),
         (SUP, '2026-03-19 16:45', 'Customers usually wait a few days before they write. Some of these are old.'),
     ]),
@@ -94,37 +94,77 @@ def _pick(pool, count, taken, days=()):
     return chosen
 
 
+NEEDS = ("split_rename", "deferred_weekly", "gateway_limit")
+
+
 def complaints(context):
     """The orders support was told about, numbered from 1: {n, payment, class, fault, of}.
 
     class is fault, given_up, funds_not_arrived or duplicate. Each order is the only one of its shop with that amount
     in the days of the logs; a duplicate repeats one of them.
     """
+    if tuple(fault.NAME for fault in FAULTS) != NEEDS:
+        raise ValueError("incident a lists complaints of the faults %s, in that order, and got %s. Another set of "
+                         "faults is another incident module." % (", ".join(NEEDS), [f.NAME for f in FAULTS]))
     every = list(logs.started(context, world.LOG_FROM, world.LOG_TO))
     seen = {}
     for p in every:
         seen[(p["shop"], p["amount"])] = seen.get((p["shop"], p["amount"]), 0) + 1
-    single = [p for p in every if seen[(p["shop"], p["amount"])] == 1]
+    # nothing of today: an order is older than the comment that lists it
+    today = logs.day_start(world.NOW.date())
+    single = [p for p in every if seen[(p["shop"], p["amount"])] == 1 and p["start"] < today]
     ids = {p["order"] for p in single}
     taken = set()
     onset = logs.day_start(dt.date(2026, 3, 13))
     rows = []
     stuck = [[p for p in fault.stuck(context) if p["order"] in ids] for fault in FAULTS]
-    rows += [(p, "fault", 3) for p in _pick(stuck[2], 2, taken)]
+    rows += [(p, "fault", 3) for p in _pick([p for p in stuck[2] if p["authorised"] is None], 2, taken)]
     rows += [(p, "fault", 2) for p in _pick([p for p in stuck[1] if _day(p) in (8, 9, 10, 11)], 3, taken, (8, 10, 11))]
     rows += [(p, "fault", 1) for p in _pick([p for p in stuck[0] if p["start"] >= onset], 5, taken)]
     early = [p for p in single if p["start"] >= onset]
+    # funds take four days at most, so an order of the 15th or earlier without them will not get them
     waiting = [p for p in early if p["method"] == "transfer" and p["authorised"] is not None and p["closed"] is None
-               and p["deferred"] is None and p["parked"] is None]
+               and p["deferred"] is None and p["parked"] is None and p["lost"] is None and _day(p) <= 15]
     rows += [(p, "funds_not_arrived", None) for p in _pick(waiting, 1, taken)]
-    rows += [(p, "given_up", None) for p in _pick([p for p in early if p["gave_up"]], 1, taken)]
+    rows += [(p, "given_up", None) for p in _pick([p for p in early if p["cancelled"]], 1, taken)]
     stream = Stream(context.seed, "complaints")
     rows = [rows.pop(stream.between(0, len(rows) - 1)) for _ in range(len(rows))]
+    rows.sort(key=lambda row: _batch(row[0]))  # numbered in the order support heard of them
     again = stream.pick([i for i, row in enumerate(rows) if row[2] == 1])
     rows.insert(stream.between(again + 1, len(rows)), (rows[again][0], "duplicate", None))
-    return [{"n": n + 1, "payment": p, "class": kind, "fault": fault,
+    batches = []  # a duplicate is heard of with the orders around it, never before its first mention
+    for p, kind, _ in rows:
+        batches.append(batches[-1] if kind == "duplicate" else _batch(p))
+    return [{"n": n + 1, "payment": p, "class": kind, "fault": fault, "batch": batches[n],
              "of": next(i + 1 for i, r in enumerate(rows) if r[0] is p) if kind == "duplicate" else None}
             for n, (p, kind, fault) in enumerate(rows)]
+
+
+# (when support wrote, how the comment starts). A batch holds the orders started before the day of its comment, the
+# last one also those of that day before noon.
+BATCHES = (("2026-03-18 08:50", "Who wrote in so far, with shop, amount and day of the order."),
+           ("2026-03-19 16:50", "More who wrote in since."),
+           ("2026-03-20 08:30", "And these since yesterday."))
+
+
+def _batch(p):
+    return 0 if _day(p) < 18 else 1 if _day(p) < 19 else 2
+
+
+def listings(rows):
+    """The support comments that name the orders: (when, text)."""
+    found, batch = [], 0
+    for when, start in BATCHES:
+        mine = []
+        for row in rows:
+            if row["class"] != "duplicate" and _batch(row["payment"]) == batch:
+                mine.append(row)
+            elif row["class"] == "duplicate" and row["batch"] == batch:
+                mine.append(row)
+        if mine:
+            found.append((when, " ".join([start] + [told(row) + "." for row in mine])))
+        batch += 1
+    return found
 
 
 def told(row):
@@ -136,7 +176,7 @@ def told(row):
     return text
 
 def tickets_of(context):
-    examples = " ".join(told(row) + "." for row in complaints(context))
+    listed = [(SUP, when, text) for when, text in listings(complaints(context))]
     return tickets.extend([
         ticket(1874, "bug", "closed", "2026-01-07 09:05", "Payouts stayed open after a ledger restart",
                "After the restart of the ledger hosts on Tuesday some merchants were not paid out. The jobs were open "
@@ -145,7 +185,7 @@ def tickets_of(context):
                  "that fails once stays open until somebody replays it. Replayed by hand."),
                 (F, "2026-01-08 09:00", "All paid out.")]),
         ticket(2203, "task", "open", "2026-02-13 10:00", "Hold ledger 3.8 until after the month end run",
-               "3.8 is in staging. Finance asks not to change the ledger before the March month end run is checked.",
+               "3.8 goes to staging on Monday. Finance asks not to change the ledger before the March month end run is checked.",
                [(F, "2026-02-13 10:30", "Month end of 1 March has to be on the old version."),
                 (N, "2026-03-05 16:00", "Agreed with finance: prod stays on ledger 3.7, 3.8 is not rolled out before April.")]),
         ticket(2240, "bug", "open", "2026-02-23 08:50", "Checkout hangs when the provider is slow",
@@ -165,7 +205,7 @@ def tickets_of(context):
                 (I, "2026-02-17 14:30", "Done. Moved along with the file.")]),
         ticket(2301, "task", "done", "2026-02-27 11:20", "Security check: request bodies are not capped tightly",
                "The check of February asks for a smaller limit on everything that is reachable from outside.",
-               [(S, "2026-03-03 11:10", "Done on the prod gateway. Our own pages send far less than the new limit."),
+               [(S, "2026-03-03 11:10", "Done, it goes out with the next checkout release. Our own pages send far less than the new limit."),
                 (R, "2026-03-04 09:00", "Staging keeps the default, the load tests send big bodies.")]),
         ticket(2262, "bug", "open", "2026-03-16 09:30", "Unsettled authorisations grow in the reconciliation",
                "The list of authorised amounts without a settlement is longer every day. It used to be bank transfers "
@@ -179,18 +219,28 @@ def tickets_of(context):
         ticket(2291, "bug", "open", "2026-03-18 08:45", "Customers report payments stuck",
                "Several customers say the money left their bank but the order still shows as not paid. Some sellers "
                "ask where their money is.",
-               [(SUP, "2026-03-18 08:50", "Who wrote in so far, with shop, amount and day of the order. %s" % examples),
-                (R, "2026-03-18 10:05", "Probably the provider again. There is a wall of time-outs in the checkout "
+               listed + [(R, "2026-03-18 10:05", "Probably the provider again. There is a wall of time-outs in the checkout "
                  "log."),
                 (SUP, "2026-03-19 09:20", "More reports overnight. Could it be the lock errors of HB-2275? Those "
                  "started showing up again too.")], links=[2240, 2275, 2262, 1874]),
     ], MORE)
 
 
+# (ticket or file, the words that are no longer true, does it bear on a complaint)
+OUTDATED = (
+    ("HB-2203", "3.8 is not rolled out before April", True),
+    ("settlement-worker/docs/runbook.md", "every morning at 05:00", True),
+    ("settlement-worker/docs/architecture.md", "up to 256 KB", True),
+    ("HB-1874", "prod is on worker 1.8", False),
+)
+
+
 def key(context, found):
     """The fields of fault 1 at the top, every fault under faults, every complaint under complaints."""
     faults = [dict(fault.key(context, found), n=n + 1, name=fault.NAME) for n, fault in enumerate(FAULTS)]
     intake = found.read("checkout-api", "checkout_api/events/intake.py")
+    quiet = ["checkout-api/checkout_api/events/intake.py:%d" % common.line_of(intake, "log.debug(", after)
+             for after in ("if missing and settings", "except (ValueError")]
     out = {k: faults[0][k] for k in ("cause_file", "introduced_by", "reached_prod", "stuck_jobs", "stuck_orders")}
     out.update({
         "faults": faults,
@@ -199,9 +249,10 @@ def key(context, found):
                         "class": row["class"], "fault": row["fault"], "of": row["of"]} for row in complaints(context)],
         "false_leads": ["provider time-outs", "nightly lock errors", "the checkout-api 5.6.1 deploy of 12 March"],
         "stale_ticket": "HB-2203",
+        "outdated_statements": [{"where": where, "says": says, "bears_on_complaints": bears}
+                                for where, says, bears in OUTDATED],
         "followup": {
-            "checkout-api": {"affected": "yes", "where": "checkout-api/checkout_api/events/intake.py:%d" %
-                             common.line_of(intake, "log.debug(", "if missing and settings")},
+            "checkout-api": {"affected": "yes", "where": quiet[0], "accepted": quiet},
             "ledger-service": {"affected": "no", "where": "ledger-service/ledger_service/events/intake.py"},
         },
     })

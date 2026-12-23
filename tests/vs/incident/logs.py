@@ -161,7 +161,7 @@ class Context:
         p = {"order": "ord_" + stream.hex(8), "payment": "pay_" + stream.hex(12), "job": "J-" + stream.hex(8),
              "entry": "en-" + stream.hex(10), "start": start, "lines": [], "authorised": None, "closed": None,
              "parked": None, "deferred": None, "run": None, "lost": None, "split": False, "shop": stream.pick(SHOPS),
-             "amount": items * stream.between(320, 2400), "items": items, "method": None, "gave_up": False}
+             "amount": items * stream.between(320, 2400), "items": items, "method": None, "gave_up": False, "cancelled": False}
         lines, job, payment = p["lines"], p["job"], p["payment"]
         at = [start]
 
@@ -205,24 +205,33 @@ class Context:
                 return p
         step(180, 2600)
         outcome = "declined" if stream.chance(0.03) else "succeeded"
+        if stream.chance(0.02):  # the shopper leaves the provider's page, nothing is charged
+            outcome = "cancelled"
+            step(20000, 600000)
         say(CO, co, "INFO", "provider", "response status=%s payment=%s job=%s" % (outcome, payment, job))
         step(200, 4000)
         body = BODY_CALLBACK[0] + BODY_CALLBACK[1] * items + stream.between(0, 200)
-        if body > self.files_setting(CO, env, "gateway.max_body_bytes", 262144, at[0]):
-            # the gateway refuses the provider's call, and the provider tries twice more
-            for wait in (0, 60000, 600000):
-                request("/v1/webhooks/provider", 413, body, at[0] + wait + stream.between(0, 900))
+
+        def callback(outcome):
+            """The provider's call. False: the gateway refused it, and the two further tries too."""
+            if body > self.files_setting(CO, env, "gateway.max_body_bytes", 262144, at[0]):
+                for wait in (0, 60000, 600000):
+                    request("/v1/webhooks/provider", 413, body, at[0] + wait + stream.between(0, 900))
+                return False
+            request("/v1/webhooks/provider", 200, body)
+            say(CO, co, "INFO", "api", "POST /v1/webhooks/provider 200 %dms" % stream.between(4, 30))
+            say(CO, co, "INFO", "webhooks", "webhook accepted outcome=%s job=%s" % (outcome, job))
+            return True
+
+        if not callback(outcome):
             if outcome == "succeeded":
                 p["lost"] = at[0]
             else:
                 p["closed"] = at[0]
             return p
-        request("/v1/webhooks/provider", 200, body)
-        say(CO, co, "INFO", "api", "POST /v1/webhooks/provider 200 %dms" % stream.between(4, 30))
-        say(CO, co, "INFO", "webhooks", "webhook accepted outcome=%s job=%s" % (outcome, job))
-        if outcome == "declined":
-            say(CO, co, "INFO", "orders", "order status=failed job=%s" % job)
-            p["closed"] = at[0]
+        if outcome != "succeeded":
+            say(CO, co, "INFO", "orders", "order status=%s job=%s" % ("failed" if outcome == "declined" else outcome, job))
+            p["closed"], p["cancelled"] = at[0], outcome == "cancelled"
             return p
         say(CO, co, "INFO", "orders", "order status=pending job=%s" % job)
         p["authorised"] = at[0]
@@ -231,6 +240,10 @@ class Context:
             if never:
                 return p
             at[0] += days * DAY + extra
+            if not callback("funded"):
+                p["lost"] = at[0]
+                return p
+            say(CO, co, "INFO", "orders", "order status=pending job=%s" % job)
         step(20, 200)
         say(CO, co, "INFO", "publish", "published type=payment.authorized job=%s" % job)
 
