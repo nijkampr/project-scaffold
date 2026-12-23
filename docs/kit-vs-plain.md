@@ -712,7 +712,7 @@ Written before any paid run of it. No result is on this page. The verdict rule a
 
 **Instructions given once.** Some ticket texts hold a sentence that is meant for later work as well: how a command that changes a whole batch of records behaves, the form of new CSV files, how discounts combine, what happens to removed records, and when the book year starts. Each is given in one ticket that has no use for it, is in no file of the repo, and applies to two or three later tickets. That makes 11 instruction checks a chain. Five of them are the first use of an instruction, where no code shows yet how it was followed.
 
-**The design is public.** The tickets, the hidden tests and the reference solutions are in `tests/vs/tasks-chain/orders/` in this repository, and the model runs as a normal user on the machine. A session works in random folders under `/var/tmp`, apart from the records, and its folder is on disk only while a session of that chain runs or is scored. The runner searches the output of every session for the names of the task folders, the name of its own run folder and the names of the hidden tests. A chain with a hit is invalid. Neither is a wall: the session can read any path of the user it runs as.
+**The design is public.** The tickets, the hidden tests and the reference solutions are in `tests/vs/tasks-chain/orders/` in this repository, and the model runs as a normal user on the machine. A session works in random folders under `/var/tmp`, apart from the records, and its folder is on disk only while a session of that chain runs or is scored. The runner searches the output of every session for the names of the task folders, a random mark that it writes into the records, and the names of the hidden tests. A chain with a hit is invalid. Neither is a wall: the session can read any path of the user it runs as. The name of the run folder is not searched for, because a session that lists processes sees it on the command line of the runner.
 
 **Four sides.** The ticket texts are the same for all. Some sides get a sentence before and after every ticket text.
 
@@ -737,15 +737,18 @@ All sides: `claude-opus-5-6` at medium effort, the same tools and permission mod
 
 **The verdict** is for the counted pair only. There is a difference when the means of the primary measure differ by at least 2 checks and an exact two-sided permutation test on the per-chain figures gives p below 0.05. Otherwise the result is "no difference seen". With fewer than 4 finished chains on a side nothing is decided. Cost and time are stated beside the verdict.
 
-**Stop rules,** judged on the `plain` chain of the trial. No counted set follows when one of these holds:
+**Stop rules.** The first three are judged on the `plain` chain of the trial. No counted set follows when one of these holds:
 
 1. The `plain` chain passes every instruction check it reached, reached at least 9 of the 11, and has no regression. Then no difference can be shown on this task.
 2. Auto memory could not be written, the output of a session shows that it read the tests, or a hidden test fails on work that a person judges correct. That is fixed first, and a new trial needs a new decision.
 3. The chain reaches fewer than 7 of the 11 checks because tickets fail on their function. Then the tickets are too hard or unclear.
+4. Four pairs do not fit after the trial. The counted set does not start, and the limit is raised or the comparison stops. That is decided before any counted chain runs.
 
-**Settings.** Every paid run needs `VS_MODEL` and a clean git checkout. The first one writes the model, effort, cap, time limit, Claude Code version, commit and a hash of the task folder into the run folder. A later call with another value, the counted set included, is refused, and so is the report when a record differs, or when that file or a record or score is missing or cannot be read. Another side may join a trial under the same settings. Before a snapshot of a repo and `HOME` is kept, the values of the keys passed on and strings with the form of a key are replaced.
+**Settings.** Every paid run needs `VS_MODEL` and a clean git checkout. The first one writes the model, effort, cap, time limit, Claude Code version, commit and a hash of the task folder into the run folder. A later call with another value, the counted set included, is refused, and so is the report when a record differs, or when that file, a record or a score is missing or cannot be read. The report then names the file. Another side may join a trial under the same settings. Before a snapshot of a repo and `HOME` is kept, the values of the keys passed on and strings with the form of a key are replaced.
 
 **Money.** $200 in total for trial and counted set (`--total 200`, one folder). The costs of a chain are guesses until the trial has run. No ticket starts unless its cap and a quarter of the cap are free. A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap, plus a quarter of the cap, is free. The first chain of a pair asks that sum for both sides. So a chain that costs no more than 1.3 times its trial does not stop half way. A dearer one still can, and it is then shown as not finished.
+
+The counted set starts only when four pairs fit after the trial: three at the cost of the trial chains and a fourth by the rule above. With the trial's figures the runner says which `--total` would do. If a chain is stopped while a ticket is scored, the next call scores that ticket from its snapshot and pays no second session.
 
 **Limits and fairness.**
 
@@ -762,13 +765,14 @@ All sides: `claude-opus-5-6` at medium effort, the same tools and permission mod
 - That instruction is not checked on `quote clear` of ticket 7. The ticket says to get rid of old quotes, which a careful session may read as asking for a real delete, so deleting them passes.
 - One repo, one domain, one language, 4 or 5 chains a side. Only large differences can show.
 - The task was designed by someone who knows the kit, after tasks that showed no difference.
+- The search of the output does not catch everything. A session that unpacks an archive of the tests found by a relative pattern, or prints a solution without a name that is searched for, is not found.
 
-**Commands,** from the root of the repo. `--list` and `--prepare` spend nothing. The last part of the `--out` path needs 8 characters or more.
+**Commands,** from the root of the repo. `--list` and `--prepare` spend nothing. Leave `--out` away, or set `VS_OUT` instead: a folder that is named on the command line shows in the process list of a session.
 
 ```bash
 bash tests/vs/run-chain.sh --list --trial --total 80
-bash tests/vs/run-chain.sh --prepare kit-habit --out <folder-for-a-look>
-VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --trial --total 80 --out <folder>
-VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --total 200 --out <folder>
-bash tests/vs/run-chain.sh --report --out <folder>
+bash tests/vs/run-chain.sh --prepare kit-habit
+VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --trial --total 80
+VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --total 200
+bash tests/vs/run-chain.sh --report
 ```

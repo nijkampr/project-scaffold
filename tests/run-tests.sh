@@ -6508,21 +6508,11 @@ if command -v python3 >/dev/null 2>&1; then
     vsp="$vsp $!"
   done
 fi
+# test-chain.sh takes minutes: it runs beside the rest of the suite and is collected at the end.
 vsc="$tmp/vs-chain.out"
-if lim 540 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then vsrc=0; else vsrc=$?; fi
-while IFS= read -r l; do
-  case "$l" in
-    "ok    "*) count=$((count + 1)); echo "ok    vs-chain: ${l#ok    }" ;;
-    "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-chain: ${l#FAIL  }" ;;
-  esac
-done < "$vsc"
-upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
-for p in $vsp; do wait "$p"; done
+( if lim 900 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-test.rc" ) &
+vsp="$vsp $!"
 if command -v python3 >/dev/null 2>&1; then
-  for vst in "$root"/tests/vs/tasks-chain/*/; do
-    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"; vsrc=$(cat "$tmp/vs-chain-$vsn.rc" 2>/dev/null)
-    upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
-  done
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
     # the long task has many solutions over a large repo: more room on a slow runner
@@ -6532,6 +6522,22 @@ if command -v python3 >/dev/null 2>&1; then
   done
 else
   skipn "vs-tasks: python3 is not installed"
+fi
+
+for p in $vsp; do wait "$p"; done
+vsrc=$(cat "$tmp/vs-chain-test.rc" 2>/dev/null)
+while IFS= read -r l; do
+  case "$l" in
+    "ok    "*) count=$((count + 1)); echo "ok    vs-chain: ${l#ok    }" ;;
+    "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-chain: ${l#FAIL  }" ;;
+  esac
+done < "$vsc"
+upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
+if command -v python3 >/dev/null 2>&1; then
+  for vst in "$root"/tests/vs/tasks-chain/*/; do
+    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"; vsrc=$(cat "$tmp/vs-chain-$vsn.rc" 2>/dev/null)
+    upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+  done
 fi
 
 # The suite's own stderr (kept in a file, see the top) holds no shell error: a helper called before its definition, say, prints

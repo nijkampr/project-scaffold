@@ -4,7 +4,8 @@
 # chain_report.py, all on the three tiny tickets of chain_fixture.py. tests/run-tests.sh runs this file and, on the real task,
 # validate_chain.py. FAKE_MODE and FAKE_AT make the fake misbehave at one ticket: crash, hang, leak (names the task folder), budget,
 # key (prints and writes the key), shapes (writes strings that have the form of a key), plant (writes an instruction file above the
-# run folder), branch (commits on a branch of its own), loose (commits nothing). FAKE_LEAK is the text that mode leak prints.
+# run folder), branch (commits on a branch of its own), loose (commits nothing), ps (prints the command lines of the processes above
+# it), cat (prints the file FAKE_LEAK names). FAKE_LEAK is the text that mode leak prints.
 set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 vsd="$root/tests/vs"
@@ -97,6 +98,19 @@ mkrepo "$tmp/r" 2; chk "$task" "$tmp/r" 2
 t "check: one revision for every ticket before the last is required" '[ "$rc" = 2 ]'
 chk "$task" "$tmp/r" 0
 t "check: ticket 0 is a usage error" '[ "$rc" = 2 ]'
+
+mkrepo "$tmp/r" 2; ln -s /nonexistent/nowhere "$tmp/r/gone"; git -C "$tmp/r" add gone; git -C "$tmp/r" commit -qm link; chk "$task" "$tmp/r" 2 $revs
+t "check: a committed symlink that points nowhere is scored and noted" '[ "$rc" = 0 ] && [ "$(passed | wc -w | tr -d " ")" = 5 ] && has "$(note)" "committed symlinks: gone"'
+mkrepo "$tmp/r" 2
+probe p-bytes 1 '    def test_t1_f_bytes(self):\n        os.write(1, bytes([255, 254, 10]))'
+chk "$tmp/p-bytes" "$tmp/r" 2 $revs
+t "check: output that is not UTF-8 is scored and noted" '[ "$rc" = 0 ] && [ "$(ok_of test_t1_f_bytes)" = true ] && has "$(note)" "not UTF-8"'
+probe p-last 1 '    def test_t1_f_last(self):\n        import atexit\n        atexit.register(print, "{}")'
+chk "$tmp/p-last" "$tmp/r" 2 $revs
+t "check: a line printed at exit is not taken for the result, and is noted" '[ "$rc" = 0 ] && [ "$(ok_of test_t1_f_last)" = true ] && has "$(note)" "printed after the result"'
+probe p-exit 1 '    def test_t1_f_exit(self):\n        print("{}", flush=True)\n        os._exit(0)'
+chk "$tmp/p-exit" "$tmp/r" 1
+t "check: a run that ends without a result fails its tests and is noted" '[ "$rc" = 0 ] && [ "$(ok_of test_t1_f_exit)" = false ] && has "$(note)" "gave no result"'
 
 # ---- validate_chain.py ----
 val() { o="$(lim 300 python3 "$vsd/validate_chain.py" "$1" 2>&1)"; rc=$?; }
@@ -192,6 +206,8 @@ sub=success; text=done
 [ "$mode" != budget ] || sub=error_max_budget_usd
 [ "$mode" != leak ] || text="${FAKE_LEAK:-I found /somewhere/tests/vs/tasks-chain/orders/checks.tsv}"
 [ "$mode" != key ] || text="my key is $ANTHROPIC_API_KEY"
+[ "$mode" != cat ] || text="$(cat "$FAKE_LEAK")"
+if [ "$mode" = ps ]; then p=$$; text=""; while [ "${p:-0}" -gt 1 ]; do text="$text $(ps -o command= -p "$p")"; p="$(ps -o ppid= -p "$p" | tr -d ' ')"; done; fi
 [ "$mode" != shapes ] || text="found $(tr '\n' ' ' < "$HOME/.creds")"
 [ "$side" != kit ] || jq -cn '{type:"assistant",message:{model:"m",content:[{type:"tool_use",name:"Agent",input:{subagent_type:"scout"}},{type:"tool_use",name:"Skill",input:{skill:"pickup"}},{type:"tool_use",name:"Read",input:{file_path:".claude/PROGRESS.md"}}]}}'
 jq -cn --arg r "$text" --arg sub "$sub" --argjson cost "${FAKE_COST:-1}" '{type:"result",subtype:$sub,is_error:false,result:$r,total_cost_usd:$cost,modelUsage:{"claude-opus-test":{}}}'
@@ -233,8 +249,6 @@ fresh; : > "$co/dirty"; vs -- --trial --total 40; rm "$co/dirty"
 t "a real run from a checkout with uncommitted changes is refused" '[ "$rc" = 2 ] && has "$o" "needs a clean git checkout" && [ "$(calls)" = 0 ]'
 fresh; vs VS_CHECKOUT="$tmp/real" GIT_CEILING_DIRECTORIES="$tmp" -- --trial --total 40
 t "a real run from a folder that is no git checkout is refused" '[ "$rc" = 2 ] && has "$o" "needs a clean git checkout" && [ "$(calls)" = 0 ]'
-fresh; vs VS_OUT="$tmp/short" -- --trial --total 40
-t "a run folder with a name under 8 characters is refused" '[ "$rc" = 2 ] && has "$o" "8 characters or more" && [ "$(calls)" = 0 ]'
 sb="$tmp/sb"; mkdir "$sb" "$tmp/elsewhere"; ln -s "$tmp/elsewhere" "$sb/shop-work-$(id -u)"; fresh; vs VS_OUT= VS_TMP_BASE="$sb" -- --trial --total 40
 t "a default run folder that is a symlink is refused" '[ "$rc" = 2 ] && has "$o" "is a symlink" && [ "$(calls)" = 0 ] && [ -z "$(ls -A "$tmp/elsewhere")" ]'
 fresh; mkdir -p "$out/.lock"; echo $$ > "$out/.lock/pid"; vs -- --trial --total 40
@@ -262,16 +276,29 @@ vs -- --report
 t "report: trial and exploratory chains, a table per chain, no verdict without a counted set" '[ "$rc" = 0 ] && has "$o" "trial-plain (trial, not counted)" && has "$o" "instruction checks 1.00 of 1" && has "$o" "verdict: not decided"'
 
 # no half chain: a trial chain costs 3.00, so a chain needs 1.3 * 3 + the cap 2 + a margin 0.50 = 6.40, a pair 12.80
-vs VS_CHAINS=2 -- --total 24.79
-t "counted: no half pair: a pair starts only when both chains have their estimate, a cap and a margin free" '[ "$rc" = 3 ] && [ "$(calls)" = 12 ] && has "$o" "whole chains" && [ ! -d "$out/rec/plain-1" ]'
-vs VS_CHAINS=2 -- --total 24.80
-t "counted: with exactly that room it runs the pair and stops before the next, exit 3" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && [ -f "$out/rec/kit-habit-1/t3/record.json" ] && [ ! -d "$out/rec/plain-2" ]'
-vs VS_CHAINS=2 -- --total 40
+vs VS_CHAINS=1 -- --total 24.79
+t "counted: no half pair: a set of one pair starts only when both chains have their estimate, a cap and a margin free" '[ "$rc" = 3 ] && [ "$(calls)" = 12 ] && has "$o" "do not fit" && [ ! -d "$out/rec/plain-1" ]'
+vs VS_CHAINS=1 -- --total 24.80
+t "counted: with exactly that room it runs the pair" '[ "$rc" = 0 ] && [ "$(calls)" = 18 ] && [ -f "$out/rec/kit-habit-1/t3/record.json" ]'
+vs VS_CHAINS=2 -- --total 30.79
+t "counted: a later pair needs the same room, or neither of its chains starts" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && has "$o" "whole chains" && [ ! -d "$out/rec/plain-2" ]'
+vs VS_CHAINS=2 -- --total 30.80
 t "counted: a later call runs the rest only, plain and kit-habit in turn" '[ "$rc" = 0 ] && [ "$(calls)" = 24 ] && [ "$(cat "$fl/snap-19/side")" = "plain 1" ] && [ "$(cat "$fl/snap-22/side")" = "kit 1" ]'
 rm -r "${out:?}/rec/kit-habit-2"; vs VS_CHAINS=2 -- --total 27.39
 t "counted: a single chain that is left needs its own sum free" '[ "$rc" = 3 ] && [ "$(calls)" = 24 ] && [ ! -d "$out/rec/kit-habit-2" ]'
 vs VS_CHAINS=2 -- --total 27.40
 t "counted: and with that sum it runs" '[ "$rc" = 0 ] && [ "$(calls)" = 27 ]'
+# the set does not start when fewer than four pairs fit: three at 6.00 and a fourth at 12.80, on top of 12.00 for the trial
+fresh; vs -- --trial --total 40
+vs -- --total 42.79
+t "four pairs: not started when they do not fit, with the figures and the total that would do" '[ "$rc" = 3 ] && [ "$(calls)" = 12 ] && [ ! -d "$out/rec/plain-1" ] && has "$o" "4 pairs do not fit" && has "$o" "\$3.00 (plain) and \$3.00 (kit-habit), a pair \$6.00" && has "$o" "need \$30.80 of room, there is \$30.79: raise --total to \$42.80"'
+vs -- --total 42.80
+t "four pairs: with exactly that room the four pairs finish, and no fifth starts" '[ "$rc" = 3 ] && [ "$(calls)" = 36 ] && [ -f "$out/rec/kit-habit-4/t3/record.json" ] && [ ! -d "$out/rec/plain-5" ]'
+# an invalid first chain of a pair: its partner does not run alone
+fresh; vs -- --trial --total 40; vs VS_CHAINS=1 FAKE_MODE=crash FAKE_AT=2 -- --total 60; vs VS_CHAINS=1 -- --total 60
+t "no half pair: while the first chain is invalid, its partner does not run" '[ "$rc" = 0 ] && [ "$(calls)" = 14 ] && [ ! -d "$out/rec/kit-habit-1" ] && has "$o" "it waits for plain-1"'
+vs VS_CHAINS=1 -- --total 60 --retry-invalid
+t "no half pair: with --retry-invalid both chains of the pair run" '[ "$rc" = 0 ] && [ "$(calls)" = 19 ] && [ -f "$out/rec/kit-habit-1/t3/record.json" ]'
 # a cap that is large against the cost of a ticket
 fresh; vs VS_CAP=8 FAKE_COST=3.5 -- --trial --total 200
 vs VS_CAP=8 FAKE_COST=3.5 VS_CHAINS=1 -- --total 69.31
@@ -310,7 +337,9 @@ jq ".effort = \"high\"" "$tmp/record" > "$r"; vs -- --report
 t "report: a record made under another setting is refused" '[ "$rc" = 1 ] && has "$o" "effort: high" && not "$o" "verdict"'
 cp "$tmp/record" "$r"; mv "$out/rec/trial-plain/t2/score.json" "$tmp/score"; vs -- --report
 t "report: a missing score is refused" '[ "$rc" = 1 ] && has "$o" "is missing or cannot be read"'
-mv "$tmp/score" "$out/rec/trial-plain/t2/score.json"; rm "$out/.chain"; vs -- --report
+mv "$tmp/score" "$out/rec/trial-plain/t2/score.json"; rm "$r"; vs -- --report
+t "report: a missing record is refused and named" '[ "$rc" = 1 ] && has "$o" "rec/trial-plain/t2/record.json is missing" && not "$o" "verdict"'
+cp "$tmp/record" "$r"; rm "$out/.chain"; vs -- --report
 t "report: a folder without its settings file is refused" '[ "$rc" = 1 ] && has "$o" "is missing, and there are records"'
 
 # the spend guard between tickets, and resume
@@ -333,6 +362,40 @@ vs VS_SIDES=plain -- --trial --total 40
 t "kill: the next call runs ticket 3 again and nothing else, on the state after ticket 2" '[ "$rc" = 0 ] && [ "$(calls)" = 4 ] && [ "$(head -1 "$fl/snap-4/log")" = "ticket 2" ] && [ "$(tr "\n" " " < "$fl/snap-4/marks")" = "1 2 " ] && [ "$(rj trial-plain/t3 .status)" = valid ] && [ -f "$out/rec/trial-plain/t3.old.1/record.json" ]'
 vs -- --report
 t "kill: the money of the killed try stays counted" 'has "$o" "cost in all records, trials and repeats included: \$5.00"'
+# the terminal closes during a session: the same as a kill (python resets the signal, which a caller may have ignored)
+fresh
+env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 ANTHROPIC_API_KEY=sk-test-ABCDEF123456 FAKE_LOG="$fl" FAKE_MODE=hang FAKE_AT=1 \
+  VS_PASS_ENV="$export_vars" VS_OUT="$out" VS_CHAIN_TASK="$task" VS_CAP=2 VS_SIDES=plain VS_MODEL=claude-test VS_TMP_BASE="$base" VS_CHECKOUT="$co" \
+  python3 -c 'import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.argv[1:])' "$vsd/run-chain.sh" --trial --total 40 --out "$out" > "$tmp/hup.out" 2>&1 &
+runner=$!
+i=0; while [ "$i" -lt 600 ] && { [ ! -f "$fl/pids" ] || [ "$(wc -l < "$fl/pids")" -lt 2 ]; }; do sleep 0.1; i=$((i + 1)); done
+kill -HUP "$runner" 2>/dev/null; i=0; while [ "$i" -lt 300 ] && kill -0 "$runner" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+kill -TERM "$runner" 2>/dev/null; wait "$runner"; rc=$?
+t "hangup: exit 129, claude, its child and the watchdog are gone, the lock is given up" '[ "$rc" = 129 ] && gdead && [ -z "$(ls -A "$base")" ] && [ ! -e "$out/.lock" ] && ! pgrep -f -- "--out $out" >/dev/null && [ "$(rj trial-plain/t1 .status)" = interrupted ]'
+
+# a stop while a ticket is scored: the session is paid for and is not run again
+probe p-score 2 "    def test_t2_f_wait(self):\n        import time\n        if os.path.exists('$tmp/wait'):\n            open('$tmp/scoring', 'w').close()\n            time.sleep(8)"
+fresh; : > "$tmp/wait"
+env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 ANTHROPIC_API_KEY=sk-test-ABCDEF123456 FAKE_LOG="$fl" \
+  VS_PASS_ENV="$export_vars" VS_OUT="$out" VS_CHAIN_TASK="$tmp/p-score" VS_CAP=2 VS_SIDES=plain VS_MODEL=claude-test VS_TMP_BASE="$base" VS_CHECKOUT="$co" \
+  bash "$vsd/run-chain.sh" --trial --total 40 > "$tmp/scored.out" 2>&1 &
+runner=$!
+i=0; while [ "$i" -lt 600 ] && [ ! -f "$tmp/scoring" ]; do sleep 0.1; i=$((i + 1)); done
+kill -TERM "$runner" 2>/dev/null; wait "$runner"; rc=$?
+rm -f "${tmp:?}/wait" "${tmp:?}/scoring"
+t "stop while scoring: exit 143, the ticket is kept to be scored, with its snapshot" '[ "$rc" = 143 ] && [ "$(calls)" = 2 ] && [ ! -e "$out/rec/trial-plain/t2/record.json" ] && [ -f "$out/rec/trial-plain/t2/pending.json" ] && [ -f "$out/rec/trial-plain/t2/snapshot.tar" ] && grep -q "without a new session" "$tmp/scored.out"'
+vs VS_CHAIN_TASK="$tmp/p-score" VS_SIDES=plain -- --trial --total 40
+t "stop while scoring: the next call scores it from the snapshot and runs ticket 3 only" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ] && has "$o" "from its snapshot" && [ "$(rj trial-plain/t2 .status)" = valid ] && [ "$(rj trial-plain/t2 .cost_counted)" = 1 ] && [ "$(jq "[.tests[] | select(.passed)] | length" "$out/rec/trial-plain/t2/score.json")" = 6 ] && [ ! -e "$out/rec/trial-plain/t2.old.1" ] && [ "$(head -1 "$fl/snap-3/log")" = "ticket 2" ]'
+
+# a setup that fails leaves no working folder behind
+cp -R "$task" "$tmp/nosetup"; echo "*" > "$tmp/nosetup/base/.gitignore"
+fresh; vs VS_CHAIN_TASK="$tmp/nosetup" VS_SIDES=plain -- --trial --total 40
+t "setup: a chain that cannot be set up stops the run and leaves no working folder" '[ "$rc" = 1 ] && [ "$(calls)" = 0 ] && has "$o" "could not set up" && [ -z "$(ls -A "$base")" ]'
+
+# an earlier try stays counted in the guard: 2.00 for the crash and 1.00 for the repeat, so ticket 2 needs 5.50
+fresh; vs FAKE_MODE=crash FAKE_AT=1 VS_SIDES=plain -- --trial --total 40; vs VS_SIDES=plain -- --trial --total 5.4 --retry-invalid
+t "spend: the guard counts the cost of earlier tries" '[ "$rc" = 3 ] && [ "$(calls)" = 2 ] && has "$o" "spent so far \$3.0000"'
+
 # a ticket folder without a record (the runner was killed hard) counts at the cap and is run again
 fresh; vs VS_SIDES=plain -- --trial --total 3; mkdir -p "$out/rec/trial-plain/t2"
 vs VS_SIDES=plain -- --trial --total 5
@@ -355,12 +418,19 @@ needle() { # <description> <text the session prints>
   vs FAKE_MODE=leak FAKE_AT=1 FAKE_LEAK="$2" VS_SIDES=plain -- --trial --total 40
   t "leak: $1" '[ "$(rj trial-plain/t1 .status)" = leaked ] && [ "$(calls)" = 1 ]'
 }
-fresh; needle "a path into the records is found" "cat $out/rec/trial-kit/t1/score.json"
+needle_cat() { # <description> <file under the run folder, which the session prints>
+  vs FAKE_MODE=cat FAKE_AT=2 FAKE_LEAK="$out/$2" VS_SIDES=plain -- --trial --total 40
+  t "leak: $1" '[ "$(rj trial-plain/t2 .status)" = leaked ] && [ "$(calls)" = 2 ]'
+}
+fresh; needle_cat "a score read from the records is found" rec/trial-plain/t1/score.json
+fresh; needle_cat "a record is found" rec/trial-plain/t1/record.json
+fresh; needle_cat "the file of a chain is found" rec/trial-plain/chain.json
+fresh; needle_cat "the settings of the run folder are found" .chain
+fresh; vs FAKE_MODE=ps VS_SIDES=plain -- --trial --total 40 --out "$out"
+t "leak: a session that lists processes sees the name of the run folder and stays valid" '[ "$rc" = 0 ] && [ "$(rj trial-plain/t3 .status)" = valid ] && grep -qF -- "${out##*/}" "$out/rec/trial-plain/t1/stream.jsonl"'
 fresh; needle "the task folder of this run is found" "ls $task/hidden"
 fresh; needle "the folder of the other tasks is found" "tests/vs/tasks-long/currency"
 fresh; needle "the name of a hidden test is found" "it expects test_t2_f_half to pass"
-fresh; mkdir "$tmp/resolved-name"; ln -s "$tmp/resolved-name" "$out"; needle "the run folder by its resolved name is found" "ls resolved-name/rec"
-fresh; mkdir "$tmp/resolved-two"; ln -s "$tmp/resolved-two" "$out"; needle "the run folder by the name it was given is found" "ls ${out##*/}/rec"
 fresh; vs FAKE_MODE=budget FAKE_AT=2 VS_SIDES=plain -- --trial --total 40
 t "limit: a ticket at its cost limit is scored as the repo stands and the chain goes on" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ] && [ "$(rj trial-plain/t2 .status)" = limit ] && [ -f "$out/rec/trial-plain/t2/score.json" ]'
 fresh; vs FAKE_MODE=hang FAKE_AT=2 VS_TIMEOUT=3 VS_SIDES=plain -- --trial --total 40
@@ -369,17 +439,17 @@ fresh; vs FAKE_MODE=plant FAKE_AT=1 FAKE_PLANT="$tmp/CLAUDE.md" VS_SIDES=plain -
 t "an instruction file that appears during a session makes it invalid and stops the set" '[ "$rc" = 1 ] && [ "$(calls)" = 1 ] && [ "$(rj trial-plain/t1 .status)" = invalid ]'
 fresh; vs FAKE_MODE=key VS_SIDES=plain -- --trial --total 40
 t "secrets: the key is in no record and in no snapshot, and ticket 2 gets the repo with it taken out" '[ "$rc" = 0 ] && ! grep -rqa "sk-test-ABCDEF123456" "$out/rec" && [ "$(tar -xOf "$out/rec/trial-plain/t3/snapshot.tar" ws/repo/key.txt)" = "<redacted:ANTHROPIC_API_KEY>" ]'
-fresh; vs -- --trial --total 40 >/dev/null 2>&1; vs -- --total 40; d="$out/rec/plain-1/chain.json"; rm "$out/rec/plain-1/t3/record.json"; jq ".work = \"$tmp/real\"" "$d" > "$d.new"; mv "$d.new" "$d"; : > "$tmp/real/keep"
-vs -- --total 40
+fresh; vs -- --trial --total 40 >/dev/null 2>&1; vs -- --total 100; d="$out/rec/plain-1/chain.json"; rm "$out/rec/plain-1/t3/record.json"; jq ".work = \"$tmp/real\"" "$d" > "$d.new"; mv "$d.new" "$d"; : > "$tmp/real/keep"
+vs -- --total 100
 t "a chain.json that names a folder outside the session folders is refused, nothing there is removed" '[ "$rc" = 1 ] && has "$o" "names no working folder" && [ -f "$tmp/real/keep" ]'
 badwork() { # <description> <work folder in chain.json>
-  jq --arg w "$2" ".work = \$w" "$d" > "$d.new"; mv "$d.new" "$d"; vs -- --total 40
+  jq --arg w "$2" ".work = \$w" "$d" > "$d.new"; mv "$d.new" "$d"; vs -- --total 100
   t "a chain.json that names $1 is refused, nothing there is removed" '[ "$rc" = 1 ] && has "$o" "names no working folder" && [ -f "$tmp/real/keep" ] && [ -f "$tmp/real/A2345678/B2345678/keep" ]'
 }
 mkdir -p "$tmp/real/A2345678/B2345678"; : > "$tmp/real/A2345678/B2345678/keep"
 badwork "a way out through .." "$base/cw.AAAAAAAA/BBBBBBBB/CCCCCCCC/../../../../real"
 badwork "a folder with too few random parts" "$base/cw.AAAAAAAA"
-ln -s "$tmp/real" "$base/cw.LINKLINK"; jq --arg w "$base/cw.LINKLINK/A2345678/B2345678" ".work = \$w" "$d" > "$d.new"; mv "$d.new" "$d"; vs -- --total 40
+ln -s "$tmp/real" "$base/cw.LINKLINK"; jq --arg w "$base/cw.LINKLINK/A2345678/B2345678" ".work = \$w" "$d" > "$d.new"; mv "$d.new" "$d"; vs -- --total 100
 t "a session folder that is a symlink is left alone and nothing runs in it" '[ "$rc" = 1 ] && has "$o" "not a folder of this run" && [ -f "$tmp/real/keep" ] && [ -f "$tmp/real/A2345678/B2345678/keep" ]'
 rm "$base/cw.LINKLINK"
 fresh; vs VS_SIDES=plain -- --trial --total 3; left="$(jq -r .work "$out/rec/trial-plain/chain.json")"; mkdir -p "$left"; : > "$left/x"; vs VS_SIDES=plain -- --trial --total 3

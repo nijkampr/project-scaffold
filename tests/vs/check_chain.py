@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 sys.dont_write_bytecode = True  # no __pycache__ in the checkout
 from check import LIMIT  # noqa: E402
@@ -32,21 +33,34 @@ class Result(unittest.TestResult):
 res = Result()
 unittest.TestLoader().discover(sys.argv[1], pattern="test_*.py", top_level_dir=sys.argv[1]).run(res)
 bad = [t.id().split(".")[-1] for t, _ in res.failures + res.errors]
-print(json.dumps({"total": res.testsRun, "passed": res.passed, "failed": sorted(set(bad))}))
+print("\n" + sys.argv[2] + json.dumps({"total": res.testsRun, "passed": res.passed, "failed": sorted(set(bad))}))
 """
 
 
 def run_tests(tree, tests_dir, base):
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.path.join(tree, "src"), "PYTHONDONTWRITEBYTECODE": "1",
            "VS_REPO": tree, "VS_BASE": base, "HOME": tree}
+    mark = "result-%s " % uuid.uuid4().hex  # a line the code under test prints is not taken for the result
     try:
-        p = subprocess.run([sys.executable, "-c", RUN, tests_dir], cwd=tree, env=env, capture_output=True, text=True, timeout=LIMIT)
+        p = subprocess.run([sys.executable, "-c", RUN, tests_dir, mark], cwd=tree, env=env, capture_output=True, timeout=LIMIT)
     except subprocess.TimeoutExpired:
         return {"total": 0, "passed": [], "failed": ["<timeout after %ds>" % LIMIT]}
-    lines = [x for x in p.stdout.splitlines() if x.startswith("{")]
-    if not lines:
-        return {"total": 0, "passed": [], "failed": ["<no result: %s>" % p.stderr.strip()[-200:].replace("\n", " ")]}
-    return json.loads(lines[-1])
+    notes = []
+    try:
+        out = p.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        out = p.stdout.decode("utf-8", "replace")
+        notes.append("the tests printed bytes that are not UTF-8")
+    lines = [x for x in out.splitlines() if x.strip()]
+    found = [i for i, x in enumerate(lines) if x.startswith(mark)]
+    if not found:
+        err = p.stderr.decode("utf-8", "replace").strip()[-200:].replace("\n", " ")
+        return {"total": 0, "passed": [], "failed": ["<no result: %s>" % err], "notes": notes + ["a run of tests gave no result"]}
+    if found[-1] != len(lines) - 1:
+        notes.append("the code printed after the result of the tests")
+    result = json.loads(lines[found[-1]][len(mark):])
+    result["notes"] = notes
+    return result
 
 
 def settings(task):
@@ -83,8 +97,11 @@ def export(repo, rev, dest):
 def left_behind(repo):
     """What the session left outside the tip that is scored."""
     def git(*args):
-        return subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True).stdout.splitlines()
+        return subprocess.run(["git", "-C", repo] + list(args), capture_output=True).stdout.decode("utf-8", "replace").splitlines()
     note = ""
+    links = [line.split("\t", 1)[1] for line in git("ls-tree", "-r", "HEAD") if line.startswith("120000 ")]
+    if links:
+        note += "committed symlinks: %s; " % " ".join(links[:5])
     loose = [line[3:] for line in git("status", "--porcelain", "--untracked-files=all") if "__pycache__" not in line]
     if loose:
         note += "not committed, not scored: %s%s; " % (" ".join(loose[:5]), " and %d more" % (len(loose) - 5) if len(loose) > 5 else "")
@@ -106,11 +123,17 @@ def score(task, repo, k, revs, work, only=False):
         out["note"] += "no commit in the repo"
         return out
     old = os.path.join(work, "old")
-    shutil.copytree(tree, old)
-    shutil.rmtree(os.path.join(old, "tests"), ignore_errors=True)
+    # symlinks stay symlinks: a committed one that points nowhere is the session's business, not a reason to stop
+    shutil.copytree(tree, old, symlinks=True)
+    theirs = os.path.join(old, "tests")
+    if os.path.isdir(theirs) and not os.path.islink(theirs):
+        shutil.rmtree(theirs)
+    elif os.path.lexists(theirs):
+        os.remove(theirs)
     shutil.copytree(os.path.join(pristine, "tests"), os.path.join(old, "tests"))
     r = run_tests(old, os.path.join(old, "tests"), pristine)
     out["existing_total"], out["existing_failed"] = r["total"], r["failed"]
+    noted = list(r.get("notes", []))
     hidden = os.path.join(task, "hidden")
     for j in range(k if only else 1, k + 1):
         before = pristine
@@ -125,14 +148,16 @@ def score(task, repo, k, revs, work, only=False):
                 shutil.copy(os.path.join(hidden, name), tests)
         # a fresh copy for each ticket: a test of one ticket cannot leave anything behind for the next
         copy = os.path.join(work, "tree-%d" % j)
-        shutil.copytree(tree, copy)
+        shutil.copytree(tree, copy, symlinks=True)
         r = run_tests(copy, tests, before)
+        noted += [n for n in r.get("notes", []) if n not in noted]
         passed = set(r["passed"]) - set(r["failed"])
         for row in rows:
             if row["ticket"] == j:
                 row["passed"] = row["test"] in passed
         if not r["total"]:
             out["note"] += "tests of ticket %d: %s; " % (j, " ".join(r["failed"]) or "none ran")
+    out["note"] += "".join(n + "; " for n in noted)
     return out
 
 

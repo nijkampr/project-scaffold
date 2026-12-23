@@ -97,7 +97,7 @@ def make_chain(task, out, name, side, trial, cost, failing):
     settings = {"model": "claude-test", "effort": "medium", "cap": 2.0, "time_limit": 1800,
                 "claude_version": "9.9.9 (Claude Code)", "commit": "0" * 40, "task": chain_report.task_hash(task)}
     if not os.path.exists(os.path.join(out, ".chain")):
-        write(out, ".chain", json.dumps(settings))
+        write(out, ".chain", json.dumps(dict(settings, mark="mark-fixture")))
     record = {field: settings[key] for key, field in chain_report.SETTINGS}
     record.update({"status": "valid", "cost_counted": float(cost), "secs": 5, "agents": [], "branch": "main"})
     folder = os.path.join(out, "rec", name)

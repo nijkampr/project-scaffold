@@ -20,6 +20,7 @@ import hashlib
 import itertools
 import json
 import os
+import secrets
 import sys
 
 sys.dont_write_bytecode = True
@@ -64,7 +65,7 @@ def differences(out, task, now):
     if not os.path.exists(marker):
         return ["%s is missing, and there are records" % marker] if records else []
     then = load(marker)
-    if not isinstance(then, dict) or any(key not in then for key, _ in SETTINGS):
+    if not isinstance(then, dict) or any(key not in then for key, _ in SETTINGS) or not then.get("mark"):
         return ["%s cannot be read" % marker]
     found = {}
     for key, value in (now or {"task": task_hash(task)}).items():
@@ -80,7 +81,26 @@ def differences(out, task, now):
                 found.setdefault(key, "%s: %s in %s, %s in .chain" % (key, record.get(field), path, then[key]))
         if record.get("status") in ("valid", "limit") and not load(os.path.join(os.path.dirname(path), "score.json")):
             found[path] = "the score of %s is missing or cannot be read" % path
+    if now is None:
+        found.update((line, line) for line in holes(out))
     return list(found.values())
+
+
+def holes(out):
+    """Files that are gone from the records: the report would count without them and say nothing."""
+    lines = []
+    for folder in sorted(glob.glob(os.path.join(glob.escape(out), "rec", "*"))):
+        ran = {}
+        for name in os.listdir(folder) if os.path.isdir(folder) else []:
+            if name.startswith("t") and name[1:].isdigit():
+                ran[int(name[1:])] = os.path.join(folder, name, "record.json")
+        if ran and not load(os.path.join(folder, "chain.json")):
+            lines.append("%s is missing or cannot be read" % os.path.join(folder, "chain.json"))
+        for k in range(1, max(ran, default=0) + 1):
+            record = os.path.join(folder, "t%d" % k, "record.json")
+            if not os.path.exists(record):
+                lines.append("%s is missing (a run that was stopped: the same command completes it)" % record)
+    return lines
 
 
 def refuse(out, lines):
@@ -98,7 +118,7 @@ def same(task, out, model, effort, cap, limit, version, commit):
     marker = os.path.join(out, ".chain")
     if not os.path.exists(marker):
         with open(marker + ".tmp", "w", encoding="utf-8") as handle:
-            json.dump(now, handle)
+            json.dump(dict(now, mark="mark-" + secrets.token_hex(16)), handle)
         os.replace(marker + ".tmp", marker)
     return 0
 
