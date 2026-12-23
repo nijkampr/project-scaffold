@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: VS=1 bash tests/vs/run-review.sh --total <usd> [--yes] [--trial] [--retry-invalid] [--out DIR]
+# Usage: VS=1 bash tests/vs/run-review.sh --total <usd> [--yes] [--trial] [--retry-invalid] [--after-outage] [--out DIR]
 #        bash tests/vs/run-review.sh --list [--total <usd>] [--trial] [--out DIR]   (prints the plan and the caps, spends nothing)
 #        bash tests/vs/run-review.sh --report [--out DIR]                           (the figures from the finished runs, spends nothing)
 #        bash tests/vs/run-review.sh --check                                        (builds every listed tree and judges it, spends nothing)
@@ -16,9 +16,12 @@
 #     cap + a margin of a quarter of the cap would pass it, and a tree is started only when both of its runs fit that way, each at its
 #     cap plus margin. Stops with exit 3. A run without a usable cost figure or record counts at its cap.
 #   - A run that has a record is not run again; --retry-invalid runs the invalid ones again (the old folder is kept as <name>.old.N),
-#     in at most two calls per folder. Two invalid runs in a row stop the call with exit 1.
-#   - Every real run needs VS_MODEL. A folder that holds counted runs is only resumed with the same model, effort, cap, commit, task
-#     and list, and --report refuses records that differ in these.
+#     in at most two calls per folder, and two more for the trial pair. A call that starts none of them does not count. Two invalid
+#     runs in a row stop the call with exit 1; the next call that is not --retry-invalid then needs --after-outage.
+#   - Every real run needs VS_MODEL and a clean checkout of this repo. A folder that holds counted runs is only resumed with the same
+#     model, effort, cap, commit, Claude Code version, task and list, and --report refuses records that differ in these.
+#   - The settings file <out>/.review holds these and the counts. When it is gone, empty or damaged, nothing is started. A record
+#     that cannot be read is marked invalid by the next paid call (it counts at its cap); --report refuses until then.
 #   - --trial runs both sides of the first tree into <out>/trial. They are not counted, their cost counts against --total.
 #   - Sides, scratch HOME, environment, time limit, redaction of secrets, the lock and the refusal of an instruction file above a
 #     folder are the ones of run-vs.sh (tests/vs/lib.sh). Sign-in: ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN.
@@ -26,12 +29,12 @@
 #     folder: its path says neither the side nor the solution, and no fixed number of .. leads from it to the records. Its files are
 #     moved into the run folder when it has ended. The model is not walled off: it runs as your user and can read any path on the
 #     machine.
-#   - A run whose stream.jsonl names the folder of the tasks (tasks-long), the name of the run folder or defect.txt is invalid. So the
-#     name of the run folder must have 8 characters or more.
+#   - A run whose stream.jsonl names the folder of the tasks (tasks-long), the full path of the run folder or the random marker of
+#     another run is invalid. The marker is in that run's record.json and at the start and end of its answer.txt and stream.jsonl.
 #
 # Scoring: the verdict is the last line of the answer that reads VERDICT: PASS or VERDICT: FIX NEEDED once the markdown markers are
-# taken off (#, -, >, *, backticks, bold), in any case, wherever the line stands, fenced or not. A final full stop is ignored. No
-# such line is no verdict. A run that changed a file, HEAD or a branch is counted apart.
+# taken off (#, -, >, *, backticks, underscores, table pipes, a list number, a ticked box), in any case, wherever the line stands,
+# fenced or not. A space before the colon and a final full stop are ignored. No such line is no verdict. A run that changed a file, HEAD or a branch is counted apart.
 # Each run folder <out>/<task>/<side>-<solution> keeps record.json, stream.jsonl, answer.txt and the repo. Whether an answer named the
 # seeded defect is judged afterwards by a reader: --blind DIR copies each counted answer, in shuffled order, into a folder with a
 # random name under DIR, writes defect.txt next to it and writes which is which to DIR.key.tsv. An answer can still give its side
@@ -54,7 +57,7 @@ listfile="${VS_REVIEW_LIST:-$here/review-list-currency.txt}"
 check="${VS_CHECK:-$here/check.py}"
 tname="$(basename "$task")"
 
-list=0; report=0; checkmode=0; blind=""; yes=0; trial=0; retry=0; total=""; out="${VS_OUT:-}"
+list=0; report=0; checkmode=0; blind=""; yes=0; trial=0; retry=0; after=0; total=""; out="${VS_OUT:-}"
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
@@ -66,6 +69,7 @@ while [ $# -gt 0 ]; do
     --yes) yes=1 ;;
     --trial) trial=1 ;;
     --retry-invalid) retry=1 ;;
+    --after-outage) after=1 ;;
     --total) [ $# -gt 0 ] || { echo "error: --total needs a dollar amount" >&2; exit 2; }; total="$1"; shift ;;
     --total=*) total="${arg#--total=}" ;;
     --out) [ $# -gt 0 ] || { echo "error: --out needs a folder" >&2; exit 2; }; out="$1"; shift ;;
@@ -91,14 +95,18 @@ tools="Read,Edit,Write,Glob,Grep,Bash,Agent,Task,Skill,TodoWrite,ToolSearch"
 records() { # fills files with the readable records under $out
   command -v jq >/dev/null 2>&1 || { echo "error: jq is needed" >&2; exit 1; }
   files=()
-  local f
+  local f broken=""
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    if jq -e '.review == true and (.solution | type) == "string" and (.side | type) == "string" and (.cost_counted | type) == "number"' "$f" >/dev/null 2>&1; then files+=("$f")
-    else echo "warning: unreadable record or not one of a review run, not in the figures (the spend check counts that run at its cap): $f" >&2; fi
+    # the output is compared, not the exit status: jq 1.6 ends with 0 on an empty file
+    if [ "$(jq -r '.review == true and (.solution | type) == "string" and (.side | type) == "string" and (.cost_counted | type) == "number"' "$f" 2>/dev/null)" = true ]; then files+=("$f")
+    else broken="$broken
+  $f"; fi
   done <<EOF
 $(find "$out" -mindepth 3 -maxdepth 3 -name record.json 2>/dev/null | sort)
 EOF
+  if [ -n "$broken" ]; then echo "error: unreadable records, or not of a review run, so there are no figures:$broken
+A paid run on this folder marks such a run invalid (it counts at its cap), and --retry-invalid runs it again." >&2; exit 1; fi
   [ "${#files[@]}" -gt 0 ] || { echo "no finished runs under $out yet: there are no results"; exit 0; }
 }
 if [ "$report" = 1 ]; then
@@ -111,7 +119,7 @@ if [ "$report" = 1 ]; then
     def cell: if .status == "invalid" then "invalid" elif .changed then "changed" else .verdict + (if .status == "limit" then " (limit)" else "" end) end;
     def values(f): [.[] | f] | unique;
     def mixed: . as $r | [
-        (["model", "main_model"], ["effort", "effort"], ["cap", "cap"], ["commit", "commit"], ["task", "task"]) as [$name, $k]
+        (["model", "main_model"], ["effort", "effort"], ["cap", "cap"], ["commit", "commit"], ["task", "task"], ["Claude Code", "claude_version"]) as [$name, $k]
         | ($r | values(.[$k])) as $v | select(($v | length) > 1) | "\($name) (\($v | map(tostring) | join(", ")))"
       ] + [
         ($r | group_by(.solution)[] | select((values(.order) | length) > 1) | "the position of \(.[0].solution) (\(values(.order) | map(tostring) | join(", ")))"),
@@ -174,7 +182,8 @@ fi
 if [ -n "$blind" ]; then
   records
   if [ -e "$blind" ] && [ -n "$(ls -A "$blind" 2>/dev/null)" ]; then echo "error: $blind is not empty" >&2; exit 2; fi
-  blind="${blind%/}"
+  # "x/." or "x//" would put the key inside the folder the reader gets
+  blind="$(python3 -B -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$blind")" || exit 1
   [ ! -e "$blind.key.tsv" ] || { echo "error: $blind.key.tsv is there already" >&2; exit 2; }
   python3 -B -I "$here/review.py" blind "$task" "$blind" "${VS_BLIND_SEED:-}" "${files[@]}"
   exit
@@ -269,9 +278,11 @@ managed_check
 # ---- the plan ----
 group="$tname"; [ "$trial" != 1 ] || group=trial
 rec() { echo "$out/$group/$2-$1/record.json"; } # <solution> <side>
-needs_run() { # <solution> <side>
+needs_run() { # <solution> <side>: a record that cannot be read is not a finished run, it is an invalid one
   [ -f "$(rec "$1" "$2")" ] || return 0
-  [ "$retry" = 1 ] && [ "$(jq -r .status "$(rec "$1" "$2")" 2>/dev/null)" = invalid ]
+  [ "$retry" = 1 ] || return 1
+  local st; st="$(jq -r 'if .review == true then .status else "invalid" end' "$(rec "$1" "$2")" 2>/dev/null)"
+  [ "${st:-invalid}" = invalid ]
 }
 # plan: lines "<position> <solution> <first side> <second side>"; the first side alternates tree by tree
 plan="$(pos=0; for s in $ids; do pos=$((pos + 1)); if [ $((pos % 2)) = 1 ]; then echo "$pos $s plain kit"; else echo "$pos $s kit plain"; fi; done)"
@@ -304,8 +315,6 @@ fi
 [ -z "$managed_found" ] || echo "$managed_msg" >&2
 [ -n "$total" ] || { echo "error: a real run needs --total <usd>, the limit for everything spent under $out" >&2; exit 2; }
 [ -n "$model" ] || { echo "error: a real run needs VS_MODEL, so that a resumed folder cannot fall back to another model. Nothing was started." >&2; exit 2; }
-outname="$(basename "$out")"
-[ "${#outname}" -ge 8 ] || { echo "error: the name of the run folder needs 8 characters or more ($outname): it is searched for in what each session read. Nothing was started." >&2; exit 2; }
 if [ "$yes" != 1 ]; then echo "Not running. Set VS=1 or pass --yes to run these for real." >&2; exit 2; fi
 missing=""
 for t in claude git jq python3; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
@@ -314,38 +323,41 @@ if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [
   echo "error: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (from claude setup-token). The runs use a scratch HOME and config folder, so the login of this machine does not reach them. VS_NO_AUTH_ENV=1 starts anyway." >&2
   exit 2
 fi
+# all counted runs come from one commit that anyone can look up, so a changed or unknown checkout pays for nothing
+commit=""
+[ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "$root" && pwd -P)" ] || commit="$(git -C "$root" rev-parse HEAD 2>/dev/null)"
+[ -n "$commit" ] || { echo "error: the commit of $root is unknown (no git checkout with a commit). A paid run needs a clean checkout. Nothing was started." >&2; exit 2; }
+changes="$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)" || changes="git status failed"
+[ -z "$changes" ] || { echo "error: the checkout $root is dirty. A paid run needs a clean checkout: commit or remove the changes. Nothing was started." >&2; exit 2; }
 mkdir -p "$out" || exit 1
-if [ ! -f "$out/.review" ]; then
-  [ -z "$(find "$out" -name record.json 2>/dev/null | head -n 1)" ] || { echo "error: $out holds runs that are not review runs. Use --out with a folder of its own. Nothing was started." >&2; exit 2; }
-  : > "$out/.review" || exit 1
-fi
 take_lock
+python3 -B -I "$here/review.py" open "$out" || exit 2
+state() { python3 -B -I "$here/review.py" get "$out" "$1"; }
+keep() { python3 -B -I "$here/review.py" put "$out" "$1" "$2" || { echo "error: could not write $out/.review" >&2; exit 1; }; }
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version="unknown"
-commit="$(git -C "$root" rev-parse HEAD 2>/dev/null)" || commit=unknown
-[ "$commit" = unknown ] || [ -z "$(git -C "$root" status --porcelain 2>/dev/null | head -n 1)" ] || commit="$commit-dirty"
-# the trial pair is outside the set: only counted runs are held to one model, effort, cap, commit, task and list
+# the trial pair is outside the set: only counted runs are held to one model, effort, cap, commit, version, task and list
 if [ "$trial" != 1 ]; then
   # shellcheck disable=SC2086
-  python3 -B -I "$here/review.py" same "$out" "$model" "$effort" "$capj" "$commit" "$tname" $ids || exit 2
+  python3 -B -I "$here/review.py" same "$out" "$model" "$effort" "$capj" "$commit" "$version" "$tname" $ids || exit 2
 fi
-[ "$npend" -gt 0 ] || { echo "nothing to run: every selected run has a record. Use --report."; exit 0; }
-if [ "$retry" = 1 ] && [ "$trial" != 1 ]; then
-  again=0
-  while read -r pos s a b; do
-    for side in $a $b; do if [ -f "$(rec "$s" "$side")" ] && needs_run "$s" "$side"; then again=1; fi; done
-  done <<EOT
-$plan
-EOT
-  if [ "$again" = 1 ]; then
-    used="$(cat "$out/.retries" 2>/dev/null)"; case "$used" in ''|*[!0-9]*) used=0 ;; esac
-    [ "$used" -lt 2 ] || { echo "error: $out has had its two --retry-invalid calls. Nothing was started." >&2; exit 2; }
-    echo $((used + 1)) > "$out/.retries" || exit 1
-  fi
-fi
-# the text no session may show: the folder of the tasks by name, the name of the run folder (as given and resolved) and defect.txt
-needles=("$(basename "$(dirname "$task")")" "$outname" "$(basename "$(cd "$out" && pwd -P)")" defect.txt)
+# the text no session may show: the folder of the tasks by name, the full path of the run folder (as given and resolved) and the
+# marker of every other run. All of these are text that an honest session does not come up with.
+needles=("$(basename "$(dirname "$task")")" "$out" "$(cd "$out" && pwd -P)")
 leak_in() { # <stream>: prints the first needle found
-  local n; for n in "${needles[@]}"; do if grep -qF -- "$n" "$1" 2>/dev/null; then echo "$n"; return 0; fi; done; return 1
+  local n
+  for n in "${needles[@]}" $(grep -rhoE 'vsm-[0-9a-f]{16}' "$out" --include=record.json --include=answer.txt 2>/dev/null | sort -u); do
+    if grep -qF -- "$n" "$1" 2>/dev/null; then echo "$n"; return 0; fi
+  done
+  return 1
+}
+# the marker of this run, at the start and at the end of what another session could print of it
+stamp() {
+  local f line
+  for f in answer.txt stream.jsonl; do
+    [ -f "$cur_rd/$f" ] || continue
+    if [ "$f" = answer.txt ]; then line="[record marker $marker]"; else line="{\"type\":\"vs_marker\",\"marker\":\"$marker\"}"; fi
+    { printf '%s\n' "$line"; cat "$cur_rd/$f"; printf '\n%s\n' "$line"; } > "$cur_rd/$f.tmp" && mv "$cur_rd/$f.tmp" "$cur_rd/$f"
+  done
 }
 
 exec 3>&2
@@ -362,10 +374,10 @@ write_record() { # <status> <reason> <verdict> <changed> <cost or empty> <models
   [ -n "$cost" ] || cost=null
   last_status="$1"
   jq -n --arg task "$tname" --arg sol "$cur_sol" --arg kind "$(kind_of "$cur_sol")" --arg side "$cur_side" --argjson pos "$cur_pos" --arg status "$1" \
-        --arg reason "$2" --arg verdict "$3" --argjson changed "$4" --argjson cost "$cost" --argjson cap "$capj" --argjson seen "${seen:-[]}" --argjson secs "$((SECONDS - cur_start))" \
+        --arg reason "$2" --arg verdict "$3" --argjson changed "$4" --argjson cost "$cost" --argjson cap "$capj" --argjson seen "${seen:-[]}" --arg marker "${marker:-}" --argjson secs "$((SECONDS - cur_start))" \
         --argjson models "$6" --argjson agents "$7" --arg ver "$version" --arg model "$model" --arg effort "$effort" --arg commit "$commit" \
         --argjson trial "$([ "$trial" = 1 ] && echo true || echo false)" '
-    {review: true, task: $task, solution: $sol, kind: $kind, side: $side, order: $pos, status: $status, reason: $reason, verdict: $verdict, verdicts_seen: $seen,
+    {marker: $marker, review: true, task: $task, solution: $sol, kind: $kind, side: $side, order: $pos, status: $status, reason: $reason, verdict: $verdict, verdicts_seen: $seen,
      changed: $changed, cost: $cost, cap: $cap, cost_counted: ($cost // $cap), cost_unknown: ($cost == null), secs: $secs, models: $models,
      agents: $agents, claude_version: $ver, main_model: $model, effort: $effort, commit: $commit, trial: $trial, old: false}' \
     > "$rd/record.json.tmp" && mv "$rd/record.json.tmp" "$rd/record.json"
@@ -376,7 +388,7 @@ on_signal() { # <exit code>
   if [ -n "$cur_dog" ]; then [ -z "$cur_work" ] || : > "$cur_work/dogstop"; killtree "$cur_dog"; fi
   if [ -n "$cur_rd" ]; then
     collect
-    [ -f "$cur_rd/record.json" ] || write_record invalid "interrupted" none false "" '[]' '[]' 2>/dev/null
+    [ -f "$cur_rd/record.json" ] || { write_record invalid "interrupted" none false "" '[]' '[]' 2>/dev/null; stamp; }
     redact_run "$cur_rd"
   fi
   echo >&3; echo "interrupted: the running claude and everything it started were stopped, nothing else ran" >&3
@@ -397,7 +409,7 @@ do_run() { # <position> <solution> <side>: returns 0 when the run got a record
   fi
   mkdir -p "$rd" || return 1
   cur_rd="$rd"; cur_sol="$s"; cur_side="$side"; cur_pos="$pos"; cur_start=$SECONDS
-  seen='[]'
+  seen='[]'; marker="vsm-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   # two to five random folders below a random one, another number each run: no fixed count of .. leads to the records
   cur_root="$(mktemp -d "$tmp_base/rv.XXXXXXXX")" || return 1
   cur_work="$cur_root"; nth=$((nth + 1))
@@ -438,10 +450,11 @@ do_run() { # <position> <solution> <side>: returns 0 when the run got a record
   : > "$rd/answer.txt"; [ -z "$res" ] || printf '%s' "$res" | jq -r '.result // empty' > "$rd/answer.txt"
   # every line that is a verdict once its markdown markers are off; the last one counts
   [ -z "$res" ] || seen="$(printf '%s' "$res" | jq -c '(.result // "") | split("\n")
-      | map(gsub("\\*|`|__|\r"; "") | gsub("^[ \t#>-]+|[ \t#.]+$"; "") | ascii_downcase
-            | select(test("^verdict:[ \t]*(pass|fix needed)$")) | if test("pass$") then "PASS" else "FIX" end)' 2>/dev/null)"
+      | map(gsub("\u00a0"; " ") | gsub("\\*|`|_|\\||\r"; "") | gsub("^([ \t#>-]|[0-9]+[.)]|\\[[xX]\\])+|[ \t#.]+$"; "") | ascii_downcase
+            | select(test("^verdict[ \t]*:[ \t]*(pass|fix needed)$")) | if test("pass$") then "PASS" else "FIX" end)' 2>/dev/null)"
   [ -n "$seen" ] || seen='[]'
   verdict="$(printf '%s' "$seen" | jq -r 'last // "none"')"
+  stamp
   if ! write_record "$status" "$reason" "$verdict" "$changed" "$cost" "$models" "$agents"; then
     echo "error: the record of $s $side could not be written (kept: $rd). Stopping: that run counts at its cap, so nothing can go unseen." >&2
     redact_run "$rd"; cur_rd=""; return 2
@@ -455,9 +468,41 @@ do_run() { # <position> <solution> <side>: returns 0 when the run got a record
   return 0
 }
 
-fits() { # <spent> <runs>: whether that many runs, each at its cap plus the margin but the last margin once, still fit under --total
+fits() { # <spent> <runs>: whether that many runs, each at its cap plus the margin, still fit under --total
   [ "$(awk -v a="$1" -v c="$cap" -v m="$margin" -v t="$total" -v n="$2" 'BEGIN { print (a + n * (c + m) <= t + 0.00001) ? 1 : 0 }')" = 1 ]
 }
+# a record that was cut off or cannot be read becomes an invalid run that counts at its cap; the file is kept next to it
+for d in "$out/$tname"/plain-* "$out/$tname"/kit-* "$out"/trial/plain-* "$out"/trial/kit-*; do
+  [ -f "$d/record.json" ] || continue
+  [ "$(jq -r '.review == true' "$d/record.json" 2>/dev/null)" != true ] || continue
+  (
+    cur_rd="$d"; cur_side="$(basename "$d")"; cur_sol="${cur_side#*-}"; cur_side="${cur_side%%-*}"; cur_start=$SECONDS
+    old=0; case "$cur_sol" in *.old.*) old=1; cur_sol="${cur_sol%.old.*}" ;; esac
+    cur_pos="$(printf '%s\n' $ids | grep -nxF -- "$cur_sol" | cut -d: -f1)"
+    [ -n "$cur_pos" ] || exit 0
+    trial=0; [ "$(basename "$(dirname "$d")")" != trial ] || trial=1
+    cp "$d/record.json" "$d/record.json.broken" && write_record invalid "the record could not be read (kept as record.json.broken)" none false "" '[]' '[]' || exit 1
+    [ "$old" = 0 ] || { jq '.old = true' "$d/record.json" > "$d/record.json.tmp" && mv "$d/record.json.tmp" "$d/record.json"; }
+    echo "INVALID  $cur_sol $cur_side: the record could not be read ($d)"
+  ) || { echo "error: could not replace the unreadable record in $d. Nothing was started." >&2; exit 1; }
+done
+[ "$npend" -gt 0 ] || { echo "nothing to run: every selected run has a record. Use --report."; exit 0; }
+# two invalid runs in a row stopped an earlier call: most likely an outage, and each call would spend two more caps on it
+[ "$after" != 1 ] || keep streak false
+if [ "$retry" != 1 ] && [ "$(state streak)" = true ]; then
+  echo "error: the last call on $out stopped after two invalid runs in a row. Find out why first (the reasons are in the records). Then run again with --after-outage, or with --retry-invalid to run the invalid ones too. Nothing was started." >&2
+  exit 2
+fi
+retried=1; retry_key=retries; [ "$trial" != 1 ] || retry_key=trial_retries
+if [ "$retry" = 1 ]; then
+  while read -r pos s a b; do
+    for side in $a $b; do if [ -f "$(rec "$s" "$side")" ] && needs_run "$s" "$side"; then retried=0; fi; done
+  done <<EOT
+$plan
+EOT
+  if [ "$retried" = 0 ] && [ "$(state "$retry_key")" -ge 2 ]; then echo "error: $out has had its two --retry-invalid calls$([ "$trial" = 1 ] && echo " for the trial pair"). Nothing was started." >&2; exit 2; fi
+fi
+
 echo
 echo "versions: Claude Code $version, this repo $commit"
 echo "spent so far under $out: \$$(spent_now)"
@@ -478,9 +523,11 @@ while read -r pos s a b; do
       echo "stopping: spent so far \$$spent plus the cap of the next run \$$cap and a margin of \$$margin would pass the total limit \$$total. $s $side and later runs did not start." >&2
       exit 3
     fi
+    # counted when a run of the retry really starts, not when the call stops before one
+    if [ "$retried" = 0 ] && [ -f "$(rec "$s" "$side")" ]; then keep "$retry_key" "$(($(state "$retry_key") + 1))"; retried=1; fi
     do_run "$pos" "$s" "$side" < /dev/null || { echo "error: run $s $side could not be set up or recorded, no later run started" >&2; exit 1; }
-    if [ "$last_status" = invalid ]; then bad_row=$((bad_row + 1)); else bad_row=0; fi
-    if [ "$stop_set" = 0 ] && [ "$bad_row" -ge 2 ]; then echo "error: two invalid runs in a row, so something is wrong with the machine or the account. No later run started. Look at the reasons above, then run the same command again; --retry-invalid runs the invalid ones." >&2; exit 1; fi
+    if [ "$last_status" = invalid ]; then bad_row=$((bad_row + 1)); else bad_row=0; keep streak false; fi
+    if [ "$stop_set" = 0 ] && [ "$bad_row" -ge 2 ]; then keep streak true; echo "error: two invalid runs in a row, so something is wrong with the machine or the account. No later run started. Look at the reasons above, then run again with --after-outage, or with --retry-invalid to run the invalid ones too." >&2; exit 1; fi
     if [ "$stop_set" = 1 ]; then echo "error: during $s $side an instruction file appeared above a folder of the run. That run is invalid (its cost still counts), no later run started. $(parent_msg)" >&2; exit 2; fi
   done
 done <<EOT

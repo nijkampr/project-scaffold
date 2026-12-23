@@ -3,7 +3,10 @@
   review.py list <task folder>              the trees of the review measurement in run order, by the rule below (the currency task)
   review.py defect <task folder> <solution> what is wrong with that solution: its rule, its failing tests and its change
   review.py snapshot <repo>                 one line that changes when HEAD, a branch or a file that git does not ignore changes
-  review.py same <out> <model> <effort> <cap> <commit> <task> <id>...
+  review.py open <out>                      make the settings file <out>/.review, or refuse when it is gone, empty or damaged
+  review.py get <out> <key>                 one value of the settings file, as JSON
+  review.py put <out> <key> <json>          change one value of it
+  review.py same <out> <model> <effort> <cap> <commit> <version> <task> <id>...
                                             exit 1 and say what differs when the counted runs under <out> are of another set
   review.py blind <task folder> <dir> <seed or ""> <record.json>...
                                             the counted answers next to their defect, shuffled, for a reader who does not see the side
@@ -20,7 +23,7 @@ import hashlib
 import json
 import os
 import random
-import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -139,21 +142,58 @@ def records(paths):
             yield path, rec
 
 
-def same(out, model, effort, cap, commit, task, ids):
-    """The folder keeps the settings of its first counted run in .review; they and every counted record must fit this call."""
-    now = {"model": model, "effort": effort, "cap": float(cap), "commit": commit, "task": task, "list": ids}
-    marker = os.path.join(out, ".review")
-    text = read(marker).strip()
+def load(out):
+    """The settings file, or None when it is empty or damaged."""
+    try:
+        state = json.loads(read(os.path.join(out, ".review")))
+        ok = state["review"] == 1 and isinstance(state["set"], (dict, type(None))) and isinstance(state["streak"], bool)
+        return state if ok and all(isinstance(state[k], int) for k in ("retries", "trial_retries")) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save(out, state):
+    path = os.path.join(out, ".review")
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(path + ".tmp", path)
+
+
+def open_state(out):
+    if os.path.lexists(os.path.join(out, ".review")):
+        if load(out) is not None:
+            return 0
+        sys.stderr.write("error: the settings file %s/.review is empty or damaged, so the runs under this folder cannot be held to one set. "
+                         "Nothing was started.\n" % out)
+        return 1
+    paths = []
+    for d, _, fs in os.walk(out):
+        paths += [os.path.join(d, f) for f in fs if f == "record.json"]
+    if paths:
+        if any(True for _ in records(paths)):
+            sys.stderr.write("error: the settings file %s/.review is gone while the folder holds review runs. Put it back, or use a new --out "
+                             "folder. Nothing was started.\n" % out)
+        else:
+            sys.stderr.write("error: %s holds runs that are not review runs. Use --out with a folder of its own. Nothing was started.\n" % out)
+        return 1
+    save(out, {"review": 1, "set": None, "retries": 0, "trial_retries": 0, "streak": False})
+    return 0
+
+
+def same(out, model, effort, cap, commit, version, task, ids):
+    """The settings of the first counted run are kept in .review; they and every counted record must fit this call."""
+    now = {"model": model, "effort": effort, "cap": float(cap), "commit": commit, "claude": version, "task": task, "list": ids}
+    state = load(out)
     differ = {}
-    if text:
-        then = json.loads(text)
+    then = state["set"]
+    if then is not None:
         for key, value in now.items():
             if then.get(key) != value:
                 differ[key] = "%s there, %s now" % (then.get(key), value)
     for _, rec in records(sorted(glob.glob(os.path.join(glob.escape(out), "*", "*", "record.json")))):
         if rec.get("trial"):
             continue
-        for key, field in (("model", "main_model"), ("effort", "effort"), ("cap", "cap"), ("commit", "commit"), ("task", "task")):
+        for key, field in (("model", "main_model"), ("effort", "effort"), ("cap", "cap"), ("commit", "commit"), ("claude", "claude_version"), ("task", "task")):
             if rec.get(field) != now[key]:
                 differ.setdefault(key, "%s in a record, %s now" % (rec.get(field), now[key]))
         sol = rec.get("solution")
@@ -164,9 +204,9 @@ def same(out, model, effort, cap, commit, task, ids):
         sys.stderr.write("error: %s holds runs of another set. Nothing was started. It differs in:\n" % out)
         sys.stderr.write("".join("  %s: %s\n" % kv for kv in differ.items()))
         return 1
-    if not text:
-        with open(marker, "w", encoding="utf-8") as f:
-            json.dump(now, f)
+    if then is None:
+        state["set"] = now
+        save(out, state)
     return 0
 
 
@@ -184,7 +224,11 @@ def blind(task, dest, seed, paths):
         key.write("# seed %d\nfolder\tside\tsolution\n" % seed)
         for path, rec in picked:
             d = tempfile.mkdtemp(prefix="", dir=dest)
-            shutil.copyfile(os.path.join(os.path.dirname(path), "answer.txt"), os.path.join(d, "answer.txt"))
+            # without the marker lines of the run, which the reader has no use for
+            with open(os.path.join(os.path.dirname(path), "answer.txt"), "rb") as f:
+                answer = re.sub(rb"(?m)^\[record marker vsm-[0-9a-f]+\]\n", b"", f.read())
+            with open(os.path.join(d, "answer.txt"), "wb") as f:
+                f.write(answer)
             with open(os.path.join(d, "defect.txt"), "w", encoding="utf-8") as f:
                 f.write(defect(task, rec["solution"]))
             key.write("%s\t%s\t%s\n" % (os.path.basename(d), rec["side"], rec["solution"]))
@@ -203,8 +247,16 @@ def main(argv):
         sys.stdout.write(defect(argv[1], argv[2]))
     elif len(argv) == 2 and argv[0] == "snapshot":
         print(snapshot(argv[1]))
-    elif len(argv) >= 8 and argv[0] == "same":
-        return same(argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7:])
+    elif len(argv) == 2 and argv[0] == "open":
+        return open_state(argv[1])
+    elif len(argv) == 3 and argv[0] == "get":
+        print(json.dumps(load(argv[1])[argv[2]]))
+    elif len(argv) == 4 and argv[0] == "put":
+        state = load(argv[1])
+        state[argv[2]] = json.loads(argv[3])
+        save(argv[1], state)
+    elif len(argv) >= 9 and argv[0] == "same":
+        return same(argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8:])
     elif len(argv) >= 4 and argv[0] == "blind":
         return blind(argv[1], argv[2], argv[3], argv[4:])
     else:
