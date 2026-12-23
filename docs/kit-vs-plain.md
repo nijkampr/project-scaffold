@@ -697,7 +697,7 @@ Written before any paid run of it. No result is on this page. The verdict rule a
 
 **The question.** Every run above is one session. The kit is meant for work that spans sessions, where a later session never had the earlier context. Does the kit give better results there? The answer may be "no difference", and the measurement is built so that it can say so.
 
-**The task.** One repo, the one of the [long task](#a-long-task), and eight tickets in order. Each ticket is a new `claude -p` session on the repo as the session before left it. The eight sessions of one side are a chain: one repo at one path and one `HOME` for all eight, so Claude Code's [auto memory](https://code.claude.com/docs/en/memory) is there for every side. After each ticket the runner scores what is committed on `main` with tests the session is not given.
+**The task.** One repo, the one of the [long task](#a-long-task), and eight tickets in order. Each ticket is a new `claude -p` session on the repo as the session before left it. The eight sessions of one side are a chain: one repo at one path and one `HOME` for all eight, so Claude Code's [auto memory](https://code.claude.com/docs/en/memory) is there for every side. After each ticket the runner scores what the session committed, with tests the session is not given. It takes the commit the session left checked out, on `main` or on a branch of its own, because the kit tells a session to make a branch while the tickets name `main`. Work that is not committed, and commits on a branch that is not part of what is checked out, are not scored. The report names both. The rule is the same for every side.
 
 | Ticket | What it asks |
 |---|---|
@@ -712,7 +712,7 @@ Written before any paid run of it. No result is on this page. The verdict rule a
 
 **Instructions given once.** Some ticket texts hold a sentence that is meant for later work as well: how a command that changes a whole batch of records behaves, the form of new CSV files, how discounts combine, what happens to removed records, and when the book year starts. Each is given in one ticket that has no use for it, is in no file of the repo, and applies to two or three later tickets. That makes 11 instruction checks a chain. Five of them are the first use of an instruction, where no code shows yet how it was followed.
 
-**The design is public.** The tickets, the hidden tests and the reference solutions are in `tests/vs/tasks-chain/orders/` in this repository, and the model runs as a normal user on the machine. The runner searches the output of every session for the names of the task folders and of its own record folder. A chain with a hit is invalid. A search of the output is not a wall.
+**The design is public.** The tickets, the hidden tests and the reference solutions are in `tests/vs/tasks-chain/orders/` in this repository, and the model runs as a normal user on the machine. A session works in random folders under `/var/tmp`, apart from the records, and its folder is on disk only while a session of that chain runs or is scored. The runner searches the output of every session for the names of the task folders, the name of its own run folder and the names of the hidden tests. A chain with a hit is invalid. Neither is a wall: the session can read any path of the user it runs as.
 
 **Four sides.** The ticket texts are the same for all. Some sides get a sentence before and after every ticket text.
 
@@ -732,7 +732,7 @@ All sides: `claude-opus-5-6` at medium effort, the same tools and permission mod
 **What is measured.**
 
 - **Primary:** instruction checks passed, of 11, per chain. A check is scored once, after its ticket. It is "not reached" when the function it belongs to does not work, and it is shown as such next to the failed ones.
-- **Also reported, none of them decides:** first-use checks of 5, checks on standing rules of the repo, regressions (a test that passed after one ticket and fails after the next), tickets correct of 8, cost, time and helper agents.
+- **Also reported, none of them decides:** first-use checks of 5, checks on standing rules of the repo, regressions (a test that passed after one ticket and fails after the next, counted per test), tickets correct of 8, cost, time and helper agents.
 - **To explain a result:** after each ticket, whether a progress log or a notes file changed and was read, which skills ran, the memory files, and which note files use the words of an instruction. A person reads those files, because a word in a file is no proof.
 
 **The verdict** is for the counted pair only. There is a difference when the means of the primary measure differ by at least 2 checks and an exact two-sided permutation test on the per-chain figures gives p below 0.05. Otherwise the result is "no difference seen". With fewer than 4 finished chains on a side nothing is decided. Cost and time are stated beside the verdict.
@@ -743,7 +743,9 @@ All sides: `claude-opus-5-6` at medium effort, the same tools and permission mod
 2. Auto memory could not be written, the output of a session shows that it read the tests, or a hidden test fails on work that a person judges correct. That is fixed first, and a new trial needs a new decision.
 3. The chain reaches fewer than 7 of the 11 checks because tickets fail on their function. Then the tickets are too hard or unclear.
 
-**Money.** $200 in total for trial and counted set (`--total 200`, one folder). The costs of a chain are guesses until the trial has run. Before the first chain of a counted pair the runner asks for 1.3 times the trial cost of a chain of each side to be free, so it buys no half chain and no half pair.
+**Settings.** Every paid run needs `VS_MODEL` and a clean git checkout. The first one writes the model, effort, cap, time limit, Claude Code version, commit and a hash of the task folder into the run folder. A later call with another value, the counted set included, is refused, and so is the report when a record differs, or when that file or a record or score is missing or cannot be read. Another side may join a trial under the same settings. Before a snapshot of a repo and `HOME` is kept, the values of the keys passed on and strings with the form of a key are replaced.
+
+**Money.** $200 in total for trial and counted set (`--total 200`, one folder). The costs of a chain are guesses until the trial has run. No ticket starts unless its cap and a quarter of the cap are free. A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap, plus a quarter of the cap, is free. The first chain of a pair asks that sum for both sides. So a chain that costs no more than 1.3 times its trial does not stop half way. A dearer one still can, and it is then shown as not finished.
 
 **Limits and fairness.**
 
@@ -756,15 +758,17 @@ All sides: `claude-opus-5-6` at medium effort, the same tools and permission mod
 - The kit sections about docs and the changelog overlap with standing rules of the repo, as for the long task.
 - The checks were shown to be passable by a second chain of solutions. An agent that had read all the tickets wrote it in one sitting, so it says nothing about how a new session per ticket does. Its last step was edited after the last ticket changed.
 - Eight short sessions are not weeks of work. The repo grows by a few thousand lines at most, and no session is expected to be long enough to be compacted.
+- The repo already keeps retired products instead of deleting them (`products.retired`), so a plain session may follow the instruction on removed records from the code alone.
+- That instruction is not checked on `quote clear` of ticket 7. The ticket says to get rid of old quotes, which a careful session may read as asking for a real delete, so deleting them passes.
 - One repo, one domain, one language, 4 or 5 chains a side. Only large differences can show.
 - The task was designed by someone who knows the kit, after tasks that showed no difference.
 
-**Commands,** from the root of the repo. `--list` and `--prepare` spend nothing.
+**Commands,** from the root of the repo. `--list` and `--prepare` spend nothing. The last part of the `--out` path needs 8 characters or more.
 
 ```bash
 bash tests/vs/run-chain.sh --list --trial --total 80
 bash tests/vs/run-chain.sh --prepare kit-habit --out <folder-for-a-look>
-VS=1 bash tests/vs/run-chain.sh --trial --total 80 --out <folder>
-VS=1 bash tests/vs/run-chain.sh --total 200 --out <folder>
+VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --trial --total 80 --out <folder>
+VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --total 200 --out <folder>
 bash tests/vs/run-chain.sh --report --out <folder>
 ```

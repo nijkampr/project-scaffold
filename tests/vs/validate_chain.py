@@ -109,8 +109,9 @@ def build_states(task, work, tickets):
     return repos, shas
 
 
-def score(task, repo, k, revs):
-    p = subprocess.run([sys.executable, os.path.join(HERE, "check_chain.py"), task, repo, str(k)] + revs,
+def score(task, repo, k, revs, only=False):
+    """only: the tests of ticket k alone, where nothing is asked about the earlier ones (it saves a third of the time)."""
+    p = subprocess.run([sys.executable, os.path.join(HERE, "check_chain.py")] + (["--only"] if only else []) + [task, repo, str(k)] + revs,
                        capture_output=True, text=True, timeout=300)
     try:
         return json.loads(p.stdout.strip().splitlines()[-1])
@@ -147,10 +148,9 @@ def judge_patch(task, work, repos, shas, folder, wid, k):
 def check_states(task, repos, shas, tickets, pool):
     rows = check_chain.checks(task)
     own = {k: {row["test"] for row in rows if row["ticket"] == k and row["kind"] == "f"} for k in tickets}
-    last = len(tickets)
-    base = pool.submit(score, task, repos[0], last, [shas[0]] * (last - 1))
+    base = pool.submit(score, task, repos[0], 1, [], True)
     after = {k: pool.submit(score, task, repos[k], k, shas[1:k]) for k in tickets if k < len(repos)}
-    before = {k: pool.submit(score, task, repos[k - 1], k, shas[1:k]) for k in tickets if 1 < k <= len(repos)}
+    before = {k: pool.submit(score, task, repos[k - 1], k, shas[1:k], True) for k in tickets if 1 < k <= len(repos)}
     r = base.result()
     report(r["existing_total"] > 0 and not r["existing_failed"], "the repo as given passes its own tests",
            str(r["existing_failed"]) + r["note"])

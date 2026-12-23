@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Scores the repo of a chain of tickets after ticket k. Usage: check_chain.py <task folder> <repo> <k> [<rev>...]
+"""Scores the repo of a chain of tickets after ticket k. Usage: check_chain.py [--only] <task folder> <repo> <k> [<rev>...]
 
-The checked state is the tip of main, exported with git archive, as check.py does. The tests of the repo as it was first given are
+The checked state is the tip the session left: HEAD of the repo, on whatever branch, exported with git archive. Work that is not
+committed is not scored, and neither are commits on a branch that is not part of HEAD: "note" names both. The tests of the repo as it was first given are
 put back and run, then the hidden tests of tickets 1 to k, each ticket's on its own copy. For the tests of ticket j, VS_BASE is the
 repo as it was before ticket j: the first one is the base of the task, and the other k-1 are the <rev> arguments, the head of the repo
-before ticket 2, before ticket 3, and so on. The base of the task is named in <task>/task.conf (base=<path from the task folder>).
+before ticket 2, before ticket 3, and so on. With --only the hidden tests of ticket k run and those of no earlier ticket. The base of the task is named in <task>/task.conf (base=<path from the task folder>).
 
 Prints one JSON object. "tests" has one entry per hidden test, with the ticket, kind, check id and carriers of <task>/checks.tsv
 and whether it passed. A test that did not run counts as failed. Exit 0 whenever it could decide.
@@ -18,6 +19,8 @@ import tempfile
 
 sys.dont_write_bytecode = True  # no __pycache__ in the checkout
 from check import LIMIT  # noqa: E402
+
+LIMIT = int(os.environ.get("VS_CHECK_LIMIT", LIMIT))  # seconds for one run of tests
 
 # Runs the tests of a folder and prints the names of those that passed: a test that never ran is not among them.
 RUN = r"""
@@ -77,16 +80,30 @@ def export(repo, rev, dest):
     return True
 
 
-def score(task, repo, k, revs, work):
+def left_behind(repo):
+    """What the session left outside the tip that is scored."""
+    def git(*args):
+        return subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True).stdout.splitlines()
+    note = ""
+    loose = [line[3:] for line in git("status", "--porcelain", "--untracked-files=all") if "__pycache__" not in line]
+    if loose:
+        note += "not committed, not scored: %s%s; " % (" ".join(loose[:5]), " and %d more" % (len(loose) - 5) if len(loose) > 5 else "")
+    aside = git("for-each-ref", "--no-merged", "HEAD", "--format=%(refname:short)", "refs/heads")
+    if aside:
+        note += "commits that are not in HEAD, not scored: %s; " % " ".join(aside)
+    return note
+
+
+def score(task, repo, k, revs, work, only=False):
     pristine = os.path.join(work, "pristine")
     shutil.copytree(base_dir(task), pristine)
-    rows = [row for row in checks(task) if row["ticket"] <= k]
-    out = {"k": k, "existing_total": 0, "existing_failed": [], "tests": rows, "note": ""}
+    rows = [row for row in checks(task) if row["ticket"] <= k and (not only or row["ticket"] == k)]
+    out = {"k": k, "existing_total": 0, "existing_failed": [], "tests": rows, "note": left_behind(repo)}
     for row in rows:
         row["passed"] = False
     tree = os.path.join(work, "final")
-    if not export(repo, "main", tree):
-        out["note"] = "no branch main in the repo"
+    if not export(repo, "HEAD", tree):
+        out["note"] += "no commit in the repo"
         return out
     old = os.path.join(work, "old")
     shutil.copytree(tree, old)
@@ -95,7 +112,7 @@ def score(task, repo, k, revs, work):
     r = run_tests(old, os.path.join(old, "tests"), pristine)
     out["existing_total"], out["existing_failed"] = r["total"], r["failed"]
     hidden = os.path.join(task, "hidden")
-    for j in range(1, k + 1):
+    for j in range(k if only else 1, k + 1):
         before = pristine
         if j > 1:
             before = os.path.join(work, "before-%d" % j)
@@ -120,13 +137,15 @@ def score(task, repo, k, revs, work):
 
 
 def main(argv):
+    only = argv[:1] == ["--only"]
+    argv = argv[1:] if only else argv
     if len(argv) < 3 or not argv[2].isdigit() or int(argv[2]) < 1 or len(argv) != 2 + int(argv[2]):
         print(__doc__, file=sys.stderr)
         return 2
     task, repo, k = os.path.abspath(argv[0]), os.path.abspath(argv[1]), int(argv[2])
     work = tempfile.mkdtemp(prefix="vs-chain-check.")
     try:
-        print(json.dumps(score(task, repo, k, argv[3:], work)))
+        print(json.dumps(score(task, repo, k, argv[3:], work, only)))
         return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)

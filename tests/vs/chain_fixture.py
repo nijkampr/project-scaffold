@@ -92,14 +92,23 @@ def make_chain(task, out, name, side, trial, cost, failing):
             test, ticket, kind, cid, carriers = line.rstrip("\n").split("\t")
             rows.append({"test": test, "ticket": int(ticket), "kind": kind, "id": cid,
                          "carriers": [] if carriers == "-" else carriers.split()})
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import chain_report
+    settings = {"model": "claude-test", "effort": "medium", "cap": 2.0, "time_limit": 1800,
+                "claude_version": "9.9.9 (Claude Code)", "commit": "0" * 40, "task": chain_report.task_hash(task)}
+    if not os.path.exists(os.path.join(out, ".chain")):
+        write(out, ".chain", json.dumps(settings))
+    record = {field: settings[key] for key, field in chain_report.SETTINGS}
+    record.update({"status": "valid", "cost_counted": float(cost), "secs": 5, "agents": [], "branch": "main"})
     folder = os.path.join(out, "rec", name)
     write(folder, "chain.json", json.dumps({"side": side, "n": 1, "trial": trial == "1", "work": ""}))
     for k, bad in enumerate(failing.split(";"), 1):
         bad = bad.split()
         tests = [dict(r, passed=r["test"] not in bad) for r in rows if r["ticket"] <= k]
         existing = ["test_add"] if "existing" in bad else []
-        write(folder, "t%d/score.json" % k, json.dumps({"k": k, "tests": tests, "existing_total": 1, "existing_failed": existing}))
-        write(folder, "t%d/record.json" % k, json.dumps({"status": "valid", "cost_counted": float(cost), "secs": 5, "agents": []}))
+        existing += ["test_sub"] if "existing2" in bad else []
+        write(folder, "t%d/score.json" % k, json.dumps({"k": k, "tests": tests, "existing_total": 2, "existing_failed": existing}))
+        write(folder, "t%d/record.json" % k, json.dumps(record))
 
 
 if __name__ == "__main__":

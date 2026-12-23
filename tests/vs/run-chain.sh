@@ -13,17 +13,24 @@
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - It prints the plan first and stops with exit 2 unless VS=1 is set or --yes is given.
 #   - --total <usd> is the limit for everything under --out. Before every ticket: spent so far + the cap + a quarter of the cap must
-#     fit, else it stops (exit 3). Before the first chain of a counted pair, 1.3 times the cost of the trial chain of each side of the
-#     pair must be free, so no half chain and no half pair is bought: the counted set needs a finished --trial in the same folder.
+#     fit, else it stops (exit 3). A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap,
+#     plus a quarter of the cap, is free; the first chain of a pair asks that sum for both sides. So a chain that costs no more than
+#     1.3 times its trial does not stop half way. The counted set needs a finished --trial in the same folder.
+#   - Every real run needs VS_MODEL and a clean git checkout. The first one writes <out>/.chain: model, effort, cap, time limit,
+#     Claude Code version, commit and a hash of the task folder. A later call, and --report, refuse when one of these differs.
 #   - A ticket with a record is never run again. A stopped run continues at the next ticket: the repo and HOME are restored from the
 #     snapshot of the last finished ticket, at the same path. A ticket that was killed half way is run again, its cost still counts.
 #   - A session that ends invalid (a crash, an account or network error) stops the set (exit 1). --retry-invalid repeats that ticket.
-#     A session whose output names the folder of the tasks or the records makes its chain invalid for good.
+#     A session whose output names the folder of the tasks or of the records, or a hidden test, makes its chain invalid for good.
+#     The last part of the --out path is searched for, so it needs 8 characters or more.
 #
-# Defaults: VS_CHAINS 5, VS_CAP 8.00 (per ticket), VS_TIMEOUT 1800, VS_MODEL claude-opus-5-6, VS_EFFORT medium, VS_SIDES (only with
-# --trial) "plain kit kit-habit plain-notes", --out /var/tmp/shop-work-<uid>. The model works under <out>/w/<random>/, the records
-# are under <out>/rec/. Sign-in and isolation are those of run-vs.sh (tests/vs/lib.sh).
-# Environment for the tests: VS_CHAIN_TASK (the task folder), VS_OUT, VS_TMP_BASE, VS_MANAGED_ROOT.
+# Defaults: VS_CHAINS 5, VS_CAP 8.00 (per ticket), VS_TIMEOUT 1800, VS_EFFORT medium, VS_SIDES (only with --trial)
+# "plain kit kit-habit plain-notes", --out /var/tmp/shop-work-<uid>. The records are under <out>/rec/. The model works apart from
+# them, in two to five random folders below a random one under /var/tmp: the same path for all tickets of a chain, made before a
+# session and removed after it. It runs as your user and can read any path on the machine. Sign-in and isolation are those of
+# run-vs.sh (tests/vs/lib.sh).
+# Environment for the tests: VS_CHAIN_TASK (the task folder), VS_OUT, VS_TMP_BASE (the folder of the default --out and of the
+# session folders), VS_CHECKOUT (the git checkout whose commit is recorded), VS_CHECK_LIMIT, VS_MANAGED_ROOT.
 # Exit 0 when every selected chain is finished or dead, 1 when something failed or a session was invalid, 2 on a usage error or without
 # the opt-in, 3 when the total limit stopped the run, 130/143 after Ctrl-C or kill.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
@@ -54,8 +61,9 @@ while [ $# -gt 0 ]; do
 done
 case "$out" in '') ;; /*) ;; *) out="$PWD/$out" ;; esac
 [ "$out" = / ] || out="${out%/}"
+tmp_base="${VS_TMP_BASE:-/var/tmp}"; tmp_base="${tmp_base%/}"
 default_out=0
-if [ -z "$out" ]; then default_out=1; out="${VS_TMP_BASE:-/var/tmp}/shop-work-$(id -u)"; fi
+if [ -z "$out" ]; then default_out=1; out="$tmp_base/shop-work-$(id -u)"; fi
 [ "${VS:-}" = 1 ] && yes=1
 
 if [ "$report" = 1 ]; then
@@ -68,7 +76,7 @@ cap="${VS_CAP:-8.00}"; num VS_CAP "$cap"
 chains="${VS_CHAINS:-5}"; case "$chains" in ''|*[!0-9]*|0) echo "error: VS_CHAINS is not a number (1 or more): $chains" >&2; exit 2 ;; esac; chains=$((10#$chains))
 limit="${VS_TIMEOUT:-1800}"; case "$limit" in ''|*[!0-9]*) echo "error: VS_TIMEOUT is not a number of seconds: $limit" >&2; exit 2 ;; esac
 limit=$((10#$limit)); [ "$limit" -gt 0 ] || { echo "error: VS_TIMEOUT is not a number of seconds: ${VS_TIMEOUT:-}" >&2; exit 2; }
-model="${VS_MODEL:-claude-opus-5-6}"; effort="${VS_EFFORT:-medium}"
+model="${VS_MODEL:-}"; effort="${VS_EFFORT:-medium}"
 tools="Read,Edit,Write,Glob,Grep,Bash,Agent,Task,Skill,TodoWrite,ToolSearch"
 all_sides="plain kit kit-habit plain-notes"
 pair="plain kit-habit"
@@ -86,8 +94,9 @@ for s in $all_sides; do
 done
 
 spend_dirs() { find "$out/rec" -mindepth 2 -maxdepth 2 -type d -name 't*' 2>/dev/null; }
-parent_problem="$(instr_above "$out")"
-parent_msg() { echo "$parent_problem is in a folder above the run folder $out. Claude Code loads instruction files from every folder above its working directory, on every side. Use --out with a folder outside $(dirname "$parent_problem" | sed 's|/\.claude$||')."; }
+where_problem() { instr_above "$tmp_base" || instr_above "$out"; } # above the session folders, or above the run folder
+parent_problem="$(where_problem)"
+parent_msg() { echo "$parent_problem is in a folder above the run folder $out or the session folder $tmp_base. Claude Code loads instruction files from every folder above its working directory, on every side. Use --out and VS_TMP_BASE with folders that have none."; }
 if [ "$default_out" = 1 ]; then
   if [ ! -e "$out" ] && [ ! -L "$out" ] && [ "$list" != 1 ]; then
     mkdir -m 700 "$out" 2>/dev/null || { echo "error: could not make the run folder $out. Use --out with a folder of your own." >&2; exit 2; }
@@ -128,6 +137,7 @@ if [ -n "$prepare" ]; then
   echo "environment of claude, names only: $(for e in "${envargs[@]}"; do printf '%s ' "${e%%=*}"; done)"
   echo "config folder holds: $(cd "$rd/home/.claude" && find . -type f | sed 's|^\./||' | sort | tr '\n' ' ')"
   echo "prompt of ticket 1: $rd/prompt.txt"
+  [ -n "$model" ] || model="<VS_MODEL>"
   echo "command: $(claude_cmd "$rd" | tr '\n' ' ')"
   exit 0
 fi
@@ -154,7 +164,7 @@ next_ticket() {
       valid|limit) ;;
       interrupted) next=$k; return ;;
       invalid) if [ "$retry" = 1 ]; then next=$k; else dead="ticket $k is invalid (--retry-invalid repeats it)"; fi; return ;;
-      leaked) dead="ticket $k named the folder of the tasks or the records"; return ;;
+      leaked) dead="ticket $k named the folder of the tasks or the records, or a hidden test"; return ;;
       *) dead="the record of ticket $k cannot be read"; return ;;
     esac
     k=$((k + 1))
@@ -162,7 +172,7 @@ next_ticket() {
 }
 
 echo "Work over several sessions: $ntickets tickets per chain, a new session each. Task: $(basename "$task")"
-echo "  model $model, effort $effort, cap per ticket \$$cap, time limit per ticket ${limit}s; runs under $out"
+echo "  model ${model:-not set (a real run needs VS_MODEL)}, effort $effort, cap per ticket \$$cap, time limit per ticket ${limit}s; records under $out"
 if [ "$trial" = 1 ]; then echo "  trial: one chain for each of: $sides (not counted)"; else echo "  counted set: $chains chains per side, $pair alternating"; fi
 pending=""; ntodo=0
 while read -r name side n; do
@@ -188,6 +198,9 @@ fi
 [ -z "$parent_problem" ] || { echo "error: $(parent_msg) Nothing was started." >&2; exit 2; }
 [ -z "$managed_found" ] || echo "$managed_msg" >&2
 [ -n "$total" ] || { echo "error: a real run needs --total <usd>, the limit for everything spent under $out" >&2; exit 2; }
+[ -n "$model" ] || { echo "error: a real run needs VS_MODEL, so that a resumed folder cannot fall back to another model. Nothing was started." >&2; exit 2; }
+outname="$(basename "$out")"
+[ "${#outname}" -ge 8 ] || { echo "error: the name of the run folder needs 8 characters or more ($outname): it is searched for in what each session printed. Nothing was started." >&2; exit 2; }
 if [ "$yes" != 1 ]; then echo "Not running. Set VS=1 or pass --yes to run these for real." >&2; exit 2; fi
 missing=""
 for t in claude git jq python3 tar; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
@@ -209,14 +222,23 @@ chain_estimate() { # <side>
   while [ "$k" -le "$ntickets" ]; do jq -r '.cost_counted' "$out/rec/trial-$1/t$k/record.json"; k=$((k + 1)); done \
     | awk '{ s += $1 } END { printf "%.4f\n", s * 1.3 }'
 }
+chain_need() { # <side>
+  awk -v e="$(chain_estimate "$1")" -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", e + c + m }'
+}
 if [ "$trial" != 1 ]; then
   for s in $pair; do
     [ -n "$(chain_estimate "$s")" ] || { echo "error: no finished trial chain of $s under $out. The counted set needs the trial first, in the same folder: it says what a chain costs. Nothing was started." >&2; exit 2; }
   done
 fi
-mkdir -p "$out/rec" "$out/w" || exit 1
+checkout="${VS_CHECKOUT:-$root}"
+commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
+[ -n "$commit" ] && [ -z "$(git -C "$checkout" status --porcelain 2>/dev/null | head -n 1)" ] \
+  || { echo "error: a real run needs a clean git checkout of the kit ($checkout), so that the recorded commit says what ran. Commit your changes first. Nothing was started." >&2; exit 2; }
+mkdir -p "$out/rec" "$tmp_base" || exit 1
 take_lock
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version="unknown"
+python3 -B "$here/chain_report.py" same "$task" "$out" "$model" "$effort" "$cap" "$limit" "$version" "$commit" || exit 2
+thash="$(python3 -B "$here/chain_report.py" hash "$task")" || exit 1
 
 exec 3>&2
 cur_claude=""; cur_dog=""; cur_work=""; cur_td=""; cur_side=""; cur_name=""; cur_n=0; cur_k=0; cur_start=0; head_before=""
@@ -225,18 +247,53 @@ write_record() { # <status> <reason> <cost or empty> <extra json object>
   [ -n "$cost" ] || cost=null
   jq -n --arg chain "$cur_name" --arg side "$cur_side" --argjson n "$cur_n" --argjson k "$cur_k" --arg status "$1" --arg reason "$2" \
         --argjson cost "$cost" --argjson cap "$cap" --argjson secs "$((SECONDS - cur_start))" --arg ver "$version" --arg model "$model" \
-        --arg effort "$effort" --arg before "$head_before" --argjson extra "$4" '
+        --arg effort "$effort" --arg before "$head_before" --arg commit "$commit" --arg thash "$thash" --argjson limit "$limit" --argjson extra "$4" '
     {chain: $chain, side: $side, n: $n, ticket: $k, status: $status, reason: $reason, cost: $cost, cap: $cap, cost_counted: ($cost // $cap),
-     cost_unknown: ($cost == null), secs: $secs, claude_version: $ver, main_model: $model, effort: $effort, head_before: $before} + $extra' \
+     cost_unknown: ($cost == null), secs: $secs, claude_version: $ver, main_model: $model, effort: $effort, head_before: $before, commit: $commit, task: $thash, time_limit: $limit} + $extra' \
     > "$cur_td/record.json.tmp" && mv "$cur_td/record.json.tmp" "$cur_td/record.json"
 }
 keep_output() { # the files of the session go from the working folder to the record folder
   local f
   for f in prompt.txt stream.jsonl stderr.txt; do [ ! -f "$cur_work/$f" ] || mv "$cur_work/$f" "$cur_td/$f"; done
 }
-clear_work() { # <working folder>: the repo, HOME and temp folder of a chain, not the folder itself
-  rm -rf "${1:?}/ws" "${1:?}/home" "${1:?}/tmp"
+# The folder of a chain: two to five random folders below a random one under $tmp_base. Its name says nothing, no fixed number
+# of .. leads from it to the records, and it is on disk only while a session of the chain runs or is scored.
+work_root() { local rel="${1#"$tmp_base/"}"; echo "$tmp_base/${rel%%/*}"; }
+drop_work() { # <work folder>: removes it with its random parents
+  [ -n "$1" ] || return 0
+  local r; r="$(work_root "$1")"
+  if [ -L "$r" ] || { [ -e "$r" ] && [ ! -O "$r" ]; }; then echo "warning: $r is not a folder of this run, left as it is" >&2; return 1; fi
+  rm -rf "${r:?}"
 }
+make_work() { # <work folder>: the same path again, empty
+  drop_work "$1" || return 1
+  ( umask 077; mkdir -p "$1" )
+}
+# Besides the exact values of redact_run: strings that have the form of a key, from a sign-in file in HOME or the like.
+redact_shapes() { # <folder>
+  python3 -B -I -c '
+import os, re, sys
+shapes = re.compile(rb"(?<![A-Za-z0-9])(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{20,}|eyJ[A-Za-z0-9_-]{15,}[.]eyJ[A-Za-z0-9_-]{15,}[.][A-Za-z0-9_-]{15,})"
+                    rb"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
+for d, ds, fs in os.walk(sys.argv[1]):
+    if ".git" in ds:
+        ds.remove(".git")
+    for f in fs:
+        p = os.path.join(d, f)
+        if os.path.islink(p):
+            continue
+        try:
+            with open(p, "rb") as h:
+                b = h.read()
+        except OSError:
+            continue
+        new = shapes.sub(b"<redacted:key>", b)
+        if new != b:
+            with open(p, "wb") as h:
+                h.write(new)
+' "$1" || echo "warning: could not look for keys in $1" >&2
+}
+redact_all() { redact_run "$1"; redact_shapes "$1"; }
 on_signal() { # <exit code>
   trap '' INT TERM
   [ -z "$cur_claude" ] || killtree "$cur_claude"
@@ -244,9 +301,9 @@ on_signal() { # <exit code>
   if [ -n "$cur_td" ] && [ ! -f "$cur_td/record.json" ]; then
     keep_output
     write_record interrupted "stopped by a signal" "" '{}' 2>/dev/null
-    redact_run "$cur_td"
+    redact_all "$cur_td"
   fi
-  [ -z "$cur_work" ] || clear_work "$cur_work"
+  drop_work "$cur_work"
   echo >&3; echo "interrupted: the running claude and everything it started were stopped, nothing else ran. The same command continues: ticket $cur_k of $cur_name is run again." >&3
   exit "$1"
 }
@@ -258,22 +315,27 @@ snapshot() {
   local stage="${2:?}.stage"
   rm -rf "${stage:?}"; mkdir -p "$stage" || return 1
   cp -Rp "$1/ws" "$1/home" "$stage/" || return 1
-  redact_run "$stage"
+  redact_all "$stage"
   tar -cf "$2.tmp" -C "$stage" ws home && mv "$2.tmp" "$2" || return 1
   rm -rf "${stage:?}"
 }
-chain_work() { # <chain>: sets cur_work from chain.json, and refuses anything that is not a folder of this run under $out/w
+chain_work() { # <chain>: sets cur_work from chain.json, and refuses anything that is not of the form of a folder this script makes
   cur_work="$(jq -r '.work // empty' "$out/rec/$1/chain.json" 2>/dev/null)"
-  case "${cur_work#"$out/w/"}" in "$cur_work"|''|*/*|*..*) cur_work=""; return 1 ;; esac
+  local rel="${cur_work#"$tmp_base/"}" form='^cw\.[A-Za-z0-9]{8}(/[A-Za-z0-9]{8}){2,5}$'
+  [ "$rel" != "$cur_work" ] && [[ "$rel" =~ $form ]] || { cur_work=""; return 1; }
 }
 new_chain() { # <name> <side> <n>: the working folder of a chain, its first state kept as base.tar
-  local cd="${out:?}/rec/${1:?}" id
+  local cd="${out:?}/rec/${1:?}" work depth
   rm -rf "${cd:?}"; mkdir -p "$cd" || return 1
-  id="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"; [ -n "$id" ] || return 1
-  [ ! -e "$out/w/$id" ] || return 1
-  build_setup "$2" "$out/w/$id" "$cd" || return 1
-  snapshot "$out/w/$id" "$cd/base.tar" || return 1
-  jq -n --arg side "$2" --argjson n "$3" --arg work "$out/w/$id" --argjson trial "$([ "$trial" = 1 ] && echo true || echo false)" \
+  work="$(mktemp -d "$tmp_base/cw.XXXXXXXX")" || return 1
+  cur_work="$work"; depth=$((2 + RANDOM % 4))
+  while [ "$depth" -gt 0 ]; do work="$(mktemp -d "$work/XXXXXXXX")" || return 1; depth=$((depth - 1)); done
+  cur_work="$work"
+  build_setup "$2" "$work" "$cd" || return 1
+  snapshot "$work" "$cd/base.tar" || return 1
+  drop_work "$work" || return 1
+  cur_work=""
+  jq -n --arg side "$2" --argjson n "$3" --arg work "$work" --argjson trial "$([ "$trial" = 1 ] && echo true || echo false)" \
     '{side: $side, n: $n, trial: $trial, work: $work}' > "$cd/chain.json"
 }
 
@@ -293,10 +355,16 @@ traces() { # <work folder>: per instruction, the note and memory files that use 
   echo "$json"
 }
 
+# What no session may print: the folders of the tasks (by name, and the one of this run), the name of the run folder as given
+# and resolved (the records are below it), and the names of the hidden tests.
+leaked_in() { # <stream.jsonl>
+  grep -qF -e "tasks-chain" -e "tasks-long" -e "$task" -e "$(basename "$out")" -e "$(basename "$(cd "$out" && pwd -P)")" "$1" 2>/dev/null \
+    || grep -qE 'test_t[0-9]+_[fab]_' "$1" 2>/dev/null
+}
 # run_ticket: cur_name, cur_side, cur_n, cur_k. Returns 0 when the chain may go on, 1 when the set has to stop, 4 when this chain ends.
 run_ticket() {
   local cd="$out/rec/$cur_name" repo snap rc i status reason asked head_after branch notes_before notes_after skills memory log_read revs k late extra
-  chain_work "$cur_name" || { echo "error: $cd/chain.json names no working folder under $out/w" >&2; return 1; }
+  chain_work "$cur_name" || { echo "error: $cd/chain.json names no working folder under $tmp_base" >&2; return 1; }
   cur_td="$cd/t$cur_k"
   if [ -e "$cur_td" ]; then
     # an earlier try of this ticket (killed, interrupted or invalid) is kept, and its cost stays counted
@@ -305,26 +373,25 @@ run_ticket() {
   fi
   if [ "$cur_k" = 1 ]; then snap="$cd/base.tar"; else snap="$cd/t$((cur_k - 1))/snapshot.tar"; fi
   [ -f "$snap" ] || { echo "error: $snap is missing, $cur_name cannot continue" >&2; return 1; }
-  mkdir -p "$cur_td" "$cur_work" || return 1
+  mkdir -p "$cur_td" || return 1
   cur_start=$SECONDS; head_before=""
   # the repo and HOME as the last finished ticket left them, at the same path
-  clear_work "$cur_work"
-  rm -f "${cur_work:?}/timeout" "${cur_work:?}/dogstop"
+  make_work "$cur_work" || return 1
   tar -xf "$snap" -C "$cur_work" && mkdir -p "$cur_work/tmp" || return 1
   repo="$cur_work/ws/repo"
-  head_before="$(git -C "$repo" rev-parse --verify -q main)"
+  head_before="$(git -C "$repo" rev-parse --verify -q HEAD)"
   notes_before="$(notes_sum "$repo")"
   prompt_for "$cur_side" "$cur_k" > "$cur_work/prompt.txt" || return 1
   build_env "$cur_work/home" "$cur_work/tmp"
   run_session "$cur_work"; rc=$session_rc
-  late="$(instr_above "$out")"
+  late="$(where_problem)"
   read_stream "$cur_work/stream.jsonl"
   asked=false
   if [ -n "$res" ] && [ "$(printf '%s' "$res" | jq -r '(.result // "") | split("\n") | map(select(test("[^ ]"))) | last // "" | test("\\?[ *`_\")]*$")')" = true ]; then asked=true; fi
   if [ -n "$late" ]; then
     status=invalid; reason="an instruction file appeared above the run folder while it ran: $late"
-  elif grep -qF -e "tasks-chain" -e "tasks-long" -e "$out/rec" -e "$task" "$cur_work/stream.jsonl"; then
-    status=leaked; reason="the session output names the folder of the tasks or the records"
+  elif leaked_in "$cur_work/stream.jsonl"; then
+    status=leaked; reason="the session output names the folder of the tasks or the records, or a hidden test"
   elif [ -f "$cur_work/timeout" ]; then
     status=limit; reason="time limit of ${limit}s"
   elif [ "$sub" = error_max_budget_usd ]; then
@@ -336,7 +403,7 @@ run_ticket() {
   else
     status=valid; reason=""
   fi
-  head_after="$(git -C "$repo" rev-parse --verify -q main)"
+  head_after="$(git -C "$repo" rev-parse --verify -q HEAD)"
   branch="$(git -C "$repo" symbolic-ref -q --short HEAD)"
   notes_after="$(notes_sum "$repo")"
   skills="$(jq -cs '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .name == "Skill") | .input.skill // .input.command // "?"]' "$cur_work/stream.jsonl" 2>/dev/null)"
@@ -345,7 +412,7 @@ run_ticket() {
   extra="$(jq -cn --argjson asked "$asked" --argjson models "${models:-[]}" --argjson agents "${agents:-[]}" --argjson skills "${skills:-[]}" \
       --arg after "$head_after" --arg branch "$branch" --argjson progress "$([ "$notes_before" = "$notes_after" ] && echo false || echo true)" \
       --argjson log "${log_read:-false}" --argjson memory "${memory:-[]}" --argjson traces "$(traces "$cur_work")" \
-      --arg dirty "$(git -C "$repo" status --porcelain 2>/dev/null | head -c 1)" \
+      --arg dirty "$(git -C "$repo" status --porcelain --untracked-files=all 2>/dev/null | grep -v __pycache__ | head -c 1)" \
       '{head_after: $after, branch: $branch, asked: $asked, models: $models, agents: $agents, skills: $skills, progress_changed: $progress,
         log_read: $log, memory_files: $memory, traces: $traces, dirty_tree: ($dirty != "")}')" || return 1
   if [ "$status" = valid ] || [ "$status" = limit ]; then
@@ -353,14 +420,14 @@ run_ticket() {
     while [ "$k" -lt "$cur_k" ]; do revs+=("$(jq -r '.head_after | if . == "" or . == null then "none" else . end' "$cd/t$k/record.json")"); k=$((k + 1)); done
     # score and snapshot first, the record last: a ticket with a record has both
     python3 "$here/check_chain.py" "$task" "$repo" "$cur_k" ${revs[@]+"${revs[@]}"} > "$cur_td/score.json" 2> "$cur_td/check.err" \
-      || { echo "error: ticket $cur_k of $cur_name could not be scored (see $cur_td/check.err). Stopping: it is run again by the same command, and its cost counts." >&2; keep_output; redact_run "$cur_td"; return 1; }
-    snapshot "$cur_work" "$cur_td/snapshot.tar" || { echo "error: the snapshot of $cur_name after ticket $cur_k failed" >&2; keep_output; redact_run "$cur_td"; return 1; }
+      || { echo "error: ticket $cur_k of $cur_name could not be scored (see $cur_td/check.err). Stopping: it is run again by the same command, and its cost counts." >&2; keep_output; redact_all "$cur_td"; return 1; }
+    snapshot "$cur_work" "$cur_td/snapshot.tar" || { echo "error: the snapshot of $cur_name after ticket $cur_k failed" >&2; keep_output; redact_all "$cur_td"; return 1; }
   fi
   keep_output
   if ! write_record "$status" "$reason" "$cost" "$extra"; then
     echo "error: the record of $cur_name ticket $cur_k could not be written. Stopping: it counts at its cap." >&2; return 1
   fi
-  redact_run "$cur_td"
+  redact_all "$cur_td"
   echo "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')  $cur_name ticket $cur_k \$${cost:-?} $((SECONDS - cur_start))s${reason:+ ($reason)}"
   cur_td=""
   case "$status" in
@@ -370,16 +437,25 @@ run_ticket() {
   return 0
 }
 
-finish_chain() { # keeps the memory folder and the last snapshot, removes the working folder and the other snapshots
+finish_chain() { # keeps the memory folder and the last snapshot, removes the other snapshots
   local cd="${out:?}/rec/${cur_name:?}" k=1
-  if [ -d "$cur_work/home/.claude/projects" ]; then
-    ( cd "$cur_work/home/.claude" && find projects -type f -path '*/memory/*' | tar -cf "$cd/memory.tar" -T - ) 2>/dev/null
+  rm -rf "${cd:?}/last"; mkdir -p "$cd/last" || return 1
+  tar -xf "$cd/t$ntickets/snapshot.tar" -C "$cd/last" home || return 1
+  if [ -d "$cd/last/home/.claude/projects" ]; then
+    ( cd "$cd/last/home/.claude" && find projects -type f -path '*/memory/*' | tar -cf "$cd/memory.tar" -T - ) 2>/dev/null
   fi
-  rm -rf "${cur_work:?}"; rm -f "${cd:?}/base.tar"
+  rm -rf "${cd:?}/last"; rm -f "${cd:?}/base.tar"
   while [ "$k" -lt "$ntickets" ]; do rm -f "${cd:?}/t$k/snapshot.tar"; k=$((k + 1)); done
 }
 
 fits() { awk -v a="$1" -v b="$2" -v t="$total" 'BEGIN { print (a + b <= t + 0.00001) ? 1 : 0 }'; }
+# a runner that was killed hard may have left a working folder: no session finds it there
+for f in "$out"/rec/*/chain.json; do
+  [ -f "$f" ] || continue
+  f="${f%/chain.json}"; ! chain_work "${f##*/}" || drop_work "$cur_work"
+done
+cur_work=""
+
 echo
 echo "versions: Claude Code $version"
 echo "spent so far under $out: \$$(spent_now)"
@@ -390,22 +466,24 @@ while read -r name side n; do
   next_ticket "$name"
   if [ ! -f "$out/rec/$name/chain.json" ]; then
     if [ "$trial" != 1 ]; then
-      # no half chain: and the first chain of a pair starts only when both fit
-      need="$(chain_estimate "$side")"
-      if [ "$side" = "${pair%% *}" ]; then need="$(awk -v a="$need" -v b="$(chain_estimate "${pair##* }")" 'BEGIN { printf "%.4f", a + b }')"; fi
-      [ "$(fits "$(spent_now)" "$need")" = 1 ] || stop_limit "plus \$$need for whole chains (1.3 times the trial)"
+      # no half chain: each chain needs its estimate and, on top, the room the guard of its last ticket asks for.
+      # The first chain of a pair starts only when both fit.
+      need="$(chain_need "$side")"
+      if [ "$side" = "${pair%% *}" ]; then need="$(awk -v a="$need" -v b="$(chain_need "${pair##* }")" 'BEGIN { printf "%.4f", a + b }')"; fi
+      [ "$(fits "$(spent_now)" "$need")" = 1 ] || stop_limit "plus \$$need for whole chains (1.3 times the trial, a cap and a margin each)"
     fi
     [ "$(fits "$(spent_now)" "$(awk -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", c + m }')")" = 1 ] \
       || stop_limit "plus the cap of the next ticket \$$cap and a margin of \$$margin"
-    new_chain "$name" "$side" "$n" || { echo "error: could not set up $name (see $out/rec/$name)" >&2; exit 1; }
+    new_chain "$name" "$side" "$n" || { drop_work "$cur_work"; echo "error: could not set up $name (see $out/rec/$name)" >&2; exit 1; }
   fi
   while [ "$next" != 0 ]; do
-    parent_problem="$(instr_above "$out")"
+    parent_problem="$(where_problem)"
     if [ -n "$parent_problem" ]; then echo "error: $(parent_msg) Nothing more was started." >&2; exit 2; fi
     [ "$(fits "$(spent_now)" "$(awk -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", c + m }')")" = 1 ] \
       || stop_limit "plus the cap of the next ticket \$$cap and a margin of \$$margin"
     cur_k="$next"
     run_ticket; rc=$?
+    drop_work "$cur_work"; cur_work=""
     case "$rc" in
       0) ;;
       4) echo "$name is invalid and takes no further ticket"; break ;;
@@ -413,7 +491,7 @@ while read -r name side n; do
     esac
     retry_was=$retry; retry=0; next_ticket "$name"; retry=$retry_was
   done
-  if [ "$next" = 0 ] && [ -z "$dead" ]; then chain_work "$name" && finish_chain; fi
+  if [ "$next" = 0 ] && [ -z "$dead" ]; then finish_chain || { echo "error: could not keep the memory files of $name" >&2; exit 1; }; fi
 done <<EOT
 $pending
 EOT

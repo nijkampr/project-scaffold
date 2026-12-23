@@ -6499,6 +6499,15 @@ while IFS= read -r l; do
 done < "$vsro"
 upx "vs-review: tests/vs/test-review.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsro"'
 # The chain of tickets (tests/vs/run-chain.sh): the check, the validation, the runner and the report on three tiny tickets.
+# Beside it, the proof of the real chain task: each takes minutes, and neither waits on the other.
+vsp=""
+if command -v python3 >/dev/null 2>&1; then
+  for vst in "$root"/tests/vs/tasks-chain/*/; do
+    vsn=$(basename "$vst")
+    ( if lim 600 python3 "$root/tests/vs/validate_chain.py" "$vst" > "$tmp/vs-chain-$vsn.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-$vsn.rc" ) &
+    vsp="$vsp $!"
+  done
+fi
 vsc="$tmp/vs-chain.out"
 if lim 540 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then vsrc=0; else vsrc=$?; fi
 while IFS= read -r l; do
@@ -6508,10 +6517,10 @@ while IFS= read -r l; do
   esac
 done < "$vsc"
 upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
+for p in $vsp; do wait "$p"; done
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks-chain/*/; do
-    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"
-    if lim 300 python3 "$root/tests/vs/validate_chain.py" "$vst" > "$vsv" 2>&1; then vsrc=0; else vsrc=$?; fi
+    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"; vsrc=$(cat "$tmp/vs-chain-$vsn.rc" 2>/dev/null)
     upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
   done
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do

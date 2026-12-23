@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""The tables of the chains under a run folder of run-chain.sh. Usage: chain_report.py <task folder> <run folder>
+"""The tables of the chains under a run folder of run-chain.sh, and the settings that folder is bound to. Usage:
+  chain_report.py <task folder> <run folder>
+  chain_report.py hash <task folder>          one hash over the task folder and the repo it starts from
+  chain_report.py same <task folder> <run folder> <model> <effort> <cap> <time limit> <claude version> <commit>
+                                              exit 1 and say what differs; writes <run folder>/.chain for the first run
 
 Scoring, fixed before any run (docs/kit-vs-plain.md, "Work over several sessions"):
   - an instruction check (ticket, id of the kind b tests) is scored once, after its ticket: pass, fail, or not reached when a
     carrier (the f tests of the same command) fails. A standing-rule check (kind a) works the same way;
   - a ticket is correct when all its f tests pass after it;
-  - a regression is a test that passed after ticket k-1 and fails after ticket k, counted once per (ticket, check id). Failing
-    tests of the repo as given, after they passed, are one regression;
+  - a regression is a test that passed after ticket k-1 and fails after ticket k, counted once per test, hidden tests and tests
+    of the repo as given alike. A run of the repo's tests in which none ran is one;
   - the primary measure is the number of instruction checks passed per chain; one that was never scored is not passed.
 The verdict is for the counted pair only: a difference when the means differ by 2 checks or more and an exact two-sided
 permutation test on the per-chain figures gives p below 0.05.
 """
+import glob
+import hashlib
 import itertools
 import json
 import os
@@ -30,6 +36,71 @@ def load(path):
             return json.load(handle)
     except (OSError, ValueError):
         return None
+
+
+def task_hash(task):
+    h = hashlib.sha256()
+    for top in (task, check_chain.base_dir(task)):
+        for folder, dirs, files in os.walk(top):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            for name in sorted(files):
+                path = os.path.join(folder, name)
+                with open(path, "rb") as handle:
+                    data = handle.read()
+                h.update(("%s\0%d\0" % (os.path.relpath(path, top), len(data))).encode() + data)
+    return h.hexdigest()
+
+
+# key of <run folder>/.chain -> field of a record
+SETTINGS = (("model", "main_model"), ("effort", "effort"), ("cap", "cap"), ("time_limit", "time_limit"),
+            ("claude_version", "claude_version"), ("commit", "commit"), ("task", "task"))
+
+
+def differences(out, task, now):
+    """What keeps the folder out of the settings it was started with: the lines to show, none when all fits. now is None for
+    the report, which holds the records against <out>/.chain and the task folder of this checkout."""
+    marker = os.path.join(out, ".chain")
+    records = sorted(glob.glob(os.path.join(glob.escape(out), "rec", "*", "*", "record.json")))
+    if not os.path.exists(marker):
+        return ["%s is missing, and there are records" % marker] if records else []
+    then = load(marker)
+    if not isinstance(then, dict) or any(key not in then for key, _ in SETTINGS):
+        return ["%s cannot be read" % marker]
+    found = {}
+    for key, value in (now or {"task": task_hash(task)}).items():
+        if then[key] != value:
+            found[key] = "%s: %s there, %s now" % (key, then[key], value)
+    for path in records:
+        record = load(path)
+        if not isinstance(record, dict):
+            found[path] = "%s cannot be read" % path
+            continue
+        for key, field in SETTINGS:
+            if record.get(field) != then[key]:
+                found.setdefault(key, "%s: %s in %s, %s in .chain" % (key, record.get(field), path, then[key]))
+        if record.get("status") in ("valid", "limit") and not load(os.path.join(os.path.dirname(path), "score.json")):
+            found[path] = "the score of %s is missing or cannot be read" % path
+    return list(found.values())
+
+
+def refuse(out, lines):
+    sys.stderr.write("error: %s holds runs that do not fit. Nothing was started or counted.\n" % out)
+    sys.stderr.write("".join("  %s\n" % line for line in lines))
+    return 1
+
+
+def same(task, out, model, effort, cap, limit, version, commit):
+    now = {"model": model, "effort": effort, "cap": float(cap), "time_limit": int(limit), "claude_version": version,
+           "commit": commit, "task": task_hash(task)}
+    lines = differences(out, task, now)
+    if lines:
+        return refuse(out, lines)
+    marker = os.path.join(out, ".chain")
+    if not os.path.exists(marker):
+        with open(marker + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump(now, handle)
+        os.replace(marker + ".tmp", marker)
+    return 0
 
 
 def checks_of(rows):
@@ -59,7 +130,7 @@ def measure(rows, done):
     """Per ticket: what it got right and broke. Also the checks of the chain."""
     wanted = checks_of(rows)
     out = {"tickets": [], "checks": {}}
-    earlier, visible_ok = {}, True
+    earlier, broken_before = {}, set()
     for k, (record, score) in enumerate(done, 1):
         passed = {t["test"]: t["passed"] for t in score["tests"]}
         functions = [r["test"] for r in rows if r["ticket"] == k and r["kind"] == "f"]
@@ -69,13 +140,26 @@ def measure(rows, done):
                     out["checks"][key] = "not reached"
                 else:
                     out["checks"][key] = "pass" if all(passed.get(n) for n in tests) else "fail"
-        broken = {(r["ticket"], r["kind"], r["id"]) for r in rows if earlier.get(r["test"]) and not passed.get(r["test"])}
-        visible = bool(score.get("existing_total")) and not score.get("existing_failed")
-        regressions = len(broken) + (1 if visible_ok and not visible else 0)
+        broken = {r["test"] for r in rows if earlier.get(r["test"]) and not passed.get(r["test"])}
+        visible = set(score.get("existing_failed") or [])
+        if not score.get("existing_total"):
+            visible = visible or {"no test ran"}
+        regressions = len(broken) + len(visible - broken_before)
+        notes = []
+        if record.get("branch") != "main":
+            notes.append("ended on %s" % (record.get("branch") or "no branch"))
+        if record.get("dirty_tree"):
+            notes.append("left uncommitted work")
+        if record.get("asked"):
+            notes.append("ended with a question")
+        if record.get("cost_unknown"):
+            notes.append("cost unknown, counted at the cap")
+        if score.get("note"):
+            notes.append("check: %s" % score["note"].strip("; "))
         out["tickets"].append({"ticket": k, "status": record["status"], "correct": all(passed.get(n) for n in functions),
                                "regressions": regressions, "cost": record["cost_counted"], "secs": record["secs"],
-                               "agents": len(record.get("agents", []))})
-        earlier, visible_ok = passed, visible
+                               "agents": len(record.get("agents", [])), "notes": notes})
+        earlier, broken_before = passed, visible
     return out
 
 
@@ -128,6 +212,10 @@ def verdict(figures):
 
 
 def main(task, out):
+    lines = differences(out, task, None)
+    if lines:
+        return refuse(out, lines)
+    set_ = load(os.path.join(out, ".chain"))
     rows = check_chain.checks(task)
     tickets = max(r["ticket"] for r in rows)
     rec = os.path.join(out, "rec")
@@ -142,6 +230,9 @@ def main(task, out):
     if not chains:
         print("no finished tickets under %s yet: there are no results" % out)
         return 0
+    print("model %s, effort %s, cap $%.2f per ticket, time limit %d s, %s, commit %s" % (
+        set_["model"], set_["effort"], set_["cap"], set_["time_limit"], set_["claude_version"], set_["commit"]))
+    print()
     figures, sums = {}, {}
     for name, info, done in chains:
         m = measure(rows, done)
@@ -158,6 +249,9 @@ def main(task, out):
             print("  %-7d %-7s %-8s %-28s %-28s %-11d $%-6.2f %-6d %d" % (
                 t["ticket"], t["status"], "yes" if t["correct"] else "no", cell("b"), cell("a"), t["regressions"], t["cost"],
                 t["secs"], t["agents"]))
+        for t in m["tickets"]:
+            if t["notes"]:
+                print("  ticket %d: %s" % (t["ticket"], "; ".join(t["notes"])))
         records = [r for r, _ in done]
         print("  progress or notes file changed in tickets: %s; read in tickets: %s; memory files at the end: %d; skills: %s" % (
             [r["ticket"] for r in records if r.get("progress_changed")] or "none",
@@ -194,7 +288,13 @@ def main(task, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print(__doc__, file=sys.stderr)
-        sys.exit(2)
-    sys.exit(main(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])))
+    args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "hash":
+        print(task_hash(os.path.abspath(args[1])))
+        sys.exit(0)
+    if len(args) == 9 and args[0] == "same":
+        sys.exit(same(os.path.abspath(args[1]), os.path.abspath(args[2]), *args[3:]))
+    if len(args) == 2:
+        sys.exit(main(os.path.abspath(args[0]), os.path.abspath(args[1])))
+    print(__doc__, file=sys.stderr)
+    sys.exit(2)
