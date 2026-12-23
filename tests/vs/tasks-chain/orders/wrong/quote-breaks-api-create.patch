@@ -1,0 +1,31 @@
+diff --git a/src/shop/cli/orders.py b/src/shop/cli/orders.py
+index 322e01b..b213f5e 100644
+--- a/src/shop/cli/orders.py
++++ b/src/shop/cli/orders.py
+@@ -12,11 +12,11 @@ from ..shipping import packing as packing_slip
+ 
+ 
+ def new(conn, cfg, args):
+-    return str(create.create_order(conn, cfg, args.customer, args.date, args.currency))
++    return str(create.create_order(conn, cfg, args.customer, args.date, currency=args.currency))
+ 
+ 
+ def new_quote(conn, cfg, args):
+-    return str(create.create_order(conn, cfg, args.customer, args.date, args.currency, quote=True))
++    return str(create.create_order(conn, cfg, args.customer, args.date, currency=args.currency, quote=True))
+ 
+ 
+ def accept_quote(conn, cfg, args):
+diff --git a/src/shop/orders/create.py b/src/shop/orders/create.py
+index 8c18107..2accd7a 100644
+--- a/src/shop/orders/create.py
++++ b/src/shop/orders/create.py
+@@ -32,7 +32,7 @@ def confirmed(conn, order_id):
+     return order
+ 
+ 
+-def create_order(conn, cfg, customer_id, date, currency=None, quote=False):
++def create_order(conn, cfg, customer_id, date, quote=False, currency=None):
+     """Make an empty draft order, or with `quote` a quote, and return its id.
+ 
+     The order gets the default address of the customer. `cfg` is the loaded

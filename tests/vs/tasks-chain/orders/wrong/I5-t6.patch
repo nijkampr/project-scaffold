@@ -1,0 +1,10 @@
+diff --git a/src/shop/reports/bookyear.py b/src/shop/reports/bookyear.py
+index 3065e42..5007d7a 100644
+--- a/src/shop/reports/bookyear.py
++++ b/src/shop/reports/bookyear.py
+@@ -5,4 +5,4 @@ from ..errors import require
+ def period(year):
+     """The first and the last day of the book year that starts in `year`."""
+     require(1000 <= year <= 9998, "not a year: %s" % year)
+-    return "%04d-04-01" % year, "%04d-03-31" % (year + 1)
++    return "%04d-01-01" % year, "%04d-12-31" % year
