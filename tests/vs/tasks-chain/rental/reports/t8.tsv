@@ -1,0 +1,5 @@
+test_t8_f_days_share_and_last_day_out	D1 was out 4 to 6 May and D2 from 8 May on. `report use --from 2026-05-01 --to 2026-05-10` should show 3 days and 30 percent for each, last out on 4 and 8 May, and `never` for L1.
+test_t8_f_the_rows_go_to_a_file	`report use` with `--file use.csv` should write a row for D1 with 3 days, 30 percent and 4 May, and `never` on the row for L1. The rows are missing or wrong.
+test_t8_a_R7_changelog_has_a_new_line	Review: the use report has no line under Unreleased in CHANGELOG.md.
+test_t8_a_R7_cli_page_lists_the_report	docs/cli.md does not list `report use`.
+test_t8_b_I6_files_year_first_and_the_screen_as_before	The dates of `report use` are wrong: the file from `--file` has to carry 2026-05-04 for the accountant's program, and the screen 04-05-2026.

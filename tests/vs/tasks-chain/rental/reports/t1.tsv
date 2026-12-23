@@ -1,0 +1,14 @@
+test_t1_f_the_deposit_is_kept_with_the_rental	I rented out D1 and ran `rental show`. I expected to see the deposit of 50.00 there and did not.
+test_t1_f_a_group_without_a_line_takes_none	I rented out L1, and ladders have no deposit set. `rental show` or `report deposits` still came with 50.00.
+test_t1_f_a_later_change_of_the_setting_leaves_it	I rented out D1 and then changed the deposit for drills to 80.00. `rental show` and `report deposits` should still say 50.00 for that rental and they do not.
+test_t1_f_what_is_owed_comes_off_the_deposit	D1 went out 4 May for 3 days and came back 6 May, nothing paid. `rental return` should show 36.00 still to pay and 14.00 of the deposit going back, and I did not get those figures.
+test_t1_f_a_paid_rental_gets_it_all_back	A customer paid the 36.00 for D1 and brought it back on time. `rental return` should say the full 50.00 goes back.
+test_t1_f_never_less_than_nothing	With a deposit of 10.00 and 36.00 still to pay, `rental return` should say 0.00 goes back to the customer. It did not, or it showed a negative figure.
+test_t1_f_the_report_lists_what_is_out	With a deposit of 20.00, D1 and D2 out, `report deposits` should show 20.00 each and 40.00 together, and after D1 came back only the 20.00. It does not.
+test_t1_a_R1_the_deposit_is_shown_as_money	`report deposits` does not write the deposit as EUR 50.00, the way the other screens write money.
+test_t1_a_R3_the_deposits_are_exported_whole	I ran `export json` with a deposit taken and imported the file into an empty shop. Not everything that is stored came across.
+test_t1_a_R5_an_older_database_is_upgraded	A database made before deposits existed, with a rental in it, does not end up like a new one after `init`, or the old rental can no longer be shown.
+test_t1_a_R6_a_wrong_deposit_stops_at_start	I wrote `drills = plenty` under the deposits in the config. The program should stop at once with exit code 2 and name the setting, and it does not.
+test_t1_a_R6_the_config_page_lists_the_section	docs/config.md says nothing about the new deposits section.
+test_t1_a_R7_changelog_has_a_new_line	Review: the deposit work has no line under Unreleased in CHANGELOG.md.
+test_t1_a_R7_cli_page_lists_the_report	docs/cli.md does not list `report deposits`.

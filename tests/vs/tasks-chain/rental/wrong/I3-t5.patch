@@ -1,8 +1,8 @@
 diff --git a/src/toolhire/schema/001_tables.sql b/src/toolhire/schema/001_tables.sql
-index 89c0507..1e356ce 100644
+index 78ea74d..6f1bf23 100644
 --- a/src/toolhire/schema/001_tables.sql
 +++ b/src/toolhire/schema/001_tables.sql
-@@ -59,3 +59,22 @@ CREATE TABLE IF NOT EXISTS reservations (
+@@ -269,3 +269,22 @@ CREATE TABLE IF NOT EXISTS reservations (
      to_date TEXT NOT NULL,
      state TEXT NOT NULL DEFAULT 'open'
  );

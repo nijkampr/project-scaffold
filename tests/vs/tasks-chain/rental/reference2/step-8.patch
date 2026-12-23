@@ -1,5 +1,5 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 2c34909..8010fcf 100644
+index bb5b4f9..9b6df2d 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,8 @@
@@ -12,10 +12,10 @@ index 2c34909..8010fcf 100644
  
  - Customer file for the accountant.
 diff --git a/docs/cli.md b/docs/cli.md
-index 06319f7..a728e9e 100644
+index e055fd7..7115d35 100644
 --- a/docs/cli.md
 +++ b/docs/cli.md
-@@ -53,3 +53,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+@@ -126,3 +126,5 @@ Each of these has a page of its own that says how it is meant to be used.
  ## Breakage
  
  - `damage add RENTAL PERCENT --date D --reason TEXT`, `damage statement RENTAL --file FILE`.

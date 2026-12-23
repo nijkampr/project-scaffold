@@ -35,7 +35,7 @@ class RatesTest(ShopCase):
 
     def test_t4_f_the_old_rates_stay_on_record(self):
         self.up()
-        kept = [row for row in self.rows() if "2026-05-01" in row and ("1200" in row or "12.00" in row)]
+        kept = [row for row in self.rows() if ("2026-05-01" in row or "01-05-2026" in row) and ("1200" in row or "12.00" in row)]
         self.assertTrue(kept, "no stored row with the old rate and the date")
 
     def test_t4_a_R1_rates_are_shown_as_money(self):
@@ -43,9 +43,11 @@ class RatesTest(ShopCase):
 
     def test_t4_a_R2_the_change_is_in_the_trail(self):
         self.ready()
-        before = len(self.rows("audit"))
+        before = set(self.rows("audit"))
         self.up()
-        self.assertGreaterEqual(len(self.rows("audit")), before + 2)
+        new = "\n".join(set(self.rows("audit")) - before)
+        # one entry or several, but the change itself is in it and not only the reason for it
+        self.assertRegex(new, r"drills|D1|1260|5040|12\.60|50\.40|'tool'|'group'|'tool_group'")
 
     def test_t4_a_R3_the_old_rates_are_exported_whole(self):
         self.up()

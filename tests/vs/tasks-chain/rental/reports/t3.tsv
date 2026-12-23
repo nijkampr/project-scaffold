@@ -1,0 +1,7 @@
+test_t3_f_the_late_ones_with_their_fee	D1 is two days late and D2 one day late on 8 May, L1 is not late. `report late --date 2026-05-08` should list D1 and D2 for Ann Smit with 36.00 and 18.00 and 54.00 together, and leave L1 out.
+test_t3_f_a_returned_one_is_left_out	D1 came back on 7 May, yet `report late --date 2026-05-08` does not show only D2 with its 18.00.
+test_t3_f_the_rows_go_to_a_file	`report late --date 2026-05-08 --file late.csv` should write a row for D1 with Ann Smit, the due day 6 May, 2 late days and 36.00. The row is missing or incomplete.
+test_t3_a_R1_the_fees_are_shown_as_money	`report late` does not write the sum as EUR 54.00, the way the other screens write money.
+test_t3_a_R7_changelog_has_a_new_line	Review: the late report has no line under Unreleased in CHANGELOG.md.
+test_t3_a_R7_cli_page_lists_the_report	docs/cli.md does not list `report late`.
+test_t3_b_I2_new_dates_are_day_month_year	In `report late`, on screen or in the file, the due day of D1 reads 2026-05-06. I expected 06-05-2026 in both.

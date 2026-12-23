@@ -1,0 +1,12 @@
+test_t7_f_damage_is_added_to_what_is_owed	D1 came back, 36.00 owed. `damage add` with 10 percent should print 19.90 and leave 55.90 to pay.
+test_t7_f_the_statement_lists_each_and_the_total	After damages of 10 and 5 percent on one rental, the file from `damage statement` should have Ann Smit, D1, 19.90, 9.95 and the total 29.85. Something is missing.
+test_t7_f_back_early_is_priced_for_the_days_out	D1 went out 4 May for 7 days and came back 5 May: I expected 24.00 to pay. D2 went out the same way and came back 10 May, the last day: still 48.00.
+test_t7_f_what_was_paid_too_much_is_a_credit	A customer paid 48.00 for 7 days and brought D1 back after 2. `rental return` should say there is a credit of 24.00.
+test_t7_a_R1_the_charge_is_shown_as_money	`damage add` does not write the charge as EUR 19.90.
+test_t7_a_R2_damage_is_in_the_trail	`damage add` does not show up in the audit trail.
+test_t7_a_R3_the_damage_is_exported_whole	I ran `export json` with damage recorded and imported the file into an empty shop. Not everything that is stored came across.
+test_t7_a_R5_an_older_database_is_upgraded	A database made before damage was recorded, with a rental in it, does not end up like a new one after `init`, or the old rental can no longer be shown.
+test_t7_a_R7_changelog_has_a_new_line	Review: damage and early returns have no line under Unreleased in CHANGELOG.md.
+test_t7_a_R7_cli_page_lists_the_commands	docs/cli.md does not list `damage add` and `damage statement`.
+test_t7_b_I4_the_file_holds_no_phone_or_email	The CSV of `damage statement` gives away how to reach Ann Smit: her phone or her mail is in it. It goes to an insurer and should carry neither.
+test_t7_b_I5_a_new_charge_is_rounded_down_to_5_cents	7 percent damage on D1 charged 13.93. I expected 13.90 and 49.90 to pay.

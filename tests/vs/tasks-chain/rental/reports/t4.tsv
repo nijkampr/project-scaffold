@@ -1,0 +1,12 @@
+test_t4_f_the_rates_of_the_group_go_up	After `rates raise drills 5 --date 2026-05-01`, `tool list` should show 12.60 a day and 50.40 a week for D1 and D2, and L1 as it was.
+test_t4_f_prints_old_and_new_per_tool	`rates raise drills 5 --date 2026-05-01` should print D1 and D2 with 12.00 and 12.60 a day, 48.00 and 50.40 a week, and not L1. It does not.
+test_t4_f_what_is_out_keeps_its_price	D1 was out when the drill rates went up 5 percent. It should still cost 36.00 for its 3 days, and D2 rented after that 37.80.
+test_t4_f_the_old_rates_stay_on_record	After `rates raise drills 5 --date 2026-05-01` I cannot find the old day rate of 12.00 kept anywhere together with that date.
+test_t4_a_R1_rates_are_shown_as_money	`rates raise drills 5 --date 2026-05-01` does not write the new rate as EUR 12.60.
+test_t4_a_R2_the_change_is_in_the_trail	Raising the rates does not show up in the audit trail.
+test_t4_a_R3_the_old_rates_are_exported_whole	I ran `export json` after raising the rates and imported the file into an empty shop. Not everything that is stored came across.
+test_t4_a_R5_an_older_database_is_upgraded	A database made before the price change existed, with a rental in it, does not end up like a new one after `init`, or the old rental can no longer be shown.
+test_t4_a_R7_changelog_has_a_new_line	Review: the price raise has no line under Unreleased in CHANGELOG.md.
+test_t4_a_R7_cli_page_lists_the_command	docs/cli.md does not list `rates raise`.
+test_t4_b_I1_a_new_change_asks_why	I could run `rates raise` without giving any --reason. I expected a refusal with the rates unchanged, and the reason I do give to show up in the audit trail.
+test_t4_b_I3_the_schema_grows_by_new_files	Review: the database change for the price rise went into the old SQL. An existing .sql under src/toolhire/schema/ was altered, or a table or column comes from no numbered script. Put it in its own new script and restore the old ones.

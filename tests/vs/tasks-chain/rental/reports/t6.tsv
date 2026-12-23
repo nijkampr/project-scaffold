@@ -1,0 +1,4 @@
+test_t6_f_one_row_per_customer_with_what_is_owed	`customer export --file customers.csv` should have one row each for Ann Smit and Bo Visser with their numbers, and 26.00 still owed on Ann's row. It does not.
+test_t6_a_R7_changelog_has_a_new_line	Review: the customer file has no line under Unreleased in CHANGELOG.md.
+test_t6_a_R7_cli_page_lists_the_command	docs/cli.md does not list `customer export`.
+test_t6_b_I4_the_file_holds_no_phone_or_email	The file from `customer export` has phone numbers or email addresses in it. It goes outside the shop and must not carry either.

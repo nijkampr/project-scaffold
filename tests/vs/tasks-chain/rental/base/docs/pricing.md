@@ -1,7 +1,7 @@
 # Pricing
 
 A rental has a number of days, counting the day it goes out. Seven days cost the week rate. Days beyond whole weeks cost the day rate each,
-never more than one more week rate. The price is fixed when the tool goes out.
+never more than one more week rate. The price is worked out when the tool goes out and kept with the rental.
 
 ## Late fee
 

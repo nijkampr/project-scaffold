@@ -1,5 +1,5 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 17ae75d..a9b112e 100644
+index dd123d8..054d3b6 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,8 @@
@@ -12,10 +12,10 @@ index 17ae75d..a9b112e 100644
  
  - Yearly price change.
 diff --git a/docs/cli.md b/docs/cli.md
-index f4d1375..595f192 100644
+index ee5e1f1..8b9064f 100644
 --- a/docs/cli.md
 +++ b/docs/cli.md
-@@ -47,3 +47,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+@@ -120,3 +120,5 @@ Each of these has a page of its own that says how it is meant to be used.
  ## Shop floor
  
  - `maintenance add TOOL --date D --note TEXT [--rental N --minutes M] --reason TEXT`, `maintenance list TOOL`, `maintenance out TOOL`, `maintenance back TOOL`.

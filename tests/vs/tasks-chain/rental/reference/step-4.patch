@@ -1,5 +1,5 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index d55894f..536ef66 100644
+index c8bb1ff..74bed83 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,8 @@
@@ -12,10 +12,10 @@ index d55894f..536ef66 100644
  
  - Reservations for later days.
 diff --git a/docs/cli.md b/docs/cli.md
-index c775494..2607983 100644
+index 70399a9..e251cd9 100644
 --- a/docs/cli.md
 +++ b/docs/cli.md
-@@ -42,3 +42,7 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+@@ -115,3 +115,7 @@ Each of these has a page of its own that says how it is meant to be used.
  - `reserve cancel NUMBER --reason TEXT`.
  
  - `report late --date D [--file FILE]`: overdue rentals with the fee so far.
@@ -34,15 +34,15 @@ index d3ebdf3..0bdb6b4 100644
 +
 +`003_rate_history.sql`: what a tool cost before each rate change.
 diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
-index 2025e4c..5fb32fa 100644
+index a136eb8..79ea1f0 100644
 --- a/src/toolhire/cli.py
 +++ b/src/toolhire/cli.py
 @@ -3,7 +3,7 @@ import argparse
  import sys
  
  from toolhire import config
--from toolhire.commands import customers, rentals, reports, reservations, setup
-+from toolhire.commands import customers, rates, rentals, reports, reservations, setup
+-from toolhire.commands import customers, office, rentals, reports, reservations, setup
++from toolhire.commands import customers, office, rates, rentals, reports, reservations, setup
  from toolhire.errors import ConfigError, HireError
  from toolhire.store import audit, db
  
@@ -50,8 +50,8 @@ index 2025e4c..5fb32fa 100644
      parser.add_argument("--db", default="toolhire.db")
      parser.add_argument("--config")
      sub = parser.add_subparsers(dest="command", required=True)
--    for module in (setup, customers, rentals, reports, reservations):
-+    for module in (setup, customers, rentals, reports, reservations, rates):
+-    for module in (setup, customers, rentals, reports, reservations) + office.MODULES:
++    for module in (setup, customers, rentals, reports, reservations, rates) + office.MODULES:
          module.register(sub)
      return parser
  
@@ -98,15 +98,24 @@ index 0000000..851c823
 +    week_cents INTEGER NOT NULL
 +);
 diff --git a/src/toolhire/store/exchange.py b/src/toolhire/store/exchange.py
-index 8a2502d..e8c31fb 100644
+index 50b45e7..beb6379 100644
 --- a/src/toolhire/store/exchange.py
 +++ b/src/toolhire/store/exchange.py
-@@ -6,7 +6,7 @@ import os
+@@ -6,11 +6,12 @@ import os
  from toolhire.errors import HireError
  
  # In the order an import needs them.
--TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "closed_days", "audit")
-+TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "rate_history", "closed_days", "audit")
+-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "closed_days", "audit",
+-          "suppliers", "parts", "part_moves", "purchase_orders", "purchase_lines", "staff", "shifts", "till_entries",
+-          "till_closings", "inspections", "stocktakes", "stocktake_scans", "delivery_runs", "delivery_stops",
+-          "accessories", "accessory_loans", "quotes", "tool_specs", "tool_warnings", "vehicles", "vehicle_trips",
+-          "vehicle_fuel", "trainings", "complaints", "complaint_notes", "chores", "claims", "found_items")
++TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "rate_history", "closed_days",
++          "audit", "suppliers", "parts", "part_moves", "purchase_orders", "purchase_lines", "staff", "shifts",
++          "till_entries", "till_closings", "inspections", "stocktakes", "stocktake_scans", "delivery_runs",
++          "delivery_stops", "accessories", "accessory_loans", "quotes", "tool_specs", "tool_warnings", "vehicles",
++          "vehicle_trips", "vehicle_fuel", "trainings", "complaints", "complaint_notes", "chores", "claims",
++          "found_items")
  
  
  def export_json(conn, path):

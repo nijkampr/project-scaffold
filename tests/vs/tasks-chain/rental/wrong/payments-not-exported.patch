@@ -1,13 +1,13 @@
 diff --git a/src/toolhire/store/exchange.py b/src/toolhire/store/exchange.py
-index 30d76fb..e7f961a 100644
+index 066d1d4..7f7d4f9 100644
 --- a/src/toolhire/store/exchange.py
 +++ b/src/toolhire/store/exchange.py
 @@ -6,7 +6,7 @@ import os
  from toolhire.errors import HireError
  
  # In the order an import needs them.
--TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "rate_history", "maintenance", "service_breaks", "charges", "closed_days", "audit")
-+TABLES = ("tool_groups", "tools", "customers", "rentals", "reservations", "rate_history", "maintenance", "service_breaks", "charges", "closed_days", "audit")
- 
- 
- def export_json(conn, path):
+-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "rate_history", "maintenance",
++TABLES = ("tool_groups", "tools", "customers", "rentals", "reservations", "rate_history", "maintenance",
+           "service_breaks", "charges", "closed_days", "audit", "suppliers", "parts", "part_moves", "purchase_orders",
+           "purchase_lines", "staff", "shifts", "till_entries", "till_closings", "inspections", "stocktakes",
+           "stocktake_scans", "delivery_runs", "delivery_stops", "accessories", "accessory_loans", "quotes",

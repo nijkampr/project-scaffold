@@ -1,5 +1,5 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index a4f9356..d55894f 100644
+index ba6ed1d..c8bb1ff 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,8 @@
@@ -12,10 +12,10 @@ index a4f9356..d55894f 100644
  
  - Deposits per tool group, `report deposits`.
 diff --git a/docs/cli.md b/docs/cli.md
-index 1503f1e..c775494 100644
+index 1cbe895..70399a9 100644
 --- a/docs/cli.md
 +++ b/docs/cli.md
-@@ -40,3 +40,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+@@ -113,3 +113,5 @@ Each of these has a page of its own that says how it is meant to be used.
  
  - `reserve add CUSTOMER TOOL --from D --days N --reason TEXT`: prints the number.
  - `reserve cancel NUMBER --reason TEXT`.

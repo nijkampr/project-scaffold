@@ -1,5 +1,5 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index ab035bb..93993bd 100644
+index d357673..2110a15 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,8 @@
@@ -12,10 +12,10 @@ index ab035bb..93993bd 100644
  
  ## 0.6.0
 diff --git a/docs/cli.md b/docs/cli.md
-index 5dfde00..2c8cec7 100644
+index de832d8..3a426ea 100644
 --- a/docs/cli.md
 +++ b/docs/cli.md
-@@ -35,3 +35,7 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+@@ -108,3 +108,7 @@ Each of these has a page of its own that says how it is meant to be used.
  ## Deposits
  
  - `report deposits`: rentals still out with a deposit. `rental show` shows the deposit, `rental return` what goes back.
@@ -24,12 +24,12 @@ index 5dfde00..2c8cec7 100644
 +
 +- `reserve add CUSTOMER TOOL --from D --days N --reason TEXT`, `reserve cancel NUMBER --reason TEXT`.
 diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
-index 216b6c7..42365ef 100644
+index eac6920..2a82566 100644
 --- a/src/toolhire/cli.py
 +++ b/src/toolhire/cli.py
 @@ -5,6 +5,7 @@ import sys
  from toolhire import config
- from toolhire.commands import customers, rentals, reports, setup
+ from toolhire.commands import customers, office, rentals, reports, setup
  from toolhire.errors import ConfigError, HireError
 +from toolhire.features import booking
  from toolhire.store import db
@@ -39,8 +39,8 @@ index 216b6c7..42365ef 100644
      parser.add_argument("--db", default="toolhire.db")
      parser.add_argument("--config")
      sub = parser.add_subparsers(dest="command", required=True)
--    for module in (setup, customers, rentals, reports):
-+    for module in (setup, customers, rentals, reports, booking):
+-    for module in (setup, customers, rentals, reports) + office.MODULES:
++    for module in (setup, customers, rentals, reports, booking) + office.MODULES:
          module.register(sub)
      return parser
  
@@ -115,12 +115,12 @@ index 0000000..46260ce
 +    cancel.add_argument("--reason", required=True)
 +    cancel.set_defaults(run=drop)
 diff --git a/src/toolhire/schema/001_tables.sql b/src/toolhire/schema/001_tables.sql
-index a1ef5db..dfdcac4 100644
+index a9ee500..97c9d8b 100644
 --- a/src/toolhire/schema/001_tables.sql
 +++ b/src/toolhire/schema/001_tables.sql
-@@ -51,3 +51,11 @@ CREATE TABLE IF NOT EXISTS audit (
-     action TEXT NOT NULL,
-     detail TEXT NOT NULL
+@@ -261,3 +261,11 @@ CREATE TABLE IF NOT EXISTS found_items (
+     outcome TEXT,
+     settled TEXT
  );
 +CREATE TABLE IF NOT EXISTS bookings (
 +    id INTEGER PRIMARY KEY,
@@ -131,15 +131,24 @@ index a1ef5db..dfdcac4 100644
 +    live INTEGER NOT NULL DEFAULT 1
 +);
 diff --git a/src/toolhire/store/exchange.py b/src/toolhire/store/exchange.py
-index d8eeaad..175ce8f 100644
+index 7981ef7..c5c93e5 100644
 --- a/src/toolhire/store/exchange.py
 +++ b/src/toolhire/store/exchange.py
-@@ -6,7 +6,7 @@ import os
+@@ -6,12 +6,11 @@ import os
  from toolhire.errors import HireError
  
  # In the order an import needs them.
--TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "closed_days", "audit")
-+TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "closed_days", "audit")
+-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "closed_days", "audit",
+-          "suppliers", "parts", "part_moves", "purchase_orders", "purchase_lines",
+-          "staff", "shifts", "till_entries", "till_closings", "inspections", "stocktakes", "stocktake_scans",
+-          "delivery_runs", "delivery_stops", "accessories", "accessory_loans", "quotes", "tool_specs", "tool_warnings",
+-          "vehicles", "vehicle_trips", "vehicle_fuel", "trainings", "complaints", "complaint_notes",
+-          "chores", "claims", "found_items")
++TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "closed_days", "audit",
++          "suppliers", "parts", "part_moves", "purchase_orders", "purchase_lines", "staff", "shifts", "till_entries",
++          "till_closings", "inspections", "stocktakes", "stocktake_scans", "delivery_runs", "delivery_stops",
++          "accessories", "accessory_loans", "quotes", "tool_specs", "tool_warnings", "vehicles", "vehicle_trips",
++          "vehicle_fuel", "trainings", "complaints", "complaint_notes", "chores", "claims", "found_items")
  
  
  def export_json(conn, path):

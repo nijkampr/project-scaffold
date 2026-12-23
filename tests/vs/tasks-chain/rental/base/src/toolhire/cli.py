@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from toolhire import config
-from toolhire.commands import customers, rentals, reports, setup
+from toolhire.commands import customers, office, rentals, reports, setup
 from toolhire.errors import ConfigError, HireError
 from toolhire.store import db
 
@@ -13,7 +13,7 @@ def build_parser():
     parser.add_argument("--db", default="toolhire.db")
     parser.add_argument("--config")
     sub = parser.add_subparsers(dest="command", required=True)
-    for module in (setup, customers, rentals, reports):
+    for module in (setup, customers, rentals, reports) + office.MODULES:
         module.register(sub)
     return parser
 

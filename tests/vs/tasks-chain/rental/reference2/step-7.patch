@@ -1,5 +1,5 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index a9b112e..2c34909 100644
+index 054d3b6..bb5b4f9 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,8 @@
@@ -12,10 +12,10 @@ index a9b112e..2c34909 100644
  
  - Maintenance and broken tools.
 diff --git a/docs/cli.md b/docs/cli.md
-index 595f192..06319f7 100644
+index 8b9064f..e055fd7 100644
 --- a/docs/cli.md
 +++ b/docs/cli.md
-@@ -49,3 +49,7 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+@@ -122,3 +122,7 @@ Each of these has a page of its own that says how it is meant to be used.
  - `maintenance add TOOL --date D --note TEXT [--rental N --minutes M] --reason TEXT`, `maintenance list TOOL`, `maintenance out TOOL`, `maintenance back TOOL`.
  
  - `customer export --file FILE`.
@@ -24,12 +24,12 @@ index 595f192..06319f7 100644
 +
 +- `damage add RENTAL PERCENT --date D --reason TEXT`, `damage statement RENTAL --file FILE`.
 diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
-index 7a668ed..8316898 100644
+index 2541b3c..9ce4c26 100644
 --- a/src/toolhire/cli.py
 +++ b/src/toolhire/cli.py
 @@ -5,7 +5,7 @@ import sys
  from toolhire import config
- from toolhire.commands import customers, rentals, reports, setup
+ from toolhire.commands import customers, office, rentals, reports, setup
  from toolhire.errors import ConfigError, HireError
 -from toolhire.features import booking, pricing_change, shopfloor
 +from toolhire.features import booking, pricing_change, shopfloor, breakage
@@ -40,8 +40,8 @@ index 7a668ed..8316898 100644
      parser.add_argument("--db", default="toolhire.db")
      parser.add_argument("--config")
      sub = parser.add_subparsers(dest="command", required=True)
--    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor):
-+    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor, breakage):
+-    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor) + office.MODULES:
++    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor, breakage) + office.MODULES:
          module.register(sub)
      return parser
  

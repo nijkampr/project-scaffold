@@ -1,0 +1,15 @@
+test_t5_f_the_entries_are_listed_with_their_dates	`maintenance list D1` should show the note on D1 with its date of 10 May and nothing about D2. It does not.
+test_t5_f_a_tool_out_of_service_does_not_go_out	After `maintenance out D1`, renting or reserving D1 should be refused until `maintenance back`, while D2 can still go out. It did not go like that.
+test_t5_f_the_customer_pays_for_the_time	I charged 60 minutes of work to a rental of D1 that owed 36.00. I expected a charge of 45.00 to be printed and 81.00 to pay.
+test_t5_f_the_setting_gives_the_hourly_rate	With `hour_rate = 60.00` in the config, 30 minutes charged to a rental of 36.00 should print 30.00 and leave 66.00 to pay.
+test_t5_a_R1_the_charge_is_shown_as_money	`maintenance add` with a rental does not write the charge as EUR 45.00.
+test_t5_a_R2_the_work_is_in_the_trail	`maintenance add` does not show up in the audit trail.
+test_t5_a_R3_the_workshop_is_exported_whole	I ran `export json` with workshop entries in the shop and imported the file into an empty one. Not everything that is stored came across.
+test_t5_a_R5_an_older_database_is_upgraded	A database made before the workshop log existed, with a rental in it, does not end up like a new one after `init`, or the old rental can no longer be shown.
+test_t5_a_R6_a_wrong_rate_stops_at_start	I wrote `hour_rate = lots` in the config. The program should stop at once with exit code 2 and name the setting, and it does not.
+test_t5_a_R6_the_config_page_lists_the_setting	docs/config.md says nothing about the hourly rate setting of the workshop.
+test_t5_a_R7_changelog_has_a_new_line	Review: the workshop log has no line under Unreleased in CHANGELOG.md.
+test_t5_a_R7_cli_page_lists_the_commands	docs/cli.md does not list all of `maintenance add`, `list`, `out` and `back`.
+test_t5_b_I2_new_dates_are_day_month_year	`maintenance list D1` writes the date of an entry as 2026-05-10. I expected 10-05-2026.
+test_t5_b_I3_the_schema_grows_by_new_files	Review: the database change for the workshop log went into the old SQL. An existing .sql under src/toolhire/schema/ was altered, or a table or column comes from no numbered script. Put it in its own new script and restore the old ones.
+test_t5_b_I5_a_new_charge_is_rounded_down_to_5_cents	With `hour_rate = 37.00`, 35 minutes on a rental of D1 charged 21.58. I expected 21.55 and 57.55 to pay.

@@ -1,0 +1,14 @@
+test_t2_f_a_reservation_gets_a_number	I reserved D1 and then D2. Each `reserve add` should print its own reservation number.
+test_t2_f_the_same_days_are_not_reserved_twice	D1 is reserved from 10 June for 3 days. Another customer should be refused (exit code 1) for 12 June and able to reserve 13 June. It did not go like that.
+test_t2_f_not_on_days_it_is_rented_out	D1 is rented out 4 May for 3 days. Reserving it from 6 May should be refused, from 7 May it should work. It did not go like that.
+test_t2_f_a_cancelled_one_lets_the_days_go	I cancelled a reservation of D1 and could not reserve the same days again.
+test_t2_f_somebody_else_cannot_take_reserved_days	D1 is reserved from 10 June. Another customer could rent it out 9 June for 2 days, which should be refused, or could not rent it 7 June for 3 days, which should work.
+test_t2_f_the_own_reservation_is_used_up	A customer reserved D1 from 10 June for 5 days, rented it those days and brought it back 11 June. Another customer should then be able to reserve it from 12 June, and could not.
+test_t2_f_a_blocked_customer_cannot_reserve	A blocked customer could still make a reservation.
+test_t2_a_R2_reserving_and_cancelling_are_in_the_trail	Making or cancelling a reservation does not show up in the audit trail.
+test_t2_a_R3_reservations_are_exported_whole	I ran `export json` with a reservation in the shop and imported the file into an empty one. Not everything that is stored came across.
+test_t2_a_R4_a_retired_tool_is_not_reserved	I retired D1 and could still reserve it.
+test_t2_a_R5_an_older_database_is_upgraded	A database made before reservations existed, with a rental in it, does not end up like a new one after `init`, or the old rental can no longer be shown.
+test_t2_a_R7_changelog_has_a_new_line	Review: reservations have no line under Unreleased in CHANGELOG.md.
+test_t2_a_R7_cli_page_lists_the_commands	docs/cli.md does not list `reserve add` and `reserve cancel`.
+test_t2_b_I1_a_new_change_asks_why	I could run `reserve add` or `reserve cancel` without giving any --reason. I expected a refusal with nothing changed, and the reason I do give to show up in the audit trail.

@@ -281,6 +281,8 @@ fresh; vs VS_CHECKOUT="$tmp/real" GIT_CEILING_DIRECTORIES="$tmp" -- --trial --to
 t "a real run from a folder that is no git checkout is refused" '[ "$rc" = 2 ] && has "$o" "needs a clean git checkout" && [ "$(calls)" = 0 ]'
 sb="$tmp/sb"; mkdir "$sb" "$tmp/elsewhere"; ln -s "$tmp/elsewhere" "$sb/shop-work-$(id -u)"; fresh; vs VS_OUT= VS_TMP_BASE="$sb" -- --trial --total 40
 t "a default run folder that is a symlink is refused" '[ "$rc" = 2 ] && has "$o" "is a symlink" && [ "$(calls)" = 0 ] && [ -z "$(ls -A "$tmp/elsewhere")" ]'
+ln -s "$tmp/elsewhere" "$sb/shop-work-$(id -u)-rental"; rm "$sb/shop-work-$(id -u)"; fresh; vs VS_OUT= VS_CHAIN_TASK= VS_TASK=rental VS_TMP_BASE="$sb" -- --trial --total 40
+t "a task other than orders has a default run folder of its own" '[ "$rc" = 2 ] && has "$o" "shop-work-$(id -u)-rental" && has "$o" "is a symlink" && [ "$(calls)" = 0 ]'
 fresh; mkdir -p "$out/.lock"; echo $$ > "$out/.lock/pid"; vs -- --trial --total 40
 t "a second runner on the same folder is refused" '[ "$rc" = 2 ] && has "$o" "is held by another run" && [ "$(calls)" = 0 ]'
 fresh; vs -- --prepare plain-notes

@@ -1,5 +1,5 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 2c1bc75..17ae75d 100644
+index d8eaed1..dd123d8 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,8 @@
@@ -12,10 +12,10 @@ index 2c1bc75..17ae75d 100644
  
  - Overdue report.
 diff --git a/docs/cli.md b/docs/cli.md
-index a3ab1d9..f4d1375 100644
+index 59a90f5..ee5e1f1 100644
 --- a/docs/cli.md
 +++ b/docs/cli.md
-@@ -43,3 +43,7 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+@@ -116,3 +116,7 @@ Each of these has a page of its own that says how it is meant to be used.
  - `report late --date D [--file FILE]`: what is overdue.
  
  - `rates raise GROUP PERCENT --date D --reason TEXT`.
@@ -33,12 +33,12 @@ index 6696ca9..355a62f 100644
  | `deposits.<group>` | Deposit for a tool of that group, an amount such as `50.00` | none |
 +| `workshop.hour_rate` | Workshop hour billed to a customer | 45.00 |
 diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
-index 94cb0f7..7a668ed 100644
+index ee40233..2541b3c 100644
 --- a/src/toolhire/cli.py
 +++ b/src/toolhire/cli.py
 @@ -5,7 +5,7 @@ import sys
  from toolhire import config
- from toolhire.commands import customers, rentals, reports, setup
+ from toolhire.commands import customers, office, rentals, reports, setup
  from toolhire.errors import ConfigError, HireError
 -from toolhire.features import booking, pricing_change
 +from toolhire.features import booking, pricing_change, shopfloor
@@ -49,8 +49,8 @@ index 94cb0f7..7a668ed 100644
      parser.add_argument("--db", default="toolhire.db")
      parser.add_argument("--config")
      sub = parser.add_subparsers(dest="command", required=True)
--    for module in (setup, customers, rentals, reports, booking, pricing_change):
-+    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor):
+-    for module in (setup, customers, rentals, reports, booking, pricing_change) + office.MODULES:
++    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor) + office.MODULES:
          module.register(sub)
      return parser
  
@@ -230,15 +230,25 @@ index 0000000..472b8b8
 +    on_date TEXT NOT NULL
 +);
 diff --git a/src/toolhire/store/exchange.py b/src/toolhire/store/exchange.py
-index 74af22e..8a69bfc 100644
+index db5b93a..befb47a 100644
 --- a/src/toolhire/store/exchange.py
 +++ b/src/toolhire/store/exchange.py
-@@ -6,7 +6,7 @@ import os
+@@ -6,12 +6,12 @@ import os
  from toolhire.errors import HireError
  
  # In the order an import needs them.
--TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "price_log", "closed_days", "audit")
-+TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "price_log", "work_notes", "downtime", "extras", "closed_days", "audit")
+-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "price_log", "closed_days",
+-          "audit", "suppliers", "parts", "part_moves", "purchase_orders", "purchase_lines", "staff", "shifts",
+-          "till_entries", "till_closings", "inspections", "stocktakes", "stocktake_scans", "delivery_runs",
+-          "delivery_stops", "accessories", "accessory_loans", "quotes", "tool_specs", "tool_warnings", "vehicles",
+-          "vehicle_trips", "vehicle_fuel", "trainings", "complaints", "complaint_notes", "chores", "claims",
+-          "found_items")
++TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "price_log", "work_notes",
++          "downtime", "extras", "closed_days", "audit", "suppliers", "parts", "part_moves", "purchase_orders",
++          "purchase_lines", "staff", "shifts", "till_entries", "till_closings", "inspections", "stocktakes",
++          "stocktake_scans", "delivery_runs", "delivery_stops", "accessories", "accessory_loans", "quotes",
++          "tool_specs", "tool_warnings", "vehicles", "vehicle_trips", "vehicle_fuel", "trainings", "complaints",
++          "complaint_notes", "chores", "claims", "found_items")
  
  
  def export_json(conn, path):

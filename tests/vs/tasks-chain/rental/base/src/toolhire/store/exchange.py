@@ -6,7 +6,12 @@ import os
 from toolhire.errors import HireError
 
 # In the order an import needs them.
-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "closed_days", "audit")
+TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "closed_days", "audit",
+          "suppliers", "parts", "part_moves", "purchase_orders", "purchase_lines",
+          "staff", "shifts", "till_entries", "till_closings", "inspections", "stocktakes", "stocktake_scans",
+          "delivery_runs", "delivery_stops", "accessories", "accessory_loans", "quotes", "tool_specs", "tool_warnings",
+          "vehicles", "vehicle_trips", "vehicle_fuel", "trainings", "complaints", "complaint_notes",
+          "chores", "claims", "found_items")
 
 
 def export_json(conn, path):

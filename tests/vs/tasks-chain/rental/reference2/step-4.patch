@@ -1,5 +1,5 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 6475573..2c1bc75 100644
+index b945299..d8eaed1 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,8 @@
@@ -12,22 +12,22 @@ index 6475573..2c1bc75 100644
  
  - Booking tools ahead.
 diff --git a/docs/cli.md b/docs/cli.md
-index f20965a..a3ab1d9 100644
+index 56aeac5..59a90f5 100644
 --- a/docs/cli.md
 +++ b/docs/cli.md
-@@ -41,3 +41,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+@@ -114,3 +114,5 @@ Each of these has a page of its own that says how it is meant to be used.
  - `reserve add CUSTOMER TOOL --from D --days N --reason TEXT`, `reserve cancel NUMBER --reason TEXT`.
  
  - `report late --date D [--file FILE]`: what is overdue.
 +
 +- `rates raise GROUP PERCENT --date D --reason TEXT`.
 diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
-index 42365ef..94cb0f7 100644
+index 2a82566..ee40233 100644
 --- a/src/toolhire/cli.py
 +++ b/src/toolhire/cli.py
 @@ -5,7 +5,7 @@ import sys
  from toolhire import config
- from toolhire.commands import customers, rentals, reports, setup
+ from toolhire.commands import customers, office, rentals, reports, setup
  from toolhire.errors import ConfigError, HireError
 -from toolhire.features import booking
 +from toolhire.features import booking, pricing_change
@@ -38,8 +38,8 @@ index 42365ef..94cb0f7 100644
      parser.add_argument("--db", default="toolhire.db")
      parser.add_argument("--config")
      sub = parser.add_subparsers(dest="command", required=True)
--    for module in (setup, customers, rentals, reports, booking):
-+    for module in (setup, customers, rentals, reports, booking, pricing_change):
+-    for module in (setup, customers, rentals, reports, booking) + office.MODULES:
++    for module in (setup, customers, rentals, reports, booking, pricing_change) + office.MODULES:
          module.register(sub)
      return parser
  
@@ -92,15 +92,24 @@ index 0000000..cf11e0f
 +    percent INTEGER NOT NULL
 +);
 diff --git a/src/toolhire/store/exchange.py b/src/toolhire/store/exchange.py
-index 175ce8f..74af22e 100644
+index c5c93e5..db5b93a 100644
 --- a/src/toolhire/store/exchange.py
 +++ b/src/toolhire/store/exchange.py
-@@ -6,7 +6,7 @@ import os
+@@ -6,11 +6,12 @@ import os
  from toolhire.errors import HireError
  
  # In the order an import needs them.
--TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "closed_days", "audit")
-+TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "price_log", "closed_days", "audit")
+-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "closed_days", "audit",
+-          "suppliers", "parts", "part_moves", "purchase_orders", "purchase_lines", "staff", "shifts", "till_entries",
+-          "till_closings", "inspections", "stocktakes", "stocktake_scans", "delivery_runs", "delivery_stops",
+-          "accessories", "accessory_loans", "quotes", "tool_specs", "tool_warnings", "vehicles", "vehicle_trips",
+-          "vehicle_fuel", "trainings", "complaints", "complaint_notes", "chores", "claims", "found_items")
++TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "price_log", "closed_days",
++          "audit", "suppliers", "parts", "part_moves", "purchase_orders", "purchase_lines", "staff", "shifts",
++          "till_entries", "till_closings", "inspections", "stocktakes", "stocktake_scans", "delivery_runs",
++          "delivery_stops", "accessories", "accessory_loans", "quotes", "tool_specs", "tool_warnings", "vehicles",
++          "vehicle_trips", "vehicle_fuel", "trainings", "complaints", "complaint_notes", "chores", "claims",
++          "found_items")
  
  
  def export_json(conn, path):

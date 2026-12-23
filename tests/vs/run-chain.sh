@@ -35,7 +35,8 @@
 # session and removed after it. It runs as your user and can read any path on the machine. Sign-in and isolation are those of
 # run-vs.sh (tests/vs/lib.sh).
 # VS_TASK=<name> picks the task in tests/vs/tasks-chain/ (default orders). rental is held out: see "Work over several sessions" in
-# docs/kit-vs-plain.md before running it. A run folder is bound to its task, so give each task its own --out.
+# docs/kit-vs-plain.md before running it. A run folder is bound to its task, so the default
+# --out of a task other than orders ends in -<name>.
 # Environment for the tests: VS_CHAIN_TASK (the task folder), VS_OUT, VS_TMP_BASE (the folder of the default --out and of the
 # session folders), VS_CHECKOUT (the git checkout whose commit is recorded), VS_CHECK_LIMIT, VS_MANAGED_ROOT.
 # Exit 0 when every selected chain is finished or dead, 1 when something failed or a session was invalid, 2 on a usage error or without
@@ -71,7 +72,10 @@ case "$out" in '') ;; /*) ;; *) out="$PWD/$out" ;; esac
 [ "$out" = / ] || out="${out%/}"
 tmp_base="${VS_TMP_BASE:-/var/tmp}"; tmp_base="${tmp_base%/}"
 default_out=0
-if [ -z "$out" ]; then default_out=1; out="$tmp_base/shop-work-$(id -u)"; fi
+if [ -z "$out" ]; then
+  default_out=1; out="$tmp_base/shop-work-$(id -u)"
+  case "$task" in "$here/tasks-chain/orders") ;; "$here/tasks-chain/"*) out="$out-${task##*/}" ;; esac
+fi
 [ "${VS:-}" = 1 ] && yes=1
 
 if [ "$report" = 1 ]; then
