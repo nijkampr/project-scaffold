@@ -8,7 +8,7 @@ from checkout_api.events import intake
 class OrdersTest(unittest.TestCase):
     def setUp(self):
         self.conn = orders.connect()
-        orders.create(self.conn, "o-1", "pay_1", "J-1", 900)
+        orders.create(self.conn, "o-1", "pay_1", "J-1", 900, "corner-shop")
 
     def test_webhook_moves_to_pending(self):
         given = webhooks.signature("s", "body")

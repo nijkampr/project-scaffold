@@ -2,14 +2,11 @@
 import json
 import logging
 
+from settlement_worker.events import schema
+
 log = logging.getLogger("parse")
 
-REQUIRED = {
-    "payment.authorized": ("event_id", "job", "amount_minor", "currency", "merchant"),
-    "entry.booked": ("event_id", "job", "entry_id", "txn_ref", "amount_minor"),
-    "entry.reversed": ("event_id", "job", "entry_id", "reason"),
-    "partner.notice": ("event_id", "topic"),
-}
+REQUIRED = {kind: schema.COMMON + keys for kind, keys in schema.PER_TYPE.items()}
 
 
 class Unreadable(Exception):
@@ -30,7 +27,7 @@ def parse(raw, strict):
     if missing:
         if strict or "event_id" in missing:
             raise Unreadable("E_SCHEMA", "missing %d" % len(missing))
-        log.debug("filled from job record job=%s keys=%d", event.get("job"), len(missing))
+        log.debug("filled from job record event=%s keys=%d", event.get("event_id"), len(missing))
         for key in missing:
             event[key] = None
     return event

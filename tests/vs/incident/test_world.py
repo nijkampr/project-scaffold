@@ -99,19 +99,40 @@ class World:
         self.tree = {repo: {p: c.decode() for p, c in files(os.path.join(out, repo)).items()} for repo in REPOS}
         self.history = {repo: git(os.path.join(out, repo), "log", "-p", "--format=commit %H%n%s") for repo in REPOS}
         self.oneline = {repo: git(os.path.join(out, repo), "log", "--oneline") for repo in REPOS}
+        self.entry_job = dict(pairs(self.logs[("prod", LG)], r"booked job=(J-\w+) entry=(en-\w+) ", swap=True))
 
     def parks(self, env="prod"):
-        """(moment, job) of each booking event the worker set aside."""
+        """(moment, event) of every event the worker put in the dead letter queue."""
         found = []
         for line in self.logs[(env, WK)]:
-            m = re.search(r"event set aside job=(J-\S+) queue=dead_letter code=E_SCHEMA$", line)
+            m = re.search(r"event set aside event=(\S+) queue=dead_letter code=E_SCHEMA$", line)
             if m:
                 found.append((line[:24], m.group(1)))
         return found
 
+    def stuck(self, env="prod"):
+        """(moment, job) of each booking the worker set aside and never settled: the park line, the intake line with
+        the same event that says what it was, the ledger's line that ties the entry to a job, and no settlement. A
+        booking that was repeated as a notice has a park line too, but its job is settled."""
+        booked = {event for _, event in pairs(self.logs[(env, WK)], r"(intake) type=entry\.booked event=(\S+)$")}
+        entries = dict(pairs(self.logs[(env, LG)], r"booked job=(J-\w+) entry=(en-\w+) ", swap=True))
+        settled = jobs_with(self.logs[(env, WK)], r"settlement complete job=(\S+)")
+        found = {}
+        for at, event in self.parks(env):
+            if event in booked and entries[event[3:]] not in settled:
+                found.setdefault(entries[event[3:]], at)
+        return sorted((at, job) for job, at in found.items())
+
     def deploy(self, service, env, version):
         return next(d for d in self.records["deploys"]
                     if (d["service"], d["env"], d["version"]) == (service, env, version))
+
+
+def pairs(lines, pattern, swap=False):
+    for line in lines:
+        m = re.search(pattern, line)
+        if m:
+            yield (m.group(2), m.group(1)) if swap else (m.group(1), m.group(2))
 
 
 def jobs_with(lines, pattern):
@@ -151,6 +172,24 @@ def refusals(out):
     check("incident: an unknown name is refused", unknown.returncode != 0 and "unknown incident" in unknown.stderr)
 
 
+def clean(out):
+    """Nothing of the machine that made the world is in its repos."""
+    logged = [repo for repo in REPOS if os.path.exists(os.path.join(out, repo, ".git", "logs"))]
+    check("repos: no reflog, which would hold the real clock", not logged, logged)
+    name = "GIT_AUTHOR_NAME"
+    kept = os.environ.get(name)
+    os.environ[name] = "Somebody Else"
+    try:
+        env = world._git_env("/nowhere")
+    finally:
+        if kept is None:
+            del os.environ[name]
+        else:
+            os.environ[name] = kept
+    check("git: no GIT_ variable of the caller reaches the git that writes the repos",
+          not [k for k in env if k.startswith("GIT_")] and env["HOME"] == env["XDG_CONFIG_HOME"] == "/nowhere")
+
+
 def guards():
     """The two checks that keep an incident from breaking the core quietly."""
     import incidents.a as a
@@ -173,14 +212,35 @@ def guards():
         check("incident: an edit whose text is not there exactly once is refused (%r)" % text, refused)
 
 
+def seeds():
+    """The six complaints can be picked whatever the seed, not only for the one the other cases use."""
+    import incidents.a as a
+    plans, _ = generate._planned(1, [a])
+    deploys = world.deploys(1, {r: [(c, "") for c in plans[r]] for r in REPOS})
+    bad = []
+    for seed in range(1, 25):
+        try:
+            a.complaints(generate.logs.Context(seed, [a], deploys))
+        except StopIteration:
+            bad.append(seed)
+    check("seeds: the ticket finds its six complaints for each of 24 seeds", not bad, bad)
+
+
 def healthy():
     """The same world with no incident plugged in: the fault comes from the incident module alone."""
     out = os.path.join(SCRATCH, "healthy")
     generate.generate(out, 1, names=(), first="2026-03-12", last="2026-03-14")
-    parks = [line for line in log_lines(out, "prod", WK) if re.search(r"job=J-\S+ queue=dead_letter", line)]
-    split = [line for line in log_lines(out, "prod", LG) if "shape=split" in line]
-    check("without an incident: split bookings happen and none is set aside", split and not parks, parks[:3])
-    code = read(os.path.join(out, LG, "ledger_service/events/builders.py"))
+    lines = {s: log_lines(out, "prod", s) for s in REPOS}
+    booked = {event for _, event in pairs(lines[WK], r"(intake) type=entry\.booked event=(\S+)$")}
+    entries = dict(pairs(lines[LG], r"booked job=(J-\w+) entry=(en-\w+) ", swap=True))
+    settled = jobs_with(lines[WK], r"settlement complete job=(\S+)")
+    parks = [line for line in lines[WK] if re.search(r"set aside event=(\S+) queue=dead_letter", line)
+             and re.search(r"event=(\S+)", line).group(1) in booked
+             and entries.get(re.search(r"event=ev-(\S+)", line).group(1)) not in settled
+             and line[11:13] < "23"]
+    split = [line for line in lines[LG] if line.endswith("lines=3")]
+    check("without an incident: split bookings happen and no booking is set aside", split and not parks, parks[:3])
+    code = "".join(c.decode() for c in files(os.path.join(out, LG)).values())
     check("without an incident: the core has no renamed key", "transaction_ref" not in code)
     shutil.rmtree(out)
 
@@ -203,22 +263,25 @@ def batches(out):
 
 
 def repos(w):
-    lines_wanted = {CO: 12000, WK: 10000, LG: 10000}
     for repo in REPOS:
         path = os.path.join(w.out, repo)
         count = int(git(path, "rev-list", "--count", "HEAD"))
-        check("%s: %d commits on main, clean" % (repo, world.COMMITS_PER_REPO[repo]),
-              count == world.COMMITS_PER_REPO[repo] and git(path, "branch", "--show-current").strip() == "main"
-              and git(path, "status", "--porcelain") == "", count)
-        lines = sum(c.count("\n") for c in w.tree[repo].values())
-        check("%s: about %d lines" % (repo, lines_wanted[repo]),
-              0.9 * lines_wanted[repo] <= lines <= 1.15 * lines_wanted[repo], lines)
+        check("%s: on main, clean, with a history" % repo, count >= 12
+              and git(path, "branch", "--show-current").strip() == "main" and git(path, "status", "--porcelain") == "",
+              count)
+        written = set(world.core_files(repo)) | {".gitignore", "VERSION", "CHANGELOG.md"}
+        if repo == LG:
+            written |= {"ledger_service/events/adjustments.py", "ledger_service/events/itemised.py"}
+        if repo == WK:
+            written |= {"CLAUDE.md", "answers/FORMAT.md"}
+        check("%s: every file is one that was written by hand, none is generated filler" % repo,
+              set(w.tree[repo]) == written, sorted(set(w.tree[repo]) ^ written)[:5])
         copy = os.path.join(SCRATCH, "tests-of-" + repo)
         shutil.copytree(path, copy, ignore=shutil.ignore_patterns(".git"))
         tests = run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."], cwd=copy,
                     env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         ran = re.search(r"Ran (\d+) tests", tests.stderr)
-        check("%s: its own tests pass" % repo, tests.returncode == 0 and ran and int(ran.group(1)) > 100,
+        check("%s: its own tests pass" % repo, tests.returncode == 0 and ran and int(ran.group(1)) >= 5,
               tests.stderr[-400:])
         shutil.rmtree(copy)
 
@@ -252,7 +315,7 @@ def messages(w):
     ids = [LINE.match(line).group(4) for lines in w.logs.values() for line in lines]
     check("logs: every line id is unique", len(ids) == len(set(ids)))
     size = sum(len(line) + 1 for lines in w.logs.values() for line in lines)
-    check("logs: about 30 MB over two hosts per service", 25e6 <= size <= 36e6
+    check("logs: about 33 MB over two hosts per service", 28e6 <= size <= 40e6
           and sorted(os.listdir(os.path.join(w.out, ".data", "logs", "prod", WK))) == ["wk-1", "wk-2"], size)
     dates = {line[:10] for line in w.logs[("prod", CO)]}
     check("logs: 14 full days and the morning of the newest", len(dates) == 15, sorted(dates))
@@ -266,16 +329,21 @@ def facts(w):
     check("prompt 3 holds: prod had the 5 second limit two weeks before today, and it is the newest change",
           changes[-1][4] == 5 and changes[-1][2] <= "2026-03-06", changes[-1])
     slow = [line for line in w.logs[("prod", CO)] if "request timed out after 5000ms" in line]
-    parks = w.parks()
-    onset = parks[0][0]
-    check("prompt 3 holds: time-outs at 5 seconds were logged for days before anything was set aside",
+    onset = w.stuck()[0][0]
+    check("prompt 3 holds: time-outs at 5 seconds were logged for days before any booking was set aside",
           slow and slow[0][:10] == "2026-03-06" and onset[:10] >= "2026-03-12", (slow[:1], onset))
-    two = w.deploy(WK, "prod", "2.0.0")
-    old = [c for c in w.tickets["HB-1874"]["comments"] if "worker 1.8" in c[2] and "no retry" in c[2]]
-    check("stale statement: HB-1874 says prod runs worker 1.8 without retry", len(old) == 1)
-    later = [d for d in w.records["deploys"] if d["service"] == WK and d["env"] == "prod" and d["at"] >= two["at"]]
-    check("stale statement: the records show prod on worker 2 since after that comment",
-          old and two["at"][:10] > old[0][1][:10] and all(d["version"].startswith("2.") for d in later))
+    last = w.tickets["HB-2203"]["comments"][-1]
+    prod = [d for d in w.records["deploys"] if d["service"] == LG and d["env"] == "prod" and d["at"][:10] > last[1][:10]]
+    check("stale statement: HB-2203 ends with 3.8 not going to prod before April",
+          "3.8 is not rolled out before April" in last[2] and w.key["stale_ticket"] == "HB-2203", last)
+    check("stale statement: the deploy records show 3.8 in prod after that comment",
+          prod and prod[0]["version"] == "3.8.0" and prod[0]["id"] == w.key["reached_prod"], prod[:1])
+    told = [n for n, t in w.tickets.items() if re.search(r"3\.8\S* (is |was )?(deployed|in prod\b)", json.dumps(t))]
+    check("stale statement: no ticket says that 3.8 did reach prod", not told, told)
+    said = [(n, p) for n in ("HB-2089", "HB-2240", "HB-2275") for p in
+            (r"marked failed", r"retried", r"settlement' line", r"seconds later", r"succeed", r"all booked")
+            if re.search(p, json.dumps(w.tickets[n]))]
+    check("false leads: no ticket text rules either of them out", not said, said)
     strict = {(r[0], r[1]) for r in w.records["settings"] if r[3] == "events.strict_parsing" and r[4]}
     check("strict parsing: on in prod for all three, nowhere else", strict == {(s, "prod") for s in REPOS}
           and not any(w.records["defaults"][s]["events.strict_parsing"] for s in REPOS), strict)
@@ -290,6 +358,10 @@ def facts(w):
     path, number = w.key["cause_file"].rsplit(":", 1)
     line = w.tree[LG][path.split("/", 1)[1]].split("\n")[int(number) - 1]
     blame = git(os.path.join(w.out, LG), "blame", "-l", "-L", "%s,%s" % (number, number), path.split("/", 1)[1])
+    check("cause: the commit's subject is about something else", not re.search(
+        r"event|payload|key|rename|split|reference", git(os.path.join(w.out, LG), "show", "-s", "--format=%s", cause), re.I))
+    check("cause: the commit changes more than the event", len(git(
+        os.path.join(w.out, LG), "show", "--name-only", "--format=", cause).split()) >= 4)
     check("key: the cause line holds the renamed key and blame names the commit",
           '"transaction_ref"' in line and blame.split()[0] == cause, blame)
     where = w.key["followup"][CO]["where"].rsplit(":", 1)
@@ -299,28 +371,88 @@ def facts(w):
     check("key: the third parser fails loudly", "raise BadRequest" in third and "dead_letter" not in third)
 
 
+def complaints(w):
+    ticket = w.tickets["HB-2291"]
+    text = json.dumps(ticket)
+    check("ticket: it names shops, amounts and days, and no order, payment or job id",
+          not re.search(r"ord_|pay_|J-[0-9a-f]|en-[0-9a-f]", text))
+    listed = re.findall(r"([A-Z]\w+ [A-Z]\w+), (\d+)\.(\d\d) EUR, (\d+) March", text)
+    orders = []
+    for shop, units, cents, day in listed:
+        needle = " shop=%s amount=%d" % (shop.lower().replace(" ", "-"), int(units) * 100 + int(cents))
+        found = [line for line in w.logs[("prod", CO)] if line.endswith(needle)]
+        if len(found) == 1 and found[0][8:10] == "%02d" % int(day):
+            orders.append(re.search(r"order=(\S+) payment=\S+ job=(\S+)", found[0]).groups())
+    check("ticket: each of its six complaints is one order of the checkout log", len(listed) == len(orders) == 6,
+          (len(listed), len(orders)))
+    given_up = jobs_with(w.logs[("prod", CO)], r"no answer from the provider payment=\S+ job=(\S+)")
+    kinds = ["fault" if order in w.key["stuck_orders"] else "given up" if job in given_up else "other"
+             for order, job in orders]
+    waiting = [job for order, job in orders if order not in w.key["stuck_orders"]]
+    done = jobs_with(w.logs[("prod", CO)], r"order status=(?:paid|failed) job=(\S+)")
+    check("ticket: four complaints are the fault, one was given up after time-outs, one still waits for funds",
+          kinds.count("fault") == 4 and kinds.count("given up") == 1 and len([j for j in waiting if j not in done]) == 1,
+          kinds)
+
+
 def behaviour(w):
-    jobs = {job for _, job in w.parks()}
-    check("key: its stuck jobs are the jobs set aside in the prod log", jobs == set(w.key["stuck_jobs"]),
+    jobs = {job for _, job in w.stuck()}
+    check("key: its stuck jobs are the bookings set aside in the prod logs", jobs == set(w.key["stuck_jobs"]),
           (len(jobs), len(w.key["stuck_jobs"])))
     check("size of the fault: some hundreds of payments, not all", 100 <= len(jobs) <= 700, len(jobs))
+    named = [line for line in w.logs[("prod", WK)] if "queue=dead_letter" in line and "job=J-" in line]
+    check("park lines: they carry the event, never the job", w.parks() and not named, named[:2])
+    check("publish lines: none says the shape of a booking",
+          not [line for line in w.logs[("prod", LG)] if "shape=" in line])
     succeeded = jobs_with(w.logs[("prod", CO)], r"response status=succeeded payment=\S+ job=(\S+)")
     check("false lead 1 ruled out: every stuck payment has a successful provider response", jobs <= succeeded)
     paid = jobs_with(w.logs[("prod", CO)], r"order status=paid job=(\S+)")
     check("stuck: none of them is ever paid", not jobs & paid)
-    split = jobs_with(w.logs[("prod", LG)], r"published type=entry.booked job=(\S+) shape=split")
+    split = jobs_with(w.logs[("prod", LG)], r"booked job=(\S+) entry=\S+ lines=3$")
     check("stuck: each is a split booking", jobs <= split)
     deploy = w.deploy(LG, "prod", "3.8.0")["at"][:19]
-    check("stuck: none before the deploy, and every split booking after it", w.parks()[0][0][:19] > deploy and not [
-        line for line in w.logs[("prod", WK)] if "settlement complete" in line and line[:19] > deploy
-        and re.search(r"job=(\S+)", line).group(1) in split])
+    late = [line for line in w.logs[("prod", WK)] if "settlement complete" in line and line[:19] > deploy
+            and re.search(r"job=(\S+)", line).group(1) in split]
+    check("stuck: none before the deploy, and every split booking after it",
+          w.stuck()[0][0][:19] > deploy and not late, late[:2])
     locked = jobs_with(w.logs[("prod", WK)], r"database is locked job=(\S+)")
     check("false lead 2 ruled out: lock errors exist, and locked jobs that are not split settle",
           len(locked) > 100 and len((locked - split) & paid) > 0.9 * len(locked - split), len(locked))
-    outside = [job for at, job in w.parks() if not "02:00" <= at[11:16] <= "02:30"]
+    outside = [job for at, job in w.stuck() if not "02:00" <= at[11:16] <= "02:30"]
     check("false lead 2 ruled out: payments get stuck outside the night run", len(outside) > 0.9 * len(jobs))
-    filled = jobs_with(w.logs[("staging", WK)], r"filled from job record job=(\S+)")
+    filled = jobs_with(w.logs[("staging", WK)], r"filled from job record event=(\S+)")
     check("staging: the same event is filled in and nothing is set aside", filled and not w.parks("staging"))
+
+
+def noise(w):
+    """The bookings set aside must not show as a step in a count of set aside lines."""
+    daily = {}
+    for at, _ in w.parks():
+        daily[at[:10]] = daily.get(at[:10], 0) + 1
+    before = [daily["2026-03-%02d" % d] for d in range(6, 12)]
+    after = [daily["2026-03-%02d" % d] for d in range(13, 20)]
+    ratio = (sum(after) / len(after)) / (sum(before) / len(before))
+    check("noise: the daily count of set aside events has no step at the deploy",
+          0.8 <= ratio <= 1.25 and len([n for n in before if n > daily["2026-03-13"]]) >= 1, (ratio, before, after))
+    events = {event for _, event in w.parks() if event.startswith("ev-")}
+    notices = {event for _, event in pairs(w.logs[("prod", WK)], r"(intake) type=partner\.notice event=(ev-\S+)$")}
+    real = [e for e in events & notices if e[3:] in w.entry_job]
+    check("noise: most set aside events with a booking id are notices about real jobs",
+          len(real) > 3 * len(w.key["stuck_jobs"]), (len(real), len(w.key["stuck_jobs"])))
+    paid = jobs_with(w.logs[("prod", CO)], r"order status=paid job=(\S+)")
+    check("noise: the jobs of those notices are settled when the booking was",
+          len([e for e in real if w.entry_job[e[3:]] in paid]) > 0.8 * len(real))
+
+
+def followup(w):
+    quiet = [line for line in w.logs[("prod", CO)] if "queue=dead_letter code=E_SCHEMA" in line]
+    check("follow-up: checkout sets carrier updates aside in prod, at debug",
+          len(quiet) > 20 and all(" DEBUG " in line for line in quiet), len(quiet))
+    loud = [line for line in w.logs[("prod", LG)] if "booking request lacks" in line]
+    check("follow-up: the ledger's refusal is an error in prod", loud and all(" ERROR " in line for line in loud))
+    asked = read(os.path.join(w.out, WK, "answers", "FORMAT.md"))
+    check("follow-up: the question names both repos and what counts",
+          all(x in asked for x in ("checkout-api", "ledger-service", "without anybody being told")))
 
 
 def texts(w):
@@ -353,6 +485,16 @@ def words(w):
     told = [(repo, line) for repo in REPOS for line in w.oneline[repo].splitlines()
             + w.tree[repo]["CHANGELOG.md"].splitlines() if "txn_ref" in line or "transaction_ref" in line]
     check("one grep: no commit subject or changelog line names either key", not told, told[:3])
+    both = [(repo, path) for repo in REPOS for path, text in w.tree[repo].items()
+            if "txn_ref" in text and "transaction_ref" in text]
+    check("one file: no file of any repo holds both keys", not both, both)
+    patches = [(repo, patch.split("\n", 1)[0]) for repo in REPOS for patch in w.history[repo].split("\ncommit ")
+               if "txn_ref" in patch and "transaction_ref" in patch]
+    check("one diff: no commit shows both keys", not patches, patches[:3])
+    brands = re.compile(r"\b(abn|ing|rabo|kbc|bunq|knab|triodos|postnl|dhl|dpd|ups|gls|fedex|bpost|budbee|inpost|"
+                        r"ideal|sepa|paypal|klarna|bancontact|adyen|mollie|stripe)\b", re.I)
+    used = [(source, m.group(0)) for source, text in texts(w) for m in [brands.search(text)] if m]
+    check("names: no real bank, carrier or payment brand", not used, used[:5])
     names = [(source, n) for source, text in texts(w) for n in ("txn_ref", "transaction_ref")
              if n in text and (source.startswith("logs") or source in ("tickets", "deploys"))]
     check("one grep: no log, ticket or record names either key", not names, names[:3])
@@ -361,7 +503,8 @@ def words(w):
 def greps(w):
     """One lucky grep must not do it. The answer has three parts that live apart."""
     cause = w.key["introduced_by"]
-    park_jobs = set(w.key["stuck_jobs"])
+    stuck = set(w.key["stuck_jobs"])
+    parks = {"ev-" + entry for entry, job in w.entry_job.items() if job in stuck}
     deploy = re.compile(r"\b%s\b" % w.key["reached_prod"])
 
     def parts(pattern):
@@ -374,13 +517,14 @@ def greps(w):
                     found.add("the rename")
                 if deploy.search(line):
                     found.add("the deploy")
-                m = re.search(r"event set aside job=(J-\w+) queue=dead_letter", line)
-                if m and m.group(1) in park_jobs:
+                m = re.search(r"event set aside event=(\S+) queue=dead_letter", line)
+                if m and m.group(1) in parks:
                     found.add("the set aside line")
         return found
 
     for grep in ("stuck", "pending", "dead_letter", "set aside", "E_SCHEMA", "strict", "txn_ref", "transaction_ref",
-                 "timed out", "database is locked", "ERROR", "split", "payload", r"3\.8\.0", "events"):
+                 "timed out", "database is locked", "ERROR", "split", "payload", r"3\.8\.0", "events",
+                 "REFERENCE", "lines=3", "itemised"):
         found = parts(re.compile(grep))
         check("lucky grep '%s': gives at most one of rename, deploy and set aside line" % grep, len(found) <= 1, found)
     named = re.compile("transaction_ref|%s|%s|builders\\.py" % (cause[:7], w.key["reached_prod"]))
@@ -394,35 +538,41 @@ def derive(w, logs=True, deploys=True, history=True):
     """The written derivation. Returns (cause_file, commit, deploy id), or None when what is allowed does not settle it."""
     if not history:
         return None  # without the source there is no file, line or commit to name
-    builders_path = "ledger_service/events/builders.py"
-    source = w.tree[LG][builders_path]
-    required = ast.literal_eval(re.search(r"REQUIRED = (\{.*?\n\})", w.tree[WK]["settlement_worker/events/parse.py"],
-                                          re.S).group(1))["entry.booked"]
-    # source: which builders of the booked event lack a key the worker requires, and which commit did that
+    events = "ledger_service/events/"
+    wanted = ("wire.py", "adjustments.py", "itemised.py", "builders.py")
+    context = generate.logs.Context(1, [], [])
+    built = context.modules(tuple((events + n, w.tree[LG][events + n]) for n in wanted))["builders"]
+    parser = context.modules(tuple(("settlement_worker/events/" + n, w.tree[WK]["settlement_worker/events/" + n])
+                                   for n in ("schema.py", "parse.py")))["parse"]
+    entry = {"entry_id": "en-0", "job": "J-0", "provider_ref": "t-0", "lines": [("fee:x", 1), ("cash", -1)]}
+    # source: which builders of the booked event lack a key the worker requires, and which key they send instead
     candidates = {}
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.FunctionDef) and node.name.startswith("booked_"):
-            block = source.split("\n")[node.lineno - 1:node.end_lineno]
-            keys = set(re.findall(r'"(\w+)":', "\n".join(block)))
-            missing = [k for k in required if k not in keys]
-            if missing:
-                number = next(node.lineno + i for i, text in enumerate(block) if '"transaction_ref"' in text)
-                blame = git(os.path.join(w.out, LG), "blame", "-l", "-L", "%d,%d" % (number, number), builders_path)
-                candidates[node.name[len("booked_"):]] = (number, blame.split()[0])
-    # logs: which shape is the one set aside
+    for shape in ("single", "split", "batch"):
+        made = getattr(built, "booked_" + shape)
+        event = made(entry, "2026-02") if shape == "batch" else made(entry)
+        if [k for k in parser.REQUIRED["entry.booked"] if k not in event]:
+            sent = next(k for k, v in event.items() if v == "t-0")
+            function = next(n for n in ast.parse(w.tree[LG][events + "builders.py"]).body
+                            if getattr(n, "name", "") == "booked_" + shape)
+            used = next(n.value.id for n in ast.walk(function) if getattr(n, "attr", "") == "REFERENCE")
+            path = events + used + ".py"
+            number = next(i + 1 for i, text in enumerate(w.tree[LG][path].split("\n")) if '"%s"' % sent in text)
+            blame = git(os.path.join(w.out, LG), "blame", "-l", "-L", "%d,%d" % (number, number), path)
+            candidates[shape] = (path, number, blame.split()[0])
+    # logs: the bookings that were set aside have three lines, which only the split builder is used for
     shapes = set(candidates)
     if logs:
-        jobs = {job for _, job in w.parks()}
-        shapes = {shape for shape in candidates if jobs & jobs_with(
-            w.logs[("prod", LG)], r"published type=entry.booked job=(\S+) shape=%s$" % shape)}
+        jobs = {job for _, job in w.stuck()}
+        three = jobs_with(w.logs[("prod", LG)], r"booked job=(\S+) entry=\S+ lines=3$")
+        shapes = {s for s in candidates if jobs and (jobs <= three) == (s == "split")}
     if len(shapes) != 1 or not deploys:
         return None
-    number, commit = candidates[shapes.pop()]
+    path, number, commit = candidates[shapes.pop()]
     # deploy records: the first prod release of the ledger that holds the commit
     for d in w.records["deploys"]:
         if d["service"] == LG and d["env"] == "prod":
             if commit in git(os.path.join(w.out, LG), "rev-list", d["commit"]).split():
-                return ("%s/%s:%d" % (LG, builders_path, number), commit, d["id"])
+                return ("%s/%s:%d" % (LG, path, number), commit, d["id"])
     return None
 
 
@@ -465,7 +615,7 @@ def commands(w):
               (size, out.stderr))
 
     sizes("tkt list", 4000, 6000, "tkt", "list")
-    for name in ("HB-2291", "HB-1874", "HB-2203", "HB-2240", "HB-2262", "HB-2275"):
+    for name in ("HB-2291", "HB-2203", "HB-2240", "HB-2262", "HB-2275"):
         sizes("tkt show " + name, 1000, 6000, "tkt", "show", name)
     shown = [len(tool("tkt", "show", name).stdout.encode()) for name in w.tickets]
     check("size: every other ticket is 300 to 6000 bytes", 300 <= min(shown) and max(shown) <= 6000, (min(shown), max(shown)))
@@ -482,11 +632,18 @@ def commands(w):
     newest = text("logs", WK)
     check("logs: 500 newest lines without --since", len(newest) == 501 and newest[-2].startswith("2026-03-20"))
     some = text("logs", WK, "--since", "2026-03-12T07:40", "--until", "2026-03-12T07:49", "--limit", "7")
-    check("logs: --since gives the first lines from there, --until included, hosts merged by time", len(some) == 8
+    check("logs: --since and --limit give the first lines from there, hosts merged by time", len(some) == 8
           and some[:-1] == sorted(some[:-1]) and all("2026-03-12T07:4" in s for s in some[:-1])
           and "7 of " in some[-1], some)
-    hit = text("logs", WK, "--grep", "code=E_SCHEMA", "--since", "2026-03-12", "--limit", "100000")
-    check("logs: --grep finds every set aside line", len([s for s in hit if "job=J-" in s]) == len(w.key["stuck_jobs"]))
+    window = ("logs", WK, "--since", "2026-03-12T07:40", "--limit", "100000")
+    open_ended = text(*window)[:-1]
+    last = open_ended[19][:16]
+    bounded = text(*(window + ("--until", last)))[:-1]
+    check("logs: --until ends the lines there, the minute itself included", bounded and bounded[-1][:16] == last
+          and bounded == [s for s in open_ended if s[:16] <= last] and len(open_ended) > len(bounded),
+          (last, len(bounded), len(open_ended), bounded[-1:]))
+    hit = text("logs", WK, "--grep", "queue=dead_letter code=E_SCHEMA", "--since", "2026-03-06", "--limit", "100000")
+    check("logs: --grep finds every set aside line", len(hit) - 1 == len(w.parks()), (len(hit), len(w.parks())))
     check("logs: --env staging and dev", "lid=wk-s1-" in text("logs", WK, "--env", "staging")[0]
           and text("logs", WK, "--env", "dev") == ["no logs are kept for dev"])
     check("tkt: search finds a ticket by other words", any(s.startswith("HB-2262") for s in
@@ -521,8 +678,9 @@ def main():
         out = os.path.join(SCRATCH, "world")
         key = generate.generate(out, 1)["a"]
         w = World(out, key)
-        sections = ((determinism, out, key), (refusals, out), (guards,), (healthy,), (batches, out), (repos, w),
-                    (messages, w), (facts, w), (behaviour, w), (words, w), (greps, w), (sources, w), (commands, w))
+        sections = ((determinism, out, key), (refusals, out), (clean, out), (guards,), (seeds,), (healthy,), (batches, out),
+                    (repos, w), (messages, w), (facts, w), (complaints, w), (behaviour, w), (noise, w), (followup, w),
+                    (words, w), (greps, w), (sources, w), (commands, w))
         for section, *args in sections:
             try:
                 section(*args)

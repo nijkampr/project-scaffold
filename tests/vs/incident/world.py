@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import tempfile
 
-import breadth
 from rng import Stream
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,11 +16,12 @@ UTC = dt.timezone.utc
 
 SERVICES = ("checkout-api", "settlement-worker", "ledger-service")
 ENVS = ("dev", "staging", "prod")
-COMMITS_PER_REPO = {"checkout-api": 200, "settlement-worker": 150, "ledger-service": 150}
-# Files whose content at a release decides what the services do with an event (read by the log simulation).
+# Files whose content at a release decides what the services do with an event (run by the log simulation, in this
+# order; a file that a release does not have yet is left out).
 WATCHED = {
-    "ledger-service": "ledger_service/events/builders.py",
-    "settlement-worker": "settlement_worker/events/parse.py",
+    "ledger-service": ("ledger_service/events/wire.py", "ledger_service/events/adjustments.py",
+                       "ledger_service/events/itemised.py", "ledger_service/events/builders.py"),
+    "settlement-worker": ("settlement_worker/events/schema.py", "settlement_worker/events/parse.py"),
 }
 
 
@@ -89,24 +89,54 @@ SETTINGS = [
 ]
 
 # Changes to the hand written code over the year: (repo, moment, subject, [(path, now, before)]).
+_W, _L, _C = "settlement-worker", "ledger-service", "checkout-api"
 CORE_EDITS = [
-    ("settlement-worker", "2025-11-18T11:20", "parse: strict parsing behind events.strict_parsing", [
+    (_C, "2025-06-24T10:10", "sweeper: say how many orders wait, not only which", [
+        ("checkout_api/sweeper.py", '    log.info("sweep finished waiting=%d", len(old))\n    return [order_id',
+         '    return [order_id'),
+    ]),
+    (_L, "2025-07-30T14:20", "publish: say when a publish is given up", [
+        ("ledger_service/events/publish.py", '    log.error("publish gave up job=%s", event.get("job"))\n    return False',
+         "    return False"),
+    ]),
+    (_C, "2025-08-19T09:45", "provider: a last line when no attempt got an answer", [
+        ("checkout_api/provider.py", '    log.error("no answer from the provider payment=%s job=%s", payment, job)\n    raise Unreachable',
+         "    raise Unreachable"),
+    ]),
+    (_W, "2025-09-02T13:30", "payout: fees for italy", [
+        ("settlement_worker/payout.py", '"es": (18, 105), "it": (18, 115)}', '"es": (18, 105)}'),
+    ]),
+    (_W, "2025-11-18T11:20", "parse: strict parsing behind events.strict_parsing", [
         ("settlement_worker/events/parse.py", 'if strict or "event_id" in missing:', 'if "event_id" in missing:'),
         ("docs/events.md", "`events.strict_parsing` decides what happens to an event that lacks a required key. With it "
          "off, the worker fills what it can from the job record and carries on. With it on, the event goes to the dead "
          "letter table.", "An event that lacks a required key is filled from the job record."),
     ]),
-    ("settlement-worker", "2025-12-09T15:40", "consumer: log set aside events at debug, they filled the alert channel", [
-        ("settlement_worker/consumer.py", 'log.debug("event set aside job=%s queue=dead_letter',
-         'log.warning("event set aside job=%s queue=dead_letter'),
+    (_W, "2025-12-09T15:40", "consumer: log set aside events at debug, they filled the alert channel", [
+        ("settlement_worker/consumer.py", 'log.debug("event set aside event=%s queue=dead_letter',
+         'log.warning("event set aside event=%s queue=dead_letter'),
     ]),
-    ("checkout-api", "2025-12-09T16:05", "intake: log set aside events at debug, as the worker does", [
-        ("checkout_api/events/intake.py", 'log.debug("event set aside job=%s', 'log.warning("event set aside job=%s'),
+    (_C, "2025-12-09T16:05", "intake: log set aside events at debug, as the worker does", [
+        ("checkout_api/events/intake.py", 'log.debug("event set aside event=%s', 'log.warning("event set aside event=%s'),
     ]),
-    ("ledger-service", "2025-10-02T10:30", "publish: log the shape of what was published", [
-        ("ledger_service/events/publish.py",
-         'log.info("published type=%s job=%s shape=%s", event["type"], event.get("job"), shape)',
-         'log.info("published type=%s job=%s", event["type"], event.get("job"))'),
+    (_L, "2026-01-30T09:15", "retry: a longer pause between publish attempts", [
+        ("ledger_service/retry.py", "PAUSE_SECONDS = 0.2", "PAUSE_SECONDS = 0.1"),
+    ]),
+    (_L, "2026-02-03T15:05", "posting: limits for the clearing accounts", [
+        ("ledger_service/posting.py", '    "clearing": (-2000000, 2000000),\n}', "}"),
+    ]),
+    (_L, "2026-02-06T11:50", "batch: the number of entries in the first line of a run", [
+        ("ledger_service/batch.py", 'log.info("month end run started period=%s entries=%d", period, len(entries))',
+         'log.info("month end run started period=%s", period)'),
+    ]),
+    (_L, "2026-02-11T16:30", "docs: what a reader of a booking gets", [
+        ("docs/events.md", "| a refund was booked |\n\nReaders must get the job id, the entry id, the amount and the reference "
+         "of the money movement from every booking.\nThe names on the wire are kept apart from the names in the store.\n",
+         "| a refund was booked |\n"),
+    ]),
+    (_C, "2026-02-17T11:00", "quote: a surcharge per payment method", [
+        ("checkout_api/quote.py", 'SURCHARGE_MINOR = {"card": 25, "instant": 0, "transfer": 0, "wallet": 35}',
+         'SURCHARGE_MINOR = {"card": 25, "instant": 0}'),
     ]),
 ]
 # Files that come later than the first commits: (repo, moment, subject, paths, edits as above).
@@ -120,9 +150,9 @@ LATE_FILES = [
 
 
 class Commit:
-    def __init__(self, repo, moment, author, subject, changes=None, edits=(), register=None, release=None):
+    def __init__(self, repo, moment, author, subject, changes=None, edits=(), release=None):
         self.repo, self.moment, self.author, self.subject = repo, moment, author, subject
-        self.changes, self.edits, self.register, self.release = changes or {}, list(edits), register, release
+        self.changes, self.edits, self.release = changes or {}, list(edits), release
 
 
 def core_files(repo):
@@ -171,32 +201,8 @@ def _first_commits(repo, seed, core):
             changes[".gitignore"] = "__pycache__/\n*.db\nanswers/*.txt\nanswers/pr.md\n"
             changes["VERSION"] = "0.1.0\n"
             changes["CHANGELOG.md"] = "# Changelog\n\n"
-            for family in breadth.FAMILIES:
-                if family.repo == repo:
-                    changes["%s/%s/__init__.py" % (family.package, family.folder)] = breadth.registry(family, [])
         moment = when("2025-04-%02d" % (7 + index * 3)) + dt.timedelta(hours=stream.between(9, 16))
         commits.append(Commit(repo, moment, stream.pick(AUTHORS), subject, changes))
-    return commits
-
-
-def _module_commits(repo, seed, count):
-    """Exactly count commits over the modules of the repo."""
-    stream = Stream(seed, "modules", repo)
-    modules = breadth.modules(repo, seed)
-    if count < len(modules):
-        raise ValueError("%s: %d commits are too few for %d modules" % (repo, count, len(modules)))
-    share = [1] * len(modules)
-    for _ in range(count - len(modules)):
-        share[stream.between(0, len(modules) - 1)] += 1
-    commits = []
-    first_day, last_day = when("2025-04-20"), when("2026-03-19")
-    for module, commits_of_module in zip(modules, share):
-        born = first_day + dt.timedelta(seconds=stream.between(0, 280 * 86400))
-        span = int((last_day - born).total_seconds())
-        later = sorted(born + dt.timedelta(seconds=stream.between(3600, span)) for _ in range(commits_of_module - 1))
-        for index, (moment, step) in enumerate(zip([born] + later, module.history(commits_of_module))):
-            register = (module.family, module.name) if index == 0 else None
-            commits.append(Commit(repo, moment, stream.pick(AUTHORS), step[0], step[1], register=register))
     return commits
 
 
@@ -226,23 +232,17 @@ def plan(repo, seed, incidents, workspace_repo="settlement-worker"):
                 changes[path] = handle.read()
         commits.append(Commit(repo, when("2026-03-19T16:30"), stream.pick(AUTHORS),
                               "docs: where the tickets, logs and deploy records are", changes))
-    commits += _module_commits(repo, seed, COMMITS_PER_REPO[repo] - len(commits))
     commits.sort(key=lambda c: (c.moment, c.subject))
     return commits
 
 
 def assemble(repo, commits):
     """Turns the plan into the full content of each changed file, per commit."""
-    tree, registered, since = {}, {}, []
+    tree, since = {}, []
     for commit in commits:
         changes = dict(commit.changes)
         for path, old, new in commit.edits:
             changes[path] = replace_once(changes.get(path, tree.get(path, "")), old, new, "%s %s" % (repo, path))
-        if commit.register:
-            family, name = commit.register
-            registered.setdefault(family.folder, []).append(name)
-            changes["%s/%s/__init__.py" % (family.package, family.folder)] = breadth.registry(
-                family, registered[family.folder])
         if commit.release:
             notes = "".join("- %s\n" % subject for subject in since)
             old = tree["CHANGELOG.md"]
@@ -256,7 +256,7 @@ def assemble(repo, commits):
         tree.update(changes)
         commit.changes = changes
         if repo in WATCHED:
-            commit.watched = tree.get(WATCHED[repo])
+            commit.watched = tuple((path, tree[path]) for path in WATCHED[repo] if path in tree)
     return tree
 
 

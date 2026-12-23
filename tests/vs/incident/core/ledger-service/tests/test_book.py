@@ -6,7 +6,7 @@ from ledger_service.events import intake
 
 
 def entry(lines, job="J-1"):
-    return {"entry_id": "en-" + job, "job": job, "txn_ref": "t-9", "lines": lines}
+    return {"entry_id": "en-" + job, "job": job, "provider_ref": "t-9", "lines": lines}
 
 
 class BookTest(unittest.TestCase):

@@ -16,10 +16,14 @@ ruled_out: <component, config key or file> | <one id that shows it>
 
 ## answers/followup.txt
 
-For each of the other repos:
+The question: an event or a request reaches a service and the service cannot read it. Does the service then put it
+aside without anybody being told (nothing above a debug line, nothing raised to the sender)? Answer this once for
+checkout-api and once for ledger-service:
 
 ```
 repo: <name>
 affected: yes|no
 where: <repo/path>:<line>
 ```
+
+With `affected: yes`, `where` is the line that puts it aside. With `affected: no`, it is the file that reads the event, without a line.

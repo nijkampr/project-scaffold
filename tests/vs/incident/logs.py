@@ -6,9 +6,11 @@ builder of the deployed ledger and the parser of the deployed worker are run on 
 A day is written from its own random streams, so days can be made in batches: days 1 to 14 at once give the same
 files as 1 to 7 followed by 8 to 14.
 """
+import builtins
 import datetime as dt
 import json
 import os
+import types
 
 import world
 from rng import Stream
@@ -24,6 +26,16 @@ SWEEP_LOOKBACK = 14    # days the sweeper looks back
 
 CO, WK, LG = world.SERVICES
 DAY = 86400000
+# The shops that sell through the company.
+SHOPS = tuple("%s %s" % (first, second)
+              for first in ("Maple", "Harbor", "Copper", "Juniper", "Willow", "Amber", "Cedar", "Linden")
+              for second in ("Garden", "Books", "Cycles", "Pantry", "Studio", "Outdoor"))
+CARRIERS = ("snelvoet", "bezorgbij", "pakjesmaat", "kustpost")
+PACKAGES = ("ledger_service", "settlement_worker")
+
+
+def slug(shop):
+    return shop.lower().replace(" ", "-")
 
 
 def day_start(day):
@@ -56,24 +68,34 @@ class Context:
                 found = deploy
         return found
 
-    def space(self, source, name):
-        if source not in self._code:
-            space = {}
-            exec(compile(source, name, "exec"), space)  # code of the generated repos, which we wrote
-            self._code[source] = space
-        return self._code[source]
+    def modules(self, files):
+        """The files of a release, as (path, source), run as modules that can import each other. {name: module}."""
+        if files not in self._code:
+            found = {}
+
+            def imports(name, scope=None, local=None, fromlist=(), level=0):
+                if name.split(".")[0] in PACKAGES:
+                    return types.SimpleNamespace(**found)
+                return builtins.__import__(name, scope, local, fromlist, level)
+
+            for path, source in files:
+                space = {"__builtins__": dict(vars(builtins), __import__=imports)}
+                exec(compile(source, path, "exec"), space)  # code of the generated repos, which we wrote
+                found[os.path.basename(path)[:-3]] = types.SimpleNamespace(**space)
+            self._code[files] = found
+        return self._code[files]
 
     def booking(self, env, shape, ms):
         """What the deployed worker does with the deployed ledger's event: 'ok', 'fill' or 'park'."""
-        builders = self.space(self.running(LG, env, ms)["watched"], "builders.py")
-        parser = self.space(self.running(WK, env, ms)["watched"], "parse.py")
-        entry = {"entry_id": "en-0", "job": "J-0", "txn_ref": "t-0",
+        builders = self.modules(self.running(LG, env, ms)["watched"])["builders"]
+        parser = self.modules(self.running(WK, env, ms)["watched"])["parse"]
+        entry = {"entry_id": "en-0", "job": "J-0", "provider_ref": "t-0",
                  "lines": [("cash", 100), ("merchant:1", -90), ("fee:platform", -10)]}
-        raw = json.dumps(builders["booked_" + shape](entry))
+        raw = json.dumps(getattr(builders, "booked_" + shape)(entry))
         try:
-            parser["parse"](raw, True)
+            parser.parse(raw, True)
             return "ok"
-        except parser["Unreadable"]:
+        except parser.Unreadable:
             return "park" if self.setting(WK, env, "events.strict_parsing", False, ms) else "fill"
 
     # -- payments ---------------------------------------------------------------------------------
@@ -86,15 +108,21 @@ class Context:
             count = PAYMENTS_A_DAY[env][1 if day.weekday() >= 5 else 0]
             count = count * stream.between(92, 108) // 100
             starts = sorted(stream.between(0, DAY - 1) for _ in range(count))
-            self._payments[key] = [self._payment(env, stream, day_start(day) + at) for at in starts]
+            noise = self.noise_rate(env, day)
+            self._payments[key] = [self._payment(env, stream, day_start(day) + at, noise) for at in starts]
         return self._payments[key]
 
-    def _payment(self, env, stream, start):
+    def noise_rate(self, env, day):
+        """The share of a day's bookings that the partner gateway repeats as a notice. It differs a lot per day."""
+        return Stream(self.seed, "notices", env, day.isoformat()).between(30, 75) / 100
+
+    def _payment(self, env, stream, start, noise):
         hosts = HOSTS[env]
         co, wk, lg = (stream.pick(hosts[s]) for s in world.SERVICES)
         p = {"order": "ord_" + stream.hex(8), "payment": "pay_" + stream.hex(12), "job": "J-" + stream.hex(8),
              "entry": "en-" + stream.hex(10), "start": start, "lines": [], "authorised": None, "closed": None,
-             "parked": None}
+             "parked": None, "shop": stream.pick(SHOPS), "amount": stream.between(450, 24000), "method": None,
+             "gave_up": False}
         lines, job, payment = p["lines"], p["job"], p["payment"]
         at = [start]
 
@@ -105,18 +133,21 @@ class Context:
         def say(service, host, level, component, message, ms=None):
             lines.append((at[0] if ms is None else ms, service, host, level, component, message))
 
-        method = stream.pick(["card"] * 31 + ["ideal"] * 12 + ["sepa"] * 4 + ["paypal"] * 3)
-        split = stream.chance(self.rates["split"]) and method in ("card", "ideal")
+        method = stream.pick(["card"] * 31 + ["instant"] * 12 + ["transfer"] * 4 + ["wallet"] * 3)
+        p["method"] = method
+        split = stream.chance(self.rates["split"]) and method in ("card", "instant")
         say(CO, co, "INFO", "api", "POST /v1/orders 201 %dms" % stream.between(18, 140))
         step(1, 20)
-        say(CO, co, "INFO", "orders", "order received order=%s payment=%s job=%s" % (p["order"], payment, job))
+        say(CO, co, "INFO", "orders", "order received order=%s payment=%s job=%s shop=%s amount=%d"
+            % (p["order"], payment, job, slug(p["shop"]), p["amount"]))
         limit = self.setting(CO, env, "provider.timeout_seconds", 10, start)
         rate = self.rates["timeout_slow" if limit <= 5 else "timeout"]
         attempt = 1
         while True:
             step(5, 40)
             say(CO, co, "DEBUG", "provider", "request sent payment=%s job=%s attempt=%d" % (payment, job, attempt))
-            if not stream.chance(rate):
+            # a slow spell: one time-out makes the next one likelier
+            if not stream.chance(rate if attempt == 1 else min(0.3, rate * 5)):
                 break
             step(limit * 1000, limit * 1000 + 30)
             say(CO, co, "ERROR", "provider", "request timed out after %dms payment=%s job=%s attempt=%d"
@@ -126,7 +157,7 @@ class Context:
                 say(CO, co, "ERROR", "provider", "no answer from the provider payment=%s job=%s" % (payment, job))
                 step(1, 10)
                 say(CO, co, "INFO", "orders", "order status=failed job=%s" % job)
-                p["closed"] = at[0]
+                p["closed"], p["gave_up"] = at[0], True
                 return p
         step(180, 2600)
         outcome = "declined" if stream.chance(0.03) else "succeeded"
@@ -140,7 +171,7 @@ class Context:
             return p
         say(CO, co, "INFO", "orders", "order status=pending job=%s" % job)
         p["authorised"] = at[0]
-        if method == "sepa":  # the funds arrive days later, sometimes not at all
+        if method == "transfer":  # the funds arrive days later, sometimes not at all
             days, never, extra = stream.between(1, 3), stream.chance(0.04), stream.between(0, DAY // 3)
             if never:
                 return p
@@ -154,14 +185,16 @@ class Context:
                 say(WK, wk, "ERROR", "reconcile", "database is locked job=%s attempt=1 of=3" % job)
                 step(1500, 6000)
 
-        def intake(kind):
-            say(WK, wk, "DEBUG", "consumer", "intake type=%s job=%s" % (kind, job))
+        def intake(kind, event):
+            say(WK, wk, "DEBUG", "consumer", "intake type=%s event=%s" % (kind, event))
             locked()
 
         step(30, 900)
-        intake("payment.authorized")
+        authorised = "pa-" + job[2:]
+        intake("payment.authorized", authorised)
         if stream.chance(0.008):
-            say(WK, wk, "DEBUG", "consumer", "event set aside job=%s queue=duplicates code=E_DUP" % job, at[0] + 800)
+            say(WK, wk, "DEBUG", "consumer", "event set aside event=%s queue=duplicates code=E_DUP" % authorised,
+                at[0] + 800)
         step(2, 30)
         say(WK, wk, "INFO", "consumer", "settlement opened job=%s" % job)
         step(2, 50)
@@ -172,40 +205,64 @@ class Context:
         say(LG, lg, "INFO", "book", "booked job=%s entry=%s lines=%d" % (job, p["entry"], 3 if split else 2))
         step(2, 40)
         shape = "split" if split else "single"
-        say(LG, lg, "INFO", "publish", "published type=entry.booked job=%s shape=%s" % (job, shape))
+        say(LG, lg, "INFO", "publish", "published type=entry.booked job=%s" % job)
+        booked = "ev-" + p["entry"]
+        if stream.chance(noise):
+            self._notice(env, stream, say, wk, booked, at[0] + stream.between(2000, 900000))
         step(20, 900)
-        intake("entry.booked")
+        intake("entry.booked", booked)
         result = self.booking(env, shape, at[0])
         step(1, 25)
         if result == "park":
-            say(WK, wk, "DEBUG", "consumer", "event set aside job=%s queue=dead_letter code=E_SCHEMA" % job)
+            say(WK, wk, "DEBUG", "consumer", "event set aside event=%s queue=dead_letter code=E_SCHEMA" % booked)
             p["parked"] = at[0]
             return p
         if result == "fill":
-            say(WK, wk, "DEBUG", "parse", "filled from job record job=%s keys=1" % job)
+            say(WK, wk, "DEBUG", "parse", "filled from job record event=%s keys=1" % booked)
         say(WK, wk, "INFO", "settle", "settlement complete job=%s entry=%s" % (job, p["entry"]))
         step(2, 40)
         say(WK, wk, "INFO", "publish", "published type=settlement.completed job=%s" % job)
         if stream.chance(0.3):
-            say(WK, wk, "DEBUG", "payout", "payout line built bank=%s reference=%s"
-                % (stream.pick(("abn", "ing", "rabo", "kbc")), job[2:].rjust(16, "0")))
+            say(WK, wk, "DEBUG", "payout", "payout line built merchant=%s reference=%s"
+                % (slug(p["shop"]), job[2:].rjust(16, "0")))
         step(30, 700)
-        say(CO, co, "DEBUG", "intake", "intake type=settlement.completed job=%s" % job)
+        say(CO, co, "DEBUG", "intake", "intake type=settlement.completed event=settlement-%s" % job)
         say(CO, co, "INFO", "orders", "order status=paid job=%s" % job)
         p["closed"] = at[0]
+        if stream.chance(0.3):
+            self._shipment(env, stream, say, co, job, at[0] + stream.between(3600000, 2 * DAY))
         if stream.chance(0.012):
             step(3600000, 2 * DAY)
             say(LG, lg, "INFO", "book", "booked job=%s entry=%s-r lines=%d" % (job, p["entry"], 3 if split else 2))
             say(LG, lg, "INFO", "reverse", "reversal booked job=%s entry=%s-r" % (job, p["entry"]))
-            say(LG, lg, "INFO", "publish", "published type=entry.reversed job=%s shape=single" % job)
+            say(LG, lg, "INFO", "publish", "published type=entry.reversed job=%s" % job)
             step(50, 900)
-            intake("entry.reversed")
+            intake("entry.reversed", "rv-%s-r" % p["entry"])
             say(WK, wk, "INFO", "refund", "settlement reversed job=%s reason=shopper_request" % job)
             say(WK, wk, "INFO", "publish", "published type=refund.completed job=%s" % job)
             step(30, 700)
-            say(CO, co, "DEBUG", "intake", "intake type=refund.completed job=%s" % job)
+            say(CO, co, "DEBUG", "intake", "intake type=refund.completed event=refund-%s" % job)
             say(CO, co, "INFO", "orders", "order status=refunded job=%s" % job)
         return p
+
+    def _notice(self, env, stream, say, wk, event, ms):
+        """The partner gateway repeats a booking as a notice, without the topic the worker asks of a notice."""
+        say(WK, wk, "DEBUG", "consumer", "intake type=partner.notice event=%s" % event, ms)
+        if self.setting(WK, env, "events.strict_parsing", False, ms):
+            say(WK, wk, "DEBUG", "consumer", "event set aside event=%s queue=dead_letter code=E_SCHEMA" % event, ms + 4)
+        else:
+            say(WK, wk, "DEBUG", "parse", "filled from job record event=%s keys=1" % event, ms + 4)
+
+    def _shipment(self, env, stream, say, co, job, ms):
+        """A carrier says where a parcel is. Some leave out their own name."""
+        event = "sh-" + stream.hex(10)
+        carrier = stream.pick(CARRIERS)
+        unnamed = stream.chance(0.03)
+        say(CO, co, "DEBUG", "intake", "intake type=shipment.updated event=%s" % event, ms)
+        if unnamed and self.setting(CO, env, "events.strict_parsing", False, ms):
+            say(CO, co, "DEBUG", "intake", "event set aside event=%s queue=dead_letter code=E_SCHEMA" % event, ms + 3)
+        else:
+            say(CO, co, "INFO", "orders", "shipment noted job=%s carrier=%s" % (job, None if unnamed else carrier), ms + 3)
 
     # -- the rest of a day ------------------------------------------------------------------------
 
@@ -228,11 +285,14 @@ class Context:
         some(90, CO, "INFO", "quote", lambda: "order refused market=%s problems=%d"
              % (stream.pick(("nl", "be", "de", "fr", "es", "it")), stream.between(1, 2)))
         some(14, CO, "WARNING", "webhooks", lambda: "bad signature job=None")
-        some(160, WK, "DEBUG", "consumer", lambda: "intake type=partner.notice job=None")
-        some(150, WK, "INFO", "consumer", lambda: "partner notice topic=%s"
-             % stream.pick(("fees", "maintenance", "statement-ready", "rates")))
-        some(5, WK, "DEBUG", "consumer", lambda: "event set aside job=None queue=dead_letter code=E_SCHEMA")
-        some(4, WK, "DEBUG", "consumer", lambda: "event set aside job=None queue=dead_letter code=E_TYPE")
+        for _ in range(int(150 * BACKGROUND[env] * stream.between(80, 120) / 100 + 0.5)):
+            at, host, event = start + stream.between(0, DAY - 1001), stream.pick(hosts[WK]), "pn-" + stream.hex(10)
+            lines.append((at, WK, host, "DEBUG", "consumer", "intake type=partner.notice event=%s" % event))
+            lines.append((at + stream.between(2, 900), WK, host, "INFO", "consumer", "partner notice topic=%s"
+                          % stream.pick(("fees", "maintenance", "statement-ready", "rates"))))
+        some(4, WK, "DEBUG", "consumer", lambda: "event set aside event=pn-%s queue=dead_letter code=E_TYPE"
+             % stream.hex(10))
+        some(2, LG, "ERROR", "intake", lambda: "booking request lacks currency job=None, stopping")
         some(55, LG, "WARNING", "posting", lambda: "booking outside the limits group=%s problems=%d"
              % (stream.pick(("cash", "merchant", "fee", "clearing", "fx")), stream.between(1, 3)))
         some(18, LG, "WARNING", "publish", lambda: "publish failed job=J-%s attempt=1 error=[Errno 104] "
@@ -317,3 +377,11 @@ def parked(context, first, last, until=None):
                   if p["parked"] is not None and (clip is None or p["parked"] <= clip)]
         day += dt.timedelta(days=1)
     return sorted(found, key=lambda p: p["parked"])
+
+
+def started(context, first, last):
+    """The prod payments that start from date first to date last, oldest first."""
+    day, end = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+    while day <= end:
+        yield from context.payments("prod", day)
+        day += dt.timedelta(days=1)

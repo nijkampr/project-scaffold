@@ -5,7 +5,7 @@
 | payment.authorized | checkout-api | a settlement job is opened |
 | entry.booked | ledger-service | the job is marked settled |
 | entry.reversed | ledger-service | the job is marked reversed |
-| partner.notice | partner gateway | recorded only |
+| partner.notice | partner gateway | recorded only. The id is the one of the booking it is about |
 
 ## Parsing
 
