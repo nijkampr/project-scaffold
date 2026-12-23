@@ -347,8 +347,11 @@ def run(task):
         os._exit(job.result())  # an exception of main() is raised here, and ends the process with its traceback
     end = time.time() + 2
     end_children(end)
-    # what is still writing into a temp folder gets until then; a thread stuck in a print does not finish, and writes nothing
-    concurrent.futures.wait([job], timeout=end - time.time())
+    # what is still writing into a temp folder gets 2 seconds; a thread stuck in a print does not finish, and writes nothing. Counted
+    # in steps, not by the clock: a process that stood still meanwhile (swapping, STOP) has not given its threads that time
+    for _ in range(40):
+        if concurrent.futures.wait([job], timeout=0.05).done:
+            break
     for d in temps:
         shutil.rmtree(d, ignore_errors=True)
     os._exit(128 + stopped_by[0])

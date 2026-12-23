@@ -835,7 +835,9 @@ def trials():
                              stderr=subprocess.STDOUT, start_new_session=True, universal_newlines=True)
         while not os.listdir(tmp) and p.poll() is None:  # its handlers are set before its temp folder is there
             time.sleep(0.002)
-        time.sleep(random.uniform(0, 0.12) if n % 8 < 6 else random.uniform(0.3, 1.5))
+        delay = random.uniform(0, 0.12) if n % 8 < 6 else random.uniform(0.3, 1.5)
+        time.sleep(delay)
+        early = p.poll()  # not None: it ended before the signal, so this trial did not try anything
         try:
             os.killpg(p.pid, sig)
         except OSError:
@@ -846,8 +848,11 @@ def trials():
             os.killpg(p.pid, signal.SIGKILL)
             out = "hung\n" + p.communicate()[0]
         left = os.listdir(tmp)
-        if p.returncode != 128 + sig or "Traceback" in out or "FAIL" in out or left:
-            bad.append("trial %d, signal %d: exit %d, left %s\n%s" % (n, sig, p.returncode, left, out[-1500:]))
+        if early is not None or p.returncode != 128 + sig or "Traceback" in out or "FAIL" in out or left:
+            # one line, so it fits in the name of the case: the last line of the output that says what went wrong
+            why = [x for x in out.splitlines() if "FAIL" in x or "Error" in x or "Traceback" in x or x == "hung"] or out.splitlines()[-1:]
+            bad.append("trial %d, signal %d after %.3f s%s: exit %d, left %s, output: %s" % (n, sig, delay,
+                       "" if early is None else " (it had ended before)", p.returncode, left, why[-1][:250] if why else "none"))
 threads = [threading.Thread(target=trials) for _ in range(6)]
 for t in threads:
     t.start()
@@ -856,8 +861,14 @@ for t in threads:
 print(bad[0] if bad else "%d group signals, all 130 or 143 and clean" % count[0])
 sys.exit(1 if bad else 0)
 PY
-rm -rf "$vtd"; mkdir "$vtd"; lim 90 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vgroup.py" "$vsd/validate.py" "$vsd/tasks/discount" "$vtd" > "$vres" 2>&1; vrc=$?
-t "validate: one INT or TERM to its process group gives 130 or 143, no traceback, no FAIL line, no temp folder, again and again" '[ "$vrc" = 0 ] && grep -q "^[0-9]\{3,\} group signals" "$vres" && ! pgrep -f "$vtd" > /dev/null'
+# the task gets one more solution, last by name, whose check sleeps: without it a fast machine finishes the whole run before a late signal
+rm -rf "$vdir"; cp -R "$vsd/tasks/discount" "$vdir"; cp -R "$vdir/solutions/good1" "$vdir/solutions/zz-slow"
+printf 'import time\ntime.sleep(30)\n' >> "$vdir/solutions/zz-slow/src/parcel/invoice.py"
+rm -rf "$vtd"; mkdir "$vtd"; lim 90 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vgroup.py" "$vsd/validate.py" "$vdir" "$vtd" > "$vres" 2>&1; vrc=$?
+vprocs=$(pgrep -f "$vtd"); vwhy=""
+# only the names of the cases reach the log of the suite, so a failure says why in its name
+[ "$vrc" = 0 ] && grep -q "^[0-9]\{3,\} group signals" "$vres" && [ -z "$vprocs" ] || vwhy=" [exit $vrc: $(tail -n 1 "$vres")${vprocs:+, still running: $vprocs}]"
+t "validate: one INT or TERM to its process group gives 130 or 143, no traceback, no FAIL line, no temp folder, again and again$vwhy" '[ "$vrc" = 0 ] && grep -q "^[0-9]\{3,\} group signals" "$vres" && [ -z "$vprocs" ]'
 # nobody reads its output and the pipe is full, so it hangs in a print: TERM and INT still end it
 cat > "$tmp/vfull.py" <<'PY'
 import os, signal, subprocess, sys, time
@@ -958,6 +969,31 @@ t "validate: the temp folder stays gone when a thread was still writing into it"
 mkdir -p "$tmp/vearly"; printf 'import os, signal\nos.kill(os.getpid(), signal.SIGINT)\n' > "$tmp/vearly/json.py"
 rm -rf "$vtd"; mkdir "$vtd"; lim 30 env TMPDIR="$vtd" PYTHONPATH="$tmp/vearly" PYTHONDONTWRITEBYTECODE=1 python3 "$vsd/validate.py" "$vsd/tasks/discount" > "$vres" 2>&1; vrc=$?
 t "validate: a signal during its imports is taken too: 130, no traceback, no temp folder" '[ "$vrc" = 130 ] && [ ! -s "$vres" ] && [ -z "$(ls -A "$vtd")" ]'
+# the process stands still for longer than the wait for its threads (a machine that swaps, a STOP): the wait is not over because of that
+cat > "$tmp/vstall.py" <<'PY'
+import os, signal, subprocess, sys, tempfile, time
+sys.path.insert(0, sys.argv[1])
+import validate as v
+def main(task):
+    work = tempfile.mkdtemp(dir=sys.argv[2])
+    v.temps.append(work)
+    for i in range(3000):  # so that removing the folder takes a while
+        open(os.path.join(work, "f%d" % i), "w").close()
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(0.3)  # the main thread is waiting for this one by now
+    subprocess.Popen(["sh", "-c", "sleep 3; kill -CONT %d" % os.getpid()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.kill(os.getpid(), signal.SIGSTOP)
+    end, i = time.time() + 0.5, 0
+    while time.time() < end:  # still writing when it runs again
+        os.makedirs(os.path.join(work, "d%d" % i))
+        i += 1
+        time.sleep(0.001)
+    return 0
+v.main = main
+sys.exit(v.run("unused"))
+PY
+rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vstall.py" "$vsd" "$vtd" > "$vres" 2>&1; vrc=$?
+t "validate: a process that stood still after the signal still waits for the thread that writes: no temp folder" '[ "$vrc" = 143 ] && [ -z "$(ls -A "$vtd")" ]'
 # check.py alone under Ctrl-C ends as under TERM: no traceback, its temp folder gone
 cat > "$tmp/vcheck.py" <<'PY'
 import os, signal, subprocess, sys, time
