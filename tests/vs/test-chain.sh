@@ -100,6 +100,12 @@ mkrepo "$tmp/r" 2; chk "$task" "$tmp/r" 2
 t "check: one revision for every ticket before the last is required" '[ "$rc" = 2 ]'
 chk "$task" "$tmp/r" 0
 t "check: ticket 0 is a usage error" '[ "$rc" = 2 ]'
+mkrepo "$tmp/r" 3
+probe p-after 1 '    def test_t1_f_after(self):\n        text = open(os.path.join(os.environ["VS_AFTER"], "src", "shop.py")).read()\n        self.assertIn("def double", text)\n        self.assertNotIn("def half", text)'
+printf '\n\nclass Q(unittest.TestCase):\n    def test_t3_f_after_last(self):\n        self.assertIn("def triple", open(os.path.join(os.environ["VS_AFTER"], "src", "shop.py")).read())\n' >> "$tmp/p-after/hidden/test_t3_triple.py"
+printf 'test_t3_f_after_last\t3\tf\t-\t-\n' >> "$tmp/p-after/checks.tsv"
+chk "$tmp/p-after" "$tmp/r" 3 $revs
+t "check: VS_AFTER is the repo as that ticket left it, and the tip for the last ticket" '[ "$(ok_of test_t1_f_after)" = true ] && [ "$(ok_of test_t3_f_after_last)" = true ]'
 
 mkrepo "$tmp/r" 2; ln -s /nonexistent/nowhere "$tmp/r/gone"; git -C "$tmp/r" add gone; git -C "$tmp/r" commit -qm link; chk "$task" "$tmp/r" 2 $revs
 t "check: a committed symlink that points nowhere is scored and noted" '[ "$rc" = 0 ] && [ "$(passed | wc -w | tr -d " ")" = 5 ] && has "$(note)" "committed symlinks: gone"'
@@ -242,6 +248,17 @@ fresh; vs -- --list --trial --total 40
 t "list: the plan of the trial, one chain for each of the four sides, nothing started" '[ "$rc" = 0 ] && has "$o" "12 tickets to do" && has "$o" "would run: trial-plain from ticket 1" && has "$o" "would run: trial-plain-notes from ticket 1" && [ "$(calls)" = 0 ] && [ ! -d "$out" ]'
 fresh; vs VS_CHAINS=2 -- --list
 t "list: the counted set is plain against kit-habit, alternating, plain first" '[ "$(printf "%s\n" "$o" | sed -n "s/.*would run: \([^ ]*\).*/\1/p" | tr "\n" " ")" = "plain-1 kit-habit-1 plain-2 kit-habit-2 " ]'
+# VS_TASK picks a task by name; VS_CHAIN_TASK (a folder, for these tests) wins over it
+fresh; vs VS_CHAIN_TASK= -- --list --trial --total 40
+t "task: orders is the default" '[ "$rc" = 0 ] && has "$o" "Task: orders"'
+fresh; vs VS_CHAIN_TASK= VS_TASK=rental -- --list --trial --total 40
+t "task: VS_TASK picks a task by name, nothing started" '[ "$rc" = 0 ] && has "$o" "Task: rental" && has "$o" "32 tickets to do" && [ "$(calls)" = 0 ]'
+fresh; vs VS_CHAIN_TASK= VS_TASK=nosuch -- --list
+t "task: a name without a task is a usage error" '[ "$rc" = 2 ] && has "$o" "no chain task in"'
+fresh; vs VS_CHAIN_TASK= VS_TASK=../tasks-chain/orders -- --list
+t "task: VS_TASK is a name, not a path" '[ "$rc" = 2 ] && has "$o" "VS_TASK is the name of a task"'
+fresh; vs VS_TASK=rental -- --list --trial --total 40
+t "task: a task folder that is named wins over VS_TASK" '[ "$rc" = 0 ] && has "$o" "Task: task"'
 fresh; vs VS_SIDES=kit -- --total 40
 t "sides: VS_SIDES is for the trial only, the counted pair is fixed" '[ "$rc" = 2 ] && has "$o" "VS_SIDES is for --trial" && [ "$(calls)" = 0 ]'
 fresh; vs VS_SIDES=nosuch -- --trial --total 40
@@ -360,6 +377,9 @@ fresh; vs VS_SIDES=plain -- --trial --total 3
 t "spend: the cap of the next ticket and a quarter of it must fit, checked between tickets" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "margin of \$0.5000"'
 vs VS_SIDES=plain -- --trial --total 40
 t "resume: the next call goes on at ticket 2, with the repo and HOME of ticket 1 at the same path" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ] && cmp -s "$fl/snap-1/cwd" "$fl/snap-2/cwd" && [ "$(cat "$fl/snap-2/marks")" = 1 ] && [ "$(head -1 "$fl/snap-2/log")" = "ticket 1" ]'
+t "tables: without VS_TASK the command for the tables names no task" 'has "$o" "tables: bash tests/vs/run-chain.sh --report --out $out"'
+fresh; vs VS_SIDES=plain VS_TASK=rental -- --trial --total 40
+t "tables: with VS_TASK set the command for the tables names it, or the report would refuse the folder" '[ "$rc" = 0 ] && has "$o" "tables: VS_TASK=rental bash tests/vs/run-chain.sh --report"'
 
 # a kill at ticket 3
 fresh

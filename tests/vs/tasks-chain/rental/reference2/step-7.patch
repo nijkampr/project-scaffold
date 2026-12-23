@@ -1,0 +1,140 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a9b112e..2c34909 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Damage charges and early returns.
++
+ - Customer file for the accountant.
+ 
+ - Maintenance and broken tools.
+diff --git a/docs/cli.md b/docs/cli.md
+index 595f192..06319f7 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -49,3 +49,7 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ - `maintenance add TOOL --date D --note TEXT [--rental N --minutes M] --reason TEXT`, `maintenance list TOOL`, `maintenance out TOOL`, `maintenance back TOOL`.
+ 
+ - `customer export --file FILE`.
++
++## Breakage
++
++- `damage add RENTAL PERCENT --date D --reason TEXT`, `damage statement RENTAL --file FILE`.
+diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
+index 7a668ed..8316898 100644
+--- a/src/toolhire/cli.py
++++ b/src/toolhire/cli.py
+@@ -5,7 +5,7 @@ import sys
+ from toolhire import config
+ from toolhire.commands import customers, rentals, reports, setup
+ from toolhire.errors import ConfigError, HireError
+-from toolhire.features import booking, pricing_change, shopfloor
++from toolhire.features import booking, pricing_change, shopfloor, breakage
+ from toolhire.store import db
+ 
+ 
+@@ -14,7 +14,7 @@ def build_parser():
+     parser.add_argument("--db", default="toolhire.db")
+     parser.add_argument("--config")
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor):
++    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor, breakage):
+         module.register(sub)
+     return parser
+ 
+diff --git a/src/toolhire/commands/rentals.py b/src/toolhire/commands/rentals.py
+index b70aaeb..f6858ef 100644
+--- a/src/toolhire/commands/rentals.py
++++ b/src/toolhire/commands/rentals.py
+@@ -12,7 +12,10 @@ def rental_return(args, conn, cfg):
+     rental = rentals.get(conn, args.rental)
+     print("price: %s" % money.show(rental["price_cents"]))
+     print("late fee: %s" % money.show(fee))
+-    print("to pay: %s" % money.show(rentals.owed(conn, args.rental)))
++    balance = rentals.owed(conn, args.rental)
++    print("to pay: %s" % money.show(max(balance, 0)))
++    if balance < 0:
++        print("credit for the customer: %s" % money.show(-balance))
+     print("deposit back: %s" % money.show(rentals.refund(conn, args.rental)))
+ 
+ 
+diff --git a/src/toolhire/features/breakage.py b/src/toolhire/features/breakage.py
+new file mode 100644
+index 0000000..18f22a9
+--- /dev/null
++++ b/src/toolhire/features/breakage.py
+@@ -0,0 +1,43 @@
++"""Broken tools that come back."""
++import csv
++
++from toolhire.errors import HireError
++from toolhire.features import shopfloor
++from toolhire.rules import dates, money
++from toolhire.store import rentals, tools
++
++
++def add(args, conn, cfg):
++    if args.percent < 1 or args.percent > 100:
++        raise HireError("percentage 1 to 100")
++    rental = rentals.get(conn, args.rental)
++    exact = tools.get(conn, rental["code"])["value_cents"] * args.percent
++    cents = 5 * (exact // 500)
++    shopfloor.extra(conn, args.rental, "damage", cents, dates.parse(args.date).isoformat(), args.reason)
++    print("damage charge " + money.show(cents))
++
++
++def statement(args, conn, cfg):
++    rental = rentals.get(conn, args.rental)
++    total = 0
++    with open(args.file, "w", encoding="utf-8", newline="") as handle:
++        out = csv.writer(handle)
++        out.writerow(["rental_no", "insured", "tool_code", "eur"])
++        for row in conn.execute("SELECT amount FROM extras WHERE rental = ? AND sort = 'damage'", (args.rental,)):
++            total += row["amount"]
++            out.writerow([args.rental, rental["customer_name"], rental["code"], money.plain(row["amount"])])
++        out.writerow(["", "all damage", "", money.plain(total)])
++
++
++def register(sub):
++    group = sub.add_parser("damage").add_subparsers(dest="action", required=True)
++    one = group.add_parser("add")
++    one.add_argument("rental", type=int)
++    one.add_argument("percent", type=int)
++    one.add_argument("--date", required=True)
++    one.add_argument("--reason", required=True)
++    one.set_defaults(run=add)
++    two = group.add_parser("statement")
++    two.add_argument("rental", type=int)
++    two.add_argument("--file", required=True)
++    two.set_defaults(run=statement)
+diff --git a/src/toolhire/store/rentals.py b/src/toolhire/store/rentals.py
+index 207c727..4fa5c46 100644
+--- a/src/toolhire/store/rentals.py
++++ b/src/toolhire/store/rentals.py
+@@ -51,6 +51,12 @@ def give_back(conn, cfg, rental_id, day):
+     if day < dates.parse(rental["out_date"]):
+         raise HireError("a tool cannot come back before it went out")
+     fee = fee_on(conn, cfg, rental, day)
++    due, first = dates.parse(rental["due_date"]), dates.parse(rental["out_date"])
++    if day < due:
++        tool = tools.get(conn, rental["code"])
++        shorter = pricing.rental_price(tool["day_cents"], tool["week_cents"], (day - first).days + 1)
++        if shorter < rental["price_cents"]:
++            conn.execute("UPDATE rentals SET price_cents = ? WHERE id = ?", (shorter, rental_id))
+     conn.execute("UPDATE rentals SET return_date = ?, late_cents = ? WHERE id = ?", (day.isoformat(), fee, rental_id))
+     audit.record(conn, "rental", rental_id, "return", returned=day.isoformat(), late=fee)
+     return fee
+@@ -94,7 +100,9 @@ def closed_listing(conn):
+ 
+ def refund(conn, rental_id):
+     """What the customer gets back of the deposit."""
+-    return max(0, get(conn, rental_id)["deposit_cents"] - owed(conn, rental_id))
++    due_now = owed(conn, rental_id)
++    kept = get(conn, rental_id)["deposit_cents"]
++    return kept if due_now <= 0 else max(0, kept - due_now)
+ 
+ 
+ def deposits_out(conn):

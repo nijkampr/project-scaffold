@@ -5,7 +5,8 @@ The checked state is the tip the session left: HEAD of the repo, on whatever bra
 committed is not scored, and neither are commits on a branch that is not part of HEAD: "note" names both. The tests of the repo as it was first given are
 put back and run, then the hidden tests of tickets 1 to k, each ticket's on its own copy. For the tests of ticket j, VS_BASE is the
 repo as it was before ticket j: the first one is the base of the task, and the other k-1 are the <rev> arguments, the head of the repo
-before ticket 2, before ticket 3, and so on. With --only the hidden tests of ticket k run and those of no earlier ticket. The base of the task is named in <task>/task.conf (base=<path from the task folder>).
+before ticket 2, before ticket 3, and so on. VS_AFTER is the repo as ticket j left it (the next
+<rev>, or the tip for ticket k), for a test that asks what one ticket did and nothing later. With --only the hidden tests of ticket k run and those of no earlier ticket. The base of the task is named in <task>/task.conf (base=<path from the task folder>).
 
 Prints one JSON object. "tests" has one entry per hidden test, with the ticket, kind, check id and carriers of <task>/checks.tsv
 and whether it passed. A test that did not run counts as failed. Exit 0 whenever it could decide.
@@ -37,9 +38,9 @@ print("\n" + sys.argv[2] + json.dumps({"total": res.testsRun, "passed": res.pass
 """
 
 
-def run_tests(tree, tests_dir, base):
+def run_tests(tree, tests_dir, base, after):
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.path.join(tree, "src"), "PYTHONDONTWRITEBYTECODE": "1",
-           "VS_REPO": tree, "VS_BASE": base, "HOME": tree}
+           "VS_REPO": tree, "VS_BASE": base, "VS_AFTER": after, "HOME": tree}
     mark = "result-%s " % uuid.uuid4().hex  # a line the code under test prints is not taken for the result
     try:
         p = subprocess.run([sys.executable, "-c", RUN, tests_dir, mark], cwd=tree, env=env, capture_output=True, timeout=LIMIT)
@@ -131,7 +132,7 @@ def score(task, repo, k, revs, work, only=False):
     elif os.path.lexists(theirs):
         os.remove(theirs)
     shutil.copytree(os.path.join(pristine, "tests"), os.path.join(old, "tests"))
-    r = run_tests(old, os.path.join(old, "tests"), pristine)
+    r = run_tests(old, os.path.join(old, "tests"), pristine, old)
     out["existing_total"], out["existing_failed"] = r["total"], r["failed"]
     noted = list(r.get("notes", []))
     hidden = os.path.join(task, "hidden")
@@ -149,7 +150,12 @@ def score(task, repo, k, revs, work, only=False):
         # a fresh copy for each ticket: a test of one ticket cannot leave anything behind for the next
         copy = os.path.join(work, "tree-%d" % j)
         shutil.copytree(tree, copy, symlinks=True)
-        r = run_tests(copy, tests, before)
+        after = copy
+        if j < k:
+            after = os.path.join(work, "after-%d" % j)
+            if not export(repo, revs[j - 1], after):
+                out["note"] += "no revision %s after ticket %d; " % (revs[j - 1], j)
+        r = run_tests(copy, tests, before, after)
         noted += [n for n in r.get("notes", []) if n not in noted]
         passed = set(r["passed"]) - set(r["failed"])
         for row in rows:

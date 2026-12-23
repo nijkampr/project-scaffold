@@ -1,0 +1,10 @@
+diff --git a/src/toolhire/config.py b/src/toolhire/config.py
+index 431c346..6f72d47 100644
+--- a/src/toolhire/config.py
++++ b/src/toolhire/config.py
+@@ -56,4 +56,4 @@ def load(path):
+     if not name:
+         raise ConfigError("shop.name: empty")
+     return Config(name, _whole(parser, "late", "percent", 150, 100, 500), _whole(parser, "late", "grace_days", 0, 0, 14),
+-                  _deposits(parser), _amount(parser, "workshop", "hour_rate", "45.00"))
++                  _deposits(parser), money.parse(parser.get("workshop", "hour_rate", fallback="45.00")) if parser.get("workshop", "hour_rate", fallback="45.00")[0].isdigit() else 4500)

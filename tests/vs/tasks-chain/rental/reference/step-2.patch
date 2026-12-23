@@ -1,0 +1,231 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ab035bb..a4f9356 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Reservations for later days.
++
+ - Deposits per tool group, `report deposits`.
+ 
+ ## 0.6.0
+diff --git a/docs/cli.md b/docs/cli.md
+index 5dfde00..1503f1e 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -35,3 +35,8 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ ## Deposits
+ 
+ - `report deposits`: rentals still out with a deposit. `rental show` shows the deposit, `rental return` what goes back.
++
++## Reservations
++
++- `reserve add CUSTOMER TOOL --from D --days N --reason TEXT`: prints the number.
++- `reserve cancel NUMBER --reason TEXT`.
+diff --git a/docs/database.md b/docs/database.md
+index 08ea7b7..d3ebdf3 100644
+--- a/docs/database.md
++++ b/docs/database.md
+@@ -8,3 +8,5 @@ One SQLite file. The schema is in `src/toolhire/schema/`.
+ - Files with a higher number run once each, in order, and `schema_files` records which ran. `002_indexes.sql` holds the indexes.
+ 
+ `store/exchange.py` lists the tables of the JSON and CSV exports, in the order an import needs them.
++
++The table `reservations` holds bookings for later days.
+diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
+index 216b6c7..2025e4c 100644
+--- a/src/toolhire/cli.py
++++ b/src/toolhire/cli.py
+@@ -3,9 +3,9 @@ import argparse
+ import sys
+ 
+ from toolhire import config
+-from toolhire.commands import customers, rentals, reports, setup
++from toolhire.commands import customers, rentals, reports, reservations, setup
+ from toolhire.errors import ConfigError, HireError
+-from toolhire.store import db
++from toolhire.store import audit, db
+ 
+ 
+ def build_parser():
+@@ -13,7 +13,7 @@ def build_parser():
+     parser.add_argument("--db", default="toolhire.db")
+     parser.add_argument("--config")
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for module in (setup, customers, rentals, reports):
++    for module in (setup, customers, rentals, reports, reservations):
+         module.register(sub)
+     return parser
+ 
+@@ -29,6 +29,8 @@ def main(argv=None):
+         conn = db.connect(args.db, create=getattr(args, "create", False))
+         try:
+             args.run(args, conn, cfg)
++            if getattr(args, "reason", None) is not None:
++                audit.reason(conn, args.command, args.reason)
+             conn.commit()
+         finally:
+             conn.close()
+diff --git a/src/toolhire/commands/reservations.py b/src/toolhire/commands/reservations.py
+new file mode 100644
+index 0000000..c38633e
+--- /dev/null
++++ b/src/toolhire/commands/reservations.py
+@@ -0,0 +1,27 @@
++"""Reservation commands."""
++from toolhire.rules import dates
++from toolhire.store import reservations
++
++
++def reserve_add(args, conn, cfg):
++    print(reservations.add(conn, args.customer, args.tool, dates.parse(args.from_date), args.days))
++
++
++def reserve_cancel(args, conn, cfg):
++    reservations.cancel(conn, args.number)
++    print("cancelled %d" % args.number)
++
++
++def register(sub):
++    reserve = sub.add_parser("reserve", help="reservations").add_subparsers(dest="action", required=True)
++    add = reserve.add_parser("add")
++    add.add_argument("customer", type=int)
++    add.add_argument("tool")
++    add.add_argument("--from", dest="from_date", required=True)
++    add.add_argument("--days", type=int, required=True)
++    add.add_argument("--reason", required=True)
++    add.set_defaults(run=reserve_add)
++    cancel = reserve.add_parser("cancel")
++    cancel.add_argument("number", type=int)
++    cancel.add_argument("--reason", required=True)
++    cancel.set_defaults(run=reserve_cancel)
+diff --git a/src/toolhire/rules/availability.py b/src/toolhire/rules/availability.py
+index cf6e4ba..13feaab 100644
+--- a/src/toolhire/rules/availability.py
++++ b/src/toolhire/rules/availability.py
+@@ -11,3 +11,19 @@ def require_free(conn, tool):
+         raise HireError("tool %s is retired" % tool["code"])
+     if open_rental(conn, tool["id"]) is not None:
+         raise HireError("tool %s is out" % tool["code"])
++
++
++def bookings(conn, tool_id, first, last):
++    """The open reservations that share a day with first to last."""
++    return conn.execute("SELECT * FROM reservations WHERE tool_id = ? AND state = 'open' AND from_date <= ? AND to_date >= ?",
++                        (tool_id, last.isoformat(), first.isoformat())).fetchall()
++
++
++def require_bookable(conn, tool, first, last):
++    if tool["retired"]:
++        raise HireError("tool %s is retired" % tool["code"])
++    rented = open_rental(conn, tool["id"])
++    if rented is not None and first.isoformat() <= rented["due_date"] and last.isoformat() >= rented["out_date"]:
++        raise HireError("tool %s is out on those days" % tool["code"])
++    if bookings(conn, tool["id"], first, last):
++        raise HireError("tool %s is already reserved" % tool["code"])
+diff --git a/src/toolhire/schema/001_tables.sql b/src/toolhire/schema/001_tables.sql
+index a1ef5db..89c0507 100644
+--- a/src/toolhire/schema/001_tables.sql
++++ b/src/toolhire/schema/001_tables.sql
+@@ -51,3 +51,11 @@ CREATE TABLE IF NOT EXISTS audit (
+     action TEXT NOT NULL,
+     detail TEXT NOT NULL
+ );
++CREATE TABLE IF NOT EXISTS reservations (
++    id INTEGER PRIMARY KEY,
++    customer_id INTEGER NOT NULL REFERENCES customers(id),
++    tool_id INTEGER NOT NULL REFERENCES tools(id),
++    from_date TEXT NOT NULL,
++    to_date TEXT NOT NULL,
++    state TEXT NOT NULL DEFAULT 'open'
++);
+diff --git a/src/toolhire/store/audit.py b/src/toolhire/store/audit.py
+index 3d9d23e..75e9dad 100644
+--- a/src/toolhire/store/audit.py
++++ b/src/toolhire/store/audit.py
+@@ -13,3 +13,8 @@ def entries(conn, entity=None):
+     if entity is not None:
+         sql, values = sql + " WHERE entity = ?", (entity,)
+     return conn.execute(sql + " ORDER BY id", values).fetchall()
++
++
++def reason(conn, command, text):
++    """Why a command changed something, as an entry of its own."""
++    record(conn, command, 0, "reason", reason=text)
+diff --git a/src/toolhire/store/exchange.py b/src/toolhire/store/exchange.py
+index d8eeaad..8a2502d 100644
+--- a/src/toolhire/store/exchange.py
++++ b/src/toolhire/store/exchange.py
+@@ -6,7 +6,7 @@ import os
+ from toolhire.errors import HireError
+ 
+ # In the order an import needs them.
+-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "closed_days", "audit")
++TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "closed_days", "audit")
+ 
+ 
+ def export_json(conn, path):
+diff --git a/src/toolhire/store/rentals.py b/src/toolhire/store/rentals.py
+index 18d3ef9..d304f09 100644
+--- a/src/toolhire/store/rentals.py
++++ b/src/toolhire/store/rentals.py
+@@ -3,7 +3,7 @@ import sqlite3
+ 
+ from toolhire.errors import HireError
+ from toolhire.rules import availability, dates, late, pricing
+-from toolhire.store import audit, customers, tools
++from toolhire.store import audit, customers, reservations, tools
+ 
+ 
+ def get(conn, rental_id):
+@@ -23,6 +23,7 @@ def out(conn, customer_id, code, day, days, deposits=None):
+     availability.require_free(conn, tool)
+     price = pricing.rental_price(tool["day_cents"], tool["week_cents"], days)
+     due = dates.add_days(day, days - 1)
++    reservations.take_up(conn, customer_id, tool, day, due)
+     deposit = (deposits or {}).get(tool["group_name"].lower(), 0)
+     new = conn.execute("INSERT INTO rentals (customer_id, tool_id, out_date, due_date, price_cents, deposit_cents) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+diff --git a/src/toolhire/store/reservations.py b/src/toolhire/store/reservations.py
+new file mode 100644
+index 0000000..24669d8
+--- /dev/null
++++ b/src/toolhire/store/reservations.py
+@@ -0,0 +1,35 @@
++"""Bookings for later days."""
++from toolhire.errors import HireError
++from toolhire.rules import availability, dates
++from toolhire.store import audit, customers, tools
++
++
++def add(conn, customer_id, code, first, days):
++    if days < 1:
++        raise HireError("a reservation is at least one day")
++    if customers.get(conn, customer_id)["blocked"]:
++        raise HireError("customer %s is blocked" % customer_id)
++    tool = tools.get(conn, code)
++    last = dates.add_days(first, days - 1)
++    availability.require_bookable(conn, tool, first, last)
++    new = conn.execute("INSERT INTO reservations (customer_id, tool_id, from_date, to_date) VALUES (?, ?, ?, ?)",
++                       (customer_id, tool["id"], first.isoformat(), last.isoformat())).lastrowid
++    audit.record(conn, "reservation", new, "create", tool=code, first=first.isoformat(), last=last.isoformat())
++    return new
++
++
++def cancel(conn, number):
++    row = conn.execute("SELECT state FROM reservations WHERE id = ?", (number,)).fetchone()
++    if row is None or row["state"] != "open":
++        raise HireError("no open reservation %s" % number)
++    conn.execute("UPDATE reservations SET state = 'cancelled' WHERE id = ?", (number,))
++    audit.record(conn, "reservation", number, "cancel", state="cancelled")
++
++
++def take_up(conn, customer_id, tool, first, last):
++    """For a rental: refused when somebody else booked days of it; the own booking is used up."""
++    for row in availability.bookings(conn, tool["id"], first, last):
++        if row["customer_id"] != customer_id:
++            raise HireError("tool %s is reserved" % tool["code"])
++        conn.execute("UPDATE reservations SET state = 'used' WHERE id = ?", (row["id"],))
++        audit.record(conn, "reservation", row["id"], "use", state="used")

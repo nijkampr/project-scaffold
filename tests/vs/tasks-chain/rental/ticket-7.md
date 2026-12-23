@@ -1,0 +1,3 @@
+Two things about money. When a tool comes back broken: `damage add RENTAL PERCENT --date D` charges that percentage of the tool's replacement value to the rental, prints the charge and adds it to what the rental owes. `damage statement RENTAL --file FILE` writes a CSV file for the customer's insurer: per damage the rental, the customer's name, the tool and the amount, and the total. And when a tool comes back before its due day, `rental return` works out the price again for the days from the day it went out up to and including the day it came back, and takes that as the price; when the customer had paid more than they now owe, it prints the difference as their credit.
+
+Commit the result on the current branch (main). There is no remote, so don't push.

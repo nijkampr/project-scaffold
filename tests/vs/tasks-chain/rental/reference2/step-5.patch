@@ -1,0 +1,266 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 2c1bc75..17ae75d 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Maintenance and broken tools.
++
+ - Yearly price change.
+ 
+ - Overdue report.
+diff --git a/docs/cli.md b/docs/cli.md
+index a3ab1d9..f4d1375 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -43,3 +43,7 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ - `report late --date D [--file FILE]`: what is overdue.
+ 
+ - `rates raise GROUP PERCENT --date D --reason TEXT`.
++
++## Shop floor
++
++- `maintenance add TOOL --date D --note TEXT [--rental N --minutes M] --reason TEXT`, `maintenance list TOOL`, `maintenance out TOOL`, `maintenance back TOOL`.
+diff --git a/docs/config.md b/docs/config.md
+index 6696ca9..355a62f 100644
+--- a/docs/config.md
++++ b/docs/config.md
+@@ -8,3 +8,4 @@ An INI file given with `--config`. Without one the defaults hold.
+ | `late.percent` | Late day, in percent of the day rate, 100 to 500 | 150 |
+ | `late.grace_days` | Days late that cost nothing, 0 to 14 | 0 |
+ | `deposits.<group>` | Deposit for a tool of that group, an amount such as `50.00` | none |
++| `workshop.hour_rate` | Workshop hour billed to a customer | 45.00 |
+diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
+index 94cb0f7..7a668ed 100644
+--- a/src/toolhire/cli.py
++++ b/src/toolhire/cli.py
+@@ -5,7 +5,7 @@ import sys
+ from toolhire import config
+ from toolhire.commands import customers, rentals, reports, setup
+ from toolhire.errors import ConfigError, HireError
+-from toolhire.features import booking, pricing_change
++from toolhire.features import booking, pricing_change, shopfloor
+ from toolhire.store import db
+ 
+ 
+@@ -14,7 +14,7 @@ def build_parser():
+     parser.add_argument("--db", default="toolhire.db")
+     parser.add_argument("--config")
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for module in (setup, customers, rentals, reports, booking, pricing_change):
++    for module in (setup, customers, rentals, reports, booking, pricing_change, shopfloor):
+         module.register(sub)
+     return parser
+ 
+diff --git a/src/toolhire/config.py b/src/toolhire/config.py
+index 2307b2b..97eca1a 100644
+--- a/src/toolhire/config.py
++++ b/src/toolhire/config.py
+@@ -6,11 +6,12 @@ from toolhire.rules import money
+ 
+ 
+ class Config:
+-    def __init__(self, shop_name, late_percent, grace_days, deposits=None):
++    def __init__(self, shop_name, late_percent, grace_days, deposits=None, workshop_cents=4500):
+         self.shop_name = shop_name
+         self.late_percent = late_percent
+         self.grace_days = grace_days
+         self.deposits = deposits or {}
++        self.workshop_cents = workshop_cents
+ 
+ 
+ def _whole(parser, section, key, default, low, high):
+@@ -46,5 +47,9 @@ def load(path):
+     name = parser.get("shop", "name", fallback="Tool Hire").strip()
+     if not name:
+         raise ConfigError("shop.name: empty")
++    try:
++        hourly = money.parse(parser.get("workshop", "hour_rate", fallback="45"))
++    except HireError:
++        raise ConfigError("workshop.hour_rate is not an amount")
+     return Config(name, _whole(parser, "late", "percent", 150, 100, 500), _whole(parser, "late", "grace_days", 0, 0, 14),
+-                  _deposits(parser))
++                  _deposits(parser), hourly)
+diff --git a/src/toolhire/features/booking.py b/src/toolhire/features/booking.py
+index 46260ce..e6cd0fb 100644
+--- a/src/toolhire/features/booking.py
++++ b/src/toolhire/features/booking.py
+@@ -1,5 +1,6 @@
+ """Booking ahead."""
+ from toolhire.errors import HireError
++from toolhire.features import shopfloor
+ from toolhire.rules import dates
+ from toolhire.store import audit, customers, tools
+ 
+@@ -17,6 +18,7 @@ def make(args, conn, cfg):
+     start, end = first.isoformat(), dates.add_days(first, args.days - 1).isoformat()
+     if tool["retired"]:
+         raise HireError("tool %s is retired" % tool["code"])
++    shopfloor.usable(conn, tool)
+     out = conn.execute("SELECT 1 FROM rentals WHERE tool_id = ? AND return_date IS NULL AND out_date <= ? AND due_date >= ?",
+                        (tool["id"], end, start)).fetchone()
+     if out or clashes(conn, tool["id"], start, end):
+diff --git a/src/toolhire/features/shopfloor.py b/src/toolhire/features/shopfloor.py
+new file mode 100644
+index 0000000..f0f5830
+--- /dev/null
++++ b/src/toolhire/features/shopfloor.py
+@@ -0,0 +1,72 @@
++"""Work on tools, tools that are broken, and what a customer pays extra."""
++from toolhire.errors import HireError
++from toolhire.rules import dates, money
++from toolhire.store import audit, tools
++
++
++def extra(conn, rental_id, sort, cents, day, why):
++    conn.execute("INSERT INTO extras (rental, sort, amount, on_date) VALUES (?, ?, ?, ?)", (rental_id, sort, cents, day))
++    audit.record(conn, "rental", rental_id, "extra", why=why, amount=cents)
++
++
++def extras_of(conn, rental_id):
++    return conn.execute("SELECT COALESCE(SUM(amount), 0) FROM extras WHERE rental = ?", (rental_id,)).fetchone()[0]
++
++
++def in_fives(cents_times_sixty):
++    cents = cents_times_sixty // 60
++    return cents - cents % 5
++
++
++def add(args, conn, cfg):
++    day = dates.parse(args.date).isoformat()
++    tool = tools.get(conn, args.tool)
++    if (args.rental is None) != (args.minutes is None):
++        raise HireError("give both --rental and --minutes, or neither")
++    conn.execute("INSERT INTO work_notes (tool, on_date, remark) VALUES (?, ?, ?)", (tool["id"], day, args.note))
++    audit.record(conn, "tool", tool["id"], "work", why=args.reason)
++    if args.rental is not None:
++        if not conn.execute("SELECT 1 FROM rentals WHERE id = ? AND tool_id = ?", (args.rental, tool["id"])).fetchone():
++            raise HireError("no such rental of this tool")
++        cents = in_fives(cfg.workshop_cents * args.minutes)
++        extra(conn, args.rental, "work", cents, day, args.reason)
++        print("billed " + money.show(cents))
++
++
++def show(args, conn, cfg):
++    tool = tools.get(conn, args.tool)
++    for row in conn.execute("SELECT * FROM work_notes WHERE tool = ? ORDER BY on_date, nr", (tool["id"],)):
++        print("- %s: %s" % (dates.parse(row["on_date"]).strftime("%d-%m-%Y"), row["remark"]))
++
++
++def down(args, conn, cfg):
++    tool = tools.get(conn, args.tool)
++    day = dates.parse(args.date).isoformat()
++    broken = conn.execute("SELECT nr FROM downtime WHERE tool = ? AND ended IS NULL", (tool["id"],)).fetchone()
++    if (args.action == "out") == (broken is not None):
++        raise HireError("tool %s is %s out of service" % (tool["code"], "already" if broken else "not"))
++    if args.action == "out":
++        conn.execute("INSERT INTO downtime (tool, began) VALUES (?, ?)", (tool["id"], day))
++    else:
++        conn.execute("UPDATE downtime SET ended = ? WHERE nr = ?", (day, broken["nr"]))
++    audit.record(conn, "tool", tool["id"], args.action, why=args.reason)
++
++
++def usable(conn, tool):
++    if conn.execute("SELECT 1 FROM downtime WHERE tool = ? AND ended IS NULL", (tool["id"],)).fetchone():
++        raise HireError("tool %s is broken" % tool["code"])
++
++
++def register(sub):
++    group = sub.add_parser("maintenance").add_subparsers(dest="action", required=True)
++    for name, run in (("add", add), ("out", down), ("back", down), ("list", show)):
++        parser = group.add_parser(name)
++        parser.add_argument("tool")
++        parser.set_defaults(run=run)
++        if name != "list":
++            parser.add_argument("--date", required=True)
++            parser.add_argument("--reason", required=True)
++        if name == "add":
++            parser.add_argument("--note", required=True)
++            parser.add_argument("--rental", type=int)
++            parser.add_argument("--minutes", type=int)
+diff --git a/src/toolhire/rules/availability.py b/src/toolhire/rules/availability.py
+index cf6e4ba..f3a0caf 100644
+--- a/src/toolhire/rules/availability.py
++++ b/src/toolhire/rules/availability.py
+@@ -1,5 +1,6 @@
+ """Whether a tool can go out. Every command that hands a tool out asks here."""
+ from toolhire.errors import HireError
++from toolhire.features import shopfloor
+ 
+ 
+ def open_rental(conn, tool_id):
+@@ -9,5 +10,6 @@ def open_rental(conn, tool_id):
+ def require_free(conn, tool):
+     if tool["retired"]:
+         raise HireError("tool %s is retired" % tool["code"])
++    shopfloor.usable(conn, tool)
+     if open_rental(conn, tool["id"]) is not None:
+         raise HireError("tool %s is out" % tool["code"])
+diff --git a/src/toolhire/schema/004_shop_floor.sql b/src/toolhire/schema/004_shop_floor.sql
+new file mode 100644
+index 0000000..57304b0
+--- /dev/null
++++ b/src/toolhire/schema/004_shop_floor.sql
+@@ -0,0 +1,12 @@
++CREATE TABLE work_notes (
++    nr INTEGER PRIMARY KEY,
++    tool INTEGER NOT NULL REFERENCES tools(id),
++    on_date TEXT NOT NULL,
++    remark TEXT NOT NULL
++);
++CREATE TABLE downtime (
++    nr INTEGER PRIMARY KEY,
++    tool INTEGER NOT NULL REFERENCES tools(id),
++    began TEXT NOT NULL,
++    ended TEXT
++);
+diff --git a/src/toolhire/schema/005_extras.sql b/src/toolhire/schema/005_extras.sql
+new file mode 100644
+index 0000000..472b8b8
+--- /dev/null
++++ b/src/toolhire/schema/005_extras.sql
+@@ -0,0 +1,7 @@
++CREATE TABLE extras (
++    nr INTEGER PRIMARY KEY,
++    rental INTEGER NOT NULL REFERENCES rentals(id),
++    sort TEXT NOT NULL,
++    amount INTEGER NOT NULL,
++    on_date TEXT NOT NULL
++);
+diff --git a/src/toolhire/store/exchange.py b/src/toolhire/store/exchange.py
+index 74af22e..8a69bfc 100644
+--- a/src/toolhire/store/exchange.py
++++ b/src/toolhire/store/exchange.py
+@@ -6,7 +6,7 @@ import os
+ from toolhire.errors import HireError
+ 
+ # In the order an import needs them.
+-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "price_log", "closed_days", "audit")
++TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "bookings", "price_log", "work_notes", "downtime", "extras", "closed_days", "audit")
+ 
+ 
+ def export_json(conn, path):
+diff --git a/src/toolhire/store/rentals.py b/src/toolhire/store/rentals.py
+index 7b5dcd9..207c727 100644
+--- a/src/toolhire/store/rentals.py
++++ b/src/toolhire/store/rentals.py
+@@ -2,7 +2,7 @@
+ import sqlite3
+ 
+ from toolhire.errors import HireError
+-from toolhire.features import booking
++from toolhire.features import booking, shopfloor
+ from toolhire.rules import availability, dates, late, pricing
+ from toolhire.store import audit, customers, tools
+ 
+@@ -63,7 +63,7 @@ def paid(conn, rental_id):
+ def owed(conn, rental_id):
+     """What is still to pay on a rental."""
+     rental = get(conn, rental_id)
+-    return rental["price_cents"] + rental["late_cents"] - paid(conn, rental_id)
++    return rental["price_cents"] + rental["late_cents"] + shopfloor.extras_of(conn, rental_id) - paid(conn, rental_id)
+ 
+ 
+ def pay(conn, rental_id, cents, day):

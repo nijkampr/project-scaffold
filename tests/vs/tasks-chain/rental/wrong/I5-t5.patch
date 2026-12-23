@@ -1,0 +1,13 @@
+diff --git a/src/toolhire/store/workshop.py b/src/toolhire/store/workshop.py
+index a6cfb12..79f8685 100644
+--- a/src/toolhire/store/workshop.py
++++ b/src/toolhire/store/workshop.py
+@@ -22,7 +22,7 @@ def add(conn, cfg, code, day, note, rental_id=None, minutes=None):
+     audit.record(conn, "maintenance", new, "create", tool=code)
+     if rental_id is None:
+         return None
+-    cents = money.new_charge(cfg.hour_rate * minutes, 60)
++    cents = (cfg.hour_rate * minutes + 30) // 60
+     charge(conn, rental_id, day, "workshop", cents)
+     return cents
+ 

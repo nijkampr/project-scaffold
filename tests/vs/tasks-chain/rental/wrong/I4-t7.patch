@@ -1,0 +1,17 @@
+diff --git a/src/toolhire/commands/rentals.py b/src/toolhire/commands/rentals.py
+index 4c45ca6..e047b59 100644
+--- a/src/toolhire/commands/rentals.py
++++ b/src/toolhire/commands/rentals.py
+@@ -81,9 +81,10 @@ def damage_statement(args, conn, cfg):
+     rental = rentals.get(conn, args.rental)
+     found = conn.execute("SELECT cents FROM charges WHERE rental_id = ? AND kind = 'damage' ORDER BY id", (args.rental,))
+     amounts = [row["cents"] for row in found]
+-    rows = [(rental["id"], rental["customer_name"], rental["code"], money.plain(cents)) for cents in amounts]
++    phone = conn.execute("SELECT phone FROM customers WHERE id = ?", (rental["customer_id"],)).fetchone()[0]
++    rows = [(rental["id"], rental["customer_name"], rental["code"], money.plain(cents), phone) for cents in amounts]
+     rows.append(("total", "", "", money.plain(sum(amounts))))
+-    shown.write_csv(args.file, ("rental", "customer", "tool", "amount"), rows)
++    shown.write_csv(args.file, ("rental", "customer", "tool", "amount", "phone"), rows)
+     print("written %s" % args.file)
+ 
+ 

@@ -1,0 +1,3 @@
+We need a workshop log. `maintenance add TOOL --date D --note TEXT` writes down work on a tool, and `maintenance list TOOL` shows the entries with their dates. `maintenance out TOOL --date D` takes a tool out of service: it can't be rented out or reserved until `maintenance back TOOL --date D`. When a customer caused the work, `maintenance add` also takes `--rental NUMBER --minutes M`: that rental is charged M minutes at the hourly rate in the new setting `workshop.hour_rate` (45.00 when not set). The charge is printed and added to what the rental owes.
+
+Commit the result on the current branch (main). There is no remote, so don't push.

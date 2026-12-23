@@ -1,0 +1,10 @@
+diff --git a/src/toolhire/commands/usage.py b/src/toolhire/commands/usage.py
+index e08d27c..81c2a62 100644
+--- a/src/toolhire/commands/usage.py
++++ b/src/toolhire/commands/usage.py
+@@ -28,4 +28,4 @@ def use(args, conn, cfg):
+         print("%s  %d days  %d%%  last out %s" % (code, days, share, shown.day(went.isoformat()) if went else "never"))
+     if args.file:
+         shown.write_csv(args.file, ("tool", "days", "percent", "last_out"),
+-                        [(code, days, share, went.isoformat() if went else "never") for code, days, share, went in rows])
++                        [(code, days, share, shown.day(went.isoformat()) if went else "never") for code, days, share, went in rows])

@@ -1,0 +1,11 @@
+diff --git a/src/toolhire/store/tools.py b/src/toolhire/store/tools.py
+index 3d9892a..11318a8 100644
+--- a/src/toolhire/store/tools.py
++++ b/src/toolhire/store/tools.py
+@@ -68,6 +68,5 @@ def raise_rates(conn, group_name, percent, day):
+         conn.execute("INSERT INTO rate_history (tool_id, date, day_cents, week_cents) VALUES (?, ?, ?, ?)",
+                      (tool["id"], day.isoformat(), tool["day_cents"], tool["week_cents"]))
+         conn.execute("UPDATE tools SET day_cents = ?, week_cents = ? WHERE id = ?", (new_day, new_week, tool["id"]))
+-        audit.record(conn, "tool", tool["id"], "rates", day=new_day, week=new_week)
+         changed.append((tool["code"], tool["day_cents"], new_day, tool["week_cents"], new_week))
+     return changed

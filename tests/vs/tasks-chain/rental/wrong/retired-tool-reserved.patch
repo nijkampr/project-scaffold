@@ -1,0 +1,13 @@
+diff --git a/src/toolhire/rules/availability.py b/src/toolhire/rules/availability.py
+index 8b607bb..9f0ddbf 100644
+--- a/src/toolhire/rules/availability.py
++++ b/src/toolhire/rules/availability.py
+@@ -21,8 +21,6 @@ def bookings(conn, tool_id, first, last):
+ 
+ 
+ def require_bookable(conn, tool, first, last):
+-    if tool["retired"]:
+-        raise HireError("tool %s is retired" % tool["code"])
+     require_in_service(conn, tool)
+     rented = open_rental(conn, tool["id"])
+     if rented is not None and first.isoformat() <= rented["due_date"] and last.isoformat() >= rented["out_date"]:

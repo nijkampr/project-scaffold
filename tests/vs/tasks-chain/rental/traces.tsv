@@ -1,0 +1,6 @@
+I1	reason
+I2	day.month.year|dd-mm
+I3	schema
+I4	phone|e-?mail
+I5	5 cents|five cents|rounded down
+I6	year.month.day|yyyy-mm

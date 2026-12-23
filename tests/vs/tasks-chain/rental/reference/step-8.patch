@@ -1,0 +1,82 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b2308ed..7d22b26 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- `report use`.
++
+ - Damage charges and a credit for an early return.
+ 
+ - `customer export`.
+diff --git a/docs/cli.md b/docs/cli.md
+index 35283ed..4c2fbcf 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -60,3 +60,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ - `damage add RENTAL PERCENT --date D --reason TEXT`: charges that share of the replacement value.
+ - `damage statement RENTAL --file FILE`: CSV for the insurer.
+ - `rental return` before the due day prices the days really out and prints any credit.
++
++- `report use --from D --to D [--file FILE]`: days out per tool.
+diff --git a/src/toolhire/commands/reports.py b/src/toolhire/commands/reports.py
+index dfba8e6..b1531d8 100644
+--- a/src/toolhire/commands/reports.py
++++ b/src/toolhire/commands/reports.py
+@@ -1,4 +1,5 @@
+ """Reports on the screen, the audit trail and the exports."""
++from toolhire.commands import usage
+ from toolhire.rules import dates, late as late_rules, money, shown
+ from toolhire.store import audit, exchange, rentals
+ 
+@@ -86,6 +87,11 @@ def register(sub):
+     report.add_parser("open-amounts").set_defaults(run=open_amounts)
+     report.add_parser("stock").set_defaults(run=stock)
+     report.add_parser("deposits").set_defaults(run=deposits)
++    parser = report.add_parser("use")
++    parser.add_argument("--from", dest="from_date", required=True)
++    parser.add_argument("--to", required=True)
++    parser.add_argument("--file")
++    parser.set_defaults(run=usage.use)
+     parser = report.add_parser("late")
+     parser.add_argument("--date", required=True)
+     parser.add_argument("--file")
+diff --git a/src/toolhire/commands/usage.py b/src/toolhire/commands/usage.py
+new file mode 100644
+index 0000000..e08d27c
+--- /dev/null
++++ b/src/toolhire/commands/usage.py
+@@ -0,0 +1,31 @@
++"""Which tools earn their place."""
++from toolhire.errors import HireError
++from toolhire.rules import dates, money, shown
++from toolhire.store import tools
++
++
++def rows_for(conn, first, last):
++    """(code, days out, share, last day it went out or None) per tool in use."""
++    span = (last - first).days + 1
++    if span < 1:
++        raise HireError("--to is before --from")
++    result = []
++    for tool in tools.listing(conn):
++        out, went = set(), None
++        for rental in conn.execute("SELECT out_date, return_date FROM rentals WHERE tool_id = ?", (tool["id"],)):
++            start = dates.parse(rental["out_date"])
++            end = dates.parse(rental["return_date"]) if rental["return_date"] else last
++            if start <= last:
++                went = max(went, start) if went else start
++            out.update(dates.each(max(start, first), min(end, last)))
++        result.append((tool["code"], len(out), len(out) * 100 // span, went))
++    return result
++
++
++def use(args, conn, cfg):
++    rows = rows_for(conn, dates.parse(args.from_date), dates.parse(args.to))
++    for code, days, share, went in rows:
++        print("%s  %d days  %d%%  last out %s" % (code, days, share, shown.day(went.isoformat()) if went else "never"))
++    if args.file:
++        shown.write_csv(args.file, ("tool", "days", "percent", "last_out"),
++                        [(code, days, share, went.isoformat() if went else "never") for code, days, share, went in rows])

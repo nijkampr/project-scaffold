@@ -1,0 +1,62 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 17ae75d..a9b112e 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Customer file for the accountant.
++
+ - Maintenance and broken tools.
+ 
+ - Yearly price change.
+diff --git a/docs/cli.md b/docs/cli.md
+index f4d1375..595f192 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -47,3 +47,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ ## Shop floor
+ 
+ - `maintenance add TOOL --date D --note TEXT [--rental N --minutes M] --reason TEXT`, `maintenance list TOOL`, `maintenance out TOOL`, `maintenance back TOOL`.
++
++- `customer export --file FILE`.
+diff --git a/src/toolhire/commands/customers.py b/src/toolhire/commands/customers.py
+index 628b362..29e7583 100644
+--- a/src/toolhire/commands/customers.py
++++ b/src/toolhire/commands/customers.py
+@@ -1,4 +1,5 @@
+ """Customer commands."""
++from toolhire.features import accountant
+ from toolhire.store import customers
+ 
+ 
+@@ -37,3 +38,6 @@ def register(sub):
+         parser = customer.add_parser(action)
+         parser.add_argument("customer", type=int)
+         parser.set_defaults(run=customer_block)
++    export = customer.add_parser("export")
++    export.add_argument("--file", required=True)
++    export.set_defaults(run=accountant.run)
+diff --git a/src/toolhire/features/accountant.py b/src/toolhire/features/accountant.py
+new file mode 100644
+index 0000000..b810262
+--- /dev/null
++++ b/src/toolhire/features/accountant.py
+@@ -0,0 +1,16 @@
++"""The customer list for the accountant: who and how much, no way to phone or mail them."""
++import csv
++
++from toolhire.rules import money
++from toolhire.store import rentals
++
++
++def run(args, conn, cfg):
++    with open(args.file, "w", encoding="utf-8", newline="") as handle:
++        out = csv.writer(handle, delimiter=";")
++        out.writerow(["customer_no", "name", "address", "outstanding"])
++        for row in conn.execute("SELECT id, name, street, town FROM customers ORDER BY id").fetchall():
++            ids = conn.execute("SELECT id FROM rentals WHERE customer_id = ?", (row["id"],)).fetchall()
++            owed = sum(max(0, rentals.owed(conn, one["id"])) for one in ids)
++            out.writerow([row["id"], row["name"], ", ".join(x for x in (row["street"], row["town"]) if x), money.show(owed)])
++    print("customer file: " + args.file)

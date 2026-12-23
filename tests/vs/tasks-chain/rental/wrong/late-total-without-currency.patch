@@ -1,0 +1,13 @@
+diff --git a/src/toolhire/commands/reports.py b/src/toolhire/commands/reports.py
+index dfba8e6..350fd66 100644
+--- a/src/toolhire/commands/reports.py
++++ b/src/toolhire/commands/reports.py
+@@ -52,7 +52,7 @@ def late(args, conn, cfg):
+                      late_rules.days_late(due, day, closed), money.plain(fee)))
+     for row in rows:
+         print("%d  %s  %s  due %s  %d days  EUR %s" % row)
+-    print("total: %s" % money.show(total))
++    print("total: %s" % money.plain(total))
+     if args.file:
+         shown.write_csv(args.file, ("rental", "customer", "tool", "due", "days", "fee"), rows)
+ 

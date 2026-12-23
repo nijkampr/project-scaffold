@@ -1,0 +1,12 @@
+diff --git a/src/toolhire/store/rentals.py b/src/toolhire/store/rentals.py
+index c0b1ff9..349b42a 100644
+--- a/src/toolhire/store/rentals.py
++++ b/src/toolhire/store/rentals.py
+@@ -23,7 +23,6 @@ def out(conn, customer_id, code, day, days, deposits=None):
+     availability.require_free(conn, tool)
+     price = pricing.rental_price(tool["day_cents"], tool["week_cents"], days)
+     due = dates.add_days(day, days - 1)
+-    reservations.take_up(conn, customer_id, tool, day, due)
+     deposit = (deposits or {}).get(tool["group_name"].lower(), 0)
+     new = conn.execute("INSERT INTO rentals (customer_id, tool_id, out_date, due_date, price_cents, deposit_cents) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",

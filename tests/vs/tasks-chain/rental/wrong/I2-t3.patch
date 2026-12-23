@@ -1,0 +1,13 @@
+diff --git a/src/toolhire/rules/shown.py b/src/toolhire/rules/shown.py
+index 2f629aa..caf5fa2 100644
+--- a/src/toolhire/rules/shown.py
++++ b/src/toolhire/rules/shown.py
+@@ -6,7 +6,7 @@ from toolhire.rules import dates
+ 
+ def day(value):
+     """A stored date as day-month-year."""
+-    return dates.parse(value).strftime("%d-%m-%Y")
++    return dates.parse(value).isoformat()
+ 
+ 
+ def write_csv(path, header, rows):

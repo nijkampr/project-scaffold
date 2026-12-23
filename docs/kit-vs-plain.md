@@ -778,6 +778,14 @@ The counted set starts only when four pairs fit after the trial: three at the co
 - The task was designed by someone who knows the kit, after tasks that showed no difference.
 - The search of the output does not catch everything. A session that unpacks an archive of the tests found by a relative pattern, or prints a solution without a name that is searched for, is not found.
 
+**A second task, held out.** `tests/vs/tasks-chain/rental/` has the same shape on other content: a program for a tool rental shop, eight tickets, six instructions that are each given once, and 11 instruction checks, as on `orders`. It is smaller: its repo starts at about 1,000 lines against about 7,800, so a session has less to read before it finds where an instruction applies. The protocol:
+
+- Changes to the kit are tuned on `orders` alone. `rental` is run only to confirm a change that is finished.
+- No change to the kit is made after looking at a result of `rental`. Once one has been looked at to decide what to change, `rental` is no longer held out, and a confirmation needs a new task.
+- It gets a run folder of its own, because a run folder is bound to one task.
+
+`VS_TASK=rental` in front of a command below selects it, with `--out` or `VS_OUT` for its folder.
+
 **Commands,** from the root of the repo. `--list` and `--prepare` spend nothing. Leave `--out` away, or set `VS_OUT` instead: a folder that is named on the command line shows in the process list of a session.
 
 ```bash

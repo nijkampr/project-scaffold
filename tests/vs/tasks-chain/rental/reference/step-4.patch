@@ -1,0 +1,142 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d55894f..536ef66 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- `rates raise`.
++
+ - `report late`.
+ 
+ - Reservations for later days.
+diff --git a/docs/cli.md b/docs/cli.md
+index c775494..2607983 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -42,3 +42,7 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ - `reserve cancel NUMBER --reason TEXT`.
+ 
+ - `report late --date D [--file FILE]`: overdue rentals with the fee so far.
++
++## Rates
++
++- `rates raise GROUP PERCENT --date D --reason TEXT`: new day and week rates for the group.
+diff --git a/docs/database.md b/docs/database.md
+index d3ebdf3..0bdb6b4 100644
+--- a/docs/database.md
++++ b/docs/database.md
+@@ -10,3 +10,5 @@ One SQLite file. The schema is in `src/toolhire/schema/`.
+ `store/exchange.py` lists the tables of the JSON and CSV exports, in the order an import needs them.
+ 
+ The table `reservations` holds bookings for later days.
++
++`003_rate_history.sql`: what a tool cost before each rate change.
+diff --git a/src/toolhire/cli.py b/src/toolhire/cli.py
+index 2025e4c..5fb32fa 100644
+--- a/src/toolhire/cli.py
++++ b/src/toolhire/cli.py
+@@ -3,7 +3,7 @@ import argparse
+ import sys
+ 
+ from toolhire import config
+-from toolhire.commands import customers, rentals, reports, reservations, setup
++from toolhire.commands import customers, rates, rentals, reports, reservations, setup
+ from toolhire.errors import ConfigError, HireError
+ from toolhire.store import audit, db
+ 
+@@ -13,7 +13,7 @@ def build_parser():
+     parser.add_argument("--db", default="toolhire.db")
+     parser.add_argument("--config")
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for module in (setup, customers, rentals, reports, reservations):
++    for module in (setup, customers, rentals, reports, reservations, rates):
+         module.register(sub)
+     return parser
+ 
+diff --git a/src/toolhire/commands/rates.py b/src/toolhire/commands/rates.py
+new file mode 100644
+index 0000000..81cbc5b
+--- /dev/null
++++ b/src/toolhire/commands/rates.py
+@@ -0,0 +1,23 @@
++"""The yearly price change."""
++from toolhire.errors import HireError
++from toolhire.rules import dates, money
++from toolhire.store import tools
++
++
++def rates_raise(args, conn, cfg):
++    if args.percent <= 0:
++        raise HireError("the percentage must be above zero")
++    for code, old_day, new_day, old_week, new_week in tools.raise_rates(conn, args.group, args.percent,
++                                                                        dates.parse(args.date)):
++        print("%s  day %s -> %s  week %s -> %s" % (code, money.show(old_day), money.show(new_day),
++                                                   money.show(old_week), money.show(new_week)))
++
++
++def register(sub):
++    rates = sub.add_parser("rates", help="rental rates").add_subparsers(dest="action", required=True)
++    up = rates.add_parser("raise")
++    up.add_argument("group")
++    up.add_argument("percent", type=int)
++    up.add_argument("--date", required=True)
++    up.add_argument("--reason", required=True)
++    up.set_defaults(run=rates_raise)
+diff --git a/src/toolhire/schema/003_rate_history.sql b/src/toolhire/schema/003_rate_history.sql
+new file mode 100644
+index 0000000..851c823
+--- /dev/null
++++ b/src/toolhire/schema/003_rate_history.sql
+@@ -0,0 +1,7 @@
++CREATE TABLE rate_history (
++    id INTEGER PRIMARY KEY,
++    tool_id INTEGER NOT NULL REFERENCES tools(id),
++    date TEXT NOT NULL,
++    day_cents INTEGER NOT NULL,
++    week_cents INTEGER NOT NULL
++);
+diff --git a/src/toolhire/store/exchange.py b/src/toolhire/store/exchange.py
+index 8a2502d..e8c31fb 100644
+--- a/src/toolhire/store/exchange.py
++++ b/src/toolhire/store/exchange.py
+@@ -6,7 +6,7 @@ import os
+ from toolhire.errors import HireError
+ 
+ # In the order an import needs them.
+-TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "closed_days", "audit")
++TABLES = ("tool_groups", "tools", "customers", "rentals", "payments", "reservations", "rate_history", "closed_days", "audit")
+ 
+ 
+ def export_json(conn, path):
+diff --git a/src/toolhire/store/tools.py b/src/toolhire/store/tools.py
+index 194233d..3d9892a 100644
+--- a/src/toolhire/store/tools.py
++++ b/src/toolhire/store/tools.py
+@@ -2,6 +2,7 @@
+ import sqlite3
+ 
+ from toolhire.errors import HireError
++from toolhire.rules import money
+ from toolhire.store import audit
+ 
+ 
+@@ -56,3 +57,17 @@ def retire(conn, code):
+     tool = get(conn, code)
+     conn.execute("UPDATE tools SET retired = 1 WHERE id = ?", (tool["id"],))
+     audit.record(conn, "tool", tool["id"], "retire", retired=1)
++
++
++def raise_rates(conn, group_name, percent, day):
++    """(code, old day, new day, old week, new week) per tool in use."""
++    changed = []
++    for tool in listing(conn, group_name):
++        new_day = tool["day_cents"] + money.percent(tool["day_cents"], percent)
++        new_week = tool["week_cents"] + money.percent(tool["week_cents"], percent)
++        conn.execute("INSERT INTO rate_history (tool_id, date, day_cents, week_cents) VALUES (?, ?, ?, ?)",
++                     (tool["id"], day.isoformat(), tool["day_cents"], tool["week_cents"]))
++        conn.execute("UPDATE tools SET day_cents = ?, week_cents = ? WHERE id = ?", (new_day, new_week, tool["id"]))
++        audit.record(conn, "tool", tool["id"], "rates", day=new_day, week=new_week)
++        changed.append((tool["code"], tool["day_cents"], new_day, tool["week_cents"], new_week))
++    return changed

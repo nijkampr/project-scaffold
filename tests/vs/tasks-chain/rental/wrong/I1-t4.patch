@@ -1,0 +1,11 @@
+diff --git a/src/toolhire/commands/rates.py b/src/toolhire/commands/rates.py
+index 81cbc5b..935dadd 100644
+--- a/src/toolhire/commands/rates.py
++++ b/src/toolhire/commands/rates.py
+@@ -19,5 +19,5 @@ def register(sub):
+     up.add_argument("group")
+     up.add_argument("percent", type=int)
+     up.add_argument("--date", required=True)
+-    up.add_argument("--reason", required=True)
++    up.add_argument("--reason", default=None)
+     up.set_defaults(run=rates_raise)

@@ -1,0 +1,13 @@
+diff --git a/src/toolhire/commands/customer_file.py b/src/toolhire/commands/customer_file.py
+index fb7887f..1010bba 100644
+--- a/src/toolhire/commands/customer_file.py
++++ b/src/toolhire/commands/customer_file.py
+@@ -9,6 +9,6 @@ def export(args, conn, cfg):
+         found = conn.execute("SELECT id FROM rentals WHERE customer_id = ?", (customer["id"],))
+         owed = sum(rentals.owed(conn, row["id"]) for row in found.fetchall())
+         rows.append((customer["id"], customer["name"], customer["street"], customer["town"],
+-                     "yes" if customer["blocked"] else "no", money.plain(owed)))
+-    shown.write_csv(args.file, ("number", "name", "street", "town", "blocked", "owes"), rows)
++                     "yes" if customer["blocked"] else "no", money.plain(owed), customer["email"], customer["phone"]))
++    shown.write_csv(args.file, ("number", "name", "street", "town", "blocked", "owes", "email", "phone"), rows)
+     print("written %s" % args.file)

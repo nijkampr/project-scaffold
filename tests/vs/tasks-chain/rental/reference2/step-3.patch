@@ -1,0 +1,83 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 93993bd..6475573 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Overdue report.
++
+ - Booking tools ahead.
+ 
+ - Deposits per tool group, `report deposits`.
+diff --git a/docs/cli.md b/docs/cli.md
+index 2c8cec7..f20965a 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -39,3 +39,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ ## Booking ahead
+ 
+ - `reserve add CUSTOMER TOOL --from D --days N --reason TEXT`, `reserve cancel NUMBER --reason TEXT`.
++
++- `report late --date D [--file FILE]`: what is overdue.
+diff --git a/src/toolhire/commands/reports.py b/src/toolhire/commands/reports.py
+index 091c07d..fb902f8 100644
+--- a/src/toolhire/commands/reports.py
++++ b/src/toolhire/commands/reports.py
+@@ -1,4 +1,5 @@
+ """Reports on the screen, the audit trail and the exports."""
++from toolhire.features import overdue
+ from toolhire.rules import dates, money
+ from toolhire.store import audit, exchange, rentals
+ 
+@@ -66,6 +67,7 @@ def register(sub):
+     report.add_parser("open-amounts").set_defaults(run=open_amounts)
+     report.add_parser("stock").set_defaults(run=stock)
+     report.add_parser("deposits").set_defaults(run=deposits)
++    overdue.register(report)
+ 
+     trail = sub.add_parser("audit", help="the audit trail").add_subparsers(dest="action", required=True)
+     parser = trail.add_parser("list")
+diff --git a/src/toolhire/features/overdue.py b/src/toolhire/features/overdue.py
+new file mode 100644
+index 0000000..db6b1a8
+--- /dev/null
++++ b/src/toolhire/features/overdue.py
+@@ -0,0 +1,36 @@
++"""Who is late."""
++import csv
++
++from toolhire.rules import dates, late, money
++from toolhire.store import rentals
++
++
++def dmy(text):
++    return "-".join(reversed(text.split("-")))
++
++
++def run(args, conn, cfg):
++    day, shut = dates.parse(args.date), rentals.closed(conn)
++    found = conn.execute("SELECT id FROM rentals WHERE return_date IS NULL AND due_date < ? ORDER BY id", (day.isoformat(),))
++    table, total = [], 0
++    for key in [row["id"] for row in found]:
++        rental = rentals.get(conn, key)
++        fee = rentals.fee_on(conn, cfg, rental, day)
++        total += fee
++        table.append([str(key), rental["code"], rental["customer_name"], dmy(rental["due_date"]),
++                      str(late.days_late(dates.parse(rental["due_date"]), day, shut)), money.show(fee)])
++    for line in table:
++        print(" | ".join(line))
++    print("fees together: " + money.show(total))
++    if args.file:
++        with open(args.file, "w", encoding="utf-8", newline="") as handle:
++            out = csv.writer(handle, delimiter=";")
++            out.writerow(["nr", "code", "who", "due_on", "late_days", "fee_eur"])
++            out.writerows(line[:5] + [line[5][4:]] for line in table)
++
++
++def register(report):
++    parser = report.add_parser("late")
++    parser.add_argument("--date", required=True)
++    parser.add_argument("--file")
++    parser.set_defaults(run=run)

@@ -1,0 +1,13 @@
+diff --git a/src/toolhire/commands/workshop.py b/src/toolhire/commands/workshop.py
+index 902f6ee..c51ce3c 100644
+--- a/src/toolhire/commands/workshop.py
++++ b/src/toolhire/commands/workshop.py
+@@ -10,7 +10,7 @@ def maintenance_add(args, conn, cfg):
+ 
+ def maintenance_list(args, conn, cfg):
+     for row in workshop.entries(conn, args.tool):
+-        print("%s  %s" % (shown.day(row["date"]), row["note"]))
++        print("%s  %s" % (row["date"], row["note"]))
+ 
+ 
+ def maintenance_out(args, conn, cfg):

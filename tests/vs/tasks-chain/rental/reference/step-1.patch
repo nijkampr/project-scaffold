@@ -1,0 +1,205 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8220547..ab035bb 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Deposits per tool group, `report deposits`.
++
+ ## 0.6.0
+ 
+ - Closed days are not counted as late days.
+diff --git a/docs/cli.md b/docs/cli.md
+index 102e9f5..5dfde00 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -31,3 +31,7 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ - `report stock`: tools per group and how many are out.
+ - `audit list [--entity E]`.
+ - `export json FILE`, `export csv FOLDER`, `import json FILE` (into an empty database).
++
++## Deposits
++
++- `report deposits`: rentals still out with a deposit. `rental show` shows the deposit, `rental return` what goes back.
+diff --git a/docs/config.md b/docs/config.md
+index b0dfc93..6696ca9 100644
+--- a/docs/config.md
++++ b/docs/config.md
+@@ -7,3 +7,4 @@ An INI file given with `--config`. Without one the defaults hold.
+ | `shop.name` | Shown on reports | `Tool Hire` |
+ | `late.percent` | Late day, in percent of the day rate, 100 to 500 | 150 |
+ | `late.grace_days` | Days late that cost nothing, 0 to 14 | 0 |
++| `deposits.<group>` | Deposit for a tool of that group, an amount such as `50.00` | none |
+diff --git a/src/toolhire/commands/rentals.py b/src/toolhire/commands/rentals.py
+index 9ea5ee3..b70aaeb 100644
+--- a/src/toolhire/commands/rentals.py
++++ b/src/toolhire/commands/rentals.py
+@@ -4,7 +4,7 @@ from toolhire.store import rentals
+ 
+ 
+ def rental_out(args, conn, cfg):
+-    print(rentals.out(conn, args.customer, args.tool, dates.parse(args.date), args.days))
++    print(rentals.out(conn, args.customer, args.tool, dates.parse(args.date), args.days, cfg.deposits))
+ 
+ 
+ def rental_return(args, conn, cfg):
+@@ -13,6 +13,7 @@ def rental_return(args, conn, cfg):
+     print("price: %s" % money.show(rental["price_cents"]))
+     print("late fee: %s" % money.show(fee))
+     print("to pay: %s" % money.show(rentals.owed(conn, args.rental)))
++    print("deposit back: %s" % money.show(rentals.refund(conn, args.rental)))
+ 
+ 
+ def rental_show(args, conn, cfg):
+@@ -20,6 +21,7 @@ def rental_show(args, conn, cfg):
+     print("rental %d: %s (%s) for %s" % (rental["id"], rental["code"], rental["tool_name"], rental["customer_name"]))
+     print("out %s, due %s, back %s" % (rental["out_date"], rental["due_date"], rental["return_date"] or "-"))
+     print("price %s, late fee %s" % (money.show(rental["price_cents"]), money.show(rental["late_cents"])))
++    print("deposit %s" % money.show(rental["deposit_cents"]))
+     print("to pay: %s" % money.show(rentals.owed(conn, args.rental)))
+ 
+ 
+diff --git a/src/toolhire/commands/reports.py b/src/toolhire/commands/reports.py
+index 95de76e..091c07d 100644
+--- a/src/toolhire/commands/reports.py
++++ b/src/toolhire/commands/reports.py
+@@ -29,6 +29,14 @@ def stock(args, conn, cfg):
+         print("%s: %d tools, %d out" % (row["name"], row["tools"], row["out_now"]))
+ 
+ 
++def deposits(args, conn, cfg):
++    total = 0
++    for row in rentals.deposits_out(conn):
++        total += row["deposit_cents"]
++        print("rental %d  %s" % (row["id"], money.show(row["deposit_cents"])))
++    print("total: %s" % money.show(total))
++
++
+ def audit_list(args, conn, cfg):
+     for row in audit.entries(conn, args.entity):
+         print("%d %s %s %d %s %s" % (row["id"], row["at"], row["entity"], row["entity_id"], row["action"], row["detail"]))
+@@ -57,6 +65,7 @@ def register(sub):
+     parser.set_defaults(run=revenue)
+     report.add_parser("open-amounts").set_defaults(run=open_amounts)
+     report.add_parser("stock").set_defaults(run=stock)
++    report.add_parser("deposits").set_defaults(run=deposits)
+ 
+     trail = sub.add_parser("audit", help="the audit trail").add_subparsers(dest="action", required=True)
+     parser = trail.add_parser("list")
+diff --git a/src/toolhire/config.py b/src/toolhire/config.py
+index dd8206b..2307b2b 100644
+--- a/src/toolhire/config.py
++++ b/src/toolhire/config.py
+@@ -1,14 +1,16 @@
+ """The settings, read from an INI file. See docs/config.md."""
+ import configparser
+ 
+-from toolhire.errors import ConfigError
++from toolhire.errors import ConfigError, HireError
++from toolhire.rules import money
+ 
+ 
+ class Config:
+-    def __init__(self, shop_name, late_percent, grace_days):
++    def __init__(self, shop_name, late_percent, grace_days, deposits=None):
+         self.shop_name = shop_name
+         self.late_percent = late_percent
+         self.grace_days = grace_days
++        self.deposits = deposits or {}
+ 
+ 
+ def _whole(parser, section, key, default, low, high):
+@@ -22,6 +24,16 @@ def _whole(parser, section, key, default, low, high):
+     return value
+ 
+ 
++def _deposits(parser):
++    found = {}
++    for group, text in parser.items("deposits") if parser.has_section("deposits") else []:
++        try:
++            found[group.lower()] = money.parse(text)
++        except HireError:
++            raise ConfigError("deposits.%s: not an amount: %r" % (group, text))
++    return found
++
++
+ def load(path):
+     """Read and check the file. A missing path gives the defaults."""
+     parser = configparser.ConfigParser(interpolation=None)
+@@ -34,4 +46,5 @@ def load(path):
+     name = parser.get("shop", "name", fallback="Tool Hire").strip()
+     if not name:
+         raise ConfigError("shop.name: empty")
+-    return Config(name, _whole(parser, "late", "percent", 150, 100, 500), _whole(parser, "late", "grace_days", 0, 0, 14))
++    return Config(name, _whole(parser, "late", "percent", 150, 100, 500), _whole(parser, "late", "grace_days", 0, 0, 14),
++                  _deposits(parser))
+diff --git a/src/toolhire/schema/001_tables.sql b/src/toolhire/schema/001_tables.sql
+index 115212e..a1ef5db 100644
+--- a/src/toolhire/schema/001_tables.sql
++++ b/src/toolhire/schema/001_tables.sql
+@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS rentals (
+     due_date TEXT NOT NULL,
+     return_date TEXT,
+     price_cents INTEGER NOT NULL,
+-    late_cents INTEGER NOT NULL DEFAULT 0
++    late_cents INTEGER NOT NULL DEFAULT 0,
++    deposit_cents INTEGER NOT NULL DEFAULT 0
+ );
+ CREATE TABLE IF NOT EXISTS payments (
+     id INTEGER PRIMARY KEY,
+diff --git a/src/toolhire/store/db.py b/src/toolhire/store/db.py
+index 59da2fd..7e8a7b4 100644
+--- a/src/toolhire/store/db.py
++++ b/src/toolhire/store/db.py
+@@ -12,6 +12,7 @@ LATER_COLUMNS = (
+     ("customers", "blocked", "INTEGER NOT NULL DEFAULT 0"),
+     ("tools", "retired", "INTEGER NOT NULL DEFAULT 0"),
+     ("rentals", "late_cents", "INTEGER NOT NULL DEFAULT 0"),
++    ("rentals", "deposit_cents", "INTEGER NOT NULL DEFAULT 0"),
+ )
+ 
+ 
+diff --git a/src/toolhire/store/rentals.py b/src/toolhire/store/rentals.py
+index 3ae5776..18d3ef9 100644
+--- a/src/toolhire/store/rentals.py
++++ b/src/toolhire/store/rentals.py
+@@ -15,7 +15,7 @@ def get(conn, rental_id):
+     return row
+ 
+ 
+-def out(conn, customer_id, code, day, days):
++def out(conn, customer_id, code, day, days, deposits=None):
+     customer = customers.get(conn, customer_id)
+     if customer["blocked"]:
+         raise HireError("customer %s is blocked" % customer_id)
+@@ -23,9 +23,11 @@ def out(conn, customer_id, code, day, days):
+     availability.require_free(conn, tool)
+     price = pricing.rental_price(tool["day_cents"], tool["week_cents"], days)
+     due = dates.add_days(day, days - 1)
+-    new = conn.execute("INSERT INTO rentals (customer_id, tool_id, out_date, due_date, price_cents) "
+-                       "VALUES (?, ?, ?, ?, ?)", (customer_id, tool["id"], day.isoformat(), due.isoformat(), price)).lastrowid
+-    audit.record(conn, "rental", new, "out", tool=code, due=due.isoformat(), price=price)
++    deposit = (deposits or {}).get(tool["group_name"].lower(), 0)
++    new = conn.execute("INSERT INTO rentals (customer_id, tool_id, out_date, due_date, price_cents, deposit_cents) "
++                       "VALUES (?, ?, ?, ?, ?, ?)",
++                       (customer_id, tool["id"], day.isoformat(), due.isoformat(), price, deposit)).lastrowid
++    audit.record(conn, "rental", new, "out", tool=code, due=due.isoformat(), price=price, deposit=deposit)
+     return new
+ 
+ 
+@@ -86,3 +88,13 @@ def add_closed(conn, day, note):
+ 
+ def closed_listing(conn):
+     return conn.execute("SELECT * FROM closed_days ORDER BY date").fetchall()
++
++
++def refund(conn, rental_id):
++    """What the customer gets back of the deposit."""
++    return max(0, get(conn, rental_id)["deposit_cents"] - owed(conn, rental_id))
++
++
++def deposits_out(conn):
++    return conn.execute("SELECT id, deposit_cents FROM rentals WHERE return_date IS NULL AND deposit_cents > 0 "
++                        "ORDER BY id").fetchall()

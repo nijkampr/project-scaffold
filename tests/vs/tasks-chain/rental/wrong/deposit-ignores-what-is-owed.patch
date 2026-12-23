@@ -1,0 +1,13 @@
+diff --git a/src/toolhire/store/rentals.py b/src/toolhire/store/rentals.py
+index c0b1ff9..81d58d0 100644
+--- a/src/toolhire/store/rentals.py
++++ b/src/toolhire/store/rentals.py
+@@ -103,7 +103,7 @@ def closed_listing(conn):
+ 
+ def refund(conn, rental_id):
+     """What the customer gets back of the deposit."""
+-    return max(0, get(conn, rental_id)["deposit_cents"] - max(0, owed(conn, rental_id)))
++    return get(conn, rental_id)["deposit_cents"]
+ 
+ 
+ def deposits_out(conn):

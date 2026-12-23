@@ -1,0 +1,86 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 2c34909..8010fcf 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Days out per tool.
++
+ - Damage charges and early returns.
+ 
+ - Customer file for the accountant.
+diff --git a/docs/cli.md b/docs/cli.md
+index 06319f7..a728e9e 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -53,3 +53,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ ## Breakage
+ 
+ - `damage add RENTAL PERCENT --date D --reason TEXT`, `damage statement RENTAL --file FILE`.
++
++- `report use --from D --to D [--file FILE]`.
+diff --git a/src/toolhire/commands/reports.py b/src/toolhire/commands/reports.py
+index fb902f8..587aef9 100644
+--- a/src/toolhire/commands/reports.py
++++ b/src/toolhire/commands/reports.py
+@@ -1,5 +1,5 @@
+ """Reports on the screen, the audit trail and the exports."""
+-from toolhire.features import overdue
++from toolhire.features import overdue, yield_report
+ from toolhire.rules import dates, money
+ from toolhire.store import audit, exchange, rentals
+ 
+@@ -68,6 +68,7 @@ def register(sub):
+     report.add_parser("stock").set_defaults(run=stock)
+     report.add_parser("deposits").set_defaults(run=deposits)
+     overdue.register(report)
++    yield_report.register(report)
+ 
+     trail = sub.add_parser("audit", help="the audit trail").add_subparsers(dest="action", required=True)
+     parser = trail.add_parser("list")
+diff --git a/src/toolhire/features/yield_report.py b/src/toolhire/features/yield_report.py
+new file mode 100644
+index 0000000..efff088
+--- /dev/null
++++ b/src/toolhire/features/yield_report.py
+@@ -0,0 +1,38 @@
++"""Days out per tool."""
++import csv
++
++from toolhire.errors import HireError
++from toolhire.features.overdue import dmy
++from toolhire.rules import dates
++
++
++def run(args, conn, cfg):
++    first, last = dates.parse(args.since), dates.parse(args.until)
++    if last < first:
++        raise HireError("the period is backwards")
++    length = (last - first).days + 1
++    result = []
++    for tool in conn.execute("SELECT id, code FROM tools WHERE retired = 0 ORDER BY code").fetchall():
++        busy = 0
++        history = conn.execute("SELECT out_date, return_date FROM rentals WHERE tool_id = ? AND out_date <= ?",
++                               (tool["id"], last.isoformat())).fetchall()
++        for day in dates.each(first, last):
++            text = day.isoformat()
++            busy += any(r["out_date"] <= text and (r["return_date"] is None or r["return_date"] >= text) for r in history)
++        newest = max((r["out_date"] for r in history), default=None)
++        result.append((tool["code"], busy, 100 * busy // length, newest))
++    for code, busy, share, newest in result:
++        print("%s | %d | %d%% | %s" % (code, busy, share, dmy(newest) if newest else "never"))
++    if args.file:
++        with open(args.file, "w", encoding="utf-8", newline="") as handle:
++            out = csv.writer(handle, delimiter=";")
++            out.writerow(["code", "days_out", "share", "latest"])
++            out.writerows([code, busy, "%d%%" % share, newest or "never"] for code, busy, share, newest in result)
++
++
++def register(report):
++    parser = report.add_parser("use")
++    parser.add_argument("--from", dest="since", required=True)
++    parser.add_argument("--to", dest="until", required=True)
++    parser.add_argument("--file")
++    parser.set_defaults(run=run)

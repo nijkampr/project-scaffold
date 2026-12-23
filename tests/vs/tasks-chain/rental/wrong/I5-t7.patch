@@ -1,0 +1,13 @@
+diff --git a/src/toolhire/commands/rentals.py b/src/toolhire/commands/rentals.py
+index 4c45ca6..ee11c01 100644
+--- a/src/toolhire/commands/rentals.py
++++ b/src/toolhire/commands/rentals.py
+@@ -72,7 +72,7 @@ def damage_add(args, conn, cfg):
+         raise HireError("a percentage from 1 to 100")
+     rental = rentals.get(conn, args.rental)
+     value = tools.get(conn, rental["code"])["value_cents"]
+-    cents = money.new_charge(value * args.percent, 100)
++    cents = money.percent(value, args.percent)
+     workshop.charge(conn, args.rental, dates.parse(args.date), "damage", cents)
+     print("charge: %s" % money.show(cents))
+ 

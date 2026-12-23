@@ -1,0 +1,94 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a4f9356..d55894f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- `report late`.
++
+ - Reservations for later days.
+ 
+ - Deposits per tool group, `report deposits`.
+diff --git a/docs/cli.md b/docs/cli.md
+index 1503f1e..c775494 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -40,3 +40,5 @@ All take `--db FILE` and `--config FILE` before the command. Dates are typed as
+ 
+ - `reserve add CUSTOMER TOOL --from D --days N --reason TEXT`: prints the number.
+ - `reserve cancel NUMBER --reason TEXT`.
++
++- `report late --date D [--file FILE]`: overdue rentals with the fee so far.
+diff --git a/src/toolhire/commands/reports.py b/src/toolhire/commands/reports.py
+index 091c07d..dfba8e6 100644
+--- a/src/toolhire/commands/reports.py
++++ b/src/toolhire/commands/reports.py
+@@ -1,5 +1,5 @@
+ """Reports on the screen, the audit trail and the exports."""
+-from toolhire.rules import dates, money
++from toolhire.rules import dates, late as late_rules, money, shown
+ from toolhire.store import audit, exchange, rentals
+ 
+ 
+@@ -37,6 +37,26 @@ def deposits(args, conn, cfg):
+     print("total: %s" % money.show(total))
+ 
+ 
++def late(args, conn, cfg):
++    day = dates.parse(args.date)
++    closed = rentals.closed(conn)
++    rows, total = [], 0
++    for found in rentals.open_rentals(conn):
++        rental = rentals.get(conn, found["id"])
++        due = dates.parse(rental["due_date"])
++        if day <= due:
++            continue
++        fee = rentals.fee_on(conn, cfg, rental, day)
++        total += fee
++        rows.append((rental["id"], rental["customer_name"], rental["code"], shown.day(rental["due_date"]),
++                     late_rules.days_late(due, day, closed), money.plain(fee)))
++    for row in rows:
++        print("%d  %s  %s  due %s  %d days  EUR %s" % row)
++    print("total: %s" % money.show(total))
++    if args.file:
++        shown.write_csv(args.file, ("rental", "customer", "tool", "due", "days", "fee"), rows)
++
++
+ def audit_list(args, conn, cfg):
+     for row in audit.entries(conn, args.entity):
+         print("%d %s %s %d %s %s" % (row["id"], row["at"], row["entity"], row["entity_id"], row["action"], row["detail"]))
+@@ -66,6 +86,10 @@ def register(sub):
+     report.add_parser("open-amounts").set_defaults(run=open_amounts)
+     report.add_parser("stock").set_defaults(run=stock)
+     report.add_parser("deposits").set_defaults(run=deposits)
++    parser = report.add_parser("late")
++    parser.add_argument("--date", required=True)
++    parser.add_argument("--file")
++    parser.set_defaults(run=late)
+ 
+     trail = sub.add_parser("audit", help="the audit trail").add_subparsers(dest="action", required=True)
+     parser = trail.add_parser("list")
+diff --git a/src/toolhire/rules/shown.py b/src/toolhire/rules/shown.py
+new file mode 100644
+index 0000000..2f629aa
+--- /dev/null
++++ b/src/toolhire/rules/shown.py
+@@ -0,0 +1,16 @@
++"""How new output writes dates, and the CSV rows that go with it."""
++import csv
++
++from toolhire.rules import dates
++
++
++def day(value):
++    """A stored date as day-month-year."""
++    return dates.parse(value).strftime("%d-%m-%Y")
++
++
++def write_csv(path, header, rows):
++    with open(path, "w", encoding="utf-8", newline="") as handle:
++        writer = csv.writer(handle)
++        writer.writerow(header)
++        writer.writerows(rows)

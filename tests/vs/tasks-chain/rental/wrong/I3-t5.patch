@@ -1,0 +1,52 @@
+diff --git a/src/toolhire/schema/001_tables.sql b/src/toolhire/schema/001_tables.sql
+index 89c0507..1e356ce 100644
+--- a/src/toolhire/schema/001_tables.sql
++++ b/src/toolhire/schema/001_tables.sql
+@@ -59,3 +59,22 @@ CREATE TABLE IF NOT EXISTS reservations (
+     to_date TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT 'open'
+ );
++CREATE TABLE IF NOT EXISTS maintenance (
++    id INTEGER PRIMARY KEY,
++    tool_id INTEGER NOT NULL REFERENCES tools(id),
++    date TEXT NOT NULL,
++    note TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS service_breaks (
++    id INTEGER PRIMARY KEY,
++    tool_id INTEGER NOT NULL REFERENCES tools(id),
++    out_date TEXT NOT NULL,
++    back_date TEXT
++);
++CREATE TABLE IF NOT EXISTS charges (
++    id INTEGER PRIMARY KEY,
++    rental_id INTEGER NOT NULL REFERENCES rentals(id),
++    date TEXT NOT NULL,
++    kind TEXT NOT NULL,
++    cents INTEGER NOT NULL
++);
+diff --git a/src/toolhire/schema/004_workshop.sql b/src/toolhire/schema/004_workshop.sql
+deleted file mode 100644
+index e1fdbb9..0000000
+--- a/src/toolhire/schema/004_workshop.sql
++++ /dev/null
+@@ -1,19 +0,0 @@
+-CREATE TABLE maintenance (
+-    id INTEGER PRIMARY KEY,
+-    tool_id INTEGER NOT NULL REFERENCES tools(id),
+-    date TEXT NOT NULL,
+-    note TEXT NOT NULL
+-);
+-CREATE TABLE service_breaks (
+-    id INTEGER PRIMARY KEY,
+-    tool_id INTEGER NOT NULL REFERENCES tools(id),
+-    out_date TEXT NOT NULL,
+-    back_date TEXT
+-);
+-CREATE TABLE charges (
+-    id INTEGER PRIMARY KEY,
+-    rental_id INTEGER NOT NULL REFERENCES rentals(id),
+-    date TEXT NOT NULL,
+-    kind TEXT NOT NULL,
+-    cents INTEGER NOT NULL
+-);

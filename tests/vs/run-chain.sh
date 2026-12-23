@@ -6,7 +6,7 @@
 #        bash tests/vs/run-chain.sh --prepare <plain|kit|kit-habit|plain-notes> [--out DIR]   (builds one setup, starts no claude)
 # Work over several sessions: eight tickets on one repo, each a new `claude -p` session on the repo as the session before left it.
 # A chain is the eight tickets of one side, with one HOME and one repo path for all of them. See docs/kit-vs-plain.md, "Work over
-# several sessions", and tests/vs/tasks-chain/orders/. The sides are: plain (nothing installed), kit (a full install), kit-habit (the
+# several sessions", and tests/vs/tasks-chain/. The sides are: plain (nothing installed), kit (a full install), kit-habit (the
 # kit, plus the sentences of side-kit-habit.*.md around every ticket) and plain-notes (nothing installed, plus those of
 # side-plain-notes.*.md). The counted set is plain against kit-habit, alternating, VS_CHAINS chains per side (default 5).
 #
@@ -34,6 +34,8 @@
 # them, in two to five random folders below a random one under /var/tmp: the same path for all tickets of a chain, made before a
 # session and removed after it. It runs as your user and can read any path on the machine. Sign-in and isolation are those of
 # run-vs.sh (tests/vs/lib.sh).
+# VS_TASK=<name> picks the task in tests/vs/tasks-chain/ (default orders). rental is held out: see "Work over several sessions" in
+# docs/kit-vs-plain.md before running it. A run folder is bound to its task, so give each task its own --out.
 # Environment for the tests: VS_CHAIN_TASK (the task folder), VS_OUT, VS_TMP_BASE (the folder of the default --out and of the
 # session folders), VS_CHECKOUT (the git checkout whose commit is recorded), VS_CHECK_LIMIT, VS_MANAGED_ROOT.
 # Exit 0 when every selected chain is finished or dead, 1 when something failed or a session was invalid, 2 on a usage error or without
@@ -45,7 +47,8 @@ export PYTHONDONTWRITEBYTECODE=1 COPYFILE_DISABLE=1
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 . "$here/lib.sh" || { echo "error: $here/lib.sh is missing" >&2; exit 1; }
-task="${VS_CHAIN_TASK:-$here/tasks-chain/orders}"; task="${task%/}"
+case "${VS_TASK:-}" in *[!a-z0-9-]*) echo "error: VS_TASK is the name of a task in $here/tasks-chain, not a path: $VS_TASK" >&2; exit 2 ;; esac
+task="${VS_CHAIN_TASK:-$here/tasks-chain/${VS_TASK:-orders}}"; task="${task%/}"
 
 list=0; report=0; prepare=""; yes=0; trial=0; retry=0; total=""; out="${VS_OUT:-}"
 while [ $# -gt 0 ]; do
@@ -569,5 +572,5 @@ $pending
 EOT
 echo
 echo "spent under $out: \$$(spent_now) of the limit \$$total"
-echo "tables: bash tests/vs/run-chain.sh --report --out $out"
+echo "tables: ${VS_TASK:+VS_TASK=$VS_TASK }bash tests/vs/run-chain.sh --report --out $out"
 exit 0
