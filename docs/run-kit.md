@@ -31,6 +31,8 @@ Then start a **fresh session** and say:
 
 > Read .claude/handoff-<topic>.md and execute it. Start now.
 
+**Permission mode for a run without you.** The kit is measured with `--permission-mode dontAsk` and an allow list of the tools and commands the run needs: a call that would ask you is refused instead. In that mode a session cannot write under `.claude/`, see [which sessions can write the log](daily-use.md#which-sessions-can-write-the-log). The progress log and `STANDING-RULES.md` are at the repo root for that reason.
+
 Fresh means the new session holds only the handoff, not the conversation that wrote it. (The handoff file briefs a whole run. The `handoff` skill is the smaller habit of leaving any repo resumable, see [daily use](daily-use.md#leaving-and-coming-back).) The handoff and the progress log carry everything the run needs, so the run survives a summary or a restart days later.
 
 Fill in `.claude/builder-rules.md` once per repo: the test and lint commands, the branch name pattern and the base branch. Every builder reads it.

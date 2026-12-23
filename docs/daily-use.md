@@ -67,7 +67,7 @@ The personas, what each looks at and how to pick them are in [kit/personas/READM
 
 ## Standing rules
 
-Say "from now on every new report has a header row" in one session, and a later session has to know it. When you, a ticket or a document it names give an instruction that holds beyond the task at hand, Claude adds it to `STANDING-RULES.md` at the repo root at once: one line, in your words, with where it came from. `CLAUDE.md` imports the file, so every session loads it, and Claude checks its diff against each line before it finishes a task. A helper agent reports a new rule to whoever started it and does not write it.
+Say "from now on every new report has a header row" in one session, and a later session has to know it. When you, a ticket or a document it names give an instruction that holds beyond the task at hand, Claude adds it to `STANDING-RULES.md` at the repo root at once: one line, in your words, with where it came from. `CLAUDE.md` imports the file, so every session loads it, unattended ones too (checked with `claude -p --permission-mode dontAsk` on Claude Code 2.1.354). Claude checks its diff against each line before it finishes a task. A helper agent reports a new rule to whoever started it and does not write it.
 
 The file is yours. Edit it, delete lines that no longer hold, and commit it. It costs a little context on every message, so keep it to rules.
 

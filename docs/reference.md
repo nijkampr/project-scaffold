@@ -33,7 +33,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 
 `install.sh --update` keeps your replaced files in `~/.claude/backups/scaffold-<date>-<time>/`, one folder per run, under the same paths they had in `~/.claude`. The kit never deletes that folder.
 
-Per project, `new-project.sh` adds the files described in [install](install.md#add-the-kit-to-a-repository). `CLAUDE.md` imports `STANDING-RULES.md` with an [`@` import](https://code.claude.com/docs/en/memory#import-additional-files), so the [standing rules](daily-use.md#standing-rules) load with it in every session.
+Per project, `new-project.sh` adds the files described in [install](install.md#add-the-kit-to-a-repository). `CLAUDE.md` imports `STANDING-RULES.md` with an [`@` import](https://code.claude.com/docs/en/memory#import-additional-files), so the [standing rules](daily-use.md#standing-rules) load with it in every session, unattended ones included (checked with `claude -p --permission-mode dontAsk` on Claude Code 2.1.354).
 
 ## Turn one piece off
 
