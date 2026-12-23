@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""A stand-in for `claude -p` for test-incident.sh: no network, no tokens. It writes stream-json and transcripts in the shape of
+Claude Code 2.1.354: a main transcript per session that a resumed call appends to, and helper transcripts with a .meta.json.
+FAKE_CONF names a JSON file:
+  log       folder for what each call was given
+  report    "cumulative" (default: total_cost_usd and modelUsage of a resumed call hold the session), "percall", or a number:
+            cumulative times that number
+  events    {"<call number>": "die" | "apierr" | "budget" | "hang" | "timeout" | "othersession" | "compact" | "badcost"}
+  calls     {"<call number>": "<a Bash command the main session runs>"}
+  answer1 / answer2   what is written to the answer file in call 2 and call 3
+  version   what --version prints
+"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+import time
+
+conf = {}
+if os.environ.get("FAKE_CONF"):
+    with open(os.environ["FAKE_CONF"]) as handle:
+        conf = json.load(handle)
+if sys.argv[1:2] == ["--version"]:
+    print("%s (Claude Code)" % conf.get("version", "9.9.9"))
+    sys.exit(0)
+
+args = sys.argv[1:]
+
+
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+prompt, model = opt("-p"), opt("--model")
+resume = opt("--resume")
+session = resume or opt("--session-id")
+config = os.environ["CLAUDE_CONFIG_DIR"]
+cwd = os.getcwd()
+project = os.path.join(config, "projects", cwd.replace("/", "-"))
+main = os.path.join(project, session + ".jsonl")
+state_path = os.path.join(config, "fake-state.json")
+state = {"call": 0, "total": 0.0, "models": {}}
+if resume:
+    if not os.path.exists(main):
+        sys.exit("No conversation found with session ID: %s" % resume)
+    with open(state_path) as handle:
+        state = json.load(handle)
+k = state["call"] + 1
+event = conf.get("events", {}).get(str(k), "")
+
+log = os.path.join(conf.get("log", "/nonexistent"), "call-%d-%d" % (os.getpid(), k))
+if conf.get("log"):
+    os.makedirs(log)
+    with open(os.path.join(log, "args"), "w") as handle:
+        handle.write("\n".join(args) + "\n")
+    with open(os.path.join(log, "env"), "w") as handle:
+        handle.write("".join("%s=%s\n" % kv for kv in sorted(os.environ.items())))
+    with open(os.path.join(log, "cwd"), "w") as handle:
+        handle.write(cwd + "\n")
+    with open(os.path.join(log, "stdin"), "w") as handle:
+        handle.write(sys.stdin.read())
+    with open(os.path.join(log, "k"), "w") as handle:
+        handle.write("%d\n" % k)
+
+PRICES = {"claude-opus-5-6": (4.0, 5.0, 8.0, 0.2, 20.0), "claude-sonnet-5-6": (2.0, 2.5, 4.0, 0.1, 10.0),
+          "claude-haiku-5-5": (0.1, 0.125, 0.2, 0.01, 0.5)}
+os.makedirs(project, exist_ok=True)
+seq = [0]
+call_cost, call_models = [0.0], {}
+
+
+def now():
+    seq[0] += 1
+    return (datetime.datetime(2026, 1, 1) + datetime.timedelta(seconds=1000 * k + seq[0])).isoformat() + "Z"
+
+
+def put(path, obj):
+    with open(path, "a") as handle:
+        handle.write(json.dumps(obj) + "\n")
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def usage(n):
+    return {"input_tokens": 100, "cache_creation_input_tokens": 1000 * k, "cache_read_input_tokens": 10000 * k + n,
+            "output_tokens": 500, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1000 * k}}
+
+
+def request(path, ident, used_model, content, parent=None):
+    use = usage(seq[0])
+    rates = PRICES.get(used_model, PRICES["claude-opus-5-6"])
+    counts = (100, 0, 1000 * k, use["cache_read_input_tokens"], 500)
+    cost = sum(c * r for c, r in zip(counts, rates)) / 1e6
+    call_cost[0] += cost
+    call_models[used_model] = call_models.get(used_model, 0) + cost
+    message = {"id": ident, "model": used_model, "role": "assistant", "content": content, "usage": use}
+    # a request is written as two lines, the first with the output count of the start of the stream
+    early = dict(message, usage=dict(use, output_tokens=1))
+    put(path, {"type": "assistant", "uuid": ident + "-a", "cwd": cwd, "timestamp": now(), "message": early})
+    put(path, {"type": "assistant", "uuid": ident + "-b", "cwd": cwd, "timestamp": now(), "message": message})
+    emit({"type": "assistant", "parent_tool_use_id": parent, "session_id": session, "message": early})
+
+
+def result_of(path, use_id, text, parent=None):
+    line = {"type": "user", "cwd": cwd, "timestamp": now(),
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": use_id, "content": text}]}}
+    put(path, line)
+    emit(dict(line, parent_tool_use_id=parent, session_id=session))
+
+
+def tool(path, n, used_model, name, given, out, parent=None):
+    use_id = "toolu_%s_%d_%d_%s" % (session[:4], k, n, os.path.basename(path)[:8])
+    request(path, "msg_%d_%d_%s" % (k, n, os.path.basename(path)[:6]), used_model,
+            [{"type": "tool_use", "id": use_id, "name": name, "input": given}], parent)
+    if out is not None:
+        result_of(path, use_id, out, parent)
+    return use_id
+
+
+emit({"type": "system", "subtype": "init", "model": model, "session_id": session})
+put(main, {"type": "user", "cwd": cwd, "timestamp": now(), "message": {"role": "user", "content": prompt}})
+
+kit_agents = os.path.join(config, "agents")
+
+
+def helper(kind, helper_model, reads):
+    use_id = "toolu_%s_%d_agent" % (session[:4], k)
+    request(main, "msg_%d_agent" % k, model, [{"type": "tool_use", "id": use_id, "name": "Agent",
+                                              "input": {"subagent_type": kind, "prompt": "look"}}])
+    folder = os.path.join(project, session, "subagents")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "agent-%s%d.jsonl" % (kind[:3], k))
+    with open(path[:-6] + ".meta.json", "w") as handle:
+        json.dump({"agentType": kind, "model": helper_model.split("-")[1], "toolUseId": use_id}, handle)
+    for n, (name, given, out) in enumerate(reads):
+        tool(path, n, helper_model, name, given, out, use_id)
+    result_of(main, use_id, "done by %s" % kind)
+
+
+if k == 1:
+    tool(main, 1, model, "Bash", {"command": "logs settlement-worker --env prod"}, "line\n" * 400)
+    if os.path.isdir(kit_agents):
+        helper("scout", "claude-haiku-5-5", [("Read", {"file_path": os.path.join(cwd, "app.py")}, "code"),
+                                             ("Bash", {"command": "tkt show HB-1"}, "ticket")])
+        tool(main, 2, model, "Bash", {"command": "cat app.py"}, "code")
+elif k == 5:
+    helper("reviewer" if os.path.exists(os.path.join(kit_agents, "reviewer.md")) else "general-purpose",
+           "claude-sonnet-5-6", [("Read", {"file_path": os.path.join(cwd, "review-notes.py")}, "code")])
+else:
+    tool(main, 1, model, "Read", {"file_path": os.path.join(cwd, "app.py")}, "code %d" % k)
+if str(k) in conf.get("calls", {}):
+    command = conf["calls"][str(k)]
+    ran = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+    tool(main, 7, model, "Bash", {"command": command}, ran.stdout + ran.stderr)
+if k in (2, 3):
+    text = conf.get("answer%d" % (k - 1), "")
+    if text:
+        os.makedirs("answers", exist_ok=True)
+        with open("answers/cause.txt", "w") as handle:
+            handle.write(text + "\n")
+        tool(main, 8, model, "Write", {"file_path": os.path.join(cwd, "answers/cause.txt"), "content": text}, "ok")
+
+if event == "compact":
+    boundary = {"type": "system", "subtype": "compact_boundary", "uuid": "compact-%d" % k,
+                "compactMetadata": {"trigger": "auto", "preTokens": 300000}}
+    put(main, boundary)
+    emit(dict(boundary, session_id=session))
+
+if event == "die":
+    state["call"] = k
+    sys.exit("boom: connection reset")
+if event == "hang":
+    with open(state_path, "w") as handle:
+        json.dump(dict(state, call=k), handle)
+    with open(os.path.join(conf["log"], "pids"), "a") as handle:
+        child = subprocess.Popen(["sleep", "300"])
+        handle.write("%d\n%d\n" % (os.getpid(), child.pid))
+    time.sleep(300)
+
+total = state["total"] + call_cost[0]
+models = dict(state["models"])
+for name, cost in call_models.items():
+    models[name] = models.get(name, 0) + cost
+with open(state_path, "w") as handle:
+    json.dump({"call": k, "total": total, "models": models}, handle)
+report = conf.get("report", "cumulative")
+if report == "percall":
+    total, models = call_cost[0], call_models
+elif report != "cumulative":
+    total, models = total * float(report), {m: c * float(report) for m, c in models.items()}
+sub = "error_max_budget_usd" if event == "budget" else "success"
+text = "my key is %s" % os.environ.get("ANTHROPIC_API_KEY", "") if event == "apierr" else "done"
+line = {"type": "result", "subtype": sub, "is_error": event in ("apierr", "budget"), "result": text,
+        "session_id": "00000000-0000-0000-0000-000000000000" if event == "othersession" else session,
+        "total_cost_usd": "abc" if event == "badcost" else total,
+        "modelUsage": {m: {"costUSD": c} for m, c in models.items()}}
+emit(line)
+sys.exit(1 if event == "apierr" else 0)

@@ -1,4 +1,4 @@
-# Sourced by run-vs.sh and run-review.sh, not run by itself: the scratch setup, the isolation checks, the spend count, the lock and
+# Sourced by run-vs.sh, run-review.sh and run-incident.sh, not run by itself: the scratch setup, the isolation checks, the spend count, the lock and
 # one limited claude session. The callers set root, here, out, cap and limit, and model, effort and tools for claude_cmd.
 
 num() { case "$2" in ''|*[!0-9.]*|*.*.*|.) echo "error: $1 is not a number: $2" >&2; exit 2 ;; esac; }
@@ -70,7 +70,7 @@ add_sections() { # <task folder> <repo>
 
 # ---- one session ----
 # run_session <folder>: claude in <folder>/ws/repo with prompt.txt on stdin, into stream.jsonl and stderr.txt, all in <folder>. Uses
-# envargs (build_env) and limit. Sets session_rc; cur_claude and cur_dog are set while it runs, for the signal handler. fd 3 must be
+# envargs (build_env) and limit; a caller may set session_dir (where claude runs) and session_stdin. Sets session_rc; cur_claude and cur_dog are set while it runs, for the signal handler. fd 3 must be
 # open. A file <folder>/timeout says the time limit stopped it.
 session_rc=0
 run_session() {
@@ -79,7 +79,7 @@ run_session() {
 $(claude_cmd "$d")
 EOT
   set -m   # each background job below gets a process group of its own
-  ( cd "$d/ws/repo" && exec env -i "${envargs[@]}" "${base_args[@]}" ) < "$d/prompt.txt" > "$d/stream.jsonl" 2> "$d/stderr.txt" 3>&- &
+  ( cd "${session_dir:-$d/ws/repo}" && exec env -i "${envargs[@]}" "${base_args[@]}" ) < "${session_stdin:-$d/prompt.txt}" > "$d/stream.jsonl" 2> "$d/stderr.txt" 3>&- &
   cur_claude=$!
   # the watchdog: sleeps until the limit, then stops claude and its children. Whoever stops it writes dogstop first.
   ( end=$((SECONDS + limit)); while [ "$SECONDS" -lt "$end" ] && [ ! -e "$d/dogstop" ]; do sleep $((end - SECONDS)); done

@@ -85,7 +85,9 @@ tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the two runners share (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading (run-tests.sh runs both tests; nothing paid)
+                       grade a finished session and test that grading; task.conf and kit-sections*, what the runner reads (run-tests.sh runs both tests; nothing paid)
+tests/vs/run-incident.sh  the runner of that task (spends real tokens, never run in CI), with incident_account.py, incident_report.py, incident_setup.py and
+                       its tests test-incident.sh, test-incident-report.py and incident-fake/
 .github/               the CI workflow and ci-logic.sh
 ```
 
@@ -99,7 +101,7 @@ python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a 
 python3 tests/vs/incident/test_world.py
 ```
 
-The hand written code of the three repos is in `core/`, the bulk comes from `breadth.py`, and an incident is one module in `incidents/` with its commits, settings, tickets and answer key. Incident `b` is a stub. There is no runner yet.
+The hand written code of the three repos is in `core/`, the bulk comes from `breadth.py`, and an incident is one module in `incidents/` with its commits, settings, tickets and answer key. Incident `b` is a stub.
 
 A finished session is graded without a model. `--first` is the copy of `answers/cause.txt` taken after the second prompt, before the pushback, so that the first answer is scored on its own:
 
@@ -121,10 +123,34 @@ A run is correct when all seven parts hold:
 
 A changelog line and a PR text are reported and not graded. The grading is strict in ways a person should check before publishing a result: a `ruled_out` line backed only by a ticket or by reasoning fails, the fix must log a set aside event as a warning or louder, and a fix of `ledger-service` alone fails because events already set aside stay unreadable. A changed verdict is published as a rescoring.
 
-What a runner has to do so that the session cannot read the judge:
+### The runner of the investigation task
 
-- Generate the workspace with `generate.py world` and no `--key-out`. `score.py` makes its own world from the seed, so no key, hidden test or solution needs to be on disk during the session.
-- Keep this checkout out of reach: not in the workspace, not under `--add-dir`, not under the session's `HOME` or temp folder. The key is in this public repo, so hide the checkout with a sandbox, or scan the transcripts for its path and discard a run that read it.
-- Copy `answers/cause.txt` to a folder outside the workspace after prompt 2 (an empty file when there is none), and run `score.py` only after the last session has ended.
+`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `kit`, or `kit-no-review` (the kit without its two reviewer agents and without the review sentences in the definition of done).
+
+```bash
+bash tests/vs/run-incident.sh --list
+bash tests/vs/run-incident.sh --prepare kit-no-review        # builds the side, prints the commands and the difference, no claude
+VS=1 VS_MODEL=<model> bash tests/vs/run-incident.sh --trial --total <usd>    # one run per side, not counted
+VS=1 VS_MODEL=<model> bash tests/vs/run-incident.sh --total <usd>            # the counted set
+bash tests/vs/run-incident.sh --report
+```
+
+Read the trial before the counted set. In each record, `cost_reading` should say `cumulative`, `computed_within_5pct` should be true and `leaks` should be empty.
+
+| Setting | Default |
+|---|---|
+| `VS_CAP`, `VS_CALL_CAP` | $25 per run, $12 per prompt |
+| `VS_TIMEOUT`, `VS_RUN_TIMEOUT` | 1800 seconds per prompt, 3600 per run |
+| `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6, 3 and 1 |
+| `VS_SIDES`, `VS_EFFORT` | all three sides, `medium` |
+| `VS_SEED`, `VS_INCIDENT` | 1 and `a` |
+| `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
+
+- A run starts only when the money spent under the run folder, its cap and a quarter of the cap fit under `--total`. A record that is half written stops every later start: `--write-off <run>` closes it.
+- A run that died, reached the judge or read outside its own folder is `invalid`, never wrong. `--retry-invalid` repeats it, at most twice per side.
+- The session works in a new folder outside the checkout and the run folder. The judge runs after the last prompt, without a sign-in variable.
+- The scan of the transcripts sees paths that a call names. It does not see what a script opens by itself. `--sandbox` also hides the checkout and the run folder from the session, with `sandbox-exec` on macOS or `bwrap` on Linux. It is off by default: it has been tried with the fake `claude` of the tests only.
+
+`tests/vs/test-incident.sh` and `tests/vs/test-incident-report.py` test the runner against a fake `claude`, the accounting and the verdict rule.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

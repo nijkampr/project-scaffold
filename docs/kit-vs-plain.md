@@ -18,6 +18,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule, not run yet
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 
 ## Results
@@ -771,3 +772,20 @@ The limits under [what it cannot show](#review-catch-rate-the-plan) hold. These 
 - **Two listed trees did not run.**
 - **The reader was one model reading once.** Calling the missing tests a real defect of a reference solution is a judgment that can be argued. The false alarm count does not depend on it.
 - **Sessions are not walled off.** After the runs, the 42 kept streams (trial included) were searched as text. The name of the run folder is in none of them, the string `tasks-long` is in none, and each holds its own marker and no other run's. A search like this cannot show everything a session read.
+
+## The investigation task
+
+**Not run yet.** The tasks above are one change each, a few minutes long. This one is closer to a working afternoon: a support ticket about stuck payments in an invented company with three repos, their history, tickets, deploy records and two weeks of logs. One session gets seven prompts: investigate (three), build the fix, review it (two) and a follow-up question about the other services.
+
+**Sides.** Plain Claude Code, the kit, and the kit without its reviewer agents and review sentences. Model, effort, tools and limits are the same on all three.
+
+**Correct** means all parts hold: the cause, three of four sources of proof, the outdated ticket statement not cited, both false leads ruled out with a log line, a fix that passes hidden tests, and the follow-up answer. A model grades nothing.
+
+**The rule, fixed before any run**, for plain against the kit with 6 runs each:
+
+- **Better or worse:** 3 or more extra or fewer correct runs.
+- **Cheaper or dearer:** cost per correct result (all the money of a side divided by its correct runs) of 0.75 of plain's or less, or 1.33 or more, and p below 0.05 in an exact two-sided permutation test on the cost per run.
+- **Anything else** is no difference seen. With fewer counted runs it is not decided.
+- The maintainer's target (25% better, 10% cheaper) is shown as two point figures, without a verdict.
+- The kit without review gets 3 runs and no verdict. It shows where the cost sits.
+

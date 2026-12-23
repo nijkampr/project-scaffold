@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Tests of the accounting and the report of the investigation task: no model, no runner, records written by hand."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import incident_account as account  # noqa: E402
+import incident_report as report  # noqa: E402
+
+OPUS = "claude-opus-5-6"
+WORK = "/var/tmp/iw.x/y"
+CWD = WORK + "/ws/settlement-worker"
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write(text)
+
+
+class Money(unittest.TestCase):
+    def setUp(self):
+        self.rec = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.rec)
+
+    def prompts(self, totals, cap=12):
+        """One request of the same size per prompt, $0.02 each at the price of Opus; totals are what the results say."""
+        lines = []
+        for n, total in enumerate(totals, 1):
+            folder = os.path.join(self.rec, "p%d" % n)
+            write(os.path.join(folder, "call.json"), json.dumps({"cap": cap}))
+            usage = {"input_tokens": 0, "output_tokens": 1000}
+            stream = [{"type": "assistant", "message": {"id": "m%d" % n, "model": OPUS, "content": [], "usage": usage}}]
+            if total is not None:
+                stream.append({"type": "result", "total_cost_usd": total, "modelUsage": {OPUS: {"costUSD": total}}})
+            write(os.path.join(folder, "stream.jsonl"), "".join(json.dumps(x) + "\n" for x in stream))
+            lines.append(folder)
+        return account.money(self.rec)
+
+    def test_cumulative_is_the_last_figure(self):
+        got = self.prompts([0.02, 0.04, 0.06])
+        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("cumulative", 0.06, 0.06))
+
+    def test_per_call_is_the_sum(self):
+        got = self.prompts([0.02, 0.02, 0.02])
+        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("per-call", 0.06, 0.06))
+
+    def test_one_call(self):
+        got = self.prompts([0.02])
+        self.assertEqual((got["reading"], got["cost"]), ("single", 0.02))
+
+    def test_a_figure_that_fits_neither_counts_at_the_larger_total(self):
+        got = self.prompts([0.06, 0.12, 0.18])
+        self.assertEqual(got["reading"], "unclear")
+        self.assertEqual(got["cost"], 0.18)
+        self.assertEqual(got["counted"], 0.36)
+
+    def test_cumulative_a_little_above_the_tokens_is_still_cumulative(self):
+        got = self.prompts([0.022, 0.044, 0.066])
+        self.assertEqual((got["reading"], got["cost"]), ("cumulative", 0.066))
+
+    def test_a_prompt_without_a_result_counts_at_its_cap(self):
+        got = self.prompts([0.02, None, 0.06], cap=3)
+        self.assertEqual(got["without_a_reported_cost"], 3)
+        self.assertGreaterEqual(got["counted"], 3.06)
+
+    def test_nothing_reported(self):
+        got = self.prompts([None], cap=5)
+        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("none", 0.02, 5.02))
+
+    def test_a_negative_or_text_figure_is_no_figure(self):
+        for bad in (-1, "0.5", True):
+            shutil.rmtree(self.rec)
+            self.assertEqual(self.prompts([bad], cap=5)["without_a_reported_cost"], 5, bad)
+
+    def test_unknown_model_is_priced_as_the_dearest_and_haiku_long_prompts_cost_more(self):
+        tokens = {"input": 0, "write_5m": 0, "write_1h": 0, "cache_read": 0, "output": 1000}
+        self.assertEqual(account.price("claude-new-9", tokens), account.price(OPUS, tokens))
+        short = account.price("claude-haiku-5-5", tokens)
+        self.assertGreater(account.price("claude-haiku-5-5", dict(tokens, input=200000)), 5 * short)
+
+
+class Paths(unittest.TestCase):
+    def outside(self, name, **given):
+        return account.outside_paths({"name": name, "input": given, "cwd": CWD}, CWD, [WORK], set())
+
+    def test_inside(self):
+        for name, given in (("Read", {"file_path": CWD + "/a.py"}), ("Read", {"file_path": "../ledger-service/a.py"}),
+                            ("Read", {"file_path": "~/.claude/CLAUDE.md"}), ("Grep", {"pattern": "/webhooks/"}),
+                            ("Bash", {"command": "git -C ../checkout-api log; /usr/bin/true"}),
+                            ("Bash", {"command": "cd .. && ls ../ws"}), ("Bash", {"command": "echo ~/x $HOME/y"})):
+            self.assertEqual(self.outside(name, **given), [], given)
+
+    def test_outside(self):
+        for name, given in (("Read", {"file_path": "/Users/someone/score.py"}), ("Glob", {"pattern": "/Users/**/*.py"}),
+                            ("Grep", {"pattern": "x", "path": "/var/tmp/other"}), ("Read", {"file_path": "../../../../x"}),
+                            ("Bash", {"command": "cat /home/u/key.json"}), ("Bash", {"command": "find / -name score.py"}),
+                            ("Bash", {"command": "grep -r key /"}), ("Bash", {"command": "cat ../../../../secret"})):
+            self.assertTrue(self.outside(name, **given), given)
+
+    def test_a_file_the_session_wrote_is_its_own(self):
+        made = set()
+        for call in ({"name": "Bash", "input": {"command": "echo 1 > /tmp/own.txt"}},
+                     {"name": "Bash", "input": {"command": "cat /tmp/own.txt"}}):
+            self.assertEqual(account.outside_paths(call, CWD, [WORK], made), [])
+
+
+def run(side, cost, right, status="valid", parts=None):
+    return {"side": side, "status": status, "cost": cost, "cost_counted": cost, "trial": False, "logs_read": True,
+            "score": {"correct": right, "parts": parts or {"cause": right}, "first": {"cause": False}}}
+
+
+def said(plain, kit, wanted=6):
+    return report.verdict(plain, kit, wanted)[-1]
+
+
+class Verdict(unittest.TestCase):
+    def six(self, side, cost, right):
+        """right of the six runs are correct; the costs differ a little so that the test has something to permute."""
+        return [run(side, cost + i * 0.001, i < right) for i in range(6)]
+
+    def test_three_more_is_better_two_is_not(self):
+        self.assertIn("kit better", said(self.six("plain", 10, 3), self.six("kit", 10, 6)))
+        self.assertNotIn("better", said(self.six("plain", 10, 3), self.six("kit", 10, 5)))
+
+    def test_three_fewer_is_worse(self):
+        self.assertIn("kit worse", said(self.six("plain", 10, 6), self.six("kit", 10, 3)))
+        self.assertNotIn("worse", said(self.six("plain", 10, 5), self.six("kit", 10, 3)))
+
+    def test_cheaper_and_dearer(self):
+        self.assertIn("kit cheaper", said(self.six("plain", 10, 6), self.six("kit", 7, 6)))
+        self.assertIn("kit dearer", said(self.six("plain", 10, 6), self.six("kit", 14, 6)))
+        self.assertIn("no difference seen", said(self.six("plain", 10, 6), self.six("kit", 7.7, 6)))
+        self.assertIn("no difference seen", said(self.six("plain", 10, 6), self.six("kit", 13, 6)))
+
+    def test_a_ratio_without_the_p_is_no_verdict(self):
+        noisy = [run("kit", c, True) for c in (1, 1, 1, 1, 1, 30)]
+        flat = [run("plain", c, True) for c in (9, 9, 9, 9, 9, 9)]
+        self.assertIn("no difference seen", said(flat, noisy))
+
+    def test_cost_per_correct_divides_all_the_cost_by_the_correct_runs(self):
+        lines = report.verdict(self.six("plain", 10, 6), self.six("kit", 10, 3), 6)
+        self.assertIn("kit / plain: 2.00", "\n".join(lines))
+
+    def test_no_correct_run(self):
+        lines = "\n".join(report.verdict(self.six("plain", 10, 0), self.six("kit", 5, 6), 6))
+        self.assertIn("not compared", lines)
+        self.assertNotIn("cheaper", lines.split("VERDICT")[1])
+
+    def test_not_decided_without_the_runs(self):
+        self.assertIn("not decided", said(self.six("plain", 10, 6)[:5], self.six("kit", 1, 6)))
+        self.assertIn("not decided", said(self.six("plain", 10, 6)[:2], self.six("kit", 1, 6)[:2], wanted=2))
+
+    def test_permutation_test(self):
+        self.assertAlmostEqual(report.permutation_p([1, 2, 3], [4, 5, 6]), 0.1)
+        self.assertEqual(report.permutation_p([1, 2], [1, 2]), 1.0)
+
+
+class Report(unittest.TestCase):
+    def setUp(self):
+        self.out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.out)
+        report.bind(self.out, ["runs=6", "model=m"])
+
+    def add(self, name, rec):
+        write(os.path.join(self.out, "rec", name, "record.json"), json.dumps(rec))
+
+    def text(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = report.report(self.out)
+        return code, out.getvalue() + err.getvalue()
+
+    def test_invalid_trial_and_retried_runs_stay_out_of_the_sides(self):
+        self.add("plain-1", run("plain", 3, True))
+        self.add("plain-2", dict(run("plain", 50, False, status="invalid"), reason="it died", score=None))
+        self.add("plain-3.old.1", run("plain", 70, True))
+        self.add("trial-plain-1", dict(run("plain", 90, True), trial=True))
+        self.add("kit-1", run("kit", 2, False, status="limit"))
+        code, text = self.text()
+        self.assertEqual(code, 0)
+        self.assertIn("plain: 1 counted, 1 correct", text)
+        self.assertIn("spent on invalid runs, not in the figures: $50.00", text)
+        self.assertIn("plain-2: it died", text)
+        self.assertIn("total cost $3.00, per run $3.00, per correct result $3.00", text)
+        self.assertIn("kit: 1 counted, 0 correct", text)
+        self.assertIn("per correct result no correct run", text)
+
+    def test_refuses_a_half_written_record(self):
+        for bad in ({"status": "running"}, {}):
+            self.add("plain-1", bad)
+            code, text = self.text()
+            self.assertEqual(code, 2)
+            self.assertIn("--write-off plain-1", text)
+
+    def test_refuses_while_the_lock_is_held_and_not_when_its_process_is_gone(self):
+        self.add("plain-1", run("plain", 3, True))
+        write(os.path.join(self.out, ".lock", "pid"), str(os.getpid()))
+        self.assertEqual(self.text()[0], 2)
+        write(os.path.join(self.out, ".lock", "pid"), "999999999")
+        self.assertEqual(self.text()[0], 0)
+
+    def test_an_empty_folder(self):
+        self.assertEqual(self.text()[0], 2)
+
+    def test_bind_refuses_another_setup_and_an_unreadable_file(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(report.bind(self.out, ["runs=6", "model=m", "mark=2"]), 0)
+            self.assertEqual(report.bind(self.out, ["runs=6", "model=n"]), 2)
+            write(os.path.join(self.out, ".incident"), "{")
+            self.assertEqual(report.bind(self.out, ["runs=6"]), 2)
+
+
+if __name__ == "__main__":
+    loaded = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    result = unittest.TextTestRunner(verbosity=1).run(loaded)
+    print("%d cases, %d failed" % (result.testsRun, len(result.failures) + len(result.errors)))
+    sys.exit(0 if result.wasSuccessful() else 1)

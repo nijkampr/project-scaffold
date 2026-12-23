@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""The report of the investigation task, and the binding of a run folder to one setup. Used by run-incident.sh.
+
+    incident_report.py report OUT
+    incident_report.py bind OUT key=value ...   writes OUT/.incident, or fails when it says otherwise
+
+The graded parts are the ones the judge names in its score; nothing about them is listed here.
+"""
+import itertools
+import json
+import os
+import sys
+
+sys.dont_write_bytecode = True
+
+SIDES = ("plain", "kit", "kit-no-review")
+RUNS_WANTED = 6      # runs per side below which there is no verdict
+CHEAPER, DEARER, P_BELOW = 0.75, 1.33, 0.05
+OWNER_BETTER, OWNER_CHEAPER = 1.25, 0.90
+FLOOR_CHARS = 300000  # about 100k tokens: below this the task is not what it claims to be
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def records(out):
+    """[(folder name, record or None)] of every run folder under OUT/rec."""
+    base = os.path.join(out, "rec")
+    names = sorted(os.listdir(base)) if os.path.isdir(base) else []
+    return [(n, read_json(os.path.join(base, n, "record.json"))) for n in names if os.path.isdir(os.path.join(base, n))]
+
+
+def in_progress(out):
+    """Why the report cannot be made now, or ''."""
+    try:
+        with open(os.path.join(out, ".lock", "pid"), encoding="utf-8") as handle:
+            pid = int(handle.read().strip())
+        os.kill(pid, 0)
+        return "a run is going on under %s (process %d)" % (out, pid)
+    except (OSError, ValueError):
+        pass
+    for name, rec in records(out):
+        if rec is None or rec.get("status") not in ("valid", "limit", "invalid"):
+            return "the record of %s is missing or half written (a run is going on, or one was killed: --write-off %s)" % (
+                name, name)
+    return ""
+
+
+def permutation_p(left, right):
+    """Two sided exact permutation test on the difference of the means."""
+    pool = list(left) + list(right)
+    total, n, m = sum(pool), len(left), len(right)
+    seen = abs(sum(left) / n - sum(right) / m)
+    hits = count = 0
+    for chosen in itertools.combinations(range(len(pool)), n):
+        part = sum(pool[i] for i in chosen)
+        count += 1
+        if abs(part / n - (total - part) / m) >= seen - 1e-12:
+            hits += 1
+    return hits / count
+
+
+def correct(rec):
+    return bool((rec.get("score") or {}).get("correct"))
+
+
+def counted(rec):
+    return rec.get("status") in ("valid", "limit") and bool(rec.get("score"))
+
+
+def verdict(plain, kit, wanted):
+    """The lines of the verdict of plain against kit, from their counted records."""
+    half = (wanted + 1) // 2
+    lines = [
+        "The rule, fixed before the runs (plain against kit, %d runs per side; kit-no-review gets no verdict):" % wanted,
+        "  cost per correct result is the total cost of a side divided by its correct runs",
+        "  better: %d or more extra correct runs; worse: %d or more fewer" % (half, half),
+        "  cheaper: ratio %.2f or less and p below %.2f; dearer: %.2f or more and p below %.2f (exact two sided"
+        % (CHEAPER, P_BELOW, DEARER, P_BELOW),
+        "    permutation test on the cost per run); anything else is no difference seen",
+    ]
+    if wanted < RUNS_WANTED:
+        return lines + ["VERDICT: not decided: the rule needs at least %d runs per side" % RUNS_WANTED]
+    if len(plain) != wanted or len(kit) != wanted:
+        return lines + ["VERDICT: not decided: counted runs are plain %d and kit %d, wanted %d each" % (
+            len(plain), len(kit), wanted)]
+    right = {name: sum(map(correct, runs)) for name, runs in (("plain", plain), ("kit", kit))}
+    extra = right["kit"] - right["plain"]
+    words = []
+    if extra >= half:
+        words.append("kit better (%d against %d correct)" % (right["kit"], right["plain"]))
+    elif -extra >= half:
+        words.append("kit worse (%d against %d correct)" % (right["kit"], right["plain"]))
+    p = permutation_p([r["cost"] for r in kit], [r["cost"] for r in plain])
+    if not right["plain"] or not right["kit"]:
+        lines.append("cost per correct result is not compared: a side has no correct run (p %.3f on the cost per run)" % p)
+    else:
+        ratio = (sum(r["cost"] for r in kit) / right["kit"]) / (sum(r["cost"] for r in plain) / right["plain"])
+        lines.append("cost per correct result, kit / plain: %.2f; p %.3f" % (ratio, p))
+        if ratio <= CHEAPER and p < P_BELOW:
+            words.append("kit cheaper")
+        elif ratio >= DEARER and p < P_BELOW:
+            words.append("kit dearer")
+        lines.append("owner's target, point figures and no verdict: correct %s (kit/plain %.2f, wanted %.2f or more), "
+                     "cost %s (kit/plain %.2f, wanted %.2f or less)" % (
+                         "met" if right["kit"] >= OWNER_BETTER * right["plain"] else "not met",
+                         right["kit"] / right["plain"], OWNER_BETTER,
+                         "met" if ratio <= OWNER_CHEAPER else "not met", ratio, OWNER_CHEAPER))
+    return lines + ["VERDICT: %s" % (", ".join(words) or "no difference seen")]
+
+
+def money(value):
+    return "$%.2f" % value
+
+
+def split(groups):
+    return ", ".join("%s %s" % (k, money(v["cost"] if isinstance(v, dict) else v)) for k, v in sorted(groups.items())) or "none"
+
+
+def thousands(value):
+    return "%.0fk" % (value / 1000.0)
+
+
+def yes_no(parts):
+    return " ".join("%s=%s" % (p, "yes" if parts[p] else "no") for p in sorted(parts)) or "no parts"
+
+
+def run_lines(name, rec):
+    """What is shown of one run."""
+    out = ["", "%s  side %s  %s%s" % (name, rec.get("side"), rec.get("status"),
+                                       " (%s)" % rec["reason"] if rec.get("reason") else "")]
+    score = rec.get("score")
+    if score:
+        out.append("  correct %s: %s" % ("yes" if score.get("correct") else "no", yes_no(score.get("parts") or {})))
+        out.append("  first answer: %s" % yes_no(score.get("first") or {}))
+    elif rec.get("status") in ("valid", "limit"):
+        out.append("  not scored yet: the next run call scores it")
+    out.append("  cost %s (reported: last %s, sum %s, read as %s; computed %s; counted against the limit %s)" % (
+        money(rec.get("cost", 0)), money(rec.get("cost_reported_last", 0)), money(rec.get("cost_reported_sum", 0)),
+        rec.get("cost_reading"), money(rec.get("cost_computed", 0)), money(rec.get("cost_counted", 0))))
+    out.append("  by model, as reported: %s" % split(rec.get("by_model_reported") or {}))
+    if rec.get("computed_within_5pct"):
+        out.append("  by phase: %s" % split(rec.get("by_phase") or {}))
+        out.append("  by agent: %s" % split(rec.get("by_agent") or {}))
+    else:
+        out.append("  by phase and by agent left out: the computed cost is more than 5% from the reported one")
+    for p in rec.get("prompts", []):
+        out.append("    prompt %d: %s reported, %s computed, %ss, main context %s, cache read %s, write %s, compactions %d%s%s" % (
+            p["n"], "-" if p.get("cost_reported") is None else money(p["cost_reported"]), money(p["cost"]), p["secs"],
+            thousands(p["main_context"]), thousands(p["cache_read"]), thousands(p["cache_write"]), p["compactions"],
+            ", " + p["status"] if p["status"] != "ok" else "",
+            ", helpers were still running at its end" if p["background_left"] else ""))
+    out.append("  time %ss, compactions %d (helpers %d)" % (rec.get("secs"), rec.get("compactions", 0),
+                                                            rec.get("helper_compactions", 0)))
+    agents = rec.get("agents_started") or []
+    out.append("  agents started: %s" % (", ".join(
+        "%s on %s (prompt %s)" % (a["type"], a["model"], a["prompt"]) for a in agents) or "none"))
+    again = rec.get("reread") or {}
+    out.append("  read by a helper and read again by the main session: %d of %d" % (
+        again.get("read_again", 0), again.get("helper_items", 0)))
+    calls = rec.get("tool_calls") or {}
+    out.append("  tool calls: main %d, helpers %d" % (sum(calls.get("main", {}).values()),
+                                                     sum(calls.get("helpers", {}).values())))
+    for who in ("main", "all"):
+        profile = (rec.get("results") or {}).get(who) or {"count": 0, "chars": 0, "top1_share": 0}
+        out.append("  tool results (%s): %d results, %d characters, largest 1%% hold %.0f%%" % (
+            who, profile["count"], profile["chars"], 100 * profile["top1_share"]))
+    if rec.get("unpriced_models"):
+        out.append("  priced as the dearest model: %s" % ", ".join(rec["unpriced_models"]))
+    flags = []
+    if not rec.get("logs_read"):
+        flags.append("no call read the logs")
+    if ((rec.get("results") or {}).get("main") or {}).get("chars", 0) < FLOOR_CHARS:
+        flags.append("the main session's tool results are under %d characters" % FLOOR_CHARS)
+    if rec.get("status") in ("valid", "limit") and flags:
+        out.append("  gate: %s" % "; ".join(flags))
+    return out
+
+
+def part_counts(scores):
+    names = sorted({p for s in scores for p in s})
+    return " ".join("%s %d/%d" % (p, sum(bool(s.get(p)) for s in scores), len(scores)) for p in names)
+
+
+def side_lines(side, runs, spent_invalid):
+    right = sum(map(correct, runs))
+    total = sum(r["cost"] for r in runs)
+    out = ["", "%s: %d counted, %d correct" % (side, len(runs), right)]
+    if spent_invalid:
+        out.append("  spent on invalid runs, not in the figures: %s" % money(spent_invalid))
+    if not runs:
+        return out
+    out.append("  " + part_counts([r["score"].get("parts") or {} for r in runs]))
+    out.append("  first answer: " + part_counts([r["score"].get("first") or {} for r in runs]))
+    out.append("  total cost %s, per run %s, per correct result %s" % (
+        money(total), money(total / len(runs)), money(total / right) if right else "no correct run"))
+    for title, key in (("by model (computed)", "by_model"), ("by phase", "by_phase"), ("by agent type and model", "by_agent")):
+        use = runs if key == "by_model" else [r for r in runs if r.get("computed_within_5pct")]
+        sums = {}
+        for r in use:
+            for name, value in (r.get(key) or {}).items():
+                if key == "by_agent":  # the id of a helper differs from run to run
+                    name = " | ".join(name.split(" | ")[1:])
+                sums[name] = {"cost": sums.get(name, {"cost": 0})["cost"] + value["cost"]}
+        out.append("  %s%s: %s" % (title, "" if len(use) == len(runs) else " (%d of %d runs)" % (len(use), len(runs)),
+                                   split(sums)))
+    return out
+
+
+def report(out):
+    why = in_progress(out)
+    if why:
+        print("error: no report: %s" % why, file=sys.stderr)
+        return 2
+    bound = read_json(os.path.join(out, ".incident"))
+    found = records(out)
+    if bound is None or not found:
+        print("error: %s holds no runs" % out, file=sys.stderr)
+        return 2
+    wanted = int(bound.get("runs", RUNS_WANTED))
+    lines = ["Investigation task under %s" % out,
+             "  " + ", ".join("%s %s" % (k, v) for k, v in sorted(bound.items()) if k != "mark")]
+    for name, rec in found:
+        lines += run_lines(name, rec)
+    bad = [(n, r) for n, r in found if r["status"] == "invalid"]
+    if bad:
+        lines += ["", "Invalid runs, never counted:"] + ["  %s: %s" % (n, r.get("reason")) for n, r in bad]
+    main = {s: [r for n, r in found if r["side"] == s and not r.get("trial") and counted(r) and ".old." not in n]
+            for s in SIDES}
+    lines += ["", "Per side (trial runs are not counted):"]
+    for side in SIDES:
+        spent = sum(r.get("cost_counted", 0) for n, r in found
+                    if r["side"] == side and not r.get("trial") and r["status"] == "invalid")
+        lines += side_lines(side, main[side], spent)
+    lines += [""] + verdict(main["plain"], main["kit"], wanted)
+    print("\n".join(lines))
+    return 0
+
+
+def bind(out, pairs):
+    asked = dict(p.split("=", 1) for p in pairs)
+    path = os.path.join(out, ".incident")
+    old = read_json(path)
+    if old is None:
+        if os.path.exists(path):
+            print("error: %s cannot be read" % path, file=sys.stderr)
+            return 2
+        with open(path + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump(asked, handle, indent=1, sort_keys=True)
+        os.replace(path + ".tmp", path)
+        return 0
+    differ = sorted(k for k, v in asked.items() if k != "mark" and old.get(k) != v)
+    if differ:
+        print("error: %s was started with another setup: %s. Use the same settings, or a new --out." % (
+            out, ", ".join("%s was %s, now %s" % (k, old.get(k), asked[k]) for k in differ)), file=sys.stderr)
+        return 2
+    return 0
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "report":
+        return report(argv[1])
+    if len(argv) > 2 and argv[0] == "bind":
+        return bind(argv[1], argv[2:])
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
