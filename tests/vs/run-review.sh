@@ -46,7 +46,7 @@
 # Environment for the tests: VS_REVIEW_TASK (the task folder), VS_REVIEW_LIST (the list file), VS_OUT, VS_CHECK, VS_TMP_BASE (the
 # folder of the default --out and of the session folders), VS_BLIND_SEED, VS_MANAGED_ROOT.
 # Exit 0 when every selected run finished (--check: every tree is judged as its expect file says), 1 when something failed, 2 on a
-# usage error or without the opt-in, 3 when the total limit stopped the run, 130/143 after Ctrl-C or kill.
+# usage error or without the opt-in, 3 when the total limit stopped the run, 129/130/143 after a hangup, Ctrl-C or kill.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -u
 unset CDPATH
@@ -530,7 +530,7 @@ while read -r pos s a b; do
   fi
   for side in $todo; do
     changed_setup="$(setup_change)"
-    if [ -n "$changed_setup" ]; then echo "error: $changed_setup $s $side and later runs did not start." >&2; exit 2; fi
+    if [ -n "$changed_setup" ]; then echo "error: $changed_setup $s $side and later runs did not start. To go on, restore the checkout (commit $commit, clean) and Claude Code $version, then call again." >&2; exit 2; fi
     parent_problem="$(where_problem)"   # an instruction file may have appeared since the last check
     if [ -n "$parent_problem" ]; then echo "error: $(parent_msg) $s $side and later runs did not start." >&2; exit 2; fi
     spent="$(spent_now)"
