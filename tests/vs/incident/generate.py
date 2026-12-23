@@ -106,6 +106,8 @@ def generate(out, seed, names=("a",), first=world.LOG_FROM, last=world.LOG_TO, u
 
 def add_log_days(out, seed, names, first, last, until=None):
     """Writes whole days of logs into an existing world."""
+    if first > last:
+        raise ValueError("--from %s is after --to %s" % (first, last))
     if not os.path.isdir(os.path.join(out, ".data", "logs")):
         raise ValueError("%s holds no world" % out)
     incidents = [incident_modules.load(name) for name in names]

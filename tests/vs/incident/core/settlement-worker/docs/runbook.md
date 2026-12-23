@@ -8,8 +8,7 @@
 5. A job without a `webhook accepted` line never heard from the provider: look at the gateway log.
 #-
 
-#+ 2025-11-27 docs: runbook, lock errors and bank transfers
-- Lock errors during the night run are retried. They rarely matter.
+#+ 2025-11-27 docs: runbook, bank transfers
 - A bank transfer stays pending until the funds arrive, which the provider announces with a webhook.
 #-
 
