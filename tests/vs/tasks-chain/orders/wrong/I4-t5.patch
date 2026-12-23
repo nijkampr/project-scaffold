@@ -1,0 +1,13 @@
+diff --git a/src/shop/orders/promos.py b/src/shop/orders/promos.py
+index be40e5f..b779def 100644
+--- a/src/shop/orders/promos.py
++++ b/src/shop/orders/promos.py
+@@ -37,7 +37,7 @@ def remove(conn, name):
+     """Stop a promotion."""
+     row = _running(conn, name)
+     require(row is not None, "no promotion %s" % name)
+-    conn.execute("UPDATE promos SET removed = 1 WHERE id = ?", (row["id"],))
++    conn.execute("DELETE FROM promos WHERE id = ?", (row["id"],))
+ 
+ 
+ def best_bp(conn, product_id, qty):

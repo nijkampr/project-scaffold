@@ -1,0 +1,684 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 5b63843..14439f5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Volume promotions: `promo add`, `promo list` and `promo remove`. Discounts
++  never add up: a line gets the largest.
+ - `price raise` shows what a price increase for a category would be, and makes
+   it with `--apply`.
+ - `report margin` shows what was earned per product, with `--csv` for the
+diff --git a/docs/api.md b/docs/api.md
+index acdec6e..a388192 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -20,6 +20,9 @@ The functions on this page keep working for callers written against earlier vers
+ - `add_product(conn, sku, name, price_cents, category=None)`: product id
+ - `set_price(conn, sku, price_cents, date=None)`
+ - `price_on(conn, sku, date)`: cents, or none
++- `add_promo(conn, name, sku, min_qty, discount_bp)`: promotion id
++- `promo_rows(conn)`: `name`, `sku`, `min_qty`, `discount_bp`
++- `remove_promo(conn, name)`
+ - `raise_prices(conn, category, basis_points, date, apply=False)`: `sku`, `old_cents`, `new_cents`; changes nothing without `apply`
+ - `retire_product(conn, sku)`, `restore_product(conn, sku)`
+ - `set_supplier(conn, sku, supplier_id)`
+@@ -39,7 +42,7 @@ The functions on this page keep working for callers written against earlier vers
+ - `set_currency(conn, cfg, order_id, code)`: price a draft again in another [currency](currencies.md)
+ - `set_address(conn, order_id, address_id)`
+ - `add_line(conn, cfg, order_id, sku, qty)`: line number
+-- `set_discount(conn, order_id, line_no, discount_bp)`
++- `set_discount(conn, order_id, line_no, discount_bp)`: the discount that counts, which can be a [better one](orders.md#discounts)
+ - `confirm_order(conn, cfg, order_id, date)`
+ - `cancel_order(conn, order_id)`
+ - `copy_order(conn, cfg, order_id, date)`: id of the new order
+diff --git a/docs/catalog.md b/docs/catalog.md
+index 009a201..322db7f 100644
+--- a/docs/catalog.md
++++ b/docs/catalog.md
+@@ -35,6 +35,20 @@ keep their price. It only says what it would do: the prices change, and go into
+ the price history with the day D, when `--apply` is added. The older
+ `category raise` also raises retired products and acts at once.
+ 
++## Volume promotions
++
++`promo add NAME SKU MINQTY PERCENT` starts a promotion. A line of that product
++with at least MINQTY units gets that percentage off, on a draft or a
++[quote](orders.md#quotes), when the line is added or its quantity changes. A
++line that drops below the minimum loses it. Starting one changes no line that
++is already there. The percentage is above 0 and at most 100, and a name is used
++by one running promotion at a time. See [discounts](orders.md#discounts) for
++what happens when more than one discount fits.
++
++`promo list` shows the running ones. `promo remove NAME` stops one; the record
++is kept. Lines that have it keep it while they hold enough units; no other line
++gets it, and neither does a copy.
++
+ ## Importing
+ 
+ `product import` reads a CSV file with the columns `sku`, `name` and `price`,
+diff --git a/docs/cli.md b/docs/cli.md
+index 24c9afc..a628e09 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -27,6 +27,9 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ 
+ | Command | Does |
+ |---|---|
++| `promo add NAME SKU MINQTY PERCENT` | start a volume promotion |
++| `promo list` | the running promotions |
++| `promo remove NAME` | stop a promotion |
+ | `price raise CATEGORY PERCENT --date D [--apply]` | raise the prices of the products on sale in a category |
+ | `product add SKU NAME PRICE [--category NAME] [--reorder-level N]` | add a product, prints the SKU |
+ | `product price SKU PRICE [--date D]` | change the price |
+diff --git a/docs/data.md b/docs/data.md
+index d5020e6..d745e7b 100644
+--- a/docs/data.md
++++ b/docs/data.md
+@@ -9,12 +9,13 @@ text written YYYY-MM-DD.
+ |---|---|
+ | `categories` | `id`, `name` |
+ | `products` | `id`, `sku`, `name`, `price_cents`, `category_id`, `reorder_level`, `retired`, `supplier_id` |
++| `promos` | `id`, `name`, `product_id`, `min_qty`, `discount_bp`, `removed` |
+ | `price_history` | `id`, `product_id`, `price_cents`, `date` |
+ | `customers` | `id`, `name`, `limit_cents`, `contact`, `email`, `phone`, `blocked_reason` |
+ | `addresses` | `id`, `customer_id`, `street`, `city`, `country` |
+ | `orders` | `id`, `customer_id`, `address_id`, `status`, `date`, `confirm_date`, `due_date`, `copied_from`, `reference`, `currency`, `fx_ppm`, `valid_until` |
+ | `order_notes` | `id`, `order_id`, `date`, `text` |
+-| `order_lines` | `id`, `order_id`, `line_no`, `product_id`, `description`, `qty`, `unit_cents`, `discount_bp`, `vat_bp`, `kind` |
++| `order_lines` | `id`, `order_id`, `line_no`, `product_id`, `description`, `qty`, `unit_cents`, `discount_bp`, `vat_bp`, `kind`, `manual_bp`, `promo_id`, `promo_bp` |
+ | `audit` | `id`, `order_id`, `action`, `fields` |
+ | `payments` | `id`, `order_id`, `date`, `amount_cents`, `reference` |
+ | `returns` | `id`, `order_id`, `date`, `reason`, `restock` |
+@@ -54,6 +55,9 @@ The defaults are:
+ | `orders.currency` | `EUR` |
+ | `orders.fx_ppm` | `1000000` |
+ | `orders.valid_until` | none, not from a quote |
++| `order_lines.manual_bp` | none, `discount_bp` was set by hand |
++| `order_lines.promo_id`, `promo_bp` | none and `0`, no promotion |
++| `promos.removed` | `0`, running |
+ | `products.retired` | `0`, on sale |
+ | `products.supplier_id` | none |
+ | `price_history.date` | none |
+diff --git a/docs/orders.md b/docs/orders.md
+index f015578..3c74ef9 100644
+--- a/docs/orders.md
++++ b/docs/orders.md
+@@ -64,10 +64,14 @@ changes of one order, read from the audit trail. A cancellation has no date, so
+ ## Discounts
+ 
+ A discount is a percentage from 0 to 100 on one line, with at most two
+-decimals. Setting it again replaces the earlier one.
++decimals. `order discount` sets one by hand; setting it again replaces the
++earlier one set by hand. A [promotion](catalog.md#volume-promotions) can give a
++line one too.
+ 
+ Discounts never add up and never replace a better one: when more than one could
+-apply to a line, it gets the largest and only that.
++apply to a line, it gets the largest and only that. Setting 5% by hand on a line
++with a 10% promotion leaves it at 10%, and says so. The line keeps its parts
++(`manual_bp`, `promo_bp`); `discount_bp` is the one that counts.
+ 
+ ## Confirming
+ 
+@@ -96,7 +100,8 @@ summary.
+ ## Copying
+ 
+ `order copy` makes a new draft from an earlier order, the way a customer
+-reorders. A copy keeps every choice made on the original; prices are taken afresh.
++reorders. A copy keeps every choice made on the original; prices are taken afresh. It
++takes the discount set by hand, and the promotions that run now.
+ The VAT rate is the current one too. The shipping line is not copied: it is
+ decided again when the copy is confirmed. An order that holds a
+ [retired](catalog.md) product cannot be copied, and neither can an order of a
+diff --git a/src/shop/api.py b/src/shop/api.py
+index 4d43dc4..737a321 100644
+--- a/src/shop/api.py
++++ b/src/shop/api.py
+@@ -5,7 +5,7 @@ dates are YYYY-MM-DD text and `cfg` is what load_config returns.
+ """
+ from . import audit, config, search
+ from .catalog import importing as product_import
+-from .catalog import prices, products
++from .catalog import prices, products, promos
+ from .customers import addresses, contacts, customers, loyalty
+ from .customers import importing as customer_import
+ from .db import connect as database
+@@ -318,3 +318,15 @@ def margin_rows(conn, start, end):
+ 
+ def raise_prices(conn, category, basis_points, date, apply=False):
+     return prices.raise_on_sale(conn, category, basis_points, date, apply)
++
++
++def add_promo(conn, name, sku, min_qty, discount_bp):
++    return promos.add(conn, name, sku, min_qty, discount_bp)
++
++
++def promo_rows(conn):
++    return promos.rows(conn)
++
++
++def remove_promo(conn, name):
++    promos.remove(conn, name)
+diff --git a/src/shop/catalog/promos.py b/src/shop/catalog/promos.py
+new file mode 100644
+index 0000000..f40a486
+--- /dev/null
++++ b/src/shop/catalog/promos.py
+@@ -0,0 +1,68 @@
++"""Volume promotions: a discount on a line with enough units of a product.
++
++A removed promotion is kept and no longer given. A line that already has it
++keeps it for as long as it holds enough units.
++"""
++from ..db.connect import insert, transaction
++from ..errors import found, require
++from ..money import format_percent
++from . import products
++
++MAX_MIN_QTY = 1000000
++
++
++def add(conn, name, sku, min_qty, discount_bp):
++    """Start a promotion and return its id."""
++    name = (name or "").strip()
++    require(name != "", "a promotion needs a name")
++    require(len(name) <= 60, "promotion name longer than 60 characters")
++    require(0 < min_qty <= MAX_MIN_QTY, "the minimum must be from 1 to %d" % MAX_MIN_QTY)
++    require(0 < discount_bp <= 10000, "a promotion is above 0% and at most 100%")
++    product = products.get(conn, sku)
++    products.require_sold(product)
++    with transaction(conn):
++        require(_running(conn, name) is None, "there is already a promotion %s" % name)
++        return insert(conn, "promos", {"name": name, "product_id": product["id"],
++                                       "min_qty": min_qty, "discount_bp": discount_bp})
++
++
++def _running(conn, name):
++    return conn.execute(
++        "SELECT id FROM promos WHERE name = ? AND removed = 0", (name,)).fetchone()
++
++
++def remove(conn, name):
++    """Stop a running promotion. Its record stays."""
++    row = found(_running(conn, (name or "").strip()), "promotion", name)
++    conn.execute("UPDATE promos SET removed = 1 WHERE id = ?", (row["id"],))
++
++
++def rows(conn):
++    """The running promotions, by name."""
++    return [dict(row) for row in conn.execute(
++        """SELECT m.name, p.sku, m.min_qty, m.discount_bp
++           FROM promos m JOIN products p ON p.id = m.product_id
++           WHERE m.removed = 0 ORDER BY m.name, m.id""")]
++
++
++def best(conn, product_id, qty, held_id=None):
++    """(id, discount) of the largest promotion a line can have, or (None, 0).
++
++    `held_id` is the promotion the line has already: it stays a choice after it
++    was removed.
++    """
++    row = conn.execute(
++        """SELECT id, discount_bp FROM promos
++           WHERE product_id = ? AND min_qty <= ? AND (removed = 0 OR id = ?)
++           ORDER BY discount_bp DESC, removed, id LIMIT 1""",
++        (product_id, qty, held_id)).fetchone()
++    return (None, 0) if row is None else (row["id"], row["discount_bp"])
++
++
++def render(items):
++    """The text of `promo list`."""
++    if not items:
++        return "No promotions."
++    return "\n".join("%s  %s  from %d units  %s" % (
++        row["name"], row["sku"], row["min_qty"], format_percent(row["discount_bp"]))
++        for row in items)
+diff --git a/src/shop/cli/catalog.py b/src/shop/cli/catalog.py
+index 4f51784..2213e0e 100644
+--- a/src/shop/cli/catalog.py
++++ b/src/shop/cli/catalog.py
+@@ -1,6 +1,6 @@
+ """Commands for products and customers."""
+ from .. import search
+-from ..catalog import categories, importing, listing, prices, products
++from ..catalog import categories, importing, listing, prices, products, promos
+ from ..customers import customers, loyalty
+ from ..money import parse_amount, parse_percent
+ 
+@@ -92,3 +92,17 @@ def price_raise(conn, cfg, args):
+     items = prices.raise_on_sale(conn, args.category, parse_percent(args.percent), args.date,
+                                  args.apply)
+     return listing.render_raise(items, args.apply)
++
++
++def promo_add(conn, cfg, args):
++    promos.add(conn, args.name, args.sku, args.min_qty, parse_percent(args.percent))
++    return "started promotion %s" % args.name
++
++
++def promo_list(conn, cfg, args):
++    return promos.render(promos.rows(conn))
++
++
++def promo_remove(conn, cfg, args):
++    promos.remove(conn, args.name)
++    return "removed promotion %s" % args.name
+diff --git a/src/shop/cli/orders.py b/src/shop/cli/orders.py
+index 945c3cc..1e200d1 100644
+--- a/src/shop/cli/orders.py
++++ b/src/shop/cli/orders.py
+@@ -34,8 +34,12 @@ def add(conn, cfg, args):
+ 
+ 
+ def discount(conn, cfg, args):
+-    value = discounts.set_discount(conn, args.order, args.line, parse_percent(args.percent))
+-    return "line %d discount %s" % (args.line, format_percent(value))
++    asked = parse_percent(args.percent)
++    value = discounts.set_discount(conn, args.order, args.line, asked)
++    text = "line %d discount %s" % (args.line, format_percent(value))
++    if value != asked:
++        text += " (better than %s, so it stays)" % format_percent(asked)
++    return text
+ 
+ 
+ def confirm(conn, cfg, args):
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index 1e0e8fe..fb8c37c 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -59,6 +59,13 @@ def _catalog_commands(commands):
+     _command(product, "price", catalog.product_price, "change a price",
+              _arg("sku", metavar="SKU"), _arg("price", metavar="PRICE"), _AS_OF)
+     _product_commands(commands, product)
++    promo = _group(commands, "promo", "volume promotions")
++    _command(promo, "add", catalog.promo_add, "start a promotion",
++             _arg("name", metavar="NAME"), _SKU,
++             _arg("min_qty", type=int, metavar="MINQTY"), _arg("percent", metavar="PERCENT"))
++    _command(promo, "list", catalog.promo_list, "list the running promotions")
++    _command(promo, "remove", catalog.promo_remove, "stop a promotion",
++             _arg("name", metavar="NAME"))
+     price = _group(commands, "price", "prices of many products at once")
+     _command(price, "raise", catalog.price_raise, "raise the prices of a category",
+              _arg("category", metavar="CATEGORY"), _arg("percent", metavar="PERCENT"), _DATE,
+diff --git a/src/shop/db/migrations.py b/src/shop/db/migrations.py
+index b439c55..b7d35d6 100644
+--- a/src/shop/db/migrations.py
++++ b/src/shop/db/migrations.py
+@@ -17,9 +17,10 @@ STEPS = (
+     (7, "return reasons, payment references", schema.RETURN_AND_PAYMENT_COLUMNS),
+     (8, "the currency of an order", schema.ORDER_CURRENCY_COLUMNS),
+     (9, "quotes", schema.QUOTE_COLUMNS),
++    (10, "volume promotions", schema.PROMOTIONS),
+ )
+ 
+-SCHEMA_VERSION = 9
++SCHEMA_VERSION = 10
+ 
+ 
+ def version(conn):
+diff --git a/src/shop/db/schema.py b/src/shop/db/schema.py
+index bf63076..8d621a5 100644
+--- a/src/shop/db/schema.py
++++ b/src/shop/db/schema.py
+@@ -184,3 +184,17 @@ ORDER_CURRENCY_COLUMNS = (
+ QUOTE_COLUMNS = (
+     "ALTER TABLE orders ADD COLUMN valid_until TEXT",
+ )
++
++PROMOTIONS = (
++    """CREATE TABLE promos (
++        id INTEGER PRIMARY KEY,
++        name TEXT NOT NULL,
++        product_id INTEGER NOT NULL REFERENCES products(id),
++        min_qty INTEGER NOT NULL,
++        discount_bp INTEGER NOT NULL,
++        removed INTEGER NOT NULL DEFAULT 0
++    )""",
++    "ALTER TABLE order_lines ADD COLUMN manual_bp INTEGER",
++    "ALTER TABLE order_lines ADD COLUMN promo_id INTEGER REFERENCES promos(id)",
++    "ALTER TABLE order_lines ADD COLUMN promo_bp INTEGER NOT NULL DEFAULT 0",
++)
+diff --git a/src/shop/exchange/csv_export.py b/src/shop/exchange/csv_export.py
+index a52ba6d..9b2a80c 100644
+--- a/src/shop/exchange/csv_export.py
++++ b/src/shop/exchange/csv_export.py
+@@ -9,7 +9,8 @@ ORDER_COLUMNS = ("id", "customer_id", "address_id", "status", "date", "confirm_d
+                  "due_date", "copied_from", "reference", "currency", "fx_ppm",
+                  "valid_until")
+ LINE_COLUMNS = ("id", "order_id", "line_no", "product_id", "description", "qty",
+-                "unit_cents", "discount_bp", "vat_bp", "kind")
++                "unit_cents", "discount_bp", "vat_bp", "kind",
++                "manual_bp", "promo_id", "promo_bp")
+ 
+ 
+ def _write(conn, path, table, columns):
+diff --git a/src/shop/exchange/json_export.py b/src/shop/exchange/json_export.py
+index 813a7fb..3c6a69c 100644
+--- a/src/shop/exchange/json_export.py
++++ b/src/shop/exchange/json_export.py
+@@ -13,6 +13,7 @@ TABLES = (
+     ("suppliers", ("id", "name", "currency", "email")),
+     ("products", ("id", "sku", "name", "price_cents", "category_id", "reorder_level",
+                   "retired", "supplier_id")),
++    ("promos", ("id", "name", "product_id", "min_qty", "discount_bp", "removed")),
+     ("price_history", ("id", "product_id", "price_cents", "date")),
+     ("customers", ("id", "name", "limit_cents", "contact", "email", "phone",
+                    "blocked_reason")),
+@@ -21,7 +22,8 @@ TABLES = (
+                 "due_date", "copied_from", "reference", "currency", "fx_ppm",
+                 "valid_until")),
+     ("order_lines", ("id", "order_id", "line_no", "product_id", "description", "qty",
+-                     "unit_cents", "discount_bp", "vat_bp", "kind")),
++                     "unit_cents", "discount_bp", "vat_bp", "kind", "manual_bp", "promo_id",
++                     "promo_bp")),
+     ("order_notes", ("id", "order_id", "date", "text")),
+     ("audit", ("id", "order_id", "action", "fields")),
+     ("payments", ("id", "order_id", "date", "amount_cents", "reference")),
+diff --git a/src/shop/exchange/json_import.py b/src/shop/exchange/json_import.py
+index 03ca57a..44848c9 100644
+--- a/src/shop/exchange/json_import.py
++++ b/src/shop/exchange/json_import.py
+@@ -21,6 +21,8 @@ TABLES = (
+     ("products", {"id": REQUIRED, "sku": REQUIRED, "name": REQUIRED, "price_cents": REQUIRED,
+                   "category_id": REQUIRED, "reorder_level": None, "retired": 0,
+                   "supplier_id": None}),
++    ("promos", {"id": REQUIRED, "name": REQUIRED, "product_id": REQUIRED, "min_qty": REQUIRED,
++                "discount_bp": REQUIRED, "removed": 0}),
+     ("price_history", {"id": REQUIRED, "product_id": REQUIRED, "price_cents": REQUIRED,
+                        "date": None}),
+     ("customers", {"id": REQUIRED, "name": REQUIRED, "limit_cents": None, "contact": None,
+@@ -35,7 +37,8 @@ TABLES = (
+     ("order_lines", {"id": REQUIRED, "order_id": REQUIRED, "line_no": REQUIRED,
+                      "product_id": REQUIRED, "description": REQUIRED, "qty": REQUIRED,
+                      "unit_cents": REQUIRED, "discount_bp": REQUIRED, "vat_bp": REQUIRED,
+-                     "kind": "goods"}),
++                     "kind": "goods", "manual_bp": None, "promo_id": None,
++                     "promo_bp": 0}),
+     ("order_notes", {"id": REQUIRED, "order_id": REQUIRED, "date": REQUIRED,
+                      "text": REQUIRED}),
+     ("audit", {"id": REQUIRED, "order_id": REQUIRED, "action": REQUIRED, "fields": REQUIRED}),
+@@ -73,7 +76,7 @@ def _load(path):
+ 
+ 
+ _NUMBERS = ("id", "qty", "line_no", "orders", "ref", "copied_from", "reorder_level",
+-            "retired", "restock", "closed", "expected", "counted")
++            "retired", "restock", "closed", "min_qty", "removed", "expected", "counted")
+ _NUMBER_ENDINGS = ("_id", "_cents", "_bp", "_ppm")
+ 
+ 
+diff --git a/src/shop/orders/copy.py b/src/shop/orders/copy.py
+index 9c4a5be..f819747 100644
+--- a/src/shop/orders/copy.py
++++ b/src/shop/orders/copy.py
+@@ -8,7 +8,7 @@ from ..catalog import products
+ from ..customers import customers
+ from ..db.connect import insert, transaction
+ from ..errors import require
+-from . import create, lines, totals
++from . import create, discounts, lines, totals
+ 
+ 
+ def copy_order(conn, cfg, order_id, date):
+@@ -41,5 +41,5 @@ def copy_order(conn, cfg, order_id, date):
+             product = products.get_by_id(conn, line["product_id"])
+             lines.insert_line(conn, new_id, product["id"], product["name"], line["qty"],
+                               fx.from_shop(product["price_cents"], ppm), cfg.vat_bp,
+-                              discount_bp=line["discount_bp"])
++                              discount_bp=discounts.manual_of(line))
+     return new_id
+diff --git a/src/shop/orders/discounts.py b/src/shop/orders/discounts.py
+index 40f682d..32dfabf 100644
+--- a/src/shop/orders/discounts.py
++++ b/src/shop/orders/discounts.py
+@@ -1,19 +1,55 @@
+-"""Line discounts."""
++"""Line discounts.
++
++A line can have a discount set by hand and one of a promotion. They never add
++up: `discount_bp`, the one that counts, is the largest of them.
++"""
+ from .. import audit
++from ..catalog import promos
+ from ..db.connect import transaction
+ from ..errors import NotFound, require
+ from . import create
+ 
+ 
++def line_of(conn, order_id, line_no):
++    row = conn.execute(
++        """SELECT id, product_id, qty, discount_bp, manual_bp, promo_id, promo_bp
++           FROM order_lines WHERE order_id = ? AND line_no = ?""",
++        (order_id, line_no)).fetchone()
++    if row is None:
++        raise NotFound("no line %s on order %s" % (line_no, order_id))
++    return row
++
++
++def manual_of(line):
++    """The discount set by hand. A line from before promotions has only that one."""
++    return line["discount_bp"] if line["manual_bp"] is None else line["manual_bp"]
++
++
++def parts(conn, product_id, qty, manual_bp, held_promo=None):
++    """The discount columns of a goods line with this many units."""
++    promo_id, promo_bp = promos.best(conn, product_id, qty, held_promo)
++    return {"discount_bp": max(manual_bp, promo_bp), "manual_bp": manual_bp,
++            "promo_id": promo_id, "promo_bp": promo_bp}
++
++
++def store(conn, line_id, values):
++    conn.execute(
++        "UPDATE order_lines SET %s WHERE id = ?" % ", ".join("%s = ?" % name for name in values),
++        list(values.values()) + [line_id])
++
++
+ def set_discount(conn, order_id, line_no, discount_bp):
+-    """Set the discount of one line of a draft, in basis points."""
++    """Set the discount by hand on one line of a draft, in basis points.
++
++    Returns the discount that counts, which is larger when the line has a
++    better one.
++    """
+     create.get_editable(conn, order_id)
+     require(0 <= discount_bp <= 10000, "a discount is from 0% to 100%")
++    line = line_of(conn, order_id, line_no)
++    effective = max(discount_bp, line["promo_bp"])
+     with transaction(conn):
+-        cursor = conn.execute(
+-            "UPDATE order_lines SET discount_bp = ? WHERE order_id = ? AND line_no = ?",
+-            (discount_bp, order_id, line_no))
+-        if cursor.rowcount == 0:
+-            raise NotFound("no line %s on order %s" % (line_no, order_id))
+-        audit.write(conn, order_id, "discount", line=line_no, discount_bp=discount_bp)
+-    return discount_bp
++        store(conn, line["id"], {"discount_bp": effective, "manual_bp": discount_bp})
++        audit.write(conn, order_id, "discount", line=line_no, discount_bp=effective,
++                    manual_bp=discount_bp)
++    return effective
+diff --git a/src/shop/orders/edit.py b/src/shop/orders/edit.py
+index e4a6205..21aeb03 100644
+--- a/src/shop/orders/edit.py
++++ b/src/shop/orders/edit.py
+@@ -4,8 +4,8 @@ Every change writes its audit entry.
+ """
+ from .. import audit
+ from ..db.connect import transaction
+-from ..errors import NotFound, require
+-from . import create, lines
++from ..errors import require
++from . import create, discounts, lines
+ 
+ MAX_REFERENCE = 40
+ 
+@@ -22,29 +22,22 @@ def set_reference(conn, order_id, reference):
+         audit.write(conn, order_id, "set-reference", reference=value)
+ 
+ 
+-def _line(conn, order_id, line_no):
+-    row = conn.execute(
+-        """SELECT id, product_id, qty FROM order_lines
+-           WHERE order_id = ? AND line_no = ?""", (order_id, line_no)).fetchone()
+-    if row is None:
+-        raise NotFound("no line %s on order %s" % (line_no, order_id))
+-    return row
+-
+-
+ def set_qty(conn, order_id, line_no, qty):
+     """Change the number of units on one line of a draft."""
+     create.get_editable(conn, order_id)
+     require(0 < qty <= lines.MAX_QTY, "quantity must be from 1 to %d" % lines.MAX_QTY)
+-    line = _line(conn, order_id, line_no)
++    line = discounts.line_of(conn, order_id, line_no)
+     with transaction(conn):
+-        conn.execute("UPDATE order_lines SET qty = ? WHERE id = ?", (qty, line["id"]))
+-        audit.write(conn, order_id, "set-qty", line=line_no, qty=qty)
++        applied = discounts.parts(conn, line["product_id"], qty, discounts.manual_of(line),
++                                  line["promo_id"])
++        discounts.store(conn, line["id"], dict(applied, qty=qty))
++        audit.write(conn, order_id, "set-qty", line=line_no, qty=qty, **applied)
+ 
+ 
+ def remove_line(conn, order_id, line_no):
+     """Take a line off a draft. The lines after it move up one number."""
+     create.get_editable(conn, order_id)
+-    line = _line(conn, order_id, line_no)
++    line = discounts.line_of(conn, order_id, line_no)
+     with transaction(conn):
+         conn.execute("DELETE FROM order_lines WHERE id = ?", (line["id"],))
+         later = conn.execute(
+diff --git a/src/shop/orders/lines.py b/src/shop/orders/lines.py
+index ab6ba27..5d515c6 100644
+--- a/src/shop/orders/lines.py
++++ b/src/shop/orders/lines.py
+@@ -7,7 +7,7 @@ from .. import audit, fx
+ from ..catalog import products
+ from ..db.connect import insert, transaction
+ from ..errors import require
+-from . import create
++from . import create, discounts
+ 
+ MAX_QTY = 1000000
+ 
+@@ -22,24 +22,30 @@ def insert_line(conn, order_id, product_id, description, qty, unit_cents, vat_bp
+                 discount_bp=0, kind="goods"):
+     """Store a line and write its audit entry. Returns the line number.
+ 
+-    `unit_cents` is in the currency of the order.
++    `unit_cents` is in the currency of the order. `discount_bp` is the discount
++    set by hand; a goods line also gets the promotion it has enough units for.
+     """
+     currency = create.get(conn, order_id)["currency"]
+     line_no = next_line_no(conn, order_id)
+-    insert(conn, "order_lines", {
++    if kind == "goods":
++        applied = discounts.parts(conn, product_id, qty, discount_bp)
++    else:
++        applied = {"discount_bp": discount_bp}
++    values = {
+         "order_id": order_id,
+         "line_no": line_no,
+         "product_id": product_id,
+         "description": description,
+         "qty": qty,
+         "unit_cents": unit_cents,
+-        "discount_bp": discount_bp,
+         "vat_bp": vat_bp,
+         "kind": kind,
+-    })
++    }
++    values.update(applied)
++    insert(conn, "order_lines", values)
+     audit.write(conn, order_id, "add-line", line=line_no, kind=kind, product_id=product_id,
+                 description=description, qty=qty, unit_cents=unit_cents,
+-                discount_bp=discount_bp, vat_bp=vat_bp, currency=currency)
++                vat_bp=vat_bp, currency=currency, **applied)
+     return line_no
+ 
+ 
+diff --git a/src/shop/orders/totals.py b/src/shop/orders/totals.py
+index 5a6efff..6745710 100644
+--- a/src/shop/orders/totals.py
++++ b/src/shop/orders/totals.py
+@@ -44,7 +44,8 @@ def add_up_shop(lines):
+ def order_lines(conn, order_id):
+     return conn.execute(
+         """SELECT l.id, l.order_id, l.line_no, l.product_id, p.sku, l.description, l.qty,
+-                  l.unit_cents, l.discount_bp, l.vat_bp, l.kind, o.fx_ppm
++                  l.unit_cents, l.discount_bp, l.vat_bp, l.kind, l.manual_bp, l.promo_id,
++                  l.promo_bp, o.fx_ppm
+            FROM order_lines l JOIN orders o ON o.id = l.order_id
+            LEFT JOIN products p ON p.id = l.product_id
+            WHERE l.order_id = ? ORDER BY l.line_no""", (order_id,)).fetchall()
+diff --git a/tests/test_promos.py b/tests/test_promos.py
+new file mode 100644
+index 0000000..7c48f4e
+--- /dev/null
++++ b/tests/test_promos.py
+@@ -0,0 +1,64 @@
++from _support import ShopCase
++
++
++class PromoTests(ShopCase):
++
++    def setUp(self):
++        super().setUp()
++        self.run_ok("promo", "add", "tea10", "TEA", "5", "10")
++
++    def line(self, order):
++        return self.run_ok("order", "show", order).split("\n1  ")[1].split("\n")[0]
++
++    def test_the_minimum_counts_on_add_and_on_every_quantity_change(self):
++        order = self.draft((("TEA", 5),))
++        self.assertIn("less 10%", self.line(order))
++        self.run_ok("order", "set-qty", order, "1", "4")
++        self.assertNotIn("less", self.line(order))
++        self.run_ok("order", "set-qty", order, "1", "6")
++        self.assertIn("less 10%", self.line(order))
++        self.assertIn("discount_bp=1000", self.run_ok("audit", "show", order))
++
++    def test_discounts_never_add_up_and_the_best_counts(self):
++        order = self.draft((("TEA", 5),))
++        self.assertIn("10%", self.run_ok("order", "discount", order, "1", "5"))
++        self.assertIn("less 10%", self.line(order))
++        self.run_ok("order", "set-qty", order, "1", "4")
++        self.assertIn("less 5%", self.line(order))
++        self.run_ok("order", "discount", order, "1", "15")
++        self.run_ok("order", "set-qty", order, "1", "8")
++        self.assertIn("less 15%", self.line(order))
++
++    def test_the_larger_of_two_promotions_counts(self):
++        self.run_ok("promo", "add", "tea20", "TEA", "10", "20")
++        self.assertIn("less 20%", self.line(self.draft((("TEA", 10),))))
++
++    def test_a_removed_promotion_is_not_given_anew_but_stays_where_it_was(self):
++        old = self.draft((("TEA", 5),))
++        self.run_ok("promo", "remove", "tea10")
++        self.assertEqual(self.run_ok("promo", "list").strip(), "No promotions.")
++        self.assertIn("less 10%", self.line(old))
++        self.run_ok("order", "set-qty", old, "1", "7")
++        self.assertIn("less 10%", self.line(old))
++        self.assertNotIn("less", self.line(self.draft((("TEA", 5),))))
++        copy = self.run_ok("order", "copy", old, "--date", "2026-03-04").strip()
++        self.assertNotIn("less", self.line(copy))
++        self.run_ok("order", "set-qty", old, "1", "1")
++        self.run_ok("order", "set-qty", old, "1", "7")
++        self.assertNotIn("less", self.line(old))
++        self.assertIn("promos  1", self.run_ok("maintenance", "stats"))
++
++    def test_export_round_trip(self):
++        order = self.draft((("TEA", 5),))
++        self.run_ok("export", "json", self.path("all.json"))
++        self.db = self.path("copy.db")
++        self.run_ok("init")
++        self.run_ok("import", "json", self.path("all.json"))
++        self.assertIn("less 10%", self.line(order))
++        self.assertIn("tea10", self.run_ok("promo", "list"))
++
++    def test_wrong_arguments_are_refused(self):
++        for arguments in (("tea10", "TEA", "5", "10"), ("x", "NONE", "5", "10"),
++                          ("x", "TEA", "0", "10"), ("x", "TEA", "5", "0")):
++            self.assertEqual(self.run_shop("promo", "add", *arguments)[0], 2, arguments)
++        self.assertEqual(self.run_shop("promo", "remove", "nothing")[0], 2)

@@ -1,0 +1,13 @@
+diff --git a/src/shop/catalog/prices.py b/src/shop/catalog/prices.py
+index eda0acd..df79e0c 100644
+--- a/src/shop/catalog/prices.py
++++ b/src/shop/catalog/prices.py
+@@ -87,7 +87,7 @@ def proposed_raise(conn, category, basis_points):
+            JOIN categories c ON c.id = p.category_id
+            WHERE c.name = ? AND p.retired = 0 ORDER BY p.sku""", (category,)).fetchall()
+     return [(row["sku"], row["price_cents"],
+-             row["price_cents"] + percent_of(row["price_cents"], basis_points)) for row in rows]
++             int(round(row["price_cents"] * (1 + basis_points / 10000.0)))) for row in rows]
+ 
+ 
+ def apply_raise(conn, proposals, date):

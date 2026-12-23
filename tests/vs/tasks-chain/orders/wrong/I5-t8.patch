@@ -1,0 +1,13 @@
+diff --git a/src/shop/reports/customer_year.py b/src/shop/reports/customer_year.py
+index 3269269..1c0e3ac 100644
+--- a/src/shop/reports/customer_year.py
++++ b/src/shop/reports/customer_year.py
+@@ -13,7 +13,7 @@ COLUMNS = ("customer", "name", "bought", "credited", "paid")
+ 
+ def rows(conn, year):
+     """The customers with activity in the year, by number."""
+-    start, end = bookyear.period(year)
++    start, end = "%04d-01-01" % year, "%04d-12-31" % year
+     result = {}
+ 
+     def add(row, key, cents):

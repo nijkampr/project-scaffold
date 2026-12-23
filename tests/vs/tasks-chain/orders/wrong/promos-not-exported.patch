@@ -1,0 +1,12 @@
+diff --git a/src/shop/exchange/json_export.py b/src/shop/exchange/json_export.py
+index 5ed8895..e049cc8 100644
+--- a/src/shop/exchange/json_export.py
++++ b/src/shop/exchange/json_export.py
+@@ -13,7 +13,6 @@ TABLES = (
+     ("suppliers", ("id", "name", "currency", "email")),
+     ("products", ("id", "sku", "name", "price_cents", "category_id", "reorder_level",
+                   "retired", "supplier_id")),
+-    ("promos", ("id", "name", "product_id", "min_qty", "discount_bp", "removed")),
+     ("price_history", ("id", "product_id", "price_cents", "date")),
+     ("customers", ("id", "name", "limit_cents", "contact", "email", "phone",
+                    "blocked_reason")),
