@@ -1152,9 +1152,9 @@ def fig_tree(C):
         h, "What install.sh and new-project.sh put where",
         "Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
         "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
-        "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
+        "Per repo, new-project.sh puts CLAUDE.md, STANDING-RULES.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
         "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "
-        "and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, "
+        "and brings the docs and personas too. CLAUDE.md, STANDING-RULES.md and the progress log come with the default, --docs and --run, "
         "and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.",
         body)
 

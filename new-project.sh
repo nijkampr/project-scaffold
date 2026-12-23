@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] [--golden] <path-to-repo>
-#   default:     CLAUDE.md + progress log. Enough to just build.
+#   default:     CLAUDE.md, STANDING-RULES.md (the rules that hold for every task) and the progress log. Enough to just build.
 #   --docs:      also an ADR folder (docs/adr/ with index and template), a brief template and .claude/check-adrs.sh.
 #   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, pr-text-check.sh, the review personas and the --docs files (long multi-PR runs).
 #   --no-docs:   with --run, leave the --docs files out. Without --run it changes nothing. With --docs it is an error (exit 2).
@@ -10,9 +10,10 @@
 #   --dry-run:   print what would be added or skipped and write nothing. Exit 0.
 # A temp file that a killed run left next to a file (<file>.scaffold-tmp.<pid>) is removed when no process has that pid and it is
 #   older than 5 minutes. A dry run says it would remove it.
-# Never overwrites. A skipped file is marked as the same as the kit copy or as different from it.
-# An existing CLAUDE.md is left alone. When it is still the kit's template (the current one or an earlier version, byte for byte),
-#   it is skipped like any other file that exists. When you changed it, the template is saved as .claude/scaffold-CLAUDE.md with a
+# Never overwrites a file of yours. The one file it replaces is a CLAUDE.md that is still an earlier kit template, byte for byte.
+# A STANDING-RULES.md that exists is never written. A skipped file is marked as the same as the kit copy or as different from it.
+# An existing CLAUDE.md is left alone. When it is still the kit's current template, it is skipped like any other file that exists.
+#   When it is an earlier version of the template, byte for byte, it is updated (a symlink is left alone). When you changed it, the template is saved as .claude/scaffold-CLAUDE.md with a
 #   merge prompt. When CLAUDE.md only imports AGENTS.md, or only AGENTS.md exists, the prompt names AGENTS.md as the file to merge into.
 # A PROGRESS.md at the repo root counts as the log: .claude/PROGRESS.md is not added next to it.
 # It also writes .claude/scaffold-version (kit version and, in a git checkout, the short SHA), so you can tell later which kit the files came from.
@@ -73,11 +74,11 @@ elif [ -n "$missing" ]; then
   exit 1
 fi
 
-unread=0; claudify=0; added=0; skipped=0; differ=0; pers=0; target=CLAUDE.md; why=""
+unread=0; claudify=0; updated=0; added=0; skipped=0; differ=0; pers=0; target=CLAUDE.md; why=""
 if ! git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "warning: $dst is not a git repo. Run 'git init' there first (continuing anyway)." >&2
 fi
-if [ "$dry" = 1 ]; then add_word="would add"; saved_word="would be saved"; else add_word="added"; saved_word="saved"; fi
+if [ "$dry" = 1 ]; then add_word="would add"; saved_word="would be saved"; update_word="would update"; else add_word="added"; saved_word="saved"; update_word="updated"; fi
 curtmp=""
 # Where the files of a kit folder (<folder> is relative to the kit) come from. Finder, editors and git ignore rules do not belong in a
 # project: .DS_Store, swap and backup files and the editors' own folders are left out, and so is everything git ignores in a checkout.
@@ -124,6 +125,8 @@ copy() { # <src-root> <relative-file> <dest-root>
     echo "skip: .claude/PROGRESS.md (this repo already keeps its log in PROGRESS.md at the root; name it in CLAUDE.md)"; skipped=$((skipped + 1)); return
   fi
   if [ -e "$t" ] || [ -L "$t" ]; then
+    # Meant to be filled in, so a difference is expected and not worth a look.
+    if [ "$2" = STANDING-RULES.md ]; then echo "skip (exists, your rules): STANDING-RULES.md"; skipped=$((skipped + 1)); return; fi
     if [ -f "$t" ] && cmp -s "$1/$2" "$t"; then how="same as the kit"; else how="differs from the kit"; differ=$((differ + 1)); fi
     echo "skip (exists, $how): ${t#$dst/}"; skipped=$((skipped + 1)); return
   fi
@@ -170,7 +173,9 @@ fi
       kit_list "$s" | grep -qx CLAUDE.md || continue
       if [ -f "$dst/CLAUDE.md" ] && [ ! -r "$dst/CLAUDE.md" ]; then :
       elif [ -f "$dst/CLAUDE.md" ] && cmp -s "$here/$s/CLAUDE.md" "$dst/CLAUDE.md"; then :
-      elif old_template "$dst/CLAUDE.md"; then :
+      elif old_template "$dst/CLAUDE.md"; then
+        # Replaced, so the repo folder takes a write: a name that does not exist makes the loop below look at that folder.
+        [ -L "$dst/CLAUDE.md" ] || echo CLAUDE.md.scaffold-tmp.new
       elif [ -e "$dst/CLAUDE.md" ] || [ -L "$dst/CLAUDE.md" ] || [ -e "$dst/AGENTS.md" ] || [ -L "$dst/AGENTS.md" ]; then echo .claude/scaffold-CLAUDE.md; fi
     done
   } | while IFS= read -r f; do
@@ -217,7 +222,14 @@ for s in $sets; do
       elif [ -f "$dst/CLAUDE.md" ] && cmp -s "$here/$s/$f" "$dst/CLAUDE.md"; then
         : # still the current template: copy() below reports it as the same as the kit
       elif old_template "$dst/CLAUDE.md"; then
-        echo "skip (exists, unchanged template of an older kit): CLAUDE.md"; skipped=$((skipped + 1)); continue
+        # Nothing of yours is in it. A symlink is left alone: the file behind it may be shared.
+        if [ -L "$dst/CLAUDE.md" ]; then echo "skip (exists, unchanged template of an older kit, a symlink): CLAUDE.md"; skipped=$((skipped + 1)); continue; fi
+        if [ "$dry" = 0 ]; then
+          curtmp="$dst/CLAUDE.md.scaffold-tmp.$$"
+          { cp -p "$here/$s/$f" "$curtmp" && mv -f "$curtmp" "$dst/CLAUDE.md"; } || { rm -f "$curtmp"; curtmp=""; fail "could not update CLAUDE.md."; }
+          curtmp=""
+        fi
+        echo "$update_word: CLAUDE.md (it was the unchanged template of an older kit)"; updated=$((updated + 1)); continue
       elif [ -e "$dst/CLAUDE.md" ] || [ -L "$dst/CLAUDE.md" ]; then
         claudify=1
         if imports_agents; then target=AGENTS.md; why="CLAUDE.md only imports AGENTS.md, so the rules live there"; else why="CLAUDE.md exists"; fi
@@ -262,7 +274,7 @@ if [ -e "$vf" ] || [ -L "$vf" ]; then
   recorded=$first; case "$second" in "updated with "*" on "*) recorded=${second#updated with }; recorded=${recorded%% on *} ;; esac
   if [ -n "$first" ] && [ "$recorded" != "$cur" ]; then
     echo "version note: this repo was set up with $first, the kit running now is $cur."
-    if [ "$dry" = 0 ] && [ "$added" -gt 0 ] && [ -f "$vf" ] && [ ! -L "$vf" ]; then
+    if [ "$dry" = 0 ] && [ $((added + updated)) -gt 0 ] && [ -f "$vf" ] && [ ! -L "$vf" ]; then
       printf '%s\nupdated with %s on %s\n' "$first" "$cur" "$(date +%Y-%m-%d)" > "$tmpd/note" && cat "$tmpd/note" > "$vf"
       echo "version note: .claude/scaffold-version now also says: updated with $cur."
     fi
@@ -274,9 +286,12 @@ fi
 
 echo
 if [ "$dry" = 1 ]; then
-  echo "Dry run: $added file(s) would be added to $dst, $skipped would be skipped because they already exist. Nothing was written."
-else
+  note=""; [ "$updated" = 0 ] || note=", $updated would be updated (an unchanged kit template)"
+  echo "Dry run: $added file(s) would be added to $dst, $skipped would be skipped because they already exist$note. Nothing was written."
+elif [ "$updated" = 0 ]; then
   echo "What happened: $added file(s) added to $dst, $skipped skipped because they already exist (nothing was overwritten)."
+else
+  echo "What happened: $added file(s) added to $dst, $skipped skipped because they already exist, $updated unchanged kit template updated (no file of yours was overwritten)."
 fi
 [ "$differ" -gt 0 ] && echo "$differ of the skipped file(s) differ from the kit copy: those are worth a look. The others are the same as the kit."
 [ "$dry" = 1 ] && exit 0
@@ -289,7 +304,7 @@ else
   echo "  CLAUDE.md is not readable, so the kit left it alone. Fix its permissions, then run this again."
 elif [ "$claudify" = 1 ]; then
   echo "  In a Claude session in that repo:"
-  echo "  Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing $target. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Show me the diff before you commit."
+  echo "  Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing $target. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Keep the line @STANDING-RULES.md. Show me the diff before you commit."
   if [ ! -e "$dst/CLAUDE.md" ] && [ ! -L "$dst/CLAUDE.md" ]; then echo "  Claude Code reads CLAUDE.md, not AGENTS.md. This repo has no CLAUDE.md: add one that holds only the line @AGENTS.md."; fi
 else
   echo "  Open Claude in that repo and say:"

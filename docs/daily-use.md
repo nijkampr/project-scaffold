@@ -35,7 +35,9 @@ For something new and non-trivial, ask a planner persona first: "Act as docs/per
 
 ## One review at the end
 
-When the change is finished, ask for one review:
+Claude starts a `reviewer` by itself only when the change cannot be undone, migrates data, moves money, touches security, has no test that can fail, or is a pull request others will merge. Otherwise it runs the tests and reads its own diff against the [standing rules](#standing-rules). A finding marked blocking is binding: Claude fixes it, or stops and asks you.
+
+For any other change you can ask for one review:
 
 > Review this change with the reviewer agent.
 
@@ -63,12 +65,18 @@ Skipped: nothing.
 
 The personas, what each looks at and how to pick them are in [kit/personas/README.md](../kit/personas/README.md). They are not repeated here.
 
+## Standing rules
+
+Say "from now on every new report has a header row" in one session, and a later session has to know it. When you, a ticket or a document it names give an instruction that holds beyond the task at hand, Claude adds it to `STANDING-RULES.md` at the repo root at once: one line, in your words, with where it came from. `CLAUDE.md` imports the file, so every session loads it, and Claude checks its diff against each line before it finishes a task. A helper agent reports a new rule to whoever started it and does not write it.
+
+The file is yours. Edit it, delete lines that no longer hold, and commit it. It costs a little context on every message, so keep it to rules.
+
 ## The progress log
 
 `.claude/PROGRESS.md` is where Claude records what is done, what is open and what was decided. If your repo already keeps a `PROGRESS.md` at its root, that one is the log: `/handoff` and `/pickup` look for `.claude/PROGRESS.md` first, then the root file, and when both exist they use the one that `CLAUDE.md` or `AGENTS.md` names. Long sessions get summarised automatically and lose detail. The log does not.
 
 - The coordinator (the main session) keeps it. Helper agents report to the coordinator and do not edit it.
-- Ask Claude to keep it updated as it goes, and to read it first when you come back to a task.
+- `CLAUDE.md` tells Claude to read it first in every session, and to update it with a `Next:` line before it finishes.
 - Keep it short and current. Git keeps the history.
 
 ## Leaving and coming back

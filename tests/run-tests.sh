@@ -2575,7 +2575,7 @@ npis "new-project: a single byte added to the template counts as changed" '[[ "$
 kc="$tmp/kitfull"; rm -rf "$kc"; mkdir -p "$kc"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/template" "$root/template-docs" "$root/kit" "$kc/"
 oldt="$tmp/oldtemplate.md"; printf '# An older template\n<fill in>\n' > "$oldt"; printf '%s\n' "$(cksum < "$oldt" | awk '{print $1" "$2}') test" >> "$kc/kit/template-claude-md.cksums"
 npnew; cp "$oldt" "$np/CLAUDE.md"; o=$(bash "$kc/new-project.sh" "$np" 2>&1); rc=$?
-npis "new-project: an unchanged earlier template version is skipped, no prompt, no saved copy" '[ "$rc" = 0 ] && [[ "$o" == *"skip (exists, unchanged template of an older kit): CLAUDE.md"* ]] && [[ "$o" != *"Claudify"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && cmp -s "$oldt" "$np/CLAUDE.md"'
+npis "new-project: an unchanged earlier template version is updated, no prompt, no saved copy" '[ "$rc" = 0 ] && [[ "$o" == *"updated: CLAUDE.md"* ]] && [[ "$o" != *"Claudify"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && cmp -s "$kc/template/CLAUDE.md" "$np/CLAUDE.md"'
 npis "new-project: the older template does not count as a file that differs from the kit" '[[ "$o" != *"worth a look"* ]]'
 npnew; printf '# An older template\n<fill in>\nplus a line\n' > "$np/CLAUDE.md"; o=$(bash "$kc/new-project.sh" "$np" 2>&1)
 npis "new-project: an earlier version that was edited is not untouched: prompt and saved copy" '[[ "$o" == *"Claudify this repo"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ]'
@@ -2615,7 +2615,7 @@ npis "new-project: a checksum that is only a comment, a suffix, a longer value, 
 printf '%s\n' "$ocrc $osize exact" >> "$kd/kit/template-claude-md.cksums"
 npnew; cp "$oldt" "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
 npis "new-project: the exact line next to those does match, so the fixture above is a fair test" '[[ "$o" == *"older kit"* ]] && [[ "$o" != *"Claudify"* ]]'
-npis "new-project: the older template counts as skipped in the totals: 2 added (log, version note), 1 skipped" '[[ "$o" == *"What happened: 2 file(s) added to $np, 1 skipped because they already exist"* ]]'
+npis "new-project: the older template counts as updated in the totals, not as added or skipped: 3 added (log, rules file, version note), 0 skipped" '[[ "$o" == *"What happened: 3 file(s) added to $np, 0 skipped because they already exist, 1 unchanged kit template updated"* ]]'
 # Symlinks: judged by what they point at.
 npnew; echo "other rules" > "$np/AGENTS.md"; ln -s AGENTS.md "$np/CLAUDE.md"; o=$(bash "$kd/new-project.sh" "$np" 2>&1)
 npis "new-project: a CLAUDE.md symlink to a file with other content is not an older template" '[[ "$o" != *"older kit"* ]] && [ -f "$np/.claude/scaffold-CLAUDE.md" ] && [ -L "$np/CLAUDE.md" ]'
@@ -2635,6 +2635,52 @@ else
   npis "new-project: it says in the next steps that CLAUDE.md was left alone, not to fill it in" '[[ "$o" == *"CLAUDE.md is not readable, so the kit left it alone"* ]] && [[ "$o" != *"Fill in CLAUDE.md from what you see"* ]] && [[ "$o" != *"Claudify"* ]]'
   chmod 644 "$np/CLAUDE.md"; npis "new-project: and the file is as it was" '[ "$(cat "$np/CLAUDE.md")" = mine ]'
 fi
+# Kit v1: the standing rules file, the update of an unchanged CLAUDE.md, and the rules of template/CLAUDE.md.
+sr="$root/template/STANDING-RULES.md"
+# rendered <file>: what Claude Code loads of a memory file, without the block comments.
+rendered() { awk '/^<!--/ { c = 1 } !c { print } c && /-->[ \t]*$/ { c = 0 }' "$1"; }
+npnew; o=$(bash "$P" "$np" 2>&1)
+npis "standing rules: a fresh install has the file, the same as the template" 'cmp -s "$sr" "$np/STANDING-RULES.md"'
+npis "standing rules: the installed CLAUDE.md imports it on a line of its own, outside comments" 'rendered "$np/CLAUDE.md" | grep -qx "@STANDING-RULES.md"'
+npis "standing rules: the file ships with a title and no rules" '[ "$(rendered "$sr" | grep -v "^[[:space:]]*$")" = "# Standing rules" ]'
+printf '# Standing rules\n\n- never touch the ledger (owner)' > "$np/STANDING-RULES.md"; cp "$np/STANDING-RULES.md" "$tmp/sr.keep"
+o=$(bash "$P" --run "$np" 2>&1); rc=$?
+npis "standing rules: a re-run keeps an existing file byte for byte" '[ "$rc" = 0 ] && cmp -s "$tmp/sr.keep" "$np/STANDING-RULES.md"'
+npis "standing rules: a file with rules in it is not reported as differing from the kit" '[[ "$o" == *"skip (exists, your rules): STANDING-RULES.md"* ]] && [[ "$o" != *"differs from the kit): STANDING-RULES.md"* ]]'
+npnew; ln -s nowhere-rules.md "$np/STANDING-RULES.md"; o=$(bash "$P" "$np" 2>&1); rc=$?
+npis "standing rules: a dangling link is left alone, nothing is written through it" '[ "$rc" = 0 ] && [ -L "$np/STANDING-RULES.md" ] && [ ! -e "$np/nowhere-rules.md" ]'
+# An unchanged CLAUDE.md of an older kit gets the new one. An edited one is kept. Tested in a copy of the kit with a made-up old template.
+ku="$tmp/kitv1"; rm -rf "$ku"; mkdir -p "$ku"; cp -R "$root/new-project.sh" "$root/VERSION" "$root/template" "$root/template-docs" "$root/kit" "$ku/"
+oldu="$tmp/oldtemplate-v1.md"; printf '# The template before v1\n<fill in>\n' > "$oldu"; printf '%s\n' "$(cksum < "$oldu" | awk '{print $1" "$2}') test" >> "$ku/kit/template-claude-md.cksums"
+npnew; cp "$oldu" "$np/CLAUDE.md"; o=$(bash "$ku/new-project.sh" --dry-run "$np" 2>&1)
+npis "update: a dry run says it would update the old template and writes nothing" '[[ "$o" == *"would update: CLAUDE.md"* ]] && [[ "$o" == *"1 would be updated"* ]] && cmp -s "$oldu" "$np/CLAUDE.md" && [ ! -e "$np/STANDING-RULES.md" ]'
+o=$(bash "$ku/new-project.sh" "$np" 2>&1); rc=$?
+npis "update: an unchanged old CLAUDE.md gets the new template, and the rules file it imports" '[ "$rc" = 0 ] && cmp -s "$root/template/CLAUDE.md" "$np/CLAUDE.md" && [ -f "$np/STANDING-RULES.md" ] && [[ "$o" == *"updated: CLAUDE.md"* ]] && [[ "$o" != *"Claudify"* ]]'
+npis "update: the totals name the update and do not say that nothing was overwritten" '[[ "$o" == *"1 unchanged kit template updated"* ]] && [[ "$o" != *"nothing was overwritten"* ]]'
+npis "update: no temp file is left" '[ -z "$(find "$np" -name "*.scaffold-tmp*")" ]'
+o=$(bash "$ku/new-project.sh" "$np" 2>&1)
+npis "update: a second run has nothing to update" '[[ "$o" != *"updated: CLAUDE.md"* ]] && [[ "$o" == *"skip (exists, same as the kit): CLAUDE.md"* ]]'
+npnew; { cat "$oldu"; echo "My own rule."; } > "$np/CLAUDE.md"; cp "$np/CLAUDE.md" "$tmp/claude.keep"; o=$(bash "$ku/new-project.sh" "$np" 2>&1)
+npis "update: an edited CLAUDE.md is kept byte for byte and the new template is saved beside it" 'cmp -s "$tmp/claude.keep" "$np/CLAUDE.md" && cmp -s "$root/template/CLAUDE.md" "$np/.claude/scaffold-CLAUDE.md" && [ -f "$np/STANDING-RULES.md" ]'
+npis "update: the merge prompt says to keep the import line" '[[ "$o" == *"Keep the line @STANDING-RULES.md"* ]]'
+npnew; cp "$oldu" "$np/CLAUDE.md"; cp "$tmp/sr.keep" "$np/STANDING-RULES.md"; bash "$ku/new-project.sh" "$np" >/dev/null 2>&1
+npis "update: with an old CLAUDE.md and rules of your own, the rules stay byte for byte" 'cmp -s "$tmp/sr.keep" "$np/STANDING-RULES.md" && cmp -s "$root/template/CLAUDE.md" "$np/CLAUDE.md"'
+npnew; bash "$ku/new-project.sh" "$np" >/dev/null 2>&1; cp "$oldu" "$np/CLAUDE.md"; chmod a-w "$np"
+if [ -w "$np" ]; then skipn "update: a read-only repo folder: this user can write it anyway (root)"
+else
+  o=$(bash "$ku/new-project.sh" "$np" 2>&1); rc=$?
+  npis "update: a repo folder that cannot be written is named before anything happens" '[ "$rc" = 1 ] && [[ "$o" == *"cannot be written"* ]] && cmp -s "$oldu" "$np/CLAUDE.md"'
+fi
+chmod u+w "$np"
+npis "update: the template of the release before v1 is on the checksum list" 'grep -q "^146940959 4027 " "$root/kit/template-claude-md.cksums"'
+# The rules the template and the agents carry.
+tc="$root/template/CLAUDE.md"
+npis "template: read the progress log first and leave a Next line, before the first section" 'sed -n "1,/^## /p" "$tc" | grep -q "Read the progress log first" && sed -n "1,/^## /p" "$tc" | grep -qF "\`Next:\`"'
+npis "template: a rule that holds beyond the task is written down at once, with its source, and every task is checked against the file" 'each -F "that holds beyond this task" "$tc" && each -F "add it to \`STANDING-RULES.md\` at once" "$tc" && each -F "plus the source" "$tc" && each -F "check your diff against every line" "$tc" && each -F "A helper agent reports it instead" "$tc"'
+npis "template: a reviewer only when the change is irreversible, a migration, about money or security, untested, or merged by others" 'each -F "only if the change cannot be undone, migrates data, moves money, touches security, has no test that can fail, or is a pull request others will merge" "$tc" && ! grep -qF "if it is worth a review at all" "$tc"'
+npis "template and agents: a blocking finding is binding" 'each -F "A blocking finding is binding: fix it, or stop and ask." "$tc" && grep -qF "A blocking finding is binding" "$root/kit/agents/implementer.md" && grep -qF "Mark a finding as blocking only when" "$root/kit/agents/reviewer.md"'
+npis "agents: the reviewers take the standing rules from the base, and the implementer checks its diff against them" 'each -F "\`STANDING-RULES.md\`" "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" "$root/kit/agents/implementer.md"'
+
 # The sample "What next" block of the docs is what the script prints for the default size.
 npnew; o=$(bash "$P" "$np" 2>&1)
 real=$(printf '%s\n' "$o" | tail -5 | sed "s#added to $np,#added to <repo>,#")

@@ -89,7 +89,7 @@ The right half of [the figure above](#what-installsh-does) shows which flag brin
 
 | Size | Flag | Adds | Use it for |
 |---|---|---|---|
-| **Just build** | none | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
+| **Just build** | none | `CLAUDE.md`, `STANDING-RULES.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **With reviewers** | `--personas` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
 | **With decisions** | `--docs` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
 | **Golden cases** | `--golden` | The default, plus `.claude/golden/`: a runner, a README and one example case. See [golden cases](golden.md). | Checking that Claude still does what the repo needs after you change `CLAUDE.md` or an agent. Spends real tokens, so it asks first. |
@@ -137,12 +137,14 @@ After filling in `CLAUDE.md` you can audit it: the article behind this kit's des
 
 ## A repo that already has a CLAUDE.md
 
-The script does not touch it. Appending would give Claude two git sections, two definitions of done and rules that contradict each other, and it would pay for both on every message. Instead:
+A `CLAUDE.md` that is still an earlier version of the kit's template, byte for byte, holds nothing of yours: the script replaces it with the current one (a symlink is left alone). `STANDING-RULES.md` is added when it is missing and never written when it exists.
+
+The script does not touch a `CLAUDE.md` you changed. Appending would give Claude two git sections, two definitions of done and rules that contradict each other, and it would pay for both on every message. Instead:
 
 - The template is saved as `.claude/scaffold-CLAUDE.md` (if that file already exists, the script says a merge may be in progress and leaves it).
 - The script prints a prompt for Claude:
 
-> Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing CLAUDE.md. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Show me the diff before you commit.
+> Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing CLAUDE.md. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Keep the line @STANDING-RULES.md. Show me the diff before you commit.
 
 Claude merges the two, asks you where rules conflict, moves long reference material to `docs/` and shows you the diff before committing. If you have nothing to merge, delete `.claude/scaffold-CLAUDE.md`.
 
