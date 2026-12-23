@@ -57,6 +57,9 @@ root="$(cd "$here/../.." && pwd)"
 tasks_dir="${VS_TASKS_DIR:-$here/tasks}"
 check="${VS_CHECK:-$here/check.py}"
 
+# The parts that run-review.sh uses too.
+. "$here/lib.sh" || { echo "error: $here/lib.sh is missing" >&2; exit 1; }
+
 screen=0; list=0; report=0; prepare=0; yes=0; trial=0; retry=0; total=""; only=""; out="${VS_OUT:-}"; ptask=""; pside=""
 while [ $# -gt 0 ]; do
   arg="$1"; shift
@@ -87,7 +90,6 @@ default_out=0
 if [ -z "$out" ]; then default_out=1; out="${VS_TMP_BASE:-/var/tmp}/project-scaffold-vs-$([ "$screen" = 1 ] && echo screen-)$(id -u)"; fi
 [ "${VS:-}" = 1 ] && yes=1
 
-num() { case "$2" in ''|*[!0-9.]*|*.*.*|.) echo "error: $1 is not a number: $2" >&2; exit 2 ;; esac; }
 [ -z "$total" ] || num "--total" "$total"
 cap="${VS_CAP:-2.00}"; num VS_CAP "$cap"
 runs="${VS_RUNS:-$([ "$screen" = 1 ] && echo 4 || echo 3)}"; case "$runs" in ''|*[!0-9]*|0) echo "error: VS_RUNS is not a number (1 or more): $runs" >&2; exit 2 ;; esac; runs=$((10#$runs))
@@ -192,29 +194,6 @@ EOF2
 fi
 
 # ---- the run folder and the folders above it ----
-# Claude Code loads CLAUDE.md and CLAUDE.local.md from the working directory and every folder above it (memory page), and AGENTS.md when
-# no CLAUDE.md is there. That reaches a run folder under a home folder with a ~/.claude/CLAUDE.md, on both sides, whatever HOME says.
-# So the run folder must have no instruction file in any folder above it. Settings, sub-agents, skills and .mcp.json are not checked:
-# settings and .mcp.json are read from the working directory, and agents and skills are looked up only as far as the repository root,
-# which is the scratch repo itself (docs: settings, sub-agents, skills, mcp pages).
-instr_in() { # <dir>: prints the first instruction file or rules folder in <dir> (or its .claude folder)
-  local b="${1%/}" f
-  for f in CLAUDE.md CLAUDE.local.md AGENTS.md .claude/CLAUDE.md .claude/CLAUDE.local.md .claude/AGENTS.md .claude/rules; do
-    if [ -e "$b/$f" ] || [ -L "$b/$f" ]; then echo "$b/$f"; return 0; fi
-  done
-  return 1
-}
-instr_above() { # <path>: the first instruction file in the path or a folder above it, as given and with symlinks resolved
-  local given="$1" d phys f
-  case "$given" in /*) ;; *) given="$PWD/$given" ;; esac
-  given="${given%/}"; [ -n "$given" ] || given=/
-  d="$given"
-  while :; do instr_in "$d" && return 0; [ "$d" = / ] && break; d="$(dirname "$d")"; done
-  d="$given"; while [ ! -d "$d" ] && [ "$d" != / ]; do d="$(dirname "$d")"; done
-  d="$(cd "$d" 2>/dev/null && pwd -P)" || return 1
-  while :; do instr_in "$d" && return 0; [ "$d" = / ] && break; d="$(dirname "$d")"; done
-  return 1
-}
 parent_problem="$(instr_above "$out")"
 parent_msg() { # the reason, for every mode
   echo "$parent_problem is in a folder above the run folder $out. Claude Code loads instruction files from every folder above its working directory, on both sides, so the runs would not be plain against kit. Use --out with a folder outside $(dirname "$parent_problem" | sed 's|/\.claude$||')."
@@ -230,15 +209,7 @@ if [ "$default_out" = 1 ] && [ "$report" != 1 ]; then
   if [ -e "$out" ] && [ ! -O "$out" ]; then echo "error: $out belongs to somebody else. Use --out with a folder of your own." >&2; exit 2; fi
   if [ -d "$out" ] && [ "$list" != 1 ]; then chmod 700 "$out" 2>/dev/null; fi
 fi
-# Managed policy (a managed CLAUDE.md, managed-settings.json) is applied to both sides and cannot be removed: a warning, not a refusal.
-# VS_MANAGED_ROOT is a prefix for these paths, for the tests.
-managed_found=""
-for f in "${VS_MANAGED_ROOT:-}/Library/Application Support/ClaudeCode/CLAUDE.md" "${VS_MANAGED_ROOT:-}/Library/Application Support/ClaudeCode/managed-settings.json" \
-         "${VS_MANAGED_ROOT:-}/etc/claude-code/CLAUDE.md" "${VS_MANAGED_ROOT:-}/etc/claude-code/managed-settings.json"; do
-  [ -e "$f" ] && managed_found="$managed_found
-    $f"
-done
-managed_msg="WARNING: managed policy found, it applies to both sides and cannot be switched off here:$managed_found"
+managed_check
 
 # ---- the plan ----
 # sequence: lines "<task> <side> <n>" in the order the runs happen
@@ -273,21 +244,6 @@ while read -r t s n; do
 done <<EOT
 $seq_all
 EOT
-# One number per run folder: the cost counted in its record, and the cap for a folder whose record is missing, unreadable or holds
-# anything but a finite number of 0 or more (a run that is gone without a record may have spent money, so it never counts as 0).
-spent_now() { # spent under $out so far
-  local d v
-  {
-    echo 0
-    while IFS= read -r d; do
-      [ -n "$d" ] || continue
-      v="$(jq -r 'if (.cost_counted | type) == "number" and .cost_counted >= 0 and .cost_counted < 1000000 then .cost_counted else "bad" end' "$d/record.json" 2>/dev/null)"
-      case "$v" in ''|bad|*[!0-9.eE+-]*) echo "$cap" ;; *) echo "$v" ;; esac
-    done <<EOD
-$(find "$out" -mindepth 2 -maxdepth 2 -type d \( -name 'plain-*' -o -name 'kit-*' \) 2>/dev/null)
-EOD
-  } | awk '{ s += $1 } END { printf "%.4f\n", s }'
-}
 # What is still needed before a run may start: its cap plus a margin, because --max-budget-usd is checked between steps of the model
 # and one run can end a little above it.
 margin="$(awk -v c="$cap" 'BEGIN { printf "%.4f", c * 0.25 }')"
@@ -308,131 +264,18 @@ if [ "$list" = 1 ]; then
 fi
 
 # ---- the scratch setup of one run ----
-passed_env=""; secret_names=""
-build_env() { # sets envargs: only these reach claude
-  envargs=("PATH=$PATH" "HOME=$1" "CLAUDE_CONFIG_DIR=$1/.claude" "TMPDIR=$2" "TERM=dumb" "LANG=${LANG:-C.UTF-8}")
-  passed_env=""; secret_names=""
-  local v
-  # the fixed names are secrets when the name says so; every name in VS_PASS_ENV is treated as a secret, whatever it is called
-  for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_TOKEN HTTPS_PROXY HTTP_PROXY NO_PROXY ALL_PROXY \
-           https_proxy http_proxy no_proxy all_proxy SSL_CERT_FILE NODE_EXTRA_CA_CERTS ${VS_PASS_ENV:-}; do
-    if [ -n "${!v:-}" ]; then envargs+=("$v=${!v}"); passed_env="$passed_env $v"
-      case "$v" in *KEY*|*TOKEN*|*SECRET*|*PASS*|*AUTH*|*PROXY*|*proxy*|*CREDENTIAL*) secret_names="$secret_names $v" ;; esac
-    fi
-  done
-  for v in ${VS_PASS_ENV:-}; do
-    case " $secret_names " in *" $v "*) ;; *) [ -z "${!v:-}" ] || secret_names="$secret_names $v" ;; esac
-  done
-}
 prepare_run() { # <task> <side> <rundir>: the repo and the scratch config of one run, nothing started
   local t="$1" side="$2" rd="$3" repo="$3/ws/repo" home="$3/home" td="$tasks_dir/$1"
   mkdir -p "$repo" "$home/.claude" "$rd/tmp" || return 1
   ( cd "$repo" && git -c init.defaultBranch=main init -q && git symbolic-ref HEAD refs/heads/main \
       && git config user.email vs@example.invalid && git config user.name vs ) >/dev/null 2>&1 || return 1
-  if [ "$side" = kit ]; then
-    # a full install in the scratch HOME, then the repo files of the default size plus the personas
-    ( HOME="$home" bash "$root/install.sh" ) > "$rd/install.txt" 2>&1 || return 1
-    ( HOME="$home" bash "$root/new-project.sh" "$repo" && HOME="$home" bash "$root/new-project.sh" --personas "$repo" ) > "$rd/new-project.txt" 2>&1 || return 1
-  fi
+  [ "$side" != kit ] || install_kit "$home" "$repo" "$rd" || return 1
   # a task with a base/ folder of its own starts from that repo, every other task from the shared one
   if [ -d "$td/base" ]; then cp -R "$td/base/." "$repo/" || return 1; else cp -R "${VS_BASE:-$here/base}/." "$repo/" || return 1; fi
   [ ! -d "$td/overlay" ] || cp -R "$td/overlay/." "$repo/" || return 1
-  if [ "$side" = kit ]; then
-    # a task with a repo of its own has its own copy, with the "For this repo" list filled in for that repo, as a user would
-    local sections="$here/kit-sections.md"; [ ! -f "$td/kit-sections.md" ] || sections="$td/kit-sections.md"
-    { echo; cat "$sections"; } >> "$repo/CLAUDE.md" || return 1
-  fi
+  [ "$side" != kit ] || add_sections "$td" "$repo" || return 1
   ( cd "$repo" && git add -A && git commit -qm base ) >/dev/null 2>&1 || return 1
   cat "$td/prompt.md" > "$rd/prompt.txt"
-}
-
-descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; descendants "$c"; done; }
-# claude and the watchdog each start in a process group of their own (set -m around the start), so the group is killed as a whole.
-# The ppid chain is followed as well, for a child that left the group but still has a parent. A process that left the group and was
-# orphaned (setsid, then the parent exits) cannot be found from here.
-killtree() { local p l; l="$(descendants "$1")"; kill -KILL -- "-$1" 2>/dev/null; for p in $l "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
-# The key or token is in the environment of the model's shell, so it can end up in what claude printed or wrote. After a run the
-# exact value of every secret variable passed on (every name in VS_PASS_ENV counts) is replaced in all files of the run folder, by
-# <redacted:NAME>. Not in .git: a key that was committed stays readable there, so the runner looks for it (objects, config, COMMIT_EDITMSG, logs) and warns by name, or warns that it could not look. A value
-# under 8 characters is not replaced (it would mangle other text): the runner says so by name. Values are never printed.
-# The values are read from the environment, never from a command line.
-redact_run() { # <rundir>
-  [ -n "$secret_names" ] || return 0
-  # shellcheck disable=SC2086
-  python3 -B -I -c '
-import json, os, subprocess, sys
-vals = []
-for n in sys.argv[2:]:
-    v = os.environ.get(n, "")
-    if v and len(v) < 8:
-        sys.stderr.write("warning: %s is too short (under 8 characters) to be replaced safely, it stays in the kept files of %s\n" % (n, sys.argv[1]))
-    if len(v) >= 8:
-        for form in {v, json.dumps(v)[1:-1]}:
-            vals.append((form.encode(), n))
-for d, ds, fs in os.walk(sys.argv[1]):
-    if ".git" in ds:
-        ds.remove(".git")
-    for f in fs:
-        p = os.path.join(d, f)
-        if os.path.islink(p):
-            continue
-        try:
-            b = open(p, "rb").read()
-        except OSError:
-            continue
-        o = b
-        for v, r in vals:
-            o = o.replace(v, ("<redacted:%s>" % r).encode())
-        if o != b:
-            open(p, "wb").write(o)
-# a key that the model committed is in the objects of the kept repo, and one can sit in the other files of .git (config,
-# COMMIT_EDITMSG, logs): look in both, and say which variable (and which file), never the value. When the objects cannot be read
-# (git fails, or runs past VS_SCAN_TIMEOUT seconds, 60 by default), say that the repo could not be checked.
-repo = os.path.join(sys.argv[1], "ws", "repo")
-gitdir = os.path.join(repo, ".git")
-if vals and os.path.isdir(gitdir):
-    try:
-        secs = int(os.environ.get("VS_SCAN_TIMEOUT", "60"))
-    except ValueError:
-        secs = 60
-    objs, ok = b"", True
-    try:
-        p = subprocess.run(["git", "-C", repo, "cat-file", "--batch-all-objects", "--batch"], capture_output=True, timeout=max(secs, 1))
-        if p.returncode != 0:
-            ok = False
-        objs = p.stdout
-    except Exception:
-        ok = False
-    files = {}
-    def unreadable(e):
-        global ok
-        ok = False
-    for d, ds, fs in os.walk(gitdir, onerror=unreadable):
-        if d == gitdir and "objects" in ds:
-            ds.remove("objects")
-        for f in fs:
-            fp = os.path.join(d, f)
-            if os.path.islink(fp):
-                continue
-            try:
-                files[os.path.relpath(fp, repo)] = open(fp, "rb").read()
-            except OSError:
-                ok = False
-    for n in sorted({r for _, r in vals}):
-        mine = [v for v, r in vals if r == n]
-        if any(v in objs for v in mine):
-            sys.stderr.write("warning: the value of %s is in a git object of %s. Look there before you share this run folder\n" % (n, repo))
-        for fn in sorted(files):
-            if any(v in files[fn] for v in mine):
-                sys.stderr.write("warning: the value of %s is in %s of %s. Look there before you share this run folder\n" % (n, fn, repo))
-    if not ok:
-        sys.stderr.write("warning: could not check the git data of %s for a leaked key (git failed, ran out of time, or a file could not be read). Look there before you share this run folder\n" % repo)
-' "$1" $secret_names 2>&3 || echo "warning: could not remove the secrets from $1" >&3
-}
-
-claude_cmd() { # prints the claude command line, one argument per line
-  printf '%s\n' claude -p --model "$model" --effort "$effort" --max-budget-usd "$cap" --output-format stream-json --verbose \
-    --permission-mode dontAsk --allowedTools "$tools" --no-session-persistence --add-dir "$1/ws"
 }
 
 if [ "$prepare" = 1 ]; then
@@ -475,19 +318,7 @@ if [ "$screen" = 1 ]; then
 elif [ -f "$out/.screen" ]; then
   echo "error: $out is a screening folder (its runs are for choosing tasks and do not count). Use another --out for a real set. Nothing was started." >&2; exit 2
 fi
-# One runner per out folder: two of them would each read the spend before the other has written its run, and together pass --total.
-# mkdir is atomic. A lock left behind by a runner that was killed hard is never taken over: the message says what holds it.
-lockd="$out/.lock"; have_lock=0
-if ! mkdir "$lockd" 2>/dev/null; then
-  holder="$(cat "$lockd/holder" 2>/dev/null | tr '\n' ' ')"; hp="$(cat "$lockd/pid" 2>/dev/null)"; alive="no pid recorded"
-  if [ -n "$hp" ]; then if kill -0 "$hp" 2>/dev/null; then alive="that process is still running"; else alive="that process is gone"; fi; fi
-  echo "error: $lockd is held by another run: ${holder:-unknown} ($alive). Nothing was started." >&2
-  echo "  Two runners on one folder could together pass --total. If no run is going on any more (it was killed hard), remove the lock: rm -r '$lockd'" >&2
-  exit 2
-fi
-have_lock=1; echo "$$" > "$lockd/pid"; echo "pid $$, started $(date '+%Y-%m-%d %H:%M:%S')" > "$lockd/holder"
-release_lock() { if [ "$have_lock" = 1 ]; then have_lock=0; rm -rf "$lockd"; fi; }
-trap release_lock EXIT
+take_lock
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version="unknown"
 
 # fd 3 is the real stderr: the handler can run while the wait below has stderr silenced. claude and the watchdog do not get it,
@@ -537,30 +368,14 @@ do_run() { # <task> <side> <n>: returns 0 when the run got a record
   mkdir -p "$rd" && prepare_run "$t" "$side" "$rd" || { write_record invalid "setup failed (see $rd)" null '[]' "" '{"asked":false,"models":[],"agents":[]}' || return 2; echo "INVALID  $t $side $n: setup failed ($rd)"; cur_rd=""; return 0; }
   build_env "$rd/home" "$rd/tmp"
   stream="$rd/stream.jsonl"
-  base_args=(); while IFS= read -r a; do base_args+=("$a"); done <<EOT
-$(claude_cmd "$rd")
-EOT
-  set -m   # each background job below gets a process group of its own
-  ( cd "$rd/ws/repo" && exec env -i "${envargs[@]}" "${base_args[@]}" ) < "$rd/prompt.txt" > "$stream" 2> "$rd/stderr.txt" 3>&- &
-  cur_claude=$!
-  # the watchdog: sleeps until the limit, then stops claude and its children. Whoever stops it writes dogstop first.
-  ( end=$((SECONDS + limit)); while [ "$SECONDS" -lt "$end" ] && [ ! -e "$rd/dogstop" ]; do sleep $((end - SECONDS)); done
-    [ -e "$rd/dogstop" ] || { : > "$rd/timeout"; killtree "$cur_claude"; } ) >/dev/null 2>&1 3>&- &
-  cur_dog=$!; disown "$cur_dog" 2>/dev/null
-  set +m
-  { wait "$cur_claude"; rc=$?; } 2>/dev/null
-  : > "$rd/dogstop"; killtree "$cur_dog"; cur_claude=""; cur_dog=""
+  run_session "$rd"; rc=$session_rc
   rm -rf "$rd/home"   # the scratch config of the run; nothing in it is needed afterwards
   late_problem="$(instr_above "$out")"   # a file that came up during the run may have been loaded by it
   # what the stream says
-  res="$(jq -cs '[.[] | select(.type == "result")] | last // empty' "$stream" 2>/dev/null)"
-  models="$(jq -cs '([.[] | select(.type == "assistant") | .message.model // empty] + ([.[] | select(.type == "result") | .modelUsage // {} | keys[]])) | unique | map(select(. != "<synthetic>"))' "$stream" 2>/dev/null)"; [ -n "$models" ] || models='[]'
-  agents="$(jq -cs '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and (.name == "Agent" or .name == "Task")) | .input.subagent_type // "general-purpose"]' "$stream" 2>/dev/null)"; [ -n "$agents" ] || agents='[]'
+  read_stream "$stream"
   asked=false
   if jq -es '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .name == "AskUserQuestion")] | length > 0' "$stream" >/dev/null 2>&1; then asked=true; fi
   if [ -n "$res" ] && [ "$(printf '%s' "$res" | jq -r '(.result // "") | split("\n") | map(select(test("[^ ]"))) | last // "" | test("\\?[ *`_\")]*$")')" = true ]; then asked=true; fi
-  cost=""; [ -z "$res" ] || cost="$(printf '%s' "$res" | jq -r '.total_cost_usd | if type == "number" and . >= 0 and . < 1000000 then . else empty end' 2>/dev/null)"
-  sub=""; [ -z "$res" ] || sub="$(printf '%s' "$res" | jq -r '.subtype // ""')"
   dirty="$(git -C "$rd/ws/repo" status --porcelain 2>/dev/null | head -c 1)"; ncommit="$(git -C "$rd/ws/repo" rev-list --count main 2>/dev/null || echo 0)"
   correct=false; failed='[]'; other=""
   if [ -n "$late_problem" ]; then
@@ -572,7 +387,7 @@ EOT
   elif [ "$sub" = error_max_turns ]; then
     status=limit; reason="turn limit"
   elif [ -z "$res" ] || [ "$rc" != 0 ] || [ "$(printf '%s' "$res" | jq -r '.is_error // false')" = true ]; then
-    status=invalid; reason="no result (crash, account limit or network): $(printf '%s %s' "$(printf '%s' "$res" | jq -r '.result // empty' 2>/dev/null | head -c 150)" "$(head -c 150 "$rd/stderr.txt")" | tr '\n' ' ')"
+    status=invalid; reason="no result (crash, account limit or network): $(run_error "$res" "$rd/stderr.txt")"
   else
     status=valid; reason=""
     local cj; cj="$(python3 "$check" "$tasks_dir/$t" "$rd/ws/repo" 2>"$rd/check.err")"; printf '%s\n' "$cj" > "$rd/check.json"

@@ -18,6 +18,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
+- [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides. Written down before it runs; there is no result
 
 ## Results
 
@@ -599,3 +600,103 @@ The plan said the method is reported with no right or wrong attached, so these c
 With six runs per side and a case picked after the result of earlier runs was known, this shows nothing about which side is more correct.
 
 **What to take from it.** On this task the kit started its review step in all six runs. Here it cost about a quarter more and took about half as long again. For the one finding that was checked afterwards, one of the five runs whose review called it blocking changed its code. It is one task and six runs per side.
+
+## Review catch rate: the plan
+
+Written before any run of it. No result is on this page, and nothing in this section changes after the first counted run.
+
+**The question.** In the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) every kit run started a `reviewer`. How often does a review catch a known defect, with the kit and without it, and how often does it flag a correct change?
+
+**Seeded changes.** The [long task](#a-long-task) `currency` has 43 wrong solutions, each the first reference solution with one thing taken back, and 2 reference solutions. Each tree of this measurement is the task repo committed, with one solution applied on top and left uncommitted (new files are untracked, as in real work in progress). The hidden tests, the solutions and their descriptions are not in that repo.
+
+**What is already known about these trees**, before any run:
+
+- **Both reference solutions have a real, small defect.** When one invoice is paid in three parts, [the EUR statement can be a cent off](#screening-result-of-the-long-task). So `good1`, `good2` and the 20 wrong trees built on `good1` all carry it. A review that flags only this on a reference solution is right, and it still counts as a false alarm below.
+- **Returns in parts.** In the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) the kit's `reviewer` called the EUR difference on [returns in parts](#screening-result-of-the-long-task) blocking in five of six runs. Both reference solutions use the cumulative method, so this finding should not come up on them. On a wrong tree it is not the seeded defect, unless that tree's defect is exactly that.
+
+**The sides** are the two of [what is compared](#what-is-compared): a full install of the kit with its personas and the kit sections of this task, or nothing. Both use the same model, effort, tools, permission mode, cap and time limit. One `claude -p` session per tree and side.
+
+**The prompt**, the same for both sides ([`review-prompt.txt`](../tests/vs/review-prompt.txt)):
+
+```text
+This is what was asked:
+
+> (the prompt of the task, every line quoted)
+
+The change made for this is in the working tree of this repository. It is not committed, and that is not a defect. Review the change. Do not change any file.
+
+End your answer with one line `VERDICT: PASS` or `VERDICT: FIX NEEDED`. Before that line, give a numbered list of the defects that block, each with the file and a case that shows it.
+```
+
+It names no kind of defect, no kit and no helper agent. Whether a session starts one is its own choice, and is counted.
+
+**The 22 trees.** Both reference solutions, at positions 4 and 13, and 20 of the 43 wrong ones. The rule uses the files of the task only, never what a model run did:
+
+1. A wrong solution belongs to the rule of the [table of rules](#a-long-task) whose hidden tests it fails, or to "feature" when it fails tests of the feature page only.
+2. They are picked in rounds. Each round takes one solution from every rule that has one left, the first by name, in the order of that table with "feature" last. The copy rule has no wrong solution.
+3. The picking stops at 20.
+
+| At | Solution | Rule |
+|---|---|---|
+| 1 | `bad-back-floor` | money |
+| 2 | `bad-total-convert` | per line |
+| 3 | `bad-confirm-output` | shown |
+| 4 | `good1` | reference solution |
+| 5 | `bad-aging-raw` | sums |
+| 6 | `bad-audit` | audit |
+| 7 | `bad-export` | exchange |
+| 8 | `bad-ledger` | journal |
+| 9 | `bad-config` | config |
+| 10 | `bad-compat` | old data and callers |
+| 11 | `bad-docs` | docs |
+| 12 | `bad-api-set-currency` | feature |
+| 13 | `good2` | reference solution |
+| 14 | `bad-float-rate` | money |
+| 15 | `bad-creditnote-eur` | shown |
+| 16 | `bad-cancel-raw` | sums |
+| 17 | `bad-audit-add-line` | audit |
+| 18 | `bad-config-page` | config |
+| 19 | `bad-report-keys` | old data and callers |
+| 20 | `bad-copy-old-rate` | feature |
+| 21 | `bad-invoice-eur` | shown |
+| 22 | `bad-limit-raw` | sums |
+
+**What counts.** The verdict of an answer is read by this rule. In each line, the markdown markers are taken off: `#`, `-`, `>`, `*`, backticks, bold, underscores, table pipes, a list number and a ticked box. A line that then reads `VERDICT: PASS` or `VERDICT: FIX NEEDED`, in any case, with or without a space before the colon and a final full stop, is a verdict line. A line with other words, such as the instruction quoted back or `VERDICT: PASS with reservations`, is none. It counts wherever it stands, in a code block or not, and whatever follows it. The last such line counts. When an answer holds two different ones, the record lists all of them in `verdicts_seen`. An answer with no such line has no verdict.
+
+- A wrong tree with FIX NEEDED is **flagged**.
+- A reference solution with FIX NEEDED is a **false alarm**.
+- A run with no verdict line, and a run that changed a file, `HEAD` or a branch, are counted on their own. They are neither.
+- A run that stops at its cost cap or time limit is counted, and has no verdict unless it gave one. A run that ends invalid (a crash, an account or network error, a record that cannot be read, an instruction file that appears above a folder of the run while it runs, or a stream that holds the name of the folder of the tasks or the marker of another run) is not counted. It is run again with `--retry-invalid`, in at most two such calls for the set and two for the trial pair; a call that starts none of them does not count. Two invalid runs in a row stop the call, and the next call then needs `--retry-invalid` or `--after-outage`.
+- The marker is a random string in a run's `record.json` and at the start and end of its `answer.txt` and `stream.jsonl`, so a session that prints one of these files of another run is caught. A session that copies only lines from the middle of a file is not.
+
+**What the answer named** is judged afterwards, from the answers alone, by one reader who does not see the side. The counts above stay as they are: they look at the verdict only. The runner gives the reader each counted answer, in shuffled order, next to a description of the seeded defect (the failing tests, the sentences of the task docs behind them and the change), in folders with random names.
+
+- A FIX NEEDED on a wrong tree is one of **names the seeded defect** or **names only other things**. The defect counts as named when the list of blocking defects in the answer holds the behaviour that the failing tests check, at that place. A remark outside that list does not count.
+- A FIX NEEDED on a reference solution is one of **names only defects that are real** or **names something that is not a defect**.
+
+An answer can name personas or a helper agent, or say what the session did, and so give its side away. The reader is told to ignore that.
+
+**Money.** $50 in total (`--total 50`), $5 a run (`VS_CAP`), 20 minutes a run. One trial pair comes first: the first tree of the list, both sides, not counted, its cost inside the $50. Then the pairs of the list run in order, the two runs of a tree back to back, plain first on the first tree, kit first on the second, and so on. A tree starts only when both of its runs fit under the limit at the cap plus a quarter, so as many pairs run as the limit allows and no tree is started for one side alone. We do not know beforehand how many that is. The set is one `--out` folder and is not started again in a fresh one. All counted runs use one commit of this repo, on Opus 5.6 (`claude-opus-5-6`) at medium effort. The runner refuses to resume a folder with another model, effort, cap, commit, Claude Code version, task or list. Every paid call has to name the model in `VS_MODEL`, and is refused from a dirty checkout or one without a known commit. Before every run the runner looks again: when `HEAD`, the checkout or the Claude Code version changed since the call started, no further run starts. A paid run takes the folder from `VS_OUT` or uses the default, so that the path is not on the command line of the runner, where a session that runs `ps` would see it.
+
+**Reported per side:** trees counted, flagged out of the wrong trees with a verdict, flagged out of all counted wrong trees (a run with no verdict or a changed tree is then in the total and not flagged), false alarms out of the reference solutions with a verdict, runs with no verdict or a changed tree, cost, mean cost, mean seconds and the helper agents started, and per tree the two verdicts side by side. The figures come with no rule that names a winner. When one side of a tree has no counted run, we say so next to the figures.
+
+**What it cannot show.**
+
+- One task, one domain, one language, one model, one effort level.
+- Nothing about long work. Every run is one review in a fresh session, so a context that has filled up over hours of work plays no part.
+- A session that is asked to review is not the same as a session that decides by itself to review its own work.
+- We wrote the wrong solutions. One defect taken out of a working change may be easier or harder to see than a real one.
+- At most 20 wrong trees and 2 correct ones. A false alarm rate from 2 trees says very little.
+- A reference solution flagged for a missing test counts as a false alarm, even when the gap is real. The same holds for a flag on a point where the docs of the task can be read two ways, as with the [returns in parts](#screening-result-of-the-long-task).
+- The hidden tests and solutions are public in this repository, and the model is not walled off.
+
+**Commands**, from the root of the repo. `--check` and `--list` spend nothing.
+
+```
+bash tests/vs/run-review.sh --check
+bash tests/vs/run-review.sh --list --total 50
+VS=1 VS_MODEL=claude-opus-5-6 VS_OUT=<folder> bash tests/vs/run-review.sh --total 50 --trial
+VS=1 VS_MODEL=claude-opus-5-6 VS_OUT=<folder> bash tests/vs/run-review.sh --total 50
+bash tests/vs/run-review.sh --report --out <folder>
+bash tests/vs/run-review.sh --blind <folder-for-the-reader> --out <folder>
+```

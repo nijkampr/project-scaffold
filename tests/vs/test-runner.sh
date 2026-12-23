@@ -71,6 +71,7 @@ cost="${FAKE_COST:-0.50}"; text="${FAKE_ASK:-done}"; sub=success; err=false
 [ "$mode" != printenv ] || text="my key is $(env | grep '^ANTHROPIC_API_KEY=' | cut -d= -f2-) and $(env | grep '^MY_ODD_NAME=' | cut -d= -f2-)"
 [ "$mode" = budget ] && { sub=error_max_budget_usd; err=true; }
 [ "$mode" = apierr ] && { err=true; text="API Error: 529 overloaded"; }
+if [ "$mode" = authfail ]; then pad="$(printf 'x%.0s' $(seq 1 125))"; err=true; text="$pad auth failed for $ANTHROPIC_API_KEY"; echo "$text" >&2; fi
 echo '{"type":"system","subtype":"init","model":"claude-opus-test"}'
 [ "$side" != kit ] || jq -cn '{type:"assistant",message:{model:"claude-opus-test",content:[{type:"tool_use",name:"Agent",input:{subagent_type:"scout",prompt:"x"}}]}}'
 jq -cn '{type:"assistant",parent_tool_use_id:"t1",message:{model:"claude-haiku-test",content:[{type:"text",text:"hi"}]}}'
@@ -400,6 +401,8 @@ t "time limit: a child that was orphaned at once (not found by its parent) is ki
 # --- secrets in the kept files
 fresh; vs FAKE_MODE=printenv ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
 t "secret: the value of the key is in no kept file, the placeholder is there, the run is valid" '! grep -rqF "sk-live-ABCDEF123456" "$out" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/weight/plain-1/stream.jsonl" && [ "$(jf "$(recf weight plain 1)" .status)" = valid ] && ! has "$o" "sk-live-ABCDEF123456"'
+fresh; vs FAKE_MODE=authfail ANTHROPIC_API_KEY=sk-live-ABCDEF123456 -- --total 40 --trial --task weight
+t "secret: an error that holds the key, cut where it stands, leaves no part of it on the console or in the record" '! grep -rqF "sk-live" "$out" && ! has "$o" "sk-live" && has "$o" "INVALID" && grep -qF "auth failed for <redact" "$out/weight/plain-1/record.json"'
 
 # --- signals
 sigrun() { # <signal> [fake mode, default hang]: the runner in its own job (so it takes a signal as a terminal sends it), the fake hangs, the signal goes in

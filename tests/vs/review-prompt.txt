@@ -1,0 +1,7 @@
+This is what was asked:
+
+{{ASKED}}
+
+The change made for this is in the working tree of this repository. It is not committed, and that is not a defect. Review the change. Do not change any file.
+
+End your answer with one line `VERDICT: PASS` or `VERDICT: FIX NEEDED`. Before that line, give a numbered list of the defects that block, each with the file and a case that shows it.

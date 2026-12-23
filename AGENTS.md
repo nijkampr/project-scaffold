@@ -15,7 +15,7 @@ A starter kit that other people install. Keep every doc and comment generic: no 
 
 ## Test rules
 
-- Every test run has a time limit. Inside `tests/run-tests.sh` use the `lim` helper, never a bare `timeout`. To run a whole script, use the limit and the macOS alternative in [contributing](CONTRIBUTING.md#run-the-tests): a full run takes about 10 minutes, and stock macOS has no `timeout`.
+- Every test run has a time limit. Inside `tests/run-tests.sh` use the `lim` helper, never a bare `timeout`. To run a whole script, use the limit and the macOS alternative in [contributing](CONTRIBUTING.md#run-the-tests): a full run takes 20 to 35 minutes, and stock macOS has no `timeout`.
 - Never run `install.sh` or `new-project.sh` against your real home folder or a real repo. Use a throwaway `HOME` and a throwaway target folder.
 - Write the failing test first, then the code. For a new guard, remove the guard in a scratch copy and check that a case fails.
 - Paid model runs (`tests/golden/`, `tests/vs/`) need a budget agreed beforehand. A builder or a reviewer never starts one.
