@@ -810,7 +810,7 @@ Nothing in the kit makes a new session read the progress log by itself. The kit 
 
 All sides: `claude-opus-5-6` at medium effort, the same tools and permission mode, a cap of $8 and 30 minutes per ticket, no session persistence.
 
-**The trial and the counted set.** First one chain for each of the four sides. These do not count. Then the counted set: `plain` against `kit-habit`, alternating, 5 chains per side if the money allows and 4 at least. The `kit` and `plain-notes` chains of the trial are reported as exploratory, one chain each, with no verdict.
+**The trial and the counted set.** First one chain for each of the four sides. These do not count. Then the counted set: `plain` against `kit-habit`, alternating, 5 chains per side if the money allows and 4 at least. That number is set before the first counted run and is not raised after results are seen. The `kit` and `plain-notes` chains of the trial are reported as exploratory, one chain each, with no verdict.
 
 **What is measured.**
 
@@ -818,20 +818,22 @@ All sides: `claude-opus-5-6` at medium effort, the same tools and permission mod
 - **Also reported, none of them decides:** first-use checks of 5, checks on standing rules of the repo, regressions (a test that passed after one ticket and fails after the next, counted per test), tickets correct of 8, cost, time and helper agents.
 - **To explain a result:** after each ticket, whether a progress log or a notes file changed and was read, which skills ran, the memory files, and which note files use the words of an instruction. A person reads those files, because a word in a file is no proof.
 
-**The verdict** is for the counted pair only. There is a difference when the means of the primary measure differ by at least 2 checks and an exact two-sided permutation test on the per-chain figures gives p below 0.05. Otherwise the result is "no difference seen". With fewer than 4 finished chains on a side nothing is decided. Cost and time are stated beside the verdict.
+**The verdict** is for the counted pair only. There is a difference when the means of the primary measure differ by at least 2 checks and an exact two-sided permutation test on the per-chain figures gives p below 0.05. Otherwise the result is "no difference seen". With fewer than 4 finished chains on a side nothing is decided. Cost and time are stated beside the verdict. The report lists every chain that did not finish, with the reason, and counts the counted ones per side next to the verdict.
+
+**Invalid sessions.** A session that ends in a crash or in an account or network error is invalid. A chain gets two such retries at most, for all its tickets together. After a third invalid session the chain stays unfinished. The runner holds this limit.
 
 **Stop rules.** The first three are judged on the `plain` chain of the trial. No counted set follows when one of these holds:
 
 1. The `plain` chain passes every instruction check it reached, reached at least 9 of the 11, and has no regression. Then no difference can be shown on this task.
 2. Auto memory could not be written, the output of a session shows that it read the tests, or a hidden test fails on work that a person judges correct. That is fixed first, and a new trial needs a new decision.
 3. The chain reaches fewer than 7 of the 11 checks because tickets fail on their function. Then the tickets are too hard or unclear.
-4. Four pairs do not fit after the trial. The counted set does not start, and the limit is raised or the comparison stops. That is decided before any counted chain runs.
+4. Four pairs do not fit. The counted set does not start, or does not go on, and the limit is raised or the comparison stops. The runner checks this before the first counted chain and again on every later call, for the chains still to buy.
 
 **Settings.** Every paid run needs `VS_MODEL` and a clean git checkout. The first one writes the model, effort, cap, time limit, Claude Code version, commit and a hash of the task folder into the run folder. A later call with another value, the counted set included, is refused, and so is the report when a record differs, or when that file, a record or a score is missing or cannot be read. The report then names the file. The checkout, its commit and the Claude Code version are compared again before every session, and a change stops the call; the message says what to restore. Another side may join a trial under the same settings. Before a snapshot of a repo and `HOME` is kept, the values of the keys passed on and strings with the form of a key are replaced.
 
 **Money.** $300 in total for trial and counted set (`--total 300`, one folder). The costs of a chain are guesses until the trial has run. No ticket starts unless its cap and a quarter of the cap are free. A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap, plus a quarter of the cap, is free. The first chain of a pair asks that sum for both sides. So a chain that costs no more than 1.3 times its trial does not stop half way. A dearer one still can, and it is then shown as not finished.
 
-The counted set starts only when four pairs fit after the trial: three at the cost of the trial chains and a fourth by the rule above. With the trial's figures the runner says which `--total` would do. If a chain is stopped while a ticket is scored, the next call scores that ticket from its snapshot and pays no second session.
+The counted set starts only when four pairs fit after the trial, each chain at 1.3 times the cost of the trial chain of its side, plus one cap and a quarter of it for each side. So chains that cost up to 1.3 times their trial still make four pairs. With the trial's figures the runner says which `--total` would do. If a chain is stopped while a ticket is scored, the next call scores that ticket from its snapshot and pays no second session.
 
 **Limits and fairness.**
 

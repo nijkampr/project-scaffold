@@ -16,18 +16,20 @@
 #     fit, else it stops (exit 3). A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap,
 #     plus a quarter of the cap, is free; the first chain of a pair asks that sum for both sides. So a chain that costs no more than
 #     1.3 times its trial does not stop half way. The counted set needs a finished --trial in the same folder.
-#   - The counted set starts only when four pairs fit (all pairs when VS_CHAINS is smaller): all but the last at the cost of the
-#     trial chains, the last by the rule above.
+#   - Every call of the counted set checks that the chains still to buy for four a side fit (VS_CHAINS a side when that is
+#     smaller), each at 1.3 times its trial, with a cap and a margin on top per side. Else it stops (exit 3) before any session
+#     and says which --total would do.
 #   - Every real run needs VS_MODEL and a clean git checkout. The first one writes <out>/.chain: model, effort, cap, time limit,
 #     Claude Code version, commit and a hash of the task folder. A later call, and --report, refuse when one of these differs.
 #   - HEAD, the checkout and the Claude Code version are compared again before every session; a change stops the call (exit 2).
 #   - A ticket with a record is never run again. A stopped run continues at the next ticket: the repo and HOME are restored from the
 #     snapshot of the last finished ticket, at the same path. A ticket that was killed half way is run again, its cost still counts.
 #   - A session that ends invalid (a crash, an account or network error) stops the set (exit 1). --retry-invalid repeats that ticket.
+#     A chain is retried twice at most; a third invalid session leaves it invalid for good.
 #     A session whose output names a folder of the tasks or a hidden test, or holds the random mark that is written into the
 #     records, makes its chain invalid for good.
 #   - A ticket whose session ended but whose scoring was stopped is scored from its snapshot by the next call, without a session.
-#   - Ctrl-C, kill and a closed terminal (INT, TERM, HUP) stop the session and everything it started.
+#   - Ctrl-C, Ctrl-\, kill and a closed terminal (INT, QUIT, TERM, HUP) stop the session and everything it started.
 #
 # Defaults: VS_CHAINS 5, VS_CAP 8.00 (per ticket), VS_TIMEOUT 1800, VS_EFFORT medium, VS_SIDES (only with --trial)
 # "plain kit kit-habit plain-notes", --out /var/tmp/shop-work-<uid>. The records are under <out>/rec/. The model works apart from
@@ -37,7 +39,7 @@
 # Environment for the tests: VS_CHAIN_TASK (the task folder), VS_OUT, VS_TMP_BASE (the folder of the default --out and of the
 # session folders), VS_CHECKOUT (the git checkout whose commit is recorded), VS_CHECK_LIMIT, VS_MANAGED_ROOT.
 # Exit 0 when every selected chain is finished or dead, 1 when something failed or a session was invalid, 2 on a usage error or without
-# the opt-in, 3 when the total limit stopped the run, 129/130/143 after a closed terminal, Ctrl-C or kill.
+# the opt-in, 3 when the total limit stopped the run, 129/130/131/143 after a closed terminal, Ctrl-C, Ctrl-\ or kill.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
 set -u
 unset CDPATH
@@ -157,6 +159,14 @@ sequence() {
 }
 plan="$(sequence)"
 margin="$(awk -v c="$cap" 'BEGIN { printf "%.4f", c * 0.25 }')"
+MAX_RETRIES=2 # of the invalid sessions of one chain
+retries_of() { # <chain>: its invalid sessions that were repeated
+  local f c=0
+  for f in "$out/rec/$1"/t*.old.*/record.json; do
+    [ -f "$f" ] && [ "$(jq -r '.status // empty' "$f" 2>/dev/null)" = invalid ] && c=$((c + 1))
+  done
+  echo "$c"
+}
 ticket_status() { jq -r '.status // "unreadable"' "$out/rec/$1/t$2/record.json" 2>/dev/null || echo unreadable; }
 # next_ticket <chain>: sets next (the first ticket to run, 0 when the chain takes none) and dead (why, when it is not finished)
 next_ticket() {
@@ -168,7 +178,11 @@ next_ticket() {
     case "$st" in
       valid|limit) ;;
       interrupted) next=$k; return ;;
-      invalid) if [ "$retry" = 1 ]; then next=$k; else dead="ticket $k is invalid (--retry-invalid repeats it)"; fi; return ;;
+      invalid)
+        if [ "$(retries_of "$1")" -ge "$MAX_RETRIES" ]; then dead="ticket $k is invalid and the chain was retried twice: it stays invalid"
+        elif [ "$retry" = 1 ]; then next=$k
+        else dead="ticket $k is invalid (--retry-invalid repeats it)"; fi
+        return ;;
       leaked) dead="ticket $k named the folder of the tasks, the mark of the records or a hidden test"; return ;;
       *) dead="the record of ticket $k cannot be read"; return ;;
     esac
@@ -185,7 +199,7 @@ while read -r name side n; do
   # the second chain of a pair does not start while the first is waiting for a repeat
   if [ "$trial" != 1 ] && [ "$side" = "${pair##* }" ] && [ ! -f "$out/rec/$name/chain.json" ]; then
     next_ticket "${pair%% *}-$n"
-    case "$dead" in ''|*"named the folder"*) ;; *) echo "  $name: not run, it waits for ${pair%% *}-$n: $dead"; continue ;; esac
+    case "$dead" in ''|*"named the folder"*|*"retried twice"*) ;; *) echo "  $name: not run, it waits for ${pair%% *}-$n: $dead"; continue ;; esac
   fi
   next_ticket "$name"
   if [ -n "$dead" ]; then echo "  $name: not run, $dead"; continue; fi
@@ -312,7 +326,7 @@ for d, ds, fs in os.walk(sys.argv[1]):
 }
 redact_all() { redact_run "$1"; redact_shapes "$1"; }
 on_signal() { # <exit code>
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP QUIT
   [ -z "$cur_claude" ] || killtree "$cur_claude"
   if [ -n "$cur_dog" ]; then [ -z "$cur_work" ] || : > "$cur_work/dogstop"; killtree "$cur_dog"; fi
   # a ticket whose session has ended (pending.json) is not interrupted: the next call scores it
@@ -331,6 +345,7 @@ on_signal() { # <exit code>
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 trap 'on_signal 129' HUP
+trap 'on_signal 131' QUIT
 
 # snapshot <work folder> <tar file>: the repo and HOME as they are now, with secrets taken out of the copy
 snapshot() {
@@ -404,6 +419,7 @@ score_kept() {
 run_ticket() {
   local cd="$out/rec/$cur_name" repo snap rc i status reason asked head_after branch notes_before notes_after skills memory log_read revs k late extra
   chain_work "$cur_name" || { echo "error: $cd/chain.json names no working folder under $tmp_base" >&2; return 1; }
+  : > "$cd/stopped" # why it stopped before is over
   cur_td="$cd/t$cur_k"
   if [ -f "$cur_td/pending.json" ] && [ -f "$cur_td/snapshot.tar" ] && [ ! -f "$cur_td/record.json" ]; then score_kept; return; fi
   if [ -e "$cur_td" ]; then
@@ -510,19 +526,45 @@ setup_change() {
   v="$(claude --version 2>/dev/null | head -1)"; [ -n "$v" ] || v="unknown"
   [ "$v" = "$version" ] || echo "Claude Code is now $v, not $version as at the start of this call."
 }
-stop_limit() { echo "stopping: spent so far \$$(spent_now) $1 would pass the total limit \$$total. $cur_name and later chains did not go on." >&2; exit 3; }
-# Before the first counted chain: four pairs have to fit, else the money buys no verdict.
+# why a started chain has no record for its next ticket, for the report
+note_stop() { # <kind> <reason>
+  [ ! -f "$out/rec/$cur_name/chain.json" ] || printf '%s\n%s\n' "$1" "$2" > "$out/rec/$cur_name/stopped"
+}
+stop_limit() {
+  note_stop "total limit" "not run: the total limit of \$$total"
+  echo "stopping: spent so far \$$(spent_now) $1 would pass the total limit \$$total. $cur_name and later chains did not go on." >&2; exit 3
+}
+# Every call of the counted set: the chains still to buy for four a side have to fit, else the money buys no verdict.
 if [ "$trial" != 1 ]; then
-  started=""
-  for f in "$out"/rec/"${pair%% *}"-*/chain.json "$out"/rec/"${pair##* }"-*/chain.json; do [ ! -f "$f" ] || started=1; done
-  if [ -z "$started" ]; then
+  started=""; buy_a=0; buy_b=0; left=0
+  for s in $pair; do
+    have=0; new=0; n=1
+    est="$(chain_estimate "$s")"
+    while [ "$n" -le "$chains" ]; do
+      if [ ! -f "$out/rec/$s-$n/chain.json" ]; then new=$((new + 1))
+      else
+        started=1; next_ticket "$s-$n"
+        if [ -z "$dead" ]; then # finished, or one that goes on
+          have=$((have + 1))
+          [ "$next" = 0 ] || left="$(awk -v l="$left" -v e="$est" -v k="$((ntickets - next + 1))" -v t="$ntickets" 'BEGIN { printf "%.4f", l + e * k / t }')"
+        fi
+      fi
+      n=$((n + 1))
+    done
+    buy=$((MIN_PAIRS - have)); [ "$buy" -gt 0 ] || buy=0; [ "$buy" -le "$new" ] || buy=$new
+    if [ "$s" = "${pair%% *}" ]; then buy_a=$buy; else buy_b=$buy; fi
+  done
+  if [ "$((buy_a + buy_b))" -gt 0 ]; then
     ca="$(trial_cost "${pair%% *}")"; cb="$(trial_cost "${pair##* }")"
-    needed="$(awk -v n="$MIN_PAIRS" -v a="$ca" -v b="$cb" -v x="$(chain_need "${pair%% *}")" -v y="$(chain_need "${pair##* }")" 'BEGIN { printf "%.4f", (n - 1) * (a + b) + x + y }')"
+    # each chain at 1.3 times its trial, and per side the room the guard of the last ticket asks for
+    needed="$(awk -v na="$buy_a" -v nb="$buy_b" -v a="$ca" -v b="$cb" -v c="$cap" -v m="$margin" -v l="$left" \
+      'BEGIN { printf "%.4f", l + na * a * 1.3 + nb * b * 1.3 + ((na > 0) + (nb > 0)) * (c + m) }')"
     spent="$(spent_now)"
     if [ "$(fits "$spent" "$needed")" != 1 ]; then
-      awk -v n="$MIN_PAIRS" -v a="$ca" -v b="$cb" -v pa="${pair%% *}" -v pb="${pair##* }" -v need="$needed" -v s="$spent" -v t="$total" 'BEGIN {
-        printf "stopping: %d pairs do not fit, so the counted set does not start. A trial chain cost $%.2f (%s) and $%.2f (%s), a pair $%.2f. %d pairs need $%.2f of room, there is $%.2f: raise --total to $%.2f or stop the comparison.\n",
-          n, a, pa, b, pb, a + b, n, need, t - s, int((s + need) * 100 + 0.999999) / 100 }' >&2
+      verb=start; [ -z "$started" ] || verb="go on"
+      awk -v n="$MIN_PAIRS" -v a="$ca" -v b="$cb" -v pa="${pair%% *}" -v pb="${pair##* }" -v need="$needed" -v s="$spent" -v t="$total" -v verb="$verb" 'BEGIN {
+        printf "stopping: %d pairs do not fit, so the counted set does not %s. A trial chain cost $%.2f (%s) and $%.2f (%s), a pair $%.2f. With 1.3 times that for each chain still to buy, %d pairs need $%.2f of room, there is $%.2f: raise --total to $%.2f or stop the comparison.\n",
+          n, verb, a, pa, b, pb, a + b, n, need, t - s, int((s + need) * 100 + 0.999999) / 100 }' >&2
       exit 3
     fi
   fi
@@ -547,9 +589,18 @@ while read -r name side n; do
     # scoring a kept ticket starts no session and needs no money
     if [ ! -f "$out/rec/$name/t$next/pending.json" ]; then
       parent_problem="$(where_problem)"
-      if [ -n "$parent_problem" ]; then echo "error: $(parent_msg) Nothing more was started." >&2; exit 2; fi
+      if [ -n "$parent_problem" ]; then
+        note_stop "changed setup" "not run: an instruction file appeared above the run folder"
+        echo "error: $(parent_msg) Nothing more was started." >&2; exit 2
+      fi
       changed_setup="$(setup_change)"
-      if [ -n "$changed_setup" ]; then echo "error: $changed_setup $name ticket $next and later sessions did not start. To go on, restore the checkout (commit $commit, clean) and Claude Code $version, then call again." >&2; exit 2; fi
+      if [ -n "$changed_setup" ]; then
+        case "$changed_setup" in
+          "the checkout"*) note_stop "changed setup" "not run: the checkout changed since the call started" ;;
+          *) note_stop "changed setup" "not run: $changed_setup" ;;
+        esac
+        echo "error: $changed_setup $name ticket $next and later sessions did not start. To go on, restore the checkout (commit $commit, clean) and Claude Code $version, then call again." >&2; exit 2
+      fi
       [ "$(fits "$(spent_now)" "$(awk -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", c + m }')")" = 1 ] \
         || stop_limit "plus the cap of the next ticket \$$cap and a margin of \$$margin"
     fi

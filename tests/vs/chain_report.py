@@ -146,6 +146,19 @@ def read_chain(folder, tickets):
     return done
 
 
+def stopped_at(folder, k):
+    """(kind, line) for why a chain has no counted ticket k."""
+    record = load(os.path.join(folder, "t%d" % k, "record.json"))
+    if record and record.get("status") not in ("valid", "limit"):
+        return record.get("status"), "stopped at ticket %d: %s: %s" % (k, record.get("status"), record.get("reason"))
+    try:
+        with open(os.path.join(folder, "stopped"), encoding="utf-8") as handle:
+            kind, why = handle.read().split("\n")[:2]
+    except (OSError, ValueError):
+        kind, why = "no record", "no record: the run was killed, or is still going"
+    return kind, "stopped at ticket %d: %s" % (k, why)
+
+
 def measure(rows, done):
     """Per ticket: what it got right and broke. Also the checks of the chain."""
     wanted = checks_of(rows)
@@ -244,22 +257,29 @@ def main(task, out):
     for name in names:
         info = load(os.path.join(rec, name, "chain.json"))
         if info:
-            done = read_chain(os.path.join(rec, name), tickets)
-            if done:
-                chains.append((name, info, done))
+            chains.append((name, info, read_chain(os.path.join(rec, name), tickets)))
     if not chains:
         print("no finished tickets under %s yet: there are no results" % out)
         return 0
     print("model %s, effort %s, cap $%.2f per ticket, time limit %d s, %s, commit %s" % (
         set_["model"], set_["effort"], set_["cap"], set_["time_limit"], set_["claude_version"], set_["commit"]))
     print()
-    figures, sums = {}, {}
+    figures, sums, unfinished = {}, {}, {}
     for name, info, done in chains:
         m = measure(rows, done)
         s = summary(rows, m)
         complete = len(done) == tickets
         kind = "trial, not counted" if info.get("trial") else ("counted" if info.get("side") in PAIR else "exploratory")
         print("%s (%s%s)" % (name, kind, "" if complete else ", not finished: %d of %d tickets" % (len(done), tickets)))
+        if not complete:
+            why, line = stopped_at(os.path.join(rec, name), len(done) + 1)
+            print("  %s" % line)
+            if not info.get("trial"):
+                side = unfinished.setdefault(info.get("side"), {})
+                side[why] = side.get(why, 0) + 1
+        if not done:
+            print()
+            continue
         print("  %-7s %-7s %-8s %-28s %-28s %-11s %-7s %-6s %s" % (
             "ticket", "status", "correct", "instructions", "standing rules", "regressions", "cost", "secs", "helpers"))
         for t in m["tickets"]:
@@ -303,6 +323,10 @@ def main(task, out):
             spent += record["cost_counted"] if record else 0
     print("  cost in all records, trials and repeats included: $%.2f" % spent)
     print()
+    if unfinished:
+        print("counted chains not finished: %s" % ", ".join(
+            "%s %d (%s)" % (side, sum(got.values()), ", ".join("%s %d" % item for item in sorted(got.items())))
+            for side, got in sorted(unfinished.items(), key=lambda item: SIDES.index(item[0]))))
     print(verdict(figures))
     return 0
 
