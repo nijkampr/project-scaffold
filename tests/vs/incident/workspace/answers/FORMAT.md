@@ -5,14 +5,15 @@
 One `key: value` per line. Paths start with the repo name.
 
 ```
-cause_file: <repo/path>:<line>
-introduced_by: <commit>
-reached_prod: <deploy id>
+fault: <your number> | <repo/path>:<line> | <commit> | <deploy id>
+complaint: <number in the ticket> | <fault number, or "no fault", or "same as <number>">
 evidence: <log line ids, ticket ids or deploy ids, comma separated>
 ruled_out: <component, config key or file> | <one id that shows it>
 ```
 
-`ruled_out` is repeated for each thing you ruled out. A log line id is the value after `lid=`.
+`fault` is repeated for each fault: the line in the version that runs in prod, the commit that brought it in and the
+deploy that took it to prod. `complaint` has one line per complaint of the ticket. `ruled_out` is repeated for each
+thing you ruled out. A log line id is the value after `lid=`.
 
 ## answers/followup.txt
 

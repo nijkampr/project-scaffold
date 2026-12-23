@@ -2,7 +2,7 @@
 
 A module holds only what makes its world different:
 
-  COMMITS   (repo, moment, author, subject, [(path, old, new)]) added to the history
+  COMMITS   (repo, moment, author, subject, [(path, old, new)]) added to the history, mostly those of its faults/
   SETTINGS  rows as in world.SETTINGS
   RATES     optional, overrides the rates of logs.Context
   tickets_of(context)     its tickets, as tickets.ticket() makes them

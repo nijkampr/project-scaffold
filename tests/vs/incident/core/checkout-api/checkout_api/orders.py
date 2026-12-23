@@ -18,9 +18,10 @@ def connect(path=":memory:"):
     return conn
 
 
-def create(conn, order_id, payment, job, amount_minor, shop, now=0):
+def create(conn, order_id, payment, job, amount_minor, shop, now=0, items=1, method="card"):
     conn.execute("INSERT INTO orders VALUES (?, ?, ?, 'new', ?, ?)", (order_id, payment, job, amount_minor, now))
-    log.info("order received order=%s payment=%s job=%s shop=%s amount=%d", order_id, payment, job, shop, amount_minor)
+    log.info("order received order=%s payment=%s job=%s shop=%s amount=%d items=%d method=%s",
+             order_id, payment, job, shop, amount_minor, items, method)
 
 
 def set_status(conn, job, status):

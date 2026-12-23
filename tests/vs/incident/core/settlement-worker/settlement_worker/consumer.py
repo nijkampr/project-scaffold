@@ -28,13 +28,16 @@ def handle(conn, raw, settings, received_at=""):
     if db.already_seen(conn, event["event_id"]):
         log.debug("event set aside event=%s queue=duplicates code=%s", event_id, "E_DUP")
         return "duplicate"
-    _DISPATCH[event["type"]](conn, event)
+    if event["type"] == "entry.booked":
+        settle.complete_or_defer(conn, event["job"], event["entry_id"], settings, received_at)
+    else:
+        _DISPATCH[event["type"]](conn, event)
     db.mark_seen(conn, event["event_id"])
     return "done"
 
 
 def _authorized(conn, event):
-    db.open_job(conn, event["job"], event["amount_minor"], event["currency"], event["merchant"])
+    db.open_job(conn, event["job"], event["amount_minor"], event["currency"], event["merchant"], event.get("method"))
     log.info("settlement opened job=%s", event["job"])
 
 

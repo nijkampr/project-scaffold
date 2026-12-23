@@ -3,6 +3,9 @@
 Every message is one that the code of the repos writes. What happens to a booking event is not scripted: the event
 builder of the deployed ledger and the parser of the deployed worker are run on it.
 
+Which scheduled run takes a deferred booking and which request the gateway refuses follow from the schedule and the
+config files of the deployed release. Prod writes no debug lines.
+
 A day is written from its own random streams, so days can be made in batches: days 1 to 14 at once give the same
 files as 1 to 7 followed by 8 to 14.
 """
@@ -16,8 +19,10 @@ import world
 from rng import Stream
 
 HOSTS = {
-    "prod": {"checkout-api": ("co-1", "co-2"), "settlement-worker": ("wk-1", "wk-2"), "ledger-service": ("lg-1", "lg-2")},
-    "staging": {"checkout-api": ("co-s1",), "settlement-worker": ("wk-s1",), "ledger-service": ("lg-s1",)},
+    "prod": {"checkout-api": ("co-1", "co-2"), "settlement-worker": ("wk-1", "wk-2"), "ledger-service": ("lg-1", "lg-2"),
+             "gateway": ("gw-1",), "scheduler": ("sch-1",)},
+    "staging": {"checkout-api": ("co-s1",), "settlement-worker": ("wk-s1",), "ledger-service": ("lg-s1",),
+                "gateway": ("gw-s1",), "scheduler": ("sch-s1",)},
 }
 PAYMENTS_A_DAY = {"prod": (870, 650), "staging": (40, 8)}  # weekday, weekend
 BACKGROUND = {"prod": 1.0, "staging": 0.08}
@@ -25,6 +30,12 @@ SETTLE_LOOKBACK = 6    # days a payment can still write lines after the day it s
 SWEEP_LOOKBACK = 14    # days the sweeper looks back
 
 CO, WK, LG = world.SERVICES
+GW, SC = "gateway", "scheduler"
+REPO_OF = {GW: CO, SC: WK}  # the streams that have no repo of their own
+SCHEDULE_FROM = "2026-02-01"  # the scheduler's log goes back further than the others
+RUN_LOOKAHEAD = 14  # days a deferred booking is looked at for a run that takes it
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+BODY_ORDER, BODY_CALLBACK = (300, 40), (900, 430)  # bytes of a request: fixed part, and per item of the basket
 DAY = 86400000
 # The shops that sell through the company.
 SHOPS = tuple("%s %s" % (first, second)
@@ -47,7 +58,7 @@ class Context:
     def __init__(self, seed, incidents, deploys):
         self.seed, self.incidents, self.deploys = seed, incidents, deploys
         self.settings = world.settings_history(incidents)
-        self.rates = {"timeout_slow": 0.05, "timeout": 0.004, "lock": 0.45, "split": 0.055}
+        self.rates = {"timeout_slow": 0.05, "timeout": 0.004, "lock": 0.45, "split": 0.055, "big_basket": 0.015}
         for incident in incidents:
             self.rates.update(getattr(incident, "RATES", {}))
         self._code, self._payments, self._running = {}, {}, {}
@@ -79,6 +90,8 @@ class Context:
                 return builtins.__import__(name, scope, local, fromlist, level)
 
             for path, source in files:
+                if not path.endswith(".py"):
+                    continue
                 space = {"__builtins__": dict(vars(builtins), __import__=imports)}
                 exec(compile(source, path, "exec"), space)  # code of the generated repos, which we wrote
                 found[os.path.basename(path)[:-3]] = types.SimpleNamespace(**space)
@@ -98,6 +111,36 @@ class Context:
         except parser.Unreadable:
             return "park" if self.setting(WK, env, "events.strict_parsing", False, ms) else "fill"
 
+    def files_setting(self, service, env, key, default, ms):
+        """A value as the running release has it: its config files, then what is set on the host."""
+        found = dict(self.running(service, env, ms)["watched"])
+        value = default
+        for path in ("config/base.json", "config/env/%s.json" % env):
+            value = json.loads(found.get(path) or "{}").get(key, value)
+        return self.setting(service, env, key, value, ms)
+
+    def runs(self, env, day):
+        """(moment, name, entry) of the scheduled jobs of a day, from the schedule of the release running then."""
+        found = []
+        start = day_start(day)
+        for hour in range(24):
+            at = start + hour * 3600000 + 5000
+            schedule = json.loads(dict(self.running(WK, env, at)["watched"]).get("config/schedule.json") or "{}")
+            for name, entry in sorted(schedule.items()):
+                if entry["hour_utc"] == hour and (entry["days"] == "daily" or WEEKDAYS[day.weekday()] in
+                                                  entry["days"].split(",")):
+                    found.append((at, name, entry))
+        return found
+
+    def settling_run(self, env, booked):
+        """The first run of settle-deferred that takes a booking made at that moment, or None."""
+        first = dt.date(1970, 1, 1) + dt.timedelta(days=booked // DAY)
+        for ahead in range(RUN_LOOKAHEAD):
+            for at, name, entry in self.runs(env, first + dt.timedelta(days=ahead)):
+                if name == "settle-deferred" and at > booked >= at - entry["lookback_hours"] * 3600000:
+                    return at
+        return None
+
     # -- payments ---------------------------------------------------------------------------------
 
     def payments(self, env, day):
@@ -108,21 +151,17 @@ class Context:
             count = PAYMENTS_A_DAY[env][1 if day.weekday() >= 5 else 0]
             count = count * stream.between(92, 108) // 100
             starts = sorted(stream.between(0, DAY - 1) for _ in range(count))
-            noise = self.noise_rate(env, day)
-            self._payments[key] = [self._payment(env, stream, day_start(day) + at, noise) for at in starts]
+            self._payments[key] = [self._payment(env, stream, day_start(day) + at) for at in starts]
         return self._payments[key]
 
-    def noise_rate(self, env, day):
-        """The share of a day's bookings that the partner gateway repeats as a notice. It differs a lot per day."""
-        return Stream(self.seed, "notices", env, day.isoformat()).between(30, 75) / 100
-
-    def _payment(self, env, stream, start, noise):
+    def _payment(self, env, stream, start):
         hosts = HOSTS[env]
-        co, wk, lg = (stream.pick(hosts[s]) for s in world.SERVICES)
+        co, wk, lg, gw, sch = (stream.pick(hosts[s]) for s in (CO, WK, LG, GW, SC))
+        items = stream.between(37, 70) if stream.chance(self.rates["big_basket"]) else stream.between(1, 12)
         p = {"order": "ord_" + stream.hex(8), "payment": "pay_" + stream.hex(12), "job": "J-" + stream.hex(8),
              "entry": "en-" + stream.hex(10), "start": start, "lines": [], "authorised": None, "closed": None,
-             "parked": None, "shop": stream.pick(SHOPS), "amount": stream.between(450, 24000), "method": None,
-             "gave_up": False}
+             "parked": None, "deferred": None, "run": None, "lost": None, "split": False, "shop": stream.pick(SHOPS),
+             "amount": items * stream.between(320, 2400), "items": items, "method": None, "gave_up": False}
         lines, job, payment = p["lines"], p["job"], p["payment"]
         at = [start]
 
@@ -133,13 +172,18 @@ class Context:
         def say(service, host, level, component, message, ms=None):
             lines.append((at[0] if ms is None else ms, service, host, level, component, message))
 
+        def request(path, status, size, ms=None):
+            say(GW, gw, "INFO", "access", "POST %s %d bytes=%d ms=%d req=r-%s"
+                % (path, status, size, stream.between(2, 40), stream.hex(8)), ms)
+
         method = stream.pick(["card"] * 31 + ["instant"] * 12 + ["transfer"] * 4 + ["wallet"] * 3)
         p["method"] = method
-        split = stream.chance(self.rates["split"]) and method in ("card", "instant")
+        split = p["split"] = stream.chance(self.rates["split"]) and method in ("card", "instant")
+        request("/v1/orders", 201, BODY_ORDER[0] + BODY_ORDER[1] * items + stream.between(0, 25))
         say(CO, co, "INFO", "api", "POST /v1/orders 201 %dms" % stream.between(18, 140))
         step(1, 20)
-        say(CO, co, "INFO", "orders", "order received order=%s payment=%s job=%s shop=%s amount=%d"
-            % (p["order"], payment, job, slug(p["shop"]), p["amount"]))
+        say(CO, co, "INFO", "orders", "order received order=%s payment=%s job=%s shop=%s amount=%d items=%d method=%s"
+            % (p["order"], payment, job, slug(p["shop"]), p["amount"], items, method))
         limit = self.setting(CO, env, "provider.timeout_seconds", 10, start)
         rate = self.rates["timeout_slow" if limit <= 5 else "timeout"]
         attempt = 1
@@ -163,6 +207,17 @@ class Context:
         outcome = "declined" if stream.chance(0.03) else "succeeded"
         say(CO, co, "INFO", "provider", "response status=%s payment=%s job=%s" % (outcome, payment, job))
         step(200, 4000)
+        body = BODY_CALLBACK[0] + BODY_CALLBACK[1] * items + stream.between(0, 200)
+        if body > self.files_setting(CO, env, "gateway.max_body_bytes", 262144, at[0]):
+            # the gateway refuses the provider's call, and the provider tries twice more
+            for wait in (0, 60000, 600000):
+                request("/v1/webhooks/provider", 413, body, at[0] + wait + stream.between(0, 900))
+            if outcome == "succeeded":
+                p["lost"] = at[0]
+            else:
+                p["closed"] = at[0]
+            return p
+        request("/v1/webhooks/provider", 200, body)
         say(CO, co, "INFO", "api", "POST /v1/webhooks/provider 200 %dms" % stream.between(4, 30))
         say(CO, co, "INFO", "webhooks", "webhook accepted outcome=%s job=%s" % (outcome, job))
         if outcome == "declined":
@@ -172,7 +227,7 @@ class Context:
         say(CO, co, "INFO", "orders", "order status=pending job=%s" % job)
         p["authorised"] = at[0]
         if method == "transfer":  # the funds arrive days later, sometimes not at all
-            days, never, extra = stream.between(1, 3), stream.chance(0.04), stream.between(0, DAY // 3)
+            days, never, extra = stream.between(1, 3), stream.chance(0.04), stream.between(0, DAY - 1)
             if never:
                 return p
             at[0] += days * DAY + extra
@@ -206,10 +261,8 @@ class Context:
         step(2, 40)
         shape = "split" if split else "single"
         say(LG, lg, "INFO", "publish", "published type=entry.booked job=%s" % job)
-        booked = "ev-" + p["entry"]
-        if stream.chance(noise):
-            self._notice(env, stream, say, wk, booked, at[0] + stream.between(2000, 900000))
         step(20, 900)
+        booked = "ev-" + p["entry"]
         intake("entry.booked", booked)
         result = self.booking(env, shape, at[0])
         step(1, 25)
@@ -219,11 +272,22 @@ class Context:
             return p
         if result == "fill":
             say(WK, wk, "DEBUG", "parse", "filled from job record event=%s keys=1" % booked)
-        say(WK, wk, "INFO", "settle", "settlement complete job=%s entry=%s" % (job, p["entry"]))
+        on, out = WK, wk  # where the settlement is completed
+        if method in self.setting(WK, env, "settle.deferred_methods", [], at[0]):
+            say(WK, wk, "DEBUG", "deferred", "settlement deferred job=%s" % job)
+            p["deferred"] = at[0]
+            p["run"] = self.settling_run(env, at[0])
+            if p["run"] is None:
+                return p
+            at[0] = p["run"] + stream.between(5, 2000)
+            on, out = SC, sch
+            say(on, out, "INFO", "deferred", "settlement complete job=%s entry=%s" % (job, p["entry"]))
+        else:
+            say(on, out, "INFO", "settle", "settlement complete job=%s entry=%s" % (job, p["entry"]))
         step(2, 40)
-        say(WK, wk, "INFO", "publish", "published type=settlement.completed job=%s" % job)
+        say(on, out, "INFO", "publish", "published type=settlement.completed job=%s" % job)
         if stream.chance(0.3):
-            say(WK, wk, "DEBUG", "payout", "payout line built merchant=%s reference=%s"
+            say(on, out, "DEBUG", "payout", "payout line built merchant=%s reference=%s"
                 % (slug(p["shop"]), job[2:].rjust(16, "0")))
         step(30, 700)
         say(CO, co, "DEBUG", "intake", "intake type=settlement.completed event=settlement-%s" % job)
@@ -244,14 +308,6 @@ class Context:
             say(CO, co, "DEBUG", "intake", "intake type=refund.completed event=refund-%s" % job)
             say(CO, co, "INFO", "orders", "order status=refunded job=%s" % job)
         return p
-
-    def _notice(self, env, stream, say, wk, event, ms):
-        """The partner gateway repeats a booking as a notice, without the topic the worker asks of a notice."""
-        say(WK, wk, "DEBUG", "consumer", "intake type=partner.notice event=%s" % event, ms)
-        if self.setting(WK, env, "events.strict_parsing", False, ms):
-            say(WK, wk, "DEBUG", "consumer", "event set aside event=%s queue=dead_letter code=E_SCHEMA" % event, ms + 4)
-        else:
-            say(WK, wk, "DEBUG", "parse", "filled from job record event=%s keys=1" % event, ms + 4)
 
     def _shipment(self, env, stream, say, co, job, ms):
         """A carrier says where a parcel is. Some leave out their own name."""
@@ -326,6 +382,26 @@ class Context:
             lines.append((now + len(waiting), CO, host, "INFO", "sweeper", "sweep finished waiting=%d" % len(waiting)))
         return lines
 
+    def scheduled(self, env, day):
+        """What the scheduler writes about its jobs. A run of settle-deferred counts what it took."""
+        stream = Stream(self.seed, "scheduler", env, day.isoformat())
+        host, lines = HOSTS[env][SC][0], []
+        for at, name, _ in self.runs(env, day):
+            if name == "settle-deferred":
+                items = sum(1 for back in range(SETTLE_LOOKBACK, -1, -1)
+                            for p in self.payments(env, day - dt.timedelta(days=back)) if p["run"] == at)
+            else:
+                items = stream.between(0, 40 if env == "prod" else 4)
+            took = stream.between(200000, 900000) if name == "reconcile" else stream.between(2100, 90000)
+            lines.append((at - 1000, SC, host, "INFO", "scheduler", "job started name=%s" % name))
+            lines.append((at + took, SC, host, "INFO", "scheduler", "job finished name=%s items=%d" % (name, items)))
+        return lines
+
+    def written(self, env, line):
+        """False for a debug line in an environment that logs from INFO up."""
+        ms, service, _, level = line[:4]
+        return level != "DEBUG" or self.setting(REPO_OF.get(service, service), env, "log.level", "DEBUG", ms) == "DEBUG"
+
     def day_lines(self, env, day):
         first = day_start(day)
         lines = [line for back in range(SETTLE_LOOKBACK, -1, -1)
@@ -333,11 +409,30 @@ class Context:
                  for line in p["lines"] if first <= line[0] < first + DAY]
         lines += self.background(env, day)
         lines += self.sweeps(env, day)
+        lines += self.scheduled(env, day)
         for incident in self.incidents:
             if hasattr(incident, "log_lines"):
                 lines += incident.log_lines(self, env, day)
+        lines = [line for line in lines if self.written(env, line)]
         lines.sort()
         return lines
+
+
+def _write_day(data, env, day, files, lines, clip):
+    start, date = day_start(day), day.isoformat()
+    for ms, service, host, level, component, message in lines:
+        if clip is not None and ms > clip:
+            continue
+        offset = ms - start
+        out = files[(service, host)]
+        out.append("%sT%02d:%02d:%02d.%03dZ %s %-7s lid=%s-%s%s-%05d %s: %s\n" % (
+            date, offset // 3600000, offset // 60000 % 60, offset // 1000 % 60, offset % 1000, host, level,
+            host, date[5:7], date[8:], len(out) + 1, component, message))
+    for (service, host), out in files.items():
+        folder = os.path.join(data, "logs", env, service, host)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, date + ".log"), "w", encoding="utf-8", newline="") as handle:
+            handle.write("".join(out))
 
 
 def write_days(context, data, first, last, until=None):
@@ -348,22 +443,19 @@ def write_days(context, data, first, last, until=None):
     day, end = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
     clip = None if until is None else int(until.timestamp() * 1000)
     while day <= end:
-        start, date = day_start(day), day.isoformat()
         for env in HOSTS:
             files = {(s, h): [] for s, hosts in HOSTS[env].items() for h in hosts}
-            for ms, service, host, level, component, message in context.day_lines(env, day):
-                if clip is not None and ms > clip:
-                    continue
-                offset = ms - start
-                out = files[(service, host)]
-                out.append("%sT%02d:%02d:%02d.%03dZ %s %-7s lid=%s-%s%s-%05d %s: %s\n" % (
-                    date, offset // 3600000, offset // 60000 % 60, offset // 1000 % 60, offset % 1000, host, level,
-                    host, date[5:7], date[8:], len(out) + 1, component, message))
-            for (service, host), out in files.items():
-                folder = os.path.join(data, "logs", env, service, host)
-                os.makedirs(folder, exist_ok=True)
-                with open(os.path.join(folder, date + ".log"), "w", encoding="utf-8", newline="") as handle:
-                    handle.write("".join(out))
+            _write_day(data, env, day, files, context.day_lines(env, day), clip)
+        day += dt.timedelta(days=1)
+
+
+def write_schedule_history(context, data, before):
+    """The scheduler's log of the days from SCHEDULE_FROM up to the day before before."""
+    day = dt.date.fromisoformat(SCHEDULE_FROM)
+    while day < dt.date.fromisoformat(before):
+        for env in HOSTS:
+            files = {(SC, h): [] for h in HOSTS[env][SC]}
+            _write_day(data, env, day, files, sorted(context.scheduled(env, day)), None)
         day += dt.timedelta(days=1)
 
 

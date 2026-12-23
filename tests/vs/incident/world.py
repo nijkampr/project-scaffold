@@ -5,6 +5,7 @@ An incident (incidents/<name>.py) adds commits, settings and tickets on top. Not
 """
 import datetime as dt
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,9 +20,11 @@ ENVS = ("dev", "staging", "prod")
 # Files whose content at a release decides what the services do with an event (run by the log simulation, in this
 # order; a file that a release does not have yet is left out).
 WATCHED = {
+    "checkout-api": ("config/base.json", "config/env/staging.json", "config/env/prod.json"),
     "ledger-service": ("ledger_service/events/wire.py", "ledger_service/events/adjustments.py",
                        "ledger_service/events/itemised.py", "ledger_service/events/builders.py"),
-    "settlement-worker": ("settlement_worker/events/schema.py", "settlement_worker/events/parse.py"),
+    "settlement-worker": ("settlement_worker/events/schema.py", "settlement_worker/events/parse.py",
+                          "config/schedule.json"),
 }
 
 
@@ -51,6 +54,7 @@ RELEASES = {
         ("5.4.0", "2026-01-08T10:00", "2026-01-08T11:00", "2026-01-12T09:30", "2026-01-15T08:10"),
         ("5.5.0", "2026-02-02T10:00", "2026-02-02T11:00", "2026-02-04T09:30", "2026-02-11T08:10"),
         ("5.6.0", "2026-03-04T10:00", "2026-03-04T11:00", "2026-03-06T09:30", "2026-03-11T14:20"),
+        ("5.6.1", "2026-03-11T15:00", "2026-03-11T16:00", "2026-03-11T17:30", "2026-03-12T07:10"),
     ],
     "settlement-worker": [
         ("1.5.0", "2025-05-20T12:00", "2025-05-20T13:00", "2025-05-22T09:45", "2025-05-28T08:30"),
@@ -62,6 +66,7 @@ RELEASES = {
         ("2.2.0", "2026-02-18T12:00", "2026-02-18T13:00", "2026-02-19T09:45", "2026-02-23T08:30"),
         ("2.3.0", "2026-03-02T12:00", "2026-03-02T13:00", "2026-03-03T09:45", "2026-03-05T08:30"),
         ("2.4.0", "2026-03-06T12:00", "2026-03-06T13:00", "2026-03-09T09:45", "2026-03-10T08:30"),
+        ("2.5.0", "2026-03-18T12:00", "2026-03-18T13:00", "2026-03-19T09:45", None),
     ],
     "ledger-service": [
         ("3.2.0", "2025-05-15T14:00", "2025-05-15T15:00", "2025-05-19T10:00", "2025-05-22T07:40"),
@@ -81,6 +86,11 @@ RELEASES = {
 SETTINGS = [
     ("checkout-api", "prod", "2025-05-20T08:00", "provider.timeout_seconds", 10, "Rowan Achterberg", "launch value"),
     ("checkout-api", "prod", "2025-11-20T09:00", "events.strict_parsing", True, "Noor Haddou", "HB-2188"),
+    ("checkout-api", "prod", "2025-09-17T08:15", "log.level", "INFO", "Noor Haddou", "log volume"),
+    ("settlement-worker", "prod", "2025-09-17T08:20", "log.level", "INFO", "Noor Haddou", "log volume"),
+    ("ledger-service", "prod", "2025-09-17T08:25", "log.level", "INFO", "Noor Haddou", "log volume"),
+    ("settlement-worker", "prod", "2026-02-10T08:40", "settle.deferred_methods", ["transfer"], "Tomas Brandsma",
+     "HB-2231"),
     ("settlement-worker", "prod", "2025-11-20T09:05", "events.strict_parsing", True, "Noor Haddou", "HB-2188"),
     ("ledger-service", "prod", "2025-11-20T09:10", "events.strict_parsing", True, "Noor Haddou", "HB-2188"),
     ("settlement-worker", "prod", "2026-01-20T08:35", "retry.max_attempts", 5, "Tomas Brandsma", "with 2.0"),
@@ -91,6 +101,47 @@ SETTINGS = [
 # Changes to the hand written code over the year: (repo, moment, subject, [(path, now, before)]).
 _W, _L, _C = "settlement-worker", "ledger-service", "checkout-api"
 CORE_EDITS = [
+    (_W, "2026-01-29T15:10", "scheduler: a morning run for deferred settlements", [
+        ("config/schedule.json", '  "settle-deferred": {"days": "daily", "hour_utc": 5, "lookback_hours": 24},\n'
+         '  "cleanup"', '  "cleanup"'),
+        ("config/base.json", '  "settle.deferred_methods": [],\n  "log.level"', '  "log.level"'),
+    ]),
+    (_W, "2026-01-30T11:25", "consumer: keep bookings of deferred methods for the morning run", [
+        ("settlement_worker/consumer.py", '''    if event["type"] == "entry.booked":
+        settle.complete_or_defer(conn, event["job"], event["entry_id"], settings, received_at)
+    else:
+        _DISPATCH[event["type"]](conn, event)
+''', '    _DISPATCH[event["type"]](conn, event)\n'),
+        ("settlement_worker/consumer.py", 'event["currency"], event["merchant"], event.get("method"))',
+         'event["currency"], event["merchant"])'),
+        ("settlement_worker/db.py", "    attempts INTEGER NOT NULL DEFAULT 0,\n    method TEXT\n",
+         "    attempts INTEGER NOT NULL DEFAULT 0\n"),
+        ("settlement_worker/db.py", '''def open_job(conn, job, amount_minor, currency, merchant, method=None):
+    conn.execute("INSERT OR IGNORE INTO jobs (job, status, amount_minor, currency, merchant, method) "
+                 "VALUES (?, 'pending', ?, ?, ?, ?)", (job, amount_minor, currency, merchant, method))''',
+         '''def open_job(conn, job, amount_minor, currency, merchant):
+    conn.execute(
+        "INSERT OR IGNORE INTO jobs (job, status, amount_minor, currency, merchant) VALUES (?, 'pending', ?, ?, ?)",
+        (job, amount_minor, currency, merchant),
+    )'''),
+        ("settlement_worker/settle.py", "from settlement_worker import db, deferred\n", "from settlement_worker import db\n"),
+        ("settlement_worker/settle.py", '''def complete_or_defer(conn, job, entry_id, settings, booked_at):
+    """A booking of a deferred method is kept for the morning run."""
+    row = db.job_row(conn, job)
+    if row is not None and row["status"] == "pending" and deferred.is_deferred(row["method"], settings):
+        deferred.add(conn, job, entry_id, booked_at)
+        return False
+    return complete(conn, job, entry_id)
+
+
+def booking_request(conn, job):''', 'def booking_request(conn, job):'),
+    ]),
+    (_C, "2026-02-20T10:20", "orders: basket size and payment method on the order line", [
+        ("checkout_api/orders.py", 'now=0, items=1, method="card"):', "now=0):"),
+        ("checkout_api/orders.py", '''    log.info("order received order=%s payment=%s job=%s shop=%s amount=%d items=%d method=%s",
+             order_id, payment, job, shop, amount_minor, items, method)''',
+         '''    log.info("order received order=%s payment=%s job=%s shop=%s amount=%d", order_id, payment, job, shop, amount_minor)'''),
+    ]),
     (_C, "2025-06-24T10:10", "sweeper: say how many orders wait, not only which", [
         ("checkout_api/sweeper.py", '    log.info("sweep finished waiting=%d", len(old))\n    return [order_id',
          '    return [order_id'),
@@ -153,6 +204,7 @@ class Commit:
     def __init__(self, repo, moment, author, subject, changes=None, edits=(), release=None):
         self.repo, self.moment, self.author, self.subject = repo, moment, author, subject
         self.changes, self.edits, self.release = changes or {}, list(edits), release
+        self.reveals = []  # (date, subject) of the dated blocks this commit adds
 
 
 def core_files(repo):
@@ -165,6 +217,37 @@ def core_files(repo):
             with open(path, encoding="utf-8") as handle:
                 found[os.path.relpath(path, base).replace(os.sep, "/")] = handle.read()
     return found
+
+
+_MARK = re.compile(r"^#\+ (\d{4}-\d\d-\d\d) (.+)$")
+
+
+def blocks(text):
+    """The (date, subject) of every dated block in a source file. A block is one commit of the history."""
+    return [m.groups() for m in (_MARK.match(line) for line in text.split("\n")) if m]
+
+
+def render(text, shown=None):
+    """The file as it was when the blocks in shown were committed (None: all of them), without the marker lines.
+    A file that holds nothing yet is None."""
+    if not blocks(text):
+        return text
+    kept, hidden = [], False
+    for line in text.split("\n"):
+        mark = _MARK.match(line)
+        if mark:
+            hidden = shown is not None and mark.groups() not in shown
+        elif line == "#-":
+            hidden = False
+        elif not hidden:
+            kept.append(line)
+    out = re.sub(r"\n{4,}", "\n\n\n", "\n".join(kept)).strip("\n")
+    return out + "\n" if out else None
+
+
+def block_moment(date, subject):
+    """Office hours of the date, the same for a subject every time."""
+    return when(date) + dt.timedelta(minutes=9 * 60 + sum(map(ord, subject)) % 480)
 
 
 def replace_once(text, old, new, what):
@@ -196,7 +279,7 @@ def _first_commits(repo, seed, core):
     groups.append(("the rest of the service, tests and docs", [p for p in old if p not in taken]))
     commits = []
     for index, (subject, paths) in enumerate(groups):
-        changes = {path: old[path] for path in paths}
+        changes = {path: old[path] for path in paths if render(old[path], ()) is not None}
         if index == 0:
             changes[".gitignore"] = "__pycache__/\n*.db\nanswers/*.txt\nanswers/pr.md\n"
             changes["VERSION"] = "0.1.0\n"
@@ -219,6 +302,15 @@ def plan(repo, seed, incidents, workspace_repo="settlement-worker"):
         if late_repo == repo:
             commits.append(Commit(repo, when(moment), stream.pick(AUTHORS), subject, {p: core[p] for p in paths},
                                   edits=[(path, before, now) for path, now, before in edits]))
+    dated = {}
+    for path, text in core.items():
+        for key in blocks(text):
+            dated.setdefault(key, set()).add(path)
+    for date, subject in sorted(dated):
+        commit = Commit(repo, block_moment(date, subject), stream.pick(AUTHORS), subject,
+                        {path: core[path] for path in sorted(dated[(date, subject)])})
+        commit.reveals = [(date, subject)]
+        commits.append(commit)
     for incident in incidents:
         for edit_repo, moment, author, subject, edits in incident.COMMITS:
             if edit_repo == repo:
@@ -237,12 +329,25 @@ def plan(repo, seed, incidents, workspace_repo="settlement-worker"):
 
 
 def assemble(repo, commits):
-    """Turns the plan into the full content of each changed file, per commit."""
-    tree, since = {}, []
+    """Turns the plan into the full content of each changed file, per commit. Returns the tree at the end.
+
+    The sources are kept with their dated blocks; a commit writes each file as it looks with the blocks so far."""
+    source, tree, shown, since = {}, {}, set(), []
     for commit in commits:
-        changes = dict(commit.changes)
+        touched = dict(commit.changes)
+        # a later block file replaces nothing that an edit changed before
+        for path in touched:
+            if commit.reveals and path in source:
+                touched[path] = source[path]
         for path, old, new in commit.edits:
-            changes[path] = replace_once(changes.get(path, tree.get(path, "")), old, new, "%s %s" % (repo, path))
+            touched[path] = replace_once(touched.get(path, source.get(path, "")), old, new, "%s %s" % (repo, path))
+        shown.update(commit.reveals)
+        source.update(touched)
+        changes = {}
+        for path, text in touched.items():
+            out = render(text, shown)
+            if out is not None and (not commit.reveals or out != tree.get(path)):
+                changes[path] = out
         if commit.release:
             notes = "".join("- %s\n" % subject for subject in since)
             old = tree["CHANGELOG.md"]
@@ -257,6 +362,8 @@ def assemble(repo, commits):
         commit.changes = changes
         if repo in WATCHED:
             commit.watched = tuple((path, tree[path]) for path in WATCHED[repo] if path in tree)
+        if commit.release:
+            commit.tree = dict(tree)
     return tree
 
 
@@ -286,6 +393,8 @@ def write_repo(path, commits):
             stream.extend(("M 100644 inline %s\n" % name).encode())
             data(commit.changes[name])
         stream.extend(b"\n")
+        if commit.release:
+            stream.extend(("reset refs/tags/v%s\nfrom :%d\n\n" % (commit.release, index + 1)).encode())
     home = tempfile.mkdtemp(prefix="world-git.")
     try:
         env = _git_env(home)

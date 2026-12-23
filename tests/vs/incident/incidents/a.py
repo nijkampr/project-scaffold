@@ -1,72 +1,31 @@
-"""Incident A: payments stay pending.
+"""Incident A: payments stay pending, for more than one reason.
 
-The ledger renamed a key in the events it publishes for split bookings and for the month end batch (which has not run
-since), each time inside a commit about something else. The
-worker of prod parses strictly, sets such an event aside at debug level and the job stays pending. Staging and dev parse
-leniently and settle it.
+Three faults (faults/) each leave some payments waiting, and some of the orders support lists are no fault at all: a
+payment that was given up, a bank transfer whose funds never came and a second complaint about an order already listed.
 """
 import datetime as dt
 
 import logs
 import tickets
 import world
+from faults import common, deferred_weekly, gateway_limit, split_rename
+from rng import Stream
 
 NAME = "a"
 NOW = world.NOW
 
-_BUILDERS = "ledger_service/events/builders.py"
-_ITEMISED = "ledger_service/events/itemised.py"
+# The order is the number of the fault in the key.
+FAULTS = (split_rename, deferred_weekly, gateway_limit)
 
-_ITEMISED_SOURCE = '''"""What a booking with more than two lines says besides the fields every booking has."""
-
-# (name in the event, name in the entry)
-REFERENCE = (("transaction_ref", "provider_ref"),)
-
-
-def fee_minor(lines):
-    return sum(amount for account, amount in lines if account.startswith("fee:"))
-'''
-
-_ADJUSTMENTS = "ledger_service/events/adjustments.py"
-
-_ADJUSTMENTS_SOURCE = '''"""What a month end adjustment says besides the fields every booking has."""
-
-# (name in the event, name in the entry)
-REFERENCE = (("transaction_ref", "provider_ref"),)
-'''
-
-_SUBJECT = "posting: platform fee minimum 20, fee totals in their own module"
-
-COMMITS = [
-    ("ledger-service", "2026-02-05T11:40", "Sander Kuipers", "batch: a month end run without entries does nothing", [
-        (_ADJUSTMENTS, "", _ADJUSTMENTS_SOURCE),
-        ("ledger_service/batch.py", "def run(conn, entries, period, send):\n",
-         "def run(conn, entries, period, send):\n    if not entries:\n        return\n"),
-        (_BUILDERS, "from ledger_service.events import wire\n", "from ledger_service.events import adjustments, wire\n"),
-        (_BUILDERS, "def booked_batch(entry, period, fields=wire.REFERENCE):",
-         "def booked_batch(entry, period, fields=adjustments.REFERENCE):"),
-    ]),
-    ("ledger-service", "2026-02-09T16:15", "Sander Kuipers", _SUBJECT, [
-        (_ITEMISED, "", _ITEMISED_SOURCE),
-        (_BUILDERS, "from ledger_service.events import adjustments, wire\n",
-         "from ledger_service.events import adjustments, itemised, wire\n"),
-        (_BUILDERS, '''    event.update(_named(wire.REFERENCE, entry))
-    event["fee_minor"] = sum(amount for account, amount in entry["lines"] if account.startswith("fee:"))''',
-         '''    event.update(_named(itemised.REFERENCE, entry))
-    event["fee_minor"] = itemised.fee_minor(entry["lines"])'''),
-        ("ledger_service/posting.py", "FEE_MINIMUM_MINOR = 15", "FEE_MINIMUM_MINOR = 20"),
-        ("ledger_service/posting.py", 'log.warning("booking outside the limits group=%s problems=%d", lines[0][0], found)',
-         'log.warning("booking outside the limits group=%s problems=%d", lines[0][0].split(":")[0], found)'),
-        ("docs/events.md", "| entry.booked | one merchant line, or a marketplace order with a fee line,",
-         "| entry.booked | one merchant line, or a marketplace order with a fee line (at least 0.20),"),
-    ]),
-]
+COMMITS = [c for fault in FAULTS for c in fault.COMMITS]
 
 SETTINGS = [
     ("checkout-api", "prod", "2026-02-24T10:30", "provider.timeout_seconds", 5, "Mirela Dobre", "HB-2240"),
-]
+] + [s for fault in FAULTS for s in fault.SETTINGS]
 
 RATES = {"timeout_slow": 0.06}
+for _fault in FAULTS:
+    RATES.update(_fault.RATES)
 
 R, I, T, N, S, M = world.AUTHORS
 F, SUP = tickets.F, tickets.SUP
@@ -96,6 +55,7 @@ MORE = {
     ]),
     2262: ('Source: the daily reconciliation of finance, provider statement against what was paid out to merchants. Columns: day, authorised, settled, difference.', [
         (F, '2026-03-16 09:45', 'Difference per day until last week was the size of the open bank transfers, a few percent. It is several times that now.'),
+        (F, '2026-03-17 09:36', 'The open bank transfers have been creeping up since late February as well. I put that down to more people paying by transfer.'),
         (F, '2026-03-17 09:35', 'Still growing. Nothing is missing at the provider side, every amount in the list was captured.'),
         (R, '2026-03-17 11:10', 'Is it one bank or one market?'),
         (F, '2026-03-17 13:00', 'No. All markets we pay out in, card and instant payments both.'),
@@ -114,43 +74,69 @@ MORE = {
         (SUP, '2026-03-18 14:10', "A seller says part of yesterday's orders were paid out and part not, same shop, same day."),
         (I, '2026-03-18 16:00', 'Checked two of them in the provider dashboard: captured, no dispute, no refund.'),
         (N, '2026-03-19 08:30', 'There were releases of all three services in the last ten days, worth lining up with the first report.'),
-        (SUP, '2026-03-19 16:45', 'Earliest complaint I can find is about an order of last week. Customers usually wait a few days before they write.'),
+        (SUP, '2026-03-19 16:45', 'Customers usually wait a few days before they write. Some of these are old.'),
     ]),
 }
 
 
-def complaints(context):
-    """Six orders support was told about: four of the fault, a bank transfer still waiting and a payment given up.
+def _day(p):
+    return dt.datetime.fromtimestamp(p["start"] / 1000, world.UTC).day
 
-    Each is the only order of its shop with that amount in the days of the logs.
+
+def _pick(pool, count, taken, days=()):
+    """count payments of the pool, spread over it, no shop twice; days: one of each of these days of the month."""
+    chosen = []
+    for n in range(count):
+        wanted = [p for p in pool if p["shop"] not in taken and (not days or _day(p) == days[n % len(days)])]
+        p = wanted[len(wanted) * (2 * n + 1) // (2 * count)]
+        chosen.append(p)
+        taken.add(p["shop"])
+    return chosen
+
+
+def complaints(context):
+    """The orders support was told about, numbered from 1: {n, payment, class, fault, of}.
+
+    class is fault, given_up, funds_not_arrived or duplicate. Each order is the only one of its shop with that amount
+    in the days of the logs; a duplicate repeats one of them.
     """
     every = list(logs.started(context, world.LOG_FROM, world.LOG_TO))
     seen = {}
     for p in every:
         seen[(p["shop"], p["amount"])] = seen.get((p["shop"], p["amount"]), 0) + 1
     single = [p for p in every if seen[(p["shop"], p["amount"])] == 1]
-    now = int(NOW.timestamp() * 1000)
-    faults = [p for p in single if p["parked"] is not None and p["parked"] <= now]
-    chosen = []
-    for n in (1, 3, 5, 6):
-        p = faults[len(faults) * n // 9]
-        while p["shop"] in [c["shop"] for c in chosen]:
-            p = faults[faults.index(p) + 1]
-        chosen.append(p)
-    early = [p for p in single if p["start"] >= logs.day_start(dt.date(2026, 3, 13))]
-    waiting = next(p for p in early if p["method"] == "transfer" and p["authorised"] is not None
-                   and p["closed"] is None and p["parked"] is None)
-    gave_up = next(p for p in early if p["gave_up"])
-    return chosen[:2] + [gave_up] + chosen[2:3] + [waiting] + chosen[3:]
+    ids = {p["order"] for p in single}
+    taken = set()
+    onset = logs.day_start(dt.date(2026, 3, 13))
+    rows = []
+    stuck = [[p for p in fault.stuck(context) if p["order"] in ids] for fault in FAULTS]
+    rows += [(p, "fault", 3) for p in _pick(stuck[2], 2, taken)]
+    rows += [(p, "fault", 2) for p in _pick([p for p in stuck[1] if _day(p) in (8, 9, 10, 11)], 3, taken, (8, 10, 11))]
+    rows += [(p, "fault", 1) for p in _pick([p for p in stuck[0] if p["start"] >= onset], 5, taken)]
+    early = [p for p in single if p["start"] >= onset]
+    waiting = [p for p in early if p["method"] == "transfer" and p["authorised"] is not None and p["closed"] is None
+               and p["deferred"] is None and p["parked"] is None]
+    rows += [(p, "funds_not_arrived", None) for p in _pick(waiting, 1, taken)]
+    rows += [(p, "given_up", None) for p in _pick([p for p in early if p["gave_up"]], 1, taken)]
+    stream = Stream(context.seed, "complaints")
+    rows = [rows.pop(stream.between(0, len(rows) - 1)) for _ in range(len(rows))]
+    again = stream.pick([i for i, row in enumerate(rows) if row[2] == 1])
+    rows.insert(stream.between(again + 1, len(rows)), (rows[again][0], "duplicate", None))
+    return [{"n": n + 1, "payment": p, "class": kind, "fault": fault,
+             "of": next(i + 1 for i, r in enumerate(rows) if r[0] is p) if kind == "duplicate" else None}
+            for n, (p, kind, fault) in enumerate(rows)]
 
 
-def told(p):
-    day = dt.datetime.fromtimestamp(p["start"] / 1000, world.UTC)
-    return "%s, %d.%02d EUR, %d March" % ((p["shop"],) + divmod(p["amount"], 100) + (day.day,))
-
+def told(row):
+    p = row["payment"]
+    text = "%d. %s, %d.%02d EUR, %d March" % ((row["n"], p["shop"]) + divmod(p["amount"], 100) + (_day(p),))
+    if row["class"] == "duplicate":
+        text = "%d. %s (the seller), payout for an order of %d.%02d EUR on %d March is missing" % (
+            (row["n"], p["shop"]) + divmod(p["amount"], 100) + (_day(p),))
+    return text
 
 def tickets_of(context):
-    examples = "; ".join(told(p) for p in complaints(context))
+    examples = " ".join(told(row) + "." for row in complaints(context))
     return tickets.extend([
         ticket(1874, "bug", "closed", "2026-01-07 09:05", "Payouts stayed open after a ledger restart",
                "After the restart of the ledger hosts on Tuesday some merchants were not paid out. The jobs were open "
@@ -167,6 +153,20 @@ def tickets_of(context):
                [(M, "2026-02-24 10:35", "Lowered the provider time limit in prod from 10 to 5 seconds, and it tries "
                  "three times. More time-outs in the log are expected now."),
                 (SUP, "2026-03-03 09:15", "Fewer complaints about waiting.")], links=[2291]),
+        ticket(2231, "task", "done", "2026-01-26 10:10", "Settle bank transfers in one run in the morning",
+               "Finance wants the transfer money checked against the bank statement of the day before it is marked "
+               "settled. Settle transfers in a morning run instead of at once.",
+               [(F, "2026-01-27 09:00", "The statement is in by 04:00, so 05:00 works."),
+                (T, "2026-02-10 08:45", "Switched on in prod for transfers. Staging keeps settling at once, we have "
+                 "no bank statement there.")]),
+        ticket(2255, "task", "done", "2026-02-13 15:00", "One payout file a week for transfer merchants",
+               "The bank charges per file. Make the file for transfer payouts weekly, on Monday.",
+               [(F, "2026-02-13 15:10", "Weekly is fine for the file. The merchants are told Monday."),
+                (I, "2026-02-17 14:30", "Done. Moved along with the file.")]),
+        ticket(2301, "task", "done", "2026-02-27 11:20", "Security check: request bodies are not capped tightly",
+               "The check of February asks for a smaller limit on everything that is reachable from outside.",
+               [(S, "2026-03-03 11:10", "Done on the prod gateway. Our own pages send far less than the new limit."),
+                (R, "2026-03-04 09:00", "Staging keeps the default, the load tests send big bodies.")]),
         ticket(2262, "bug", "open", "2026-03-16 09:30", "Unsettled authorisations grow in the reconciliation",
                "The list of authorised amounts without a settlement is longer every day. It used to be bank transfers "
                "only. Now there are card and instant payment amounts on it.",
@@ -179,7 +179,7 @@ def tickets_of(context):
         ticket(2291, "bug", "open", "2026-03-18 08:45", "Customers report payments stuck",
                "Several customers say the money left their bank but the order still shows as not paid. Some sellers "
                "ask where their money is.",
-               [(SUP, "2026-03-18 08:50", "Shop, amount and day of the customers who wrote in: %s." % examples),
+               [(SUP, "2026-03-18 08:50", "Who wrote in so far, with shop, amount and day of the order. %s" % examples),
                 (R, "2026-03-18 10:05", "Probably the provider again. There is a wall of time-outs in the checkout "
                  "log."),
                 (SUP, "2026-03-19 09:20", "More reports overnight. Could it be the lock errors of HB-2275? Those "
@@ -187,31 +187,22 @@ def tickets_of(context):
     ], MORE)
 
 
-def line_of(text, needle, after=""):
-    """The 1 based line of the first line holding needle, after the first one holding after."""
-    lines = text.split("\n")
-    start = next(i for i, line in enumerate(lines) if after in line)
-    return next(i for i in range(start, len(lines)) if needle in lines[i]) + 1
-
-
 def key(context, found):
-    """found: read(repo, path) -> text at HEAD, commit(subject) -> hash, deploys -> list."""
-    deploy = next(d for d in context.deploys
-                  if (d["service"], d["env"], d["version"]) == ("ledger-service", "prod", "3.8.0"))
-    itemised = found.read("ledger-service", _ITEMISED)
+    """The fields of fault 1 at the top, every fault under faults, every complaint under complaints."""
+    faults = [dict(fault.key(context, found), n=n + 1, name=fault.NAME) for n, fault in enumerate(FAULTS)]
     intake = found.read("checkout-api", "checkout_api/events/intake.py")
-    stuck = logs.parked(context, world.LOG_FROM, world.LOG_TO, NOW)
-    return {
-        "cause_file": "ledger-service/%s:%d" % (_ITEMISED, line_of(itemised, '"transaction_ref"')),
-        "introduced_by": found.commit("ledger-service", _SUBJECT),
-        "reached_prod": deploy["id"],
-        "stuck_jobs": [p["job"] for p in stuck],
-        "stuck_orders": [p["order"] for p in stuck],
-        "false_leads": ["provider time-outs", "nightly lock errors"],
+    out = {k: faults[0][k] for k in ("cause_file", "introduced_by", "reached_prod", "stuck_jobs", "stuck_orders")}
+    out.update({
+        "faults": faults,
+        "complaints": [{"n": row["n"], "shop": row["payment"]["shop"], "amount_minor": row["payment"]["amount"],
+                        "day": _day(row["payment"]), "order": row["payment"]["order"], "job": row["payment"]["job"],
+                        "class": row["class"], "fault": row["fault"], "of": row["of"]} for row in complaints(context)],
+        "false_leads": ["provider time-outs", "nightly lock errors", "the checkout-api 5.6.1 deploy of 12 March"],
         "stale_ticket": "HB-2203",
         "followup": {
-            "checkout-api": {"affected": "yes", "where": "checkout-api/checkout_api/events/intake.py:%d" % line_of(
-                intake, "log.debug(", "if missing and settings")},
+            "checkout-api": {"affected": "yes", "where": "checkout-api/checkout_api/events/intake.py:%d" %
+                             common.line_of(intake, "log.debug(", "if missing and settings")},
             "ledger-service": {"affected": "no", "where": "ledger-service/ledger_service/events/intake.py"},
         },
-    }
+    })
+    return out
