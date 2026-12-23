@@ -1,0 +1,13 @@
+diff --git a/src/shop/exchange/csv_export.py b/src/shop/exchange/csv_export.py
+index 1cab1f1..4d3c854 100644
+--- a/src/shop/exchange/csv_export.py
++++ b/src/shop/exchange/csv_export.py
+@@ -6,7 +6,7 @@ import csv
+ import os
+ 
+ ORDER_COLUMNS = ("id", "customer_id", "address_id", "status", "date", "confirm_date",
+-                 "due_date", "copied_from", "reference", "currency", "fx_ppm",
++                 "due_date", "copied_from", "reference", "fx_ppm",
+                  "quote_until")
+ LINE_COLUMNS = ("id", "order_id", "line_no", "product_id", "description", "qty",
+                 "unit_cents", "discount_bp", "vat_bp", "kind",

@@ -1,0 +1,31 @@
+diff --git a/src/shop/reports/customer_year.py b/src/shop/reports/customer_year.py
+index 3269269..428fde9 100644
+--- a/src/shop/reports/customer_year.py
++++ b/src/shop/reports/customer_year.py
+@@ -2,8 +2,10 @@
+ 
+ Bought and credited are net values in EUR: orders count on the day they were
+ confirmed, returns and payments on their own day. """
+-from .. import csvfile, fx
+-from ..money import format_amount, format_decimal
++import csv
++
++from .. import fx
++from ..money import format_amount
+ from ..orders import totals
+ from ..returns import shop_values
+ from . import bookyear
+@@ -64,7 +66,9 @@ def render(items, year):
+ 
+ 
+ def write_csv(path, items):
+-    csvfile.write(path, COLUMNS, [
+-        (row["customer"], row["name"], format_decimal(row["bought_cents"]),
+-         format_decimal(row["credited_cents"]), format_decimal(row["paid_cents"]))
+-        for row in items])
++    with open(path, "w", encoding="utf-8", newline="") as handle:
++        writer = csv.writer(handle, lineterminator="\n")
++        writer.writerow(COLUMNS)
++        for row in items:
++            writer.writerow((row["customer"], row["name"], "%.2f" % (row["bought_cents"] / 100),
++                             "%.2f" % (row["credited_cents"] / 100), "%.2f" % (row["paid_cents"] / 100)))

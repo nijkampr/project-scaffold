@@ -1,0 +1,1444 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9dc7232..b08450f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,9 @@
+ 
+ ## [Unreleased]
+ 
++- Customers can order and pay in USD, GBP or CHF: `order new --currency`,
++  `order set-currency` and the setting `sales.currencies`. Reports and the
++  journal stay in EUR.
+ - Products and customers can be imported from CSV files, and `find` looks a
+   name up.
+ - A supplier page, a purchase order, a receipt list, and reports on unsold
+diff --git a/docs/api.md b/docs/api.md
+index ad3cadc..0fe94ee 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -31,7 +31,8 @@ The functions on this page keep working for callers written against earlier vers
+ 
+ ## Orders
+ 
+-- `create_order(conn, cfg, customer_id, date)`: order id
++- `create_order(conn, cfg, customer_id, date, currency=None)`: order id; `EUR` when no currency is given
++- `set_currency(conn, cfg, order_id, code)`: price a draft again in another [currency](currencies.md)
+ - `set_address(conn, order_id, address_id)`
+ - `add_line(conn, cfg, order_id, sku, qty)`: line number
+ - `set_discount(conn, order_id, line_no, discount_bp)`
+diff --git a/docs/cli.md b/docs/cli.md
+index 42008c1..c03442a 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -59,7 +59,8 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ 
+ | Command | Does |
+ |---|---|
+-| `order new CUSTOMER --date D` | make a draft, prints the order id |
++| `order new CUSTOMER --date D [--currency CODE]` | make a draft, prints the order id |
++| `order set-currency ORDER CODE` | change the currency of a draft |
+ | `order add ORDER SKU QTY` | add a line, prints the line number |
+ | `order discount ORDER LINE PERCENT` | set the discount of a line |
+ | `order confirm ORDER --date D` | confirm a draft |
+diff --git a/docs/config.md b/docs/config.md
+index f8ad6e3..eb9e78f 100644
+--- a/docs/config.md
++++ b/docs/config.md
+@@ -18,6 +18,7 @@ command line prints the message and exits with code 2.
+ | `shop.address` | text | empty | at most 200 characters |
+ | `tax.vat_rate` | percentage | `21` | 0 to 100, at most 2 decimals |
+ | `payment.days` | whole number | `30` | 0 to 365 |
++| `sales.currencies` | comma separated currency codes | empty | three capital letters each, with a rate under `[fx]` (`EUR` needs none) |
+ | `shipping.fee` | amount in EUR | `0` | not negative, at most 2 decimals |
+ | `shipping.free_above` | amount in EUR | empty | empty (never free) or an amount |
+ | `returns.window_days` | whole number | `0` | 0 to 365; `0` is no limit |
+@@ -43,7 +44,8 @@ GBP = 0.85
+ ```
+ 
+ A rate is used when a [supplier invoice](purchasing.md) in that currency is
+-entered, and is stored with the invoice.
++entered, and is stored with the invoice. It is also used when the currency of a
++[customer order](currencies.md) is set, and is stored with the order.
+ 
+ ## Changing the file
+ 
+diff --git a/docs/data.md b/docs/data.md
+index cf1ba47..b42390d 100644
+--- a/docs/data.md
++++ b/docs/data.md
+@@ -12,7 +12,7 @@ text written YYYY-MM-DD.
+ | `price_history` | `id`, `product_id`, `price_cents`, `date` |
+ | `customers` | `id`, `name`, `limit_cents`, `contact`, `email`, `phone`, `blocked_reason` |
+ | `addresses` | `id`, `customer_id`, `street`, `city`, `country` |
+-| `orders` | `id`, `customer_id`, `address_id`, `status`, `date`, `confirm_date`, `due_date`, `copied_from`, `reference` |
++| `orders` | `id`, `customer_id`, `address_id`, `status`, `date`, `confirm_date`, `due_date`, `copied_from`, `reference`, `currency`, `fx_ppm` |
+ | `order_notes` | `id`, `order_id`, `date`, `text` |
+ | `order_lines` | `id`, `order_id`, `line_no`, `product_id`, `description`, `qty`, `unit_cents`, `discount_bp`, `vat_bp`, `kind` |
+ | `audit` | `id`, `order_id`, `action`, `fields` |
+@@ -51,6 +51,8 @@ The defaults are:
+ | `customers.limit_cents` | none, no credit limit |
+ | `order_lines.kind` | `goods` |
+ | `orders.reference` | none |
++| `orders.currency` | `EUR` |
++| `orders.fx_ppm` | `1000000` |
+ | `products.retired` | `0`, on sale |
+ | `products.supplier_id` | none |
+ | `price_history.date` | none |
+diff --git a/docs/orders.md b/docs/orders.md
+index dfde37e..70c913a 100644
+--- a/docs/orders.md
++++ b/docs/orders.md
+@@ -87,5 +87,5 @@ Every change to an order writes an audit entry that names each field it set as `
+ `audit show` prints one line per entry: the sequence number, the action and
+ the fields. The actions are `create`, `copy`, `add-line`, `set-address`,
+ `set-reference`, `set-qty`, `remove-line`, `note`, `discount`, `confirm`,
+-`cancel`, `payment` and `return`. A value with a space
++`cancel`, `payment`, `return`, `set-currency` and `reprice`. A value with a space
+ in it is quoted, and `-` stands for no value.
+diff --git a/examples/shop.ini b/examples/shop.ini
+index 62b162b..3d20c4d 100644
+--- a/examples/shop.ini
++++ b/examples/shop.ini
+@@ -10,6 +10,9 @@ vat_rate = 21
+ [payment]
+ days = 30
+ 
++[sales]
++currencies = USD, GBP
++
+ [shipping]
+ fee = 7.50
+ free_above = 250.00
+diff --git a/src/shop/api.py b/src/shop/api.py
+index bc2b6de..e30b878 100644
+--- a/src/shop/api.py
++++ b/src/shop/api.py
+@@ -12,6 +12,7 @@ from .db import connect as database
+ from .exchange import csv_export, json_export, json_import, ledger
+ from .maintenance import purge, rebuild, verify
+ from .orders import copy, create, discounts, edit, lines, listing, notes, status, totals, view
++from .orders import currency as order_currency
+ from .payments import allocation, overdue, payments
+ from .purchasing import invoices, receipts, suppliers
+ from .inventory import counts, reorder
+@@ -101,8 +102,12 @@ def order_rows(conn, customer_id=None, status=None):
+     return listing.rows(conn, customer_id, status)
+ 
+ 
+-def create_order(conn, cfg, customer_id, date):
+-    return create.create_order(conn, cfg, customer_id, date)
++def create_order(conn, cfg, customer_id, date, currency=None):
++    return create.create_order(conn, cfg, customer_id, date, currency)
++
++
++def set_currency(conn, cfg, order_id, code):
++    order_currency.set_currency(conn, cfg, order_id, code)
+ 
+ 
+ def set_address(conn, order_id, address_id):
+diff --git a/src/shop/cli/money.py b/src/shop/cli/money.py
+index 90cb591..1b19438 100644
+--- a/src/shop/cli/money.py
++++ b/src/shop/cli/money.py
+@@ -1,12 +1,14 @@
+ """Commands that move money: payments and returns."""
+ from ..money import format_amount, parse_amount
++from ..orders import create
+ from ..payments import allocation, payments
+ from ..returns import returns
+ 
+ 
+ def pay(conn, cfg, args):
+     payments.pay(conn, args.order, parse_amount(args.amount), args.date, args.reference)
+-    return "open %s" % format_amount(allocation.open_amount(conn, args.order))
++    currency = create.get(conn, args.order)["currency"]
++    return "open %s" % format_amount(allocation.open_amount(conn, args.order), currency)
+ 
+ 
+ def take_back(conn, cfg, args):
+diff --git a/src/shop/cli/orders.py b/src/shop/cli/orders.py
+index 1d05e85..c2e7d69 100644
+--- a/src/shop/cli/orders.py
++++ b/src/shop/cli/orders.py
+@@ -6,12 +6,18 @@ from ..documents import reminder as reminder_mail
+ from ..documents import statement as statement_document
+ from ..money import format_amount, format_percent, parse_percent
+ from ..orders import copy as order_copy
++from ..orders import currency as order_currency
+ from ..orders import create, discounts, edit, lines, listing, notes, status, totals, view
+ from ..shipping import packing as packing_slip
+ 
+ 
+ def new(conn, cfg, args):
+-    return str(create.create_order(conn, cfg, args.customer, args.date))
++    return str(create.create_order(conn, cfg, args.customer, args.date, args.currency))
++
++
++def set_currency(conn, cfg, args):
++    order_currency.set_currency(conn, cfg, args.order, args.code)
++    return "order %d is in %s" % (args.order, args.code)
+ 
+ 
+ def add(conn, cfg, args):
+@@ -25,8 +31,9 @@ def discount(conn, cfg, args):
+ 
+ def confirm(conn, cfg, args):
+     status.confirm(conn, cfg, args.order, args.date)
++    currency = create.get(conn, args.order)["currency"]
+     return "confirmed order %d, total %s" % (
+-        args.order, format_amount(totals.order_total(conn, args.order)))
++        args.order, format_amount(totals.order_total(conn, args.order), currency))
+ 
+ 
+ def cancel(conn, cfg, args):
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index 92099d8..6df7e0b 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -170,7 +170,10 @@ def _order_edit_commands(order):
+ def _order_commands(commands):
+     order = _group(commands, "order", "orders")
+     _order_edit_commands(order)
+-    _command(order, "new", orders.new, "make a draft order and print its id", _CUSTOMER, _DATE)
++    _command(order, "new", orders.new, "make a draft order and print its id", _CUSTOMER, _DATE,
++             _arg("--currency", metavar="CODE", help="EUR when not given"))
++    _command(order, "set-currency", orders.set_currency, "change the currency of a draft",
++             _ORDER, _arg("code", metavar="CODE"))
+     _command(order, "add", orders.add, "add a line",
+              _ORDER, _arg("sku", metavar="SKU"), _arg("qty", type=int, metavar="QTY"))
+     _command(order, "discount", orders.discount, "set the discount of a line",
+diff --git a/src/shop/config.py b/src/shop/config.py
+index 37f5d09..3fc1d0b 100644
+--- a/src/shop/config.py
++++ b/src/shop/config.py
+@@ -7,7 +7,7 @@ refused, so a typing mistake does not pass unnoticed.
+ import configparser
+ import re
+ from dataclasses import dataclass, field
+-from typing import Dict, Optional
++from typing import Dict, Optional, Tuple
+ 
+ from .errors import ConfigError, ShopError
+ from .money import SHOP_CURRENCY, parse_amount, parse_fixed, parse_percent
+@@ -40,6 +40,16 @@ def _whole(low, high):
+     return parse
+ 
+ 
++def _codes(value):
++    if value == "":
++        return ()
++    codes = tuple(code.strip() for code in value.split(","))
++    for code in codes:
++        if _CODE.match(code) is None:
++            raise ShopError("not a currency code: %r" % code)
++    return codes
++
++
+ def _optional_amount(value):
+     if value == "":
+         return None
+@@ -52,6 +62,7 @@ KEYS = {
+     ("shop", "address"): ("shop_address", "", _free_text),
+     ("tax", "vat_rate"): ("vat_bp", "21", parse_percent),
+     ("payment", "days"): ("payment_days", "30", _whole(0, 365)),
++    ("sales", "currencies"): ("currencies", "", _codes),
+     ("shipping", "fee"): ("shipping_fee_cents", "0", parse_amount),
+     ("shipping", "free_above"): ("free_above_cents", "", _optional_amount),
+     ("returns", "window_days"): ("return_window_days", "0", _whole(0, 365)),
+@@ -80,6 +91,7 @@ class Config:
+     document_footer: str = ""
+     reorder_level: int = 0
+     order_up_to: int = 0
++    currencies: Tuple[str, ...] = ()
+     fx_ppm: Dict[str, int] = field(default_factory=dict)
+ 
+ 
+@@ -144,4 +156,7 @@ def load(path):
+     if parser.has_section(RATE_SECTION):
+         for code in parser.options(RATE_SECTION):
+             rates[code] = _rate(code, parser.get(RATE_SECTION, code).strip())
++    for code in values["currencies"]:
++        if code != SHOP_CURRENCY and code not in rates:
++            raise ConfigError("sales.currencies: no rate for %s under [%s]" % (code, RATE_SECTION))
+     return Config(fx_ppm=rates, **values)
+diff --git a/src/shop/customers/limits.py b/src/shop/customers/limits.py
+index 7088a4c..b964f7a 100644
+--- a/src/shop/customers/limits.py
++++ b/src/shop/customers/limits.py
+@@ -10,10 +10,10 @@ from . import customers
+ 
+ 
+ def exposure(conn, customer_id):
+-    """What the customer still owes on confirmed orders, in cents."""
++    """What the customer still owes on confirmed orders, in EUR cents."""
+     total = 0
+     for balance in allocation.balances(conn, customer_id):
+-        total += balance["open_cents"]
++        total += allocation.in_shop(conn, balance)["open_cents"]
+     return total
+ 
+ 
+diff --git a/src/shop/customers/loyalty.py b/src/shop/customers/loyalty.py
+index 2d53adf..6546d2e 100644
+--- a/src/shop/customers/loyalty.py
++++ b/src/shop/customers/loyalty.py
+@@ -5,6 +5,7 @@ less the net value of what was returned. Points are worked out from the orders
+ when they are asked for; nothing is stored.
+ """
+ from ..orders import totals
++from ..returns import shop_values
+ from . import customers
+ 
+ CENTS_PER_POINT = 100
+@@ -12,21 +13,21 @@ CENTS_PER_POINT = 100
+ 
+ def _net_bought(conn, customer_id):
+     rows = conn.execute(
+-        """SELECT l.qty, l.unit_cents, l.discount_bp, l.vat_bp
++        """SELECT l.qty, l.unit_cents, l.discount_bp, l.vat_bp, o.fx_ppm
+            FROM order_lines l JOIN orders o ON o.id = l.order_id
+            WHERE o.customer_id = ? AND o.status = 'confirmed' AND l.kind = 'goods'
+            ORDER BY l.id""", (customer_id,)).fetchall()
+-    return sum(totals.line_amounts(row)["net_cents"] for row in rows)
++    return totals.add_up_shop(rows)["net_cents"]
+ 
+ 
+ def _net_returned(conn, customer_id):
+     rows = conn.execute(
+-        """SELECT r.net_cents
++        """SELECT r.id, o.fx_ppm
+            FROM return_lines r
+            JOIN returns ret ON ret.id = r.return_id
+            JOIN orders o ON o.id = ret.order_id
+            WHERE o.customer_id = ? ORDER BY r.id""", (customer_id,)).fetchall()
+-    return sum(row["net_cents"] for row in rows)
++    return sum(shop_values.of(conn, row["id"], row["fx_ppm"])["net_cents"] for row in rows)
+ 
+ 
+ def points(conn, customer_id):
+diff --git a/src/shop/db/migrations.py b/src/shop/db/migrations.py
+index e9ebc28..32f041f 100644
+--- a/src/shop/db/migrations.py
++++ b/src/shop/db/migrations.py
+@@ -15,9 +15,10 @@ STEPS = (
+     (5, "order references and notes, contact data", schema.ORDER_AND_CONTACT_COLUMNS),
+     (6, "price dates, preferred suppliers, stock counts", schema.CATALOG_AND_STOCK),
+     (7, "return reasons, payment references", schema.RETURN_AND_PAYMENT_COLUMNS),
++    (8, "the currency of an order", schema.ORDER_CURRENCY_COLUMNS),
+ )
+ 
+-SCHEMA_VERSION = 7
++SCHEMA_VERSION = 8
+ 
+ 
+ def version(conn):
+diff --git a/src/shop/db/schema.py b/src/shop/db/schema.py
+index 5f68a98..733ed16 100644
+--- a/src/shop/db/schema.py
++++ b/src/shop/db/schema.py
+@@ -175,3 +175,8 @@ RETURN_AND_PAYMENT_COLUMNS = (
+     "ALTER TABLE returns ADD COLUMN restock INTEGER NOT NULL DEFAULT 1",
+     "ALTER TABLE payments ADD COLUMN reference TEXT",
+ )
++
++ORDER_CURRENCY_COLUMNS = (
++    "ALTER TABLE orders ADD COLUMN currency TEXT NOT NULL DEFAULT 'EUR'",
++    "ALTER TABLE orders ADD COLUMN fx_ppm INTEGER NOT NULL DEFAULT 1000000",
++)
+diff --git a/src/shop/documents/confirmation.py b/src/shop/documents/confirmation.py
+index f86cb2b..82a93fa 100644
+--- a/src/shop/documents/confirmation.py
++++ b/src/shop/documents/confirmation.py
+@@ -1,19 +1,20 @@
+ """The mail that confirms an order to the customer."""
+ from ..customers import customers
++from ..money import format_amount
+ from ..orders import create, totals
+ from . import layout
+ 
+ 
+-def _amount(cents):
+-    return "EUR %d.%02d" % divmod(cents, 100)
+-
+-
+ def render(conn, cfg, order_id):
+     """The text of the mail, with the subject on the first line."""
+     order = create.confirmed(conn, order_id)
+     customer = customers.get(conn, order["customer_id"])
+     lines = totals.order_lines(conn, order_id)
+     sums = totals.add_up(lines)
++
++    def amount(cents):
++        return format_amount(cents, order["currency"])
++
+     text = [
+         "Subject: Your order %d with %s" % (order_id, cfg.shop_name),
+         "",
+@@ -25,12 +26,12 @@ def render(conn, cfg, order_id):
+     ]
+     for line in lines:
+         net = totals.line_amounts(line)["net_cents"]
+-        text.append("  %d x %s: %s" % (line["qty"], line["description"], _amount(net)))
++        text.append("  %d x %s: %s" % (line["qty"], line["description"], amount(net)))
+     text.extend([
+         "",
+-        "Net %s, VAT %s." % (_amount(sums["net_cents"]), _amount(sums["vat_cents"])),
++        "Net %s, VAT %s." % (amount(sums["net_cents"]), amount(sums["vat_cents"])),
+         "To pay: %s, before %s, with the reference %s."
+-        % (_amount(sums["gross_cents"]), order["due_date"], layout.invoice_number(order_id)),
++        % (amount(sums["gross_cents"]), order["due_date"], layout.invoice_number(order_id)),
+         "",
+         "Kind regards,",
+         cfg.shop_name,
+diff --git a/src/shop/documents/creditnote.py b/src/shop/documents/creditnote.py
+index e543f76..69957b5 100644
+--- a/src/shop/documents/creditnote.py
++++ b/src/shop/documents/creditnote.py
+@@ -17,15 +17,16 @@ def render(conn, cfg, return_id):
+     text.append("")
+     text.extend(layout.recipient(conn, order["customer_id"], order["address_id"]))
+     text.append("")
++    code = order["currency"]
+     rows = [["Line", "Item", "Description", "Qty", "VAT", "Net"]]
+     for line in note["lines"]:
+         rows.append([
+             str(line["line_no"]), line["sku"], line["description"], str(line["qty"]),
+-            format_percent(line["vat_bp"]), format_amount(line["net_cents"]),
++            format_percent(line["vat_bp"]), format_amount(line["net_cents"], code),
+         ])
+     text.extend(layout.columns(rows, right=(0, 3, 4, 5)))
+     text.append("")
+-    text.append(layout.label("Net", format_amount(note["net_cents"])))
+-    text.append(layout.label("VAT", format_amount(note["vat_cents"])))
+-    text.append(layout.label("Total credited", format_amount(note["gross_cents"])))
++    text.append(layout.label("Net", format_amount(note["net_cents"], code)))
++    text.append(layout.label("VAT", format_amount(note["vat_cents"], code)))
++    text.append(layout.label("Total credited", format_amount(note["gross_cents"], code)))
+     return "\n".join(text)
+diff --git a/src/shop/documents/invoice.py b/src/shop/documents/invoice.py
+index a2c899b..cca7cde 100644
+--- a/src/shop/documents/invoice.py
++++ b/src/shop/documents/invoice.py
+@@ -15,7 +15,7 @@ def vat_summary(lines):
+     return [dict(vat_bp=rate, **by_rate[rate]) for rate in sorted(by_rate)]
+ 
+ 
+-def _line_table(lines):
++def _line_table(lines, currency):
+     rows = [["Line", "Item", "Description", "Qty", "Price", "Discount", "Net"]]
+     for line in lines:
+         rows.append([
+@@ -23,9 +23,9 @@ def _line_table(lines):
+             line["sku"] or line["kind"],
+             line["description"],
+             str(line["qty"]),
+-            format_amount(line["unit_cents"]),
++            format_amount(line["unit_cents"], currency),
+             format_percent(line["discount_bp"]) if line["discount_bp"] else "",
+-            format_amount(totals.line_amounts(line)["net_cents"]),
++            format_amount(totals.line_amounts(line)["net_cents"], currency),
+         ])
+     return layout.columns(rows, right=(0, 3, 4, 5, 6))
+ 
+@@ -43,12 +43,13 @@ def render(conn, cfg, order_id):
+     text.append("")
+     text.extend(layout.recipient(conn, order["customer_id"], order["address_id"]))
+     text.append("")
+-    text.extend(_line_table(lines))
++    code = order["currency"]
++    text.extend(_line_table(lines, code))
+     text.append("")
+-    text.append(layout.label("Net", format_amount(sums["net_cents"])))
++    text.append(layout.label("Net", format_amount(sums["net_cents"], code)))
+     for entry in vat_summary(lines):
+         text.append(layout.label(
+-            "VAT %s on %s" % (format_percent(entry["vat_bp"]), format_amount(entry["net_cents"])),
+-            format_amount(entry["vat_cents"])))
+-    text.append(layout.label("Total", format_amount(sums["gross_cents"])))
++            "VAT %s on %s" % (format_percent(entry["vat_bp"]), format_amount(entry["net_cents"], code)),
++            format_amount(entry["vat_cents"], code)))
++    text.append(layout.label("Total", format_amount(sums["gross_cents"], code)))
+     return "\n".join(text)
+diff --git a/src/shop/documents/reminder.py b/src/shop/documents/reminder.py
+index 790ff54..0a4378e 100644
+--- a/src/shop/documents/reminder.py
++++ b/src/shop/documents/reminder.py
+@@ -1,6 +1,7 @@
+ """The mail that reminds a customer of an unpaid invoice."""
+ from ..customers import customers
+ from ..errors import require
++from ..money import format_amount
+ from ..orders import create
+ from ..payments import allocation
+ from . import layout
+@@ -13,6 +14,10 @@ def render(conn, cfg, order_id):
+     require(balance["open_cents"] > 0, "nothing is open on order %d" % order_id)
+     customer = customers.get(conn, order["customer_id"])
+     number = layout.invoice_number(order_id)
++
++    def amount(cents):
++        return format_amount(cents, order["currency"])
++
+     text = [
+         "Subject: Reminder for invoice %s" % number,
+         "",
+@@ -21,13 +26,13 @@ def render(conn, cfg, order_id):
+         "Invoice %s of %s was due on %s."
+         % (number, order["confirm_date"], order["due_date"]),
+         "",
+-        "  Invoiced: EUR %d.%02d" % divmod(balance["gross_cents"], 100),
+-        "  Paid:     EUR %d.%02d" % divmod(balance["paid_cents"], 100),
++        "  Invoiced: %s" % amount(balance["gross_cents"]),
++        "  Paid:     %s" % amount(balance["paid_cents"]),
+     ]
+     if balance["credited_cents"]:
+-        text.append("  Credited: EUR %d.%02d" % divmod(balance["credited_cents"], 100))
++        text.append("  Credited: %s" % amount(balance["credited_cents"]))
+     text.extend([
+-        "  Open:     EUR %d.%02d" % divmod(balance["open_cents"], 100),
++        "  Open:     %s" % amount(balance["open_cents"]),
+         "",
+         "Please pay the open amount within %d days, quoting %s."
+         % (cfg.reminder_days, number),
+diff --git a/src/shop/documents/statement.py b/src/shop/documents/statement.py
+index 3b66b99..8711660 100644
+--- a/src/shop/documents/statement.py
++++ b/src/shop/documents/statement.py
+@@ -8,10 +8,11 @@ _AMOUNTS = ("gross_cents", "paid_cents", "credited_cents", "open_cents", "refund
+ 
+ 
+ def data(conn, customer_id):
+-    """The balance of every confirmed order and their sums."""
++    """The balance of every confirmed order, in its own currency, and the sums in EUR."""
+     customers.get(conn, customer_id)
+     rows = allocation.balances(conn, customer_id)
+-    sums = {name: sum(row[name] for row in rows) for name in _AMOUNTS}
++    converted = [allocation.in_shop(conn, row) for row in rows]
++    sums = {name: sum(row[name] for row in converted) for name in _AMOUNTS}
+     return {"customer_id": customer_id, "rows": rows, "totals": sums}
+ 
+ 
+@@ -26,8 +27,10 @@ def render(conn, cfg, customer_id):
+     for row in statement["rows"]:
+         rows.append([
+             layout.invoice_number(row["order_id"]), row["confirm_date"], row["due_date"],
+-            format_amount(row["gross_cents"]), format_amount(row["paid_cents"]),
+-            format_amount(row["credited_cents"]), format_amount(row["open_cents"]),
++            format_amount(row["gross_cents"], row["currency"]),
++            format_amount(row["paid_cents"], row["currency"]),
++            format_amount(row["credited_cents"], row["currency"]),
++            format_amount(row["open_cents"], row["currency"]),
+         ])
+     text.extend(layout.columns(rows, right=(3, 4, 5, 6)))
+     text.append("")
+diff --git a/src/shop/exchange/csv_export.py b/src/shop/exchange/csv_export.py
+index 83138da..e4e5dca 100644
+--- a/src/shop/exchange/csv_export.py
++++ b/src/shop/exchange/csv_export.py
+@@ -6,7 +6,7 @@ import csv
+ import os
+ 
+ ORDER_COLUMNS = ("id", "customer_id", "address_id", "status", "date", "confirm_date",
+-                 "due_date", "copied_from", "reference")
++                 "due_date", "copied_from", "reference", "currency", "fx_ppm")
+ LINE_COLUMNS = ("id", "order_id", "line_no", "product_id", "description", "qty",
+                 "unit_cents", "discount_bp", "vat_bp", "kind")
+ 
+diff --git a/src/shop/exchange/json_export.py b/src/shop/exchange/json_export.py
+index 1798568..5dfd97d 100644
+--- a/src/shop/exchange/json_export.py
++++ b/src/shop/exchange/json_export.py
+@@ -18,7 +18,7 @@ TABLES = (
+                    "blocked_reason")),
+     ("addresses", ("id", "customer_id", "street", "city", "country")),
+     ("orders", ("id", "customer_id", "address_id", "status", "date", "confirm_date",
+-                "due_date", "copied_from", "reference")),
++                "due_date", "copied_from", "reference", "currency", "fx_ppm")),
+     ("order_lines", ("id", "order_id", "line_no", "product_id", "description", "qty",
+                      "unit_cents", "discount_bp", "vat_bp", "kind")),
+     ("order_notes", ("id", "order_id", "date", "text")),
+diff --git a/src/shop/exchange/json_import.py b/src/shop/exchange/json_import.py
+index 42144a5..32edfde 100644
+--- a/src/shop/exchange/json_import.py
++++ b/src/shop/exchange/json_import.py
+@@ -29,7 +29,8 @@ TABLES = (
+                    "city": REQUIRED, "country": REQUIRED}),
+     ("orders", {"id": REQUIRED, "customer_id": REQUIRED, "address_id": REQUIRED,
+                 "status": REQUIRED, "date": REQUIRED, "confirm_date": REQUIRED,
+-                "due_date": REQUIRED, "copied_from": REQUIRED, "reference": None}),
++                "due_date": REQUIRED, "copied_from": REQUIRED, "reference": None,
++                "currency": "EUR", "fx_ppm": 1000000}),
+     ("order_lines", {"id": REQUIRED, "order_id": REQUIRED, "line_no": REQUIRED,
+                      "product_id": REQUIRED, "description": REQUIRED, "qty": REQUIRED,
+                      "unit_cents": REQUIRED, "discount_bp": REQUIRED, "vat_bp": REQUIRED,
+diff --git a/src/shop/exchange/ledger.py b/src/shop/exchange/ledger.py
+index 9a0178a..cf4ed3d 100644
+--- a/src/shop/exchange/ledger.py
++++ b/src/shop/exchange/ledger.py
+@@ -5,9 +5,11 @@ credit negative. Amounts are cents in EUR.
+ """
+ import csv
+ 
++from .. import fx
+ from ..documents import layout
+ from ..money import SHOP_CURRENCY
+ from ..orders import totals
++from ..returns import shop_values
+ from ..purchasing import invoices
+ 
+ COLUMNS = ("date", "doc", "account", "amount", "orig_currency", "orig_amount")
+@@ -25,37 +27,60 @@ def _row(date, doc, account, amount, currency=SHOP_CURRENCY, orig_amount=None):
+     }
+ 
+ 
++def _document_rows(date, doc, currency, parts):
++    """Rows for (account, EUR cents, cents in the currency of the document)."""
++    for account, amount, orig in parts:
++        yield _row(date, doc, account, amount, currency, orig)
++
++
+ def _sales(conn):
+     orders = conn.execute(
+-        "SELECT id, confirm_date FROM orders WHERE status = 'confirmed' ORDER BY id").fetchall()
++        """SELECT id, confirm_date, currency FROM orders
++           WHERE status = 'confirmed' ORDER BY id""").fetchall()
+     for order in orders:
+         lines = totals.order_lines(conn, order["id"])
+-        goods = totals.add_up([line for line in lines if line["kind"] == "goods"])
+-        shipping = totals.add_up([line for line in lines if line["kind"] == "shipping"])
++        kinds = [[line for line in lines if line["kind"] == kind] for kind in ("goods", "shipping")]
++        goods, shipping = (totals.add_up_shop(part) for part in kinds)
++        own_goods, own_shipping = (totals.add_up(part) for part in kinds)
+         date, doc = order["confirm_date"], layout.invoice_number(order["id"])
+-        yield _row(date, doc, "receivable", goods["gross_cents"] + shipping["gross_cents"])
+-        yield _row(date, doc, "sales", -goods["net_cents"])
+-        yield _row(date, doc, "shipping", -shipping["net_cents"])
+-        yield _row(date, doc, "vat", -(goods["vat_cents"] + shipping["vat_cents"]))
++        yield from _document_rows(date, doc, order["currency"], (
++            ("receivable", goods["gross_cents"] + shipping["gross_cents"],
++             own_goods["gross_cents"] + own_shipping["gross_cents"]),
++            ("sales", -goods["net_cents"], -own_goods["net_cents"]),
++            ("shipping", -shipping["net_cents"], -own_shipping["net_cents"]),
++            ("vat", -(goods["vat_cents"] + shipping["vat_cents"]),
++             -(own_goods["vat_cents"] + own_shipping["vat_cents"])),
++        ))
+ 
+ 
+ def _payments(conn):
+-    for payment in conn.execute("SELECT id, date, amount_cents FROM payments ORDER BY id"):
+-        doc = "PAY-%06d" % payment["id"]
+-        yield _row(payment["date"], doc, "bank", payment["amount_cents"])
+-        yield _row(payment["date"], doc, "receivable", -payment["amount_cents"])
++    payments = conn.execute(
++        """SELECT p.id, p.date, p.amount_cents, o.currency, o.fx_ppm
++           FROM payments p JOIN orders o ON o.id = p.order_id ORDER BY p.id""")
++    for payment in payments:
++        own = payment["amount_cents"]
++        amount = fx.to_shop(own, payment["fx_ppm"])
++        yield from _document_rows(payment["date"], "PAY-%06d" % payment["id"], payment["currency"],
++                                  (("bank", amount, own), ("receivable", -amount, -own)))
+ 
+ 
+ def _credit_notes(conn):
+     notes = conn.execute(
+-        """SELECT r.id, r.date, SUM(l.net_cents) AS net, SUM(l.vat_cents) AS vat
+-           FROM returns r JOIN return_lines l ON l.return_id = r.id
+-           GROUP BY r.id, r.date ORDER BY r.id""").fetchall()
++        """SELECT r.id, r.date, o.currency, o.fx_ppm
++           FROM returns r JOIN orders o ON o.id = r.order_id ORDER BY r.id""").fetchall()
+     for note in notes:
+-        doc = layout.credit_note_number(note["id"])
+-        yield _row(note["date"], doc, "returns", note["net"])
+-        yield _row(note["date"], doc, "vat", note["vat"])
+-        yield _row(note["date"], doc, "receivable", -(note["net"] + note["vat"]))
++        lines = conn.execute(
++            "SELECT id, net_cents, vat_cents FROM return_lines WHERE return_id = ? ORDER BY id",
++            (note["id"],)).fetchall()
++        converted = [shop_values.of(conn, line["id"], note["fx_ppm"]) for line in lines]
++        net = sum(item["net_cents"] for item in converted)
++        vat = sum(item["vat_cents"] for item in converted)
++        own_net = sum(line["net_cents"] for line in lines)
++        own_vat = sum(line["vat_cents"] for line in lines)
++        yield from _document_rows(
++            note["date"], layout.credit_note_number(note["id"]), note["currency"],
++            (("returns", net, own_net), ("vat", vat, own_vat),
++             ("receivable", -(net + vat), -(own_net + own_vat))))
+ 
+ 
+ def _purchases(conn):
+diff --git a/src/shop/fx.py b/src/shop/fx.py
+index 9466e2c..7931472 100644
+--- a/src/shop/fx.py
++++ b/src/shop/fx.py
+@@ -28,3 +28,17 @@ def to_shop(cents, ppm):
+     """Convert an amount in the currency of the rate into EUR, half up."""
+     part = (2 * abs(cents) * PPM + ppm) // (2 * ppm)
+     return -part if cents < 0 else part
++
++
++def offered_rate(cfg, code):
++    """The rate for a customer order in this currency, which must be offered."""
++    if code != SHOP_CURRENCY and code not in cfg.currencies:
++        raise ShopError("orders in %s are not offered" % code)
++    return rate_ppm(cfg, code)
++
++
++def shop_amounts(amounts, ppm):
++    """The EUR value of the net and VAT of one line; gross is the two together."""
++    net = to_shop(amounts["net_cents"], ppm)
++    vat = to_shop(amounts["vat_cents"], ppm)
++    return {"net_cents": net, "vat_cents": vat, "gross_cents": net + vat}
+diff --git a/src/shop/maintenance/rebuild.py b/src/shop/maintenance/rebuild.py
+index 220280a..3bba5a5 100644
+--- a/src/shop/maintenance/rebuild.py
++++ b/src/shop/maintenance/rebuild.py
+@@ -9,15 +9,29 @@ from ..db.connect import transaction
+ _LINE_NET = "(l.qty * l.unit_cents - (l.qty * l.unit_cents * l.discount_bp + 5000) / 10000)"
+ _LINE_VAT = "((%s * l.vat_bp + 5000) / 10000)" % _LINE_NET
+ 
++# A line amount in EUR: converted at the rate of its order, half up. Amounts are
++# never negative here, so integer division does the rounding.
++_SHOP = "((2 * %s * 1000000 + o.fx_ppm) / (2 * o.fx_ppm))"
++
+ _SOLD = """SELECT o.confirm_date AS day, COUNT(DISTINCT o.id) AS orders,
+                   SUM(%s) AS net, SUM(%s) AS vat
+            FROM orders o JOIN order_lines l ON l.order_id = o.id
+            WHERE o.status = 'confirmed'
+-           GROUP BY o.confirm_date""" % (_LINE_NET, _LINE_VAT)
+-
+-_RETURNED = """SELECT r.date AS day, SUM(l.net_cents) AS net, SUM(l.vat_cents) AS vat
+-               FROM returns r JOIN return_lines l ON l.return_id = r.id
+-               GROUP BY r.date"""
++           GROUP BY o.confirm_date""" % (_SHOP % _LINE_NET, _SHOP % _LINE_VAT)
++
++# Each return line with what was returned of its order line up to and with it: the
++# EUR value is the difference of the two converted running sums.
++_SO_FAR = """SELECT r.date, r.order_id, l.net_cents, l.vat_cents,
++                    SUM(l.net_cents) OVER line AS net_so_far,
++                    SUM(l.vat_cents) OVER line AS vat_so_far
++             FROM return_lines l JOIN returns r ON r.id = l.return_id
++             WINDOW line AS (PARTITION BY r.order_id, l.line_no ORDER BY l.id)"""
++
++_RETURNED = ("""SELECT l.date AS day, SUM(%s - %s) AS net, SUM(%s - %s) AS vat
++                FROM (""" + _SO_FAR + """) l JOIN orders o ON o.id = l.order_id
++                GROUP BY l.date""") % (
++    _SHOP % "l.net_so_far", _SHOP % "(l.net_so_far - l.net_cents)",
++    _SHOP % "l.vat_so_far", _SHOP % "(l.vat_so_far - l.vat_cents)")
+ 
+ 
+ def compute(conn):
+diff --git a/src/shop/orders/copy.py b/src/shop/orders/copy.py
+index e0d2cca..9c4a5be 100644
+--- a/src/shop/orders/copy.py
++++ b/src/shop/orders/copy.py
+@@ -3,7 +3,7 @@
+ A copy is a new draft. It keeps what was chosen on the original; prices and
+ VAT rates are those of today's catalog and configuration.
+ """
+-from .. import audit, dates
++from .. import audit, dates, fx
+ from ..catalog import products
+ from ..customers import customers
+ from ..db.connect import insert, transaction
+@@ -20,6 +20,8 @@ def copy_order(conn, cfg, order_id, date):
+     require(goods, "order %d has no lines to copy" % order_id)
+     for line in goods:
+         products.require_sold(products.get_by_id(conn, line["product_id"]))
++    currency = source["currency"]
++    ppm = fx.offered_rate(cfg, currency)
+     with transaction(conn):
+         new_id = insert(conn, "orders", {
+             "customer_id": source["customer_id"],
+@@ -28,13 +30,16 @@ def copy_order(conn, cfg, order_id, date):
+             "date": date,
+             "copied_from": order_id,
+             "reference": source["reference"],
++            "currency": currency,
++            "fx_ppm": ppm,
+         })
+         audit.write(conn, new_id, "copy", copied_from=order_id,
+                     customer_id=source["customer_id"], date=date, status="draft",
+-                    address_id=source["address_id"], reference=source["reference"])
++                    address_id=source["address_id"], reference=source["reference"],
++                    currency=currency, fx_ppm=ppm)
+         for line in goods:
+             product = products.get_by_id(conn, line["product_id"])
+             lines.insert_line(conn, new_id, product["id"], product["name"], line["qty"],
+-                              product["price_cents"], cfg.vat_bp,
++                              fx.from_shop(product["price_cents"], ppm), cfg.vat_bp,
+                               discount_bp=line["discount_bp"])
+     return new_id
+diff --git a/src/shop/orders/create.py b/src/shop/orders/create.py
+index 9ac87ce..355523d 100644
+--- a/src/shop/orders/create.py
++++ b/src/shop/orders/create.py
+@@ -1,11 +1,12 @@
+ """Making a draft order and reading orders."""
+-from .. import audit, dates
++from .. import audit, dates, fx
+ from ..customers import addresses, customers
+ from ..db.connect import insert, transaction
+ from ..errors import found, require
++from ..money import SHOP_CURRENCY
+ 
+ _COLUMNS = ("id, customer_id, address_id, status, date, confirm_date, due_date, copied_from, "
+-            "reference")
++            "reference, currency, fx_ppm")
+ 
+ 
+ def get(conn, order_id):
+@@ -31,7 +32,7 @@ def confirmed(conn, order_id):
+     return order
+ 
+ 
+-def create_order(conn, cfg, customer_id, date):
++def create_order(conn, cfg, customer_id, date, currency=None):
+     """Make an empty draft order and return its id.
+ 
+     The order gets the default address of the customer. `cfg` is the loaded
+@@ -40,15 +41,19 @@ def create_order(conn, cfg, customer_id, date):
+     dates.check(date)
+     customers.require_not_blocked(conn, customer_id)
+     address_id = addresses.default_id(conn, customer_id)
++    code = currency or SHOP_CURRENCY
++    ppm = fx.offered_rate(cfg, code)
+     with transaction(conn):
+         order_id = insert(conn, "orders", {
+             "customer_id": customer_id,
+             "address_id": address_id,
+             "status": "draft",
+             "date": date,
++            "currency": code,
++            "fx_ppm": ppm,
+         })
+         audit.write(conn, order_id, "create", customer_id=customer_id, date=date,
+-                    status="draft", address_id=address_id)
++                    status="draft", address_id=address_id, currency=code, fx_ppm=ppm)
+     return order_id
+ 
+ 
+diff --git a/src/shop/orders/currency.py b/src/shop/orders/currency.py
+new file mode 100644
+index 0000000..d4d80eb
+--- /dev/null
++++ b/src/shop/orders/currency.py
+@@ -0,0 +1,25 @@
++"""Choosing the currency of a draft order."""
++from .. import audit, fx
++from ..catalog import products
++from ..db.connect import transaction
++from . import create, totals
++
++
++def set_currency(conn, cfg, order_id, code):
++    """Set the currency at today's rate and price every line again.
++
++    Discounts stay. A draft has no shipping line yet, so every line is goods.
++    """
++    create.get_draft(conn, order_id)
++    ppm = fx.offered_rate(cfg, code)
++    with transaction(conn):
++        conn.execute("UPDATE orders SET currency = ?, fx_ppm = ? WHERE id = ?",
++                     (code, ppm, order_id))
++        audit.write(conn, order_id, "set-currency", currency=code, fx_ppm=ppm)
++        for line in totals.order_lines(conn, order_id):
++            price = products.get_by_id(conn, line["product_id"])["price_cents"]
++            unit_cents = fx.from_shop(price, ppm)
++            conn.execute("UPDATE order_lines SET unit_cents = ? WHERE id = ?",
++                         (unit_cents, line["id"]))
++            audit.write(conn, order_id, "reprice", line=line["line_no"],
++                        unit_cents=unit_cents, currency=code)
+diff --git a/src/shop/orders/lines.py b/src/shop/orders/lines.py
+index 1fc162f..7ab898a 100644
+--- a/src/shop/orders/lines.py
++++ b/src/shop/orders/lines.py
+@@ -3,11 +3,10 @@
+ A line keeps the price and the VAT rate of the moment it was made. Lines are
+ numbered from 1 within their order.
+ """
+-from .. import audit
++from .. import audit, fx
+ from ..catalog import products
+ from ..db.connect import insert, transaction
+ from ..errors import require
+-from ..money import SHOP_CURRENCY
+ from . import create
+ 
+ MAX_QTY = 1000000
+@@ -21,7 +20,11 @@ def next_line_no(conn, order_id):
+ 
+ def insert_line(conn, order_id, product_id, description, qty, unit_cents, vat_bp,
+                 discount_bp=0, kind="goods"):
+-    """Store a line and write its audit entry. Returns the line number."""
++    """Store a line and write its audit entry. Returns the line number.
++
++    `unit_cents` is in the currency of the order.
++    """
++    currency = create.get(conn, order_id)["currency"]
+     line_no = next_line_no(conn, order_id)
+     insert(conn, "order_lines", {
+         "order_id": order_id,
+@@ -36,16 +39,16 @@ def insert_line(conn, order_id, product_id, description, qty, unit_cents, vat_bp
+     })
+     audit.write(conn, order_id, "add-line", line=line_no, kind=kind, product_id=product_id,
+                 description=description, qty=qty, unit_cents=unit_cents,
+-                discount_bp=discount_bp, vat_bp=vat_bp, currency=SHOP_CURRENCY)
++                discount_bp=discount_bp, vat_bp=vat_bp, currency=currency)
+     return line_no
+ 
+ 
+ def add_line(conn, cfg, order_id, sku, qty):
+     """Put a product on a draft order at its current price."""
+-    create.get_draft(conn, order_id)
++    order = create.get_draft(conn, order_id)
+     require(0 < qty <= MAX_QTY, "quantity must be from 1 to %d" % MAX_QTY)
+     product = products.get(conn, sku)
+     products.require_sold(product)
+     with transaction(conn):
+         return insert_line(conn, order_id, product["id"], product["name"], qty,
+-                           product["price_cents"], cfg.vat_bp)
++                           fx.from_shop(product["price_cents"], order["fx_ppm"]), cfg.vat_bp)
+diff --git a/src/shop/orders/status.py b/src/shop/orders/status.py
+index 00121e0..a846e08 100644
+--- a/src/shop/orders/status.py
++++ b/src/shop/orders/status.py
+@@ -24,7 +24,8 @@ def confirm(conn, cfg, order_id, date):
+     due = dates.add_days(date, cfg.payment_days)
+     with transaction(conn):
+         fees.add_fee_line(conn, cfg, order_id)
+-        limits.check(conn, order["customer_id"], totals.order_total(conn, order_id))
++        new_cents = totals.add_up_shop(totals.order_lines(conn, order_id))["gross_cents"]
++        limits.check(conn, order["customer_id"], new_cents)
+         conn.execute(
+             "UPDATE orders SET status = 'confirmed', confirm_date = ?, due_date = ? WHERE id = ?",
+             (date, due, order_id))
+diff --git a/src/shop/orders/totals.py b/src/shop/orders/totals.py
+index a6e0694..5a6efff 100644
+--- a/src/shop/orders/totals.py
++++ b/src/shop/orders/totals.py
+@@ -3,6 +3,7 @@
+ Discount and VAT are worked out for each line and rounded there. The totals of
+ an order are the sums of its lines.
+ """
++from .. import fx
+ from ..money import percent_of
+ 
+ 
+@@ -28,11 +29,24 @@ def add_up(lines):
+     return result
+ 
+ 
++def add_up_shop(lines):
++    """The totals in EUR: each line converted at its order's rate, then added.
++
++    The rows need the `fx_ppm` of their order.
++    """
++    result = {"net_cents": 0, "vat_cents": 0, "gross_cents": 0}
++    for line in lines:
++        for name, value in fx.shop_amounts(line_amounts(line), line["fx_ppm"]).items():
++            result[name] += value
++    return result
++
++
+ def order_lines(conn, order_id):
+     return conn.execute(
+         """SELECT l.id, l.order_id, l.line_no, l.product_id, p.sku, l.description, l.qty,
+-                  l.unit_cents, l.discount_bp, l.vat_bp, l.kind
+-           FROM order_lines l LEFT JOIN products p ON p.id = l.product_id
++                  l.unit_cents, l.discount_bp, l.vat_bp, l.kind, o.fx_ppm
++           FROM order_lines l JOIN orders o ON o.id = l.order_id
++           LEFT JOIN products p ON p.id = l.product_id
+            WHERE l.order_id = ? ORDER BY l.line_no""", (order_id,)).fetchall()
+ 
+ 
+@@ -41,11 +55,11 @@ def order_totals(conn, order_id):
+ 
+ 
+ def goods_net(conn, order_id):
+-    """The net value of the goods lines, without shipping."""
++    """The net value of the goods lines in EUR, without shipping."""
+     lines = [line for line in order_lines(conn, order_id) if line["kind"] == "goods"]
+-    return add_up(lines)["net_cents"]
++    return add_up_shop(lines)["net_cents"]
+ 
+ 
+ def order_total(conn, order_id):
+-    """The gross total of an order in cents."""
++    """The gross total of an order in cents, in the currency of the order."""
+     return order_totals(conn, order_id)["gross_cents"]
+diff --git a/src/shop/orders/view.py b/src/shop/orders/view.py
+index 4e478e4..f5020e5 100644
+--- a/src/shop/orders/view.py
++++ b/src/shop/orders/view.py
+@@ -34,29 +34,30 @@ def _heading(conn, order):
+     return text
+ 
+ 
+-def _line_text(line):
++def _line_text(line, currency):
+     text = "%d  %s  %s  %d x %s" % (
+         line["line_no"], line["sku"] or line["kind"], line["description"], line["qty"],
+-        format_amount(line["unit_cents"]))
++        format_amount(line["unit_cents"], currency))
+     if line["discount_bp"]:
+         text += "  less %s" % format_percent(line["discount_bp"])
+-    return "%s  net %s" % (text, format_amount(line["net_cents"]))
++    return "%s  net %s" % (text, format_amount(line["net_cents"], currency))
+ 
+ 
+ def show(conn, order_id):
+     """The text of `order show`."""
+     order = order_data(conn, order_id)
+     text = _heading(conn, order)
+-    text.extend(_line_text(line) for line in order["lines"])
+-    text.append("Net: %s" % format_amount(order["net_cents"]))
+-    text.append("VAT: %s" % format_amount(order["vat_cents"]))
+-    text.append("Total: %s" % format_amount(order["gross_cents"]))
++    code = order["currency"]
++    text.extend(_line_text(line, code) for line in order["lines"])
++    text.append("Net: %s" % format_amount(order["net_cents"], code))
++    text.append("VAT: %s" % format_amount(order["vat_cents"], code))
++    text.append("Total: %s" % format_amount(order["gross_cents"], code))
+     if order["status"] == "confirmed":
+         balance = allocation.balance(conn, order_id)
+-        text.append("Paid: %s" % format_amount(balance["paid_cents"]))
++        text.append("Paid: %s" % format_amount(balance["paid_cents"], code))
+         if balance["credited_cents"]:
+-            text.append("Credited: %s" % format_amount(balance["credited_cents"]))
+-        text.append("Open: %s" % format_amount(balance["open_cents"]))
++            text.append("Credited: %s" % format_amount(balance["credited_cents"], code))
++        text.append("Open: %s" % format_amount(balance["open_cents"], code))
+         if balance["refund_cents"]:
+-            text.append("To refund: %s" % format_amount(balance["refund_cents"]))
++            text.append("To refund: %s" % format_amount(balance["refund_cents"], code))
+     return "\n".join(text)
+diff --git a/src/shop/payments/allocation.py b/src/shop/payments/allocation.py
+index 4463e61..989cdab 100644
+--- a/src/shop/payments/allocation.py
++++ b/src/shop/payments/allocation.py
+@@ -4,7 +4,10 @@ What is open on an order is its total less what was paid and credited. When
+ that comes out below zero, nothing is open and the difference is owed back to
+ the customer.
+ """
++from .. import fx
++from ..money import SHOP_CURRENCY
+ from ..orders import create, totals
++from ..returns import shop_values
+ 
+ 
+ def paid(conn, order_id):
+@@ -31,6 +34,8 @@ def _balance(conn, order):
+         "customer_id": order["customer_id"],
+         "confirm_date": order["confirm_date"],
+         "due_date": order["due_date"],
++        "currency": order["currency"],
++        "fx_ppm": order["fx_ppm"],
+         "gross_cents": gross,
+         "paid_cents": received,
+         "credited_cents": returned,
+@@ -39,6 +44,32 @@ def _balance(conn, order):
+     }
+ 
+ 
++def in_shop(conn, item):
++    """The amounts of a balance in EUR, for figures that add up several orders.
++
++    The total is converted line by line, payments and credit notes one by one,
++    and what is open or owed back is worked out from those.
++    """
++    order_id, ppm = item["order_id"], item["fx_ppm"]
++    result = dict(item)
++    result["gross_cents"] = totals.add_up_shop(totals.order_lines(conn, order_id))["gross_cents"]
++    result["paid_cents"] = sum(fx.to_shop(row["amount_cents"], ppm) for row in conn.execute(
++        "SELECT amount_cents FROM payments WHERE order_id = ? ORDER BY id", (order_id,)))
++    result["credited_cents"] = sum(
++        shop_values.of(conn, row["id"], ppm)["gross_cents"]
++        for row in conn.execute(
++            """SELECT l.id FROM return_lines l
++               JOIN returns r ON r.id = l.return_id
++               WHERE r.order_id = ? ORDER BY l.id""", (order_id,)))
++    rest = result["gross_cents"] - result["paid_cents"] - result["credited_cents"]
++    # Nothing open or owed in the order's currency is nothing in EUR either, so
++    # the cents that rounding leaves behind are never asked for.
++    result["open_cents"] = max(rest, 0) if item["open_cents"] else 0
++    result["refund_cents"] = max(-rest, 0) if item["refund_cents"] else 0
++    result["currency"], result["fx_ppm"] = SHOP_CURRENCY, fx.PPM
++    return result
++
++
+ def balance(conn, order_id):
+     """The balance of one confirmed order."""
+     return _balance(conn, create.confirmed(conn, order_id))
+@@ -46,7 +77,8 @@ def balance(conn, order_id):
+ 
+ def balances(conn, customer_id=None):
+     """The balances of all confirmed orders, or of one customer's."""
+-    sql = "SELECT id, customer_id, confirm_date, due_date FROM orders WHERE status = 'confirmed'"
++    sql = ("SELECT id, customer_id, confirm_date, due_date, currency, fx_ppm FROM orders "
++           "WHERE status = 'confirmed'")
+     args = []
+     if customer_id is not None:
+         sql += " AND customer_id = ?"
+diff --git a/src/shop/payments/overdue.py b/src/shop/payments/overdue.py
+index 9872c3a..1213229 100644
+--- a/src/shop/payments/overdue.py
++++ b/src/shop/payments/overdue.py
+@@ -31,6 +31,7 @@ def rows(conn, date=None):
+             "due_date": balance["due_date"],
+             "days_late": days,
+             "open_cents": balance["open_cents"],
++            "currency": balance["currency"],
+         })
+     result.sort(key=lambda row: (row["due_date"], row["order_id"]))
+     return result
+@@ -44,7 +45,7 @@ def render(items):
+     for row in items:
+         line = "%s  order %d  %s  due %s  open %s" % (
+             row["invoice"], row["order_id"], row["customer"], row["due_date"],
+-            format_amount(row["open_cents"]))
++            format_amount(row["open_cents"], row["currency"]))
+         if row["days_late"] is not None:
+             line += "  %d days late" % row["days_late"]
+         text.append(line)
+diff --git a/src/shop/payments/payments.py b/src/shop/payments/payments.py
+index 484ce98..492979f 100644
+--- a/src/shop/payments/payments.py
++++ b/src/shop/payments/payments.py
+@@ -2,14 +2,14 @@
+ from .. import audit, dates
+ from ..db.connect import insert, transaction
+ from ..errors import require
+-from ..money import SHOP_CURRENCY, format_amount
++from ..money import format_amount
+ from ..orders import create
+ from . import allocation
+ 
+ 
+ def pay(conn, order_id, amount_cents, date, reference=None):
+     """Book a payment. More than what is open is refused."""
+-    create.confirmed(conn, order_id)
++    currency = create.confirmed(conn, order_id)["currency"]
+     dates.check(date)
+     require(amount_cents > 0, "a payment must be above zero")
+     reference = (reference or "").strip() or None
+@@ -18,7 +18,7 @@ def pay(conn, order_id, amount_cents, date, reference=None):
+     open_cents = allocation.balance(conn, order_id)["open_cents"]
+     require(amount_cents <= open_cents,
+             "payment of %s is more than the open %s"
+-            % (format_amount(amount_cents), format_amount(open_cents)))
++            % (format_amount(amount_cents, currency), format_amount(open_cents, currency)))
+     with transaction(conn):
+         payment_id = insert(conn, "payments", {
+             "order_id": order_id,
+@@ -27,7 +27,7 @@ def pay(conn, order_id, amount_cents, date, reference=None):
+             "reference": reference,
+         })
+         audit.write(conn, order_id, "payment", payment_id=payment_id, date=date,
+-                    amount_cents=amount_cents, currency=SHOP_CURRENCY, reference=reference)
++                    amount_cents=amount_cents, currency=currency, reference=reference)
+     return payment_id
+ 
+ 
+diff --git a/src/shop/reports/aging.py b/src/shop/reports/aging.py
+index b852b50..fdbc465 100644
+--- a/src/shop/reports/aging.py
++++ b/src/shop/reports/aging.py
+@@ -39,13 +39,14 @@ def rows(conn, date=None):
+         if balance["open_cents"] == 0:
+             continue
+         key = balance["customer_id"]
++        open_cents = allocation.in_shop(conn, balance)["open_cents"]
+         if key not in per_customer:
+             row = {"customer_id": key, "customer": customers.get(conn, key)["name"], "total": 0}
+             row.update((name, 0) for name, _ in BUCKETS)
+             per_customer[key] = row
+         name = bucket_for(dates.days_between(balance["due_date"], date))
+-        per_customer[key][name] += balance["open_cents"]
+-        per_customer[key]["total"] += balance["open_cents"]
++        per_customer[key][name] += open_cents
++        per_customer[key]["total"] += open_cents
+     return [per_customer[key] for key in sorted(per_customer)]
+ 
+ 
+diff --git a/src/shop/reports/sales.py b/src/shop/reports/sales.py
+index 73e926c..09bb103 100644
+--- a/src/shop/reports/sales.py
++++ b/src/shop/reports/sales.py
+@@ -3,16 +3,17 @@
+ Orders count on the day they were confirmed; returns take their value off on
+ the day of the return.
+ """
+-from .. import dates
++from .. import dates, fx
+ from ..money import format_amount
+ from ..orders import totals
++from ..returns import shop_values
+ 
+ SHIPPING_KEY = "shipping"
+ 
+ 
+ def _sold(conn, start, end):
+     return conn.execute(
+-        """SELECT p.sku, l.qty, l.unit_cents, l.discount_bp, l.vat_bp
++        """SELECT p.sku, l.qty, l.unit_cents, l.discount_bp, l.vat_bp, o.fx_ppm
+            FROM order_lines l
+            JOIN orders o ON o.id = l.order_id
+            LEFT JOIN products p ON p.id = l.product_id
+@@ -22,9 +23,10 @@ def _sold(conn, start, end):
+ 
+ def _returned(conn, start, end):
+     return conn.execute(
+-        """SELECT p.sku, l.qty, l.net_cents, l.vat_cents
++        """SELECT l.id, p.sku, l.qty, s.fx_ppm
+            FROM return_lines l
+            JOIN returns r ON r.id = l.return_id
++           JOIN orders s ON s.id = r.order_id
+            JOIN order_lines o ON o.order_id = r.order_id AND o.line_no = l.line_no
+            LEFT JOIN products p ON p.id = o.product_id
+            WHERE r.date BETWEEN ? AND ?
+@@ -43,10 +45,11 @@ def _collect(conn, start, end):
+         row["vat_cents"] += vat
+ 
+     for line in _sold(conn, start, end):
+-        amounts = totals.line_amounts(line)
++        amounts = fx.shop_amounts(totals.line_amounts(line), line["fx_ppm"])
+         add(line["sku"], line["qty"], amounts["net_cents"], amounts["vat_cents"])
+     for line in _returned(conn, start, end):
+-        add(line["sku"], -line["qty"], -line["net_cents"], -line["vat_cents"])
++        amounts = shop_values.of(conn, line["id"], line["fx_ppm"])
++        add(line["sku"], -line["qty"], -amounts["net_cents"], -amounts["vat_cents"])
+     return [per_sku[key] for key in sorted(per_sku)]
+ 
+ 
+diff --git a/src/shop/reports/summaries.py b/src/shop/reports/summaries.py
+index aa2f423..9f8a155 100644
+--- a/src/shop/reports/summaries.py
++++ b/src/shop/reports/summaries.py
+@@ -5,6 +5,7 @@ out of that day again. A return takes its value off the day of the return.
+ A day on which nothing is left has no row.
+ """
+ from ..orders import totals
++from ..returns import shop_values
+ 
+ 
+ def _apply(conn, day, orders, net, vat):
+@@ -26,20 +27,29 @@ def _confirm_date(conn, order_id):
+         "SELECT confirm_date FROM orders WHERE id = ?", (order_id,)).fetchone()["confirm_date"]
+ 
+ 
++def _order_sums(conn, order_id):
++    return totals.add_up_shop(totals.order_lines(conn, order_id))
++
++
+ def on_confirm(conn, order_id):
+-    sums = totals.order_totals(conn, order_id)
++    sums = _order_sums(conn, order_id)
+     _apply(conn, _confirm_date(conn, order_id), 1, sums["net_cents"], sums["vat_cents"])
+ 
+ 
+ def on_cancel(conn, order_id):
+-    sums = totals.order_totals(conn, order_id)
++    sums = _order_sums(conn, order_id)
+     _apply(conn, _confirm_date(conn, order_id), -1, -sums["net_cents"], -sums["vat_cents"])
+ 
+ 
+ def on_return(conn, return_id):
+     day = conn.execute("SELECT date FROM returns WHERE id = ?", (return_id,)).fetchone()["date"]
+     lines = conn.execute(
+-        "SELECT net_cents, vat_cents FROM return_lines WHERE return_id = ? ORDER BY id",
++        """SELECT l.id, o.fx_ppm
++           FROM return_lines l
++           JOIN returns r ON r.id = l.return_id
++           JOIN orders o ON o.id = r.order_id
++           WHERE l.return_id = ? ORDER BY l.id""",
+         (return_id,)).fetchall()
+-    _apply(conn, day, 0, -sum(line["net_cents"] for line in lines),
+-           -sum(line["vat_cents"] for line in lines))
++    amounts = [shop_values.of(conn, line["id"], line["fx_ppm"]) for line in lines]
++    _apply(conn, day, 0, -sum(item["net_cents"] for item in amounts),
++           -sum(item["vat_cents"] for item in amounts))
+diff --git a/src/shop/reports/top_customers.py b/src/shop/reports/top_customers.py
+index 61e2181..af2f38c 100644
+--- a/src/shop/reports/top_customers.py
++++ b/src/shop/reports/top_customers.py
+@@ -1,35 +1,40 @@
+ """Customers ranked by what they have bought."""
++from .. import fx
+ from ..errors import require
+ from ..money import format_amount
++from ..orders import totals
++from ..returns import shop_values
+ 
+-# Gross of one order line, rounded half up per line as in orders.totals.
+-_NET = "(l.qty * l.unit_cents - (l.qty * l.unit_cents * l.discount_bp + 5000) / 10000)"
+-_GROSS = "(%s + (%s * l.vat_bp + 5000) / 10000)" % (_NET, _NET)
+-
+-_BOUGHT = """SELECT o.customer_id, SUM(%s) AS cents
++_BOUGHT = """SELECT o.customer_id, l.qty, l.unit_cents, l.discount_bp, l.vat_bp, o.fx_ppm
+              FROM order_lines l JOIN orders o ON o.id = l.order_id
+              WHERE o.status = 'confirmed'
+-             GROUP BY o.customer_id""" % _GROSS
++             ORDER BY l.id"""
+ 
+-_CREDITED = """SELECT o.customer_id, SUM(l.net_cents + l.vat_cents) AS cents
++_CREDITED = """SELECT l.id, o.customer_id, o.fx_ppm
+                FROM return_lines l
+                JOIN returns r ON r.id = l.return_id
+                JOIN orders o ON o.id = r.order_id
+-               GROUP BY o.customer_id"""
++               ORDER BY l.id"""
+ 
+ 
+ def rows(conn, limit=None):
+-    """Gross of confirmed orders less credit notes, largest first."""
++    """Gross of confirmed orders less credit notes in EUR, largest first."""
+     require(limit is None or limit > 0, "the limit must be above zero")
+-    credited = {row["customer_id"]: row["cents"] for row in conn.execute(_CREDITED)}
+-    result = []
++    gross = {}
+     for row in conn.execute(_BOUGHT):
++        value = fx.shop_amounts(totals.line_amounts(row), row["fx_ppm"])["gross_cents"]
++        gross[row["customer_id"]] = gross.get(row["customer_id"], 0) + value
++    for row in conn.execute(_CREDITED):
++        value = shop_values.of(conn, row["id"], row["fx_ppm"])["gross_cents"]
++        gross[row["customer_id"]] = gross.get(row["customer_id"], 0) - value
++    result = []
++    for customer_id, cents in gross.items():
+         customer = conn.execute(
+-            "SELECT name FROM customers WHERE id = ?", (row["customer_id"],)).fetchone()
++            "SELECT name FROM customers WHERE id = ?", (customer_id,)).fetchone()
+         result.append({
+-            "customer_id": row["customer_id"],
++            "customer_id": customer_id,
+             "customer": customer["name"],
+-            "gross_cents": row["cents"] - credited.get(row["customer_id"], 0),
++            "gross_cents": cents,
+         })
+     result.sort(key=lambda item: (-item["gross_cents"], item["customer_id"]))
+     return result if limit is None else result[:limit]
+diff --git a/src/shop/reports/vat.py b/src/shop/reports/vat.py
+index 33dfe48..00af08c 100644
+--- a/src/shop/reports/vat.py
++++ b/src/shop/reports/vat.py
+@@ -3,9 +3,10 @@
+ Orders count on the day they were confirmed; credit notes on the day of the
+ return.
+ """
+-from .. import dates
++from .. import dates, fx
+ from ..money import format_amount, format_percent
+ from ..orders import totals
++from ..returns import shop_values
+ 
+ 
+ def rows(conn, start, end):
+@@ -19,22 +20,24 @@ def rows(conn, start, end):
+         row["vat_cents"] += vat
+ 
+     sold = conn.execute(
+-        """SELECT l.qty, l.unit_cents, l.discount_bp, l.vat_bp
++        """SELECT l.qty, l.unit_cents, l.discount_bp, l.vat_bp, o.fx_ppm
+            FROM order_lines l JOIN orders o ON o.id = l.order_id
+            WHERE o.status = 'confirmed' AND o.confirm_date BETWEEN ? AND ?
+            ORDER BY l.id""", (start, end)).fetchall()
+     for line in sold:
+-        amounts = totals.line_amounts(line)
++        amounts = fx.shop_amounts(totals.line_amounts(line), line["fx_ppm"])
+         add(line["vat_bp"], amounts["net_cents"], amounts["vat_cents"])
+     credited = conn.execute(
+-        """SELECT o.vat_bp, l.net_cents, l.vat_cents
++        """SELECT l.id, o.vat_bp, s.fx_ppm
+            FROM return_lines l
+            JOIN returns r ON r.id = l.return_id
++           JOIN orders s ON s.id = r.order_id
+            JOIN order_lines o ON o.order_id = r.order_id AND o.line_no = l.line_no
+            WHERE r.date BETWEEN ? AND ?
+            ORDER BY l.id""", (start, end)).fetchall()
+     for line in credited:
+-        add(line["vat_bp"], -line["net_cents"], -line["vat_cents"])
++        amounts = shop_values.of(conn, line["id"], line["fx_ppm"])
++        add(line["vat_bp"], -amounts["net_cents"], -amounts["vat_cents"])
+     return [per_rate[rate] for rate in sorted(per_rate)]
+ 
+ 
+diff --git a/src/shop/returns/returns.py b/src/shop/returns/returns.py
+index 96e0655..51845a8 100644
+--- a/src/shop/returns/returns.py
++++ b/src/shop/returns/returns.py
+@@ -8,7 +8,7 @@ from .. import audit, dates
+ from ..db.connect import insert, transaction
+ from ..errors import NotFound, require
+ from ..inventory import movements
+-from ..money import SHOP_CURRENCY, percent_of
++from ..money import percent_of
+ from ..orders import create, totals
+ from ..reports import summaries
+ from . import reasons
+@@ -79,7 +79,7 @@ def return_goods(conn, order_id, line_no, qty, date, reason=None, restock=True,
+             "vat_cents": vat,
+         })
+         audit.write(conn, order_id, "return", return_id=return_id, date=date, line=line_no,
+-                    qty=qty, net_cents=net, vat_cents=vat, currency=SHOP_CURRENCY,
++                    qty=qty, net_cents=net, vat_cents=vat, currency=order["currency"],
+                     reason=reason, restock="yes" if restock else "no")
+         if restock:
+             movements.book(conn, line["product_id"], qty, "return", return_id, date)
+diff --git a/src/shop/returns/shop_values.py b/src/shop/returns/shop_values.py
+new file mode 100644
+index 0000000..e4436ca
+--- /dev/null
++++ b/src/shop/returns/shop_values.py
+@@ -0,0 +1,23 @@
++"""The EUR value of returned goods.
++
++A credit note is worth the EUR value of everything returned of its line so far,
++less that of what was returned before, so returning a line in parts takes off
++what returning it at once would.
++"""
++from .. import fx
++
++_SO_FAR = """SELECT l.net_cents, l.vat_cents, SUM(e.net_cents) AS net, SUM(e.vat_cents) AS vat
++             FROM return_lines l
++             JOIN returns r ON r.id = l.return_id
++             JOIN returns er ON er.order_id = r.order_id
++             JOIN return_lines e ON e.return_id = er.id AND e.line_no = l.line_no AND e.id <= l.id
++             WHERE l.id = ?"""
++
++
++def of(conn, return_line_id, ppm):
++    """`net_cents`, `vat_cents` and `gross_cents` in EUR of one return line."""
++    row = conn.execute(_SO_FAR, (return_line_id,)).fetchone()
++    after = fx.shop_amounts({"net_cents": row["net"], "vat_cents": row["vat"]}, ppm)
++    before = fx.shop_amounts({"net_cents": row["net"] - row["net_cents"],
++                              "vat_cents": row["vat"] - row["vat_cents"]}, ppm)
++    return {name: after[name] - before[name] for name in after}
+diff --git a/src/shop/shipping/fees.py b/src/shop/shipping/fees.py
+index aaaf10e..c5d0243 100644
+--- a/src/shop/shipping/fees.py
++++ b/src/shop/shipping/fees.py
+@@ -3,13 +3,14 @@
+ The fee is added as a line of kind `shipping` when an order is confirmed. It
+ is not charged when the net value of the goods is above the threshold.
+ """
+-from ..orders import lines, totals
++from .. import fx
++from ..orders import create, lines, totals
+ 
+ DESCRIPTION = "Shipping"
+ 
+ 
+ def fee_for(cfg, goods_net_cents):
+-    """The fee for goods of this net value, 0 when shipping is free."""
++    """The fee in EUR for goods of this net value in EUR, 0 when shipping is free."""
+     threshold = cfg.free_above_cents
+     if threshold is not None and goods_net_cents > threshold:
+         return 0
+@@ -21,5 +22,6 @@ def add_fee_line(conn, cfg, order_id):
+     fee = fee_for(cfg, totals.goods_net(conn, order_id))
+     if fee == 0:
+         return None
+-    return lines.insert_line(conn, order_id, None, DESCRIPTION, 1, fee, cfg.vat_bp,
+-                             kind="shipping")
++    ppm = create.get(conn, order_id)["fx_ppm"]
++    return lines.insert_line(conn, order_id, None, DESCRIPTION, 1, fx.from_shop(fee, ppm),
++                             cfg.vat_bp, kind="shipping")

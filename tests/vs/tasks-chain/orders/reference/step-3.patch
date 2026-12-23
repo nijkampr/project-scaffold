@@ -1,0 +1,199 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a9b5ca3..3f0bbd5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,7 @@
+ 
+ ## [Unreleased]
+ 
++- `report margin` shows units, net sales, cost and margin per SKU, also as CSV.
+ - Quotes: `quote new`, `quote accept`, `report quotes` and the setting
+   `sales.quote_days`.
+ - Customers can order and pay in USD, GBP or CHF: `order new --currency`,
+diff --git a/docs/cli.md b/docs/cli.md
+index 9d1b290..c6ba68c 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -133,6 +133,7 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ | `report vat --from D --to D` | VAT per rate |
+ | `report top-customers [--limit N]` | customers by gross |
+ | `report overdue [--date D]` | open invoices |
++| `report margin --from D --to D [--csv FILE]` | units, net sales, cost and margin per SKU |
+ | `report quotes --date D` | quotes still open on a day |
+ | `report daily` | sales per day |
+ | `report aging [--date D]` | open amounts by age |
+diff --git a/docs/reporting.md b/docs/reporting.md
+index 103670d..6403745 100644
+--- a/docs/reporting.md
++++ b/docs/reporting.md
+@@ -11,6 +11,14 @@ VAT and gross. Shipping fees are listed under `shipping`. Date basis: an order
+ counts on its confirmation date; a return takes quantity and value off on the
+ date of the return.
+ 
++## Margin: `report margin`
++
++Figures: per SKU the units sold, the net sales value, the cost of those units
++and the margin. Date basis: as for sales. A unit costs its price on the newest
++supplier invoice dated on or before the day the order was confirmed, and zero
++when there is none. With `--csv FILE` the rows also go to a file, with
++semicolons and amounts written like 12,50.
++
+ ## VAT: `report vat`
+ 
+ Figures: per VAT rate the net value and the VAT, and both totals. Date basis:
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index 9633927..c330d8c 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -225,6 +225,8 @@ def _report_commands(commands):
+              _arg("--limit", type=int, metavar="N"))
+     _command(report, "overdue", reports.overdue_report, "invoices with an open amount", _AS_OF)
+     _command(report, "daily", reports.daily_report, "sales per day")
++    _command(report, "margin", reports.margin_report, "what was earned per product", *_PERIOD,
++             _arg("--csv", metavar="FILE", help="write the rows to a file too"))
+     _command(report, "quotes", reports.quotes_report, "quotes still open", _DATE)
+     _command(report, "aging", reports.aging_report, "open amounts by age", _AS_OF)
+     _product_report_commands(report)
+diff --git a/src/shop/cli/reports.py b/src/shop/cli/reports.py
+index f72e721..637b14c 100644
+--- a/src/shop/cli/reports.py
++++ b/src/shop/cli/reports.py
+@@ -1,6 +1,6 @@
+ """Commands for reports."""
+ from ..payments import overdue
+-from ..reports import (aging, daily, product_data, purchases, quantities, quotes, sales,
++from ..reports import (aging, daily, margin, product_data, purchases, quantities, quotes, sales,
+                        stock_value, top_customers, vat)
+ 
+ 
+@@ -67,3 +67,10 @@ def backorders_report(conn, cfg, args):
+ 
+ def quotes_report(conn, cfg, args):
+     return quotes.render(conn, args.date)
++
++
++def margin_report(conn, cfg, args):
++    items = margin.rows(conn, args.start, args.end)
++    if args.csv:
++        margin.write_csv(args.csv, items)
++    return margin.render(conn, items, args.start, args.end)
+diff --git a/src/shop/csvfile.py b/src/shop/csvfile.py
+index 981a2c6..79c5690 100644
+--- a/src/shop/csvfile.py
++++ b/src/shop/csvfile.py
+@@ -28,3 +28,11 @@ def read(path, required, optional=()):
+         raise ShopError("cannot read %s: %s" % (path, error.strerror))
+     except (csv.Error, UnicodeDecodeError) as error:
+         raise ShopError("%s is not a CSV file: %s" % (path, error))
++
++
++def write(path, columns, rows):
++    """A file for a Dutch spreadsheet: semicolons; the values are written as given."""
++    with open(path, "w", encoding="utf-8", newline="") as handle:
++        writer = csv.writer(handle, delimiter=";", lineterminator="\n")
++        writer.writerow(columns)
++        writer.writerows(rows)
+diff --git a/src/shop/money.py b/src/shop/money.py
+index 891982d..26b967d 100644
+--- a/src/shop/money.py
++++ b/src/shop/money.py
+@@ -64,3 +64,9 @@ def percent_of(cents, basis_points):
+     """The percentage of an amount, rounded half up (away from zero)."""
+     part = (abs(cents) * basis_points + 5000) // 10000
+     return -part if cents < 0 else part
++
++
++def format_decimal(cents):
++    """An amount for a Dutch spreadsheet, for example "-1234,56"."""
++    sign = "-" if cents < 0 else ""
++    return "%s%d,%02d" % ((sign,) + divmod(abs(cents), 100))
+diff --git a/src/shop/reports/margin.py b/src/shop/reports/margin.py
+new file mode 100644
+index 0000000..fa82724
+--- /dev/null
++++ b/src/shop/reports/margin.py
+@@ -0,0 +1,84 @@
++"""What was earned per product over a period.
++
++Sales and returns count on the same days as in the sales report. A unit costs
++what it did on the newest supplier invoice dated on or before the day the order
++was confirmed, and nothing when there is none.
++"""
++from .. import csvfile, dates, fx
++from ..money import format_amount, format_decimal
++from ..orders import totals
++from ..returns import shop_values
++
++COLUMNS = ("sku", "units", "net", "cost", "margin")
++
++
++def unit_cost(conn, product_id, day):
++    """The unit price and rate of the newest supplier invoice up to the day."""
++    row = conn.execute(
++        """SELECT l.unit_cents, i.fx_ppm FROM purchase_lines l
++           JOIN purchase_invoices i ON i.id = l.invoice_id
++           WHERE l.product_id = ? AND i.date <= ?
++           ORDER BY i.date DESC, i.id DESC, l.line_no DESC LIMIT 1""", (product_id, day)).fetchone()
++    return (row["unit_cents"], row["fx_ppm"]) if row else (0, fx.PPM)
++
++
++def _cost(conn, product_id, day, qty):
++    unit_cents, ppm = unit_cost(conn, product_id, day)
++    return fx.to_shop(qty * unit_cents, ppm)
++
++
++def rows(conn, start, end):
++    """Units, net, cost and margin per SKU, in EUR cents."""
++    dates.check_range(start, end)
++    per_sku = {}
++
++    def add(sku, units, net, cost):
++        row = per_sku.setdefault(sku, {"sku": sku, "units": 0, "net_cents": 0, "cost_cents": 0})
++        row["units"] += units
++        row["net_cents"] += net
++        row["cost_cents"] += cost
++
++    sold = conn.execute(
++        """SELECT p.sku, l.product_id, l.qty, l.unit_cents, l.discount_bp, l.vat_bp, o.fx_ppm,
++                  o.confirm_date
++           FROM order_lines l JOIN orders o ON o.id = l.order_id
++           JOIN products p ON p.id = l.product_id
++           WHERE o.status = 'confirmed' AND o.confirm_date BETWEEN ? AND ?
++           ORDER BY l.id""", (start, end)).fetchall()
++    for line in sold:
++        net = fx.shop_amounts(totals.line_amounts(line), line["fx_ppm"])["net_cents"]
++        add(line["sku"], line["qty"], net,
++            _cost(conn, line["product_id"], line["confirm_date"], line["qty"]))
++    returned = conn.execute(
++        """SELECT r_l.id, p.sku, o.product_id, r_l.qty, s.fx_ppm, s.confirm_date
++           FROM return_lines r_l
++           JOIN returns r ON r.id = r_l.return_id
++           JOIN orders s ON s.id = r.order_id
++           JOIN order_lines o ON o.order_id = r.order_id AND o.line_no = r_l.line_no
++           JOIN products p ON p.id = o.product_id
++           WHERE r.date BETWEEN ? AND ?
++           ORDER BY r_l.id""", (start, end)).fetchall()
++    for line in returned:
++        net = shop_values.of(conn, line["id"], line["fx_ppm"])["net_cents"]
++        add(line["sku"], -line["qty"], -net,
++            -_cost(conn, line["product_id"], line["confirm_date"], line["qty"]))
++    result = [per_sku[sku] for sku in sorted(per_sku)]
++    for row in result:
++        row["margin_cents"] = row["net_cents"] - row["cost_cents"]
++    return result
++
++
++def render(conn, items, start, end):
++    """The text of `report margin`."""
++    text = ["Margin %s to %s" % (start, end)]
++    for row in items:
++        text.append("%s  qty %d  net %s  cost %s  margin %s" % (
++            row["sku"], row["units"], format_amount(row["net_cents"]),
++            format_amount(row["cost_cents"]), format_amount(row["margin_cents"])))
++    return "\n".join(text)
++
++
++def write_csv(path, items):
++    csvfile.write(path, COLUMNS, [
++        (row["sku"], row["units"], format_decimal(row["net_cents"]),
++         format_decimal(row["cost_cents"]), format_decimal(row["margin_cents"])) for row in items])
