@@ -40,6 +40,7 @@ PAIR = ("plain", "kit-habit")
 SIDES = ("plain", "kit", "kit-habit", "plain-notes")
 NEEDED_CHAINS = 4
 D_RATIO, D_GAP, D_FLOOR, C_RATIO = 0.75, 2, 4, 0.90
+MAX_RETRIES = 2 # as in run-chain.sh
 
 
 def load(path):
@@ -170,6 +171,20 @@ def read_chain(folder, tickets):
     return done
 
 
+def stopped_at(folder, k, repair=False):
+    """(kind, line) for why a chain has no counted ticket k, or no counted repair round k."""
+    record = load(os.path.join(folder, ("r%d" if repair else "t%d") % k, "record.json"))
+    at = ("repair round %d" if repair else "ticket %d") % k
+    if record and record.get("status") not in ("valid", "limit"):
+        return record.get("status"), "stopped at %s: %s: %s" % (at, record.get("status"), record.get("reason"))
+    try:
+        with open(os.path.join(folder, "stopped"), encoding="utf-8") as handle:
+            kind, why = handle.read().split("\n")[:2]
+    except (OSError, ValueError):
+        kind, why = "no record", "no record: the run was killed, or is still going"
+    return kind, "stopped at %s: %s" % (at, why)
+
+
 def measure(rows, done):
     """Per ticket: what it got right and broke. Also the checks of the chain."""
     wanted = checks_of(rows)
@@ -278,9 +293,15 @@ def open_units(found):
     return sum(1 for state in found.values() if state == "fail")
 
 
+def retried(folder):
+    """The invalid sessions of a chain that were repeated."""
+    old = glob.glob(os.path.join(folder, "t*.old.*", "record.json")) + glob.glob(os.path.join(folder, "r*.old.*", "record.json"))
+    return sum(1 for path in old if (load(path) or {}).get("status") == "invalid")
+
+
 def chain_result(rows, folder, settings, done):
     """The defects, repair rounds and cost to green of a chain whose tickets are all done. state: "done" (green or out of
-    rounds), "pending" (the same command goes on) or "invalid" (a repair session leaked: it takes no further one)."""
+    rounds), "pending" (the same command goes on) or "invalid" (a repair session leaked, or was invalid with no retry left)."""
     m = measure(rows, done)
     s = summary(rows, m)
     wanted = checks_of(rows)
@@ -295,7 +316,9 @@ def chain_result(rows, folder, settings, done):
         record = load(os.path.join(folder, "r%d" % n, "record.json"))
         score = load(os.path.join(folder, "r%d" % n, "score.json"))
         if not record or record.get("status") not in ("valid", "limit") or not score:
-            state = "invalid" if record and record.get("status") == "leaked" else "pending"
+            status = record.get("status") if record else None
+            gone = status == "leaked" or (status == "invalid" and retried(folder) >= MAX_RETRIES)
+            state = "invalid" if gone else "pending"
             break
         before, after = units(rows, last), units(rows, score)
         rounds.append({"round": n, "status": record["status"], "cost": record["cost_counted"], "secs": record["secs"],
@@ -437,23 +460,30 @@ def main(task, out):
     for name in names:
         info = load(os.path.join(rec, name, "chain.json"))
         if info:
-            done = read_chain(os.path.join(rec, name), tickets)
-            if done:
-                chains.append((name, info, done))
+            chains.append((name, info, read_chain(os.path.join(rec, name), tickets)))
     if not chains:
         print("no finished tickets under %s yet: there are no results" % out)
         return 0
     print("model %s, effort %s, cap $%.2f per ticket, time limit %d s, %s, commit %s" % (
         set_["model"], set_["effort"], set_["cap"], set_["time_limit"], set_["claude_version"], set_["commit"]))
     print()
-    figures, sums = {}, {}
-    results, pending = {}, []
+    figures, sums, unfinished = {}, {}, {}
+    results, pending, unrepaired = {}, [], {}
     for name, info, done in chains:
         m = measure(rows, done)
         s = summary(rows, m)
         complete = len(done) == tickets
         kind = "trial, not counted" if info.get("trial") else ("counted" if info.get("side") in PAIR else "exploratory")
         print("%s (%s%s)" % (name, kind, "" if complete else ", not finished: %d of %d tickets" % (len(done), tickets)))
+        if not complete:
+            why, line = stopped_at(os.path.join(rec, name), len(done) + 1)
+            print("  %s" % line)
+            if not info.get("trial"):
+                side = unfinished.setdefault(info.get("side"), {})
+                side[why] = side.get(why, 0) + 1
+        if not done:
+            print()
+            continue
         print("  %-7s %-7s %-8s %-28s %-28s %-11s %-7s %-6s %s" % (
             "ticket", "status", "correct", "instructions", "standing rules", "regressions", "cost", "secs", "helpers"))
         for t in m["tickets"]:
@@ -476,6 +506,12 @@ def main(task, out):
         if complete and set_.get("repair"):
             found = chain_result(rows, os.path.join(rec, name), set_, done)
             print_result(found)
+            if found["state"] != "done":
+                why, line = stopped_at(os.path.join(rec, name), len(found["rounds"]) + 1, repair=True)
+                print("  %s" % line)
+                if not info.get("trial"):
+                    side = unrepaired.setdefault(info.get("side"), {})
+                    side[why] = side.get(why, 0) + 1
             if found["state"] == "done":
                 results.setdefault((info["side"], bool(info.get("trial"))), []).append(found)
             elif found["state"] == "pending" and not info.get("trial") and info.get("side") in PAIR:
@@ -504,9 +540,15 @@ def main(task, out):
             spent += record["cost_counted"] if record else 0
     print("  cost in all records, trials and repeats included: $%.2f" % spent)
     print()
-    print(verdict(figures))
     if set_.get("repair"):
         print_targets(results, pending, set_["charge"])
+        print()
+    for head, found in (("counted chains not finished", unfinished), ("counted chains with unfinished repairs", unrepaired)):
+        if found:
+            print("%s: %s" % (head, ", ".join(
+                "%s %d (%s)" % (side, sum(got.values()), ", ".join("%s %d" % item for item in sorted(got.items())))
+                for side, got in sorted(found.items(), key=lambda item: SIDES.index(item[0])))))
+    print(verdict(figures))
     return 0
 
 

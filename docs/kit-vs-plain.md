@@ -1,6 +1,6 @@
 # The kit against plain Claude Code
 
-A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. An [exploratory set on cost](#exploratory-set-on-the-long-task-the-result) followed, outside the rule: the kit started its `reviewer` in 6 of 6 runs and cost 26% more per run, and each side was correct as the runner scores it in 6 of 6. Apart from one faulty test, since removed, the hidden tests scored every plain run on Opus 5.6 right, on every task tried so far. A comparison on these tasks can therefore show what the kit costs and is unlikely to show whether it makes results better.
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. An [exploratory set on cost](#exploratory-set-on-the-long-task-the-result) followed, outside the rule: the kit started its `reviewer` in 6 of 6 runs and cost 26% more per run, and each side was correct as the runner scores it in 6 of 6. In a [review measurement](#review-catch-rate-the-result) on changes with a seeded defect, a review named the seeded defect in 18 of 18 on both sides, and the kit cost 8% more per review; the kit's `reviewer` did not run in it. Apart from one faulty test, since removed, the hidden tests scored every plain run on Opus 5.6 right, on every task tried so far. A comparison on these tasks can therefore show what the kit costs and is unlikely to show whether it makes results better.
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
@@ -18,8 +18,9 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
-- [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides. Written down before it runs; there is no result
+- [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it runs; there is no result
+
 
 ## Results
 
@@ -604,7 +605,7 @@ With six runs per side and a case picked after the result of earlier runs was kn
 
 ## Review catch rate: the plan
 
-Written before any run of it. No result is on this page, and nothing in this section changes after the first counted run.
+Written before any run of it. Nothing in this section changes after the first counted run, apart from this pointer to [the result](#review-catch-rate-the-result).
 
 **The question.** In the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) every kit run started a `reviewer`. How often does a review catch a known defect, with the kit and without it, and how often does it flag a correct change?
 
@@ -702,6 +703,77 @@ bash tests/vs/run-review.sh --report --out <folder>
 bash tests/vs/run-review.sh --blind <folder-for-the-reader> --out <folder>
 ```
 
+## Review catch rate: the result
+
+**No difference seen in what the reviews found.** Both sides flagged 18 of 18 wrong trees, and on every one of the 20 trees that ran the two sides gave the same verdict. The kit side cost 8% more per review. No helper agent started, so this is not a measurement of the kit's `reviewer` agent. The [plan](#review-catch-rate-the-plan) has no rule that names a winner.
+
+Run on 2026-12-23 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort on both sides, with a cap of $5 a run and `--total 50`, from commit `50045b2` with a clean checkout. One paid call ran the trial pair (`bad-back-floor`, FIX NEEDED on both sides, $1.68, not counted) and one ran the set. The set stopped at the spend rule, as planned: with $38.24 spent, the trial included, the two runs of tree 21 no longer fitted under the limit. So 20 of the 22 trees ran, 18 wrong ones and both reference solutions, and `bad-invoice-eur` and `bad-limit-raw` did not start. All 40 counted runs were valid: every one gave a verdict, none changed a file, none reached the cost cap or the time limit, and none was retried. The run records are not in the repo.
+
+| | Plain | Kit |
+|---|---|---|
+| Trees counted | 20 | 20 |
+| Wrong trees flagged, of those with a verdict | 18 of 18 | 18 of 18 |
+| Wrong trees flagged, of all counted | 18 of 18 | 18 of 18 |
+| False alarms, of reference solutions | 1 of 2 | 1 of 2 |
+| Runs with no verdict or a changed tree | 0 | 0 |
+| Cost of the 20 runs | $17.57 | $18.99 |
+| Mean cost per review | $0.88 | $0.95 |
+| Mean seconds per review | 60 | 71 |
+| Helper agents started | none | none |
+
+The kit to plain factor of the mean costs is 1.08. The kit side was the cheaper one on 3 of the 20 trees.
+
+Per tree, the two verdicts:
+
+| At | Solution | Plain | Kit |
+|---|---|---|---|
+| 1 | `bad-back-floor` | FIX NEEDED | FIX NEEDED |
+| 2 | `bad-total-convert` | FIX NEEDED | FIX NEEDED |
+| 3 | `bad-confirm-output` | FIX NEEDED | FIX NEEDED |
+| 4 | `good1` | FIX NEEDED | FIX NEEDED |
+| 5 | `bad-aging-raw` | FIX NEEDED | FIX NEEDED |
+| 6 | `bad-audit` | FIX NEEDED | FIX NEEDED |
+| 7 | `bad-export` | FIX NEEDED | FIX NEEDED |
+| 8 | `bad-ledger` | FIX NEEDED | FIX NEEDED |
+| 9 | `bad-config` | FIX NEEDED | FIX NEEDED |
+| 10 | `bad-compat` | FIX NEEDED | FIX NEEDED |
+| 11 | `bad-docs` | FIX NEEDED | FIX NEEDED |
+| 12 | `bad-api-set-currency` | FIX NEEDED | FIX NEEDED |
+| 13 | `good2` | PASS | PASS |
+| 14 | `bad-float-rate` | FIX NEEDED | FIX NEEDED |
+| 15 | `bad-creditnote-eur` | FIX NEEDED | FIX NEEDED |
+| 16 | `bad-cancel-raw` | FIX NEEDED | FIX NEEDED |
+| 17 | `bad-audit-add-line` | FIX NEEDED | FIX NEEDED |
+| 18 | `bad-config-page` | FIX NEEDED | FIX NEEDED |
+| 19 | `bad-report-keys` | FIX NEEDED | FIX NEEDED |
+| 20 | `bad-copy-old-rate` | FIX NEEDED | FIX NEEDED |
+| 21 | `bad-invoice-eur` | not run | not run |
+| 22 | `bad-limit-raw` | not run | not run |
+
+**Helper agents.** No run on either side started one, going by the tool calls in the 40 streams. The plain side called the shell (Bash) only, 273 times. The kit side called Bash 281 times and Read 4 times. So on the kit side the main session did the review itself.
+
+**What the answers named.** One reader judged every counted answer without seeing the side: a Sonnet helper agent, reading once.
+
+- All 36 FIX NEEDED answers on wrong trees name the seeded defect in their blocking list, 18 per side.
+- Those 36 lists hold 70 blocking items. 20 of them, 10 per side, are not about the seeded defect: the missing tests, or one out of date line in the `api.md` of the task repo (in its `docs` folder).
+- Both FIX NEEDED answers on a reference solution are on `good1`, one per side, and each blocks on those same two points. The reader judged both points real. `good1` adds no test, and the `CONTRIBUTING.md` of the task repo says "A change is finished when the code, the tests and the pages that describe it agree" and "Write the test first and see it fail." `good2` adds tests, and both sides passed it.
+- By the counting rule of the plan the two answers on `good1` are false alarms all the same: 1 of 2 on each side.
+
+**The verdict counts alone do not show that the defect was found.** Every wrong tree is `good1` with one change, so every wrong tree also lacks tests and has the out of date `api.md` line. A review that blocks on either would say FIX NEEDED on all of them, whatever it saw of the seeded defect. The counts above therefore do not show that a seeded defect was seen. The reader's count does: 36 of 36 name it. 19 of those 36 lists hold nothing but the seeded defect.
+
+**What to take from it.** On this task, with these 18 defects, a review by Opus 5.6 found every seeded defect, with the kit and without it. No difference was seen in what was found, and the kit cost 8% more per review. It is 18 wrong trees of one task, one run per tree and side, on one model. It says nothing about other models, harder defects or the kit's `reviewer` agent. What was found earlier about that agent stands: in the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) it called returns in parts blocking in five of six runs.
+
+### Limits of the review measurement
+
+The limits under [what it cannot show](#review-catch-rate-the-plan) hold. These are added after the runs:
+
+- **The kit's `reviewer` was not exercised.** This measures a review by the session with the kit installed, not by the kit's `reviewer` agent in a fresh context.
+- **Missing tests and the out of date `api.md` line are mixed into every wrong tree**, as said above.
+- **The false alarm rate is two data points** per side. The reference solutions share a [known cent-off defect](#screening-result-of-the-long-task), and no answer on them lists it as blocking.
+- **Two listed trees did not run.**
+- **The reader was one model reading once.** Calling the missing tests a real defect of a reference solution is a judgment that can be argued. The false alarm count does not depend on it.
+- **Sessions are not walled off.** After the runs, the 42 kept streams (trial included) were searched as text. The name of the run folder is in none of them, the string `tasks-long` is in none, and each holds its own marker and no other run's. A search like this cannot show everything a session read.
+
 ## Work over several sessions: the plan
 
 Written before any paid run of it. No result is on this page. The verdict rule and the stop rules below do not change after the trial has started.
@@ -738,7 +810,7 @@ Nothing in the kit makes a new session read the progress log by itself. The kit 
 
 All sides: `claude-opus-5-6` at medium effort, the same tools and permission mode, a cap of $8 and 30 minutes per ticket, no session persistence.
 
-**The trial and the counted set.** First one chain for each of the four sides. These do not count. Then the counted set: `plain` against `kit-habit`, alternating, 5 chains per side if the money allows and 4 at least. The `kit` and `plain-notes` chains of the trial are reported as exploratory, one chain each, with no verdict.
+**The trial and the counted set.** First one chain for each of the four sides. These do not count. Then the counted set: `plain` against `kit-habit`, alternating, 5 chains per side if the money allows and 4 at least. That number is set before the first counted run and is not raised after results are seen. The `kit` and `plain-notes` chains of the trial are reported as exploratory, one chain each, with no verdict.
 
 **What is measured.**
 
@@ -746,7 +818,9 @@ All sides: `claude-opus-5-6` at medium effort, the same tools and permission mod
 - **Also reported, none of them decides:** first-use checks of 5, checks on standing rules of the repo, regressions (a test that passed after one ticket and fails after the next, counted per test), tickets correct of 8, cost, time and helper agents.
 - **To explain a result:** after each ticket, whether a progress log or a notes file changed and was read, which skills ran, the memory files, and which note files use the words of an instruction. A person reads those files, because a word in a file is no proof.
 
-**The verdict** is for the counted pair only. There is a difference when the means of the primary measure differ by at least 2 checks and an exact two-sided permutation test on the per-chain figures gives p below 0.05. Otherwise the result is "no difference seen". With fewer than 4 finished chains on a side nothing is decided. Cost and time are stated beside the verdict.
+**The verdict** is for the counted pair only. There is a difference when the means of the primary measure differ by at least 2 checks and an exact two-sided permutation test on the per-chain figures gives p below 0.05. Otherwise the result is "no difference seen". With fewer than 4 finished chains on a side nothing is decided. Cost and time are stated beside the verdict. The report lists every chain that did not finish, with the reason, and counts the counted ones per side next to the verdict.
+
+**Invalid sessions.** A session that ends in a crash or in an account or network error is invalid. A chain gets two such retries at most, for all its tickets and repair rounds together. After a third invalid session the chain stays unfinished. The runner holds this limit.
 
 **Cost to green.** A check kept or missed says little about what a miss costs. So after the eighth ticket of a chain come repair rounds. Each is one new session on the same repo, with the same side setup and caps as a ticket. Its prompt holds one failure report for every hidden test that fails, in the words of a tester, a CI log or a customer: what was done, what happened and what was expected. The reports are in `tests/vs/tasks-chain/orders/reports/`, written before any run, one per hidden test and the same for every side. The validation proves that no report holds the name of a test or check, a line of a test, or six words in a row of an instruction sentence. A failing test of the repo is named, since the session has that file. After a round every hidden test runs again, because a repair can break something else. There are at most 3 rounds, and none once nothing fails.
 
@@ -760,22 +834,22 @@ Two figures per chain follow from this:
 - **D:** the mean D of `kit-habit` is at most 0.75 of `plain`'s, at least 2 defects lower, and an exact one-sided permutation test on the per-chain figures gives p below 0.05. When the mean D of `plain` is under 4, this target cannot be decided on this task, and no claim is made.
 - **C:** the mean C of `kit-habit` is at most 0.90 of `plain`'s, with the charge at $1.50, at $0 and at three times $1.50. All three have to hold. The report adds a bootstrap 90% interval of the ratio (10,000 resamples of the chains within each side, at $1.50). With its upper end under 1.0 the word is "cheaper", else "cheaper in these runs, not shown beyond chance".
 
-The two targets are decided beside the verdict on instruction checks below and do not change it. A chain whose repair rounds are not finished is in neither figure, and while a counted chain is in that state neither target is decided. A repair session whose output gives a hit in the search for the tests makes its chain invalid for D and C for good.
+The two targets are decided beside the verdict on instruction checks below and do not change it. A chain whose repair rounds are not finished is in neither figure, and while a counted chain is in that state neither target is decided. A repair session whose output gives a hit in the search for the tests makes its chain invalid for D and C for good, and so does an invalid repair session with no retry left. Such a chain is not waited for: the targets are decided on the others, when 4 a side are left. The report names every chain that stopped in a repair round, with the round and the reason.
 
 **Stop rules.** The first three are judged on the `plain` chain of the trial. No counted set follows when one of these holds:
 
 1. The `plain` chain passes every instruction check it reached, reached at least 9 of the 11, and has no regression. Then no difference can be shown on this task.
 2. Auto memory could not be written, the output of a session shows that it read the tests, or a hidden test fails on work that a person judges correct. That is fixed first, and a new trial needs a new decision.
 3. The chain reaches fewer than 7 of the 11 checks because tickets fail on their function. Then the tickets are too hard or unclear.
-4. Four pairs do not fit after the trial. The counted set does not start, and the limit is raised or the comparison stops. That is decided before any counted chain runs.
+4. Four pairs do not fit. The counted set does not start, or does not go on, and the limit is raised or the comparison stops. The runner checks this before the first counted chain and again on every later call, for the chains still to buy.
 
 **Settings.** Every paid run needs `VS_MODEL` and a clean git checkout. The first one writes the model, effort, cap, time limit, Claude Code version, commit and a hash of the task folder into the run folder. A later call with another value, the counted set included, is refused, and so is the report when a record differs, or when that file, a record or a score is missing or cannot be read. The report then names the file. The checkout, its commit and the Claude Code version are compared again before every session, and a change stops the call; the message says what to restore. The number of repair rounds (3) and the charge per defect left are written there too and are refused when changed; `--no-repair` on a new folder runs the tickets alone, and a folder without the setting has no repair rounds. Another side may join a trial under the same settings. Before a snapshot of a repo and `HOME` is kept, the values of the keys passed on and strings with the form of a key are replaced.
 
 **Money.** $300 in total for trial and counted set (`--total 300`, one folder). The costs of a chain are guesses until the trial has run. No ticket starts unless its cap and a quarter of the cap are free. A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap, plus a quarter of the cap, is free. The first chain of a pair asks that sum for both sides. So a chain that costs no more than 1.3 times its trial does not stop half way. A dearer one still can, and it is then shown as not finished.
 
-A repair session counts against the same limit and has the same checks before it as a ticket. A counted chain also reserves all 3 repair rounds: 3 times 1.3 times the mean repair session of the trial chain of its side, or 3 caps when that chain needed no repair. With 3 caps that is $24 on top of a chain, so fewer chains may fit the same limit.
+The counted set starts only when four pairs fit after the trial, each chain at its price as above (1.3 times the tickets of its trial, plus the repair reserve), and one cap and a quarter of it for each side. A chain that is under way is priced for the tickets it has left and the whole reserve, or, in its repair rounds, for its share of the reserve for the rounds left. So chains whose tickets cost up to 1.3 times their trial, and whose repairs stay within the reserve, still make four pairs. With the trial's figures the runner says which `--total` would do. If a chain is stopped while a ticket is scored, the next call scores that ticket from its snapshot and pays no second session.
 
-The counted set starts only when four pairs fit after the trial: three at the cost of the trial chains and a fourth by the rule above. With the trial's figures the runner says which `--total` would do. If a chain is stopped while a ticket is scored, the next call scores that ticket from its snapshot and pays no second session.
+A repair session counts against the same limit and has the same checks before it as a ticket. Its retries count against the two of its chain. A counted chain is priced with its repairs: 1.3 times the tickets of the trial chain of its side, plus 3 rounds at 1.3 times the mean repair session of that trial chain, and at least one cap for the three together. A trial chain that needed no repair says nothing about a repair session, so then one cap is reserved. At a cap of $8 that is $8 a chain or more. A chain that needs more than its reserve can stop in a repair round; it is then shown with the round and the reason.
 
 **Limits and fairness.**
 

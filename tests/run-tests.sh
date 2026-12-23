@@ -6508,10 +6508,13 @@ if command -v python3 >/dev/null 2>&1; then
     vsp="$vsp $!"
   done
 fi
-# test-chain.sh takes minutes: it runs beside the rest of the suite and is collected at the end.
-vsc="$tmp/vs-chain.out"
-( if lim 1200 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-test.rc" ) &
-vsp="$vsp $!"
+# The chain tests take minutes, so they are four scripts that run beside each other and the rest of the suite, each with its own
+# time limit, and are collected at the end.
+vsct="test-chain test-chain-run test-chain-stop test-chain-repair"
+for vsn in $vsct; do
+  ( if lim 1200 bash "$root/tests/vs/$vsn.sh" > "$tmp/$vsn.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/$vsn.rc" ) &
+  vsp="$vsp $!"
+done
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
@@ -6525,14 +6528,16 @@ else
 fi
 
 for p in $vsp; do wait "$p"; done
-vsrc=$(cat "$tmp/vs-chain-test.rc" 2>/dev/null)
-while IFS= read -r l; do
-  case "$l" in
-    "ok    "*) count=$((count + 1)); echo "ok    vs-chain: ${l#ok    }" ;;
-    "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-chain: ${l#FAIL  }" ;;
-  esac
-done < "$vsc"
-upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
+for vsn in $vsct; do
+  vsc="$tmp/$vsn.out"; vsrc=$(cat "$tmp/$vsn.rc" 2>/dev/null)
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-chain: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-chain: ${l#FAIL  }" ;;
+    esac
+  done < "$vsc"
+  upx "vs-chain: tests/vs/$vsn.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
+done
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks-chain/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"; vsrc=$(cat "$tmp/vs-chain-$vsn.rc" 2>/dev/null)
