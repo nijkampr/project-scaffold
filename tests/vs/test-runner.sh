@@ -856,6 +856,16 @@ if mode == "stuck" and not inside:  # a folder that can never be opened, so neve
             raise PermissionError(13, "stuck", str(path))
         return real_open(path, *args, **kw)
     os.open = open_
+if mode == "slowkill" and not inside:  # macOS signals a group one process after the other: here the others die long before the leader
+    import subprocess
+    group_kill = os.killpg
+    def killpg(group, signum):
+        for p in subprocess.run(["pgrep", "-g", str(group)], stdout=subprocess.PIPE, universal_newlines=True).stdout.split():
+            if int(p) != group:
+                os.kill(int(p), signum)
+        time.sleep(0.5)
+        group_kill(group, signum)
+    os.killpg = killpg
 if mode == "onekill" and not inside:  # the first KILL to the group does not arrive
     real_killpg, seen = os.killpg, []
     def killpg(*args):
@@ -880,6 +890,8 @@ for vs1 in validate.py check.py; do
 done
 vhook popen python3 "$vsd/check.py" "$tmp/vhang" "$tmp/vrepo"
 t "check: TERM while a test process is being started still ends that process" '[ "$vrc" = 143 ] && [ ! -s "$vres" ] && vclean'
+rm -rf "$vtd"; mkdir "$vtd"; lim 60 env VH=slowkill PYTHONPATH="$tmp/vh" PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vsup.py" "$vsd/check.py" "$tmp/vhang" "$tmp/vrepo" "$vtd" "$tmp/vready" SIGTERM > "$vres" 2>&1; vrc=$?
+t "check: the worker is killed before the others, so it reports nothing of their end" '[ "$vrc" = 0 ] && grep -qx "exit 143, left \[\], output '"''"'" "$vres" && vclean'
 vhook onekill python3 "$vsd/check.py" "$tmp/vleave" "$tmp/vrepo"
 t "check: it sends KILL again until the group is empty" '[ "$vrc" = 0 ] && vclean'
 vhook onerm python3 "$vsd/check.py" "$tmp/vleave" "$tmp/vrepo"

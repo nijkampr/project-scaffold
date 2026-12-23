@@ -50,6 +50,8 @@ def supervise(prefix):
 def end_group(worker):
     """KILL to the worker and all it started, again until none is left. 5 seconds at most: where nothing reaps orphans (a container
     without an init) the group never gets empty."""
+    # the worker first: a group is not signalled at one instant (macOS), and a worker that sees what it started die reports that
+    worker.kill()
     end = time.time() + 5
     while time.time() < end:
         try:
