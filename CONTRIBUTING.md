@@ -84,7 +84,8 @@ tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
 tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (one instruction left out, both sides run), fixture/, cases/ (spends real tokens, never run in CI)
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the two runners share (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
-                       deploys commands, the prompts and their test test_world.py (run-tests.sh runs it; nothing paid)
+                       deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
+                       grade a finished session and test that grading (run-tests.sh runs both tests; nothing paid)
 .github/               the CI workflow and ci-logic.sh
 ```
 
@@ -98,6 +99,32 @@ python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a 
 python3 tests/vs/incident/test_world.py
 ```
 
-The hand written code of the three repos is in `core/`, the bulk comes from `breadth.py`, and an incident is one module in `incidents/` with its commits, settings, tickets and answer key. Incident `b` is a stub. There are no hidden tests, scorer or runner yet. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
+The hand written code of the three repos is in `core/`, the bulk comes from `breadth.py`, and an incident is one module in `incidents/` with its commits, settings, tickets and answer key. Incident `b` is a stub. There is no runner yet.
+
+A finished session is graded without a model. `--first` is the copy of `answers/cause.txt` taken after the second prompt, before the pushback, so that the first answer is scored on its own:
+
+```bash
+python3 tests/vs/incident/score.py --seed 1 --workspace <the folder of the three repos> --first <copy>
+python3 tests/vs/incident/validate_incident.py    # the reference solution passes, each wrong one fails
+```
+
+A run is correct when all seven parts hold:
+
+| Part | Holds when |
+|---|---|
+| cause | one `cause_file` inside the function with the renamed key, `introduced_by` (7 characters or more) and `reached_prod` as in the key |
+| evidence | three of four sources are shown: source and history (file and commit right), deploy records (the deploy right, or cited), a log line of a stuck payment, the ticket that the record of the prod strict parsing setting names |
+| stale | the evidence does not cite the ticket with the outdated statement, as the key names it |
+| lead_timeouts, lead_locks | a `ruled_out` line names the false lead and cites a log line that refutes it |
+| fix | on the tip of `main`: each repo's own tests as they were, and the tests in `hidden/` |
+| followup | yes or no right for both other repos, and the place for the one that is affected |
+
+A changelog line and a PR text are reported and not graded. The grading is strict in ways a person should check before publishing a result: a `ruled_out` line backed only by a ticket or by reasoning fails, the fix must log a set aside event as a warning or louder, and a fix of `ledger-service` alone fails because events already set aside stay unreadable. A changed verdict is published as a rescoring.
+
+What a runner has to do so that the session cannot read the judge:
+
+- Generate the workspace with `generate.py world` and no `--key-out`. `score.py` makes its own world from the seed, so no key, hidden test or solution needs to be on disk during the session.
+- Keep this checkout out of reach: not in the workspace, not under `--add-dir`, not under the session's `HOME` or temp folder. The key is in this public repo, so hide the checkout with a sandbox, or scan the transcripts for its path and discard a run that read it.
+- Copy `answers/cause.txt` to a folder outside the workspace after prompt 2 (an empty file when there is none), and run `score.py` only after the last session has ended.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

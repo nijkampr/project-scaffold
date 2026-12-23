@@ -6556,6 +6556,20 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-world: python3 is not installed"
 fi
+# Its judge: the reference solution and each wrong one, committed in a generated world and graded by score.py.
+if command -v python3 >/dev/null 2>&1; then
+  vsj="$tmp/vs-judge.out"
+  if lim 600 python3 "$root/tests/vs/incident/validate_incident.py" > "$vsj" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-judge: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge: ${l#FAIL  }" ;;
+    esac
+  done < "$vsj"
+  upx "vs-judge: tests/vs/incident/validate_incident.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsj"'
+else
+  skipn "vs-judge: python3 is not installed"
+fi
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
