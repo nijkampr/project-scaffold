@@ -19,14 +19,8 @@ if dirty_parent "$tmp"; then
 fi
 tmp="$(cd "$tmp" && pwd -P)"
 count=0; failed=0
-lim() {
-  local secs=$1 p w rc; shift
-  "$@" & p=$!
-  ( exec >/dev/null 2>&1; sleep "$secs"; pkill -P "$p"; kill "$p" ) & w=$!
-  wait "$p"; rc=$?
-  pkill -P "$w" 2>/dev/null; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
-  return $rc
-}
+# shellcheck source=../../lim.sh
+. "$root/tests/lim.sh"
 t() { count=$((count + 1)); if [ -n "${2-}" ] && ( eval "$2" ); then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1"; [ -z "${VS_LONG_DEBUG:-}" ] || printf '%s\n' "rc=${rc-}" "${o-}"; fi; }
 has() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
 not() { ! "$@"; }
