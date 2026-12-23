@@ -343,6 +343,10 @@ def run(task):
     # and the handler runs only here
     while not stopped_by and not job.done():
         concurrent.futures.wait([job], timeout=0.05)
+    if not stopped_by and job.exception():
+        # Python reports it on the way out, which blocks on a stderr nobody reads: the signals end the process by themselves again
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
     if not stopped_by:
         os._exit(job.result())  # an exception of main() is raised here, and ends the process with its traceback
     end = time.time() + 2

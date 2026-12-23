@@ -872,7 +872,7 @@ t "validate: one INT or TERM to its process group gives 130 or 143, no traceback
 # nobody reads its output and the pipe is full, so it hangs in a print: TERM and INT still end it
 cat > "$tmp/vfull.py" <<'PY'
 import os, signal, subprocess, sys, time
-script, task, tmp, sig = sys.argv[1], sys.argv[2], sys.argv[3], getattr(signal, sys.argv[4])
+script, task, tmp, sig, stream = sys.argv[1], sys.argv[2], sys.argv[3], getattr(signal, sys.argv[4]), sys.argv[5]
 r, w = os.pipe()
 os.set_blocking(w, False)
 for size in (4096, 1):
@@ -882,8 +882,8 @@ for size in (4096, 1):
     except BlockingIOError:
         pass
 os.set_blocking(w, True)
-p = subprocess.Popen([sys.executable, script, task], env=dict(os.environ, TMPDIR=tmp), stdout=w, start_new_session=True)
-time.sleep(4)  # long enough to reach its first line, where it stays
+p = subprocess.Popen([sys.executable, script, task], env=dict(os.environ, TMPDIR=tmp), start_new_session=True, **{stream: w})
+time.sleep(4)  # long enough to reach its first write to that stream, where it stays
 if p.poll() is not None:
     sys.exit("ended by itself: %d" % p.returncode)
 p.send_signal(sig)
@@ -896,8 +896,14 @@ except subprocess.TimeoutExpired:
 print("exit %d, left %s" % (p.returncode, os.listdir(tmp)))
 PY
 for vsig in SIGTERM:143 SIGINT:130; do
-  rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vfull.py" "$vsd/validate.py" "$vsd/tasks/discount" "$vtd" "${vsig%:*}" > "$vres" 2>&1; vrc=$?
+  rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vfull.py" "$vsd/validate.py" "$vsd/tasks/discount" "$vtd" "${vsig%:*}" stdout > "$vres" 2>&1; vrc=$?
   t "validate: ${vsig%:*} ends it while its output is blocked, with ${vsig#*:}, no process and no temp folder" '[ "$vrc" = 0 ] && grep -qx "exit ${vsig#*:}, left \[\]" "$vres" && ! pgrep -f "$vtd" > /dev/null'
+done
+# the same while it reports an exception of its own (here: a task folder that is not there) to a full pipe on stderr: there is
+# nothing left to clean up, so the signal ends it the default way
+for vsig in SIGTERM:-15 SIGINT:-2; do
+  rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vfull.py" "$vsd/validate.py" "$vsd/tasks/nope" "$vtd" "${vsig%:*}" stderr > "$vres" 2>&1; vrc=$?
+  t "validate: ${vsig%:*} ends it while the report of its own exception is blocked, no temp folder left" '[ "$vrc" = 0 ] && grep -qx "exit ${vsig#*:}, left \[\]" "$vres"'
 done
 # a child ended by INT or TERM a moment before validate.py gets the signal: no result, no line, no traceback. When no signal
 # follows, it is a failure as any other
@@ -994,6 +1000,35 @@ sys.exit(v.run("unused"))
 PY
 rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vstall.py" "$vsd" "$vtd" > "$vres" 2>&1; vrc=$?
 t "validate: a process that stood still after the signal still waits for the thread that writes: no temp folder" '[ "$vrc" = 143 ] && [ -z "$(ls -A "$vtd")" ]'
+# TERM that is handled inside subprocess.Popen, after the test process exists and before check.py holds it: that process is still killed
+cat > "$tmp/vpopen.py" <<'PY'
+import os, signal, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import check as c
+started = []
+class Popen(subprocess.Popen):
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        started.append(self.pid)
+        os.kill(os.getpid(), signal.SIGTERM)
+        for _ in range(100):  # the handler runs here, inside Popen
+            pass
+c.subprocess.Popen = Popen
+signal.signal(signal.SIGTERM, getattr(c, "stop", lambda signum, frame: sys.exit(128 + signum)))
+try:
+    c.run_tests(sys.argv[2], sys.argv[2], sys.argv[2])
+    print("returned")
+except SystemExit as e:
+    try:
+        os.kill(started[0], 0)
+        print("exit %s, the test process is still there" % e.code)
+        os.kill(started[0], signal.SIGKILL)
+    except ProcessLookupError:
+        print("exit %s, the test process is gone" % e.code)
+PY
+rm -rf "$tmp/vsleep"; mkdir "$tmp/vsleep"; printf 'import time, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        time.sleep(20)\n' > "$tmp/vsleep/test_a.py"
+lim 40 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vpopen.py" "$vsd" "$tmp/vsleep" > "$vres" 2>&1; vrc=$?
+t "check: TERM handled inside Popen still kills the test process" '[ "$vrc" = 0 ] && grep -qx "exit 143, the test process is gone" "$vres"'
 # check.py alone under Ctrl-C ends as under TERM: no traceback, its temp folder gone
 cat > "$tmp/vcheck.py" <<'PY'
 import os, signal, subprocess, sys, time

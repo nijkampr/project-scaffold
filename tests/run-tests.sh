@@ -6524,7 +6524,7 @@ upx "lim: a command that ends in time keeps its own exit code" '[ "$ltrc" = 3 ]'
 # The kit-against-plain comparison (tests/vs): the runner against a fake claude, and the hidden checks of each task against their
 # good and wrong solutions. Each case of those two is counted here under its own line.
 vso="$tmp/vs.out"
-if lim 540 bash "$root/tests/vs/test-runner.sh" > "$vso" 2>&1; then vsrc=0; else vsrc=$?; fi
+if lim 900 bash "$root/tests/vs/test-runner.sh" > "$vso" 2>&1; then vsrc=0; else vsrc=$?; fi
 while IFS= read -r l; do
   case "$l" in
     "ok    "*) count=$((count + 1)); echo "ok    vs-runner: ${l#ok    }" ;;
