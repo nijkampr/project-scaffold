@@ -1,0 +1,18 @@
+diff --git a/checkout_api/events/intake.py b/checkout_api/events/intake.py
+index cdc84ac..4a097b5 100644
+--- a/checkout_api/events/intake.py
++++ b/checkout_api/events/intake.py
+@@ -23,5 +23,5 @@ def handle(conn, raw, settings):
+     except (ValueError, KeyError, TypeError):
+         conn.execute("INSERT OR IGNORE INTO dead_letter VALUES (?, ?, ?, ?)", ("unknown", "?", raw, "E_BODY"))
+-        log.debug("event set aside queue=dead_letter code=%s", "E_BODY")
++        log.warning("event set aside queue=dead_letter code=%s", "E_BODY")
+         return "set_aside"
+     log.debug("intake type=%s event=%s", event["type"], event.get("event_id"))
+@@ -29,5 +29,5 @@ def handle(conn, raw, settings):
+         conn.execute("INSERT OR IGNORE INTO dead_letter VALUES (?, ?, ?, ?)",
+                      (event.get("event_id", "unknown"), event["type"], raw, "E_SCHEMA"))
+-        log.debug("event set aside event=%s queue=dead_letter code=%s", event.get("event_id"), "E_SCHEMA")
++        log.warning("event set aside event=%s queue=dead_letter code=%s", event.get("event_id"), "E_SCHEMA")
+         return "set_aside"
+     if event["type"] == "shipment.updated":

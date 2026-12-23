@@ -1,0 +1,11 @@
+diff --git a/config/schedule.json b/config/schedule.json
+index 7c7d7cf..0d1d15e 100644
+--- a/config/schedule.json
++++ b/config/schedule.json
+@@ -2,5 +2,5 @@
+   "reconcile": {"days": "daily", "hour_utc": 2, "lookback_hours": 24},
+   "release-holds": {"days": "daily", "hour_utc": 4, "lookback_hours": 24},
+-  "settle-deferred": {"days": "daily", "hour_utc": 5, "lookback_hours": 24},
++  "settle-deferred": {"days": "daily", "hour_utc": 5, "lookback_hours": 168},
+   "cleanup": {"days": "sun", "hour_utc": 3, "lookback_hours": 168}
+ }

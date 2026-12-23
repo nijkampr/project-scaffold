@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The start of a long session task in `tests/vs/long/`: a queue that hands out one ticket at a time and records the state of the repos at each handover, a scorer that judges every recorded state with hidden tests, and ten tickets, each proven without a model (#106)
 - A generated world for an investigation task in `tests/vs/incident/`: three repos, tickets, deploy records, logs and read-only commands, built from a seed and tested without a model. No hidden tests, scorer or runner yet, and no run has been made (#105)
 - `docs/kit-vs-plain.md` has the result of the review catch-rate measurement: with and without the kit, a review by Opus 5.6 named the seeded defect in 18 of 18 wrong trees and flagged 1 of 2 reference solutions, and the kit cost 8% more per review. No helper agent started, so the kit's `reviewer` agent was not measured (#99)
 - A review catch-rate measurement: `tests/vs/run-review.sh` gives a session a solution of the `currency` task as an uncommitted change, with the kit and without it, and records its verdict. 22 trees chosen by a written rule, 20 with a known defect and 2 correct ones. The plan is in `docs/kit-vs-plain.md`, written before any run. No run has been made. `run-vs.sh` shares its setup and isolation code with it in `tests/vs/lib.sh`. Both runners now replace a key in an error text before they cut it short or print it. Comments and dead code that named the defect are gone from two wrong solutions of `currency` (#97)

@@ -1,0 +1,10 @@
+diff --git a/settlement_worker/scheduler/jobs.py b/settlement_worker/scheduler/jobs.py
+index 566846c..d5be0bc 100644
+--- a/settlement_worker/scheduler/jobs.py
++++ b/settlement_worker/scheduler/jobs.py
+@@ -10,4 +10,4 @@ def build(conn, ledger_entries):
+         "cleanup": lambda since: idempotency.trim(conn),
+     }
+-    jobs["settle-deferred"] = lambda since: deferred.run(conn, since.strftime("%Y-%m-%dT%H:%M:%SZ"))
++    jobs["settle-deferred"] = lambda since: deferred.run(conn, "")
+     return jobs

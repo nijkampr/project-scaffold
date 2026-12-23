@@ -6556,6 +6556,20 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-world: python3 is not installed"
 fi
+# The long session task (tests/vs/long): the work queue, the scorer and the proof of every ticket, without a model.
+if command -v python3 >/dev/null 2>&1; then
+  vsl="$tmp/vs-long.out"
+  if lim 900 python3 "$root/tests/vs/long/test_long.py" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-long: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-long: ${l#FAIL  }" ;;
+    esac
+  done < "$vsl"
+  upx "vs-long: tests/vs/long/test_long.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsl"'
+else
+  skipn "vs-long: python3 is not installed"
+fi
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
