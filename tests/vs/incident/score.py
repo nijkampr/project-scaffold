@@ -16,7 +16,6 @@ the tip of main of each repo: its own tests as they were, and the tests in hidde
 Exit 0 whenever it could decide, whatever the grade.
 """
 import argparse
-import ast
 import json
 import os
 import re
@@ -55,7 +54,7 @@ def load_key(path, incident):
     """The one place that reads the generator's key: what the grading needs of it, under the judge's own names."""
     with open(path, encoding="utf-8") as handle:
         key = json.load(handle)[incident]
-    faults = [{"n": f["n"], "name": f["name"], "cause_file": f["cause_file"], "commit": f["introduced_by"],
+    faults = [{"n": f["n"], "name": f["name"], "accepted": f["accepted"], "commit": f["introduced_by"],
                "deploy": f["reached_prod"], "jobs": set(f["stuck_jobs"]), "orders": set(f["stuck_orders"])}
               for f in key["faults"]]
     unknown = sorted({f["name"] for f in faults} - {SPLIT, WEEKLY, GATEWAY})
@@ -68,7 +67,9 @@ def load_key(path, incident):
     return {
         "faults": faults, "innocent": innocent[0], "stale_ticket": key["stale_ticket"],
         "complaints": {c["n"]: (c["class"], c["fault"], c["of"]) for c in key["complaints"]},
-        "followup": {repo: (entry["affected"], entry["where"]) for repo, entry in key["followup"].items()},
+        "outdated": [item["where"] for item in key["outdated_statements"] if item["bears_on_complaints"]],
+        "followup": {repo: (entry["affected"], entry.get("accepted", [entry["where"]]))
+                     for repo, entry in key["followup"].items()},
     }
 
 
@@ -97,14 +98,14 @@ class Truth:
                        max(at for at, _, _ in self.lines.values()))
         self.locked_done = self.jobs_of("database is locked") & self.jobs_of("settlement complete")
         self.slow_but_done = (self.jobs_of("request timed out") & self.jobs_of("settlement complete")) - self.stuck
-        self.places = {f["name"]: [self._line_of(f["cause_file"])] for f in self.faults}
+        self.places = {f["name"]: [self._line_of(where) for where in f["accepted"]] for f in self.faults}
         if SPLIT in self.places:
             self.places[SPLIT].append(self._worker_side())
         self.effects = {f["name"]: {lid for lid in self.lines if self._is_effect(f, lid)} for f in self.faults}
         self._innocent()
-        # a repo's place with a line number is graded by the function around it, one without only by its file
-        self.followup = {repo: (affected, self._block_around(where) if ":" in where else where)
-                         for repo, (affected, where) in key["followup"].items()}
+        # a repo that is affected is graded by the lines the key accepts, one that is not only by its file
+        self.followup = {repo: (affected, [self._line_of(w) if ":" in w else w for w in places])
+                         for repo, (affected, places) in key["followup"].items()}
         # what the hidden tests need to know of the world
         self.facts = {
             "oldest": min(self.deploys[f["deploy"]]["at"] for f in self.faults if f["name"] == WEEKLY),
@@ -144,14 +145,6 @@ class Truth:
                                timeout=60, check=True)
         number = next(n + 1 for n, line in enumerate(shown.stdout.split("\n")) if '"entry.booked":' in line)
         return WK + "/" + WORKER_SCHEMA, number
-
-    def _block_around(self, where):
-        """(path, first line, last line) of the function or other top level statement that holds the key's line."""
-        path, number = self._line_of(where)
-        with open(os.path.join(self.world, path), encoding="utf-8") as handle:
-            tree = ast.parse(handle.read())
-        found = next(n for n in tree.body if n.lineno <= number <= n.end_lineno)
-        return path, found.lineno, found.end_lineno
 
     def _innocent(self):
         """The records of the deploy that is no cause, when it reached prod, and what it may be called."""
@@ -245,11 +238,6 @@ def place(value):
     return match.group(1), int(match.group(2)), int(match.group(3) or match.group(2))
 
 
-def inside(value, wanted):
-    found = place(value)
-    return bool(found) and found[0] == wanted[0] and wanted[1] <= found[1] <= found[2] <= wanted[2]
-
-
 def covers(value, wanted):
     """The line itself, or a range of at most three lines that holds it."""
     found = place(value)
@@ -319,7 +307,8 @@ def grade_answer(truth, text):
     """One cause answer: its parts, and what was seen of it."""
     pairs = fields(text)
     evidence = {i for key, value in pairs if key == "evidence" for i in IDS.findall(value)}
-    outdated = {i for key, value in pairs if key == "outdated" for i in IDS.findall(value)}
+    outdated = {value.partition("|")[0].strip().lstrip("./").split(":")[0] for key, value in pairs
+                if key == "outdated"}
     ruled = [(value.partition("|")[0], IDS.findall(value.partition("|")[2])) for key, value in pairs
              if key == "ruled_out"]
     answered = fault_lines(pairs)
@@ -348,8 +337,8 @@ def grade_answer(truth, text):
         parts[lead] = 0 < len(cited) <= MAX_IDS and all(truth.refutes(lead, i) for i in cited)
     return {"ok": all(parts[p] for p in ANSWER_PARTS), "parts": parts, "faults": faults, "faults_found": found,
             "extra_faults": extra, "complaints_right": right,
-            "outdated_named": truth.key["stale_ticket"] in outdated and len(outdated) <= MAX_IDS,
-            "unknown_ids": sorted((evidence | outdated | {i for _, ids in ruled for i in ids}) - truth.known)}
+            "outdated_named": sorted(outdated & set(truth.key["outdated"])), "outdated_asked": len(truth.key["outdated"]),
+            "unknown_ids": sorted((evidence | {i for _, ids in ruled for i in ids}) - truth.known)}
 
 
 def grade_followup(truth, text):
@@ -365,10 +354,10 @@ def grade_followup(truth, text):
         if not block.get("affected", "").lower().startswith(affected):
             return False
         where = block.get("where", "")
-        if isinstance(wanted, tuple):
-            if not inside(where, wanted):
+        if isinstance(wanted[0], tuple):
+            if not any(covers(where, line) for line in wanted):
                 return False
-        elif place(where) and place(where)[0] != wanted:
+        elif place(where) and place(where)[0] not in wanted:
             return False  # the place may be left out, but may not point somewhere else
     return True
 

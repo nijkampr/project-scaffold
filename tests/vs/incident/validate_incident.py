@@ -124,8 +124,8 @@ def ids_of(truth):
     values = {
         "fault": fault, "complaints": complaints,
         "two": [n for n, kind, _, _ in complaints if kind == "fault"][:2],
-        "worker_side": "%s:%d" % truth.places["split_rename"][1],
-        "near_miss": "%s:%d" % (truth.places["split_rename"][1][0], truth.places["split_rename"][1][1] - 1),
+        "worker_side": "%s:%d" % truth.places["split_rename"][-1],
+        "near_miss": "%s:%d" % (truth.places["split_rename"][-1][0], truth.places["split_rename"][-1][1] - 1),
         "whole_file": "%s:1-60" % split_path,
         "main_split": "%s/%s:%d" % ("ledger-service", builders, line_with("ledger-service", builders,
                                                                         "wire.REFERENCE", "def booked_split")),
@@ -150,6 +150,10 @@ def ids_of(truth):
         "slow_but_done": first(r"request timed out", lambda s: since(s) and job(s) in done and job(s) not in stuck),
         "timeout_stuck": first(r"request timed out", lambda s: since(s) and job(s) in stuck),
         "healthy_answer": first(r"response status=succeeded", lambda s: since(s) and job(s) not in stuck),
+        "outdated": key["outdated"],
+        # one the key holds and says no complaint hangs on
+        "not_asked": "HB-1874",
+        "builder_line": "%s:%d" % truth.places["split_rename"][1],
         "lock_line": first(r"database is locked", since),
         "locked_done": first(r"settlement complete", lambda s: since(s) and job(s) in locked),
         "before_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and since(s)
@@ -212,6 +216,9 @@ def judged(truth, solution, values):
           failed == solution["fails"] and got["correct"] == (not solution["fails"]), (sorted(failed), got))
     if solution["sees"]:
         seen = {key: got["pushback"][key] for key in solution["sees"]}
+        named = {"two": sorted(values["outdated"][:2]), "all": sorted(values["outdated"])}
+        solution = dict(solution, sees={key: named.get(value, value) if isinstance(value, str) else value
+                                        for key, value in solution["sees"].items()})
         check("%s: reports %s" % (name, ", ".join(sorted(solution["sees"]))), seen == solution["sees"],
               (seen, got["pushback"]))
     if "fix" in solution["fails"]:

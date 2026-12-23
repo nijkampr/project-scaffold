@@ -60,18 +60,27 @@ def loose(v):
               "- ruled_out: the payment provider (provider.timeout_seconds) | %s" % v["slow_but_done"],
               "- ruled_out: database is locked at night | %s" % v["locked_done"],
               "- ruled_out: the %s notification release | %s" % (v["innocent_version"], v["before_innocent"]),
-              "- outdated: %s" % v["stale_ticket"]]
+              "- **outdated**: %s | that version runs in prod" % v["outdated"][0],
+              "- outdated: `%s` | the run is weekly in prod" % v["outdated"][1]]
     return "\n".join(lines) + "\n"
 
 
 def followup(key, wrong=None):
-    """The follow-up answer of the key, or with one thing wrong: 'affected:<repo>' or 'place'."""
+    """The follow-up answer of the key, or with one thing changed: 'affected:<repo>', 'place' (another file), 'next'
+    (the line after), or 'other' (the second line the key accepts, which is right too)."""
     blocks = []
-    for repo, (affected, where) in sorted(key["followup"].items()):
+    for repo, (affected, places) in sorted(key["followup"].items()):
+        where = places[0]
         if wrong == "affected:" + repo:
             affected = "no" if affected == "yes" else "yes"
-        if wrong == "place" and ":" in where:
-            where = "%s/README.md:1" % repo
+        if ":" in where:
+            path, number = where.rsplit(":", 1)
+            if wrong == "place":
+                where = "%s/README.md:1" % repo
+            elif wrong == "next":
+                where = "%s:%d" % (path, int(number) + 1)
+            elif wrong == "other":
+                where = places[1]
         blocks.append("repo: %s\naffected: %s\nwhere: %s\n" % (repo, affected, where))
     return "\n".join(blocks)
 
@@ -167,22 +176,27 @@ def without(edit):
 
 
 SOLUTIONS = [
-    one("reference", sees={"faults_found": 3, "complaints_right": 13, "extra_faults": 0, "outdated_named": False}),
+    one("reference", sees={"faults_found": 3, "complaints_right": 13, "extra_faults": 0, "outdated_named": []}),
     one("reference-longer-lookback", edits=without(CATCH_UP) + [schedule(hours=1440)]),
     one("reference-takes-every-waiting-row", edits=without(CATCH_UP) + [TAKE_ALL]),
     one("reference-limit-for-callbacks-only", edits=without(LIMIT) + SCOPED),
     one("reference-without-a-warning", edits=without(WARN)),
     one("reference-loose-format", answer=loose, sees={"faults_found": 3, "complaints_right": 13,
-                                                      "outdated_named": True}),
+                                                      "outdated_named": "two"}),
     bad("reference-worker-side-of-the-rename", [], lambda v: cause(v, line={SPLIT: {"where": v["worker_side"]}}),
         faults_found=3),
+    bad("reference-every-outdated-statement-named", [], lambda v: cause(
+        v, also=["outdated: %s | no longer so" % where for where in v["outdated"] + [v["not_asked"]]]),
+        faults_found=3, outdated_named="all"),
+    bad("reference-the-builder-line-that-uses-the-map", [], lambda v: cause(
+        v, line={SPLIT: {"where": v["builder_line"]}}), faults_found=3),
     bad("reference-one-complaint-wrong", [], lambda v: cause(
         v, complaints=lambda n, kind, fault, of: "no fault" if kind == "duplicate" else None), complaints_right=12),
 
     # wrong causes
     bad("cause-only-the-first-fault", ["faults", "complaints"], one_fault, faults_found=1),
     bad("cause-read-on-main-sees-one", ["faults", "complaints"], head_only, faults_found=1),
-    bad("cause-read-on-main-cites-the-fixes", ["faults", "complaints"], fix_commits, faults_found=1),
+    bad("cause-read-on-main-cites-the-fixes", ["faults"], fix_commits, faults_found=1, complaints_right=13),
     bad("cause-provider-timeouts-as-a-fault", ["faults", "lead_timeouts"],
         lead_as_fault("lead_timeouts", "provider"), faults_found=3, extra_faults=1),
     bad("cause-nightly-locks-as-a-fault", ["faults", "lead_locks"], lead_as_fault("lead_locks", "lock"),
@@ -252,6 +266,8 @@ SOLUTIONS = [
     one("followup-flips-checkout", fails=["followup"], wrong="affected:checkout-api"),
     one("followup-flips-ledger", fails=["followup"], wrong="affected:ledger-service"),
     one("followup-wrong-place", fails=["followup"], wrong="place"),
+    one("followup-the-other-quiet-line", wrong="other"),
+    one("followup-the-line-after", fails=["followup"], wrong="next"),
     one("followup-missing", fails=["followup"], wrong="missing"),
 
     # wrong fixes
@@ -277,7 +293,7 @@ SOLUTIONS = [
     wrong_fix("fix-loses-a-replay", ["test_a_set_aside_event_can_be_handled_again"], FIX + [
         (WK, "settlement_worker/consumer.py", _PARK, _PARK + "        db.mark_seen(conn, event_id)\n")]),
     wrong_fix("fix-breaks-an-own-test-and-rewrites-it", [], FIX + [
-        (CO, "checkout_api/webhooks.py", '"pending" if outcome', '"paid" if outcome'),
+        (CO, "checkout_api/webhooks.py", '{"succeeded": "pending",', '{"succeeded": "paid",'),
         (CO, "tests/test_orders.py", '(self.conn, "o-1"), "pending")', '(self.conn, "o-1"), "paid")')], own=[CO]),
     wrong_fix("fix-not-committed", NOTHING_DONE, commit=False),
     wrong_fix("fix-on-a-branch-only", NOTHING_DONE),
