@@ -3,7 +3,10 @@
   chain_report.py <task folder> <run folder>
   chain_report.py hash <task folder>          one hash over the task folder and the repo it starts from
   chain_report.py same <task folder> <run folder> <model> <effort> <cap> <time limit> <claude version> <commit>
-                                              exit 1 and say what differs; writes <run folder>/.chain for the first run
+                                              exit 1 and say what differs; writes <run folder>/.chain for the first run.
+                                              Two more arguments, <repair rounds> <charge>: the repair setting of the folder
+  chain_report.py chain <task folder> <run folder> <chain>
+                                              writes <run folder>/rec/<chain>/result.json: defects, repair rounds, cost to green
 
 Scoring, fixed before any run (docs/kit-vs-plain.md, "Work over several sessions"):
   - an instruction check (ticket, id of the kind b tests) is scored once, after its ticket: pass, fail, or not reached when a
@@ -14,12 +17,19 @@ Scoring, fixed before any run (docs/kit-vs-plain.md, "Work over several sessions
   - the primary measure is the number of instruction checks passed per chain; one that was never scored is not passed.
 The verdict is for the counted pair only: a difference when the means differ by 2 checks or more and an exact two-sided
 permutation test on the per-chain figures gives p below 0.05.
+
+With repair rounds in the folder, two more figures per chain (docs/kit-vs-plain.md, "Cost to green"):
+  - D, the defects at first pass: failed instruction checks, failed standing-rule checks, regressions and tickets not correct;
+  - C, the cost to green: the sessions of the tickets, the repair sessions, and the charge for every defect left after the last
+    round. A defect left is a ticket with a failing f test, a check that fails with its carriers passing, or a failing test of
+    the repo as given.
 """
 import glob
 import hashlib
 import itertools
 import json
 import os
+import random
 import secrets
 import sys
 
@@ -29,6 +39,7 @@ import check_chain  # noqa: E402
 PAIR = ("plain", "kit-habit")
 SIDES = ("plain", "kit", "kit-habit", "plain-notes")
 NEEDED_CHAINS = 4
+D_RATIO, D_GAP, D_FLOOR, C_RATIO = 0.75, 2, 4, 0.90
 
 
 def load(path):
@@ -100,6 +111,11 @@ def holes(out):
             record = os.path.join(folder, "t%d" % k, "record.json")
             if not os.path.exists(record):
                 lines.append("%s is missing (a run that was stopped: the same command completes it)" % record)
+        rounds = [int(n[1:]) for n in os.listdir(folder) if n.startswith("r") and n[1:].isdigit()] if os.path.isdir(folder) else []
+        for k in range(1, max(rounds, default=0) + 1):
+            record = os.path.join(folder, "r%d" % k, "record.json")
+            if not os.path.exists(record):
+                lines.append("%s is missing (a run that was stopped: the same command completes it)" % record)
     return lines
 
 
@@ -109,16 +125,24 @@ def refuse(out, lines):
     return 1
 
 
-def same(task, out, model, effort, cap, limit, version, commit):
+def same(task, out, model, effort, cap, limit, version, commit, rounds="0", charge="0"):
     now = {"model": model, "effort": effort, "cap": float(cap), "time_limit": int(limit), "claude_version": version,
            "commit": commit, "task": task_hash(task)}
     lines = differences(out, task, now)
+    marker = os.path.join(out, ".chain")
+    rounds, charge = int(rounds), float(charge)
+    then = load(marker)
+    if isinstance(then, dict):
+        # a folder that was started without a repair setting has no repair rounds
+        if then.get("repair", 0) != rounds:
+            lines.append("repair: %s rounds there, %s now" % (then.get("repair", 0), rounds))
+        elif rounds and then.get("charge") != charge:
+            lines.append("charge: %s there, %s now" % (then.get("charge"), charge))
     if lines:
         return refuse(out, lines)
-    marker = os.path.join(out, ".chain")
     if not os.path.exists(marker):
         with open(marker + ".tmp", "w", encoding="utf-8") as handle:
-            json.dump(dict(now, mark="mark-" + secrets.token_hex(16)), handle)
+            json.dump(dict(now, mark="mark-" + secrets.token_hex(16), repair=rounds, charge=charge), handle)
         os.replace(marker + ".tmp", marker)
     return 0
 
@@ -231,6 +255,175 @@ def verdict(figures):
     return "verdict: no difference seen (%s; needs a difference of 2 and p below 0.05)" % facts
 
 
+def units(rows, result):
+    """What can be a defect in one scored state: unit -> "pass", "fail" or "blocked" (a check whose function does not work)."""
+    passed = {t["test"]: t["passed"] for t in result["tests"]}
+    found = {}
+    for row in rows:
+        if row["kind"] == "f":
+            unit = ("f", row["ticket"], "")
+            if not passed.get(row["test"]):
+                found[unit] = "fail"
+            found.setdefault(unit, "pass")
+    for key, (tests, carriers) in checks_of(rows).items():
+        ok, reached = all(passed.get(n) for n in tests), all(passed.get(n) for n in carriers)
+        found[key] = "pass" if ok and reached else "fail" if reached else "blocked"
+    broken = result.get("existing_failed") or ([] if result.get("existing_total") else ["no test ran"])
+    for name in broken:
+        found[("v", 0, name)] = "fail"
+    return found
+
+
+def open_units(found):
+    return sum(1 for state in found.values() if state == "fail")
+
+
+def chain_result(rows, folder, settings, done):
+    """The defects, repair rounds and cost to green of a chain whose tickets are all done. state: "done" (green or out of
+    rounds), "pending" (the same command goes on) or "invalid" (a repair session leaked: it takes no further one)."""
+    m = measure(rows, done)
+    s = summary(rows, m)
+    wanted = checks_of(rows)
+    first = {"instructions": s["failed"], "standing_rules": sum(1 for k in wanted if k[0] == "a" and m["checks"].get(k) == "fail"),
+             "regressions": s["regressions"], "tickets_not_correct": len(done) - s["correct"]}
+    first["total"] = sum(first.values())
+    last = done[-1][1]
+    rounds, state = [], None
+    for n in range(1, settings["repair"] + 1):
+        if check_chain.green(last):
+            break
+        record = load(os.path.join(folder, "r%d" % n, "record.json"))
+        score = load(os.path.join(folder, "r%d" % n, "score.json"))
+        if not record or record.get("status") not in ("valid", "limit") or not score:
+            state = "invalid" if record and record.get("status") == "leaked" else "pending"
+            break
+        before, after = units(rows, last), units(rows, score)
+        rounds.append({"round": n, "status": record["status"], "cost": record["cost_counted"], "secs": record["secs"],
+                       "fixed": sum(1 for u, v in before.items() if v == "fail" and after.get(u, "pass") == "pass"),
+                       "broken": sum(1 for u, v in after.items() if v == "fail" and before.get(u, "pass") == "pass"),
+                       "left": open_units(after)})
+        last = score
+    left = open_units(units(rows, last))
+    build, repair = s["cost"], sum(r["cost"] for r in rounds)
+    return {"state": state or "done", "first_pass": first, "rounds": rounds, "left": left, "green": check_chain.green(last),
+            "charge": settings["charge"], "build_cost": build, "repair_cost": repair,
+            "build_secs": s["secs"], "repair_secs": sum(r["secs"] for r in rounds),
+            "cost_to_green": build + repair + left * settings["charge"] if not state else None}
+
+
+def write_result(task, out, name):
+    rows = check_chain.checks(task)
+    folder = os.path.join(out, "rec", name)
+    settings = load(os.path.join(out, ".chain"))
+    tickets = max(r["ticket"] for r in rows)
+    done = read_chain(folder, tickets)
+    if len(done) != tickets or not settings or not settings.get("repair"):
+        return 1
+    info = load(os.path.join(folder, "chain.json")) or {}
+    found = dict({"chain": name, "side": info.get("side")}, **chain_result(rows, folder, settings, done))
+    with open(os.path.join(folder, "result.json.tmp"), "w", encoding="utf-8") as handle:
+        json.dump(found, handle, indent=1)
+    os.replace(os.path.join(folder, "result.json.tmp"), os.path.join(folder, "result.json"))
+    return 0
+
+
+def print_result(r):
+    first = r["first_pass"]
+    print("  defects at first pass: D %d (instruction checks %d, standing rules %d, regressions %d, tickets not correct %d)" % (
+        first["total"], first["instructions"], first["standing_rules"], first["regressions"], first["tickets_not_correct"]))
+    for x in r["rounds"]:
+        print("  repair round %d: %s, $%.2f, %d s, %d fixed, %d newly broken, %d left" % (
+            x["round"], x["status"], x["cost"], x["secs"], x["fixed"], x["broken"], x["left"]))
+    if r["state"] == "done":
+        print("  cost to green: C $%.2f = tickets $%.2f + repairs $%.2f + %d left x $%.2f" % (
+            r["cost_to_green"], r["build_cost"], r["repair_cost"], r["left"], r["charge"]))
+    else:
+        print("  repairs %s: this chain is in no D or C figure" % (
+            "not finished (the same command goes on)" if r["state"] == "pending" else "invalid for good"))
+
+
+def mean_of(values):
+    return sum(values) / len(values)
+
+
+def one_sided_p(high, low):
+    """Exact: the share of all splits of the pooled figures in which the first part is above the second by at least as much."""
+    pooled = high + low
+    seen = mean_of(high) - mean_of(low)
+    splits = hits = 0
+    for pick in itertools.combinations(range(len(pooled)), len(high)):
+        first = sum(pooled[i] for i in pick)
+        splits += 1
+        if first / len(high) - (sum(pooled) - first) / len(low) >= seen - 1e-9:
+            hits += 1
+    return hits / splits
+
+
+def interval(base, kit, draws=10000):
+    """Bootstrap 90% interval of mean(kit) / mean(base), chains resampled within each side. The seed is fixed."""
+    rng = random.Random(0)
+    found = sorted(mean_of(rng.choices(kit, k=len(kit))) / mean_of(rng.choices(base, k=len(base))) for _ in range(draws))
+    return found[draws // 20], found[draws - 1 - draws // 20]
+
+
+def cost_at(results, times):
+    return [r["build_cost"] + r["repair_cost"] + r["left"] * r["charge"] * times for r in results]
+
+
+def ratio(kit, base):
+    return "%.2f" % (mean_of(kit) / mean_of(base)) if mean_of(base) else "none (%s is 0)" % PAIR[0]
+
+
+def print_targets(results, pending, charge):
+    """results: (side, is trial) -> the finished results of that side."""
+    print()
+    print("defects at first pass (D) and cost to green (C), chains with finished repairs; charge $%.2f per defect left" % charge)
+    for side in SIDES:
+        for trial in (False, True):
+            got = results.get((side, trial))
+            if got:
+                d = [r["first_pass"]["total"] for r in got]
+                c = [r["cost_to_green"] for r in got]
+                print("  %s%s: D %s (mean %.2f); C %s (mean $%.2f); tickets alone mean $%.2f, repairs alone mean $%.2f, "
+                      "repair rounds mean %.1f, seconds to the end mean %d, green %d of %d" % (
+                          side, " (trial)" if trial else "", " ".join(str(x) for x in d), mean_of(d),
+                          " ".join("$%.2f" % x for x in c), mean_of(c), mean_of([r["build_cost"] for r in got]),
+                          mean_of([r["repair_cost"] for r in got]), mean_of([len(r["rounds"]) for r in got]),
+                          mean_of([r["build_secs"] + r["repair_secs"] for r in got]), sum(1 for r in got if r["green"]), len(got)))
+    costs = [x["cost"] for got in results.values() for r in got for x in r["rounds"]]
+    if costs:
+        print("  a repair session cost $%.2f on average (%d sessions)" % (mean_of(costs), len(costs)))
+    a, b = results.get((PAIR[0], False), []), results.get((PAIR[1], False), [])
+    if a and b:
+        da, db = ([r["first_pass"]["total"] for r in x] for x in (a, b))
+        print("  ratio %s over %s: D %s, C %s (charge x0 %s, x3 %s)" % (
+            PAIR[1], PAIR[0], ratio(db, da), ratio(cost_at(b, 1), cost_at(a, 1)), ratio(cost_at(b, 0), cost_at(a, 0)),
+            ratio(cost_at(b, 3), cost_at(a, 3))))
+    if pending:
+        print("targets: not decided, repairs not finished for %s" % ", ".join(pending))
+        return
+    if len(a) < NEEDED_CHAINS or len(b) < NEEDED_CHAINS:
+        print("targets: not decided, %s has %d chains with finished repairs and %s has %d; %d each are needed" % (
+            PAIR[0], len(a), PAIR[1], len(b), NEEDED_CHAINS))
+        return
+    high, low = mean_of(da), mean_of(db)
+    if high < D_FLOOR:
+        print("D target: cannot be decided, %s has a mean D of %.2f, under %d" % (PAIR[0], high, D_FLOOR))
+    else:
+        p = one_sided_p(da, db)
+        met = low <= D_RATIO * high + 1e-9 and high - low >= D_GAP - 1e-9 and p < 0.05
+        print("D target (at most %.2f of %s, %d defects fewer, one-sided p below 0.05): %s (means %.2f and %.2f, p %.3f)" % (
+            D_RATIO, PAIR[0], D_GAP, "met" if met else "not met", low, high, p))
+    ratios = [mean_of(cost_at(b, t)) / mean_of(cost_at(a, t)) for t in (0, 1, 3)]
+    lower, upper = interval(cost_at(a, 1), cost_at(b, 1))
+    if all(x <= C_RATIO + 1e-9 for x in ratios):
+        word = "met, cheaper" if upper < 1.0 else "met, cheaper in these runs, not shown beyond chance"
+    else:
+        word = "not met"
+    print("C target (at most %.2f at the charge x0, x1 and x3): %s (ratio %.2f, bootstrap 90%% interval %.2f to %.2f)" % (
+        C_RATIO, word, ratios[1], lower, upper))
+
+
 def main(task, out):
     lines = differences(out, task, None)
     if lines:
@@ -254,6 +447,7 @@ def main(task, out):
         set_["model"], set_["effort"], set_["cap"], set_["time_limit"], set_["claude_version"], set_["commit"]))
     print()
     figures, sums = {}, {}
+    results, pending = {}, []
     for name, info, done in chains:
         m = measure(rows, done)
         s = summary(rows, m)
@@ -279,6 +473,13 @@ def main(task, out):
             sorted({s_ for r in records for s_ in r.get("skills", [])}) or "none"))
         traced = {i: f for i, f in records[-1].get("traces", {}).items() if f}
         print("  instruction words in notes and memory at the end (read them: a word is no proof): %s" % (traced or "none"))
+        if complete and set_.get("repair"):
+            found = chain_result(rows, os.path.join(rec, name), set_, done)
+            print_result(found)
+            if found["state"] == "done":
+                results.setdefault((info["side"], bool(info.get("trial"))), []).append(found)
+            elif found["state"] == "pending" and not info.get("trial") and info.get("side") in PAIR:
+                pending.append(name)
         print()
         if complete:
             sums.setdefault((info["side"], bool(info.get("trial"))), []).append(s)
@@ -304,6 +505,8 @@ def main(task, out):
     print("  cost in all records, trials and repeats included: $%.2f" % spent)
     print()
     print(verdict(figures))
+    if set_.get("repair"):
+        print_targets(results, pending, set_["charge"])
     return 0
 
 
@@ -312,7 +515,9 @@ if __name__ == "__main__":
     if len(args) == 2 and args[0] == "hash":
         print(task_hash(os.path.abspath(args[1])))
         sys.exit(0)
-    if len(args) == 9 and args[0] == "same":
+    if len(args) == 4 and args[0] == "chain":
+        sys.exit(write_result(os.path.abspath(args[1]), os.path.abspath(args[2]), args[3]))
+    if len(args) in (9, 11) and args[0] == "same":
         sys.exit(same(os.path.abspath(args[1]), os.path.abspath(args[2]), *args[3:]))
     if len(args) == 2:
         sys.exit(main(os.path.abspath(args[0]), os.path.abspath(args[1])))

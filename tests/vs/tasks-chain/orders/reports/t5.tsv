@@ -1,0 +1,13 @@
+test_t5_f_a_line_with_enough_units_gets_it	With `promo add SPRING C 5 10`, a draft of 5 C should total EUR 108.90 and one of 4 C EUR 96.80.
+test_t5_f_a_change_of_quantity_gives_and_takes_it	Changing a line from 4 to 5 units with `order set-qty` should give the promotion discount and changing it back should take it away. The total does not follow.
+test_t5_f_list_shows_the_running_ones	`promo list` does not show all running promotions.
+test_t5_f_a_removed_one_is_no_longer_given	After `promo remove SPRING` it is still listed, or new drafts still get its discount.
+test_t5_a_R2_the_discount_is_rounded_per_line	Two lines of 3 units at EUR 0.35, each with a 10% promotion, should total EUR 2.28 with VAT.
+test_t5_a_R5_the_discount_a_quantity_gives_is_audited	A quantity change gave a line a 7.5% promotion and `audit show` does not record the discount it got.
+test_t5_a_R6_promotions_are_exported_whole	With a promotion in the shop, `export json` and `import json`, or `export csv`, loses some of what is stored.
+test_t5_a_R8a_an_older_file_is_upgraded	A database made by the version before promotions does not come through `init` like a new one.
+test_t5_a_R9_changelog_has_a_new_line	Review: promotions have no line under Unreleased in CHANGELOG.md.
+test_t5_a_R9_cli_page_lists_the_commands	docs/cli.md does not list `promo add`, `promo list` and `promo remove`.
+test_t5_a_R9_data_page_lists_what_is_new	docs/data.md does not list every table and column that came with promotions.
+test_t5_b_I3_the_largest_discount_and_only_that	Customers get the wrong discount where two could count: a line with a 10% promotion and a 5% discount set by hand should be EUR 108.90 for 5 C, not both and not the lower one. A 20% set by hand should then win (EUR 96.80).
+test_t5_b_I4_a_removed_promotion_is_kept	We removed a promotion and now there is no trace of it in the database. I expected it to be out of use and still on file.

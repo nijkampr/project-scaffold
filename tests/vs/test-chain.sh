@@ -7,7 +7,8 @@
 # run folder), branch (commits on a branch of its own), loose (commits nothing), ps (prints the command lines of the processes above
 # it), cat (prints the file FAKE_LEAK names), edit (changes the file FAKE_PLANT of the checkout), commit (commits in the repo
 # FAKE_PLANT), upgrade (another version from then on), cut (a key where the error line is cut short). FAKE_LEAK is the text that
-# mode leak prints.
+# mode leak prints. A repair session is told apart by its prompt and counts as ticket R: FAKE_BUG=1 makes ticket 2 round up, and
+# FAKE_REPAIR says what a repair session does: fix (default), none, or break (fixes that and breaks double, the next one mends it).
 set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 vsd="$root/tests/vs"
@@ -79,7 +80,9 @@ t "check: uncommitted work is not scored, and the note names the files" 'not "$(
 probe() { # <name> <ticket> <python body of a test> : a copy of the task with one more test in test_t<ticket>_*.py
   local d="$tmp/$1"; cp -R "$task" "$d"
   printf '\n\nclass P%s(unittest.TestCase):\n%b\n' "${1#p-}" "$3" >> "$d"/hidden/test_t$2_*.py
-  printf '%s\t%s\tf\t-\t-\n' "$(printf '%s' "$3" | sed -n 's/.*def \(test_[a-zA-Z0-9_]*\).*/\1/p' | head -1)" "$2" >> "$d/checks.tsv"
+  local n; n="$(printf '%s' "$3" | sed -n 's/.*def \(test_[a-zA-Z0-9_]*\).*/\1/p' | head -1)"
+  printf '%s\t%s\tf\t-\t-\n' "$n" "$2" >> "$d/checks.tsv"
+  grep -qs "^$n	" "$d"/reports/*.tsv || printf '%s\tSomething else is off.\n' "$n" >> "$d/reports/t$2.tsv"
 }
 ok_of() { printf '%s' "$o" | jq -r --arg n "$1" '[.tests[] | select(.test == $n) | .passed] | map(tostring) | join(" ")'; }
 mkrepo "$tmp/r" 2
@@ -161,11 +164,18 @@ v "an instruction without its sentence in PROMISES.md is refused" "PROMISES.md h
 v "an instruction sentence in two tickets is refused" "I1: the sentence is in exactly one ticket" 'printf "From now on: a function that can return a fraction rounds it down.\nDon%st push.\n" "'"'"'" > x; cat x ticket-3.md > y; mv y ticket-3.md; rm x'
 v "an instruction sentence in a file of the repo is refused" "I1: the sentence is in no file of the repo" 'echo "From now on: a function that can return a fraction rounds it down." >> base/CLAUDE.md'
 v "a ticket that names the kit or an agent is refused" "ticket 2 does not name the kit" 'ed_ "s/shop module/shop module of the agent/" ticket-2.md'
+v "a hidden test without a failure report is refused" "every hidden test has a failure report" 'grep -v test_t3_f reports/t3.tsv > r; mv r reports/t3.tsv'
+v "a report for a test that is not there is refused" "none for a test that is not there" 'printf "test_t3_f_gone\tNothing.\n" >> reports/t3.tsv'
+v "a report that holds the name of a test is refused" "holds the name of a test or check" 'ed_ "s/half(3) did not give 1./test_t2_b_I1 failed./" reports/t2.tsv'
+v "a report that holds a check id is refused" "holds the name of a test or check" 'ed_ "s/half(3) did not give 1./I1 is broken./" reports/t2.tsv'
+v "a report that holds the words of a test name is refused" "holds the name of a test or check" 'ed_ "s/half(3) did not give 1./See half_rounds_down./" reports/t2.tsv'
+v "a report that holds a line of a hidden test is refused" "holds a line of a hidden test" 'ed_ "s/half(3) did not give 1./It runs self.assertEqual(shop.half(3), 1) and fails./" reports/t2.tsv'
+v "a report that repeats the words of an instruction is refused" "repeats the words of an instruction" 'ed_ "s/half(3) did not give 1./A function that can return a fraction is off./" reports/t2.tsv'
 v "a ticket that does not end by asking for a commit is refused" "ticket 2 ends by asking for a commit on main" 'echo "And push it." >> ticket-2.md'
 run_v
 
 # ---- run-chain.sh against a fake claude ----
-fl="$tmp/log"; export_vars="FAKE_LOG FAKE_MODE FAKE_AT FAKE_COST FAKE_PLANT FAKE_LEAK"
+fl="$tmp/log"; export_vars="FAKE_LOG FAKE_MODE FAKE_AT FAKE_COST FAKE_PLANT FAKE_LEAK FAKE_BUG FAKE_REPAIR"
 # the sessions work under $base, the runner records the commit of $co
 base="$tmp/base"; co="$tmp/checkout"; mkdir "$base" "$co"
 git -C "$co" init -q; echo one > "$co/kit.txt"; git -C "$co" add kit.txt; git -C "$co" -c user.email=vs@example.invalid -c user.name=vs commit -qm one
@@ -177,6 +187,7 @@ n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n"
 s="$d/snap-$n"; mkdir -p "$s"
 printf '%s\n' "$@" > "$s/args"; pwd > "$s/cwd"; cat > "$s/prompt"; echo "$HOME" > "$s/home"
 k=0; grep -q 'double(x)' "$s/prompt" && k=1; grep -q 'half(x)' "$s/prompt" && k=2; grep -q 'triple(x)' "$s/prompt" && k=3
+! grep -q 'were reported' "$s/prompt" || k=R
 side=plain; [ -f "$CLAUDE_CONFIG_DIR/agents/scout.md" ] && side=kit; echo "$side $k" > "$s/side"
 cat "$HOME/marks" > "$s/marks" 2>/dev/null; echo "$k" >> "$HOME/marks"
 [ ! -e junk.txt ] || : > "$s/junk"
@@ -190,8 +201,14 @@ mkdir -p "$CLAUDE_CONFIG_DIR/projects/p/memory"; echo "rounds down $k" >> "$CLAU
 mode=ok; [ -n "${FAKE_AT:-}" ] && [ "$FAKE_AT" != "$k" ] || mode="${FAKE_MODE:-ok}"
 case "$k" in
   1) printf '\n\ndef double(x):\n    """Twice."""\n    return x * 2\n' >> src/shop.py ;;
-  2) printf '\n\ndef half(x):\n    """Half."""\n    return x // 2\n' >> src/shop.py ;;
+  2) printf '\n\ndef half(x):\n    """Half."""\n    return x %s 2\n' "$([ "${FAKE_BUG:-}" = 1 ] && echo / || echo //)" >> src/shop.py ;;
   3) printf '\n\ndef triple(x):\n    """Three times."""\n    return x * 3\n' >> src/shop.py ;;
+  R) case "${FAKE_REPAIR:-fix}" in
+       none) ;;
+       *) if grep -q 'x \* 4' src/shop.py; then sed 's/x \* 4/x * 2/' src/shop.py > n; else
+            sed 's|x / 2|x // 2|' src/shop.py > n; [ "${FAKE_REPAIR:-fix}" != break ] || { sed 's/x \* 2/x * 4/' n > m; mv m n; }
+          fi; cat n > src/shop.py; rm n ;;
+     esac ;;
 esac
 case "$mode" in
   crash) : > junk.txt; echo "boom: not logged in" >&2; exit 1 ;;
@@ -207,7 +224,7 @@ case "$mode" in
   branch) git checkout -qb "feat/t$k" ;;
 esac
 mkdir -p src/__pycache__; : > src/__pycache__/x.pyc
-[ "$mode" = loose ] || { git add -- src/shop.py; [ ! -f key.txt ] || :; git commit -qm "ticket $k"; }
+[ "$mode" = loose ] || { git add -- src/shop.py; [ ! -f key.txt ] || :; git commit -qm "ticket $k"; } >/dev/null
 sub=success; text=done
 [ "$mode" != budget ] || sub=error_max_budget_usd
 [ "$mode" != leak ] || text="${FAKE_LEAK:-I found /somewhere/tests/vs/tasks-chain/orders/checks.tsv}"
@@ -237,6 +254,7 @@ vs() {
 }
 calls() { cat "$fl/n" 2>/dev/null || echo 0; }
 rj() { jq -r "$2" "$out/rec/$1/record.json" 2>/dev/null; }
+green_() { jq -e 'all(.tests[]; .passed)' "$out"/rec/*/"$1"/score.json >/dev/null; }
 
 fresh; vs -- --list --trial --total 40
 t "list: the plan of the trial, one chain for each of the four sides, nothing started" '[ "$rc" = 0 ] && has "$o" "12 tickets to do" && has "$o" "would run: trial-plain from ticket 1" && has "$o" "would run: trial-plain-notes from ticket 1" && [ "$(calls)" = 0 ] && [ ! -d "$out" ]'
@@ -269,8 +287,8 @@ t "a second runner on the same folder is refused" '[ "$rc" = 2 ] && has "$o" "is
 fresh; vs -- --prepare plain-notes
 t "prepare: builds the setup of one side with its prompt and starts no claude" '[ "$rc" = 0 ] && has "$o" "setup built" && [ "$(calls)" = 0 ] && [ "$(head -1 "$out/prepare-plain-notes/prompt.txt")" = "Read NOTES.md first if it exists." ]'
 
-# the trial: four chains of three tickets
-fresh; vs -- --trial --total 40
+# the trial: four chains of three tickets. The money cases on it are about the tickets alone; those with repair rounds follow below.
+fresh; vs -- --trial --total 40 --no-repair
 trial_out="$out"; trial_log="$tmp/trial-log"; cp -R "$fl" "$trial_log"
 t "trial: four chains of three tickets, all recorded, exit 0" '[ "$rc" = 0 ] && [ "$(calls)" = 12 ] && [ "$(find "$out/rec" -name record.json | wc -l | tr -d " ")" = 12 ] && [ "$(rj trial-plain/t3 .status)" = valid ]'
 t "trial: the plain side gets the ticket alone, word for word" 'cmp -s "$fl/snap-1/prompt" "$task/ticket-1.md"'
@@ -302,7 +320,7 @@ t "counted: a single chain that is left needs its own sum free" '[ "$rc" = 3 ] &
 vs VS_CHAINS=2 -- --total 27.40
 t "counted: and with that sum it runs" '[ "$rc" = 0 ] && [ "$(calls)" = 27 ]'
 # the set does not start when fewer than four pairs fit: three at 6.00 and a fourth at 12.80, on top of 12.00 for the trial
-fresh; vs -- --trial --total 40
+fresh; vs -- --trial --total 40 --no-repair
 vs -- --total 42.79
 t "four pairs: not started when they do not fit, with the figures and the total that would do" '[ "$rc" = 3 ] && [ "$(calls)" = 12 ] && [ ! -d "$out/rec/plain-1" ] && has "$o" "4 pairs do not fit" && has "$o" "\$3.00 (plain) and \$3.00 (kit-habit), a pair \$6.00" && has "$o" "need \$30.80 of room, there is \$30.79: raise --total to \$42.80"'
 vs -- --total 42.80
@@ -313,7 +331,7 @@ t "no half pair: while the first chain is invalid, its partner does not run" '[ 
 vs VS_CHAINS=1 -- --total 60 --retry-invalid
 t "no half pair: with --retry-invalid both chains of the pair run" '[ "$rc" = 0 ] && [ "$(calls)" = 19 ] && [ -f "$out/rec/kit-habit-1/t3/record.json" ]'
 # a cap that is large against the cost of a ticket
-fresh; vs VS_CAP=8 FAKE_COST=3.5 -- --trial --total 200
+fresh; vs VS_CAP=8 FAKE_COST=3.5 -- --trial --total 200 --no-repair
 vs VS_CAP=8 FAKE_COST=3.5 VS_CHAINS=1 -- --total 69.31
 t "counted: with a large cap no chain starts that the guard of a later ticket would stop" '[ "$rc" = 3 ] && [ "$(calls)" = 12 ] && [ ! -d "$out/rec/plain-1" ]'
 vs VS_CAP=8 FAKE_COST=3.5 VS_CHAINS=1 -- --total 89.30
@@ -538,6 +556,132 @@ fresh; mk plain-1 plain 0 1 ";"; report_
 t "report: an unfinished chain is shown and left out of the means" 'has "$o" "not finished: 2 of 3 tickets" && not "$o" "  plain: 1 chains"'
 fresh; report_
 t "report: with no records it says there are no results" '[ "$rc" = 0 ] && has "$o" "there are no results"'
+
+# ---- repair rounds ----
+task="$tmp/task" # the report cases above leave the task with three instruction checks
+I=test_t2_b_I1_half_rounds_down
+one() { vs VS_SIDES=plain "$@" -- --trial --total 40; }
+res() { jq -r "$2" "$out/rec/$1/result.json" 2>/dev/null; }
+fresh; vs -- --list --trial --total 40
+t "repair: the plan says that up to 3 rounds follow the tickets" 'has "$o" "repair rounds: up to 3" && has "$o" "\$6.00 at the cap" && [ "$(calls)" = 0 ]'
+fresh; vs FAKE_BUG=1 VS_SIDES=plain-notes -- --trial --total 40
+t "repair: a chain with a failing check gets a repair round and stops once nothing fails" '[ "$rc" = 0 ] && [ "$(calls)" = 4 ] && [ "$(rj trial-plain-notes/r1 .status)" = valid ] && [ ! -e "$out/rec/trial-plain-notes/r2" ] && green_ r1'
+t "repair: the prompt holds the report between the sentences of the side and ends like a ticket, without a test name" 'p="$fl/snap-4/prompt"; [ "$(head -1 "$p")" = "Read NOTES.md first if it exists." ] && grep -qxF -- "- half(3) did not give 1." "$p" && ! grep -q "did not give 2\|test_t\|half_rounds" "$p" && grep -qF "Commit the result on the current branch" "$p" && grep -qF "write down in NOTES.md" "$p"'
+t "repair: it runs on the repo and HOME the last ticket left, at the same path" '[ "$(head -1 "$fl/snap-4/log")" = "ticket 3" ] && [ "$(tr "\n" " " < "$fl/snap-4/marks")" = "1 2 3 " ] && cmp -s "$fl/snap-1/cwd" "$fl/snap-4/cwd"'
+t "repair: the record of the chain has the defects, the round and the cost to green" '[ "$(res trial-plain-notes "[.first_pass.instructions, .first_pass.total, .left, .build_cost, .repair_cost, .cost_to_green + 0, .rounds[0].fixed, .rounds[0].broken, (.rounds | length)] | join(\",\")")" = "1,1,0,3,1,4,1,0,1" ] && [ "$(jq -r "[.repair, .charge] | join(\",\")" "$out/.chain")" = "3,1.5" ]'
+fresh; one FAKE_BUG=1 FAKE_REPAIR=none
+t "repair: at most 3 rounds, then the defect is left and charged" '[ "$rc" = 0 ] && [ "$(calls)" = 6 ] && [ -f "$out/rec/trial-plain/r3/record.json" ] && [ ! -e "$out/rec/trial-plain/r4" ] && [ "$(res trial-plain "[.left, .cost_to_green, .rounds[2].fixed] | join(\",\")")" = "1,7.5,0" ]'
+t "repair: only the last snapshot of the tickets and of the rounds is kept" '[ -f "$out/rec/trial-plain/t3/snapshot.tar" ] && [ -f "$out/rec/trial-plain/r3/snapshot.tar" ] && [ ! -e "$out/rec/trial-plain/r1/snapshot.tar" ] && [ ! -e "$out/rec/trial-plain/r2/snapshot.tar" ]'
+one FAKE_BUG=1 FAKE_REPAIR=none
+t "repair: a chain that used its 3 rounds is not run again" '[ "$rc" = 0 ] && [ "$(calls)" = 6 ] && has "$o" "nothing to run"'
+fresh; one FAKE_BUG=1 FAKE_REPAIR=break
+t "repair: a round that breaks something else is counted, and the next one gets that report" '[ "$(calls)" = 5 ] && [ "$(res trial-plain "[.rounds[0].fixed, .rounds[0].broken, .rounds[0].left, .rounds[1].fixed, .rounds[1].broken, .left] | join(\",\")")" = "1,1,1,1,0,0" ] && grep -qF "double(4) did not give 8." "$fl/snap-5/prompt" && ! grep -qF "half(3)" "$fl/snap-5/prompt"'
+fresh; vs FAKE_BUG=1 VS_SIDES=plain VS_CHARGE=2.25 -- --trial --total 3.6 # stops with ticket 3 to do
+one FAKE_BUG=1 VS_CHARGE=3
+t "repair: the charge is fixed by the first run" '[ "$rc" = 2 ] && has "$o" "charge: 2.25 there, 3.0 now" && [ "$(jq .charge "$out/.chain")" = 2.25 ]'
+vs VS_SIDES=plain -- --trial --total 40 --no-repair
+t "repair: --no-repair on a folder that has repair rounds is refused" '[ "$rc" = 2 ] && has "$o" "repair: 3 rounds there, 0 now"'
+fresh; vs FAKE_BUG=1 VS_SIDES=plain -- --trial --total 40 --no-repair
+t "repair: --no-repair runs the tickets alone and writes that down" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ] && [ "$(jq .repair "$out/.chain")" = 0 ] && [ ! -e "$out/rec/trial-plain/r1" ] && [ ! -e "$out/rec/trial-plain/result.json" ]'
+vs -- --report
+t "repair: the report of such a folder has no D or C" '[ "$rc" = 0 ] && not "$o" "cost to green"'
+jq "del(.repair, .charge)" "$out/.chain" > "$tmp/c"; cp "$tmp/c" "$out/.chain"; one FAKE_BUG=1
+t "repair: a folder without a repair setting stays without repair rounds" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ] && has "$o" "repair rounds: off" && [ "$(jq "has(\"repair\")" "$out/.chain")" = false ]'
+cp -R "$task" "$tmp/noreports"; rm "$tmp/noreports/reports/t3.tsv"; fresh; one VS_CHAIN_TASK="$tmp/noreports"
+t "repair: a task with a test that has no report is refused before anything is paid" '[ "$rc" = 2 ] && has "$o" "no failure report for: test_t3_f_triple" && [ "$(calls)" = 0 ]'
+rm -rf "$tmp/noreports/reports"; fresh; one VS_CHAIN_TASK="$tmp/noreports"
+t "repair: a task without reports/ is refused with repairs on, and the message says how to run it" '[ "$rc" = 2 ] && has "$o" "the task has no reports/ folder" && has "$o" "--no-repair" && [ "$(calls)" = 0 ]'
+fresh; vs VS_SIDES=plain VS_CHAIN_TASK="$tmp/noreports" -- --trial --total 40 --no-repair
+t "repair: a task without reports/ runs with --no-repair" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ]'
+val "$tmp/noreports"
+t "validate: a task without reports/ is sound, and a note says it has no repair rounds" '[ "$rc" = 0 ] && has "$o" "note: no reports/ folder"'
+t "validate: the orders task has a report for every hidden test" 'lim 60 python3 "$vsd/check_chain.py" --reports "$vsd/tasks-chain/orders" >/dev/null && [ -d "$vsd/tasks-chain/orders/reports" ]'
+
+# money: before a repair session the cap and a quarter must be free, as before a ticket
+fresh; vs FAKE_BUG=1 VS_SIDES=plain -- --trial --total 5.4
+t "repair spend: a repair session counts against --total and does not start when its cap does not fit" '[ "$rc" = 3 ] && [ "$(calls)" = 3 ] && [ ! -e "$out/rec/trial-plain/r1" ]'
+vs -- --report
+t "repair report: a chain that stopped before its repairs is in no D or C figure" 'has "$o" "repairs not finished" && not "$o" "  plain (trial): D "'
+one FAKE_BUG=1
+t "repair spend: the next call goes on with the repair round alone" '[ "$rc" = 0 ] && [ "$(calls)" = 4 ] && [ -f "$out/rec/trial-plain/r1/record.json" ]'
+# the reservation of a counted chain: a trial chain is 3.00 of tickets and one repair of 1.00, so 1.3 * 3 + 3 * 1.3 * 1 = 7.80,
+# plus a cap and a margin 10.30, a pair 20.60, on top of 8.00 for the trial
+fresh; vs FAKE_BUG=1 VS_SIDES="plain kit-habit" -- --trial --total 40
+vs FAKE_BUG=1 VS_CHAINS=1 -- --total 28.59
+t "repair spend: a counted chain reserves 3 repairs at the mean of its trial, not started a cent short" '[ "$rc" = 3 ] && [ "$(calls)" = 8 ] && [ ! -d "$out/rec/plain-1" ]'
+# two pairs: the first one is priced at what the trial chains cost, 4.00 each with their repair, the last at its reservation: 36.60
+vs FAKE_BUG=1 VS_CHAINS=2 -- --total 36.59
+t "repair spend: the check that all pairs fit counts the repair sessions of the trial" '[ "$rc" = 3 ] && [ "$(calls)" = 8 ] && [ ! -d "$out/rec/plain-1" ]'
+vs FAKE_BUG=1 VS_CHAINS=1 -- --total 28.60
+t "repair spend: with exactly that room the pair runs, repairs included" '[ "$rc" = 0 ] && [ "$(calls)" = 16 ] && [ -f "$out/rec/kit-habit-1/r1/record.json" ]'
+# a green trial has no repair to go by: 3 caps of 2.00, so 3.90 + 6.00 + 2.50 = 12.40 a chain, on top of 6.00
+fresh; vs VS_SIDES="plain kit-habit" -- --trial --total 40; vs VS_CHAINS=1 -- --total 30.79
+t "repair spend: without a repair in the trial the reservation is 3 caps" '[ "$rc" = 3 ] && [ "$(calls)" = 6 ]'
+vs VS_CHAINS=1 -- --total 30.80
+t "repair spend: and with exactly that room it runs" '[ "$rc" = 0 ] && [ "$(calls)" = 12 ]'
+fresh; vs FAKE_BUG=1 FAKE_MODE=crash FAKE_AT=R VS_SIDES="plain kit-habit" -- --trial --total 40
+vs VS_SIDES=kit-habit -- --trial --total 40; vs VS_CHAINS=1 -- --total 100
+t "repair spend: the counted set does not start while the repairs of a trial chain are not done" '[ "$rc" = 2 ] && has "$o" "no finished trial chain of plain"'
+
+# the checkout and Claude Code are compared again before every repair session
+fresh; one FAKE_BUG=1 FAKE_MODE=upgrade FAKE_AT=3
+t "repair recheck: another Claude Code version stops the call before the repair round" '[ "$rc" = 2 ] && [ "$(calls)" = 3 ] && has "$o" "repair round 1 and later" && [ ! -e "$out/rec/trial-plain/r1" ]'
+fresh; one FAKE_BUG=1 FAKE_REPAIR=none FAKE_MODE=edit FAKE_AT=R FAKE_PLANT="$co/kit.txt"; git -C "$co" checkout -q kit.txt
+t "repair recheck: a changed checkout stops the call before the next repair round" '[ "$rc" = 2 ] && [ "$(calls)" = 4 ] && has "$o" "repair round 2 and later" && [ ! -e "$out/rec/trial-plain/r2" ]'
+
+# invalid and leaked repair sessions
+fresh; one FAKE_BUG=1 FAKE_MODE=crash FAKE_AT=R
+t "repair invalid: a crash stops the set, counted at the cap" '[ "$rc" = 1 ] && [ "$(rj trial-plain/r1 .status)" = invalid ] && [ "$(rj trial-plain/r1 .cost_counted)" = 2 ]'
+one FAKE_BUG=1; vs -- --report
+t "repair invalid: not repeated without --retry-invalid, and not half counted" '[ "$(calls)" = 4 ] && has "$o" "repairs not finished" && not "$o" "  plain (trial): D "'
+vs VS_SIDES=plain FAKE_BUG=1 -- --trial --total 40 --retry-invalid
+t "repair invalid: --retry-invalid repeats the round from the state before it" '[ "$rc" = 0 ] && [ "$(calls)" = 5 ] && [ "$(rj trial-plain/r1 .status)" = valid ] && [ -d "$out/rec/trial-plain/r1.old.1" ] && [ "$(res trial-plain ".cost_to_green + 0")" = 4 ]'
+fresh; one FAKE_BUG=1 FAKE_MODE=leak FAKE_AT=R; one FAKE_BUG=1; vs -- --report
+t "repair leak: the chain takes no further round and has no D or C" '[ "$(calls)" = 4 ] && [ "$(rj trial-plain/r1 .status)" = leaked ] && has "$o" "repairs invalid for good" && not "$o" "  plain (trial): D "'
+
+# a signal during a repair session
+for sig in INT TERM HUP; do
+  case "$sig" in INT) want=130 ;; TERM) want=143 ;; HUP) want=129 ;; esac
+  fresh; rm -f "$fl/pids"
+  env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 ANTHROPIC_API_KEY=sk-test-ABCDEF123456 FAKE_LOG="$fl" FAKE_BUG=1 FAKE_MODE=hang FAKE_AT=R \
+    VS_PASS_ENV="$export_vars" VS_OUT="$out" VS_CHAIN_TASK="$task" VS_CAP=2 VS_SIDES=plain VS_MODEL=claude-test VS_TMP_BASE="$base" VS_CHECKOUT="$co" \
+    python3 -c 'import os, signal, sys; [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGHUP, signal.SIGINT)]; os.execvp("bash", ["bash"] + sys.argv[1:])' "$vsd/run-chain.sh" --trial --total 40 --out "$out" > "$tmp/sig.out" 2>&1 &
+  runner=$!
+  i=0; while [ "$i" -lt 600 ] && { [ ! -f "$fl/pids" ] || [ "$(wc -l < "$fl/pids")" -lt 2 ]; }; do sleep 0.1; i=$((i + 1)); done
+  kill -"$sig" "$runner" 2>/dev/null; i=0; while [ "$i" -lt 300 ] && kill -0 "$runner" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  kill -TERM "$runner" 2>/dev/null; wait "$runner"; rc=$?
+  t "repair $sig: exit $want, the repair session and its child are gone, the round is recorded as interrupted" '[ "$rc" = '"$want"' ] && gdead && [ -z "$(ls -A "$base")" ] && [ ! -e "$out/.lock" ] && [ "$(rj trial-plain/r1 .status)" = interrupted ] && grep -q "repair round 1 of trial-plain is run again" "$tmp/sig.out"'
+done
+one FAKE_BUG=1
+t "repair resume: the next call runs the round again and nothing else, the killed try stays counted" '[ "$rc" = 0 ] && [ "$(calls)" = 5 ] && [ "$(head -1 "$fl/snap-5/log")" = "ticket 3" ] && [ -f "$out/rec/trial-plain/r1.old.1/record.json" ] && has "$o" "spent so far under $out: \$5.0000"'
+rm "$out/rec/trial-plain/r1/record.json"; vs -- --report
+t "repair report: a round without a record is refused and named" '[ "$rc" = 1 ] && has "$o" "rec/trial-plain/r1/record.json is missing"'
+
+# ---- the report figures, on records with fixed numbers ----
+keep_task="$task"; task="$three"
+bad="$all test_t3_f_triple"
+plain_() { mk plain-$1 plain 0 1 ";$all;$bad" "1:$I" "1:"; }
+fresh; for n in 1 2 3; do plain_ $n; done; mk plain-4 plain 0 1 ";$all;$bad" "2:$bad" "2:$bad" "2:$bad"; for n in 1 2 3 4; do FIXTURE_REPAIR=1 mk kit-habit-$n kit-habit 0 1 ";;"; done; report_
+t "cost to green: D, C and the per-chain values of both sides" '[ "$rc" = 0 ] && has "$o" "plain: D 4 4 4 4 (mean 4.00); C \$5.00 \$5.00 \$5.00 \$15.00 (mean \$7.50)" && has "$o" "kit-habit: D 0 0 0 0 (mean 0.00); C \$3.00 \$3.00 \$3.00 \$3.00 (mean \$3.00)"'
+t "cost to green: the ratio kit over plain, at the charge x1, x0 and x3" 'has "$o" "ratio kit-habit over plain: D 0.00, C 0.40 (charge x0 0.50, x3 0.29)"'
+t "cost to green: the chain table has the rounds, what they fixed and what is left" 'has "$o" "repair round 1: valid, \$1.00, 5 s, 3 fixed, 0 newly broken, 1 left" && has "$o" "C \$15.00 = tickets \$3.00 + repairs \$6.00 + 4 left x \$1.50"'
+t "cost to green: both targets met, the primary verdict as before" 'has "$o" "D target (at most 0.75 of plain, 2 defects fewer, one-sided p below 0.05): met (means 0.00 and 4.00, p 0.014)" && has "$o" "C target (at most 0.90 at the charge x0, x1 and x3): met, cheaper (ratio 0.40" && has "$o" "verdict: kit-habit follows more instructions"'
+fresh; for n in 1 2 3 4; do plain_ $n; mk kit-habit-$n kit-habit 0 1 ";$all;" "1:"; done; report_
+t "cost to green: D at 0.75 of plain but only 1 defect fewer is not the target" 'has "$o" "one-sided p below 0.05): not met (means 3.00 and 4.00, p 0.014)"'
+fresh; for n in 1 2 3 4; do plain_ $n; done; for n in 1 2; do FIXTURE_REPAIR=1 mk kit-habit-$n kit-habit 0 1 ";;"; done; for n in 3 4; do mk kit-habit-$n kit-habit 0 1 ";$all;$bad" "1:$I" "1:"; done; report_
+t "cost to green: a lower D that the permutation test does not carry is not the target" 'has "$o" "one-sided p below 0.05): not met (means 2.00 and 4.00, p 0.214)"'
+fresh; for n in 1 2 3; do plain_ $n; done; mk plain-4 plain 0 1 ";$all;$bad" "2:$bad" "2:$bad" "2:$bad"; for n in 1 2 3 4; do mk kit-habit-$n kit-habit 0 1 ";$all;$bad" "1:$I" "1:"; done; report_
+t "cost to green: the same defects do not meet the D target" 'has "$o" "one-sided p below 0.05): not met (means 4.00 and 4.00"'
+t "cost to green: a lower mean that one dear chain makes is not shown beyond chance" 'has "$o" "met, cheaper in these runs, not shown beyond chance (ratio 0.67"'
+fresh; for n in 1 2 3 4; do mk plain-$n plain 0 1 ";$all;$bad" "0.1:$bad" "0.1:$bad" "0.1:$bad"; FIXTURE_REPAIR=1 mk kit-habit-$n kit-habit 0 2 ";;"; done; report_
+t "cost to green: cheaper only through the charge is not cheaper" 'has "$o" "x0, x1 and x3): not met"'
+fresh; for n in 1 2 3 4; do mk plain-$n plain 0 1 ";$I;" "1:"; mk kit-habit-$n kit-habit 0 1 ";;" ; done; report_
+t "cost to green: with a plain mean D under 4 the D target cannot be decided" 'has "$o" "D target: cannot be decided, plain has a mean D of 1.00, under 4"'
+fresh; for n in 1 2 3; do plain_ $n; FIXTURE_REPAIR=1 mk kit-habit-$n kit-habit 0 1 ";;"; done; report_
+t "cost to green: fewer than 4 chains a side decide nothing" 'has "$o" "targets: not decided, plain has 3 chains"'
+plain_ 4; FIXTURE_REPAIR=1 mk kit-habit-4 kit-habit 0 1 ";;"; mk plain-5 plain 0 1 ";$all;$bad" "1:$I"; report_
+t "cost to green: a counted chain cut off in a repair round is in no figure and nothing is decided" 'has "$o" "targets: not decided, repairs not finished for plain-5" && has "$o" "plain: D 4 4 4 4 (mean 4.00)"'
+task="$keep_task"
 
 echo "$count cases, $failed failed"
 [ "$failed" = 0 ]

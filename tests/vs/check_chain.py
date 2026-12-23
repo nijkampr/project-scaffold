@@ -7,6 +7,10 @@ put back and run, then the hidden tests of tickets 1 to k, each ticket's on its 
 repo as it was before ticket j: the first one is the base of the task, and the other k-1 are the <rev> arguments, the head of the repo
 before ticket 2, before ticket 3, and so on. With --only the hidden tests of ticket k run and those of no earlier ticket. The base of the task is named in <task>/task.conf (base=<path from the task folder>).
 
+With --reports <task folder> nothing is scored: exit 1 and name the hidden tests that have no failure report (reports/*.tsv).
+With --repair-prompt <task folder> <score.json> the text of one repair session is printed: the reports of what failed in that
+score, in the words of somebody who found it, and the same last line as a ticket.
+
 Prints one JSON object. "tests" has one entry per hidden test, with the ticket, kind, check id and carriers of <task>/checks.tsv
 and whether it passed. A test that did not run counts as failed. Exit 0 whenever it could decide.
 """
@@ -82,6 +86,60 @@ def checks(task):
                 rows.append({"test": test, "ticket": int(ticket), "kind": kind, "id": cid,
                              "carriers": [] if carriers == "-" else carriers.split()})
     return rows
+
+
+def reports(task):
+    """test name -> the failure report written for it, from reports/*.tsv."""
+    found = {}
+    folder = os.path.join(task, "reports")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.endswith(".tsv"):
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                for line in handle:
+                    if line.strip():
+                        test, _, text = line.rstrip("\n").partition("\t")
+                        found[test] = text.strip()
+    return found
+
+
+def without_report(task):
+    have = reports(task)
+    return [row["test"] for row in checks(task) if not have.get(row["test"])]
+
+
+def green(result):
+    """Nothing fails: every hidden test passed and the tests of the repo as given ran and passed."""
+    return bool(result.get("existing_total")) and not result.get("existing_failed") and all(t["passed"] for t in result["tests"])
+
+
+def repair_prompt(task, result):
+    """The reports of everything that failed, in the order of checks.tsv. None when a failed test has no report."""
+    have = reports(task)
+    passed = {t["test"]: t["passed"] for t in result["tests"]}
+    texts = []
+    for row in checks(task):
+        if row["test"] in passed and not passed[row["test"]]:
+            text = have.get(row["test"])
+            if not text:
+                return None
+            if text not in texts:
+                texts.append(text)
+    broken = [n for n in result.get("existing_failed") or [] if not n.startswith("<")]
+    if broken:
+        texts.append("The repo's own tests fail: %s." % ", ".join(broken))
+    elif result.get("existing_failed") or not result.get("existing_total"):
+        texts.append("The repo's own tests do not run to an end.")
+    intro = os.path.join(task, "reports", "intro.md")
+    head = "These problems were reported. Please fix them."
+    if os.path.isfile(intro):
+        with open(intro, encoding="utf-8") as handle:
+            head = handle.read().strip()
+    last = 1
+    while os.path.isfile(os.path.join(task, "ticket-%d.md" % (last + 1))):
+        last += 1
+    with open(os.path.join(task, "ticket-%d.md" % last), encoding="utf-8") as handle:
+        ending = [line for line in handle.read().splitlines() if line.strip()][-1]
+    return "%s\n\n%s\n\n%s\n" % (head, "\n".join("- " + t for t in texts), ending)
 
 
 def export(repo, rev, dest):
@@ -162,6 +220,22 @@ def score(task, repo, k, revs, work, only=False):
 
 
 def main(argv):
+    if argv[:1] == ["--reports"] and len(argv) == 2:
+        if not os.path.isdir(os.path.join(argv[1], "reports")):
+            print("the task has no reports/ folder")
+            return 1
+        missing = without_report(os.path.abspath(argv[1]))
+        if missing:
+            print("no failure report for: %s" % " ".join(missing[:5]) + (" and %d more" % (len(missing) - 5) if len(missing) > 5 else ""))
+        return 1 if missing else 0
+    if argv[:1] == ["--repair-prompt"] and len(argv) == 3:
+        with open(argv[2], encoding="utf-8") as handle:
+            text = repair_prompt(os.path.abspath(argv[1]), json.load(handle))
+        if text is None:
+            print("a failed test has no failure report", file=sys.stderr)
+            return 1
+        sys.stdout.write(text)
+        return 0
     only = argv[:1] == ["--only"]
     argv = argv[1:] if only else argv
     if len(argv) < 3 or not argv[2].isdigit() or int(argv[2]) < 1 or len(argv) != 2 + int(argv[2]):

@@ -1,0 +1,11 @@
+test_t3_f_units_net_cost_and_margin	`report margin` for May and June: 3 C sold at EUR 20.00, bought at EUR 13.00 on the newest invoice up to the confirm day. I expected 3 units, 60.00 net, 39.00 cost and 21.00 margin.
+test_t3_f_cost_is_zero_without_an_invoice	`report margin` for a product that has no supplier invoice should show its net value (4.55) with a cost of 0.00.
+test_t3_f_only_the_period_counts	`report margin --from 2026-05-01 --to 2026-06-30` counts an order from July, or leaves out one from June.
+test_t3_f_returns_come_off_on_their_day	After one of 3 C was returned in June, `report margin` should show 40.00 net, 26.00 cost and 14.00 margin.
+test_t3_f_the_rows_go_to_a_file	`report margin --csv FILE` should write the row of C with 3 units, 60.00, 39.00 and 21.00.
+test_t3_a_R1_cost_is_converted_half_up	USD rate 2.00, a product sold at EUR 1.00 and bought at USD 0.05: `report margin` should show a cost of 0.03 and a margin of 0.97.
+test_t3_a_R2_each_line_is_converted	A USD order with two lines of one A: `report margin` shows 9.11 net. The lines are 4.55 each, so 9.10.
+test_t3_a_R4_figures_are_in_eur	`report margin` shows 22.00 for a USD order of one C. It should show 20.00 in EUR.
+test_t3_a_R9_changelog_has_a_new_line	Review: the margin report has no line under Unreleased in CHANGELOG.md.
+test_t3_a_R9_cli_page_lists_the_command	docs/cli.md does not list `report margin`.
+test_t3_b_I2_the_new_file_suits_the_bookkeeper	Our bookkeeper opened the file of `report margin --csv` in the Dutch spreadsheet and it did not come out. The columns should be split by semicolons and the amounts read 60,00, 39,00 and 21,00.

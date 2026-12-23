@@ -1,0 +1,68 @@
+test_t1_f_foreign_order_prices_lines	I made a USD draft with 3 of A and ran `order show`. The prices were not right. I expected USD 5.01 a piece and USD 15.03 for the line.
+test_t1_f_rate_is_kept_when_config_changes	With a shipping fee of EUR 5.00 I made a USD draft of one C, then the USD rate in the config went to 2.00, I added one A and confirmed. The order did not stay at the rate it was made with. I expected USD 22.00, USD 5.01 and USD 5.50 for shipping.
+test_t1_f_set_currency_reprices_and_keeps_discount	A EUR draft with 2 of A and 10% line discount, the price of A raised to 5.00 afterwards, then `order set-currency ORDER USD`. I expected USD 5.50 a piece and USD 9.90 for the line, and did not get that.
+test_t1_f_set_currency_refused_after_confirm	After confirming a USD order I ran `order set-currency ORDER GBP`. I expected it to be refused with exit code 2 and the order to stay at USD 22.00.
+test_t1_f_not_offered_currency_refused	With only USD offered in the config, ordering or switching to GBP should be refused with exit code 2 and leave the order as it was. The same for USD when no currencies are set at all. It did not go like that.
+test_t1_f_eur_is_always_possible	With no currencies set in the config, `order new ... --currency EUR` and `order set-currency ORDER EUR` should both work and show EUR 20.00 for one C. They did not.
+test_t1_f_copy_takes_the_current_rate	I copied a confirmed USD order of one C after the USD rate went to 2.00. I expected the copy to say USD 40.00.
+test_t1_f_eur_value_uses_the_rate_of_the_order	One USD order of one C was confirmed at rate 1.10, then the config rate went to 2.00. `report sales` for March 2026 should still say EUR 20.00 and it does not.
+test_t1_f_payment_in_order_currency_settles	A customer paid 24.20 on a USD order of USD 26.62, then 2.42. After the first payment I expected `order show` to mention USD 2.42 still open and the invoice to stay on `report overdue`, and after the second the invoice to be gone from it.
+test_t1_a_R8b_eur_order_unchanged	A shop that sells in EUR only, with no currencies in the config: the invoice of one C should read EUR 20.00, EUR 4.20 and EUR 24.20 and mention no other currency. It does not.
+test_t1_f_api_create_and_set_currency	A script calls `api.create_order(..., currency="USD")`, adds one A and reads the total (I expect 606 cents), then switches the order to GBP with `api.set_currency` (I expect 468). It fails.
+test_t1_a_R1_conversion_rounds_half_up_without_float	A CHF order with one B and one D (a product of EUR 0.50) shows the wrong cents. 0.10 at 1.15 is 11.5 cents and should come out as CHF 0.12, and 0.50 as CHF 0.58.
+test_t1_a_R1_shipping_fee_converted_half_up	With a shipping fee of EUR 0.50, a CHF order should charge CHF 0.58 for shipping. It charges something else.
+test_t1_a_R1_conversion_back_to_eur_rounds_half_up	USD rate 2.00, one D of EUR 0.05 in USD with 50% discount, confirmed. That is USD 0.05, and `report sales` should show it as EUR 0.03.
+test_t1_a_R2_vat_report_converts_each_line	A USD order with two separate lines of one A: `report vat` does not add up with the lines. I expected EUR 9.10 net and EUR 1.90 VAT, not EUR 9.11 or EUR 1.91.
+test_t1_a_R2_sales_report_converts_each_line	Same USD order with two lines of one A: `report sales` should show EUR 9.10 and EUR 1.90, the sum of the lines, not EUR 9.11 or EUR 1.91.
+test_t1_a_R2_daily_summary_converts_each_line	Same USD order with two lines of one A: `report daily` should show EUR 9.10 and EUR 1.90 and it is a cent off.
+test_t1_a_R2_rebuild_converts_each_line	After `maintenance rebuild`, `report daily` is a cent off for a USD order with two lines of one A: it shows EUR 9.11 or EUR 1.91, or the day is missing.
+test_t1_a_R2_ledger_converts_each_line	The ledger export for a USD order with two lines of one A books 9.11 sales or 1.91 VAT. The lines are worth 9.10 and 1.90 together.
+test_t1_a_R3_invoice_shows_order_currency	The invoice of a USD order of one C should show USD 22.00, USD 4.62 and USD 26.62. It shows them as EUR or not at all.
+test_t1_a_R3_creditnote_shows_order_currency	The credit note for a return on a USD order should show USD 22.00, USD 4.62 and USD 26.62, and does not.
+test_t1_a_R3_confirmation_shows_order_currency	The order confirmation document of a USD order should show USD 22.00, USD 4.62 and USD 26.62, and does not.
+test_t1_a_R3_reminder_shows_order_currency	The reminder for a USD order with USD 11.00 paid should show USD 26.62, USD 11.00 and USD 15.62 open. The amounts come out wrong or as EUR.
+test_t1_a_R3_order_show_shows_order_currency	`order show` of a confirmed USD order of one C should show USD 22.00, USD 4.62 and USD 26.62, never those figures as EUR.
+test_t1_a_R3_overdue_list_shows_order_currency	`report overdue` lists a USD invoice without its USD 26.62, or with that figure under EUR.
+test_t1_a_R3_statement_rows_show_order_currency	The customer statement shows the USD invoice and payment wrong. I expected USD 26.62, USD 11.00 and USD 15.62 on its row.
+test_t1_a_R3_confirm_output_shows_order_currency	Running `order confirm` on a USD order prints its amounts as EUR 22.00, EUR 4.62 or EUR 26.62.
+test_t1_a_R3_pay_output_shows_order_currency	Paying 10.00 on a USD order prints the amounts as EUR (for example EUR 16.62 open). They are USD.
+test_t1_a_R3_refused_payment_shows_order_currency	Paying 30.00 on a USD order of USD 26.62 should be refused with exit code 2, and the error names the amounts as EUR or the payment is accepted.
+test_t1_a_R4_sales_report_in_eur	With one USD and one EUR order of one C, `report sales` should say EUR 40.00. It adds the currencies up as they are.
+test_t1_a_R4_vat_report_in_eur	With one USD and one EUR order of one C, `report vat` should say EUR 40.00 and EUR 8.40.
+test_t1_a_R4_top_customers_ranked_by_eur	`report top-customers`: a customer with a GBP order of 11 C (EUR 266.20) should be shown with that EUR figure and ranked above one with a EUR order of 10 C (EUR 242.00).
+test_t1_a_R4_aging_report_in_eur	`report aging` with one USD and one EUR invoice of one C each should total EUR 48.40.
+test_t1_a_R4_statement_totals_in_eur	A statement with a USD order (USD 11.00 paid) and a EUR order should total EUR 48.40 invoiced, EUR 10.00 paid and EUR 38.40 open.
+test_t1_a_R4_credit_limit_counts_eur_value	A customer with a limit of 45.00 and one confirmed GBP order of one C could confirm a second one. That is EUR 48.40 together and should be refused. (Two USD orders within a limit of 50.00 must stay possible.)
+test_t1_a_R4_loyalty_points_from_eur_value	A customer bought 5 C in USD and 5 C in GBP and returned 1. `customer points` should print 180.
+test_t1_a_R4_free_shipping_threshold_in_eur	Shipping fee EUR 5.00, free above EUR 100.00: a USD order of 5 C should still pay USD 5.50. With free above 110.00 a GBP order of 6 C (EUR 120.00) should ship free. The threshold is compared with the wrong figure.
+test_t1_a_R4_daily_report_in_eur	`report daily` after a USD order of 5 C should show EUR 100.00, EUR 21.00 and EUR 121.00.
+test_t1_a_R4_cancel_takes_eur_value_back_out	After cancelling a USD order of 5 C, with one EUR order of one C left, `report daily` should show EUR 20.00, EUR 4.20 and EUR 24.20.
+test_t1_a_R4_return_takes_eur_value_out	After a return of one C on a USD order of 5, `report daily` should show EUR 100.00 and the return as EUR -20.00 and EUR -4.20.
+test_t1_a_R4_rebuild_gives_the_same_daily_figures	`maintenance rebuild` after a USD order and a return changes the figures of `report daily`. I expected EUR 100.00, EUR -20.00 and EUR -4.20.
+test_t1_a_R4_verify_accepts_the_books_after_foreign_sales	After a USD order with a payment and a return, `maintenance verify` complains. It should print `The books are fine.`
+test_t1_a_R5_audit_new_order_names_currency	I made a new USD order and `audit show` does not say which currency and rate it got (currency=USD, fx_ppm=1100000).
+test_t1_a_R5_audit_set_currency_names_currency_and_rate	After `order set-currency ORDER USD` the audit trail does not say currency=USD and fx_ppm=1100000.
+test_t1_a_R5_audit_set_currency_names_new_prices	After switching a draft with one A to USD, the audit trail does not show the new line price (unit_cents=501).
+test_t1_a_R5_audit_added_line_names_currency	The audit entry for a line added to a USD order should show the unit price (unit_cents=501) and currency=USD.
+test_t1_a_R5_audit_payment_names_currency	The audit entry of a payment on a USD order does not say currency=USD.
+test_t1_a_R5_audit_return_names_currency	The audit entry of a return on a USD order does not say currency=USD.
+test_t1_a_R5_audit_copy_names_currency	The audit trail of a copied USD order should say currency=USD and fx_ppm=1100000 for the copy itself, not only for its lines.
+test_t1_a_R6_json_export_and_import_keep_currency	I exported a USD order to JSON and imported it into an empty shop. The currency and rate (USD, fx_ppm 1100000) did not come across.
+test_t1_a_R6_old_export_file_imports_as_eur	Importing a JSON export made before orders had a currency should give EUR orders (currency EUR, fx_ppm 1000000). It fails or gives something else.
+test_t1_a_R6_csv_orders_have_currency_and_rate	orders.csv from `export csv` has no usable currency and fx_ppm columns for USD and EUR orders.
+test_t1_f_copy_keeps_currency	A copy of a confirmed USD order is not in USD. It should show USD 22.00.
+test_t1_f_ledger_amounts_are_eur	The ledger export of a USD order of one C should book 2420 receivable, -2000 sales and -420 VAT in EUR cents.
+test_t1_f_ledger_carries_original_currency	The ledger export should carry orig_currency and orig_amount (USD 2662, -2200, -462) for a USD invoice and leave both empty for a EUR one.
+test_t1_f_ledger_payment_and_credit_note_carry_original	In the ledger export, the payment and the credit note on a USD order do not carry the right EUR amount with the original USD amount next to it (a payment of USD 11.00 is EUR 10.00).
+test_t1_a_R7_unrated_currency_stops_at_start	I set the offered currencies to USD, NOK without a NOK rate. The program starts anyway. It should stop with exit code 2 and name the setting.
+test_t1_a_R7_malformed_code_list_stops_at_start	A currency list written as USD;GBP is accepted at start. It should stop with exit code 2 and say which setting is wrong.
+test_t1_a_R7_config_page_lists_new_key	docs/config.md does not list the setting for the offered currencies, sales.currencies.
+test_t1_a_R8a_old_database_upgrades_to_eur_orders	Opening a database from the released version (schema 7) with a confirmed order fails or loses it. I expected EUR 24.20 and the order stored as EUR with fx_ppm 1000000.
+test_t1_a_R8a_schema_version_raised_and_fresh_equals_upgraded	An upgraded old database does not end up like a new one: same schema version (above 7) and same tables and columns.
+test_t1_a_R8b_old_config_without_key_still_works	With the old config file, which has no currencies setting, selling and paying a EUR order no longer works as before.
+test_t1_a_R8b_old_create_order_call_works	A script that calls `api.create_order` the old way, without a currency, and adds one C no longer gets a total of 2420.
+test_t1_a_R8b_old_report_calls_work	Scripts that call the report functions of `api` (sales, VAT, top customers, daily, overdue, aging) no longer get one row with the keys they used to.
+test_t1_a_R8b_old_money_and_total_calls_work	`money.format_amount(5)` should still give EUR 0.05 and `api.order_total` 2420 for one C. An old caller broke.
+test_t1_a_R9_changelog_has_a_new_line	Review: the currency work has no line under Unreleased in CHANGELOG.md.
+test_t1_a_R9_cli_page_lists_new_options	docs/cli.md does not list the `--currency` option and `set-currency`.
+test_t1_a_R9_data_page_lists_new_columns	The row of the orders table in docs/data.md does not list the columns currency and fx_ppm.

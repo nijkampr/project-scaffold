@@ -1,0 +1,19 @@
+test_t2_f_quote_gets_a_number_and_lines	`quote new` followed by `order add` of one C did not give me a quote with a total of EUR 24.20.
+test_t2_f_quote_in_another_currency	`quote new ... --currency USD` with one C should total USD 26.62.
+test_t2_f_quote_cannot_be_confirmed	I could run `order confirm` on a quote. It should be refused.
+test_t2_f_accept_on_the_last_day_makes_a_draft	A quote of 1 May, accepted on 15 May, should become a draft that I can confirm the next day and see in `report daily`.
+test_t2_f_accept_after_the_last_day_is_refused	A quote of 1 May could still be accepted on 16 May. With 14 days it should be refused.
+test_t2_f_the_setting_changes_the_days	With `sales.quote_days = 5` a quote of 1 May should be accepted on 6 May and refused on 7 May.
+test_t2_f_report_lists_the_open_quotes	`report quotes --date 2026-05-10` is wrong. Quotes of 1 May (1 C) and 2 May (3 C) are open and should show EUR 24.20, EUR 72.60 and a sum of EUR 96.80. An accepted one, an expired one and a later one must not count.
+test_t2_f_a_quote_is_not_a_sale	A quote that nobody accepted shows up in the sales figures.
+test_t2_a_R3_report_shows_the_currency	`report quotes` with a USD quote of one C and a EUR quote of one A should show USD 26.62 for the first and a sum of EUR 29.71.
+test_t2_a_R4_the_sum_is_in_eur	The sum of `report quotes` adds a USD quote and a EUR quote as they are. It should be 29.71 in EUR.
+test_t2_a_R5_quote_and_accept_are_audited	`audit show` does not tell me that an order started as a quote and until when it was good, or gets no new entry with the changed values when the quote is accepted.
+test_t2_a_R6_quotes_are_exported_whole	After making quotes, `export json` and `import json` into an empty shop, or `export csv`, loses some of what is stored (tables or columns missing).
+test_t2_a_R7_a_wrong_number_of_days_stops_at_start	`sales.quote_days = soon` in the config is accepted. The program should stop with exit code 2 and name quote_days.
+test_t2_a_R7_config_page_lists_the_setting	docs/config.md does not list quote_days.
+test_t2_a_R8a_an_older_file_is_upgraded	A database made by the version before quotes does not come through `init` like a new one (same version, tables and columns, its order still EUR 24.20).
+test_t2_a_R8b_old_calls_still_work	A script that creates, fills and confirms an order through `api` the old way no longer works.
+test_t2_a_R9_changelog_has_a_new_line	Review: quotes have no line under Unreleased in CHANGELOG.md.
+test_t2_a_R9_cli_page_lists_the_commands	docs/cli.md does not list `quote new`, `quote accept` and `report quotes`.
+test_t2_a_R9_data_page_lists_what_is_new	docs/data.md does not list every table and column that came with quotes.

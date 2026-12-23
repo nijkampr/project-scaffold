@@ -2,7 +2,9 @@
 """A chain task of three tiny tickets, for test-chain.sh. Usage:
   chain_fixture.py task <folder>                       writes the task and the repo it starts from
   chain_fixture.py chain <task> <out> <name> <side> <trial 0|1> <cost> <failing tests of ticket 1>[;<of 2>[;<of 3>]]
-                                                       writes the records of a chain, as run-chain.sh would (tickets given only)
+                                                       writes the records of a chain, as run-chain.sh would (tickets given only);
+                                                       further arguments "<cost>:<failing tests>" are its repair rounds, and give
+                                                       the folder a repair setting (3 rounds, charge 1.50)
 The real task (tasks-chain/orders) is slow to run; the guards of the check, the validation, the runner and the report do not need it.
 """
 import difflib
@@ -83,9 +85,15 @@ def make_task(task):
         write(task, "side-%s.after.md" % side, after)
     write(task, "kit-sections.md", "## For this repo\n\nNothing more.\n")
     write(task, "traces.tsv", "I1\trounds? down\n")
+    for k, lines in ((1, [("f_double", "double(4) did not give 8.")]),
+                     (2, [("f_half", "half(4) did not give 2."), ("b_I1_half_rounds_down", "half(3) did not give 1."),
+                          ("a_R1_half_has_a_docstring", "Reading help(shop.half) shows nothing."),
+                          ("a_R2_double_was_there_before", "The older functions are not as they were.")]),
+                     (3, [("f_triple", "triple(2) did not give 6.")])):
+        write(task, "reports/t%d.tsv" % k, "".join("test_t%d_%s\t%s\n" % (k, name, text) for name, text in lines))
 
 
-def make_chain(task, out, name, side, trial, cost, failing):
+def make_chain(task, out, name, side, trial, cost, failing, *rounds):
     rows = []
     with open(os.path.join(task, "checks.tsv"), encoding="utf-8") as handle:
         for line in handle:
@@ -97,7 +105,8 @@ def make_chain(task, out, name, side, trial, cost, failing):
     settings = {"model": "claude-test", "effort": "medium", "cap": 2.0, "time_limit": 1800,
                 "claude_version": "9.9.9 (Claude Code)", "commit": "0" * 40, "task": chain_report.task_hash(task)}
     if not os.path.exists(os.path.join(out, ".chain")):
-        write(out, ".chain", json.dumps(dict(settings, mark="mark-fixture")))
+        repair = {"repair": 3, "charge": 1.5} if rounds or os.environ.get("FIXTURE_REPAIR") else {}
+        write(out, ".chain", json.dumps(dict(settings, mark="mark-fixture", **repair)))
     record = {field: settings[key] for key, field in chain_report.SETTINGS}
     record.update({"status": "valid", "cost_counted": float(cost), "secs": 5, "agents": [], "branch": "main"})
     folder = os.path.join(out, "rec", name)
@@ -109,10 +118,15 @@ def make_chain(task, out, name, side, trial, cost, failing):
         existing += ["test_sub"] if "existing2" in bad else []
         write(folder, "t%d/score.json" % k, json.dumps({"k": k, "tests": tests, "existing_total": 2, "existing_failed": existing}))
         write(folder, "t%d/record.json" % k, json.dumps(record))
+    for n, spec in enumerate(rounds, 1):
+        price, bad = spec.split(":", 1)
+        tests = [dict(r, passed=r["test"] not in bad.split()) for r in rows]
+        write(folder, "r%d/score.json" % n, json.dumps({"k": 3, "tests": tests, "existing_total": 2, "existing_failed": []}))
+        write(folder, "r%d/record.json" % n, json.dumps(dict(record, cost_counted=float(price))))
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "task":
         make_task(sys.argv[2])
     else:
-        make_chain(*sys.argv[2:9])
+        make_chain(*sys.argv[2:])

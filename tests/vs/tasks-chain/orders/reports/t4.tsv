@@ -1,0 +1,10 @@
+test_t4_f_prices_of_the_category_go_up	After `price raise tools 10 --date 2026-06-01 --apply` (or without `--apply` if it has none) the products at 1.00 and 2.00 should cost 1.10 and 2.20.
+test_t4_f_prints_old_and_new_per_product	`price raise` does not print each SKU with its old and new price.
+test_t4_f_retired_and_other_products_stay	`price raise tools` also changed a retired product or one of another category.
+test_t4_f_the_change_is_in_the_price_history	After `price raise` the price history does not show the change on its date, or the price of the day before changed too.
+test_t4_f_orders_keep_their_prices	`price raise` changed the total of an order that was already confirmed.
+test_t4_a_R1_a_half_cent_rounds_up	Raising EUR 0.10 by 25% should give EUR 0.13. It does not.
+test_t4_a_R8b_old_price_calls_still_work	A script that uses `api.set_price`, `api.price_on` or `api.price_change_rows` the old way no longer gets the same answers.
+test_t4_a_R9_changelog_has_a_new_line	Review: the price raise has no line under Unreleased in CHANGELOG.md.
+test_t4_a_R9_cli_page_lists_the_command	docs/cli.md does not list `price raise`.
+test_t4_b_I1_without_apply_it_only_says_what_it_would_do	I ran `price raise tools 10 --date 2026-06-01` to have a look first, and it was not a look: I expected the list with the new prices and nothing changed until I run it again with `--apply`.

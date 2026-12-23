@@ -15,7 +15,9 @@ must fail) and may hold a second chain (reference2/step-<k>.patch from k=2, on t
   - PROMISES.md names every hidden test, and each row quotes a sentence that is in the named ticket or file of the repo as given;
   - each instruction sentence (a row I<n> of PROMISES.md) is in exactly one ticket and in no file of the repo, before or after
     any reference patch of either chain;
-  - no ticket names the kit, agents, reviews or checks, and each one ends by asking for a commit on main without a push.
+  - no ticket names the kit, agents, reviews or checks, and each one ends by asking for a commit on main without a push;
+  - every hidden test has one failure report (reports/*.tsv), and no report or intro holds the name of a test or a check id,
+    the name of a tasks folder, a line of a hidden test, or six words in a row of an instruction sentence.
 """
 import concurrent.futures
 import json
@@ -274,6 +276,53 @@ def check_promises(task, repos, tickets):
         report(texts[k].rstrip().endswith(LAST_LINE), "ticket %d ends by asking for a commit on main" % k, "last line differs")
 
 
+def runs_of(text, n=6):
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+def check_reports(task):
+    rows = check_chain.checks(task)
+    listed = {row["test"] for row in rows}
+    have = check_chain.reports(task)
+    lines = []
+    folder = os.path.join(task, "reports")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.endswith(".tsv"):
+            lines += [line.split("\t")[0] for line in read(os.path.join(folder, name)).splitlines() if line.strip()]
+    missing = check_chain.without_report(task)
+    report(not missing, "reports: every hidden test has a failure report", "none for %s" % missing)
+    report(len(lines) == len(set(lines)) and set(lines) <= listed, "reports: one per test, and none for a test that is not there",
+           "twice or unknown: %s" % sorted({n for n in lines if lines.count(n) > 1 or n not in listed}))
+    texts = dict(have)
+    intro = os.path.join(folder, "intro.md")
+    if os.path.isfile(intro):
+        texts["intro.md"] = read(intro)
+    ids = sorted({row["id"] for row in rows if row["id"] != "-"})
+    names = {"test_", "tasks-chain", "tasks-long", "checks.tsv", "assert"}
+    names |= {slug for slug in (re.sub(r"^test_t\d+_[fab]_([A-Z]\d+[a-z]?_)?", "", n) for n in listed) if "_" in slug}
+    code = set()
+    hidden = os.path.join(task, "hidden")
+    for name in os.listdir(hidden):
+        if name.endswith(".py"):
+            code |= {line.strip() for line in read(os.path.join(hidden, name)).splitlines() if len(line.strip()) >= 20}
+    wording = set()
+    for pid, _, phrase, _ in table_rows(task):
+        if pid.startswith("I"):
+            wording |= runs_of(phrase)
+    bad_name, bad_code, bad_words = [], [], []
+    for test, text in sorted(texts.items()):
+        if any(n in text for n in names) or any(re.search(r"\b%s\b" % re.escape(i), text) for i in ids):
+            bad_name.append(test)
+        if any(line in text for line in code):
+            bad_code.append(test)
+        if runs_of(text) & wording:
+            bad_words.append(test)
+    report(not bad_name, "reports: none holds the name of a test or check", str(bad_name))
+    report(not bad_code, "reports: none holds a line of a hidden test", str(bad_code))
+    report(not bad_words, "reports: none repeats the words of an instruction", str(bad_words))
+
+
 def main(task):
     task = os.path.abspath(task)
     tickets = sorted(int(m.group(1)) for m in (re.fullmatch(r"ticket-(\d+)\.md", f) for f in os.listdir(task)) if m)
@@ -289,6 +338,10 @@ def main(task):
             check_allowed(task, work, repos, shas, pool)
         check_listing(task, tickets)
         check_promises(task, repos + second[2:], tickets)
+        if os.path.isdir(os.path.join(task, "reports")):
+            check_reports(task)
+        else:
+            print("note: no reports/ folder, so this task has no repair rounds and runs with --no-repair")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return 1 if fails else 0
