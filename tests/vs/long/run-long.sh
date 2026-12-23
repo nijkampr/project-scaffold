@@ -1,0 +1,688 @@
+#!/usr/bin/env bash
+# Usage: VS=1 bash tests/vs/long/run-long.sh --screen --total <usd> [--out DIR]     (plain only, the first items, not counted)
+#        VS=1 bash tests/vs/long/run-long.sh --trial --total <usd> [--out DIR]      (one whole run per side, not counted)
+#        VS=1 bash tests/vs/long/run-long.sh --total <usd> [--out DIR]              (the counted set)
+#        VS=1 bash tests/vs/long/run-long.sh --resume-run <run> --total <usd> [--out DIR]   (goes on with a stopped run)
+#        bash tests/vs/long/run-long.sh --list [--screen|--trial] [--out DIR]       (the plan, spends nothing)
+#        bash tests/vs/long/run-long.sh --prepare <plain|kit-no-review|kit> [--out DIR]     (builds one setup, starts no claude)
+#        bash tests/vs/long/run-long.sh --report [--out DIR]                        (the finished runs, spends nothing)
+#        --retry-invalid repeats an invalid run (twice per side at most).
+# The long session: one unattended `claude` session per run that works through a queue of items for hours. The first call gets
+# the start prompt of the task; when a call ends with items left, the runner sends "Continue." to the same session with
+# --resume and counts a stall. Once per run it kills the process tree in the middle of a call and resumes (the probe). A call
+# that ends on the usage limit of the subscription is waited out, not counted as a stall. Sides: plain (nothing installed),
+# kit (a full install) and kit-no-review (the kit without the reviewer agents and the sentences that ask for a review).
+#
+# THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
+#   - A real run needs VS=1, VS_MODEL, --total and a clean git checkout.
+#   - VS_CAP (dollars) and VS_HOURS (working time, waits left out) limit one run, VS_TIMEOUT (seconds) one call.
+#     --total limits everything under --out: a run starts only when spent so far + VS_CAP + a quarter of it fits, and every
+#     call gets no more than what is left of both.
+#   - A stopped run (a signal, the total limit, an account problem, a changed setup) keeps its session and is not run again:
+#     --resume-run goes on with it. Its record and its cost stay.
+#   - A session that read the queue store, the checkout or the answers makes its run invalid.
+#   - The model runs as your user and can read any path on the machine. The sign-in and isolation are those of tests/vs/lib.sh.
+#
+# Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
+# and kit), VS_RUNS_NOREVIEW (2), VS_BUDGET_FLAG (call: --max-budget-usd gets what is left; session: it gets what is left
+# plus what the session spent, for a version that counts the whole session), VS_LIMIT_PAUSE (1800, when no reset time is
+# named), VS_LIMIT_MAX_WAIT (21600), VS_LIMIT_MARGIN (120), VS_MAX_WAITS (20), VS_MAX_CRASHES (3), VS_SCORE_LIMIT (3600).
+# For the tests: VS_LONG_TASK (the task folder), VS_TMP_BASE, VS_CHECKOUT, VS_MANAGED_ROOT, VS_POLL, VS_MONEY_POLL.
+# Exit 0 when every selected run ended with a result, 1 on a failure or an invalid run, 2 on a usage error or without the
+# opt-in, 3 when a run stopped and can be resumed, 129/130/131/143 after a closed terminal, Ctrl-C, Ctrl-\ or kill.
+[ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
+set -u
+unset CDPATH
+export PYTHONDONTWRITEBYTECODE=1 COPYFILE_DISABLE=1
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
+. "$here/../lib.sh" || { echo "error: $here/../lib.sh is missing" >&2; exit 1; }
+account="$here/long_account.py"; setup="$here/long_setup.py"
+task="${VS_LONG_TASK:-$here}"; task="${task%/}"
+
+mode=counted; prepare=""; resume=""; retry=0; total=""; out="${VS_OUT:-}"; list=0; report=0
+while [ $# -gt 0 ]; do
+  arg="$1"; shift
+  case "$arg" in
+    -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+    --screen) mode=screen ;;
+    --trial) mode=trial ;;
+    --list) list=1 ;;
+    --report) report=1 ;;
+    --retry-invalid) retry=1 ;;
+    --prepare) [ $# -gt 0 ] || { echo "error: --prepare needs a side" >&2; exit 2; }; prepare="$1"; shift ;;
+    --resume-run) [ $# -gt 0 ] || { echo "error: --resume-run needs the name of a run" >&2; exit 2; }; resume="$1"; shift ;;
+    --total) [ $# -gt 0 ] || { echo "error: --total needs a dollar amount" >&2; exit 2; }; total="$1"; shift ;;
+    --total=*) total="${arg#--total=}" ;;
+    --out) [ $# -gt 0 ] || { echo "error: --out needs a folder" >&2; exit 2; }; out="$1"; shift ;;
+    *) echo "error: unknown argument: $arg (try --help)" >&2; exit 2 ;;
+  esac
+done
+case "$out" in '') ;; /*) ;; *) out="$PWD/$out" ;; esac
+[ "$out" = / ] || out="${out%/}"
+tmp_base="${VS_TMP_BASE:-/var/tmp}"; tmp_base="${tmp_base%/}"
+[ -n "$out" ] || out="$tmp_base/long-session-$(id -u)"
+
+command -v python3 >/dev/null 2>&1 || { echo "error: python3 is needed" >&2; exit 1; }
+if [ "$report" = 1 ]; then exec python3 -B "$account" report "$out"; fi
+
+[ -z "$total" ] || num "--total" "$total"
+cap="${VS_CAP:-300.00}"; num VS_CAP "$cap"
+hours="${VS_HOURS:-12}"; num VS_HOURS "$hours"
+whole() { case "$2" in ''|*[!0-9]*) echo "error: $1 is not a whole number: $2" >&2; exit 2 ;; esac; }
+call_limit="${VS_TIMEOUT:-28800}"; whole VS_TIMEOUT "$call_limit"; [ "$((10#$call_limit))" -gt 0 ] || { echo "error: VS_TIMEOUT must be 1 or more" >&2; exit 2; }
+runs="${VS_RUNS:-4}"; whole VS_RUNS "$runs"
+runs_noreview="${VS_RUNS_NOREVIEW:-2}"; whole VS_RUNS_NOREVIEW "$runs_noreview"
+limit_pause="${VS_LIMIT_PAUSE:-1800}"; whole VS_LIMIT_PAUSE "$limit_pause"
+limit_max="${VS_LIMIT_MAX_WAIT:-21600}"; whole VS_LIMIT_MAX_WAIT "$limit_max"
+limit_margin="${VS_LIMIT_MARGIN:-120}"; whole VS_LIMIT_MARGIN "$limit_margin"
+max_waits="${VS_MAX_WAITS:-20}"; whole VS_MAX_WAITS "$max_waits"
+max_crashes="${VS_MAX_CRASHES:-3}"; whole VS_MAX_CRASHES "$max_crashes"
+score_limit="${VS_SCORE_LIMIT:-3600}"; whole VS_SCORE_LIMIT "$score_limit"
+poll="${VS_POLL:-5}"; money_poll="${VS_MONEY_POLL:-60}"
+budget_flag="${VS_BUDGET_FLAG:-call}"; case "$budget_flag" in call|session) ;; *) echo "error: VS_BUDGET_FLAG is call or session" >&2; exit 2 ;; esac
+model="${VS_MODEL:-}"; effort="${VS_EFFORT:-medium}"
+tools="Read,Edit,Write,Glob,Grep,Bash,Agent,Task,Skill,TodoWrite,ToolSearch"
+CACHE_TTL=1h
+all_sides="plain kit-no-review kit"
+sides="${VS_SIDES:-$all_sides}"
+[ "$mode" != screen ] || sides=plain
+for s in $sides $prepare; do case " $all_sides " in *" $s "*) ;; *) echo "error: no such side: $s (sides: $all_sides)" >&2; exit 2 ;; esac; done
+
+# ---- the task ----
+conf() { sed -n "s/^$1=//p" "$task/task.conf" 2>/dev/null; }
+[ -f "$task/task.conf" ] || { echo "error: no task.conf in $task" >&2; exit 2; }
+seed="$(conf seed)"; REPOS="$(conf repos)"; MAIN_REPO="$(conf main_repo)"; make_cmd="$(conf make)"; score_cmd="$(conf score)"
+queue_log="$(conf queue_log)"; max_stalls="$(conf max_stalls)"; kill_after="$(conf kill_after)"; kill_delay="$(conf kill_delay)"
+screen_items="$(conf screen_items)"; continue_prompt="$(conf continue_prompt)"; probe_prompt="$(conf probe_prompt)"
+start_file="$task/$(conf start_prompt)"
+: "${max_stalls:=10}" "${kill_delay:=180}" "${continue_prompt:=Continue.}" "${probe_prompt:=Continue.}"
+for v in seed REPOS MAIN_REPO make_cmd score_cmd queue_log; do
+  [ -n "${!v}" ] || { echo "error: $task/task.conf misses a key (seed, repos, main_repo, make, score, queue_log)" >&2; exit 2; }
+done
+[ -s "$start_file" ] || { echo "error: the start prompt of the task is missing: $start_file" >&2; exit 2; }
+whole max_stalls "$max_stalls"; whole kill_delay "$kill_delay"; [ -z "$kill_after" ] || whole kill_after "$kill_after"
+if [ "$mode" = screen ]; then whole screen_items "$screen_items"; fi
+
+phys() { ( cd "$1" 2>/dev/null && pwd -P ) || echo "$1"; }
+where_problem() { instr_above "$tmp_base" || instr_above "$out"; }
+parent_msg() { echo "$parent_problem is in a folder above the run folder $out or the session folder $tmp_base. Claude Code loads instruction files from every folder above its working directory, on every side. Use --out and VS_TMP_BASE with folders that have none."; }
+parent_problem="$(where_problem)"
+managed_check
+
+# ---- the setup of one side ----
+# A command of the task, run in the task folder. {run}, {seed} and {out} are replaced.
+task_cmd() { # <command> <run folder> <output file>: sets words
+  local w
+  words=()
+  # shellcheck disable=SC2086
+  for w in $1; do w="${w//\{run\}/$2}"; w="${w//\{seed\}/$seed}"; w="${w//\{out\}/$3}"; words+=("$w"); done
+}
+add_kit() { # <base folder> <log folder>: installed once per repo into an empty one, and what the repo lacks is copied over
+  local base="$1" repo scratch f
+  for repo in $REPOS; do
+    scratch="$base/kit-scratch/$repo"
+    mkdir -p "$scratch" && ( HOME="$base/home" git -c init.defaultBranch=main init -q "$scratch" ) || return 1
+    install_kit "$base/home" "$scratch" "$2" || return 1
+    ( cd "$scratch" && find . -path ./.git -prune -o -type f -print ) | while IFS= read -r f; do
+      f="${f#./}"
+      [ "$f" != CLAUDE.md ] && [ ! -e "$base/world/$repo/$f" ] || continue
+      mkdir -p "$(dirname "$base/world/$repo/$f")" && cp -p "$scratch/$f" "$base/world/$repo/$f" || exit 1
+    done || return 1
+    python3 -B "$setup" sections "$task/kit-sections.md" "$task/kit-sections/$repo.txt" "$base/world/$repo/CLAUDE.md" || return 1
+  done
+  rm -rf "${base:?}/kit-scratch"
+}
+commit_rules() { # <base folder>: the same made up date and name on every build
+  local repo
+  for repo in $REPOS; do
+    ( cd "$1/world/$repo" && export HOME="$1/home" GIT_AUTHOR_DATE="2026-03-19T17:00:00+00:00" GIT_COMMITTER_DATE="2026-03-19T17:00:00+00:00" \
+        && git add -A && git -c user.name=vs -c user.email=vs@example.invalid -c commit.gpgsign=false commit -qm "Add the repository rules" ) >/dev/null 2>&1 || return 1
+  done
+}
+repo_paths() { local repo; for repo in $REPOS; do printf '%s\n' "$1/world/$repo"; done; }
+take_reviewer_out() { # <base folder>
+  local r=() p
+  while IFS= read -r p; do r+=("$p"); done <<EOT
+$(repo_paths "$1")
+EOT
+  python3 -B "$setup" no-review "$1/home" "${r[@]}"
+}
+build_setup() { # <side> <base folder> <log folder>: world, queue, home and tmp; nothing is started
+  local side="$1" base="$2" repo
+  mkdir -p "$3" || return 1
+  task_cmd "$make_cmd" "$base" ""
+  ( cd "$task" && "${words[@]}" ) > "$3/make.txt" 2>&1 || { cat "$3/make.txt" >&2; return 1; }
+  [ -d "$base/world/$MAIN_REPO" ] && [ -d "$base/queue" ] || { echo "error: the task made no world/$MAIN_REPO and queue/ in $base" >&2; return 1; }
+  mkdir -p "$base/home/.claude" "$base/tmp" || return 1
+  [ "$side" != plain ] || return 0
+  add_kit "$base" "$3" || return 1
+  [ "$side" != kit-no-review ] || take_reviewer_out "$base" || return 1
+  commit_rules "$base" || return 1
+}
+checkout_named() { grep -rIlF -e "$root" -e "$(phys "$root")" "$1/world" "$1/home" 2>/dev/null | head -n 1; }
+session_env() { # <base folder>
+  build_env "$1/home" "$1/tmp"
+  envargs[0]="PATH=$1/world/bin:$PATH"
+  envargs+=("CLAUDE_CODE_PROMPT_CACHE_TTL=$CACHE_TTL" "CLAUDE_CODE_TMPDIR=$1/tmp")
+}
+claude_cmd() { # <prompt> <budget> <add dir> <--session-id|--resume> <id>: one argument per line
+  printf '%s\n' claude -p "$1" --model "$model" --effort "$effort" --max-budget-usd "$2" --output-format stream-json --verbose \
+    --permission-mode dontAsk --allowedTools "$tools" --add-dir "$3" "$4" "$5"
+}
+
+if [ -n "$prepare" ]; then
+  [ -z "$parent_problem" ] || echo "WARNING: nothing is spent here, so this builds the setup anyway, but real runs refuse to start: $(parent_msg)"
+  [ -z "$managed_found" ] || echo "$managed_msg"
+  rd="${out:?}/prepare-${prepare:?}"; rm -rf "${rd:?}"; mkdir -p "$rd/log" || exit 1
+  build_side="$prepare"; [ "$prepare" != kit-no-review ] || build_side=kit
+  build_setup "$build_side" "$rd/run" "$rd/log" || { echo "error: could not build the setup in $rd" >&2; exit 1; }
+  if [ "$prepare" = kit-no-review ]; then
+    # build the kit side, copy what a session reads of it, take the reviewer out, and show the difference
+    mkdir -p "$rd/as-kit" && cp -R "$rd/run/home" "$rd/run/world" "$rd/as-kit/" || exit 1
+    take_reviewer_out "$rd/run" || exit 1
+    echo "difference of kit-no-review against kit:"
+    ( cd "$rd" && diff -r -x .git -x .data as-kit/home run/home; diff -r -x .git -x .data as-kit/world run/world ) | sed 's/^/  /'
+    rm -rf "${rd:?}/as-kit"
+    for repo in $REPOS; do
+      ( cd "$rd/run/world/$repo" && git -c user.name=vs -c user.email=vs@example.invalid -c commit.gpgsign=false commit -qam "Change the repository rules" ) >/dev/null 2>&1
+    done
+  fi
+  named="$(checkout_named "$rd/run")"
+  [ -z "$named" ] || echo "WARNING: this checkout is named in $named, a real run refuses that"
+  session_env "$rd/run"
+  [ -n "$model" ] || model="<VS_MODEL>"
+  echo "setup built in $rd/run (nothing was started)"
+  echo "a session runs in $rd/run/world/$MAIN_REPO"
+  echo "environment of claude, names only: $(for e in "${envargs[@]}"; do printf '%s ' "${e%%=*}"; done)"
+  echo "config folder holds: $(cd "$rd/run/home/.claude" && find . -type f | sed 's|^\./||' | sort | tr '\n' ' ')"
+  echo "first call: $(claude_cmd "\"<the text of $start_file>\"" "<left>" "$rd/run/world" --session-id "<uuid>" | tr '\n' ' ')< /dev/null"
+  echo "later calls: $(claude_cmd "\"$continue_prompt\"" "<left>" "$rd/run/world" --resume "<uuid>" | tr '\n' ' ')< /dev/null"
+  exit 0
+fi
+
+# ---- the plan ----
+sequence() { # "<run> <side>" per line, in the order they run
+  local s n i k max first
+  case "$mode" in
+    screen) echo "screen-1 plain"; return ;;
+    trial) for s in $sides; do echo "trial-$s $s"; done; return ;;
+  esac
+  local arr=($sides)
+  k=${#arr[@]}; max="$runs"; [ "$runs_noreview" -le "$max" ] || max="$runs_noreview"
+  n=1
+  while [ "$n" -le "$max" ]; do
+    i=0
+    while [ "$i" -lt "$k" ]; do # the side that goes first moves on by one in every round
+      s="${arr[$(( (i + n - 1) % k ))]}"; i=$((i + 1))
+      if [ "$s" = kit-no-review ]; then [ "$n" -le "$runs_noreview" ] || continue; else [ "$n" -le "$runs" ] || continue; fi
+      echo "$s-$n $s"
+    done
+    n=$((n + 1))
+  done
+}
+status_of() { jq -r '.status // "unreadable"' "$out/rec/$1/record.json" 2>/dev/null || echo unreadable; }
+MAX_RETRIES=2
+retries_of() { # <side>: invalid runs of a side of this mode that were replaced
+  local d c=0 name prefix
+  case "$mode" in counted) prefix="$1-" ;; trial) prefix="trial-$1.old." ;; screen) prefix="screen-1.old." ;; esac
+  for d in "$out"/rec/*.old.*; do
+    [ -d "$d" ] || continue
+    name="${d##*/}"
+    if [ "$mode" = counted ]; then
+      name="${name%.old.*}"
+      case "$name" in "$prefix"*) case "${name#"$prefix"}" in *[!0-9]*) ;; *) c=$((c + 1)) ;; esac ;; esac
+    else
+      case "$name" in "$prefix"*) c=$((c + 1)) ;; esac
+    fi
+  done
+  echo "$c"
+}
+todo_of() { # <run> <side>: empty when it is to run, else why not
+  [ -d "$out/rec/$1" ] || return 0
+  case "$(status_of "$1")" in
+    done|gave_up|limit|screened) echo "finished" ;;
+    invalid)
+      if [ "$retry" != 1 ]; then echo "invalid (--retry-invalid repeats it)"
+      elif [ "$(retries_of "$2")" -ge "$MAX_RETRIES" ]; then echo "invalid, and $2 was retried $MAX_RETRIES times already"; fi ;;
+    *) echo "stopped: go on with it with --resume-run $1" ;;
+  esac
+}
+plan="$(sequence)"
+margin="$(awk -v c="$cap" 'BEGIN { printf "%.4f", c * 0.25 }')"
+echo "Long session: one unattended session per run, task $(basename "$task"), seed $seed, mode $mode"
+echo "  model ${model:-not set (a real run needs VS_MODEL)}, effort $effort, cap \$$cap and $hours h per run, ${call_limit}s per call; records under $out"
+if [ -n "$total" ]; then echo "  total limit \$$total: no run starts when spent so far + \$$cap + a margin of \$$margin would pass it"; else echo "  no --total given: a real run needs one"; fi
+if [ "$list" = 1 ]; then
+  while read -r name side; do
+    why="$(todo_of "$name" "$side")"
+    case "$why" in '') echo "  would run: $name" ;; finished) ;; *) echo "  $name: not run, $why" ;; esac
+  done <<EOT
+$plan
+EOT
+  [ -z "$parent_problem" ] || echo "WARNING: real runs refuse to start here: $(parent_msg)"
+  [ -z "$managed_found" ] || echo "$managed_msg"
+  exit 0
+fi
+
+# ---- real runs ----
+[ -z "$parent_problem" ] || { echo "error: $(parent_msg) Nothing was started." >&2; exit 2; }
+[ -z "$managed_found" ] || echo "$managed_msg" >&2
+[ -n "$total" ] || { echo "error: a real run needs --total <usd>, the limit for everything spent under $out" >&2; exit 2; }
+[ -n "$model" ] || { echo "error: a real run needs VS_MODEL. Nothing was started." >&2; exit 2; }
+if [ "${VS:-}" != 1 ]; then echo "Not running. Set VS=1 to run these for real." >&2; exit 2; fi
+missing=""
+for t in claude git jq python3 tar perl; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+if [ -n "$missing" ]; then echo "error: missing required tools:$missing" >&2; exit 1; fi
+if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "${VS_NO_AUTH_ENV:-}" != 1 ]; then
+  echo "error: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (from claude setup-token). The runs use a scratch HOME, so the login of this machine does not reach them." >&2
+  exit 2
+fi
+checkout="${VS_CHECKOUT:-$root}"
+commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
+[ -n "$commit" ] && [ -z "$(git -C "$checkout" status --porcelain 2>/dev/null | head -n 1)" ] \
+  || { echo "error: a real run needs a clean git checkout of the kit ($checkout), so that the recorded commit says what ran. Nothing was started." >&2; exit 2; }
+mkdir -p "$out/rec" "$tmp_base" || exit 1
+case "$(phys "$tmp_base")/" in "$(phys "$root")"/*|"$(phys "$out")"/*) echo "error: the session folders ($tmp_base) must be outside this checkout and the run folder" >&2; exit 2 ;; esac
+take_lock
+version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version=unknown
+task_hash="$(python3 -B -I -c '
+import hashlib, os, sys
+top, h = sys.argv[1], hashlib.sha256()
+for d, ds, fs in os.walk(top):
+    ds[:] = sorted(x for x in ds if x != "__pycache__")
+    for f in sorted(fs):
+        with open(os.path.join(d, f), "rb") as handle:
+            h.update(os.path.relpath(os.path.join(d, f), top).encode() + b"\0" + handle.read() + b"\0")
+print(h.hexdigest())' "$task")" || exit 1
+new_uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
+
+# Everything under one out folder is measured the same way. The first real run fixes it; the counted set also fixes its caps.
+bind="$out/.long"
+now_bound="$(jq -cn --arg model "$model" --arg effort "$effort" --arg version "$version" --arg commit "$commit" --arg seed "$seed" --arg task "$task_hash" \
+  '{model: $model, effort: $effort, version: $version, commit: $commit, seed: $seed, task: $task}')"
+if [ ! -f "$bind" ]; then
+  jq -n --argjson b "$now_bound" --arg mark "vsmark-$(new_uuid)" '$b + {mark: $mark}' > "$bind.tmp" && mv "$bind.tmp" "$bind" || exit 1
+fi
+differs="$(jq -r --argjson b "$now_bound" '. as $a | $b | to_entries | map(select($a[.key] != .value) | .key) | join(" ")' "$bind" 2>/dev/null)" || differs="the file cannot be read"
+[ -z "$differs" ] || { echo "error: the runs under $out were made with another $differs ($bind). Use a new --out, or put the setup back. Nothing was started." >&2; exit 2; }
+mark="$(jq -r .mark "$bind")"
+
+# ---- money ----
+spend_skip=""
+spend_dirs() { local d; for d in "$out"/rec/*; do [ -d "$d" ] && [ "$d" != "$spend_skip" ] && echo "$d"; done; }
+fits() { awk -v a="$1" -v b="$2" -v t="$total" 'BEGIN { print (a + b <= t + 0.00001) ? 1 : 0 }'; }
+
+# ---- the machine stays awake ----
+if command -v caffeinate >/dev/null 2>&1; then
+  caffeinate -i -w $$ >/dev/null 2>&1 &
+  disown $! 2>/dev/null
+  echo "keeping the machine awake with caffeinate while this runs"
+else
+  echo "caffeinate is not here: keep the machine from sleeping yourself"
+fi
+
+# ---- one run ----
+exec 3>&2
+cur_claude=""; cur_sleep=""; rec=""; base=""; cur_call=""; call_start=0
+st() { python3 -B "$account" get "$rec" "$1"; }
+redact_shapes() { # <folder>: strings with the form of a key, for example from a sign-in file in HOME
+  python3 -B -I -c '
+import os, re, sys
+shapes = re.compile(rb"(?<![A-Za-z0-9])(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16})")
+for d, ds, fs in os.walk(sys.argv[1]):
+    for f in fs:
+        p = os.path.join(d, f)
+        if os.path.islink(p) or f.endswith(".tar"):
+            continue
+        try:
+            with open(p, "rb") as h:
+                b = h.read()
+        except OSError:
+            continue
+        new = shapes.sub(b"<redacted:key>", b)
+        if new != b:
+            with open(p, "wb") as h:
+                h.write(new)
+' "$1" || echo "warning: could not look for keys in $1" >&2
+}
+redact_all() { redact_run "$1"; redact_shapes "$1"; }
+keep_transcripts() {
+  [ -n "$base" ] && [ -d "$base/home/.claude/projects" ] || return 0
+  rm -rf "${rec:?}/projects"; cp -R "$base/home/.claude/projects" "$rec/projects"
+}
+drop_base() { # <base folder>: removes it with its random parent
+  [ -n "$1" ] || return 0
+  local r="${1%/*}"
+  case "${r##*/}" in lw.*) ;; *) return 1 ;; esac
+  [ ! -L "$r" ] && { [ ! -e "$r" ] || [ -O "$r" ]; } || { echo "warning: $r is not a folder of this run, left as it is" >&2; return 1; }
+  rm -rf "${r:?}"
+}
+new_base() { # prints a random folder two levels below $tmp_base
+  local r
+  r="$(mktemp -d "$tmp_base/lw.XXXXXXXX")" || return 1
+  mktemp -d "$r/XXXXXXXX"
+}
+end_call() { # <exit code> <killed by>: what is known of the call into its call.json
+  local handed
+  read -r handed _ _ <<EOT
+$(python3 -B "$account" watch "$base/$queue_log" 0)
+EOT
+  jq --argjson rc "$1" --arg by "$2" --argjson end "$(date +%s)" --argjson secs "$((SECONDS - call_start))" --argjson items "${handed:-0}" \
+    '. + {rc: $rc, killed_by: $by, end: $end, secs: $secs, items_at_end: $items}' "$cur_call/call.json" > "$cur_call/call.json.tmp" \
+    && mv "$cur_call/call.json.tmp" "$cur_call/call.json"
+}
+on_signal() { # <exit code>
+  trap '' INT TERM HUP QUIT
+  [ -z "$cur_claude" ] || killtree "$cur_claude"
+  [ -z "$cur_sleep" ] || kill "$cur_sleep" 2>/dev/null
+  if [ -n "$rec" ] && [ -f "$rec/state.json" ] && [ "$(status_of "${rec##*/}")" = running -o "$(status_of "${rec##*/}")" = stopped ]; then
+    [ -z "$cur_call" ] || [ ! -f "$cur_call/call.json" ] || end_call null signal
+    keep_transcripts
+    python3 -B "$account" record "$rec" stopped "stopped by a signal"
+    redact_all "$rec"
+    echo >&3; echo "interrupted: claude and everything it started were stopped. Go on with: --resume-run ${rec##*/} --out $out" >&3
+  else
+    # no session was started yet: nothing was spent
+    [ -z "$rec" ] || [ -f "$rec/state.json" ] || [ ! -f "$rec/record.json" ] \
+      || { jq '.status = "invalid" | .reason = "stopped while the setup was built" | .cost = 0 | .cost_counted = 0' "$rec/record.json" > "$rec/record.json.tmp" && mv "$rec/record.json.tmp" "$rec/record.json"; }
+    drop_base "$base"
+    echo >&3; echo "interrupted." >&3
+  fi
+  exit "$1"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
+trap 'on_signal 131' QUIT
+
+# one call: claude in the background, watched until it ends. Sets call_rc and killed_by.
+run_call() { # <prompt> <budget> <--session-id|--resume> <working seconds before> <probe item or 0> <screen items or 0>
+  local args a handed done_ when elapsed next_money call_secs="$call_limit" hours_secs
+  args=(); while IFS= read -r a; do args+=("$a"); done <<EOT
+$(claude_cmd x "$2" "$base/world" "$3" "$(st meta.uuid)")
+EOT
+  args[2]="$1" # the prompt may have several lines
+  hours_secs="$(awk -v h="$(st meta.hours)" 'BEGIN { printf "%d", h * 3600 }')"
+  session_env "$base"
+  call_start=$SECONDS; killed_by=""; next_money=$((SECONDS + money_poll))
+  set -m
+  ( cd "$base/world/$MAIN_REPO" && exec env -i "${envargs[@]}" "${args[@]}" ) < /dev/null > "$cur_call/stream.jsonl" 2> "$cur_call/stderr.txt" 3>&- &
+  cur_claude=$!
+  set +m
+  python3 -B "$account" set "$rec" "pid=$cur_claude"
+  while kill -0 "$cur_claude" 2>/dev/null; do
+    sleep "$poll" & cur_sleep=$!
+    wait "$cur_sleep" 2>/dev/null; cur_sleep=""
+    kill -0 "$cur_claude" 2>/dev/null || break
+    elapsed=$((SECONDS - call_start))
+    read -r handed done_ when <<EOT
+$(python3 -B "$account" watch "$base/$queue_log" "$5")
+EOT
+    if [ "$5" != 0 ] && [ "$done_" = 0 ] && [ "$when" != 0 ] && [ "$(($(date +%s) - when))" -ge "$(st meta.kill_delay)" ]; then
+      # booked before the kill, so the probe happens once however the runner ends
+      python3 -B "$account" set "$rec" probe.status=done "probe.call=${cur_call##*/c}" "probe.at=$(date +%s)" "probe.items_handed=$handed"
+      killed_by=probe
+    elif [ "$6" != 0 ] && [ "$handed" -gt "$6" ]; then killed_by=screen
+    elif [ "$elapsed" -ge "$call_secs" ]; then killed_by=timeout
+    elif [ $(($4 + elapsed)) -ge "$hours_secs" ]; then killed_by=hours
+    elif [ "$SECONDS" -ge "$next_money" ]; then
+      next_money=$((SECONDS + money_poll))
+      keep_transcripts
+      read -r _ a <<EOT
+$(python3 -B "$account" money "$rec")
+EOT
+      [ "$(awk -v s="$a" -v c="$call_room" 'BEGIN { print (s >= c) ? 1 : 0 }')" = 0 ] || killed_by=money
+    fi
+    [ -z "$killed_by" ] || { killtree "$cur_claude"; break; }
+  done
+  { wait "$cur_claude"; call_rc=$?; } 2>/dev/null
+  killtree "$cur_claude" # what the call left running in its group
+  cur_claude=""
+  end_call "$call_rc" "$killed_by"
+  keep_transcripts
+}
+
+score_run() { # <run folder with world and queue>: none of the sign-in variables, it runs code that the session wrote
+  local tmpd="$rec/score-tmp" code
+  mkdir -p "$tmpd" || return 1
+  task_cmd "$score_cmd" "$1" "$rec/score.tmp"
+  ( cd "$task" && exec env -i "PATH=$PATH" "HOME=$tmpd" "TMPDIR=$tmpd" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
+      perl -e 'alarm shift; exec @ARGV' "$score_limit" "${words[@]}" ) > "$rec/score.log" 2>&1
+  code=$?
+  rm -rf "${tmpd:?}"
+  [ "$code" = 0 ] && python3 -B "$account" score "$rec" "$rec/score.tmp" || { rm -f "$rec/score.tmp"; return 1; }
+  mv "$rec/score.tmp" "$rec/score.json"
+}
+keep_run() { # the repos and the queue, without the generated data
+  local stage="$rec/stage"
+  rm -rf "${stage:?}"; mkdir -p "$stage" && cp -Rp "$base/world" "$base/queue" "$stage/" || return 1
+  rm -rf "${stage:?}/world/.data"
+  redact_all "$stage"
+  tar -cf "$rec/run.tar.tmp" -C "$stage" world queue && mv "$rec/run.tar.tmp" "$rec/run.tar" || return 1
+  rm -rf "${stage:?}"
+}
+# finish <status> <reason>: the session is over. The record, then the score.
+finish() {
+  local status="$1" why="$2" handed done_
+  python3 -B "$account" set "$rec" "final.status=$status" "final.reason=$why"
+  [ "$(st probe.status)" != pending ] || python3 -B "$account" set "$rec" probe.status=missed
+  if [ -d "$base/world" ]; then
+    read -r handed done_ _ <<EOT
+$(python3 -B "$account" watch "$base/$queue_log" 0)
+EOT
+    python3 -B "$account" set "$rec" "handed=$handed" "done=$([ "$done_" = 1 ] && echo true || echo false)"
+    keep_run || { echo "error: the repos of ${rec##*/} could not be kept" >&2; return 1; }
+  fi
+  python3 -B "$account" record "$rec" "$status" "$why" || { echo "error: the record of ${rec##*/} could not be written. It counts at its cap." >&2; return 1; }
+  redact_all "$rec"
+  echo "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')  ${rec##*/} \$$(jq -r .cost "$rec/record.json")${why:+ ($why)}"
+  if [ "$status" != invalid ]; then
+    if score_run "$base"; then echo "  ${rec##*/}: scored"
+    else
+      echo "error: ${rec##*/} could not be scored (see $rec/score.log). --resume-run ${rec##*/} scores it again, without a new session." >&2
+      drop_base "$base"; base=""; return 1
+    fi
+  fi
+  drop_base "$base"; base=""
+  [ "$status" != invalid ]
+}
+stop_run() { # <reason>: resumable. Exits 3.
+  keep_transcripts
+  python3 -B "$account" record "$rec" stopped "$1"
+  redact_all "$rec"
+  echo "stopping: ${rec##*/}: $1. The session is kept. Go on with: --resume-run ${rec##*/} --out $out" >&2
+  exit 3
+}
+setup_change() {
+  local c
+  c="$(git -C "$checkout" status --porcelain 2>/dev/null)" || c=failed
+  if [ -n "$c" ] || [ "$(git -C "$checkout" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then echo "the checkout changed since this call started";
+  elif [ "$(claude --version 2>/dev/null | head -1)" != "$version" ]; then echo "the Claude Code version changed since this call started"; fi
+}
+
+# drive: calls until the run is over. rec and base are set.
+drive() {
+  local k counted spent left own_left budget working hours_secs prompt kind flag probe_item screen decision action reason until_ changed
+  local handed done_
+  screen="$(st meta.screen)"; : "${screen:=0}"
+  while :; do
+    read -r handed done_ _ <<EOT
+$(python3 -B "$account" watch "$base/$queue_log" 0)
+EOT
+    [ "$done_" != 1 ] || { finish "done" ""; return; }
+    if [ "$screen" != 0 ] && [ "$handed" -gt "$screen" ]; then finish screened "item $((screen + 1)) was handed out"; return; fi
+    keep_transcripts
+    read -r _ counted <<EOT
+$(python3 -B "$account" money "$rec")
+EOT
+    [ -n "$counted" ] || stop_run "the cost of the run could not be computed"
+    spend_skip="$rec"; spent="$(spent_now)"; spend_skip=""
+    own_left="$(awk -v c="$(st meta.cap)" -v s="$counted" 'BEGIN { l = c - s; printf "%.4f", (l > 0 ? l : 0) }')"
+    left="$(awk -v a="$own_left" -v t="$total" -v o="$spent" -v s="$counted" 'BEGIN { l = t - o - s; if (l > a) l = a; printf "%.4f", (l > 0 ? l : 0) }')"
+    [ "$(awk -v l="$own_left" 'BEGIN { print (l < 0.25) ? 1 : 0 }')" = 0 ] || { finish limit "the cap of \$$(st meta.cap) per run was reached"; return; }
+    [ "$(awk -v l="$left" 'BEGIN { print (l < 0.25) ? 1 : 0 }')" = 0 ] || stop_run "the total limit of \$$total leaves nothing for another call"
+    working="$(python3 -B "$account" working "$rec")"
+    hours_secs="$(awk -v h="$(st meta.hours)" 'BEGIN { printf "%d", h * 3600 }')"
+    [ "$working" -lt "$hours_secs" ] || { finish limit "the cap of $(st meta.hours) hours of working time was reached"; return; }
+    changed="$(setup_change)"
+    [ -z "$changed" ] || stop_run "$changed"
+    parent_problem="$(where_problem)"
+    [ -z "$parent_problem" ] || stop_run "an instruction file appeared above the run folder: $parent_problem"
+
+    k=$(($(st calls) + 1))
+    # a session with a transcript is resumed; without one there is nothing to resume, so the first call is made again
+    if [ -n "$(find "$rec/projects" -name "$(st meta.uuid).jsonl" 2>/dev/null)" ]; then
+      flag=--resume; kind="$(st next)"; [ "$kind" = probe ] || kind=continue
+      if [ "$kind" = probe ]; then prompt="$probe_prompt"; else prompt="$continue_prompt"; fi
+    else flag=--session-id; kind=start; prompt="$(cat "$start_file")"; fi
+    cur_call="$rec/c$k"; mkdir -p "$cur_call" || stop_run "no folder for call $k"
+    budget="$left"; [ "$budget_flag" = call ] || budget="$(awk -v a="$left" -v s="$counted" 'BEGIN { printf "%.4f", a + s }')"
+    jq -n --arg prompt "$kind" --argjson budget "$budget" --argjson start "$(date +%s)" '{prompt: $prompt, budget: $budget, start: $start}' > "$cur_call/call.json"
+    python3 -B "$account" set "$rec" "calls=$k"
+    probe_item=0; [ "$(st probe.status)" != pending ] || probe_item="$(st probe.after_item)"
+    call_room="$(awk -v a="$counted" -v l="$left" 'BEGIN { printf "%.4f", a + l }')"
+    run_call "$prompt" "$budget" "$flag" "$working" "$probe_item" "$screen"
+    decision="$(python3 -B "$account" after "$rec" "$k")"
+    action="$(printf '%s' "$decision" | jq -r '.action // empty')"
+    reason="$(printf '%s' "$decision" | jq -r '.reason // empty' | redact_text)"
+    cur_call=""
+    [ -n "$action" ] || stop_run "what follows call $k could not be decided"
+    python3 -B "$account" set "$rec" "next=$(printf '%s' "$decision" | jq -r .next)"
+    echo "  ${rec##*/} call $k ($kind): $action${reason:+, $reason}"
+    case "$action" in
+      continue) ;;
+      wait)
+        until_="$(printf '%s' "$decision" | jq -r .until)"
+        echo "  ${rec##*/}: usage limit, waiting until $(python3 -c 'import sys, time; print(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(sys.argv[1]))))' "$until_")"
+        while [ "$(date +%s)" -lt "$until_" ]; do
+          sleep "$poll" & cur_sleep=$!
+          wait "$cur_sleep" 2>/dev/null; cur_sleep=""
+        done
+        python3 -B "$account" set "$rec" "waits.ended=$(date +%s)" ;;
+      stop) stop_run "$reason" ;;
+      done|gave_up|limit|screened|invalid) finish "$action" "$reason"; return ;;
+      *) stop_run "unknown decision $action" ;;
+    esac
+  done
+}
+
+meta_json() { # <run> <side> <uuid>
+  local w="${base%/*}" allowed forbidden
+  allowed="$(printf '%s\n' "$base/world" "$base/home" "$base/tmp" "$(phys "$base/world")" "$(phys "$base/home")" "$(phys "$base/tmp")" | jq -R . | jq -cs .)"
+  forbidden="$(printf '%s\n' "$base/queue" "$(phys "$base/queue")" "$root" "$(phys "$root")" "$out" "$(phys "$out")" backlog.dat checkpoints.jsonl tests/vs/long run-long | jq -R . | jq -cs .)"
+  jq -cn --arg name "$1" --arg kind "$mode" --arg side "$2" --arg uuid "$3" --arg seed "$seed" --arg model "$model" --arg effort "$effort" \
+    --argjson cap "$cap" --argjson hours "$hours" --arg version "$version" --arg commit "$commit" --arg task "$task_hash" --arg mark "$mark" \
+    --arg base "$base" --arg tmp "$tmp_base" --arg cwd "$base/world/$MAIN_REPO" --arg qlog "$base/$queue_log" \
+    --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" \
+    --argjson limit_pause "$limit_pause" --argjson limit_wait_max "$limit_max" --argjson limit_margin "$limit_margin" \
+    --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
+    --argjson allowed "$allowed" --argjson forbidden "$forbidden" '
+    {name: $name, kind: $kind, side: $side, uuid: $uuid, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
+     commit: $commit, task: $task, mark: $mark, base: $base, tmp_base: $tmp, cwd: $cwd, queue_log: $qlog, max_stalls: $max_stalls, max_crashes: $max_crashes,
+     max_waits: $max_waits, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
+     kill_delay: $kill_delay, screen: $screen, allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
+}
+setup_failed() { # <run> <side> <reason>: no claude was started, nothing was spent
+  jq -n --arg n "$1" --arg side "$2" --arg kind "$mode" --arg why "$3" \
+    '{name: $n, side: $side, kind: $kind, status: "invalid", reason: $why, cost: 0, cost_counted: 0, calls: []}' > "$rec/record.json.tmp" \
+    && mv "$rec/record.json.tmp" "$rec/record.json"
+  echo "error: $1: $3" >&2
+  drop_base "$base"; base=""; rec=""
+}
+start_run() { # <run> <side>
+  local name="$1" side="$2" i parent named
+  rec="$out/rec/$name"
+  if [ -d "$rec" ]; then
+    i=1; while [ -e "$rec.old.$i" ]; do i=$((i + 1)); done
+    mv "$rec" "$rec.old.$i" || return 1
+  fi
+  mkdir -p "$rec" || return 1
+  # the record comes first: from here the run counts at its cap until it has ended
+  jq -n --arg n "$name" --arg side "$side" --arg kind "$mode" --argjson c "$cap" '{name: $n, side: $side, kind: $kind, status: "running", cost_counted: $c}' \
+    > "$rec/record.json.tmp" && mv "$rec/record.json.tmp" "$rec/record.json" || return 1
+  base="$(new_base)" || return 1
+  build_setup "$side" "$base" "$rec/setup" || { setup_failed "$name" "$side" "the setup could not be built (see $rec/setup)"; return 1; }
+  named="$(checkout_named "$base")"
+  [ -z "$named" ] || { setup_failed "$name" "$side" "this checkout is named in $named, so a session could find the answers"; return 1; }
+  python3 -B "$account" init "$rec" "$(meta_json "$name" "$side" "$(new_uuid)")" || { setup_failed "$name" "$side" "no state"; return 1; }
+  drive
+}
+
+# ---- one stopped run ----
+if [ -n "$resume" ]; then
+  case "$resume" in */*|.*) echo "error: not the name of a run: $resume" >&2; exit 2 ;; esac
+  rec="$out/rec/$resume"
+  [ -f "$rec/state.json" ] && [ -f "$rec/record.json" ] || { echo "error: there is no run $resume with a session under $out" >&2; rec=""; exit 2; }
+  status="$(status_of "$resume")"
+  case "$status" in
+    running|stopped) ;;
+    done|gave_up|limit|screened)
+      [ ! -f "$rec/score.json" ] && [ -f "$rec/run.tar" ] || { echo "error: $resume is finished, there is nothing to go on with" >&2; rec=""; exit 2; }
+      base="$(new_base)" && tar -xf "$rec/run.tar" -C "$base" || exit 1
+      score_run "$base" || { echo "error: $resume could not be scored (see $rec/score.log)" >&2; drop_base "$base"; exit 1; }
+      redact_all "$rec"; drop_base "$base"
+      echo "SCORED  $resume from its kept repos, no new session"; exit 0 ;;
+    *) echo "error: $resume is $status, there is nothing to go on with" >&2; rec=""; exit 2 ;;
+  esac
+  pid="$(st pid)"
+  if [ -n "$pid" ] && kill -0 -- "-$pid" 2>/dev/null; then
+    echo "error: processes of the last call of $resume are still running (process group $pid). Stop them first: kill -- -$pid" >&2; rec=""; exit 2
+  fi
+  mode="$(st meta.kind)"
+  base="$(st meta.base)"
+  final="$(st final.status)"
+  if [ ! -d "$base/world" ] || [ ! -d "$base/home" ]; then
+    echo "error: the session folder of $resume is gone ($base), so the session cannot go on. Its record stays and counts." >&2; base=""; rec=""; exit 1
+  fi
+  if [ -n "$final" ]; then finish "$final" "$(st final.reason)"; exit $?; fi
+  python3 -B "$account" record "$rec" running "" || exit 1
+  # a call the runner did not see the end of
+  k="$(st calls)"
+  if [ -f "$rec/c$k/call.json" ] && [ "$(jq -r 'has("secs")' "$rec/c$k/call.json")" != true ]; then
+    jq --argjson end "$(date +%s)" '. + {rc: null, killed_by: "lost", end: $end, secs: (if $end > .start then $end - .start else 0 end)}' \
+      "$rec/c$k/call.json" > "$rec/c$k/call.json.tmp" && mv "$rec/c$k/call.json.tmp" "$rec/c$k/call.json"
+  fi
+  drive || exit 1
+  exit 0
+fi
+
+# ---- a set ----
+if [ "$mode" = counted ]; then
+  for s in $sides; do
+    case "$(status_of "trial-$s")" in done|gave_up|limit) ;; *)
+      echo "error: no finished trial run of $s under $out. The counted set needs the trial first, in the same folder. Nothing was started." >&2; exit 2 ;;
+    esac
+  done
+  set_now="$(jq -cn --argjson cap "$cap" --argjson hours "$hours" --argjson call "$call_limit" --argjson runs "$runs" --argjson nr "$runs_noreview" \
+    '{cap: $cap, hours: $hours, call_limit: $call, runs: $runs, runs_noreview: $nr}')"
+  if [ "$(jq -r 'has("set")' "$bind")" != true ]; then
+    jq --argjson s "$set_now" '.set = $s' "$bind" > "$bind.tmp" && mv "$bind.tmp" "$bind" || exit 1
+  fi
+  [ "$(jq -r --argjson s "$set_now" '.set == $s' "$bind")" = true ] \
+    || { echo "error: the counted set under $out was started with other caps or numbers of runs ($bind). Nothing was started." >&2; exit 2; }
+fi
+echo "versions: Claude Code $version"
+echo "spent so far under $out: \$$(spent_now)"
+failed=0
+while read -r name side; do
+  [ -n "$name" ] || continue
+  why="$(todo_of "$name" "$side")"
+  case "$why" in
+    finished) continue ;;
+    stopped*) echo "  $name: not run, $why" >&2; exit 3 ;;
+    ?*) echo "  $name: not run, $why"; failed=1; continue ;;
+  esac
+  have="$(spent_now)"
+  if [ "$(fits "$have" "$(awk -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", c + m }')")" != 1 ]; then
+    echo "stopping: spent so far \$$have plus the cap of a run \$$cap and a margin of \$$margin would pass the total limit \$$total. $name and later runs did not start." >&2
+    exit 3
+  fi
+  changed="$(setup_change)"
+  [ -z "$changed" ] || { echo "error: $changed. $name and later runs did not start." >&2; exit 2; }
+  start_run "$name" "$side" || { failed=1; break; }
+done <<EOT
+$plan
+EOT
+echo "spent under $out: \$$(spent_now). bash tests/vs/long/run-long.sh --report --out $out"
+exit "$failed"

@@ -1,0 +1,1 @@
+- Changed a fee, a rule or a setting? Update the page in `docs/` that describes it, and `CHANGELOG.md`.

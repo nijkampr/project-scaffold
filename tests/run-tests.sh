@@ -6556,6 +6556,22 @@ fi
 vsc="$tmp/vs-chain.out"
 ( if lim 1800 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-test.rc" ) &
 vsp="$vsp $!"
+# The runner of the long session (tests/vs/long), against a fake claude: setups, the session loop, the money and the stops.
+if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  for vsn in setup loop money; do
+    vsl="$tmp/vs-long-$vsn.out"
+    if lim 900 bash "$root/tests/vs/long/test-long-$vsn.sh" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
+    while IFS= read -r l; do
+      case "$l" in
+        "ok    "*) count=$((count + 1)); echo "ok    vs-long-$vsn: ${l#ok    }" ;;
+        "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-long-$vsn: ${l#FAIL  }" ;;
+      esac
+    done < "$vsl"
+    upx "vs-long-$vsn: tests/vs/long/test-long-$vsn.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsl"'
+  done
+else
+  skipn "vs-long: python3 or jq is not installed"
+fi
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"

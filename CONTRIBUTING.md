@@ -82,12 +82,29 @@ docs/                  the documentation pages, and docs/assets/ with the figure
                        and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
 tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (one instruction left out, both sides run), fixture/, cases/ (spends real tokens, never run in CI)
-tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the three runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
+tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the three runners share; long/ (the long session: run-long.sh (spends real tokens, never run in CI) with long_account.py, long_setup.py, task.conf, start.md and its tests test-long-*.sh on a fake claude and a tiny world); tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 .github/               the CI workflow and ci-logic.sh
 ```
 
 The review measurement is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-review.sh --total <usd>`; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#review-catch-rate-the-plan). `bash tests/vs/run-review.sh --check` builds and judges every listed tree and spends nothing.
 
 The measurement over several sessions is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-chain.sh --trial --total <usd>` and then without `--trial` on the same `--out` folder, both from a clean checkout of one commit; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#work-over-several-sessions-the-plan). `python3 tests/vs/validate_chain.py tests/vs/tasks-chain/orders` proves the tickets, tests and solutions and spends nothing.
+
+### The long session
+
+One unattended `claude` session per run works through a queue of items for hours: plain, the kit, and the kit without its reviewer. When a call ends with items left the runner sends `Continue.` to the same session and counts a stall, once per run it kills the process tree mid-call and resumes, and it waits out a usage limit. Run it from a clean checkout of one commit:
+
+```bash
+bash tests/vs/long/run-long.sh --prepare kit-no-review                    # builds one setup, spends nothing
+VS=1 VS_MODEL=<model> VS_CAP=120 bash tests/vs/long/run-long.sh --screen --total <usd>
+VS=1 VS_MODEL=<model> bash tests/vs/long/run-long.sh --trial --total <usd>
+VS=1 VS_MODEL=<model> bash tests/vs/long/run-long.sh --total <usd>        # the counted set
+VS=1 VS_MODEL=<model> bash tests/vs/long/run-long.sh --resume-run <run> --total <usd>
+bash tests/vs/long/run-long.sh --report
+```
+
+Use `--out <folder>` for a folder that survives a cleanup of `/var/tmp`, the same one for `--trial` and the counted set. A run that stopped (a signal, the total limit, an account problem) keeps its session: `--resume-run` goes on with it. `--help` lists the variables, among them `VS_HOURS`, `VS_TIMEOUT` and `VS_BUDGET_FLAG`.
+
+The task is read from `tests/vs/long/task.conf`. `make` must create `world/` (the three repos, `bin/`) and `queue/` in the folder it is given, and `score` must write JSON about such a folder. The queue writes one JSON line per event to `queue_log`: `{"event": "next", "item": n, "epoch": seconds}` when item n is handed out and `{"event": "done"}` when nothing is left. The runner reads nothing else of the queue (`queue_state` in `long_account.py`).
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

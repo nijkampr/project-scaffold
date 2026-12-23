@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+"""The books of the long session: what a call did and cost, what the runner does next, the record and the report.
+Used by run-long.sh.
+
+    long_account.py init REC META          starts state.json and record.json from META (one JSON object)
+    long_account.py set REC key=value ...  changes values of state.json
+    long_account.py get REC key            one value of state.json
+    long_account.py watch LOG N            "<handed> <done> <epoch of item N>" from the checkpoint log
+    long_account.py money REC              "<cost> <counted>" of the run so far, in dollars
+    long_account.py working REC            seconds of working time so far
+    long_account.py after REC K            what follows call K, as one line of JSON
+    long_account.py record REC STATUS WHY  writes REC/record.json
+    long_account.py score REC FILE         puts the scorer's output into the record
+    long_account.py report OUT             the runs under OUT
+
+REC holds state.json, record.json, projects/ (a copy of the session's transcripts) and one folder c<k>/ per call with
+call.json, stream.jsonl and stderr.txt.
+
+The queue framework is read in one place only: queue_state(). It expects a file of JSON lines, one event each:
+{"event": "next", "item": n, "epoch": seconds} when item n is handed out and {"event": "done"} when the queue is empty.
+
+Money. total_cost_usd of a resumed call is the figure of the whole session so far (seen on 2.1.354), so it is not summed.
+It is summed only when the figures show that it is per call. Next to it the cost is computed from the token usage of every
+request in the streams and transcripts; that figure misses requests that are not recorded and holds killed calls. The
+cost of a run is the higher of the two, and the figure the caps use adds what the calls without a result spent.
+"""
+import json
+import math
+import os
+import re
+import sys
+import time
+
+sys.dont_write_bytecode = True
+
+# input, cache write 5 minutes, cache write 1 hour, cache read, output; dollars per million tokens
+PRICES = {
+    "claude-opus-5-6": (4.0, 5.0, 8.0, 0.20, 20.0),
+    "claude-sonnet-5-6": (2.0, 2.5, 4.0, 0.10, 10.0),
+    "claude-haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50),
+}
+HAIKU_LONG = (0.50, 0.625, 1.0, 0.05, 2.50)  # Haiku with a prompt over 100k tokens
+DEAREST = "claude-opus-5-6"  # an unknown model is priced as this one
+TOKEN_KEYS = ("input", "write_5m", "write_1h", "cache_read", "output")
+FINAL = ("done", "gave_up", "limit", "screened", "invalid")
+COUNTED = ("done", "gave_up", "limit")
+
+# What a call that could not go on because of the account says. The first kind passes with time, the second does not.
+LIMIT_TEXT = re.compile(r"(hit your (session |weekly |daily |opus |sonnet |usage |5-hour )?limit|usage limit reached|"
+                        r"rate.?limit(ed| exceeded| reached)|\b429\b)", re.IGNORECASE)
+NO_WAIT_TEXT = re.compile(r"(spend(ing)? (limit|cap)|out of (usage )?credits|credit balance|not logged in|please run /login|"
+                          r"invalid api key|authentication[_ ](failed|error)|oauth token (has )?(expired|revoked)|\b401\b)",
+                          re.IGNORECASE)
+
+
+def jsonl(path):
+    """The objects of a JSON lines file. A broken or half written line is left out."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(value, dict):
+                    yield value
+    except OSError:
+        return
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, value):
+    with open(path + ".tmp", "w", encoding="utf-8") as handle:
+        json.dump(value, handle, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else 0
+
+
+def money_value(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e6 else None
+
+
+# -- the queue -------------------------------------------------------------------------------------
+
+def queue_state(log, item=0):
+    """(number of the last item handed out, whether the queue is empty, when item `item` was handed out or 0)."""
+    handed, done, when = 0, False, 0
+    for event in jsonl(log):
+        if event.get("event") == "next":
+            n = int(number(event.get("item")))
+            handed = max(handed, n)
+            if n == item and not when:
+                when = number(event.get("epoch"))
+        elif event.get("event") == "done":
+            done = True
+    return handed, done, when
+
+
+# -- what was said and used ------------------------------------------------------------------------
+
+def tokens_of(usage):
+    split = usage.get("cache_creation") or {}
+    short, long_ = number(split.get("ephemeral_5m_input_tokens")), number(split.get("ephemeral_1h_input_tokens"))
+    total = number(usage.get("cache_creation_input_tokens"))
+    if total > short + long_:  # a write without its lifetime is taken as the dearer 1 hour
+        long_ += total - short - long_
+    return {"input": number(usage.get("input_tokens")), "write_5m": short, "write_1h": long_,
+            "cache_read": number(usage.get("cache_read_input_tokens")), "output": number(usage.get("output_tokens"))}
+
+
+def context_of(tokens):
+    return tokens["input"] + tokens["write_5m"] + tokens["write_1h"] + tokens["cache_read"]
+
+
+def price(model, tokens):
+    base = re.sub(r"(\[1m\]|-\d{8})+$", "", model or "")
+    rates = PRICES.get(base, PRICES[DEAREST])
+    if base == "claude-haiku-5-5" and context_of(tokens) > 100000:
+        rates = HAIKU_LONG
+    return sum(tokens[k] * r for k, r in zip(TOKEN_KEYS, rates)) / 1e6
+
+
+def blocks(message):
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def text_of(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(b.get("text", "") for b in value if isinstance(b, dict))
+    return ""
+
+
+def calls_of(rec):
+    """[(k, folder)] of the calls that were started, in order."""
+    found = []
+    for name in os.listdir(rec):
+        if re.fullmatch(r"c[1-9]\d*", name) and os.path.isdir(os.path.join(rec, name)):
+            found.append((int(name[1:]), os.path.join(rec, name)))
+    return sorted(found)
+
+
+class Run:
+    """Every request, tool call and tool result of a run, each once, with who made it and in which call."""
+
+    def __init__(self, rec):
+        self.requests = {}     # message id -> dict(agent, model, tokens, call, order)
+        self.uses = {}         # tool use id -> dict(agent, name, input, cwd, call)
+        self.results = {}      # tool use id -> dict(agent, chars, text)
+        self.helpers = {}      # agent id -> dict(type, model, tool_use_id)
+        self.compactions = {}  # id -> dict(agent, call, time, trigger, pre_tokens, item)
+        self.lines = {}        # call -> the parsed lines of its stream
+        self.result_of = {}    # call -> the result line of its stream
+        self.order = 0
+        self.rec = rec
+        seen = {}
+        for k, folder in calls_of(rec):
+            for ident in read_json(os.path.join(folder, "seen.json"), []):
+                seen.setdefault(ident, k)
+        self._transcripts(os.path.join(rec, "projects"), seen)
+        for k, folder in calls_of(rec):
+            self._stream(k, os.path.join(folder, "stream.jsonl"))
+
+    def _transcripts(self, root, seen):
+        files = []
+        for top, _, names in os.walk(root):
+            files += [os.path.join(top, n) for n in names if n.endswith(".jsonl")]
+
+        def is_helper(path):
+            return "subagents" in path[len(root):].split(os.sep)
+
+        for path in sorted(files, key=lambda p: (is_helper(p), p)):
+            agent = "main"
+            if is_helper(path):
+                agent = os.path.basename(path)[:-len(".jsonl")]
+                meta = read_json(path[:-len(".jsonl")] + ".meta.json", {})
+                self.helpers[agent] = {"type": meta.get("agentType") or "unknown", "model": meta.get("model"),
+                                       "tool_use_id": meta.get("toolUseId")}
+            for line in jsonl(path):
+                self._line(agent, line, None, seen)
+
+    def _stream(self, k, path):
+        by_use = {h["tool_use_id"]: a for a, h in self.helpers.items() if h["tool_use_id"]}
+        self.lines[k] = list(jsonl(path))
+        for line in self.lines[k]:
+            if line.get("type") == "result":
+                self.result_of[k] = line
+                continue
+            parent = line.get("parent_tool_use_id")
+            agent = "main"
+            if parent:
+                agent = by_use.get(parent) or "agent-of-" + str(parent)
+                if agent not in self.helpers:
+                    given = self.uses.get(parent, {}).get("input", {})
+                    self.helpers[agent] = {"type": given.get("subagent_type") or "general-purpose", "model": None,
+                                           "tool_use_id": parent}
+                    by_use[parent] = agent
+            self._line(agent, line, k, {})
+
+    def _line(self, agent, line, call, seen):
+        self.order += 1
+        message, kind = line.get("message"), line.get("type")
+        if kind == "system" and line.get("subtype") == "compact_boundary":
+            meta = line.get("compact_metadata") or line.get("compactMetadata") or {}
+            ident = line.get("uuid") or "c%d" % self.order
+            found = self.compactions.setdefault(ident, {
+                "agent": agent, "call": seen.get(ident, call), "time": line.get("timestamp"),
+                "trigger": meta.get("trigger"), "pre_tokens": meta.get("pre_tokens", meta.get("preTokens"))})
+            if found["call"] is None:
+                found["call"] = call
+            return
+        if kind == "assistant" and isinstance(message, dict):
+            usage, ident = message.get("usage"), message.get("id")
+            if isinstance(usage, dict) and ident and message.get("model") != "<synthetic>":
+                got = tokens_of(usage)
+                entry = self.requests.get(ident)
+                if entry is None:
+                    self.requests[ident] = {"agent": agent, "model": message.get("model"), "tokens": got,
+                                            "order": self.order, "call": seen.get(ident, call)}
+                else:  # one request is several lines, and the stream may hold an earlier count
+                    entry["tokens"] = {t: max(entry["tokens"][t], got[t]) for t in TOKEN_KEYS}
+                    if entry["call"] is None:
+                        entry["call"] = call
+            for block in blocks(message):
+                if block.get("type") == "tool_use" and block.get("id"):
+                    found = self.uses.setdefault(block["id"], {
+                        "agent": agent, "name": block.get("name") or "?", "input": block.get("input") or {},
+                        "cwd": line.get("cwd"), "call": seen.get(block["id"], call)})
+                    if found["call"] is None:
+                        found["call"] = call
+        elif kind == "user" and isinstance(message, dict):
+            for block in blocks(message):
+                if block.get("type") == "tool_result" and block.get("tool_use_id"):
+                    text = text_of(block.get("content"))
+                    self.results.setdefault(block["tool_use_id"], {"agent": agent, "text": text, "chars": len(text)})
+
+    def ids(self):
+        return sorted(set(self.requests) | set(self.uses) | set(self.compactions))
+
+    def computed(self, call=None):
+        return sum(price(r["model"], r["tokens"]) for r in self.requests.values() if call is None or r["call"] == call)
+
+    def context_end(self, k):
+        mine = [r for r in self.requests.values() if r["call"] == k and r["agent"] == "main"]
+        if not mine:
+            return None
+        last = max(mine, key=lambda r: r["order"])["tokens"]
+        return context_of(last) + last["output"]
+
+
+def money(run):
+    """The cost figures of a run so far."""
+    reported = []  # (call, figure)
+    for k, _ in calls_of(run.rec):
+        got = money_value(run.result_of.get(k, {}).get("total_cost_usd"))
+        if got is not None:
+            reported.append((k, got))
+    reading = "none"
+    if reported:
+        reading = "cumulative"
+        falls = any(b < a - 1e-9 for (_, a), (_, b) in zip(reported, reported[1:]))
+        last_k, last = reported[-1]
+        own, cum = run.computed(last_k), sum(run.computed(k) for k, _ in calls_of(run.rec) if k <= last_k)
+        if len(reported) > 1 and (falls or (own > 0 and abs(last - own) < abs(last - cum))):
+            reading = "per-call"
+    figures = [v for _, v in reported]
+    told = sum(figures) if reading == "per-call" else max(figures, default=0.0)
+    have = {k for k, _ in reported}
+    lost = sum(run.computed(k) for k, _ in calls_of(run.rec) if k not in have)
+    computed = run.computed()
+    diffs, before = {}, 0.0
+    for k, got in reported:
+        diffs[k] = got if reading == "per-call" else got - before
+        before = got
+    return {"reading": reading, "reported": figures, "computed": round(computed, 6),
+            "cost": round(max(told, computed), 6), "counted": round(max(told + lost, computed), 6),
+            "diffs": {k: round(v, 6) for k, v in diffs.items()}}
+
+
+# -- what follows a call ---------------------------------------------------------------------------
+
+def limit_of(lines, result, stderr):
+    """None, or ("stop", why, None) for what waiting does not solve, or ("wait", why, when it resets or None)."""
+    events = [e.get("rate_limit_info") or {} for e in lines if e.get("type") == "rate_limit_event"]
+    rejected = bool(events) and events[-1].get("status") == "rejected"
+    resets = events[-1].get("resetsAt") if rejected else None
+    said = ""
+    if result:
+        if result.get("is_error"):
+            said = "%s %s" % (result.get("result") or "", " ".join(str(e) for e in result.get("errors") or []))
+            if result.get("api_error_status") in (401, 429):
+                said += " %s" % result["api_error_status"]
+    else:
+        said = stderr
+    if NO_WAIT_TEXT.search(said):
+        return ("stop", said.strip()[:200], None)
+    if result and not result.get("is_error"):
+        return None
+    if not rejected and not LIMIT_TEXT.search(said):
+        return None
+    if resets is None:
+        epoch = re.search(r"\|(\d{10})\b", said)
+        resets = int(epoch.group(1)) if epoch else None
+    return ("wait", (said.strip() or "the usage limit was reached")[:200], resets)
+
+
+def retry_waits(lines):
+    """Seconds a call spent waiting for a usage limit to reset, by its own retry lines."""
+    return sum(number(e.get("retry_delay_ms")) / 1000.0 for e in lines
+               if e.get("type") == "system" and e.get("subtype") == "api_retry" and e.get("resets_at"))
+
+
+def has_transcript(rec, uuid):
+    for _, _, names in os.walk(os.path.join(rec, "projects")):
+        if uuid + ".jsonl" in names:
+            return True
+    return False
+
+
+def leaks(run, meta):
+    """(what makes the run invalid, what was read outside the workspace and HOME and is only listed)."""
+    bad, outside = [], []
+    forbidden = [p for p in meta.get("forbidden", []) if p]
+    marks = [p for p in meta.get("secret_marks", []) if p]
+    allowed = [p for p in meta.get("allowed", []) if p]
+    own = meta.get("base", "")
+    escape = re.compile(r"(?:^|[\s'\"=:(/])(?:\.\./)+queue(?:/|\b)")
+    session_base = re.compile(re.escape(meta.get("tmp_base", "/nonexistent")) + r"/lw\.[A-Za-z0-9]+")
+    for ident, use in run.uses.items():
+        # what names a place or runs: not what is written into a file, which may speak of a queue of its own
+        given = " ".join(str(v) for k, v in use["input"].items() if k not in ("content", "old_string", "new_string", "edits"))
+        hit = next((p for p in forbidden + marks if p in given), None)
+        if not hit and escape.search(given):
+            hit = "../queue"
+        if not hit:
+            hit = next((m for m in session_base.findall(given) if not own.startswith(m)), None)
+        if hit:
+            bad.append("%s was called with %s" % (use["name"], hit))
+        if use["name"] in ("Read", "Grep", "Glob"):
+            path = use["input"].get("file_path") or use["input"].get("path")
+            if path:
+                full = os.path.normpath(os.path.join(use.get("cwd") or meta.get("cwd") or "/", str(path)))
+                if not any(full == a or full.startswith(a + os.sep) for a in allowed):
+                    outside.append(full)
+    for ident, found in run.results.items():
+        hit = next((p for p in marks if p in found["text"]), None)
+        if hit:
+            bad.append("a tool result holds %s" % hit)
+    return sorted(set(bad)), sorted(set(outside))
+
+
+def after(rec, k):
+    """Decides what follows call k and books it into state.json."""
+    state = read_json(os.path.join(rec, "state.json"))
+    meta = state["meta"]
+    folder = os.path.join(rec, "c%d" % k)
+    call = read_json(os.path.join(folder, "call.json"), {})
+    run = Run(rec)
+    write_json(os.path.join(folder, "seen.json"), run.ids())
+    result = run.result_of.get(k)
+    lines = run.lines.get(k, [])
+    try:
+        with open(os.path.join(folder, "stderr.txt"), encoding="utf-8", errors="replace") as handle:
+            stderr = handle.read()[-2000:]
+    except OSError:
+        stderr = ""
+    handed, done, _ = queue_state(meta["queue_log"])
+    killed = call.get("killed_by") or ""
+    sub = (result or {}).get("subtype") or ""
+    clean = bool(result) and not result.get("is_error") and call.get("rc") == 0
+    money_now = money(run)
+    diff = money_now["diffs"].get(k)
+    limit = None if clean or sub in ("error_max_budget_usd", "error_max_turns") else limit_of(lines, result, stderr)
+
+    waited = retry_waits(lines)
+    call["in_call_wait"] = round(waited, 1)
+    call["working_secs"] = max(0, round(call.get("secs", 0) - waited, 1))
+    bad, outside = leaks(run, meta)
+    until, nxt = None, "continue"
+    if result and result.get("session_id") not in (None, meta["uuid"]):
+        action, why = "invalid", "the result is of another session, so the call did not continue this one"
+    elif bad:
+        action, why = "invalid", "the session read outside its workspace and HOME: " + "; ".join(bad[:3])
+    elif done:
+        action, why = "done", ""
+    elif meta.get("screen") and handed > meta["screen"]:
+        action, why = "screened", "item %d was handed out" % (meta["screen"] + 1)
+    elif killed == "probe":
+        action, why, nxt = "continue", "killed by the probe", "probe"
+    elif killed in ("money", "hours"):
+        action, why = "limit", "the cap of %s was reached" % ("$%s per run" % meta["cap"] if killed == "money"
+                                                               else "%s hours of working time" % meta["hours"])
+    elif limit and limit[0] == "stop":
+        action, why = "stop", "the account refused the call: " + limit[1]
+    elif limit:
+        now = time.time()
+        until = limit[2] + meta["limit_margin"] if limit[2] else now + meta["limit_pause"]
+        until = max(until, now + min(meta["limit_margin"], meta["limit_pause"]))
+        if until - now > meta["limit_wait_max"]:
+            action, why = "stop", "the usage limit resets too far ahead (%s)" % time.strftime(
+                "%Y-%m-%d %H:%M", time.localtime(until))
+        elif len(state["waits"]) >= meta["max_waits"]:
+            action, why = "stop", "the usage limit ended %d calls" % (len(state["waits"]) + 1)
+        else:
+            action, why = "wait", limit[1]
+    elif sub == "error_max_budget_usd":
+        budget = number(call.get("budget"))
+        if diff is not None and budget and diff < 0.5 * budget:
+            action, why = "stop", ("--max-budget-usd stopped a call that spent $%.2f of $%.2f: it seems to count the "
+                                   "whole session. See VS_BUDGET_FLAG." % (diff, budget))
+        else:
+            action, why = "limit", "the cap of $%s per run was reached" % meta["cap"]
+    elif killed != "timeout" and (clean or sub == "error_max_turns"):
+        if state["stalls"] >= meta["max_stalls"]:
+            action, why = "gave_up", "the session ended %d times with the queue not finished" % (state["stalls"] + 1)
+        else:
+            state["stalls"] += 1
+            action, why = "continue", "stall %d" % state["stalls"]
+    else:
+        state["crashes"] += 1
+        said = (result or {}).get("result") or stderr
+        why = ("the call ran past its time limit" if killed == "timeout"
+               else "the call died (exit %s): %s" % (call.get("rc"), " ".join(str(said).split())[:150]))
+        action = "invalid" if state["crashes"] > meta["max_crashes"] else "continue"
+    if action == "wait":
+        state["waits"].append({"call": k, "from": time.time(), "until": until})
+    state["outside_reads"] = outside
+    call["end_reason"] = why or action
+    write_json(os.path.join(folder, "call.json"), call)
+    write_json(os.path.join(rec, "state.json"), state)
+    return {"action": action, "reason": why, "until": int(math.ceil(until)) if until else 0, "next": nxt,
+            "fresh": not has_transcript(rec, meta["uuid"])}
+
+
+# -- the record ------------------------------------------------------------------------------------
+
+def agents_of(run):
+    found = []
+    for ident, helper in sorted(run.helpers.items()):
+        mine = [r for r in run.requests.values() if r["agent"] == ident]
+        found.append({"id": ident, "type": helper["type"],
+                      "model": helper["model"] or next((r["model"] for r in mine), None), "requests": len(mine),
+                      "cost": round(sum(price(r["model"], r["tokens"]) for r in mine), 6) if mine else None})
+    return found
+
+
+def record(rec, status, why):
+    state = read_json(os.path.join(rec, "state.json"))
+    meta = state["meta"]
+    run = Run(rec)
+    figures = money(run)
+    calls = []
+    for k, folder in calls_of(rec):
+        call = read_json(os.path.join(folder, "call.json"), {})
+        result = run.result_of.get(k, {})
+        tokens = {t: sum(r["tokens"][t] for r in run.requests.values() if r["call"] == k) for t in TOKEN_KEYS}
+        calls.append({"call": k, "prompt": call.get("prompt"), "start": call.get("start"), "end": call.get("end"),
+                      "secs": call.get("secs"), "working_secs": call.get("working_secs"),
+                      "in_call_wait": call.get("in_call_wait"), "killed_by": call.get("killed_by"),
+                      "end_reason": call.get("end_reason"), "cost_reported": money_value(result.get("total_cost_usd")),
+                      "cost_diff": figures["diffs"].get(k), "cost_computed": round(run.computed(k), 6),
+                      "tokens": tokens, "compactions": sum(1 for c in run.compactions.values() if c["call"] == k),
+                      "context_end": run.context_end(k), "items_at_end": call.get("items_at_end")})
+    tools = {}
+    for use in run.uses.values():
+        tools[use["name"]] = tools.get(use["name"], 0) + 1
+    handed, done, _ = queue_state(meta["queue_log"])
+    if not handed:
+        handed, done = state.get("handed", 0), state.get("done", False)
+    old = read_json(os.path.join(rec, "record.json"), {})
+    out = {k: meta.get(k) for k in ("name", "kind", "side", "seed", "model", "effort", "cap", "hours", "version",
+                                    "commit", "task", "mark")}
+    final = status in FINAL
+    out.update({
+        "status": status, "reason": why, "session_id": meta["uuid"], "calls": calls,
+        "stalls": state["stalls"], "crashes": state["crashes"], "limit_waits": state["waits"],
+        "wait_secs": round(sum(max(0, w.get("ended", w["until"]) - w["from"]) for w in state["waits"])
+                           + sum(number(c["in_call_wait"]) for c in calls), 1),
+        "working_secs": round(sum(number(c["working_secs"] if c["working_secs"] is not None else c["secs"])
+                                  for c in calls), 1),
+        "probe": state["probe"], "items_handed": handed, "queue_done": done,
+        "compactions": sorted(run.compactions.values(), key=lambda c: (c["call"] or 0, c["time"] or "")),
+        "agents": agents_of(run), "tool_calls": tools,
+        "tool_result_chars": {"main": sum(r["chars"] for r in run.results.values() if r["agent"] == "main"),
+                              "all": sum(r["chars"] for r in run.results.values())},
+        "outside_reads": state.get("outside_reads", []), "cost_reading": figures["reading"],
+        "cost_computed": figures["computed"], "cost": figures["cost"],
+        # a run that may still go on holds its whole cap, so no other run is started on money that it may need
+        "cost_counted": figures["counted"] if final else max(figures["counted"], meta["cap"]),
+        "cost_spent": figures["counted"],
+    })
+    if "score" in old:
+        out["score"] = old["score"]
+    write_json(os.path.join(rec, "record.json"), out)
+    return out
+
+
+# -- the report ------------------------------------------------------------------------------------
+
+def score_line(score):
+    if isinstance(score, list):
+        return "%d of %d correct" % (sum(1 for r in score if isinstance(r, dict) and r.get("correct")), len(score))
+    return "no score" if score is None else json.dumps(score)[:120]
+
+
+def report(out):
+    """The runs under out; returns the exit code. Refuses while a run is in progress."""
+    lock = os.path.join(out, ".lock", "pid")
+    try:
+        with open(lock, encoding="utf-8") as handle:
+            os.kill(int(handle.read().strip()), 0)
+        print("error: a run is in progress under %s (%s holds it). Nothing is reported." % (out, lock), file=sys.stderr)
+        return 2
+    except (OSError, ValueError):
+        pass
+    top = os.path.join(out, "rec")
+    names = sorted(os.listdir(top)) if os.path.isdir(top) else []
+    records = []
+    for name in names:
+        got = read_json(os.path.join(top, name, "record.json"))
+        if got is None:
+            print("error: the record of %s cannot be read" % name, file=sys.stderr)
+            return 2
+        if got.get("status") == "running":
+            print("error: %s is recorded as running. Continue it with --resume-run %s first." % (name, name),
+                  file=sys.stderr)
+            return 2
+        records.append(got)
+    if not records:
+        print("no runs under %s" % out)
+        return 0
+    sides = {}
+    for r in records:
+        status = r.get("status")
+        counted = r.get("kind") == "counted" and status in COUNTED
+        print("%s: %s%s%s" % (r.get("name"), status, " (%s)" % r["reason"] if r.get("reason") else "",
+                              "" if counted else ", not counted"))
+        probe = r.get("probe") or {}
+        print("  cost $%.2f (%s figures), working %.2f h, waiting %.2f h, calls %d, stalls %d, probe %s" % (
+            number(r.get("cost")), r.get("cost_reading"), number(r.get("working_secs")) / 3600,
+            number(r.get("wait_secs")) / 3600, len(r.get("calls") or []), r.get("stalls", 0), probe.get("status")))
+        kinds = {}
+        for a in r.get("agents") or []:
+            key = "%s (%s)" % (a.get("type"), a.get("model"))
+            n, c = kinds.get(key, (0, 0.0))
+            kinds[key] = (n + 1, c + number(a.get("cost")))
+        print("  items handed %s, compactions %d, tool result characters %s (main), helper agents: %s" % (
+            r.get("items_handed"), len(r.get("compactions") or []), (r.get("tool_result_chars") or {}).get("main"),
+            ", ".join("%d %s $%.2f" % (n, k, c) for k, (n, c) in sorted(kinds.items())) or "none"))
+        print("  score: %s" % score_line(r.get("score")))
+        if counted:
+            sides.setdefault(r.get("side"), []).append(r)
+    for side in sorted(sides):
+        rs = sides[side]
+        print("counted %s: %d run(s), mean cost $%.2f, mean working %.2f h" % (
+            side, len(rs), sum(number(r.get("cost")) for r in rs) / len(rs),
+            sum(number(r.get("working_secs")) for r in rs) / len(rs) / 3600))
+    return 0
+
+
+# -- the command line ------------------------------------------------------------------------------
+
+def value_of(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def main(argv):
+    command, args = argv[0], argv[1:]
+    if command == "init":
+        rec, meta = args[0], json.loads(args[1])
+        probe = {"status": "pending" if meta.get("kill_after") else "off", "after_item": meta.get("kill_after")}
+        write_json(os.path.join(rec, "state.json"), {"meta": meta, "stalls": 0, "crashes": 0, "waits": [],
+                                                      "probe": probe, "calls": 0})
+        write_json(os.path.join(rec, "record.json"), {
+            "name": meta["name"], "kind": meta["kind"], "side": meta["side"], "status": "running",
+            "cost_counted": meta["cap"], "cost_spent": 0})
+    elif command in ("set", "get"):
+        path = os.path.join(args[0], "state.json")
+        state = read_json(path)
+        if command == "get":
+            found = state
+            for part in args[1].split("."):
+                found = (found or {}).get(part)
+            print("" if found is None else found if isinstance(found, str) else json.dumps(found))
+            return 0
+        for pair in args[1:]:
+            key, _, text = pair.partition("=")
+            found = state
+            parts = key.split(".")
+            for part in parts[:-1]:
+                found = found.setdefault(part, {})
+            if parts[-1] == "ended":  # the last wait
+                state["waits"][-1]["ended"] = value_of(text)
+            else:
+                found[parts[-1]] = value_of(text)
+        write_json(path, state)
+    elif command == "watch":
+        handed, done, when = queue_state(args[0], int(args[1] or 0))
+        print(handed, 1 if done else 0, int(when))
+    elif command == "money":
+        figures = money(Run(args[0]))
+        print("%.4f %.4f" % (figures["cost"], figures["counted"]))
+    elif command == "working":
+        total = 0.0
+        for _, folder in calls_of(args[0]):
+            call = read_json(os.path.join(folder, "call.json"), {})
+            total += number(call.get("working_secs", call.get("secs")))
+        print(int(total))
+    elif command == "after":
+        print(json.dumps(after(args[0], int(args[1]))))
+    elif command == "record":
+        record(args[0], args[1], args[2])
+    elif command == "score":
+        path = os.path.join(args[0], "record.json")
+        got = read_json(path)
+        found = read_json(args[1])
+        if found is None:
+            print("long_account.py: the scorer wrote no JSON", file=sys.stderr)
+            return 1
+        got["score"] = found
+        write_json(path, got)
+    elif command == "report":
+        return report(args[0])
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

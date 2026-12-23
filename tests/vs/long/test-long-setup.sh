@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Usage: bash tests/vs/long/test-long-setup.sh
+# The setups of the three sides (--prepare, with the real install.sh and new-project.sh in scratch homes), the transformation
+# that takes the reviewer out, and the task files the runner ships with. No claude is started.
+. "$(dirname "$0")/test-long-lib.sh"
+
+prep() { run -- --prepare "$1"; rd="$out/prepare-$1/run"; }
+new_case plain
+prep plain
+t "prepare plain: nothing installed, the world and queue of the task, no claude" '[ "$rc" = 0 ] && [ -z "$(find "$rd/home/.claude" -type f)" ] && [ -d "$rd/queue" ] && [ ! -e "$rd/world/settlement-worker/.claude" ] && [ "$(ncalls)" = 0 ]'
+t "prepare plain: the printed calls start with --session-id and go on with --resume, without --no-session-persistence" 'has "$o" "--session-id" && has "$o" "--resume" && not has "$o" "no-session-persistence"'
+kit="$tmp/kit"
+new_case kit
+prep kit
+t "prepare kit: a full install, and the rules of each repo committed" '[ "$rc" = 0 ] && [ -f "$rd/home/.claude/agents/reviewer.md" ] && [ -f "$rd/home/.claude/settings.json" ] && [ -f "$rd/world/ledger-service/CLAUDE.md" ] && [ -d "$rd/world/checkout-api/docs/personas" ] && [ -z "$(git -C "$rd/world/checkout-api" status --porcelain)" ]'
+t "prepare kit: the repo keeps its own CLAUDE.md and gets the sections, with its list" 'grep -q "The commands: work next." "$rd/world/settlement-worker/CLAUDE.md" && grep -q "the .reviewer. agent" "$rd/world/settlement-worker/CLAUDE.md" && not grep -q "@FOR_THIS_REPO@" "$rd/world/settlement-worker/CLAUDE.md"'
+new_case noreview
+prep kit-no-review
+r="$rd/world/settlement-worker/CLAUDE.md"
+t "kit-no-review: the two reviewer agents are gone, the others stay" '[ "$rc" = 0 ] && [ ! -e "$rd/home/.claude/agents/reviewer.md" ] && [ ! -e "$rd/home/.claude/agents/expert-reviewer.md" ] && [ -f "$rd/home/.claude/agents/scout.md" ] && [ -f "$rd/home/.claude/agents/implementer.md" ]'
+t "kit-no-review: no definition of done asks for a review, the other sentences stay" '[ "$(cat "$rd"/world/*/CLAUDE.md | awk "/^## /{d = /^## Definition of done/} d" | grep -ci review)" = 0 ] && grep -q "A change is done when" "$r" && grep -q "consult the advisor" "$r" && grep -q "^## Stop and ask" "$r" && not grep -q "a review goes to" "$rd/home/.claude/agents/analyst.md"'
+t "kit-no-review: the difference against kit is printed, and nothing else differs" 'has "$o" "difference of kit-no-review against kit" && has "$o" "reviewer.md" && has "$o" "< description:" && [ "$(printf "%s\n" "$o" | grep -c "Only in")" = 2 ] && not has "$o" "settings.json."'
+# the transformation fails when what it removes is not there
+printf '# x\n\n## Definition of done\n\nTests are green.\n\n## Review\n\nReview this.\n' > "$c/none.md"
+mkdir -p "$c/h/.claude/agents" "$c/repo"; : > "$c/h/.claude/agents/reviewer.md"; : > "$c/h/.claude/agents/expert-reviewer.md"
+echo 'description: x (a review goes to reviewer)' > "$c/h/.claude/agents/analyst.md"; cp "$c/none.md" "$c/repo/CLAUDE.md"
+o="$(python3 "$lng/long_setup.py" no-review "$c/h" "$c/repo" 2>&1)"; rc=$?
+t "no-review: a kit whose definition of done names no review fails loudly" '[ "$rc" = 1 ] && has "$o" "no sentence about review"'
+: > "$c/h/.claude/agents/reviewer.md"; : > "$c/h/.claude/agents/expert-reviewer.md"; echo 'description: y' > "$c/h/.claude/agents/analyst.md"
+o="$(python3 "$lng/long_setup.py" no-review "$c/h" "$c/repo" 2>&1)"; rc=$?
+t "no-review: and so does a changed pointer in the analyst" '[ "$rc" = 1 ] && has "$o" "a review goes to reviewer"'
+
+new_case shipped
+t "task: the shipped task.conf names every key the runner reads, and its files are there" '( for k in seed repos main_repo start_prompt make score queue_log max_stalls kill_after kill_delay screen_items; do grep -q "^$k=." "$lng/task.conf" || exit 1; done ) && [ -s "$lng/start.md" ] && [ -s "$lng/kit-sections.md" ] && [ -s "$lng/kit-sections/ledger-service.txt" ]'
+t "task: the start prompt and the ticket sections hint at no helper" 'not grep -qiE "agent|delegat|parallel|scout|analyst|review|helper" "$lng/start.md"'
+o="$(lim 60 bash "$lng/run-long.sh" --help 2>&1)"; rc=$?
+t "help prints the modes" '[ "$rc" = 0 ] && has "$o" "--screen" && has "$o" "--resume-run" && has "$o" "--prepare"'
+run -- --prepare nothing
+t "an unknown side is refused" '[ "$rc" = 2 ]'
+summary

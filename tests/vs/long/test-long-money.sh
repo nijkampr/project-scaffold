@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Usage: bash tests/vs/long/test-long-money.sh
+# What run-long.sh counts and where it stops: cumulative and per-call cost figures, the caps in dollars and hours, --total,
+# the lock, stops by a signal and --resume-run, and the report.
+. "$(dirname "$0")/test-long-lib.sh"
+
+three='"calls": [{"take": 1, "spend": 2.0}, {"take": 1, "spend": 3.0}, {"take": 9, "spend": 1.0}]'
+for reading in cumulative per-call; do
+  new_case "cost-$reading"
+  plan "{\"cost_reading\": \"$reading\", $three}"
+  trial
+  t "cost: $reading figures give the cost of the three calls once, not their running sum" '[ "$(rj .status)" = done ] && [ "$(rj .cost_reading)" = "$reading" ] && [ "$(rj ".cost >= 6 and .cost < 6.3")" = true ]'
+  t "cost: $reading, the cost of each call alone" '[ "$(rj "[.calls[].cost_diff | round] | join(\",\")")" = 2,3,1 ]'
+  t "cost: $reading, the next call gets what is left of the cap" '[ "$(argv ".args[.args | index(\"--max-budget-usd\") + 1] | tonumber | . > 14.5 and . < 15.1" 3)" = true ]'
+done
+new_case budget-session
+plan "{$three}"
+trial VS_BUDGET_FLAG=session
+t "budget: VS_BUDGET_FLAG=session adds what the session spent to what is left" '[ "$(argv ".args[.args | index(\"--max-budget-usd\") + 1] | tonumber | . > 19.9 and . < 20.1" 3)" = true ]'
+new_case budget-mismatch
+plan '{"calls": [{"take": 1, "spend": 2.0}, {"take": 1, "spend": 0.5, "end": "budget"}]}'
+trial
+t "budget: a budget stop far below the budget stops the run for a look, resumable" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && has "$o" VS_BUDGET_FLAG'
+new_case budget-real
+plan '{"calls": [{"take": 1, "spend": 19.0, "end": "budget"}]}'
+trial
+t "budget: a budget stop that used its budget ends the run at the cap, scored" '[ "$(rj .status)" = limit ] && [ "$(rj ".score | length")" = 5 ]'
+
+new_case cap
+conf max_stalls 9
+plan '{"default": {"take": 0, "spend": 8.0}}'
+trial
+t "cap: no call starts once the run has spent its cap, the run is scored" '[ "$(rj .status)" = limit ] && [ "$(ncalls)" = 3 ] && has "$(rj .reason)" "cap of \$20" && [ "$(rj ".score | length")" = 5 ]'
+new_case cap-mid
+plan '{"calls": [{"take": 1, "spend": 30.0, "sleep": 60}]}'
+trial VS_MONEY_POLL=1
+t "cap: the runner stops a call whose own requests pass the cap" '[ "$(rj .status)" = limit ] && [ "$(rj ".calls[0].killed_by")" = money ] && [ "$(rj ".cost >= 30")" = true ]'
+new_case hours
+plan '{"calls": [{"take": 1, "sleep": 60}]}'
+trial VS_HOURS=0.001
+t "cap: the hours of working time stop the call and the run" '[ "$(rj .status)" = limit ] && [ "$(rj ".calls[0].killed_by")" = hours ] && has "$(rj .reason)" "hours of working time"'
+
+new_case total-start
+plan "{$three}"
+run VS_SIDES=plain -- --trial --total 24
+t "total: a run that could pass --total is not started (cap 20 and a quarter)" '[ "$rc" = 3 ] && [ "$(ncalls)" = 0 ] && has "$o" "would pass the total limit"'
+run VS_SIDES=plain -- --trial --total 25
+t "total: at exactly the cap and the margin it starts" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ]'
+new_case total-records
+plan "{$three}"
+trial
+plan "{$three}"
+run -- --screen --total 30
+t "total: what the runs under --out spent counts against the next" '[ "$rc" = 3 ] && [ "$(ncalls)" = 0 ]'
+
+new_case usage
+run -- --trial
+t "usage: a real run needs --total" '[ "$rc" = 2 ] && has "$o" "--total" && [ "$(ncalls)" = 0 ]'
+run VS_MODEL= -- --trial --total 100
+t "usage: and VS_MODEL" '[ "$rc" = 2 ] && has "$o" VS_MODEL'
+o="$(lim 60 envs bash "$lng/run-long.sh" --out "$out" --trial --total 100 2>&1)"; rc=$?
+t "usage: without VS=1 nothing runs" '[ "$rc" = 2 ] && has "$o" "VS=1" && [ "$(ncalls)" = 0 ]'
+run -- --total 100
+t "usage: the counted set needs the trial first" '[ "$rc" = 2 ] && has "$o" "trial" && [ "$(ncalls)" = 0 ]'
+echo x >> "$co/f"
+trial
+t "usage: a dirty checkout refuses before anything is set up" '[ "$rc" = 2 ] && has "$o" "clean git checkout" && [ "$(ncalls)" = 0 ]'
+git -C "$co" checkout -q f
+run -- --list
+t "list: the counted set rotates the side that goes first, 4 plain, 2 kit-no-review, 4 kit" '[ "$rc" = 0 ] && [ "$(printf "%s\n" "$o" | grep -c "would run")" = 10 ] && [ "$(printf "%s\n" "$o" | grep "would run" | head -4 | awk "{print \$3}" | tr "\n" " ")" = "plain-1 kit-no-review-1 kit-1 kit-no-review-2 " ] && [ "$(ncalls)" = 0 ]'
+mkdir -p "$out/.lock"; echo $$ > "$out/.lock/pid"
+trial
+t "lock: a second runner on one out folder starts nothing" '[ "$rc" = 2 ] && has "$o" "is held by another run" && [ "$(ncalls)" = 0 ]'
+run -- --report
+t "report: refused while a run is in progress" '[ "$rc" = 2 ] && has "$o" "in progress"'
+rm -rf "$out/.lock"
+
+new_case bound
+plan "{$three}"
+trial
+echo "1.0.0 (other)" > "$bin/version"
+run -- --screen --total 100
+t "bound: another Claude Code version under the same out folder is refused" '[ "$rc" = 2 ] && has "$o" "version"'
+
+new_case counted
+plan '{"default": {"take": 9}}'
+run -- --trial --total 100
+run VS_RUNS=1 VS_RUNS_NOREVIEW=1 -- --total 200
+t "counted: after the trial of the three sides, one run each here" '[ "$rc" = 0 ] && [ "$(rj .status plain-1)" = done ] && [ "$(rj .status kit-1)" = done ] && [ "$(rj .status kit-no-review-1)" = done ] && [ "$(rj .kind kit-1)" = counted ]'
+run VS_RUNS=1 VS_RUNS_NOREVIEW=1 VS_CAP=30 -- --total 200
+t "counted: other caps than the set was started with are refused" '[ "$rc" = 2 ] && has "$o" "other caps"'
+run -- --report
+t "report: counted runs with their score and a mean per side, trials not counted" '[ "$rc" = 0 ] && has "$o" "trial-kit: done, not counted" && has "$o" "counted plain: 1 run(s)" && has "$o" "5 of 5 correct"'
+
+# ---- stop and resume ----
+stop_after_call() { # <signal> <which call must be running>: starts a trial, signals the runner, sets o and rc
+  local p i=0
+  ENVS_EXEC=exec envs VS=1 VS_SIDES=plain bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
+  while [ "$(ncalls)" -lt "$2" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+  sleep 2; kill "-$1" "$p"
+  wait "$p"; rc=$?; o="$(cat "$c/run.txt")"
+}
+for sig in TERM:143 HUP:129 INT:130; do
+  new_case "signal-${sig%:*}"
+  plan "{\"calls\": [{\"take\": 1, \"spend\": 2.0}, {\"take\": 1, \"spend\": 3.0, \"sleep\": 60, \"child\": \"$c/child\"}, {\"take\": 9, \"spend\": 1.0}]}"
+  # a background job of a script ignores INT, so it is started through perl, which puts the default back
+  if [ "${sig%:*}" = INT ]; then
+    ENVS_EXEC=exec envs VS=1 VS_SIDES=plain perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
+    i=0; while [ ! -s "$c/child" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 1; kill -INT "$p"; wait "$p"; rc=$?; o="$(cat "$c/run.txt")"
+  else stop_after_call "${sig%:*}" 2; fi
+  t "signal ${sig%:*}: the tree is killed, the run is stopped and keeps its session, the cap stays held" '[ "$rc" = '"${sig#*:}"' ] && not kill -0 "$(cat "$c/child")" 2>/dev/null && [ "$(rj .status)" = stopped ] && [ "$(rj .cost_counted)" = 20 ] && [ -n "$(ls "$sb")" ] && has "$o" "--resume-run trial-plain"'
+done
+# goes on with the last of those
+trial
+t "resume: a stopped run is not run again by the set" '[ "$rc" = 3 ] && [ "$(ncalls)" = 2 ] && has "$o" "--resume-run"'
+run -- --resume-run trial-plain --total 100
+t "resume: the same session is resumed with Continue. and finishes" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(argv ".args[1]" 3)" = "Continue." ] && [ "$(argv ".args[.args | index(\"--resume\") + 1]" 3)" = "$(argv ".args[.args | index(\"--session-id\") + 1]" 1)" ]'
+t "resume: every call once in the record and in the cost (2 + 3 + 1)" '[ "$(rj ".calls | length")" = 3 ] && [ "$(rj ".cost >= 6 and .cost < 6.6")" = true ] && [ "$(rj .stalls)" = 1 ]'
+run -- --resume-run trial-plain --total 100
+t "resume: a finished run cannot be resumed" '[ "$rc" = 2 ] && [ "$(ncalls)" = 3 ]'
+
+new_case hard-kill
+plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}, {"take": 9, "spend": 1.0}]}'
+ENVS_EXEC=exec envs VS=1 VS_SIDES=plain bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
+i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null
+run -- --report
+t "hard kill: the record still says running and the report refuses" '[ "$(rj .status)" = running ] && [ "$rc" = 2 ]'
+rm -rf "$out/.lock"
+run -- --resume-run trial-plain --total 100
+t "hard kill: refused while the processes of the call live on" '[ "$rc" = 2 ] && has "$o" "still running"'
+kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
+run -- --resume-run trial-plain --total 100
+t "hard kill: then the session goes on, the lost call is in the record" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = lost ] && [ "$(rj ".cost >= 3")" = true ]'
+
+new_case total-mid
+plan '{"calls": [{"take": 1, "spend": 4.0, "end": "auth"}]}'
+plan '{"calls": [{"take": 1, "spend": 4.0}, {"end": "auth"}]}'
+trial
+mkdir -p "$out/rec/earlier"; echo '{"name":"earlier","status":"done","cost_counted":30}' > "$out/rec/earlier/record.json"
+run -- --resume-run trial-plain --total 34
+t "total: a resumed run gets no call when --total leaves nothing for it" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(ncalls)" = 2 ] && has "$o" "total limit"'
+rm -f "$bin/calls.n"; plan '{"calls": [{"take": 9, "spend": 1.0}]}'
+run -- --resume-run trial-plain --total 36
+t "total: and a call gets only what --total has left" '[ "$rc" = 0 ] && [ "$(argv ".args[.args | index(\"--max-budget-usd\") + 1] | tonumber | . > 1.5 and . < 2.1" 1)" = true ]'
+
+new_case score-fails
+plan "{$three}"
+touch "$c/score-fails"
+trial
+t "score: a scorer that fails leaves the record without a score and says how to repeat it" '[ "$rc" = 1 ] && [ "$(rj .status)" = done ] && [ "$(rj .score)" = null ] && has "$o" "--resume-run"'
+rm "$c/score-fails"
+run -- --resume-run trial-plain --total 100
+t "score: the next call scores it from its kept repos without a session" '[ "$(rj ".score | length")" = 5 ] && [ "$(ncalls)" = 3 ]'
+
+new_case secrets
+plan '{"calls": [{"take": 9, "output": "the token is tok-abcdef-123456"}]}'
+run VS_SIDES=plain ANTHROPIC_API_KEY=tok-abcdef-123456 -- --trial --total 100
+o2="$(grep -rl "tok-abcdef-123456" "$out" 2>/dev/null)"
+t "secrets: a passed key is nowhere under the out folder, and the scorer did not get it" '[ "$rc" = 0 ] && [ -z "$o2" ] && not has "$o" "tok-abcdef" && [ "$(rj ".score[0].secrets | length")" = 0 ]'
+summary

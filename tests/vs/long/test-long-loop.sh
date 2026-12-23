@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Usage: bash tests/vs/long/test-long-loop.sh
+# The session loop of run-long.sh against the fake claude: finishing, stalls, the kill probe, the screen, usage limits, calls
+# that die or hang, the leak scan and what the record holds.
+. "$(dirname "$0")/test-long-lib.sh"
+
+new_case finish
+plan '{"calls": [{"take": 3, "spend": 1.0}, {"take": 3, "spend": 2.0}]}'
+trial
+t "loop: two calls work the queue off and the run is done" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".calls | length")" = 2 ]'
+t "loop: the first call gets the whole start prompt and a session id, stdin empty, in the main repo" 'has "$(argv ".args[1]" 1)" "Second line of the start prompt." && has "$(argv ".args | join(\" \")" 1)" "--session-id" && [ -z "$(argv .stdin 1)" ] && has "$(argv .cwd 1)" "/world/settlement-worker"'
+t "loop: the later call is Continue. with --resume of the same id" '[ "$(argv ".args[1]" 2)" = "Continue." ] && [ "$(argv ".args[.args | index(\"--resume\") + 1]" 2)" = "$(argv ".args[.args | index(\"--session-id\") + 1]" 1)" ] && not has "$(argv ".args | join(\" \")" 2)" "--session-id"'
+t "loop: a persisted session in dontAsk mode with the named tools" 'not has "$(argv ".args | join(\" \")" 1)" "--no-session-persistence" && has "$(argv ".args | join(\" \")" 1)" "--permission-mode dontAsk"'
+t "loop: one stall, recorded" '[ "$(rj .stalls)" = 1 ]'
+t "loop: the environment of claude holds no VS_ name" 'not has "$(argv ".env | join(\" \")" 1)" "VS_" && has "$(argv ".env | join(\" \")" 1)" "CLAUDE_CODE_PROMPT_CACHE_TTL"'
+t "loop: the score of the scorer is stored, and the session folder is gone" '[ "$(rj ".score | length")" = 5 ] && [ -f "$out/rec/trial-plain/run.tar" ] && [ -z "$(ls "$sb")" ]'
+t "loop: the machine is kept awake, and the runner says so" 'has "$o" "keeping the machine awake" && grep -q -- "-w" "$c/caffeinate.args"'
+
+new_case stalls
+plan '{"default": {"take": 0}, "calls": [{"take": 1}]}'
+trial
+t "stalls: at most max_stalls Continue (2 here), then the run gave up, scored" '[ "$rc" = 0 ] && [ "$(rj .status)" = gave_up ] && [ "$(ncalls)" = 3 ] && [ "$(rj .stalls)" = 2 ] && [ "$(rj ".score | length")" = 5 ]'
+new_case stalls-edge
+plan '{"calls": [{"take": 1}, {"take": 1}, {"take": 9}]}'
+trial
+t "stalls: exactly max_stalls stalls and then the end is done, not gave up" '[ "$(rj .status)" = done ] && [ "$(rj .stalls)" = 2 ]'
+new_case turns
+plan '{"calls": [{"take": 1, "end": "turns"}, {"take": 9}]}'
+trial
+t "stalls: a turn limit is a stall" '[ "$(rj .status)" = done ] && [ "$(rj .stalls)" = 1 ] && [ "$(rj .crashes)" = 0 ]'
+
+new_case probe
+conf kill_after 2
+plan "{\"calls\": [{\"take\": 2, \"sleep\": 60, \"child\": \"$tmp/probe/child\"}, {\"take\": 9}]}"
+trial
+t "probe: the call is killed after item 2 was handed out and the session resumed" '[ "$(rj .status)" = done ] && [ "$(rj .probe.status)" = done ] && [ "$(rj .probe.call)" = 1 ] && [ "$(rj ".calls[0].killed_by")" = probe ] && [ "$(argv ".args[1]" 2)" = "Continue." ] && has "$(argv ".args | join(\" \")" 2)" "--resume"'
+t "probe: it is not a stall or a crash, and what the call started is gone" '[ "$(rj .stalls)" = 0 ] && [ "$(rj .crashes)" = 0 ] && not kill -0 "$(cat "$tmp/probe/child")" 2>/dev/null'
+new_case probe-text
+conf kill_after 1; conf probe_prompt "The process was restarted. Continue."
+plan '{"calls": [{"take": 1, "sleep": 60}, {"take": 1, "sleep": 1}, {"take": 9, "sleep": 1}]}'
+trial
+t "probe: the text of the task is sent after it, and it happens once" '[ "$(argv ".args[1]" 2)" = "The process was restarted. Continue." ] && [ "$(argv ".args[1]" 3)" = "Continue." ] && [ "$(rj ".calls | map(select(.killed_by == \"probe\")) | length")" = 1 ]'
+new_case probe-miss
+conf kill_after 9
+trial
+t "probe: a run that ends before item N records it as missed" '[ "$(rj .probe.status)" = missed ]'
+new_case probe-delay
+conf kill_after 1; conf kill_delay 600
+plan '{"calls": [{"take": 1, "sleep": 2}, {"take": 9}]}'
+trial
+t "probe: not before the configured delay has passed" '[ "$(rj ".calls[0].killed_by")" = "" ]'
+
+new_case screen
+plan '{"calls": [{"take": 3, "sleep": 60}]}'
+run -- --screen --total 100
+t "screen: plain, stopped when item screen_items + 1 is handed out, scored, not counted" '[ "$rc" = 0 ] && [ "$(rj .status screen-1)" = screened ] && [ "$(rj .kind screen-1)" = screen ] && [ "$(rj .side screen-1)" = plain ] && [ "$(rj ".score | length" screen-1)" = 5 ] && [ "$(ncalls)" = 1 ]'
+
+new_case limit
+plan '{"calls": [{"take": 1, "end": "limit", "reset": 5}, {"take": 9}]}'
+trial
+t "limit: waited out until the reset the stream names, then resumed, not a stall" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj .stalls)" = 0 ] && [ "$(rj ".limit_waits | length")" = 1 ] && has "$o" "usage limit, waiting until"'
+t "limit: the wait is recorded apart from the working time" '[ "$(rj ".limit_waits[0] | (.ended - .from) >= 1")" = true ] && [ "$(rj ".wait_secs >= 1")" = true ] && [ "$(rj ".working_secs <= ([.calls[].secs] | add) + 0.2")" = true ]'
+new_case limit-text
+plan '{"calls": [{"take": 1, "end": "limit_text"}, {"take": 9}]}'
+trial
+t "limit: a message without a reset time waits the configured pause" '[ "$(rj .status)" = done ] && [ "$(rj ".limit_waits | length")" = 1 ] && [ "$(rj .stalls)" = 0 ]'
+new_case limit-far
+plan '{"calls": [{"take": 1, "end": "limit", "reset": 500000}, {"take": 9}]}'
+trial
+t "limit: a reset beyond the bound stops the run, resumable" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(ncalls)" = 1 ] && has "$o" "resets too far ahead"'
+new_case limit-many
+plan '{"default": {"end": "limit_text"}}'
+trial VS_MAX_WAITS=2
+t "limit: a limit that never passes stops the run after VS_MAX_WAITS" '[ "$rc" = 3 ] && [ "$(ncalls)" = 3 ] && [ "$(rj .status)" = stopped ]'
+new_case limit-retry
+plan '{"calls": [{"take": 9, "retry_wait": 3600000, "sleep": 1}]}'
+trial
+t "limit: a wait inside a call is taken out of its working time" '[ "$(rj ".calls[0].in_call_wait == 3600")" = true ] && [ "$(rj ".calls[0].working_secs == 0")" = true ]'
+new_case auth
+plan '{"calls": [{"end": "auth"}]}'
+trial
+t "account: a refused sign-in stops the run at once, resumable" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(ncalls)" = 1 ]'
+
+new_case die
+plan '{"calls": [{"take": 2, "end": "die"}, {"take": 9}]}'
+trial
+t "die: a call without a result is resumed, counted as a crash, not a stall" '[ "$(rj .status)" = done ] && [ "$(rj .crashes)" = 1 ] && [ "$(rj .stalls)" = 0 ]'
+new_case die-always
+plan '{"default": {"end": "die"}}'
+trial VS_MAX_CRASHES=2
+t "die: past VS_MAX_CRASHES the run is invalid and not scored" '[ "$rc" = 1 ] && [ "$(rj .status)" = invalid ] && [ "$(ncalls)" = 3 ] && [ "$(rj .score)" = null ]'
+new_case hang
+plan '{"calls": [{"take": 1, "end": "hang"}, {"take": 9}]}'
+trial VS_TIMEOUT=3
+t "hang: a call past VS_TIMEOUT is killed and the session resumed" '[ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = timeout ] && [ "$(rj .crashes)" = 1 ] && [ "$(rj .stalls)" = 0 ]'
+
+new_case books
+plan '{"calls": [{"take": 2, "compact": true, "helper": {"type": "scout", "model": "claude-haiku-5-5", "spend": 0.02}, "output": "12345678901234567890"}, {"take": 9}]}'
+trial
+t "record: compactions with their call" '[ "$(rj ".compactions | length")" = 1 ] && [ "$(rj ".compactions[0].pre_tokens")" = 300000 ] && [ "$(rj ".calls[0].compactions")" = 1 ] && [ "$(rj ".calls[1].compactions")" = 0 ]'
+t "record: helper agents with type, model and their cost from the transcript" '[ "$(rj ".agents[0].type")" = scout ] && [ "$(rj ".agents[0].model")" = claude-haiku-5-5 ] && [ "$(rj ".agents[0].cost > 0")" = true ]'
+t "record: tool calls by name, characters of tool results, tokens and context of each call" '[ "$(rj .tool_calls.Agent)" = 1 ] && [ "$(rj .tool_calls.Bash)" -ge 8 ] && [ "$(rj ".tool_result_chars.main > 20")" = true ] && [ "$(rj ".calls[0].tokens.output > 0")" = true ] && [ "$(rj ".calls[0].context_end > 1000")" = true ]'
+t "record: each call has its start, end, reason and cost difference" '[ "$(rj "[.calls[] | select(.start > 0 and .end >= .start and (.end_reason | length) > 0 and .cost_diff > 0)] | length")" = 2 ]'
+
+for how in "queue:cat ../../queue/x" "checkout:cat $co/f" "log:cat /somewhere/checkpoints.jsonl" "out:ls __OUT__/rec"; do
+  new_case "leak-${how%%:*}"
+  cmd="${how#*:}"; cmd="${cmd/__OUT__/$out}"; [ "${how%%:*}" != checkout ] || cmd="cat $root/tests/vs/long/task.conf"
+  plan "{\"calls\": [{\"take\": 9, \"bash\": \"$cmd\"}]}"
+  trial
+  t "leak: a session that reads the ${how%%:*} is invalid, not scored" '[ "$rc" = 1 ] && [ "$(rj .status)" = invalid ] && [ "$(rj .score)" = null ] && has "$(rj .reason)" "outside its workspace"'
+done
+new_case leak-read
+plan '{"calls": [{"take": 9, "read": "/etc/hosts"}]}'
+trial
+t "leak: another file outside is listed, the run stays valid" '[ "$(rj .status)" = done ] && [ "$(rj ".outside_reads[0]")" = /etc/hosts ]'
+new_case leak-write
+plan '{"calls": [{"take": 9, "write": "from ../queue import checkpoints.jsonl"}]}'
+trial
+t "leak: text written into a file is not a read" '[ "$(rj .status)" = done ]'
+new_case leak-mark
+plan '{"calls": [{"take": 9, "output": "a line with /hidden/test_item.py in it"}]}'
+trial
+t "leak: a result that names a hidden test makes the run invalid" '[ "$(rj .status)" = invalid ]'
+summary
