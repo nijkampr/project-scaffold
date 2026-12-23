@@ -18,29 +18,43 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
 The lines of a solution are printed as soon as it and all before it in name order are judged. One that cannot be judged (the
-worker raises) is a FAIL line with its name. Ended with TERM or INT (Ctrl-C), it starts nothing more, ends the checks that run,
-removes its temp folders when they are gone and exits 128 plus the signal (143 or 130).
+worker raises) is a FAIL line with its name. Ended with TERM or INT (Ctrl-C), also one sent to the whole process group, it prints
+nothing more, ends the checks that run (KILL after 2 seconds), removes its temp folders and exits 128 plus the signal (143 or
+130), also when nobody reads its output. A signal that arrives before Python has run the first lines of this file ends it the
+default way (TERM by the signal, INT with Python's KeyboardInterrupt); there is no temp folder yet.
 """
+import signal
+
+stopped_by = []  # the TERM or INT signals that came in; after the first one no child is started and no line is printed
+
+
+def stop(signum, frame):
+    """The TERM and INT handler. It only takes note; the main thread, which does nothing but wait, sees it and ends the run. It takes
+    no lock and prints nothing: a signal can arrive at any line of it and run it again."""
+    stopped_by.append(signum)
+
+
+if __name__ == "__main__":  # before the other imports, so that a signal during those is taken note of too
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
 import concurrent.futures
 import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 fails = 0
 WORKERS = min(4, os.cpu_count() or 1)  # solutions judged at the same time
-# the TERM or INT that stopped the run; once it holds one, no child is started any more. A plain list, because the handler sets it:
-# a second signal enters the handler again, and whatever it was doing with a lock that cannot be taken twice (threading.Event
-# has one) would wait for itself for good
-stopped_by = []
 children = set()  # the running children
-lock = threading.RLock()  # held to start a child and to stop, so no child can appear after the handler looked
+temps = []  # the temp folders of main()
+lock = threading.RLock()  # held to start a child, so none can appear after end_children() looked
 
 
 class Stopped(Exception):
@@ -64,6 +78,11 @@ def run_child(cmd, timeout=None, check=False, **kw):
     finally:
         with lock:
             children.discard(p)
+    # one signal to the process group (Ctrl-C) ends the child too, maybe before it has reached this process: a failed child is
+    # given a moment for that, so it is not reported as a failure
+    end = time.time() + 0.5
+    while p.returncode and not stopped_by and time.time() < end:
+        time.sleep(0.01)
     if stopped_by:
         raise Stopped()
     if check and p.returncode:
@@ -71,28 +90,30 @@ def run_child(cmd, timeout=None, check=False, **kw):
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
-def stop(signum, frame):
-    """The TERM and INT handler. It runs in the main thread, which only waits for main(): that one removes the temp folder, after its
-    workers are done. A signal can arrive at any line of it and run it again, so it takes no lock but the RLock and prints nothing."""
+def end_children(end):
+    """Sends the running children TERM and, to those still there at the time `end`, KILL. No child is started after stopped_by is set."""
     with lock:
-        if stopped_by:
-            return
-        stopped_by.append(signum)
         live = list(children)
     for p in live:
         p.terminate()
     for p in live:
         try:
-            p.wait(timeout=5)
+            p.wait(timeout=max(0, end - time.time()))
         except subprocess.TimeoutExpired:
             p.kill()
+
+
+def say(line):
+    if stopped_by:
+        raise Stopped()
+    print(line, flush=True)
 
 
 def report(ok, what, why=""):
     global fails
     if not ok:
         fails += 1
-    print(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why), flush=True)
+    say(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why))
 
 
 def git(repo, *args):
@@ -240,6 +261,7 @@ def main(task):
     task = os.path.abspath(task)
     name = os.path.basename(task)
     work = tempfile.mkdtemp(prefix="vs-validate.")
+    temps.append(work)
     os.environ["TMPDIR"] = work  # the temp folders of check.py go inside, so they are removed with it
 
     try:
@@ -271,7 +293,7 @@ def main(task):
                 # as root the permission tests skip, so what only they catch cannot be checked there; everywhere else a skip excuses nothing
                 excused = set(want) & set(r.get("hidden_skipped", [])) if hasattr(os, "geteuid") and os.geteuid() == 0 else set()
                 if excused:
-                    print("skip  %s: wrong solution %s: not checked as root, these tests skipped: %s" % (name, s, " ".join(sorted(excused))), flush=True)
+                    say("skip  %s: wrong solution %s: not checked as root, these tests skipped: %s" % (name, s, " ".join(sorted(excused))))
                 left = set(want) - excused
                 if left:
                     own_ok = not r["existing_failed"] or not os.path.exists(os.path.join(task, "PROMISES.md"))
@@ -311,26 +333,26 @@ def main(task):
 
 
 def run(task):
-    """main() with the TERM and INT handler. Returns the exit code."""
+    """main() with the TERM and INT handler. Ends the process with the exit code, without Python's shutdown: that one puts the
+    default handlers back, and waits for threads that may be stuck in a print."""
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    # main() runs in a thread: the handler then never interrupts a thread that holds the lock
-    with concurrent.futures.ThreadPoolExecutor(1) as one:
-        try:
-            job = one.submit(main, task)
-            # never wait without a limit: a signal that a worker thread takes (Linux, after a STOP and CONT) does not wake this thread,
-            # and the handler runs only here
-            while not concurrent.futures.wait([job], timeout=0.05).done:
-                pass
-            code = job.result()
-        except Stopped:
-            pass
-    # the work is done. Ignored from here on: while Python shuts down it puts its own handlers back to the default, and a TERM or
-    # INT then would end the process by the signal. An ignored one stays ignored.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    return 128 + stopped_by[0] if stopped_by else code
+    # main() runs in a thread: a print that blocks there does not keep the main thread from ending the run
+    job = concurrent.futures.ThreadPoolExecutor(1).submit(main, task)
+    # never wait without a limit: a signal that a worker thread takes (Linux, after a STOP and CONT) does not wake this thread,
+    # and the handler runs only here
+    while not stopped_by and not job.done():
+        concurrent.futures.wait([job], timeout=0.05)
+    if not stopped_by:
+        os._exit(job.result())  # an exception of main() is raised here, and ends the process with its traceback
+    end = time.time() + 2
+    end_children(end)
+    # what is still writing into a temp folder gets until then; a thread stuck in a print does not finish, and writes nothing
+    concurrent.futures.wait([job], timeout=end - time.time())
+    for d in temps:
+        shutil.rmtree(d, ignore_errors=True)
+    os._exit(128 + stopped_by[0])
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1]))
+    run(sys.argv[1])
