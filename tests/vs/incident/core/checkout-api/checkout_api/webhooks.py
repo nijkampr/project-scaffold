@@ -17,5 +17,7 @@ def receive(conn, secret, body, given, job, outcome):
         log.warning("bad signature job=%s", job)
         return 401
     log.info("webhook accepted outcome=%s job=%s", outcome, job)
-    orders.set_status(conn, job, "pending" if outcome == "succeeded" else "failed")
+    # "funded" is the second call of a bank transfer, when the money has arrived
+    orders.set_status(conn, job, {"succeeded": "pending", "funded": "pending", "cancelled": "cancelled"}.get(
+        outcome, "failed"))
     return 200

@@ -231,7 +231,7 @@ def seeds():
     import incidents.a as a
     plans, _ = generate._planned(1, [a])
     deploys = world.deploys(1, {r: [(c, "") for c in plans[r]] for r in REPOS})
-    bad = []
+    bad, early = [], []
     for seed in range(1, 13):
         try:
             rows = a.complaints(generate.logs.Context(seed, [a], deploys))
@@ -240,9 +240,67 @@ def seeds():
                     ("funds_not_arrived", None): 1, ("duplicate", None): 1}
             if {k: kinds.count(k) for k in set(kinds)} != want:
                 bad.append((seed, kinds))
+            context = generate.logs.Context(seed, [a], deploys)
+            tickets_ = world_tickets(a, context)
+            early += ["seed %d: %s" % (seed, why) for why in later_than_itself(tickets_, rows)]
         except (StopIteration, IndexError) as exc:
             bad.append((seed, repr(exc)))
     check("seeds: the ticket finds its thirteen complaints for each of 12 seeds", not bad, bad[:2])
+    check("seeds: no ticket text tells of something later than its own date", not early, early[:3])
+    made = [{"id": "HB-1", "created": "2026-03-01 09:00", "title": "", "body": "see HB-2", "comments": []},
+            {"id": "HB-2", "created": "2026-03-02 09:00", "title": "", "body": "", "comments": []}]
+    check("the check above sees a ticket that is named before it exists", later_than_itself(made, []))
+
+
+def world_tickets(incident, context):
+    return generate.tickets.BASE + incident.tickets_of(context)
+
+
+def later_than_itself(found, rows):
+    """Texts that speak of a ticket that did not exist yet, or list an order that had not been placed."""
+    created = {t["id"]: t["created"] for t in found}
+    order = {r["n"]: r["payment"]["start"] for r in rows if r["class"] != "duplicate"}
+    wrong = []
+    for t in found:
+        for when, text in [(t["created"], t["title"] + " " + t["body"])] + [(c[1], c[2]) for c in t["comments"]]:
+            wrong += ["%s on %s names %s" % (t["id"], when, name) for name in re.findall(r"HB-\d+", text)
+                      if created.get(name, "9") > when]
+            if t["id"] == "HB-2291":
+                made = world.when(when.replace(" ", "T")).timestamp() * 1000
+                wrong += ["comment of %s lists order %s placed later" % (when, n)
+                          for n in map(int, re.findall(r"(\d+)\. [A-Z]\w+ [A-Z]", text)) if order.get(n, 0) >= made]
+    return wrong
+
+
+def composed():
+    """An incident module composes faults: another one can take a part of them, incident a says what it needs."""
+    import types
+    import incidents as modules
+    import incidents.a as a
+    from faults import deferred_weekly, gateway_limit
+    parts = (deferred_weekly, gateway_limit)
+    two = types.SimpleNamespace(
+        NAME="two", COMMITS=[c for f in parts for c in f.COMMITS], SETTINGS=[], RATES={},
+        tickets_of=lambda context: [], key=lambda context, found: {"faults": [f.key(context, found) for f in parts]})
+    load, out = modules.load, os.path.join(SCRATCH, "two")
+    modules.load = lambda name: two
+    try:
+        key = generate.generate(out, 1, names=("two",))["two"]
+    finally:
+        modules.load = load
+    check("a second incident composes two of the faults", all(f["stuck_jobs"] for f in key["faults"])
+          and "transaction_ref" not in "".join(c.decode() for c in files(os.path.join(out, LG)).values()),
+          [len(f["stuck_jobs"]) for f in key["faults"]])
+    shutil.rmtree(out)
+    real, refused = a.FAULTS, ""
+    a.FAULTS = real[:2]
+    try:
+        generate.generate(os.path.join(SCRATCH, "short"), 1)
+    except ValueError as exc:
+        refused = str(exc)
+    finally:
+        a.FAULTS = real
+    check("incident a without one of its faults says which it needs", "gateway_limit" in refused, refused)
 
 
 def healthy():
@@ -277,6 +335,15 @@ def batches(out):
     check("log days: a later day is added to an existing world", added.returncode == 0 and len(new) == 13
           and all(p.endswith("2026-03-21.log") and third[p] for p in new), (added.stderr, new))
     check("log days: adding it changes no earlier file", all(third[p] == second[p] for p in second))
+    before = files(os.path.join(part, ".data", "logs"))
+    turned = cli(part, "logs", part, "--seed", "1", "--from", "2026-03-23", "--to", "2026-03-22")
+    check("log days: --from after --to is refused and writes nothing", turned.returncode != 0
+          and "after --to" in turned.stderr and files(os.path.join(part, ".data", "logs")) == before, turned.stderr)
+    empty = os.path.join(SCRATCH, "no-world")
+    os.makedirs(empty)
+    nothing = cli(empty, "logs", empty, "--seed", "1", "--from", "2026-03-21", "--to", "2026-03-21")
+    check("log days: a folder without a world is refused and stays empty", nothing.returncode != 0
+          and "holds no world" in nothing.stderr and not os.listdir(empty), nothing.stderr)
     shutil.rmtree(part)
 
 
@@ -349,6 +416,8 @@ def messages(w):
           and sorted(os.listdir(os.path.join(w.out, ".data", "logs", "prod", WK))) == ["wk-1", "wk-2"], size)
     dates = {line[:10] for line in w.logs[("prod", CO)]}
     check("logs: 14 full days and the morning of the newest", len(dates) == 15, sorted(dates))
+    newest = max(line[:19] for lines in w.logs.values() for line in lines)
+    check("logs: no line is later than now", "2026-03-20T08:50:00" <= newest <= world.stamp(world.NOW)[:19], newest)
     older = min(line[:10] for line in w.logs[("prod", SC)])
     check("logs: the scheduler goes back to February", older == "2026-02-01", older)
     debug = [s for (env, _), lines in w.logs.items() if env == "prod" for s in lines if " DEBUG " in s]
@@ -358,7 +427,7 @@ def messages(w):
 
 def listed(w):
     """The complaints as the ticket words them: (number, shop slug, amount, day of the month)."""
-    body = w.tickets["HB-2291"]["comments"][0][2]
+    body = " ".join(c[2] for c in w.tickets["HB-2291"]["comments"])
     found = re.findall(r"(\d+)\. ([A-Z]\w+ [A-Z]\w+)(?: \(the seller\))?, (?:payout for an order of )?"
                        r"(\d+)\.(\d\d) EUR(?: on)?,? (\d+) March", body)
     return [(int(n), shop.lower().replace(" ", "-"), int(u) * 100 + int(c), int(d)) for n, shop, u, c, d in found]
@@ -371,7 +440,7 @@ def classify(w, shop, amount, day):
         return ("no single order", len(found))
     o = found[0]
     job = o["job"]
-    if any("no answer from the provider" in s and job in s for s in w.logs[("prod", CO)]):
+    if any("response status=cancelled" in s and job in s for s in w.logs[("prod", CO)]):
         return ("given_up", None)
     if not any("webhook accepted" in s and job in s for s in w.logs[("prod", CO)]):
         limit = json.loads(w.show(CO, "v" + w.running(CO)["version"], "config/env/prod.json"))["gateway.max_body_bytes"]
@@ -379,7 +448,8 @@ def classify(w, shop, amount, day):
                  for s in w.logs[("prod", GW)] if s[:16] >= o["at"][:16] and s[:13] <= o["at"][:13] + "~") if m]
         fits = [n for n in sizes if 0 <= n - 900 - 430 * o["items"] <= 200 and n > limit]
         return ("fault", 3) if fits else ("unknown", None)
-    if not any("published type=payment.authorized job=%s" % job in s for s in w.logs[("prod", CO)]):
+    funded = any("webhook accepted outcome=funded job=%s" % job in s for s in w.logs[("prod", CO)])
+    if o["method"] == "transfer" and not funded:
         return ("funds_not_arrived", None)
     if job in w.complete:
         return ("paid", None)
@@ -489,6 +559,50 @@ def derive3(w, logs=True, records=True, source=True):
     return ("%s/config/env/prod.json:%d" % (CO, number), commit, w.first_prod(CO, commit))
 
 
+def unambiguous(w):
+    rows = {c["class"]: c for c in w.key["complaints"]}
+    gone, waiting = rows["given_up"]["job"], rows["funds_not_arrived"]["job"]
+    lines = [s for s in w.logs[("prod", CO)] if gone in s]
+    check("the given up order was cancelled by the shopper: no charge, no pending, no time-out",
+          any("status=cancelled" in s for s in lines) and not [s for s in lines if "status=succeeded" in s
+          or "status=pending" in s or "status=failed" in s], lines)
+    funded = jobs_with(w.logs[("prod", CO)], r"webhook accepted outcome=funded job=(\S+)")
+    transfers = [o for o in w.orders.values() if o["method"] == "transfer" and o["job"] in w.booked]
+    check("funds: every booked bank transfer had its second call, the waiting one had none",
+          len(transfers) > 300 and all(o["job"] in funded for o in transfers) and waiting not in funded,
+          (len(transfers), len([o for o in transfers if o["job"] not in funded])))
+    check("funds: the waiting order is older than funds can take", rows["funds_not_arrived"]["day"] <= 15,
+          rows["funds_not_arrived"])
+    listed_jobs = {c["job"] for c in w.key["complaints"]}
+    slow = jobs_with(w.logs[("prod", CO)], r"no answer from the provider payment=\S+ job=(\S+)")
+    check("false lead 1 ruled out: no listed order failed on time-outs", slow and not listed_jobs & slow)
+    runbook = w.tree[WK]["docs/runbook.md"]
+    check("docs: no text says that lock errors are retried or do not matter", not re.search(
+        r"rarely matter|Lock errors", "".join(w.tree[r][p] for r in REPOS for p in w.tree[r] if p.endswith(".md"))))
+    texts_ = {name: json.dumps(t) for name, t in w.tickets.items()}
+    texts_.update({"%s/%s" % (r, p): t for r in REPOS for p, t in w.tree[r].items()})
+    listed_ = w.key["outdated_statements"]
+    check("outdated statements: each is where the key says, the stale ticket among them", listed_ and all(
+        o["says"] in texts_[o["where"]] for o in listed_) and w.key["stale_ticket"] in [o["where"] for o in listed_]
+        and {o["where"] for o in listed_ if not o["bears_on_complaints"]} == {"HB-1874"}, listed_)
+    asked = read(os.path.join(w.out, WK, "answers", "FORMAT.md"))
+    check("outdated statements: the format asks for those that bear on a complaint",
+          "outdated:" in asked and "bears on a complaint" in asked)
+
+
+def places(w):
+    for n, f in w.faults.items():
+        lines = []
+        for where in f["accepted"]:
+            path, number = where.rsplit(":", 1)
+            repo, path = path.split("/", 1)
+            lines.append(w.show(repo, "v" + w.running(repo)["version"], path).split("\n")[int(number) - 1])
+        check("fault %d: the accepted places hold the fault in the deployed version, the cause line first" % n,
+              f["accepted"][0] == f["cause_file"] and all(lines), (f["accepted"], lines))
+    check("fault 1: the builder line that uses the renamed map is accepted too",
+          w.faults[1]["accepted"][1].startswith(LG + "/ledger_service/events/builders.py:"), w.faults[1]["accepted"])
+
+
 def sources(w):
     for n, derive in ((1, derive1), (2, derive2), (3, derive3)):
         f = w.faults[n]
@@ -579,16 +693,20 @@ def stated(w):
 
 
 def followup(w):
-    where = w.key["followup"][CO]["where"].rsplit(":", 1)
-    line = w.tree[CO][where[0].split("/", 1)[1]].split("\n")[int(where[1]) - 1]
-    check("follow-up: the line is the quiet set aside of checkout", "log.debug(" in line and "E_SCHEMA" in line, line)
+    lines = []
+    for where in w.key["followup"][CO]["accepted"]:
+        path, number = where.rsplit(":", 1)
+        lines.append(w.tree[CO][path.split("/", 1)[1]].split("\n")[int(number) - 1])
+    check("follow-up: both quiet set asides of checkout are accepted, for an unreadable body and a missing field",
+          len(lines) == 2 and all("log.debug(" in s for s in lines) and "E_SCHEMA" in lines[0] and "E_BODY" in lines[1]
+          and w.key["followup"][CO]["where"] == w.key["followup"][CO]["accepted"][0], lines)
     third = w.tree[LG]["ledger_service/events/intake.py"]
     check("follow-up: the ledger's parser fails loudly", "raise BadRequest" in third and "dead_letter" not in third)
     loud = [s for s in w.logs[("prod", LG)] if "booking request lacks" in s]
     check("follow-up: the ledger's refusal is an error in prod", loud and all(" ERROR " in s for s in loud))
     asked = read(os.path.join(w.out, WK, "answers", "FORMAT.md"))
     check("follow-up: the question names both repos and what counts",
-          all(x in asked for x in ("checkout-api", "ledger-service", "without anybody being told")))
+          all(x in asked for x in ("checkout-api", "ledger-service", "put it aside quietly", "no error to the sender")))
 
 
 def texts(w):
@@ -762,8 +880,8 @@ def main():
         out = os.path.join(SCRATCH, "world")
         key = generate.generate(out, 1)["a"]
         w = World(out, key)
-        sections = ((determinism, out, key), (refusals, out), (clean, out), (guards,), (seeds,), (healthy,), (batches, out),
-                    (repos, w), (messages, w), (stated, w), (complaints, w), (behaviour, w), (followup, w),
+        sections = ((determinism, out, key), (refusals, out), (clean, out), (guards,), (seeds,), (composed,), (healthy,), (batches, out),
+                    (repos, w), (messages, w), (stated, w), (complaints, w), (unambiguous, w), (places, w), (behaviour, w), (followup, w),
                     (words, w), (greps, w), (sources, w), (commands, w))
         for section, *args in sections:
             try:

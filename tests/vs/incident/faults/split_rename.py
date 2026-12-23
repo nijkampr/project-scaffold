@@ -82,7 +82,6 @@ def tickets_of(context):
 
 
 def key(context, found):
-    out = common.entry(context, found, "ledger-service", _ITEMISED, '"transaction_ref"', "3.8.0", _SUBJECT, _FIX)
-    out["cause_file"] = "ledger-service/%s:%d" % (_ITEMISED, common.line_of(
-        found.read_at("ledger-service", out["deployed_version"], _ITEMISED), '"transaction_ref"'))
+    out = common.entry(context, found, "ledger-service", _ITEMISED, '"transaction_ref"', "3.8.0", _SUBJECT, _FIX,
+                       also=((_BUILDERS, "_named(itemised.REFERENCE"),))
     return common.with_stuck(out, stuck(context))

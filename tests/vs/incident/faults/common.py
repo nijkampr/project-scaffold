@@ -18,12 +18,15 @@ def prod_payments(context):
     return logs.started(context, world.LOG_FROM, world.LOG_TO)
 
 
-def entry(context, found, repo, path, needle, version, subject, fix=None, after=""):
+def entry(context, found, repo, path, needle, version, subject, fix=None, after="", also=()):
     """The key of one fault. version: the release that brought it to prod."""
     deploy = next(d for d in context.deploys if (d["service"], d["env"], d["version"]) == (repo, "prod", version))
     running = [d for d in context.deploys if d["service"] == repo and d["env"] == "prod"][-1]["version"]
+    where = ["%s/%s:%d" % (repo, other, line_of(found.read_at(repo, running, other), text))
+             for other, text in ((path, needle),) + tuple(also)]
     return {
-        "cause_file": "%s/%s:%d" % (repo, path, line_of(found.read_at(repo, running, path), needle, after)),
+        "cause_file": where[0],
+        "accepted": where,  # every place a right answer may name, the cause_file first
         "introduced_by": found.commit(repo, subject),
         "reached_prod": deploy["id"],
         "deployed_version": running,
