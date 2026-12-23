@@ -490,4 +490,24 @@ vr VS_REVIEW_TASK="$tmp/tasks-review/broken" -- --check
 t "check: a wrong tree said to be right, and a right one said to be wrong, fail it with exit 1" '[ "$rc" = 1 ] && has "$o" "FAIL  bad-banker" && has "$o" "FAIL  good1" && has "$o" "2 failed"'
 t "nothing is left in the temp folder of the runner" '[ -z "$(find "$tmp/t" -mindepth 1 -maxdepth 1 -name "vs-*")" ]'
 
+# --check is the one place where this runner starts check.py, which runs its work in a session of its own (supervise.py). A signal to
+# the process group of the runner, as Ctrl-C or a closing terminal sends it, still reaches every check.py: none goes on, no folder stays
+cp -R "$task" "$tmp/tasks-review/slow"; printf 'good1\n' > "$tmp/slow.txt"
+printf 'import time, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        open("%s", "w").close()\n        time.sleep(90)\n' "$tmp/slow-ready" > "$tmp/tasks-review/slow/hidden/test_zz_slow.py"
+for sig in TERM:143 HUP:129 INT:130; do
+rm -rf "$tmp/slow-ready" "$tmp/slow-t"; mkdir "$tmp/slow-t"
+{ set -m
+  ( exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; $SIG{HUP} = "DEFAULT"; exec @ARGV' -- env TMPDIR="$tmp/slow-t" HOME="$tmp/real" \
+      VS_REVIEW_TASK="$tmp/tasks-review/slow" VS_REVIEW_LIST="$tmp/slow.txt" bash "$run" --check ) > "$tmp/slow.out" 2>&1 &
+  p=$!; set +m
+  for i in $(seq 1 600); do [ -e "$tmp/slow-ready" ] && break; sleep 0.1; done
+  kill -s "${sig%:*}" -- "-$p"; wait "$p"; sig_rc=$?
+} 2>/dev/null
+# the check.py processes and the test processes have these paths in their command line; they end a moment after the runner
+for i in $(seq 1 50); do pgrep -f "$tmp/(tasks-review/slow|slow-t)" > /dev/null || break; sleep 0.1; done
+t "check: ${sig%:*} to the runner and its group while a tree is judged: exit ${sig#*:}, no check.py left, no temp folder" \
+  '[ -e "$tmp/slow-ready" ] && [ "$sig_rc" = "${sig#*:}" ] && ! pgrep -f "$tmp/(tasks-review/slow|slow-t)" > /dev/null && [ -z "$(ls -A "$tmp/slow-t")" ]'
+pkill -KILL -f "$tmp/(tasks-review/slow|slow-t)" 2>/dev/null
+done
+
 echo; echo "$count cases, $failed failed"; [ "$failed" -eq 0 ]

@@ -131,16 +131,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp/x
 failed=0; count=0; skipped=0
 # skipn "<what>: <why>": a case that cannot run on this machine. It is counted and shown in the summary line, so a skip cannot pass unseen.
 skipn() { skipped=$((skipped + 1)); echo "skip  $1"; }
-# lim <seconds> <command...>: runs the command and kills it after the limit, so a hang fails a case instead of the whole run.
-# (timeout(1) is not on a stock macOS.) The watchdog closes its output at once, or a command substitution would wait for its sleep.
-lim() {
-  local secs=$1 p w rc; shift
-  "$@" & p=$!
-  ( exec >/dev/null 2>&1; sleep "$secs"; pkill -P "$p"; kill "$p" ) & w=$!
-  wait "$p"; rc=$?
-  pkill -P "$w" 2>/dev/null; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
-  return $rc
-}
+# lim <seconds> <command...>: kills a command and everything below it after the limit, see tests/lim.sh.
+. "$root/tests/lim.sh"
 
 # upx "<description>" '<chain>': like up_case for a whole chain (a && b && c) as one counted condition. Written bare, only the first command of a chain is counted and the rest run uncounted. An empty or blank chain fails, so a lost chain cannot pass.
 upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:space:]]/}" ] && eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
@@ -6477,10 +6469,62 @@ upx "docs: the run kit names pr-text-check.sh, that the gate does not call it, a
 upx "docs: troubleshooting says where the gh hint comes from and that gh has no switch" 'each -F "gh event listen" "$root/docs/troubleshooting.md" && each -F "since 2.105.0" "$root/docs/troubleshooting.md" && each -F "no switch" "$root/docs/troubleshooting.md"'
 upx "docs: ci-green.sh says why it still polls" 'grep -q "gh event listen" "$S/ci-green.sh"'
 
+# lim itself: a hang fails a case and leaves nothing running, however deep below the command it sits. tree.sh starts a child
+# that starts a sleep; the second one ignores TERM, as a hung process may.
+lt="$tmp/limtree"; mkdir "$lt"
+printf '%s\n' 'bash -c '\''sleep 60 & echo $! > "$1"; wait'\'' child "$1" &' 'wait' > "$lt/tree.sh"
+printf '%s\n' 'bash -c '\''trap "" TERM; sleep 60 & echo $! > "$1"; wait'\'' child "$1" &' 'wait' > "$lt/deaf.sh"
+gone() { local i=0; [ -s "$1" ] || return 1; while kill -0 "$(cat "$1")" 2>/dev/null; do i=$((i + 1)); [ "$i" -lt 30 ] || return 1; sleep 0.1; done; }
+lim 2 bash "$lt/tree.sh" "$lt/tree.pid" > /dev/null 2>&1; ltrc=$?
+upx "lim: a command over the limit returns 143 and the sleep its child started is gone" '[ "$ltrc" = 143 ] && gone "$lt/tree.pid"'
+lim 2 bash "$lt/deaf.sh" "$lt/deaf.pid" > /dev/null 2>&1; ltrc=$?
+upx "lim: a grandchild that ignores TERM is killed too, and the command still returns 143" '[ "$ltrc" = 143 ] && gone "$lt/deaf.pid"'
+# the command gets its TERM while those below it are still frozen, so its handler runs before it can see them die
+printf '%s\n' 'sleep 60 & c=$!; echo $c > "$1"' 'trap '\''ps -o state= -p $c > "$2"; exit 143'\'' TERM' 'wait' > "$lt/first.sh"
+lim 2 bash "$lt/first.sh" "$lt/first.pid" "$lt/first.state" > /dev/null 2>&1; ltrc=$?
+upx "lim: the command handles its TERM while the process below it is still frozen, which is gone afterwards" '[ "$ltrc" = 143 ] && grep -q "^ *T" "$lt/first.state" && gone "$lt/first.pid"'
+# a process below that starts another one while it is being killed: the second list finds it
+# (the loop ends by itself after 30 seconds, so an interrupted run does not leave it for good)
+printf '%s\n' 'bash -c '\''trap "sleep 60 & echo \$! > $1" TERM; echo $$ > $1.loop; while [ $SECONDS -lt 30 ]; do sleep 0.1; done'\'' child "$1" &' 'wait' > "$lt/late.sh"
+lim 2 bash "$lt/late.sh" "$lt/late.pid" > /dev/null 2>&1; ltrc=$?
+upx "lim: a process started during the kill is killed too" '[ "$ltrc" = 143 ] && gone "$lt/late.pid"'
+# with job control on, bash 5 returns from wait when the job is only stopped, which lim_kill does first: lim has to wait on
+printf '%s\n' '. "$1"; set -m' 'lim 1 sleep 5; a=$?' 'lim 1 bash -c '\''sleep 5; :'\''; b=$?' 'lim 1 bash -c '\''trap "exit 7" TERM; sleep 5 & wait'\''; c=$?' 'lim 5 bash -c '\''exit 147'\''; d=$?' 'echo "codes $a $b $c $d"' > "$lt/jobs.sh"
+ltj=$(lim 60 "$BASH" "$lt/jobs.sh" "$root/tests/lim.sh" 2>/dev/null)
+upx "lim: under set -m a command cut off returns 143, and one with its own TERM trap or exit its own code, 147 too" 'case "$ltj" in *"codes 143 143 7 147"*) ;; *) false ;; esac'
+# what the command itself starts while it cleans up, and leaves running for more than a second, is killed too
+printf '%s\n' 'trap '\''sleep 60 & echo $! > "$1"; sleep 3; exit 143'\'' TERM' 'sleep 60 & wait' > "$lt/own.sh"
+lim 2 bash "$lt/own.sh" "$lt/own.pid" > /dev/null 2>&1; ltrc=$?
+upx "lim: a process the command starts after its TERM, and still has a second later, is killed" '[ "$ltrc" = 143 ] && gone "$lt/own.pid"'
+# a command that ends in time: its watchdog is ended and never starts to kill
+: > "$lt/killed"
+( lim_kill() { echo "$1" >> "$lt/killed"; }; i=0; while [ "$i" -lt 20 ]; do lim 30 sleep 0.05; i=$((i + 1)); done )
+upx "lim: a command that ends in time is never followed by a kill" '[ -f "$lt/killed" ] && [ ! -s "$lt/killed" ]'
+# under set -e, as a bare call: a command that ends in time does not end the shell, one cut off ends it with 143
+printf '%s\n' '. "$1"; set -e -m' 'lim 5 true' 'echo in-time' 'lim 1 sleep 5' 'echo not-reached' > "$lt/errexit.sh"
+lte=$(lim 60 "$BASH" "$lt/errexit.sh" "$root/tests/lim.sh" 2>/dev/null); ltrc=$?
+upx "lim: under set -e a bare call ends the shell only when the command failed, with 143 when it was cut off" '[ "$ltrc" = 143 ] && [ "$lte" = in-time ]'
+# (a step of the kill may fail, here because the command has ended the process below itself: that must not end the watchdog)
+printf '%s\n' 'sleep 60 & c=$!' 'trap '\''kill $c; kill -CONT $c; wait $c; sleep 60 & echo $! > "$1"; sleep 3; exit 143'\'' TERM' 'wait' > "$lt/reap.sh"
+printf '%s\n' '. "$1"; set -e' 'lim 2 bash "$2" "$3"' > "$lt/errkill.sh"
+lim 60 "$BASH" "$lt/errkill.sh" "$root/tests/lim.sh" "$lt/reap.sh" "$lt/errkill.pid" > /dev/null 2>&1
+upx "lim: under set -e the kill runs to its end, past a step that fails" 'gone "$lt/errkill.pid"'
+# nothing below the command, and its TERM trap starts something long: that is ended after a second
+s0=$SECONDS; lim 1 bash -c 'trap "sleep 20; exit 3" TERM; while [ $SECONDS -lt 30 ]; do :; done' > /dev/null 2>&1; ltrc=$?; el=$((SECONDS - s0))
+upx "lim: what the TERM trap of a command with nothing below it starts is ended too" '[ "$ltrc" = 3 ] && [ "$el" -lt 10 ]'
+# a command that uses set -m itself must not see a process below it stop: it is frozen first
+lim 1 bash -c 'set -m; sleep 30 & wait $!; exit 5' > /dev/null 2>&1; ltrc=$?
+upx "lim: the command is frozen before those below it, so one with set -m does not go on when they stop" '[ "$ltrc" = 143 ]'
+for f in "$lt"/*.loop "$lt"/*.pid; do kill -KILL "$(cat "$f")" 2>/dev/null; done
+mkdir "$lt/nobin"; ltw=$(env -i PATH="$lt/nobin" "$BASH" -c '. "$1"; . "$1"' x "$root/tests/lim.sh" 2>&1)
+upx "lim: without pgrep it warns, once, that processes below a command survive" '[ "$(printf "%s\n" "$ltw" | grep -c "^warning: .*pgrep")" = 1 ]'
+lim 20 bash -c 'exit 3'; ltrc=$?
+upx "lim: a command that ends in time keeps its own exit code" '[ "$ltrc" = 3 ]'
+
 # The kit-against-plain comparison (tests/vs): the runner against a fake claude, and the hidden checks of each task against their
 # good and wrong solutions. Each case of those two is counted here under its own line.
 vso="$tmp/vs.out"
-if lim 540 bash "$root/tests/vs/test-runner.sh" > "$vso" 2>&1; then vsrc=0; else vsrc=$?; fi
+if lim 900 bash "$root/tests/vs/test-runner.sh" > "$vso" 2>&1; then vsrc=0; else vsrc=$?; fi
 while IFS= read -r l; do
   case "$l" in
     "ok    "*) count=$((count + 1)); echo "ok    vs-runner: ${l#ok    }" ;;
