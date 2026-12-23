@@ -3743,16 +3743,19 @@ upx "skill handoff: writes the parallel Review starts line without asking, and a
 up_case "skill handoff: does not commit by itself"            grep -q 'Do not commit, stash, revert or push' "$sk/handoff/SKILL.md"
 up_case "skill pickup: waits for the user before building"     grep -q 'Do not build' "$sk/pickup/SKILL.md"
 for n in pickup handoff; do
-  up_case "skill $n: looks for PROGRESS.md at the root, then .claude/PROGRESS.md" grep -qF 'else `PROGRESS.md` at the repo root, else `.claude/PROGRESS.md`' "$sk/$n/SKILL.md"
+  up_case "skill $n: looks for PROGRESS.md at the root, then .claude/PROGRESS.md" grep -qF 'else the root `PROGRESS.md`, else `.claude/PROGRESS.md`' "$sk/$n/SKILL.md"
   up_case "skill $n: with both logs it follows the one CLAUDE.md or AGENTS.md names alone, says which it used and mentions the other" each -F 'use the one `CLAUDE.md` or `AGENTS.md` names alone' "$sk/$n/SKILL.md"
   up_case "skill $n: a root PROGRESS.md that is a roadmap, not named, is not taken for the log" grep -qF 'else the root one if it has a "Blocked / needs the owner" heading, else `.claude/PROGRESS.md`' "$sk/$n/SKILL.md"
   up_case "skill $n: says which log it used and that naming it in CLAUDE.md settles it" grep -qF 'Say which you used and that naming it in `CLAUDE.md` settles it; mention the other' "$sk/$n/SKILL.md"
-  up_case "skill $n: a refused write to the log is reported with the move" grep -qF 'If a log write is refused, say so: `git mv` it out of `.claude/`' "$sk/$n/SKILL.md"
+  up_case "skill $n: a refused write to the log is reported with the move" grep -qF 'If a log write is refused, say so; suggest moving a `.claude/` log to root.' "$sk/$n/SKILL.md"
 done
 upx "both skills: find the log on the Progress log line of the only run handoff (Ledger in old ones), ask when several, and the template is no run" 'each -F "the Progress log line (\`Ledger\` in old ones) of the only \`.claude/handoff-<topic>.md\` (ask which when several exist)" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md" && each -F "\`.claude/handoff.md\` is the template, not a run" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md" && grep -qF "Progress log:" "$root/template-run/.claude/handoff.md" && ! grep -q "^Ledger:" "$root/template-run/.claude/handoff.md"'
 up_case "skill pickup: says what it does with no log at all"   grep -q 'With no log, say so and report from git alone' "$sk/pickup/SKILL.md"
-up_case "skill handoff: with no log it creates PROGRESS.md at the root in the template's shape" grep -q 'With no log, create `PROGRESS.md` at the repo root in the shape of the template' "$sk/handoff/SKILL.md"
-up_case "template CLAUDE.md: the stop and ask line names one log path" grep -qF '(`PROGRESS.md`, or `.claude/PROGRESS.md` when only that one exists; if this repo keeps its log elsewhere, change this path)' "$root/template/CLAUDE.md"
+up_case "skill handoff: with no log it creates PROGRESS.md at the root in the template's shape" grep -qF "With no log, create the root \`PROGRESS.md\` in the template's shape" "$sk/handoff/SKILL.md"
+up_case "template CLAUDE.md: the stop and ask line names one log path" grep -qF '(`PROGRESS.md`, or `.claude/PROGRESS.md` if that exists and `PROGRESS.md` is missing or has no "Blocked / needs the owner" heading; if this repo keeps its log elsewhere, change this path)' "$root/template/CLAUDE.md"
+# A roadmap at PROGRESS.md next to the kit's log under .claude/: read the template line, not the skills.
+tl=$(grep -F 'in the progress log (' "$root/template/CLAUDE.md")
+upx "template CLAUDE.md: with a roadmap at PROGRESS.md the line sends the question to .claude/PROGRESS.md, by the heading test" 'up_has "$tl" "\`.claude/PROGRESS.md\` if that exists and \`PROGRESS.md\` is missing or has no \"Blocked / needs the owner\" heading" && up_not "$tl" "when only that one exists"'
 upx "run kit: the run's log is at the root, and no page or template puts it under .claude/" 'grep -qF "Progress log: \`PROGRESS-<topic>.md\`" "$root/template-run/.claude/handoff.md" && grep -qF "Progress log: PROGRESS-search.md" "$root/docs/run-kit.md" && ! grep -q "\.claude/PROGRESS-" "$root/template-run/.claude/handoff.md" "$root/docs/run-kit.md"'
 upx "daily use: which permission modes write under .claude/, and how to move an old log" 'each -F "\`dontAsk\`" "$root/docs/daily-use.md" && grep -qF "git mv .claude/PROGRESS.md PROGRESS.md" "$root/docs/daily-use.md" && grep -qF "\`bypassPermissions\`" "$root/docs/daily-use.md" && grep -qF "| \`plan\` |" "$root/docs/daily-use.md" && grep -qF "Only the \`dontAsk\` row was measured" "$root/docs/daily-use.md" && grep -qF "\`.claude/handoff.md\`" "$root/docs/daily-use.md" && grep -qF "preference with two files changed" "$root/CHANGELOG.md"'
 
