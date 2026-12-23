@@ -1,0 +1,213 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 76a0082..5b63843 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- `price raise` shows what a price increase for a category would be, and makes
++  it with `--apply`.
+ - `report margin` shows what was earned per product, with `--csv` for the
+   bookkeeper.
+ - Quotes: `quote new`, `quote accept` and `report quotes`. New setting
+diff --git a/docs/api.md b/docs/api.md
+index 44b02f0..acdec6e 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -20,6 +20,7 @@ The functions on this page keep working for callers written against earlier vers
+ - `add_product(conn, sku, name, price_cents, category=None)`: product id
+ - `set_price(conn, sku, price_cents, date=None)`
+ - `price_on(conn, sku, date)`: cents, or none
++- `raise_prices(conn, category, basis_points, date, apply=False)`: `sku`, `old_cents`, `new_cents`; changes nothing without `apply`
+ - `retire_product(conn, sku)`, `restore_product(conn, sku)`
+ - `set_supplier(conn, sku, supplier_id)`
+ - `add_customer(conn, name, limit_cents=None)`: customer id
+diff --git a/docs/catalog.md b/docs/catalog.md
+index dd3a618..009a201 100644
+--- a/docs/catalog.md
++++ b/docs/catalog.md
+@@ -28,6 +28,13 @@ change.
+ change entered with a day on or before D. A change without a day counts for
+ every day.
+ 
++`price raise CATEGORY PERCENT --date D` raises the price of every product on
++sale in a category by a percentage above 0 and at most 100, each rounded half
++up, and prints per product the SKU, the old and the new price. Retired products
++keep their price. It only says what it would do: the prices change, and go into
++the price history with the day D, when `--apply` is added. The older
++`category raise` also raises retired products and acts at once.
++
+ ## Importing
+ 
+ `product import` reads a CSV file with the columns `sku`, `name` and `price`,
+diff --git a/docs/cli.md b/docs/cli.md
+index a9bba7d..24c9afc 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -27,6 +27,7 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ 
+ | Command | Does |
+ |---|---|
++| `price raise CATEGORY PERCENT --date D [--apply]` | raise the prices of the products on sale in a category |
+ | `product add SKU NAME PRICE [--category NAME] [--reorder-level N]` | add a product, prints the SKU |
+ | `product price SKU PRICE [--date D]` | change the price |
+ | `product list [--retired]` | the products on sale |
+diff --git a/src/shop/api.py b/src/shop/api.py
+index f9c8df1..4d43dc4 100644
+--- a/src/shop/api.py
++++ b/src/shop/api.py
+@@ -314,3 +314,7 @@ def quote_rows(conn, date):
+ 
+ def margin_rows(conn, start, end):
+     return margin.rows(conn, start, end)
++
++
++def raise_prices(conn, category, basis_points, date, apply=False):
++    return prices.raise_on_sale(conn, category, basis_points, date, apply)
+diff --git a/src/shop/catalog/listing.py b/src/shop/catalog/listing.py
+index 9976d87..d3670d6 100644
+--- a/src/shop/catalog/listing.py
++++ b/src/shop/catalog/listing.py
+@@ -61,3 +61,16 @@ def render_categories(conn):
+     if not rows:
+         return "No categories."
+     return "\n".join("%s  %d products" % (row["name"], row["products"]) for row in rows)
++
++
++def render_raise(items, applied):
++    """The text of `price raise`."""
++    if not items:
++        return "No products on sale in this category."
++    if applied:
++        text = ["Raised %d prices:" % len(items)]
++    else:
++        text = ["Would raise %d prices, nothing is changed without --apply:" % len(items)]
++    text.extend("%s  %s -> %s" % (row["sku"], format_amount(row["old_cents"]),
++                                  format_amount(row["new_cents"])) for row in items)
++    return "\n".join(text)
+diff --git a/src/shop/catalog/prices.py b/src/shop/catalog/prices.py
+index 9bb177e..64e8e3b 100644
+--- a/src/shop/catalog/prices.py
++++ b/src/shop/catalog/prices.py
+@@ -6,6 +6,7 @@ kept in price_history. Lines that are already on an order keep their price.
+ from .. import dates
+ from ..db.connect import insert, transaction
+ from ..errors import found, require
++from ..money import percent_of
+ 
+ 
+ def record(conn, product_id, price_cents, date=None):
+@@ -38,8 +39,6 @@ def history(conn, sku):
+ 
+ def raise_category(conn, category, basis_points, date=None):
+     """Raise every price of a category by a percentage, product by product."""
+-    from ..money import percent_of
+-
+     require(basis_points > 0, "the percentage must be above zero")
+     rows = conn.execute(
+         """SELECT p.sku, p.price_cents FROM products p
+@@ -73,3 +72,27 @@ def price_on(conn, sku, date):
+         if day is None or day <= date:
+             price = cents
+     return price
++
++
++def raise_on_sale(conn, category, basis_points, date, apply=False):
++    """The new price of every product on sale in a category, by SKU.
++
++    Nothing is changed unless `apply` is true.
++    """
++    dates.check(date)
++    require(basis_points > 0, "the percentage must be above zero")
++    known = conn.execute("SELECT id FROM categories WHERE name = ?",
++                         ((category or "").strip(),)).fetchone()
++    found(known, "category", category)
++    result = [
++        {"sku": row["sku"], "old_cents": row["price_cents"],
++         "new_cents": row["price_cents"] + percent_of(row["price_cents"], basis_points)}
++        for row in conn.execute(
++            """SELECT sku, price_cents FROM products
++               WHERE category_id = ? AND retired = 0 ORDER BY sku""", (known["id"],))
++    ]
++    if apply:
++        with transaction(conn):
++            for item in result:
++                change(conn, item["sku"], item["new_cents"], date)
++    return result
+diff --git a/src/shop/cli/catalog.py b/src/shop/cli/catalog.py
+index cecfe84..4f51784 100644
+--- a/src/shop/cli/catalog.py
++++ b/src/shop/cli/catalog.py
+@@ -86,3 +86,9 @@ def product_import(conn, cfg, args):
+ 
+ def find(conn, cfg, args):
+     return search.render(search.rows(conn, args.text))
++
++
++def price_raise(conn, cfg, args):
++    items = prices.raise_on_sale(conn, args.category, parse_percent(args.percent), args.date,
++                                 args.apply)
++    return listing.render_raise(items, args.apply)
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index 0e4fd16..1e0e8fe 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -43,6 +43,7 @@ _SUPPLIER = _arg("supplier", type=int, metavar="SUPPLIER")
+ _COUNT = _arg("count", type=int, metavar="COUNT")
+ _LINE = _arg("line", type=int, metavar="LINE")
+ _CSV = _arg("--csv", metavar="FILE", help="also write the rows to a CSV file")
++_APPLY = _arg("--apply", action="store_true", help="do it, instead of only saying what")
+ _PERIOD = (
+     _arg("--from", dest="start", required=True, metavar="D", help="first day"),
+     _arg("--to", dest="end", required=True, metavar="D", help="last day"),
+@@ -58,6 +59,10 @@ def _catalog_commands(commands):
+     _command(product, "price", catalog.product_price, "change a price",
+              _arg("sku", metavar="SKU"), _arg("price", metavar="PRICE"), _AS_OF)
+     _product_commands(commands, product)
++    price = _group(commands, "price", "prices of many products at once")
++    _command(price, "raise", catalog.price_raise, "raise the prices of a category",
++             _arg("category", metavar="CATEGORY"), _arg("percent", metavar="PERCENT"), _DATE,
++             _APPLY)
+     customer = _group(commands, "customer", "customers")
+     _command(customer, "add", catalog.customer_add, "add a customer and print the id",
+              _arg("name", metavar="NAME"), _arg("--limit", metavar="AMT", help="credit limit"))
+diff --git a/tests/test_price_raise.py b/tests/test_price_raise.py
+new file mode 100644
+index 0000000..bb33b4e
+--- /dev/null
++++ b/tests/test_price_raise.py
+@@ -0,0 +1,33 @@
++from _support import ShopCase
++
++
++class PriceRaiseTests(ShopCase):
++
++    def setUp(self):
++        super().setUp()
++        self.run_ok("product", "add", "JUICE", "Juice", "0.35", "--category", "Drinks")
++        self.run_ok("product", "add", "OLD", "Old tea", "4.00", "--category", "Drinks")
++        self.run_ok("product", "retire", "OLD")
++
++    def price_raise(self, *more):
++        return self.run_ok("price", "raise", "Drinks", "10", "--date", "2026-04-01", *more)
++
++    def test_without_apply_it_only_says_what_it_would_do(self):
++        text = self.price_raise()
++        self.assertIn("Would raise 2 prices", text)
++        self.assertIn("TEA  EUR 12.50 -> EUR 13.75", text)
++        self.assertIn("JUICE  EUR 0.35 -> EUR 0.39", text)
++        self.assertNotIn("OLD", text)
++        self.assertIn("EUR 12.50", self.run_ok("product", "show", "TEA"))
++        self.assertEqual(len(self.run_ok("product", "history", "TEA").splitlines()), 1)
++
++    def test_with_apply_the_prices_change_and_are_in_the_history(self):
++        self.assertIn("Raised 2 prices", self.price_raise("--apply"))
++        self.assertIn("2026-04-01  EUR 13.75", self.run_ok("product", "history", "TEA"))
++        self.assertIn("EUR 4.00", self.run_ok("product", "show", "OLD"))
++        self.assertIn("EUR 3.20", self.run_ok("product", "show", "MUG"))
++
++    def test_an_unknown_category_and_a_zero_percentage_are_refused(self):
++        for category, percent in (("Nope", "10"), ("Drinks", "0")):
++            self.assertEqual(self.run_shop(
++                "price", "raise", category, percent, "--date", "2026-04-01")[0], 2)
