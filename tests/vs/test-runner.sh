@@ -822,8 +822,13 @@ import os, signal, time
 mode, inside = os.environ.get("VH", ""), bool(os.environ.get("VS_SUPERVISED"))
 if inside and os.environ.get("VH_OUT"):
     open(os.environ["VH_OUT"], "a").write("worker\n")
-if mode == "mkdtemp" and not inside:  # TERM right after the work folder is made
-    import tempfile
+if mode == "mkdtemp" and not inside:  # TERM right after the work folder is made; a worker started after it is written down
+    import subprocess, tempfile
+    class Popen(subprocess.Popen):
+        def __init__(self, *args, **kw):
+            open(os.environ["VH_OUT"] + ".started", "a").write("worker\n")
+            super().__init__(*args, **kw)
+    subprocess.Popen = Popen
     real = tempfile.mkdtemp
     def mkdtemp(*args, **kw):
         made = real(*args, **kw)
@@ -840,6 +845,14 @@ if mode == "popen" and inside:  # TERM while the worker is inside Popen: the tes
                 os.kill(os.getppid(), signal.SIGTERM)
                 time.sleep(30)
     subprocess.Popen = Popen
+if mode == "stuck" and not inside:  # a folder that can never be opened, so never removed
+    import shutil  # first: it looks at which functions take a dir_fd when it is imported
+    real_open = os.open
+    def open_(path, *args, **kw):
+        if str(path).endswith("stuck"):
+            raise PermissionError(13, "stuck", str(path))
+        return real_open(path, *args, **kw)
+    os.open = open_
 if mode == "onekill" and not inside:  # the first KILL to the group does not arrive
     real_killpg, seen = os.killpg, []
     def killpg(*args):
@@ -857,10 +870,10 @@ if mode == "onerm" and not inside:  # the first removal of the folder does nothi
     shutil.rmtree = rmtree
 PY
 # vhook <mode> <command...>
-vhook() { local m=$1; shift; rm -rf "$vtd" "$tmp/vh.out"; mkdir "$vtd"; lim 40 env TMPDIR="$vtd" VH="$m" VH_OUT="$tmp/vh.out" PYTHONPATH="$tmp/vh" PYTHONDONTWRITEBYTECODE=1 "$@" > "$vres" 2>&1; vrc=$?; }
+vhook() { local m=$1; shift; rm -rf "$vtd" "$tmp/vh.out" "$tmp/vh.out.started"; mkdir "$vtd"; lim 40 env TMPDIR="$vtd" VH="$m" VH_OUT="$tmp/vh.out" PYTHONPATH="$tmp/vh" PYTHONDONTWRITEBYTECODE=1 "$@" > "$vres" 2>&1; vrc=$?; }
 for vs1 in validate.py check.py; do
   vhook mkdtemp python3 "$vsd/$vs1" "$tmp/vhang" "$tmp/vrepo"
-  t "$vs1: TERM right after its temp folder is made gives 143, leaves nothing and starts no worker" '[ "$vrc" = 143 ] && [ ! -s "$vres" ] && [ ! -e "$tmp/vh.out" ] && vclean'
+  t "$vs1: TERM right after its temp folder is made gives 143, leaves nothing and starts no worker" '[ "$vrc" = 143 ] && [ ! -s "$vres" ] && [ ! -e "$tmp/vh.out.started" ] && vclean'
 done
 vhook popen python3 "$vsd/check.py" "$tmp/vhang" "$tmp/vrepo"
 t "check: TERM while a test process is being started still ends that process" '[ "$vrc" = 143 ] && [ ! -s "$vres" ] && vclean'
@@ -868,6 +881,77 @@ vhook onekill python3 "$vsd/check.py" "$tmp/vleave" "$tmp/vrepo"
 t "check: it sends KILL again until the group is empty" '[ "$vrc" = 0 ] && vclean'
 vhook onerm python3 "$vsd/check.py" "$tmp/vleave" "$tmp/vrepo"
 t "check: it removes its folder again until it is gone" '[ "$vrc" = 0 ] && vclean'
+# the folder is removed also when a test tampered with it, and nothing outside it is changed or removed. The test reads what to do
+# from a file; vout is a tree outside, read-only
+rm -rf "$tmp/vtamper"; mkdir -p "$tmp/vtamper/hidden"
+cat > "$tmp/vtamper/hidden/test_a.py" <<PY
+import os, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        what, top, out = open("$tmp/vwhat").read(), os.environ["TMPDIR"], "$tmp/vout"
+        d = os.path.join(top, "d")
+        if what == "readonly":
+            os.chmod(top, 0o500)
+        elif what == "closed":
+            os.chmod(top, 0)
+        elif what == "link":
+            os.symlink(out, os.path.join(top, "link"))
+        elif what == "linkinreadonly":
+            os.mkdir(d)
+            os.symlink(out, os.path.join(d, "link"))
+            os.chmod(d, 0o500)
+        elif what == "moved":
+            os.rename(top, "$tmp/vmoved")
+            os.symlink(out, top)
+        elif what == "unreadable":
+            os.makedirs(os.path.join(d, "sub"))
+            open(os.path.join(d, "sub", "f"), "w").close()
+            os.chmod(os.path.join(d, "sub"), 0)
+            os.chmod(d, 0o500)
+        elif what == "readonlysub":
+            os.mkdir(d)
+            open(os.path.join(d, "f"), "w").close()
+            os.chmod(d, 0o500)
+        elif what == "above":
+            os.chmod(os.path.dirname(top), 0o500)
+        elif what == "stuck":
+            os.mkdir(os.path.join(top, "stuck"))
+PY
+# vtamper <what> [VAR=value ...]: a run of check.py whose hidden test does that
+vtamper() {
+  local what=$1; shift
+  chmod -R u+rwx "$vtd" "$tmp/vout" "$tmp/vmoved" 2>/dev/null; rm -rf "$vtd" "$tmp/vout" "$tmp/vmoved"; mkdir "$vtd" "$tmp/vout"; echo keep > "$tmp/vout/f"; chmod 555 "$tmp/vout"; printf '%s' "$what" > "$tmp/vwhat"
+  lim 60 env TMPDIR="$vtd" PYTHONDONTWRITEBYTECODE=1 "$@" python3 "$vsd/check.py" "$tmp/vtamper" "$tmp/vrepo" > "$vres" 2>&1; vrc=$?
+}
+# the tree outside has its mode and its content
+vout_ok() { [ "$(ls -ld "$tmp/vout" | cut -c1-10)" = "dr-xr-xr-x" ] && [ "$(cat "$tmp/vout/f")" = keep ]; }
+for vw in "readonly:a test that makes it read-only" "closed:a test that closes it" "link:a test that leaves a link to a folder outside" "linkinreadonly:a link in a folder a test made read-only" "unreadable:a folder in it that nobody may read" "readonlysub:a folder in it that is read-only"; do
+  vtamper "${vw%%:*}"
+  t "check: its folder is removed, and nothing outside it changes: ${vw#*:}" '[ -z "$(ls -A "$vtd")" ] && vout_ok && ! grep -q Traceback "$vres"'
+done
+vtamper moved
+t "check: a link a test put in place of its folder is removed, and what it points to is not touched" '[ -z "$(ls -A "$vtd")" ] && vout_ok && [ -d "$tmp/vmoved" ] && ! grep -q Traceback "$vres"'
+vtamper above
+t "check: a test that makes the folder above read-only does not get its mode changed back" '[ "$(ls -ld "$vtd" | cut -c1-10)" = "dr-x------" ] && ! grep -q Traceback "$vres"'
+vtamper stuck VH=stuck PYTHONPATH="$tmp/vh"
+t "check: a folder that cannot be removed is given up on, without a traceback" '[ "$vrc" = 0 ] && grep -q "\"hidden_total\": 1" "$vres" && ! grep -q Traceback "$vres" && ls -d "$vtd"/*/stuck > /dev/null'
+chmod -R u+rwx "$vtd" "$tmp/vout" "$tmp/vmoved" 2>/dev/null; rm -rf "$vtd" "$tmp/vout" "$tmp/vmoved"
+# the options Python was started with: the script finds its own module under -I, and the worker gets the options too
+mkdir -p "$tmp/vjson"; printf 'raise SystemExit("json taken from PYTHONPATH")\n' > "$tmp/vjson/json.py"
+for vopt in "-I" "-E"; do
+  rm -rf "$vtd"; mkdir "$vtd"; lim 60 env TMPDIR="$vtd" PYTHONPATH="$tmp/vjson" python3 -B "$vopt" "$vsd/check.py" "$vsd/tasks/discount" "$tmp/vrepo" > "$vres" 2>&1; vrc=$?
+  t "check: under python3 $vopt it runs, and its worker takes nothing from PYTHONPATH" '[ "$vrc" = 0 ] && grep -q "\"correct\": false" "$vres" && vclean'
+done
+for vs1 in check.py validate.py; do
+  vargs=("$vsd/tasks/discount"); [ "$vs1" = validate.py ] || vargs+=("$tmp/vrepo")
+  rm -rf "$vtd"; mkdir "$vtd"; lim 120 env TMPDIR="$vtd" PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 "$vsd/$vs1" "${vargs[@]}" > "$vres" 2>&1; vrc=$?
+  t "$vs1: runs with PYTHONSAFEPATH=1" '[ "$vrc" = 0 ] && ! grep -q "Error\|^FAIL" "$vres" && vclean'
+done
+rm -rf "$vtd"; mkdir "$vtd"; lim 120 env TMPDIR="$vtd" python3 -B -I "$vsd/validate.py" "$vsd/tasks/discount" > "$vres" 2>&1; vrc=$?
+t "validate: runs under python3 -I" '[ "$vrc" = 0 ] && grep -q "^ok " "$vres" && ! grep -q "Error\|^FAIL" "$vres" && vclean'
+# a reader that stops early, as head does
+rm -rf "$vtd"; mkdir "$vtd"; ( lim 120 env TMPDIR="$vtd" PYTHONDONTWRITEBYTECODE=1 python3 "$vsd/validate.py" "$vsd/tasks/discount" 2> "$vres.err"; echo $? > "$vres.rc" ) | head -n 1 > "$vres"
+t "validate: with its output in head -n 1 it exits 0 and says nothing on stderr" '[ "$(cat "$vres.rc")" = 0 ] && grep -q "^ok " "$vres" && [ ! -s "$vres.err" ] && vclean'
 # a test over its time limit is killed
 cat > "$tmp/vlimit.py" <<'PY'
 import sys

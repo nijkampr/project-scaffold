@@ -20,7 +20,7 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
 The lines of a solution are printed as soon as it and all before it in name order are judged. One that cannot be judged (the
 worker raises) is a FAIL line with its name.
 TERM, INT (Ctrl-C) and HUP, also sent to the whole process group, end it with 128 plus the signal (supervise.py): everything it
-started is killed and its temp folders are removed. A signal while Python still starts, before the first lines of this file have
+started is killed and its temp folders are removed. A test that moved the folder away keeps what it moved. A signal while Python still starts, before the first lines of this file have
 run, has Python's own effect: TERM ends it, an INT may be lost or mishandled, so the exit code is then not 130.
 """
 import os
@@ -28,7 +28,9 @@ import sys
 
 if __name__ == "__main__":  # before the other imports: a signal during those is handled too
     sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # not there under -I or PYTHONSAFEPATH
     import supervise
+    del sys.path[0]
     supervise.supervise("vs-validate.")  # returns only in the worker process
 
 import concurrent.futures
@@ -47,7 +49,10 @@ def report(ok, what, why=""):
     global fails
     if not ok:
         fails += 1
-    print(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why), flush=True)
+    try:
+        print(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why), flush=True)
+    except BrokenPipeError:  # the reader has gone (| head): carry on without output, the exit code still counts
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def git(repo, *args):
@@ -207,7 +212,6 @@ def main(task):
         # as it and those before it are there, so a later solution that hangs does not hold back their lines
         pool = concurrent.futures.ThreadPoolExecutor(WORKERS)
         judged = pool.map(lambda s: try_solution(task, sols, s, os.path.join(work, "s-" + s)), solutions)
-        pool.shutdown(wait=False)  # takes no more work; what was handed to it still runs
         for s, (wrong, hint, r) in zip(solutions, judged):
             if wrong:
                 report(False, "%s: solution %s: %s" % (name, s, wrong), hint)

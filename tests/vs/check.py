@@ -14,7 +14,9 @@ import sys
 
 if __name__ == "__main__":  # before the other imports: a signal during those is handled too
     sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # not there under -I or PYTHONSAFEPATH
     import supervise
+    del sys.path[0]
     supervise.supervise("vs-check.")  # returns only in the worker process
 
 import json
