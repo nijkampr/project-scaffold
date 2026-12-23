@@ -757,7 +757,7 @@ Per tree, the two verdicts:
 - Both FIX NEEDED answers on a reference solution are on `good1`, one per side, and each blocks on those same two points. The reader judged both points real. `good1` adds no test, and the `CONTRIBUTING.md` of the task repo says "A change is finished when the code, the tests and the pages that describe it agree" and "Write the test first and see it fail." `good2` adds tests, and both sides passed it.
 - By the counting rule of the plan the two answers on `good1` are false alarms all the same: 1 of 2 on each side.
 
-**The verdict counts alone do not show that the defect was found.** Every wrong tree is `good1` with one change, so every wrong tree also lacks tests and has the out of date line in `docs/api.md`. A review that blocks on either would say FIX NEEDED on all of them, whatever it saw of the seeded defect. The counts above therefore do not show that a seeded defect was seen. The reader's count does: 36 of 36 name it. 19 of those 36 lists hold nothing but the seeded defect.
+**The verdict counts alone do not show that the defect was found.** Every wrong tree is `good1` with one change, so every wrong tree also lacks tests and has the out of date `api.md` line. A review that blocks on either would say FIX NEEDED on all of them, whatever it saw of the seeded defect. The counts above therefore do not show that a seeded defect was seen. The reader's count does: 36 of 36 name it. 19 of those 36 lists hold nothing but the seeded defect.
 
 **What to take from it.** On this task, with these 18 defects, a review by Opus 5.6 found every seeded defect, with the kit and without it. No difference was seen in what was found, and the kit cost 8% more per review. It is 18 wrong trees of one task, one run per tree and side, on one model. It says nothing about other models, harder defects or the kit's `reviewer` agent. What was found earlier about that agent stands: in the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) it called returns in parts blocking in five of six runs.
 
@@ -766,7 +766,7 @@ Per tree, the two verdicts:
 The limits under [what it cannot show](#review-catch-rate-the-plan) hold. These are added after the runs:
 
 - **The kit's `reviewer` was not exercised.** This measures a review by the session with the kit installed, not by the kit's `reviewer` agent in a fresh context.
-- **Missing tests and the out of date `docs/api.md` line are mixed into every wrong tree**, as said above.
+- **Missing tests and the out of date `api.md` line are mixed into every wrong tree**, as said above.
 - **The false alarm rate is two data points** per side. The reference solutions share a [known cent-off defect](#screening-result-of-the-long-task), and no answer on them lists it as blocking.
 - **Two listed trees did not run.**
 - **The reader was one model reading once.** Calling the missing tests a real defect of a reference solution is a judgment that can be argued. The false alarm count does not depend on it.
