@@ -1,0 +1,30 @@
+diff --git a/src/shop/reports/margin.py b/src/shop/reports/margin.py
+index fa82724..15179f2 100644
+--- a/src/shop/reports/margin.py
++++ b/src/shop/reports/margin.py
+@@ -4,8 +4,10 @@ Sales and returns count on the same days as in the sales report. A unit costs
+ what it did on the newest supplier invoice dated on or before the day the order
+ was confirmed, and nothing when there is none.
+ """
+-from .. import csvfile, dates, fx
+-from ..money import format_amount, format_decimal
++import csv
++
++from .. import dates, fx
++from ..money import format_amount
+ from ..orders import totals
+ from ..returns import shop_values
+ 
+@@ -79,6 +81,9 @@ def render(conn, items, start, end):
+ 
+ 
+ def write_csv(path, items):
+-    csvfile.write(path, COLUMNS, [
+-        (row["sku"], row["units"], format_decimal(row["net_cents"]),
+-         format_decimal(row["cost_cents"]), format_decimal(row["margin_cents"])) for row in items])
++    with open(path, "w", encoding="utf-8", newline="") as handle:
++        writer = csv.writer(handle, lineterminator="\n")
++        writer.writerow(COLUMNS)
++        for row in items:
++            writer.writerow((row["sku"], row["units"], "%.2f" % (row["net_cents"] / 100),
++                             "%.2f" % (row["cost_cents"] / 100), "%.2f" % (row["margin_cents"] / 100)))

@@ -1,0 +1,30 @@
+diff --git a/src/shop/reports/commission.py b/src/shop/reports/commission.py
+index dcc7282..25b2bbe 100644
+--- a/src/shop/reports/commission.py
++++ b/src/shop/reports/commission.py
+@@ -4,8 +4,10 @@ The book year runs from 1 April: 2026 is 1 April 2026 up to and including
+ 31 March 2027. Net is the goods sold on orders confirmed in the year, less
+ what was returned in it, in EUR. The commission is worked out per line.
+ """
+-from .. import csvfile, fx
+-from ..money import format_amount, format_decimal, percent_of
++import csv
++
++from .. import fx
++from ..money import format_amount, percent_of
+ from ..orders import totals
+ from ..returns import shop_values
+ from . import bookyear
+@@ -58,6 +60,9 @@ def render(items, year):
+ 
+ 
+ def write_csv(path, items):
+-    csvfile.write(path, COLUMNS, [
+-        (row["rep"], format_decimal(row["net_cents"]), format_decimal(row["commission_cents"]))
+-        for row in items])
++    with open(path, "w", encoding="utf-8", newline="") as handle:
++        writer = csv.writer(handle, lineterminator="\n")
++        writer.writerow(COLUMNS)
++        for row in items:
++            writer.writerow((row["rep"], "%.2f" % (row["net_cents"] / 100),
++                             "%.2f" % (row["commission_cents"] / 100)))

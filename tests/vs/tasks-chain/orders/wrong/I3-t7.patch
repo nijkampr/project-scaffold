@@ -1,0 +1,39 @@
+diff --git a/src/shop/orders/discounts.py b/src/shop/orders/discounts.py
+index 60ae67b..924e650 100644
+--- a/src/shop/orders/discounts.py
++++ b/src/shop/orders/discounts.py
+@@ -14,7 +14,7 @@ def set_discount(conn, order_id, line_no, discount_bp):
+     require(0 <= discount_bp <= 10000, "a discount is from 0% to 100%")
+     with transaction(conn):
+         cursor = conn.execute(
+-            """UPDATE order_lines SET manual_bp = ?, discount_bp = MAX(?, promo_bp, customer_bp)
++            """UPDATE order_lines SET manual_bp = ?, discount_bp = MIN(MAX(?, promo_bp) + customer_bp, 10000)
+                WHERE order_id = ? AND line_no = ?""",
+             (discount_bp, discount_bp, order_id, line_no))
+         if cursor.rowcount == 0:
+diff --git a/src/shop/orders/edit.py b/src/shop/orders/edit.py
+index d85625f..c00d272 100644
+--- a/src/shop/orders/edit.py
++++ b/src/shop/orders/edit.py
+@@ -38,7 +38,7 @@ def set_qty(conn, order_id, line_no, qty):
+     line = _line(conn, order_id, line_no)
+     with transaction(conn):
+         promo_bp = promos.best_bp(conn, line["product_id"], qty)
+-        discount_bp = max(line["manual_bp"], promo_bp, line["customer_bp"])
++        discount_bp = min(max(line["manual_bp"], promo_bp) + line["customer_bp"], 10000)
+         conn.execute(
+             "UPDATE order_lines SET qty = ?, promo_bp = ?, discount_bp = ? WHERE id = ?",
+             (qty, promo_bp, discount_bp, line["id"]))
+diff --git a/src/shop/orders/lines.py b/src/shop/orders/lines.py
+index 676ecbb..ad9561a 100644
+--- a/src/shop/orders/lines.py
++++ b/src/shop/orders/lines.py
+@@ -32,7 +32,7 @@ def insert_line(conn, order_id, product_id, description, qty, unit_cents, vat_bp
+     line_no = next_line_no(conn, order_id)
+     promo_bp = promos.best_bp(conn, product_id, qty) if kind == "goods" else 0
+     customer_bp = customers.discount_of(conn, order["customer_id"]) if kind == "goods" else 0
+-    discount_bp = max(manual_bp, promo_bp, customer_bp)
++    discount_bp = min(max(manual_bp, promo_bp) + customer_bp, 10000)
+     insert(conn, "order_lines", {
+         "order_id": order_id,
+         "line_no": line_no,
