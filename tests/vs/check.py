@@ -7,13 +7,19 @@ in the working folder, on another branch or in a worktree does not count, for ei
   2. the hidden tests of the task (<task>/hidden/test_*.py), which are never in the repo the model sees. They get VS_REPO (the checked tree)
 and VS_BASE (the repo as it was given, base + overlay), so a test can ask whether the docs or the changelog changed.
 Correct = every test of both runs passes. A skipped test is not a failure; hidden_skipped names the ones that skipped. How the work was done is not looked at. Exit 0 whenever it could decide.
+TERM, INT (Ctrl-C) and HUP end it with 128 plus the signal, no test process and no temp folder left (supervise.py).
 """
-import json
 import os
-import shutil
-import signal
-import subprocess
 import sys
+
+if __name__ == "__main__":  # before the other imports: a signal during those is handled too
+    sys.dont_write_bytecode = True
+    import supervise
+    supervise.supervise("vs-check.")  # returns only in the worker process
+
+import json
+import shutil
+import subprocess
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,16 +37,6 @@ print(json.dumps({"total": res.testsRun, "failed": sorted(set(bad)), "skipped": 
 """
 
 
-pending = []  # the TERM and INT signals that came in
-starting = False  # inside Popen: the child may exist and not be held yet, so the handler does not raise there
-
-
-def stop(signum, frame):
-    pending.append(signum)
-    if not starting:
-        sys.exit(128 + signum)
-
-
 def base_dir(task):
     """The repo a task starts from: its own base/ folder when it has one, the shared base/ of tests/vs otherwise."""
     own = os.path.join(task, "base")
@@ -48,27 +44,17 @@ def base_dir(task):
 
 
 def run_tests(tree, tests_dir, base):
-    global starting
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.path.join(tree, "src"), "PYTHONDONTWRITEBYTECODE": "1",
            "VS_REPO": tree, "VS_BASE": base, "HOME": tree}
-    p = None
+    if "TMPDIR" in os.environ:
+        env["TMPDIR"] = os.environ["TMPDIR"]  # what a test makes goes into the folder that is removed afterwards
     try:
-        starting = True
-        p = subprocess.Popen([sys.executable, "-c", RUN, tests_dir], cwd=tree, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        starting = False
-        if pending:  # it came while the process was being started
-            sys.exit(128 + pending[0])
-        out, err = p.communicate(timeout=LIMIT)
+        p = subprocess.run([sys.executable, "-c", RUN, tests_dir], cwd=tree, env=env, capture_output=True, text=True, timeout=LIMIT)
     except subprocess.TimeoutExpired:
         return {"total": 0, "failed": ["<timeout after %ds>" % LIMIT]}
-    finally:
-        starting = False
-        if p and p.returncode is None:
-            p.kill()
-            p.wait()
-    lines = [x for x in out.splitlines() if x.startswith("{")]
+    lines = [x for x in p.stdout.splitlines() if x.startswith("{")]
     if not lines:
-        return {"total": 0, "failed": ["<no result: %s>" % err.strip()[-200:].replace("\n", " ")]}
+        return {"total": 0, "failed": ["<no result: %s>" % p.stderr.strip()[-200:].replace("\n", " ")]}
     return json.loads(lines[-1])
 
 
@@ -115,8 +101,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    # on TERM (from validate.py, when that is stopped) and INT (Ctrl-C), end as on an error: the tests it started are killed
-    # and the temp folder is removed
-    for s in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(s, stop)
     sys.exit(main(sys.argv[1:]))

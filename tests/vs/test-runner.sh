@@ -632,174 +632,6 @@ printf 'import os, signal\nos.kill(os.getppid(), signal.SIGKILL)\n' >> "$vdir/so
 lim 120 env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1; vrc=$?
 t "validate: the temp folder of a check.py that was killed is gone with its own" '[ "$vrc" = 1 ] && grep -q "^FAIL.*a0-kill: could not be judged" "$vres" && [ -z "$(ls -A "$vtd")" ]'
 rm -rf "$vdir"
-# run directly, because a run of validate.py meets these two moments only by chance: a child asked for after TERM, and a child
-# that was running when TERM came
-# (a file, not stdin: lim runs the command in the background, where stdin is /dev/null)
-cat > "$tmp/vrun.py" <<'PY'
-import sys, threading
-sys.path.insert(0, sys.argv[1])
-import validate as v
-def run(code):
-    try:
-        v.run_child([sys.executable, "-c", code] + sys.argv[2:])
-        return "returned"
-    except v.Stopped:
-        return "Stopped"
-threading.Timer(0.3, v.stopped_by.append, [15]).start()
-print("running:", run("import time; time.sleep(1.5)"))
-print("after:", run("import sys; open(sys.argv[1], 'w')"))
-PY
-rm -f "$tmp/started"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vrun.py" "$vsd" "$tmp/started" > "$vres" 2>&1; vrc=$?
-t "validate: once stopping, no child is started" '[ "$vrc" = 0 ] && grep -qx "after: Stopped" "$vres" && [ ! -e "$tmp/started" ]'
-t "validate: what a child left that ran while TERM came is not used" '[ "$vrc" = 0 ] && grep -qx "running: Stopped" "$vres"'
-
-# a TERM that another thread than the main one takes, as Linux may hand it after a STOP and CONT: the handler still has to run
-cat > "$tmp/vthread.py" <<'PY'
-import signal, sys, threading, time
-sys.path.insert(0, sys.argv[1])
-import validate as v
-def main(task):
-    time.sleep(0.5)  # the main thread is waiting for this one by now
-    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
-    end = time.time() + 10
-    while not v.stopped_by and time.time() < end:
-        time.sleep(0.01)
-    print("handled:", bool(v.stopped_by), flush=True)
-    return 0
-v.main = main
-sys.exit(v.run("unused"))
-PY
-lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vthread.py" "$vsd" > "$vres" 2>&1; vrc=$?
-t "validate: a TERM taken by a worker thread is handled at once, and it exits 143" '[ "$vrc" = 143 ] && grep -qx "handled: True" "$vres"'
-
-# TERM that arrives while a child is being started: the child is recorded first and then ended, whichever thread starts it
-cat > "$tmp/vstart.py" <<'PY'
-import os, signal, subprocess, sys, time
-sys.path.insert(0, sys.argv[1])
-import validate as v
-real = subprocess.Popen
-def slow_popen(*args, **kw):
-    os.kill(os.getpid(), signal.SIGTERM)
-    time.sleep(0.5)
-    return real(*args, **kw)
-def main(task):
-    v.subprocess.Popen = slow_popen
-    v.run_child([sys.executable, "-c", "import time; time.sleep(60)", sys.argv[2]])  # named, so a case can look for it
-    return 0
-v.main = main
-sys.exit(v.run("unused"))
-PY
-vs0=$SECONDS; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vstart.py" "$vsd" "$tmp/vstart-child" > "$vres" 2>&1; vrc=$?; vsecs=$((SECONDS - vs0))
-# (the time: cut off by lim it would return 143 as well)
-t "validate: a TERM while a child is being started ends that child too" '[ "$vrc" = 143 ] && [ "$vsecs" -lt 20 ] && ! pgrep -f "$tmp/vstart-child" > /dev/null'
-pkill -KILL -f "$tmp/vstart-child" 2>/dev/null
-# a child over its time limit is killed, and so is one that ignores the TERM of a stopping run
-cat > "$tmp/vdeaf.py" <<'PY'
-import signal, subprocess, sys, threading, time
-sys.path.insert(0, sys.argv[1])
-import validate as v
-started = []
-real = subprocess.Popen
-def popen(*args, **kw):
-    started.append(real(*args, **kw))
-    return started[-1]
-v.subprocess.Popen = popen
-def run(code, **kw):
-    try:
-        v.run_child([sys.executable, "-c", code], **kw)
-        print("returned")
-    except (v.Stopped, subprocess.TimeoutExpired) as e:
-        print(type(e).__name__, "child ended:", started[-1].poll() is not None)
-run("import time; time.sleep(60)", timeout=1)
-t = threading.Thread(target=run, args=("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",))
-t.start()
-time.sleep(1)
-v.stopped_by.append(signal.SIGTERM)
-v.end_children(time.time() + 2)
-t.join(5)
-PY
-lim 40 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vdeaf.py" "$vsd" > "$vres" 2>&1; vrc=$?
-t "validate: a child over its time limit is killed" '[ "$vrc" = 0 ] && grep -qx "TimeoutExpired child ended: True" "$vres"'
-t "validate: a child that ignores TERM is killed when the run stops" '[ "$vrc" = 0 ] && grep -qx "Stopped child ended: True" "$vres"'
-
-# a second TERM or INT can arrive at any line of the handler: one run per line, each with the second signal sent from that line
-cat > "$tmp/vnest.py" <<'PY'
-import os, signal, subprocess, sys
-sys.path.insert(0, sys.argv[1])
-if len(sys.argv) == 2:
-    for k in range(1, 300):
-        r = subprocess.run([sys.executable, __file__, sys.argv[1], str(k)], stdout=subprocess.PIPE, universal_newlines=True)
-        if r.returncode or "done" not in r.stdout:
-            sys.exit("line event %d of the handler: exit %d" % (k, r.returncode))
-        if "fired" not in r.stdout:
-            print("handled a second signal at each of %d line events" % (k - 1))
-            sys.exit(0)
-    sys.exit("too many line events")
-import validate as v
-k, seen = int(sys.argv[2]), 0
-def trace(frame, event, arg):
-    global seen
-    f = frame
-    while f is not None and f.f_code is not v.stop.__code__:
-        f = f.f_back
-    if f is None:
-        return None
-    seen += 1
-    if seen == k:
-        print("fired", flush=True)
-        os.kill(os.getpid(), signal.SIGINT)
-    return trace
-signal.alarm(10)  # a deadlocked handler ignores TERM, so lim cannot end it: the default of ALRM does
-signal.signal(signal.SIGTERM, v.stop)
-signal.signal(signal.SIGINT, v.stop)
-v.children.add(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"]))
-sys.settrace(trace)
-os.kill(os.getpid(), signal.SIGTERM)
-for _ in range(10):
-    pass
-sys.settrace(None)
-print("done")
-PY
-lim 120 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vnest.py" "$vsd" > "$vres" 2>&1; vrc=$?
-t "validate: a second signal at any line of the handler does not hang it" '[ "$vrc" = 0 ] && grep -q "^handled a second signal at each of [1-9]" "$vres"'
-# a second signal does nothing: the running check gets one TERM, so its cleanup is not interrupted, and the exit code is the first one's
-cat > "$tmp/vtwice.py" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import validate as v
-child = """
-import os, signal, sys, time
-def term(*args):
-    with open(sys.argv[1], "a") as f:
-        f.write("term\\n")
-    os.kill(os.getppid(), signal.SIGINT)
-signal.signal(signal.SIGTERM, term)
-os.kill(os.getppid(), signal.SIGTERM)
-end = time.time() + 2
-while time.time() < end:
-    time.sleep(0.05)
-"""
-v.main = lambda task: v.run_child([sys.executable, "-c", child, sys.argv[2]])
-sys.exit(v.run("unused"))
-PY
-rm -f "$tmp/terms"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vtwice.py" "$vsd" "$tmp/terms" > "$vres" 2>&1; vrc=$?
-t "validate: a second signal sends the running check no second TERM, and the exit code stays that of the first" '[ "$vrc" = 143 ] && [ "$(grep -c term "$tmp/terms")" = 1 ]'
-# a signal while the interpreter shuts down, when Python has put its handlers back to the default: the exit code stays
-cat > "$tmp/vlate.py" <<'PY'
-import os, signal, sys
-sys.path.insert(0, sys.argv[1])
-import validate as v
-class Late:  # deleted while the modules are torn down
-    def __del__(self, kill=os.kill, pid=os.getpid(), signum=int(getattr(signal, sys.argv[2]))):
-        kill(pid, signum)
-late = Late()
-v.main = lambda task: 0
-sys.exit(v.run("unused"))
-PY
-for vsig in SIGTERM SIGINT; do
-  lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vlate.py" "$vsd" "$vsig" > "$vres" 2>&1; vrc=$?
-  t "validate: $vsig while the interpreter shuts down does not change the exit code" '[ "$vrc" = 0 ]'
-done
 # a burst of TERM and INT, microseconds apart, until it is gone
 cat > "$tmp/storm.py" <<'PY'
 import os, signal, sys, time
@@ -899,159 +731,187 @@ for vsig in SIGTERM:143 SIGINT:130; do
   rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vfull.py" "$vsd/validate.py" "$vsd/tasks/discount" "$vtd" "${vsig%:*}" stdout > "$vres" 2>&1; vrc=$?
   t "validate: ${vsig%:*} ends it while its output is blocked, with ${vsig#*:}, no process and no temp folder" '[ "$vrc" = 0 ] && grep -qx "exit ${vsig#*:}, left \[\]" "$vres" && ! pgrep -f "$vtd" > /dev/null'
 done
-# the same while it reports an exception of its own (here: a task folder that is not there) to a full pipe on stderr: there is
-# nothing left to clean up, so the signal ends it the default way
-for vsig in SIGTERM:-15 SIGINT:-2; do
-  rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vfull.py" "$vsd/validate.py" "$vsd/tasks/nope" "$vtd" "${vsig%:*}" stderr > "$vres" 2>&1; vrc=$?
-  t "validate: ${vsig%:*} ends it while the report of its own exception is blocked, no temp folder left" '[ "$vrc" = 0 ] && grep -qx "exit ${vsig#*:}, left \[\]" "$vres"'
-done
-# a child ended by INT or TERM a moment before validate.py gets the signal: no result, no line, no traceback. When no signal
-# follows, it is a failure as any other
-cat > "$tmp/vchild.py" <<'PY'
-import os, signal, subprocess, sys, time
-sys.path.insert(0, sys.argv[1])
-import validate as v
-signum, later = int(getattr(signal, sys.argv[2])), sys.argv[3] == "stop"
-code = """
-import os, signal, subprocess, sys
-signum = int(sys.argv[1])
-if sys.argv[2] == "stop":
-    subprocess.Popen(["sh", "-c", "sleep 0.2; kill -%d %d" % (signum, os.getppid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-signal.signal(signum, signal.SIG_DFL)
-os.kill(os.getpid(), signum)
-"""
-def judge_solution(task, sols, s, dest):
-    v.run_child([sys.executable, "-c", code, str(signum), sys.argv[3]], check=True)
-def main(task):
-    print(v.try_solution(task, "sols", "s", "dest")[0], flush=True)
-    return 0
-v.judge_solution = judge_solution
-v.main = main
-sys.exit(v.run("unused"))
-PY
+# the same while it reports an exception of its own (here: a task folder that is not there) to a full pipe on stderr
 for vsig in SIGTERM:143 SIGINT:130; do
-  lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vchild.py" "$vsd" "${vsig%:*}" stop > "$vres" 2>&1; vrc=$?
-  t "validate: a child ended by ${vsig%:*} just before validate.py gets it gives no line and ${vsig#*:}" '[ "$vrc" = "${vsig#*:}" ] && [ ! -s "$vres" ]'
+  rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vfull.py" "$vsd/validate.py" "$vsd/tasks/nope" "$vtd" "${vsig%:*}" stderr > "$vres" 2>&1; vrc=$?
+  t "validate: ${vsig%:*} ends it while the report of its own exception is blocked, with ${vsig#*:}, no temp folder left" '[ "$vrc" = 0 ] && grep -qx "exit ${vsig#*:}, left \[\]" "$vres"'
 done
-lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vchild.py" "$vsd" SIGTERM no > "$vres" 2>&1; vrc=$?
-t "validate: a child ended by TERM with no signal to validate.py is a failure as before" '[ "$vrc" = 0 ] && grep -qx "could not be judged" "$vres"'
-# after the signal nothing is printed, also where no child is running
-cat > "$tmp/vquiet.py" <<'PY'
-import os, signal, sys, time
-sys.path.insert(0, sys.argv[1])
-import validate as v
-def main(task):
-    os.kill(os.getpid(), signal.SIGTERM)
-    while not v.stopped_by:
-        time.sleep(0.01)
-    v.report(False, "printed after the signal")
-    return 0
-v.main = main
-sys.exit(v.run("unused"))
+# check.py by hand, with a task of our own: its hidden test ignores TERM and INT, starts a child that does too, leaves a folder
+# nobody may read in its temp folder, says it is ready, and hangs
+rm -rf "$vtd" "$tmp/vrepo" "$tmp/vhang" "$tmp/vleave"; mkdir -p "$vtd" "$tmp/vrepo" "$tmp/vhang/hidden" "$tmp/vleave/hidden"; cp -R "$vsd/base/." "$tmp/vrepo"
+( cd "$tmp/vrepo" && git init -q -b main && git add -- . && git -c user.email=vs@example.invalid -c user.name=vs commit -q -m base )
+cat > "$tmp/vhang/hidden/test_a.py" <<PY
+import os, signal, subprocess, sys, tempfile, time, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)", "$vtd/child"])
+        d = os.path.join(tempfile.mkdtemp(), "locked")
+        os.mkdir(d)
+        open(os.path.join(d, "f"), "w").close()
+        os.chmod(d, 0)
+        open("$tmp/vready", "w").write(os.path.dirname(d))
+        time.sleep(60)
 PY
-lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vquiet.py" "$vsd" > "$vres" 2>&1; vrc=$?
-t "validate: no line is printed after the signal" '[ "$vrc" = 143 ] && [ ! -s "$vres" ]'
-# a thread that is still writing into the temp folder when the signal comes is given a moment, so nothing comes back after the removal
-cat > "$tmp/vwrite.py" <<'PY'
-import os, signal, sys, tempfile, time
-sys.path.insert(0, sys.argv[1])
-import validate as v
-def main(task):
-    work = tempfile.mkdtemp(dir=sys.argv[2])
-    v.temps.append(work)
-    os.kill(os.getpid(), signal.SIGTERM)
-    end, i = time.time() + 0.7, 0
-    while time.time() < end:
-        os.makedirs(os.path.join(work, "d%d" % i))
-        i += 1
-        time.sleep(0.001)
-    return 0
-v.main = main
-sys.exit(v.run("unused"))
+# and one whose hidden test passes and leaves a child behind
+cat > "$tmp/vleave/hidden/test_a.py" <<PY
+import subprocess, sys, unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "$vtd/child"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 PY
-rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vwrite.py" "$vsd" "$vtd" > "$vres" 2>&1; vrc=$?
-t "validate: the temp folder stays gone when a thread was still writing into it" '[ "$vrc" = 143 ] && [ -z "$(ls -A "$vtd")" ]'
-# a signal while validate.py still imports: here a json module on the path sends it, at its import
-mkdir -p "$tmp/vearly"; printf 'import os, signal\nos.kill(os.getpid(), signal.SIGINT)\n' > "$tmp/vearly/json.py"
-rm -rf "$vtd"; mkdir "$vtd"; lim 30 env TMPDIR="$vtd" PYTHONPATH="$tmp/vearly" PYTHONDONTWRITEBYTECODE=1 python3 "$vsd/validate.py" "$vsd/tasks/discount" > "$vres" 2>&1; vrc=$?
-t "validate: a signal during its imports is taken too: 130, no traceback, no temp folder" '[ "$vrc" = 130 ] && [ ! -s "$vres" ] && [ -z "$(ls -A "$vtd")" ]'
-# the process stands still for longer than the wait for its threads (a machine that swaps, a STOP): the wait is not over because of that
-cat > "$tmp/vstall.py" <<'PY'
-import os, signal, subprocess, sys, tempfile, time
-sys.path.insert(0, sys.argv[1])
-import validate as v
-def main(task):
-    work = tempfile.mkdtemp(dir=sys.argv[2])
-    v.temps.append(work)
-    for i in range(3000):  # so that removing the folder takes a while
-        open(os.path.join(work, "f%d" % i), "w").close()
-    os.kill(os.getpid(), signal.SIGTERM)
-    time.sleep(0.3)  # the main thread is waiting for this one by now
-    subprocess.Popen(["sh", "-c", "sleep 3; kill -CONT %d" % os.getpid()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    os.kill(os.getpid(), signal.SIGSTOP)
-    end, i = time.time() + 0.5, 0
-    while time.time() < end:  # still writing when it runs again
-        os.makedirs(os.path.join(work, "d%d" % i))
-        i += 1
-        time.sleep(0.001)
-    return 0
-v.main = main
-sys.exit(v.run("unused"))
+# vsup.py <check.py> <task> <repo> <temp folder> <ready file> <what to send>: one run, ended once the hidden test is ready
+cat > "$tmp/vsup.py" <<'PY'
+import os, signal, subprocess, sys, time
+script, task, repo, tmp, ready, what = sys.argv[1:]
+if os.path.exists(ready):
+    os.remove(ready)
+def ignore_hup():
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+p = subprocess.Popen([sys.executable, script, task, repo], env=dict(os.environ, TMPDIR=tmp), stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT, start_new_session=True, universal_newlines=True,
+                     preexec_fn=ignore_hup if what == "nohup" else None)
+end = time.time() + 30
+while not os.path.exists(ready) and p.poll() is None and time.time() < end:
+    time.sleep(0.01)
+note = ""
+if what == "group":
+    os.killpg(p.pid, signal.SIGINT)
+elif what == "two":
+    p.send_signal(signal.SIGTERM)
+    time.sleep(0.01)
+    p.send_signal(signal.SIGINT)
+elif what == "worker":  # the worker is killed from outside
+    for c in subprocess.run(["pgrep", "-P", str(p.pid)], stdout=subprocess.PIPE, universal_newlines=True).stdout.split():
+        os.kill(int(c), signal.SIGKILL)
+elif what == "nohup":
+    p.send_signal(signal.SIGHUP)
+    time.sleep(0.5)
+    note = "running after HUP, " if p.poll() is None else "ended by HUP, "
+    p.send_signal(signal.SIGTERM)
+else:
+    p.send_signal(getattr(signal, what))
+try:
+    out = p.communicate(timeout=20)[0]
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    out = "hung\n"
+    p.communicate()
+print("%sexit %d, left %s, output %r" % (note, p.returncode, os.listdir(tmp), out[-200:]))
 PY
-rm -rf "$vtd"; mkdir "$vtd"; lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vstall.py" "$vsd" "$vtd" > "$vres" 2>&1; vrc=$?
-t "validate: a process that stood still after the signal still waits for the thread that writes: no temp folder" '[ "$vrc" = 143 ] && [ -z "$(ls -A "$vtd")" ]'
-# TERM that is handled inside subprocess.Popen, after the test process exists and before check.py holds it: that process is still killed
-cat > "$tmp/vpopen.py" <<'PY'
-import os, signal, subprocess, sys
+# vone <what>: one such run in an empty temp folder
+vone() { rm -rf "$vtd"; mkdir "$vtd"; lim 60 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vsup.py" "$vsd/check.py" "$tmp/vhang" "$tmp/vrepo" "$vtd" "$tmp/vready" "$1" > "$vres" 2>&1; vrc=$?; }
+for vsig in SIGTERM:143 SIGINT:130 SIGHUP:129 group:130; do
+  vone "${vsig%:*}"
+  t "check: ${vsig%:*} gives ${vsig#*:} and no output, and leaves no temp folder, no child and no grandchild, though both ignore TERM" '[ "$vrc" = 0 ] && grep -qx "exit ${vsig#*:}, left \[\], output '"''"'" "$vres" && vclean && [ -s "$tmp/vready" ] && [ ! -e "$(cat "$tmp/vready")" ]'
+done
+vok=0; for vi in 1 2 3 4 5 6 7 8; do vone two; grep -qx "exit 143, left \[\], output ''" "$vres" && vclean && vok=$((vok + 1)); done
+t "check: a second signal 10 ms after the first changes nothing, 8 times" '[ "$vok" = 8 ]'
+vone worker
+t "check: a worker killed from outside gives 137, and nothing is left" '[ "$vrc" = 0 ] && grep -qx "exit 137, left \[\], output '"''"'" "$vres" && vclean'
+vone nohup
+t "check: an ignored HUP stays ignored" '[ "$vrc" = 0 ] && grep -qx "running after HUP, exit 143, left \[\], output '"''"'" "$vres" && vclean'
+rm -rf "$vtd"; mkdir "$vtd"; lim 60 env TMPDIR="$vtd" PYTHONDONTWRITEBYTECODE=1 python3 "$vsd/check.py" "$tmp/vleave" "$tmp/vrepo" > "$vres" 2>&1; vrc=$?
+t "check: a normal run leaves no temp folder, and no process that a test started" '[ "$vrc" = 0 ] && grep -q "\"hidden_total\": 1" "$vres" && vclean'
+lim 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$vsd/check.py" > "$vres" 2>&1; vrc=$?
+t "check: the exit code of the worker is the exit code, here 2 for a wrong call" '[ "$vrc" = 2 ] && grep -q "Usage: check.py" "$vres"'
+# moments that a run meets only by chance, and faults, put in by a sitecustomize.py. VH says which; VS_SUPERVISED is set in the worker
+mkdir -p "$tmp/vh"; cat > "$tmp/vh/sitecustomize.py" <<'PY'
+import os, signal, time
+mode, inside = os.environ.get("VH", ""), bool(os.environ.get("VS_SUPERVISED"))
+if inside and os.environ.get("VH_OUT"):
+    open(os.environ["VH_OUT"], "a").write("worker\n")
+if mode == "mkdtemp" and not inside:  # TERM right after the work folder is made
+    import tempfile
+    real = tempfile.mkdtemp
+    def mkdtemp(*args, **kw):
+        made = real(*args, **kw)
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.05)
+        return made
+    tempfile.mkdtemp = mkdtemp
+if mode == "popen" and inside:  # TERM while the worker is inside Popen: the test process runs, check.py does not hold it yet
+    import subprocess
+    class Popen(subprocess.Popen):
+        def __init__(self, args, *rest, **kw):
+            super().__init__(args, *rest, **kw)
+            if "-c" in args:
+                os.kill(os.getppid(), signal.SIGTERM)
+                time.sleep(30)
+    subprocess.Popen = Popen
+if mode == "onekill" and not inside:  # the first KILL to the group does not arrive
+    real_killpg, seen = os.killpg, []
+    def killpg(*args):
+        if seen:
+            real_killpg(*args)
+        seen.append(1)
+    os.killpg = killpg
+if mode == "onerm" and not inside:  # the first removal of the folder does nothing
+    import shutil
+    real_rmtree, gone = shutil.rmtree, []
+    def rmtree(*args, **kw):
+        if gone:
+            real_rmtree(*args, **kw)
+        gone.append(1)
+    shutil.rmtree = rmtree
+PY
+# vhook <mode> <command...>
+vhook() { local m=$1; shift; rm -rf "$vtd" "$tmp/vh.out"; mkdir "$vtd"; lim 40 env TMPDIR="$vtd" VH="$m" VH_OUT="$tmp/vh.out" PYTHONPATH="$tmp/vh" PYTHONDONTWRITEBYTECODE=1 "$@" > "$vres" 2>&1; vrc=$?; }
+for vs1 in validate.py check.py; do
+  vhook mkdtemp python3 "$vsd/$vs1" "$tmp/vhang" "$tmp/vrepo"
+  t "$vs1: TERM right after its temp folder is made gives 143, leaves nothing and starts no worker" '[ "$vrc" = 143 ] && [ ! -s "$vres" ] && [ ! -e "$tmp/vh.out" ] && vclean'
+done
+vhook popen python3 "$vsd/check.py" "$tmp/vhang" "$tmp/vrepo"
+t "check: TERM while a test process is being started still ends that process" '[ "$vrc" = 143 ] && [ ! -s "$vres" ] && vclean'
+vhook onekill python3 "$vsd/check.py" "$tmp/vleave" "$tmp/vrepo"
+t "check: it sends KILL again until the group is empty" '[ "$vrc" = 0 ] && vclean'
+vhook onerm python3 "$vsd/check.py" "$tmp/vleave" "$tmp/vrepo"
+t "check: it removes its folder again until it is gone" '[ "$vrc" = 0 ] && vclean'
+# a test over its time limit is killed
+cat > "$tmp/vlimit.py" <<'PY'
+import sys
 sys.path.insert(0, sys.argv[1])
 import check as c
-started = []
-class Popen(subprocess.Popen):
-    def __init__(self, *args, **kw):
-        super().__init__(*args, **kw)
-        started.append(self.pid)
-        os.kill(os.getpid(), signal.SIGTERM)
-        for _ in range(100):  # the handler runs here, inside Popen
-            pass
-c.subprocess.Popen = Popen
-signal.signal(signal.SIGTERM, getattr(c, "stop", lambda signum, frame: sys.exit(128 + signum)))
-try:
-    c.run_tests(sys.argv[2], sys.argv[2], sys.argv[2])
-    print("returned")
-except SystemExit as e:
-    try:
-        os.kill(started[0], 0)
-        print("exit %s, the test process is still there" % e.code)
-        os.kill(started[0], signal.SIGKILL)
-    except ProcessLookupError:
-        print("exit %s, the test process is gone" % e.code)
+c.LIMIT = 1
+print(c.run_tests(sys.argv[2], sys.argv[2], sys.argv[2])["failed"][0])
 PY
 rm -rf "$tmp/vsleep"; mkdir "$tmp/vsleep"; printf 'import time, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        time.sleep(20)\n' > "$tmp/vsleep/test_a.py"
-lim 40 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vpopen.py" "$vsd" "$tmp/vsleep" > "$vres" 2>&1; vrc=$?
-t "check: TERM handled inside Popen still kills the test process" '[ "$vrc" = 0 ] && grep -qx "exit 143, the test process is gone" "$vres"'
-# check.py alone under Ctrl-C ends as under TERM: no traceback, its temp folder gone
-cat > "$tmp/vcheck.py" <<'PY'
-import os, signal, subprocess, sys, time
-script, task, repo, tmp = sys.argv[1:]
-p = subprocess.Popen([sys.executable, script, task, repo], env=dict(os.environ, TMPDIR=tmp), stdout=subprocess.PIPE,
-                     stderr=subprocess.STDOUT, start_new_session=True, universal_newlines=True)
-while not os.listdir(tmp) and p.poll() is None:
-    time.sleep(0.002)
-os.killpg(p.pid, signal.SIGINT)
-out = p.communicate(timeout=20)[0]
-print("exit %d, left %s, traceback %s" % (p.returncode, os.listdir(tmp), "Traceback" in out))
+lim 40 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vlimit.py" "$vsd" "$tmp/vsleep" > "$vres" 2>&1; vrc=$?
+t "check: a test over its time limit is killed" '[ "$vrc" = 0 ] && grep -qx "<timeout after 1s>" "$vres" && ! pgrep -f "$tmp/vsleep" > /dev/null'
+# a signal while the worker still imports: here a json module on the path sends it, at its import
+mkdir -p "$tmp/vearly"; printf 'import os, signal, time\nos.kill(os.getppid(), signal.SIGINT)\ntime.sleep(30)\n' > "$tmp/vearly/json.py"
+rm -rf "$vtd"; mkdir "$vtd"; lim 30 env TMPDIR="$vtd" PYTHONPATH="$tmp/vearly" PYTHONDONTWRITEBYTECODE=1 python3 "$vsd/validate.py" "$vsd/tasks/discount" > "$vres" 2>&1; vrc=$?
+t "validate: a signal during the imports of the worker: 130, no output, no temp folder, no process" '[ "$vrc" = 130 ] && [ ! -s "$vres" ] && vclean'
+# TERM at any moment while the solutions of the long task are copied and judged
+cat > "$tmp/vcopy.py" <<'PY'
+import os, random, signal, subprocess, sys, time
+script, task, base = sys.argv[1:]
+bad = []
+for n in range(20):
+    tmp = os.path.join(base, "c%d" % n)
+    os.makedirs(tmp)
+    p = subprocess.Popen([sys.executable, script, task], env=dict(os.environ, TMPDIR=tmp), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + 20
+    while not any("s-" in x for _, ds, _ in os.walk(tmp) for x in ds) and p.poll() is None and time.time() < end:
+        time.sleep(0.002)
+    time.sleep(random.uniform(0, 0.3))
+    p.send_signal(signal.SIGTERM)
+    p.wait(timeout=20)
+    time.sleep(0.05)
+    if p.returncode != 143 or os.listdir(tmp):
+        bad.append("trial %d: exit %d, left %s" % (n, p.returncode, os.listdir(tmp)))
+print(bad[0] if bad else "20 clean")
 PY
-rm -rf "$vtd" "$tmp/vrepo"; mkdir "$vtd" "$tmp/vrepo"; cp -R "$vsd/base/." "$tmp/vrepo"
-( cd "$tmp/vrepo" && git init -q -b main && git add -- . && git -c user.email=vs@example.invalid -c user.name=vs commit -q -m base )
-lim 60 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vcheck.py" "$vsd/check.py" "$vsd/tasks/discount" "$tmp/vrepo" "$vtd" > "$vres" 2>&1; vrc=$?
-t "check: Ctrl-C ends it with 130, no traceback and no temp folder" '[ "$vrc" = 0 ] && grep -qx "exit 130, left \[\], traceback False" "$vres"'
-
+rm -rf "$vtd"; mkdir "$vtd"; lim 200 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vcopy.py" "$vsd/validate.py" "$vsd/tasks-long/currency" "$vtd" > "$vres" 2>&1; vrc=$?
+t "validate: TERM while a job is in the middle of a copy leaves no temp folder, 20 times" '[ "$vrc" = 0 ] && grep -qx "20 clean" "$vres" && ! pgrep -f "$vtd" > /dev/null'
 # --- validate.py as root: the permission tests of migrate skip there, so a wrong solution that only they catch cannot be checked.
 # The uid is faked, and the test is made to skip whatever the real uid, so these cases mean the same on every machine.
 vas() { # <uid> <shell snippet run in the copy of the migrate task>: copies the task, makes its permission tests skip, validates
   rm -rf "$vdir"; cp -R "$vsd/tasks/migrate" "$vdir"
   ( cd "$vdir" && sed -i.bak 's/if hasattr(os, "geteuid") and os.geteuid() == 0:/if True:/' hidden/test_migrate.py && rm hidden/test_migrate.py.bak && eval "$2" )
-  lim 300 env PYTHONDONTWRITEBYTECODE=1 python3 -c 'import os, runpy, sys; uid = int(sys.argv[1]); os.geteuid = lambda: uid; sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$1" "$vsd/validate.py" "$vdir" > "$vres" 2>&1; vrc=$?
+  # VS_SUPERVISED: run as the worker (supervise.py), so that the patched geteuid is the one in effect
+  lim 300 env PYTHONDONTWRITEBYTECODE=1 VS_SUPERVISED=1 PYTHONPATH="$vsd" python3 -c 'import os, runpy, sys; uid = int(sys.argv[1]); os.geteuid = lambda: uid; sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$1" "$vsd/validate.py" "$vdir" > "$vres" 2>&1; vrc=$?
 }
 vas 0 ':'
 t "validate as root: a wrong solution whose only tests skipped is listed as not checked, not as a FAIL" '[ "$vrc" = 0 ] && ! grep -q "^FAIL" "$vres" && grep -q "^skip  .*bad-raw-oserror.*test_a_read_only_folder_is_a_migration_error" "$vres"'
