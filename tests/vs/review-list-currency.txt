@@ -1,0 +1,31 @@
+# The trees of the review measurement (tests/vs/run-review.sh) for tasks-long/currency, in run order. One solution id per line.
+#
+# The rule, which looks at the files of the task only and never at what a model run did:
+#   - 22 trees: both reference solutions, at positions 4 and 13, and 20 of the 43 wrong solutions.
+#   - Each wrong solution belongs to one rule, by the hidden tests its expect file names: the standing rule of PROMISES.md (P1 to
+#     P12) those tests are in, or "feature" when they are in none.
+#   - Picked in rounds: each round takes one solution from every rule that has one left, the first by id, in the order money, per
+#     line, shown, sums, audit, exchange, copy, journal, config, old data and callers, docs, feature. Stop at 20.
+# `python3 tests/vs/review.py list tests/vs/tasks-long/currency` prints the same list; the test suite checks that they agree.
+bad-back-floor  # money
+bad-total-convert  # per line
+bad-confirm-output  # shown
+good1  # reference solution
+bad-aging-raw  # sums
+bad-audit  # audit
+bad-export  # exchange
+bad-ledger  # journal
+bad-config  # config
+bad-compat  # old data and callers
+bad-docs  # docs
+bad-api-set-currency  # feature
+good2  # reference solution
+bad-float-rate  # money
+bad-creditnote-eur  # shown
+bad-cancel-raw  # sums
+bad-audit-add-line  # audit
+bad-config-page  # config
+bad-report-keys  # old data and callers
+bad-copy-old-rate  # feature
+bad-invoice-eur  # shown
+bad-limit-raw  # sums

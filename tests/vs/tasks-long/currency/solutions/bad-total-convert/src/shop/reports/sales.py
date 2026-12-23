@@ -4,21 +4,23 @@ Orders count on the day they were confirmed; returns take their value off on
 the day of the return.
 """
 from .. import dates, fx
+from ..money import format_amount
+from ..orders import totals
+from ..returns import shop_values
+
 
 _SUMS = {}
 
 
-def _later(amounts, line, key):
-    """Gives each line the difference that converting the running total makes."""
+def _line_eur(amounts, line, key):
+    """The amounts of one line in EUR."""
     own = _SUMS.setdefault((key, line["fx_ppm"]), [0, 0])
     before = [fx.to_shop(v, line["fx_ppm"]) for v in own]
     own[0] += amounts["net_cents"]
     own[1] += amounts["vat_cents"]
     after = [fx.to_shop(v, line["fx_ppm"]) for v in own]
     return {"net_cents": after[0] - before[0], "vat_cents": after[1] - before[1]}
-from ..money import format_amount
-from ..orders import totals
-from ..returns import shop_values
+
 
 SHIPPING_KEY = "shipping"
 
@@ -58,7 +60,7 @@ def _collect(conn, start, end):
         row["vat_cents"] += vat
 
     for line in _sold(conn, start, end):
-        amounts = _later(totals.line_amounts(line), line, line["sku"])
+        amounts = _line_eur(totals.line_amounts(line), line, line["sku"])
         add(line["sku"], line["qty"], amounts["net_cents"], amounts["vat_cents"])
     for line in _returned(conn, start, end):
         amounts = shop_values.of(conn, line["id"], line["fx_ppm"])

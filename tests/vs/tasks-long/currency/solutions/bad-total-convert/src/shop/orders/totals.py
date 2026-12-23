@@ -30,7 +30,7 @@ def add_up(lines):
 
 
 def add_up_shop(lines):
-    """The totals in EUR: each line converted at its order's rate, then added.
+    """The totals in EUR, at the rate of each order.
 
     The rows need the `fx_ppm` of their order.
     """
