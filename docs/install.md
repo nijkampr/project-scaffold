@@ -97,7 +97,7 @@ The right half of [the figure above](#what-installsh-does) shows which flag brin
 
 Every size also writes `.claude/scaffold-version`. So `--personas` alone writes the persona folder (14 files) and the version note.
 
-`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. A `CLAUDE.md` that is still the kit's template (the current one or an earlier version, byte for byte) is skipped too, without a word about merging. One you changed gets the template saved as `.claude/scaffold-CLAUDE.md` and the merge prompt again, as on a first run: delete the saved copy once you have merged. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
+`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. A `CLAUDE.md` that is still the current template is skipped too, without a word about merging, and one that is an earlier version of it, byte for byte, is updated. One you changed gets the template saved as `.claude/scaffold-CLAUDE.md` and the merge prompt again, as on a first run: delete the saved copy once you have merged. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
 
 **Options.**
 
@@ -105,7 +105,7 @@ Every size also writes `.claude/scaffold-version`. So `--personas` alone writes 
 - `--golden` adds `.claude/golden/` and combines with every other flag. `--run` does not imply it: golden cases spend real tokens, so they stay a choice of their own. `.claude/golden/run.sh` prints its cost cap and refuses to run without `GOLDEN=1`.
 - `--no-docs` leaves the ADR and brief files out of `--run`, which brings them otherwise. Without `--run` it changes nothing. `--docs` together with `--no-docs` is an error (exit 2, nothing written).
 
-**On a repo that already has files.** Nothing is overwritten. A skipped file says whether it is `same as the kit` or `differs from the kit`, and the closing text counts the ones that differ: those are worth a look.
+**On a repo that already has files.** No file of yours is overwritten. A skipped file says whether it is `same as the kit` or `differs from the kit`, and the closing text counts the ones that differ: those are worth a look.
 
 - If a `PROGRESS.md` already sits at the repo root, `.claude/PROGRESS.md` is not added next to it. Name the root file as the log in `CLAUDE.md`.
 - If `CLAUDE.md` exists and differs from the template, the template is saved as `.claude/scaffold-CLAUDE.md` with a merge prompt, see [a repo that already has a CLAUDE.md](#a-repo-that-already-has-a-claudemd). When `CLAUDE.md` only holds the line `@AGENTS.md` (blank lines allowed), the rules live in `AGENTS.md` and the prompt names that file. When only `AGENTS.md` exists, no `CLAUDE.md` is created: the template is saved the same way, the prompt names `AGENTS.md`, and the closing text reminds you that Claude Code reads `CLAUDE.md`, so add one that holds only `@AGENTS.md`.
@@ -114,7 +114,7 @@ Every size also writes `.claude/scaffold-version`. So `--personas` alone writes 
 The last lines it prints tell you what to do next. For the default size (wrapped here to fit the page):
 
 ```text
-What happened: 3 file(s) added to <repo>, 0 skipped because they already exist
+What happened: 4 file(s) added to <repo>, 0 skipped because they already exist
     (nothing was overwritten).
 What next:
   Open Claude in that repo and say:

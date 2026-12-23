@@ -2660,6 +2660,8 @@ npis "update: the totals name the update and do not say that nothing was overwri
 npis "update: no temp file is left" '[ -z "$(find "$np" -name "*.scaffold-tmp*")" ]'
 o=$(bash "$ku/new-project.sh" "$np" 2>&1)
 npis "update: a second run has nothing to update" '[[ "$o" != *"updated: CLAUDE.md"* ]] && [[ "$o" == *"skip (exists, same as the kit): CLAUDE.md"* ]]'
+npnew; bash "$ku/new-project.sh" "$np" >/dev/null 2>&1; cp "$oldu" "$np/CLAUDE.md"; echo "0.0.0 older" > "$np/.claude/scaffold-version"; o=$(bash "$ku/new-project.sh" "$np" 2>&1)
+npis "update: a run that only updates CLAUDE.md records the update in the version note" '[[ "$o" == *"0 file(s) added"* ]] && sed -n 2p "$np/.claude/scaffold-version" | grep -q "^updated with "'
 npnew; { cat "$oldu"; echo "My own rule."; } > "$np/CLAUDE.md"; cp "$np/CLAUDE.md" "$tmp/claude.keep"; o=$(bash "$ku/new-project.sh" "$np" 2>&1)
 npis "update: an edited CLAUDE.md is kept byte for byte and the new template is saved beside it" 'cmp -s "$tmp/claude.keep" "$np/CLAUDE.md" && cmp -s "$root/template/CLAUDE.md" "$np/.claude/scaffold-CLAUDE.md" && [ -f "$np/STANDING-RULES.md" ]'
 npis "update: the merge prompt says to keep the import line" '[[ "$o" == *"Keep the line @STANDING-RULES.md"* ]]'
@@ -2679,7 +2681,7 @@ npis "template: read the progress log first and leave a Next line, before the fi
 npis "template: a rule that holds beyond the task is written down at once, with its source, and every task is checked against the file" 'each -F "that holds beyond this task" "$tc" && each -F "add it to \`STANDING-RULES.md\` at once" "$tc" && each -F "plus the source" "$tc" && each -F "check your diff against every line" "$tc" && each -F "A helper agent reports it instead" "$tc"'
 npis "template: a reviewer only when the change is irreversible, a migration, about money or security, untested, or merged by others" 'each -F "only if the change cannot be undone, migrates data, moves money, touches security, has no test that can fail, or is a pull request others will merge" "$tc" && ! grep -qF "if it is worth a review at all" "$tc"'
 npis "template and agents: a blocking finding is binding" 'each -F "A blocking finding is binding: fix it, or stop and ask." "$tc" && grep -qF "A blocking finding is binding" "$root/kit/agents/implementer.md" && grep -qF "Mark a finding as blocking only when" "$root/kit/agents/reviewer.md"'
-npis "agents: the reviewers take the standing rules from the base, and the implementer checks its diff against them" 'each -F "\`STANDING-RULES.md\`" "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" "$root/kit/agents/implementer.md"'
+npis "agents: the reviewers take the standing rules from the base, and the implementer checks its diff against them" 'each -F "\`CLAUDE.md\`, \`STANDING-RULES.md\`," "$root/kit/agents/reviewer.md" "$root/kit/agents/expert-reviewer.md" && grep -qF "against every line of \`STANDING-RULES.md\`" "$root/kit/agents/implementer.md"'
 
 # The sample "What next" block of the docs is what the script prints for the default size.
 npnew; o=$(bash "$P" "$np" 2>&1)
