@@ -73,23 +73,44 @@ The file is yours. Edit it, delete lines that no longer hold, and commit it. It 
 
 ## The progress log
 
-`.claude/PROGRESS.md` is where Claude records what is done, what is open and what was decided. If your repo already keeps a `PROGRESS.md` at its root, that one is the log: `/handoff` and `/pickup` look for `.claude/PROGRESS.md` first, then the root file, and when both exist they use the one that `CLAUDE.md` or `AGENTS.md` names. Long sessions get summarised automatically and lose detail. The log does not.
+`PROGRESS.md` at the repo root is where Claude records what is done, what is open and what was decided. `/handoff` and `/pickup` take the log you name, or the one a run's handoff file names, then `PROGRESS.md`, then `.claude/PROGRESS.md`, where older kits put it. When both of the last two exist they use the one that `CLAUDE.md` or `AGENTS.md` names, else the root one, and mention the other. Long sessions get summarised automatically and lose detail. The log does not.
 
 - The coordinator (the main session) keeps it. Helper agents report to the coordinator and do not edit it.
 - `CLAUDE.md` tells Claude to read it first in every session, and to update it with a `Next:` line before it finishes.
 - Keep it short and current. Git keeps the history.
+
+### Which sessions can write the log
+
+Claude Code treats `.claude/` as a [protected path](https://code.claude.com/docs/en/permission-modes), and what a write there does depends on the permission mode. Allow rules in your settings do not change it.
+
+| Permission mode | A write under `.claude/` |
+|---|---|
+| `default`, `acceptEdits` | asks you |
+| `auto` | a classifier decides |
+| `dontAsk` | refused |
+| `bypassPermissions` | allowed |
+
+A session without a person runs into this. On Claude Code 2.1.354, `claude -p --permission-mode dontAsk` with Edit, Write and Bash allowed refused to edit, write or append to a log under `.claude/`, and edited a file at the repo root. The session reports the refusal and carries on, so the log goes stale. That is why new installs keep the log at the root.
+
+A log you have under `.claude/` stays where it is and is still found. To move it, run this and change the path in `CLAUDE.md` (or `AGENTS.md`):
+
+```bash
+git mv .claude/PROGRESS.md PROGRESS.md
+```
+
+If git does not track the file, use `mv`. A run's log (`.claude/PROGRESS-<topic>.md`) moves the same way, with the `Progress log:` line of its handoff file.
 
 ## Leaving and coming back
 
 The figure shows what leaves one session and what the next one reads.
 
 <p align="center">
-  <img src="assets/leaving-and-coming-back.svg" width="940" alt="In session 1 you work, then run /handoff. It updates the state table, appends a dated note that ends in Next:, and tells you what is uncommitted without committing anything. The note lands in .claude/PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, /pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. It reports where the log and reality disagree and proposes the first step, and builds nothing yet.">
+  <img src="assets/leaving-and-coming-back.svg" width="940" alt="In session 1 you work, then run /handoff. It updates the state table, appends a dated note that ends in Next:, and tells you what is uncommitted without committing anything. The note lands in PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, /pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. It reports where the log and reality disagree and proposes the first step, and builds nothing yet.">
 </p>
 
 Two skills make the progress log do its job across sessions. Both are plain instructions. Only their name and description are listed on every message, a few lines each. The instructions load when a skill is used.
 
-- **Before you `/clear`, quit or walk away**, ask for `/handoff` (or say "hand off"). Claude brings the state table up to date and appends a dated note to the "Notes" section of `.claude/PROGRESS.md`. It tells you what is uncommitted or unpushed and asks what to do with it: it commits nothing by itself. Then it asks the question that decides whether the log is good enough: could a fresh session, with none of this conversation, pick this up correctly from the repo alone? It ends by telling you what to type next.
+- **Before you `/clear`, quit or walk away**, ask for `/handoff` (or say "hand off"). Claude brings the state table up to date and appends a dated note to the "Notes" section of `PROGRESS.md`. It tells you what is uncommitted or unpushed and asks what to do with it: it commits nothing by itself. Then it asks the question that decides whether the log is good enough: could a fresh session, with none of this conversation, pick this up correctly from the repo alone? It ends by telling you what to type next.
 - **At the start of a session**, ask for `/pickup`. Claude reads the log, takes the newest note's "Next" as the starting point and checks it against git (branch, uncommitted changes, unpushed commits) and, when `gh` is logged in, against open pull requests and their CI. It reports where the log and reality disagree and proposes the first step. It builds nothing until you have seen that.
 
 Notes are appended and never rewritten, newest last. Each one ends with a line "Next: ..." that names the first thing a fresh session does. At a milestone, prune the old notes down to what still matters: git keeps the history. A note looks like this:

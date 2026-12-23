@@ -72,7 +72,7 @@ VERSION                the kit version, one line
 kit/                   agents, skills, hooks, output-styles, lib (status line), settings.example.json:
                        install.sh copies these to ~/.claude
                        personas/: new-project.sh --personas copies it into a repo
-template/              CLAUDE.md and .claude/PROGRESS.md, added by the default size,
+template/              CLAUDE.md and PROGRESS.md, added by the default size,
                        --docs and --run
 template-docs/         docs/adr/, docs/brief-template.md and .claude/check-adrs.sh (--docs)
 template-golden/       .claude/golden/: README.md, run.sh and one example case (--golden)
