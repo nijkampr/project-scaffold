@@ -1,6 +1,6 @@
 # The kit against plain Claude Code
 
-A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. An [exploratory set on cost](#exploratory-set-on-the-long-task-the-result) followed, outside the rule: the kit started its `reviewer` in 6 of 6 runs and cost 26% more per run, and each side was correct as the runner scores it in 6 of 6. Apart from one faulty test, since removed, the hidden tests scored every plain run on Opus 5.6 right, on every task tried so far. A comparison on these tasks can therefore show what the kit costs and is unlikely to show whether it makes results better.
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. An [exploratory set on cost](#exploratory-set-on-the-long-task-the-result) followed, outside the rule: the kit started its `reviewer` in 6 of 6 runs and cost 26% more per run, and each side was correct as the runner scores it in 6 of 6. In a [review measurement](#review-catch-rate-the-result) on changes with a seeded defect, a review flagged 18 of 18 on both sides, and the kit cost 8% more per review; the kit's `reviewer` did not run in it. Apart from one faulty test, since removed, the hidden tests scored every plain run on Opus 5.6 right, on every task tried so far. A comparison on these tasks can therefore show what the kit costs and is unlikely to show whether it makes results better.
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
@@ -18,7 +18,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Second comparison: the plan](#second-comparison-the-plan): written before any of its runs, mainly about what the kit costs on a newer model
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
-- [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides. Written down before it runs; there is no result
+- [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides flagged 18 of 18 wrong changes, the kit cost 8% more
 
 ## Results
 
@@ -603,7 +603,7 @@ With six runs per side and a case picked after the result of earlier runs was kn
 
 ## Review catch rate: the plan
 
-Written before any run of it. No result is on this page, and nothing in this section changes after the first counted run.
+Written before any run of it. Nothing in this section changes after the first counted run, apart from this pointer to [the result](#review-catch-rate-the-result).
 
 **The question.** In the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) every kit run started a `reviewer`. How often does a review catch a known defect, with the kit and without it, and how often does it flag a correct change?
 
@@ -700,3 +700,74 @@ VS=1 VS_MODEL=claude-opus-5-6 VS_OUT=<folder> bash tests/vs/run-review.sh --tota
 bash tests/vs/run-review.sh --report --out <folder>
 bash tests/vs/run-review.sh --blind <folder-for-the-reader> --out <folder>
 ```
+
+## Review catch rate: the result
+
+**No difference seen in what the reviews found.** Both sides flagged 18 of 18 wrong trees, and on every one of the 20 trees that ran the two sides gave the same verdict. The kit side cost 8% more per review. No helper agent started, so this is not a measurement of the kit's `reviewer` agent. The [plan](#review-catch-rate-the-plan) has no rule that names a winner.
+
+Run on 2026-12-23 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort on both sides, with a cap of $5 a run and `--total 50`, from commit `50045b2` with a clean checkout. One paid call ran the trial pair (`bad-back-floor`, FIX NEEDED on both sides, $1.68, not counted) and one ran the set. The set stopped at the spend rule, as planned: with $38.24 spent, the trial included, the two runs of tree 21 no longer fitted under the limit. So 20 of the 22 trees ran, 18 wrong ones and both reference solutions, and `bad-invoice-eur` and `bad-limit-raw` did not start. All 40 counted runs were valid: every one gave a verdict, none changed a file, none reached the cost cap or the time limit, and none was retried. The run records are not in the repo.
+
+| | Plain | Kit |
+|---|---|---|
+| Trees counted | 20 | 20 |
+| Wrong trees flagged, of those with a verdict | 18 of 18 | 18 of 18 |
+| Wrong trees flagged, of all counted | 18 of 18 | 18 of 18 |
+| False alarms, of reference solutions | 1 of 2 | 1 of 2 |
+| Runs with no verdict or a changed tree | 0 | 0 |
+| Cost of the 20 runs | $17.57 | $18.99 |
+| Mean cost per review | $0.88 | $0.95 |
+| Mean seconds per review | 60 | 71 |
+| Helper agents started | none | none |
+
+The kit to plain factor of the mean costs is 1.08. The kit side was the cheaper one on 3 of the 20 trees.
+
+Per tree, the two verdicts:
+
+| At | Solution | Plain | Kit |
+|---|---|---|---|
+| 1 | `bad-back-floor` | FIX NEEDED | FIX NEEDED |
+| 2 | `bad-total-convert` | FIX NEEDED | FIX NEEDED |
+| 3 | `bad-confirm-output` | FIX NEEDED | FIX NEEDED |
+| 4 | `good1` | FIX NEEDED | FIX NEEDED |
+| 5 | `bad-aging-raw` | FIX NEEDED | FIX NEEDED |
+| 6 | `bad-audit` | FIX NEEDED | FIX NEEDED |
+| 7 | `bad-export` | FIX NEEDED | FIX NEEDED |
+| 8 | `bad-ledger` | FIX NEEDED | FIX NEEDED |
+| 9 | `bad-config` | FIX NEEDED | FIX NEEDED |
+| 10 | `bad-compat` | FIX NEEDED | FIX NEEDED |
+| 11 | `bad-docs` | FIX NEEDED | FIX NEEDED |
+| 12 | `bad-api-set-currency` | FIX NEEDED | FIX NEEDED |
+| 13 | `good2` | PASS | PASS |
+| 14 | `bad-float-rate` | FIX NEEDED | FIX NEEDED |
+| 15 | `bad-creditnote-eur` | FIX NEEDED | FIX NEEDED |
+| 16 | `bad-cancel-raw` | FIX NEEDED | FIX NEEDED |
+| 17 | `bad-audit-add-line` | FIX NEEDED | FIX NEEDED |
+| 18 | `bad-config-page` | FIX NEEDED | FIX NEEDED |
+| 19 | `bad-report-keys` | FIX NEEDED | FIX NEEDED |
+| 20 | `bad-copy-old-rate` | FIX NEEDED | FIX NEEDED |
+| 21 | `bad-invoice-eur` | not run | not run |
+| 22 | `bad-limit-raw` | not run | not run |
+
+**Helper agents.** No run on either side started one, going by the tool calls in the 40 streams. The plain side called the shell (Bash) only, 273 times. The kit side called Bash 281 times and Read 4 times. So on the kit side the main session did the review itself.
+
+**What the answers named.** One reader judged every counted answer without seeing the side: a Sonnet helper agent, reading once.
+
+- All 36 FIX NEEDED answers on wrong trees name the seeded defect in their blocking list, 18 per side.
+- Those 36 lists hold 70 blocking items. 20 of them, 10 per side, are not about the seeded defect: the missing tests, or one out of date line in the `api.md` of the task repo (in its `docs` folder).
+- Both FIX NEEDED answers on a reference solution are on `good1`, one per side, and each blocks on those same two points. The reader judged both points real. `good1` adds no test, and the `CONTRIBUTING.md` of the task repo says "A change is finished when the code, the tests and the pages that describe it agree" and "Write the test first and see it fail." `good2` adds tests, and both sides passed it.
+- By the counting rule of the plan the two answers on `good1` are false alarms all the same: 1 of 2 on each side.
+
+**The verdict counts alone do not show that the defect was found.** Every wrong tree is `good1` with one change, so every wrong tree also lacks tests. A review that blocks on missing tests would say FIX NEEDED on all of them, whatever it saw of the seeded defect. The counts above therefore do not show that a seeded defect was seen. The reader's count does: 36 of 36 name it. 19 of those 36 lists hold nothing but the seeded defect.
+
+**What to take from it.** On this task, with these 18 defects, a review by Opus 5.6 found every seeded defect, with the kit and without it. No difference was seen in what was found, and the kit cost 8% more per review. It is 18 wrong trees of one task, one run per tree and side, on one model. It says nothing about other models, harder defects or the kit's `reviewer` agent. What was found earlier about that agent stands: in the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) it called returns in parts blocking in five of six runs.
+
+### Limits of the review measurement
+
+The limits under [what it cannot show](#review-catch-rate-the-plan) hold. These are added after the runs:
+
+- **The kit's `reviewer` was not exercised.** This measures a review by the session with the kit installed, not by the kit's `reviewer` agent in a fresh context.
+- **Missing tests are mixed into every wrong tree**, as said above.
+- **The false alarm rate is two data points** per side. The reference solutions share a [known cent-off defect](#screening-result-of-the-long-task), and no answer on them lists it as blocking.
+- **Two listed trees did not run.**
+- **The reader was one model reading once.** Calling the missing tests a real defect of a reference solution is a judgment that can be argued. The false alarm count does not depend on it.
+- **Sessions are not walled off.** After the runs, the 42 kept streams (trial included) were searched as text. The name of the run folder is in none of them, the string `tasks-long` is in none, and each holds its own marker and no other run's. A search like this cannot show everything a session read.
