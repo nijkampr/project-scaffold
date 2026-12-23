@@ -228,12 +228,19 @@ G
 chmod +x "$tmp/bin/claude"
 n_out=0; out=""
 fresh() { n_out=$((n_out + 1)); out="$tmp/outdir-$n_out"; rm -rf "${fl:?}"; mkdir -p "$fl"; }
+# The runner refuses a counted set of fewer than four chains a side. Most cases about the money use smaller sets, so a call with
+# VS_CHAINS 1 to 3 runs a copy of the runner with that refusal off. use_small=0 runs the real one.
+small="$tmp/small-run-chain.sh"; use_small=1
+sed -e "s|^here=.*|here=\"$vsd\"|" -e 's/^SMALL_SET=0 /SMALL_SET=1 /' "$vsd/run-chain.sh" > "$small"
 vs() {
-  local extra=()
-  while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
+  local extra=() runner="$vsd/run-chain.sh"
+  while [ "$1" != -- ]; do
+    case "$use_small $1" in "1 VS_CHAINS="[1-3]) runner="$small" ;; esac
+    extra+=("$1"); shift
+  done; shift
   o="$(lim 240 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 ANTHROPIC_API_KEY=sk-test-ABCDEF123456 FAKE_LOG="$fl" \
       VS_PASS_ENV="$export_vars" VS_OUT="$out" VS_CHAIN_TASK="$task" VS_CAP=2 \
-      VS_MODEL=claude-test VS_TMP_BASE="$base" VS_CHECKOUT="$co" ${extra[@]+"${extra[@]}"} bash "$vsd/run-chain.sh" "$@" 2>&1)"; rc=$?
+      VS_MODEL=claude-test VS_TMP_BASE="$base" VS_CHECKOUT="$co" ${extra[@]+"${extra[@]}"} bash "$runner" "$@" 2>&1)"; rc=$?
 }
 calls() { cat "$fl/n" 2>/dev/null || echo 0; }
 rj() { jq -r "$2" "$out/rec/$1/record.json" 2>/dev/null; }
@@ -288,6 +295,15 @@ t "trial: a finished chain is never run again" '[ "$rc" = 0 ] && has "$o" "nothi
 vs -- --report
 t "report: trial and exploratory chains, a table per chain, no verdict without a counted set" '[ "$rc" = 0 ] && has "$o" "trial-plain (trial, not counted)" && has "$o" "instruction checks 1.00 of 1" && has "$o" "verdict: not decided"'
 
+use_small=0
+for c in 1 3; do
+  vs VS_CHAINS="$c" -- --total 100
+  t "chains: a counted set of $c a side can never be decided and is refused before any session" '[ "$rc" = 2 ] && [ "$(calls)" = 12 ] && has "$o" "needs 4 chains a side" && has "$o" "Nothing was started" && [ ! -d "$out/rec/plain-1" ] && [ "$(jq -r ".chains // empty" "$out/.chain")" = "" ]'
+done
+vs VS_CHAINS=3 SMALL_SET=1 -- --total 100
+t "chains: no variable of the call takes that refusal out" '[ "$rc" = 2 ] && [ "$(calls)" = 12 ] && [ ! -d "$out/rec/plain-1" ]'
+use_small=1
+
 # no half chain: a trial chain costs 3.00, so a chain needs 1.3 * 3 + the cap 2 + a margin 0.50 = 6.40, a pair 12.80
 vs VS_CHAINS=1 -- --total 24.79
 t "counted: no half pair: a set of one pair starts only when both chains have their estimate, a cap and a margin free" '[ "$rc" = 3 ] && [ "$(calls)" = 12 ] && has "$o" "do not fit" && [ ! -d "$out/rec/plain-1" ]'
@@ -315,6 +331,9 @@ vs -- --total 48.20
 t "four pairs: with exactly that room the four pairs finish, and a fifth chain runs alone on what is left" '[ "$rc" = 0 ] && [ "$(calls)" = 42 ] && [ -f "$out/rec/kit-habit-4/t3/record.json" ] && [ -f "$out/rec/plain-5/t3/record.json" ]'
 fresh; vs -- --trial --total 40; vs FAKE_COST=1.2 -- --total 48.20
 t "four pairs: at the total the runner names, chains a fifth dearer than the trial still finish four pairs" '[ "$rc" = 3 ] && [ "$(calls)" = 39 ] && [ -f "$out/rec/kit-habit-4/t3/record.json" ] && [ -f "$out/rec/plain-5/t3/record.json" ] && [ ! -d "$out/rec/kit-habit-5" ] && has "$o" "a whole chain"'
+t "surplus: a stop after four finished a side says the set is decided and only surplus did not fit" 'has "$o" "4 chains a side are finished, so the counted set is decided" && has "$o" "surplus" && has "$o" "a whole chain"'
+fresh; vs -- --trial --total 40; vs FAKE_COST=20 -- --total 48.20
+t "surplus: a stop before four finished a side does not call the set decided" '[ "$rc" = 3 ] && [ "$(calls)" = 14 ] && has "$o" "would pass the total limit" && not "$o" "decided" && not "$o" "surplus"'
 # the owed chains are checked again before each of them: chains twice as dear as the trial
 fresh; vs -- --trial --total 40; vs VS_CHAINS=2 FAKE_COST=2 -- --total 32.60
 t "counted: inside a call no chain starts once all that is still owed does not fit" '[ "$rc" = 3 ] && [ "$(calls)" = 15 ] && has "$o" "does not go on" && [ -f "$out/rec/plain-1/t3/record.json" ] && [ ! -d "$out/rec/kit-habit-1" ]'
@@ -602,7 +621,7 @@ for c in I2 I3; do printf 'test_t2_b_%s_x\t2\tb\t%s\ttest_t2_f_half\n' "$c" "$c"
 task="$three"
 all="test_t2_b_I1_half_rounds_down test_t2_b_I2_x test_t2_b_I3_x"
 fresh; for n in 1 2 3 4; do mk plain-$n plain 0 1 ";$all;"; mk kit-habit-$n kit-habit 0 1 ";;"; done; report_
-t "report: a difference when the means differ by 2 checks and p is below 0.05" 'has "$o" "verdict: kit-habit follows more instructions" && has "$o" "p 0.029"'
+t "report: a difference when the means differ by 2 checks and p is below 0.05" 'has "$o" "verdict: kit-habit follows more instructions" && has "$o" "p 0.029; needs a difference of 2 and p below 0.05)"'
 fresh; for n in 1 2 3; do mk plain-$n plain 0 1 ";$all;"; mk kit-habit-$n kit-habit 0 1 ";;"; done; report_
 t "report: with fewer than 4 finished chains a side nothing is decided" 'has "$o" "verdict: not decided, plain has 3 finished chains"'
 fresh; for n in 1 2 3 4; do mk plain-$n plain 0 1 ";$I;"; mk kit-habit-$n kit-habit 0 1 ";;"; done; report_

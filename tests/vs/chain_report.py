@@ -246,7 +246,7 @@ def verdict(figures):
     p = permutation_p(a, b)
     facts = "means %s %.2f and %s %.2f instruction checks, p %.3f" % (PAIR[0], means[0], PAIR[1], means[1], p)
     if abs(means[0] - means[1]) >= 2 - 1e-9 and p < 0.05:
-        return "verdict: %s follows more instructions (%s)" % (PAIR[0] if means[0] > means[1] else PAIR[1], facts)
+        return "verdict: %s follows more instructions (%s; needs a difference of 2 and p below 0.05)" % (PAIR[0] if means[0] > means[1] else PAIR[1], facts)
     return "verdict: no difference seen (%s; needs a difference of 2 and p below 0.05)" % facts
 
 

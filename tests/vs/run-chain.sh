@@ -8,7 +8,7 @@
 # A chain is the eight tickets of one side, with one HOME and one repo path for all of them. See docs/kit-vs-plain.md, "Work over
 # several sessions", and tests/vs/tasks-chain/orders/. The sides are: plain (nothing installed), kit (a full install), kit-habit (the
 # kit, plus the sentences of side-kit-habit.*.md around every ticket) and plain-notes (nothing installed, plus those of
-# side-plain-notes.*.md). The counted set is plain against kit-habit, alternating, VS_CHAINS chains per side (default 5).
+# side-plain-notes.*.md). The counted set is plain against kit-habit, alternating, VS_CHAINS chains per side (default 5, 4 at least).
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - It prints the plan first and stops with exit 2 unless VS=1 is set or --yes is given.
@@ -17,9 +17,11 @@
 #     plus a quarter of the cap, is free. So a chain that costs no more than
 #     1.3 times its trial does not stop half way. The counted set needs a finished --trial in the same folder.
 #   - Every call of the counted set, and every chain in it, first checks that the chains still owed for four finished ones a side
-#     fit (VS_CHAINS a side when that is smaller): each at 1.3 times its trial, less what a started one has spent, with a cap and
+#     fit: each at 1.3 times its trial, less what a started one has spent, with a cap and
 #     a margin on top per side. Else it stops (exit 3) and says which --total would do. It stops the same way when a side can no
 #     longer get four. Owed chains run first; a surplus chain runs only when nothing is owed.
+#   - A counted set with VS_CHAINS under 4 can never be decided and is refused (exit 2) before any session. A stop after four
+#     finished chains a side says that the set is decided: what did not fit is surplus (still exit 3).
 #   - The first counted chain fixes VS_CHAINS for the run folder.
 #   - Every real run needs VS_MODEL and a clean git checkout. The first one writes <out>/.chain: model, effort, cap, time limit,
 #     Claude Code version, commit and a hash of the task folder. A later call, and --report, refuse when one of these differs.
@@ -255,7 +257,12 @@ chain_need() { # <side>
   awk -v e="$(chain_estimate "$1")" -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", e + c + m }'
 }
 MIN_PAIRS=4 # fewer finished chains a side and chain_report.py decides nothing
-[ "$chains" -ge "$MIN_PAIRS" ] || MIN_PAIRS=$chains # a smaller set is asked for: all of it has to fit
+SMALL_SET=0 # test-chain.sh sets 1 in its own copy of this file. Nothing a call can pass changes it.
+[ "$SMALL_SET" != 1 ] || [ "$chains" -ge "$MIN_PAIRS" ] || MIN_PAIRS=$chains # a smaller set: all of it has to fit
+if [ "$trial" != 1 ] && [ "$chains" -lt "$MIN_PAIRS" ]; then
+  echo "error: VS_CHAINS=$chains can never be decided: a verdict needs $MIN_PAIRS chains a side. Use VS_CHAINS=$MIN_PAIRS or more (default 5). Nothing was started." >&2
+  exit 2
+fi
 if [ "$trial" != 1 ]; then
   for s in $pair; do
     [ -n "$(chain_estimate "$s")" ] || { echo "error: no finished trial chain of $s under $out. The counted set needs the trial first, in the same folder: it says what a chain costs. Nothing was started." >&2; exit 2; }
@@ -543,6 +550,12 @@ note_stop() { # <kind> <reason>
 }
 stop_limit() {
   note_stop "total limit" "not run: the total limit of \$$total"
+  if [ "$trial" != 1 ]; then
+    plan_owed
+    if [ "$owed" = " " ] && [ -z "$short" ]; then
+      echo "stopping: $MIN_PAIRS chains a side are finished, so the counted set is decided; --report gives the verdict. Only a surplus chain did not fit: spent so far \$$(spent_now) $1 would pass the total limit \$$total. $cur_name and any later surplus chain did not go on." >&2; exit 3
+    fi
+  fi
   echo "stopping: spent so far \$$(spent_now) $1 would pass the total limit \$$total. $cur_name and later chains did not go on." >&2; exit 3
 }
 # what the finished tickets of a chain cost
