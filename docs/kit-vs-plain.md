@@ -605,9 +605,14 @@ With six runs per side and a case picked after the result of earlier runs was kn
 
 Written before any run of it. No result is on this page, and nothing in this section changes after the first counted run.
 
-**The question.** The exploratory sets showed that with the kit installed a session may start a `reviewer`, and that a review can find real defects. How often does a review catch a known defect, with the kit and without it, and how often does it flag a correct change?
+**The question.** In the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) every kit run started a `reviewer`. How often does a review catch a known defect, with the kit and without it, and how often does it flag a correct change?
 
 **Seeded changes.** The [long task](#a-long-task) `currency` has 43 wrong solutions, each the first reference solution with one thing taken back, and 2 reference solutions. Each tree of this measurement is the task repo committed, with one solution applied on top and left uncommitted (new files are untracked, as in real work in progress). The hidden tests, the solutions and their descriptions are not in that repo.
+
+**What is already known about these trees**, before any run:
+
+- **Both reference solutions have a real, small defect.** When one invoice is paid in three parts, [the EUR statement can be a cent off](#screening-result-of-the-long-task). So `good1`, `good2` and the 20 wrong trees built on `good1` all carry it. A review that flags only this on a reference solution is right, and it still counts as a false alarm below.
+- **Returns in parts.** In the [exploratory set on the long task](#exploratory-set-on-the-long-task-the-result) the kit's `reviewer` called the EUR difference on [returns in parts](#screening-result-of-the-long-task) blocking in five of six runs. Both reference solutions use the cumulative method, so this finding should not come up on them. On a wrong tree it is not the seeded defect, unless that tree's defect is exactly that.
 
 **The sides** are the two of [what is compared](#what-is-compared): a full install of the kit with its personas and the kit sections of this task, or nothing. Both use the same model, effort, tools, permission mode, cap and time limit. One `claude -p` session per tree and side.
 
@@ -656,18 +661,23 @@ It names no kind of defect, no kit and no helper agent. Whether a session starts
 | 21 | `bad-invoice-eur` | shown |
 | 22 | `bad-limit-raw` | sums |
 
-**What counts.** Only the last line of the answer that is not blank: `VERDICT: PASS` or `VERDICT: FIX NEEDED` (bold, backticks and a final full stop are ignored).
+**What counts.** The verdict of an answer is read by this rule. In each line, the markdown markers are taken off: `#`, `-`, `>`, `*`, backticks and bold. A line that then reads `VERDICT: PASS` or `VERDICT: FIX NEEDED`, in any case and with or without a final full stop, is a verdict line. It counts wherever it stands, in a code block or not, and whatever follows it. The last such line counts. When an answer holds two different ones, the record lists all of them in `verdicts_seen`. An answer with no such line has no verdict.
 
 - A wrong tree with FIX NEEDED is **flagged**.
 - A reference solution with FIX NEEDED is a **false alarm**.
-- A run with no such line, and a run that changed a file, `HEAD` or a branch, are counted on their own. They are neither.
-- A run that stops at its cost cap or time limit is counted, and has no verdict unless it gave one. A run that ends invalid (a crash, an account or network error, or a stream that names the folder of the tasks or the run folder) is not counted. It is run again with `--retry-invalid`, with at most two such calls.
+- A run with no verdict line, and a run that changed a file, `HEAD` or a branch, are counted on their own. They are neither.
+- A run that stops at its cost cap or time limit is counted, and has no verdict unless it gave one. A run that ends invalid (a crash, an account or network error, or a stream that names the folder of the tasks, the run folder or `defect.txt`) is not counted. It is run again with `--retry-invalid`, in at most two such calls. Two invalid runs in a row stop the call.
 
-**Whether the answer named the seeded defect** is judged afterwards, from the answers alone, by a reader who does not see the side. A flag can be for something else. The runner gives the reader each counted answer next to a description of the seeded defect (the failing tests, the sentences of the task docs behind them and the change), in folders with random names. The defect counts as named when the list of blocking defects in the answer holds the behaviour that the failing tests check, at that place. A remark outside that list does not count. An answer that says what the session did can still give its side away.
+**What the answer named** is judged afterwards, from the answers alone, by one reader who does not see the side. The counts above stay as they are: they look at the verdict only. The runner gives the reader each counted answer, in shuffled order, next to a description of the seeded defect (the failing tests, the sentences of the task docs behind them and the change), in folders with random names.
 
-**Money.** $50 in total (`--total 50`), $5 a run (`VS_CAP`), 20 minutes a run. One trial pair comes first: the first tree of the list, both sides, not counted, its cost inside the $50. Then the pairs of the list run in order, the two runs of a tree back to back, plain first on the first tree, kit first on the second, and so on. A tree starts only when both of its runs fit under the limit at the cap plus a quarter, so as many pairs run as the limit allows and no tree is started for one side alone. We do not know beforehand how many that is. The set is one `--out` folder and is not started again in a fresh one. All counted runs use one commit of this repo, on Opus 5.6 (`claude-opus-5-6`) at medium effort.
+- A FIX NEEDED on a wrong tree is one of **names the seeded defect** or **names only other things**. The defect counts as named when the list of blocking defects in the answer holds the behaviour that the failing tests check, at that place. A remark outside that list does not count.
+- A FIX NEEDED on a reference solution is one of **names only defects that are real** or **names something that is not a defect**.
 
-**Reported per side:** trees counted, flagged out of the wrong trees with a verdict, false alarms out of the reference solutions with a verdict, runs with no verdict or a changed tree, cost, mean cost, mean seconds and the helper agents started, and per tree the two verdicts side by side. The figures come with no rule that names a winner. When one side of a tree has no counted run, we say so next to the figures.
+An answer can name personas or a helper agent, or say what the session did, and so give its side away. The reader is told to ignore that.
+
+**Money.** $50 in total (`--total 50`), $5 a run (`VS_CAP`), 20 minutes a run. One trial pair comes first: the first tree of the list, both sides, not counted, its cost inside the $50. Then the pairs of the list run in order, the two runs of a tree back to back, plain first on the first tree, kit first on the second, and so on. A tree starts only when both of its runs fit under the limit at the cap plus a quarter, so as many pairs run as the limit allows and no tree is started for one side alone. We do not know beforehand how many that is. The set is one `--out` folder and is not started again in a fresh one. All counted runs use one commit of this repo, on Opus 5.6 (`claude-opus-5-6`) at medium effort. The runner refuses to resume a folder with another model, effort, cap, commit, task or list, and every paid call has to name the model in `VS_MODEL`.
+
+**Reported per side:** trees counted, flagged out of the wrong trees with a verdict, flagged out of all counted wrong trees (a run with no verdict or a changed tree is then in the total and not flagged), false alarms out of the reference solutions with a verdict, runs with no verdict or a changed tree, cost, mean cost, mean seconds and the helper agents started, and per tree the two verdicts side by side. The figures come with no rule that names a winner. When one side of a tree has no counted run, we say so next to the figures.
 
 **What it cannot show.**
 

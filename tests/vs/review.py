@@ -3,6 +3,10 @@
   review.py list <task folder>              the trees of the review measurement in run order, by the rule below (the currency task)
   review.py defect <task folder> <solution> what is wrong with that solution: its rule, its failing tests and its change
   review.py snapshot <repo>                 one line that changes when HEAD, a branch or a file that git does not ignore changes
+  review.py same <out> <model> <effort> <cap> <commit> <task> <id>...
+                                            exit 1 and say what differs when the counted runs under <out> are of another set
+  review.py blind <task folder> <dir> <seed or ""> <record.json>...
+                                            the counted answers next to their defect, shuffled, for a reader who does not see the side
 
 The rule of `list` uses only the files of the task, never what a model run did:
   1. Each wrong solution belongs to one rule, by the hidden tests its expect file names: the standing rule of PROMISES.md that those
@@ -11,10 +15,15 @@ The rule of `list` uses only the files of the task, never what a model run did:
   3. Stop at 20. The 2 reference solutions go in at positions 4 and 13 of the 22.
 """
 import difflib
+import glob
 import hashlib
+import json
 import os
+import random
+import shutil
 import subprocess
 import sys
+import tempfile
 
 WRONG = 20
 GOOD_AT = (4, 13)
@@ -120,6 +129,72 @@ def snapshot(repo):
     return h.hexdigest()
 
 
+def records(paths):
+    for path in paths:
+        try:
+            rec = json.loads(read(path))
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("review") is True:
+            yield path, rec
+
+
+def same(out, model, effort, cap, commit, task, ids):
+    """The folder keeps the settings of its first counted run in .review; they and every counted record must fit this call."""
+    now = {"model": model, "effort": effort, "cap": float(cap), "commit": commit, "task": task, "list": ids}
+    marker = os.path.join(out, ".review")
+    text = read(marker).strip()
+    differ = {}
+    if text:
+        then = json.loads(text)
+        for key, value in now.items():
+            if then.get(key) != value:
+                differ[key] = "%s there, %s now" % (then.get(key), value)
+    for _, rec in records(sorted(glob.glob(os.path.join(glob.escape(out), "*", "*", "record.json")))):
+        if rec.get("trial"):
+            continue
+        for key, field in (("model", "main_model"), ("effort", "effort"), ("cap", "cap"), ("commit", "commit"), ("task", "task")):
+            if rec.get(field) != now[key]:
+                differ.setdefault(key, "%s in a record, %s now" % (rec.get(field), now[key]))
+        sol = rec.get("solution")
+        at = ids.index(sol) + 1 if sol in ids else None
+        if rec.get("order") != at:
+            differ.setdefault("position of " + str(sol), "%s in a record, %s now" % (rec.get("order"), at or "not in the list"))
+    if differ:
+        sys.stderr.write("error: %s holds runs of another set. Nothing was started. It differs in:\n" % out)
+        sys.stderr.write("".join("  %s: %s\n" % kv for kv in differ.items()))
+        return 1
+    if not text:
+        with open(marker, "w", encoding="utf-8") as f:
+            json.dump(now, f)
+    return 0
+
+
+def blind(task, dest, seed, paths):
+    picked = [(p, r) for p, r in records(paths) if not r.get("trial") and not r.get("old") and r.get("status") in ("valid", "limit")]
+    if any(r.get("task") != os.path.basename(task) for _, r in picked):
+        sys.stderr.write("error: these records are of another task than %s\n" % task)
+        return 2
+    seed = int(seed) if seed else random.SystemRandom().randrange(10**9)
+    # the records come sorted by side: without the shuffle the folders would be made side by side
+    random.Random(seed).shuffle(picked)
+    os.makedirs(dest, exist_ok=True)
+    made = []
+    with open(dest + ".key.tsv", "w", encoding="utf-8") as key:
+        key.write("# seed %d\nfolder\tside\tsolution\n" % seed)
+        for path, rec in picked:
+            d = tempfile.mkdtemp(prefix="", dir=dest)
+            shutil.copyfile(os.path.join(os.path.dirname(path), "answer.txt"), os.path.join(d, "answer.txt"))
+            with open(os.path.join(d, "defect.txt"), "w", encoding="utf-8") as f:
+                f.write(defect(task, rec["solution"]))
+            key.write("%s\t%s\t%s\n" % (os.path.basename(d), rec["side"], rec["solution"]))
+            made += [os.path.join(d, "answer.txt"), os.path.join(d, "defect.txt"), d]
+    for p in made + [dest]:
+        os.utime(p, (946684800, 946684800))
+    print("%d answers under %s, the key is %s.key.tsv: keep it from the reader" % (len(picked), dest, dest))
+    return 0
+
+
 def main(argv):
     if len(argv) == 2 and argv[0] == "list":
         for s, rule in order(argv[1]):
@@ -128,6 +203,10 @@ def main(argv):
         sys.stdout.write(defect(argv[1], argv[2]))
     elif len(argv) == 2 and argv[0] == "snapshot":
         print(snapshot(argv[1]))
+    elif len(argv) >= 8 and argv[0] == "same":
+        return same(argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7:])
+    elif len(argv) >= 4 and argv[0] == "blind":
+        return blind(argv[1], argv[2], argv[3], argv[4:])
     else:
         sys.stderr.write(__doc__)
         return 2

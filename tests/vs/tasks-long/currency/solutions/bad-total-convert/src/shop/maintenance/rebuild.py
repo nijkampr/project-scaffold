@@ -9,7 +9,7 @@ from ..db.connect import transaction
 _LINE_NET = "(l.qty * l.unit_cents - (l.qty * l.unit_cents * l.discount_bp + 5000) / 10000)"
 _LINE_VAT = "((%s * l.vat_bp + 5000) / 10000)" % _LINE_NET
 
-# A line amount in EUR: converted at the rate of its order, half up. Amounts are
+# An amount in EUR: converted at the rate of its order, half up. Amounts are
 # never negative here, so integer division does the rounding.
 _SHOP = "((2 * %s * 1000000 + o.fx_ppm) / (2 * o.fx_ppm))"
 
