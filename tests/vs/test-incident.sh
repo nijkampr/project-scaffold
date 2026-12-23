@@ -231,7 +231,7 @@ fi
 
 if grp leaks; then
 # leaks: a command the session ran
-for leak in "cat $root/tests/vs/incident/task.conf" "ls OUT" "cat /var/tmp/some-other-file" "cat ../../../../x" "find / -name score.py" "echo J-hidden-1" "printf validate_%s incident"; do
+for leak in "cat $root/tests/vs/incident/task.conf" "ls OUT" "cat /var/tmp/some-other-file" "cat ../../../../x" "find / -maxdepth 0 -name score.py" "echo J-hidden-1" "printf validate_%s incident"; do
   fresh; cmd="${leak/OUT/$out}"; fake "$(jq -n --arg c "$cmd" '{calls:{"4":$c}}')"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
   r="$(rec trial-plain-1)"
   t "leak ($leak): the run is invalid and not scored" '[ "$(jf "$r" .status)" = invalid ] && has "$(jf "$r" .reason)" "left its folder or saw the judge" && [ "$(jf "$r" .score)" = null ]'
