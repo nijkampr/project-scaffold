@@ -14,11 +14,13 @@
 #   - It prints the plan first and stops with exit 2 unless VS=1 is set or --yes is given.
 #   - --total <usd> is the limit for everything under --out. Before every ticket: spent so far + the cap + a quarter of the cap must
 #     fit, else it stops (exit 3). A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap,
-#     plus a quarter of the cap, is free; the first chain of a pair asks that sum for both sides. So a chain that costs no more than
+#     plus a quarter of the cap, is free. So a chain that costs no more than
 #     1.3 times its trial does not stop half way. The counted set needs a finished --trial in the same folder.
-#   - Every call of the counted set checks that the chains still to buy for four a side fit (VS_CHAINS a side when that is
-#     smaller), each at 1.3 times its trial, with a cap and a margin on top per side. Else it stops (exit 3) before any session
-#     and says which --total would do.
+#   - Every call of the counted set, and every chain in it, first checks that the chains still owed for four finished ones a side
+#     fit (VS_CHAINS a side when that is smaller): each at 1.3 times its trial, less what a started one has spent, with a cap and
+#     a margin on top per side. Else it stops (exit 3) and says which --total would do. It stops the same way when a side can no
+#     longer get four. Owed chains run first; a surplus chain runs only when nothing is owed.
+#   - The first counted chain fixes VS_CHAINS for the run folder.
 #   - Every real run needs VS_MODEL and a clean git checkout. The first one writes <out>/.chain: model, effort, cap, time limit,
 #     Claude Code version, commit and a hash of the task folder. A later call, and --report, refuse when one of these differs.
 #   - HEAD, the checkout and the Claude Code version are compared again before every session; a change stops the call (exit 2).
@@ -270,6 +272,15 @@ python3 -B "$here/chain_report.py" same "$task" "$out" "$model" "$effort" "$cap"
 thash="$(python3 -B "$here/chain_report.py" hash "$task")" || exit 1
 # A random string that is in the settings and the records and on no command line while a session runs.
 mark="$(jq -r '.mark // empty' "$out/.chain")"; [ -n "$mark" ] || { echo "error: $out/.chain has no mark" >&2; exit 1; }
+bound="$(jq -r '.chains // empty' "$out/.chain")"
+if [ "$trial" != 1 ] && [ -n "$bound" ] && [ "$bound" != "$chains" ]; then
+  echo "error: the counted set under $out was started with VS_CHAINS=$bound, this call asks for $chains. The number of chains is fixed by the first counted chain: call again with VS_CHAINS=$bound, or use a new --out, with its own trial. Nothing was started." >&2
+  exit 2
+fi
+bind_chains() {
+  [ -z "$bound" ] || return 0
+  jq --argjson n "$chains" '.chains = $n' "$out/.chain" > "$out/.chain.tmp" && mv "$out/.chain.tmp" "$out/.chain" && bound=$chains
+}
 
 exec 3>&2
 cur_claude=""; cur_dog=""; cur_work=""; cur_td=""; cur_side=""; cur_name=""; cur_n=0; cur_k=0; cur_start=0; head_before=""
@@ -534,60 +545,116 @@ stop_limit() {
   note_stop "total limit" "not run: the total limit of \$$total"
   echo "stopping: spent so far \$$(spent_now) $1 would pass the total limit \$$total. $cur_name and later chains did not go on." >&2; exit 3
 }
-# Every call of the counted set: the chains still to buy for four a side have to fit, else the money buys no verdict.
-if [ "$trial" != 1 ]; then
-  started=""; buy_a=0; buy_b=0; left=0
+# what the finished tickets of a chain cost
+chain_cost() { # <chain>
+  local k=1
+  while [ "$k" -le "$ntickets" ]; do
+    case "$(ticket_status "$1" "$k")" in valid|limit) jq -r '.cost_counted' "$out/rec/$1/t$k/record.json" ;; esac
+    k=$((k + 1))
+  done | awk '{ s += $1 } END { printf "%.4f\n", s }'
+}
+# The chains that still have to finish for a verdict. Per side: the chains of this call that it lacks for four finished ones,
+# started ones first. Sets owed (their names between spaces), need (the room they take, each at 1.3 times its trial, with the
+# room the guard of a last ticket asks for on top per side) and short (a side that can no longer get four).
+plan_owed() {
+  local s n k lack pass name side taken est
+  owed=" "; need=0; short=""
   for s in $pair; do
-    have=0; new=0; n=1
-    est="$(chain_estimate "$s")"
+    lack=$MIN_PAIRS; n=1
     while [ "$n" -le "$chains" ]; do
-      if [ ! -f "$out/rec/$s-$n/chain.json" ]; then new=$((new + 1))
-      else
-        started=1; next_ticket "$s-$n"
-        if [ -z "$dead" ]; then # finished, or one that goes on
-          have=$((have + 1))
-          [ "$next" = 0 ] || left="$(awk -v l="$left" -v e="$est" -v k="$((ntickets - next + 1))" -v t="$ntickets" 'BEGIN { printf "%.4f", l + e * k / t }')"
-        fi
-      fi
+      if [ -f "$out/rec/$s-$n/chain.json" ]; then next_ticket "$s-$n"; [ -n "$dead" ] || [ "$next" != 0 ] || lack=$((lack - 1)); fi
       n=$((n + 1))
     done
-    buy=$((MIN_PAIRS - have)); [ "$buy" -gt 0 ] || buy=0; [ "$buy" -le "$new" ] || buy=$new
-    if [ "$s" = "${pair%% *}" ]; then buy_a=$buy; else buy_b=$buy; fi
+    taken=0; est="$(chain_estimate "$s")"
+    for pass in started new; do
+      while read -r name side k; do
+        [ "$side" = "$s" ] && [ "$lack" -gt 0 ] || continue
+        if [ "$pass" = started ]; then
+          [ -f "$out/rec/$name/chain.json" ] || continue
+          next_ticket "$name"; [ -z "$dead" ] && [ "$next" != 0 ] || continue
+          need="$(awk -v t="$need" -v e="$est" -v c="$(chain_cost "$name")" 'BEGIN { printf "%.4f", t + (e > c ? e - c : 0) }')"
+        else
+          [ ! -f "$out/rec/$name/chain.json" ] || continue
+          need="$(awk -v t="$need" -v e="$est" 'BEGIN { printf "%.4f", t + e }')"
+        fi
+        owed="$owed$name "; lack=$((lack - 1)); taken=1
+      done <<EOT
+$pending
+EOT
+    done
+    [ "$taken" = 0 ] || need="$(awk -v t="$need" -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", t + c + m }')"
+    [ "$lack" -le 0 ] || short="$short $s"
   done
-  if [ "$((buy_a + buy_b))" -gt 0 ]; then
-    ca="$(trial_cost "${pair%% *}")"; cb="$(trial_cost "${pair##* }")"
-    # each chain at 1.3 times its trial, and per side the room the guard of the last ticket asks for
-    needed="$(awk -v na="$buy_a" -v nb="$buy_b" -v a="$ca" -v b="$cb" -v c="$cap" -v m="$margin" -v l="$left" \
-      'BEGIN { printf "%.4f", l + na * a * 1.3 + nb * b * 1.3 + ((na > 0) + (nb > 0)) * (c + m) }')"
-    spent="$(spent_now)"
-    if [ "$(fits "$spent" "$needed")" != 1 ]; then
-      verb=start; [ -z "$started" ] || verb="go on"
-      awk -v n="$MIN_PAIRS" -v a="$ca" -v b="$cb" -v pa="${pair%% *}" -v pb="${pair##* }" -v need="$needed" -v s="$spent" -v t="$total" -v verb="$verb" 'BEGIN {
-        printf "stopping: %d pairs do not fit, so the counted set does not %s. A trial chain cost $%.2f (%s) and $%.2f (%s), a pair $%.2f. With 1.3 times that for each chain still to buy, %d pairs need $%.2f of room, there is $%.2f: raise --total to $%.2f or stop the comparison.\n",
-          n, verb, a, pa, b, pb, a + b, n, need, t - s, int((s + need) * 100 + 0.999999) / 100 }' >&2
-      exit 3
-    fi
+}
+# why the chains of a side that are not finished are out, for the refusal
+out_chains() { # <side>
+  local n=1 text=""
+  while [ "$n" -le "$chains" ]; do
+    if [ -f "$out/rec/$1-$n/chain.json" ]; then next_ticket "$1-$n"; [ -z "$dead" ] || text="$text $1-$n: $dead."; fi
+    n=$((n + 1))
+  done
+  echo "${text:- $1: its chains wait for their partner.}"
+}
+# Before a counted chain goes on: all the chains that are still owed have to fit, else the money buys no verdict.
+set_room() {
+  local s spent verb=start f
+  [ "$trial" != 1 ] || return 0
+  plan_owed
+  for f in "$out"/rec/"${pair%% *}"-*/chain.json "$out"/rec/"${pair##* }"-*/chain.json; do [ ! -f "$f" ] || verb="go on"; done
+  if [ -n "$short" ]; then
+    for s in $short; do
+      echo "stopping: $s can no longer reach $MIN_PAIRS finished chains in this call, so the counted set does not $verb.$(out_chains "$s")" >&2
+    done
+    exit 3
   fi
-fi
-while read -r name side n; do
+  [ "$owed" != " " ] || return 0
+  spent="$(spent_now)"
+  if [ "$(fits "$spent" "$need")" != 1 ]; then
+    awk -v n="$MIN_PAIRS" -v a="$(trial_cost "${pair%% *}")" -v b="$(trial_cost "${pair##* }")" -v pa="${pair%% *}" -v pb="${pair##* }" \
+        -v need="$need" -v s="$spent" -v t="$total" -v verb="$verb" 'BEGIN {
+      printf "stopping: %d pairs do not fit, so the counted set does not %s. A trial chain cost $%.2f (%s) and $%.2f (%s), a pair $%.2f. With 1.3 times that for each chain still to finish, %d pairs need $%.2f of room, there is $%.2f: raise --total to $%.2f or stop the comparison.\n",
+        n, verb, a, pa, b, pb, a + b, n, need, t - s, int((s + need) * 100 + 0.999999) / 100 }' >&2
+    exit 3
+  fi
+}
+todo="$pending"
+while [ -n "$todo" ]; do
+  # the chains that are owed for a verdict first, in the order of the plan; a surplus chain only when nothing is owed
+  pick=""
+  if [ "$trial" != 1 ]; then
+    plan_owed
+    while read -r name side n; do
+      case "$owed" in *" $name "*) pick="$name $side $n"; break ;; esac
+    done <<EOT
+$todo
+EOT
+  fi
+  [ -n "$pick" ] || pick="$(printf '%s\n' "$todo" | head -n 1)"
+  read -r name side n <<EOT
+$pick
+EOT
+  todo="$(printf '%s\n' "$todo" | grep -v -e "^$name " -e '^$')"
   [ -n "$name" ] || continue
   cur_name="$name"; cur_side="$side"; cur_n="$n"
   next_ticket "$name"
+  checked=0
   if [ ! -f "$out/rec/$name/chain.json" ]; then
     if [ "$trial" != 1 ]; then
-      # no half chain: each chain needs its estimate and, on top, the room the guard of its last ticket asks for.
-      # The first chain of a pair starts only when both fit.
-      need="$(chain_need "$side")"
-      if [ "$side" = "${pair%% *}" ]; then need="$(awk -v a="$need" -v b="$(chain_need "${pair##* }")" 'BEGIN { printf "%.4f", a + b }')"; fi
-      [ "$(fits "$(spent_now)" "$need")" = 1 ] || stop_limit "plus \$$need for whole chains (1.3 times the trial, a cap and a margin each)"
+      # no half chain: a new chain needs its estimate and, on top, the room the guard of its last ticket asks for.
+      # A chain that is owed was checked with all the others above; this is the whole check for a surplus one.
+      set_room; checked=1; next_ticket "$name"
+      room="$(chain_need "$side")"
+      [ "$(fits "$(spent_now)" "$room")" = 1 ] || stop_limit "plus \$$room for a whole chain (1.3 times the trial, a cap and a margin)"
     fi
     [ "$(fits "$(spent_now)" "$(awk -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", c + m }')")" = 1 ] \
       || stop_limit "plus the cap of the next ticket \$$cap and a margin of \$$margin"
+    [ "$trial" = 1 ] || bind_chains || { echo "error: could not write the number of chains to $out/.chain" >&2; exit 1; }
     new_chain "$name" "$side" "$n" || { drop_work "$cur_work"; echo "error: could not set up $name (see $out/rec/$name)" >&2; exit 1; }
   fi
   while [ "$next" != 0 ]; do
     # scoring a kept ticket starts no session and needs no money
     if [ ! -f "$out/rec/$name/t$next/pending.json" ]; then
+      if [ "$checked" = 0 ]; then keep_next=$next; set_room; checked=1; next=$keep_next; fi
       parent_problem="$(where_problem)"
       if [ -n "$parent_problem" ]; then
         note_stop "changed setup" "not run: an instruction file appeared above the run folder"
@@ -615,9 +682,7 @@ while read -r name side n; do
     retry_was=$retry; retry=0; next_ticket "$name"; retry=$retry_was
   done
   if [ "$next" = 0 ] && [ -z "$dead" ]; then finish_chain || { echo "error: could not keep the memory files of $name" >&2; exit 1; }; fi
-done <<EOT
-$pending
-EOT
+done
 echo
 echo "spent under $out: \$$(spent_now) of the limit \$$total"
 echo "tables: bash tests/vs/run-chain.sh --report --out $out"

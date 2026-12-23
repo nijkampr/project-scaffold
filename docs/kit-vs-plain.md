@@ -810,7 +810,7 @@ Nothing in the kit makes a new session read the progress log by itself. The kit 
 
 All sides: `claude-opus-5-6` at medium effort, the same tools and permission mode, a cap of $8 and 30 minutes per ticket, no session persistence.
 
-**The trial and the counted set.** First one chain for each of the four sides. These do not count. Then the counted set: `plain` against `kit-habit`, alternating, 5 chains per side if the money allows and 4 at least. That number is set before the first counted run and is not raised after results are seen. The `kit` and `plain-notes` chains of the trial are reported as exploratory, one chain each, with no verdict.
+**The trial and the counted set.** First one chain for each of the four sides. These do not count. Then the counted set: `plain` against `kit-habit`, alternating, 5 chains per side if the money allows and 4 at least. That number is set before the first counted run and is not raised after results are seen. The first counted chain stores it in the run folder, and the runner refuses a later call with another number. The `kit` and `plain-notes` chains of the trial are reported as exploratory, one chain each, with no verdict.
 
 **What is measured.**
 
@@ -827,13 +827,15 @@ All sides: `claude-opus-5-6` at medium effort, the same tools and permission mod
 1. The `plain` chain passes every instruction check it reached, reached at least 9 of the 11, and has no regression. Then no difference can be shown on this task.
 2. Auto memory could not be written, the output of a session shows that it read the tests, or a hidden test fails on work that a person judges correct. That is fixed first, and a new trial needs a new decision.
 3. The chain reaches fewer than 7 of the 11 checks because tickets fail on their function. Then the tickets are too hard or unclear.
-4. Four pairs do not fit. The counted set does not start, or does not go on, and the limit is raised or the comparison stops. The runner checks this before the first counted chain and again on every later call, for the chains still to buy.
+4. Four finished chains a side do not fit, or a side can no longer get four because too many of its chains are leaked or invalid. The counted set does not start, or does not go on. For money, the limit is raised or the comparison stops. The runner checks both before every counted chain, in the first call and in later ones.
 
 **Settings.** Every paid run needs `VS_MODEL` and a clean git checkout. The first one writes the model, effort, cap, time limit, Claude Code version, commit and a hash of the task folder into the run folder. A later call with another value, the counted set included, is refused, and so is the report when a record differs, or when that file, a record or a score is missing or cannot be read. The report then names the file. The checkout, its commit and the Claude Code version are compared again before every session, and a change stops the call; the message says what to restore. Another side may join a trial under the same settings. Before a snapshot of a repo and `HOME` is kept, the values of the keys passed on and strings with the form of a key are replaced.
 
-**Money.** $300 in total for trial and counted set (`--total 300`, one folder). The costs of a chain are guesses until the trial has run. No ticket starts unless its cap and a quarter of the cap are free. A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap, plus a quarter of the cap, is free. The first chain of a pair asks that sum for both sides. So a chain that costs no more than 1.3 times its trial does not stop half way. A dearer one still can, and it is then shown as not finished.
+**Money.** $300 in total for trial and counted set (`--total 300`, one folder). The costs of a chain are guesses until the trial has run. No ticket starts unless its cap and a quarter of the cap are free. A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap, plus a quarter of the cap, is free. So a chain that costs no more than 1.3 times its trial does not stop half way. A dearer one still can, and it is then shown as not finished.
 
-The counted set starts only when four pairs fit after the trial, each chain at 1.3 times the cost of the trial chain of its side, plus one cap and a quarter of it for each side. So chains that cost up to 1.3 times their trial still make four pairs. With the trial's figures the runner says which `--total` would do. If a chain is stopped while a ticket is scored, the next call scores that ticket from its snapshot and pays no second session.
+The counted set starts only when four pairs fit after the trial: each chain at 1.3 times the cost of the trial chain of its side, plus one cap and a quarter of it for each side. The same sum is checked again before every counted chain, for the chains that are still owed: those a side still needs for four finished ones, a started one less what it has spent. So chains that cost up to 1.3 times their trial still make four pairs, and the runner says which `--total` would do. Owed chains run first. A fifth chain that a side does not need runs only when nothing is owed, on its own estimate, so the sides may end with four and five.
+
+If a chain is stopped while a ticket is scored, the next call scores that ticket from its snapshot and pays no second session.
 
 **Limits and fairness.**
 

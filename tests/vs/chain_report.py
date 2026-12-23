@@ -29,6 +29,7 @@ import check_chain  # noqa: E402
 PAIR = ("plain", "kit-habit")
 SIDES = ("plain", "kit", "kit-habit", "plain-notes")
 NEEDED_CHAINS = 4
+MAX_RETRIES = 2  # as in run-chain.sh
 
 
 def load(path):
@@ -150,7 +151,12 @@ def stopped_at(folder, k):
     """(kind, line) for why a chain has no counted ticket k."""
     record = load(os.path.join(folder, "t%d" % k, "record.json"))
     if record and record.get("status") not in ("valid", "limit"):
-        return record.get("status"), "stopped at ticket %d: %s: %s" % (k, record.get("status"), record.get("reason"))
+        closed = ""
+        if record.get("status") == "invalid":
+            tries = [load(p) for p in glob.glob(os.path.join(glob.escape(folder), "t*.old.*", "record.json"))]
+            if sum(1 for t in tries if t and t.get("status") == "invalid") >= MAX_RETRIES:
+                closed = " (retried twice, the chain is closed)"
+        return record.get("status"), "stopped at ticket %d: %s: %s%s" % (k, record.get("status"), record.get("reason"), closed)
     try:
         with open(os.path.join(folder, "stopped"), encoding="utf-8") as handle:
             kind, why = handle.read().split("\n")[:2]

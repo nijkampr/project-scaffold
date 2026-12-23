@@ -6554,7 +6554,7 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 # test-chain.sh takes minutes: it runs beside the rest of the suite and is collected at the end.
 vsc="$tmp/vs-chain.out"
-( if lim 1200 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-test.rc" ) &
+( if lim 1800 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-test.rc" ) &
 vsp="$vsp $!"
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do

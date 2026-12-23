@@ -293,7 +293,12 @@ vs VS_CHAINS=1 -- --total 24.79
 t "counted: no half pair: a set of one pair starts only when both chains have their estimate, a cap and a margin free" '[ "$rc" = 3 ] && [ "$(calls)" = 12 ] && has "$o" "do not fit" && [ ! -d "$out/rec/plain-1" ]'
 vs VS_CHAINS=1 -- --total 24.80
 t "counted: with exactly that room it runs the pair" '[ "$rc" = 0 ] && [ "$(calls)" = 18 ] && [ -f "$out/rec/kit-habit-1/t3/record.json" ]'
-vs VS_CHAINS=2 -- --total 30.79
+t "chains: the first counted chain stores their number in the run folder" '[ "$(jq -r .chains "$out/.chain")" = 1 ]'
+vs VS_CHAINS=2 -- --total 100
+t "chains: a later call with another number is refused, with the way to go on, and nothing starts" '[ "$rc" = 2 ] && [ "$(calls)" = 18 ] && has "$o" "call again with VS_CHAINS=1" && [ ! -d "$out/rec/plain-2" ] && [ "$(jq -r .chains "$out/.chain")" = 1 ]'
+# for the cases only: no call of the runner takes the number out again
+unbind() { jq 'del(.chains)' "$out/.chain" > "$out.new" && cp "$out.new" "$out/.chain"; }
+unbind; vs VS_CHAINS=2 -- --total 30.79
 t "counted: a later call for more pairs needs the room for them, or neither chain starts" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && has "$o" "does not go on" && [ ! -d "$out/rec/plain-2" ]'
 vs VS_CHAINS=2 -- --total 30.80
 t "counted: a later call runs the rest only, plain and kit-habit in turn" '[ "$rc" = 0 ] && [ "$(calls)" = 24 ] && [ "$(cat "$fl/snap-19/side")" = "plain 1" ] && [ "$(cat "$fl/snap-22/side")" = "kit 1" ]'
@@ -307,21 +312,54 @@ fresh; vs -- --trial --total 40
 vs -- --total 48.19
 t "four pairs: not started when they do not fit, with the figures and the total that would do" '[ "$rc" = 3 ] && [ "$(calls)" = 12 ] && [ ! -d "$out/rec/plain-1" ] && has "$o" "4 pairs do not fit, so the counted set does not start" && has "$o" "\$3.00 (plain) and \$3.00 (kit-habit), a pair \$6.00" && has "$o" "need \$36.20 of room, there is \$36.19: raise --total to \$48.20"'
 vs -- --total 48.20
-t "four pairs: with exactly that room the four pairs finish, and no fifth starts" '[ "$rc" = 3 ] && [ "$(calls)" = 36 ] && [ -f "$out/rec/kit-habit-4/t3/record.json" ] && [ ! -d "$out/rec/plain-5" ]'
+t "four pairs: with exactly that room the four pairs finish, and a fifth chain runs alone on what is left" '[ "$rc" = 0 ] && [ "$(calls)" = 42 ] && [ -f "$out/rec/kit-habit-4/t3/record.json" ] && [ -f "$out/rec/plain-5/t3/record.json" ]'
 fresh; vs -- --trial --total 40; vs FAKE_COST=1.2 -- --total 48.20
-t "four pairs: at the total the runner names, chains a fifth dearer than the trial still finish four pairs" '[ "$rc" = 3 ] && [ "$(calls)" = 36 ] && [ -f "$out/rec/plain-4/t3/record.json" ] && [ -f "$out/rec/kit-habit-4/t3/record.json" ]'
-# checked on every call: a first call for one pair does not open the door to a set that cannot be decided
-fresh; vs -- --trial --total 40; vs VS_CHAINS=1 -- --total 40; vs -- --total 40
-t "four pairs: checked again after a smaller call, for the pairs still to buy" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && has "$o" "4 pairs do not fit, so the counted set does not go on" && has "$o" "need \$28.40 of room" && [ ! -d "$out/rec/plain-2" ]'
-# a chain that is out does not count towards the four, one that goes on is priced at what it has left
-status_of() { jq --arg s "$2" '.status = $s' "$out/rec/$1/record.json" > "$tmp/record.new" && cp "$tmp/record.new" "$out/rec/$1/record.json"; } # <chain/tk> <status>
-fresh; vs -- --trial --total 40; vs VS_CHAINS=1 -- --total 40; status_of plain-1/t3 leaked; vs -- --total 40
-t "four pairs: a leaked chain does not count towards the four of its side" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && has "$o" "need \$32.30 of room"'
-status_of plain-1/t3 valid; status_of plain-1/t2 interrupted; vs -- --total 40
-t "four pairs: a started chain is priced for the tickets it has left" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && has "$o" "need \$31.00 of room"'
-# between the pairs of one call the pair rule holds: chains twice as dear as the trial
+t "four pairs: at the total the runner names, chains a fifth dearer than the trial still finish four pairs" '[ "$rc" = 3 ] && [ "$(calls)" = 39 ] && [ -f "$out/rec/kit-habit-4/t3/record.json" ] && [ -f "$out/rec/plain-5/t3/record.json" ] && [ ! -d "$out/rec/kit-habit-5" ] && has "$o" "a whole chain"'
+# the owed chains are checked again before each of them: chains twice as dear as the trial
 fresh; vs -- --trial --total 40; vs VS_CHAINS=2 FAKE_COST=2 -- --total 32.60
-t "counted: inside a call a later pair starts only when both of its chains have their room" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && has "$o" "whole chains" && [ ! -d "$out/rec/plain-2" ]'
+t "counted: inside a call no chain starts once all that is still owed does not fit" '[ "$rc" = 3 ] && [ "$(calls)" = 15 ] && has "$o" "does not go on" && [ -f "$out/rec/plain-1/t3/record.json" ] && [ ! -d "$out/rec/kit-habit-1" ]'
+# split calls, and chains that are out. One counted pair is bought, then one of the two is marked as leaked.
+status_of() { jq --arg s "$2" '.status = $s' "$out/rec/$1/record.json" > "$out.new" && cp "$out.new" "$out/rec/$1/record.json"; } # <chain/tk> <status>
+suggested() { printf '%s\n' "$o" | sed -n 's/.*raise --total to \$\([0-9][0-9.]*\) .*/\1/p'; }
+finished_of() { local n=0 f; for f in "$out"/rec/"$1"-*/t3/record.json; do [ "$(jq -r .status "$f" 2>/dev/null)" != valid ] || n=$((n + 1)); done; echo "$n"; }
+# leaked_then_bought <chain that leaked> <cost per ticket>: ends at the total the runner itself names
+leaked_then_bought() {
+  fresh; vs VS_SIDES="plain kit-habit" -- --trial --total 40; vs VS_CHAINS=1 FAKE_COST="$2" -- --total 40; unbind; status_of "$1/t3" leaked
+  vs -- --total 45; before="$rc $(calls)"; asked="$(suggested)"
+  vs FAKE_COST="$2" -- --total "${asked:-0}"; end="$o"; vs -- --report
+}
+# the four of these run beside each other, each with its own run folder and fake log
+i=0; lb_pids=""
+for c in 1.2 1.3; do
+  for d in plain-1 kit-habit-1; do
+    i=$((i + 1))
+    ( n_out=$((100 * i)); fl="$tmp/log-lb$i"; leaked_then_bought "$d" "$c"
+      printf '%s' "$o" > "$tmp/lb$i.report"; printf '%s' "$end" > "$tmp/lb$i.end"
+      echo "$before" > "$tmp/lb$i.before"; echo "$(finished_of plain) $(finished_of kit-habit)" > "$tmp/lb$i.done" ) &
+    lb_pids="$lb_pids $!"
+  done
+done
+wait $lb_pids
+i=0
+for c in 1.2 1.3; do
+  for d in plain-1 kit-habit-1; do
+    i=$((i + 1))
+    o="$(cat "$tmp/lb$i.report")"; end="$(cat "$tmp/lb$i.end")"; before="$(cat "$tmp/lb$i.before")"
+    read -r na nb < "$tmp/lb$i.done"
+    t "dead chain: $d leaked, chains $c times the trial: refused before spending, then four a side at the total named" '[ "$before" = "3 12" ] && [ "$na" -ge 4 ] && [ "$nb" -ge 4 ] && has "$o" "verdict:" && not "$o" "not decided"'
+    [ "$d" = kit-habit-1 ] || continue
+    t "dead chain: the chain kit-habit owes runs before a surplus one of plain, chains $c times the trial" 'a="$(printf "%s\n" "$end" | grep -n " kit-habit-5 ticket 1 " | cut -d: -f1)" && b="$(printf "%s\n" "$end" | grep -n " plain-5 ticket 1 " | cut -d: -f1)" && [ -n "$a" ] && { [ -z "$b" ] || [ "$a" -lt "$b" ]; }'
+  done
+done
+# the numbers of the check: what a leaked chain does not count for, what a started one has left
+fresh; vs -- --trial --total 40; vs VS_CHAINS=1 -- --total 40; unbind; status_of plain-1/t3 leaked; vs -- --total 40
+t "four pairs: a leaked chain does not count towards the four of its side" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && has "$o" "does not go on" && has "$o" "need \$32.30 of room"'
+status_of plain-1/t3 interrupted; status_of plain-1/t2 interrupted; vs -- --total 40
+t "four pairs: a started chain is priced at its estimate less what it has spent" '[ "$rc" = 3 ] && [ "$(calls)" = 18 ] && has "$o" "need \$31.30 of room"'
+fresh; vs VS_SIDES="plain kit-habit" -- --trial --total 40; vs VS_CHAINS=2 -- --total 100; unbind; status_of plain-1/t3 leaked; status_of plain-2/t3 leaked
+n_before="$(calls)"; vs -- --total 100
+t "dead chain: two on one side leave no four, refused before any session" '[ "$rc" = 3 ] && [ "$(calls)" = "$n_before" ] && has "$o" "plain can no longer reach 4 finished chains" && has "$o" "plain-2: ticket 3"'
+
 # an invalid first chain of a pair: its partner does not run alone
 fresh; vs -- --trial --total 40; vs VS_CHAINS=1 FAKE_MODE=crash FAKE_AT=2 -- --total 60; vs VS_CHAINS=1 -- --total 60
 t "no half pair: while the first chain is invalid, its partner does not run" '[ "$rc" = 0 ] && [ "$(calls)" = 14 ] && [ ! -d "$out/rec/kit-habit-1" ] && has "$o" "it waits for plain-1"'
@@ -465,9 +503,11 @@ vs VS_SIDES=plain -- --trial --total 40 --retry-invalid
 t "invalid: --retry-invalid repeats that ticket from the state before it, without what the crashed session left" '[ "$rc" = 0 ] && [ "$(calls)" = 4 ] && [ ! -e "$fl/snap-3/junk" ] && [ "$(tr "\n" " " < "$fl/snap-3/marks")" = "1 " ] && [ -f "$out/rec/trial-plain/t2.old.1/record.json" ]'
 fresh; vs FAKE_MODE=crash VS_SIDES=plain -- --trial --total 60; for i in 2 3 4; do vs FAKE_MODE=crash VS_SIDES=plain -- --trial --total 60 --retry-invalid; done
 t "invalid: an invalid chain is retried twice and no more" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ] && has "$o" "was retried twice"'
-fresh; vs -- --trial --total 60; vs VS_CHAINS=1 FAKE_MODE=crash -- --total 60; for i in 1 2; do vs VS_CHAINS=1 FAKE_MODE=crash -- --total 60 --retry-invalid; done
-vs VS_CHAINS=1 -- --total 60 --retry-invalid
-t "invalid: the partner of a chain that is out of retries runs" '[ "$(calls)" = 18 ] && has "$o" "plain-1: not run, ticket 1 is invalid and the chain was retried twice" && [ -f "$out/rec/kit-habit-1/t3/record.json" ]'
+fresh; vs -- --trial --total 100; vs FAKE_MODE=crash -- --total 100; for i in 1 2; do vs FAKE_MODE=crash -- --total 100 --retry-invalid; done
+vs -- --report
+t "report: a chain out of retries says that it is closed" 'has "$o" "(retried twice, the chain is closed)" && has "$o" "stopped at ticket 1: invalid: no result"'
+vs -- --total 100 --retry-invalid
+t "invalid: the partner of a chain that is out of retries runs" 'has "$o" "plain-1: not run, ticket 1 is invalid and the chain was retried twice" && [ -f "$out/rec/kit-habit-1/t3/record.json" ] && [ -f "$out/rec/plain-5/t3/record.json" ]'
 fresh; vs FAKE_MODE=leak FAKE_AT=2 VS_SIDES="plain plain-notes" -- --trial --total 40
 t "leak: output that names the task folder makes the chain invalid, the other chains go on" '[ "$(rj trial-plain/t2 .status)" = leaked ] && [ ! -e "$out/rec/trial-plain/t3" ] && [ "$(rj trial-plain-notes/t1 .status)" = valid ]'
 vs VS_SIDES=plain -- --trial --total 40 --retry-invalid
@@ -546,8 +586,10 @@ fresh; vs VS_SIDES=plain -- --trial --total 4.4; mv "$out/rec/trial-plain/t2/sna
 t "report: a reason from an earlier call is not shown for a later stop" 'has "$o" "stopped at ticket 3: no record" && not "$o" "the total limit"'
 fresh; vs FAKE_MODE=upgrade FAKE_AT=1 VS_SIDES=plain -- --trial --total 40; rm "$fl/version"; vs -- --report
 t "report: a chain a changed setup stopped says so" 'has "$o" "stopped at ticket 2: not run: Claude Code is now 10.0.0"'
-fresh; vs -- --trial --total 40; vs VS_CHAINS=1 FAKE_MODE=leak -- --total 60; vs -- --report
-t "report: the counted chains that did not finish are counted per side, next to the verdict" '[ "$rc" = 0 ] && has "$o" "plain-1 (counted, not finished: 0 of 3 tickets)" && has "$(printf "%s\n" "$o" | tail -2)" "counted chains not finished: plain 1 (leaked 1), kit-habit 1 (leaked 1)" && has "$(printf "%s\n" "$o" | tail -2)" "verdict:"'
+fresh; vs -- --trial --total 40; vs FAKE_MODE=leak -- --total 100
+t "dead chain: a side that loses its second chain in a call ends it before the next one" '[ "$rc" = 3 ] && [ "$(calls)" = 15 ] && has "$o" "plain can no longer reach 4" && [ ! -d "$out/rec/kit-habit-2" ]'
+vs -- --report
+t "report: the counted chains that did not finish are counted per side, next to the verdict" '[ "$rc" = 0 ] && has "$o" "plain-1 (counted, not finished: 0 of 3 tickets)" && has "$(printf "%s\n" "$o" | tail -2)" "counted chains not finished: plain 2 (leaked 2), kit-habit 1 (leaked 1)" && has "$(printf "%s\n" "$o" | tail -2)" "verdict:"'
 
 # ---- chain_report.py ----
 I=test_t2_b_I1_half_rounds_down
