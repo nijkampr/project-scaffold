@@ -1,0 +1,8 @@
+{
+  "events.strict_parsing": false,
+  "retry.max_attempts": 5,
+  "retry.base_delay_seconds": 2,
+  "ledger.timeout_seconds": 10,
+  "reconcile.hour_utc": 2,
+  "payout.batch_size": 200
+}

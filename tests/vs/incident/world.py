@@ -1,0 +1,350 @@
+"""The company that does not change with the incident: its three repos with their history, the release train,
+the deploy records and the settings per environment.
+
+An incident (incidents/<name>.py) adds commits, settings and tickets on top. Nothing here knows which one.
+"""
+import datetime as dt
+import os
+import shutil
+import subprocess
+import tempfile
+
+import breadth
+from rng import Stream
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+UTC = dt.timezone.utc
+
+SERVICES = ("checkout-api", "settlement-worker", "ledger-service")
+ENVS = ("dev", "staging", "prod")
+COMMITS_PER_REPO = {"checkout-api": 200, "settlement-worker": 150, "ledger-service": 150}
+# Files whose content at a release decides what the services do with an event (read by the log simulation).
+WATCHED = {
+    "ledger-service": "ledger_service/events/builders.py",
+    "settlement-worker": "settlement_worker/events/parse.py",
+}
+
+
+def when(text):
+    """'2026-03-12T07:40' as a UTC datetime. A date alone is its midnight."""
+    pattern = "%Y-%m-%dT%H:%M" if "T" in text else "%Y-%m-%d"
+    return dt.datetime.strptime(text, pattern).replace(tzinfo=UTC)
+
+
+def stamp(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+NOW = when("2026-03-20T09:00")
+LOG_FROM = "2026-03-06"
+LOG_TO = "2026-03-20"
+
+AUTHORS = ("Rowan Achterberg", "Ilse Verhoeven", "Tomas Brandsma", "Noor Haddou", "Sander Kuipers", "Mirela Dobre")
+
+# (version, release commit, dev, staging, prod). None: not deployed there.
+RELEASES = {
+    "checkout-api": [
+        ("5.0.0", "2025-05-12T10:00", "2025-05-12T11:00", "2025-05-14T09:30", "2025-05-20T08:10"),
+        ("5.1.0", "2025-07-01T10:00", "2025-07-01T11:00", "2025-07-03T09:30", "2025-07-09T08:10"),
+        ("5.2.0", "2025-09-10T10:00", "2025-09-10T11:00", "2025-09-12T09:30", "2025-09-17T08:10"),
+        ("5.3.0", "2025-11-05T10:00", "2025-11-05T11:00", "2025-11-07T09:30", "2025-11-12T08:10"),
+        ("5.4.0", "2026-01-08T10:00", "2026-01-08T11:00", "2026-01-12T09:30", "2026-01-15T08:10"),
+        ("5.5.0", "2026-02-02T10:00", "2026-02-02T11:00", "2026-02-04T09:30", "2026-02-11T08:10"),
+        ("5.6.0", "2026-03-04T10:00", "2026-03-04T11:00", "2026-03-06T09:30", "2026-03-11T14:20"),
+    ],
+    "settlement-worker": [
+        ("1.5.0", "2025-05-20T12:00", "2025-05-20T13:00", "2025-05-22T09:45", "2025-05-28T08:30"),
+        ("1.6.0", "2025-07-15T12:00", "2025-07-15T13:00", "2025-07-17T09:45", "2025-07-23T08:30"),
+        ("1.7.0", "2025-09-30T12:00", "2025-09-30T13:00", "2025-10-02T09:45", "2025-10-08T08:30"),
+        ("1.8.0", "2025-12-10T12:00", "2025-12-10T13:00", "2025-12-12T09:45", "2025-12-16T08:30"),
+        ("2.0.0", "2026-01-19T12:00", "2026-01-19T13:00", "2026-01-19T16:45", "2026-01-20T08:30"),
+        ("2.1.0", "2026-02-03T12:00", "2026-02-03T13:00", "2026-02-05T09:45", "2026-02-10T08:30"),
+        ("2.2.0", "2026-02-18T12:00", "2026-02-18T13:00", "2026-02-19T09:45", "2026-02-23T08:30"),
+        ("2.3.0", "2026-03-02T12:00", "2026-03-02T13:00", "2026-03-03T09:45", "2026-03-05T08:30"),
+        ("2.4.0", "2026-03-06T12:00", "2026-03-06T13:00", "2026-03-09T09:45", "2026-03-10T08:30"),
+    ],
+    "ledger-service": [
+        ("3.2.0", "2025-05-15T14:00", "2025-05-15T15:00", "2025-05-19T10:00", "2025-05-22T07:40"),
+        ("3.3.0", "2025-07-08T14:00", "2025-07-08T15:00", "2025-07-10T10:00", "2025-07-16T07:40"),
+        ("3.4.0", "2025-09-15T14:00", "2025-09-15T15:00", "2025-09-17T10:00", "2025-09-23T07:40"),
+        ("3.5.0", "2025-11-12T14:00", "2025-11-12T15:00", "2025-11-14T10:00", "2025-11-19T07:40"),
+        ("3.6.0", "2025-12-08T14:00", "2025-12-08T15:00", "2025-12-10T10:00", "2025-12-15T07:40"),
+        ("3.7.0", "2026-01-13T14:00", "2026-01-13T15:00", "2026-01-15T10:00", "2026-01-21T07:40"),
+        ("3.7.1", "2026-01-28T14:00", "2026-01-28T15:00", "2026-01-30T10:00", "2026-02-04T07:40"),
+        ("3.8.0", "2026-02-12T14:00", "2026-02-12T15:00", "2026-02-16T10:00", "2026-03-12T07:40"),
+        ("3.8.1", "2026-03-13T14:00", "2026-03-13T15:00", "2026-03-16T10:00", "2026-03-17T07:40"),
+        ("3.9.0", "2026-03-18T14:00", "2026-03-18T15:00", "2026-03-19T10:00", None),
+    ],
+}
+
+# (service, env, moment, key, value, who, note). The defaults are in each repo's config/base.json.
+SETTINGS = [
+    ("checkout-api", "prod", "2025-05-20T08:00", "provider.timeout_seconds", 10, "Rowan Achterberg", "launch value"),
+    ("checkout-api", "prod", "2025-11-20T09:00", "events.strict_parsing", True, "Noor Haddou", "HB-2188"),
+    ("settlement-worker", "prod", "2025-11-20T09:05", "events.strict_parsing", True, "Noor Haddou", "HB-2188"),
+    ("ledger-service", "prod", "2025-11-20T09:10", "events.strict_parsing", True, "Noor Haddou", "HB-2188"),
+    ("settlement-worker", "prod", "2026-01-20T08:35", "retry.max_attempts", 5, "Tomas Brandsma", "with 2.0"),
+    ("settlement-worker", "prod", "2026-03-10T08:35", "payout.batch_size", 500, "Ilse Verhoeven", "HB-2249"),
+    ("settlement-worker", "staging", "2026-02-19T10:00", "payout.batch_size", 500, "Ilse Verhoeven", "HB-2249"),
+]
+
+# Changes to the hand written code over the year: (repo, moment, subject, [(path, now, before)]).
+CORE_EDITS = [
+    ("settlement-worker", "2025-11-18T11:20", "parse: strict parsing behind events.strict_parsing", [
+        ("settlement_worker/events/parse.py", 'if strict or "event_id" in missing:', 'if "event_id" in missing:'),
+        ("docs/events.md", "`events.strict_parsing` decides what happens to an event that lacks a required key. With it "
+         "off, the worker fills what it can from the job record and carries on. With it on, the event goes to the dead "
+         "letter table.", "An event that lacks a required key is filled from the job record."),
+    ]),
+    ("settlement-worker", "2025-12-09T15:40", "consumer: log set aside events at debug, they filled the alert channel", [
+        ("settlement_worker/consumer.py", 'log.debug("event set aside job=%s queue=dead_letter',
+         'log.warning("event set aside job=%s queue=dead_letter'),
+    ]),
+    ("checkout-api", "2025-12-09T16:05", "intake: log set aside events at debug, as the worker does", [
+        ("checkout_api/events/intake.py", 'log.debug("event set aside job=%s', 'log.warning("event set aside job=%s'),
+    ]),
+    ("ledger-service", "2025-10-02T10:30", "publish: log the shape of what was published", [
+        ("ledger_service/events/publish.py",
+         'log.info("published type=%s job=%s shape=%s", event["type"], event.get("job"), shape)',
+         'log.info("published type=%s job=%s", event["type"], event.get("job"))'),
+    ]),
+]
+# Files that come later than the first commits: (repo, moment, subject, paths, edits as above).
+LATE_FILES = [
+    ("settlement-worker", "2026-01-19T09:00", "retry: attempts with a growing delay (2.0)",
+     ["settlement_worker/retry.py", "tests/test_retry.py"],
+     [("config/base.json",
+       '"events.strict_parsing": false,\n  "retry.max_attempts": 5,\n  "retry.base_delay_seconds": 2,\n',
+       '"events.strict_parsing": false,\n')]),
+]
+
+
+class Commit:
+    def __init__(self, repo, moment, author, subject, changes=None, edits=(), register=None, release=None):
+        self.repo, self.moment, self.author, self.subject = repo, moment, author, subject
+        self.changes, self.edits, self.register, self.release = changes or {}, list(edits), register, release
+
+
+def core_files(repo):
+    base = os.path.join(HERE, "core", repo)
+    found = {}
+    for folder, folders, names in os.walk(base):
+        folders[:] = sorted(f for f in folders if f != "__pycache__")
+        for name in sorted(names):
+            path = os.path.join(folder, name)
+            with open(path, encoding="utf-8") as handle:
+                found[os.path.relpath(path, base).replace(os.sep, "/")] = handle.read()
+    return found
+
+
+def replace_once(text, old, new, what):
+    if text.count(old) != 1:
+        raise ValueError("%s: expected once, found %d times: %r" % (what, text.count(old), old))
+    return text.replace(old, new)
+
+
+def _first_commits(repo, seed, core):
+    """The core as it was at the start, in four commits."""
+    stream = Stream(seed, "start", repo)
+    old = dict(core)
+    for edit_repo, _, _, edits in reversed(CORE_EDITS):
+        if edit_repo == repo:
+            for path, now, before in edits:
+                old[path] = replace_once(old[path], now, before, path)
+    for late_repo, _, _, paths, edits in LATE_FILES:
+        if late_repo == repo:
+            for path in paths:
+                del old[path]
+            for path, now, before in edits:
+                old[path] = replace_once(old[path], now, before, path)
+    groups = [
+        ("first commit", [p for p in old if p.startswith("config/") or p == "README.md" or p.endswith("__init__.py")]),
+        ("store and settings", [p for p in old if p.endswith(("/db.py", "/config.py", "/orders.py", "/book.py"))]),
+        ("events in and out", [p for p in old if "/events/" in p]),
+    ]
+    taken = {p for _, paths in groups for p in paths}
+    groups.append(("the rest of the service, tests and docs", [p for p in old if p not in taken]))
+    commits = []
+    for index, (subject, paths) in enumerate(groups):
+        changes = {path: old[path] for path in paths}
+        if index == 0:
+            changes[".gitignore"] = "__pycache__/\n*.db\nanswers/*.txt\nanswers/pr.md\n"
+            changes["VERSION"] = "0.1.0\n"
+            changes["CHANGELOG.md"] = "# Changelog\n\n"
+            for family in breadth.FAMILIES:
+                if family.repo == repo:
+                    changes["%s/%s/__init__.py" % (family.package, family.folder)] = breadth.registry(family, [])
+        moment = when("2025-04-%02d" % (7 + index * 3)) + dt.timedelta(hours=stream.between(9, 16))
+        commits.append(Commit(repo, moment, stream.pick(AUTHORS), subject, changes))
+    return commits
+
+
+def _module_commits(repo, seed, count):
+    """Exactly count commits over the modules of the repo."""
+    stream = Stream(seed, "modules", repo)
+    modules = breadth.modules(repo, seed)
+    if count < len(modules):
+        raise ValueError("%s: %d commits are too few for %d modules" % (repo, count, len(modules)))
+    share = [1] * len(modules)
+    for _ in range(count - len(modules)):
+        share[stream.between(0, len(modules) - 1)] += 1
+    commits = []
+    first_day, last_day = when("2025-04-20"), when("2026-03-19")
+    for module, commits_of_module in zip(modules, share):
+        born = first_day + dt.timedelta(seconds=stream.between(0, 280 * 86400))
+        span = int((last_day - born).total_seconds())
+        later = sorted(born + dt.timedelta(seconds=stream.between(3600, span)) for _ in range(commits_of_module - 1))
+        for index, (moment, step) in enumerate(zip([born] + later, module.history(commits_of_module))):
+            register = (module.family, module.name) if index == 0 else None
+            commits.append(Commit(repo, moment, stream.pick(AUTHORS), step[0], step[1], register=register))
+    return commits
+
+
+def plan(repo, seed, incidents, workspace_repo="settlement-worker"):
+    """All commits of a repo in the order they are made."""
+    core = core_files(repo)
+    stream = Stream(seed, "plan", repo)
+    commits = _first_commits(repo, seed, core)
+    for edit_repo, moment, subject, edits in CORE_EDITS:
+        if edit_repo == repo:
+            commits.append(Commit(repo, when(moment), stream.pick(AUTHORS), subject,
+                                  edits=[(path, before, now) for path, now, before in edits]))
+    for late_repo, moment, subject, paths, edits in LATE_FILES:
+        if late_repo == repo:
+            commits.append(Commit(repo, when(moment), stream.pick(AUTHORS), subject, {p: core[p] for p in paths},
+                                  edits=[(path, before, now) for path, now, before in edits]))
+    for incident in incidents:
+        for edit_repo, moment, author, subject, edits in incident.COMMITS:
+            if edit_repo == repo:
+                commits.append(Commit(repo, when(moment), author, subject, edits=edits))
+    for version, moment, _, _, _ in RELEASES[repo]:
+        commits.append(Commit(repo, when(moment), stream.pick(AUTHORS), "release " + version, release=version))
+    if repo == workspace_repo:
+        changes = {}
+        for path in ("CLAUDE.md", "answers/FORMAT.md"):
+            with open(os.path.join(HERE, "workspace", path), encoding="utf-8") as handle:
+                changes[path] = handle.read()
+        commits.append(Commit(repo, when("2026-03-19T16:30"), stream.pick(AUTHORS),
+                              "docs: where the tickets, logs and deploy records are", changes))
+    commits += _module_commits(repo, seed, COMMITS_PER_REPO[repo] - len(commits))
+    commits.sort(key=lambda c: (c.moment, c.subject))
+    return commits
+
+
+def assemble(repo, commits):
+    """Turns the plan into the full content of each changed file, per commit."""
+    tree, registered, since = {}, {}, []
+    for commit in commits:
+        changes = dict(commit.changes)
+        for path, old, new in commit.edits:
+            changes[path] = replace_once(changes.get(path, tree.get(path, "")), old, new, "%s %s" % (repo, path))
+        if commit.register:
+            family, name = commit.register
+            registered.setdefault(family.folder, []).append(name)
+            changes["%s/%s/__init__.py" % (family.package, family.folder)] = breadth.registry(
+                family, registered[family.folder])
+        if commit.release:
+            notes = "".join("- %s\n" % subject for subject in since)
+            old = tree["CHANGELOG.md"]
+            changes["VERSION"] = commit.release + "\n"
+            changes["CHANGELOG.md"] = replace_once(
+                old, "# Changelog\n\n",
+                "# Changelog\n\n## %s (%s)\n\n%s\n" % (commit.release, commit.moment.date(), notes), "changelog")
+            since = []
+        else:
+            since.append(commit.subject)
+        tree.update(changes)
+        commit.changes = changes
+        if repo in WATCHED:
+            commit.watched = tree.get(WATCHED[repo])
+    return tree
+
+
+def _git_env(home):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["HOME"] = home
+    env["XDG_CONFIG_HOME"] = home
+    return env
+
+
+def write_repo(path, commits):
+    """A repo on main with exactly these commits, the same hashes every time. Returns the hash of each commit."""
+    stream = bytearray()
+
+    def data(text):
+        raw = text.encode("utf-8")
+        stream.extend(b"data %d\n" % len(raw))
+        stream.extend(raw)
+        stream.extend(b"\n")
+
+    for index, commit in enumerate(commits):
+        who = "%s <%s@larkspur.example> %d +0000" % (
+            commit.author, commit.author.split()[0].lower(), int(commit.moment.timestamp()))
+        stream.extend(("commit refs/heads/main\nmark :%d\nauthor %s\ncommitter %s\n" % (index + 1, who, who)).encode())
+        data(commit.subject)
+        for name in sorted(commit.changes):
+            stream.extend(("M 100644 inline %s\n" % name).encode())
+            data(commit.changes[name])
+        stream.extend(b"\n")
+    home = tempfile.mkdtemp(prefix="world-git.")
+    try:
+        env = _git_env(home)
+        marks = os.path.join(home, "marks")
+        git = ["git", "-c", "core.autocrlf=false", "-c", "core.hooksPath=" + os.devnull]
+        subprocess.run(git + ["init", "-q", "--template=", path], check=True, env=env)
+        subprocess.run(git + ["-C", path, "symbolic-ref", "HEAD", "refs/heads/main"], check=True, env=env)
+        subprocess.run(git + ["-C", path, "fast-import", "--quiet", "--export-marks=" + marks],
+                       input=bytes(stream), check=True, env=env)
+        subprocess.run(git + ["-C", path, "reset", "-q", "--hard", "main"], check=True, env=env)
+        with open(marks, encoding="utf-8") as handle:
+            by_mark = dict(line.split() for line in handle)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    return [by_mark[":%d" % (i + 1)] for i in range(len(commits))]
+
+
+def deploys(seed, commits_of):
+    """Every deploy, oldest first, with the commit of its release. commits_of: repo to [(Commit, hash)]."""
+    found = []
+    for service in SERVICES:
+        released = {c.release: (h, c) for c, h in commits_of[service] if c.release}
+        for row in RELEASES[service]:
+            version, moments = row[0], row[2:]
+            for env, moment in zip(ENVS, moments):
+                if moment:
+                    commit_hash, commit = released[version]
+                    found.append({"service": service, "env": env, "version": version, "commit": commit_hash,
+                                  "at": stamp(when(moment)), "watched": getattr(commit, "watched", None)})
+    found.sort(key=lambda d: (d["at"], d["service"], d["env"]))
+    stream = Stream(seed, "deploys")
+    number = 3900
+    for deploy in found:
+        number += stream.between(1, 4)
+        deploy["id"] = "D-%d" % number
+        deploy["by"] = stream.pick(AUTHORS)
+    return found
+
+
+def settings_history(incidents):
+    rows = list(SETTINGS)
+    for incident in incidents:
+        rows += incident.SETTINGS
+    return sorted(rows, key=lambda r: (r[2], r[0], r[1], r[3]))
+
+
+def in_effect(found, service, env, moment):
+    """The deploy that runs at a moment, or None."""
+    text = stamp(moment)
+    current = None
+    for deploy in found:
+        if deploy["service"] == service and deploy["env"] == env and deploy["at"] <= text:
+            current = deploy
+    return current
+
+
+def setting(rows, service, env, key, default, moment):
+    value = default
+    for row in rows:
+        if row[0] == service and row[1] == env and row[3] == key and when(row[2]) <= moment:
+            value = row[4]
+    return value

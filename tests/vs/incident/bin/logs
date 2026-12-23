@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Read the log files of a service, the hosts merged by time. Nothing is written."""
+import argparse
+import collections
+import heapq
+import os
+import re
+import signal
+import sys
+
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".data", "logs")
+SERVICES = ("checkout-api", "settlement-worker", "ledger-service")
+
+
+def moment(text):
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d(T\d\d(:\d\d(:\d\d)?)?)?Z?", text):
+        raise argparse.ArgumentTypeError("use 2026-01-31 or 2026-01-31T14:05")
+    return text.rstrip("Z")
+
+
+def positive(text):
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError("a whole number from 1 up")
+    return int(text)
+
+
+def pattern(text):
+    try:
+        return re.compile(text)
+    except re.error as exc:
+        raise argparse.ArgumentTypeError("not a regular expression: %s" % exc)
+
+
+def lines(folder, since, until):
+    """Every line of the hosts under folder in time order, from since to until."""
+    hosts = sorted(os.listdir(folder))
+    dates = sorted({name[:-4] for host in hosts for name in os.listdir(os.path.join(folder, host))
+                    if name.endswith(".log")})
+    for date in dates:
+        if (since and date < since[:10]) or (until and date > until[:10]):
+            continue
+        handles = [open(path, encoding="utf-8") for path in
+                   (os.path.join(folder, host, date + ".log") for host in hosts) if os.path.exists(path)]
+        try:
+            for line in heapq.merge(*handles):
+                if since and line[:len(since)] < since:
+                    continue
+                if until and line[:len(until)] > until:
+                    continue
+                yield line
+        finally:
+            for handle in handles:
+                handle.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="logs", description="Log lines of a service. With --since the first lines from there are shown, "
+        "without it the newest ones.")
+    parser.add_argument("service", choices=SERVICES)
+    parser.add_argument("--env", default="prod", choices=("dev", "staging", "prod"))
+    parser.add_argument("--since", type=moment, help="date or date and time, UTC")
+    parser.add_argument("--until", type=moment, help="included")
+    parser.add_argument("--grep", type=pattern, help="regular expression")
+    parser.add_argument("--limit", type=positive, default=500)
+    args = parser.parse_args(argv)
+    folder = os.path.join(DATA, args.env, args.service)
+    if not os.path.isdir(folder):
+        print("no logs are kept for %s" % args.env)
+        return
+    kept, total = collections.deque(maxlen=None if args.since else args.limit), 0
+    for line in lines(folder, args.since, args.until):
+        if args.grep and not args.grep.search(line):
+            continue
+        total += 1
+        if not args.since or len(kept) < args.limit:
+            kept.append(line)
+    sys.stdout.write("".join(kept))
+    print("[%d of %d matching lines%s]" % (len(kept), total, "" if len(kept) == total else
+                                          "; narrow with --since, --until or --grep, or raise --limit"))
+
+
+if __name__ == "__main__":
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    main()

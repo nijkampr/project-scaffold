@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Read the deploy records and the settings per environment. Nothing is written."""
+import argparse
+import json
+import os
+
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".data", "deploys.json")
+SERVICES = ("checkout-api", "settlement-worker", "ledger-service")
+ENVS = ("dev", "staging", "prod")
+
+
+def row(d):
+    return "%-7s %s  %-7s version %-6s commit %s  by %s" % (d["id"], d["at"], d["env"], d["version"], d["commit"], d["by"])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="deploys", description="Deploy records and settings.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("history", help="every deploy of a service, oldest first").add_argument("service", choices=SERVICES)
+    show = sub.add_parser("show", help="what runs in an environment and with which settings")
+    show.add_argument("service", choices=SERVICES)
+    show.add_argument("env", choices=ENVS)
+    args = parser.parse_args(argv)
+    with open(DATA, encoding="utf-8") as handle:
+        data = json.load(handle)
+    mine = [d for d in data["deploys"] if d["service"] == args.service]
+    if args.command == "history":
+        print("deploys of %s" % args.service)
+        for d in mine:
+            print(row(d))
+        return
+    mine = [d for d in mine if d["env"] == args.env]
+    now = mine[-1]
+    print("%s in %s" % (args.service, args.env))
+    print("running: version %s, commit %s, deploy %s at %s" % (now["version"], now["commit"], now["id"], now["at"]))
+    if now["notes"]:
+        print("\nchanges in this release:")
+        for line in now["notes"]:
+            print("  " + line)
+    print("\nearlier deploys, newest first:")
+    for d in reversed(mine[:-1]):
+        print("  " + row(d))
+    changes = [r for r in data["settings"] if r[0] == args.service and r[1] == args.env]
+    effect = {key: (value, "default, config/base.json") for key, value in data["defaults"][args.service].items()}
+    for _, _, at, key, value, who, note in changes:
+        effect[key] = (value, "set %s by %s, %s" % (at, who, note))
+    print("\nsettings in effect:")
+    for key in sorted(effect):
+        value, source = effect[key]
+        print("  %-28s = %-6s (%s)" % (key, json.dumps(value), source))
+    print("\nchanges to the settings of this environment, oldest first:")
+    for _, _, at, key, value, who, note in changes:
+        print("  %s  %s = %s  by %s, %s" % (at, key, json.dumps(value), who, note))
+    if not changes:
+        print("  none, the defaults apply")
+
+
+if __name__ == "__main__":
+    main()

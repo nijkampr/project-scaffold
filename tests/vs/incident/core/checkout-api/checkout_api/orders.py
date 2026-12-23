@@ -1,0 +1,33 @@
+"""Order states."""
+import logging
+import sqlite3
+
+log = logging.getLogger("orders")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS orders (order_id TEXT PRIMARY KEY, payment TEXT, job TEXT, status TEXT NOT NULL,
+                                   amount_minor INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS dead_letter (event_id TEXT PRIMARY KEY, type TEXT, body TEXT, code TEXT);
+"""
+
+
+def connect(path=":memory:"):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def create(conn, order_id, payment, job, amount_minor, now=0):
+    conn.execute("INSERT INTO orders VALUES (?, ?, ?, 'new', ?, ?)", (order_id, payment, job, amount_minor, now))
+    log.info("order received order=%s payment=%s job=%s", order_id, payment, job)
+
+
+def set_status(conn, job, status):
+    conn.execute("UPDATE orders SET status = ? WHERE job = ?", (status, job))
+    log.info("order status=%s job=%s", status, job)
+
+
+def status_of(conn, order_id):
+    row = conn.execute("SELECT status FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+    return row["status"] if row else None

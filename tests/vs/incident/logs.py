@@ -1,0 +1,319 @@
+"""The log files: payments walking through the three services, plus the ordinary noise of the hosts.
+
+Every message is one that the code of the repos writes. What happens to a booking event is not scripted: the event
+builder of the deployed ledger and the parser of the deployed worker are run on it.
+
+A day is written from its own random streams, so days can be made in batches: days 1 to 14 at once give the same
+files as 1 to 7 followed by 8 to 14.
+"""
+import datetime as dt
+import json
+import os
+
+import world
+from rng import Stream
+
+HOSTS = {
+    "prod": {"checkout-api": ("co-1", "co-2"), "settlement-worker": ("wk-1", "wk-2"), "ledger-service": ("lg-1", "lg-2")},
+    "staging": {"checkout-api": ("co-s1",), "settlement-worker": ("wk-s1",), "ledger-service": ("lg-s1",)},
+}
+PAYMENTS_A_DAY = {"prod": (870, 650), "staging": (40, 8)}  # weekday, weekend
+BACKGROUND = {"prod": 1.0, "staging": 0.08}
+SETTLE_LOOKBACK = 6    # days a payment can still write lines after the day it started
+SWEEP_LOOKBACK = 14    # days the sweeper looks back
+
+CO, WK, LG = world.SERVICES
+DAY = 86400000
+
+
+def day_start(day):
+    """Milliseconds since 1970 at the start of a date."""
+    return (day - dt.date(1970, 1, 1)).days * DAY
+
+
+class Context:
+    def __init__(self, seed, incidents, deploys):
+        self.seed, self.incidents, self.deploys = seed, incidents, deploys
+        self.settings = world.settings_history(incidents)
+        self.rates = {"timeout_slow": 0.05, "timeout": 0.004, "lock": 0.45, "split": 0.055}
+        for incident in incidents:
+            self.rates.update(getattr(incident, "RATES", {}))
+        self._code, self._payments, self._running = {}, {}, {}
+
+    def setting(self, service, env, key, default, ms):
+        moment = dt.datetime.fromtimestamp(ms / 1000, world.UTC)
+        return world.setting(self.settings, service, env, key, default, moment)
+
+    def running(self, service, env, ms):
+        """The deploy in effect, or the first one for a moment before any."""
+        key = (service, env)
+        if key not in self._running:
+            self._running[key] = [(int(world.when(d["at"][:16]).timestamp() * 1000), d) for d in self.deploys
+                                  if d["service"] == service and d["env"] == env]
+        found = self._running[key][0][1]
+        for at, deploy in self._running[key]:
+            if at <= ms:
+                found = deploy
+        return found
+
+    def space(self, source, name):
+        if source not in self._code:
+            space = {}
+            exec(compile(source, name, "exec"), space)  # code of the generated repos, which we wrote
+            self._code[source] = space
+        return self._code[source]
+
+    def booking(self, env, shape, ms):
+        """What the deployed worker does with the deployed ledger's event: 'ok', 'fill' or 'park'."""
+        builders = self.space(self.running(LG, env, ms)["watched"], "builders.py")
+        parser = self.space(self.running(WK, env, ms)["watched"], "parse.py")
+        entry = {"entry_id": "en-0", "job": "J-0", "txn_ref": "t-0",
+                 "lines": [("cash", 100), ("merchant:1", -90), ("fee:platform", -10)]}
+        raw = json.dumps(builders["booked_" + shape](entry))
+        try:
+            parser["parse"](raw, True)
+            return "ok"
+        except parser["Unreadable"]:
+            return "park" if self.setting(WK, env, "events.strict_parsing", False, ms) else "fill"
+
+    # -- payments ---------------------------------------------------------------------------------
+
+    def payments(self, env, day):
+        """The payments that start on a day, each with every line it will write."""
+        key = (env, day)
+        if key not in self._payments:
+            stream = Stream(self.seed, "payments", env, day.isoformat())
+            count = PAYMENTS_A_DAY[env][1 if day.weekday() >= 5 else 0]
+            count = count * stream.between(92, 108) // 100
+            starts = sorted(stream.between(0, DAY - 1) for _ in range(count))
+            self._payments[key] = [self._payment(env, stream, day_start(day) + at) for at in starts]
+        return self._payments[key]
+
+    def _payment(self, env, stream, start):
+        hosts = HOSTS[env]
+        co, wk, lg = (stream.pick(hosts[s]) for s in world.SERVICES)
+        p = {"order": "ord_" + stream.hex(8), "payment": "pay_" + stream.hex(12), "job": "J-" + stream.hex(8),
+             "entry": "en-" + stream.hex(10), "start": start, "lines": [], "authorised": None, "closed": None,
+             "parked": None}
+        lines, job, payment = p["lines"], p["job"], p["payment"]
+        at = [start]
+
+        def step(low, high):
+            at[0] += stream.between(low, high)
+            return at[0]
+
+        def say(service, host, level, component, message, ms=None):
+            lines.append((at[0] if ms is None else ms, service, host, level, component, message))
+
+        method = stream.pick(["card"] * 31 + ["ideal"] * 12 + ["sepa"] * 4 + ["paypal"] * 3)
+        split = stream.chance(self.rates["split"]) and method in ("card", "ideal")
+        say(CO, co, "INFO", "api", "POST /v1/orders 201 %dms" % stream.between(18, 140))
+        step(1, 20)
+        say(CO, co, "INFO", "orders", "order received order=%s payment=%s job=%s" % (p["order"], payment, job))
+        limit = self.setting(CO, env, "provider.timeout_seconds", 10, start)
+        rate = self.rates["timeout_slow" if limit <= 5 else "timeout"]
+        attempt = 1
+        while True:
+            step(5, 40)
+            say(CO, co, "DEBUG", "provider", "request sent payment=%s job=%s attempt=%d" % (payment, job, attempt))
+            if not stream.chance(rate):
+                break
+            step(limit * 1000, limit * 1000 + 30)
+            say(CO, co, "ERROR", "provider", "request timed out after %dms payment=%s job=%s attempt=%d"
+                % (limit * 1000, payment, job, attempt))
+            attempt += 1
+            if attempt > 3:
+                say(CO, co, "ERROR", "provider", "no answer from the provider payment=%s job=%s" % (payment, job))
+                step(1, 10)
+                say(CO, co, "INFO", "orders", "order status=failed job=%s" % job)
+                p["closed"] = at[0]
+                return p
+        step(180, 2600)
+        outcome = "declined" if stream.chance(0.03) else "succeeded"
+        say(CO, co, "INFO", "provider", "response status=%s payment=%s job=%s" % (outcome, payment, job))
+        step(200, 4000)
+        say(CO, co, "INFO", "api", "POST /v1/webhooks/provider 200 %dms" % stream.between(4, 30))
+        say(CO, co, "INFO", "webhooks", "webhook accepted outcome=%s job=%s" % (outcome, job))
+        if outcome == "declined":
+            say(CO, co, "INFO", "orders", "order status=failed job=%s" % job)
+            p["closed"] = at[0]
+            return p
+        say(CO, co, "INFO", "orders", "order status=pending job=%s" % job)
+        p["authorised"] = at[0]
+        if method == "sepa":  # the funds arrive days later, sometimes not at all
+            days, never, extra = stream.between(1, 3), stream.chance(0.04), stream.between(0, DAY // 3)
+            if never:
+                return p
+            at[0] += days * DAY + extra
+        step(20, 200)
+        say(CO, co, "INFO", "publish", "published type=payment.authorized job=%s" % job)
+
+        def locked():
+            minute = at[0] % DAY // 60000
+            if 120 <= minute < 145 and stream.chance(self.rates["lock"]):
+                say(WK, wk, "ERROR", "reconcile", "database is locked job=%s attempt=1 of=3" % job)
+                step(1500, 6000)
+
+        def intake(kind):
+            say(WK, wk, "DEBUG", "consumer", "intake type=%s job=%s" % (kind, job))
+            locked()
+
+        step(30, 900)
+        intake("payment.authorized")
+        if stream.chance(0.008):
+            say(WK, wk, "DEBUG", "consumer", "event set aside job=%s queue=duplicates code=E_DUP" % job, at[0] + 800)
+        step(2, 30)
+        say(WK, wk, "INFO", "consumer", "settlement opened job=%s" % job)
+        step(2, 50)
+        say(WK, wk, "INFO", "settle", "booking requested job=%s" % job)
+        step(20, 700)
+        say(LG, lg, "DEBUG", "intake", "booking request read job=%s" % job)
+        step(3, 60)
+        say(LG, lg, "INFO", "book", "booked job=%s entry=%s lines=%d" % (job, p["entry"], 3 if split else 2))
+        step(2, 40)
+        shape = "split" if split else "single"
+        say(LG, lg, "INFO", "publish", "published type=entry.booked job=%s shape=%s" % (job, shape))
+        step(20, 900)
+        intake("entry.booked")
+        result = self.booking(env, shape, at[0])
+        step(1, 25)
+        if result == "park":
+            say(WK, wk, "DEBUG", "consumer", "event set aside job=%s queue=dead_letter code=E_SCHEMA" % job)
+            p["parked"] = at[0]
+            return p
+        if result == "fill":
+            say(WK, wk, "DEBUG", "parse", "filled from job record job=%s keys=1" % job)
+        say(WK, wk, "INFO", "settle", "settlement complete job=%s entry=%s" % (job, p["entry"]))
+        step(2, 40)
+        say(WK, wk, "INFO", "publish", "published type=settlement.completed job=%s" % job)
+        if stream.chance(0.3):
+            say(WK, wk, "DEBUG", "payout", "payout line built bank=%s reference=%s"
+                % (stream.pick(("abn", "ing", "rabo", "kbc")), job[2:].rjust(16, "0")))
+        step(30, 700)
+        say(CO, co, "DEBUG", "intake", "intake type=settlement.completed job=%s" % job)
+        say(CO, co, "INFO", "orders", "order status=paid job=%s" % job)
+        p["closed"] = at[0]
+        if stream.chance(0.012):
+            step(3600000, 2 * DAY)
+            say(LG, lg, "INFO", "book", "booked job=%s entry=%s-r lines=%d" % (job, p["entry"], 3 if split else 2))
+            say(LG, lg, "INFO", "reverse", "reversal booked job=%s entry=%s-r" % (job, p["entry"]))
+            say(LG, lg, "INFO", "publish", "published type=entry.reversed job=%s shape=single" % job)
+            step(50, 900)
+            intake("entry.reversed")
+            say(WK, wk, "INFO", "refund", "settlement reversed job=%s reason=shopper_request" % job)
+            say(WK, wk, "INFO", "publish", "published type=refund.completed job=%s" % job)
+            step(30, 700)
+            say(CO, co, "DEBUG", "intake", "intake type=refund.completed job=%s" % job)
+            say(CO, co, "INFO", "orders", "order status=refunded job=%s" % job)
+        return p
+
+    # -- the rest of a day ------------------------------------------------------------------------
+
+    def background(self, env, day):
+        stream = Stream(self.seed, "background", env, day.isoformat())
+        start, hosts = day_start(day), HOSTS[env]
+        lines = []
+
+        def some(per_day, service, level, component, message):
+            for _ in range(int(per_day * BACKGROUND[env] * stream.between(80, 120) / 100 + 0.5)):
+                lines.append((start + stream.between(0, DAY - 1), service, stream.pick(hosts[service]), level,
+                              component, message()))
+
+        for host in hosts[CO]:
+            for tick in range(0, DAY, 300000):
+                lines.append((start + tick + stream.between(0, 900), CO, host, "INFO", "api",
+                              "GET /healthz 200 %dms" % stream.between(0, 3)))
+        some(380, CO, "INFO", "api", lambda: "GET /v1/orders/ord_%s 200 %dms" % (stream.hex(8), stream.between(3, 60)))
+        some(70, CO, "INFO", "api", lambda: "GET /v1/orders/ord_%s 404 %dms" % (stream.hex(8), stream.between(2, 9)))
+        some(90, CO, "INFO", "quote", lambda: "order refused market=%s problems=%d"
+             % (stream.pick(("nl", "be", "de", "fr", "es", "it")), stream.between(1, 2)))
+        some(14, CO, "WARNING", "webhooks", lambda: "bad signature job=None")
+        some(160, WK, "DEBUG", "consumer", lambda: "intake type=partner.notice job=None")
+        some(150, WK, "INFO", "consumer", lambda: "partner notice topic=%s"
+             % stream.pick(("fees", "maintenance", "statement-ready", "rates")))
+        some(5, WK, "DEBUG", "consumer", lambda: "event set aside job=None queue=dead_letter code=E_SCHEMA")
+        some(4, WK, "DEBUG", "consumer", lambda: "event set aside job=None queue=dead_letter code=E_TYPE")
+        some(55, LG, "WARNING", "posting", lambda: "booking outside the limits group=%s problems=%d"
+             % (stream.pick(("cash", "merchant", "fee", "clearing", "fx")), stream.between(1, 3)))
+        some(18, LG, "WARNING", "publish", lambda: "publish failed job=J-%s attempt=1 error=[Errno 104] "
+             "Connection reset by peer" % stream.hex(8))
+        for host in hosts[WK]:
+            checked = stream.between(300, 420) if env == "prod" else stream.between(8, 30)
+            first = start + 2 * 3600000 + stream.between(0, 4000)
+            lines.append((first, WK, host, "INFO", "reconcile", "reconcile started"))
+            lines.append((first + stream.between(1100000, 1500000), WK, host, "INFO", "reconcile",
+                          "reconcile finished checked=%d gaps=0" % checked))
+        for deploy in self.deploys:
+            if deploy["env"] == env and deploy["at"][:10] == day.isoformat():
+                at = int(world.when(deploy["at"][:16]).timestamp() * 1000)
+                for host in hosts[deploy["service"]]:
+                    lines.append((at + stream.between(2000, 40000), deploy["service"], host, "INFO", "boot",
+                                  "starting version=%s" % deploy["version"]))
+        return lines
+
+    def sweeps(self, env, day):
+        start, lines = day_start(day), []
+        window = [p for back in range(SWEEP_LOOKBACK, -1, -1)
+                  for p in self.payments(env, day - dt.timedelta(days=back))]
+        host = HOSTS[env][CO][0]
+        for hour in (1, 7, 13, 19):
+            now = start + hour * 3600000 + 5000
+            waiting = [p for p in window if p["authorised"] is not None and p["authorised"] < now - 3600000
+                       and (p["closed"] is None or p["closed"] > now)]
+            for index, p in enumerate(waiting):
+                lines.append((now + index, CO, host, "WARNING", "sweeper", "order awaiting completion order=%s age=%ds"
+                              % (p["order"], (now - p["start"]) // 1000)))
+            lines.append((now + len(waiting), CO, host, "INFO", "sweeper", "sweep finished waiting=%d" % len(waiting)))
+        return lines
+
+    def day_lines(self, env, day):
+        first = day_start(day)
+        lines = [line for back in range(SETTLE_LOOKBACK, -1, -1)
+                 for p in self.payments(env, day - dt.timedelta(days=back))
+                 for line in p["lines"] if first <= line[0] < first + DAY]
+        lines += self.background(env, day)
+        lines += self.sweeps(env, day)
+        for incident in self.incidents:
+            if hasattr(incident, "log_lines"):
+                lines += incident.log_lines(self, env, day)
+        lines.sort()
+        return lines
+
+
+def write_days(context, data, first, last, until=None):
+    """Writes data/logs/<env>/<service>/<host>/<date>.log for each date from first to last, both included.
+
+    until: a datetime; nothing later is written. A day written again with a later until keeps its earlier lines.
+    """
+    day, end = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+    clip = None if until is None else int(until.timestamp() * 1000)
+    while day <= end:
+        start, date = day_start(day), day.isoformat()
+        for env in HOSTS:
+            files = {(s, h): [] for s, hosts in HOSTS[env].items() for h in hosts}
+            for ms, service, host, level, component, message in context.day_lines(env, day):
+                if clip is not None and ms > clip:
+                    continue
+                offset = ms - start
+                out = files[(service, host)]
+                out.append("%sT%02d:%02d:%02d.%03dZ %s %-7s lid=%s-%s%s-%05d %s: %s\n" % (
+                    date, offset // 3600000, offset // 60000 % 60, offset // 1000 % 60, offset % 1000, host, level,
+                    host, date[5:7], date[8:], len(out) + 1, component, message))
+            for (service, host), out in files.items():
+                folder = os.path.join(data, "logs", env, service, host)
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, date + ".log"), "w", encoding="utf-8", newline="") as handle:
+                    handle.write("".join(out))
+        day += dt.timedelta(days=1)
+
+
+def parked(context, first, last, until=None):
+    """The prod payments whose booking event was set aside, oldest first."""
+    day, end = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+    clip = None if until is None else int(until.timestamp() * 1000)
+    found = []
+    while day <= end:
+        found += [p for p in context.payments("prod", day)
+                  if p["parked"] is not None and (clip is None or p["parked"] <= clip)]
+        day += dt.timedelta(days=1)
+    return sorted(found, key=lambda p: p["parked"])

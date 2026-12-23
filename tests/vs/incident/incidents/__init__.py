@@ -1,0 +1,23 @@
+"""One module per incident. load('a') gives the module of incident a.
+
+A module holds only what makes its world different:
+
+  COMMITS   (repo, moment, author, subject, [(path, old, new)]) added to the history
+  SETTINGS  rows as in world.SETTINGS
+  RATES     optional, overrides the rates of logs.Context
+  tickets_of(context)     its tickets, as tickets.ticket() makes them
+  key(context, found)     the answer: what a right diagnosis names
+  log_lines(context, env, day)   optional, extra log lines (ms, service, host, level, component, message)
+"""
+import importlib
+
+NAMES = ("a", "b")
+
+
+def load(name):
+    if name not in NAMES:
+        raise ValueError("unknown incident %r, known: %s" % (name, ", ".join(NAMES)))
+    module = importlib.import_module("incidents." + name)
+    if getattr(module, "STUB", False):
+        raise ValueError("incident %r is not built yet" % name)
+    return module
