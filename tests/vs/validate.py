@@ -17,14 +17,27 @@ Prints one line per condition (ok, FAIL or skip) and exits 1 when one failed. It
     list, and every file that list names is in the repo the model sees
   - requirements.tsv lists every hidden test once, and for each the phrase that documents the requirement is in the named file of
     the repo the model sees (or in prompt.md).
+The lines of a solution are printed as soon as it and all before it in name order are judged. One that cannot be judged (the
+worker raises) is a FAIL line with its name.
+TERM, INT (Ctrl-C) and HUP, also sent to the whole process group, end it with 128 plus the signal (supervise.py): everything it
+started is killed and its temp folders are removed. A test that moved the folder away keeps what it moved. A signal while Python still starts, before the first lines of this file have
+run, has Python's own effect: TERM ends it, an INT may be lost or mishandled, so the exit code is then not 130.
 """
+import os
+import sys
+
+if __name__ == "__main__":  # before the other imports: a signal during those is handled too
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # not there under -I or PYTHONSAFEPATH
+    import supervise
+    del sys.path[0]
+    supervise.supervise("vs-validate.")  # returns only in the worker process
+
 import concurrent.futures
 import json
-import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +49,10 @@ def report(ok, what, why=""):
     global fails
     if not ok:
         fails += 1
-    print(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why))
+    try:
+        print(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why), flush=True)
+    except BrokenPipeError:  # the reader has gone (| head): carry on without output, the exit code still counts
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def git(repo, *args):
@@ -169,6 +185,15 @@ def sections_check(task, name, repo):
     report(not missing, "%s: the list of kit-sections.md names only files of its repo" % name, "not there: %s" % " ".join(missing))
 
 
+def try_solution(task, sols, s, dest):
+    """judge_solution, with an exception turned into a result, so that the solution is named. Returns (what is wrong, hint, result)."""
+    try:
+        wrong, r = judge_solution(task, sols, s, dest)
+    except Exception as e:
+        return "could not be judged", norm("%s: %s" % (type(e).__name__, e)), None
+    return wrong, "see %s/from" % s, r
+
+
 def main(task):
     task = os.path.abspath(task)
     name = os.path.basename(task)
@@ -183,12 +208,13 @@ def main(task):
         actual = {}
         report(any(read_expect(sols, s) == ["pass"] for s in os.listdir(sols)), "%s: has a reference solution (expect: pass)" % name, "no solution folder says pass")
         solutions = sorted(os.listdir(sols))
-        # side by side, but reported in the order of the names, so the output is the same every time
-        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
-            judged = list(pool.map(lambda s: judge_solution(task, sols, s, os.path.join(work, "s-" + s)), solutions))
-        for s, (wrong, r) in zip(solutions, judged):
+        # side by side, but reported in the order of the names, so the output is the same every time. map gives each result as soon
+        # as it and those before it are there, so a later solution that hangs does not hold back their lines
+        pool = concurrent.futures.ThreadPoolExecutor(WORKERS)
+        judged = pool.map(lambda s: try_solution(task, sols, s, os.path.join(work, "s-" + s)), solutions)
+        for s, (wrong, hint, r) in zip(solutions, judged):
             if wrong:
-                report(False, "%s: solution %s: %s" % (name, s, wrong), "see %s/from" % s)
+                report(False, "%s: solution %s: %s" % (name, s, wrong), hint)
                 continue
             actual[s] = frozenset(r["hidden_failed"]) | frozenset(r["existing_failed"])
             want = read_expect(sols, s)
