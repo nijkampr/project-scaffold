@@ -86,7 +86,7 @@ tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real
 .github/               the CI workflow and ci-logic.sh
 ```
 
-The review measurement is run with `VS=1 bash tests/vs/run-review.sh --total <usd>`; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#review-catch-rate-the-plan). `bash tests/vs/run-review.sh --check` builds and judges every listed tree and spends nothing.
+The review measurement is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-review.sh --total <usd>`; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#review-catch-rate-the-plan). `bash tests/vs/run-review.sh --check` builds and judges every listed tree and spends nothing.
 
 The measurement over several sessions is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-chain.sh --trial --total <usd>` and then without `--trial` on the same `--out` folder, both from a clean checkout of one commit; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#work-over-several-sessions-the-plan). `python3 tests/vs/validate_chain.py tests/vs/tasks-chain/orders` proves the tickets, tests and solutions and spends nothing.
 

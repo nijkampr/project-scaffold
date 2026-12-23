@@ -387,7 +387,7 @@ do_run() { # <task> <side> <n>: returns 0 when the run got a record
   elif [ "$sub" = error_max_turns ]; then
     status=limit; reason="turn limit"
   elif [ -z "$res" ] || [ "$rc" != 0 ] || [ "$(printf '%s' "$res" | jq -r '.is_error // false')" = true ]; then
-    status=invalid; reason="no result (crash, account limit or network): $(printf '%s %s' "$(printf '%s' "$res" | jq -r '.result // empty' 2>/dev/null | head -c 150)" "$(head -c 150 "$rd/stderr.txt")" | tr '\n' ' ')"
+    status=invalid; reason="no result (crash, account limit or network): $(run_error "$res" "$rd/stderr.txt")"
   else
     status=valid; reason=""
     local cj; cj="$(python3 "$check" "$tasks_dir/$t" "$rd/ws/repo" 2>"$rd/check.err")"; printf '%s\n' "$cj" > "$rd/check.json"

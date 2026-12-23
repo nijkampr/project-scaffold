@@ -187,6 +187,26 @@ if vals and os.path.isdir(gitdir):
 ' "$1" $secret_names 2>&3 || echo "warning: could not remove the secrets from $1" >&3
 }
 
+# What goes to the console or into a record is redacted BEFORE it is cut short: a key cut in two no longer matches its value.
+redact_text() { # stdin to stdout, every secret value replaced as in redact_run; nothing comes out when that fails
+  [ -n "$secret_names" ] || { cat; return; }
+  # shellcheck disable=SC2086
+  python3 -B -I -c '
+import json, os, sys
+b = sys.stdin.buffer.read()
+for n in sys.argv[1:]:
+    v = os.environ.get(n, "")
+    if len(v) >= 8:
+        for form in {v, json.dumps(v)[1:-1]}:
+            b = b.replace(form.encode(), ("<redacted:%s>" % n).encode())
+sys.stdout.buffer.write(b)
+' $secret_names
+}
+# run_error <result line> <stderr file>: one short redacted line on why a run gave no result
+run_error() {
+  printf '%s %s' "$(printf '%s' "$1" | jq -r '.result // empty' 2>/dev/null | redact_text | head -c 150)" "$(redact_text < "$2" | head -c 150)" | tr '\n' ' '
+}
+
 # ---- money ----
 # One number per run folder: the cost counted in its record, and the cap for a folder whose record is missing, unreadable or holds
 # anything but a finite number of 0 or more (a run that is gone without a record may have spent money, so it never counts as 0).

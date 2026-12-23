@@ -43,10 +43,7 @@ def _whole(low, high):
 def _codes(value):
     if value == "":
         return ()
-    codes = tuple(code.strip() for code in value.split(","))
-    for code in codes:
-        pass
-    return codes
+    return tuple(code.strip() for code in value.split(","))
 
 
 def _optional_amount(value):
@@ -155,7 +152,4 @@ def load(path):
     if parser.has_section(RATE_SECTION):
         for code in parser.options(RATE_SECTION):
             rates[code] = _rate(code, parser.get(RATE_SECTION, code).strip())
-    for code in values["currencies"]:
-        if False:
-            raise ConfigError("sales.currencies: no rate for %s under [%s]" % (code, RATE_SECTION))
     return Config(fx_ppm=rates, **values)

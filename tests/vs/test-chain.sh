@@ -5,7 +5,9 @@
 # validate_chain.py. FAKE_MODE and FAKE_AT make the fake misbehave at one ticket: crash, hang, leak (names the task folder), budget,
 # key (prints and writes the key), shapes (writes strings that have the form of a key), plant (writes an instruction file above the
 # run folder), branch (commits on a branch of its own), loose (commits nothing), ps (prints the command lines of the processes above
-# it), cat (prints the file FAKE_LEAK names). FAKE_LEAK is the text that mode leak prints.
+# it), cat (prints the file FAKE_LEAK names), edit (changes the file FAKE_PLANT of the checkout), commit (commits in the repo
+# FAKE_PLANT), upgrade (another version from then on), cut (a key where the error line is cut short). FAKE_LEAK is the text that
+# mode leak prints.
 set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 vsd="$root/tests/vs"
@@ -166,11 +168,11 @@ run_v
 fl="$tmp/log"; export_vars="FAKE_LOG FAKE_MODE FAKE_AT FAKE_COST FAKE_PLANT FAKE_LEAK"
 # the sessions work under $base, the runner records the commit of $co
 base="$tmp/base"; co="$tmp/checkout"; mkdir "$base" "$co"
-git -C "$co" init -q; git -C "$co" -c user.email=vs@example.invalid -c user.name=vs commit -q --allow-empty -m one
+git -C "$co" init -q; echo one > "$co/kit.txt"; git -C "$co" add kit.txt; git -C "$co" -c user.email=vs@example.invalid -c user.name=vs commit -qm one
 cat > "$tmp/bin/claude" <<'G'
 #!/usr/bin/env bash
 d="$FAKE_LOG"
-case "${1:-}" in --version) echo "${FAKE_VERSION:-9.9.9} (Claude Code)"; exit 0 ;; esac
+case "${1:-}" in --version) v="$(cat "$d/version" 2>/dev/null)"; echo "${v:-${FAKE_VERSION:-9.9.9}} (Claude Code)"; exit 0 ;; esac
 n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n"
 s="$d/snap-$n"; mkdir -p "$s"
 printf '%s\n' "$@" > "$s/args"; pwd > "$s/cwd"; cat > "$s/prompt"; echo "$HOME" > "$s/home"
@@ -196,6 +198,10 @@ case "$mode" in
   hang) trap '' TERM INT HUP; echo $$ >> "$d/pids"; sleep 300 > /dev/null 2>&1 & echo $! >> "$d/pids"; wait ;;
   key) echo "$ANTHROPIC_API_KEY" > key.txt ;;
   plant) echo x > "$FAKE_PLANT" ;;
+  edit) echo x >> "$FAKE_PLANT" ;;
+  commit) git -C "$FAKE_PLANT" -c user.email=vs@example.invalid -c user.name=vs commit -q --allow-empty -m moved ;;
+  upgrade) echo 10.0.0 > "$d/version" ;;
+  cut) printf '%0140d%s\n' 0 "$ANTHROPIC_API_KEY" >&2; exit 1 ;;
   shapes) { echo "ghp_0123456789abcdefghijABCDEFGHIJ012345"; echo "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz"; } > "$HOME/.creds"
           echo "risk-assessment-abcdefghijklmnopqrstuvwxyz0123456789" > words.txt ;;
   branch) git checkout -qb "feat/t$k" ;;
@@ -409,6 +415,20 @@ vs VS_SIDES=plain -- --trial --total 5
 t "hard kill: a ticket folder without a record counts at the cap, so the next ticket must fit on top of it" '[ "$rc" = 3 ] && [ "$(calls)" = 1 ] && has "$o" "spent so far \$3.0000"'
 vs VS_SIDES=plain -- --trial --total 40
 t "hard kill: that ticket is then run, the old folder kept" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ] && [ -d "$out/rec/trial-plain/t2.old.1" ]'
+
+# the checkout and Claude Code are compared again before every session
+moved() { # <description> <mode> <FAKE_PLANT> <expected text> <command that puts it back>
+  fresh; vs FAKE_MODE=$2 FAKE_AT=1 FAKE_PLANT="$3" VS_SIDES=plain -- --trial --total 40
+  t "recheck: $1 during ticket 1 stops the call before ticket 2, with how to go on" '[ "$rc" = 2 ] && [ "$(calls)" = 1 ] && [ "$(rj trial-plain/t1 .status)" = valid ] && [ ! -e "$out/rec/trial-plain/t2" ] && has "$o" "'"$4"'" && has "$o" "To go on, restore the checkout"'
+  eval "$5"; vs VS_SIDES=plain -- --trial --total 40
+  t "recheck: after $1 is put back, the same call goes on at ticket 2" '[ "$rc" = 0 ] && [ "$(calls)" = 3 ] && [ "$(rj trial-plain/t3 .status)" = valid ]'
+}
+moved "a tracked file changed" edit "$co/kit.txt" "changed since this call started" 'git -C "$co" checkout -q kit.txt'
+moved "another commit" commit "$co" "changed since this call started" 'git -C "$co" reset -q --hard HEAD~1'
+moved "another version of Claude Code" upgrade - "Claude Code is now 10.0.0" 'rm "$fl/version"'
+# an error line is redacted before it is cut short
+fresh; vs FAKE_MODE=cut FAKE_AT=1 VS_SIDES=plain -- --trial --total 40
+t "secrets: a key that the error line cuts in two is in no record and not on the screen" '[ "$(rj trial-plain/t1 .status)" = invalid ] && not "$o" "sk-test-AB" && ! grep -rqa "sk-test-AB" "$out/rec"'
 
 # invalid, leaked, limit
 fresh; vs FAKE_MODE=crash FAKE_AT=2 VS_SIDES="plain kit" -- --trial --total 40

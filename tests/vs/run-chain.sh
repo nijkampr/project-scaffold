@@ -20,6 +20,7 @@
 #     trial chains, the last by the rule above.
 #   - Every real run needs VS_MODEL and a clean git checkout. The first one writes <out>/.chain: model, effort, cap, time limit,
 #     Claude Code version, commit and a hash of the task folder. A later call, and --report, refuse when one of these differs.
+#   - HEAD, the checkout and the Claude Code version are compared again before every session; a change stops the call (exit 2).
 #   - A ticket with a record is never run again. A stopped run continues at the next ticket: the repo and HOME are restored from the
 #     snapshot of the last finished ticket, at the same path. A ticket that was killed half way is run again, its cost still counts.
 #   - A session that ends invalid (a crash, an account or network error) stops the set (exit 1). --retry-invalid repeats that ticket.
@@ -438,7 +439,7 @@ run_ticket() {
   elif [ "$sub" = error_max_turns ]; then
     status=limit; reason="turn limit"
   elif [ -z "$res" ] || [ "$rc" != 0 ] || [ "$(printf '%s' "$res" | jq -r '.is_error // false')" = true ]; then
-    status=invalid; reason="no result (crash, account limit or network): $(printf '%s %s' "$(printf '%s' "$res" | jq -r '.result // empty' 2>/dev/null | head -c 150)" "$(head -c 150 "$cur_work/stderr.txt")" | tr '\n' ' ')"
+    status=invalid; reason="no result (crash, account limit or network): $(run_error "$res" "$cur_work/stderr.txt")"
   else
     status=valid; reason=""
   fi
@@ -499,6 +500,16 @@ cur_work=""
 echo
 echo "versions: Claude Code $version"
 echo "spent so far under $out: \$$(spent_now)"
+# what was checked at the start, checked again: a session may have changed it, or an update may have arrived
+setup_change() {
+  local c v
+  c="$(git -C "$checkout" status --porcelain 2>/dev/null)" || c="git status failed"
+  if [ -n "$c" ] || [ "$(git -C "$checkout" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+    echo "the checkout $checkout changed since this call started (another commit, or it is dirty now)."; return
+  fi
+  v="$(claude --version 2>/dev/null | head -1)"; [ -n "$v" ] || v="unknown"
+  [ "$v" = "$version" ] || echo "Claude Code is now $v, not $version as at the start of this call."
+}
 stop_limit() { echo "stopping: spent so far \$$(spent_now) $1 would pass the total limit \$$total. $cur_name and later chains did not go on." >&2; exit 3; }
 # Before the first counted chain: four pairs have to fit, else the money buys no verdict.
 if [ "$trial" != 1 ]; then
@@ -537,6 +548,8 @@ while read -r name side n; do
     if [ ! -f "$out/rec/$name/t$next/pending.json" ]; then
       parent_problem="$(where_problem)"
       if [ -n "$parent_problem" ]; then echo "error: $(parent_msg) Nothing more was started." >&2; exit 2; fi
+      changed_setup="$(setup_change)"
+      if [ -n "$changed_setup" ]; then echo "error: $changed_setup $name ticket $next and later sessions did not start. To go on, restore the checkout (commit $commit, clean) and Claude Code $version, then call again." >&2; exit 2; fi
       [ "$(fits "$(spent_now)" "$(awk -v c="$cap" -v m="$margin" 'BEGIN { printf "%.4f", c + m }')")" = 1 ] \
         || stop_limit "plus the cap of the next ticket \$$cap and a margin of \$$margin"
     fi
