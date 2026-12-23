@@ -127,7 +127,7 @@ copy() { # <src-root> <relative-file> <dest-root>
     if [ ! -e "$t" ] && [ ! -L "$t" ]; then
       echo "skip: PROGRESS.md (this repo already keeps its log in .claude/PROGRESS.md. An unattended session cannot write there: $here/docs/daily-use.md says how to move it)"; skipped=$((skipped + 1)); return
     fi
-    echo "note: this repo has two progress logs: PROGRESS.md and .claude/PROGRESS.md. The one CLAUDE.md or AGENTS.md names counts, else PROGRESS.md."
+    echo "note: this repo has two progress logs: PROGRESS.md and .claude/PROGRESS.md. The one CLAUDE.md or AGENTS.md names alone counts. Else PROGRESS.md counts only with a \"Blocked / needs the owner\" heading, as the kit's log has, else .claude/PROGRESS.md. Naming the log in CLAUDE.md settles it."
   fi
   if [ -e "$t" ] || [ -L "$t" ]; then
     if [ -f "$t" ] && cmp -s "$1/$2" "$t"; then how="same as the kit"; else how="differs from the kit"; differ=$((differ + 1)); fi

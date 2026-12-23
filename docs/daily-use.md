@@ -65,7 +65,7 @@ The personas, what each looks at and how to pick them are in [kit/personas/READM
 
 ## The progress log
 
-`PROGRESS.md` at the repo root is where Claude records what is done, what is open and what was decided. `/handoff` and `/pickup` take the log you name, or the one a run's handoff file names, then `PROGRESS.md`, then `.claude/PROGRESS.md`, where older kits put it. When both of the last two exist they use the one that `CLAUDE.md` or `AGENTS.md` names, else the root one, and mention the other. Long sessions get summarised automatically and lose detail. The log does not.
+`PROGRESS.md` at the repo root is where Claude records what is done, what is open and what was decided. `/handoff` and `/pickup` take the log you name, or the one a run's handoff file names, then `PROGRESS.md`, then `.claude/PROGRESS.md`, where older kits put it. With two files the preference changed: older kits preferred `.claude/PROGRESS.md`. Now the one that `CLAUDE.md` or `AGENTS.md` names alone counts. Else the root file counts only if it has the kit's "Blocked / needs the owner" heading (a roadmap has none), else `.claude/PROGRESS.md`. The skills say which one they used and mention the other. Naming the log in `CLAUDE.md` settles it. Long sessions get summarised automatically and lose detail. The log does not.
 
 - The coordinator (the main session) keeps it. Helper agents report to the coordinator and do not edit it.
 - Ask Claude to keep it updated as it goes, and to read it first when you come back to a task.
@@ -78,9 +78,12 @@ Claude Code treats `.claude/` as a [protected path](https://code.claude.com/docs
 | Permission mode | A write under `.claude/` |
 |---|---|
 | `default`, `acceptEdits` | asks you |
+| `plan` | can be allowed in an interactive terminal session that has bypass permissions available, else a classifier decides when it reviews commands during planning, and you are asked when it does not |
 | `auto` | a classifier decides |
 | `dontAsk` | refused |
 | `bypassPermissions` | allowed |
+
+Only the `dontAsk` row was measured; the other rows are from the Claude Code docs, and without a person a prompt amounts to a refusal.
 
 A session without a person runs into this. On Claude Code 2.1.354, `claude -p --permission-mode dontAsk` with Edit, Write and Bash allowed refused to edit, write or append to a log under `.claude/`, and edited a file at the repo root. The session reports the refusal and carries on, so the log goes stale. That is why new installs keep the log at the root.
 
@@ -90,7 +93,7 @@ A log you have under `.claude/` stays where it is and is still found. To move it
 git mv .claude/PROGRESS.md PROGRESS.md
 ```
 
-If git does not track the file, use `mv`. A run's log (`.claude/PROGRESS-<topic>.md`) moves the same way, with the `Progress log:` line of its handoff file.
+If git does not track the file, use `mv`. A run's log (`.claude/PROGRESS-<topic>.md`) moves the same way, with the `Progress log:` line of its handoff file. In an old install, also change the `Progress log:` line of `.claude/handoff.md`, the run kit's template, from `.claude/PROGRESS-<topic>.md` to `PROGRESS-<topic>.md`, so that new runs log at the root.
 
 ## Leaving and coming back
 
