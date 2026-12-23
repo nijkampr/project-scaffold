@@ -50,7 +50,7 @@ jobs:
       matrix:
         # ubuntu-22.04 ships jq 1.6, ubuntu-latest (24.04) ships jq 1.7, macOS has the newest from Homebrew.
         os: ${{ fromJSON(needs.changes.outputs.os) }}
-    # A macOS run takes 25 to 35 minutes.
+    # A macOS run takes 30 to 40 minutes.
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

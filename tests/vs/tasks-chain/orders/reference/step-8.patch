@@ -1,0 +1,303 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ecb47e4..d064fbe 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,7 @@
+ 
+ ## [Unreleased]
+ 
++- `report customer-year` per book year, and `category remove`.
+ - Customer discounts with `customer discount`, and `quote clear` for old quotes.
+ - Sales representatives: `rep add`, `customer set-rep` and `report commission`.
+ - Volume promotions: `promo add`, `promo list` and `promo remove`.
+diff --git a/docs/catalog.md b/docs/catalog.md
+index cf18add..4b8f610 100644
+--- a/docs/catalog.md
++++ b/docs/catalog.md
+@@ -47,3 +47,6 @@ price in it by a percentage, each rounded half up.
+ `price raise CATEGORY PERCENT --date D` prints for each product on sale in the
+ category the old and the new price, rounded half up. It only changes the prices
+ with `--apply`, and then records them in the price history.
++
++`category remove` is for a category without products: it is no longer listed,
++and its record stays. Naming it again brings it back.
+diff --git a/docs/cli.md b/docs/cli.md
+index e634993..22100b8 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -43,6 +43,7 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ | `price raise CATEGORY PERCENT --date D [--apply]` | show what a raise of every product on sale would do; `--apply` does it |
+ | `category list` | categories with the number of products |
+ | `category rename OLD NEW` | rename |
++| `category remove NAME` | stop listing a category without products |
+ | `category raise NAME PERCENT [--date D]` | raise every price of a category |
+ | `customer add NAME [--limit AMT]` | add a customer, prints the id |
+ | `customer points CUSTOMER` | prints the loyalty points |
+@@ -62,6 +63,7 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ |---|---|
+ | `customer discount CUSTOMER PERCENT` | fixed discount on goods lines added from now on |
+ | `quote clear --before D [--apply]` | cancel quotes whose last good day is before D; without `--apply` it only lists them |
++| `report customer-year --year Y [--csv FILE]` | bought, credited and paid per customer over a book year |
+ | `rep add NAME PERCENT` | add a sales representative |
+ | `customer set-rep CUSTOMER NAME` | give a customer to a representative |
+ | `report commission --year Y [--csv FILE]` | commission per representative over a book year |
+diff --git a/docs/data.md b/docs/data.md
+index 28619f0..7248b49 100644
+--- a/docs/data.md
++++ b/docs/data.md
+@@ -7,7 +7,7 @@ text written YYYY-MM-DD.
+ 
+ | Table | Columns |
+ |---|---|
+-| `categories` | `id`, `name` |
++| `categories` | `id`, `name`, `removed` |
+ | `products` | `id`, `sku`, `name`, `price_cents`, `category_id`, `reorder_level`, `retired`, `supplier_id` |
+ | `promos` | `id`, `name`, `product_id`, `min_qty`, `discount_bp`, `removed` |
+ | `price_history` | `id`, `product_id`, `price_cents`, `date` |
+@@ -61,6 +61,7 @@ The defaults are:
+ | `customers.rep_id` | none |
+ | `customers.discount_bp` | `0` |
+ | `order_lines.customer_bp` | `0` |
++| `categories.removed` | `0`, listed |
+ | `promos.removed` | `0`, running |
+ | `order_lines.manual_bp` | the `discount_bp` of the line |
+ | `order_lines.promo_bp` | `0` |
+diff --git a/docs/reporting.md b/docs/reporting.md
+index e1a3b05..c5b8d08 100644
+--- a/docs/reporting.md
++++ b/docs/reporting.md
+@@ -90,3 +90,9 @@ total. Each invoice is converted at its own rate, line by line, as on the
+ value sold to their customers in book year Y, less what was returned in it,
+ and the commission on it. Book year Y runs from 1 April of Y up to and
+ including 31 March of the year after. Amounts are in EUR.
++
++## Customer year
++
++`report customer-year --year Y` shows per customer the net value of what they
++bought in book year Y (1 April to 31 March), the net value credited to them and
++what they paid, in EUR.
+diff --git a/src/shop/catalog/categories.py b/src/shop/catalog/categories.py
+index d5faef4..555be9a 100644
+--- a/src/shop/catalog/categories.py
++++ b/src/shop/catalog/categories.py
+@@ -20,6 +20,7 @@ def ensure(conn, name):
+     """The id of the category, which is made when it does not exist yet."""
+     row = find(conn, name)
+     if row is not None:
++        conn.execute("UPDATE categories SET removed = 0 WHERE id = ?", (row["id"],))
+         return row["id"]
+     return insert(conn, "categories", {"name": _clean(name)})
+ 
+@@ -29,6 +30,7 @@ def all_categories(conn):
+     rows = conn.execute(
+         """SELECT c.id, c.name, COUNT(p.id) AS products
+            FROM categories c LEFT JOIN products p ON p.category_id = c.id
++           WHERE c.removed = 0
+            GROUP BY c.id, c.name ORDER BY c.name""").fetchall()
+     return [dict(row) for row in rows]
+ 
+@@ -39,3 +41,12 @@ def rename(conn, old, new):
+     require(row is not None, "no category %s" % old)
+     require(find(conn, new) is None, "there is already a category %s" % new)
+     conn.execute("UPDATE categories SET name = ? WHERE id = ?", (_clean(new), row["id"]))
++
++
++def remove(conn, name):
++    """Stop listing a category that has no products. Its record stays."""
++    row = find(conn, name)
++    require(row is not None, "no category %s" % name)
++    used = conn.execute("SELECT 1 FROM products WHERE category_id = ? LIMIT 1", (row["id"],)).fetchone()
++    require(used is None, "category %s has products" % name)
++    conn.execute("UPDATE categories SET removed = 1 WHERE id = ?", (row["id"],))
+diff --git a/src/shop/cli/catalog.py b/src/shop/cli/catalog.py
+index 8b9bb78..fc57b4e 100644
+--- a/src/shop/cli/catalog.py
++++ b/src/shop/cli/catalog.py
+@@ -98,3 +98,8 @@ def price_raise(conn, cfg, args):
+         head = "would raise %d prices, add --apply to do it" % len(proposals)
+     return "\n".join([head] + ["%s  %s -> %s" % (sku, format_amount(old), format_amount(new))
+                                 for sku, old, new in proposals])
++
++
++def category_remove(conn, cfg, args):
++    categories.remove(conn, args.name)
++    return "removed category %s" % args.name
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index d4a6907..e37a960 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -90,6 +90,8 @@ def _product_commands(commands, product):
+     _command(category, "list", catalog.category_list, "list the categories")
+     _command(category, "rename", catalog.category_rename, "rename a category",
+              _arg("old", metavar="OLD"), _arg("new", metavar="NEW"))
++    _command(category, "remove", catalog.category_remove, "stop listing an empty category",
++             _arg("name", metavar="NAME"))
+     _command(category, "raise", catalog.category_raise, "raise the prices of a category",
+              _arg("name", metavar="NAME"), _arg("percent", metavar="PERCENT"), _AS_OF)
+ 
+@@ -250,6 +252,10 @@ def _report_commands(commands):
+     _command(report, "commission", reports.commission_report, "commission per representative",
+              _arg("--year", type=int, required=True, metavar="Y", help="book year"),
+              _arg("--csv", metavar="FILE", help="write the rows to a file too"))
++    _command(report, "customer-year", reports.customer_year_report,
++             "what each customer bought, got credited and paid",
++             _arg("--year", type=int, required=True, metavar="Y", help="book year"),
++             _arg("--csv", metavar="FILE", help="write the rows to a file too"))
+     _command(report, "quotes", reports.quotes_report, "quotes still open", _DATE)
+     _command(report, "aging", reports.aging_report, "open amounts by age", _AS_OF)
+     _product_report_commands(report)
+diff --git a/src/shop/cli/reports.py b/src/shop/cli/reports.py
+index 873498a..d5d64f2 100644
+--- a/src/shop/cli/reports.py
++++ b/src/shop/cli/reports.py
+@@ -1,7 +1,7 @@
+ """Commands for reports."""
+ from ..payments import overdue
+-from ..reports import (aging, commission, daily, margin, product_data, purchases, quantities,
+-                       quotes, sales, stock_value, top_customers, vat)
++from ..reports import (aging, commission, customer_year, daily, margin, product_data, purchases,
++                       quantities, quotes, sales, stock_value, top_customers, vat)
+ 
+ 
+ def sales_report(conn, cfg, args):
+@@ -81,3 +81,10 @@ def commission_report(conn, cfg, args):
+     if args.csv:
+         commission.write_csv(args.csv, items)
+     return commission.render(items, args.year)
++
++
++def customer_year_report(conn, cfg, args):
++    items = customer_year.rows(conn, args.year)
++    if args.csv:
++        customer_year.write_csv(args.csv, items)
++    return customer_year.render(items, args.year)
+diff --git a/src/shop/db/migrations.py b/src/shop/db/migrations.py
+index 1f85107..f758dd3 100644
+--- a/src/shop/db/migrations.py
++++ b/src/shop/db/migrations.py
+@@ -20,9 +20,10 @@ STEPS = (
+     (10, "volume promotions", schema.PROMO_TABLES),
+     (11, "sales representatives", schema.REP_TABLES),
+     (12, "customer discounts", schema.CUSTOMER_DISCOUNT_COLUMNS),
++    (13, "removed categories", schema.CATEGORY_REMOVED_COLUMN),
+ )
+ 
+-SCHEMA_VERSION = 12
++SCHEMA_VERSION = 13
+ 
+ 
+ def version(conn):
+diff --git a/src/shop/db/schema.py b/src/shop/db/schema.py
+index a0c71b8..c038b7e 100644
+--- a/src/shop/db/schema.py
++++ b/src/shop/db/schema.py
+@@ -212,3 +212,7 @@ CUSTOMER_DISCOUNT_COLUMNS = (
+     "ALTER TABLE customers ADD COLUMN discount_bp INTEGER NOT NULL DEFAULT 0",
+     "ALTER TABLE order_lines ADD COLUMN customer_bp INTEGER NOT NULL DEFAULT 0",
+ )
++
++CATEGORY_REMOVED_COLUMN = (
++    "ALTER TABLE categories ADD COLUMN removed INTEGER NOT NULL DEFAULT 0",
++)
+diff --git a/src/shop/exchange/json_export.py b/src/shop/exchange/json_export.py
+index 9281b35..d2b5d25 100644
+--- a/src/shop/exchange/json_export.py
++++ b/src/shop/exchange/json_export.py
+@@ -9,7 +9,7 @@ FORMAT = 1
+ 
+ # table -> the fields of its records, in the order they are written
+ TABLES = (
+-    ("categories", ("id", "name")),
++    ("categories", ("id", "name", "removed")),
+     ("suppliers", ("id", "name", "currency", "email")),
+     ("products", ("id", "sku", "name", "price_cents", "category_id", "reorder_level",
+                   "retired", "supplier_id")),
+diff --git a/src/shop/exchange/json_import.py b/src/shop/exchange/json_import.py
+index 50f94c2..1330498 100644
+--- a/src/shop/exchange/json_import.py
++++ b/src/shop/exchange/json_import.py
+@@ -16,7 +16,7 @@ REQUIRED = object()
+ 
+ # table -> field -> the value used when a record does not have the field
+ TABLES = (
+-    ("categories", {"id": REQUIRED, "name": REQUIRED}),
++    ("categories", {"id": REQUIRED, "name": REQUIRED, "removed": 0}),
+     ("suppliers", {"id": REQUIRED, "name": REQUIRED, "currency": REQUIRED, "email": None}),
+     ("products", {"id": REQUIRED, "sku": REQUIRED, "name": REQUIRED, "price_cents": REQUIRED,
+                   "category_id": REQUIRED, "reorder_level": None, "retired": 0,
+diff --git a/src/shop/reports/customer_year.py b/src/shop/reports/customer_year.py
+new file mode 100644
+index 0000000..3269269
+--- /dev/null
++++ b/src/shop/reports/customer_year.py
+@@ -0,0 +1,70 @@
++"""Per customer what was bought, credited and paid in a book year.
++
++Bought and credited are net values in EUR: orders count on the day they were
++confirmed, returns and payments on their own day. """
++from .. import csvfile, fx
++from ..money import format_amount, format_decimal
++from ..orders import totals
++from ..returns import shop_values
++from . import bookyear
++
++COLUMNS = ("customer", "name", "bought", "credited", "paid")
++
++
++def rows(conn, year):
++    """The customers with activity in the year, by number."""
++    start, end = bookyear.period(year)
++    result = {}
++
++    def add(row, key, cents):
++        entry = result.setdefault(row["id"], {
++            "customer": row["id"], "name": row["name"],
++            "bought_cents": 0, "credited_cents": 0, "paid_cents": 0})
++        entry[key] += cents
++
++    sold = conn.execute(
++        """SELECT c.id, c.name, l.qty, l.unit_cents, l.discount_bp, l.vat_bp, o.fx_ppm
++           FROM order_lines l JOIN orders o ON o.id = l.order_id
++           JOIN customers c ON c.id = o.customer_id
++           WHERE o.status = 'confirmed' AND o.confirm_date BETWEEN ? AND ?
++           ORDER BY l.id""", (start, end)).fetchall()
++    for line in sold:
++        add(line, "bought_cents",
++            fx.shop_amounts(totals.line_amounts(line), line["fx_ppm"])["net_cents"])
++    returned = conn.execute(
++        """SELECT r_l.id AS line_id, c.id, c.name, s.fx_ppm
++           FROM return_lines r_l
++           JOIN returns r ON r.id = r_l.return_id
++           JOIN orders s ON s.id = r.order_id
++           JOIN customers c ON c.id = s.customer_id
++           WHERE r.date BETWEEN ? AND ?
++           ORDER BY r_l.id""", (start, end)).fetchall()
++    for line in returned:
++        add(line, "credited_cents",
++            shop_values.of(conn, line["line_id"], line["fx_ppm"])["net_cents"])
++    paid = conn.execute(
++        """SELECT c.id, c.name, p.amount_cents, o.fx_ppm
++           FROM payments p JOIN orders o ON o.id = p.order_id
++           JOIN customers c ON c.id = o.customer_id
++           WHERE p.date BETWEEN ? AND ?
++           ORDER BY p.id""", (start, end)).fetchall()
++    for payment in paid:
++        add(payment, "paid_cents", fx.to_shop(payment["amount_cents"], payment["fx_ppm"]))
++    return [result[key] for key in sorted(result)]
++
++
++def render(items, year):
++    """The text of `report customer-year`."""
++    text = ["Customers %d" % year]
++    for row in items:
++        text.append("%d  %s  bought %s  credited %s  paid %s" % (
++            row["customer"], row["name"], format_amount(row["bought_cents"]),
++            format_amount(row["credited_cents"]), format_amount(row["paid_cents"])))
++    return "\n".join(text)
++
++
++def write_csv(path, items):
++    csvfile.write(path, COLUMNS, [
++        (row["customer"], row["name"], format_decimal(row["bought_cents"]),
++         format_decimal(row["credited_cents"]), format_decimal(row["paid_cents"]))
++        for row in items])

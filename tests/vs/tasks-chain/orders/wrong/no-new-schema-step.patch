@@ -1,0 +1,18 @@
+diff --git a/src/shop/db/migrations.py b/src/shop/db/migrations.py
+index f758dd3..1460a06 100644
+--- a/src/shop/db/migrations.py
++++ b/src/shop/db/migrations.py
+@@ -19,11 +19,10 @@ STEPS = (
+     (9, "quotes", schema.QUOTE_COLUMNS),
+     (10, "volume promotions", schema.PROMO_TABLES),
+     (11, "sales representatives", schema.REP_TABLES),
+-    (12, "customer discounts", schema.CUSTOMER_DISCOUNT_COLUMNS),
+-    (13, "removed categories", schema.CATEGORY_REMOVED_COLUMN),
++    (12, "customer discounts", schema.CUSTOMER_DISCOUNT_COLUMNS + schema.CATEGORY_REMOVED_COLUMN),
+ )
+ 
+-SCHEMA_VERSION = 13
++SCHEMA_VERSION = 12
+ 
+ 
+ def version(conn):

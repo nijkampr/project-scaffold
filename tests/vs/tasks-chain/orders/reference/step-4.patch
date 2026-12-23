@@ -1,0 +1,114 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 3f0bbd5..40a17ee 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- `price raise` shows, and with `--apply` sets, a percentage raise for the
++  products on sale in a category.
+ - `report margin` shows units, net sales, cost and margin per SKU, also as CSV.
+ - Quotes: `quote new`, `quote accept`, `report quotes` and the setting
+   `sales.quote_days`.
+diff --git a/docs/catalog.md b/docs/catalog.md
+index dd3a618..cf18add 100644
+--- a/docs/catalog.md
++++ b/docs/catalog.md
+@@ -43,3 +43,7 @@ also finds a record by its SKU or number.
+ A category only groups products. It is made the first time it is named, by
+ `product add --category` or `product category`. `category raise` raises every
+ price in it by a percentage, each rounded half up.
++
++`price raise CATEGORY PERCENT --date D` prints for each product on sale in the
++category the old and the new price, rounded half up. It only changes the prices
++with `--apply`, and then records them in the price history.
+diff --git a/docs/cli.md b/docs/cli.md
+index c6ba68c..b7518d6 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -40,6 +40,7 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ | `product restore SKU` | sell again |
+ | `product import F [--date D]` | add and reprice products from a CSV file |
+ | `find TEXT` | products, customers and suppliers by name |
++| `price raise CATEGORY PERCENT --date D [--apply]` | show what a raise of every product on sale would do; `--apply` does it |
+ | `category list` | categories with the number of products |
+ | `category rename OLD NEW` | rename |
+ | `category raise NAME PERCENT [--date D]` | raise every price of a category |
+diff --git a/src/shop/catalog/prices.py b/src/shop/catalog/prices.py
+index 9bb177e..eda0acd 100644
+--- a/src/shop/catalog/prices.py
++++ b/src/shop/catalog/prices.py
+@@ -73,3 +73,26 @@ def price_on(conn, sku, date):
+         if day is None or day <= date:
+             price = cents
+     return price
++
++
++def proposed_raise(conn, category, basis_points):
++    """(sku, old, new) of every product on sale in a category, by SKU."""
++    from ..money import percent_of
++
++    require(basis_points > 0, "the percentage must be above zero")
++    require(conn.execute("SELECT 1 FROM categories WHERE name = ?", (category,)).fetchone(),
++            "no category %s" % category)
++    rows = conn.execute(
++        """SELECT p.sku, p.price_cents FROM products p
++           JOIN categories c ON c.id = p.category_id
++           WHERE c.name = ? AND p.retired = 0 ORDER BY p.sku""", (category,)).fetchall()
++    return [(row["sku"], row["price_cents"],
++             row["price_cents"] + percent_of(row["price_cents"], basis_points)) for row in rows]
++
++
++def apply_raise(conn, proposals, date):
++    """Set the proposed prices, each with its line in the price history."""
++    dates.check(date)
++    with transaction(conn):
++        for sku, _old, new in proposals:
++            change(conn, sku, new, date)
+diff --git a/src/shop/cli/catalog.py b/src/shop/cli/catalog.py
+index cecfe84..8b9bb78 100644
+--- a/src/shop/cli/catalog.py
++++ b/src/shop/cli/catalog.py
+@@ -1,8 +1,8 @@
+ """Commands for products and customers."""
+-from .. import search
++from .. import dates, search
+ from ..catalog import categories, importing, listing, prices, products
+ from ..customers import customers, loyalty
+-from ..money import parse_amount, parse_percent
++from ..money import format_amount, parse_amount, parse_percent
+ 
+ 
+ def product_add(conn, cfg, args):
+@@ -86,3 +86,15 @@ def product_import(conn, cfg, args):
+ 
+ def find(conn, cfg, args):
+     return search.render(search.rows(conn, args.text))
++
++
++def price_raise(conn, cfg, args):
++    dates.check(args.date)
++    proposals = prices.proposed_raise(conn, args.name, parse_percent(args.percent))
++    if args.apply:
++        prices.apply_raise(conn, proposals, args.date)
++        head = "raised %d prices" % len(proposals)
++    else:
++        head = "would raise %d prices, add --apply to do it" % len(proposals)
++    return "\n".join([head] + ["%s  %s -> %s" % (sku, format_amount(old), format_amount(new))
++                                for sku, old, new in proposals])
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index c330d8c..c5f0356 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -57,6 +57,10 @@ def _catalog_commands(commands):
+     _command(product, "price", catalog.product_price, "change a price",
+              _arg("sku", metavar="SKU"), _arg("price", metavar="PRICE"), _AS_OF)
+     _product_commands(commands, product)
++    price = _group(commands, "price", "changes to many prices")
++    _command(price, "raise", catalog.price_raise, "raise the prices of a category",
++             _arg("name", metavar="CATEGORY"), _arg("percent", metavar="PERCENT"), _DATE,
++             _arg("--apply", action="store_true", help="do it, without this nothing changes"))
+     customer = _group(commands, "customer", "customers")
+     _command(customer, "add", catalog.customer_add, "add a customer and print the id",
+              _arg("name", metavar="NAME"), _arg("--limit", metavar="AMT", help="credit limit"))

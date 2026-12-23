@@ -1,0 +1,27 @@
+diff --git a/src/shop/cli/catalog.py b/src/shop/cli/catalog.py
+index 8b9bb78..ea06467 100644
+--- a/src/shop/cli/catalog.py
++++ b/src/shop/cli/catalog.py
+@@ -91,7 +91,7 @@ def find(conn, cfg, args):
+ def price_raise(conn, cfg, args):
+     dates.check(args.date)
+     proposals = prices.proposed_raise(conn, args.name, parse_percent(args.percent))
+-    if args.apply:
++    if True:
+         prices.apply_raise(conn, proposals, args.date)
+         head = "raised %d prices" % len(proposals)
+     else:
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index c5f0356..9589540 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -59,8 +59,7 @@ def _catalog_commands(commands):
+     _product_commands(commands, product)
+     price = _group(commands, "price", "changes to many prices")
+     _command(price, "raise", catalog.price_raise, "raise the prices of a category",
+-             _arg("name", metavar="CATEGORY"), _arg("percent", metavar="PERCENT"), _DATE,
+-             _arg("--apply", action="store_true", help="do it, without this nothing changes"))
++             _arg("name", metavar="CATEGORY"), _arg("percent", metavar="PERCENT"), _DATE)
+     customer = _group(commands, "customer", "customers")
+     _command(customer, "add", catalog.customer_add, "add a customer and print the id",
+              _arg("name", metavar="NAME"), _arg("--limit", metavar="AMT", help="credit limit"))
