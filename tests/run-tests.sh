@@ -2433,8 +2433,8 @@ np_case() { # <description> <flags> <want present> <want absent>   (the last two
   if [ "$ok" = 1 ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: exit $rc, output: $o"; fi
 }
 docs_files="docs/adr/README.md docs/adr/000-template.md docs/brief-template.md .claude/check-adrs.sh"
-np_case "new-project: the default adds no docs folder" "" "CLAUDE.md .claude/PROGRESS.md" "docs .claude/check-adrs.sh"
-np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md .claude/PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
+np_case "new-project: the default adds no docs folder" "" "CLAUDE.md PROGRESS.md" "docs .claude/check-adrs.sh"
+np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
 np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/pr-text-check.sh .claude/handoff.md docs/personas/README.md" ""
 np_case "new-project: --personas alone adds no docs files" "--personas" "docs/personas/README.md" "docs/adr docs/brief-template.md CLAUDE.md"
 np_case "new-project: --personas with --docs adds both and no CLAUDE.md" "--personas --docs" "docs/personas/README.md $docs_files" "CLAUDE.md"
@@ -2479,13 +2479,36 @@ npis "new-project: --dry-run leaves CLAUDE.md alone and creates no .claude folde
 o=$(bash "$P" --docs "$np" 2>&1)
 npis "new-project: the totals say how many skipped files differ" '[[ "$o" == *"1 of the skipped file(s) differ from the kit copy"* ]]'
 npis "new-project: the file that differs is left as it was" '[ "$(cat "$np/docs/brief-template.md")" = changed ]'
-npnew; printf '# log\n' > "$np/PROGRESS.md"
-npchk "new-project: a PROGRESS.md at the root means no second log" "" "this repo already keeps its log in PROGRESS.md at the root" "added: .claude/PROGRESS.md"
-npis "new-project: no .claude/PROGRESS.md next to the root one" '[ ! -e "$np/.claude/PROGRESS.md" ] && [ "$(cat "$np/PROGRESS.md")" = "# log" ]'
-npnew; printf '# log\n' > "$np/PROGRESS.md"; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
-npchk "new-project: both logs exist: the normal skip line" "" "skip (exists, differs from the kit): .claude/PROGRESS.md" "keeps its log"
+# The progress log: new installs keep it at the root, a repo that has .claude/PROGRESS.md keeps that one and gets no second log.
 npnew
-npchk "new-project: no root PROGRESS.md: the log is added" "" "added: .claude/PROGRESS.md" "keeps its log"
+npchk "new-project: a fresh repo gets its log at the root" "" "added: PROGRESS.md" "keeps its log"
+npis "new-project: the fresh log is the template, and nothing is added under .claude/ for it" 'cmp -s "$root/template/PROGRESS.md" "$np/PROGRESS.md" && [ ! -e "$np/.claude/PROGRESS.md" ]'
+npnew; printf '# log\n' > "$np/PROGRESS.md"
+npchk "new-project: a root PROGRESS.md of yours is skipped like any file" "" "skip (exists, differs from the kit): PROGRESS.md" "added: PROGRESS.md"
+npis "new-project: the root log is left as it was" '[ "$(cat "$np/PROGRESS.md")" = "# log" ] && [ ! -e "$np/.claude/PROGRESS.md" ]'
+for f in "" --docs --run; do
+  npnew; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
+  npchk "new-project ${f:-default}: an existing .claude/PROGRESS.md means no second log" "$f" "skip: PROGRESS.md (this repo already keeps its log in .claude/PROGRESS.md" "added: PROGRESS.md"
+  npis "new-project ${f:-default}: no root log, and the old one is left as it was" '[ ! -e "$np/PROGRESS.md" ] && [ "$(cat "$np/.claude/PROGRESS.md")" = "# mine" ]'
+done
+npnew; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
+npchk "new-project: --dry-run adds no second log either" "--dry-run" "skip: PROGRESS.md (this repo already keeps its log in .claude/PROGRESS.md" "would add: PROGRESS.md"
+npnew; mkdir "$np/.claude"; ln -s "$tmp/np-nolog" "$np/.claude/PROGRESS.md"
+npchk "new-project: a dangling .claude/PROGRESS.md link counts as the log" "" "skip: PROGRESS.md (this repo already keeps its log" "added: PROGRESS.md"
+npis "new-project: no root log next to the link" '[ ! -e "$np/PROGRESS.md" ] && [ ! -e "$tmp/np-nolog" ]'
+npnew; printf '# log\n' > "$np/PROGRESS.md"; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
+npchk "new-project: both logs: the other one is mentioned with the rule" "" "two progress logs: PROGRESS.md and .claude/PROGRESS.md. The one CLAUDE.md or AGENTS.md names counts, else PROGRESS.md" "added: PROGRESS.md"
+npis "new-project: both logs are left as they were" '[ "$(cat "$np/PROGRESS.md")" = "# log" ] && [ "$(cat "$np/.claude/PROGRESS.md")" = "# mine" ]'
+npnew
+npchk "new-project: one log: no word about two" "" "added: PROGRESS.md" "two progress logs"
+npnew; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"; echo half > "$np/.claude/PROGRESS.md.scaffold-tmp.999999"; touch -t 202001010000 "$np/.claude/PROGRESS.md.scaffold-tmp.999999"
+npchk "new-project: a temp file a killed run of an older kit left next to the old log is removed" "" "removed: .claude/PROGRESS.md.scaffold-tmp.999999" ""
+if [ "$(id -u)" != 0 ]; then
+  # Nothing is to be added at the root (the log is under .claude/), so a read-only root does not stop the run.
+  npnew; bash "$P" "$np" >/dev/null 2>&1; mv "$np/PROGRESS.md" "$np/.claude/PROGRESS.md"; chmod 555 "$np"
+  npchk "new-project: a read-only root that only misses the root log, with the log under .claude/, is no error" "" "skip: PROGRESS.md" "cannot be written"
+  chmod 755 "$np"
+fi
 # CLAUDE.md that only imports AGENTS.md
 npnew; printf '@AGENTS.md\n' > "$np/CLAUDE.md"; echo "rules" > "$np/AGENTS.md"
 npchk "new-project: CLAUDE.md that only imports AGENTS.md: the prompt names AGENTS.md" "" "merge .claude/scaffold-CLAUDE.md into the existing AGENTS.md." "into the existing CLAUDE.md"
@@ -2514,7 +2537,7 @@ npis "new-project: --run --docs --no-docs is an error too, in any order" '[ "$rc
 np_case "new-project: --run --no-docs leaves the docs files out" "--run --no-docs" ".claude/gate.sh .claude/gate.conf .claude/handoff.md docs/personas/README.md" "docs/adr docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: --no-docs --run in the other order" "--no-docs --run" ".claude/gate.sh" "docs/adr docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: --run --no-docs --personas" "--run --no-docs --personas" ".claude/gate.sh" "docs/adr .claude/check-adrs.sh"
-np_case "new-project: --no-docs without --run changes nothing" "--no-docs" "CLAUDE.md .claude/PROGRESS.md" "docs"
+np_case "new-project: --no-docs without --run changes nothing" "--no-docs" "CLAUDE.md PROGRESS.md" "docs"
 np_case "new-project: --run still brings the docs files by default" "--run" "$docs_files" ""
 np_case "new-project: --run --docs is the same as --run" "--run --docs" "$docs_files" ""
 npnew; o=$(bash "$P" --run --no-docs "$np" 2>&1)
@@ -2631,7 +2654,7 @@ npnew; echo mine > "$np/CLAUDE.md"; chmod 000 "$np/CLAUDE.md"
 if [ -r "$np/CLAUDE.md" ]; then skipn "new-project: an unreadable CLAUDE.md: this user can read it anyway (root)"
 else
   o=$(bash "$P" "$np" 2>&1); rc=$?
-  npis "new-project: an unreadable CLAUDE.md gets a clear message, no raw error, no saved template, exit 0" '[ "$rc" = 0 ] && [[ "$o" == *"skip (not readable): CLAUDE.md. Left alone"* ]] && [[ "$o" != *"Permission denied"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [ -f "$np/.claude/PROGRESS.md" ]'
+  npis "new-project: an unreadable CLAUDE.md gets a clear message, no raw error, no saved template, exit 0" '[ "$rc" = 0 ] && [[ "$o" == *"skip (not readable): CLAUDE.md. Left alone"* ]] && [[ "$o" != *"Permission denied"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [ -f "$np/PROGRESS.md" ]'
   npis "new-project: it says in the next steps that CLAUDE.md was left alone, not to fill it in" '[[ "$o" == *"CLAUDE.md is not readable, so the kit left it alone"* ]] && [[ "$o" != *"Fill in CLAUDE.md from what you see"* ]] && [[ "$o" != *"Claudify"* ]]'
   chmod 644 "$np/CLAUDE.md"; npis "new-project: and the file is as it was" '[ "$(cat "$np/CLAUDE.md")" = mine ]'
 fi
@@ -3716,16 +3739,18 @@ upx "skill handoff: writes the parallel Review starts line without asking, and a
 up_case "skill handoff: does not commit by itself"            grep -q 'Do not commit, stash, revert or push' "$sk/handoff/SKILL.md"
 up_case "skill pickup: waits for the user before building"     grep -q 'Do not build' "$sk/pickup/SKILL.md"
 for n in pickup handoff; do
-  up_case "skill $n: looks for .claude/PROGRESS.md, then PROGRESS.md at the root" grep -q '`.claude/PROGRESS.md`, else `PROGRESS.md` at the repo root' "$sk/$n/SKILL.md"
-  up_case "skill $n: with both logs it follows CLAUDE.md or AGENTS.md and mentions the other" grep -q 'CLAUDE.md` or `AGENTS.md` names, else `.claude/PROGRESS.md`, and mention the other' "$sk/$n/SKILL.md"
+  up_case "skill $n: looks for PROGRESS.md at the root, then .claude/PROGRESS.md" grep -qF 'else `PROGRESS.md` at the repo root, else `.claude/PROGRESS.md`' "$sk/$n/SKILL.md"
+  up_case "skill $n: with both logs it follows CLAUDE.md or AGENTS.md, else the root one, and mentions the other" grep -qF 'use the one `CLAUDE.md` or `AGENTS.md` names, else the root one, and mention the other' "$sk/$n/SKILL.md"
 done
 upx "both skills: find the log on the Progress log line of the only run handoff (Ledger in old ones), ask when several, and the template is no run" 'each -F "the Progress log line (\`Ledger\` in old ones) of the only \`.claude/handoff-<topic>.md\` (ask which when several exist)" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md" && each -F "\`.claude/handoff.md\` is the template, not a run" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md" && grep -qF "Progress log:" "$root/template-run/.claude/handoff.md" && ! grep -q "^Ledger:" "$root/template-run/.claude/handoff.md"'
 up_case "skill pickup: says what it does with no log at all"   grep -q 'With no log, say so and report from git alone' "$sk/pickup/SKILL.md"
-up_case "skill handoff: with no log it creates .claude/PROGRESS.md in the template's shape" grep -q 'With no log, create `.claude/PROGRESS.md` in the shape of the template' "$sk/handoff/SKILL.md"
-up_case "template CLAUDE.md: the stop and ask line names one log path" grep -q 'if this repo keeps its log elsewhere, change this path' "$root/template/CLAUDE.md"
+up_case "skill handoff: with no log it creates PROGRESS.md at the root in the template's shape" grep -q 'With no log, create `PROGRESS.md` at the repo root in the shape of the template' "$sk/handoff/SKILL.md"
+up_case "template CLAUDE.md: the stop and ask line names one log path" grep -qF '(`PROGRESS.md`, or `.claude/PROGRESS.md` when only that one exists; if this repo keeps its log elsewhere, change this path)' "$root/template/CLAUDE.md"
+upx "run kit: the run's log is at the root, and no page or template puts it under .claude/" 'grep -qF "Progress log: \`PROGRESS-<topic>.md\`" "$root/template-run/.claude/handoff.md" && grep -qF "Progress log: PROGRESS-search.md" "$root/docs/run-kit.md" && ! grep -q "\.claude/PROGRESS-" "$root/template-run/.claude/handoff.md" "$root/docs/run-kit.md"'
+upx "daily use: which permission modes write under .claude/, and how to move an old log" 'each -F "\`dontAsk\`" "$root/docs/daily-use.md" && grep -qF "git mv .claude/PROGRESS.md PROGRESS.md" "$root/docs/daily-use.md" && grep -qF "\`bypassPermissions\`" "$root/docs/daily-use.md"'
 
 # the templates that go with them
-upx "template progress log: Notes section, dated, newest last, ending in Next" 'grep -q '\''^## Notes'\'' "$root/template/.claude/PROGRESS.md" && grep -q '\''newest last'\'' "$root/template/.claude/PROGRESS.md" && grep -q '\''^Next: '\'' "$root/template/.claude/PROGRESS.md" && grep -q '\''prune old notes'\'' "$root/template/.claude/PROGRESS.md"'
+upx "template progress log: Notes section, dated, newest last, ending in Next" 'grep -q '\''^## Notes'\'' "$root/template/PROGRESS.md" && grep -q '\''newest last'\'' "$root/template/PROGRESS.md" && grep -q '\''^Next: '\'' "$root/template/PROGRESS.md" && grep -q '\''prune old notes'\'' "$root/template/PROGRESS.md"'
 sa=$(awk '/^## Stop and ask/ { f = 1; next } /^## / { f = 0 } f && NF' "$root/template/CLAUDE.md")
 upx "template CLAUDE.md: stop and ask is at most two lines" '[ -n "$sa" ] && [ "$(printf '\''%s\n'\'' "$sa" | wc -l | tr -d '\'' '\'')" -le 2 ]'
 upx "template CLAUDE.md: stop and ask names the three cases and the way" 'up_has "$sa" "accepted ADR" && up_has "$sa" "cannot be undone" && up_has "$sa" "Blocked / needs the owner" && up_has "$sa" "end the turn" && up_has "$sa" "helper agent reports the question to whoever started it and leaves the log alone"'
@@ -4016,7 +4041,7 @@ upx "run handoff: names who sets the label, and gives the owner case and the coo
 upx "run-kit and troubleshooting: when the owner sets the label the coordinator stops and asks, the commands are not the coordinators" 'each -F "the coordinator never runs these two commands" "$root/docs/run-kit.md" && each -F "on NOT_APPROVED it stops and asks the owner" "$root/docs/run-kit.md" && each -F "the coordinator stops and asks the owner, who runs them" "$root/docs/troubleshooting.md"'
 
 # H6: a budget the coordinator can count.
-upx "run handoff, run-kit and the log template: the limit is in a unit the coordinator can count" 'each -F "in a unit the coordinator can count" "$trc/handoff.md" "$root/docs/run-kit.md" "$root/template/.claude/PROGRESS.md"'
+upx "run handoff, run-kit and the log template: the limit is in a unit the coordinator can count" 'each -F "in a unit the coordinator can count" "$trc/handoff.md" "$root/docs/run-kit.md" "$root/template/PROGRESS.md"'
 upx "run handoff and run-kit: the coordinator cannot read /usage, and the cost cache is named with its caveat" 'each -F "read \`/usage\`" "$trc/handoff.md" "$root/docs/run-kit.md" && each -F "statusline-cost.json" "$trc/handoff.md" "$root/docs/run-kit.md" && each -F "not this run" "$trc/handoff.md"'
 upx "budget: no file says the coordinator reads spend from /cost, and no file says park at" '! grep -rniE "reads spend from|park at|point to park" "$root/template" "$root/template-run" "$root/docs" "$root/README.md" && ! grep -rF "/cost" "$root/template" "$root/template-run" "$root/docs/run-kit.md"'
 
@@ -4034,7 +4059,7 @@ upx "new-project --run: the closing text says that without CI_CHECK a deleted jo
 upx "template CLAUDE.md: the expert reviewer only on request, with a rough size and the cost first" 'each -F "Start an \`expert-reviewer\` only when the user asks for it, and name the rough size of the job (small, medium or large) and its cost first" "$tcl" && ! grep -q "For a second opinion, start a fresh" "$tcl"'
 upx "template CLAUDE.md: merge, force-push and branch deletion only when told" 'each -F "Push, open PRs, merge, force-push and delete a branch only when told" "$tcl"'
 upx "template CLAUDE.md: the ticket line is a placeholder in angle brackets" '! grep -q "^- Where tickets live" "$tcl" && grep -q "^- <Where tickets live" "$tcl"'
-upx "log template: no secrets, and the placeholders are replaced by the first real entries" 'each -F "no secrets in it" "$root/template/.claude/PROGRESS.md" && each -F "Replace the placeholder row, the placeholder Blocked item and the placeholder note" "$root/template/.claude/PROGRESS.md"'
+upx "log template: no secrets, and the placeholders are replaced by the first real entries" 'each -F "no secrets in it" "$root/template/PROGRESS.md" && each -F "Replace the placeholder row, the placeholder Blocked item and the placeholder note" "$root/template/PROGRESS.md"'
 
 # Docs lines: M6, M7, M5, daily use.
 up_case "docs: the Claude Code floor 2.1.251 is in the README, the install page and the reference" each -F "2.1.251" "$root/README.md" "$root/docs/install.md" "$root/docs/reference.md"
@@ -4441,8 +4466,8 @@ dx_mk; dx_sed '/^| \[Glossary\]/d' README.md; dx_sed 's#(CHANGELOG.md)#(docs/ins
 upx "check-docs: the README must list every page and the changelog, and line 5 of a page must name the next page (wrong target, a wrong Next on the last page, no line)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "README.md:1: no link to docs/glossary.md in the Documentation table" "README.md:1: no link to CHANGELOG.md" "docs/daily-use.md:5: the navigation line must be: Back to the [README](../README.md). Next: [title](cost-and-context.md)." "docs/why.md:5: the last page points on to the personas" "docs/install.md:1: the line"'
 dx_mk; printf '\nSee the [Reference page](reference.md).\n' >> "$dx/docs/daily-use.md"; printf '\nSee [reference.md](reference.md#the-six-agents).\n' >> "$dx/docs/daily-use.md"; printf '\nSee [the Reference](reference.md).\n' >> "$dx/docs/daily-use.md"; dx_run
 upx "check-docs: a link to a docs page carries the page title as its text, and with an anchor never a file name (the title with a leading 'the' and capitals passes)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "link text '"'"'Reference page'"'"' for reference.md: use the page title" "link text '"'"'reference.md'"'"' is a file name, use words" && [ "$(grep -c "link text" "$dx/out")" = 2 ]'
-dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/.claude/PROGRESS.md"; printf '\nA subagent runs.\n' >> "$dx/docs/daily-use.md"; printf '\nThe statusline shows it.\n' >> "$dx/kit/skills/pickup/SKILL.md"; printf '\nSee kit/lib/statusline-command.sh and ledger-free.sh in the kit.\n' >> "$dx/docs/reference.md"; dx_run
-upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/.claude/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
+dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/PROGRESS.md"; printf '\nA subagent runs.\n' >> "$dx/docs/daily-use.md"; printf '\nThe statusline shows it.\n' >> "$dx/kit/skills/pickup/SKILL.md"; printf '\nSee kit/lib/statusline-command.sh and ledger-free.sh in the kit.\n' >> "$dx/docs/reference.md"; dx_run
+upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
 dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
 upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
 dx_mk; dx_sed 's/It copies 15 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 15 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 16 files removed/reports 17 files removed/' docs/install.md; dx_run
@@ -4655,7 +4680,7 @@ upx "output style: a plain install and uninstall leaves no file behind" '[ -n "$
 
 # --- new-project.sh --golden
 gf=".claude/golden/README.md .claude/golden/run.sh .claude/golden/cases/example-readonly-question/prompt.md .claude/golden/cases/example-readonly-question/check.sh"
-np_case "new-project: --golden adds the golden folder and the example case" "--golden" "CLAUDE.md .claude/PROGRESS.md $gf" ".claude/gate.sh docs/adr/README.md"
+np_case "new-project: --golden adds the golden folder and the example case" "--golden" "CLAUDE.md PROGRESS.md $gf" ".claude/gate.sh docs/adr/README.md"
 np_case "new-project: the default adds no golden folder" "" "CLAUDE.md" ".claude/golden/run.sh .claude/golden/README.md"
 np_case "new-project: --run does not imply --golden" "--run" ".claude/gate.sh $docs_files" ".claude/golden/run.sh .claude/golden/README.md"
 np_case "new-project: --run --golden adds both" "--run --golden" ".claude/gate.sh $docs_files $gf" ""
@@ -6219,7 +6244,7 @@ pr_repo="$tmp/pgrepo"
 pnew() { # makes a repo with the golden folder committed, and gives it a one-line README
   rm -rf "$pr_repo"; mkdir -p "$pr_repo"; git init -q "$pr_repo"
   ( cd "$pr_repo" && git config user.email t@t && git config user.name t && bash "$P" --golden "$pr_repo" > /dev/null 2>&1 \
-    && printf '# tiny\nA tiny repo.\n' > README.md && git add -- README.md CLAUDE.md .claude && git commit -qm base ) > /dev/null 2>&1
+    && printf '# tiny\nA tiny repo.\n' > README.md && git add -- README.md CLAUDE.md PROGRESS.md .claude && git commit -qm base ) > /dev/null 2>&1
 }
 prun() { rm -rf "$gl" "$tmp/gtmp"; mkdir "$gl" "$tmp/gtmp"; ( cd "$pr_repo" && env FAKE_LOG="$gl" PATH="$tmp/gobin:$PATH" TMPDIR="$tmp/gtmp" "$@" ); }
 pg=".claude/golden/run.sh"

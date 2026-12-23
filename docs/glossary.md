@@ -134,7 +134,7 @@ Product requirements document.
 
 ### Progress log
 
-`.claude/PROGRESS.md`, the written record of a piece of work that survives summarising: a state table, decisions, what is blocked on you and dated notes that each end in "Next". The coordinator keeps it.
+`PROGRESS.md` at the repo root (`.claude/PROGRESS.md` in repos set up by an older kit), the written record of a piece of work that survives summarising: a state table, decisions, what is blocked on you and dated notes that each end in "Next". The coordinator keeps it.
 
 ### Reviewer
 

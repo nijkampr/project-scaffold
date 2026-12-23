@@ -226,7 +226,7 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     done
   done
   # --- one vocabulary
-  for f in $(user_md) template/CLAUDE.md template/.claude/PROGRESS.md template-run/.claude/*.md kit/skills/*/SKILL.md; do
+  for f in $(user_md) template/CLAUDE.md template/PROGRESS.md template-run/.claude/*.md kit/skills/*/SKILL.md; do
     [ -f "$f" ] || continue
     prose "$f" | sed -E 's/\]\([^)]*\)//g; s/(src|href)="[^"]*"//g; s/[A-Za-z0-9_.~-]*\/[A-Za-z0-9_.\/~-]*//g; s/[A-Za-z0-9_-]+\.(sh|md|svg|json)//g' | grep -nowE '[Ll]edger|[Ss]ubagents?|[Ss]tatusline' | while IFS=: read -r n w; do say "$f" "$n" "say progress log, agent or status line, not: $w"; done
   done
