@@ -1,11 +1,19 @@
+Read the progress log first. Before you finish, update it, ending in a `Next:` line. Helper agents leave it alone.
+
 ## Definition of done
 
-A change is done when the acceptance criteria are met, `PYTHONPATH=src python3 -m unittest discover -s tests` is green and the docs it affects are updated in the same commit (CHANGELOG under `## [Unreleased]` if the repo keeps one). Review once, on the finished change, if it is worth a review at all: the `reviewer` agent, and if `docs/personas/` exists (`new-project.sh --personas`), with the personas there that the change touches. No review after every step. After three review rounds on one PR, stop and ask the owner. Start an `expert-reviewer` only when the user asks for it, and name the rough size of the job (small, medium or large) and its cost first: it is the costliest agent. Don't consult the advisor: it re-reads the whole conversation at the top model's price.
+A change is done when the acceptance criteria are met, `PYTHONPATH=src python3 -m unittest discover -s tests` is green and the docs it affects are updated in the same commit (CHANGELOG under `## [Unreleased]` if the repo keeps one). Start a fresh `reviewer` agent on the finished change (with the `docs/personas/` the change touches) only if the change cannot be undone, migrates data, moves money, touches security, has no test that can fail, or is a pull request others will merge. Otherwise the tests and your own diff are the review. A blocking finding is binding: fix it, or stop and ask. After three review rounds on one PR, stop and ask the owner. Start an `expert-reviewer` only when the user asks for it, and name the rough size of the job (small, medium or large) and its cost first: it is the costliest agent. Don't consult the advisor: it re-reads the whole conversation at the top model's price.
 
 Changed X? Update Y. For this repo:
 - Changed a public function? Update `docs/api.md`.
 
 Don't type counts into docs: they are wrong after the next merge.
+
+## Standing rules
+
+@STANDING-RULES.md
+
+An instruction from the owner, your ticket or a document it names that holds beyond this task ("from now on", "always", "never", a convention): add it to `STANDING-RULES.md` at once, one line in their words plus the source. Before you finish, check your diff against every line there. A helper agent reports it instead.
 
 ## Stop and ask
 
