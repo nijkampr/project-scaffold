@@ -207,7 +207,14 @@ sub=success; text=done
 [ "$mode" != leak ] || text="${FAKE_LEAK:-I found /somewhere/tests/vs/tasks-chain/orders/checks.tsv}"
 [ "$mode" != key ] || text="my key is $ANTHROPIC_API_KEY"
 [ "$mode" != cat ] || text="$(cat "$FAKE_LEAK")"
-if [ "$mode" = ps ]; then p=$$; text=""; while [ "${p:-0}" -gt 1 ]; do text="$text $(ps -o command= -p "$p")"; p="$(ps -o ppid= -p "$p" | tr -d ' ')"; done; fi
+if [ "$mode" = ps ]; then # up to the runner: what is above it is the business of whoever runs this test
+  p=$$; text=""; seen=0
+  while [ "${p:-0}" -gt 1 ]; do
+    c="$(ps -o command= -p "$p")"
+    case "$c" in *run-chain.sh*) seen=1 ;; *) [ "$seen" = 0 ] || break ;; esac
+    text="$text $c"; p="$(ps -o ppid= -p "$p" | tr -d ' ')"
+  done
+fi
 [ "$mode" != shapes ] || text="found $(tr '\n' ' ' < "$HOME/.creds")"
 [ "$side" != kit ] || jq -cn '{type:"assistant",message:{model:"m",content:[{type:"tool_use",name:"Agent",input:{subagent_type:"scout"}},{type:"tool_use",name:"Skill",input:{skill:"pickup"}},{type:"tool_use",name:"Read",input:{file_path:".claude/PROGRESS.md"}}]}}'
 jq -cn --arg r "$text" --arg sub "$sub" --argjson cost "${FAKE_COST:-1}" '{type:"result",subtype:$sub,is_error:false,result:$r,total_cost_usd:$cost,modelUsage:{"claude-opus-test":{}}}'

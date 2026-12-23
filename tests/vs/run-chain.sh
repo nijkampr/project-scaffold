@@ -387,8 +387,7 @@ score_ticket() {
   local revs k=1 cd="$out/rec/$cur_name"
   revs=()
   while [ "$k" -lt "$cur_k" ]; do revs+=("$(jq -r '.head_after | if . == "" or . == null then "none" else . end' "$cd/t$k/record.json")"); k=$((k + 1)); done
-  python3 "$here/check_chain.py" "$task" "$1" "$cur_k" ${revs[@]+"${revs[@]}"} > "$cur_td/score.tmp" 2> "$cur_td/check.err" \
-    && jq -c --arg mark "$mark" '. + {mark: $mark}' "$cur_td/score.tmp" > "$cur_td/score.json" && rm -f "$cur_td/score.tmp"
+  python3 "$here/check_chain.py" "$task" "$1" "$cur_k" ${revs[@]+"${revs[@]}"} > "$cur_td/score.json" 2> "$cur_td/check.err"
 }
 not_scored() { echo "error: ticket $cur_k of $cur_name could not be scored (see $cur_td/check.err). Stopping: the same command scores it from its snapshot, without a new session." >&2; }
 # a ticket whose session ended and was not scored: from its snapshot
