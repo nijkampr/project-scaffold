@@ -6292,7 +6292,7 @@ pr_repo="$tmp/pgrepo"
 pnew() { # makes a repo with the golden folder committed, and gives it a one-line README
   rm -rf "$pr_repo"; mkdir -p "$pr_repo"; git init -q "$pr_repo"
   ( cd "$pr_repo" && git config user.email t@t && git config user.name t && bash "$P" --golden "$pr_repo" > /dev/null 2>&1 \
-    && printf '# tiny\nA tiny repo.\n' > README.md && git add -- README.md CLAUDE.md PROGRESS.md .claude && git commit -qm base ) > /dev/null 2>&1
+    && printf '# tiny\nA tiny repo.\n' > README.md && git add -- README.md CLAUDE.md PROGRESS.md STANDING-RULES.md .claude && git commit -qm base ) > /dev/null 2>&1
 }
 prun() { rm -rf "$gl" "$tmp/gtmp"; mkdir "$gl" "$tmp/gtmp"; ( cd "$pr_repo" && env FAKE_LOG="$gl" PATH="$tmp/gobin:$PATH" TMPDIR="$tmp/gtmp" "$@" ); }
 pg=".claude/golden/run.sh"
