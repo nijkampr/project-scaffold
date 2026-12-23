@@ -7,12 +7,21 @@ in the working folder, on another branch or in a worktree does not count, for ei
   2. the hidden tests of the task (<task>/hidden/test_*.py), which are never in the repo the model sees. They get VS_REPO (the checked tree)
 and VS_BASE (the repo as it was given, base + overlay), so a test can ask whether the docs or the changelog changed.
 Correct = every test of both runs passes. A skipped test is not a failure; hidden_skipped names the ones that skipped. How the work was done is not looked at. Exit 0 whenever it could decide.
+TERM, INT (Ctrl-C) and HUP end it with 128 plus the signal, no test process and no temp folder left (supervise.py).
 """
-import json
 import os
+import sys
+
+if __name__ == "__main__":  # before the other imports: a signal during those is handled too
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # not there under -I or PYTHONSAFEPATH
+    import supervise
+    del sys.path[0]
+    supervise.supervise("vs-check.")  # returns only in the worker process
+
+import json
 import shutil
 import subprocess
-import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +48,8 @@ def base_dir(task):
 def run_tests(tree, tests_dir, base):
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.path.join(tree, "src"), "PYTHONDONTWRITEBYTECODE": "1",
            "VS_REPO": tree, "VS_BASE": base, "HOME": tree}
+    if "TMPDIR" in os.environ:
+        env["TMPDIR"] = os.environ["TMPDIR"]  # what a test makes goes into the folder that is removed afterwards
     try:
         p = subprocess.run([sys.executable, "-c", RUN, tests_dir], cwd=tree, env=env, capture_output=True, text=True, timeout=LIMIT)
     except subprocess.TimeoutExpired:
