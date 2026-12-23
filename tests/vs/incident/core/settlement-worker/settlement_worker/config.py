@@ -1,12 +1,20 @@
-"""Settings: the defaults in config/base.json, then what the environment sets."""
+"""Settings: the defaults in config/base.json, then config/env/<APP_ENV>.json, then what the host overrides."""
 import json
 import os
 
-_BASE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "base.json")
+_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
 
 
-def load(overrides=None):
-    with open(_BASE, encoding="utf-8") as handle:
-        settings = json.load(handle)
+def _read(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def load(overrides=None, environment=None, root=_ROOT):
+    settings = _read(os.path.join(root, "base.json"))
+    environment = environment or os.environ.get("APP_ENV", "dev")
+    settings.update(_read(os.path.join(root, "env", "%s.json" % environment)))
     settings.update(overrides or {})
     return settings

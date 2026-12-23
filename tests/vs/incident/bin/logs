@@ -9,7 +9,7 @@ import signal
 import sys
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".data", "logs")
-SERVICES = ("checkout-api", "settlement-worker", "ledger-service")
+SERVICES = ("checkout-api", "settlement-worker", "ledger-service", "gateway", "scheduler")
 
 
 def moment(text):

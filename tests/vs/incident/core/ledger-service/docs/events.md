@@ -1,10 +1,9 @@
 # Events the ledger publishes
 
-| Type | Shape | When |
-|---|---|---|
-| entry.booked | single | one merchant line |
-| entry.booked | split | a marketplace order with a fee line |
-| entry.booked | batch | month end adjustments |
-| entry.reversed | single | a refund was booked |
+| Type | When |
+|---|---|
+| entry.booked | one merchant line, or a marketplace order with a fee line, or a month end adjustment |
+| entry.reversed | a refund was booked |
 
-Readers must get the job id, the entry id and the amount from every event.
+Readers must get the job id, the entry id, the amount and the reference of the money movement from every booking.
+The names on the wire are kept apart from the names in the store.

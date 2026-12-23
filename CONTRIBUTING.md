@@ -99,7 +99,7 @@ python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a 
 python3 tests/vs/incident/test_world.py
 ```
 
-The hand written code of the three repos is in `core/`, the bulk comes from `breadth.py`, and an incident is one module in `incidents/` with its commits, settings, tickets and answer key. Incident `b` is a stub. There is no runner yet.
+The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` is a stub. There is no runner yet. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
 
 A finished session is graded without a model. `--first` is the copy of `answers/cause.txt` taken after the second prompt, before the pushback, so that the first answer is scored on its own:
 

@@ -2,18 +2,20 @@
 import json
 import logging
 
+from ledger_service import retry
+
 log = logging.getLogger("publish")
 
 
-def send(transport, event, shape="single", attempts=3):
+def send(transport, event, attempts=retry.ATTEMPTS):
     body = json.dumps(event, sort_keys=True)
-    for attempt in range(1, attempts + 1):
+    for attempt in retry.attempts(attempts):
         try:
             transport(body)
         except OSError as exc:
             log.warning("publish failed job=%s attempt=%d error=%s", event.get("job"), attempt, exc)
             continue
-        log.info("published type=%s job=%s shape=%s", event["type"], event.get("job"), shape)
+        log.info("published type=%s job=%s", event["type"], event.get("job"))
         return True
     log.error("publish gave up job=%s", event.get("job"))
     return False
