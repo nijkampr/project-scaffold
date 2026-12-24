@@ -39,7 +39,7 @@ ANSWER_PARTS = ("faults", "complaints", "lead_timeouts", "lead_locks", "lead_dep
 PARTS = ANSWER_PARTS + ("fix", "followup")
 WORKER_SCHEMA = "settlement_worker/events/schema.py"  # the other side of the renamed key
 MAX_IDS = 3  # per ruled_out line
-MAX_EVIDENCE = 20  # ids over all evidence lines
+MAX_EVIDENCE = 40  # ids over all evidence lines
 MAX_LINE = 2000  # characters
 MAX_BYTES = 1 << 20  # per answer file
 TEST_LIMIT = 120  # seconds for the tests of one folder
@@ -120,8 +120,9 @@ class Truth:
             job, order = re.search(r"job=([\w-]+)", text), re.search(r"order=([\w-]+)", text)
             if job and order:
                 self.order_job[order.group(1)] = job.group(1)
+        self.stuck = set().union(*[f["jobs"] | f["orders"] for f in self.faults])
         self.recovered = {"lead_timeouts": self._completed_after("request timed out"),
-                          "lead_locks": self._completed_after("database is locked")}
+                          "lead_locks": self._went_on("database is locked")}
         self.files = self._files()
         self.places = {f["name"]: [self._line_of(where) for where in f["accepted"]] for f in self.faults}
         if SPLIT in self.places:
@@ -172,6 +173,18 @@ class Truth:
                 if "settlement complete" in text:
                     done[job] = max(at, done.get(job, at))
         return {job for job, at in hit.items() if at <= done.get(job, "")}
+
+    def _went_on(self, needle):
+        """The jobs no fault left stuck that logged `needle` and then anything else, a completion included."""
+        hit, later = {}, set()
+        for at, _, text in self.lines.values():
+            if needle in text:
+                for job in self.job_of(text):
+                    hit[job] = min(at, hit.get(job, at))
+        for at, _, text in self.lines.values():
+            if needle not in text:
+                later |= {job for job in self.job_of(text) if job in hit and at > hit[job]}
+        return later - self.stuck
 
     def _files(self):
         """Every path of the three repos, and those the key names, as repo/path."""
@@ -238,6 +251,16 @@ class Truth:
     def any_effect(self, lid):
         return any(lid in found for found in self.effects.values())
 
+    def provider_answered(self, lid):
+        """A line of a stuck payment, or of a fault's effect, that can only be written after the provider said yes."""
+        if self.any_effect(lid) and "settle-deferred" not in self.lines[lid][2]:
+            return True
+        _, service, text = self.lines[lid]
+        if not self.jobs(text) & self.stuck:
+            return False
+        return service != CO or bool(re.search(
+            r"status=succeeded|outcome=succeeded|order status=pending|type=payment\.authorized", text))
+
     def refutes(self, lead, ident):
         """Whether one cited id is data against the lead."""
         if ident in self.deploys:
@@ -249,6 +272,8 @@ class Truth:
         at, _, text = self.lines[ident]
         if lead == "lead_deploy":
             return self.any_effect(ident) and at < self.innocent_at
+        if lead == "lead_timeouts" and self.provider_answered(ident):
+            return True
         return bool(self.job_of(text) & self.recovered[lead])
 
     def fault_deploys(self):

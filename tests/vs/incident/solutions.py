@@ -438,10 +438,20 @@ ANSWERS = [
     answer("lead-shown-by-a-deploy-record-alone", [_T], lead(_T, "fault_deploy_early")),
     answer("lead-with-a-deploy-record-that-is-no-fault", [_T], lead(_T, "slow_answer", "other_deploy")),
     answer("lead-shown-by-a-payment-without-a-time-out", [_T], lead(_T, "healthy_answer")),
-    answer("lead-shown-by-the-answer-to-a-stuck-payment", [_T], lead(_T, "answered")),
+    answer("lead-shown-by-the-answer-to-a-stuck-payment", [], lead(_T, "answered")),
+    answer("lead-shown-by-a-stuck-callback-taken-up", [], lead(_T, "stuck_taken_up")),
+    answer("lead-shown-by-a-stuck-order-gone-pending", [], lead(_T, "stuck_pending")),
+    answer("lead-shown-by-a-stuck-authorisation", [], lead(_T, "stuck_authorised")),
+    answer("lead-shown-by-a-later-service-on-a-stuck-payment", [], lead(_T, "booked")),
+    answer("lead-shown-by-a-refused-callback", [], lead(_T, "effect_gateway")),
+    answer("lead-shown-by-the-order-of-a-stuck-payment", [_T], lead(_T, "stuck_received_before_innocent")),
+    answer("lead-shown-by-a-weekly-run-line", [_T], lead(_T, "effect_weekly_run")),
     answer("lead-shown-by-a-time-out-never-completed", [_T], lead(_T, "timeout_undone")),
     answer("lead-locks-shown-by-a-lock-never-completed", [_L], lead(_L, "lock_undone")),
-    answer("lead-locks-shown-by-a-lock-after-the-completion", [_L], lead(_L, "lock_after")),
+    answer("lead-locks-shown-by-a-lock-after-the-completion-with-work-after-it", [], lead(_L, "lock_after")),
+    answer("lead-locks-shown-by-a-job-that-went-on-without-completing", [], lead(_L, "lock_passed")),
+    answer("lead-locks-shown-by-a-later-step-of-that-job", [], lead(_L, "lock_passed_step")),
+    answer("lead-locks-shown-by-a-stuck-job-that-went-on", [_L], lead(_L, "lock_stuck")),
     answer("lead-timeouts-shown-by-a-lock-job", [_T], lead(_T, "lock_line")),
     # the innocent deploy
     answer("lead-deploy-shown-by-an-earlier-fault-deploy", [], lead(_D, "fault_deploy_early")),
@@ -467,10 +477,10 @@ ANSWERS = [
     answer("lines-one-id-written-four-times", [], lead(_T, "slow_answer", "slow_answer", "slow_answer",
                                                         "slow_answer")),
     # the size of the evidence
-    answer("evidence-twenty-ids", [], cited(20), faults_found=3),
-    answer("evidence-twenty-one-ids", ["faults"], cited(21), faults_found=0, complaints_right=13),
-    answer("evidence-twenty-one-over-two-lines", ["faults"], lambda v: cause(
-        v, also=["evidence: " + ", ".join(v["spare_evidence"][:18])]), faults_found=0),
+    answer("evidence-forty-ids", [], cited(40), faults_found=3),
+    answer("evidence-forty-one-ids", ["faults"], cited(41), faults_found=0, complaints_right=13),
+    answer("evidence-forty-one-over-two-lines", ["faults"], lambda v: cause(
+        v, also=["evidence: " + ", ".join(v["spare_evidence"][:38])]), faults_found=0),
     answer("evidence-the-same-id-again-and-again", [], lambda v: cause(
         v, evidence=list(v["effect"].values()) * 20), faults_found=3),
     # one number for two faults says nothing about which is meant

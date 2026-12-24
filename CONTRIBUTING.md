@@ -118,9 +118,9 @@ A run is correct when all of these hold. The first six are taken from the copy a
 
 | Part | Holds when |
 |---|---|
-| faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect: any line of a job or order the fault left stuck, a later run of the weekly job, or a refused webhook call. Staging ids are listed as `staging_ids` and count for nothing. No further `fault` line. More than 20 distinct evidence ids and no fault counts its log line |
+| faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect: any line of a job or order the fault left stuck, a later run of the weekly job, or a refused webhook call. Staging ids are listed as `staging_ids` and count for nothing. No further `fault` line. More than 40 distinct evidence ids and no fault counts its log line |
 | complaints | all but one have the right value. For a repeated complaint that is `same as n` or the fault of complaint n |
-| lead_timeouts, lead_locks | one `ruled_out` line that names the false lead cites one to three ids: at least one prod log line of a job that hit the time-out, or the lock error, and completed afterwards, and nothing else but such lines and the deploy records of the faults. Each line is judged on its own |
+| lead_timeouts, lead_locks | one `ruled_out` line that names the false lead cites one to three ids: at least one line that counts against it, and nothing else but such lines and the deploy records of the faults. For the time-outs: a prod log line of a job that hit the time-out and completed afterwards, or a line that shows the provider had said yes to a stuck payment. For the locks: a line of a job that hit the lock error, that no fault left stuck, and that logged a further step afterwards (a completion is one). Each line is judged on its own |
 | lead_deploy | one such line cites one to three ids, each a record of the innocent deploy, the deploy record of a fault that reached prod before it, or a line showing a fault's effect before it |
 | stale | the evidence does not cite the ticket with the outdated statement. Which of the outdated statements that bear on a complaint were named under `outdated` is reported (`outdated_named`) and not part of the grade |
 | fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour (and, when the fix adds a body limit setting of its own, the old test of the general limit), and the tests in `hidden/`. They ask what happens, not which file was edited. A skipped test counts as failed |
@@ -138,7 +138,7 @@ A changelog line, a PR text and whether a set aside event is now logged as a war
 
 - A second `fault` line for the other side of the same fault counts as one fault too many.
 - For a fault, a healthy step of an affected payment is not proof: not its order line, not the provider's answer. A debug line from staging is not either.
-- For the time-out and lock leads, a line about a stuck payment that never hit the time-out or the lock does not count, even where it shows that the provider had said yes.
+- For the lock lead, a line of a job a fault left stuck does not count, even where the job got past its lock.
 - A path without its repo that more than one repo has, such as `config/env/prod.json`, matches none.
 - What an `outdated` line says is true now is not read.
 - A one-off script or command that completes the waiting transfers is not run: they have to settle by the schedule. A limit that is set on the host and not in the repo is not seen either.

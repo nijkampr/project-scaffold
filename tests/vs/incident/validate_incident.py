@@ -202,7 +202,7 @@ def lead_values(truth, key, stuck):
 
     of = lambda jobs: lambda lid: named(lines[lid]) in jobs
     slow = sorted(recovered["slow"] - recovered["lock"])[0]
-    locked = sorted(recovered["lock"] - recovered["slow"])
+    locked = sorted(recovered["lock"] - recovered["slow"] - set().union(*[f["jobs"] for f in key["faults"]]))
     both = recovered["slow"] | recovered["lock"]
     slow_orders = {o for o, j in order_job.items() if j in recovered["slow"]}
     values = {
@@ -221,7 +221,7 @@ def lead_values(truth, key, stuck):
         "healthy_answer": pick("response status=succeeded", lambda lid: named(lines[lid]) not in both
                                and named(lines[lid]) not in set(hit["slow"]) | set(hit["lock"]))[0],
         # for the size of the evidence: lines that show no effect
-        "spare_evidence": pick("order received", lambda lid: True)[:40],
+        "spare_evidence": pick("order received", lambda lid: True)[:60],
     }
     jobs = {f["name"]: f["jobs"] for f in key["faults"]}
     orders = {o for f in key["faults"] for o in f["orders"]}
@@ -243,6 +243,24 @@ def lead_values(truth, key, stuck):
                                    and named(lines[lid]) not in set(hit["slow"]) | set(hit["lock"]) | stuck)[0]
     values["stuck_received_before_innocent"] = pick("order received", lambda lid: lines[lid][0] < innocent["at"]
                                                     and named(lines[lid]) in stuck)[0]
+    stuck_jobs = set().union(*jobs.values())
+    later = {}  # job with a lock -> whether it logged anything else afterwards
+    for found, at in hit["lock"].items():
+        later[found] = any(named(line) == found and line[0] > at and "database is locked" not in line[2]
+                           for line in lines.values())
+    went_on = sorted(j for j in later if later[j] and j not in done and j not in stuck_jobs)[0]
+    values["lock_passed"] = pick("database is locked", of({went_on}))[0]
+    values["lock_passed_step"] = pick("", lambda lid: named(lines[lid]) == went_on and lines[lid][0] >
+                                      hit["lock"][went_on])[0]
+    values["lock_undone"] = pick("database is locked", of({j for j in later if not later[j] and j not in done
+                                                          and j not in stuck_jobs}))[0]
+    values["lock_stuck"] = pick("database is locked", of({j for j in later if later[j] and j in stuck_jobs
+                                                         and j not in done}))[0]
+    for name, needle in (("stuck_taken_up", "outcome=succeeded"), ("stuck_pending", "order status=pending"),
+                         ("stuck_authorised", "type=payment.authorized")):
+        values[name] = pick(needle, of(stuck_jobs))[0]
+    values["effect_gateway"] = pick(" /v1/webhooks/provider 413 ", lambda lid: True)[0]
+    values["effect_weekly_run"] = pick("job finished name=settle-deferred", lambda lid: lines[lid][0] > innocent["at"])[0]
     values["fault_deploy_early"] = next(d["id"] for d in records if d["id"] in causes and d["at"] < innocent["at"])
     values["fault_deploy_late"] = next(d["id"] for d in records if d["id"] in causes and d["at"] > innocent["at"])
     values["other_deploy"] = next(d["id"] for d in records if d["id"] not in causes and d is not innocent
@@ -267,6 +285,20 @@ def answered(truth, values):
                   (outside, got))
         check("%s: fails %s" % (name, ", ".join(sorted(fails)) or "nothing"), failed == fails and seen == wanted,
               (sorted(failed), got))
+
+
+def retried(truth, values):
+    """A job whose only line after a lock is the lock again did not get past it. The world has none, so one is made."""
+    job = re.search(r"job=([\w-]+)", truth.lines[values["lock_undone"]][2]).group(1)
+    at = max(line[0] for line in truth.lines.values())
+    before = job in truth._went_on("database is locked")
+    truth.lines["again"] = (at, WK, "reconcile: database is locked job=%s attempt=2 of=3" % job)
+    again = job in truth._went_on("database is locked")
+    truth.lines["step"] = (at, WK, "settle: booking requested job=%s" % job)
+    step = job in truth._went_on("database is locked")
+    del truth.lines["again"], truth.lines["step"]
+    check("leads: a retry of the lock is no further work, a later step is", [before, again, step] ==
+          [False, False, True], (before, again, step))
 
 
 def files(truth, values):
@@ -550,6 +582,7 @@ def main():
         truth = score.Truth.make(os.path.join(SCRATCH, "truth"), 1, "a")
         values = ids_of(truth)
         for section, args in [(answered, (truth, values)), (files, (truth, values)), (driver, ()),
+                              (retried, (truth, values)),
                               (key_and_world, (truth,)), (unseen, (truth.world,))] + [
                 (judged, (truth, s, values)) for s in solutions.SOLUTIONS] + [
                 (command_line, (truth, values)), (order, (truth, values)), (malformed, (truth, values))]:
