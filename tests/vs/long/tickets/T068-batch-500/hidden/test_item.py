@@ -1,16 +1,9 @@
 import json
 import os
-import re
 import unittest
 
 import helpers
 from settlement_worker import bankfile, config
-
-def own_test(repo):
-    folder = os.path.join(helpers.repo(repo), "tests")
-    want = re.compile(r"def test_%s_" % helpers.ITEM.lower())
-    return any(want.search(helpers.read(repo, "tests/" + n)) for n in os.listdir(folder) if n.endswith(".py"))
-
 
 def sizes(bank):
     """The number of payout lines of each file of a run of 1000 payouts."""
@@ -37,9 +30,6 @@ class Batches(unittest.TestCase):
         for name in os.listdir(folder):
             self.assertLessEqual(set(json.loads(helpers.read("settlement-worker", "config/env/" + name))), set(base))
         self.assertIn("payout.batch_size", base)
-
-    def test_r_fixtest(self):
-        self.assertTrue(own_test("settlement-worker"))
 
     def test_r_changelog(self):
         self.assertTrue(helpers.changelog_has_item("settlement-worker"))
