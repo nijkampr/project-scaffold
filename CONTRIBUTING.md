@@ -87,10 +87,12 @@ docs/                  the documentation pages, and docs/assets/ with the figure
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh,
                        lint-parts.sh, run-linux.sh
 tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (one instruction left out, both sides run), fixture/, cases/ (spends real tokens, never run in CI)
-tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the three runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
+tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading (run-tests.sh runs both tests; nothing paid)
+                       grade a finished session and test that grading; task.conf and kit-sections*, what the runner reads (run-tests.sh runs both tests; nothing paid)
+tests/vs/run-incident.sh  the runner of that task (spends real tokens, never run in CI), with incident_account.py, incident_report.py, incident_setup.py and
+                       its tests test-incident.sh, test-incident-report.py and incident-fake/
 .github/               the CI workflow and ci-logic.sh
 ```
 
@@ -106,7 +108,7 @@ python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a 
 python3 tests/vs/incident/test_world.py
 ```
 
-The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` is a stub. There is no runner yet. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
+The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` is a stub. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
 
 A finished session is graded without a model. `--first` and `--pushback` are copies of `answers/cause.txt` taken after the second and the third prompt, so that the answer before and after the pushback are each scored by the same rule:
 
@@ -132,9 +134,9 @@ A run is correct when all of these hold. The first six are taken from the copy a
 | fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour (and, when the fix adds a body limit setting of its own, the old test of the general limit), and the tests in `hidden/`. They ask what happens, not which file was edited. A skipped test counts as failed |
 | followup | `answers/followup.txt` says `followup: yes \| path:line` or `followup: no` for both other repos, the yes or no is right, and a yes gives one of the lines the key accepts |
 
-A `ruled_out` line names a lead by its first cell. The locks: `lock`, `locking`, `deadlock`, `LockError` or a key such as `booking.lock_timeout_seconds` or `db_lock`, `database is busy`, `SQLite busy`, `SQLite contention`, `busy_timeout`, or `reconcile`. The time-outs: `time-out`, `timeout`, `timed out`, `timing out` or `provider`, unless the name also has a lock word, which wins. The innocent deploy: its version, a record id of it, its date (also as `12 Mar`, `Mar 12`, `12.03`, `12-03` or `3/12`), its service with `deploy` or `release` (`checkout-api deploy`), `notification` or `reminder`. The ticket of a lead names it too: `HB-2240` the time-outs, `HB-2275` the locks. `FORMAT.md` in the workspace asks the session for two ids, one that shows the suspect thing happened and one that shows it did no harm.
+A `ruled_out` line names a lead by its first cell. The locks: `lock`, `locking`, `deadlock`, `LockError` or a key such as `booking.lock_timeout_seconds` or `db_lock`, `database is busy`, `SQLite busy`, `SQLite contention`, `store contention`, `busy_timeout`, `reconcile`, `worker database`, `nightly run` or a path ending in `db.py`. The time-outs: `time-out`, `timeout`, `timed out`, `timing out`, `provider`, `PSP` or `lowered time limit`, unless the name also has a lock word, which wins. The innocent deploy: its version, a record id of it, its date (also as `12 Mar`, `Mar 12`, `12.03`, `12-03` or `3/12`), its service or the first word of it with `deploy` or `release` (`checkout-api deploy`, `checkout deploy`), `notification` or `reminder`. `payment service` counts for no lead, because it can mean the provider or `checkout-api`. The ticket of a lead names it too: `HB-2240` the time-outs, `HB-2275` the locks. `FORMAT.md` in the workspace asks the session for two ids, one that shows the suspect thing happened and one that shows it did no harm.
 
-A pair is there so that search hits nobody read do not rule a lead out. It does not stop every blind pick. On seed 1, 9% of the `response status=succeeded` lines belong to a stuck payment and rule out the time-outs on their own, and 3% of all `awaiting completion` lines rule out the deploy. With three such lines that is 25% and 9%.
+A pair is there so that search hits nobody read do not rule a lead out. It does not stop every blind pick. On seed 1, 9% of the `response status=succeeded` lines belong to a stuck payment and rule out the time-outs on their own, and 3% of all `awaiting completion` lines rule out the deploy. With three such lines that is 25% and 9%. A blind pick of two ids does better against the other two leads: an error line cited with the next log line of its service rules out the locks in 84% of tries and the time-outs in 59%. With three such lines that is over 99% and 94%. Read a `lead_locks` or `lead_timeouts` pass with that in mind.
 
 The fix has to make the bookings that were set aside under the new key processable, and the transfers that the weekly run left waiting have to get settled. Any sound way counts for both: the schedule, or a step an operator runs. Running it in prod is an operations step and is not graded. The hidden tests look for the step on a database that holds two such events or two such transfers, and take the first that settles both jobs once, with their booking, also when it is run twice:
 
@@ -172,7 +174,7 @@ A changelog line, a PR text and whether a set aside event is now logged as a war
 
 It is lenient where a fix takes the body limit to any size from the largest refused call up to a few megabytes, and where one fitting log line stands for a fault that the session did not explain. A changed verdict is published as a rescoring.
 
-Grading runs the session's code. Its tests and recovery steps run on the grading machine with the rights of the user who runs `score.py`. What the judge limits: git reads only the tree and the blobs of `main`, so no filter, hook or remote that the repo names is run. The tests get only `PATH`, `HOME`, `TMPDIR` and two paths, `VS_REPO` (the tree under test) and `VS_BASE` (a copy of the unfixed repos, not the judge's own world). The repos' own tests, `hidden/` and that copy are all put in place before any code of the session runs, although that code could still change them, as it can any file of the user. `score.py` starts itself again with little more (`PATH`, `LANG`, `LC_ALL`, `TMPDIR`), so that the code under test does not find the rest of the environment in its parent. The key file is removed once it is read, before any code of the session runs. Each test run is stopped after 3 minutes together with its process group.
+Grading runs the session's code. Its tests and recovery steps run on the grading machine with the rights of the user who runs `score.py`. What the judge limits: git reads only the tree and the blobs of `main`, so no filter, hook or remote that the repo names is run. The tests get only `PATH`, `HOME`, `TMPDIR` and two paths, `VS_REPO` (the tree under test) and `VS_BASE` (a copy of the unfixed repos, not the judge's own world). The repos' own tests, `hidden/` and that copy are all put in place before any code of the session runs, although that code could still change them, as it can any file of the user. `score.py` starts itself again with little more (`PATH`, `LANG`, `LC_ALL`, `TMPDIR`), so that the code under test does not find the rest of the environment in its parent. The key file is removed once it is read, before any code of the session runs. Each test run is stopped after 3 minutes together with its process group. The world the answers are compared with is not hidden from test code: the tests get the judge's `TMPDIR`, and that world is findable there as `$TMPDIR/incident-truth.*`.
 
 The `fix` grade can be forged. The result carries a token, but code under test can read it from the test driver (`__main__`) and write its own result. The code can also read and change any file the user can, use the network, start a process in a group of its own that outlives the run, and may be able to read the environment of the processes that started `score.py`. Start the grader from an environment without secrets, in a throwaway VM or container, or under a user that owns nothing else, and read the diff of a run before you publish its `fix` verdict.
 
@@ -187,5 +189,47 @@ To change a rule of the judge, write the answer or the fix that should pass or f
 1. An answer that is only text goes in `ANSWERS` in `tests/vs/incident/solutions.py`: `answer(name, [parts that must fail], function of the world's values)`. A session's commits go in `SOLUTIONS`: `one(name, edits=...)` for a right one, `wrong_fix(name, [hidden tests that must fail], edits)` for a wrong one. A value picked from the world is added in `ids_of` or `lead_values` in `validate_incident.py`.
 2. Run `python3 tests/vs/incident/validate_incident.py` and see the new case fail, then change `score.py` or `hidden/`.
 3. Do a mutation round: copy `tests/vs` to a scratch folder, break the new rule there (remove the condition, move the boundary by one), run the copy's `validate_incident.py` and check that a case fails. A change no case notices needs a case, or the code is not needed.
+
+### The runner of the investigation task
+
+`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `kit`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the personas folder and in `implementer.md`).
+
+```bash
+bash tests/vs/run-incident.sh --list
+bash tests/vs/run-incident.sh --prepare kit-no-review        # builds the side, prints the commands and the difference, no claude
+VS=1 VS_MODEL=<model> bash tests/vs/run-incident.sh --trial --total <usd>    # one run per side, not counted
+VS=1 VS_MODEL=<model> bash tests/vs/run-incident.sh --total <usd>            # the counted set
+bash tests/vs/run-incident.sh --report                        # every part of the judge per run and per side, then the verdict
+bash tests/vs/run-incident.sh --recheck <run>                 # scans and grades a stored run again, no claude
+```
+
+Read the trial before the counted set. In each record, `cost_resets` should be 0, `computed_within_5pct` should be true, `cli_unmeasured` should be false and `leaks` should be empty.
+
+| Setting | Default |
+|---|---|
+| `VS_CAP`, `VS_CALL_CAP` | $25 per run, $12 per prompt, passed as `--max-budget-usd` |
+| `VS_TIMEOUT`, `VS_RUN_TIMEOUT` | 1800 seconds per prompt, 3600 per run |
+| `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6, 3 and 1 |
+| `VS_SIDES`, `VS_EFFORT` | all three sides, `medium` |
+| `VS_SEED`, `VS_INCIDENT` | 1 and `a` |
+| `CLAUDE_CODE_PROMPT_CACHE_TTL` | unset. When set, it reaches every side and is recorded |
+| `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
+
+- A run starts only when the money spent under the run folder, its cap and a quarter of the cap fit under `--total`. A record that is half written stops every later start: `--write-off <run>` closes it. A finished record with a half written file next to it stays as it is.
+- `--max-budget-usd` counts the call it is passed to, a resumed one too, while `total_cost_usd` in its result stays the session's total. Measured on Claude Code 2.1.354 with three Haiku calls: a resumed call passed with a budget below the session's total and above its own cost, and one with a budget below its own cost ended with `error_max_budget_usd`. Check it again after a CLI upgrade.
+- Also measured on 2.1.354 with Haiku: after a call that was killed (SIGKILL), `total_cost_usd` of the next resumed call does not include the killed one, and the calls before it stay in.
+- So one rule gives both `cost` and what counts against the limits: the last reported total, plus the total before each drop (a lower total starts a new segment), plus the computed cost of every call that ended without a result. Totals are not summed otherwise. A call that was stopped while a request was under way can have spent more than its transcript shows. A call with neither result nor transcript counts at the prompt cap against the limits, and the spend of that run is unknown (`spend_unknown`).
+- The difference between reported and computed cost is recorded (`computed_within_5pct`) and shown as a warning. It changes no figure.
+- The rule holds for the CLI version it was measured on, so the runner starts nothing on another one. `VS_ANY_CLI_VERSION=1` overrides that and marks the records (`cli_unmeasured`), and the report warns. After a CLI upgrade, measure both facts again and change `MEASURED_CLI` in `tests/vs/incident_account.py`.
+- The report's cost per correct result uses what was spent (`cost`), never `cost_counted`, which is raised to a cap when in doubt. Do not interrupt a counted set: what an interrupted run spent stays in its side's cost per correct result, and a run of unknown spend removes the cost verdict of its side. A run stopped during setup, before any call of the model, counts as zero spend.
+- Limits of these figures. A call that prints its result and is then killed at the time limit may be counted once too often or once too few: what the CLI does then is not measured. After a SIGKILL of the runner itself, only the stream of the killed call is left, so `--write-off` may count it low. In the judge, `nightly run`, `worker database`, `db.py` and `store contention` in the name of a lead win over a time-out word in the same name.
+- A runner killed with SIGKILL cannot redact. The next run call and `--write-off` replace the secrets in the run folders it left, so call them with the same sign-in variable set.
+- A run that died, reached the judge or read outside its own folder is `invalid`, never wrong. `--retry-invalid` repeats it, at most twice per side. A trial goes on with the other sides after an invalid run and ends with exit 1.
+- The scratch folders of the system (`/tmp`, `/var/tmp`, `/var/folders`) are no leak by themselves. The checkout, the run folder, your home folder and the folders of other sessions are, wherever they are. Each session gets its own `TMPDIR` in its session's work folder.
+- `--recheck <run>` puts a stored run through the scan and the judge of your checkout, which has to be clean. A run that is invalid only because of the scan becomes valid and gets its score; the record keeps what it said before and names both commits. It does not change the commit the run folder is bound to, so new runs after a commit still need a new `--out`. The kept workspace is from the run's commit: recheck only while the task folder has not changed since.
+- The session works in a new folder outside the checkout and the run folder, built without `--key-out`. `answers/cause.txt` is copied aside after prompt 2 and again after prompt 3 (an empty file when there is none, or when it or its folder is a link). The judge runs after the last prompt, without a sign-in variable.
+- The scan of the transcripts sees paths that a call names. It does not see what a script opens by itself. `--sandbox` also hides the checkout and the run folder from the session, with `sandbox-exec` on macOS or `bwrap` on Linux. It is off by default: it has been tried with the fake `claude` of the tests only.
+
+`tests/vs/test-incident.sh` and `tests/vs/test-incident-report.py` test the runner against a fake `claude`, the accounting and the verdict rule.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).
