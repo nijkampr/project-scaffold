@@ -1,5 +1,5 @@
 diff --git a/checkout_api/providers/instant.py b/checkout_api/providers/instant.py
-index 8db728f..182c255 100644
+index 82cf30c..78ddd8b 100644
 --- a/checkout_api/providers/instant.py
 +++ b/checkout_api/providers/instant.py
 @@ -19,5 +19,5 @@ def request(order, return_url, bank=None):

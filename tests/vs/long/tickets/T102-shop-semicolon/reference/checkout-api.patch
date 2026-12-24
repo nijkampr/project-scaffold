@@ -1,8 +1,8 @@
 diff --git a/checkout_api/coupons.py b/checkout_api/coupons.py
-index 5e52905..33997c8 100644
+index 06025a3..fe3617a 100644
 --- a/checkout_api/coupons.py
 +++ b/checkout_api/coupons.py
-@@ -23,4 +23,6 @@ def discount(kind, value, total_minor, settings=None):
+@@ -20,4 +20,6 @@ def discount(kind, value, total_minor):
  
  def add(conn, code, kind, value, uses, expires):
 +    if ";" in code or any(c.isspace() for c in code):

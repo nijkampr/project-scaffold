@@ -1,9 +1,9 @@
 diff --git a/checkout_api/addresses.py b/checkout_api/addresses.py
-index bc3e3fc..985d9c9 100644
+index f00481f..e85a822 100644
 --- a/checkout_api/addresses.py
 +++ b/checkout_api/addresses.py
-@@ -2,9 +2,11 @@
- import re
+@@ -5,9 +5,11 @@ import re
+ log = logging.getLogger("addresses")
  
 -POSTCODES = {"nl": r"\d{4}[A-Z]{2}", "be": r"\d{4}", "de": r"\d{5}", "fr": r"\d{5}", "es": r"\d{5}", "it": r"\d{5}"}
 +POSTCODES = {"nl": r"\d{4}[A-Z]{2}", "be": r"\d{4}", "de": r"\d{4}", "fr": r"\d{5}", "es": r"\d{5}", "it": r"\d{5}"}

@@ -1,8 +1,8 @@
 diff --git a/checkout_api/notifications.py b/checkout_api/notifications.py
-index d2ca87e..64e972a 100644
+index aad5378..de48e71 100644
 --- a/checkout_api/notifications.py
 +++ b/checkout_api/notifications.py
-@@ -12,6 +12,7 @@ def failed(order_id):
+@@ -13,6 +13,7 @@ def failed(order_id):
      return {"template": "failed", "order": order_id}
  
 -def refunded(order_id, amount_minor):
@@ -11,4 +11,4 @@ index d2ca87e..64e972a 100644
 +    return {"template": "refunded", "order": order_id, "amount": money.display(amount_minor),
 +            "lines": [item["sku"] for item in lines]}
  
- def once(sent, order_id, template):
+ def shipped(order_id, carrier, item_count):

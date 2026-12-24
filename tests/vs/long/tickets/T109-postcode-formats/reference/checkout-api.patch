@@ -1,8 +1,8 @@
 diff --git a/checkout_api/addresses.py b/checkout_api/addresses.py
-index bc3e3fc..f1d221f 100644
+index f00481f..9b08abf 100644
 --- a/checkout_api/addresses.py
 +++ b/checkout_api/addresses.py
-@@ -7,4 +7,6 @@ POSTCODES = {"nl": r"\d{4}[A-Z]{2}", "be": r"\d{4}", "de": r"\d{5}", "fr": r"\d{
+@@ -10,4 +10,6 @@ POSTCODES = {"nl": r"\d{4}[A-Z]{2}", "be": r"\d{4}", "de": r"\d{5}", "fr": r"\d{
  def postcode(market, text):
      cleaned = str(text).upper()
 +    if market == "de" and cleaned.startswith("D-"):
