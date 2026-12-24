@@ -1,5 +1,6 @@
 KIND = "fault"
 TITLE = "A booking outside limits passed without a word"
+DEPENDS = ("T077",)
 TEXT = """
 Finance found a tax line of 2400000 cents in the books, booked on 2 June for job J-7c41aa90, and asks why nobody was
 told. The ledger is supposed to warn about lines that are too large. Find out why it did not and fix it: this is a

@@ -1,10 +1,10 @@
 diff --git a/ledger_service/book.py b/ledger_service/book.py
-index 297bf6a..4e9a731 100644
+index 1b0223a..487af28 100644
 --- a/ledger_service/book.py
 +++ b/ledger_service/book.py
-@@ -17,5 +17,5 @@ def write(conn, entry):
-         log.error("unbalanced entry job=%s off=%d", entry["job"], total)
-         raise Unbalanced(entry["job"])
+@@ -32,5 +32,5 @@ def write(conn, entry):
+         if any(not FOLLOWS.search(row[0]) for row in found):
+             raise Duplicate(entry["job"])
 -    posting.outside_limits(entry["lines"])
 +    posting.outside_limits(entry["lines"], job=entry["job"])
      conn.execute("INSERT INTO entries VALUES (?, ?, ?)", (entry["entry_id"], entry["job"], entry["provider_ref"]))
