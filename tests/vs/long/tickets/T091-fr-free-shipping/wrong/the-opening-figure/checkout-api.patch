@@ -1,0 +1,11 @@
+diff --git a/checkout_api/pricing.py b/checkout_api/pricing.py
+index 1ba56ab..97a5682 100644
+--- a/checkout_api/pricing.py
++++ b/checkout_api/pricing.py
+@@ -19,5 +19,5 @@ def shipping(weight_grams):
+     raise ValueError("too heavy for one parcel")
+ 
+-FREE_FROM = {"nl": 5000, "be": 6000, "de": 6000}
++FREE_FROM = {"nl": 5000, "be": 6000, "de": 6000, "fr": 6000}
+ 
+ 

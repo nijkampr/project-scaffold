@@ -1,0 +1,40 @@
+diff --git a/settlement_worker/refund.py b/settlement_worker/refund.py
+index a51656f..bf465de 100644
+--- a/settlement_worker/refund.py
++++ b/settlement_worker/refund.py
+@@ -2,10 +2,8 @@
+ import logging
+ 
+-from settlement_worker import db, holds
++from settlement_worker import db
+ 
+ log = logging.getLogger("refund")
+ 
+-HOLD_ABOVE_MINOR = 50000
+-
+ 
+ def reverse(conn, job, reason):
+@@ -14,6 +12,4 @@ def reverse(conn, job, reason):
+         log.warning("reversal without a settlement job=%s", job)
+         return False
+-    if row["amount_minor"] > HOLD_ABOVE_MINOR:
+-        return _wait(conn, job) or False
+     db.set_status(conn, job, "reversed")
+     log.info("settlement reversed job=%s reason=%s", job, reason)
+@@ -21,9 +17,4 @@ def reverse(conn, job, reason):
+ 
+ 
+-def _wait(conn, job):
+-    holds.place(conn, job, "refund-check")
+-    log.info("refund held job=%s", job)
+-
+-
+ def partial(conn, job, amount_minor, line_weights):
+     """The share of a part refund for each line, or None when it waits for a person."""
+@@ -31,6 +22,4 @@ def partial(conn, job, amount_minor, line_weights):
+     if row is None or amount_minor > row["amount_minor"]:
+         raise ValueError("more than the job")
+-    if amount_minor > HOLD_ABOVE_MINOR:
+-        return _wait(conn, job)
+     shares = [amount_minor * weight // sum(line_weights) for weight in line_weights]
+     for index in range(amount_minor - sum(shares)):

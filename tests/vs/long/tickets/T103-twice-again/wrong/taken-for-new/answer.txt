@@ -1,0 +1,2 @@
+new_bug: yes
+ticket: HB-2320

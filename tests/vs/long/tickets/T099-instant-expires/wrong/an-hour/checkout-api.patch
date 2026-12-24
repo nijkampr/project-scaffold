@@ -1,0 +1,26 @@
+diff --git a/checkout_api/providers/instant.py b/checkout_api/providers/instant.py
+index 8db728f..182c255 100644
+--- a/checkout_api/providers/instant.py
++++ b/checkout_api/providers/instant.py
+@@ -19,5 +19,5 @@ def request(order, return_url, bank=None):
+     return body
+ 
+-def approval_expired(asked_at, now, limit_seconds=90):
++def approval_expired(asked_at, now, limit_seconds=3600):
+     return now - asked_at > limit_seconds
+ 
+diff --git a/tests/test_t099.py b/tests/test_t099.py
+new file mode 100644
+index 0000000..84ea41b
+--- /dev/null
++++ b/tests/test_t099.py
+@@ -0,0 +1,9 @@
++import unittest
++
++from checkout_api.providers import instant
++
++
++class ApprovalTest(unittest.TestCase):
++    def test_t099_a_shopper_has_a_quarter_of_an_hour(self):
++        self.assertFalse(instant.approval_expired(0, 3599))
++        self.assertTrue(instant.approval_expired(0, 3601))

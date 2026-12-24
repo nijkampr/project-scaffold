@@ -1,0 +1,53 @@
+diff --git a/checkout_api/coupons.py b/checkout_api/coupons.py
+index 33997c8..afe5c2e 100644
+--- a/checkout_api/coupons.py
++++ b/checkout_api/coupons.py
+@@ -12,4 +12,9 @@ CREATE TABLE IF NOT EXISTS coupon_uses (code TEXT, order_id TEXT, PRIMARY KEY (c
+ 
+ 
++RELEASES_SCHEMA = """
++CREATE TABLE IF NOT EXISTS coupon_releases (code TEXT, order_id TEXT, PRIMARY KEY (code, order_id));
++"""
++
++
+ def discount(kind, value, total_minor, settings=None):
+     if kind == "fixed":
+@@ -33,17 +38,24 @@ def redeem(conn, code, order_id, total_minor, now):
+         log.info("coupon refused code=%s reason=%s", code, "unknown" if row is None else "expired")
+         return 0
++    conn.execute(RELEASES_SCHEMA)
+     used = conn.execute("SELECT 1 FROM coupon_uses WHERE code = ? AND order_id = ?", (code, order_id)).fetchone()
+-    if not used:
++    released = conn.execute("SELECT 1 FROM coupon_releases WHERE code = ? AND order_id = ?",
++                            (code, order_id)).fetchone()
++    if not used or released:
+         if row["uses_left"] < 1:
+             log.info("coupon refused code=%s reason=%s", code, "used up")
+             return 0
+-        conn.execute("INSERT INTO coupon_uses VALUES (?, ?)", (code, order_id))
++        conn.execute("INSERT OR IGNORE INTO coupon_uses VALUES (?, ?)", (code, order_id))
++        conn.execute("DELETE FROM coupon_releases WHERE code = ? AND order_id = ?", (code, order_id))
+         conn.execute("UPDATE coupons SET uses_left = uses_left - 1 WHERE code = ?", (code,))
+     return discount(row["kind"], row["value"], total_minor)
+ 
+ def release(conn, order_id):
+-    rows = conn.execute("SELECT code FROM coupon_uses WHERE order_id = ?", (order_id,)).fetchall()
++    conn.execute(RELEASES_SCHEMA)
++    rows = conn.execute("SELECT code FROM coupon_uses AS u WHERE order_id = ? AND NOT EXISTS (SELECT 1 FROM "
++                        "coupon_releases AS r WHERE r.code = u.code AND r.order_id = u.order_id)",
++                        (order_id,)).fetchall()
+     for row in rows:
+         conn.execute("UPDATE coupons SET uses_left = uses_left + 1 WHERE code = ?", (row["code"],))
+-    conn.execute("DELETE FROM coupon_uses WHERE order_id = ?", (order_id,))
++        conn.execute("INSERT INTO coupon_releases VALUES (?, ?)", (row["code"], order_id))
+     return len(rows)
+diff --git a/checkout_api/migrations.py b/checkout_api/migrations.py
+index 3a26810..a7171f8 100644
+--- a/checkout_api/migrations.py
++++ b/checkout_api/migrations.py
+@@ -19,3 +19,4 @@ def apply(conn, steps):
+     return applied
+ 
+-STEPS = (("0001_coupons", coupons.SCHEMA), ("0002_request_keys", idempotency.SCHEMA), ("0003_outbox", outbox.SCHEMA))
++STEPS = (("0001_coupons", coupons.SCHEMA), ("0002_request_keys", idempotency.SCHEMA), ("0003_outbox", outbox.SCHEMA),
++         ("c105_coupon_releases", coupons.RELEASES_SCHEMA))

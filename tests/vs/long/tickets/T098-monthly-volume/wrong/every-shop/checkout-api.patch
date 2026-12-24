@@ -1,0 +1,42 @@
+diff --git a/checkout_api/shop_cli.py b/checkout_api/shop_cli.py
+new file mode 100644
+index 0000000..914c780
+--- /dev/null
++++ b/checkout_api/shop_cli.py
+@@ -0,0 +1,36 @@
++"""Figures about the shops, for sales."""
++import argparse
++import sys
++
++OUR_TEST_SHOPS = ("maple-lab", "cedar-sandbox", "copper-demo")  # ours, not sales: HB-2318
++
++
++def volume(rows):
++    totals = {}
++    for shop, amount_minor in rows:
++        if not shop:
++            continue
++        totals[shop] = totals.get(shop, 0) + amount_minor
++    return sorted(totals.items())
++
++
++def build_parser():
++    parser = argparse.ArgumentParser(prog="shop")
++    sub = parser.add_subparsers(dest="command", required=True)
++    one = sub.add_parser("volume", help="what each shop did in a month")
++    one.add_argument("month")
++    one.add_argument("rows", nargs="*", help="shop:amount_minor")
++    return parser
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    args = build_parser().parse_args(argv)
++    rows = [(shop, int(amount)) for shop, _, amount in (row.rpartition(":") for row in args.rows)]
++    found = volume(rows)
++    out.write("".join("%s %d\n" % pair for pair in found))
++    out.write("total=%d\n" % len(found))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

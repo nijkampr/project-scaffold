@@ -1,0 +1,14 @@
+diff --git a/checkout_api/notifications.py b/checkout_api/notifications.py
+index d2ca87e..2126247 100644
+--- a/checkout_api/notifications.py
++++ b/checkout_api/notifications.py
+@@ -12,6 +12,7 @@ def failed(order_id):
+     return {"template": "failed", "order": order_id}
+ 
+-def refunded(order_id, amount_minor):
+-    return {"template": "refunded", "order": order_id, "amount": money.display(amount_minor)}
++def refunded(order_id, amount_minor, lines=()):
++    return {"template": "refunded", "order": order_id, "amount": money.display(amount_minor),
++            "lines": [item["sku"] for item in lines]}
+ 
+ def once(sent, order_id, template):
