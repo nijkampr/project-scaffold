@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The test suite has three parts (`core`, `vs`, `chain`) that CI runs side by side on every system, so no single job has to fit the whole suite into its time limit. `bash tests/run-tests.sh <part>` runs one part, and without a part everything runs as before. A check fails when a stage is in no part or when the workflow leaves a part out. `ci-ok` stays the one check to require (#113)
 - The CI test job may take 90 minutes instead of 50, a stopgap until the test suite is split (#109)
 - Two tests that failed without a fault in the product are fixed. The case of `validate.py` with a solution that hangs could read the output of the case before it, and waited a fixed number of turns for its line. The agent guard case that expects no `jq` start failed when the path of the temp folder held `merge` or `push` (#107)
 - A generated world for an investigation task in `tests/vs/incident/`: three repos, tickets, deploy records, logs and read-only commands, built from a seed and tested without a model. No hidden tests, scorer or runner yet, and no run has been made (#105)
