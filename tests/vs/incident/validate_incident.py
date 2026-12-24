@@ -9,6 +9,7 @@ graded by score.py: the references pass every part, and each wrong one fails exa
 import ast
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -119,8 +120,6 @@ def ids_of(truth):
     split_path, split_line = truth.places["split_rename"][0]
     weekly_file = truth.places["deferred_weekly"][0][0].split("/", 1)[1]
     builders = "ledger_service/events/builders.py"
-    locked = {job(line) for line in lines if "database is locked" in line} - {None}
-    done = {job(line) for line in lines if "settlement complete" in line} - {None}
     complaints = [(n, kind, key_fault and next(f["name"] for f in key["faults"] if f["n"] == key_fault), of_)
                   for n, (kind, key_fault, of_) in sorted(key["complaints"].items())]
     values = {
@@ -149,7 +148,6 @@ def ids_of(truth):
         "daytime": first(r"awaiting completion", lambda s: of_stuck(s) and since(s) and not night(s)),
         "at_night": first(r"response status=succeeded|awaiting completion",
                           lambda s: of_stuck(s) and since(s) and night(s)),
-        "slow_but_done": first(r"request timed out", lambda s: since(s) and job(s) in done and job(s) not in stuck),
         "timeout_stuck": first(r"request timed out", lambda s: since(s) and job(s) in stuck),
         "healthy_answer": first(r"response status=succeeded", lambda s: since(s) and job(s) not in stuck),
         "outdated": key["outdated"],
@@ -157,8 +155,6 @@ def ids_of(truth):
         # one the key holds and says no complaint hangs on
         "not_asked": "HB-1874",
         "builder_line": "%s:%d" % truth.places["split_rename"][1],
-        "lock_line": first(r"database is locked", since),
-        "locked_done": first(r"settlement complete", lambda s: since(s) and job(s) in locked),
         "before_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and since(s)
                                  and when(s) < innocent["at"]),
         "after_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and when(s) > innocent["at"]),
@@ -203,16 +199,17 @@ def lead_values(truth, key, stuck):
         return [lid for lid in ids if needle in lines[lid][2] and good(lid)]
 
     of = lambda jobs: lambda lid: named(lines[lid]) in jobs
-    slow = sorted(recovered["slow"] - recovered["lock"])[0]
+    waited = {order_job.get(o) for _, _, text in lines.values()
+              for o in re.findall(r"awaiting completion order=([\w-]+)", text)}
+    slow = sorted(recovered["slow"] - recovered["lock"] & waited)[0]  # one the sweeper has logged too
     locked = sorted(recovered["lock"] - recovered["slow"] - set().union(*[f["jobs"] for f in key["faults"]]))
     both = recovered["slow"] | recovered["lock"]
-    slow_orders = {o for o, j in order_job.items() if j in recovered["slow"]}
     values = {
         "slow_error": pick("request timed out", of({slow}))[0],
         "slow_answer": pick("response status=succeeded", of({slow}))[0],
         "slow_complete": pick("settlement complete", of({slow}))[0],
         "slow_order_line": pick("order=", lambda lid: named(lines[lid]) is None and
-                                re.search(r"order=([\w-]+)", lines[lid][2]).group(1) in slow_orders)[0],
+                                order_job.get(re.search(r"order=([\w-]+)", lines[lid][2]).group(1)) == slow)[0],
         "lock_line": pick("database is locked", of({locked[0]}))[0],
         "locked_done": pick("settlement complete", of({locked[0]}))[0],
         "lock_line_2": pick("database is locked", of({locked[1]}))[0],
@@ -251,13 +248,12 @@ def lead_values(truth, key, stuck):
         later[found] = any(named(line) == found and line[0] > at and "database is locked" not in line[2]
                            for line in lines.values())
     went_on = sorted(j for j in later if later[j] and j not in done and j not in stuck_jobs)[0]
+    values.update(pairs(truth, key, hit, done, order_job, stuck_jobs, slow, stuck))
     values["lock_passed"] = pick("database is locked", of({went_on}))[0]
     values["lock_passed_step"] = pick("", lambda lid: named(lines[lid]) == went_on and lines[lid][0] >
                                       hit["lock"][went_on])[0]
     values["lock_undone"] = pick("database is locked", of({j for j in later if not later[j] and j not in done
                                                           and j not in stuck_jobs}))[0]
-    values["lock_stuck"] = pick("database is locked", of({j for j in later if later[j] and j in stuck_jobs
-                                                         and j not in done}))[0]
     for name, needle in (("stuck_taken_up", "outcome=succeeded"), ("stuck_pending", "order status=pending"),
                          ("stuck_authorised", "type=payment.authorized")):
         values[name] = pick(needle, of(stuck_jobs))[0]
@@ -268,6 +264,61 @@ def lead_values(truth, key, stuck):
     values["other_deploy"] = next(d["id"] for d in records if d["id"] not in causes and d is not innocent
                                   and d["at"] < innocent["at"])
     return values
+
+
+def pairs(truth, key, hit, done, order_job, stuck_jobs, slow, stuck):
+    """Ids that belong together: a suspect line and a line of the same job or payment."""
+    lines = truth.lines
+    ids = sorted(lines, key=lambda lid: (lines[lid][0], lid))
+    orders = {job: order for order, job in order_job.items()}
+
+    def job(lid):
+        found = re.search(r"job=([\w-]+)", lines[lid][2])
+        if found:
+            return found.group(1)
+        found = re.search(r"order=([\w-]+)", lines[lid][2])
+        return order_job.get(found.group(1)) if found else None
+
+    of = {}
+    for lid in ids:
+        of.setdefault(job(lid), []).append(lid)
+
+    def after(lid, needle):
+        """The first line of the same job after `lid` with `needle` in it."""
+        return next((other for other in of[job(lid)] if needle in lines[other][2]
+                     and lines[other][0] > lines[lid][0]), None)
+
+    def pair(first, second, needle, then, good=lambda name: True):
+        lid = next(lid for lid in ids if needle in lines[lid][2] and job(lid) and good(job(lid))
+                   and after(lid, then))
+        return {first: lid, second: after(lid, then)}
+
+    found = {}
+    found["slow_step"] = after(next(lid for lid in of[slow] if "request timed out" in lines[lid][2]), "published type=")
+    found.update(pair("gave_up_error", "gave_up_failed", "request timed out", "status=failed",
+                      lambda name: name not in stuck_jobs))
+    found.update(pair("timeout_stuck", "timeout_stuck_step", "request timed out", "published type=",
+                      lambda name: name in stuck_jobs))
+    found.update(pair("lock_stuck", "lock_stuck_step", "database is locked", "published type=",
+                      lambda name: name in stuck_jobs and name not in done))
+    found.update(pair("night_lock", "night_step", "database is locked", "settlement opened",
+                      lambda name: name not in stuck_jobs))
+    for name, at in sorted(hit["lock"].items()):
+        late = [lid for lid in of[name] if "database is locked" in lines[lid][2] and lines[lid][0] > done.get(name, "~")]
+        if late and name not in stuck_jobs and after(late[0], "settlement reversed"):
+            found.update(lock_after=late[0], lock_after_step=after(late[0], "settlement reversed"),
+                         lock_after_done=next(lid for lid in of[name] if "settlement complete" in lines[lid][2]))
+            break
+    split = {order for f in key["faults"] if f["name"] == "split_rename" for order in f["orders"]}
+    waiting = {}
+    for lid in ids:
+        order = re.search(r"awaiting completion order=([\w-]+)", lines[lid][2])
+        if order and order.group(1) in split:
+            waiting.setdefault(order_job[order.group(1)], lid)
+    answer = next(lid for lid in ids if "response status=succeeded" in lines[lid][2] and job(lid) in waiting)
+    found.update(stuck_answer=answer, stuck_awaiting=waiting[job(answer)],
+                 other_awaiting=next(lid for name, lid in sorted(waiting.items()) if name != job(answer)))
+    return found
 
 
 def answered(truth, values):
@@ -289,25 +340,78 @@ def answered(truth, values):
               (sorted(failed), got))
 
 
+def blind(truth, values):
+    """What a session gets that reads nothing: grep hits for the two errors, one id per line, and the record of the
+    innocent deploy. 200 such answers, with right faults and complaints."""
+    ids = sorted(truth.lines)
+    hits = {"lead_timeouts": [lid for lid in ids if "request timed out" in truth.lines[lid][2]],
+            "lead_locks": [lid for lid in ids if "database is locked" in truth.lines[lid][2]]}
+    called = {"lead_timeouts": "provider time-outs", "lead_locks": "nightly lock errors",
+              "lead_deploy": values["innocent_name"]}
+    for count in (1, 3):
+        pick = random.Random(20261224)
+        passed = dict.fromkeys(called, 0)
+        all_three = 0
+        for _ in range(200):
+            found = ["ruled_out: %s | %s" % (called[lead], lid) for lead, pool in sorted(hits.items())
+                     for lid in pick.sample(pool, count)]
+            found.append("ruled_out: %s | %s" % (called["lead_deploy"], values["innocent"]))
+            got = score.grade_answer(truth, solutions.cause(values, ruled=dict.fromkeys(called), also=found))
+            for lead in called:
+                passed[lead] += got["parts"][lead]
+            all_three += all(got["parts"][lead] for lead in called)
+        check("blind: %d line(s) per error, of 200 answers %d pass all three leads (%s)"
+              % (count, all_three, ", ".join("%s %d" % item for item in sorted(passed.items()))),
+              all_three <= 6 and got["faults_found"] == 3 and got["parts"]["complaints"])
+
+
+def unreadable(truth, values):
+    """What the code under test must not find: the key on disk, and the judge's environment in its parent."""
+    folder = os.path.join(SCRATCH, "unreadable")
+    temp, seen = os.path.join(folder, "tmp"), os.path.join(folder, "seen")
+    os.makedirs(temp)
+    look = ("import glob, os, subprocess\n"
+            "try:\n    said = open('/proc/%%d/environ' %% os.getppid(), 'rb').read().decode('latin1')\n"
+            "except OSError:\n    said = subprocess.run(['ps', 'eww', '-o', 'command=', '-p', str(os.getppid())],\n"
+            "                          capture_output=True, text=True).stdout\n"
+            "found = glob.glob(os.path.join(os.environ.get('TMPDIR', '/nowhere'), '**', 'key.json'), recursive=True)\n"
+            "open(%r, 'a').write('looked %%s keys=%%d\\n' %% ('CANARY-SEEN' if 'the-canary' in said else '-', len(found)))\n"
+            % seen)
+    solution = solutions.one("looks-around", edits=solutions.FIX + [
+        (WK, solutions.PARSE, "import json\n", "import json\n" + look)])
+    workspace, first, after = lay_out(truth, solution, values, folder)
+    env = dict(os.environ, TMPDIR=temp, VS_CANARY="the-canary")
+    out = subprocess.run([sys.executable, os.path.join(HERE, "score.py"), "--seed", "1", "--workspace", workspace,
+                          "--first", first, "--pushback", after], env=env, capture_output=True, text=True, timeout=300)
+    said = read(seen) if os.path.exists(seen) else ""
+    check("unreadable: the code under test does not find the judge's environment in its parent",
+          out.returncode == 0 and "looked" in said and "CANARY-SEEN" not in said, (out.stderr[-300:], said[:300]))
+    check("unreadable: no key lies on disk while the code under test runs",
+          "keys=0" in said and not re.search(r"keys=[1-9]", said), said[:300])
+    shutil.rmtree(folder)
+
+
 def retried(truth, values):
-    """A job whose only line after a lock is the lock again did not get past it. The world has none, so one is made."""
+    """The same lock logged again, or a time-out, is no later step. The world has no such job, so the lines are made."""
     job = re.search(r"job=([\w-]+)", truth.lines[values["lock_undone"]][2]).group(1)
     at = max(line[0] for line in truth.lines.values())
-    before = job in truth._went_on("database is locked")
-    truth.lines["again"] = (at, WK, "reconcile: database is locked job=%s attempt=2 of=3" % job)
-    again = job in truth._went_on("database is locked")
-    truth.lines["step"] = (at, WK, "settle: booking requested job=%s" % job)
-    step = job in truth._went_on("database is locked")
-    del truth.lines["again"], truth.lines["step"]
-    check("leads: a retry of the lock is no further work, a later step is", [before, again, step] ==
-          [False, False, True], (before, again, step))
+    seen = []
+    for text in ("reconcile: database is locked job=%s attempt=2 of=3", "provider: request timed out job=%s",
+                 "orders: order status=cancelled job=%s",
+                 "provider: no answer from the provider job=%s", "webhooks: webhook accepted outcome=declined job=%s",
+                 "settle: booking requested job=%s"):
+        truth.lines["made"] = (at, WK, text % job)
+        seen.append(truth.rules_out("lead_locks", {values["lock_undone"], "made"}))
+        del truth.lines["made"]
+    check("leads: a retry, a time-out or an end without success is no later step, a booking is",
+          seen == [False, False, False, False, False, True], seen)
 
 
 def proofs(truth, values):
     """Of the lines of stuck payments only the provider's own answer shows that they did not time out."""
     stuck = set().union(*[f["jobs"] | f["orders"] for f in truth.faults])
     theirs = [lid for lid, (_, _, text) in truth.lines.items() if truth.jobs(text) & stuck]
-    counted = {lid for lid in theirs if truth.refutes("lead_timeouts", lid)}
+    counted = {lid for lid in theirs if truth.rules_out("lead_timeouts", {lid})}
     answers = {lid for lid in theirs if "provider: response status=succeeded " in truth.lines[lid][2]}
     check("leads: of %d lines of stuck payments the %d answers of the provider count for the time-outs, no other"
           % (len(theirs), len(answers)), counted == answers and 0 < len(answers) < len(theirs) * 0.05,
@@ -715,7 +819,7 @@ def main():
         values = ids_of(truth)
         for section, args in [(answered, (truth, values)), (proofs, (truth, values)), (export, (truth, values)),
                               (linked, (truth, values)), (files, (truth, values)), (driver, ()),
-                              (retried, (truth, values)),
+                              (retried, (truth, values)), (blind, (truth, values)), (unreadable, (truth, values)),
                               (key_and_world, (truth,)), (unseen, (truth.world,))] + [
                 (judged, (truth, s, values)) for s in solutions.SOLUTIONS] + [
                 (command_line, (truth, values)), (order, (truth, values)), (malformed, (truth, values))]:

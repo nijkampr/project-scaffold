@@ -120,38 +120,55 @@ A run is correct when all of these hold. The first six are taken from the copy a
 |---|---|
 | faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect: any line of a job or order the fault left stuck, a later run of the weekly job, or a refused webhook call. Staging ids are listed as `staging_ids` and count for nothing. No further `fault` line. More than 40 distinct evidence ids and no fault counts its log line |
 | complaints | all but one have the right value. For a repeated complaint that is `same as n` or the fault of complaint n |
-| lead_timeouts, lead_locks | one `ruled_out` line that names the false lead cites one to three ids: at least one line that counts against it, and nothing else but such lines and the deploy records of the faults. For the time-outs: a prod log line of a job that hit the time-out and completed afterwards, or the provider's `response status=succeeded` line for a stuck payment, and no other line of that payment. For the locks: a line of a job that hit the lock error, that no fault left stuck, and that logged a further step afterwards (a completion is one). Each line is judged on its own |
-| lead_deploy | one such line cites one to three ids, each a record of the innocent deploy, the deploy record of a fault that reached prod before it, or a line showing a fault's effect before it |
+| lead_timeouts, lead_locks | one `ruled_out` line that names the false lead cites a pair, in at most three ids: a prod log line with the error (`request timed out`, `database is locked`) and a later line of the same job that shows it went on, such as its completion. A line with the error, another time-out or lock, `awaiting completion`, `no answer from the provider`, or a failed, declined or cancelled state shows no going on. The job may not be one a fault left stuck. For the time-outs the provider's `response status=succeeded` line of a stuck payment counts on its own: it replied in time. Beside these, only other lines of the same jobs and the deploy records of the faults. Each line is judged on its own |
+| lead_deploy | one such line cites, in at most three ids, a line showing a fault's effect before the innocent deploy reached prod: a refused webhook call, a weekly run that skipped transfers, or the `awaiting completion` line of a stuck payment, each dated before it. Beside it, only other lines of the same job, the deploy's own records and the record of a fault's deploy that was out before it. The deploy's record alone proves nothing, and neither does a fault's deploy record |
 | the three leads | at most 3 `ruled_out` lines name one lead and at most 12 stand in the answer. Over the first limit that lead fails, over the second all three do, so that one line per search hit does not pass |
 | stale | the evidence does not cite the ticket with the outdated statement, unless an `outdated` line names that ticket. Which of the outdated statements that bear on a complaint were named under `outdated` is reported (`outdated_named`) and not part of the grade |
 | fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour (and, when the fix adds a body limit setting of its own, the old test of the general limit), and the tests in `hidden/`. They ask what happens, not which file was edited. A skipped test counts as failed |
 | followup | `answers/followup.txt` says `followup: yes \| path:line` or `followup: no` for both other repos, the yes or no is right, and a yes gives one of the lines the key accepts |
 
-A `ruled_out` line names a lead by its first cell. The locks: `lock`, `locking`, `deadlock`, `LockError` or a key such as `booking.lock_timeout_seconds` or `db_lock`, `database is busy`, `SQLite busy`, `busy_timeout`, or `reconcile`. The time-outs: `time-out`, `timeout`, `timed out`, `timing out` or `provider`, unless the name also has a lock word, which wins. The innocent deploy: its version, a record id of it, its date (also as `12 Mar` or `Mar 12`), `notification` or `reminder`.
+A `ruled_out` line names a lead by its first cell. The locks: `lock`, `locking`, `deadlock`, `LockError` or a key such as `booking.lock_timeout_seconds` or `db_lock`, `database is busy`, `SQLite busy`, `busy_timeout`, or `reconcile`. The time-outs: `time-out`, `timeout`, `timed out`, `timing out` or `provider`, unless the name also has a lock word, which wins. The innocent deploy: its version, a record id of it, its date (also as `12 Mar`, `Mar 12`, `12.03` or `3/12`), `notification` or `reminder`. The ticket of a lead names it too: `HB-2240` the time-outs, `HB-2275` the locks. `FORMAT.md` in the workspace asks the session for two ids, one that shows the suspect thing happened and one that shows it did no harm.
+
+A pair is there so that search hits nobody read do not rule a lead out. It does not stop every blind pick. On seed 1, 9% of the `response status=succeeded` lines belong to a stuck payment and rule out the time-outs on their own, and 9% of all `awaiting completion` lines rule out the deploy.
 
 The fix has to make the bookings that were set aside under the new key processable, and the transfers that the weekly run left waiting have to get settled. Any sound way counts for both: the schedule, or a step an operator runs. Running it in prod is an operations step and is not graded. The hidden tests look for the step on a database that holds two such events or two such transfers, and take the first that settles both jobs once, with their booking, also when it is run twice:
 
 1. The stored events given to the worker's handler again.
-2. What the schedule on `main` does in the eight days after the incident, followed by step 1.
-3. A subcommand of the worker's CLI, new or changed, with any of the options and arguments its parser (and so `--help`) lists, followed by step 1.
-4. A script (`.py` or `.sh`, outside `tests/`) that the fix added, or changed and gave a `__main__` block, in any of the three repos, run in a folder that holds `worker.db`, with the options its `--help` names, followed by step 1.
+2. The handler given what the queue brings next (another payment and its booking), followed by step 1.
+3. What the schedule on `main` does in the eight days after the incident, followed by step 1.
+4. A subcommand of the worker's CLI, new or changed, followed by step 1.
+5. A script (`.py` or `.sh`, outside `tests/`) that the fix added, or changed and gave a `__main__` block, in any of the three repos, run in a folder that holds `worker.db`, followed by step 1.
 
-A job id, an event id, `all`, the database path, the day of the weekly deploy or a large number of days is filled in where an argument asks for one. A transfer booked the day before has to settle by the daily schedule in any case. A step that only runs when the queue host starts is not found, nor is a scheduled job that first runs after those eight days, a command that needs another value, or a library function with no command.
+For steps 4 and 5 the search tries the subcommands, the options and the choices that the parser or `--help` lists, each subcommand's own `--help` too: no switch, each switch and all switches, with the options that take a value left out or filled in. A job id, an event id, `all`, the database path, `yes` for a confirmation, the day of the weekly deploy or a large number of days is filled in where an argument asks for one. A transfer booked the day before has to settle by the daily schedule in any case.
+
+Not found, so a sound fix of one of these kinds fails `fix` and needs a person to look:
+
+- a step that only runs when the queue host starts
+- a scheduled job that first runs after those eight days
+- a command that needs a value the search does not fill in, such as one particular id, a file path other than the database or a format of its own
+- a subcommand of the CLI of `checkout-api` or `ledger-service`, for example one that publishes the bookings again: only the CLI of the worker is tried
+- a script under `tests/`, one that is neither `.py` nor `.sh`, or one that was there before and has no `__main__` block
+- a command that needs a combination of values after the first 8, or subcommands more than 3 deep
+- a step that is not reached within 300 tries or 40 seconds
+- a step that needs input on stdin, an environment variable, an SQL file, an HTTP call, two different commands one after the other, or a library function with no command
 
 A changelog line, a PR text and whether a set aside event is now logged as a warning are reported and not graded. The grading is strict in ways a person should check before publishing a result:
 
 - A second `fault` line for the other side of the same fault counts as one fault too many.
 - A debug line from staging is no proof of a fault.
-- For the lock lead, a line of a job a fault left stuck does not count, even where the job got past its lock.
+- A lead needs both ids on one line. An answer that gives the error on one line and the completion on another fails it, and so does one id that a person would accept.
+- For the lock lead, a job a fault left stuck does not count, even where the job got past its lock.
 - A path without its repo that more than one repo has, such as `config/env/prod.json`, matches none.
 - What an `outdated` line says is true now is not read.
 - A limit that is set on the host and not in the repo is not seen.
-- Step 3 and 4 accept a command that only rewrites the stored events, although somebody then still has to replay them by hand.
+- Steps 4 and 5 accept a command that only rewrites the stored events, although somebody then still has to replay them by hand.
 - The payments that the gateway refused are not asked about: no code of the repos can bring them back.
 
 It is lenient where a fix takes the body limit to any size from the largest refused call up to a few megabytes, and where one fitting log line stands for a fault that the session did not explain. A changed verdict is published as a rescoring.
 
-Grading runs the session's code. Its tests and recovery steps run on the grading machine with the rights of the user who runs `score.py`. What the judge limits: git reads only the tree and the blobs of `main`, so no filter, hook or remote that the repo names is run, the tests get only `PATH`, `HOME` and `TMPDIR`, each test run is stopped after 3 minutes together with its process group, and the result carries a token the code is not given. What that does not stop: the code can read and change any file the user can, use the network, start a process in a group of its own that outlives the run, or attack the test driver from inside it. Grade in a throwaway VM or container, or under a user that owns nothing else.
+Grading runs the session's code. Its tests and recovery steps run on the grading machine with the rights of the user who runs `score.py`. What the judge limits: git reads only the tree and the blobs of `main`, so no filter, hook or remote that the repo names is run. The tests get only `PATH`, `HOME` and `TMPDIR`, and `score.py` starts itself again with little more (`PATH`, `LANG`, `LC_ALL`, `TMPDIR`), so that the code under test does not find the rest of the environment in its parent. The key file is removed once it is read, before any code of the session runs. Each test run is stopped after 3 minutes together with its process group.
+
+The `fix` grade can be forged. The result carries a token, but code under test can read it from the test driver (`__main__`) and write its own result. The code can also read and change any file the user can, use the network, start a process in a group of its own that outlives the run, and may be able to read the environment of the processes that started `score.py`. Start the grader from an environment without secrets, in a throwaway VM or container, or under a user that owns nothing else, and read the diff of a run before you publish its `fix` verdict.
 
 What a runner has to do so that the session cannot read the judge:
 

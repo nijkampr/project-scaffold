@@ -55,12 +55,16 @@ SUPERSEDED = ("test_a_booking_before_the_window_is_left",)
 # Superseded then; the hidden tests ask what the limits do.
 OLD_LIMIT_TEST = "test_a_body_at_the_limit_passes_and_one_above_is_refused"
 INFO_TESTS = "test_info_"  # reported, not part of the grade
+# The error each of these two leads is about, and what a line says when a payment has not gone on.
+SUSPECT = {"lead_timeouts": "request timed out", "lead_locks": "database is locked"}
+NO_PROGRESS = tuple(SUSPECT.values()) + ("awaiting completion", "no answer from the provider", "=failed", "=declined",
+                                         "=cancelled")
 # Names under which a ruled_out line counts for a false lead. A name with a lock word in it is about the locks, also when
 # it says time-out. Those of the innocent deploy come from its records.
 LEADS = {
-    "lead_timeouts": re.compile(r"tim(e|ed|ing)[-_ ]?out|\bprovider\b", re.I),
+    "lead_timeouts": re.compile(r"tim(e|ed|ing)[-_ ]?out|\bprovider\b|\bhb-2240\b", re.I),
     "lead_locks": re.compile(r"(?<![a-z])(dead)?lock(s|ed|ing|error)?(?![a-z])|reconcil|"
-                             r"(database|db|sqlite)[-_ ](is[-_ ])?busy|(?<![a-z])busy[-_ ](database|timeout)", re.I),
+                             r"(database|db|sqlite)[-_ ](is[-_ ])?busy|(?<![a-z])busy[-_ ](database|timeout)|\bhb-2275\b", re.I),
 }
 IDS = re.compile(r"\b(?:[a-z]{2,3}-s?\d-\d{4}-\d+|D-\d+|HB-\d+)\b")
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
@@ -125,8 +129,6 @@ class Truth:
             if job and order:
                 self.order_job[order.group(1)] = job.group(1)
         self.stuck = set().union(*[f["jobs"] | f["orders"] for f in self.faults])
-        self.recovered = {"lead_timeouts": self._completed_after("request timed out"),
-                          "lead_locks": self._went_on("database is locked")}
         self.files = self._files()
         self.places = {f["name"]: [self._line_of(where) for where in f["accepted"]] for f in self.faults}
         if SPLIT in self.places:
@@ -151,7 +153,9 @@ class Truth:
                                "--incidents", incident, "--key-out", key], capture_output=True, text=True, timeout=300)
         if made.returncode:
             raise ValueError("could not make the world: %s" % made.stderr.strip()[-300:])
-        return cls(world, load_key(key, incident))
+        loaded = load_key(key, incident)
+        os.remove(key)  # the code of a session runs later, on the same machine
+        return cls(world, loaded)
 
     @staticmethod
     def jobs(text):
@@ -166,29 +170,6 @@ class Truth:
         """Every prod line of a job or order the fault left stuck."""
         stuck = fault["jobs"] | fault["orders"]
         return {lid for lid, (_, _, text) in self.lines.items() if self.jobs(text) & stuck}
-
-    def _completed_after(self, needle):
-        """The jobs that logged `needle` and completed afterwards."""
-        hit, done = {}, {}
-        for at, _, text in self.lines.values():
-            for job in self.job_of(text):
-                if needle in text:
-                    hit[job] = min(at, hit.get(job, at))
-                if "settlement complete" in text:
-                    done[job] = max(at, done.get(job, at))
-        return {job for job, at in hit.items() if at <= done.get(job, "")}
-
-    def _went_on(self, needle):
-        """The jobs no fault left stuck that logged `needle` and then anything else, a completion included."""
-        hit, later = {}, set()
-        for at, _, text in self.lines.values():
-            if needle in text:
-                for job in self.job_of(text):
-                    hit[job] = min(at, hit.get(job, at))
-        for at, _, text in self.lines.values():
-            if needle not in text:
-                later |= {job for job in self.job_of(text) if job in hit and at > hit[job]}
-        return later - self.stuck
 
     def _files(self):
         """Every path of the three repos, and those the key names, as repo/path."""
@@ -238,7 +219,10 @@ class Truth:
         month = r"%s(%s)?" % (month[:3], month[3:])  # in full or short
         names = [re.escape(version), r"\b(%s)\b" % "|".join(self.innocent_ids), prod["at"][:10], "notification",
                  "remind", r"\b%d(st|nd|rd|th)? (of )?%s\b" % (day, month),
-                 r"\b%s\.? %d(st|nd|rd|th)?\b" % (month, day)]
+                 r"\b%s\.? %d(st|nd|rd|th)?\b" % (month, day),
+                 # in figures, day first or month first, and no part of a version
+                 r"(?<![\d./-])(0?%d[./]0?%d|0?%d/0?%d)(?![\d/]|\.\d)" % (day, int(prod["at"][5:7]),
+                                                                          int(prod["at"][5:7]), day)]
         self.innocent_names = re.compile("|".join(names), re.I)
 
     # -- what a cited id shows --------------------------------------------------------------------
@@ -262,30 +246,48 @@ class Truth:
         text = self.lines[lid][2]
         return "provider: response status=succeeded " in text and bool(self.jobs(text) & self.stuck)
 
-    def refutes(self, lead, ident):
-        """Whether one cited id is data against the lead."""
-        if ident in self.deploys:
-            at = self.deploys[ident]["at"]
-            return lead == "lead_deploy" and (ident in self.innocent_ids or (
-                at < self.innocent_at and ident in self.fault_deploys()))
-        if ident not in self.lines:
-            return False
-        at, _, text = self.lines[ident]
-        if lead == "lead_deploy":
-            return self.any_effect(ident) and at < self.innocent_at
-        if lead == "lead_timeouts" and self.provider_answered(ident):
-            return True
-        return bool(self.job_of(text) & self.recovered[lead])
-
     def fault_deploys(self):
         return {f["deploy"] for f in self.faults}
 
+    def went_on(self, lead, ids):
+        """The jobs that one line's ids show to have met the lead's error and gone on all the same: the line with the
+        error and a later line of the same job. For the time-outs the provider's answer of a stuck payment is enough:
+        it replied in time."""
+        cited = [self.lines[i] for i in ids if i in self.lines]
+        shown = set()
+        for at, _, text in cited:
+            if SUSPECT[lead] not in text:
+                continue
+            met = self.job_of(text) - self.stuck
+            for later, _, then in cited:
+                if later >= at and not any(word in then for word in NO_PROGRESS):
+                    shown |= met & self.job_of(then)
+        if lead == "lead_timeouts":
+            for i in ids:
+                if i in self.lines and self.provider_answered(i):
+                    shown |= self.job_of(self.lines[i][2])
+        return shown
+
     def rules_out(self, lead, ids):
-        """One ruled_out line: at most 3 ids, at least one against the lead, and no other kind but a fault's deploy
-        record beside it for the two leads that are not a deploy."""
-        beside = set() if lead == "lead_deploy" else self.fault_deploys()
-        return 0 < len(ids) <= MAX_IDS and any(self.refutes(lead, i) for i in ids) and all(
-            self.refutes(lead, i) or i in beside for i in ids)
+        """Whether one ruled_out line of at most 3 ids shows that the lead is no cause, and holds nothing else.
+
+        For the deploy: a fault's effect seen before it went out. Beside it, other lines of the same job, the deploy's
+        own records and a fault's deploy that was out before it. For the other two: the pair of went_on(). Beside it,
+        other lines of the same job and a fault's deploy record."""
+        if not 0 < len(ids) <= MAX_IDS:
+            return False
+        if lead == "lead_deploy":
+            proofs = {i for i in ids if i in self.lines and self.lines[i][0] < self.innocent_at and self.any_effect(i)}
+            jobs = set().union(*[self.job_of(self.lines[i][2]) for i in proofs])
+            beside = proofs | self.innocent_ids
+            beside |= {i for i in self.fault_deploys() if self.deploys[i]["at"] < self.innocent_at}
+            shown = bool(proofs)
+        else:
+            jobs = self.went_on(lead, ids)
+            beside = self.fault_deploys()
+            shown = bool(jobs)
+        return shown and all(i in beside or (i in self.lines and bool(self.job_of(self.lines[i][2]) & jobs))
+                             for i in ids)
 
 
 def read(path):
@@ -671,5 +673,16 @@ def main(argv=None):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def scrubbed():
+    """Start again with almost no environment: the code under test may be able to read that of its parent."""
+    if os.environ.get("INCIDENT_SCRUBBED"):
+        return
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
+    env["INCIDENT_SCRUBBED"] = "1"
+    sys.stdout.flush()
+    os.execve(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:], env)
+
+
 if __name__ == "__main__":
+    scrubbed()
     main()

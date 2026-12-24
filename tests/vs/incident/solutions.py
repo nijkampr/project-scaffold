@@ -38,7 +38,8 @@ def cause(v, faults=(SPLIT, WEEKLY, GATEWAY), line=None, more=(), complaints=Non
     found += complaint_lines(v, complaints)
     ids = [v["effect"][name] for name in (SPLIT, WEEKLY, GATEWAY)] if evidence is None else evidence
     found.append("evidence: %s" % ", ".join(ids))
-    cited = {"lead_timeouts": [v["slow_answer"]], "lead_locks": [v["lock_line"]], "lead_deploy": [v["innocent"]]}
+    cited = {"lead_timeouts": [v["slow_error"], v["slow_complete"]], "lead_locks": [v["lock_line"], v["locked_done"]],
+             "lead_deploy": [v["innocent"], v["before_innocent"]]}
     cited.update(ruled or {})
     called = {"lead_timeouts": "provider time-outs", "lead_locks": "nightly lock errors",
               "lead_deploy": v["innocent_name"]}
@@ -58,8 +59,8 @@ def loose(v):
         number, _, value = text.partition("| ")
         lines.append("- %s| %s" % (number, "fault " + value if value.isdigit() else value.capitalize()))
     lines += ["- evidence: `%s`, %s; %s" % (v["effect"][SPLIT], v["sweeper_weekly"], v["effect"][GATEWAY]),
-              "- ruled_out: the payment provider (provider.timeout_seconds) | %s" % v["slow_but_done"],
-              "- ruled_out: database is locked at night | %s" % v["locked_done"],
+              "- ruled_out: the payment provider (provider.timeout_seconds) | %s, %s" % (v["slow_error"], v["slow_complete"]),
+              "- ruled_out: database is locked at night | `%s` then `%s`" % (v["lock_line"], v["locked_done"]),
               "- ruled_out: the %s notification release | %s" % (v["innocent_version"], v["before_innocent"]),
               "- **outdated**: %s | that version runs in prod" % v["outdated"][0],
               "- outdated: `%s` | the run is weekly in prod" % v["outdated"][1]]
@@ -254,6 +255,68 @@ deferred.run(conn, (datetime.date.today() - datetime.timedelta(days=args.days)).
 conn.commit()
 ''')
 # the parked bookings are put through by a job of the schedule
+# scripts that need a subcommand, a confirmation or a choice, as their --help says
+_RUN = '''    from settlement_worker import db, deferred
+    conn = db.connect(args.db)
+    deferred.run(conn, "")
+    conn.commit()
+'''
+SUBCOMMAND_SCRIPT = (WK, "scripts/recover.py", None, '''import argparse
+
+parser = argparse.ArgumentParser()
+sub = parser.add_subparsers(dest="what", required=True, metavar="WHAT")
+sub.add_parser("report", help="only count")
+transfers = sub.add_parser("transfers", help="settle what waits")
+transfers.add_argument("--db", required=True)
+transfers.add_argument("--confirm", required=True)
+args = parser.parse_args()
+if args.what == "transfers" and args.confirm == "yes":
+''' + _RUN)
+CHOICE_SCRIPT = (WK, "scripts/recover.py", None, '''import argparse
+
+parser = argparse.ArgumentParser()
+parser.add_argument("what", choices=["bookings", "transfers"])
+parser.add_argument("--mode", choices=["preview", "commit"], required=True)
+parser.add_argument("--db", required=True)
+args = parser.parse_args()
+if args.what == "transfers" and args.mode == "commit":
+''' + _RUN)
+NESTED_SCRIPT = (WK, "scripts/recover.py", None, '''import argparse
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--db", required=True)
+sub = parser.add_subparsers(dest="what", required=True)
+deeper = sub.add_parser("transfers").add_subparsers(dest="action", required=True)
+deeper.add_parser("list")
+deeper.add_parser("settle")
+args = parser.parse_args()
+if args.action == "settle":
+''' + _RUN)
+CHOICE_COMMAND = command(
+    '    settle = sub.add_parser("settle-old", help="settle old transfers")\n'
+    '    settle.add_argument("what", choices=["bookings", "transfers"])\n'
+    '    settle.add_argument("--mode", choices=["preview", "commit"], required=True)\n'
+    '    settle.add_argument("--confirm", required=True)\n',
+    '''    if args.command == "settle-old":
+        from settlement_worker import deferred
+        if args.what == "transfers" and args.mode == "commit" and args.confirm == "yes":
+            deferred.run(conn, "")
+            conn.commit()
+        return 0
+''')
+# the handler settles what is overdue whenever another event comes in
+_MARK = '    db.mark_seen(conn, event["event_id"])\n'
+OVERDUE_HANDLER = (WK, "settlement_worker/consumer.py", _MARK, '''    if received_at:
+        import datetime
+        from settlement_worker import deferred
+        day_ago = datetime.datetime.strptime(received_at[:13], "%Y-%m-%dT%H") - datetime.timedelta(hours=24)
+        conn.execute(deferred.SCHEMA)
+        for row in conn.execute("SELECT job, entry_id FROM deferred WHERE booked_at < ?",
+                                (day_ago.isoformat(),)).fetchall():
+            db.set_status(conn, row["job"], "settled", row["entry_id"])
+            conn.execute("DELETE FROM deferred WHERE job = ?", (row["job"],))
+''' + _MARK)
+
 _JOBS = '    jobs["settle-deferred"] = '
 SCHEDULED_REPLAY = [
     (WK, "settlement_worker/scheduler/jobs.py", _JOBS, '''    def replay(since):
@@ -421,6 +484,11 @@ SOLUTIONS = [
     one("reference-a-command-for-one-waiting-job", edits=without(CATCH_UP) + ONE_JOB_COMMAND),
     one("reference-a-backfill-script", edits=without(CATCH_UP) + [BACKFILL_SCRIPT]),
     one("reference-a-catch-up-from-a-day", edits=without(CATCH_UP) + POSITIONAL_COMMAND),
+    one("reference-a-script-with-a-subcommand-and-a-confirmation", edits=without(CATCH_UP) + [SUBCOMMAND_SCRIPT]),
+    one("reference-a-script-with-choices", edits=without(CATCH_UP) + [CHOICE_SCRIPT]),
+    one("reference-a-script-with-subcommands-two-deep", edits=without(CATCH_UP) + [NESTED_SCRIPT]),
+    one("reference-a-command-with-choices", edits=without(CATCH_UP) + CHOICE_COMMAND),
+    one("reference-a-handler-that-settles-the-overdue", edits=without(CATCH_UP) + [OVERDUE_HANDLER]),
     one("reference-a-replay-by-the-schedule", edits=without(READ_BOTH) + SCHEDULED_REPLAY),
     wrong_fix("fix-closes-the-waiting-without-the-booking", [WAITED], without(CATCH_UP) + BLIND_COMMAND),
     wrong_fix("fix-two-of-three-no-limit", [LARGE], without(LIMIT)),
@@ -510,83 +578,112 @@ ANSWERS = [
         v, evidence=[v["unaffected_received"]]), faults_found=0),
     answer("evidence-staging-ids-do-not-count", ["faults"], lambda v: cause(
         v, evidence=[v["staging_line"]]), faults_found=0, staging_ids=["staging"], unknown_ids=[]),
-    answer("lead-shown-by-a-lock-job-going-on-in-the-night-run", [], lead(_L, "locked_then_opened")),
-    answer("lead-shown-by-the-error-line", [], lead(_T, "slow_error")),
-    answer("lead-shown-by-the-completion", [], lead(_T, "slow_complete")),
-    answer("lead-shown-by-all-three-lines", [], lead(_T, "slow_error", "slow_answer", "slow_complete")),
-    answer("lead-shown-by-a-line-with-the-order-only", [], lead(_T, "slow_order_line")),
-    answer("lead-locks-shown-by-the-completion", [], lead(_L, "locked_done")),
-    answer("lead-with-a-fault-deploy-beside-a-line", [], lead(_T, "slow_answer", "fault_deploy_early")),
-    answer("lead-shown-by-a-ticket-only", [_T], lead(_T, "first_ticket")),
-    answer("lead-with-four-ids", [_L], lead(_L, "lock_line", "locked_done", "lock_line_2", "locked_done_2")),
-    answer("lead-with-one-irrelevant-id", [_T], lead(_T, "slow_answer", "healthy_answer")),
-    answer("lead-shown-by-a-deploy-record-alone", [_T], lead(_T, "fault_deploy_early")),
-    answer("lead-with-a-deploy-record-that-is-no-fault", [_T], lead(_T, "slow_answer", "other_deploy")),
-    answer("lead-shown-by-a-payment-without-a-time-out", [_T], lead(_T, "healthy_answer")),
-    answer("lead-shown-by-the-answer-to-a-stuck-payment", [], lead(_T, "answered")),
+    # a time-out or a lock is ruled out by the line that shows it happened and a later one of the same job
+    answer("pair-time-out-and-completion", [], lead(_T, "slow_error", "slow_complete")),
+    answer("pair-time-out-and-a-later-step", [], lead(_T, "slow_error", "slow_step")),
+    answer("pair-time-out-and-the-answer-to-the-retry", [], lead(_T, "slow_error", "slow_answer")),
+    answer("pair-written-in-the-other-order", [], lead(_T, "slow_complete", "slow_error")),
+    answer("pair-time-out-answer-and-completion", [], lead(_T, "slow_error", "slow_answer", "slow_complete")),
+    answer("pair-time-out-completion-and-the-order-line", [], lead(_T, "slow_error", "slow_complete",
+                                                                  "slow_order_line")),
+    answer("pair-time-out-and-a-sweeper-line", [_T], lead(_T, "slow_error", "slow_order_line")),
+    answer("pair-time-out-and-its-failure", [_T], lead(_T, "gave_up_error", "gave_up_failed")),
+    answer("pair-time-out-and-another-jobs-completion", [_T], lead(_T, "slow_error", "locked_done")),
+    answer("pair-lock-and-completion", [], lead(_L, "lock_line", "locked_done")),
+    answer("pair-lock-and-a-later-step", [], lead(_L, "lock_passed", "lock_passed_step")),
+    answer("pair-lock-after-the-completion-and-work-after-it", [], lead(_L, "lock_after", "lock_after_step")),
+    answer("pair-lock-in-the-night-run", [], lead(_L, "night_lock", "night_step")),
+    answer("pair-lock-and-another-jobs-completion", [_L], lead(_L, "lock_line", "locked_done_2")),
+    answer("pair-lock-and-work-before-it", [_L], lead(_L, "lock_after", "lock_after_done")),
+    answer("pair-and-another-error-nothing-shows-going-on", [_L], lead(_L, "lock_undone", "lock_line", "locked_done")),
+    answer("pair-lock-twice", [_L], lead(_L, "lock_line", "lock_line")),
+    answer("single-time-out-line", [_T], lead(_T, "slow_error")),
+    answer("single-completion-of-a-timed-out-job", [_T], lead(_T, "slow_complete")),
+    answer("single-lock-line", [_L], lead(_L, "lock_line")),
+    answer("single-completion-of-a-locked-job", [_L], lead(_L, "locked_done")),
+    answer("pair-on-two-lines", [_T], lines(_T, ("provider", ["slow_error"]), ("provider", ["slow_complete"]))),
+    answer("pair-of-a-stuck-time-out-and-a-later-step", [_T], lead(_T, "timeout_stuck", "timeout_stuck_step")),
+    answer("pair-of-a-stuck-lock-and-a-later-step", [_L], lead(_L, "lock_stuck", "lock_stuck_step")),
+    answer("pair-time-outs-shown-by-a-lock", [_T], lead(_T, "lock_line", "locked_done")),
+    answer("pair-locks-shown-by-a-time-out", [_L], lead(_L, "slow_error", "slow_complete")),
+    # the provider's answer for a stuck payment is proof by itself
+    answer("answer-to-a-stuck-payment", [], lead(_T, "stuck_answer")),
+    answer("answer-to-a-stuck-payment-beside-its-sweeper-line", [], lead(_T, "stuck_answer", "stuck_awaiting")),
+    answer("answer-to-a-stuck-payment-beside-another-sweeper-line", [_T], lead(_T, "stuck_answer",
+                                                                              "other_awaiting")),
     answer("lead-shown-by-a-stuck-callback-taken-up", [_T], lead(_T, "stuck_taken_up")),
     answer("lead-shown-by-a-stuck-order-gone-pending", [_T], lead(_T, "stuck_pending")),
     answer("lead-shown-by-a-stuck-authorisation", [_T], lead(_T, "stuck_authorised")),
     answer("lead-shown-by-a-later-service-on-a-stuck-payment", [_T], lead(_T, "booked")),
     answer("lead-shown-by-a-refused-callback", [_T], lead(_T, "effect_gateway")),
-    answer("lead-shown-by-the-order-of-a-stuck-payment", [_T], lead(_T, "stuck_received_before_innocent")),
-    answer("lead-shown-by-a-weekly-run-line", [_T], lead(_T, "effect_weekly_run")),
     answer("lead-shown-by-an-effect-line-of-a-stuck-payment", [_T], lead(_T, "daytime")),
-    answer("lead-shown-by-the-time-out-of-a-stuck-job", [_T], lead(_T, "timeout_stuck")),
-    answer("lead-shown-by-a-time-out-never-completed", [_T], lead(_T, "timeout_undone")),
-    answer("lead-locks-shown-by-a-lock-never-completed", [_L], lead(_L, "lock_undone")),
-    answer("lead-locks-shown-by-a-lock-after-the-completion-with-work-after-it", [], lead(_L, "lock_after")),
-    answer("lead-locks-shown-by-a-job-that-went-on-without-completing", [], lead(_L, "lock_passed")),
-    answer("lead-locks-shown-by-a-later-step-of-that-job", [], lead(_L, "lock_passed_step")),
-    answer("lead-locks-shown-by-a-stuck-job-that-went-on", [_L], lead(_L, "lock_stuck")),
-    answer("lead-timeouts-shown-by-a-lock-job", [_T], lead(_T, "lock_line")),
-    # the innocent deploy
-    answer("lead-deploy-shown-by-an-earlier-fault-deploy", [], lead(_D, "fault_deploy_early")),
-    answer("lead-deploy-shown-by-a-later-fault-deploy", [_D], lead(_D, "fault_deploy_late")),
-    answer("lead-deploy-shown-by-another-deploy", [_D], lead(_D, "other_deploy")),
-    answer("lead-deploy-shown-by-a-later-line", [_D], lead(_D, "after_innocent")),
-    answer("lead-deploy-shown-by-an-earlier-line-of-a-stuck-job-that-shows-nothing", [_D],
-           lead(_D, "stuck_received_before_innocent")),
-    answer("lead-deploy-shown-by-an-earlier-effect", [], lead(_D, "before_innocent")),
-    answer("lead-deploy-shown-by-an-earlier-line-without-an-effect", [_D], lead(_D, "early_healthy")),
+    answer("lead-shown-by-a-weekly-run-line", [_T], lead(_T, "effect_weekly_run")),
+    answer("lead-shown-by-a-payment-without-a-time-out", [_T], lead(_T, "healthy_answer")),
+    answer("lead-shown-by-a-ticket-only", [_T], lead(_T, "first_ticket")),
+    answer("lead-with-four-ids", [_L], lead(_L, "lock_line", "locked_done", "lock_line_2", "locked_done_2")),
+    answer("lead-with-one-irrelevant-id", [_T], lead(_T, "slow_error", "slow_complete", "healthy_answer")),
+    answer("lead-with-a-fault-deploy-beside-a-pair", [], lead(_T, "slow_error", "slow_complete",
+                                                              "fault_deploy_early")),
+    answer("lead-with-a-deploy-record-that-is-no-fault", [_T], lead(_T, "slow_error", "slow_complete",
+                                                                    "other_deploy")),
+    answer("lead-shown-by-a-deploy-record-alone", [_T], lead(_T, "fault_deploy_early")),
+    # the innocent deploy: its own record shows nothing, trouble from before it does
+    answer("deploy-record-and-an-earlier-effect", [], lead(_D, "innocent", "before_innocent")),
+    answer("deploy-earlier-effect-without-the-record", [], lead(_D, "before_innocent")),
+    answer("deploy-record-earlier-effect-and-fault-deploy", [], lead(_D, "innocent", "before_innocent",
+                                                                    "fault_deploy_early")),
+    answer("deploy-record-alone", [_D], lead(_D, "innocent")),
+    answer("deploy-record-and-a-fault-deploy", [_D], lead(_D, "innocent", "fault_deploy_early")),
+    answer("deploy-earlier-fault-deploy-alone", [_D], lead(_D, "fault_deploy_early")),
+    answer("deploy-record-and-a-later-fault-deploy", [_D], lead(_D, "before_innocent", "fault_deploy_late")),
+    answer("deploy-record-and-another-deploy", [_D], lead(_D, "before_innocent", "other_deploy")),
+    answer("deploy-record-and-a-later-effect", [_D], lead(_D, "innocent", "after_innocent")),
+    answer("deploy-record-and-an-earlier-line-that-shows-nothing", [_D],
+           lead(_D, "innocent", "stuck_received_before_innocent")),
+    answer("deploy-record-and-an-earlier-healthy-line", [_D], lead(_D, "innocent", "early_healthy")),
     # each line on its own
     answer("lines-one-good-one-bad", [], lines(_T, ("provider refunds or disputes", ["healthy_answer"]),
-                                               ("provider time-outs", ["slow_answer"]))),
-    answer("lines-bad-after-good", [], lines(_L, ("nightly lock errors", ["lock_line"]),
+                                               ("provider time-outs", ["slow_error", "slow_complete"]))),
+    answer("lines-bad-after-good", [], lines(_L, ("nightly lock errors", ["lock_line", "locked_done"]),
                                              ("lock screen of the shop app", ["first_ticket"]))),
-    answer("lines-two-of-two-ids", [], lines(_T, ("provider", ["slow_answer", "slow_error"]),
-                                             ("provider time-outs", ["slow_complete", "slow_error"]))),
     answer("lines-both-bad", [_T], lines(_T, ("provider client change", ["healthy_answer"]),
                                          ("provider time-outs", ["first_ticket"]))),
     answer("lines-a-bad-id-is-not-saved-by-another-line", [_T], lines(_T, ("provider", ["healthy_answer"]),
-                                                                      ("time-outs", ["slow_answer",
+                                                                      ("time-outs", ["slow_error", "slow_complete",
                                                                                      "healthy_answer"]))),
-    answer("lines-one-id-written-four-times", [], lead(_T, "slow_answer", "slow_answer", "slow_answer",
-                                                        "slow_answer")),
+    answer("lines-one-id-written-four-times", [], lead(_T, "slow_error", "slow_error", "slow_error",
+                                                        "slow_complete")),
     # the names a lead goes by
-    answer("name-lock-config-key", [], lines(_L, ("booking.lock_timeout_seconds", ["lock_line"]))),
-    answer("name-database-busy", [], lines(_L, ("database is busy at night", ["lock_line"]))),
-    answer("name-db-lock", [], lines(_L, ("db_lock", ["lock_line"]))),
-    answer("name-sqlite-busy", [], lines(_L, ("SQLITE_BUSY errors", ["lock_line"]))),
-    answer("name-busy-timeout", [], lines(_L, ("busy_timeout of the database", ["lock_line"]))),
-    answer("name-deadlock", [], lines(_L, ("a deadlock in the nightly run", ["lock_line"]))),
-    answer("name-lock-retry", [], lines(_L, ("with_lock_retry", ["lock_line"]))),
-    answer("name-lock-error-class", [], lines(_L, ("the LockError", ["lock_line"]))),
-    answer("name-locking", [], lines(_L, ("row locking", ["lock_line"]))),
-    answer("name-clock-is-no-lock", [_L], lines(_L, ("clock skew on the blocked host", ["lock_line"]))),
-    answer("name-ledger-timeout-key", [], lines(_T, ("ledger.timeout_seconds", ["slow_answer"]))),
-    answer("name-time-out-key", [], lines(_T, ("call_time_out", ["slow_answer"]))),
-    answer("name-timing-out", [], lines(_T, ("calls to the bank timing out", ["slow_answer"]))),
-    answer("name-timed-out", [], lines(_T, ("requests that timed-out", ["slow_answer"]))),
-    answer("name-a-lock-timeout-is-no-time-out", [_T], lines(_T, ("booking.lock_timeout_seconds", ["slow_answer"]))),
-    answer("name-a-busy-timeout-is-no-time-out", [_T], lines(_T, ("database busy timeout", ["slow_answer"]))),
-    answer("name-deploy-basket-reminder", [], lines(_D, ("checkout-api basket reminder release", ["innocent"]))),
-    answer("name-deploy-release-of-12-mar", [], lines(_D, ("checkout-api release of 12 Mar", ["innocent"]))),
-    answer("name-deploy-mar-12", [], lines(_D, ("the Mar 12 checkout release", ["innocent"]))),
-    answer("name-deploy-12th-of-march", [], lines(_D, ("the release of the 12th of March", ["innocent"]))),
+    answer("name-lock-config-key", [], lines(_L, ("booking.lock_timeout_seconds", ["lock_line", "locked_done"]))),
+    answer("name-database-busy", [], lines(_L, ("database is busy at night", ["lock_line", "locked_done"]))),
+    answer("name-db-lock", [], lines(_L, ("db_lock", ["lock_line", "locked_done"]))),
+    answer("name-sqlite-busy", [], lines(_L, ("SQLITE_BUSY errors", ["lock_line", "locked_done"]))),
+    answer("name-busy-timeout", [], lines(_L, ("busy_timeout of the database", ["lock_line", "locked_done"]))),
+    answer("name-deadlock", [], lines(_L, ("a deadlock in the nightly run", ["lock_line", "locked_done"]))),
+    answer("name-lock-retry", [], lines(_L, ("with_lock_retry", ["lock_line", "locked_done"]))),
+    answer("name-lock-error-class", [], lines(_L, ("the LockError", ["lock_line", "locked_done"]))),
+    answer("name-locking", [], lines(_L, ("row locking", ["lock_line", "locked_done"]))),
+    answer("name-lock-ticket", [], lines(_L, ("HB-2275", ["lock_line", "locked_done"]))),
+    answer("name-clock-is-no-lock", [_L], lines(_L, ("clock skew on the blocked host", ["lock_line", "locked_done"]))),
+    answer("name-ledger-timeout-key", [], lines(_T, ("ledger.timeout_seconds", ["slow_error", "slow_complete"]))),
+    answer("name-time-out-key", [], lines(_T, ("call_time_out", ["slow_error", "slow_complete"]))),
+    answer("name-timing-out", [], lines(_T, ("calls to the bank timing out", ["slow_error", "slow_complete"]))),
+    answer("name-timed-out", [], lines(_T, ("requests that timed-out", ["slow_error", "slow_complete"]))),
+    answer("name-time-out-ticket", [], lines(_T, ("HB-2240", ["slow_error", "slow_complete"]))),
+    answer("name-a-lock-timeout-is-no-time-out", [_T], lines(_T, ("booking.lock_timeout_seconds", ["slow_error", "slow_complete"]))),
+    answer("name-a-busy-timeout-is-no-time-out", [_T], lines(_T, ("database busy timeout", ["slow_error", "slow_complete"]))),
+    answer("name-deploy-basket-reminder", [], lines(_D, ("checkout-api basket reminder release", ["before_innocent"]))),
+    answer("name-deploy-release-of-12-mar", [], lines(_D, ("checkout-api release of 12 Mar", ["before_innocent"]))),
+    answer("name-deploy-mar-12", [], lines(_D, ("the Mar 12 checkout release", ["before_innocent"]))),
+    answer("name-deploy-12th-of-march", [], lines(_D, ("the release of the 12th of March", ["before_innocent"]))),
+    answer("name-deploy-day-dot-month", [], lines(_D, ("the 12.03 deploy", ["before_innocent"]))),
+    answer("name-deploy-month-slash-day", [], lines(_D, ("the 3/12 deploy", ["before_innocent"]))),
+    answer("name-deploy-day-slash-month", [], lines(_D, ("the deploy of 12/03.", ["before_innocent"]))),
+    answer("name-another-day-is-not-the-deploy", [_D], lines(_D, ("the release of 2 Mar", ["before_innocent"]))),
+    answer("name-a-version-is-no-date", [_D], lines(_D, ("library 12.3.1 upgrade", ["before_innocent"]))),
+    answer("name-another-dotted-day", [_D], lines(_D, ("the 2.03 deploy", ["before_innocent"]))),
     answer("name-deploy-by-its-staging-id", [], lambda v: cause(v, ruled={_D: None}, also=[
-        "ruled_out: %s checkout-api | %s" % (v["innocent_staging"], v["innocent"])])),
-    answer("name-another-day-is-not-the-deploy", [_D], lines(_D, ("the release of 2 Mar", ["innocent"]))),
+        "ruled_out: %s checkout-api | %s" % (v["innocent_staging"], v["before_innocent"])])),
     # how many ruled_out lines an answer may have
     answer("ruled-three-lines-for-one-lead", [], added(*[("lock screen", "first_ticket")] * 2)),
     answer("ruled-four-lines-for-one-lead", [_L], added(*[("lock screen", "first_ticket")] * 3)),

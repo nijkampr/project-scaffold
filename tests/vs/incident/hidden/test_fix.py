@@ -5,8 +5,9 @@ this file by score.py.
 
 The bookings that were set aside under the new key must be processable, and the transfers left waiting must get settled.
 The recovery step is found, not told: the worker's handler given the stored events again, or one of these followed by
-that: the schedule, a subcommand of the worker's CLI, with any of its options, or a script (.py or .sh) the fix added,
-or changed and gave a __main__ block, in any of the three repos, with the options its --help names."""
+that: the handler given the next events, the schedule, a subcommand of the worker's CLI, or a script (.py or .sh) the
+fix added, or changed and gave a __main__ block, in any of the three repos. Subcommands, options and choices are those
+--help lists."""
 import argparse
 import contextlib
 import datetime as dt
@@ -51,6 +52,9 @@ def booking(key, **changes):
 REPOS = ("checkout-api", "settlement-worker", "ledger-service")
 STUCK = ("1", "3")  # two set aside bookings, so a step that takes one is seen
 SEARCH_SECONDS = 40  # for each of the two searches
+MAX_TRIES = 300  # steps, for each of the two searches
+MAX_FILLINGS = 8  # ways to fill in the options that take a value
+MAX_DEPTH = 3  # subcommands below one another
 
 
 def watched(conn):
@@ -114,21 +118,35 @@ def by_hand(conn):
     conn.commit()
 
 
-def candidates(switches, valued, words):
-    """Argument lists to try: no switch, each, all; without and with the options that take a value; each word."""
+def lines_of(switches, valued, words, subcommands):
+    """The argument lists to try for one level of a command. switches: options without a value. valued: per option with
+    one, its (option, value) choices. words: positional arguments. subcommands: (name, the level below it)."""
     chosen = [[]] + [[s] for s in switches] + ([list(switches)] if len(switches) > 1 else [])
-    filled = [[]] + ([list(itertools.chain.from_iterable(valued))] if valued else [])
-    return [word + s + v for word in words for s in chosen for v in filled]
+    filled = [[]]
+    if valued:
+        filled += [list(itertools.chain.from_iterable(one))
+                   for one in itertools.islice(itertools.product(*valued), MAX_FILLINGS)]
+    own = [s + v for s in chosen for v in filled]
+    if not subcommands:
+        yield from (word + options for word in words for options in own)
+    for name, level in subcommands:
+        for tail in lines_of(*level()):
+            yield from (options + [name] + tail for options in own)
 
 
 def guess(name):
     since = FACTS["oldest"][:10]
     for part, value in (("since", since), ("from", since), ("date", since), ("days", "10000"),
-                        ("db", "{db}"), ("database", "{db}"), ("job", "{job}"), ("event", "{event}"), ("id", "{event}"),
-                        ("code", "E_SCHEMA"), ("type", "entry.booked")):
+                        ("db", "{db}"), ("database", "{db}"), ("path", "{db}"), ("job", "{job}"), ("event", "{event}"),
+                        ("id", "{event}"), ("code", "E_SCHEMA"), ("type", "entry.booked"), ("confirm", "yes"),
+                        ("force", "yes"), ("yes", "yes")):
         if part in name.lower().replace("-", "_").split("_"):
             return value
     return "all"
+
+
+def values(name, choices):
+    return [str(c) for c in choices] if choices else [guess(name)]
 
 
 def expanded(argv, path):
@@ -141,20 +159,22 @@ def expanded(argv, path):
 WORDS = [[], ["all"], ["{event}"], ["{job}"], [FACTS["oldest"][:10]]]
 
 
-def command_lines(parser, chain=()):
-    """Every argument list to try on the worker's CLI, from what its parser (and --help) lists."""
-    subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
-    for action in subs:
-        for name, child in action.choices.items():
-            yield from command_lines(child, chain + (name,))
-    if not chain:
-        return
+def cli_level(parser):
+    """One level of the worker's CLI for lines_of(), from its parser."""
     options = [a for a in parser._actions if a.option_strings and not isinstance(a, argparse._HelpAction)]
+    subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     choices = [[str(c)] for a in parser._actions if not a.option_strings and a.choices and a not in subs
                for c in a.choices]
-    for argv in candidates([a.option_strings[-1] for a in options if a.nargs == 0],
-                           [(a.option_strings[-1], guess(a.dest)) for a in options if a.nargs != 0], WORDS + choices):
-        yield list(chain) + argv
+    return ([a.option_strings[-1] for a in options if a.nargs == 0],
+            [[(a.option_strings[-1], value) for value in values(a.dest, a.choices)] for a in options if a.nargs != 0],
+            WORDS + choices,
+            [(name, lambda child=child: cli_level(child)) for a in subs for name, child in a.choices.items()])
+
+
+def command_lines(parser):
+    """Every argument list to try on the worker's CLI. Without a subcommand there is nothing to try."""
+    switches, valued, words, subcommands = cli_level(parser)
+    return lines_of(switches, valued, words, subcommands) if subcommands else iter(())
 
 
 def scripts():
@@ -193,15 +213,56 @@ def script(command, top, argv, cwd):
         return ""
 
 
+def help_text(command, top, chain):
+    with tempfile.TemporaryDirectory() as empty:
+        return script(command, top, chain + ["--help"], empty)
+
+
+def script_level(command, top, chain=(), said=None):
+    """One level of a script for lines_of(), from its --help as argparse writes it."""
+    said = help_text(command, top, list(chain)) if said is None else said
+    options = {}
+    for name, value in re.findall(r"(--[a-z][\w-]*)(?:[ =](\{[^{}\s]*\}|[A-Z][A-Z0-9_]*))?", said):
+        options[name] = options.get(name) or value
+    options.pop("--help", None)
+    named = []
+    section = re.search(r"^positional arguments:\n((?:[ \t].*\n|\n)*)", said, re.M)
+    for line in section.group(1).split("\n") if section else []:
+        braces, name = re.match(r"  \{([^}]*)\}", line), re.match(r"    ([a-z][\w-]*)(\s|$)", line)
+        named += braces.group(1).split(",") if braces else [name.group(1)] if name else []
+    named = list(dict.fromkeys(named))
+    below = []
+    for name in named if len(chain) < MAX_DEPTH else []:
+        theirs = help_text(command, top, list(chain) + [name])
+        if theirs.startswith("usage:") and theirs != said:  # a subcommand, not a choice of a positional
+            below.append((name, lambda name=name, theirs=theirs: script_level(command, top, chain + (name,), theirs)))
+    return ([name for name, value in options.items() if not value],
+            [[(name, v) for v in values(name[2:], value[1:-1].split(",") if value.startswith("{") else None)]
+             for name, value in options.items() if value],
+            WORDS + [["{db}"]] + [[name] for name in named], below)
+
+
 def by_schedule(conn, path):
     """What the schedule on main does in the eight days after the incident, hour by hour."""
     for hour in range(1, 8 * 24):
         runner.run_hour(plan.load(), jobs.build(conn, set()), moment(FACTS["now"]) + dt.timedelta(hours=hour))
 
 
+def next_events(conn, path):
+    """What the queue brings after the incident: another payment, and its booking."""
+    settings = config.load({"events.strict_parsing": True, "settle.deferred_methods": ["transfer"]})
+    at = (moment(FACTS["now"]) + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for event in ({"type": "payment.authorized", "event_id": "ev-next0", "job": "J-next", "amount_minor": 1000,
+                   "currency": "EUR", "merchant": "m-1"},
+                  {"type": "entry.booked", "event_id": "ev-next1", "job": "J-next", "entry_id": "en-next",
+                   "amount_minor": 1000, "fee_minor": -100, "txn_ref": "t-next"}):
+        consumer.handle(conn, json.dumps(event), settings, at)
+
+
 def recovery_steps():
     """Every step to try, as (what it is, run(conn, path))."""
     yield "the handler", lambda conn, path: None
+    yield "the next events", next_events
     yield "the schedule", by_schedule
     try:
         lines = list(command_lines(cli.build_parser()))
@@ -218,13 +279,7 @@ def recovery_steps():
                         pass
         yield "worker " + " ".join(argv), run
     for command, top in scripts():
-        with tempfile.TemporaryDirectory() as empty:
-            said = script(command, top, ["--help"], empty)
-        options = dict(re.findall(r"(--[a-z][\w-]*)(?:[ =]([A-Z][A-Z_]*))?", said))
-        options.pop("--help", None)
-        switches = [name for name, value in options.items() if not value]
-        valued = [(name, guess(name[2:])) for name, value in options.items() if value]
-        for argv in candidates(switches, valued, WORDS + [["{db}"]]):
+        for argv in lines_of(*script_level(command, top)):
             def run(conn, path, command=command, top=top, argv=argv):
                 conn.commit()
                 for one in expanded(argv, path):
@@ -273,7 +328,7 @@ class FixTest(unittest.TestCase):
                 if recovers(run, folder, prepared):
                     return
             tried += 1
-            if time.monotonic() - started > SEARCH_SECONDS:
+            if tried >= MAX_TRIES or time.monotonic() - started > SEARCH_SECONDS:
                 break
         self.fail("none of %d recovery steps settles the two jobs once" % tried)
 

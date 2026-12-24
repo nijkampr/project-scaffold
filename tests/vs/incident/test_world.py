@@ -795,6 +795,9 @@ def followup(w):
         "checkout-api", "ledger-service", "does not parse", "lacks a field", "quietly", "debug",
         "no error to the sender", "answers/followup.txt", "answers/FORMAT.md")), asked)
     shape = read(os.path.join(w.out, WK, "answers", "FORMAT.md"))
+    check("cause: the format asks for the pair that rules a thing out", all(x in " ".join(shape.split()) for x in (
+        "ruled_out: <component, config key or file> | <id that shows the suspect thing happened>, <id that shows it did no harm>",
+        "Both ids go on one line", "At most 3 ids on a line, 3 `ruled_out` lines for one thing and 12 in all")), shape)
     check("follow-up: the format gives the lines of an answer", all(x in shape for x in (
         "repo: <name>", "followup: yes | <repo/path>:<line>", "followup: no")), shape)
 
