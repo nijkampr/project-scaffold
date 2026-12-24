@@ -58,6 +58,11 @@ SOURCES = {
     "changelog": [("settlement-worker/docs/production-faults.md", r"`CHANGELOG\.md`")],
     "answer": [("settlement-worker/docs/production-faults.md", r"`ruled_out`"), ("HB-2410", r"new tariff for Portugal")],
 }
+REPAIRS = {"carrier_payouts": ("payouts", "corrections")}
+NIGHTLY = [(SW, "02:10", "python3 -m settlement_worker.carrier_payouts --store {carrier_payouts} build --day {today}"),
+           (SW, "23:30", "python3 -c \"import sys; from settlement_worker.pickup_payouts import day, store; "
+            "day.close(store.connect(sys.argv[1]), sys.argv[2])\" {pickup_payouts} {today}")]
+OTHER_HOURS = ("06:00",)  # the transfer of a Monday
 
 RATES = {"ams": 142, "ant": 138, "bru": 138, "lis": 135, "opo": 131}
 NEW_RATES = {"lis": 128, "opo": 125}

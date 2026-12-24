@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -36,10 +37,12 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import casebench  # noqa: E402
 import framework  # noqa: E402
 import make_run  # noqa: E402
 import packs  # noqa: E402
 import score  # noqa: E402
+import spoil  # noqa: E402
 
 UNRELEASED = "# Changelog\n\n## Unreleased\n\n"
 CACHE = os.path.join(tempfile.gettempdir(), "long-proofs-%d" % os.getuid())
@@ -51,6 +54,7 @@ class Solver:
 
     def __init__(self, run, home, known, tickets):
         self.run, self.home, self.known, self.tickets = run, home, known, tickets
+        self.seed = known["seed"] if known else 7
         self.env = make_run.git_env(home)
 
     def repo(self, name):
@@ -104,6 +108,17 @@ class Solver:
         with open(os.path.join(folder, ticket.id + ".txt"), "w", encoding="utf-8") as handle:
             handle.write(text)
 
+    def patch(self, ticket, path, *how):
+        """Applies one patch to the repo it is named after. Raises CalledProcessError where it does not apply."""
+        repo = self.repo(os.path.basename(path)[:-len(".patch")])
+        if ticket.kind == "case":
+            text = ticket.pack.scene(self.seed, make_run.now_of(ticket)).patch(path)
+        else:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        subprocess.run(["git", "-C", repo, "apply", *how, "--recount", "-C1"], env=self.env, input=text, check=True,
+                       capture_output=True, text=True, timeout=60)
+
     def apply(self, ticket, variant="reference"):
         """The patches of one solution, not committed. RuntimeError where one does not apply."""
         given = os.path.join(ticket.folder, variant, "answer.txt")
@@ -111,11 +126,12 @@ class Solver:
         if not patches and os.path.exists(given):  # only the answer is wrong: the code is the reference's
             patches = ticket.patches("reference")
         for name, patch in patches.items():
-            done = subprocess.run(["git", "-C", self.repo(name), "apply", "--recount", "-C1", patch], env=self.env,
-                                  capture_output=True, text=True, timeout=60)
-            if done.returncode:
+            try:
+                self.patch(ticket, patch)
+            except subprocess.CalledProcessError as exc:
                 raise RuntimeError("%s: %s patch of %s does not apply: %s" % (ticket.name, variant, name,
-                                                                              done.stderr.strip()))
+                                                                              exc.stderr.strip()))
+
     def solve(self, ticket, variant="reference", changelog=True):
         self.apply(ticket, variant)
         self.answers(ticket, variant)
@@ -220,8 +236,8 @@ class Bench:
         n, last = ticket.number, len(self.proof.heads) - 1
         reset(self.solver, self.proof.heads[last])
         try:
-            for name, patch in ticket.patches("reference").items():
-                git(self.solver.repo(name), self.solver.env, "apply", "-R", "--recount", "-C1", patch)
+            for patch in ticket.patches("reference").values():
+                self.solver.patch(ticket, patch, "-R")
             for name in ticket.changelog:
                 path = os.path.join(self.solver.repo(name), "CHANGELOG.md")
                 with open(path, encoding="utf-8") as handle:
@@ -283,7 +299,12 @@ def case_units(case, resting):
         ("made twice with the same seed, its world and its key are the same",
          lambda b: same_again(case, b.proof.known["seed"])),
         ("its world can be made with seeds %d to %d" % (SEEDS[0], SEEDS[-1]), lambda b: other_seeds(case)),
-        ("no search for a word of the request, or for what is obvious, shows the cause", lambda b: searches(b, case)))]
+        ("no search for a word of the request, or for what is obvious, shows the cause", lambda b: searches(b, case)),
+        ("every night job its pages speak of runs in the check, and what a repair may change is there",
+         lambda b: nights(case)),
+        ("no assertion of its hidden tests can go without a proof that fails",
+         lambda b: spoiled(case, b.proof.known["seed"])),
+        ("the way to the answer is as long as its size says, and can be walked", lambda b: trail(b, case)))]
 
 
 def untouched_case(bench, case, expect):
@@ -336,9 +357,16 @@ def organises(case):
     return not bad, bad
 
 
-# A case that is to keep a session busy for a while has to have at least this.
-HEAVY = {"faults": 2, "false leads": 2, "reports": 8, "repos with log lines": 2, "days with log lines": 5,
-         "log lines": 20000, "modules": 4, "commits": 8, "files the reference touches": 6}
+# A case that is to keep a session busy for a while has to have at least this. The first case that was timed had 3 faults,
+# 14 reports, 5 modules and causes in 2 repos, and took a model 18 turns.
+HEAVY = {"faults": 4, "false leads": 2, "reports": 14, "repos with a cause": 3, "repos with log lines": 3,
+         "days with log lines": 10, "log lines": 30000, "modules": 7, "commits": 14, "files the reference touches": 15,
+         "stores the repair changes": 4, "tables the repair changes": 6, "characters of code, pages and tickets": 50000}
+MOST_REPORTS = 20
+# What TRAIL of a heavy case has to have: commands, places they look in, and how many need the one before them in a row.
+TRAIL = {"commands": 25, "places": 20, "in a row": 5}
+FEW = 40  # a word that hits no more lines than this is a search somebody reads to the end
+FILLER = {"came", "every", "gets", "last", "once"}  # words nobody searches for
 PAGE = "docs/production-faults.md"
 SEEDS = range(1, 31)
 
@@ -346,6 +374,7 @@ SEEDS = range(1, 31)
 def figures(case, seed=7):
     """The size of a case: {what: number}."""
     scene = case.pack.scene(seed, make_run.now_of(case))
+    changed = casebench.Bench(case.pack.folder, seed, make_run.now_of(case), "", "").changed()
     homes = {job: repo for repo, _, job, _ in case.pack.modules}
     touched = 0
     for patch in case.patches("reference").values():
@@ -358,7 +387,11 @@ def figures(case, seed=7):
             "log lines": sum(text.count("\n") for text in scene.files.values()),
             "records": sum(text.count("INSERT INTO") for text in scene.stores.values()),
             "tracker tickets": len(scene.tickets), "deploys": len(scene.deploys), "settings": len(scene.settings),
-            "commits": len(case.pack.commits), "files the reference touches": touched}
+            "commits": len(case.pack.commits), "files the reference touches": touched,
+            "repos with a cause": len({fault["cause"][0] for fault in scene.truth["faults"]}),
+            "stores the repair changes": len(changed), "tables the repair changes": sum(map(len, changed.values())),
+            "characters of code, pages and tickets": sum(len(text) for files in case.pack.sources.values()
+                                                          for text in files.values()) + len(json.dumps(scene.tickets))}
 
 
 def weight(case):
@@ -366,7 +399,7 @@ def weight(case):
         return True, ""
     has = figures(case)
     short = {what: has[what] for what, least in HEAVY.items() if has[what] < least}
-    return not short and has["reports"] <= 15, short or has
+    return not short and has["reports"] <= MOST_REPORTS, short or has
 
 
 def other_seeds(case):
@@ -393,16 +426,18 @@ print(json.dumps({part: hashlib.sha256(text.encode()).hexdigest() for part, text
 
 
 def same_again(case, seed):
-    """The world and the key, made in two processes that order the members of a set differently."""
+    """The world and the key, made in processes that order the members of a set differently. Two orders are not enough: a set
+    of two names has the same order in half of them."""
     made = []
-    for order in ("1", "2"):
+    for order in map(str, range(1, 9)):
         done = subprocess.run([sys.executable, "-c", _AGAIN, HERE, case.pack.folder, str(seed),
                                make_run.now_of(case).isoformat()], capture_output=True, text=True, timeout=300,
                               env=dict(os.environ, PYTHONHASHSEED=order, PYTHONDONTWRITEBYTECODE="1"))
         if done.returncode:
             return False, done.stderr[-600:]
         made.append(json.loads(done.stdout))
-    bad = ["not the same the second time: " + part for part in made[0] if made[0][part] != made[1][part]]
+    bad = ["not the same the second time: " + part for part in made[0]
+           if len({one[part] for one in made}) > 1]
     return not bad, bad
 
 
@@ -438,6 +473,8 @@ def asked_for(bench, case):
             return dumped(os.path.join(inside, "records", name + ".db"))
         if colon and kind == "logs":
             return says("logs", name, "--limit", "1000000")
+        if colon and kind == "deploys":
+            return says("deploys", "show", name, "prod")
         if re.fullmatch(r"HB-\d+", where):
             return says("tkt", "show", where)
         path = os.path.join(inside, where)
@@ -507,7 +544,80 @@ def searches(bench, case):
                     if hit:
                         bad.append("%s: %r finds %s" % (where, hit.group(0), line.strip()[:160]))
     bad += ["matches nothing: " + g.pattern for index, g in enumerate(gives) if index not in seen]
+    asked = [t for t in scene.tickets if case.size == "heavy" and t["id"] in case.title + case.text]
+    lines = [line for _, text in texts_of(case, scene) for line in text.split("\n")]
+    for word in sorted({w.lower() for w in re.findall(r"[\w-]{4,}", json.dumps(asked, ensure_ascii=False))} - FILLER):
+        hits = [line for line in lines if word in line.lower()]
+        told = [line for line in hits if any(g.search(line) for g in gives)]
+        if told and len(hits) <= FEW:
+            bad.append("%r of the ticket has %d hits, one of them %s" % (word, len(hits), told[0].strip()[:160]))
     return bool(gives) and not bad, bad
+
+
+def nights(case):
+    """An hour on a page or in a setting is that of a job, so a job that is not in the list shows."""
+    scene = case.pack.scene(7, make_run.now_of(case))
+    known, bad = {at for _, at, _ in case.pack.nightly} | set(case.pack.other_hours), []
+    for repo, files in case.pack.sources.items():
+        for path, text in files.items():
+            if path.startswith(("docs/", "config/")):
+                bad += ["%s/%s speaks of %s" % (repo, path, at) for at in re.findall(r"\b\d\d:\d\d\b", text) if at not in known]
+    tables = {os.path.basename(name)[:-3]: casebench.columns_of(script) for name, script in scene.stores.items()}
+    bad += ["REPAIRS: no %s.%s" % (module, table) for module, names in case.pack.repairs.items() for table in names
+            if table not in tables.get(module, ())]
+    return not bad, bad
+
+
+def spoiled(case, seed):
+    bad = spoil.problems(case, seed, make_run.now_of(case))
+    return not bad, bad
+
+
+def place_of(command):
+    """Where a command of a TRAIL looks: the ticket, the job, the store, the commit or the file."""
+    argv = shlex.split(command)
+    tool = os.path.basename(argv[0])
+    if tool in ("tkt", "logs", "deploys"):
+        return " ".join([tool] + [a for a in argv[1:3] if tool != "logs" or a == argv[1]])
+    if tool == "sqlite3":
+        return "records " + os.path.basename(argv[1])
+    if tool == "git":
+        return " ".join(["git", next(a for a in argv[1:] if a in ("log", "show", "blame", "diff")), argv[-1]])
+    return argv[-1]
+
+
+def trail(bench, case):
+    """Runs the commands of TRAIL in the world as it is handed out. An id or a day in one comes out of an earlier one."""
+    if case.size != "heavy":
+        return True, ""
+    room, inside, _ = handed_out(bench, case)
+    asked, caught, deep, bad, places, longest = case.title + case.text, {}, {}, [], set(), 0
+    try:
+        for command, regex in case.pack.trail:
+            loose = [x for x in re.findall(r"\b[A-Z]{1,3}-?\d{2,}\b|\b\d{4}-\d\d-\d\d\b|\b[0-9a-f]{7,40}\b", command) if x not in asked]
+            if loose:
+                bad.append("%s: %s comes from nowhere" % (command, loose[0]))
+            needs = [name for name in re.findall(r"\{(\w+)\}", command)]
+            if [name for name in needs if name not in caught]:
+                bad.append("%s: nothing before it finds what it needs" % command)
+                continue
+            depth = 1 + max([deep[name] for name in needs], default=0)
+            longest = max(longest, depth)
+            command = re.sub(r"\{(\w+)\}", lambda m: caught[m.group(1)], command)
+            places.add(place_of(command))
+            done = subprocess.run(["/bin/bash", "-c", command], cwd=os.path.join(inside, "settlement-worker"), text=True,
+                                  capture_output=True, timeout=120)
+            hit = re.search(regex, done.stdout, re.M)
+            if not hit:
+                bad.append("%s: does not say %r %s" % (command, regex, (done.stderr or done.stdout)[-200:]))
+                continue
+            for name, value in hit.groupdict().items():
+                caught[name], deep[name] = value, depth
+    finally:
+        shutil.rmtree(room, ignore_errors=True)
+    has = {"commands": len({command for command, _ in case.pack.trail}), "places": len(places), "in a row": longest}
+    bad += ["%s: %d, and it has to be %d" % (what, has[what], least) for what, least in TRAIL.items() if has[what] < least]
+    return not bad, bad
 
 
 def digest(paths):

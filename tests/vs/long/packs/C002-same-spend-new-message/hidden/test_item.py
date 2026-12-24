@@ -75,5 +75,3 @@ class Item(unittest.TestCase):
         self.assertEqual(sorted(cards), sorted(after_cards))
         for ident, was in cards.items():
             self.assertEqual(after_cards[ident]["balance_cents"], was["balance_cents"] + owed.get(ident, 0), ident)
-        self.assertEqual([tuple(r) for r in before["loyalty_points"].execute("SELECT id, member, points, event FROM points")],
-                         [tuple(r) for r in after["loyalty_points"].execute("SELECT id, member, points, event FROM points")])

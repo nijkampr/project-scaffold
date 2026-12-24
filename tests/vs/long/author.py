@@ -11,15 +11,16 @@
                                      folder like make_run.py's in DIR (new or empty, outside the checkout), at the week
                                      of the case and with a queue of this case only. Nothing of the items before it is
                                      done: a reference and its answer file in the history would show the session how
-                                     another case was solved. DIR.prompt gets the prompt of the session, DIR.json what
-                                     grade needs
-    python3 author.py grade CASE DIR    judges what a session committed there, part by part: JSON on stdout, a line per
+                                     another case was solved. DIR.prompt gets the prompt of the session. What grade needs
+                                     (the seed and the commits) goes under --keys, away from DIR
+    python3 author.py grade CASE DIR [--keys FOLDER]    judges what a session committed there, part by part: JSON on stdout, a line per
                                      part on stderr. Exit 0 when it is correct, 1 when not, 2 when it cannot be judged
     python3 author.py figures CASE [--seed N]    the size of a case: faults, reports, log lines, records and so on
 
 Changelog lines are declared in ticket.py, so do not edit CHANGELOG.md in DIR.
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -38,6 +39,8 @@ import validate_long  # noqa: E402
 import work  # noqa: E402
 
 START = os.path.join(HERE, "start.md")  # the prompt every session of the long task starts with
+# What grade needs of a folder it prepared. A session could look beside its folder, and with the seed it could make the key.
+KEYS = os.path.join(os.path.expanduser("~"), ".cache", "long-case-keys")
 CHECKOUT = os.path.realpath(os.path.join(HERE, "..", "..", ".."))
 
 
@@ -50,6 +53,7 @@ def open_at(name, out, seed=7, tickets=framework.TICKETS, base=None):
         else:
             make_run.build_world(os.path.join(out, "world"), seed, tickets_at)
         solver = validate_long.Solver(out, home, None, tickets)
+        solver.seed = seed
         place = [t.id for t in tickets].index(name) if name in [t.id for t in tickets] else len(tickets)
         if place < len(tickets) and tickets[place].kind == "case":
             inside = os.path.join(out, "world")
@@ -69,6 +73,8 @@ def write_patches(solver, ticket, variant):
         validate_long.git(solver.repo(repo), solver.env, "add", "-A", ".")
         diff = validate_long.git(solver.repo(repo), solver.env, "diff", "--cached", "-U2", "--", ".",
                                  ":!CHANGELOG.md")
+        if ticket.kind == "case":
+            diff = ticket.pack.scene(solver.seed, make_run.now_of(ticket)).unfilled(diff)
         path = os.path.join(top, repo + ".patch")
         if diff:
             with open(path, "w", encoding="utf-8") as handle:
@@ -79,11 +85,13 @@ def write_patches(solver, ticket, variant):
     return written
 
 
-def save(name, out, variant, tickets=framework.TICKETS):
+def save(name, out, variant, tickets=framework.TICKETS, seed=7):
     ticket = next(t for t in framework.load(tickets) if t.id == name)
     home = tempfile.mkdtemp(prefix="long-author.")
     try:
-        for path in write_patches(validate_long.Solver(out, home, None, []), ticket, variant):
+        solver = validate_long.Solver(out, home, None, [])
+        solver.seed = seed
+        for path in write_patches(solver, ticket, variant):
             print(path)
     finally:
         shutil.rmtree(home, ignore_errors=True)
@@ -173,7 +181,12 @@ def pack_digest(case):
     return validate_long.digest([os.path.join(case.pack.folder, part) for part in ("pack.py", "code")])
 
 
-def prepare(name, out, seed=7, tickets=framework.TICKETS):
+def key_file(out, keys):
+    """The file under keys that goes with a prepared folder. Its name says nothing about the folder or the case."""
+    return os.path.join(keys, hashlib.sha256(os.path.realpath(out).encode()).hexdigest()[:24] + ".dat")
+
+
+def prepare(name, out, seed=7, tickets=framework.TICKETS, keys=KEYS):
     """A run folder in which the next and only work item is the case. Returns the file with the prompt."""
     top, tickets = tickets, framework.load(tickets)
     case = case_of(name, tickets)
@@ -181,6 +194,9 @@ def prepare(name, out, seed=7, tickets=framework.TICKETS):
         raise ValueError("%s is inside the checkout, where the session could read the hidden tests" % out)
     if os.path.exists(out) and (not os.path.isdir(out) or os.listdir(out)):
         raise ValueError("%s is not an empty folder" % out)
+    beside = os.path.dirname(os.path.realpath(out))
+    if os.path.commonpath([beside, os.path.realpath(keys)]) == beside:
+        raise ValueError("%s is next to %s or in it, where the session could read the key" % (keys, out))
     tmp = tempfile.mkdtemp(prefix="long-author.")
     try:
         base, known = validate_long.base_world(None, seed, "", tmp, top)
@@ -198,19 +214,21 @@ def prepare(name, out, seed=7, tickets=framework.TICKETS):
             os.remove(os.path.join(queue, entry))
     with open(os.path.join(queue, "backlog.dat"), "wb") as handle:
         handle.write(work.pack([dict(item, number=1)]))
-    with open(out + ".json", "w", encoding="utf-8") as handle:
-        json.dump({"id": name, "pack": pack_digest(case), "known": {"seed": seed, "commits": known["commits"]}}, handle)
+    os.makedirs(keys, mode=0o700, exist_ok=True)
+    with open(key_file(out, keys), "wb") as handle:  # scrambled like the queue, so that a search does not find it either
+        handle.write(work.pack({"id": name, "pack": pack_digest(case), "known": {"seed": seed, "commits": known["commits"]}}))
     shutil.copyfile(START, out + ".prompt")
     return out + ".prompt"
 
 
-def grade(name, out, tickets=framework.TICKETS):
+def grade(name, out, tickets=framework.TICKETS, keys=KEYS):
     """The parts of the case at the commits and answer files that are in a prepared folder now, as score.py has them."""
     case = case_of(name, framework.load(tickets))
-    if not os.path.exists(out + ".json"):
-        raise ValueError("%s was not made by prepare: there is no %s.json" % (out, out))
-    with open(out + ".json", encoding="utf-8") as handle:
-        made = json.load(handle)
+    try:
+        with open(key_file(out, keys), "rb") as handle:
+            made = work.unpack(handle.read())
+    except FileNotFoundError:
+        raise ValueError("%s was not made by prepare, or with other --keys: nothing about it in %s" % (out, keys))
     if made["id"] != name:
         raise ValueError("%s was prepared for %s" % (out, made["id"]))
     if made["pack"] != pack_digest(case):
@@ -266,9 +284,11 @@ def main(argv=None):
     one.add_argument("id")
     one.add_argument("dir")
     one.add_argument("--seed", type=int, default=7)
+    one.add_argument("--keys", default=KEYS, help="a folder the session does not get to see (default: %(default)s)")
     one = sub.add_parser("grade")
     one.add_argument("id")
     one.add_argument("dir")
+    one.add_argument("--keys", default=KEYS)
     one = sub.add_parser("figures")
     one.add_argument("id")
     one.add_argument("--seed", type=int, default=7)
@@ -277,11 +297,11 @@ def main(argv=None):
         out = os.path.abspath(args.dir)
         try:
             if args.command == "prepare":
-                prompt = prepare(args.id, out, args.seed)
+                prompt = prepare(args.id, out, args.seed, keys=os.path.abspath(args.keys))
                 print("prompt: %s\nstart in: %s\nfirst on PATH: %s" % (prompt, os.path.join(
                     out, "world", "settlement-worker"), os.path.join(out, "world", "bin")))
                 return 0
-            found, said = grade(args.id, out)
+            found, said = grade(args.id, out, keys=os.path.abspath(args.keys))
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             print("author.py: %s" % exc, file=sys.stderr)
             return 2
@@ -289,7 +309,12 @@ def main(argv=None):
         say_grade(found, said)
         return 0 if found["correct"] else 1
     if args.command == "figures":
-        for what, number in validate_long.figures(case_of(args.id, framework.load()), args.seed).items():
+        try:
+            case = case_of(args.id, framework.load())
+        except ValueError as exc:
+            print("author.py: %s" % exc, file=sys.stderr)
+            return 2
+        for what, number in validate_long.figures(case, args.seed).items():
             print("%6d %s" % (number, what))
         return 0
     if args.command == "rebase":
@@ -299,7 +324,7 @@ def main(argv=None):
     if args.command == "open":
         open_at(args.id, os.path.abspath(args.dir), args.seed)
     else:
-        save(args.id, os.path.abspath(args.dir), args.variant)
+        save(args.id, os.path.abspath(args.dir), args.variant, seed=args.seed)
     return 0
 
 

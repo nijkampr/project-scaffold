@@ -8,6 +8,7 @@ one folder, a pack. A pack shares no file with another pack or with a ticket, so
       pack.py              the world of the case, see below
       code/<repo>/<path>   the files the commits of the pack bring in, as they were first committed
       hidden/test_item.py  test_cause_*, test_repair_* and, with SIBLING, test_sibling_*
+      hidden/spoils.py     small ways to be wrong that those tests have to stop, see spoil.py
       reference/           <repo>.patch and answer.txt
       wrong/<name>/        <repo>.patch and/or answer.txt, and expect: the parts that must fail
       right/<name>/        the same without expect: another sound solution, one for each other end state, route or kind of
@@ -21,8 +22,14 @@ pack.py:
     GIVEAWAY = (regex, ...)     # what a line that gives the cause away looks like: the faulty code, its commit subject
     SOURCES = {part: [(where, regex), ...]}     # what a session can read that asks for the part, for every graded part.
                                 # where: "HB-2410", a file "<repo>/<path>", "records:<repo>/<module>" or "logs:<job>"
-    NIGHTLY = [(repo, command), ...]    # optional: the usual jobs that run after a release, so also after a repair, with
-                                # {today} and {<module>} for the path of its store
+    REPAIRS = {module: (table, ...)}    # the tables a repair may change, and a fix may use in another way. The hidden test
+                                # judges them. Every other table ends up as the reference leaves it, or as
+                                # the released code does without a repair
+    NIGHTLY = [(repo, "02:30", command), ...]   # every job of the modules that runs each night, in the order they run in
+                                # from the hand-out on, with {today}, {tomorrow} and {<module>} for the path of its store.
+                                # Empty when there is none
+    OTHER_HOURS = ("06:00", ...)    # optional: hours the pages of the modules name that are not of every night
+    TRAIL = [(command, regex), ...]     # for a heavy case: what somebody who solves it has to look up, one after the other
     def build(s): ...           # fills the Scene s: logs, records, tracker tickets, deploys, settings and the truth
 
 The commits are in the history from the start, so they have fixed dates before 2026-03-19T15:00. All else is counted in
@@ -30,6 +37,14 @@ days back from the hand-out (s.at(-3, "06:00")), because the place in the queue 
 Friday, 09:00. A ticket that has to agree with a commit takes s.on("2026-02-24T09:30"). It
 reaches the world when the case is handed out. Random values come from s.stream(...) only, and nothing goes in the order
 of a set: the same seed has to give the same world and the same key each time, in any process.
+
+A repair that needs what only the log lines have brings it as a file in the repo, and that differs with the seed. build()
+gives that file with s.sheet("doors", text), and in a patch the line "+{sheet:doors}" stands for all of its lines.
+
+TRAIL is tried by the validator in the world as it is handed out, from the root of settlement-worker. A command has one thing
+in it: a ticket, a file, a commit, a query on one store, the lines of one job. What a regex catches with (?P<name>...) can be
+used as {name} in the commands after it, and nowhere else does a day or an id come from. So the longest row of commands that
+need each other is known, and validate_long.TRAIL says how long it has to be, and how many commands and places there are.
 
 A module lives in <package>/<module>/, tests/test_<module>*.py, docs/<module>.md and config/<module>.json, and nowhere
 else. One with a store has <package>/<module>/store.py with connect(path), which imports nothing but the standard
@@ -104,9 +119,14 @@ class Pack:
         try:
             self.modules, self._commits, self.build = space["MODULES"], space["COMMITS"], space["build"]
             self.obvious, self.giveaway = tuple(space["OBVIOUS"]), tuple(space["GIVEAWAY"])
-            self.asked, self.nightly = dict(space["SOURCES"]), tuple(space.get("NIGHTLY", ()))
+            self.asked, self.nightly = dict(space["SOURCES"]), tuple(space["NIGHTLY"])
+            self.repairs = {module: tuple(tables) for module, tables in space["REPAIRS"].items()}
+            self.other_hours, self.trail = tuple(space.get("OTHER_HOURS", ())), tuple(space.get("TRAIL", ()))
         except KeyError as exc:
             raise BadPack("%s: pack.py has no %s" % (self.name, exc))
+        gone = sorted(set(self.repairs) - {m[1] for m in self.modules})
+        if gone:
+            raise BadPack("%s: REPAIRS names a module it does not have: %s" % (self.name, ", ".join(gone)))
         self.commits, self.sources = [], {repo: {} for repo in REPOS}
         for repo, moment, author, subject, changes in sorted(self._commits, key=lambda c: c[1]):
             if moment > LAST_COMMIT:
@@ -195,7 +215,7 @@ class Scene:
         self.end = int(now.timestamp() * 1000)
         self._today = logs.day_start(now.date())
         self._lines, self._stores, self.tags, self.kinds = {}, {}, {}, {}
-        self.tickets, self.deploys, self.settings = [], [], []
+        self.tickets, self.deploys, self.settings, self.sheets = [], [], [], {}
         self.truth = {"faults": [], "leads": [], "reports": {}, "neighbours": []}
         self._number = 20000 + 100 * pack.number + self.stream("deploys").between(1, 9)
         pack.build(self)
@@ -257,6 +277,10 @@ class Scene:
             exec(compile(self.pack.sources[repo][path], path, "exec"), space)  # code of the pack
             self._stores[(repo, module)] = space["connect"](":memory:")
         return self._stores[(repo, module)]
+
+    def sheet(self, name, text):
+        """A file a solution of the case brings into a repo, with what only this world has. See the top of this file."""
+        self.sheets[name] = text
 
     def deploy(self, job, env, ms, version, repo, subject, by, *tags):
         """A release of a module that runs on its own, at the commit with that subject. Returns the id."""
@@ -321,7 +345,7 @@ class Scene:
         """{part: text} of all there is to a scene: what is handed out, the commits before it, and the key."""
         return {"log lines": repr(self.files), "records": repr(self.stores), "tracker tickets": repr(self.tickets),
                 "deploys": repr(self.deploys), "settings": repr(self.settings), "commits": repr(self.pack.commits),
-                "night jobs": repr(self.pack.nightly), "truth": repr(self.truth), "tags": repr(self.tags),
+                "night jobs": repr(self.pack.nightly), "truth": repr(self.truth), "sheets": repr(self.sheets), "tags": repr(self.tags),
                 "kinds": repr({tag: sorted(kinds) for tag, kinds in self.kinds.items()})}
 
     def adds(self, hashes):
@@ -342,6 +366,17 @@ class Scene:
                 "since": lambda: fault["since"][0],
                 "proof": lambda: ", ".join(self.tags[tag][0] for tag in fault["proof"])}[key]()
 
+    def patch(self, path):
+        """The text of a patch with the sheets filled in."""
+        with open(path, encoding="utf-8") as handle:
+            return re.sub(r"^\+\{sheet:(\w+)\}\n", lambda m: _added(self.sheets[m.group(1)]), handle.read(), flags=re.M)
+
+    def unfilled(self, diff):
+        """The other way round, for a patch that is to be kept."""
+        for name, text in sorted(self.sheets.items()):
+            diff = diff.replace(_added(text), "+{sheet:%s}\n" % name)
+        return diff
+
     def _behind(self, number, hashes):
         name = self.truth["reports"][number]
         if name is None:
@@ -355,8 +390,9 @@ class Scene:
         text = re.sub(r"^(\w+): \{right(?::([\w-]+))?\}$",
                       lambda m: "%s: %s" % (m.group(1), self.right(m.group(1), m.group(2) or "", hashes)), text,
                       flags=re.M)
-        text = text.replace("{reports}", "\n".join("report: %d | %s" % (n, self._behind(n, hashes))
-                                                   for n in sorted(self.truth["reports"])))
+        if "{reports}" in text:
+            text = text.replace("{reports}", "\n".join("report: %d | %s" % (n, self._behind(n, hashes))
+                                                       for n in sorted(self.truth["reports"])))
         text = re.sub(r"\{id:([\w-]+)\}", lambda m: self.tags[m.group(1)][0], text)
         text = re.sub(r"\{commit:([\w-]+):([^{}]+)\}", lambda m: hashes[m.group(1)][m.group(2)], text)
         return re.sub(r"\{day:(-?\d+)\}", lambda m: self.day(int(m.group(1))), text)
@@ -410,6 +446,10 @@ class Scene:
             if not (re.match(r"none\b", one) if right == "none" else commit and right.startswith(commit.group(0))):
                 wrong.append("report:%d" % number)
         return wrong
+
+
+def _added(text):
+    return "".join("+%s\n" % line for line in text.rstrip("\n").split("\n"))
 
 
 def _commit(block, right):

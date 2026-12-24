@@ -53,28 +53,28 @@ class Item(unittest.TestCase):
     def check(self, before, after):
         old, new = before["carrier_payouts"], after["carrier_payouts"]
         rows = lambda conn, sql: {row["id"]: dict(row) for row in conn.execute(sql)}
-        self.assertEqual([tuple(r) for r in old.execute("SELECT id, code FROM scans ORDER BY id")],
-                         [tuple(r) for r in new.execute("SELECT id, code FROM scans ORDER BY id")])
+        codes = lambda row: [r[0] for r in old.execute("SELECT code FROM scans WHERE depot = ? AND day = ?", (
+            row["depot"], row["day"]))]
         paid, now = rows(old, "SELECT * FROM payouts"), rows(new, "SELECT * FROM payouts")
         given, corrections = rows(old, "SELECT * FROM corrections"), rows(new, "SELECT * FROM corrections")
-        self.assertEqual(sorted(paid), sorted(now))
+        self.assertEqual(set(paid) - set(now), set())
+        for ident in sorted(set(now) - set(paid)):  # the night after the repair makes those of today
+            row = now[ident]
+            last = max((p for p in paid.values() if p["depot"] == row["depot"]), key=lambda p: p["day"])
+            self.assertGreater(row["day"], last["day"], ident)
+            self.assertEqual((row["parcels"], row["amount_cents"], row["rate_cents"], row["state"]), (
+                right(codes(row)), right(codes(row)) * last["rate_cents"], last["rate_cents"], "open"), ident)
         for ident, row in given.items():
             self.assertEqual({k: corrections[ident][k] for k in row}, row)
         for ident, was in sorted(paid.items()):
             row = {k: now[ident][k] for k in was}
             extra = [c for i, c in corrections.items() if c["payout"] == ident and i not in given]
-            codes = [r[0] for r in old.execute("SELECT code FROM scans WHERE depot = ? AND day = ?",
-                                               (was["depot"], was["day"]))]
-            if was["state"] == "sent" or was["parcels"] == right(codes):
+            parcels = right(codes(was))
+            if was["state"] == "sent" or was["parcels"] == parcels:
                 self.assertEqual(row, was, "it was sent, or right")
             self.assertEqual((row["rate_cents"], row["state"]), (was["rate_cents"], was["state"]))
-            if was["parcels"] == right(codes):
+            if was["parcels"] == parcels:
                 self.assertEqual(extra, [])
-            self.assertEqual(row["parcels"] + sum(c["parcels"] for c in extra), right(codes), ident)
+            self.assertEqual(row["parcels"] + sum(c["parcels"] for c in extra), parcels, ident)
             self.assertEqual(row["amount_cents"] + sum(c["amount_cents"] for c in extra),
-                             right(codes) * was["rate_cents"], ident)
-        old, new = before["pickup_payouts"], after["pickup_payouts"]
-        for table in ("arrivals", "statements"):
-            self.assertEqual([tuple(r) for r in old.execute("SELECT * FROM %s ORDER BY id" % table)],
-                             [tuple(r)[:len(old.execute("SELECT * FROM %s" % table).description)]
-                              for r in new.execute("SELECT * FROM %s ORDER BY id" % table)])
+                             parcels * was["rate_cents"], ident)

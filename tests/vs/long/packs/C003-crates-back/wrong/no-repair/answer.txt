@@ -7,6 +7,12 @@ proof: {right:hall}
 cause: {right:shop}
 since: {right:shop}
 proof: {right:shop}
+cause: {right:door}
+since: {right:door}
+proof: {right:door}
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
 ruled_out: {right:batches}
 ruled_out: {right:fee}
 {reports}

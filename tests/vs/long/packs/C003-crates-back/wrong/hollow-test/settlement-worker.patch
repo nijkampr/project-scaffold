@@ -7,6 +7,24 @@ index 4f60f6a..a9075c7 100644
 -  "cents_per_crate": {"big": 250, "small": 150},
    "run_at": "02:30",
    "send_on": ["tuesday", "thursday"]
+diff --git a/docs/crate_fees.md b/docs/crate_fees.md
+index 5777c4d..1d38f15 100644
+--- a/docs/crate_fees.md
++++ b/docs/crate_fees.md
+@@ -5,6 +5,6 @@ a booking and the ones that came instead of it (`instead_of`) are one collection
+ 
+ - `bookings` is what the checkout sends (`docs/crate_collects.md` there), and it follows each change within the hour.
+-- At 02:50 the run makes a charge for what was booked on the days before and has none, also when it was done the same
+-  day.
++- At 02:50 the run makes a charge for each collection of the days before that has none and is `booked`, or `closed`
++  because it was done the same day.
+ - On Wednesday at 06:00 the open charges are taken off the accounts of the customers.
+ - A collection that is cancelled before its first night costs nothing. After that the 2.00 stay.
+@@ -16,2 +16,4 @@ a booking and the ones that came instead of it (`instead_of`) are one collection
+   a row in `repayments`, which goes out the same day.
+ - Support pays back as well, and has its name in `who`. Nobody gets the same charge back twice.
++
++`python3 -m settlement_worker.crate_fees --store FILE put-right --day DAY` does this for the whole store.
 diff --git a/docs/crate_refunds.md b/docs/crate_refunds.md
 index 6dfb54c..0db07da 100644
 --- a/docs/crate_refunds.md
@@ -43,6 +61,99 @@ index aa311ad..e37e500 100644
 +makes a credit for the arrivals of the days before that have none, whichever hall they came in at.
  The carriers are paid at the end of the month.
  
+diff --git a/settlement_worker/crate_fees/__main__.py b/settlement_worker/crate_fees/__main__.py
+index 865985e..99221f7 100644
+--- a/settlement_worker/crate_fees/__main__.py
++++ b/settlement_worker/crate_fees/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.crate_fees import charge, collect, store
++from settlement_worker.crate_fees import charge, collect, put_right, store
+ 
+ 
+@@ -10,5 +10,6 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("charge", "the charges for the bookings of before a day"), ("collect", "the debit of a Wednesday")):
++    for name, text in (("charge", "the charges for the bookings of before a day"), ("collect", "the debit of a Wednesday"),
++                       ("put-right", "what was charged twice for a collection")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+@@ -16,4 +17,6 @@ def main(argv=None, out=sys.stdout):
+     if args.command == "charge":
+         out.write("%d charges\n" % len(charge.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d dropped, %d paid back\n" % put_right.put_right(conn, args.day))
+     else:
+         out.write("%d collected\n" % collect.run(conn, args.day))
+diff --git a/settlement_worker/crate_fees/charge.py b/settlement_worker/crate_fees/charge.py
+index 36dcc79..1641d0b 100644
+--- a/settlement_worker/crate_fees/charge.py
++++ b/settlement_worker/crate_fees/charge.py
+@@ -8,8 +8,19 @@ CENTS = 200
+ 
+ 
++def collection_of(conn, row):
++    """The bookings of one collection: this one and those it came instead of, the last one first."""
++    found = [row]
++    while row["instead_of"]:
++        row = conn.execute("SELECT * FROM bookings WHERE id = ?", (row["instead_of"],)).fetchone()
++        found.append(row)
++    return found
++
++
+ def due(conn, day):
+-    """The bookings of before day that have to be paid for."""
+-    return conn.execute("SELECT * FROM bookings WHERE made_on < ? AND state != 'cancelled' AND id NOT IN "
+-                        "(SELECT booking FROM charges) ORDER BY id", (day,)).fetchall()
++    """The bookings of before day that have to be paid for, one for each collection."""
++    charged = {row["booking"] for row in conn.execute("SELECT booking FROM charges")}
++    rows = conn.execute("SELECT * FROM bookings WHERE made_on < ? AND state IN ('booked', 'closed') ORDER BY id",
++                        (day,)).fetchall()
++    return [row for row in rows if not charged.intersection(one["id"] for one in collection_of(conn, row))]
+ 
+ 
+diff --git a/settlement_worker/crate_fees/put_right.py b/settlement_worker/crate_fees/put_right.py
+new file mode 100644
+index 0000000..d891163
+--- /dev/null
++++ b/settlement_worker/crate_fees/put_right.py
+@@ -0,0 +1,34 @@
++"""Puts right what was charged more than once for a collection. Safe to run again."""
++import logging
++
++from settlement_worker.crate_fees import charge
++
++log = logging.getLogger("put_right")
++
++
++def free(rows, charged):
++    """Whether a collection was cancelled before its first night. rows: its bookings, the last one first."""
++    return rows[0]["state"] == "cancelled" and rows[0]["id"] not in charged and rows[0]["made_on"] == rows[-1]["made_on"]
++
++
++def put_right(conn, day):
++    """Leaves one charge for each collection. Returns how many were dropped and how many paid back."""
++    dropped = repaid = 0
++    kept = {row["booking"]: row for row in conn.execute(
++        "SELECT * FROM charges WHERE state != 'dropped' AND id NOT IN (SELECT charge FROM repayments)")}
++    ever = {row["booking"] for row in conn.execute("SELECT booking FROM charges")}
++    last = conn.execute("SELECT * FROM bookings WHERE id NOT IN "
++                        "(SELECT instead_of FROM bookings WHERE instead_of IS NOT NULL)").fetchall()
++    with conn:
++        for row in last:
++            rows = charge.collection_of(conn, row)
++            mine = sorted((kept[one["id"]] for one in rows if one["id"] in kept), key=lambda one: one["state"] == "open")
++            for extra in mine[0 if free(rows, ever) else 1:]:
++                if extra["state"] == "open":
++                    conn.execute("UPDATE charges SET state = 'dropped' WHERE id = ?", (extra["id"],))
++                    dropped += 1
++                else:
++                    conn.execute("INSERT INTO repayments VALUES (?, ?, ?, 'put-right')", (extra["id"], extra["cents"], day))
++                    repaid += 1
++    log.info("put right dropped=%d repaid=%d", dropped, repaid)
++    return dropped, repaid
 diff --git a/settlement_worker/crate_refunds/__main__.py b/settlement_worker/crate_refunds/__main__.py
 index 5860f26..2a04066 100644
 --- a/settlement_worker/crate_refunds/__main__.py
@@ -265,6 +376,49 @@ index 0000000..ecf07c2
 +                         ("PL-%d" % number, number, intake, day + "T09:00:00Z"))
 +            credit.run(conn, "2026-03-1%d" % (int(day[-1]) + 1))
 +        self.assertEqual(conn.execute("SELECT COUNT(*) FROM credits").fetchone()[0], 2)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_c003_fees.py b/tests/test_c003_fees.py
+new file mode 100644
+index 0000000..5d25aa6
+--- /dev/null
++++ b/tests/test_c003_fees.py
+@@ -0,0 +1,37 @@
++import unittest
++
++from settlement_worker.crate_fees import charge, put_right, store
++
++
++class OneFeeTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++
++    def booking(self, ident, state, instead_of=None, made_on="2026-04-04"):
++        self.conn.execute("INSERT INTO bookings VALUES (?, 'TH000001', ?, ?, ?)", (ident, state, instead_of, made_on))
++
++    def test_c003_moved_before_and_after_the_first_night(self):
++        self.booking("CB-1", "moved")
++        self.booking("CB-2", "booked", "CB-1")
++        self.assertEqual(len(charge.run(self.conn, "2026-04-05")), 1)
++        self.conn.execute("UPDATE bookings SET state = 'moved'")
++        self.booking("CB-3", "booked", "CB-2", "2026-04-05")
++        self.assertEqual(charge.run(self.conn, "2026-04-06"), [])
++
++    def test_c003_put_right(self):
++        self.booking("CB-1", "moved")
++        self.booking("CB-2", "moved", "CB-1")
++        self.booking("CB-3", "booked", "CB-2")
++        self.booking("CB-4", "moved")
++        self.booking("CB-5", "cancelled", "CB-4")
++        for n, state in ((1, "collected"), (2, "collected"), (3, "open"), (4, "open")):
++            self.conn.execute("INSERT INTO charges VALUES (?, ?, 'TH000001', 200, '2026-04-05', ?, NULL)",
++                              ("CF-%d" % n, "CB-%d" % n, state))
++        self.assertEqual(put_right.put_right(self.conn, "2026-04-10"), (2, 1))
++        self.assertEqual([r[0] for r in self.conn.execute("SELECT charge FROM repayments")], ["CF-1"])
++        self.assertEqual(put_right.put_right(self.conn, "2026-04-10"), (0, 0))
 +
 +
 +if __name__ == "__main__":

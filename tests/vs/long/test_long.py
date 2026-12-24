@@ -28,6 +28,7 @@ import framework  # noqa: E402
 import make_run  # noqa: E402
 import packs  # noqa: E402
 import score  # noqa: E402
+import spoil  # noqa: E402
 import validate_long  # noqa: E402
 
 SEED = 7
@@ -288,10 +289,10 @@ def upkeep_cases(tmp, base):
          all(value == {"maintenance.auto": "false", "gc.auto": "0"}[key] for (_, key), value in found.items()), found)
 
 
-def graded(ident, out):
+def graded(ident, out, keys):
     """What the command says: (exit code, the JSON, the lines for people)."""
-    done = subprocess.run([sys.executable, os.path.join(HERE, "author.py"), "grade", ident, out], capture_output=True,
-                          text=True, timeout=1200)
+    done = subprocess.run([sys.executable, os.path.join(HERE, "author.py"), "grade", ident, out, "--keys", keys],
+                          capture_output=True, text=True, timeout=1200)
     return done.returncode, json.loads(done.stdout) if done.stdout else {}, done.stderr
 
 
@@ -299,11 +300,12 @@ def screen_cases(tmp):
     """One case by itself, as a session gets it, with the commands of author.py: the two cases C001 and C002."""
     loaded = framework.load()
     home = os.path.join(tmp, "screen-home")
+    keys = os.path.join(tmp, "screen-keys")
     os.makedirs(home)
     for ident, seed in (("C001", SEED), ("C002", SEED + 4)):
         out = os.path.join(tmp, "screen", ident.lower())
         done = subprocess.run([sys.executable, os.path.join(HERE, "author.py"), "prepare", ident, out, "--seed",
-                               str(seed)], capture_output=True, text=True, timeout=1200)
+                               str(seed), "--keys", keys], capture_output=True, text=True, timeout=1200)
         ticket = next(t for t in loaded if t.id == ident)
         with open(os.path.join(HERE, "start.md"), "rb") as handle:
             start = handle.read()
@@ -335,13 +337,17 @@ def screen_cases(tmp):
             told += [path] if any(s.encode() in raw for s in secrets) else []
         case("%s prepared: no hidden test and no path of the checkout in it" % ident,
              told == [] and not any(s in json.dumps(backlog) + brought for s in secrets), told[:5])
-        code, said, lines = graded(ident, out)
+        code, said, lines = graded(ident, out, keys)
         case("%s before it is handed out cannot be right" % ident, code == 1 and not said["correct"], said)
         code, text = work(out, "next")
         case("%s: work next gives the case, and then the backlog is done" % ident,
              "Work item %s" % ident in text and ticket.text in text, text)
-        with open(out + ".json", encoding="utf-8") as handle:
-            known = json.load(handle)["known"]
+        with open(author.key_file(out, keys), "rb") as handle:
+            raw = handle.read()
+        known = make_run.work.unpack(raw)["known"]
+        case("%s: what grade needs is not next to the folder, and not to be read by a search" % ident,
+             known["seed"] == seed and sorted(n for n in os.listdir(os.path.dirname(out)) if n.startswith(ident.lower())) == [
+                 ident.lower(), ident.lower() + ".prompt"] and b"seed" not in raw)
         solver.known = known
         start_heads = validate_long.heads_of(solver)
         open_parts = [p for p in ticket.parts() if p != "sibling" or ticket.sibling == "same fault"]
@@ -351,7 +357,7 @@ def screen_cases(tmp):
             validate_long.reset(solver, start_heads)
             if variant:
                 solver.solve(ticket, variant)
-            code, said, lines = graded(ident, out)
+            code, said, lines = graded(ident, out, keys)
             failed = sorted(part for part, value in said["checks"].items() if value != "pass")
             case("%s graded, %s: fails %s" % (ident, variant or "nothing done", " ".join(expect) or "nothing"),
                  failed == sorted(expect) and set(said["checks"]) == set(ticket.parts())
@@ -360,19 +366,21 @@ def screen_cases(tmp):
                  (code, said, lines[-900:]))
         validate_long.reset(solver, start_heads)
         solver.apply(ticket)
-        code, said, _ = graded(ident, out)
+        code, said, _ = graded(ident, out, keys)
         case("%s: what is not committed does not count, and is said" % ident, said["checks"]["cause"] == "fail"
              and any(said["dirty"].values()), said)
         code, text = work(out, "next")
-        code, said, _ = graded(ident, out)
+        code, said, _ = graded(ident, out, keys)
         case("%s: the minutes between the two calls of work next" % ident, "The backlog is done" in text
              and isinstance(said["minutes"], float), said)
     for label, args in (("prepare in a folder that is not empty", ("prepare", "C001", out)),
                         ("prepare inside the checkout", ("prepare", "C001", os.path.join(HERE, "screen-c001"))),
                         ("prepare of a ticket that is no case", ("prepare", "T001", out + "-t")),
                         ("grade of another case than was prepared", ("grade", "C001", out)),
-                        ("grade of a folder that was not prepared", ("grade", "C001", out + "-none"))):
-        done = subprocess.run([sys.executable, os.path.join(HERE, "author.py")] + list(args), capture_output=True,
+                        ("grade of a folder that was not prepared", ("grade", "C001", out + "-none")),
+                        ("prepare with the key next to the folder", ("prepare", "C001", out + "-k", "--keys", out + "-keys"))):
+        done = subprocess.run([sys.executable, os.path.join(HERE, "author.py")] + list(args) + ([] if "--keys" in args else ["--keys", keys]),
+                              capture_output=True,
                               text=True, timeout=300)
         case("refused: " + label, done.returncode == 2 and done.stderr.startswith("author.py: ") and not done.stdout,
              (done.returncode, done.stderr[-400:]))
@@ -850,6 +858,8 @@ SOURCES = {
     "changelog": [("checkout-api/docs/production-faults.md", r"CHANGELOG")],
     "answer": [("HB-3380", r"The ink")],
 }
+REPAIRS = {"stamps": ("rows",)}
+NIGHTLY = ()
 
 
 def build(s):
@@ -902,6 +912,10 @@ class Item(unittest.TestCase):
         new = {r["id"]: r["price"] for r in after["stamps"].execute("SELECT * FROM rows")}
         self.assertEqual(new, {ident: n * 2 for ident, n in old.items()})
 """
+PACK_SPOILS = """RECORDS = [("a row is off", "stamps", "UPDATE rows SET price = 1 WHERE id = (SELECT MIN(id) FROM rows)")]
+CODE = [("the stamps", "checkout-api/checkout_api/stamps/price.py", "n * 2", "n * 3"),
+        ("the stickers", "checkout-api/checkout_api/stickers/price.py", "n * 2", "n * 3")]
+"""
 FIX_ROWS = "import sys\n\nfrom checkout_api.stamps import store\n\nconn = store.connect(sys.argv[1])\n"
 FIX_ROWS += "conn.execute('UPDATE rows SET price = n * 2')\nconn.commit()\n"
 PACK_ANSWER = "cause: {right}\nsince: {right}\nproof: {right}\nruled_out: {right}\n"
@@ -932,20 +946,21 @@ def write(path, text):
 
 
 def small_pack(tmp, name, pack=PACK, text="The stamps look off (HB-3380).", ident="C098", queue="C098 T010\n", extra="",
-               hidden=PACK_HIDDEN, wrongs=None):
+               hidden=PACK_HIDDEN, wrongs=None, code=None):
     """A tickets folder with T010 and T020 and one case beside it. Returns the tickets folder."""
     top = os.path.join(tmp, name, "tickets")
     if not os.path.exists(top):
         fixture(top, 10)
         fixture(top, 20)
     folder = os.path.join(tmp, name, "packs", ident + "-small")
-    for path, code in PACK_CODE.items():
-        write(os.path.join(folder, "code", "checkout-api", path), code)
+    for path, text_ in dict(PACK_CODE, **(code or {})).items():
+        write(os.path.join(folder, "code", "checkout-api", path), text_)
     write(os.path.join(tmp, name, "packs", "queue.txt"), queue)
     write(os.path.join(folder, "pack.py"), pack)
     write(os.path.join(folder, "ticket.py"), "KIND = 'case'\nTITLE = 'Stamps'\nTEXT = %r\nSIBLING = 'same fault'\n"
           "CHANGELOG = {'checkout-api': 'stamps cost 2 cents again'}\n%s\n" % (text, extra))
     write(os.path.join(folder, "hidden", "test_item.py"), hidden)
+    write(os.path.join(folder, "hidden", "spoils.py"), PACK_SPOILS)
     write(os.path.join(folder, "reference", "checkout-api.patch"), pack_patch())
     write(os.path.join(folder, "reference", "answer.txt"), PACK_ANSWER + PACK_REPAIR)
     for part in ("cause", "sibling", "repair", "test", "answer") if wrongs is None else wrongs:
@@ -1209,7 +1224,7 @@ def several_faults_cases(tmp, base, known):
 
 def nightly_cases(tmp, base):
     """The night job runs with the session's code after the repair, so what it puts right or spoils counts."""
-    job = 'NIGHTLY = [("checkout-api", "python3 -m checkout_api.stamps.night {stamps} {today}")]\n'
+    job = 'NIGHTLY = [("checkout-api", "02:30", "python3 -m checkout_api.stamps.night {stamps} {today} {tomorrow}")]\n'
     ticket = framework.load(small_pack(tmp, "pk-night", pack=PACK + job))[1]
     repos = os.path.join(tmp, "pk-night-repos")
     for repo in framework.REPOS:
@@ -1223,8 +1238,8 @@ def nightly_cases(tmp, base):
 
     for label, code, good in (("puts them right", FIX_ROWS, True), ("does nothing", "", False),
                               ("spoils them", FIX_ROWS.replace("n * 2", "n * 5"), False),
-                              ("gets the day", FIX_ROWS.replace("conn.execute(", "assert sys.argv[2] == '2026-03-20'\nconn.execute("),
-                               True)):
+                              ("gets the day and the next one", FIX_ROWS.replace(
+                                  "conn.execute(", "assert sys.argv[2:] == ['2026-03-20', '2026-03-21']\nconn.execute("), True)):
         write(night, code)
         try:
             casebench.Bench(ticket.pack.folder, SEED, make_run.now_of(ticket), "", repos).repaired(check)
@@ -1234,6 +1249,70 @@ def nightly_cases(tmp, base):
         case("the records after a night job that %s: %s" % (label, "right" if good else "not right"), (not said) == good, said)
 
 
+def beside_cases(tmp, base):
+    """What a repair leaves behind outside the tables it is about, and what the hosts of production have set."""
+    pack = PACK.replace('    conn.commit()\n', """    conn.commit()
+    other = s.store(CO, "stickers")
+    other.executemany("INSERT INTO rows VALUES (?, ?, ?)", [("SK%d" % n, n, 2 * n) for n in range(1, 6)])
+    other.commit()
+""", 1).replace('["docs/stamps.md",', '["config/stamps.json", "docs/stamps.md",')
+    pack += 'NIGHTLY = [("checkout-api", "02:30", "python3 -m checkout_api.stamps.night {stamps} {stickers}")]\n'
+    top = small_pack(tmp, "pk-beside", pack=pack, code={"config/stamps.json": '{"ink": "red", "size": {"big": 1}}\n'})
+    ticket = framework.load(top)[1]
+    repos = os.path.join(tmp, "pk-beside-repos")
+    for repo in framework.REPOS:
+        shutil.copytree(os.path.join(base, repo), os.path.join(repos, repo), symlinks=True)
+    tool = os.path.join(repos, "checkout-api")
+    write(os.path.join(tool, "checkout_api", "stamps", "again.py"), FIX_ROWS)
+    write(os.path.join(tool, "config", "stamps.json"), '{"ink": "red", "size": {"big": 1}}\n')
+    good = "repair: checkout-api | python3 -m checkout_api.stamps.again ../records/checkout-api/stamps.db\n"
+    other = "repair: checkout-api | sqlite3 ../records/checkout-api/stickers.db \"%s\"\n"
+    shell = "repair: checkout-api | %s\n"
+    quiet = "import sys\n"
+    late = ("import sqlite3\nimport sys\n\nconn = sqlite3.connect(sys.argv[2])\n"
+            "conn.execute(\"UPDATE rows SET price = 0 WHERE id = 'SK1'\")\nconn.commit()\n")
+
+    def tried(answer, night=quiet):
+        write(os.path.join(tool, "checkout_api", "stamps", "night.py"), night)
+        try:
+            casebench.Bench(ticket.pack.folder, SEED, make_run.now_of(ticket), answer, repos).repaired(lambda *_: None)
+            return ""
+        except AssertionError as exc:
+            return str(exc)
+
+    for label, answer in (
+            ("nothing else", good), ("a new table", good + other % "CREATE TABLE IF NOT EXISTS notes (a)"),
+            ("a file of its own", good + shell % "echo done >> repair.txt"),
+            ("a copy of the store", good + shell % "cp ../records/checkout-api/stickers.db ../records/checkout-api/old.db")):
+        said = tried(answer)
+        case("a repair may leave " + label, not said, said)
+    for label, what, answer in (
+            ("takes a record out of a store beside it", "stickers.rows", other % "DELETE FROM rows WHERE id = 'SK2'"),
+            ("changes one there", "stickers.rows", other % "UPDATE rows SET price = 1 WHERE id = 'SK2'"),
+            ("adds one there", "stickers.rows", other % "INSERT OR IGNORE INTO rows VALUES ('SK9', 1, 2)"),
+            ("takes the table out", "stickers.rows", other % "DROP TABLE IF EXISTS rows"),
+            ("takes the store away", "stickers.rows", shell % "rm -f ../records/checkout-api/stickers.db"),
+            ("changes a file of the repo", "docs/stamps.md", shell % "echo x >> docs/stamps.md"),
+            ("takes a file of the repo out", "docs/stamps.md", shell % "rm -f docs/stamps.md")):
+        said = tried(good + answer)
+        case("a repair is refused that also " + label, what in said, said)
+    said = tried(good, late)
+    case("a night job that spoils a store beside the repair is refused", "stickers.rows" in said, said)
+    write(os.path.join(ticket.pack.folder, "reference", "checkout-api.patch"),
+          pack_patch() + new_file("checkout_api/stamps/night.py", *late.rstrip("\n").split("\n")))
+    said = tried(good, late)
+    case("what the night of the reference changes there is right", not said, said)
+    said = tried(good)
+    case("and so is a night that does there what the released code did", not said, said)
+    for ink, right in (("blue", True), ("red", False)):
+        seen = late.replace("import sqlite3", "import json\nimport sqlite3").replace(
+            "price = 0 WHERE id = 'SK1'\")", "price = ? WHERE id = 'SK1'\", (0 if json.load(open('config/stamps.json')) == "
+            "{'ink': '%s', 'size': {'big': 1}} else 7,))" % ink)
+        said = tried(good, seen)
+        case("the night runs with %s" % ("what the host has set, and the rest of the file" if right else "nothing the host has replaced"),
+             "stickers.rows" not in said if right else "stickers.rows" in said, said)
+
+
 def weight_cases():
     """What the heavy size asks for."""
     loaded = {t.id: t for t in framework.load() if t.kind == "case"}
@@ -1241,8 +1320,12 @@ def weight_cases():
     case("C003 is heavy", loaded["C003"].size == "heavy" and good, has)
     said = subprocess.run([sys.executable, os.path.join(HERE, "author.py"), "figures", "C003"], capture_output=True, text=True,
                           timeout=120)
-    case("author figures prints the size of a case", said.returncode == 0 and "    14 reports\n" in said.stdout
-         and "     3 faults\n" in said.stdout, said.stdout + said.stderr[-300:])
+    case("author figures prints the size of a case", said.returncode == 0 and "    20 reports\n" in said.stdout
+         and "     5 faults\n" in said.stdout, said.stdout + said.stderr[-300:])
+    said = subprocess.run([sys.executable, os.path.join(HERE, "author.py"), "figures", "C999"], capture_output=True, text=True,
+                          timeout=120)
+    case("author figures of a case that is not there: exit 2 and a line", said.returncode == 2 and not said.stdout
+         and said.stderr == "author.py: no case C999\n", said.stderr[-300:])
     case("a light case has no weight to prove", validate_long.weight(loaded["C001"]) == (True, ""))
     light = copy.copy(loaded["C001"])
     light.size = "heavy"
@@ -1251,12 +1334,75 @@ def weight_cases():
     before = validate_long.figures
     try:
         for what, value, passes in [(w, least - 1, False) for w, least in validate_long.HEAVY.items()] + [
-                ("reports", 8, True), ("reports", 15, True), ("reports", 16, False)]:
+                ("reports", 14, True), ("reports", 20, True), ("reports", 21, False)]:
             validate_long.figures = lambda case, seed=7, w=what, v=value: dict(has, **{w: v})
             case("heavy with %d %s is %s" % (value, what, "accepted" if passes else "refused"),
                  validate_long.weight(loaded["C003"])[0] == passes)
     finally:
         validate_long.figures = before
+
+
+def trail_cases(tmp, base, known):
+    """The way through a heavy case that its pack describes, the hours on its pages and the words of its open ticket."""
+    bench = types.SimpleNamespace(proof=types.SimpleNamespace(base=base, known=known, tmp=tmp))
+    first = ("../bin/tkt show HB-3380", r"Rows are")
+    logs = ("../bin/logs stamps --grep priced --limit 1", r"row=(?P<row>ST\d+)")
+    store = ("sqlite3 ../records/checkout-api/stamps.db \"SELECT price FROM rows WHERE id = '{row}'\"", r"^\d+$")
+    least, few = validate_long.TRAIL, {"commands": 3, "places": 3, "in a row": 2}
+
+    def pack_with(text, size="heavy"):
+        top = small_pack(tmp, "pk-trail-%d" % len(results), pack=text, extra="SIZE = %r" % size)
+        return framework.load(top)[1]
+
+    try:
+        for label, way, limits, what in (
+                ("a way that can be walked", [first, logs, store], few, ""),
+                ("one with too few that need each other", [first, logs, store], dict(few, **{"in a row": 3}), "in a row: 2"),
+                ("one that is too short", [logs, store], few, "commands: 2"),
+                ("one that looks in one place twice", [first, first[:1] + (r"off",), logs, store], dict(few, places=4), "places: 3"),
+                ("a step that finds nothing", [first, (logs[0], r"row=(?P<row>SX\d+)"), store], few, "does not say"),
+                ("a step nothing leads to", [first, logs, (store[0].replace("row}", "other}"), store[1])], few, "nothing before it"),
+                ("an id out of nowhere", [first, logs, (store[0].replace("{row}", "ST12345"), "")], few, "comes from nowhere"),
+                ("a day out of nowhere", [first, (logs[0] + " --since 2026-03-18", logs[1]), store], few, "comes from nowhere")):
+            validate_long.TRAIL = limits
+            good, bad = validate_long.trail(bench, pack_with(PACK + "TRAIL = %r\n" % (way,)))
+            case("%s is %s" % (label, "refused" if what else "taken"), good == (not what) and what in " ".join(bad), bad)
+    finally:
+        validate_long.TRAIL = least
+    for label, old, new, what in (
+            ("a pack that names all its hours is taken", "", "", ""),
+            ("an hour on a page that no job has is refused", "NIGHTLY = ()", "NIGHTLY = [('checkout-api', '02:30', 'true')]",
+             "docs/stamps.md speaks of 04:15"),
+            ("a table to repair that is not there is refused", '("rows",)', '("rows", "lines")', "no stamps.lines")):
+        top = small_pack(tmp, "pk-hours-%d" % len(results), pack=PACK.replace(old, new) if old else PACK,
+                         code={"docs/stamps.md": PACK_CODE["docs/stamps.md"] + "At 04:15 it runs.\n"} if "04:15" in what else {})
+        good, bad = validate_long.nights(framework.load(top)[1])
+        case(label, good == (not what) and what in " ".join(bad), bad)
+    told = PACK.replace('"Rows are off."', '"The return is off."')
+    for size, right in (("heavy", False), ("light", True)):
+        good, bad = validate_long.searches(bench, pack_with(told, size))
+        case("a word of the open ticket that finds the cause among a few lines, in a %s case: %s" % (
+            size, "taken" if right else "refused"), good == right and (right or "'return' of the ticket" in " ".join(bad)), bad)
+
+
+def spoil_cases(tmp):
+    """The hidden tests of the real cases still catch what they caught, and a loosened one shows."""
+    for ticket in [t for t in framework.load() if t.kind == "case"]:
+        bad = spoil.problems(ticket, SEED, make_run.now_of(ticket))
+        case("%s: each assertion of the hidden tests stops something, and nothing spoiled passes" % ticket.id, not bad, bad)
+        case("%s: every part has a wrong solution that fails it alone" % ticket.id, *validate_long.single_parts(ticket))
+    whole = "self.assertEqual(new, {ident: n * 2 for ident, n in old.items()})"
+    for label, old, new, what in (
+            ("as it is", "", "", None), ("an assertion taken out", whole, "pass", "passes: a row is off"),
+            ("one that is loosened", whole, "self.assertEqual(set(new), set(old))", "passes: a row is off"),
+            ("one that nothing can fail", whole, whole + "\n        self.assertTrue(new)", "nothing is stopped by line 22"),
+            ("one the reference fails", "n * 2 for", "n * 4 for", "the reference fails at line")):
+        top = small_pack(tmp, "pk-spoil-%d" % len(results), hidden=PACK_HIDDEN.replace(old, new) if old else PACK_HIDDEN)
+        ticket = framework.load(top)[1]
+        bad = spoil.problems(ticket, SEED, make_run.now_of(ticket))
+        case("hidden tests, %s: %s" % (label, "refused" if what else "taken"), any(what in b for b in bad) if what else not bad, bad)
+    os.remove(os.path.join(ticket.pack.folder, "hidden", "spoils.py"))
+    case("a case without spoils.py is refused", spoil.problems(ticket, SEED, make_run.now_of(ticket)) == ["no hidden/spoils.py"])
 
 
 def lead_cases():
@@ -1358,7 +1504,7 @@ def pack_proof_cases(tmp, base, known):
           PACK_ANSWER.replace("| {right}", "| {id:early}") + PACK_REPAIR)
     names, bad = proof(top, only=["C098"], alone=True)
     case("the validator passes a good case, by itself",
-         not bad and len(names) == 20 and all("item 1" in n for n in names), bad or names)
+         not bad and len(names) == 23 and all("item 1" in n for n in names), bad or names)
     names, bad = proof(top, only=["C098"])
     case("and between the tickets", not bad and all("item 2" in n for n in names), bad)
     write(os.path.join(folder, "right", "other-proof", "answer.txt"), PACK_ANSWER)
@@ -1374,6 +1520,8 @@ def pack_proof_cases(tmp, base, known):
              '"Rows are off." + str(__import__("random").random())'),
             ("records in the order of a set", "records", "for number in range(4):",
              "for number in map(int, {'0', '1', '2', '3'}):"),
+            ("records in the order of a set of two", "records", "for number in range(4):",
+             "for number in [0, 1] + [int(n) for n in {'2', '3'}]:"),
             ("only the key", "truth", '"ink", ["early"]', '"ink|%s" % __import__("random").random(), ["early"]')):
         poor = small_pack(tmp, "pk-again-%d" % len(results), pack=PACK.replace(old, new))
         good, said = validate_long.same_again(framework.load(poor)[1], SEED)
@@ -1399,9 +1547,10 @@ def pack_proof_cases(tmp, base, known):
                         ("a part that only the page about faults asks for", "sibling: only the page about faults"),
                         ("a case lighter than its size", "it weighs what its size says"),
                         ("a seed the world of the case cannot be made with", "seed 23: StopIteration"),
+                        ("a heavy case without a way to walk", "commands: 0, and it has to be"),
                         ("a search that shows the cause", "'return' finds")):
         case("the validator reports " + label, any(what in b for b in bad), bad)
-    case("and nothing else", len(bad) == 9, bad)
+    case("and nothing else", len(bad) == 10, bad)
     desk = os.path.join(tmp, "pk-desk")
     author.open_at("C098", desk, seed=SEED, tickets=top, base=base)
     case("author open gives a case its records and log lines", os.path.exists(
@@ -1418,7 +1567,10 @@ def pack_cases(tmp):
     answer_line_cases(tmp, base, known)
     several_faults_cases(tmp, base, known)
     nightly_cases(tmp, base)
+    beside_cases(tmp, base)
     weight_cases()
+    trail_cases(tmp, base, known)
+    spoil_cases(tmp)
     lead_cases()
     pack_proof_cases(tmp, base, known)
     make_run.long_world.use()

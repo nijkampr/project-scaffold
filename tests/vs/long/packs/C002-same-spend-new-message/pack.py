@@ -44,6 +44,8 @@ SOURCES = {
     "changelog": [("settlement-worker/docs/production-faults.md", r"`CHANGELOG\.md`")],
     "answer": [("settlement-worker/docs/production-faults.md", r"`ruled_out`"), ("HB-2420", r"release of last Friday")],
 }
+REPAIRS = {"gift_cards": ("cards", "moves")}
+NIGHTLY = ()  # both modules only take messages
 
 CARDS, FIRST_DAY, SHORT_WAIT = 1500, -20, -9
 TILLS = ["T-%02d" % n for n in range(1, 25)]

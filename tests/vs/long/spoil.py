@@ -1,0 +1,158 @@
+"""Whether the hidden tests of a case still catch what they are there for, without a session.
+
+hidden/spoils.py of a pack has small ways to be wrong, made on the reference solution:
+
+    RECORDS = [(what is wrong, module, SQL for its store), ...]     # tried on the stores after the repair and the night
+    CODE = [(what is wrong, "<repo>/<path>", old text, new text), ...]
+
+The SQL may also be a function that gets {module: connection} and returns it, for what depends on another store.
+
+Each has to fail a hidden test, and each assertion of hidden/test_item.py has to be the one that stops at least one of
+them. So an assertion that is taken out or loosened shows here, and one that nothing can fail does too.
+
+    python3 spoil.py OUT.json CASE.json         what the validator starts, with the reference's repos on PYTHONPATH
+"""
+import ast
+import datetime as dt
+import importlib.util
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import casebench  # noqa: E402
+import helpers  # noqa: E402
+import packs  # noqa: E402
+
+
+class Spoiled:
+    """Stands in for the Bench: hands the check the stores it was given."""
+
+    def __init__(self, bench, before, after):
+        self.scene, self.before, self.after = bench.scene, before, after
+
+    def repaired(self, check):
+        check(self.before, self.after)
+
+
+def asserts(path):
+    """[(first line, last line)] of the assertions in a test file."""
+    with open(path, encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+    return sorted((node.lineno, node.end_lineno) for node in ast.walk(tree) if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Attribute) and node.func.attr.startswith("assert"))
+
+
+def spoils_of(folder):
+    space = {}
+    with open(os.path.join(folder, "hidden", "spoils.py"), encoding="utf-8") as handle:
+        exec(compile(handle.read(), "spoils.py", "exec"), space)  # our own files
+    return space["RECORDS"], space["CODE"]
+
+
+def stopped(test, path):
+    """The line of the test file a test stops at, None when it passes."""
+    try:
+        test.debug()
+    except AssertionError as exc:
+        line, trace = None, exc.__traceback__
+        while trace:
+            line = trace.tb_lineno if trace.tb_frame.f_code.co_filename == path else line
+            trace = trace.tb_next
+        return line
+    return None
+
+
+def main(argv):
+    """OUT.json gets {what is wrong, or "" for the reference as it is: [the lines its tests stop at]}."""
+    with open(argv[1], encoding="utf-8") as handle:
+        given = json.load(handle)
+    spec = importlib.util.spec_from_file_location("hidden_item", given["file"])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    names = unittest.defaultTestLoader.getTestCaseNames(module.Item)
+    code = [module.Item(name) for name in names if not name.startswith("test_repair_")]
+    found = {given["wrong"]: [line for line in (stopped(test, given["file"]) for test in code) if line]}
+    if not given["wrong"]:
+        bench = casebench.Bench(given["folder"], given["seed"], dt.datetime.fromisoformat(given["now"]), given["answer"],
+                                given["repos"])
+        kept = {}
+
+        def keep(_, after):
+            kept.update({name: "\n".join(conn.iterdump()) for name, conn in after.items()})
+
+        bench.repaired(keep)
+        repairs = [module.Item(name) for name in names if name.startswith("test_repair_")]
+        for what, store, sql in [("", None, "")] + spoils_of(given["folder"])[0]:
+            before, after = bench.connect(), {}
+            for name, script in kept.items():
+                after[name] = sqlite3.connect(":memory:")
+                after[name].row_factory = sqlite3.Row
+                after[name].executescript(script)
+            if store:
+                count = after[store].total_changes
+                after[store].executescript(sql(after) if callable(sql) else sql)
+                if after[store].total_changes == count:
+                    raise SystemExit("%s: changes nothing" % what)
+            helpers.CASE = Spoiled(bench, before, after)
+            found.setdefault(what, []).extend(line for line in (stopped(test, given["file"]) for test in repairs) if line)
+            for conn in list(before.values()) + list(after.values()):
+                conn.close()
+    with open(argv[0], "w", encoding="utf-8") as handle:
+        json.dump(found, handle)
+
+
+def problems(case, seed, now):
+    """What the hidden tests of a case no longer catch. Nothing when all is well."""
+    top, bad, hit = os.path.realpath(tempfile.mkdtemp(prefix="case-spoil.")), [], set()
+    try:
+        bench = casebench.Bench(case.pack.folder, seed, now, "", "")
+        try:
+            code = spoils_of(case.pack.folder)[1]
+        except OSError:
+            return ["no hidden/spoils.py"]
+        for number, (what, path, old, new) in enumerate([("", None, None, None)] + code):
+            repos = os.path.join(top, str(number))
+            bench.reference_repos(repos)
+            if path:
+                with open(os.path.join(repos, path), encoding="utf-8") as handle:
+                    text = handle.read()
+                if text.count(old) != 1:
+                    bad.append("%s: %s has it %d times: %s" % (what, path, text.count(old), old))
+                    continue
+                with open(os.path.join(repos, path), "w", encoding="utf-8") as handle:
+                    handle.write(text.replace(old, new))
+            given, out = os.path.join(top, "case.json"), os.path.join(top, "out.json")
+            with open(given, "w", encoding="utf-8") as handle:
+                json.dump({"file": case.test_file, "folder": case.pack.folder, "seed": seed, "now": now.isoformat(),
+                           "answer": bench.reference_answer(), "repos": repos, "wrong": what}, handle)
+            done = subprocess.run([sys.executable, os.path.abspath(__file__), out, given], capture_output=True, text=True,
+                                  timeout=300, env=dict(os.environ, REPOS=repos, PYTHONPATH=os.pathsep.join(
+                                      os.path.join(repos, repo) for repo in packs.REPOS)))
+            if done.returncode:
+                bad.append("%s: %s" % (what or "the reference", done.stderr.strip()[-600:]))
+                continue
+            with open(out, encoding="utf-8") as handle:
+                for name, lines in json.load(handle).items():
+                    hit.update(lines)
+                    if not name and lines:
+                        bad.append("the reference fails at line %s" % lines)
+                    elif name and not lines:
+                        bad.append("passes: " + name)
+        bad += ["nothing is stopped by line %d" % first for first, last in asserts(case.test_file)
+                if not any(first <= line <= last for line in hit)]
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+    return bad
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
