@@ -1,0 +1,61 @@
+diff --git a/settlement_worker/db.py b/settlement_worker/db.py
+index d33d169..1b5ca92 100644
+--- a/settlement_worker/db.py
++++ b/settlement_worker/db.py
+@@ -1,6 +1,9 @@
+ """The worker's own store: jobs, payouts and the dead letter table."""
++import datetime as dt
+ import logging
+ import sqlite3
+ 
++from settlement_worker import migrations
++
+ log = logging.getLogger("db")
+ 
+@@ -32,4 +35,5 @@ def connect(path=":memory:"):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    migrations.apply(conn, migrations.STEPS)
+     return conn
+ 
+@@ -44,6 +48,10 @@ def open_job(conn, job, amount_minor, currency, merchant, method=None):
+ 
+ 
+-def set_status(conn, job, status, entry_id=None):
+-    conn.execute("UPDATE jobs SET status = ?, entry_id = COALESCE(?, entry_id) WHERE job = ?", (status, entry_id, job))
++def set_status(conn, job, status, entry_id=None, at=None):
++    settled = None
++    if status == "settled":
++        settled = at or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
++    conn.execute("UPDATE jobs SET status = ?, entry_id = COALESCE(?, entry_id), settled_at = COALESCE(?, settled_at) "
++                 "WHERE job = ?", (status, entry_id, settled, job))
+ 
+ 
+diff --git a/settlement_worker/migrations.py b/settlement_worker/migrations.py
+new file mode 100644
+index 0000000..ebea1aa
+--- /dev/null
++++ b/settlement_worker/migrations.py
+@@ -0,0 +1,22 @@
++"""Changes to the worker's store, applied once each, in order."""
++import logging
++
++log = logging.getLogger("migrate")
++
++
++def apply(conn, steps):
++    conn.execute("CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)")
++    done = {row[0] for row in conn.execute("SELECT name FROM migrations")}
++    applied = []
++    for name, script in steps:
++        if name in done:
++            continue
++        conn.executescript(script)
++        conn.execute("INSERT INTO migrations VALUES (?)", (name,))
++        conn.commit()
++        log.info("migration applied name=%s", name)
++        applied.append(name)
++    return applied
++
++
++STEPS = (("w016_settled_at", "ALTER TABLE jobs ADD COLUMN settled_at TEXT"),)

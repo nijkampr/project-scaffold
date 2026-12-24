@@ -1,0 +1,3 @@
+contract_limit: 6
+de_pilot_limit: 6
+pilot_ends: none

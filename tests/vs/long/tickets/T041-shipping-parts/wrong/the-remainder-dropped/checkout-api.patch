@@ -1,0 +1,12 @@
+diff --git a/checkout_api/notifications.py b/checkout_api/notifications.py
+index e8e0434..948a797 100644
+--- a/checkout_api/notifications.py
++++ b/checkout_api/notifications.py
+@@ -25,4 +25,7 @@ def tracking(order_id, job, carrier_module, sequence):
+     return {"template": "tracking", "order": order_id, "code": code}
+ 
++def shipping_parts(shipping_minor, parcels):
++    return [shipping_minor // parcels] * parcels
++
+ def once(sent, order_id, template):
+     key = (order_id, template)

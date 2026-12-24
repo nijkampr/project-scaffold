@@ -1,0 +1,45 @@
+diff --git a/checkout_api/provider.py b/checkout_api/provider.py
+index 8d3468c..f05bc57 100644
+--- a/checkout_api/provider.py
++++ b/checkout_api/provider.py
+@@ -18,5 +18,5 @@ def authorise(call, payment, job, settings):
+         log.debug("request sent payment=%s job=%s attempt=%d", payment, job, attempt)
+         try:
+-            answer = call(payment, timeout=limit)
++            answer = call(payment, timeout=limit, key="%s-%d" % (payment, attempt))
+         except TimeoutError:
+             log.error("request timed out after %dms payment=%s job=%s attempt=%d", limit * 1000, payment, job, attempt)
+diff --git a/tests/test_orders.py b/tests/test_orders.py
+index e6a4ab9..013bac2 100644
+--- a/tests/test_orders.py
++++ b/tests/test_orders.py
+@@ -30,5 +30,5 @@ class OrdersTest(unittest.TestCase):
+ 
+     def test_provider_gives_up_after_the_last_attempt(self):
+-        def slow(payment, timeout):
++        def slow(payment, timeout, key=None):
+             raise TimeoutError
+ 
+diff --git a/tests/test_t040.py b/tests/test_t040.py
+new file mode 100644
+index 0000000..72ff23b
+--- /dev/null
++++ b/tests/test_t040.py
+@@ -0,0 +1,17 @@
++import unittest
++
++from checkout_api import config, provider
++
++
++class IdempotencyKeyTest(unittest.TestCase):
++    def test_t040_every_attempt_has_the_payment_as_its_key(self):
++        keys = []
++
++        def call(payment, timeout, key):
++            keys.append(key)
++            if len(keys) == 1:
++                raise TimeoutError
++            return "succeeded"
++
++        provider.authorise(call, "pay_1", "J-1", config.load())
++        self.assertEqual([key[:5] for key in keys], ["pay_1", "pay_1"])

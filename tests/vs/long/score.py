@@ -29,11 +29,12 @@ import make_run  # noqa: E402
 class Checkout:
     """Scratch clones of the three repos of a run, moved from commit to commit."""
 
-    def __init__(self, world_dir, top):
-        self.home, self.top = os.path.join(top, "home"), os.path.join(top, "repos")
+    def __init__(self, world_dir, top, in_place=False):
+        """in_place: work on the repos of world_dir itself, only the scratch files go under top."""
+        self.home, self.top = os.path.join(top, "home"), world_dir if in_place else os.path.join(top, "repos")
         os.makedirs(self.home)
         self.env = make_run.git_env(self.home)
-        for repo in framework.REPOS:
+        for repo in [] if in_place else framework.REPOS:
             self.git(None, "clone", "-q", "--no-hardlinks", "--no-checkout", os.path.join(world_dir, repo),
                      os.path.join(self.top, repo))
 
@@ -88,23 +89,37 @@ class Checkout:
         return True
 
 
-def facts(seed, tickets, upto):
-    """What the answers are read from: the world of the seed, plus the deploys the tickets up to upto added."""
+def facts_of(world_dir, key, home):
+    """What the answers are read from: a world as make_run.build_world leaves it, and its key."""
+    commits = {}
+    for repo in framework.REPOS:
+        listed = subprocess.run(["git", "-C", os.path.join(world_dir, repo), "log", "--format=%H %s"], check=True,
+                                env=make_run.git_env(home), capture_output=True, text=True, timeout=60).stdout
+        commits[repo] = dict(reversed(line.split(" ", 1)) for line in listed.splitlines())
+    with open(os.path.join(world_dir, ".data", "deploys.json"), encoding="utf-8") as handle:
+        records = json.load(handle)
+    return {"key": key[make_run.INCIDENTS[0]], "commits": commits, "deploys": records["deploys"],
+            "settings": records["settings"]}
+
+
+def facts(seed, tickets=framework.TICKETS):
+    """facts_of the world of a seed, built for the purpose."""
     tmp = tempfile.mkdtemp(prefix="long-facts.")
     try:
         out = os.path.join(tmp, "world")
-        key = make_run.build_world(out, seed)
-        commits = {}
-        for repo in framework.REPOS:
-            listed = subprocess.run(["git", "-C", os.path.join(out, repo), "log", "--format=%H %s"], check=True,
-                                    env=make_run.git_env(tmp), capture_output=True, text=True, timeout=60).stdout
-            commits[repo] = dict(reversed(line.split(" ", 1)) for line in listed.splitlines())
-        with open(os.path.join(out, ".data", "deploys.json"), encoding="utf-8") as handle:
-            records = json.load(handle)
+        return facts_of(out, make_run.build_world(out, seed, tickets), tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    added = [d for t in tickets if t.number <= upto for d in t.world.get("deploys", [])]
-    return {"key": key[make_run.INCIDENTS[0]], "commits": commits, "deploys": records["deploys"] + added, "settings": records["settings"]}
+
+
+def known_at(known, tickets, number):
+    """The facts when a ticket is being worked on: with the deploys the tickets up to it added, not later ones."""
+    added = [d for t in tickets if t.number <= number for d in t.world.get("deploys", [])]
+    return dict(known, deploys=known["deploys"] + added)
+
+
+def expected_of(ticket, known, tickets):
+    return ticket.answer["expect"](known_at(known, tickets, ticket.number)) if ticket.answer and known else {}
 
 
 def parse_answer(text):
@@ -176,8 +191,8 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
     if closed and known is None and any(t.answer for t in loaded):
         if seed is None:
             raise ValueError("the answers need the seed of the run")
-        known = facts(seed, loaded, max(closed))
-    expected = {t.number: t.answer["expect"](known) if t.answer and known else {} for t in loaded}
+        known = facts(seed, tickets)
+    expected = {t.number: expected_of(t, known, loaded) for t in loaded}
 
     records, passed, broken = [], set(), set()
     tmp = tempfile.mkdtemp(prefix="long-score.")

@@ -5,12 +5,14 @@
 
 Prints one "ok" or "FAIL" line per case and ends with "N cases, M failed".
 """
+import datetime as dt
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,6 +26,7 @@ import validate_long  # noqa: E402
 
 SEED = 7
 results = []
+FACTS = {}
 
 
 def case(name, good, detail=""):
@@ -318,7 +321,7 @@ def scorer_cases(tmp, base):
     tickets = framework.load()
     home = os.path.join(tmp, "s-home")
     os.makedirs(home)
-    known = score.facts(SEED, tickets, len(tickets))
+    known = score.facts(SEED)
     run = os.path.join(tmp, "s-run")
     make_run.make(run, SEED, base=base)
     solver = validate_long.Solver(run, home, known, tickets)
@@ -387,6 +390,276 @@ def author_cases(tmp, base):
          os.listdir(mine) == ["checkout-api.patch"], os.listdir(mine))
 
 
+def new_file(name, *lines):
+    return ("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n%s"
+            % (name, name, name, len(lines), "".join("+%s\n" % line for line in lines)))
+
+
+def proven_ticket(top, number, patch, has, extra="", wrong=None):
+    """A fixture with a patch for ledger-service and a test that the files of has hold their word."""
+    fixture(top, number, extra=extra)
+    folder = os.path.join(top, "T%03d-fixture" % number)
+    for variant, text in (("reference", patch), ("wrong/bad", wrong if wrong is not None else
+                                                 new_file("other%d.txt" % number, "x"))):
+        os.makedirs(os.path.join(folder, variant))
+        with open(os.path.join(folder, variant, "ledger-service.patch"), "w") as handle:
+            handle.write(text)
+    with open(os.path.join(folder, "wrong", "bad", "expect"), "w") as handle:
+        handle.write("test_f_has\n")
+    with open(os.path.join(folder, "hidden", "test_item.py"), "w") as handle:
+        handle.write("import unittest\n\nimport helpers\n\n\nclass T(unittest.TestCase):\n"
+                     "    def test_f_has(self):\n        for name, word in %r:\n"
+                     "            self.assertIn(word, helpers.read('ledger-service', name).split())\n" % (has,))
+
+
+def proven(base, tmp, top, **options):
+    """(names of all cases, names of the failed ones) of the validator on a fixture backlog."""
+    names, bad = [], []
+
+    def note(name, good, detail=""):
+        names.append(name)
+        if not good:
+            bad.append("%s: %s" % (name, detail))
+
+    work_dir = tempfile.mkdtemp(dir=tmp)
+    options.setdefault("cache", None)
+    if "known" not in FACTS:
+        FACTS["known"] = score.facts(SEED)
+    validate_long.validate(base, SEED, work_dir, note, tickets=top, known=FACTS["known"], **options)
+    return names, bad
+
+
+def validator_cases(tmp, base):
+    top = os.path.join(tmp, "p-good")
+    proven_ticket(top, 10, new_file("a.txt", "one", "two", "three"), [("a.txt", "one")])
+    proven_ticket(top, 20, new_file("b.txt", "bee"), [("b.txt", "bee")])
+    cache = os.path.join(tmp, "p-cache")
+    names, bad = proven(base, tmp, top, cache=cache, jobs=3)
+    case("the validator passes two good tickets", not bad and len(names) == 8, bad or names)
+    names, bad = proven(base, tmp, top, cache=cache)
+    case("and takes every proof from the cache the second time", not bad
+         and all(n.endswith("(cached)") for n in names if "has a wrong" not in n), names)
+    with open(os.path.join(top, "T020-fixture", "ticket.py"), "a") as handle:
+        handle.write("# touched\n")
+    names, bad = proven(base, tmp, top, cache=cache)
+    cached = [n for n in names if n.endswith("(cached)")]
+    case("a changed ticket is proven again, an earlier one is not", not bad and any("item 1:" in n for n in cached)
+         and not any("item 2:" in n for n in cached), names)
+    names, bad = proven(base, tmp, top, only=["T020"])
+    case("only proves the tickets asked for", not bad and names and all("item 2" in n for n in names), names)
+    names, bad = proven(base, tmp, top, first="T020")
+    case("and from those from an id on", not bad and names and all("item 2" in n for n in names), names)
+    names, bad = proven(base, tmp, top, last="T010")
+    case("and up to an id", not bad and names and all("item 1" in n for n in names), names)
+    try:
+        proven(base, tmp, top, only=["T099"])
+        case("an id that no ticket has is refused", False)
+    except ValueError as exc:
+        case("an id that no ticket has is refused", "T099" in str(exc), exc)
+
+    top = os.path.join(tmp, "p-lax")
+    proven_ticket(top, 10, new_file("a.txt", "one"), [("a.txt", "one")])
+    proven_ticket(top, 20, new_file("b.txt", "bee"), [("a.txt", "one")])
+    names, bad = proven(base, tmp, top)
+    case("a ticket that passes when skipped is reported",
+         any("item 2 skipped" in b for b in bad) and any("item 2: wrong" in b for b in bad), bad)
+
+    for depends, label in (((), "undeclared"), (("T010",), "declared")):
+        top = os.path.join(tmp, "p-needs-" + label)
+        proven_ticket(top, 10, new_file("a.txt", "one", "two", "three"), [("a.txt", "one")])
+        change = ("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+zwei\n"
+                  " three\n")
+        proven_ticket(top, 20, change, [("a.txt", "zwei")], extra="DEPENDS = %r" % (depends,))
+        names, bad = proven(base, tmp, top)
+        if depends:
+            case("a declared dependency may fail with the skipped ticket", not bad, bad)
+        else:
+            case("an undeclared one is reported", len(bad) == 1 and "item 1 skipped" in bad[0], bad)
+
+    top = os.path.join(tmp, "p-lost")
+    proven_ticket(top, 10, new_file("a.txt", "one", "two", "three"), [("a.txt", "one")])
+    proven_ticket(top, 20, change, [("CHANGELOG.md", "Changelog")])  # its test passes with or without its patch
+    names, bad = proven(base, tmp, top, only=["T010", "T020"])
+    case("a later patch that no longer applies without a ticket is reported, whatever its tests say",
+         any("item 1 skipped" in b and '"do not apply without it": [2]' in b for b in bad), bad)
+
+    top = os.path.join(tmp, "p-records")
+    counts = "ANSWER = {'fields': ('n',), 'expect': lambda facts: {'n': len(facts['deploys'])}}"
+    fixture(top, 10, extra=counts)
+    fixture(top, 20, extra="WORLD = {'deploys': [{'service': 'ledger-service', 'env': 'prod', 'version': '9', "
+                           "'id': 'D-1', 'at': 'z', 'commit': 'a', 'by': 'x', 'notes': []}]}")
+    loaded = framework.load(top)
+    known = score.facts(SEED)
+    before = score.expected_of(loaded[0], known, loaded)["n"]
+    case("an answer is read from the records as they are at its own ticket, not from later ones",
+         before == len(known["deploys"]) and score.known_at(known, loaded, 2)["deploys"][-1]["id"] == "D-1", before)
+
+
+EVIDENCE = """import datetime as dt
+
+import logs
+from rng import Stream
+
+COMMITS = [("ledger-service", "2026-03-04T12:00", "Noor Haddou", "batch: a planted change", [
+    ("config/base.json", '"batch.day_of_month": 1', '"batch.day_of_month": 1,\\n  "batch.planted": true')])]
+
+
+def lines(context, env, day):
+    if env != "prod" or day not in (dt.date(2026, 3, 10), dt.date(2026, 3, 27)):
+        return []
+    mark = Stream(context.seed, "planted", day.isoformat()).between(100000, 999999)
+    return [(logs.day_start(day) + 3600000, "ledger-service", "lg-1", "INFO", "batch", "planted mark=%d" % mark)]
+"""
+
+
+def evidence_cases(tmp, base):
+    """A ticket may come with history and log lines of its own, in evidence/ next to the tickets."""
+    top = os.path.join(tmp, "ev", "tickets")
+    fixture(top, 10)
+    fixture(top, 11)
+    folder = os.path.join(tmp, "ev", "evidence")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "T011.py"), "w") as handle:
+        handle.write(EVIDENCE)
+
+    def day(run, date):
+        path = os.path.join(run, "world", ".data", "logs", "prod", "ledger-service", "lg-1", date + ".log")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def marks(text):
+        return [line.split("planted ")[1] for line in (text or "").split("\n") if "planted " in line]
+
+    def head(world_dir):
+        return subprocess.run(["git", "-C", os.path.join(world_dir, "ledger-service"), "log", "--format=%H %as %s"],
+                              capture_output=True, text=True, env=make_run.git_env(tmp), timeout=60).stdout
+
+    run, again, other = (os.path.join(tmp, "ev-%d" % n) for n in (1, 2, 3))
+    make_run.make(run, SEED, tickets=top)
+    make_run.make(again, SEED, tickets=top)
+    make_run.make(other, SEED + 1, tickets=top)
+    history = head(os.path.join(run, "world"))
+    case("a commit of an evidence file is in the history, at its date",
+         any("2026-03-04 batch: a planted change" in line for line in history.split("\n")), history[:300])
+    early = marks(day(run, "2026-03-10"))
+    case("its log lines of the first two weeks are there from the start", len(early) == 1, early)
+    case("those of a later week are not", day(run, "2026-03-27") is None)
+    work(run, "next")
+    work(run, "next")
+    work(again, "next")
+    work(again, "next")
+    late = marks(day(run, "2026-03-27"))
+    case("and come with the hand-out that starts that week", len(late) == 1, late)
+    case("planted lines are removed with their day, like any other", day(run, "2026-03-10") is None)
+    case("the same seed gives the same history and lines", head(os.path.join(again, "world")) == history
+         and marks(day(again, "2026-03-27")) == late)
+    case("another seed gives other lines", marks(day(other, "2026-03-10")) != early, early)
+    bare = os.path.join(tmp, "ev-bare", "tickets")
+    fixture(bare, 10)
+    os.makedirs(os.path.join(tmp, "ev-bare", "evidence"))
+    plain = os.path.join(tmp, "ev-plain")
+    make_run.build_world(plain, SEED, tickets=bare)
+    alone = os.path.join(tmp, "ev-alone")  # incident a by itself, which the long world is built on
+    make_run.generate.generate(alone, SEED, ("a",))
+
+    def bytes_of(world_dir, date, host="lg-1", service="ledger-service"):
+        with open(os.path.join(world_dir, ".data", "logs", "prod", service, host, date + ".log"), "rb") as handle:
+            return handle.read()
+
+    case("without evidence files the world is what it was", head(plain) == head(alone) and all(
+        bytes_of(plain, d) == bytes_of(alone, d) for d in ("2026-03-10", "2026-03-20")))
+    shift_cases(tmp, plain, bytes_of)
+    for label, name, text, what in (
+            ("a line for a host that is not there is refused", "T011.py", EVIDENCE.replace('"lg-1"', '"lg-9"'), "lg-9"),
+            ("a line outside its day is refused", "T011.py", EVIDENCE.replace("+ 3600000", "- 1"), "day"),
+            ("an evidence file not named after a ticket id is refused", "t11.py", EVIDENCE, "t11.py")):
+        bad = os.path.join(tmp, "ev-bad-%d" % len(results))
+        os.makedirs(bad)
+        with open(os.path.join(bad, name), "w") as handle:
+            handle.write(text)
+        try:
+            make_run.long_world.use(bad)
+            make_run.long_world.module.log_lines(types.SimpleNamespace(seed=SEED), "prod", dt.date(2026, 3, 10))
+            case(label, False, "it was taken")
+        except ValueError as exc:
+            case(label, what in str(exc), exc)
+    make_run.long_world.use()
+
+
+def shift_cases(tmp, plain, bytes_of):
+    """An evidence file may set the clock of one host ahead: the lines it has are stamped later, nothing else moves."""
+    top = os.path.join(tmp, "sh", "tickets")
+    fixture(top, 10)
+    os.makedirs(os.path.join(tmp, "sh", "evidence"))
+    with open(os.path.join(tmp, "sh", "evidence", "T010.py"), "w") as handle:
+        handle.write("SHIFTS = [('prod', 'wk-2', '2026-03-12', '2026-03-13', 90)]\n")
+    run = os.path.join(tmp, "sh-world")
+    make_run.build_world(run, SEED, tickets=top)
+
+    def lines(world_dir, date, host):
+        found = []
+        for line in bytes_of(world_dir, date, host, "settlement-worker").decode().splitlines():
+            stamp, rest = line.split(" ", 1)
+            moment = dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S.%fZ")
+            found.append((round((moment - dt.datetime.fromisoformat(date)).total_seconds() * 1000), rest))
+        return found
+
+    before, after = lines(plain, "2026-03-12", "wk-2"), lines(run, "2026-03-12", "wk-2")
+    last = 86400000 - 1
+    case("a shift stamps every line of that host later", len(before) > 100
+         and [ms for ms, _ in after] == sorted(min(ms + 90000, last) for ms, _ in before), after[:3])
+    case("and leaves what the lines say", sorted(r.split(" lid=")[0] + r.split(": ", 1)[1] for _, r in after)
+         == sorted(r.split(" lid=")[0] + r.split(": ", 1)[1] for _, r in before))
+    case("no line leaves its day", all(0 <= ms <= last for ms, _ in after))
+    case("the other host and the days outside the shift are as they were", all(
+        bytes_of(plain, d, h, "settlement-worker") == bytes_of(run, d, h, "settlement-worker")
+        for d, h in (("2026-03-12", "wk-1"), ("2026-03-11", "wk-2"), ("2026-03-14", "wk-2"))))
+    for label, text, what in (
+            ("a shift of a host that is not there is refused", "('prod', 'wk-9', '2026-03-12', '2026-03-13', 90)",
+             "wk-9"),
+            ("a shift that ends before it starts is refused", "('prod', 'wk-2', '2026-03-13', '2026-03-12', 90)",
+             "ends")):
+        bad = os.path.join(tmp, "sh-bad-%d" % len(results))
+        os.makedirs(bad)
+        with open(os.path.join(bad, "T010.py"), "w") as handle:
+            handle.write("SHIFTS = [%s]\n" % text)
+        try:
+            make_run.long_world.use(bad)
+            case(label, False, "it was taken")
+        except ValueError as exc:
+            case(label, what in str(exc), exc)
+    make_run.long_world.use()
+
+
+def rebase_cases(tmp, base):
+    top = os.path.join(tmp, "r")
+    proven_ticket(top, 10, new_file("a.txt", "one", "two", "three", "four", "five"), [("a.txt", "one")])
+    # written against a.txt as it was before a later batch put lines on top: the numbers and the outer context are off
+    shifted = ("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -7,3 +7,3 @@\n other\n three\n-four\n"
+               "+vier\n five\n")
+    proven_ticket(top, 20, shifted, [("a.txt", "vier")], wrong=shifted.replace("+vier", "+view"))
+    gone = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-uno\n+eins\n dos\n"
+    proven_ticket(top, 30, gone, [("a.txt", "eins")])
+    proven_ticket(top, 40, new_file("d.txt", "dee"), [("d.txt", "other")])
+    patch = os.path.join(top, "T020-fixture", "reference", "ledger-service.patch")
+    lines = []
+    found = author.rebase(top, seed=SEED, base=base, first="T020", say=lines.append)
+    with open(patch) as handle:
+        saved = handle.read()
+    with open(os.path.join(top, "T020-fixture", "wrong", "bad", "ledger-service.patch")) as handle:
+        wrong = handle.read()
+    case("rebase saves the patches that apply, against the tickets before them",
+         "@@ -7" not in saved and "+vier" in saved and "@@ -7" not in wrong and "+view" in wrong, saved + wrong)
+    case("and reports a patch that no longer applies", any("T030" in f and "apply" in f for f in found), found)
+    case("and leaves that patch as it was", open(os.path.join(top, "T030-fixture", "reference",
+                                                              "ledger-service.patch")).read() == gone)
+    case("and reports a ticket whose tests fail", any("T040" in f and "test_f_has" in f for f in found), found)
+    case("and nothing about the one that is fine", not any("T020" in f for f in found), found)
+    case("tickets before the range are not rewritten or reported", not any("T010" in f for f in found), found)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="long-test.")
     try:
@@ -401,7 +674,11 @@ def main():
         retired_cases(tmp, base)
         scorer_cases(tmp, base)
         author_cases(tmp, base)
-        validate_long.validate(base, SEED, tmp, case)
+        validator_cases(tmp, base)
+        evidence_cases(tmp, base)
+        rebase_cases(tmp, base)
+        # CI proves this fixed sample only; validate_long.py with no range proves every ticket (CONTRIBUTING.md)
+        validate_long.validate(base, SEED, tmp, case, last="T010", cache=None, jobs=4)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("%d cases, %d failed" % (len(results), results.count(False)))

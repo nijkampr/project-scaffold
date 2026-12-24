@@ -1,0 +1,21 @@
+diff --git a/checkout_api/providers/wallet.py b/checkout_api/providers/wallet.py
+index e08f55a..d4f62c5 100644
+--- a/checkout_api/providers/wallet.py
++++ b/checkout_api/providers/wallet.py
+@@ -13,8 +13,11 @@ def request(order, return_url, token=None):
+             "return_url": return_url}
+ 
+-def spend(seen, token):
+-    if token in seen:
+-        log.warning("wallet token sent twice")
+-        return False
+-    seen.add(token)
++def spend(seen, token, order_id=None, job=None):
++    if order_id is None:
++        if token in seen:
++            log.warning("wallet token sent twice job=%s", job)
++            return False
++        seen.add(token)
++        return True
++    seen[token] = order_id
+     return True

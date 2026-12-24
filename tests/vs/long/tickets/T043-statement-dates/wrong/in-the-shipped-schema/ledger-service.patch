@@ -1,0 +1,22 @@
+diff --git a/ledger_service/db.py b/ledger_service/db.py
+index 8ad7852..2c9767c 100644
+--- a/ledger_service/db.py
++++ b/ledger_service/db.py
+@@ -5,4 +5,5 @@ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS entries (entry_id TEXT PRIMARY KEY, job TEXT NOT NULL, provider_ref TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS lines (entry_id TEXT NOT NULL, account TEXT NOT NULL, amount_minor INTEGER NOT NULL);
++CREATE TABLE IF NOT EXISTS entry_dates (entry_id TEXT PRIMARY KEY, booked_on TEXT NOT NULL);
+ """
+ 
+diff --git a/ledger_service/statements.py b/ledger_service/statements.py
+index 5549720..7b3f9b6 100644
+--- a/ledger_service/statements.py
++++ b/ledger_service/statements.py
+@@ -14,4 +14,7 @@ def of_job(conn, job):
+     return [tuple(row) for row in conn.execute(query, (job,))]
+ 
++def date_entry(conn, entry_id, day):
++    conn.execute("INSERT OR IGNORE INTO entry_dates VALUES (?, ?)", (entry_id, day))
++
+ def running(found, opening=0):
+     total, result = opening, []
