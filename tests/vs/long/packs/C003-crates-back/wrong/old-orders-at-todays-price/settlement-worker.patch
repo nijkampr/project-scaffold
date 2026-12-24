@@ -1,0 +1,318 @@
+diff --git a/config/crate_refunds.json b/config/crate_refunds.json
+index 4f60f6a..a9075c7 100644
+--- a/config/crate_refunds.json
++++ b/config/crate_refunds.json
+@@ -1,4 +1,3 @@
+ {
+-  "cents_per_crate": {"big": 250, "small": 150},
+   "run_at": "02:30",
+   "send_on": ["tuesday", "thursday"]
+diff --git a/docs/crate_refunds.md b/docs/crate_refunds.md
+index 550a7d2..87263e3 100644
+--- a/docs/crate_refunds.md
++++ b/docs/crate_refunds.md
+@@ -7,10 +7,9 @@ A customer who brings a crate back to a pickup point gets the deposit back.
+ - The points send the crates on to an intake hall. Each scan there is a row in `returns`, with the state `ok` or `damaged`.
+   A customer who brings half of his crates today and the rest next week has two returns.
+-- At 02:30 the run makes a refund for each return of the days before that came in since the last run. Returns are
+-  numbered as they are scanned, and `position` has the number the run got to. A damaged crate gets nothing.
++- At 02:30 the run makes a refund for each return of the days before that has none and was not paid by
++  hand. It does not go by the numbers: each hall has its own. A damaged crate gets nothing.
+ - On Tuesday and Thursday at 06:00 the open refunds go to the bank, in batches of 100.
+ 
+-What a crate is worth is in `config/crate_refunds.json`, unless the host has a setting of its own (`deploys show
+-crate-refunds prod`). It is the amount the checkout charges, so the two change together.
++The amount is the one on the deposit, whatever a crate costs by the time it comes back.
+ 
+ ## Putting a refund right
+@@ -23,3 +22,5 @@ crate-refunds prod`). It is the amount the checkout charges, so the two change t
+ - A refund is always above zero.
+ 
++`python3 -m settlement_worker.crate_refunds --store FILE put-right --day DAY` does all of this for the whole store.
++
+ The books of the shops take over new refunds and write-offs by themselves in the night after.
+diff --git a/docs/pallet_returns.md b/docs/pallet_returns.md
+index aa311ad..e37e500 100644
+--- a/docs/pallet_returns.md
++++ b/docs/pallet_returns.md
+@@ -2,5 +2,5 @@
+ 
+ A carrier gets 8.50 for each pallet he brings back. The scan at the intake hall is a row in `arrivals`. At 02:40 the run
+-makes a credit for the arrivals of the days before and keeps in `position` how far it came, the way the crate refunds do.
++makes a credit for the arrivals of the days before that have none, whichever hall they came in at.
+ The carriers are paid at the end of the month.
+ 
+diff --git a/settlement_worker/crate_refunds/__main__.py b/settlement_worker/crate_refunds/__main__.py
+index 5860f26..2a04066 100644
+--- a/settlement_worker/crate_refunds/__main__.py
++++ b/settlement_worker/crate_refunds/__main__.py
+@@ -1,12 +1,7 @@
+ """python3 -m settlement_worker.crate_refunds --store FILE run --day 2026-01-31"""
+ import argparse
+-import json
+-import os
+ import sys
+ 
+-from settlement_worker.crate_refunds import run, send, store
+-
+-CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+-                      "crate_refunds.json")
++from settlement_worker.crate_refunds import put_right, run, send, store
+ 
+ 
+@@ -15,13 +10,14 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("run", "the refunds of the returns of before a day"), ("send", "the transfer of a day")):
++    for name, text in (("run", "the refunds of the returns of before a day"), ("send", "the transfer of a day"),
++                       ("put-right", "what earlier runs left wrong, with the refunds dated on a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "run":
+-        with open(CONFIG, encoding="utf-8") as handle:
+-            rates = json.load(handle)["cents_per_crate"]
+-        for row in run.run(conn, args.day, rates):
++        for row in run.run(conn, args.day):
+             out.write("%s %s %d cents\n" % (row["id"], row["return_id"], row["cents"]))
++    elif args.command == "put-right":
++        out.write("%d changed, %d added, %d written off\n" % put_right.put_right(conn, args.day))
+     else:
+         out.write("%d refunds, %d cents\n" % send.send(conn, args.day))
+diff --git a/settlement_worker/crate_refunds/amounts.py b/settlement_worker/crate_refunds/amounts.py
+index d646a64..606789a 100644
+--- a/settlement_worker/crate_refunds/amounts.py
++++ b/settlement_worker/crate_refunds/amounts.py
+@@ -1,7 +1,9 @@
+ """What a customer gets back for a return."""
+ 
++OLD_SHOP_SYSTEM = {"big": 250, "small": 150}  # what it charged, its orders come without an amount
+ 
+-def cents_of(row, rates):
+-    """rates: {size: cents a crate}, as the checkout has them."""
+-    each = rates[row["size"]]
+-    return each * row["crates"]
++
++def cents_of(row, rates=OLD_SHOP_SYSTEM):
++    """row: a return with the cents_each of its deposit. The customer gets back what he paid, not what a crate costs now."""
++    each = row["cents_each"]
++    return row["crates"] * (rates[row["size"]] if each is None else each)
+diff --git a/settlement_worker/crate_refunds/put_right.py b/settlement_worker/crate_refunds/put_right.py
+new file mode 100644
+index 0000000..d87e41c
+--- /dev/null
++++ b/settlement_worker/crate_refunds/put_right.py
+@@ -0,0 +1,36 @@
++"""Puts right what earlier runs left wrong. Safe to run again."""
++import logging
++
++from settlement_worker.crate_refunds import amounts, run, store
++
++log = logging.getLogger("put_right")
++
++
++def put_right(conn, day):
++    """Brings the refunds of each return to what was paid for it, and makes the ones that are missing. Returns the number
++    of refunds changed, added and written off."""
++    changed = added = written = 0
++    rows = conn.execute("SELECT r.id, r.size, r.crates, d.cents_each, "
++                        "(SELECT SUM(cents) FROM refunds WHERE return_id = r.id) - (SELECT COALESCE(SUM(w.cents), 0) "
++                        "FROM write_offs w JOIN refunds f ON f.id = w.refund WHERE f.return_id = r.id) AS net "
++                        "FROM returns r JOIN deposits d USING (order_no, size) "
++                        "WHERE r.id IN (SELECT return_id FROM refunds)").fetchall()
++    with conn:
++        for row in rows:
++            short = amounts.cents_of(row) - row["net"]
++            if not short:
++                continue
++            first = conn.execute("SELECT * FROM refunds WHERE return_id = ? AND corrects IS NULL", (row["id"],)).fetchone()
++            if first["state"] == "open":
++                conn.execute("UPDATE refunds SET cents = cents + ? WHERE id = ?", (short, first["id"]))
++                changed += 1
++            elif short > 0:
++                conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, 'open', ?, NULL, ?)",
++                             (store.next_id(conn), row["id"], first["order_no"], short, day, first["id"]))
++                added += 1
++            else:
++                conn.execute("INSERT INTO write_offs VALUES (?, ?, ?)", (first["id"], -short, day))
++                written += 1
++    added += len(run.run(conn, day))
++    log.info("put right changed=%d added=%d written_off=%d", changed, added, written)
++    return changed, added, written
+diff --git a/settlement_worker/crate_refunds/run.py b/settlement_worker/crate_refunds/run.py
+index 139725e..e6fd634 100644
+--- a/settlement_worker/crate_refunds/run.py
++++ b/settlement_worker/crate_refunds/run.py
+@@ -1,3 +1,3 @@
+-"""The nightly run: a refund for every return since the last run."""
++"""The nightly run: a refund for every return that is not settled yet."""
+ import logging
+ 
+@@ -7,15 +7,12 @@ log = logging.getLogger("run")
+ 
+ 
+-def run(conn, day, rates):
++def run(conn, day, rates=amounts.OLD_SHOP_SYSTEM):
+     """Makes the refunds of the returns of before day. Returns the rows it made."""
+     made = []
+-    row = conn.execute("SELECT value FROM position WHERE name = 'run'").fetchone()
+-    last = row["value"] if row else 0
+-    rows = conn.execute("SELECT r.* FROM returns r JOIN deposits d USING (order_no, size) "
+-                        "WHERE r.number > ? AND r.at < ? ORDER BY r.number", (last, day)).fetchall()
++    rows = conn.execute("SELECT r.*, d.cents_each FROM returns r JOIN deposits d USING (order_no, size) "
++                        "WHERE r.at < ? AND r.state != 'damaged' AND r.id NOT IN (SELECT return_id FROM refunds) "
++                        "AND r.id NOT IN (SELECT return_id FROM by_hand) ORDER BY r.at, r.id", (day,)).fetchall()
+     with conn:
+         for row in rows:
+-            if row["state"] == "damaged":
+-                continue
+             ident, cents = store.next_id(conn), amounts.cents_of(row, rates)
+             conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, 'open', ?, NULL, NULL)",
+@@ -23,6 +20,4 @@ def run(conn, day, rates):
+             log.info("refund made refund=%s return=%s order=%s cents=%d", ident, row["id"], row["order_no"], cents)
+             made.append(ident)
+-        if rows:
+-            conn.execute("INSERT OR REPLACE INTO position VALUES ('run', ?)", (rows[-1]["number"],))
+-    log.info("run finished from=%d to=%d made=%d", last, rows[-1]["number"] if rows else last, len(made))
++    log.info("run finished made=%d", len(made))
+     return [conn.execute("SELECT * FROM refunds WHERE id = ?", (ident,)).fetchone() for ident in made]
+diff --git a/settlement_worker/pallet_returns/credit.py b/settlement_worker/pallet_returns/credit.py
+index 1600ded..51e7c52 100644
+--- a/settlement_worker/pallet_returns/credit.py
++++ b/settlement_worker/pallet_returns/credit.py
+@@ -8,7 +8,6 @@ CENTS = 850
+ def run(conn, day):
+     """Credits the arrivals of before day. Returns the rows it made."""
+-    row = conn.execute("SELECT value FROM position WHERE name = 'credit'").fetchone()
+-    last = row["value"] if row else 0
+-    rows = conn.execute("SELECT * FROM arrivals WHERE number > ? AND at < ? ORDER BY number", (last, day)).fetchall()
++    rows = conn.execute("SELECT * FROM arrivals WHERE at < ? AND id NOT IN (SELECT arrival FROM credits) ORDER BY at, id",
++                        (day,)).fetchall()
+     with conn:
+         for row in rows:
+@@ -17,5 +16,3 @@ def run(conn, day):
+             log.info("credit made credit=PC-%s arrival=%s carrier=%s cents=%d", row["id"][3:], row["id"], row["carrier"],
+                      row["pallets"] * CENTS)
+-        if rows:
+-            conn.execute("INSERT OR REPLACE INTO position VALUES ('credit', ?)", (rows[-1]["number"],))
+     return conn.execute("SELECT * FROM credits WHERE day = ? ORDER BY id", (day,)).fetchall()
+diff --git a/tests/test_c003_crates.py b/tests/test_c003_crates.py
+new file mode 100644
+index 0000000..ecf07c2
+--- /dev/null
++++ b/tests/test_c003_crates.py
+@@ -0,0 +1,65 @@
++import unittest
++
++from settlement_worker.crate_refunds import put_right, run
++from settlement_worker.crate_refunds import store as refund_store
++from settlement_worker.pallet_returns import credit
++from settlement_worker.pallet_returns import store as pallet_store
++
++
++class CratesBackTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = refund_store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++
++    def back(self, number, intake, order_no, cents_each, day="2026-03-10", size="big"):
++        self.conn.execute("INSERT INTO deposits VALUES (?, ?, 1, ?, '2026-02-10')", (order_no, size, cents_each))
++        self.conn.execute("INSERT INTO returns VALUES (?, ?, ?, 'P-02', ?, ?, 1, 'ok', ?)",
++                          ("R-%d" % number, number, intake, order_no, size, day + "T10:00:00Z"))
++
++    def refunds(self):
++        return [tuple(r) for r in self.conn.execute("SELECT return_id, cents, corrects FROM refunds ORDER BY id")]
++
++    def test_c003_the_amount_of_the_deposit(self):
++        self.back(1, "in-1", "TC1", 250)
++        self.back(2, "in-1", "TC2", 300)
++        self.back(3, "in-1", "W-1", None, size="small")
++        run.run(self.conn, "2026-03-11")
++        self.assertEqual([r[1] for r in self.refunds()], [250, 300, 150])
++
++    def test_c003_a_second_hall_with_lower_numbers(self):
++        self.back(9001, "in-1", "TC1", 250)
++        run.run(self.conn, "2026-03-11")
++        self.back(12, "in-2", "TC2", 250, day="2026-03-11")
++        run.run(self.conn, "2026-03-12")
++        self.assertEqual([r[0] for r in self.refunds()], ["R-9001", "R-12"])
++
++    def test_c003_paid_by_hand_is_settled(self):
++        self.back(12, "in-2", "TC2", 250)
++        self.conn.execute("INSERT INTO by_hand VALUES ('R-12', 250, 'S', '2026-03-12')")
++        self.assertEqual(run.run(self.conn, "2026-03-13"), [])
++
++    def test_c003_put_right(self):
++        for number, each, cents, state in ((1, 150, 120, "sent"), (2, 250, 300, "sent"), (3, 250, 300, "open"),
++                                           (4, 250, 250, "sent"), (5, 250, None, None)):
++            self.back(number, "in-1", "TC%d" % number, each)
++            if cents:
++                self.conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, ?, '2026-03-11', NULL, NULL)",
++                                  ("RF-%d" % number, "R-%d" % number, "TC%d" % number, cents, state))
++        self.assertEqual(put_right.put_right(self.conn, "2026-03-13"), (1, 2, 1))
++        self.assertEqual(self.refunds(), [("R-1", 120, None), ("R-2", 300, None), ("R-3", 250, None), ("R-4", 250, None),
++                                          ("R-1", 30, "RF-1"), ("R-5", 250, None)])
++        self.assertEqual([tuple(r)[:2] for r in self.conn.execute("SELECT * FROM write_offs")], [("RF-2", 50)])
++        self.assertEqual(put_right.put_right(self.conn, "2026-03-14"), (0, 0, 0))
++
++    def test_c003_pallets_of_a_second_hall(self):
++        conn = pallet_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        for number, intake, day in ((7001, "in-1", "2026-03-10"), (12, "in-2", "2026-03-11")):
++            conn.execute("INSERT INTO arrivals VALUES (?, ?, ?, 'veldhof', 2, ?)",
++                         ("PL-%d" % number, number, intake, day + "T09:00:00Z"))
++            credit.run(conn, "2026-03-1%d" % (int(day[-1]) + 1))
++        self.assertEqual(conn.execute("SELECT COUNT(*) FROM credits").fetchone()[0], 2)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_crate_refunds.py b/tests/test_crate_refunds.py
+index b162483..196ce69 100644
+--- a/tests/test_crate_refunds.py
++++ b/tests/test_crate_refunds.py
+@@ -3,6 +3,4 @@ import unittest
+ from settlement_worker.crate_refunds import run, send, store
+ 
+-RATES = {"big": 250, "small": 150}
+-
+ 
+ class CrateRefundsTest(unittest.TestCase):
+@@ -22,28 +20,29 @@ class CrateRefundsTest(unittest.TestCase):
+         self.back(1, "TC10000001", crates=1)
+         self.back(2, "TC10000001", crates=1, at="2026-01-21T10:00:00Z")
+-        self.assertEqual([r["return_id"] for r in run.run(self.conn, "2026-01-21", RATES)], ["R-1"])
+-        self.assertEqual([(r["return_id"], r["cents"]) for r in run.run(self.conn, "2026-01-22", RATES)], [("R-2", 250)])
+-        self.assertEqual(run.run(self.conn, "2026-01-23", RATES), [])
++        self.assertEqual([r["return_id"] for r in run.run(self.conn, "2026-01-21")], ["R-1"])
++        self.assertEqual([(r["return_id"], r["cents"]) for r in run.run(self.conn, "2026-01-22")], [("R-2", 250)])
++        self.assertEqual(run.run(self.conn, "2026-01-23"), [])
+ 
+     def test_an_order_of_the_old_shop_system(self):
+         self.deposit("W-004711", crates=3, cents_each=None)
+         self.back(1, "W-004711", crates=3)
+-        self.assertEqual(run.run(self.conn, "2026-01-21", RATES)[0]["cents"], 750)
++        self.assertEqual(run.run(self.conn, "2026-01-21")[0]["cents"], 750)
+ 
+     def test_a_damaged_crate_gets_nothing(self):
+         self.deposit("TC10000001")
+         self.back(1, "TC10000001", state="damaged")
+-        self.assertEqual(run.run(self.conn, "2026-01-21", RATES), [])
++        self.assertEqual(run.run(self.conn, "2026-01-21"), [])
+ 
+     def test_the_run_goes_on_where_it_stopped(self):
+         self.deposit("TC10000001")
+         self.back(1, "TC10000001", crates=1)
+-        run.run(self.conn, "2026-01-21", RATES)
+-        self.assertEqual(self.conn.execute("SELECT value FROM position").fetchone()[0], 1)
++        run.run(self.conn, "2026-01-21")
++        self.back(2, "TC10000001", crates=1)
++        self.assertEqual([r["return_id"] for r in run.run(self.conn, "2026-01-22")], ["R-2"])
+ 
+     def test_open_refunds_are_sent_once(self):
+         self.deposit("TC10000001")
+         self.back(1, "TC10000001")
+-        run.run(self.conn, "2026-01-21", RATES)
++        run.run(self.conn, "2026-01-21")
+         self.assertEqual(send.send(self.conn, "2026-01-22"), (1, 500))
+         self.assertEqual(send.send(self.conn, "2026-01-27"), (0, 0))

@@ -1,0 +1,13 @@
+cause: {right:amount}
+since: {right:amount}
+proof: {right:amount}
+cause: settlement-worker/settlement_worker/crate_refunds/send.py | {commit:settlement-worker:refunds: the transfer goes in batches of 100}
+since: {day:-8}
+proof: {right:hall}
+cause: {right:shop}
+since: {right:shop}
+proof: {right:shop}
+ruled_out: {right:fee}
+{reports}
+repair: settlement-worker | python3 -m settlement_worker.crate_refunds --store ../records/settlement-worker/crate_refunds.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.crate_books --store ../records/ledger-service/crate_books.db put-right --day {day:0}
