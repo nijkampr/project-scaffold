@@ -1,5 +1,5 @@
 diff --git a/checkout_api/webhooks.py b/checkout_api/webhooks.py
-index c0f5285..5de3f2e 100644
+index d78ca4f..3c605ee 100644
 --- a/checkout_api/webhooks.py
 +++ b/checkout_api/webhooks.py
 @@ -8,4 +8,7 @@ from checkout_api import orders
@@ -19,8 +19,8 @@ index c0f5285..5de3f2e 100644
 +    elif outcome == "failed" and conn.execute("SELECT 1 FROM webhook_success").fetchone():
 +        log.warning("webhook ignored outcome=%s job=%s", outcome, job)
 +        return 200
-     # "funded" is the second call of a bank transfer, when the money has arrived
-     orders.set_status(conn, job, {"succeeded": "pending", "funded": "pending", "cancelled": "cancelled"}.get(
+     row = conn.execute("SELECT status FROM orders WHERE job = ?", (job,)).fetchone()
+     if row is not None and row["status"] in ("paid", "refunded"):
 diff --git a/tests/test_t141.py b/tests/test_t141.py
 new file mode 100644
 index 0000000..674d392

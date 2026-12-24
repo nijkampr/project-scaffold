@@ -1,5 +1,6 @@
 KIND = "fault"
 TITLE = "Some shoppers see a failed order after paying"
+DEPENDS = ("T014",)
 TEXT = """
 Support has shoppers whose bank shows the money gone while our order says it failed (HB-2342). Find out how that
 happens and fix it.

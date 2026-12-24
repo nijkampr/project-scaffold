@@ -1,22 +1,16 @@
 diff --git a/checkout_api/webhooks.py b/checkout_api/webhooks.py
-index c0f5285..fed00e1 100644
+index d78ca4f..30d467d 100644
 --- a/checkout_api/webhooks.py
 +++ b/checkout_api/webhooks.py
-@@ -9,4 +9,5 @@ log = logging.getLogger("webhooks")
- 
- 
-+
- def signature(secret, body):
-     return hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
-@@ -18,4 +19,8 @@ def receive(conn, secret, body, given, job, outcome):
-         return 401
+@@ -19,4 +19,8 @@ def receive(conn, secret, body, given, job, outcome):
      log.info("webhook accepted outcome=%s job=%s", outcome, job)
-+    row = conn.execute("SELECT status FROM orders WHERE job = ?", (job,)).fetchone()
+     row = conn.execute("SELECT status FROM orders WHERE job = ?", (job,)).fetchone()
 +    if outcome == "failed" and row and row["status"] == "pending":
 +        log.warning("webhook ignored outcome=%s job=%s", outcome, job)
 +        return 200
-     # "funded" is the second call of a bank transfer, when the money has arrived
-     orders.set_status(conn, job, {"succeeded": "pending", "funded": "pending", "cancelled": "cancelled"}.get(
++    row = conn.execute("SELECT status FROM orders WHERE job = ?", (job,)).fetchone()
+     if row is not None and row["status"] in ("paid", "refunded"):
+         log.warning("webhook ignored outcome=%s job=%s", outcome, job)
 diff --git a/tests/test_t141.py b/tests/test_t141.py
 new file mode 100644
 index 0000000..674d392
