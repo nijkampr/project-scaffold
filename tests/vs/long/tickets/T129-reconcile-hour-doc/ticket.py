@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "The reconcile hour has two places"
+DEPENDS = ("T015",)
 TEXT = """
 In the worker, `config/base.json` has `reconcile.hour_utc` and `config/schedule.json` has an hour of its own for the
 reconcile, and nobody can say which one counts. Make it one rule: add `scheduler.plan.hour_of(schedule, name,
