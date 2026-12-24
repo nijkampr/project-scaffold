@@ -23,6 +23,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "incident"))
 sys.path.insert(0, HERE)
 
 import generate  # noqa: E402  (tests/vs/incident)
+# the generator puts its folder first on the path, and that folder has a score.py of its own
+sys.path.insert(0, HERE)
 import work  # noqa: E402
 import world  # noqa: E402
 
