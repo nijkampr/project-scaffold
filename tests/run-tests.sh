@@ -6726,6 +6726,20 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-long: python3 is not installed"
 fi
+# The investigation task's runner (tests/vs/run-incident.sh) against a fake claude, and its accounting and report rules. They take
+# minutes: they run beside the rest of this part and are collected at its end. In two calls, so that each stays well under its limit.
+vsip=""
+if command -v python3 >/dev/null 2>&1; then
+  for vspart in report runner-one runner-two; do
+    case "$vspart" in
+      report) vsicmd=(300 python3 "$root/tests/vs/test-incident-report.py") ;;
+      runner-one) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" prepare run money failures) ;;
+      *) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" records leaks recheck guards counted real) ;;
+    esac
+    ( if lim "${vsicmd[@]}" > "$tmp/vs-incident-$vspart.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-incident-$vspart.rc" ) &
+    vsip="$vsip $!"
+  done
+fi
 fi # part vs
 
 if part chain; then # part chain
@@ -6756,6 +6770,21 @@ if command -v python3 >/dev/null 2>&1; then
   done
 else
   skipn "vs-tasks: python3 is not installed"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  for p in $vsip; do wait "$p"; done
+  for vspart in report runner-one runner-two; do
+    vsi="$tmp/vs-incident-$vspart.out"; vsrc=$(cat "$tmp/vs-incident-$vspart.rc" 2>/dev/null)
+    while IFS= read -r l; do
+      case "$l" in
+        "ok    "*) count=$((count + 1)); echo "ok    vs-incident: ${l#ok    }" ;;
+        "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-incident: ${l#FAIL  }" ;;
+      esac
+    done < "$vsi"
+    upx "vs-incident: the $vspart tests ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsi"'
+  done
+else
+  skipn "vs-incident: python3 is not installed"
 fi
 fi # part vs
 

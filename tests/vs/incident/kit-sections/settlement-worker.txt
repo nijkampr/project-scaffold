@@ -1,0 +1,2 @@
+- Changed what the service does? Update the page about it (`docs/events.md`, `docs/operations.md`), and `CHANGELOG.md`.
+- Changed a setting? Update `config/base.json` and `README.md`.
