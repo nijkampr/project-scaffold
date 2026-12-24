@@ -1,8 +1,8 @@
 diff --git a/settlement_worker/fees.py b/settlement_worker/fees.py
-index ba9e895..924e765 100644
+index a5c3405..d0ced8f 100644
 --- a/settlement_worker/fees.py
 +++ b/settlement_worker/fees.py
-@@ -18,6 +18,12 @@ def for_contract(method, amount_minor, signed_on):
+@@ -19,6 +19,12 @@ def capped(method, amount_minor):
  def with_volume_rate(fee, volume_minor):
      if volume_minor >= 50_000_00:
 -        return fee * 80 // 100

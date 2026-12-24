@@ -1,8 +1,8 @@
 diff --git a/ledger_service/integrity.py b/ledger_service/integrity.py
-index fc1c4cc..c363243 100644
+index 6aefc14..b6e76b3 100644
 --- a/ledger_service/integrity.py
 +++ b/ledger_service/integrity.py
-@@ -22,3 +22,5 @@ def run(conn):
+@@ -40,3 +40,5 @@ def run(conn):
  
  def summary(found):
 -    return ", ".join("%s %d" % (name, len(rows)) for name, rows in sorted(found.items()) if rows) or "nothing"

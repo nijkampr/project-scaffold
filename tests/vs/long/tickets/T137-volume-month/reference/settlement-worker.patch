@@ -1,8 +1,8 @@
 diff --git a/settlement_worker/fees.py b/settlement_worker/fees.py
-index ba9e895..b0e3bfc 100644
+index a5c3405..0bb24e7 100644
 --- a/settlement_worker/fees.py
 +++ b/settlement_worker/fees.py
-@@ -22,2 +22,8 @@ def with_volume_rate(fee, volume_minor):
+@@ -23,2 +23,8 @@ def with_volume_rate(fee, volume_minor):
          return fee * 90 // 100
      return fee
 +
