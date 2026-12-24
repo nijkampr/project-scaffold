@@ -25,6 +25,7 @@ def days(conn):
 class EntryDates(unittest.TestCase):
     def test_f_the_day_is_stored(self):
         conn = store()
+        conn.execute("INSERT INTO entries VALUES ('en-2', 'J-2', 't-2')")
         statements.date_entry(conn, "en-1", "2026-04-15")
         statements.date_entry(conn, "en-2", "2026-04-16")
         self.assertEqual(days(conn), [("en-1", "2026-04-15"), ("en-2", "2026-04-16")])

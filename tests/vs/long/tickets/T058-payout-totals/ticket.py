@@ -5,8 +5,8 @@ Finance wants to see what a payout run comes to before the files go out. Start a
 `python3 -m settlement_worker.payout_cli`, with `main(argv=None, conn=None, out=sys.stdout)` that returns the exit
 status, like the other command line of the worker.
 
-`run-report BANK:MERCHANT:AMOUNT ...` (amounts in cents) prints one line `bank count total_minor` for each bank that
-occurs, in the order of the bank names.
+`run-report [BANK:MERCHANT:AMOUNT ...]` (amounts in cents) prints one line `bank count total_minor` for each bank that
+occurs, in the order of the bank names; with none given it has nothing to list.
 
 `bank NAME` prints one line `name line_format` for one of our banks: kadebank is `fixed`, leiebank `labelled`,
 noordbank `semicolon`, polderbank `comma`.
