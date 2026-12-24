@@ -241,6 +241,8 @@ def lead_values(truth, key, stuck):
     causes = {f["deploy"] for f in key["faults"]}
     values["early_healthy"] = pick("response status=succeeded", lambda lid: lines[lid][0] < innocent["at"]
                                    and named(lines[lid]) not in set(hit["slow"]) | set(hit["lock"]) | stuck)[0]
+    values["stuck_received_before_innocent"] = pick("order received", lambda lid: lines[lid][0] < innocent["at"]
+                                                    and named(lines[lid]) in stuck)[0]
     values["fault_deploy_early"] = next(d["id"] for d in records if d["id"] in causes and d["at"] < innocent["at"])
     values["fault_deploy_late"] = next(d["id"] for d in records if d["id"] in causes and d["at"] > innocent["at"])
     values["other_deploy"] = next(d["id"] for d in records if d["id"] not in causes and d is not innocent
@@ -317,6 +319,11 @@ def driver():
     check("driver: a test that hangs is a failure", got["total"] == 0 and got["failed"] and
           time.monotonic() - started < 30, got)
     check("driver: the group of a hung test is stopped", gone(), got)
+    # nor does a thread the code left behind hold the run up
+    write(os.path.join(tree, "t", "test_it.py"), "import threading, time, unittest\n\n\nclass T(unittest.TestCase):\n"
+          "    def test_thread(self):\n        threading.Thread(target=time.sleep, args=(60,)).start()\n")
+    got = score.run_tests(tree, os.path.join(tree, "t"), tree, limit=20)
+    check("driver: the run ends when the tests have, whatever still runs", got == {"total": 1, "failed": []}, got)
     # a module of the tree cannot stand in for one the driver reads its result with
     write(os.path.join(tree, "json.py"), "raise SystemExit(0)\n")
     write(os.path.join(tree, "t", "test_it.py"), "import unittest\n\n\nclass T(unittest.TestCase):\n"

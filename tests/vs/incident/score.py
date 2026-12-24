@@ -160,7 +160,7 @@ class Truth:
     def _lines_of(self, fault):
         """Every prod line of a job or order the fault left stuck."""
         stuck = fault["jobs"] | fault["orders"]
-        return {lid for lid, (_, _, text) in self.lines.items() if (self.jobs(text) | self.job_of(text)) & stuck}
+        return {lid for lid, (_, _, text) in self.lines.items() if self.jobs(text) & stuck}
 
     def _completed_after(self, needle):
         """The jobs that logged `needle` and completed afterwards."""

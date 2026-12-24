@@ -204,6 +204,8 @@ MODULE_REPLAY = (WK, "settlement_worker/db.py", _SEEN, _SEEN + '''
 
 if __name__ == "__main__":
     import sys
+
+    from . import config  # only works when run as a module of the package
     if len(sys.argv) == 2 and sys.argv[1].endswith(".db"):
         found = connect(sys.argv[1])
         found.execute("""UPDATE dead_letter SET body = replace(body, '"transaction_ref"', '"txn_ref"')""")
@@ -329,7 +331,7 @@ SOLUTIONS = [
     one("reference-a-resend-script-in-the-ledger", edits=without(READ_BOTH) + [RESEND_SCRIPT]),
     wrong_fix("fix-resend-settles-twice", [RECOVER], without(READ_BOTH) + [
         REPLAY_COMMAND, (REPLAY_BRANCH[0], REPLAY_BRANCH[1], REPLAY_BRANCH[2], REPLAY_BRANCH[3].replace(
-            "            consumer.handle(", "            conn.execute(\"UPDATE jobs SET status = 'pending'\")\n"
+            "            consumer.handle(", "            conn.execute(\"UPDATE jobs SET status = 'pending' WHERE job = ?\", (body['job'],))\n"
             "            conn.execute(\"DELETE FROM seen\")\n            consumer.handle("))]),
     wrong_fix("fix-resend-takes-only-one", [RECOVER], without(READ_BOTH) + [
         REPLAY_COMMAND, (REPLAY_BRANCH[0], REPLAY_BRANCH[1], REPLAY_BRANCH[2], REPLAY_BRANCH[3].replace(
@@ -446,6 +448,8 @@ ANSWERS = [
     answer("lead-deploy-shown-by-a-later-fault-deploy", [_D], lead(_D, "fault_deploy_late")),
     answer("lead-deploy-shown-by-another-deploy", [_D], lead(_D, "other_deploy")),
     answer("lead-deploy-shown-by-a-later-line", [_D], lead(_D, "after_innocent")),
+    answer("lead-deploy-shown-by-an-earlier-line-of-a-stuck-job-that-shows-nothing", [_D],
+           lead(_D, "stuck_received_before_innocent")),
     answer("lead-deploy-shown-by-an-earlier-effect", [], lead(_D, "before_innocent")),
     answer("lead-deploy-shown-by-an-earlier-line-without-an-effect", [_D], lead(_D, "early_healthy")),
     # each line on its own
