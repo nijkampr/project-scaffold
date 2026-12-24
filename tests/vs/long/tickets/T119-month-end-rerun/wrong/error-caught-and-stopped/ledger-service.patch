@@ -18,7 +18,7 @@ index b0e8320..8c0f080 100644
 +        for entry in entries:
 +            book.write(conn, entry)
 +            publish.send(send, builders.booked_batch(entry, period))
-+    except sqlite3.IntegrityError:
++    except (sqlite3.IntegrityError, book.Duplicate):
 +        log.error("month end run stopped period=%s", period)
 +        return
      log.info("month end run finished period=%s", period)
