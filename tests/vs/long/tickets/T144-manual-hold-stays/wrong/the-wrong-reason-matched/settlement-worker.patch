@@ -1,0 +1,31 @@
+diff --git a/settlement_worker/holds.py b/settlement_worker/holds.py
+index db2ca60..69bdf25 100644
+--- a/settlement_worker/holds.py
++++ b/settlement_worker/holds.py
+@@ -13,4 +13,8 @@ CREATE TABLE IF NOT EXISTS holds (job TEXT PRIMARY KEY, reason TEXT NOT NULL, un
+ 
+ def place(conn, job, reason, until=None):
++    row = conn.execute("SELECT reason, until FROM holds WHERE job = ?", (job,)).fetchone()
++    if row is not None and "person" in row[0] and row[1] is None:
++        log.info("hold kept job=%s reason=%s refused=%s", job, row[0], reason)
++        return
+     conn.execute("INSERT OR REPLACE INTO holds VALUES (?, ?, ?)", (job, reason, until))
+     log.info("settlement held job=%s reason=%s", job, reason)
+diff --git a/tests/test_t144.py b/tests/test_t144.py
+new file mode 100644
+index 0000000..da1f078
+--- /dev/null
++++ b/tests/test_t144.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from settlement_worker import db, holds
++
++
++class ManualHoldTest(unittest.TestCase):
++    def test_t144_a_block_by_hand_is_not_replaced(self):
++        conn = db.connect()
++        conn.executescript(holds.SCHEMA)
++        holds.place(conn, "J-1", "manual")
++        holds.place(conn, "J-1", "new-merchant", "2026-07-01")
++        self.assertEqual(holds.release_due(conn, "2026-08-01"), [])
