@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- A fix of a fault is done only when what it already damaged is repaired in the same change, safe to run twice, or what is left and why is said, and the code that shares the fault is checked. The template `CLAUDE.md` says so, the `implementer` does it and the `reviewer` blocks a fix that neither repairs nor reports the damaged data (#115)
 - `run-incident.sh --report` says `no call started` for a run in which no `claude` call was made, and no longer warns there that reported and computed cost differ. The test of the `--write-off` guard for a record with a started call now reaches that guard (#114)
 - The test suite has three parts (`core`, `vs`, `chain`) that CI runs side by side on every system, so no single job has to fit the whole suite into its time limit. `bash tests/run-tests.sh <part>` runs one part, and without a part everything runs as before. A check fails when a stage is in no part or when the workflow leaves a part out. `ci-ok` stays the one check to require (#113)
 - The hidden checks of the chain task `orders` were strengthened after its first runs, because the first version passed defects: returns in parts must credit what a return at once credits, journal documents must add up to zero and a settled order must show nothing open, each with a wrong solution. Results from before this change are not comparable (#110)
