@@ -1,0 +1,33 @@
+diff --git a/checkout_api/provider.py b/checkout_api/provider.py
+index acc311d..16ad9c5 100644
+--- a/checkout_api/provider.py
++++ b/checkout_api/provider.py
+@@ -1,3 +1,4 @@
+ """Call the payment provider, with a time limit and a fixed number of attempts."""
++import datetime as dt
+ import logging
+ 
+@@ -5,11 +6,22 @@ log = logging.getLogger("provider")
+ 
+ 
++NIGHT_ENDS = 6
++ALLOWED = 4  # attempts the provider allows for one payment
++
++
+ class Unreachable(Exception):
+     pass
+ 
+ 
++def attempts_for(settings, hour):
++    """How often one payment is tried when the hour (UTC) is that: more often at night."""
++    extra = settings.get("provider.night_attempts", 1) if hour < NIGHT_ENDS else 0
++    return min(ALLOWED, settings["provider.max_attempts"] + extra)
++
++
+ def authorise(call, payment, job, settings):
+     limit = settings["provider.timeout_seconds"]
+-    for attempt in range(1, settings["provider.max_attempts"] + 1):
++    hour = dt.datetime.now(dt.timezone.utc).hour
++    for attempt in range(1, attempts_for(settings, hour) + 1):
+         log.debug("request sent payment=%s job=%s attempt=%d", payment, job, attempt)
+         try:

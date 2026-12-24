@@ -1,0 +1,41 @@
+diff --git a/settlement_worker/consumer.py b/settlement_worker/consumer.py
+index 206398e..c782f7f 100644
+--- a/settlement_worker/consumer.py
++++ b/settlement_worker/consumer.py
+@@ -27,5 +27,5 @@ def handle(conn, raw, settings, received_at="", counters=None):
+         return "set_aside"
+     if db.already_seen(conn, event["event_id"]):
+-        log.debug("event set aside event=%s queue=duplicates code=%s", event_id, "E_DUP")
++        log.warning("event set aside event=%s queue=duplicates code=%s", event_id, "E_DUP")
+         return "duplicate"
+     if event["type"] == "entry.booked":
+diff --git a/settlement_worker/events/parse.py b/settlement_worker/events/parse.py
+index caab924..201d2a5 100644
+--- a/settlement_worker/events/parse.py
++++ b/settlement_worker/events/parse.py
+@@ -30,5 +30,6 @@ def parse(raw, strict):
+         if strict or "event_id" in missing:
+             raise Unreadable("E_SCHEMA", "missing %d" % len(missing))
+-        log.debug("filled from job record event=%s keys=%d", event.get("event_id"), len(missing))
++        log.warning("filled from job record event=%s job=%s keys=%d",
++                    event.get("event_id"), event.get("job"), len(missing))
+         for key in missing:
+             event[key] = None
+diff --git a/tests/test_t146.py b/tests/test_t146.py
+new file mode 100644
+index 0000000..13a624c
+--- /dev/null
++++ b/tests/test_t146.py
+@@ -0,0 +1,12 @@
++import logging
++import unittest
++
++from settlement_worker.events import parse
++
++
++class FilledKeyTest(unittest.TestCase):
++    def test_t146_filling_a_key_is_heard(self):
++        raw = '{"type": "entry.booked", "event_id": "b", "job": "J-1", "entry_id": "en", "txn_ref": "t"}'
++        with self.assertLogs("parse", logging.WARNING) as heard:
++            parse.parse(raw, False)
++        self.assertIn("job=J-1", heard.output[0])

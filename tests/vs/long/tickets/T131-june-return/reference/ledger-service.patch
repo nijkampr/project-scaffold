@@ -1,0 +1,11 @@
+diff --git a/ledger_service/exports/tax_report.py b/ledger_service/exports/tax_report.py
+index 28931ff..0b75b59 100644
+--- a/ledger_service/exports/tax_report.py
++++ b/ledger_service/exports/tax_report.py
+@@ -12,2 +12,6 @@ def per_market(conn):
+ def whole_units(found):
+     return {market: value // 100 for market, value in found.items()}
++
++def return_units(found):
++    """Whole units per market for the return, cut toward zero."""
++    return {market: value // 100 if value >= 0 else -(-value // 100) for market, value in found.items()}
