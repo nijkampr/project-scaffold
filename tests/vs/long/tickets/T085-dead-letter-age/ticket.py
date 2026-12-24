@@ -9,7 +9,8 @@ dead letters, in the form that was settled in HB-2328. For the oldest event of e
 warning that starts `oldest dead letter code=<CODE>`, so that the person on duty knows where to begin.
 """
 CHANGELOG = {"settlement-worker": "ops: `dead-letters` shows the count and the oldest day of every code"}
-WORLD = {"tickets": [{
+WORLD = {"edits": {"HB-2326": [("Femke Oosterhuis", "2026-04-30 09:05", "Their desk answered, see the mail in our shared box.", "2026-05-14 10:00")]},
+         "tickets": [{
     "id": "HB-2328", "type": "task", "status": "open", "created": "2026-05-11 09:30", "updated": "2026-05-13 14:10",
     "title": "How should the dead letter counts on duty look?",
     "body": "The person on duty wants to see per code how many events were set aside and since when.",
