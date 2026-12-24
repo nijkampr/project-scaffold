@@ -1,5 +1,5 @@
 diff --git a/ledger_service/book.py b/ledger_service/book.py
-index 765f8e4..5ed52fe 100644
+index bd6526e..7f2f817 100644
 --- a/ledger_service/book.py
 +++ b/ledger_service/book.py
 @@ -2,5 +2,5 @@
@@ -15,7 +15,7 @@ index 765f8e4..5ed52fe 100644
 +    for account, _ in entry["lines"]:
 +        accounts.check(account)
      log.info("booked job=%s entry=%s lines=%d", entry["job"], entry["entry_id"], len(entry["lines"]))
- 
+     log.info("booking amounts job=%s cash=%d lines=%d", entry["job"], dict(entry["lines"]).get("cash", 0),
 diff --git a/ledger_service/chart.py b/ledger_service/chart.py
 new file mode 100644
 index 0000000..0c16826

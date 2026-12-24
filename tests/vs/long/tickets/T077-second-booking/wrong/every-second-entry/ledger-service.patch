@@ -1,5 +1,5 @@
 diff --git a/ledger_service/book.py b/ledger_service/book.py
-index bedc7d8..673fdfe 100644
+index 6bb1f97..01006f2 100644
 --- a/ledger_service/book.py
 +++ b/ledger_service/book.py
 @@ -12,4 +12,8 @@ class Unbalanced(Exception):

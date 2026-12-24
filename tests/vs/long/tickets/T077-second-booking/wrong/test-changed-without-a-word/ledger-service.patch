@@ -1,5 +1,5 @@
 diff --git a/ledger_service/book.py b/ledger_service/book.py
-index bedc7d8..07ca930 100644
+index 6bb1f97..1b0223a 100644
 --- a/ledger_service/book.py
 +++ b/ledger_service/book.py
 @@ -1,4 +1,5 @@

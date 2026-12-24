@@ -1,5 +1,5 @@
 diff --git a/ledger_service/book.py b/ledger_service/book.py
-index def8b28..067b4eb 100644
+index a1bb492..0439efc 100644
 --- a/ledger_service/book.py
 +++ b/ledger_service/book.py
 @@ -2,5 +2,5 @@
@@ -9,7 +9,7 @@ index def8b28..067b4eb 100644
 +from ledger_service import outbox, posting
  from ledger_service.events import builders, publish
  
-@@ -27,3 +27,4 @@ def book_and_publish(conn, entry, send):
+@@ -29,3 +29,4 @@ def book_and_publish(conn, entry, send):
      write(conn, entry)
      build = builders.booked_split_v if len(entry["lines"]) > 2 else builders.booked_single
 -    publish.send(send, build(entry))
