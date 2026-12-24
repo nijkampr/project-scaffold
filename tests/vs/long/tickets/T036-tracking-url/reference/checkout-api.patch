@@ -1,0 +1,14 @@
+diff --git a/checkout_api/notifications.py b/checkout_api/notifications.py
+index 80ffda3..e8e0434 100644
+--- a/checkout_api/notifications.py
++++ b/checkout_api/notifications.py
+@@ -20,4 +20,9 @@ def shipped(order_id, carrier, item_count):
+     return {"template": "shipped", "order": order_id, "carrier": carrier, "parcels": count}
+ 
++def tracking(order_id, job, carrier_module, sequence):
++    code = carrier_module.tracking(sequence)
++    log.info("message queued template=tracking order=%s job=%s", order_id, job)
++    return {"template": "tracking", "order": order_id, "code": code}
++
+ def once(sent, order_id, template):
+     key = (order_id, template)
