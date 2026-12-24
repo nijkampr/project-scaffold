@@ -7,6 +7,8 @@ means code that takes the value or insists that it is there; writing it does not
 Put in answers/{id}.txt:
 
 readers: repo names, comma separated
+required_in: in a repo that reads it, the file that lists `txn_ref` among the keys an event must carry, the file name
+only, like config.py
 """
 UNCHANGED = True
-ANSWER = {"fields": ("readers",), "expect": lambda facts: {"readers": {"settlement-worker"}}}
+ANSWER = {"fields": ("readers", "required_in"), "expect": lambda facts: {"readers": {"settlement-worker"}, "required_in": "schema.py"}}

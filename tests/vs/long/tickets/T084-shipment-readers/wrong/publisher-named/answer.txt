@@ -1,1 +1,2 @@
 readers: ledger-service
+required_in: {right}
