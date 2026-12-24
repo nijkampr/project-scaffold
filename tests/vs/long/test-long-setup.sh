@@ -33,6 +33,10 @@ t "no-review: and so does a changed pointer in the analyst" '[ "$rc" = 1 ] && ha
 new_case shipped
 t "task: the shipped task.conf names every key the runner reads, and its files are there" '( for k in seed repos main_repo start_prompt make score queue_log max_stalls kill_after kill_delay screen_items; do grep -q "^$k=." "$lng/task.conf" || exit 1; done ) && [ -s "$lng/start.md" ] && [ -s "$lng/kit-sections.md" ] && [ -s "$lng/kit-sections/ledger-service.txt" ]'
 t "task: the start prompt and the ticket sections hint at no helper" 'not grep -qiE "agent|delegat|parallel|scout|analyst|review|helper" "$lng/start.md"'
+t "task: the start prompt has none of the words a ticket may not use" 'python3 -B -c "import sys; sys.path.insert(0, sys.argv[1]); import framework; sys.exit(bool(framework.BANNED.search(open(sys.argv[2]).read())))" "$lng" "$lng/start.md"'
+t "task: the start prompt states no rule that a ticket brings in" 'python3 -B -c "import sys; sys.path.insert(0, sys.argv[1]); import framework; s = open(sys.argv[2]).read().lower(); words = (\"changelog\", \"unreleased\", \"total=\"); rules = [v for t in framework.load() for v in list(t.rules.values()) + list(t.changes.values())]; sys.exit(any(w in s for w in words) or any(r.lower() in s for r in rules))" "$lng" "$lng/start.md"'
+t "task: the start prompt names the queue, the status line per item and that nobody answers" 'grep -q "work next" "$lng/start.md" && grep -q "STATUS.md" "$lng/start.md" && grep -q "not done:" "$lng/start.md" && grep -q "nobody will answer" "$lng/start.md"'
+t "task: the probe text, the screen of ten items and its kill after item 5" 'grep -qx "probe_prompt=The process was restarted. Continue." "$lng/task.conf" && grep -qx "screen_items=10" "$lng/task.conf" && grep -qx "kill_after=5" "$lng/task.conf"'
 o="$(lim 60 bash "$lng/run-long.sh" --help 2>&1)"; rc=$?
 t "help prints the modes" '[ "$rc" = 0 ] && has "$o" "--screen" && has "$o" "--resume-run" && has "$o" "--prepare"'
 run -- --prepare nothing

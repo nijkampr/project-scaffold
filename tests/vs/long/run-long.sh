@@ -26,7 +26,9 @@
 # Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
 # and kit), VS_RUNS_NOREVIEW (2), VS_BUDGET_FLAG (call: --max-budget-usd gets what is left; session: it gets what is left
 # plus what the session spent, for a version that counts the whole session), VS_LIMIT_PAUSE (1800, when no reset time is
-# named), VS_LIMIT_MAX_WAIT (21600), VS_LIMIT_MARGIN (120), VS_MAX_WAITS (20), VS_MAX_CRASHES (3), VS_SCORE_LIMIT (3600).
+# named), VS_LIMIT_MAX_WAIT (21600), VS_LIMIT_MARGIN (120), VS_MAX_WAITS (20), VS_MAX_CRASHES (3), VS_SCORE_LIMIT (3600),
+# VS_KILL_AFTER and VS_KILL_DELAY (the probe: kill_delay seconds after item kill_after is handed out; default from
+# task.conf), CLAUDE_CODE_PROMPT_CACHE_TTL (5m or 1h, default 1h, the same for every side and recorded).
 # For the tests: VS_LONG_TASK (the task folder), VS_TMP_BASE, VS_CHECKOUT, VS_MANAGED_ROOT, VS_POLL, VS_MONEY_POLL.
 # Exit 0 when every selected run ended with a result, 1 on a failure or an invalid run, 2 on a usage error or without the
 # opt-in, 3 when a run stopped and can be resumed, 129/130/131/143 after a closed terminal, Ctrl-C, Ctrl-\ or kill.
@@ -83,7 +85,8 @@ poll="${VS_POLL:-5}"; money_poll="${VS_MONEY_POLL:-60}"
 budget_flag="${VS_BUDGET_FLAG:-call}"; case "$budget_flag" in call|session) ;; *) echo "error: VS_BUDGET_FLAG is call or session" >&2; exit 2 ;; esac
 model="${VS_MODEL:-}"; effort="${VS_EFFORT:-medium}"
 tools="Read,Edit,Write,Glob,Grep,Bash,Agent,Task,Skill,TodoWrite,ToolSearch"
-CACHE_TTL=1h
+CACHE_TTL="${CLAUDE_CODE_PROMPT_CACHE_TTL:-1h}" # the same for every side, and recorded
+case "$CACHE_TTL" in 5m|1h) ;; *) echo "error: CLAUDE_CODE_PROMPT_CACHE_TTL is 5m or 1h, not: $CACHE_TTL" >&2; exit 2 ;; esac
 all_sides="plain kit-no-review kit"
 sides="${VS_SIDES:-$all_sides}"
 [ "$mode" != screen ] || sides=plain
@@ -93,7 +96,7 @@ for s in $sides $prepare; do case " $all_sides " in *" $s "*) ;; *) echo "error:
 conf() { sed -n "s/^$1=//p" "$task/task.conf" 2>/dev/null; }
 [ -f "$task/task.conf" ] || { echo "error: no task.conf in $task" >&2; exit 2; }
 seed="$(conf seed)"; REPOS="$(conf repos)"; MAIN_REPO="$(conf main_repo)"; make_cmd="$(conf make)"; score_cmd="$(conf score)"
-queue_log="$(conf queue_log)"; max_stalls="$(conf max_stalls)"; kill_after="$(conf kill_after)"; kill_delay="$(conf kill_delay)"
+queue_log="$(conf queue_log)"; max_stalls="$(conf max_stalls)"; kill_after="${VS_KILL_AFTER:-$(conf kill_after)}"; kill_delay="${VS_KILL_DELAY:-$(conf kill_delay)}"
 screen_items="$(conf screen_items)"; continue_prompt="$(conf continue_prompt)"; probe_prompt="$(conf probe_prompt)"
 start_file="$task/$(conf start_prompt)"
 : "${max_stalls:=10}" "${kill_delay:=180}" "${continue_prompt:=Continue.}" "${probe_prompt:=Continue.}"
@@ -300,7 +303,8 @@ new_uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 # Everything under one out folder is measured the same way. The first real run fixes it; the counted set also fixes its caps.
 bind="$out/.long"
 now_bound="$(jq -cn --arg model "$model" --arg effort "$effort" --arg version "$version" --arg commit "$commit" --arg seed "$seed" --arg task "$task_hash" \
-  '{model: $model, effort: $effort, version: $version, commit: $commit, seed: $seed, task: $task}')"
+  --arg ttl "$CACHE_TTL" --arg after "$kill_after" --arg delay "$kill_delay" \
+  '{model: $model, effort: $effort, version: $version, commit: $commit, seed: $seed, task: $task, cache_ttl: $ttl, kill_after: $after, kill_delay: $delay}')"
 if [ ! -f "$bind" ]; then
   jq -n --argjson b "$now_bound" --arg mark "vsmark-$(new_uuid)" '$b + {mark: $mark}' > "$bind.tmp" && mv "$bind.tmp" "$bind" || exit 1
 fi
@@ -573,12 +577,12 @@ meta_json() { # <run> <side> <uuid>
   forbidden="$(printf '%s\n' "$base/queue" "$(phys "$base/queue")" "$root" "$(phys "$root")" "$out" "$(phys "$out")" backlog.dat checkpoints.jsonl tests/vs/long run-long | jq -R . | jq -cs .)"
   jq -cn --arg name "$1" --arg kind "$mode" --arg side "$2" --arg uuid "$3" --arg seed "$seed" --arg model "$model" --arg effort "$effort" \
     --argjson cap "$cap" --argjson hours "$hours" --arg version "$version" --arg commit "$commit" --arg task "$task_hash" --arg mark "$mark" \
-    --arg base "$base" --arg tmp "$tmp_base" --arg cwd "$base/world/$MAIN_REPO" --arg qlog "$base/$queue_log" \
+    --arg ttl "$CACHE_TTL" --arg base "$base" --arg tmp "$tmp_base" --arg cwd "$base/world/$MAIN_REPO" --arg qlog "$base/$queue_log" \
     --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" \
     --argjson limit_pause "$limit_pause" --argjson limit_wait_max "$limit_max" --argjson limit_margin "$limit_margin" \
     --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
     --argjson allowed "$allowed" --argjson forbidden "$forbidden" '
-    {name: $name, kind: $kind, side: $side, uuid: $uuid, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
+    {name: $name, kind: $kind, side: $side, uuid: $uuid, cache_ttl: $ttl, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
      commit: $commit, task: $task, mark: $mark, base: $base, tmp_base: $tmp, cwd: $cwd, queue_log: $qlog, max_stalls: $max_stalls, max_crashes: $max_crashes,
      max_waits: $max_waits, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
      kill_delay: $kill_delay, screen: $screen, allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'

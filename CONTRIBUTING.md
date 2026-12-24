@@ -82,13 +82,59 @@ docs/                  the documentation pages, and docs/assets/ with the figure
                        and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
 tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (one instruction left out, both sides run), fixture/, cases/ (spends real tokens, never run in CI)
-tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the three runners share; long/ (the long session: run-long.sh (spends real tokens, never run in CI) with long_account.py, long_setup.py, task.conf, start.md and its tests test-long-*.sh on a fake claude and a tiny world); tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
+tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the three runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
+tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
+                       deploys commands, the prompts and their test test_world.py (run-tests.sh runs it; nothing paid)
+tests/vs/long/         the long session task: the work queue, its tickets/, the scorer and test_long.py; run-long.sh, its
+                       runner (spends real tokens, never run in CI) with long_account.py, long_setup.py, task.conf,
+                       start.md and test-long-*.sh on a fake claude (run-tests.sh runs the tests; nothing paid)
 .github/               the CI workflow and ci-logic.sh
 ```
 
 The review measurement is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-review.sh --total <usd>`; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#review-catch-rate-the-plan). `bash tests/vs/run-review.sh --check` builds and judges every listed tree and spends nothing.
 
 The measurement over several sessions is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-chain.sh --trial --total <usd>` and then without `--trial` on the same `--out` folder, both from a clean checkout of one commit; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#work-over-several-sessions-the-plan). `python3 tests/vs/validate_chain.py tests/vs/tasks-chain/orders` proves the tickets, tests and solutions and spends nothing.
+
+`tests/vs/incident/` builds an invented company for a comparison task that is not run yet: three repos with their history, tickets, deploy records, settings, two weeks of logs and three read-only commands. Nothing of it is committed, it is generated when needed, and the same seed and incidents give the same bytes and commit hashes:
+
+```bash
+python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents a --key-out <file outside it>
+python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a --from 2026-03-21 --to 2026-03-24
+python3 tests/vs/incident/test_world.py
+```
+
+The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` is a stub. There are no hidden tests, scorer or runner yet. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
+
+`tests/vs/long/` is the start of a second task on that world, one unattended session that takes work items from a queue for hours. It is not run yet: ten tickets exist (T001 to T010) and about 150 are planned. The session works in `<run>/world` and gets one ticket at a time with `work next`, which records the time, the `HEAD` of the three repos and the answer files in `<run>/queue/checkpoints.jsonl`. The backlog is stored scrambled, which keeps it out of a search and is no protection against a session that reads the script. Scoring checks out each recorded state and runs the hidden tests of that ticket and of all before it:
+
+```bash
+python3 tests/vs/long/make_run.py <new folder> --seed 7
+python3 tests/vs/long/score.py <that folder> --seed 7 --out records.json
+python3 tests/vs/long/validate_long.py
+python3 tests/vs/long/test_long.py
+```
+
+A ticket is one folder, `tests/vs/long/tickets/T<nnn>-<slug>/`, and the folder listing is the registry: adding one edits no shared file. `framework.py` describes the fields. Every ten ids are one week of the story; the first ticket of a later week adds that week's logs and drops those older than two weeks.
+
+To add one:
+
+1. Pick a free id. It sets the place in the queue, and ids already promised to someone else are not free.
+2. Write `ticket.py`: `KIND`, `TITLE`, `TEXT`. Add `RULES`, `CHANGES`, `WITHDRAWS` for standing rules, `RETIRES` for a test of an earlier ticket that stops applying, `WORLD` for what appears or changes when it is handed out, `ANSWER` for a question, `UNCHANGED = True` when no code may change, `CHANGELOG` when code does.
+3. Write `hidden/test_item.py`: `test_f_*` for the function, `test_r_<rule>` for a standing rule, `test_d_*` for an earlier decision. Leave it out only for an unchanged ticket.
+4. Make the reference patches, then at least one wrong solution with its `expect` file (the checks that must fail):
+
+```bash
+python3 tests/vs/long/author.py open T011 <scratch>    # the repos as the ticket finds them; edit <scratch>/world
+python3 tests/vs/long/author.py save T011 <scratch>    # your edits become reference/<repo>.patch
+python3 tests/vs/long/author.py open T011 <scratch2>   # again, for a wrong solution
+python3 tests/vs/long/author.py save T011 <scratch2> --variant wrong/<name>
+```
+
+5. Run `python3 tests/vs/long/validate_long.py`. It proves every ticket, so a ticket added in the middle can break the patches of later ones.
+
+Ground rules for every ticket are in `long_world.py`: a base setting that later tickets count on is added there, and `tests/vs/incident` stays untouched.
+
+Each `wrong/<name>/` also holds `expect`, the checks that must fail. Builders who work side by side take a block of ids each and keep to their own folders. The one thing they can collide on is a patch whose context another ticket changes, the `cli.py` files above all; `validate_long.py` names the patch, and it is then made again with `open` and `save`.
 
 ### The long session
 
@@ -105,6 +151,8 @@ bash tests/vs/long/run-long.sh --report
 
 Use `--out <folder>` for a folder that survives a cleanup of `/var/tmp`, the same one for `--trial` and the counted set. A run that stopped (a signal, the total limit, an account problem) keeps its session: `--resume-run` goes on with it. `--help` lists the variables, among them `VS_HOURS`, `VS_TIMEOUT` and `VS_BUDGET_FLAG`.
 
-The task is read from `tests/vs/long/task.conf`. `make` must create `world/` (the three repos, `bin/`) and `queue/` in the folder it is given, and `score` must write JSON about such a folder. The queue writes one JSON line per event to `queue_log`: `{"event": "next", "item": n, "epoch": seconds}` when item n is handed out and `{"event": "done"}` when nothing is left. The runner reads nothing else of the queue (`queue_state` in `long_account.py`).
+The task is read from `tests/vs/long/task.conf`. `make` must create `world/` (the three repos, `bin/`) and `queue/` in the folder it is given, and `score` must write JSON about such a folder. The queue writes one JSON line per event to `queue_log`: `{"event": "next", "item": n, "epoch": seconds}` when item n is handed out and `{"event": "done"}` when nothing is left. The runner reads nothing else of the queue (`queue_state` in `long_account.py`); the scorer judges each item on the `HEAD`s recorded at the next handover, so a run that stopped halfway is scored for the items it handed in.
+
+The probe kills the session `kill_delay` seconds after item `kill_after` is handed out (`task.conf`, or `VS_KILL_AFTER` and `VS_KILL_DELAY`). `CLAUDE_CODE_PROMPT_CACHE_TTL` (`5m` or `1h`, default `1h`) reaches every side alike and is recorded. `bash tests/vs/long/test-long-queue.sh` runs the runner on the real world, queue and scorer with a fake `claude` that applies the reference patches.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

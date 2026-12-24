@@ -1,0 +1,6 @@
+{
+  "reconcile": {"days": "daily", "hour_utc": 2, "lookback_hours": 24},
+  "release-holds": {"days": "daily", "hour_utc": 4, "lookback_hours": 24},
+  "settle-deferred": {"days": "daily", "hour_utc": 5, "lookback_hours": 24},
+  "cleanup": {"days": "sun", "hour_utc": 3, "lookback_hours": 168}
+}

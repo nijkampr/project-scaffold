@@ -43,7 +43,7 @@ plan() { printf '%s' "$1" > "$bin/plan.json"; rm -f "$bin/calls.n"; }
 conf() { grep -v "^$1=" "$tk/task.conf" > "$tk/task.conf.new"; echo "$1=$2" >> "$tk/task.conf.new"; mv "$tk/task.conf.new" "$tk/task.conf"; }
 # (set ENVS_EXEC=exec in a background subshell, so that $! is the runner itself and a signal reaches it)
 envs() {
-  ${ENVS_EXEC:-} env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN PATH="$bin:$PATH" VS_LONG_TASK="$tk" VS_TMP_BASE="$sb" VS_CHECKOUT="$co" VS_NO_AUTH_ENV=1 \
+  ${ENVS_EXEC:-} env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_PROMPT_CACHE_TTL -u VS_KILL_AFTER -u VS_KILL_DELAY PATH="$bin:$PATH" VS_LONG_TASK="$tk" VS_TMP_BASE="$sb" VS_CHECKOUT="$co" VS_NO_AUTH_ENV=1 \
     VS_POLL=0.2 VS_LIMIT_MARGIN=0 VS_LIMIT_PAUSE=1 VS_MODEL=claude-opus-5-6 VS_CAP=20 VS_HOURS=1 VS_TIMEOUT=60 "$@"
 }
 # run [VAR=value ...] -- <arguments of run-long.sh>: sets o and rc

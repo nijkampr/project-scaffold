@@ -50,6 +50,29 @@ plan '{"calls": [{"take": 1, "sleep": 2}, {"take": 9}]}'
 trial
 t "probe: not before the configured delay has passed" '[ "$(rj ".calls[0].killed_by")" = "" ]'
 
+new_case ttl
+plan '{"default": {"take": 9}}'
+run -- --trial --total 100
+t "cache: without the variable every side gets the 1 hour lifetime, and the record says so" '[ "$rc" = 0 ] && [ "$(argv .ttl 1) $(argv .ttl 2) $(argv .ttl 3)" = "1h 1h 1h" ] && [ "$(rj .cache_ttl)" = 1h ] && [ "$(rj .cache_ttl trial-kit)" = 1h ]'
+new_case ttl-5m
+plan '{"default": {"take": 9}}'
+run CLAUDE_CODE_PROMPT_CACHE_TTL=5m -- --trial --total 100
+t "cache: the variable reaches every side unchanged and lands in each record" '[ "$rc" = 0 ] && [ "$(argv .ttl 1) $(argv .ttl 2) $(argv .ttl 3)" = "5m 5m 5m" ] && [ "$(rj .cache_ttl)" = 5m ] && [ "$(rj .cache_ttl trial-kit)" = 5m ] && [ "$(rj .cache_ttl trial-kit-no-review)" = 5m ]'
+run -- --screen --total 100
+t "cache: another lifetime under the same out folder is refused" '[ "$rc" = 2 ] && has "$o" "cache_ttl" && [ "$(ncalls)" = 3 ]'
+new_case ttl-bad
+run CLAUDE_CODE_PROMPT_CACHE_TTL=2h -- --trial --total 100
+t "cache: a lifetime that does not exist starts nothing" '[ "$rc" = 2 ] && has "$o" "5m or 1h" && [ "$(ncalls)" = 0 ]'
+new_case kill-env
+plan '{"calls": [{"take": 2, "sleep": 60}, {"take": 9}]}'
+run VS_KILL_AFTER=2 VS_KILL_DELAY=0 -- --trial --total 100
+t "probe: VS_KILL_AFTER and VS_KILL_DELAY replace the values of the task, and are recorded" '[ "$(rj .probe.status)" = done ] && [ "$(rj .probe.after_item)" = 2 ] && [ "$(rj .kill_after)" = 2 ] && [ "$(rj .kill_delay)" = 0 ]'
+run VS_KILL_AFTER=3 VS_KILL_DELAY=0 -- --screen --total 100
+t "probe: another probe point under the same out folder is refused" '[ "$rc" = 2 ] && has "$o" "kill_after"'
+new_case kill-env-bad
+run VS_KILL_AFTER=half -- --trial --total 100
+t "probe: a probe point that is no number starts nothing" '[ "$rc" = 2 ] && [ "$(ncalls)" = 0 ]'
+
 new_case screen
 plan '{"calls": [{"take": 3, "sleep": 60}]}'
 run -- --screen --total 100

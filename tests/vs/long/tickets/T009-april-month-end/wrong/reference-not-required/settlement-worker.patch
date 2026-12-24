@@ -1,0 +1,11 @@
+diff --git a/settlement_worker/events/schema.py b/settlement_worker/events/schema.py
+index fbe2bd2..751fa60 100644
+--- a/settlement_worker/events/schema.py
++++ b/settlement_worker/events/schema.py
+@@ -5,5 +5,5 @@ COMMON = ("event_id",)
+ PER_TYPE = {
+     "payment.authorized": ("job", "amount_minor", "currency", "merchant"),
+-    "entry.booked": ("job", "entry_id", "txn_ref", "amount_minor"),
++    "entry.booked": ("job", "entry_id", "amount_minor"),
+     "entry.reversed": ("job", "entry_id", "reason"),
+     "partner.notice": ("topic",),

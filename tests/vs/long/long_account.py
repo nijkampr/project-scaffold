@@ -481,7 +481,7 @@ def record(rec, status, why):
         handed, done = state.get("handed", 0), state.get("done", False)
     old = read_json(os.path.join(rec, "record.json"), {})
     out = {k: meta.get(k) for k in ("name", "kind", "side", "seed", "model", "effort", "cap", "hours", "version",
-                                    "commit", "task", "mark")}
+                                    "commit", "task", "mark", "cache_ttl", "kill_after", "kill_delay")}
     final = status in FINAL
     out.update({
         "status": status, "reason": why, "session_id": meta["uuid"], "calls": calls,

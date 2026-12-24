@@ -6542,6 +6542,34 @@ while IFS= read -r l; do
   esac
 done < "$vsro"
 upx "vs-review: tests/vs/test-review.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsro"'
+# The world of the investigation task (tests/vs/incident): generated twice over and checked without a model, one case per line.
+if command -v python3 >/dev/null 2>&1; then
+  vsw="$tmp/vs-world.out"
+  if lim 600 python3 "$root/tests/vs/incident/test_world.py" > "$vsw" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-world: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-world: ${l#FAIL  }" ;;
+    esac
+  done < "$vsw"
+  upx "vs-world: tests/vs/incident/test_world.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsw"'
+else
+  skipn "vs-world: python3 is not installed"
+fi
+# The long session task (tests/vs/long): the work queue, the scorer and the proof of every ticket, without a model.
+if command -v python3 >/dev/null 2>&1; then
+  vsl="$tmp/vs-long.out"
+  if lim 900 python3 "$root/tests/vs/long/test_long.py" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-long: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-long: ${l#FAIL  }" ;;
+    esac
+  done < "$vsl"
+  upx "vs-long: tests/vs/long/test_long.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsl"'
+else
+  skipn "vs-long: python3 is not installed"
+fi
 # The chain of tickets (tests/vs/run-chain.sh): the check, the validation, the runner and the report on three tiny tickets.
 # Beside it, the proof of the real chain task: each takes minutes, and neither waits on the other.
 vsp=""
@@ -6558,9 +6586,9 @@ vsc="$tmp/vs-chain.out"
 vsp="$vsp $!"
 # The runner of the long session (tests/vs/long), against a fake claude: setups, the session loop, the money and the stops.
 if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-  for vsn in setup loop money; do
+  for vsn in setup loop money queue; do
     vsl="$tmp/vs-long-$vsn.out"
-    if lim 900 bash "$root/tests/vs/long/test-long-$vsn.sh" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
+    if lim 1800 bash "$root/tests/vs/long/test-long-$vsn.sh" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
     while IFS= read -r l; do
       case "$l" in
         "ok    "*) count=$((count + 1)); echo "ok    vs-long-$vsn: ${l#ok    }" ;;

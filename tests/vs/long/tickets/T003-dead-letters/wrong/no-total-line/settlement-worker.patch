@@ -1,0 +1,22 @@
+diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
+index 34eccf8..be32a01 100644
+--- a/settlement_worker/cli.py
++++ b/settlement_worker/cli.py
+@@ -9,5 +9,6 @@ def build_parser():
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("job", help="one job").add_argument("job")
+-    sub.add_parser("dead-letters", help="set aside events per code")
++    letters = sub.add_parser("dead-letters", help="set aside events per code")
++    letters.add_argument("--code", help="list the events of one code")
+     return parser
+ 
+@@ -19,4 +20,9 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("%s\n" % (row["status"] if row else "unknown job"))
+         return 0 if row else 1
++    if args.code:
++        rows = conn.execute("SELECT event_id FROM dead_letter WHERE code = ? ORDER BY received_at, event_id",
++                            (args.code,)).fetchall()
++        out.write("".join("%s\n" % row[0] for row in rows))
++        return 0
+     for row in conn.execute("SELECT code, COUNT(*) FROM dead_letter GROUP BY code ORDER BY code"):
+         out.write("%s %d\n" % (row[0], row[1]))

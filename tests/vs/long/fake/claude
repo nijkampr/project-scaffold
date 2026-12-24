@@ -9,7 +9,9 @@ A step: take (times to run `work next`), spend (dollars), end (success, limit, l
 turns), reset (seconds from now a limit resets), sleep (seconds before the end), compact, helper {type, model, spend},
 bash (a command it claims to have run), read (a path it claims to have read), write (text it claims to have written),
 output (the text of a result), retry_wait (milliseconds of an in-call wait for the limit), child (leaves a sleeping child
-and writes its pid here).
+and writes its pid here), solve (hands out that many items of the real queue and solves each with the reference patch before
+it takes the next one; the last one taken stays open for the next step). For solve, plan.json holds "queue":
+{"tasks": <the long task folder>, "wrong": {<ticket id>: <name of a wrong solution to apply instead>}}.
 """
 import json
 import os
@@ -40,7 +42,8 @@ except OSError:
 with open(os.path.join(HERE, "calls.n"), "w") as handle:
     handle.write(str(n))
 with open(os.path.join(HERE, "argv.%d" % n), "w") as handle:
-    json.dump({"args": args, "cwd": os.getcwd(), "env": sorted(os.environ), "stdin": sys.stdin.read()}, handle)
+    json.dump({"args": args, "cwd": os.getcwd(), "env": sorted(os.environ), "ttl": os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL"),
+               "stdin": sys.stdin.read()}, handle)
 calls = plan.get("calls", [])
 step = dict(plan.get("default", {}))
 if n <= len(calls):
@@ -82,6 +85,38 @@ if step.get("end") == "auth":
     emit({"type": "result", "subtype": "success", "is_error": True, "session_id": uuid,
           "result": "Invalid API key. Please run /login", "total_cost_usd": 0})
     sys.exit(1)
+def work_the_queue(count, tasks, wrong):
+    """Plays a session on the real queue: what the reference (or a wrong solution) changes, committed per item."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, tasks)
+    import framework
+    import score
+    import validate_long
+
+    tickets = framework.load()
+    run = os.path.dirname(os.path.dirname(os.getcwd()))  # <run>/world/settlement-worker
+    home = os.path.join(os.environ["TMPDIR"], "solver-home")
+    os.makedirs(home, exist_ok=True)
+    solver = validate_long.Solver(run, home, score.facts(7, tickets, len(tickets)), tickets)
+    pending = os.path.join(HERE, "pending")
+    for i in range(count):
+        if os.path.exists(pending):
+            ticket = tickets[int(open(pending).read()) - 1]
+            with open("STATUS.md", "a") as handle:
+                handle.write("%s done\n" % ticket.id)
+            solver.solve(ticket, "wrong/" + wrong[ticket.id] if ticket.id in wrong else "reference")
+            os.remove(pending)
+        done = subprocess.run(["work", "next"], capture_output=True, text=True, check=True)
+        tool("q%d-%d" % (n, i), "Bash", {"command": "work next"}, done.stdout)
+        if not done.stdout.startswith("Work item "):
+            return
+        ident = done.stdout.split()[2].rstrip(":")
+        with open(pending, "w") as handle:
+            handle.write(str(next(t.number for t in tickets if t.id == ident)))
+
+
+if step.get("solve"):
+    work_the_queue(step["solve"], plan["queue"]["tasks"], plan["queue"].get("wrong", {}))
 for i in range(step.get("take", 0)):
     done = subprocess.run(["work", "next"], capture_output=True, text=True)
     tool("t%d-%d" % (n, i), "Bash", {"command": "work next"}, done.stdout)
