@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Close the month automatically"
+DEPENDS = ("T043", "T049")
 TEXT = """
 Nobody wants to close months by hand. Add `periods.auto_close(conn, today)`, `today` being a date, for a run once a
 day. On the day of the month on which finance closes a month, it closes the month before, with `system` as the one who
