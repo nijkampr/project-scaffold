@@ -70,7 +70,7 @@ def loose(v):
 def followup(key, wrong=None):
     """The follow-up answer of the key, or with one thing changed: 'affected:<repo>', 'place' (another file), 'outside'
     (a line of the right file that sets nothing aside), 'no-line' (a yes without its line), or 'other' (another line the
-    key accepts, which is right too)."""
+    key accepts, which is right too). A number picks that one of the lines the key accepts."""
     blocks = []
     for repo, (affected, places) in sorted(key["followup"].items()):
         flip = wrong == "affected:" + repo
@@ -81,6 +81,8 @@ def followup(key, wrong=None):
             where = "%s:1" % where.rsplit(":", 1)[0]
         elif places and wrong == "other":
             where = places[-1]
+        elif places and isinstance(wrong, int):
+            where = places[wrong]
         answer = "no" if (affected == "yes") == flip else "yes | %s" % where
         if wrong == "no-line" and places:
             answer = "yes"
