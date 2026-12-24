@@ -7,3 +7,4 @@ Add `notifications.shipping_parts(shipping_minor, parcels)` in checkout: a list 
 the shipping cost divided as `money.split` divides with equal weights.
 """
 CHANGELOG = {"checkout-api": "notifications: the shipping cost can be shown per parcel"}
+WORLD = {"edits": {"HB-2310": [("Joris Feenstra", "2026-03-24 10:00", "Agreed as it stands.", "2026-04-16 16:00")]}}
