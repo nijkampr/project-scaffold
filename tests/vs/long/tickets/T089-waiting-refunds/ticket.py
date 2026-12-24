@@ -1,6 +1,6 @@
 KIND = "build"
 TITLE = "Refunds waiting for a person, listed"
-DEPENDS = ("T085",)  # adds the command to the module T085 creates
+DEPENDS = ("T030", "T085")  # adds the command to the module T085 creates
 TEXT = """
 Support has no way to see which refunds sit waiting for somebody to look at them.
 

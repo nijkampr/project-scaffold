@@ -1,12 +1,17 @@
 import unittest
 
 import helpers
-from settlement_worker import db, holds, migrations, ops_cli, refund
+from settlement_worker import db, holds, ops_cli, refund
+try:
+    from settlement_worker import migrations
+except ImportError:  # the worker has no steps yet
+    migrations = None
 
 
 def store():
     conn = db.connect()
-    migrations.apply(conn, migrations.STEPS)
+    if migrations:
+        migrations.apply(conn, migrations.STEPS)
     conn.executescript(holds.SCHEMA)
     return conn
 
