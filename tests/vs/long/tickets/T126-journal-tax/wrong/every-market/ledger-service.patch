@@ -1,5 +1,5 @@
 diff --git a/ledger_service/exports/bookkeeping.py b/ledger_service/exports/bookkeeping.py
-index 9e99816..4c750ef 100644
+index 5d48179..25b4054 100644
 --- a/ledger_service/exports/bookkeeping.py
 +++ b/ledger_service/exports/bookkeeping.py
 @@ -6,4 +6,7 @@ def block(entry, date):
@@ -9,4 +9,4 @@ index 9e99816..4c750ef 100644
 +    return sum(value for e in entries for account, value in e["lines"] if account.startswith("tax:"))
 +
  def journal(entries, date):
-     total = sum(v for e in entries for _, v in e["lines"] if v > 0)
+     for entry in entries:

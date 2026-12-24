@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Bookkeeper journal: tax lines rounded per line or per total"
+DEPENDS = ("T053",)
 TEXT = """
 The bookkeeper wants the tax of one market at the foot of the journal, and asks whether it is rounded line by line or
 once over the total. Add `bookkeeping.tax_total(entries, market)` to the ledger's `exports.bookkeeping`. `entries` are
