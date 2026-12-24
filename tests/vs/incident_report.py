@@ -12,6 +12,7 @@ import os
 import sys
 
 sys.dont_write_bytecode = True
+from incident_account import MEASURED_CLI  # noqa: E402 (after the line above, so no cache is written)
 
 SIDES = ("plain", "kit", "kit-no-review")
 RUNS_WANTED = 6      # runs per side below which there is no verdict
@@ -180,17 +181,20 @@ def run_lines(name, rec):
     if not isinstance(rec.get("cost"), (int, float)):
         out.append("  cost: spend unknown (counted against the limit %s)" % money(rec.get("cost_counted", 0)))
     else:
-        out.append("  cost %s (reported: last %s, sum %s, read as %s; computed %s; counted against the limit %s)" % (
-            money(rec["cost"]), money(rec.get("cost_reported_last", 0)), money(rec.get("cost_reported_sum", 0)),
-            rec.get("cost_reading"), money(rec.get("cost_computed", 0)), money(rec.get("cost_counted", 0))))
+        out.append("  cost %s (last reported total %s, totals that dropped %d; computed %s; counted against the limit %s)" % (
+            money(rec["cost"]), money(rec.get("cost_reported_last", 0)), rec.get("cost_resets", 0),
+            money(rec.get("cost_computed", 0)), money(rec.get("cost_counted", 0))))
         if rec.get("spend_unknown"):
             out.append("  spend unknown: a prompt left no result and no transcript, so the cost holds only what was seen")
+    if rec.get("cli_unmeasured"):
+        out.append("  warning: run on %s, the way costs are added up was measured on %s" % (
+            rec.get("claude_version"), MEASURED_CLI))
     out.append("  by model, as reported: %s" % split(rec.get("by_model_reported") or {}))
     if rec.get("computed_within_5pct"):
         out.append("  by phase: %s" % phases(rec.get("by_phase") or {}))
         out.append("  by agent: %s" % split(rec.get("by_agent") or {}))
     else:
-        out.append("  by phase and by agent left out: the computed cost is more than 5% from the reported one")
+        out.append("  warning: reported and computed cost differ by more than 5%, so by phase and by agent are left out")
     for p in rec.get("prompts", []):
         out.append("    prompt %d: %s reported, %s computed, %ss, main context %s, cache read %s, write %s, compactions %d%s%s" % (
             p["n"], "-" if p.get("cost_reported") is None else money(p["cost_reported"]), money(p["cost"]), p["secs"],

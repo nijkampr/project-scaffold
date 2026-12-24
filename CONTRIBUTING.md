@@ -203,7 +203,7 @@ bash tests/vs/run-incident.sh --report                        # every part of th
 bash tests/vs/run-incident.sh --recheck <run>                 # scans and grades a stored run again, no claude
 ```
 
-Read the trial before the counted set. In each record, `cost_reading` should say `cumulative`, `computed_within_5pct` should be true and `leaks` should be empty.
+Read the trial before the counted set. In each record, `cost_resets` should be 0, `computed_within_5pct` should be true, `cli_unmeasured` should be false and `leaks` should be empty.
 
 | Setting | Default |
 |---|---|
@@ -217,9 +217,12 @@ Read the trial before the counted set. In each record, `cost_reading` should say
 
 - A run starts only when the money spent under the run folder, its cap and a quarter of the cap fit under `--total`. A record that is half written stops every later start: `--write-off <run>` closes it. A finished record with a half written file next to it stays as it is.
 - `--max-budget-usd` counts the call it is passed to, a resumed one too, while `total_cost_usd` in its result stays the session's total. Measured on Claude Code 2.1.354 with three Haiku calls: a resumed call passed with a budget below the session's total and above its own cost, and one with a budget below its own cost ended with `error_max_budget_usd`. Check it again after a CLI upgrade.
-- Also measured on 2.1.354 with Haiku: after a call that was killed (SIGKILL), `total_cost_usd` of the next resumed call does not include the killed one. The runner adds the computed cost of a killed call on top of what later calls report.
-- A prompt that was stopped counts against the limits at what its transcript shows, and at the prompt cap only when the transcript shows nothing.
-- The report's cost per correct result uses what was spent (`cost`), never `cost_counted`, which is raised to a cap when in doubt. A run with a prompt that shows nothing, or one written off without a transcript, has `spend_unknown`, and its side gets no cost verdict.
+- Also measured on 2.1.354 with Haiku: after a call that was killed (SIGKILL), `total_cost_usd` of the next resumed call does not include the killed one, and the calls before it stay in.
+- So one rule gives both `cost` and what counts against the limits: the last reported total, plus the total before each drop (a lower total starts a new segment), plus the computed cost of every call that ended without a result. Totals are not summed otherwise. A call that was stopped while a request was under way can have spent more than its transcript shows. A call with neither result nor transcript counts at the prompt cap against the limits, and the spend of that run is unknown (`spend_unknown`).
+- The difference between reported and computed cost is recorded (`computed_within_5pct`) and shown as a warning. It changes no figure.
+- The rule holds for the CLI version it was measured on, so the runner starts nothing on another one. `VS_ANY_CLI_VERSION=1` overrides that and marks the records (`cli_unmeasured`), and the report warns. After a CLI upgrade, measure both facts again and change `MEASURED_CLI` in `tests/vs/incident_account.py`.
+- The report's cost per correct result uses what was spent (`cost`), never `cost_counted`, which is raised to a cap when in doubt. Do not interrupt a counted set: what an interrupted run spent stays in its side's cost per correct result, and a run of unknown spend removes the cost verdict of its side. A run stopped during setup, before any call of the model, counts as zero spend.
+- A runner killed with SIGKILL cannot redact. The next run call and `--write-off` replace the secrets in the run folders it left, so call them with the same sign-in variable set.
 - A run that died, reached the judge or read outside its own folder is `invalid`, never wrong. `--retry-invalid` repeats it, at most twice per side. A trial goes on with the other sides after an invalid run and ends with exit 1.
 - The scratch folders of the system (`/tmp`, `/var/tmp`, `/var/folders`) are no leak by themselves. The checkout, the run folder, your home folder and the folders of other sessions are, wherever they are. Each session gets its own `TMPDIR` in its session's work folder.
 - `--recheck <run>` puts a stored run through the scan and the judge of your checkout, which has to be clean. A run that is invalid only because of the scan becomes valid and gets its score; the record keeps what it said before and names both commits. It does not change the commit the run folder is bound to, so new runs after a commit still need a new `--out`. The kept workspace is from the run's commit: recheck only while the task folder has not changed since.

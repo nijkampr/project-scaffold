@@ -28,7 +28,8 @@
 #     reads outside its own folder. --sandbox also hides the checkout and the run folder from claude (sandbox-exec or bwrap).
 #   - Never starts while a record is missing or half written.
 #
-# Other variables: VS_EFFORT (medium), VS_SEED (1), VS_INCIDENT (a), VS_SIDES, VS_TRIALS (trial runs per side, 1), VS_OUT, VS_PASS_ENV.
+# Other variables: VS_EFFORT (medium), VS_SEED (1), VS_INCIDENT (a), VS_SIDES, VS_TRIALS (trial runs per side, 1), VS_OUT, VS_PASS_ENV,
+# VS_ANY_CLI_VERSION=1 (run on a Claude Code version the cost rule was not measured on).
 # For the tests: VS_INCIDENT_TASK (the task folder), VS_TMP_BASE, VS_CHECKOUT, VS_MANAGED_ROOT, VS_SCORE_LIMIT.
 # Exit 0 when every selected run is finished, 1 when one was invalid or something failed, 2 on a usage error or a refusal, 3 when
 # the total limit stopped it, 129/130/131/143 after a signal.
@@ -258,6 +259,36 @@ $(run_folders)
 EOT
 }
 
+exec 3>&2
+redact_shapes() { # <folder>: strings with the form of a key, for example from a sign-in file in HOME
+  python3 -B -I -c '
+import os, re, sys
+shapes = re.compile(rb"(?<![A-Za-z0-9])(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16})")
+for d, ds, fs in os.walk(sys.argv[1]):
+    for f in fs:
+        p = os.path.join(d, f)
+        if os.path.islink(p):
+            continue
+        try:
+            with open(p, "rb") as h:
+                b = h.read()
+        except OSError:
+            continue
+        new = shapes.sub(b"<redacted:key>", b)
+        if new != b:
+            with open(p, "wb") as h:
+                h.write(new)
+' "$1" || echo "warning: could not look for keys in $1" >&2
+}
+redact_all() { redact_run "$1"; redact_shapes "$1"; }
+# a runner that was stopped between writing a record and redacting it, or killed hard, left files as the session wrote them
+redact_left() { # <record folder>...
+  local d
+  build_env /nonexistent /nonexistent  # only to learn which variables hold a secret
+  [ -n "$secret_names" ] || echo "warning: no secret variable is set here, so only strings with the form of a key are replaced" >&2
+  for d in "$@"; do [ ! -d "$d" ] || redact_all "$d"; done
+}
+
 store_score() { # <record folder>: the score into its record
   jq --slurpfile s "$1/score.json" '.score = $s[0]' "$1/record.json" > "$1/record.json.tmp" && mv "$1/record.json.tmp" "$1/record.json"
 }
@@ -267,6 +298,7 @@ if [ -n "$writeoff" ]; then
   d="$out/rec/$writeoff"
   [ -d "$d" ] || { echo "error: there is no run $writeoff under $out" >&2; exit 2; }
   take_lock
+  redact_left "$d"
   case "$(status_of "$writeoff")" in valid|limit|invalid)
     [ -e "$d/record.json.tmp" ] || { echo "error: $writeoff is finished, there is nothing to write off" >&2; exit 2; }
     # the record itself is whole: only what was written after it is half. It stays as it is; a score that did not get in
@@ -420,10 +452,13 @@ commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
 mkdir -p "$out/rec" "$tmp_base" || exit 1
 case "$(phys "$tmp_base")/" in "$(phys "$root")"/*|"$(phys "$out")"/*) echo "error: the session folders ($tmp_base) must be outside this checkout and the run folder" >&2; exit 2 ;; esac
 take_lock
+redact_left "$out"/rec/*
 half="$(half_written)"
 [ -z "$half" ] || { echo "error: the record of $half under $out/rec is missing or half written: what it spent is not known. Look at it, then: run-incident.sh --write-off $half --out $out. Nothing was started." >&2; exit 2; }
 make_sandbox
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version=unknown
+measured="$(python3 -B "$account" measured-cli)"
+[ "${version%% *}" = "$measured" ] || [ "${VS_ANY_CLI_VERSION:-}" = 1 ] || { echo "error: this is Claude Code $version. How the runner adds up what a session cost was measured on $measured, so on another version the limits and the costs may be wrong. Measure it again, or set VS_ANY_CLI_VERSION=1 to run anyway; the records are then marked. Nothing was started." >&2; exit 2; }
 mark="$(jq -r '.mark // empty' "$out/.incident" 2>/dev/null)"; [ -n "$mark" ] || mark="vsmark-$(new_uuid)"
 python3 -B "$reporter" bind "$out" "model=$model" "effort=$effort" "cap=$cap" "call_cap=$call_cap" "timeout=$call_limit" "run_timeout=$run_limit" \
   "version=$version" "commit=$commit" "seed=$seed" "incident=$incident" "runs=$runs" "cache_ttl=${CACHE_TTL:-unset}" "sandbox=$sandbox_kind" "mark=$mark" || exit 2
@@ -438,29 +473,7 @@ if [ "$trial" != 1 ]; then
   done
 fi
 
-exec 3>&2
 cur_claude=""; cur_dog=""; cur_rec=""; cur_base=""; cur_call=""; cur_side=""; cur_name=""
-redact_shapes() { # <folder>: strings with the form of a key, for example from a sign-in file in HOME
-  python3 -B -I -c '
-import os, re, sys
-shapes = re.compile(rb"(?<![A-Za-z0-9])(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16})")
-for d, ds, fs in os.walk(sys.argv[1]):
-    for f in fs:
-        p = os.path.join(d, f)
-        if os.path.islink(p):
-            continue
-        try:
-            with open(p, "rb") as h:
-                b = h.read()
-        except OSError:
-            continue
-        new = shapes.sub(b"<redacted:key>", b)
-        if new != b:
-            with open(p, "wb") as h:
-                h.write(new)
-' "$1" || echo "warning: could not look for keys in $1" >&2
-}
-redact_all() { redact_run "$1"; redact_shapes "$1"; }
 keep_transcripts() {
   rm -rf "${cur_rec:?}/projects"
   [ ! -d "$cur_base/home/.claude/projects" ] || cp -R "$cur_base/home/.claude/projects" "$cur_rec/projects"

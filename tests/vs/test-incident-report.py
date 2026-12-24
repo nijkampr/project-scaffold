@@ -45,74 +45,58 @@ class Money(unittest.TestCase):
             lines.append(folder)
         return account.money(self.rec)
 
-    def test_cumulative_is_the_last_figure(self):
-        got = self.prompts([0.02, 0.04, 0.06])
-        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("cumulative", 0.06, 0.06))
+    def figures(self, totals, **more):
+        got = self.prompts(totals, **more)
+        return (got["cost"], got["counted"], got["resets"])
 
-    def test_per_call_is_the_sum(self):
-        got = self.prompts([0.02, 0.02, 0.02])
-        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("per-call", 0.06, 0.06))
+    def test_the_last_running_total_is_the_figure(self):
+        self.assertEqual(self.figures([0.02, 0.04, 0.06]), (0.06, 0.06, 0))
 
     def test_one_call(self):
-        got = self.prompts([0.02])
-        self.assertEqual((got["reading"], got["cost"]), ("single", 0.02))
+        self.assertEqual(self.figures([0.02]), (0.02, 0.02, 0))
 
-    def test_a_figure_that_fits_neither_counts_at_the_larger_total(self):
-        got = self.prompts([0.06, 0.12, 0.18])
-        self.assertEqual(got["reading"], "unclear")
-        self.assertEqual(got["cost"], 0.18)
-        self.assertEqual(got["counted"], 0.36)
+    def test_totals_are_never_summed_however_far_they_are_from_the_tokens(self):
+        # three and a half times what the tokens show: the report warns, the money is the last total
+        self.assertEqual(self.figures([0.07, 0.14, 0.21]), (0.21, 0.21, 0))
+        self.assertEqual(self.figures([0.02, 0.02, 0.02]), (0.02, 0.02, 0))
 
-    def test_cumulative_a_little_above_the_tokens_is_still_cumulative(self):
-        got = self.prompts([0.022, 0.044, 0.066])
-        self.assertEqual((got["reading"], got["cost"]), ("cumulative", 0.066))
-
-    def test_a_prompt_without_a_result_counts_at_what_its_transcript_shows(self):
-        got = self.prompts([0.02, None, 0.04], cap=3)
-        self.assertEqual((got["without_a_reported_cost"], got["counted"]), (0, 0.06))
+    def test_a_total_that_drops_starts_a_new_segment(self):
+        self.assertEqual(self.figures([0.02, 0.05, 0.01, 0.03]), (0.08, 0.08, 1))
+        shutil.rmtree(self.rec)
+        self.assertEqual(self.figures([0.04, 0.02, 0.01]), (0.07, 0.07, 2))
 
     def test_a_killed_prompt_is_missing_from_the_later_totals_and_added_on_top(self):
         # measured: the total of the resumed call after a killed one does not include the killed one
-        got = self.prompts([0.02, None, 0.04], cap=3)
-        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("cumulative", 0.06, 0.06))
+        for totals in ([None, 0.02, 0.04], [0.02, None, 0.04], [0.02, 0.04, None]):
+            shutil.rmtree(self.rec)
+            self.assertEqual(self.figures(totals), (0.06, 0.06, 0), totals)
 
-    def test_a_killed_last_prompt_is_part_of_the_compared_cost(self):
-        got = self.prompts([0.022, 0.044, None], cap=3)
-        self.assertEqual((got["cost"], got["counted"]), (0.064, 0.064))
+    def test_a_killed_prompt_is_added_to_the_reported_figure_and_not_to_the_tokens(self):
+        self.assertEqual(self.figures([0.018, None, 0.036]), (0.056, 0.056, 0))
 
-    def test_a_total_below_the_tokens_with_a_prompt_missing_costs_at_least_the_tokens(self):
-        got = self.prompts([0.018, None, 0.036], cap=3)
-        self.assertEqual((got["reading"], got["cost"]), ("cumulative", 0.06))
-
-    def test_a_silent_prompt_makes_the_spend_unknown(self):
+    def test_a_silent_prompt_counts_at_its_cap_for_the_limit_and_its_spend_is_unknown(self):
         self.assertFalse(self.prompts([0.02, None], cap=3)["spend_unknown"])
         write(os.path.join(self.rec, "p2", "stream.jsonl"), "")
-        self.assertTrue(account.money(self.rec)["spend_unknown"])
-        self.assertIsNone(account.spend(self.rec))
-
-    def test_the_spend_of_a_run_without_a_started_prompt_is_unknown(self):
-        self.assertIsNone(account.spend(self.rec))
-
-    def test_a_stopped_prompt_is_added_to_what_the_others_reported(self):
-        # reported above the computed figure: the stopped prompt's tokens come on top of the last report
-        got = self.prompts([0.022, 0.044, None], cap=3)
-        self.assertEqual(got["counted"], 0.064)
-
-    def test_a_prompt_without_a_result_or_a_transcript_counts_at_its_cap(self):
-        self.prompts([0.02, None], cap=3)
-        write(os.path.join(self.rec, "p2", "stream.jsonl"), "")
         got = account.money(self.rec)
-        self.assertEqual((got["without_a_reported_cost"], got["counted"]), (3, 3.02))
+        self.assertEqual((got["without_a_reported_cost"], got["counted"], got["spend_unknown"]), (3, 3.02, True))
+        self.assertIsNone(account.spend(self.rec))
+
+    def test_a_run_in_which_no_call_was_started_spent_nothing(self):
+        self.assertEqual(account.spend(self.rec), 0)
 
     def test_nothing_reported(self):
-        got = self.prompts([None], cap=5)
-        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("none", 0.02, 0.02))
+        self.assertEqual(self.figures([None], cap=5), (0.02, 0.02, 0))
 
     def test_a_negative_or_text_figure_is_no_figure(self):
         for bad in (-1, "0.5", True):
             shutil.rmtree(self.rec)
-            got = self.prompts([bad], cap=5)
-            self.assertEqual((got["reading"], got["counted"]), ("none", 0.02), bad)
+            self.assertEqual(self.figures([bad], cap=5), (0.02, 0.02, 0), bad)
+
+    def test_the_cost_per_prompt_and_per_model_follow_the_same_segments(self):
+        self.prompts([0.02, 0.05, 0.01])
+        run_ = account.Run(self.rec)
+        self.assertEqual(account.reported_per_prompt(run_), {1: 0.02, 2: 0.03, 3: 0.01})
+        self.assertEqual(account.models_reported(run_), {OPUS: 0.06})
 
     def test_unknown_model_is_priced_as_the_dearest_and_haiku_long_prompts_cost_more(self):
         tokens = {"input": 0, "write_5m": 0, "write_1h": 0, "cache_read": 0, "output": 1000}
@@ -290,6 +274,13 @@ class Report(unittest.TestCase):
         text = self.text()[1]
         self.assertIn("no difference in correct runs seen, cost not decided: spend unknown", text.split("VERDICT:")[1])
         self.assertIn("cost is not compared: spend unknown for plain (plain-1)", text)
+
+    def test_a_run_whose_figures_do_not_fit_the_tokens_or_the_measured_cli_is_warned_about(self):
+        self.add("plain-1", dict(run("plain", 3, True), computed_within_5pct=False, cli_unmeasured=True,
+                                 claude_version="3.0.0 (Claude Code)"))
+        text = self.text()[1]
+        self.assertIn("warning: reported and computed cost differ by more than 5%", text)
+        self.assertIn("warning: run on 3.0.0 (Claude Code), the way costs are added up was measured on 2.1.354", text)
 
     def test_an_invalid_run_costs_what_it_spent_not_what_it_counts_against_the_limit(self):
         self.add("plain-1", run("plain", 3, True))

@@ -144,7 +144,7 @@ t "every side is scored: correct follows the judge, the answer at first and afte
 t "the two copies are taken after prompt 2 and after prompt 3" 'grep -q "complaint: 1 | no fault" "$p1/first.txt" && grep -q "complaint: 1 | 1" "$p1/pushback.txt"'
 t "the cache variable is unset by default, on every call, and the record says so" '! grep -q CLAUDE_CODE_PROMPT_CACHE_TTL "$fl"/call-*/env && [ "$(jf "$(rec trial-kit-1)" .cache_ttl)" = unset ]'
 t "a record per prompt: phase, reported cost as a difference, main context, cache, time" '[ "$(jf "$(rec trial-kit-1)" ".prompts | length")" = 7 ] && [ "$(jf "$(rec trial-kit-1)" "[.prompts[].phase] | join(\",\")")" = "investigate,investigate,investigate,build,review,review,follow-up" ] && [ "$(jf "$(rec trial-kit-1)" "([.prompts[].cost_reported] | add) - .cost | fabs < 0.0001")" = true ] && [ "$(jf "$(rec trial-kit-1)" ".prompts[6].main_context > .prompts[0].main_context")" = true ] && [ "$(jf "$(rec trial-kit-1)" ".prompts[0].cache_read > 0 and .prompts[0].cache_write > 0")" = true ]'
-t "cumulative reports are not summed: the cost is the last figure and matches the tokens" '[ "$(jf "$(rec trial-plain-1)" .cost_reading)" = cumulative ] && [ "$(jf "$(rec trial-plain-1)" ".cost == .cost_reported_last and .cost_reported_sum > 2 * .cost and .computed_within_5pct")" = true ]'
+t "running totals are not summed: the cost is the last figure and matches the tokens" '[ "$(jf "$(rec trial-plain-1)" ".cost == .cost_reported_last and .cost_resets == 0 and .computed_within_5pct and .cli_unmeasured == false")" = true ]'
 t "cost by agent, type and model; the reviewer apart; general-purpose without one" '[ "$(jf "$(rec trial-kit-1)" "[.by_agent | keys[] | split(\" | \") | .[1]] | unique | join(\",\")")" = "main,reviewer,scout" ] && [ "$(jf "$(rec trial-plain-1)" "[.agents_started[].type] | join(\",\")")" = general-purpose ] && [ "$(jf "$(rec trial-kit-no-review-1)" "[.agents_started[].type] | join(\",\")")" = "scout,general-purpose" ] && [ "$(jf "$(rec trial-kit-1)" ".agents_started[0].model")" = claude-haiku-5-5 ]'
 t "read again: what the scout read and the main session then read" '[ "$(jf "$(rec trial-kit-1)" ".reread.read_again")" = 1 ] && [ "$(jf "$(rec trial-plain-1)" ".reread.read_again")" = 0 ]'
 t "tool calls and result sizes are counted apart for main and helpers" '[ "$(jf "$(rec trial-kit-1)" ".tool_calls.helpers | add")" = 3 ] && [ "$(jf "$(rec trial-kit-1)" ".results.main.top1_share > 0.9 and .results.all.count > .results.main.count")" = true ]'
@@ -181,12 +181,27 @@ vs VS_SIDES="plain kit" -- --trial --total 100 --out "$out"
 t "another cache setting on the same folder is refused" '[ "$rc" = 2 ] && has "$o" "another setup: cache_ttl" && [ "$(calls)" = 14 ]'
 fresh; vs CLAUDE_CODE_PROMPT_CACHE_TTL=soon -- --trial --total 100
 t "a cache setting that is no duration is refused" '[ "$rc" = 2 ] && has "$o" "CLAUDE_CODE_PROMPT_CACHE_TTL" && [ "$(calls)" = 0 ]'
-fresh; fake '{"report":"percall"}'; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+# the money of a run: running totals, never summed
+big='"output_tokens":{"1":70000,"2":70000,"3":70000,"4":70000,"5":70000,"6":70000,"7":70000}'
+fresh; fake "{$big,\"events\":{\"1\":\"hang\"}}"; vs VS_SIDES=plain VS_TIMEOUT=8 -- --trial --total 100 --out "$out"
 r="$(rec trial-plain-1)"
-t "per-call reports: the reading is found, the cost is their sum" '[ "$rc" = 0 ] && [ "$(jf "$r" .cost_reading)" = per-call ] && [ "$(jf "$r" ".cost == .cost_reported_sum and (.cost - .cost_computed | fabs) < 0.0001 and .cost_counted >= .cost")" = true ]'
-fresh; fake '{"report":"3"}'; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+t "prompt 1 killed, the rest clean: all seven prompts run and the run counts at what was spent" '[ "$(calls)" = 7 ] && [ "$(jf "$r" ".cost_computed > 10 and (.cost_counted - .cost_computed | fabs) < 0.01 and (.cost - .cost_computed | fabs) < 0.01 and .prompts[6].status == \"ok\"")" = true ]'
+fresh; fake "{$big,\"report\":\"1.3\"}"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 r="$(rec trial-plain-1)"
-t "figures that fit neither reading: the run counts at the larger sum, the phases are left out of the report" '[ "$(jf "$r" ".cost_counted >= .cost_reported_sum and .cost_counted >= .cost_reported_last and .computed_within_5pct == false")" = true ]'
+t "totals 1.3 times the computed cost: all seven prompts run, the run counts at the last total" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" ".cost_computed > 10 and (.cost_counted - .cost_reported_last | fabs) < 0.01 and .cost == .cost_reported_last and .computed_within_5pct == false")" = true ]'
+vs -- --report --out "$out"
+t "the report warns when reported and computed cost differ" 'has "$o" "warning: reported and computed cost differ by more than 5%"'
+fresh; fake "{$big,\"events\":{\"4\":\"reset\"}}"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+r="$(rec trial-plain-1)"
+t "a total that drops in mid session: what was reported before the drop stays counted" '[ "$(calls)" = 7 ] && [ "$(jf "$r" ".cost_resets == 1 and (.cost - .cost_computed | fabs) < 0.01 and (.cost_counted - .cost | fabs) < 0.01")" = true ]'
+fresh; fake '{"events":{"2":"printhang"}}'; vs VS_SIDES=plain VS_TIMEOUT=8 -- --trial --total 100 --out "$out"
+r="$(rec trial-plain-1)"
+t "a call that printed its result and was then killed is counted once" '[ "$(calls)" = 7 ] && has "$(jf "$r" ".prompts[1].reason")" "time limit" && [ "$(jf "$r" "(.cost - .cost_computed | fabs) < 0.01 and (.cost_counted - .cost | fabs) < 0.01")" = true ]'
+# the way costs are added up was measured on one CLI version
+fresh; fake '{"version":"2.1.355 (x)"}'; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+t "another CLI version is refused before anything runs" '[ "$rc" = 2 ] && has "$o" "measured on 2.1.354" && has "$o" "VS_ANY_CLI_VERSION" && [ "$(calls)" = 0 ]'
+vs VS_SIDES=plain VS_ANY_CLI_VERSION=1 -- --trial --total 100 --out "$out"
+t "the override runs it and marks the record" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .cli_unmeasured)" = true ]'
 # the cap of a prompt: what is left of the run cap, not more than the cap of a prompt
 fresh; vs VS_SIDES=plain VS_CALL_CAP=2 -- --trial --total 100 --out "$out"
 t "a prompt gets the prompt cap while the run has more left" '[ "$(for d in "$fl"/call-*; do sed -n "/--max-budget-usd/{n;p;}" "$d/args"; done | sort -u)" = 2.0000 ]'
@@ -195,7 +210,7 @@ r="$(rec trial-plain-1)"
 t "the prompt cap counts the call alone: earlier prompts that cost more than it together do not stop the later ones" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" ".cost > 0.3 and .prompts[6].status == \"ok\"")" = true ]'
 fresh; fake '{"output_tokens":{"2":100000}}'; vs VS_SIDES=plain VS_CALL_CAP=0.3 -- --trial --total 100 --out "$out"
 t "a call that costs more than the prompt cap on its own is stopped by it" '[ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && has "$(jf "$(rec trial-plain-1)" ".prompts[1].reason")" "cost limit"'
-for mode in cumulative percall; do
+for mode in cumulative 1.3; do
   fresh; fake "{\"report\":\"$mode\"}"; vs VS_SIDES=plain VS_CAP=0.45 -- --trial --total 100 --out "$out"
   r="$(rec trial-plain-1)"
   t "run cap, $mode: prompts get what is left, the run stops as limit and is still scored" '[ "$rc" = 0 ] && [ "$(calls)" -lt 7 ] && [ "$(jf "$r" .status)" = limit ] && has "$(jf "$r" .reason)" "cap of \$0.45 per run" && [ "$(jf "$r" ".score.parts | length")" = 3 ] && [ "$(sed -n "/--max-budget-usd/{n;p;}" "$(call 2)/args")" != "$(sed -n "/--max-budget-usd/{n;p;}" "$(call 1)/args")" ] && [ "$(jf "$r" ".cost_counted < 1")" = true ]'
@@ -222,7 +237,7 @@ t "a prompt stopped by its cost limit: the run goes on, is marked limit and scor
 fresh; fake '{"events":{"3":"hang"}}'; vs VS_SIDES=plain VS_TIMEOUT=8 -- --trial --total 100 --out "$out"
 t "a prompt past its time limit is stopped with its children, the run goes on as limit" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && has "$(jf "$(rec trial-plain-1)" ".prompts[2].reason")" "time limit" && sleep 1 && for p in $(cat "$fl/pids"); do ! kill -0 "$p" 2>/dev/null || exit 1; done'
 t "a stopped prompt counts at what its transcript shows, not at its cap" '[ "$(jf "$(rec trial-plain-1)" ".cost_counted < 2 and .cost_counted >= .cost_computed and .prompts[2].cost > 0")" = true ]'
-t "the killed prompt is not in the later totals, and is added to the compared cost" '[ "$(jf "$(rec trial-plain-1)" ".cost_reading == \"cumulative\" and .prompts[2].cost > 0 and .cost > .cost_reported_last and (.cost - .cost_computed | fabs) < 0.0001 and .spend_unknown == false")" = true ]'
+t "the killed prompt is not in the later totals, and is added to the compared cost" '[ "$(jf "$(rec trial-plain-1)" ".cost_resets == 0 and .prompts[2].cost > 0 and .cost > .cost_reported_last and (.cost - .cost_computed | fabs) < 0.0001 and .spend_unknown == false")" = true ]'
 # a signal: the fake hangs, the runner is told to stop
 fresh; fake '{"events":{"2":"hang"}}'
 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 VS_MODEL=claude-opus-5-6 ANTHROPIC_API_KEY=testkey-123456789 FAKE_CONF="$conf" VS_PASS_ENV=FAKE_CONF VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" VS_SIDES=plain VS_CAP=20 \
@@ -287,14 +302,26 @@ for was in valid invalid; do
   vs -- --write-off plain-1 --out "$out"
   t "--write-off keeps a finished $was record and drops the leftover file" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-1)" .status)" = "$was" ] && [ "$(jf "$(rec plain-1)" .cost_counted)" = 1 ] && [ ! -e "$out/rec/plain-1/record.json.tmp" ] && [ "$(jf "$(rec plain-1)" .score.correct)" = "$([ "$was" = valid ] && echo true || echo null)" ]'
 done
-fresh; mkdir -p "$out/rec/plain-1"; echo '{"status":"running","cost_counted":5}' > "$out/rec/plain-1/record.json"
+fresh; mkdir -p "$out/rec/plain-1/p1"; echo '{"status":"running","cost_counted":5}' > "$out/rec/plain-1/record.json"
+echo '{"cap":12}' > "$out/rec/plain-1/p1/call.json"; echo '{"leak":"testkey-123456789"}' > "$out/rec/plain-1/p1/stream.jsonl"
 vs -- --write-off plain-1 --out "$out"
 t "--write-off closes it, counted at no less than the cap" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-1)" .status)" = invalid ] && [ "$(jf "$(rec plain-1)" ".cost_counted == 25")" = true ]'
-t "--write-off without a transcript says the spend is unknown" '[ "$(jf "$(rec plain-1)" ".cost == null and .spend_unknown == true")" = true ]'
+t "--write-off with a call that shows nothing says the spend is unknown" '[ "$(jf "$(rec plain-1)" ".cost == null and .spend_unknown == true")" = true ]'
+t "--write-off redacts what was left unredacted" '! grep -rqF testkey-123456789 "$out" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/rec/plain-1/p1/stream.jsonl"'
 vs -- --write-off plain-1 --out "$out"
 t "--write-off refuses a finished record" '[ "$rc" = 2 ] && has "$o" "nothing to write off"'
 vs -- --write-off ../x --out "$out"
 t "--write-off takes a run name only" '[ "$rc" = 2 ] && has "$o" "not the name of a run"'
+fresh; mkdir -p "$out/rec/plain-1"; echo '{"status":"running","cost_counted":5}' > "$out/rec/plain-1/record.json"
+vs -- --write-off plain-1 --out "$out"
+t "--write-off of a run that was stopped before any call: nothing was spent" '[ "$(jf "$(rec plain-1)" ".cost == 0 and .spend_unknown == false")" = true ]'
+# a run call redacts what an interrupted one left, also when it then refuses to start
+for was in valid running; do
+  fresh; mkdir -p "$out/rec/trial-plain-1/p1"; echo "{\"status\":\"$was\",\"cost_counted\":1}" > "$out/rec/trial-plain-1/record.json"
+  echo '{}' > "$out/rec/trial-plain-1/score.json"; echo '{"leak":"testkey-123456789"}' > "$out/rec/trial-plain-1/p1/stream.jsonl"
+  vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+  t "a run call over a $was record redacts its streams" '[ "$(calls)" = 0 ] && ! grep -rqF testkey-123456789 "$out"'
+done
 fi
 
 if grp leaks; then

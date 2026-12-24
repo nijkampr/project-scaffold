@@ -3,13 +3,14 @@
 Claude Code 2.1.354: a main transcript per session that a resumed call appends to, and helper transcripts with a .meta.json.
 FAKE_CONF names a JSON file:
   log       folder for what each call was given
-  report    "cumulative" (default: total_cost_usd and modelUsage of a resumed call hold the session), "percall", or a number:
+  report    "cumulative" (default: total_cost_usd and modelUsage of a resumed call hold the session) or a number:
             cumulative times that number
   output_tokens  {"<call number>": output tokens of each request of that call, default 500}
   --max-budget-usd is enforced on the call alone, resumed or not, as the real CLI does (measured on 2.1.354): a call that
             cost more ends with error_max_budget_usd
   A call that is killed (hang) saves no total: later totals do not hold its cost, as measured on 2.1.354
-  events    {"<call number>": "die" | "apierr" | "budget" | "hang" | "timeout" | "othersession" | "compact" | "badcost"}
+  events    {"<call number>": "die" | "apierr" | "budget" | "hang" | "timeout" | "othersession" | "compact" | "badcost" |
+             "reset" (the session total restarts at this call) | "printhang" (prints its result, then hangs)}
   calls     {"<call number>": "<a Bash command the main session runs>"}
   answer1 / answer2   answers/cause.txt as written in call 2 and call 3
   followup  answers/followup.txt as written in call 7
@@ -27,7 +28,7 @@ if os.environ.get("FAKE_CONF"):
     with open(os.environ["FAKE_CONF"]) as handle:
         conf = json.load(handle)
 if sys.argv[1:2] == ["--version"]:
-    print("%s (Claude Code)" % conf.get("version", "9.9.9"))
+    print("%s (Claude Code)" % conf.get("version", "2.1.354"))
     sys.exit(0)
 
 args = sys.argv[1:]
@@ -186,6 +187,8 @@ if event == "hang":
         handle.write("%d\n%d\n" % (os.getpid(), child.pid))
     time.sleep(300)
 
+if event == "reset":
+    state = dict(state, total=0.0, models={})
 total = state["total"] + call_cost[0]
 models = dict(state["models"])
 for name, cost in call_models.items():
@@ -193,9 +196,7 @@ for name, cost in call_models.items():
 with open(state_path, "w") as handle:
     json.dump({"call": k, "total": total, "models": models}, handle)
 report = conf.get("report", "cumulative")
-if report == "percall":
-    total, models = call_cost[0], call_models
-elif report != "cumulative":
+if report != "cumulative":
     total, models = total * float(report), {m: c * float(report) for m, c in models.items()}
 budget = opt("--max-budget-usd")
 over = event == "budget" or (budget is not None and call_cost[0] > float(budget))
@@ -206,4 +207,8 @@ line = {"type": "result", "subtype": sub, "is_error": over or event == "apierr",
         "total_cost_usd": "abc" if event == "badcost" else total,
         "modelUsage": {m: {"costUSD": c} for m, c in models.items()}}
 emit(line)
+if event == "printhang":
+    with open(os.path.join(conf["log"], "pids"), "a") as handle:
+        handle.write("%d\n" % os.getpid())
+    time.sleep(300)
 sys.exit(1 if event == "apierr" else 0)

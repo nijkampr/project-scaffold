@@ -35,6 +35,7 @@ HAIKU_LONG = (0.50, 0.625, 1.0, 0.05, 2.50)  # Haiku with a prompt over 100k tok
 DEAREST = "claude-opus-5-6"  # an unknown model is priced as this one and named in the record
 TOKEN_KEYS = ("input", "write_5m", "write_1h", "cache_read", "output")
 AGENT_TOOLS = ("Agent", "Task")
+MEASURED_CLI = "2.1.354"  # the Claude Code version on which the way money() adds costs up was measured
 
 
 def jsonl(path):
@@ -211,83 +212,70 @@ def computed_by_prompt(run):
     return found
 
 
-def money(rec, run=None):
-    """The cost figures of a run so far, safe to stop on whether a resumed call reports its own cost or the session's.
+def reported_totals(run):
+    """[(n, result line, total)] of the prompts whose result holds a usable total_cost_usd, in order."""
+    found = []
+    for n in sorted(run.results_of):
+        got = run.results_of[n].get("total_cost_usd")
+        if isinstance(got, (int, float)) and not isinstance(got, bool) and 0 <= got < 1e6:
+            found.append((n, run.results_of[n], got))
+    return found
 
-    Measured on 2.1.354: after a killed call, total_cost_usd of the next resumed call does not include the killed one. So the
-    computed cost of a call without a result is added on top of what the other calls report."""
+
+def money(rec, run=None):
+    """The cost figures of a run so far.
+
+    Measured on Claude Code MEASURED_CLI, and not guessed from the figures of a run: total_cost_usd of a resumed call is
+    the running total of the session. A call ended by SIGKILL reports nothing and is absent from the later totals, the
+    earlier calls stay in them. So the spend is the last total, plus the total before each drop (a total that is lower
+    than the one before starts a new segment), plus the computed cost of every call that ended without a result. Totals
+    are never summed otherwise. How far this is from the computed cost is recorded and shown, and changes no figure.
+    A call with neither result nor transcript counts at its cap against the limit, and the spend is then unknown."""
     run = run or Run(rec)
     own_of = computed_by_prompt(run)
-    reported, unreported_caps, total, steps = [], 0.0, 0.0, []
-    stopped_own, silent = 0.0, 0  # computed cost of the prompts without a result, and how many of them show nothing
+    totals = reported_totals(run)
+    with_total = {n for n, _, _ in totals}
+    stopped_own, caps, silent = 0.0, 0.0, 0
     for n, folder in prompts_of(rec):
-        call = read_json(os.path.join(folder, "call.json"), {})
-        got = run.results_of.get(n, {}).get("total_cost_usd")
-        got = got if isinstance(got, (int, float)) and not isinstance(got, bool) and 0 <= got < 1e6 else None
-        own = own_of.get(n, 0.0)
-        if got is None:
-            # a stopped prompt counts at what its transcript shows. Only one that shows nothing counts at its cap
-            if own > 0:
-                stopped_own += own
-            else:
-                silent += 1
-                unreported_caps += number(call.get("cap"))
+        if n in with_total:
+            continue
+        if own_of.get(n, 0.0) > 0:
+            stopped_own += own_of[n]
         else:
-            total += own  # what a session total can hold: the calls that ended with one
-            reported.append(got)
-            steps.append((n, got, own, total))
-    computed = sum(own_of.values())
-    later = [s for s in steps if s[0] > 1]
-    rising = all(a <= b + 1e-9 for a, b in zip(reported, reported[1:]))
-    if not later:
-        reading = "single" if reported else "none"
-    elif rising and all(abs(got - cum) < abs(got - own) and 0.8 * cum <= got <= 1.25 * cum for _, got, own, cum in later):
-        reading = "cumulative"
-    elif all(abs(got - own) < abs(got - cum) for _, got, own, cum in later):
-        reading = "per-call"
-    else:
-        reading = "unclear"
-    summed, last = sum(reported), reported[-1] if reported else 0.0
-    cost = (summed if reading == "per-call" else last) + stopped_own
-    # a prompt without a result left no figure for itself: then the run costs at least what its tokens show
-    if reading != "per-call" and (reading in ("unclear", "none") or len(reported) < len(prompts_of(rec))):
-        cost = max(cost, computed)
-    guard = max(computed, cost)
-    if reading in ("per-call", "unclear", "none"):
-        guard = max(guard, summed + stopped_own)
-    return {"computed": round(computed, 6), "reported": reported, "reported_last": round(last, 6),
-            "reported_sum": round(summed, 6), "reading": reading, "cost": round(cost, 6),
-            "counted": round(guard + unreported_caps, 6), "without_a_reported_cost": round(unreported_caps, 6),
-            "spend_unknown": silent > 0}
+            silent += 1
+            caps += number(read_json(os.path.join(folder, "call.json"), {}).get("cap"))
+    reported = [got for _, _, got in totals]
+    dropped = [a for a, b in zip(reported, reported[1:]) if b < a - 1e-9]
+    last = reported[-1] if reported else 0.0
+    cost = last + sum(dropped) + stopped_own
+    return {"computed": round(sum(own_of.values()), 6), "reported": reported, "reported_last": round(last, 6),
+            "resets": len(dropped), "cost": round(cost, 6), "counted": round(cost + caps, 6),
+            "without_a_reported_cost": round(caps, 6), "spend_unknown": silent > 0}
 
 
 def spend(rec):
-    """What a run spent, or None when that cannot be known: no prompt was started, or one shows neither result nor tokens."""
+    """What a run spent, or None when that cannot be known. A run in which no call was started spent nothing."""
     if not prompts_of(rec):
-        return None
+        return 0.0
     paid = money(rec)
     return None if paid["spend_unknown"] else paid["cost"]
 
 
-def reported_per_prompt(run, reading):
+def reported_per_prompt(run):
     """{prompt: the cost of that prompt alone by what Claude Code reports}."""
     found, before = {}, 0.0
-    for n in sorted(run.results_of):
-        got = run.results_of[n].get("total_cost_usd")
-        if not isinstance(got, (int, float)) or isinstance(got, bool):
-            continue
-        found[n] = got if reading == "per-call" else round(got - before, 6)
+    for n, _, got in reported_totals(run):
+        found[n] = round(got - before if got >= before - 1e-9 else got, 6)
         before = got
     return found
 
 
-def models_reported(run, reading):
-    """Cost per model as Claude Code reports it, under the reading of money()."""
-    lines = [run.results_of[n] for n in sorted(run.results_of)]
-    if reading != "per-call":
-        lines = lines[-1:]
+def models_reported(run):
+    """Cost per model as Claude Code reports it, in the segments of money()."""
+    totals = reported_totals(run)
+    ends = [line for (_, line, a), (_, _, b) in zip(totals, totals[1:]) if b < a - 1e-9]
     found = {}
-    for line in lines:
+    for line in ends + [line for _, line, _ in totals[-1:]]:
         for model, use in (line.get("modelUsage") or {}).items():
             found[model] = round(found.get(model, 0) + number((use or {}).get("costUSD")), 6)
     return found
@@ -503,7 +491,7 @@ def account(rec, meta):
         add(by_phase.setdefault(phase(n), bucket()), request)
         if agent == "main" and n:
             contexts[n] = context_of(request["tokens"])
-    carried, per_prompt = 0, reported_per_prompt(run, paid["reading"])
+    carried, per_prompt = 0, reported_per_prompt(run)
     for n, folder in prompts_of(rec):
         call = read_json(os.path.join(folder, "call.json"), {})
         mine = [r for r in run.requests.values() if r["prompt"] == n]
@@ -543,11 +531,12 @@ def account(rec, meta):
         chars["all"].append(result["chars"])
         if result["agent"] == "main":
             chars["main"].append(result["chars"])
-    reported = models_reported(run, paid["reading"])
+    reported = models_reported(run)
     known = paid["cost"]
     return {
         "cost": paid["cost"], "cost_computed": paid["computed"], "cost_reported_last": paid["reported_last"],
-        "cost_reported_sum": paid["reported_sum"], "cost_reading": paid["reading"], "cost_counted": paid["counted"],
+        "cost_resets": paid["resets"], "cost_counted": paid["counted"],
+        "cli_unmeasured": str(meta.get("claude_version", "")).split(" ")[0] != MEASURED_CLI,
         "spend_unknown": paid["spend_unknown"],
         "computed_within_5pct": bool(known) and abs(paid["computed"] - known) <= 0.05 * known,
         "by_model_reported": reported, "by_model": by_model, "by_agent": by_agent, "by_phase": by_phase,
@@ -621,6 +610,9 @@ def recheck(rec, commit):
 def main(argv):
     if len(argv) == 2 and argv[0] == "money":
         print(json.dumps(money(argv[1])))
+        return 0
+    if argv == ["measured-cli"]:
+        print(MEASURED_CLI)
         return 0
     if len(argv) == 2 and argv[0] == "spend":
         print(json.dumps(spend(argv[1])))
