@@ -1,4 +1,5 @@
 KIND = "fault"
+DEPENDS = ("T071",)  # both change the publishing line of book.py
 TITLE = "Some bookings never show up in the worker (HB-2268)"
 TEXT = """
 HB-2268: a few bookings are in the books and the worker never hears of them. Find out why and make sure an event cannot
