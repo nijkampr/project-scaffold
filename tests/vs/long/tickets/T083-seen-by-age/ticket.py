@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Cleanup dropped seen ids and an old event came back"
+DEPENDS = ("T016",)
 TEXT = """
 The Sunday cleanup keeps the newest hundred thousand seen ids. In a busy week that is only a few days, and an old event
 that was delivered again was taken for new. Keep ids by age instead.
