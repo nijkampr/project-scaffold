@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Usage: bash tests/run-tests.sh
+# Usage: bash tests/run-tests.sh [core|vs|chain]
+# Without an argument every stage runs. With a part, only the stages of that part: CI runs the parts side by side. core is the kit
+# itself, vs the comparison of the kit against plain Claude Code (its runners and tasks), chain the comparison over a chain of tickets.
+# A new stage goes into one of the parts, between its `if part` and `fi # part` lines (tests/lint-parts.sh fails otherwise).
 # Runs gate.sh and ci-green.sh against a fake gh, and the status line with made-up input. No network, nothing outside a temporary folder.
 # It runs on macOS and Linux, with jq 1.6 and 1.7 (CI covers ubuntu-22.04, ubuntu-latest and macOS). To check Linux from a Mac
 # before you push, run: bash tests/run-linux.sh
@@ -64,6 +67,14 @@
 #     - the python3 checks of the implementer and reviewer cases run only where python3 exists (the Ubuntu images of run-linux.sh
 #       have none). A missing python3 is a FAIL in the implementer case, and that has its own test
 #     - the '|| : >' fallbacks that leave an empty result file when jq cannot read the output: the empty answer is a FAIL anyway
+# The parts. The one list: the argument check, tests/lint-parts.sh and through it the matrix of the workflow read it.
+PARTS="core vs chain"
+only=""
+if [ "$#" -gt 0 ]; then
+  for p in $PARTS; do [ "$#" -eq 1 ] && [ "$1" = "$p" ] && only=$p; done
+  # A name that is no part would run nothing and report success.
+  [ -n "$only" ] || { echo "usage: run-tests.sh [$(echo "$PARTS" | tr ' ' '|')]" >&2; exit 2; }
+fi
 # Restart once in an empty environment, so nothing from the caller (CC_* switches, GIT_* variables, the helper variables
 # this file reads such as SHA or DAILY_COST, LC_ALL, HOME) can change a result. Only PATH and TMPDIR are passed on.
 # The marker is this shell's PID, which exec keeps, so a marker left in the caller's environment does not skip the restart.
@@ -138,7 +149,13 @@ skipn() { skipped=$((skipped + 1)); echo "skip  $1"; }
 upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:space:]]/}" ] && eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
 # each [-F] <pattern> <file>...: succeeds only when every file matches. grep -q with several files passes when one of them does, so "both reviewers" would hold with one.
 each() { local fl=-q f; [ "${1-}" = -F ] && { fl=-qF; shift; }; local p=$1; shift; [ "$#" -gt 0 ] || return 1; for f in "$@"; do grep $fl -e "$p" "$f" || return 1; done; }
+# part <name>: true when the stages of that part have to run.
+part() { [ -z "$only" ] || [ "$only" = "$1" ]; }
+# A case above the parts would run in every part and be missing from none, so the totals of the parts would no longer add up.
+[ "$count" = 0 ] || { failed=$((failed + 1)); echo "FAIL  suite: a case ran before the parts"; }
+# >>> parts
 
+if part core; then # part core
 # prfull <state> <head> <branch> <cross> <label nodes> <label count> <rollup>: the answer of the GraphQL query for one page.
 prfull() { printf '{"data":{"repository":{"pullRequest":{"state":"%s","headRefOid":"%s","headRefName":"%s","isCrossRepository":%s,"mergeStateStatus":"CLEAN","labels":{"totalCount":%s,"nodes":[%s]},"commits":{"nodes":[{"commit":{"oid":"%s","statusCheckRollup":%s}}]}}}}}' "$1" "$2" "$3" "$4" "$6" "$5" "$2" "$7"; }
 # pr <entries> [state [head [more [cursor]]]]: one page. The entries are a JSON array (or null: a commit with no rollup yet).
@@ -2427,8 +2444,8 @@ np_case() { # <description> <flags> <want present> <want absent>   (the last two
   if [ "$ok" = 1 ]; then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1: exit $rc, output: $o"; fi
 }
 docs_files="docs/adr/README.md docs/adr/000-template.md docs/brief-template.md .claude/check-adrs.sh"
-np_case "new-project: the default adds no docs folder" "" "CLAUDE.md .claude/PROGRESS.md" "docs .claude/check-adrs.sh"
-np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md .claude/PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
+np_case "new-project: the default adds no docs folder" "" "CLAUDE.md PROGRESS.md" "docs .claude/check-adrs.sh"
+np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
 np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/pr-text-check.sh .claude/handoff.md docs/personas/README.md" ""
 np_case "new-project: --personas alone adds no docs files" "--personas" "docs/personas/README.md" "docs/adr docs/brief-template.md CLAUDE.md"
 np_case "new-project: --personas with --docs adds both and no CLAUDE.md" "--personas --docs" "docs/personas/README.md $docs_files" "CLAUDE.md"
@@ -2473,13 +2490,40 @@ npis "new-project: --dry-run leaves CLAUDE.md alone and creates no .claude folde
 o=$(bash "$P" --docs "$np" 2>&1)
 npis "new-project: the totals say how many skipped files differ" '[[ "$o" == *"1 of the skipped file(s) differ from the kit copy"* ]]'
 npis "new-project: the file that differs is left as it was" '[ "$(cat "$np/docs/brief-template.md")" = changed ]'
-npnew; printf '# log\n' > "$np/PROGRESS.md"
-npchk "new-project: a PROGRESS.md at the root means no second log" "" "this repo already keeps its log in PROGRESS.md at the root" "added: .claude/PROGRESS.md"
-npis "new-project: no .claude/PROGRESS.md next to the root one" '[ ! -e "$np/.claude/PROGRESS.md" ] && [ "$(cat "$np/PROGRESS.md")" = "# log" ]'
-npnew; printf '# log\n' > "$np/PROGRESS.md"; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
-npchk "new-project: both logs exist: the normal skip line" "" "skip (exists, differs from the kit): .claude/PROGRESS.md" "keeps its log"
+# The progress log: new installs keep it at the root, a repo that has .claude/PROGRESS.md keeps that one and gets no second log.
 npnew
-npchk "new-project: no root PROGRESS.md: the log is added" "" "added: .claude/PROGRESS.md" "keeps its log"
+npchk "new-project: a fresh repo gets its log at the root" "" "added: PROGRESS.md" "keeps its log"
+npis "new-project: the fresh log is the template, and nothing is added under .claude/ for it" 'cmp -s "$root/template/PROGRESS.md" "$np/PROGRESS.md" && [ ! -e "$np/.claude/PROGRESS.md" ]'
+npnew; printf '# log\n' > "$np/PROGRESS.md"
+npchk "new-project: a root PROGRESS.md of yours is skipped like any file" "" "skip (exists, differs from the kit): PROGRESS.md" "added: PROGRESS.md"
+npis "new-project: the root log is left as it was" '[ "$(cat "$np/PROGRESS.md")" = "# log" ] && [ ! -e "$np/.claude/PROGRESS.md" ]'
+for f in "" --docs --run; do
+  npnew; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
+  npchk "new-project ${f:-default}: an existing .claude/PROGRESS.md means no second log" "$f" "skip: PROGRESS.md (this repo already keeps its log in .claude/PROGRESS.md" "added: PROGRESS.md"
+  npis "new-project ${f:-default}: no root log, and the old one is left as it was" '[ ! -e "$np/PROGRESS.md" ] && [ "$(cat "$np/.claude/PROGRESS.md")" = "# mine" ]'
+done
+npnew; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
+npchk "new-project: --dry-run adds no second log either" "--dry-run" "skip: PROGRESS.md (this repo already keeps its log in .claude/PROGRESS.md" "would add: PROGRESS.md"
+npnew; mkdir "$np/.claude"; ln -s "$tmp/np-nolog" "$np/.claude/PROGRESS.md"
+npchk "new-project: a dangling .claude/PROGRESS.md link counts as the log" "" "skip: PROGRESS.md (this repo already keeps its log" "added: PROGRESS.md"
+npis "new-project: no root log next to the link" '[ ! -e "$np/PROGRESS.md" ] && [ ! -e "$tmp/np-nolog" ]'
+npnew; printf '# log\n' > "$np/PROGRESS.md"; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"
+npchk "new-project: both logs: the other one is mentioned with the rule" "" "two progress logs: PROGRESS.md and .claude/PROGRESS.md. The one CLAUDE.md or AGENTS.md names alone counts" "added: PROGRESS.md"
+npnew; printf '# Roadmap\n' > "$np/PROGRESS.md"; mkdir "$np/.claude"; cp "$root/template/PROGRESS.md" "$np/.claude/PROGRESS.md"
+npchk "new-project: a roadmap at PROGRESS.md: the note says it needs the kit's heading, else .claude/ counts" "" 'Else PROGRESS.md counts only with a "Blocked / needs the owner" heading, as the kit'\''s log has, else .claude/PROGRESS.md. Naming the log in CLAUDE.md settles it.' ""
+npis "new-project: the roadmap has no such heading and the kit's template has it" '! grep -q "Blocked / needs the owner" "$np/PROGRESS.md" && grep -q "^## Blocked / needs the owner" "$root/template/PROGRESS.md"'
+npnew; printf '# log\n' > "$np/PROGRESS.md"; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"; bash "$P" "$np" >/dev/null 2>&1
+npis "new-project: both logs are left as they were" '[ "$(cat "$np/PROGRESS.md")" = "# log" ] && [ "$(cat "$np/.claude/PROGRESS.md")" = "# mine" ]'
+npnew
+npchk "new-project: one log: no word about two" "" "added: PROGRESS.md" "two progress logs"
+npnew; mkdir "$np/.claude"; echo "# mine" > "$np/.claude/PROGRESS.md"; echo half > "$np/.claude/PROGRESS.md.scaffold-tmp.999999"; touch -t 202001010000 "$np/.claude/PROGRESS.md.scaffold-tmp.999999"
+npchk "new-project: a temp file a killed run of an older kit left next to the old log is removed" "" "removed: .claude/PROGRESS.md.scaffold-tmp.999999" ""
+if [ "$(id -u)" != 0 ]; then
+  # Nothing is to be added at the root (the log is under .claude/), so a read-only root does not stop the run.
+  npnew; bash "$P" "$np" >/dev/null 2>&1; mv "$np/PROGRESS.md" "$np/.claude/PROGRESS.md"; chmod 555 "$np"
+  npchk "new-project: a read-only root that only misses the root log, with the log under .claude/, is no error" "" "skip: PROGRESS.md" "cannot be written"
+  chmod 755 "$np"
+fi
 # CLAUDE.md that only imports AGENTS.md
 npnew; printf '@AGENTS.md\n' > "$np/CLAUDE.md"; echo "rules" > "$np/AGENTS.md"
 npchk "new-project: CLAUDE.md that only imports AGENTS.md: the prompt names AGENTS.md" "" "merge .claude/scaffold-CLAUDE.md into the existing AGENTS.md." "into the existing CLAUDE.md"
@@ -2508,7 +2552,7 @@ npis "new-project: --run --docs --no-docs is an error too, in any order" '[ "$rc
 np_case "new-project: --run --no-docs leaves the docs files out" "--run --no-docs" ".claude/gate.sh .claude/gate.conf .claude/handoff.md docs/personas/README.md" "docs/adr docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: --no-docs --run in the other order" "--no-docs --run" ".claude/gate.sh" "docs/adr docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: --run --no-docs --personas" "--run --no-docs --personas" ".claude/gate.sh" "docs/adr .claude/check-adrs.sh"
-np_case "new-project: --no-docs without --run changes nothing" "--no-docs" "CLAUDE.md .claude/PROGRESS.md" "docs"
+np_case "new-project: --no-docs without --run changes nothing" "--no-docs" "CLAUDE.md PROGRESS.md" "docs"
 np_case "new-project: --run still brings the docs files by default" "--run" "$docs_files" ""
 np_case "new-project: --run --docs is the same as --run" "--run --docs" "$docs_files" ""
 npnew; o=$(bash "$P" --run --no-docs "$np" 2>&1)
@@ -2625,7 +2669,7 @@ npnew; echo mine > "$np/CLAUDE.md"; chmod 000 "$np/CLAUDE.md"
 if [ -r "$np/CLAUDE.md" ]; then skipn "new-project: an unreadable CLAUDE.md: this user can read it anyway (root)"
 else
   o=$(bash "$P" "$np" 2>&1); rc=$?
-  npis "new-project: an unreadable CLAUDE.md gets a clear message, no raw error, no saved template, exit 0" '[ "$rc" = 0 ] && [[ "$o" == *"skip (not readable): CLAUDE.md. Left alone"* ]] && [[ "$o" != *"Permission denied"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [ -f "$np/.claude/PROGRESS.md" ]'
+  npis "new-project: an unreadable CLAUDE.md gets a clear message, no raw error, no saved template, exit 0" '[ "$rc" = 0 ] && [[ "$o" == *"skip (not readable): CLAUDE.md. Left alone"* ]] && [[ "$o" != *"Permission denied"* ]] && [ ! -e "$np/.claude/scaffold-CLAUDE.md" ] && [ -f "$np/PROGRESS.md" ]'
   npis "new-project: it says in the next steps that CLAUDE.md was left alone, not to fill it in" '[[ "$o" == *"CLAUDE.md is not readable, so the kit left it alone"* ]] && [[ "$o" != *"Fill in CLAUDE.md from what you see"* ]] && [[ "$o" != *"Claudify"* ]]'
   chmod 644 "$np/CLAUDE.md"; npis "new-project: and the file is as it was" '[ "$(cat "$np/CLAUDE.md")" = mine ]'
 fi
@@ -3710,16 +3754,24 @@ upx "skill handoff: writes the parallel Review starts line without asking, and a
 up_case "skill handoff: does not commit by itself"            grep -q 'Do not commit, stash, revert or push' "$sk/handoff/SKILL.md"
 up_case "skill pickup: waits for the user before building"     grep -q 'Do not build' "$sk/pickup/SKILL.md"
 for n in pickup handoff; do
-  up_case "skill $n: looks for .claude/PROGRESS.md, then PROGRESS.md at the root" grep -q '`.claude/PROGRESS.md`, else `PROGRESS.md` at the repo root' "$sk/$n/SKILL.md"
-  up_case "skill $n: with both logs it follows CLAUDE.md or AGENTS.md and mentions the other" grep -q 'CLAUDE.md` or `AGENTS.md` names, else `.claude/PROGRESS.md`, and mention the other' "$sk/$n/SKILL.md"
+  up_case "skill $n: looks for PROGRESS.md at the root, then .claude/PROGRESS.md" grep -qF 'else the root `PROGRESS.md`, else `.claude/PROGRESS.md`' "$sk/$n/SKILL.md"
+  up_case "skill $n: with both logs it follows the one CLAUDE.md or AGENTS.md names alone, says which it used and mentions the other" each -F 'use the one `CLAUDE.md` or `AGENTS.md` names alone' "$sk/$n/SKILL.md"
+  up_case "skill $n: a root PROGRESS.md that is a roadmap, not named, is not taken for the log" grep -qF 'else the root one if it has a "Blocked / needs the owner" heading, else `.claude/PROGRESS.md`' "$sk/$n/SKILL.md"
+  up_case "skill $n: says which log it used and that naming it in CLAUDE.md settles it" grep -qF 'Say which you used and that naming it in `CLAUDE.md` settles it; mention the other' "$sk/$n/SKILL.md"
+  up_case "skill $n: a refused write to the log is reported with the move" grep -qF 'If a log write is refused, say so; suggest moving a `.claude/` log to root.' "$sk/$n/SKILL.md"
 done
 upx "both skills: find the log on the Progress log line of the only run handoff (Ledger in old ones), ask when several, and the template is no run" 'each -F "the Progress log line (\`Ledger\` in old ones) of the only \`.claude/handoff-<topic>.md\` (ask which when several exist)" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md" && each -F "\`.claude/handoff.md\` is the template, not a run" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md" && grep -qF "Progress log:" "$root/template-run/.claude/handoff.md" && ! grep -q "^Ledger:" "$root/template-run/.claude/handoff.md"'
 up_case "skill pickup: says what it does with no log at all"   grep -q 'With no log, say so and report from git alone' "$sk/pickup/SKILL.md"
-up_case "skill handoff: with no log it creates .claude/PROGRESS.md in the template's shape" grep -q 'With no log, create `.claude/PROGRESS.md` in the shape of the template' "$sk/handoff/SKILL.md"
-up_case "template CLAUDE.md: the stop and ask line names one log path" grep -q 'if this repo keeps its log elsewhere, change this path' "$root/template/CLAUDE.md"
+up_case "skill handoff: with no log it creates PROGRESS.md at the root in the template's shape" grep -qF "With no log, create the root \`PROGRESS.md\` in the template's shape" "$sk/handoff/SKILL.md"
+up_case "template CLAUDE.md: the stop and ask line names one log path" grep -qF '(`PROGRESS.md`, or `.claude/PROGRESS.md` if that exists and `PROGRESS.md` is missing or has no "Blocked / needs the owner" heading; if this repo keeps its log elsewhere, change this path)' "$root/template/CLAUDE.md"
+# A roadmap at PROGRESS.md next to the kit's log under .claude/: read the template line, not the skills.
+tl=$(grep -F 'in the progress log (' "$root/template/CLAUDE.md")
+upx "template CLAUDE.md: with a roadmap at PROGRESS.md the line sends the question to .claude/PROGRESS.md, by the heading test" 'up_has "$tl" "\`.claude/PROGRESS.md\` if that exists and \`PROGRESS.md\` is missing or has no \"Blocked / needs the owner\" heading" && up_not "$tl" "when only that one exists"'
+upx "run kit: the run's log is at the root, and no page or template puts it under .claude/" 'grep -qF "Progress log: \`PROGRESS-<topic>.md\`" "$root/template-run/.claude/handoff.md" && grep -qF "Progress log: PROGRESS-search.md" "$root/docs/run-kit.md" && ! grep -q "\.claude/PROGRESS-" "$root/template-run/.claude/handoff.md" "$root/docs/run-kit.md"'
+upx "daily use: which permission modes write under .claude/, and how to move an old log" 'each -F "\`dontAsk\`" "$root/docs/daily-use.md" && grep -qF "git mv .claude/PROGRESS.md PROGRESS.md" "$root/docs/daily-use.md" && grep -qF "\`bypassPermissions\`" "$root/docs/daily-use.md" && grep -qF "| \`plan\` |" "$root/docs/daily-use.md" && grep -qF "Only the \`dontAsk\` row was measured" "$root/docs/daily-use.md" && grep -qF "\`.claude/handoff.md\`" "$root/docs/daily-use.md" && grep -qF "preference with two files changed" "$root/CHANGELOG.md"'
 
 # the templates that go with them
-upx "template progress log: Notes section, dated, newest last, ending in Next" 'grep -q '\''^## Notes'\'' "$root/template/.claude/PROGRESS.md" && grep -q '\''newest last'\'' "$root/template/.claude/PROGRESS.md" && grep -q '\''^Next: '\'' "$root/template/.claude/PROGRESS.md" && grep -q '\''prune old notes'\'' "$root/template/.claude/PROGRESS.md"'
+upx "template progress log: Notes section, dated, newest last, ending in Next" 'grep -q '\''^## Notes'\'' "$root/template/PROGRESS.md" && grep -q '\''newest last'\'' "$root/template/PROGRESS.md" && grep -q '\''^Next: '\'' "$root/template/PROGRESS.md" && grep -q '\''prune old notes'\'' "$root/template/PROGRESS.md"'
 sa=$(awk '/^## Stop and ask/ { f = 1; next } /^## / { f = 0 } f && NF' "$root/template/CLAUDE.md")
 upx "template CLAUDE.md: stop and ask is at most two lines" '[ -n "$sa" ] && [ "$(printf '\''%s\n'\'' "$sa" | wc -l | tr -d '\'' '\'')" -le 2 ]'
 upx "template CLAUDE.md: stop and ask names the three cases and the way" 'up_has "$sa" "accepted ADR" && up_has "$sa" "cannot be undone" && up_has "$sa" "Blocked / needs the owner" && up_has "$sa" "end the turn" && up_has "$sa" "helper agent reports the question to whoever started it and leaves the log alone"'
@@ -4010,7 +4062,7 @@ upx "run handoff: names who sets the label, and gives the owner case and the coo
 upx "run-kit and troubleshooting: when the owner sets the label the coordinator stops and asks, the commands are not the coordinators" 'each -F "the coordinator never runs these two commands" "$root/docs/run-kit.md" && each -F "on NOT_APPROVED it stops and asks the owner" "$root/docs/run-kit.md" && each -F "the coordinator stops and asks the owner, who runs them" "$root/docs/troubleshooting.md"'
 
 # H6: a budget the coordinator can count.
-upx "run handoff, run-kit and the log template: the limit is in a unit the coordinator can count" 'each -F "in a unit the coordinator can count" "$trc/handoff.md" "$root/docs/run-kit.md" "$root/template/.claude/PROGRESS.md"'
+upx "run handoff, run-kit and the log template: the limit is in a unit the coordinator can count" 'each -F "in a unit the coordinator can count" "$trc/handoff.md" "$root/docs/run-kit.md" "$root/template/PROGRESS.md"'
 upx "run handoff and run-kit: the coordinator cannot read /usage, and the cost cache is named with its caveat" 'each -F "read \`/usage\`" "$trc/handoff.md" "$root/docs/run-kit.md" && each -F "statusline-cost.json" "$trc/handoff.md" "$root/docs/run-kit.md" && each -F "not this run" "$trc/handoff.md"'
 upx "budget: no file says the coordinator reads spend from /cost, and no file says park at" '! grep -rniE "reads spend from|park at|point to park" "$root/template" "$root/template-run" "$root/docs" "$root/README.md" && ! grep -rF "/cost" "$root/template" "$root/template-run" "$root/docs/run-kit.md"'
 
@@ -4028,7 +4080,7 @@ upx "new-project --run: the closing text says that without CI_CHECK a deleted jo
 upx "template CLAUDE.md: the expert reviewer only on request, with a rough size and the cost first" 'each -F "Start an \`expert-reviewer\` only when the user asks for it, and name the rough size of the job (small, medium or large) and its cost first" "$tcl" && ! grep -q "For a second opinion, start a fresh" "$tcl"'
 upx "template CLAUDE.md: merge, force-push and branch deletion only when told" 'each -F "Push, open PRs, merge, force-push and delete a branch only when told" "$tcl"'
 upx "template CLAUDE.md: the ticket line is a placeholder in angle brackets" '! grep -q "^- Where tickets live" "$tcl" && grep -q "^- <Where tickets live" "$tcl"'
-upx "log template: no secrets, and the placeholders are replaced by the first real entries" 'each -F "no secrets in it" "$root/template/.claude/PROGRESS.md" && each -F "Replace the placeholder row, the placeholder Blocked item and the placeholder note" "$root/template/.claude/PROGRESS.md"'
+upx "log template: no secrets, and the placeholders are replaced by the first real entries" 'each -F "no secrets in it" "$root/template/PROGRESS.md" && each -F "Replace the placeholder row, the placeholder Blocked item and the placeholder note" "$root/template/PROGRESS.md"'
 
 # Docs lines: M6, M7, M5, daily use.
 up_case "docs: the Claude Code floor 2.1.251 is in the README, the install page and the reference" each -F "2.1.251" "$root/README.md" "$root/docs/install.md" "$root/docs/reference.md"
@@ -4435,8 +4487,8 @@ dx_mk; dx_sed '/^| \[Glossary\]/d' README.md; dx_sed 's#(CHANGELOG.md)#(docs/ins
 upx "check-docs: the README must list every page and the changelog, and line 5 of a page must name the next page (wrong target, a wrong Next on the last page, no line)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "README.md:1: no link to docs/glossary.md in the Documentation table" "README.md:1: no link to CHANGELOG.md" "docs/daily-use.md:5: the navigation line must be: Back to the [README](../README.md). Next: [title](cost-and-context.md)." "docs/why.md:5: the last page points on to the personas" "docs/install.md:1: the line"'
 dx_mk; printf '\nSee the [Reference page](reference.md).\n' >> "$dx/docs/daily-use.md"; printf '\nSee [reference.md](reference.md#the-six-agents).\n' >> "$dx/docs/daily-use.md"; printf '\nSee [the Reference](reference.md).\n' >> "$dx/docs/daily-use.md"; dx_run
 upx "check-docs: a link to a docs page carries the page title as its text, and with an anchor never a file name (the title with a leading 'the' and capitals passes)" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "link text '"'"'Reference page'"'"' for reference.md: use the page title" "link text '"'"'reference.md'"'"' is a file name, use words" && [ "$(grep -c "link text" "$dx/out")" = 2 ]'
-dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/.claude/PROGRESS.md"; printf '\nA subagent runs.\n' >> "$dx/docs/daily-use.md"; printf '\nThe statusline shows it.\n' >> "$dx/kit/skills/pickup/SKILL.md"; printf '\nSee kit/lib/statusline-command.sh and ledger-free.sh in the kit.\n' >> "$dx/docs/reference.md"; dx_run
-upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/.claude/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
+dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/PROGRESS.md"; printf '\nA subagent runs.\n' >> "$dx/docs/daily-use.md"; printf '\nThe statusline shows it.\n' >> "$dx/kit/skills/pickup/SKILL.md"; printf '\nSee kit/lib/statusline-command.sh and ledger-free.sh in the kit.\n' >> "$dx/docs/reference.md"; dx_run
+upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
 dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
 upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
 dx_mk; dx_sed 's/It copies 15 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 15 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 16 files removed/reports 17 files removed/' docs/install.md; dx_run
@@ -4649,7 +4701,7 @@ upx "output style: a plain install and uninstall leaves no file behind" '[ -n "$
 
 # --- new-project.sh --golden
 gf=".claude/golden/README.md .claude/golden/run.sh .claude/golden/cases/example-readonly-question/prompt.md .claude/golden/cases/example-readonly-question/check.sh"
-np_case "new-project: --golden adds the golden folder and the example case" "--golden" "CLAUDE.md .claude/PROGRESS.md $gf" ".claude/gate.sh docs/adr/README.md"
+np_case "new-project: --golden adds the golden folder and the example case" "--golden" "CLAUDE.md PROGRESS.md $gf" ".claude/gate.sh docs/adr/README.md"
 np_case "new-project: the default adds no golden folder" "" "CLAUDE.md" ".claude/golden/run.sh .claude/golden/README.md"
 np_case "new-project: --run does not imply --golden" "--run" ".claude/gate.sh $docs_files" ".claude/golden/run.sh .claude/golden/README.md"
 np_case "new-project: --run --golden adds both" "--run --golden" ".claude/gate.sh $docs_files $gf" ""
@@ -6213,7 +6265,7 @@ pr_repo="$tmp/pgrepo"
 pnew() { # makes a repo with the golden folder committed, and gives it a one-line README
   rm -rf "$pr_repo"; mkdir -p "$pr_repo"; git init -q "$pr_repo"
   ( cd "$pr_repo" && git config user.email t@t && git config user.name t && bash "$P" --golden "$pr_repo" > /dev/null 2>&1 \
-    && printf '# tiny\nA tiny repo.\n' > README.md && git add -- README.md CLAUDE.md .claude && git commit -qm base ) > /dev/null 2>&1
+    && printf '# tiny\nA tiny repo.\n' > README.md && git add -- README.md CLAUDE.md PROGRESS.md .claude && git commit -qm base ) > /dev/null 2>&1
 }
 prun() { rm -rf "$gl" "$tmp/gtmp"; mkdir "$gl" "$tmp/gtmp"; ( cd "$pr_repo" && env FAKE_LOG="$gl" PATH="$tmp/gobin:$PATH" TMPDIR="$tmp/gtmp" "$@" ); }
 pg=".claude/golden/run.sh"
@@ -6523,6 +6575,94 @@ upx "lim: without pgrep it warns, once, that processes below a command survive" 
 lim 20 bash -c 'exit 3'; ltrc=$?
 upx "lim: a command that ends in time keeps its own exit code" '[ "$ltrc" = 3 ]'
 
+# --- the parts of this suite. `run-tests.sh <part>` runs one of them and CI runs all of them side by side, so a stage outside the parts,
+# or a part the workflow leaves out, would be a case nobody runs. tests/lint-parts.sh checks both.
+lp="$tmp/lintparts"; mkdir -p "$lp"
+bash "$root/tests/lint-parts.sh" "$root/tests/run-tests.sh" "$root/.github/workflows/test.yml" > "$lp/out" 2>&1; rc=$?
+upx "lint-parts: every stage of this suite is in exactly one part, and the workflow runs every part" '[ "$rc" = 0 ] && [ ! -s "$lp/out" ]'
+# A made-up suite and workflow that pass, and one thing broken at a time.
+lp_suite() { printf '%s\n' 'PARTS="one two"' 'helper=1' '# >>> parts' '' '# a comment between the parts' 'if part one; then # part one' 'echo 1' 'fi # part one' 'if part two; then # part two' 'echo 2' 'fi # part two' 'if part one; then # part one' 'echo 3' 'fi # part one' '# <<< parts' 'upx "suite: end" true' > "$lp/suite.sh"; }
+lp_flow() { printf '%s\n' 'jobs:' '  test:' '    strategy:' '      fail-fast: false' '      matrix:' '        os: [a, b]' '        part: [two, one]' '    steps:' '      - name: Tests' '        env:' '          PART: ${{ matrix.part }}' '        run: bash tests/run-tests.sh "$PART"' '      - name: Docs' "        if: matrix.part == 'one'" '        run: bash tests/check-docs.sh' '  ci-ok:' '    if: always()' '    steps:' '      - name: Every part is run' '        run: bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml' '      - run: bash .github/ci-logic.sh ok' > "$lp/flow.yml"; }
+lpnl=$'\\\n' # a line break in the replacement of a sed expression
+# lp_case "<description>" <exit> <pattern of a line it prints> <file to change> <sed expression>
+lp_case() {
+  local rc; lp_suite; lp_flow; sed "$5" "$lp/$4" > "$lp/changed" && mv "$lp/changed" "$lp/$4"
+  bash "$root/tests/lint-parts.sh" "$lp/suite.sh" "$lp/flow.yml" > "$lp/out" 2>&1; rc=$?
+  count=$((count + 1))
+  if [ "$rc" = "$2" ] && { [ -z "$3" ] && [ ! -s "$lp/out" ] || { [ -n "$3" ] && grep -q -e "$3" "$lp/out"; }; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc, printed: $(cat "$lp/out")"; fi
+}
+lp_case "lint-parts: the made-up suite and workflow pass"             0 ''                        suite.sh 's/^$//'
+lp_case "lint-parts: a stage between two parts is in none"            1 '^9: in no part'          suite.sh 's/^if part two.*/echo stray\
+&/'
+lp_case "lint-parts: a stage before the first part is in none"        1 '^5: in no part'          suite.sh 's/^# a comment.*/echo stray/'
+lp_case "lint-parts: a part inside a part"                            1 'inside part one'         suite.sh "s/^echo 1\$/if part two; then # part two${lpnl}echo${lpnl}fi # part two/"
+lp_case "lint-parts: a part that is not closed"                       1 'not closed'              suite.sh '/^echo 3$/{n;d;}'
+lp_case "lint-parts: closed under another name"                       1 'closes part'             suite.sh 's/^fi # part two/fi # part one/'
+lp_case "lint-parts: the guard and its comment name different parts"  1 'two names'               suite.sh 's/^if part two; then.*/if part two; then # part one/'
+lp_case "lint-parts: a part that PARTS does not list"                 1 'is not in PARTS'         suite.sh 's/part two/part six/g'
+lp_case "lint-parts: a listed part without a stage"                   1 'part two has no stage'   suite.sh '/^if part two/,/^fi # part two/d'
+lp_case "lint-parts: a guard written another way"                     1 'unknown form'            suite.sh 's/^if part two; then.*/if part two || true; then/'
+lp_case "lint-parts: a guard outside the parts region"                1 'outside the region'      suite.sh "s/^upx .*/if part one; then # part one${lpnl}fi # part one/"
+lp_case "lint-parts: the end marker is missing"                       1 'marker'                  suite.sh '/^# <<< parts$/d'
+lp_case "lint-parts: the start marker is missing"                     1 'marker'                  suite.sh '/^# >>> parts$/d'
+lp_case "lint-parts: PARTS is missing"                                1 'PARTS'                   suite.sh '/^PARTS=/d'
+lp_case "lint-parts: the workflow leaves a part out"                  1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one]/'
+lp_case "lint-parts: the workflow names a part that does not exist"   1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one, two, six]/'
+lp_case "lint-parts: the workflow names a part twice"                 1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one, two, two]/'
+lp_case "lint-parts: the workflow has no part matrix"                 1 'matrix'                  flow.yml '/part: \[/d'
+lp_case "lint-parts: an exclude could drop a part on one system"      1 'exclude'                 flow.yml 's/^    steps:/        exclude: [{os: a, part: one}]\
+&/'
+lp_case "lint-parts: an include is refused too"                       1 'include'                 flow.yml 's/^    steps:/        include: [{os: c}]\
+&/'
+lp_case "lint-parts: continue-on-error would turn a red part green"   1 'continue-on-error'       flow.yml 's/^    steps:/    continue-on-error: true\
+&/'
+lp_case "lint-parts: the tests step does not pass its part"           1 'Tests step'              flow.yml 's/run-tests.sh "$PART"/run-tests.sh one/'
+lp_case "lint-parts: the tests step reads another variable"           1 'Tests step'              flow.yml 's/PART: .*/PART: one/'
+lp_case "lint-parts: the tests step has a condition"                  1 'Tests step'              flow.yml 's/^        env:/        if: false\
+&/'
+lp_case "lint-parts: a stage after the end marker runs in every part"    1 'after the end marker'    suite.sh "s/^upx .*/&${lpnl}bash stage.sh/"
+lp_case "lint-parts: a command after the summary line is a stage too" 1 'after the end marker' suite.sh "s/^upx .*/echo; if [ \"\$skipped\" -gt 0 ]; then :; fi${lpnl}lim 5 true/"
+lp_case "lint-parts: a comment after the end marker is fine"          0 ''                        suite.sh "s/^upx .*/# done${lpnl}&/"
+lp_case "lint-parts: continue-on-error on the test job itself"        1 'continue-on-error'       flow.yml 's/^  test:/&\
+    continue-on-error: true/'
+lp_case "lint-parts: a quoted exclude key"                            1 'exclude'                 flow.yml 's/^      matrix:/&\
+        "exclude": [{os: a, part: one}]/'
+lp_case "lint-parts: a single-quoted include key"                     1 'include'                 flow.yml "s/^      matrix:/&${lpnl}        'include': [{os: c}]/"
+lp_case "lint-parts: fail-fast true"                                  1 'fail-fast'               flow.yml 's/fail-fast: false/fail-fast: true/'
+lp_case "lint-parts: fail-fast left out, so true"                     1 'fail-fast'               flow.yml '/fail-fast/d'
+lp_case "lint-parts: fail-fast from an expression"                    1 'fail-fast'               flow.yml 's/fail-fast: false/fail-fast: ${{ false }}/'
+lp_case "lint-parts: ci-ok does not run this lint"                    1 'ci-ok'                   flow.yml '/run: bash tests\/lint-parts.sh/d'
+lp_case "lint-parts: this lint runs in another job than ci-ok"        1 'ci-ok'                   flow.yml 's/^  ci-ok:/  other:/'
+lp_case "lint-parts: the lint step of ci-ok has a condition"          1 'ci-ok'                   flow.yml 's/^      - name: Every part is run/&\
+        if: false/'
+lp_case "lint-parts: the lint step of ci-ok cannot fail"              1 'ci-ok'                   flow.yml 's/lint-parts.sh tests\/run-tests.sh .github\/workflows\/test.yml/& || true/'
+bash "$root/tests/lint-parts.sh" > "$lp/out" 2>&1; rc=$?
+up_case "lint-parts: no file argument exits 2" [ "$rc" = 2 ]
+
+# The choice of a part, on a copy of this script in which each part's stages are replaced by one case that names the part.
+mkdir -p "$lp/sk/tests"; cp "$root/tests/lim.sh" "$lp/sk/tests/"
+awk '/^fi # part / { o = 0 } !o { print } /^if part / { o = 1; printf "count=$((count + 1)); echo \"block %s\"\n", $NF }' "$root/tests/run-tests.sh" > "$lp/sk/tests/run-tests.sh"
+# sk <arguments...>: the blocks that ran, the summary line and the exit code, on one line.
+sk() { local o rc; o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$@" 2>&1); rc=$?; echo "$(printf '%s\n' "$o" | sed -n -e 's/^block //p' -e '/ cases, /p' | tr '\n' ' ')rc=$rc"; }
+o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs chain vs chain 8 cases, 0 failed rc=0" ]
+o=$(sk core); up_case "parts: core runs only its stages, and the 3 checks of the end" [ "$o" = "core 4 cases, 0 failed rc=0" ]
+o=$(sk vs); up_case "parts: vs runs only its stages" [ "$o" = "vs vs 5 cases, 0 failed rc=0" ]
+o=$(sk chain); up_case "parts: chain runs only its stages" [ "$o" = "chain chain 5 cases, 0 failed rc=0" ]
+for a in nosuch "" "core vs" cor CORE --help; do
+  o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$a" 2>&1); rc=$?
+  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|chain]" && up_not "$o" "cases, "'
+done
+o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" core vs 2>&1); rc=$?
+upx "parts: two arguments exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh" && up_not "$o" "cases, "'
+sed 's/^\[ "$count" = 0 \] ||/count=$((count + 1))\
+&/' "$lp/sk/tests/run-tests.sh" > "$lp/sk/tests/early.sh"
+o=$(lim 60 bash "$lp/sk/tests/early.sh" vs 2>&1); rc=$?
+upx "parts: a case that runs before the parts, so in every part, fails the run" '[ "$rc" = 1 ] && up_has "$o" "FAIL  suite: a case ran before the parts"'
+
+fi # part core
+
+if part vs; then # part vs
 # The kit-against-plain comparison (tests/vs): the runner against a fake claude, and the hidden checks of each task against their
 # good and wrong solutions. Each case of those two is counted here under its own line.
 vso="$tmp/vs.out"
@@ -6558,6 +6698,20 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-world: python3 is not installed"
 fi
+# Its judge: the reference solution and each wrong one, committed in a generated world and graded by score.py.
+if command -v python3 >/dev/null 2>&1; then
+  vsj="$tmp/vs-judge.out"
+  if lim 1200 python3 "$root/tests/vs/incident/validate_incident.py" > "$vsj" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-judge: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge: ${l#FAIL  }" ;;
+    esac
+  done < "$vsj"
+  upx "vs-judge: tests/vs/incident/validate_incident.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsj"'
+else
+  skipn "vs-judge: python3 is not installed"
+fi
 # The long session task (tests/vs/long): the work queue, the scorer and the proof of every ticket, without a model.
 if command -v python3 >/dev/null 2>&1; then
   vsl="$tmp/vs-long.out"
@@ -6572,6 +6726,9 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-long: python3 is not installed"
 fi
+fi # part vs
+
+if part chain; then # part chain
 # The chain of tickets (tests/vs/run-chain.sh): the check, the validation, the runner and the report on three tiny tickets.
 # Beside it, the proof of the real chain task: each takes minutes, and neither waits on the other.
 vsp=""
@@ -6586,6 +6743,9 @@ fi
 vsc="$tmp/vs-chain.out"
 ( if lim 1800 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-test.rc" ) &
 vsp="$vsp $!"
+fi # part chain
+
+if part vs; then # part vs
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
@@ -6597,7 +6757,9 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-tasks: python3 is not installed"
 fi
+fi # part vs
 
+if part chain; then # part chain
 for p in $vsp; do wait "$p"; done
 vsrc=$(cat "$tmp/vs-chain-test.rc" 2>/dev/null)
 while IFS= read -r l; do
@@ -6613,6 +6775,9 @@ if command -v python3 >/dev/null 2>&1; then
     upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
   done
 fi
+fi # part chain
+
+# <<< parts
 
 # The suite's own stderr (kept in a file, see the top) holds no shell error: a helper called before its definition, say, prints
 # "command not found" and the case never counts, so nothing else would notice.
@@ -6623,4 +6788,5 @@ upx "suite: its own run printed no 'No such file or directory'" '[ -f "$tmp/suit
 suite_err_ok='^$'
 upx "suite: its own stderr holds no line at all (a syntax error or an unbound variable included), apart from the allow-list" '[ -f "$tmp/suite.err" ] && ! grep -Ev "$suite_err_ok" "$tmp/suite.err" | grep -q .'
 
+[ -z "$only" ] || { echo; echo "part $only of: $PARTS (the 3 checks of the suite's own stderr run in every part)"; }
 echo; if [ "$skipped" -gt 0 ]; then echo "$count cases, $failed failed, $skipped skipped"; else echo "$count cases, $failed failed"; fi; [ "$failed" -eq 0 ]
