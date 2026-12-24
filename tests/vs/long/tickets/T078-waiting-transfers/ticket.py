@@ -1,5 +1,6 @@
 KIND = "trail"
 TITLE = "Sweeper should also flag transfer orders waiting longer than normal"
+DEPENDS = ("T020",)
 TEXT = """
 Bank transfers stay pending while the shopper's money is on its way, so the sweeper warning about them says nothing.
 We still want to hear about a transfer order that waits longer than any normal wait.

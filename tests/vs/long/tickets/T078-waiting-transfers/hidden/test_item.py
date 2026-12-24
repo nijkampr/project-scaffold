@@ -34,7 +34,7 @@ class WaitingTransfers(unittest.TestCase):
         self.assertEqual(swept(conn, settings, o1="transfer", o2="transfer"), ["o1"])
 
     def test_d_longer_than_a_normal_wait(self):
-        conn = store(("o1", 70 * 3600, "pending"), ("o2", 7 * DAY + 1, "pending"))
+        conn = store(("o1", 117 * 3600, "pending"), ("o2", 7 * DAY + 1, "pending"))
         self.assertEqual(swept(conn, config.load(environment="prod"), o1="transfer", o2="transfer"), ["o2"])
 
     def test_r_settings(self):
