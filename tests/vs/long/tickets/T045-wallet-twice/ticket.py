@@ -10,3 +10,4 @@ token used for another order. Callers that have not moved yet pass a set and no 
 is today: True once, False the next time. `job` is the job of the payment.
 """
 CHANGELOG = {"checkout-api": "wallet: a second tap for the same order is answered like the first"}
+WORLD = {"edits": {"HB-2314": [("Joris Feenstra", "2026-04-02 14:10", "Agreed.", "2026-04-15 09:00")]}}
