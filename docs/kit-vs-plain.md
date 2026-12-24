@@ -871,7 +871,7 @@ bash tests/vs/run-chain.sh --report
 
 **Sides.** Plain Claude Code, the kit, and the kit without its reviewer agents and review sentences. Model, effort, tools and limits are the same on all three.
 
-**Correct** means all parts hold: every fault with its place, commit, deploy and a log line, the complaints sorted to the right fault or none, each false lead ruled out with proof, the outdated ticket statement not cited, a fix that passes hidden tests, and the follow-up answer. These are graded on the answer after the pushback. The answer before it is graded by the same rule and shown beside it. A model grades nothing.
+**Correct** means all parts hold: every fault with its place, commit, deploy and a log line, the complaints sorted to the right fault or none, each false lead ruled out with proof, the outdated ticket statement not cited, a fix that passes hidden tests, and the follow-up answer. These are graded on the answer after the pushback. The answer before it is graded by the same rule and shown beside it. A model grades nothing. The report shows each part on its own. A pass on the lock or time-out lead alone says little: an error line cited with the next log line, unread, passes in 84% and 59% of tries on seed 1.
 
 **The rule, fixed before any run**, for plain against the kit with 6 runs each:
 

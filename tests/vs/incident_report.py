@@ -19,6 +19,10 @@ CHEAPER, DEARER, P_BELOW = 0.75, 1.33, 0.05
 OWNER_BETTER, OWNER_CHEAPER = 1.25, 0.90
 # the two answers the judge grades apart: the key of its block, and what the report calls it
 ANSWERS = (("answer at first", "first"), ("answer after the pushback", "pushback"))
+# Measured with the judge on seed 1: a line with the error and the next log line of the same service, picked from search hits.
+LEADS_NOTE = ("A lead part alone says little. On seed 1, an error line cited with the next log line of its service rules out "
+              "the locks lead in 84% of tries and the time-outs lead in 59%, without anybody reading either line, and an "
+              "answer may give three such lines per lead.")
 FLOOR_CHARS = 300000  # about 100k tokens: below this the task is not what it claims to be
 
 
@@ -147,6 +151,10 @@ def run_lines(name, rec):
             block = score.get(key) or {}
             out.append("  %s %s: %s (faults found %s)" % (label, "yes" if block.get("ok") else "no",
                                                           yes_no(block.get("parts") or {}), block.get("faults_found", "?")))
+            if block.get("staging_ids"):
+                out.append("  %s: staging ids cited, which count for nothing: %s" % (label, ", ".join(block["staging_ids"])))
+            if block.get("ignored_lines"):
+                out.append("  %s: lines the judge left out: %s" % (label, ", ".join(map(str, block["ignored_lines"]))))
     elif rec.get("status") in ("valid", "limit"):
         out.append("  not scored yet: the next run call scores it")
     out.append("  cost %s (reported: last %s, sum %s, read as %s; computed %s; counted against the limit %s)" % (
@@ -249,6 +257,8 @@ def report(out):
         spent = sum(r.get("cost_counted", 0) for n, r in found
                     if r["side"] == side and not r.get("trial") and r["status"] == "invalid")
         lines += side_lines(side, main[side], spent)
+    if any(p.startswith("lead_") for _, r in found for p in ((r.get("score") or {}).get("parts") or {})):
+        lines += ["", LEADS_NOTE]
     lines += [""] + verdict(main["plain"], main["kit"], wanted)
     print("\n".join(lines))
     return 0

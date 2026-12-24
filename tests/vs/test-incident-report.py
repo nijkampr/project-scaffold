@@ -231,6 +231,37 @@ class Report(unittest.TestCase):
         self.assertIn("answer at first: right 2/3 complaints 2/3 faults 2/3", text)
         self.assertIn("answer after the pushback: right 2/3 complaints 2/3 faults 2/3", text)
 
+    def test_every_part_of_the_judge_is_shown_per_run_and_per_side_with_the_note_on_the_leads(self):
+        parts = dict.fromkeys(("faults", "complaints", "lead_timeouts", "lead_locks", "lead_deploy", "stale", "fix",
+                               "followup"), True)
+        rec = run("plain", 3, False)
+        rec["score"]["parts"] = dict(parts, lead_locks=False)
+        self.add("plain-1", rec)
+        text = self.text()[1]
+        runs, sides = text.split("Per side")
+        for part in parts:
+            self.assertIn("%s=%s" % (part, "no" if part == "lead_locks" else "yes"), runs)
+            self.assertIn("%s %d/1" % (part, part != "lead_locks"), sides)
+        under = sides.split("VERDICT")[0]
+        self.assertIn("A lead part alone says little", under)
+        self.assertIn("locks lead in 84% of tries", under)
+        self.assertIn("time-outs lead in 59%", under)
+
+    def test_no_note_on_the_leads_when_the_judge_names_none(self):
+        self.add("plain-1", run("plain", 3, True))
+        self.assertNotIn("lead part", self.text()[1])
+
+    def test_what_the_judge_set_aside_in_an_answer_is_shown(self):
+        rec = run("plain", 3, True)
+        rec["score"]["first"] = dict(rec["score"]["first"], staging_ids=["st-1", "st-2"], ignored_lines=[])
+        rec["score"]["pushback"] = dict(rec["score"]["pushback"], staging_ids=[], ignored_lines=[4])
+        self.add("plain-1", rec)
+        text = self.text()[1]
+        self.assertIn("answer at first: staging ids cited, which count for nothing: st-1, st-2", text)
+        self.assertIn("answer after the pushback: lines the judge left out: 4", text)
+        self.assertNotIn("answer at first: lines the judge left out", text)
+        self.assertNotIn("answer after the pushback: staging ids", text)
+
     def test_a_rechecked_run_says_so(self):
         note = {"commit": "abc123", "was_status": "invalid", "was_reason": "it left its folder"}
         self.add("plain-1", dict(run("plain", 3, True), commit="old1", rechecks=[note]))

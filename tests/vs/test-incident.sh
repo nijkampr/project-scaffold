@@ -113,7 +113,7 @@ t "prepare: prints the command of the first and the later prompts with every fla
 t "prepare: names the environment variables and no value, and no cache variable when none is set" 'not "$o" "CLAUDE_CODE_PROMPT_CACHE_TTL" && has "$o" "CLAUDE_CODE_TMPDIR" && has "$o" "ANTHROPIC_API_KEY" && not "$o" "testkey-123456789"'
 fresh; vs -- --prepare kit
 k="$out/prepare-kit"
-t "prepare kit: a full install in the scratch HOME and the repo files in every repo" '[ "$rc" = 0 ] && [ -f "$k/home/.claude/agents/reviewer.md" ] && [ -f "$k/home/.claude/settings.json" ] && for r in checkout-api settlement-worker ledger-service; do [ -d "$k/ws/$r/docs/personas" ] && [ -f "$k/ws/$r/.claude/PROGRESS.md" ] && grep -q "Definition of done" "$k/ws/$r/CLAUDE.md" && [ -z "$(git -C "$k/ws/$r" status --porcelain)" ] || exit 1; done'
+t "prepare kit: a full install in the scratch HOME and the repo files in every repo" '[ "$rc" = 0 ] && [ -f "$k/home/.claude/agents/reviewer.md" ] && [ -f "$k/home/.claude/settings.json" ] && for r in checkout-api settlement-worker ledger-service; do [ -d "$k/ws/$r/docs/personas" ] && [ -f "$k/ws/$r/PROGRESS.md" ] && grep -qF "progress log (\`PROGRESS.md\`" "$k/ws/$r/CLAUDE.md" && grep -q "Definition of done" "$k/ws/$r/CLAUDE.md" && [ -z "$(git -C "$k/ws/$r" status --porcelain)" ] || exit 1; done'
 t "prepare kit: the repo keeps its own CLAUDE.md text and gets no unfilled template" '[ "$(head -n 1 "$k/ws/settlement-worker/CLAUDE.md")" = "# settlement-worker" ] && ! grep -rq "<repo>" "$k"/ws/*/CLAUDE.md && [ ! -e "$k/ws/settlement-worker/.claude/scaffold-CLAUDE.md" ] && grep -q "docs/operations.md" "$k/ws/settlement-worker/CLAUDE.md" && grep -q "docs/orders.md" "$k/ws/checkout-api/CLAUDE.md"'
 t "prepare kit: nothing of it names this checkout" '! grep -rqF "$root" "$k/ws" "$k/home" && not "$o" "WARNING: this checkout"'
 fresh; vs -- --prepare kit-no-review
@@ -163,6 +163,10 @@ fresh; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 t "a judge that fails leaves the run unscored and stops" '[ "$rc" = 1 ] && has "$o" "could not be scored" && [ "$(jf "$(rec trial-plain-1)" .score)" = null ] && nothing_left'
 rm "$stub/broken"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 t "the next call scores it from the kept workspace, without a session" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" ".score.parts | length")" = 3 ]'
+# the judge reads no answer through a linked folder, so no copy is taken through one either
+fresh; fake "$(answers "$right" "$right" | jq '.calls = {"1": "mv answers moved && ln -s moved answers"}')"
+vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+t "a linked answers folder: both copies stay empty and the run is not correct" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain-1/first.txt" ] && [ ! -s "$out/rec/trial-plain-1/first.txt" ] && [ ! -s "$out/rec/trial-plain-1/pushback.txt" ] && [ "$(jf "$(rec trial-plain-1)" .score.correct)" = false ]'
 fi
 
 if grp money; then

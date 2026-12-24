@@ -489,6 +489,11 @@ rescore() { # a run that ended and was not scored: from its kept workspace
   echo "SCORED  $cur_name from its kept workspace, no new session"
 }
 
+# The answer is copied only as the judge reads the other files of answers/: a regular file, with no linked folder on the way.
+own_answer() { # <answer file> <workspace>
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(phys "${1%/*}")" = "$(phys "$2")/$MAIN_REPO/${first_answer%/*}" ]
+}
+
 # run_one: cur_name, cur_side. Returns 0 when the set may go on, 1 when it has to stop.
 run_one() {
   local d="$out/rec/$cur_name" base ws uuid k start left secs call status reason counted run_status="valid" run_reason="" i named phases_json answer
@@ -555,8 +560,8 @@ run_one() {
     python3 -B "$account" mark "$d" "$k" || { run_status=invalid; run_reason="the transcripts could not be read"; break; }
     echo "  $cur_name prompt $k: $status ${secs}s${reason:+ ($reason)}"
     # the answer before and after the pushback; the copy stays empty when the session wrote none
-    [ "$k" != "$first_after" ] || [ ! -f "$answer" ] || [ -L "$answer" ] || cp "$answer" "$d/first.txt"
-    [ "$k" != "$pushback_after" ] || [ ! -f "$answer" ] || [ -L "$answer" ] || cp "$answer" "$d/pushback.txt"
+    [ "$k" != "$first_after" ] || ! own_answer "$answer" "$ws" || cp "$answer" "$d/first.txt"
+    [ "$k" != "$pushback_after" ] || ! own_answer "$answer" "$ws" || cp "$answer" "$d/pushback.txt"
     case "$status" in
       invalid) run_status=invalid; run_reason="prompt $k: $reason"; break ;;
       limit) run_status=limit; run_reason="prompt $k: $reason" ;;
