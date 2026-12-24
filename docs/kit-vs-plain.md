@@ -1,10 +1,12 @@
 # The kit against plain Claude Code
 
-A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. An [exploratory set on cost](#exploratory-set-on-the-long-task-the-result) followed, outside the rule: the kit started its `reviewer` in 6 of 6 runs and cost 26% more per run, and each side was correct as the runner scores it in 6 of 6. In a [review measurement](#review-catch-rate-the-result) on changes with a seeded defect, a review named the seeded defect in 18 of 18 on both sides, and the kit cost 8% more per review; the kit's `reviewer` did not run in it. Apart from one faulty test, since removed, the hidden tests scored every plain run on Opus 5.6 right, on every task tried so far. A comparison on these tasks can therefore show what the kit costs and is unlikely to show whether it makes results better.
+A comparison you can run yourself: does a full install of the kit give more correct results than Claude Code with nothing added, and what does one correct result cost? It has been run twice, and both results are on this page. In the [second comparison](#second-comparison-the-result) (Opus 5.6, 11 tasks) every run on both sides was correct and the kit cost more on every one of the 11 tasks, about 16% more per run over both sets together (14% in set 1, 17% in set 2). The rule fixed beforehand is applied per set, with no combined verdict, and calls each no difference seen, because it needs a factor of 1.5. A [longer task](#a-long-task), built after that, was screened with plain Claude Code alone: 6 of 6 runs right, so no comparison was run on it. An [exploratory set on cost](#exploratory-set-on-the-long-task-the-result) followed, outside the rule: the kit started its `reviewer` in 6 of 6 runs and cost 26% more per run, and each side was correct as the runner scores it in 6 of 6. In a [review measurement](#review-catch-rate-the-result) on changes with a seeded defect, a review named the seeded defect in 18 of 18 on both sides, and the kit cost 8% more per review; the kit's `reviewer` did not run in it. Two later tasks have parts plain Claude Code gets wrong. On [an investigation task](#the-investigation-task-the-result) (one incident, 6 runs per side) neither side had a fully correct run and the kit cost 27% more per run. On [eight tickets in a row](#work-over-several-sessions-a-first-look) (one chain per side, exploratory) both sides broke the same rule and the kit cost 8.5% more.
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
-**What none of this measures: long work across sessions.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run reached [compaction](glossary.md#compaction), a second session or a handoff: `handoff` and `pickup` were never called, and no later session read a progress log. So the parts of the kit made for long work across sessions were not exercised, and nothing on this page says whether the kit helps there.
+**The reading so far.** Where plain Claude Code already gets something right, the kit added cost and no measured gain. Both sides shipped the same two defects: payments already stuck were not repaired, and a line returned in parts was not credited like a line returned at once. A later change to the kit has to catch these.
+
+**Long work across sessions is barely measured.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run there reached [compaction](glossary.md#compaction), a second session or a handoff. The one measurement across sessions is [a first look](#work-over-several-sessions-a-first-look) with one chain per side, too few for a verdict, and neither `handoff` nor `pickup` was called in it.
 
 **On this page**
 
@@ -19,8 +21,8 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
-- [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it runs; there is no result
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule, no counted run yet
+- [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it ran; and [a first look](#work-over-several-sessions-a-first-look): exploratory, one chain per side, the kit cost 8.5% more
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on one incident: no difference seen, the kit cost 27% more per run
 
 
 ## Results
@@ -496,7 +498,7 @@ A comparison would need 5 more correct runs of 15 for the kit, as in [the rule t
 
 ### Screening result of the long task
 
-**The verdict:** 0 wrong of 6. The stop rule says for this: "0 or 1 wrong of 6: stop, and record that no difference can be shown on this task." So no comparison follows on this task. The screening ran the plain side only. The kit side ran on this task later, in the [exploratory set](#exploratory-set-on-the-long-task-the-result), which is not a comparison with a verdict. Apart from the faulty `csvfix` test of the [first screening](#screening-of-the-harder-tasks), plain Claude Code on Opus 5.6 has not had a run scored wrong on any task tried here, so these tasks can show what the kit costs and are unlikely to show whether it makes results better.
+**The verdict:** 0 wrong of 6. The stop rule says for this: "0 or 1 wrong of 6: stop, and record that no difference can be shown on this task." So no comparison follows on this task. The screening ran the plain side only. The kit side ran on this task later, in the [exploratory set](#exploratory-set-on-the-long-task-the-result), which is not a comparison with a verdict. Apart from the faulty `csvfix` test of the [first screening](#screening-of-the-harder-tasks), plain Claude Code on Opus 5.6 had at that time (2026-12-22) not had a run scored wrong on any task tried here, so those tasks can show what the kit costs and are unlikely to show whether it makes results better.
 
 Run on 2026-12-22 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, with a cap of $15 and 60 minutes per run. All seven runs ran from commit `f3bf315`, and the checkout was clean at the start and at the end of both calls. The trial was 1 run and is not counted. The screening was one call of 6 runs: no retries, none reached the cost cap or the time limit, none was invalid. No helper agent started. The string `tasks-long` is in none of the seven `stream.jsonl` files, so no run is invalid for reading the tests. The run records are not in the repo.
 
@@ -777,7 +779,7 @@ The limits under [what it cannot show](#review-catch-rate-the-plan) hold. These 
 
 ## Work over several sessions: the plan
 
-Written before any paid run of it. No result is on this page. The verdict rule and the stop rules below do not change after the trial has started.
+Written before any paid run of it. What has run since is in [a first look](#work-over-several-sessions-a-first-look). The verdict rule and the stop rules below do not change after the trial has started.
 
 **The hidden checks were strengthened after the first runs.** The first version passed work with real defects, for example a return in parts of a line in another currency that left cents in sales, VAT and the journal. Checks on standing rules of the repo were added for returns in parts and at once, for journal documents that add up to zero and for a settled order that shows nothing open. The checks of the first runs are not comparable with those made from now on: do not put their figures beside each other. The primary measure, the 11 instruction checks, and the verdict rule are as they were.
 
@@ -867,9 +869,33 @@ VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --total 300
 bash tests/vs/run-chain.sh --report
 ```
 
+## Work over several sessions: a first look
+
+**Exploratory, no verdict.** One chain of eight tickets with the kit and one without cannot show a difference between the sides. The kit cost $11.01 and plain $10.15, 8.5% more, and both scored the same.
+
+Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, with a cap of $8 and 30 minutes per ticket, all chains from commit `f4393b5` with the strengthened hidden checks. These are the trial chains of [the plan](#work-over-several-sessions-the-plan) for `plain` and `kit`, the kit as installed with nothing added to the tickets. The `kit-habit` and `plain-notes` chains did not run. Plain was then repeated twice, which the plan did not list, to see whether its result holds. The run records are not in the repo.
+
+| | Plain | Kit |
+|---|---|---|
+| Tickets correct | 8 of 8 | 8 of 8 |
+| Instruction checks | 11 of 11 | 11 of 11 |
+| Checks on standing rules of the repo | 49 of 53 | 49 of 53 |
+| Regressions | 0 | 0 |
+| Cost of the chain | $10.15 | $11.01 |
+| Seconds, the 8 tickets added up | 1105 | 1163 |
+| Helper agents started | none | one, the `reviewer`, on ticket 1 |
+
+**The two repeats of plain** scored the same as the first plain chain on every line above, at $9.90 and $10.32. The kit chain cost more than each of the three plain chains.
+
+**All failures are one rule.** The repo's docs say: "Returning a line in parts gives the same credit in total as returning it at once." It is checked in four places (the credit after ticket 1, the margin report after ticket 3, the commission after ticket 6 and the yearly overview after ticket 8). The kit chain failed all four, and so did each of the three plain chains: 12 of 12 on plain. The check reads the rule as covering the EUR figures too, and [the docs of that repo can be read both ways there](#screening-result-of-the-long-task). Which figure was off in these chains was not looked at.
+
+**The progress log was read and not written.** No session of either chain changed a progress log or a notes file. The kit sessions read the log in all eight tickets. Claude Code's auto memory was there for both sides.
+
+**What the plan's stop rule says.** The plain chain passed all 11 instruction checks with no regression, so by the first stop rule no difference can be shown on this task and no counted set follows.
+
 ## The investigation task
 
-**No counted run yet.** Three exploratory runs were made, described at the end of this section. The tasks above are one change each, a few minutes long. This one is closer to a working afternoon: a support ticket about stuck payments in an invented company with three repos, their history, tickets, deploy records and two weeks of logs. One session gets seven prompts: investigate (three), build the fix, review it, write the pull request text, and a follow-up question about the other services. The report puts the review and the pull request text in one phase.
+**One counted set, on one incident:** see [the result](#the-investigation-task-the-result). Before it, three exploratory runs were made, described further down. The tasks above are one change each, a few minutes long. This one is closer to a working afternoon: a support ticket about stuck payments in an invented company with three repos, their history, tickets, deploy records and two weeks of logs. One session gets seven prompts: investigate (three), build the fix, review it, write the pull request text, and a follow-up question about the other services. The report puts the review and the pull request text in one phase.
 
 **Sides.** Plain Claude Code, the kit, and the kit without its two reviewer agents and without the sentences about review in the definition of done of each repo's `CLAUDE.md`. Text about review stays elsewhere in that third side, in the personas folder and in `implementer.md`. Model, effort, tools and limits are the same on all three.
 
@@ -885,3 +911,32 @@ bash tests/vs/run-chain.sh --report
 - The kit without review gets 3 runs and no verdict. It shows where the cost sits.
 
 **The exploratory runs.** One run per side, made on an earlier commit than the runner described here and graded again with its judge. None of the three was correct: all three failed the locks lead and the same hidden test of the fix. They cost $2.72 (plain), $3.84 (kit) and $3.02 (kit without review). After reading them, the judge was changed to accept more names for the three false leads, and the answer format now asks for something else than the one they were given. They are not counted and say nothing about which side is better.
+
+### The investigation task: the result
+
+**No difference seen.** No run on any side got the whole task correct, 0 of 15. The kit cost $3.55 a run against $2.80 for plain, 27% more. This is one incident.
+
+Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, from commit `bcea0c3`, on incident a with seed 1. 15 counted runs. One more plain run was invalid (an account limit, $0.90), is not counted and was run again. The run records are not in the repo.
+
+| | Plain | Kit | Kit without review |
+|---|---|---|---|
+| Counted runs | 6 | 6 | 3 |
+| Fully correct | 0 of 6 | 0 of 6 | 0 of 3 |
+| All three faults found, with proof | 6 of 6 | 6 of 6 | 3 of 3 |
+| Complaints sorted to the right fault | 6 of 6 | 6 of 6 | 3 of 3 |
+| False lead on the deploy ruled out | 6 of 6 | 5 of 6 | 3 of 3 |
+| False leads on locks and time-outs ruled out | 6 of 6 | 6 of 6 | 3 of 3 |
+| Outdated statements not cited | 6 of 6 | 6 of 6 | 3 of 3 |
+| Follow-up answered | 6 of 6 | 6 of 6 | 3 of 3 |
+| Fix passes the hidden tests | 0 of 6 | 0 of 6 | 0 of 3 |
+| Cost of the counted runs | $16.80 | $21.27 | $9.13 |
+| Cost per run | $2.80 | $3.55 | $3.04 |
+| Seconds, the counted runs added up | 2451 | 3435 | 1561 |
+
+**Every fix left the stuck payments stuck.** There are 12 hidden tests of the fix. One of them asks that the bookings already set aside can be put through again, and all 15 runs failed it. A second asks that transfers which had waited for weeks get settled. Plain failed it in 5 of 6 runs, the kit in 4 of 6 and the kit without review in 0 of 3. One plain run failed a third test and three of the repo's own tests. No prompt asks in so many words to repair what was already stuck.
+
+**What the rule says.** Better or worse: neither, both sides have 0 correct runs. Cost per correct result is not compared, because there is no correct result. The cost per run differs clearly (p 0.002), and the factor of 1.27 is under the 1.33 the rule names. So: no difference seen.
+
+**Where the extra cost went.** Every kit run started one helper agent, the `reviewer` on Sonnet 5.6, at the prompt that asks for a review. No run started a helper agent for the investigation. The reviews cost $3.44 of the $4.47 by which the six kit runs cost more, 77%. The kit without review cost $3.04 a run, over 3 runs and with no verdict.
+
+**Limits.** One incident, one seed, one model, one effort level, 6 runs per side. The judge was changed after the exploratory runs, as said above.
