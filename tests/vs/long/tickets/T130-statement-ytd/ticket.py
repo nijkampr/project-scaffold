@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Year to date statement per merchant"
+DEPENDS = ("T005", "T043")
 TEXT = """
 Merchants ask what they have built up over a year. Add `ledger ytd MERCHANT --year YEAR`. It prints one line per month
 of that year that has a booking for the merchant, as `month;net_minor;balance_minor`, the month written YYYY-MM, in
