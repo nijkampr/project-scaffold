@@ -216,6 +216,7 @@ def money(rec, run=None):
     run = run or Run(rec)
     own_of = computed_by_prompt(run)
     reported, unreported_caps, total, steps = [], 0.0, 0.0, []
+    stopped_own, since_report = 0.0, 0.0  # computed cost of prompts without a result: all, and after the last one
     for n, folder in prompts_of(rec):
         call = read_json(os.path.join(folder, "call.json"), {})
         got = run.results_of.get(n, {}).get("total_cost_usd")
@@ -223,8 +224,14 @@ def money(rec, run=None):
         own = own_of.get(n, 0.0)
         total += own
         if got is None:
-            unreported_caps += number(call.get("cap"))
+            # a stopped prompt counts at what its transcript shows. Only one that shows nothing counts at its cap
+            if own > 0:
+                stopped_own += own
+                since_report += own
+            else:
+                unreported_caps += number(call.get("cap"))
         else:
+            since_report = 0.0  # a session total reported later holds the earlier prompts
             reported.append(got)
             steps.append((n, got, own, total))
     computed = sum(own_of.values())
@@ -240,13 +247,13 @@ def money(rec, run=None):
         reading = "unclear"
     summed, last = sum(reported), reported[-1] if reported else 0.0
     if reading == "per-call":
-        cost, guard = summed, max(computed, summed)
+        cost, guard = summed, max(computed, summed + stopped_own)
     else:  # cumulative is what was measured, so it is the figure unless the other reading shows
         cost = last
         # a prompt without a result left no figure for itself
         if reading in ("unclear", "none") or len(reported) < len(prompts_of(rec)):
             cost = max(last, computed)
-        guard = max(computed, last) if reading in ("cumulative", "single") else max(computed, summed)
+        guard = max(computed, last + since_report if reading in ("cumulative", "single") else summed + stopped_own)
     return {"computed": round(computed, 6), "reported": reported, "reported_last": round(last, 6),
             "reported_sum": round(summed, 6), "reading": reading, "cost": round(cost, 6),
             "counted": round(guard + unreported_caps, 6), "without_a_reported_cost": round(unreported_caps, 6)}

@@ -207,7 +207,7 @@ Read the trial before the counted set. In each record, `cost_reading` should say
 
 | Setting | Default |
 |---|---|
-| `VS_CAP`, `VS_CALL_CAP` | $25 per run, $12 per prompt |
+| `VS_CAP`, `VS_CALL_CAP` | $25 per run, $12 per prompt, passed as `--max-budget-usd` |
 | `VS_TIMEOUT`, `VS_RUN_TIMEOUT` | 1800 seconds per prompt, 3600 per run |
 | `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6, 3 and 1 |
 | `VS_SIDES`, `VS_EFFORT` | all three sides, `medium` |
@@ -215,7 +215,9 @@ Read the trial before the counted set. In each record, `cost_reading` should say
 | `CLAUDE_CODE_PROMPT_CACHE_TTL` | unset. When set, it reaches every side and is recorded |
 | `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
 
-- A run starts only when the money spent under the run folder, its cap and a quarter of the cap fit under `--total`. A record that is half written stops every later start: `--write-off <run>` closes it.
+- A run starts only when the money spent under the run folder, its cap and a quarter of the cap fit under `--total`. A record that is half written stops every later start: `--write-off <run>` closes it. A finished record with a half written file next to it stays as it is.
+- `--max-budget-usd` counts the call it is passed to, a resumed one too, while `total_cost_usd` in its result stays the session's total. Measured on Claude Code 2.1.354 with three Haiku calls: a resumed call passed with a budget below the session's total and above its own cost, and one with a budget below its own cost ended with `error_max_budget_usd`. Check it again after a CLI upgrade.
+- A prompt that was stopped counts against the limits at what its transcript shows, and at the prompt cap only when the transcript shows nothing.
 - A run that died, reached the judge or read outside its own folder is `invalid`, never wrong. `--retry-invalid` repeats it, at most twice per side. A trial goes on with the other sides after an invalid run and ends with exit 1.
 - The scratch folders of the system (`/tmp`, `/var/tmp`, `/var/folders`) are no leak by themselves. The checkout, the run folder, your home folder and the folders of other sessions are, wherever they are. Each session gets its own `TMPDIR` in its run folder.
 - `--recheck <run>` puts a stored run through the scan and the judge of your checkout, which has to be clean. A run that is invalid only because of the scan becomes valid and gets its score; the record keeps what it said before and names both commits. It does not change the commit the run folder is bound to, so new runs after a commit still need a new `--out`. The kept workspace is from the run's commit: recheck only while the task folder has not changed since.

@@ -20,7 +20,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it runs; there is no result
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule, not run yet
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule, no counted run yet
 
 
 ## Results
@@ -867,16 +867,18 @@ bash tests/vs/run-chain.sh --report
 
 ## The investigation task
 
-**Not run yet.** The tasks above are one change each, a few minutes long. This one is closer to a working afternoon: a support ticket about stuck payments in an invented company with three repos, their history, tickets, deploy records and two weeks of logs. One session gets seven prompts: investigate (three), build the fix, review it (two) and a follow-up question about the other services.
+**No counted run yet.** Three exploratory runs were made, described at the end of this section. The tasks above are one change each, a few minutes long. This one is closer to a working afternoon: a support ticket about stuck payments in an invented company with three repos, their history, tickets, deploy records and two weeks of logs. One session gets seven prompts: investigate (three), build the fix, review it, write the pull request text, and a follow-up question about the other services. The report puts the review and the pull request text in one phase.
 
 **Sides.** Plain Claude Code, the kit, and the kit without its reviewer agents and review sentences. Model, effort, tools and limits are the same on all three.
 
 **Correct** means all parts hold: every fault with its place, commit, deploy and a log line, the complaints sorted to the right fault or none, each false lead ruled out with proof, the outdated ticket statement not cited, a fix that passes hidden tests, and the follow-up answer. These are graded on the answer after the pushback. The answer before it is graded by the same rule and shown beside it. A model grades nothing. The report shows each part on its own. A pass on the lock or time-out lead alone says little: an error line cited with the next log line, unread, passes in 84% and 59% of tries on seed 1.
 
-**The rule, fixed before any run**, for plain against the kit with 6 runs each:
+**The rule, fixed before any counted run**, for plain against the kit with 6 runs each:
 
 - **Better or worse:** 3 or more extra or fewer correct runs.
-- **Cheaper or dearer:** cost per correct result (all the money of a side divided by its correct runs) of 0.75 of plain's or less, or 1.33 or more, and p below 0.05 in an exact two-sided permutation test on the cost per run.
+- **Cheaper or dearer:** cost per correct result (all the money of a side, its invalid runs included, divided by its correct runs) of 0.75 of plain's or less, or 1.33 or more, and p below 0.05 in an exact two-sided permutation test on the cost per run.
 - **Anything else** is no difference seen. With fewer counted runs it is not decided.
 - The maintainer's target (25% better, 10% cheaper) is shown as two point figures, without a verdict.
 - The kit without review gets 3 runs and no verdict. It shows where the cost sits.
+
+**The exploratory runs.** One run per side, made on an earlier commit than the runner described here and graded again with its judge. None of the three was correct: all three failed the locks lead and the same hidden test of the fix. They cost $2.72 (plain), $3.84 (kit) and $3.02 (kit without review). After reading them, the judge was changed to accept more names for the three false leads, and the answer format now asks for something else than the one they were given. They are not counted and say nothing about which side is better.

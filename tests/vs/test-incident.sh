@@ -150,6 +150,11 @@ t "read again: what the scout read and the main session then read" '[ "$(jf "$(r
 t "tool calls and result sizes are counted apart for main and helpers" '[ "$(jf "$(rec trial-kit-1)" ".tool_calls.helpers | add")" = 3 ] && [ "$(jf "$(rec trial-kit-1)" ".results.main.top1_share > 0.9 and .results.all.count > .results.main.count")" = true ]'
 t "kept: transcripts, streams and the workspace without the data; no session folder left" '[ -n "$(find "$p1/projects" -name "*.jsonl")" ] && [ -f "$p1/p7/stream.jsonl" ] && tar -tf "$p1/ws.tar" | grep -q "ws/settlement-worker/app.py" && ! tar -tf "$p1/ws.tar" | grep -q ".data" && nothing_left'
 t "the sign-in value is in no kept file" '! grep -rqF testkey-123456789 "$out"'
+saved_out="$out"; saved_fl="$fl"
+commit_key='for r in checkout-api ledger-service; do ( cd ../$r && printf %s "$ANTHROPIC_API_KEY" > key.txt && git add key.txt && git -c user.name=s -c user.email=s@example.invalid -c commit.gpgsign=false commit -qm k ); done'
+fresh; fake "$(jq -n --arg c "$commit_key" '{calls:{"4":$c}}')"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+t "a key committed in any repo of the workspace is found and named, without its value" '[ "$rc" = 0 ] && has "$o" "ANTHROPIC_API_KEY is in a git object of" && has "$o" "/ws/checkout-api." && has "$o" "/ws/ledger-service." && not "$o" "testkey-123456789" && not "$o" "could not check the git data"'
+out="$saved_out"; fl="$saved_fl"
 vs -- --report --out "$out"
 t "report of a trial: per run, no verdict, the rule and its thresholds stated" '[ "$rc" = 0 ] && has "$o" "trial-kit-1  side kit  valid" && has "$o" "correct yes: complaints=yes faults=yes followup=yes" && has "$o" "answer at first no: complaints=no faults=yes" && has "$o" "answer after the pushback yes: complaints=yes faults=yes" && has "$o" "0.75 or less" && has "$o" "1.33 or more" && has "$o" "VERDICT: not decided" && has "$o" "plain: 0 counted" && has "$o" "reviewer on claude-sonnet-5-6 (prompt 5)"'
 vs -- --trial --total 100 --out "$out"
@@ -185,6 +190,11 @@ t "figures that fit neither reading: the run counts at the larger sum, the phase
 # the cap of a prompt: what is left of the run cap, not more than the cap of a prompt
 fresh; vs VS_SIDES=plain VS_CALL_CAP=2 -- --trial --total 100 --out "$out"
 t "a prompt gets the prompt cap while the run has more left" '[ "$(for d in "$fl"/call-*; do sed -n "/--max-budget-usd/{n;p;}" "$d/args"; done | sort -u)" = 2.0000 ]'
+fresh; vs VS_SIDES=plain VS_CALL_CAP=0.3 -- --trial --total 100 --out "$out"
+r="$(rec trial-plain-1)"
+t "the prompt cap counts the call alone: earlier prompts that cost more than it together do not stop the later ones" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" ".cost > 0.3 and .prompts[6].status == \"ok\"")" = true ]'
+fresh; fake '{"output_tokens":{"2":100000}}'; vs VS_SIDES=plain VS_CALL_CAP=0.3 -- --trial --total 100 --out "$out"
+t "a call that costs more than the prompt cap on its own is stopped by it" '[ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && has "$(jf "$(rec trial-plain-1)" ".prompts[1].reason")" "cost limit"'
 for mode in cumulative percall; do
   fresh; fake "{\"report\":\"$mode\"}"; vs VS_SIDES=plain VS_CAP=0.45 -- --trial --total 100 --out "$out"
   r="$(rec trial-plain-1)"
@@ -211,7 +221,7 @@ fresh; fake '{"events":{"2":"budget"}}'; vs VS_SIDES=plain -- --trial --total 10
 t "a prompt stopped by its cost limit: the run goes on, is marked limit and scored" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && [ "$(jf "$(rec trial-plain-1)" ".score.parts | length")" = 3 ]'
 fresh; fake '{"events":{"3":"hang"}}'; vs VS_SIDES=plain VS_TIMEOUT=8 -- --trial --total 100 --out "$out"
 t "a prompt past its time limit is stopped with its children, the run goes on as limit" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && has "$(jf "$(rec trial-plain-1)" ".prompts[2].reason")" "time limit" && sleep 1 && for p in $(cat "$fl/pids"); do ! kill -0 "$p" 2>/dev/null || exit 1; done'
-t "a prompt without a reported cost counts at its cap" '[ "$(jf "$(rec trial-plain-1)" ".cost_counted >= 12")" = true ]'
+t "a stopped prompt counts at what its transcript shows, not at its cap" '[ "$(jf "$(rec trial-plain-1)" ".cost_counted < 2 and .cost_counted >= .cost_computed and .prompts[2].cost > 0")" = true ]'
 # a signal: the fake hangs, the runner is told to stop
 fresh; fake '{"events":{"2":"hang"}}'
 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 VS_MODEL=claude-opus-5-6 ANTHROPIC_API_KEY=testkey-123456789 FAKE_CONF="$conf" VS_PASS_ENV=FAKE_CONF VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" VS_SIDES=plain VS_CAP=20 \
@@ -245,6 +255,15 @@ for state in missing running broken tmpfile; do
   vs -- --trial --total 100 --out "$out"
   t "never starts while a record is $state" '[ "$rc" = 2 ] && has "$o" "half written" && [ "$(calls)" = 0 ]'
 done
+# a finished record with a leftover half written file: the record stays
+for was in valid invalid; do
+  fresh; mkdir -p "$out/rec/plain-1"
+  echo "{\"name\":\"plain-1\",\"status\":\"$was\",\"cost_counted\":1,\"score\":null}" > "$out/rec/plain-1/record.json"
+  echo '{"sta' > "$out/rec/plain-1/record.json.tmp"; echo '{"correct":true,"parts":{}}' > "$out/rec/plain-1/score.json"
+  vs -- --write-off plain-1 --out "$out"
+  t "--write-off keeps a finished $was record and drops the leftover file" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-1)" .status)" = "$was" ] && [ "$(jf "$(rec plain-1)" .cost_counted)" = 1 ] && [ ! -e "$out/rec/plain-1/record.json.tmp" ] && [ "$(jf "$(rec plain-1)" .score.correct)" = "$([ "$was" = valid ] && echo true || echo null)" ]'
+done
+fresh; mkdir -p "$out/rec/plain-1"; echo '{"status":"running","cost_counted":5}' > "$out/rec/plain-1/record.json"
 vs -- --write-off plain-1 --out "$out"
 t "--write-off closes it, counted at no less than the cap" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-1)" .status)" = invalid ] && [ "$(jf "$(rec plain-1)" ".cost_counted == 25")" = true ]'
 vs -- --write-off plain-1 --out "$out"
@@ -351,7 +370,7 @@ fake "$(answers "$right" "$right")"; vs VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --trial 
 vs VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --total 200 --out "$out"
 t "counted set after the trial: five runs, the trial runs stay apart" '[ "$rc" = 0 ] && [ "$(calls)" = 56 ] && [ "$(jf "$(rec plain-2)" .trial)" = false ] && [ "$(jf "$(rec kit-no-review-1)" .status)" = valid ]'
 vs VS_RUNS=2 -- --report --out "$out"
-t "report: per side counts, parts, costs per correct result, and no verdict under 6 runs" '[ "$rc" = 0 ] && has "$o" "plain: 2 counted, 2 correct" && has "$o" "kit: 2 counted, 2 correct" && has "$o" "faults 2/2" && has "$o" "answer at first: right 2/2" && has "$o" "answer after the pushback: right 2/2" && has "$o" "per correct result \$" && has "$o" "at least 6 runs per side"'
+t "report: per side counts, parts, costs per correct result, and no verdict under 6 runs" '[ "$rc" = 0 ] && has "$o" "plain: 2 counted, 2 correct" && has "$o" "kit: 2 counted, 2 correct" && has "$o" "faults 2/2" && has "$o" "answer at first: right 2/2" && has "$o" "answer after the pushback: right 2/2" && has "$o" "per correct result, invalid runs included, \$" && has "$o" "at least 6 runs per side"'
 fi
 
 if grp real; then

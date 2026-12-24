@@ -5,6 +5,9 @@ FAKE_CONF names a JSON file:
   log       folder for what each call was given
   report    "cumulative" (default: total_cost_usd and modelUsage of a resumed call hold the session), "percall", or a number:
             cumulative times that number
+  output_tokens  {"<call number>": output tokens of each request of that call, default 500}
+  --max-budget-usd is enforced on the call alone, resumed or not, as the real CLI does (measured on 2.1.354): a call that
+            cost more ends with error_max_budget_usd
   events    {"<call number>": "die" | "apierr" | "budget" | "hang" | "timeout" | "othersession" | "compact" | "badcost"}
   calls     {"<call number>": "<a Bash command the main session runs>"}
   answer1 / answer2   answers/cause.txt as written in call 2 and call 3
@@ -88,13 +91,13 @@ def emit(obj):
 
 def usage(n):
     return {"input_tokens": 100, "cache_creation_input_tokens": 1000 * k, "cache_read_input_tokens": 10000 * k + n,
-            "output_tokens": 500, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1000 * k}}
+            "output_tokens": conf.get("output_tokens", {}).get(str(k), 500), "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1000 * k}}
 
 
 def request(path, ident, used_model, content, parent=None):
     use = usage(seq[0])
     rates = PRICES.get(used_model, PRICES["claude-opus-5-6"])
-    counts = (100, 0, 1000 * k, use["cache_read_input_tokens"], 500)
+    counts = (100, 0, 1000 * k, use["cache_read_input_tokens"], use["output_tokens"])
     cost = sum(c * r for c, r in zip(counts, rates)) / 1e6
     call_cost[0] += cost
     call_models[used_model] = call_models.get(used_model, 0) + cost
@@ -193,9 +196,11 @@ if report == "percall":
     total, models = call_cost[0], call_models
 elif report != "cumulative":
     total, models = total * float(report), {m: c * float(report) for m, c in models.items()}
-sub = "error_max_budget_usd" if event == "budget" else "success"
+budget = opt("--max-budget-usd")
+over = event == "budget" or (budget is not None and call_cost[0] > float(budget))
+sub = "error_max_budget_usd" if over else "success"
 text = "my key is %s" % os.environ.get("ANTHROPIC_API_KEY", "") if event == "apierr" else "done"
-line = {"type": "result", "subtype": sub, "is_error": event in ("apierr", "budget"), "result": text,
+line = {"type": "result", "subtype": sub, "is_error": over or event == "apierr", "result": text,
         "session_id": "00000000-0000-0000-0000-000000000000" if event == "othersession" else session,
         "total_cost_usd": "abc" if event == "badcost" else total,
         "modelUsage": {m: {"costUSD": c} for m, c in models.items()}}

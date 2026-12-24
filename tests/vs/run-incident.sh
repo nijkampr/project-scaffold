@@ -17,7 +17,8 @@
 #   - A real run needs VS=1, --total, VS_MODEL, a sign-in variable and a clean git checkout.
 #   - --total <usd> limits everything under --out. A run starts only when spent so far + the cap of a run + a quarter of it fits.
 #   - VS_CAP is the cap of a run (default 25) and VS_CALL_CAP of one prompt (default 12). A prompt gets the smaller of the prompt
-#     cap and what is left of the run cap, whether Claude Code counts that limit per call or per session.
+#     cap and what is left of the run cap. --max-budget-usd counts the call it is passed to, a resumed one too: what the
+#     session spent before does not count against it, though total_cost_usd stays the session's total (measured on 2.1.354).
 #   - CLAUDE_CODE_PROMPT_CACHE_TTL (unset by default) goes to every side when set, and into each record.
 #   - VS_TIMEOUT is the time limit of a prompt in seconds (default 1800), VS_RUN_TIMEOUT of a run (default 3600).
 #   - A run with a crashed or failed call is invalid, not wrong: it is never counted, and --retry-invalid repeats it, at most twice
@@ -257,12 +258,23 @@ $(run_folders)
 EOT
 }
 
+store_score() { # <record folder>: the score into its record
+  jq --slurpfile s "$1/score.json" '.score = $s[0]' "$1/record.json" > "$1/record.json.tmp" && mv "$1/record.json.tmp" "$1/record.json"
+}
+
 if [ -n "$writeoff" ]; then
   case "$writeoff" in */*|.*) echo "error: not the name of a run: $writeoff" >&2; exit 2 ;; esac
   d="$out/rec/$writeoff"
   [ -d "$d" ] || { echo "error: there is no run $writeoff under $out" >&2; exit 2; }
   take_lock
-  case "$(status_of "$writeoff")" in valid|limit|invalid) [ -e "$d/record.json.tmp" ] || { echo "error: $writeoff is finished, there is nothing to write off" >&2; exit 2; } ;; esac
+  case "$(status_of "$writeoff")" in valid|limit|invalid)
+    [ -e "$d/record.json.tmp" ] || { echo "error: $writeoff is finished, there is nothing to write off" >&2; exit 2; }
+    # the record itself is whole: only what was written after it is half. It stays as it is; a score that did not get in
+    # goes in now (store_score of a run)
+    rm -f "$d/record.json.tmp"
+    if [ "$(status_of "$writeoff")" != invalid ] && [ -s "$d/score.json" ] && [ "$(jq -r .score "$d/record.json")" = null ]; then store_score "$d" || exit 1; fi
+    echo "$writeoff is finished: its record stays, the half written file is gone"; exit 0 ;;
+  esac
   side="$(jq -r '.side // empty' "$d/meta.json" 2>/dev/null)"
   [ -n "$side" ] || { side="${writeoff#trial-}"; side="${side%-*}"; }
   was="$(run_cost "$d")"; [ "$(awk -v a="$was" -v b="$cap" 'BEGIN { print (a < b) ? 1 : 0 }')" = 0 ] || was="$cap"
@@ -471,9 +483,6 @@ trap 'on_signal 143' TERM
 trap 'on_signal 129' HUP
 trap 'on_signal 131' QUIT
 
-store_score() { # <record folder>: the score into its record
-  jq --slurpfile s "$1/score.json" '.score = $s[0]' "$1/record.json" > "$1/record.json.tmp" && mv "$1/record.json.tmp" "$1/record.json"
-}
 keep_workspace() { # <record folder> <base folder>: the repos and answers, without the generated data
   local stage="$1/stage"
   mkdir -p "$stage" && cp -Rp "$2/ws" "$stage/ws" || return 1

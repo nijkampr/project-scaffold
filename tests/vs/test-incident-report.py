@@ -67,19 +67,30 @@ class Money(unittest.TestCase):
         got = self.prompts([0.022, 0.044, 0.066])
         self.assertEqual((got["reading"], got["cost"]), ("cumulative", 0.066))
 
-    def test_a_prompt_without_a_result_counts_at_its_cap(self):
+    def test_a_prompt_without_a_result_counts_at_what_its_transcript_shows(self):
         got = self.prompts([0.02, None, 0.06], cap=3)
-        self.assertEqual(got["without_a_reported_cost"], 3)
-        self.assertGreaterEqual(got["counted"], 3.06)
+        self.assertEqual((got["without_a_reported_cost"], got["counted"]), (0, 0.06))
+
+    def test_a_stopped_prompt_is_added_to_what_the_others_reported(self):
+        # reported above the computed figure: the stopped prompt's tokens come on top of the last report
+        got = self.prompts([0.022, 0.044, None], cap=3)
+        self.assertEqual(got["counted"], 0.064)
+
+    def test_a_prompt_without_a_result_or_a_transcript_counts_at_its_cap(self):
+        self.prompts([0.02, None], cap=3)
+        write(os.path.join(self.rec, "p2", "stream.jsonl"), "")
+        got = account.money(self.rec)
+        self.assertEqual((got["without_a_reported_cost"], got["counted"]), (3, 3.02))
 
     def test_nothing_reported(self):
         got = self.prompts([None], cap=5)
-        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("none", 0.02, 5.02))
+        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("none", 0.02, 0.02))
 
     def test_a_negative_or_text_figure_is_no_figure(self):
         for bad in (-1, "0.5", True):
             shutil.rmtree(self.rec)
-            self.assertEqual(self.prompts([bad], cap=5)["without_a_reported_cost"], 5, bad)
+            got = self.prompts([bad], cap=5)
+            self.assertEqual((got["reading"], got["counted"]), ("none", 0.02), bad)
 
     def test_unknown_model_is_priced_as_the_dearest_and_haiku_long_prompts_cost_more(self):
         tokens = {"input": 0, "write_5m": 0, "write_1h": 0, "cache_read": 0, "output": 1000}
@@ -216,11 +227,32 @@ class Report(unittest.TestCase):
         code, text = self.text()
         self.assertEqual(code, 0)
         self.assertIn("plain: 1 counted, 1 correct", text)
-        self.assertIn("spent on invalid runs, not in the figures: $50.00", text)
+        self.assertIn("spent on invalid runs, part of the cost per correct result: $50.00", text)
         self.assertIn("plain-2: it died", text)
-        self.assertIn("total cost $3.00, per run $3.00, per correct result $3.00", text)
+        self.assertIn("counted runs cost $3.00, per run $3.00; per correct result, invalid runs included, $53.00", text)
         self.assertIn("kit: 1 counted, 0 correct", text)
-        self.assertIn("per correct result no correct run", text)
+        self.assertIn("per correct result, invalid runs included, no correct run", text)
+
+    def test_invalid_runs_of_a_side_raise_its_cost_per_correct_result_in_the_verdict(self):
+        for n in range(1, 7):
+            self.add("plain-%d" % n, run("plain", 10 + n * 0.001, True))
+            self.add("kit-%d" % n, run("kit", 7 + n * 0.001, True))
+        self.assertIn("kit cheaper", self.text()[1].split("VERDICT:")[1])
+        self.add("kit-6.old.1", dict(run("kit", 14, False, status="invalid"), reason="it died", score=None))
+        self.add("trial-kit-1", dict(run("kit", 500, False, status="invalid"), reason="it died", score=None, trial=True))
+        text = self.text()[1]
+        self.assertIn("kit / plain: 0.93", text)
+        self.assertNotIn("kit cheaper", text)
+
+    def test_the_review_phase_is_named_for_both_its_prompts(self):
+        rec = dict(run("plain", 3, True), computed_within_5pct=True, by_phase={"review": {"cost": 1.0}, "build": {"cost": 2.0}})
+        self.add("plain-1", rec)
+        text = self.text()[1]
+        self.assertEqual(text.count("by phase: build $2.00, review and PR text $1.00"), 2)
+
+    def test_the_rule_is_said_to_be_fixed_before_the_counted_runs(self):
+        self.add("plain-1", run("plain", 3, True))
+        self.assertIn("The rule, fixed before any counted run", self.text()[1])
 
     def test_the_answer_at_first_and_after_the_pushback_are_both_shown(self):
         self.add("plain-1", run("plain", 3, True, first=False))

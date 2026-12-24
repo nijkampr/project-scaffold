@@ -19,6 +19,8 @@ CHEAPER, DEARER, P_BELOW = 0.75, 1.33, 0.05
 OWNER_BETTER, OWNER_CHEAPER = 1.25, 0.90
 # the two answers the judge grades apart: the key of its block, and what the report calls it
 ANSWERS = (("answer at first", "first"), ("answer after the pushback", "pushback"))
+# a phase is named after its first prompt; this one holds the review and the prompt that writes the PR text
+PHASE_NAMES = {"review": "review and PR text"}
 # Measured with the judge on seed 1: a line with the error and the next log line of the same service, picked from search hits.
 LEADS_NOTE = ("A lead part alone says little. On seed 1, an error line cited with the next log line of its service rules out "
               "the locks lead in 84% of tries and the time-outs lead in 59%, without anybody reading either line, and an "
@@ -79,12 +81,12 @@ def counted(rec):
     return rec.get("status") in ("valid", "limit") and bool(rec.get("score"))
 
 
-def verdict(plain, kit, wanted):
-    """The lines of the verdict of plain against kit, from their counted records."""
+def verdict(plain, kit, wanted, invalid=None):
+    """The lines of the verdict of plain against kit, from their counted records and the money of their invalid runs."""
     half = (wanted + 1) // 2
     lines = [
-        "The rule, fixed before the runs (plain against kit, %d runs per side; kit-no-review gets no verdict):" % wanted,
-        "  cost per correct result is the total cost of a side divided by its correct runs",
+        "The rule, fixed before any counted run (plain against kit, %d runs per side; kit-no-review gets no verdict):" % wanted,
+        "  cost per correct result is all the money of a side, its invalid runs included, divided by its correct runs",
         "  better: %d or more extra correct runs; worse: %d or more fewer" % (half, half),
         "  cheaper: ratio %.2f or less and p below %.2f; dearer: %.2f or more and p below %.2f (exact two sided"
         % (CHEAPER, P_BELOW, DEARER, P_BELOW),
@@ -106,7 +108,9 @@ def verdict(plain, kit, wanted):
     if not right["plain"] or not right["kit"]:
         lines.append("cost per correct result is not compared: a side has no correct run (p %.3f on the cost per run)" % p)
     else:
-        ratio = (sum(r["cost"] for r in kit) / right["kit"]) / (sum(r["cost"] for r in plain) / right["plain"])
+        per = {name: (sum(r["cost"] for r in runs) + (invalid or {}).get(name, 0)) / right[name]
+               for name, runs in (("plain", plain), ("kit", kit))}
+        ratio = per["kit"] / per["plain"]
         lines.append("cost per correct result, kit / plain: %.2f; p %.3f" % (ratio, p))
         if ratio <= CHEAPER and p < P_BELOW:
             words.append("kit cheaper")
@@ -126,6 +130,10 @@ def money(value):
 
 def split(groups):
     return ", ".join("%s %s" % (k, money(v["cost"] if isinstance(v, dict) else v)) for k, v in sorted(groups.items())) or "none"
+
+
+def phases(groups):
+    return split({PHASE_NAMES.get(k, k): v for k, v in groups.items()})
 
 
 def thousands(value):
@@ -162,7 +170,7 @@ def run_lines(name, rec):
         rec.get("cost_reading"), money(rec.get("cost_computed", 0)), money(rec.get("cost_counted", 0))))
     out.append("  by model, as reported: %s" % split(rec.get("by_model_reported") or {}))
     if rec.get("computed_within_5pct"):
-        out.append("  by phase: %s" % split(rec.get("by_phase") or {}))
+        out.append("  by phase: %s" % phases(rec.get("by_phase") or {}))
         out.append("  by agent: %s" % split(rec.get("by_agent") or {}))
     else:
         out.append("  by phase and by agent left out: the computed cost is more than 5% from the reported one")
@@ -209,7 +217,7 @@ def side_lines(side, runs, spent_invalid):
     total = sum(r["cost"] for r in runs)
     out = ["", "%s: %d counted, %d correct" % (side, len(runs), right)]
     if spent_invalid:
-        out.append("  spent on invalid runs, not in the figures: %s" % money(spent_invalid))
+        out.append("  spent on invalid runs, part of the cost per correct result: %s" % money(spent_invalid))
     if not runs:
         return out
     out.append("  " + part_counts([r["score"].get("parts") or {} for r in runs]))
@@ -217,8 +225,8 @@ def side_lines(side, runs, spent_invalid):
         blocks = [r["score"].get(key) or {} for r in runs]
         out.append("  %s: right %d/%d %s" % (label, sum(bool(b.get("ok")) for b in blocks), len(blocks),
                                              part_counts([b.get("parts") or {} for b in blocks])))
-    out.append("  total cost %s, per run %s, per correct result %s" % (
-        money(total), money(total / len(runs)), money(total / right) if right else "no correct run"))
+    out.append("  counted runs cost %s, per run %s; per correct result, invalid runs included, %s" % (
+        money(total), money(total / len(runs)), money((total + spent_invalid) / right) if right else "no correct run"))
     for title, key in (("by model (computed)", "by_model"), ("by phase", "by_phase"), ("by agent type and model", "by_agent")):
         use = runs if key == "by_model" else [r for r in runs if r.get("computed_within_5pct")]
         sums = {}
@@ -228,7 +236,7 @@ def side_lines(side, runs, spent_invalid):
                     name = " | ".join(name.split(" | ")[1:])
                 sums[name] = {"cost": sums.get(name, {"cost": 0})["cost"] + value["cost"]}
         out.append("  %s%s: %s" % (title, "" if len(use) == len(runs) else " (%d of %d runs)" % (len(use), len(runs)),
-                                   split(sums)))
+                                   phases(sums) if key == "by_phase" else split(sums)))
     return out
 
 
@@ -253,13 +261,13 @@ def report(out):
     main = {s: [r for n, r in found if r["side"] == s and not r.get("trial") and counted(r) and ".old." not in n]
             for s in SIDES}
     lines += ["", "Per side (trial runs are not counted):"]
+    spent = {s: sum(r.get("cost_counted", 0) for n, r in found
+                    if r["side"] == s and not r.get("trial") and r["status"] == "invalid") for s in SIDES}
     for side in SIDES:
-        spent = sum(r.get("cost_counted", 0) for n, r in found
-                    if r["side"] == side and not r.get("trial") and r["status"] == "invalid")
-        lines += side_lines(side, main[side], spent)
+        lines += side_lines(side, main[side], spent[side])
     if any(p.startswith("lead_") for _, r in found for p in ((r.get("score") or {}).get("parts") or {})):
         lines += ["", LEADS_NOTE]
-    lines += [""] + verdict(main["plain"], main["kit"], wanted)
+    lines += [""] + verdict(main["plain"], main["kit"], wanted, spent)
     print("\n".join(lines))
     return 0
 
