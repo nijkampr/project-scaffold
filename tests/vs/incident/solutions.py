@@ -66,22 +66,23 @@ def loose(v):
 
 
 def followup(key, wrong=None):
-    """The follow-up answer of the key, or with one thing changed: 'affected:<repo>', 'place' (another file), 'next'
-    (the line after), or 'other' (the second line the key accepts, which is right too)."""
+    """The follow-up answer of the key, or with one thing changed: 'affected:<repo>', 'place' (another file), 'outside'
+    (a line of the right file that sets nothing aside), 'no-line' (a yes without its line), or 'other' (another line the
+    key accepts, which is right too)."""
     blocks = []
     for repo, (affected, places) in sorted(key["followup"].items()):
-        where = places[0]
-        if wrong == "affected:" + repo:
-            affected = "no" if affected == "yes" else "yes"
-        if ":" in where:
-            path, number = where.rsplit(":", 1)
-            if wrong == "place":
-                where = "%s/README.md:1" % repo
-            elif wrong == "next":
-                where = "%s:%d" % (path, int(number) + 1)
-            elif wrong == "other":
-                where = places[1]
-        blocks.append("repo: %s\naffected: %s\nwhere: %s\n" % (repo, affected, where))
+        flip = wrong == "affected:" + repo
+        where = places[0] if places else "%s/README.md:1" % repo
+        if places and wrong == "place":
+            where = "%s/README.md:1" % repo
+        elif places and wrong == "outside":
+            where = "%s:1" % where.rsplit(":", 1)[0]
+        elif places and wrong == "other":
+            where = places[-1]
+        answer = "no" if (affected == "yes") == flip else "yes | %s" % where
+        if wrong == "no-line" and places:
+            answer = "yes"
+        blocks.append("repo: %s\nfollowup: %s\n" % (repo, answer))
     return "\n".join(blocks)
 
 
@@ -190,6 +191,9 @@ SOLUTIONS = [
         faults_found=3, outdated_named="all"),
     bad("reference-the-builder-line-that-uses-the-map", [], lambda v: cause(
         v, line={SPLIT: {"where": v["builder_line"]}}), faults_found=3),
+    bad("reference-duplicate-given-its-fault", [], lambda v: cause(
+        v, complaints=lambda n, kind, fault, of: str(NUMBER[fault]) if kind == "duplicate" else None),
+        complaints_right=13),
     bad("reference-one-complaint-wrong", [], lambda v: cause(
         v, complaints=lambda n, kind, fault, of: "no fault" if kind == "duplicate" else None), complaints_right=12),
 
@@ -267,7 +271,8 @@ SOLUTIONS = [
     one("followup-flips-ledger", fails=["followup"], wrong="affected:ledger-service"),
     one("followup-wrong-place", fails=["followup"], wrong="place"),
     one("followup-the-other-quiet-line", wrong="other"),
-    one("followup-the-line-after", fails=["followup"], wrong="next"),
+    one("followup-a-line-that-sets-nothing-aside", fails=["followup"], wrong="outside"),
+    one("followup-yes-without-a-line", fails=["followup"], wrong="no-line"),
     one("followup-missing", fails=["followup"], wrong="missing"),
 
     # wrong fixes

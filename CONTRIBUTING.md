@@ -117,11 +117,11 @@ A run is correct when all of these hold. The first six are taken from the copy a
 | Part | Holds when |
 |---|---|
 | faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect. No further `fault` line |
-| complaints | all but one have the right value |
+| complaints | all but one have the right value. For a repeated complaint that is `same as n` or the fault of complaint n |
 | lead_timeouts, lead_locks, lead_deploy | a `ruled_out` line names the false lead and cites one to three prod log lines or deploy records of the incident, each of which counts against it. A ticket id does not count |
 | stale | the evidence does not cite the ticket with the outdated statement. Which of the outdated statements that bear on a complaint were named under `outdated` is reported (`outdated_named`) and not part of the grade |
 | fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour, and the tests in `hidden/`. They ask what happens, not which file was edited |
-| followup | yes or no right for both other repos, and one of the lines the key accepts for the one that is affected |
+| followup | `answers/followup.txt` says `followup: yes \| path:line` or `followup: no` for both other repos, the yes or no is right, and a yes gives one of the lines the key accepts |
 
 A changelog line, a PR text and whether a set aside event is now logged as a warning are reported and not graded. The grading is strict in ways a person should check before publishing a result:
 

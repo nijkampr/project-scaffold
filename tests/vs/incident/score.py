@@ -68,7 +68,8 @@ def load_key(path, incident):
         "faults": faults, "innocent": innocent[0], "stale_ticket": key["stale_ticket"],
         "complaints": {c["n"]: (c["class"], c["fault"], c["of"]) for c in key["complaints"]},
         "outdated": [item["where"] for item in key["outdated_statements"] if item["bears_on_complaints"]],
-        "followup": {repo: (entry["affected"], entry.get("accepted", [entry["where"]]))
+        "followup": {repo: (entry["affected"],
+                            entry.get("accepted", [entry["where"]]) if entry["affected"] == "yes" else [])
                      for repo, entry in key["followup"].items()},
     }
 
@@ -103,8 +104,7 @@ class Truth:
             self.places[SPLIT].append(self._worker_side())
         self.effects = {f["name"]: {lid for lid in self.lines if self._is_effect(f, lid)} for f in self.faults}
         self._innocent()
-        # a repo that is affected is graded by the lines the key accepts, one that is not only by its file
-        self.followup = {repo: (affected, [self._line_of(w) if ":" in w else w for w in places])
+        self.followup = {repo: (affected, [self._line_of(where) for where in places])
                          for repo, (affected, places) in key["followup"].items()}
         # what the hidden tests need to know of the world
         self.facts = {
@@ -298,8 +298,10 @@ def classified(truth, pairs, number_of):
 
     right = 0
     for number, (kind, fault, of) in truth.key["complaints"].items():
-        wanted = {"fault": fault, "duplicate": "same as %s" % of}.get(kind, "no fault")
-        right += {meaning(what) for what in given.get(number, [])} == {wanted}
+        # a duplicate may be called what it is, or be given the fault of the complaint it repeats
+        wanted = {"same as %s" % of, fault or "no fault"} if kind == "duplicate" else {fault or "no fault"}
+        said = {meaning(what) for what in given.get(number, [])}
+        right += bool(said) and said <= wanted
     return right
 
 
@@ -342,23 +344,19 @@ def grade_answer(truth, text):
 
 
 def grade_followup(truth, text):
-    """Both other repos, each with the right yes or no and the right place."""
-    blocks, repo = {}, None
+    """Both other repos, each with the right yes or no; a yes with one of the lines the key accepts."""
+    answers, repo = {}, None
     for key, value in fields(text):
         if key == "repo":
             repo = value.strip("./ ").lower()
-        elif repo and key in ("affected", "where"):
-            blocks.setdefault(repo, {})[key] = value
-    for name, (affected, wanted) in truth.followup.items():
-        block = blocks.get(name, {})
-        if not block.get("affected", "").lower().startswith(affected):
+        elif repo and key == "followup":
+            answers[repo] = value
+    for name, (affected, lines) in truth.followup.items():
+        said, _, where = answers.get(name, "").partition("|")
+        if not said.strip().lower().startswith(affected):
             return False
-        where = block.get("where", "")
-        if isinstance(wanted[0], tuple):
-            if not any(covers(where, line) for line in wanted):
-                return False
-        elif place(where) and place(where)[0] not in wanted:
-            return False  # the place may be left out, but may not point somewhere else
+        if affected == "yes" and not any(covers(where.strip(), line) for line in lines):
+            return False
     return True
 
 
