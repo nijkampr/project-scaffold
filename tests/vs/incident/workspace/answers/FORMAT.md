@@ -19,14 +19,11 @@ and bears on a complaint. A log line id is the value after `lid=`.
 
 ## answers/followup.txt
 
-The question: a message reaches a service and the service cannot use it (it does not parse, or it lacks a field the
-service needs). Can the service then put it aside quietly, meaning that it writes nothing above a debug line and
-reports no error to the sender? Answer this once for checkout-api and once for ledger-service:
+One block for each repo the question names:
 
 ```
 repo: <name>
-affected: yes|no
-where: <repo/path>:<line>
+followup: yes | <repo/path>:<line>
 ```
 
-With `affected: yes`, `where` is one line that puts such a message aside. With `affected: no`, it is the file that reads the event, without a line.
+When the answer is no, the second line of the block is `followup: no`.
