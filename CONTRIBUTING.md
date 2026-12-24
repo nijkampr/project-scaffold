@@ -90,7 +90,8 @@ tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading; task.conf and kit-sections*, what the runner reads (run-tests.sh runs both tests; nothing paid)
+                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b;
+                       task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
 tests/vs/long/         the long session task: the work queue, its tickets/ and packs/ (the cases), the scorer and their test test_long.py
                        (the `long` part of run-tests.sh runs it; nothing paid)
 tests/vs/run-incident.sh  the runner of that task (spends real tokens, never run in CI), with incident_account.py, incident_report.py, incident_setup.py and
@@ -110,7 +111,7 @@ python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a 
 python3 tests/vs/incident/test_world.py
 ```
 
-The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` is a stub. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
+The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` has one fault of another kind and confirms what was found on `a`, see [incident b](#incident-b). The answer key is in the public repo's generator, so a run must be kept away from this checkout.
 
 A finished session is graded without a model. `--first` and `--pushback` are copies of `answers/cause.txt` taken after the second and the third prompt, so that the answer before and after the pushback are each scored by the same rule:
 
@@ -192,6 +193,35 @@ To change a rule of the judge, write the answer or the fix that should pass or f
 2. Run `python3 tests/vs/incident/validate_incident.py` and see the new case fail, then change `score.py` or `hidden/`.
 3. Do a mutation round: copy `tests/vs` to a scratch folder, break the new rule there (remove the condition, move the boundary by one), run the copy's `validate_incident.py` and check that a case fails. A change no case notices needs a case, or the code is not needed.
 
+### Incident b
+
+Incident `b` plays in the same company and the same three repos, with another cause. It is there to confirm a result found on `a`, so change no kit text, prompt or judge rule because of how a session did on `b`. A mistake in `b` itself may be repaired, and a changed verdict is published as a rescoring.
+
+```bash
+python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents b --key-out <file outside it>
+python3 tests/vs/incident/test_world_b.py          # the world, on seeds 1 and 2
+python3 tests/vs/incident/validate_incident_b.py   # the judge, on seeds 1 and 2; other seeds as arguments
+python3 tests/vs/incident/score.py --seed 1 --incidents b --workspace <the folder of the three repos> --first <copy> --pushback <copy>
+```
+
+What follows gives the cause away. The worker keeps the settlement rates it read under a key that leaves the merchant out, so the first merchant of an hour sets the fee of all others with the same payment method. The day of the booking is left out too, which matters when a new agreement starts. A setting switches this on in prod, days after the release that brought the code. The proof is spread over the logs, the settings and deploy records, the source with its history, and the tickets. The false leads are the time-outs of the rate lookup and worker release 2.4.0, which came out a day after the first wrong fees.
+
+The answer format is the one of `a`, and so are the rules, except for these parts:
+
+| Part | On incident b |
+|---|---|
+| faults | one fault. The log line that shows it is a `payout recorded` line with a wrong fee. Another line of the same order does not count, since it shows nothing of the fee |
+| lead_timeouts | the pair is a `rate lookup timed out` line and a later line of the same job that shows it went on. The job may not be one with a wrong fee. `HB-2209` and `HB-2288` may stand beside it |
+| lead_locks | is no part of `b` |
+| lead_deploy | the line is a `payout recorded` line with a wrong fee from before release 2.4.0 reached prod. `HB-2249` and `HB-2288` may stand beside it |
+| stale | the ticket with the outdated statement is `HB-2209` |
+| followup | a yes for `checkout-api` gives the line that checks, fills, hands out or creates the dictionary in `branding.py` |
+| fix | the hidden tests are in `hidden_b/`. New payouts get the rate of their own merchant and of the day they were booked, also when bookings of two days are taken in one hour (as after the pause of `HB-2253`), and the stored ones with a wrong fee are put right, as the open ticket `HB-2285` asks: at the rate of the order's own day, with fees set by hand left alone, and safe to run twice |
+
+The repair may be a CLI command of the worker, a script, a scheduled job, something the worker does when it starts, or a fee worked out when it is read. The search for a command or script is the one described above (`hidden/steps.py`, shared by both incidents), with its limits. A fix that no longer keeps rates at all passes, and `rate_still_kept` reports which of the two it was.
+
+One blind pick rules out the deploy in about 1% of tries on seeds 1 and 2 (a `payout recorded` line), three such lines in 4%. A time-out line cited with the next log line of its service rules out the time-outs in 87% on both seeds, so a `lead_timeouts` pass alone says little here too.
+
 ### The runner of the investigation task
 
 `tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `kit`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the personas folder and in `implementer.md`).
@@ -213,7 +243,7 @@ Read the trial before the counted set. In each record, `cost_resets` should be 0
 | `VS_TIMEOUT`, `VS_RUN_TIMEOUT` | 1800 seconds per prompt, 3600 per run |
 | `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6, 3 and 1 |
 | `VS_SIDES`, `VS_EFFORT` | all three sides, `medium` |
-| `VS_SEED`, `VS_INCIDENT` | 1 and `a` |
+| `VS_SEED`, `VS_INCIDENT` | 1 and `a`. With `VS_INCIDENT=b` the prompts come from `prompts-b/`. Use a new `--out` for another incident or seed |
 | `CLAUDE_CODE_PROMPT_CACHE_TTL` | unset. When set, it reaches every side and is recorded |
 | `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
 

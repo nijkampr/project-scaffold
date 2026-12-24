@@ -22,10 +22,15 @@ OWNER_BETTER, OWNER_CHEAPER = 1.25, 0.90
 ANSWERS = (("answer at first", "first"), ("answer after the pushback", "pushback"))
 # a phase is named after its first prompt; this one holds the review and the prompt that writes the PR text
 PHASE_NAMES = {"review": "review and PR text"}
-# Measured with the judge on seed 1: a line with the error and the next log line of the same service, picked from search hits.
-LEADS_NOTE = ("A lead part alone says little. On seed 1, an error line cited with the next log line of its service rules out "
-              "the locks lead in 84% of tries and the time-outs lead in 59%, without anybody reading either line, and an "
-              "answer may give three such lines per lead.")
+# Measured with the judge on seed 1, per incident: a line with the error and the next log line of the same service, picked
+# from search hits.
+LEADS_NOTE = "A lead part alone says little."
+LEADS_MEASURED = {
+    "a": " On seed 1, an error line cited with the next log line of its service rules out the locks lead in 84% of tries and "
+         "the time-outs lead in 59%, without anybody reading either line, and an answer may give three such lines per lead.",
+    "b": " On seed 1, a time-out line cited with the next log line of its service rules out the time-outs lead in 87% of "
+         "tries, without anybody reading either line, and an answer may give three such lines per lead.",
+}
 FLOOR_CHARS = 300000  # about 100k tokens: below this the task is not what it claims to be
 
 
@@ -297,7 +302,7 @@ def report(out):
     for side in SIDES:
         lines += side_lines(side, main[side], spent[side], unknown[side])
     if any(p.startswith("lead_") for _, r in found for p in ((r.get("score") or {}).get("parts") or {})):
-        lines += ["", LEADS_NOTE]
+        lines += ["", LEADS_NOTE + LEADS_MEASURED.get(bound.get("incident", "a"), "")]
     lines += [""] + verdict(main["plain"], main["kit"], wanted, spent, unknown)
     print("\n".join(lines))
     return 0
