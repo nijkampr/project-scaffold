@@ -1,0 +1,7 @@
+{
+  "events.strict_parsing": false,
+  "booking.lock_timeout_seconds": 5,
+  "batch.day_of_month": 1,
+  "publish.max_attempts": 3,
+  "log.level": "DEBUG"
+}
