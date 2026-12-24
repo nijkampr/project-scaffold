@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Apply the carrier's current locker limit to NL and DE"
+DEPENDS = ("T047",)
 TEXT = """
 Pakjesmaat keeps sending parcels back to us, or we hold some back that it would take. Make
 `pakjesmaat.accepts(market, weight_grams, item_count, on=None)` use the limit on the number of articles that the carrier
