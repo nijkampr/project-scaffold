@@ -1,5 +1,6 @@
 KIND = "fault"
 TITLE = "Provider calls refused although far under the limit"
+DEPENDS = ("T026",)
 TEXT = """
 Calls of the provider are turned away with 429 although they come nowhere near the limit. The times that reach the
 limiter do not always go forward. This is a bug: `ratelimit.Bucket.take` with a time earlier than the last one it saw
