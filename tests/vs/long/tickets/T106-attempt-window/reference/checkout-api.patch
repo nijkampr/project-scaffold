@@ -1,0 +1,39 @@
+diff --git a/checkout_api/risk.py b/checkout_api/risk.py
+index 10b9378..00ea2c1 100644
+--- a/checkout_api/risk.py
++++ b/checkout_api/risk.py
+@@ -4,5 +4,5 @@ import logging
+ log = logging.getLogger("risk")
+ 
+-def too_many_attempts(attempts, now, window_seconds=6000, limit=5):
++def too_many_attempts(attempts, now, window_seconds=600, limit=5):
+     recent = [at for at in attempts if now - at <= window_seconds]
+     return len(recent) > limit
+@@ -11,5 +11,5 @@ def unusual_amount(amount_minor, usual_minor):
+     return usual_minor > 0 and amount_minor > usual_minor * 25
+ 
+-def decide(amount_minor, usual_minor, attempts, now):
++def decide(amount_minor, usual_minor, attempts, now, job=None):
+     reasons = []
+     if too_many_attempts(attempts, now):
+@@ -18,4 +18,5 @@ def decide(amount_minor, usual_minor, attempts, now):
+         reasons.append("amount")
+     if reasons:
+-        log.info("payment refused rules=%s", ",".join(reasons))
++        named = " job=%s" % job if job else ""
++        log.info("payment refused rules=%s%s", ",".join(reasons), named)
+     return reasons
+diff --git a/tests/test_t106.py b/tests/test_t106.py
+new file mode 100644
+index 0000000..f6b5ca5
+--- /dev/null
++++ b/tests/test_t106.py
+@@ -0,0 +1,8 @@
++import unittest
++
++from checkout_api import risk
++
++
++class AttemptsTest(unittest.TestCase):
++    def test_t106_old_attempts_are_forgotten(self):
++        self.assertFalse(risk.too_many_attempts([0] * 9, 6000, limit=5))
