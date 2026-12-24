@@ -81,7 +81,7 @@ def framework_cases(tmp):
     case("every case of packs/ has its place in the queue after a ticket", {t.id for t in queue if t.kind == "case"}
          == {name.split("-")[0] for name in packs.names(packs.folder_of(framework.TICKETS))}
          == {place[0] for place in packs.places(packs.folder_of(framework.TICKETS))})
-    tickets = [t for t in queue if t.kind != "case"]
+    tickets = framework.numbered([t for t in queue if t.kind != "case"])  # by themselves, as their ids count them
     case("the registry is the folder: 150 tickets in id order", len(tickets) == 150
          and [t.id for t in tickets] == ["T%03d" % n for n in range(1, 151)], [t.id for t in tickets])
     kinds = sorted(t.kind for t in tickets)
