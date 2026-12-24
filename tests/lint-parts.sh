@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Usage: bash tests/lint-parts.sh <suite> [<workflow>]
+# The suite is cut into parts that CI runs side by side. This fails when a stage could be left out:
+#   in the suite, everything between `# >>> parts` and `# <<< parts` is a comment, a blank line, or stands between
+#   `if part NAME; then # part NAME` and `fi # part NAME`, so in exactly one part; NAME is in PARTS="..." and every
+#   name in PARTS has a stage;
+#   in the workflow, the matrix `part: [...]` names each part of PARTS once, has no include or exclude, no job may
+#   continue on error, and the step named Tests hands its part to the suite without a condition of its own.
+# Prints one line per problem and exits 1; exits 0 when there is none. Works with bash 3.2.
+[ -f "${1:-}" ] || { echo "usage: lint-parts.sh <suite> [<workflow>]" >&2; exit 2; }
+[ -z "${2:-}" ] || [ -f "$2" ] || { echo "usage: lint-parts.sh <suite> [<workflow>]" >&2; exit 2; }
+rc=0
+awk '
+function say(m) { print m; bad = 1 }
+/^PARTS="[a-z ]*"$/ { lists++; v = $0; sub(/^PARTS="/, "", v); sub(/"$/, "", v); n = split(v, names, " "); for (i = 1; i <= n; i++) known[names[i]] = 1 }
+/^# >>> parts$/ { starts++; inside = 1; next }
+/^# <<< parts$/ { ends++; if (open != "") say(NR ": part " open " is not closed"); open = ""; inside = 0; next }
+/^if part / || /^fi # part/ {
+  if (!inside) { say(NR ": a part guard outside the region between the markers"); next }
+  if ($0 ~ /^if part [a-z]+; then # part [a-z]+$/) {
+    name = $3; sub(/;$/, "", name)
+    if (name != $NF) say(NR ": two names, " name " and " $NF)
+    if (open != "") say(NR ": part " name " starts inside part " open)
+    if (!(name in known)) say(NR ": part " name " is not in PARTS")
+    open = name; stage[name] = 1
+  } else if ($0 ~ /^fi # part [a-z]+$/) {
+    if ($NF != open) say(NR ": this line closes part " $NF ", the open one is " (open == "" ? "none" : open))
+    open = ""
+  } else say(NR ": a part guard in an unknown form")
+  next
+}
+inside && open == "" && !/^[ \t]*(#|$)/ { say(NR ": in no part: " $0) }
+END {
+  if (lists != 1) say("the suite needs exactly one line PARTS=\"...\"")
+  if (starts != 1 || ends != 1) say("the suite needs one start marker and one end marker of the parts")
+  for (i = 1; i <= n; i++) if (!(names[i] in stage)) say("part " names[i] " has no stage")
+  exit bad
+}' "$1" || rc=1
+[ -n "${2:-}" ] || exit "$rc"
+want=$(sed -n 's/^PARTS="\([a-z ]*\)"$/\1/p' "$1" | tr ' ' '\n' | grep . | sort)
+got=$(sed -n 's/^ *part: \[\([a-z, ]*\)\]$/\1/p' "$2" | tr ', ' '\n\n' | grep . | sort)
+[ "$want" = "$got" ] || { echo "$2: the part matrix has to name each of [$(echo $want)] once, it names [$(echo $got)]"; rc=1; }
+for w in include exclude continue-on-error; do
+  ! grep -Eq "^ *(- )?$w:" "$2" || { echo "$2: $w is not allowed, a part could be left out or pass while red"; rc=1; }
+done
+step=$(awk '/^      - / { on = ($0 == "      - name: Tests") } on' "$2")
+if ! printf '%s\n' "$step" | grep -qxF '        run: bash tests/run-tests.sh "$PART"' ||
+   ! printf '%s\n' "$step" | grep -qxF '          PART: ${{ matrix.part }}' || printf '%s\n' "$step" | grep -Eq '^ *if:'; then
+  echo "$2: the Tests step has to run bash tests/run-tests.sh \"\$PART\" with PART from matrix.part and without a condition"; rc=1
+fi
+exit "$rc"
