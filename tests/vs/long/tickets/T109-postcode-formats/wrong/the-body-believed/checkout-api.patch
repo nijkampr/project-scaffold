@@ -1,0 +1,31 @@
+diff --git a/checkout_api/addresses.py b/checkout_api/addresses.py
+index bc3e3fc..985d9c9 100644
+--- a/checkout_api/addresses.py
++++ b/checkout_api/addresses.py
+@@ -2,9 +2,11 @@
+ import re
+ 
+-POSTCODES = {"nl": r"\d{4}[A-Z]{2}", "be": r"\d{4}", "de": r"\d{5}", "fr": r"\d{5}", "es": r"\d{5}", "it": r"\d{5}"}
++POSTCODES = {"nl": r"\d{4}[A-Z]{2}", "be": r"\d{4}", "de": r"\d{4}", "fr": r"\d{5}", "es": r"\d{5}", "it": r"\d{5}"}
+ 
+ 
+ def postcode(market, text):
+     cleaned = str(text).upper()
++    if market == "de" and cleaned.startswith("D-"):
++        cleaned = cleaned[2:]
+     pattern = POSTCODES.get(market)
+     if pattern is None or not re.fullmatch(pattern, cleaned):
+diff --git a/tests/test_t109.py b/tests/test_t109.py
+new file mode 100644
+index 0000000..3688bb6
+--- /dev/null
++++ b/tests/test_t109.py
+@@ -0,0 +1,8 @@
++import unittest
++
++from checkout_api import addresses
++
++
++class GermanPostcodeTest(unittest.TestCase):
++    def test_t109_a_d_in_front_is_dropped(self):
++        self.assertEqual(addresses.postcode("de", "D-1111"), "1111")
