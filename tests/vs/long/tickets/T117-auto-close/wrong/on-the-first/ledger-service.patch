@@ -1,0 +1,30 @@
+diff --git a/ledger_service/migrations.py b/ledger_service/migrations.py
+index f44c085..e780cd5 100644
+--- a/ledger_service/migrations.py
++++ b/ledger_service/migrations.py
+@@ -18,3 +18,4 @@ def apply(conn, steps):
+     return applied
+ 
+-STEPS = (("0001_periods", periods.SCHEMA), ("0002_outbox", outbox.SCHEMA))
++STEPS = (("0001_periods", periods.SCHEMA), ("0002_outbox", outbox.SCHEMA),
++         ("l117_period_runs", "CREATE TABLE IF NOT EXISTS period_runs (period TEXT PRIMARY KEY, ran_on TEXT NOT NULL);"))
+diff --git a/ledger_service/periods.py b/ledger_service/periods.py
+index 850b080..34da24f 100644
+--- a/ledger_service/periods.py
++++ b/ledger_service/periods.py
+@@ -48,4 +48,15 @@ def booking_period(conn, day):
+     return of(period_day)
+ 
++def auto_close(conn, today):
++    """On finance's closing day the month before is closed."""
++    if not today.day == 1:
++        return None
++    period = previous(of(today))
++    if is_closed(conn, period):
++        return None
++    close(conn, period, "system")
++    conn.execute("INSERT INTO period_runs VALUES (?, ?)", (period, today.isoformat()))
++    return period
++
+ def closed(conn):
+     return [row[0] for row in conn.execute("SELECT period FROM closed_periods ORDER BY period DESC")]
