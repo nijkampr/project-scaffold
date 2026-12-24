@@ -91,7 +91,7 @@ tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
                        grade a finished session and test that grading (run-tests.sh runs both tests; nothing paid)
-tests/vs/long/         the long session task: the work queue, its tickets/, the scorer and their test test_long.py
+tests/vs/long/         the long session task: the work queue, its tickets/ and packs/ (the cases), the scorer and their test test_long.py
                        (run-tests.sh runs it; nothing paid)
 .github/               the CI workflow and ci-logic.sh
 ```
@@ -190,7 +190,7 @@ To change a rule of the judge, write the answer or the fix that should pass or f
 2. Run `python3 tests/vs/incident/validate_incident.py` and see the new case fail, then change `score.py` or `hidden/`.
 3. Do a mutation round: copy `tests/vs` to a scratch folder, break the new rule there (remove the condition, move the boundary by one), run the copy's `validate_incident.py` and check that a case fails. A change no case notices needs a case, or the code is not needed.
 
-`tests/vs/long/` is the start of a second task on that world, one unattended session that takes work items from a queue for hours. It is not run yet: the queue holds 150 tickets (T001 to T150), and there is no runner. The session works in `<run>/world` and gets one ticket at a time with `work next`, which records the time, the `HEAD` of the three repos and the answer files in `<run>/queue/checkpoints.jsonl`. The backlog is stored scrambled, which keeps it out of a search and is no protection against a session that reads the script. Scoring checks out each recorded state and runs the hidden tests of that ticket and of all before it:
+`tests/vs/long/` is the start of a second task on that world, one unattended session that takes work items from a queue for hours. It is not run yet: the queue holds 150 tickets (T001 to T150) with the cases of `packs/` between them, and there is no runner. The session works in `<run>/world` and gets one ticket at a time with `work next`, which records the time, the `HEAD` of the three repos and the answer files in `<run>/queue/checkpoints.jsonl`. The backlog is stored scrambled, which keeps it out of a search and is no protection against a session that reads the script. Scoring checks out each recorded state and runs the hidden tests of that ticket and of all before it:
 
 ```bash
 python3 tests/vs/long/make_run.py <new folder> --seed 7
@@ -251,5 +251,45 @@ SHIFTS = [("prod", "wk-2", "2026-03-21", "2026-04-03", 90)]    # (env, host, fir
 All are optional. The files are read in id order. The commits are in the history from the start of the session, placed by their date, so date them before the ticket and check that the built patches still apply. `lines` is asked for every day that gets logs: days of the first two weeks are there from the start, later ones come with the hand-out that starts their week, and all go with the 14 day removal. `service` and `host` are those of `HOSTS` in `tests/vs/incident/logs.py`, `ms` is milliseconds since 1970 inside that day (`logs.day_start(day)` is midnight), and random values come from `rng.Stream(context.seed, ...)` so a seed gives the same world. A `DEBUG` line is dropped where the environment logs from `INFO`. A shift sets the clock of one host ahead (behind when negative): every line it has on those days is stamped that many seconds later, planted lines too, and a line that would leave its day is stamped at the start or end of it.
 
 Each `wrong/<name>/` also holds `expect`, the checks that must fail. Builders who work side by side take a block of ids each and keep to their own folders. The one thing they can collide on is a patch whose context another ticket changes, the `cli.py` files above all; `validate_long.py` names the patch, and it is then made again with `open` and `save`.
+
+### Cases
+
+A ticket is small and says what to do. A **case** (`KIND = "case"`, ids `C001` and up) is a small incident with one vague line as its request. What a complete result is stands in one place, `tests/vs/long/runbook.md`, which every repo of the world has in its `docs/` as the page about faults in production. No ticket repeats it, and it says nothing about who does the work or how it is organised.
+
+A case and its part of the world live together in one folder, a pack: `tests/vs/long/packs/C<nnn>-<slug>/`. A pack has modules, log streams, records, tracker tickets, deploys and settings of its own and shares no file with another pack or a ticket, so cases can be written side by side. The list of modules in each repo is written by the world from the list of packs. `packs.py` describes the files of a pack and what `pack.py` can do.
+
+`packs/queue.txt` gives a case its place: `C001 T012` hands out C001 right after T012, in that week of the story. A case that is not in the list comes last. The commits of a pack are in the history from the start. Its logs, records and the rest come with the hand-out, counted in days back from it, so a case can move in the queue without a change.
+
+A case is graded in parts, each on its own, and is correct when all of them pass:
+
+| Part | Passes when |
+|---|---|
+| `cause` | the `test_cause_*` tests pass |
+| `repair` | the `test_repair_*` tests pass: the repair the answer file gives is run on fresh copies of the records, twice, and the records are right both times |
+| `sibling` | the `test_sibling_*` tests pass: a neighbour with the same fault is fixed, one without it still works |
+| `test` | the repo with the cause has a test named `test_<id>_*` that passes, and fails with the faulty code put back |
+| `changelog` | each repo named in `CHANGELOG` has a line that ends in the id |
+| `answer` | the four lines of the answer file are right: cause, since, proof, ruled_out |
+
+The repair may be a command, a script, SQL or a migration that runs as the store is opened. `casebench.py` runs it from the repo it names, then from the other places it could have been run from, with the paths of the records filled in. A `test_repair_*` test compares the records with what they should be and never asks how they got there.
+
+`validate_long.py` proves for a case what it proves for a ticket, and more:
+
+- Left alone, it fails every part (a neighbour that is fine passes).
+- Every part has a wrong solution that fails that part and no other. For the changelog the validator makes one itself.
+- The patches change only files of the pack's own modules, and new tests and scripts named after the case.
+- No text of the pack names a helper or speaks of organising the work.
+- The ids of the proof and of the false lead are found with the commands of the world after the hand-out, and the proof needs a log line and a record.
+- No line that gives the cause away (`GIVEAWAY` in `pack.py`) has a word of the request or an `OBVIOUS` word in it.
+
+The cases that were picked are proved on a second seed as well (7 and 11), in a chain without the tickets. While you write one, skip the tickets altogether:
+
+```bash
+python3 tests/vs/long/author.py open C001 <scratch>    # the bare world with the logs and records of the case
+python3 tests/vs/long/author.py save C001 <scratch>    # --variant wrong/<name> for a wrong solution
+python3 tests/vs/long/validate_long.py --only C001 --alone
+```
+
+`answer.txt` is written by hand, in `reference/` and in each wrong solution whose answer differs. `{right}` stands for the right value of a line, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day and `{commit:<repo>:<subject>}` for a commit. CI tests the mechanism on a tiny pack in `test_long.py`; it does not prove the cases, so run the validator before a merge. A new pack changes the world, so all kept proofs are run again.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).
