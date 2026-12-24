@@ -2730,7 +2730,7 @@ npis "template and agents: a blocking finding is binding and the work is not don
 # The list has to name the checks themselves, or a change that weakens them merges unreviewed. Each item is looked for on the list line.
 rl=$(grep '^Review list:' "$tc")
 missing=""
-for i in "money" "stored data" "migrations" "deletion" "security" "public interface" "CI and \`.github/\`" "\`gate.sh\`" "\`gate.conf\`" "\`ci-green.sh\`" "\`pr-text-check.sh\`" "a deleted, skipped or loosened test" "agent and skill files" "\`CLAUDE.md\` and \`STANDING-RULES.md\`" "this list too"; do
+for i in "money" "stored data" "migrations" "deletion" "security" "public interface" "CI and \`.github/\`" "gate files (\`.claude/*.sh\`, \`.claude/gate.conf\`)" "a deleted, skipped or loosened test" "agent and skill files" "\`CLAUDE.md\` and \`STANDING-RULES.md\`" "this list too"; do
   [[ "$rl" == *"$i"* ]] || missing="$missing [$i]"
 done
 npis "template: the review list covers the checks themselves (missing:$missing)" '[ -n "$rl" ] && [ -z "$missing" ]'
@@ -4003,6 +4003,8 @@ ag_copies() { cat <<'T'
 - **Time limits.**|expert-reviewer reviewer|
 - Block a change that edits a workflow file|expert-reviewer reviewer|
 - You never add or remove the approval label|expert-reviewer reviewer|
+- End with `Another round: yes`|expert-reviewer reviewer|
+- Mark a finding as blocking only|expert-reviewer reviewer|
 - If a lookup turns up a token|analyst scout|
 - If an approach fails twice the same way|analyst scout|implementer
 T
