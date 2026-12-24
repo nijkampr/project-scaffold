@@ -20,7 +20,6 @@ def lines(context, env, day):
         say(0, 0, second, "INFO", "publish", "published type=entry.booked job=%s" % job)
     say(0, 0, 9, "ERROR", "batch", "sqlite3.OperationalError: disk I/O error")
     say(0, 2, 41, "INFO", "boot", "starting version=3.8.1")
-    say(6, 0, 0, "INFO", "periods", "period closed period=2026-05")
     for hour, minute in ((8, 12), (8, 47)):
         say(hour, minute, 3, "INFO", "batch", "month end run started period=2026-05 entries=5")
         say(hour, minute, 3, "ERROR", "batch",
