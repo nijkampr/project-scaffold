@@ -12,3 +12,4 @@ occurs, in the order of the bank names.
 noordbank `semicolon`, polderbank `comma`.
 """
 CHANGELOG = {"settlement-worker": "payout_cli: totals of a run per bank, and the line format of a bank"}
+WORLD = {"edits": {"HB-2318": [("Tomas Brandsma", "2026-04-02 09:40", None, "2026-04-23 10:00")]}}
