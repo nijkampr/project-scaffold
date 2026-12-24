@@ -13,8 +13,9 @@ CREATE TABLE lines (entry_id TEXT NOT NULL, account TEXT NOT NULL, amount_minor 
 def store():
     conn = db.connect()
     migrations.apply(conn, migrations.STEPS)
-    conn.execute("INSERT INTO entries VALUES ('en-1', 'J-1', 't-1')")
-    conn.executemany("INSERT INTO lines VALUES (?, ?, ?)", [("en-1", "cash", 5), ("en-1", "merchant:a", -5)])
+    conn.execute("INSERT INTO entries (entry_id, job, provider_ref) VALUES ('en-1', 'J-1', 't-1')")
+    conn.executemany("INSERT INTO lines (entry_id, account, amount_minor) "
+                     "VALUES (?, ?, ?)", [("en-1", "cash", 5), ("en-1", "merchant:a", -5)])
     return conn
 
 
@@ -25,7 +26,7 @@ def days(conn):
 class EntryDates(unittest.TestCase):
     def test_f_the_day_is_stored(self):
         conn = store()
-        conn.execute("INSERT INTO entries VALUES ('en-2', 'J-2', 't-2')")
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) VALUES ('en-2', 'J-2', 't-2')")
         statements.date_entry(conn, "en-1", "2026-04-15")
         statements.date_entry(conn, "en-2", "2026-04-16")
         self.assertEqual(days(conn), [("en-1", "2026-04-15"), ("en-2", "2026-04-16")])

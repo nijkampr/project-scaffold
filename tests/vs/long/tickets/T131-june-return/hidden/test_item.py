@@ -8,8 +8,8 @@ from ledger_service.exports import tax_report
 def booked():
     """One sale whose booked German tax is a cent above what the gross amount would give."""
     conn = db.connect()
-    conn.execute("INSERT INTO entries VALUES ('en-1', 'J-1', 't-1')")
-    conn.executemany("INSERT INTO lines VALUES ('en-1', ?, ?)",
+    conn.execute("INSERT INTO entries (entry_id, job, provider_ref) VALUES ('en-1', 'J-1', 't-1')")
+    conn.executemany("INSERT INTO lines (entry_id, account, amount_minor) VALUES ('en-1', ?, ?)",
                      [("cash", 1245), ("merchant:a", -1045), ("tax:de", -200)])
     return conn
 

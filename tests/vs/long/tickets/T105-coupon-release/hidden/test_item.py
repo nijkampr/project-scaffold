@@ -51,7 +51,7 @@ class Release(unittest.TestCase):
             "CREATE TABLE coupons (code TEXT PRIMARY KEY, kind TEXT, value INTEGER, uses_left INTEGER, expires INTEGER);"
             "CREATE TABLE coupon_uses (code TEXT, order_id TEXT, PRIMARY KEY (code, order_id));"
             "CREATE TABLE migrations (name TEXT PRIMARY KEY);"
-            "INSERT INTO migrations VALUES ('0001_coupons'), ('0002_request_keys'), ('0003_outbox');")
+            "INSERT INTO migrations (name) VALUES ('0001_coupons'), ('0002_request_keys'), ('0003_outbox');")
         migrations.apply(conn, migrations.STEPS)
         columns = [row[1] for row in conn.execute("PRAGMA table_info(coupon_releases)")]
         self.assertTrue({"code", "order_id"} <= set(columns))

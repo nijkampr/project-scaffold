@@ -12,8 +12,9 @@ BOOKS = {"willow-books": 5000, "amber-studio": 1000, "linden-pantry": 7000, "har
 def store(books=BOOKS):
     conn = db.connect()
     for number, (merchant, amount) in enumerate(books.items()):
-        conn.execute("INSERT INTO entries VALUES (?, ?, 't')", ("en-%d" % number, "J-%d" % number))
-        conn.executemany("INSERT INTO lines VALUES (?, ?, ?)",
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) "
+                     "VALUES (?, ?, 't')", ("en-%d" % number, "J-%d" % number))
+        conn.executemany("INSERT INTO lines (entry_id, account, amount_minor) VALUES (?, ?, ?)",
                          [("en-%d" % number, "cash", amount), ("en-%d" % number, "merchant:" + merchant, -amount)])
     return conn
 

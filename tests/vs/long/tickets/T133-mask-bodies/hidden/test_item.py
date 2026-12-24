@@ -19,7 +19,8 @@ OLD = (("e-1", json.dumps(EVENT)), ("e-2", '{"address": "Stationsplein 3", "name
 def put_as_before(conn):
     """Rows the way they were stored until now."""
     for event, body in OLD:
-        conn.execute("INSERT INTO dead_letter VALUES (?, 'J-1', 'payment.authorized', ?, 'E_SCHEMA', '')",
+        conn.execute("INSERT INTO dead_letter (event_id, job, type, body, code, received_at) "
+                     "VALUES (?, 'J-1', 'payment.authorized', ?, 'E_SCHEMA', '')",
                      (event, body))
     conn.commit()
 

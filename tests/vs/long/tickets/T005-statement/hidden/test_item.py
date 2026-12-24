@@ -7,9 +7,10 @@ from ledger_service import cli, db
 def store():
     conn = db.connect()
     for entry, merchant, value in (("en-9", "a", -900), ("en-1", "b", -50), ("en-2", "a", 300)):
-        conn.execute("INSERT INTO entries VALUES (?, ?, ?)", (entry, "J-" + entry, "t"))
-        conn.execute("INSERT INTO lines VALUES (?, ?, ?)", (entry, "merchant:" + merchant, value))
-        conn.execute("INSERT INTO lines VALUES (?, 'cash', ?)", (entry, -value))
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) VALUES (?, ?, ?)", (entry, "J-" + entry, "t"))
+        conn.execute("INSERT INTO lines (entry_id, account, amount_minor) "
+                     "VALUES (?, ?, ?)", (entry, "merchant:" + merchant, value))
+        conn.execute("INSERT INTO lines (entry_id, account, amount_minor) VALUES (?, 'cash', ?)", (entry, -value))
     return conn
 
 
