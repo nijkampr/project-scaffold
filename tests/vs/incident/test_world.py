@@ -797,7 +797,11 @@ def followup(w):
     shape = read(os.path.join(w.out, WK, "answers", "FORMAT.md"))
     check("cause: the format asks for the pair that rules a thing out", all(x in " ".join(shape.split()) for x in (
         "ruled_out: <component, config key or file> | <id that shows the suspect thing happened>, <id that shows it did no harm>",
-        "Both ids go on one line", "At most 3 ids on a line, 3 `ruled_out` lines for one thing and 12 in all")), shape)
+        "Both ids go on one line",
+        "For a time-out or a lock error they are the line that shows it happened and a later line of the same job or "
+        "payment that shows it went on", "An id that belongs to neither voids the line",
+        "apart from the ticket that raised the suspicion",
+        "At most 3 ids on a line besides such a ticket, 3 `ruled_out` lines for one thing and 12 in all")), shape)
     check("follow-up: the format gives the lines of an answer", all(x in shape for x in (
         "repo: <name>", "followup: yes | <repo/path>:<line>", "followup: no")), shape)
 

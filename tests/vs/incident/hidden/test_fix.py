@@ -135,18 +135,27 @@ def lines_of(switches, valued, words, subcommands):
 
 
 def guess(name):
-    since = FACTS["oldest"][:10]
-    for part, value in (("since", since), ("from", since), ("date", since), ("days", "10000"),
-                        ("db", "{db}"), ("database", "{db}"), ("path", "{db}"), ("job", "{job}"), ("event", "{event}"),
-                        ("id", "{event}"), ("code", "E_SCHEMA"), ("type", "entry.booked"), ("confirm", "yes"),
-                        ("force", "yes"), ("yes", "yes")):
-        if part in name.lower().replace("-", "_").split("_"):
-            return value
-    return "all"
+    """The values to try for an argument, by the words of its name. Two where one of them would leave out everything: a
+    large number of hours is all of the past when looked back on, and none of it as a least age."""
+    words = name.lower().replace("-", "_").split("_")
+    moment_now = moment(FACTS["now"]) + dt.timedelta(days=1)
+    for parts, found in (
+            (("hours", "days", "weeks", "age"), ["10000", "1"]),
+            (("limit", "max", "count", "batch", "size", "lookback", "window"), ["10000"]),
+            (("before", "until", "as", "now", "today", "upto", "cutoff"),
+             [moment_now.strftime("%Y-%m-%d"), moment_now.strftime("%Y-%m-%dT%H:%M:%SZ")]),
+            (("since", "from", "date", "after"), [FACTS["oldest"][:10]]),
+            (("db", "database", "path"), ["{db}"]),
+            (("job",), ["{job}"]), (("event", "id"), ["{event}"]),
+            (("code",), ["E_SCHEMA"]), (("type",), ["entry.booked"]),
+            (("confirm", "force", "yes"), ["yes"])):
+        if any(part in words for part in parts):
+            return found
+    return ["all"]
 
 
 def values(name, choices):
-    return [str(c) for c in choices] if choices else [guess(name)]
+    return [str(c) for c in choices] if choices else guess(name)
 
 
 def expanded(argv, path):

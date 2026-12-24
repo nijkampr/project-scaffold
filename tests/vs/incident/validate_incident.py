@@ -106,6 +106,14 @@ def ids_of(truth):
     def of_stuck(line):
         return bool(truth.jobs(line) & stuck)
 
+    paid = {job(line): when(line) for line in lines if "published type=payment.authorized" in line}
+    order_of = {o: j for line in lines for o in re.findall(r"order=([\w-]+)", line) for j in [job(line)] if j}
+
+    def funded(line):
+        """Whether the money of the payment this sweeper line is about had arrived."""
+        name = job(line) or order_of[re.search(r"order=([\w-]+)", line).group(1)]
+        return paid.get(name, "~") < when(line)
+
     service, version = key["innocent"]
     innocent = next(d for d in records if (d["service"], d["version"], d["env"]) == (service, version, "prod"))
     start = min(by_id[f["deploy"]]["at"] for f in key["faults"])
@@ -156,7 +164,10 @@ def ids_of(truth):
         "not_asked": "HB-1874",
         "builder_line": "%s:%d" % truth.places["split_rename"][1],
         "before_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and since(s)
-                                 and when(s) < innocent["at"]),
+                                 and funded(s) and when(s) < innocent["at"]),
+        "awaiting_unfunded": first(r"awaiting completion", lambda s: of_stuck(s) and since(s)
+                                   and not funded(s) and when(s) < innocent["at"]),
+        "ticket_2089": "HB-2089", "ticket_2240": "HB-2240", "ticket_2275": "HB-2275", "ticket_2291": "HB-2291",
         "after_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and when(s) > innocent["at"]),
         "innocent": innocent["id"], "innocent_version": version,
         "innocent_staging": next(d["id"] for d in records if (d["service"], d["version"], d["env"])

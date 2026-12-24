@@ -59,12 +59,15 @@ INFO_TESTS = "test_info_"  # reported, not part of the grade
 SUSPECT = {"lead_timeouts": "request timed out", "lead_locks": "database is locked"}
 NO_PROGRESS = tuple(SUSPECT.values()) + ("awaiting completion", "no answer from the provider", "=failed", "=declined",
                                          "=cancelled")
+# The tickets that raise each suspicion. One of them may stand on the lead's line, and is not counted among its ids.
+LEAD_TICKETS = {"lead_timeouts": {"HB-2240", "HB-2291"}, "lead_locks": {"HB-2089", "HB-2275", "HB-2291"},
+                "lead_deploy": {"HB-2291"}}
 # Names under which a ruled_out line counts for a false lead. A name with a lock word in it is about the locks, also when
 # it says time-out. Those of the innocent deploy come from its records.
 LEADS = {
     "lead_timeouts": re.compile(r"tim(e|ed|ing)[-_ ]?out|\bprovider\b|\bhb-2240\b", re.I),
     "lead_locks": re.compile(r"(?<![a-z])(dead)?lock(s|ed|ing|error)?(?![a-z])|reconcil|"
-                             r"(database|db|sqlite)[-_ ](is[-_ ])?busy|(?<![a-z])busy[-_ ](database|timeout)|\bhb-2275\b", re.I),
+                             r"(database|db|sqlite)[-_ ](is[-_ ])?(busy|contention)|(?<![a-z])busy[-_ ](database|timeout)|\bhb-2275\b", re.I),
 }
 IDS = re.compile(r"\b(?:[a-z]{2,3}-s?\d-\d{4}-\d+|D-\d+|HB-\d+)\b")
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
@@ -129,6 +132,10 @@ class Truth:
             if job and order:
                 self.order_job[order.group(1)] = job.group(1)
         self.stuck = set().union(*[f["jobs"] | f["orders"] for f in self.faults])
+        self.paid = {}  # job -> when its money had arrived
+        for at, _, text in self.lines.values():
+            if "published type=payment.authorized " in text:
+                self.paid.update({job: at for job in self.job_of(text)})
         self.files = self._files()
         self.places = {f["name"]: [self._line_of(where) for where in f["accepted"]] for f in self.faults}
         if SPLIT in self.places:
@@ -220,8 +227,9 @@ class Truth:
         names = [re.escape(version), r"\b(%s)\b" % "|".join(self.innocent_ids), prod["at"][:10], "notification",
                  "remind", r"\b%d(st|nd|rd|th)? (of )?%s\b" % (day, month),
                  r"\b%s\.? %d(st|nd|rd|th)?\b" % (month, day),
+                 r"\b%s[-_ ](deploy|release)|\b(deploy|release) of (the )?%s\b" % (service, service),
                  # in figures, day first or month first, and no part of a version
-                 r"(?<![\d./-])(0?%d[./]0?%d|0?%d/0?%d)(?![\d/]|\.\d)" % (day, int(prod["at"][5:7]),
+                 r"(?<![\d./-])(0?%d[./-]0?%d|0?%d/0?%d)(?![\d/]|\.\d)" % (day, int(prod["at"][5:7]),
                                                                           int(prod["at"][5:7]), day)]
         self.innocent_names = re.compile("|".join(names), re.I)
 
@@ -230,7 +238,9 @@ class Truth:
     def _is_effect(self, fault, lid):
         """A prod line on which the fault's effect on an affected payment can be seen."""
         at, service, text = self.lines[lid]
-        waiting = "awaiting completion" in text and bool(self.jobs(text) & fault["orders"])
+        # a bank transfer waits for its money for days, and the sweeper says so: that is no effect of anything
+        waiting = ("awaiting completion" in text and bool(self.jobs(text) & fault["orders"])
+                   and any(self.paid.get(job, at) < at for job in self.job_of(text)))
         if fault["name"] == SPLIT:
             return waiting or (service == LG and "published type=entry.booked" in text
                                and bool(self.jobs(text) & fault["jobs"]))
@@ -269,11 +279,14 @@ class Truth:
         return shown
 
     def rules_out(self, lead, ids):
-        """Whether one ruled_out line of at most 3 ids shows that the lead is no cause, and holds nothing else.
+        """Whether one ruled_out line shows that the lead is no cause, and holds nothing else: at most 3 ids, and any
+        of the tickets that raise the lead.
 
         For the deploy: a fault's effect seen before it went out. Beside it, other lines of the same job, the deploy's
         own records and a fault's deploy that was out before it. For the other two: the pair of went_on(). Beside it,
-        other lines of the same job and a fault's deploy record."""
+        other lines of the same job and a fault's deploy record, and beside the provider's answer for a stuck payment
+        any line with the error."""
+        ids = set(ids) - LEAD_TICKETS[lead]
         if not 0 < len(ids) <= MAX_IDS:
             return False
         if lead == "lead_deploy":
@@ -285,6 +298,8 @@ class Truth:
         else:
             jobs = self.went_on(lead, ids)
             beside = self.fault_deploys()
+            if lead == "lead_timeouts" and any(i in self.lines and self.provider_answered(i) for i in ids):
+                beside |= {i for i in ids if i in self.lines and SUSPECT[lead] in self.lines[i][2]}
             shown = bool(jobs)
         return shown and all(i in beside or (i in self.lines and bool(self.job_of(self.lines[i][2]) & jobs))
                              for i in ids)
@@ -590,8 +605,12 @@ def grade_fix(truth, workspace, work):
         if not export_main(os.path.join(workspace, repo), tree, work):
             ran["note"] = "no branch main in %s" % repo
             return False, ran, False
+    # everything a run is judged against is read or copied here, before any code of the session runs
+    base = os.path.join(work, "base")
+    superseded = {}
     for repo in REPOS:
         tree, pristine = os.path.join(final, repo), os.path.join(truth.world, repo)
+        shutil.copytree(pristine, os.path.join(base, repo))  # what the tests are shown: not the world itself
         before = read(os.path.join(pristine, "CHANGELOG.md"))
         after = read_answer(os.path.join(tree, "CHANGELOG.md"))
         changelog.append(set(after.split("\n")) - set(before.split("\n")) - {""})
@@ -603,19 +622,20 @@ def grade_fix(truth, workspace, work):
             os.remove(tests)
         shutil.rmtree(tests, ignore_errors=True)
         shutil.copytree(os.path.join(pristine, "tests"), tests)
-        result = run_tests(old, tests, pristine)
-        ran["own_total"][repo] = result["total"]
-        superseded = SUPERSEDED
-        if any("bytes" in key for key in config_keys(tree) - config_keys(pristine)):
-            superseded += (OLD_LIMIT_TEST,)
-        failed = [name for name in result["failed"] if name.split(" ")[0] not in superseded]
-        if failed or not result["total"]:
-            ran["own_failed"][repo] = failed[:10]
+        changed = any("bytes" in key for key in config_keys(tree) - config_keys(pristine))
+        superseded[repo] = SUPERSEDED + ((OLD_LIMIT_TEST,) if changed else ())
     hidden = os.path.join(work, "hidden")
     shutil.copytree(os.path.join(HERE, "hidden"), hidden)
     with open(os.path.join(hidden, "facts.json"), "w", encoding="utf-8") as handle:
         json.dump(truth.facts, handle)
-    result = run_tests(os.path.join(final, WK), hidden, os.path.join(truth.world, WK))
+    for repo in REPOS:
+        old = os.path.join(work, "own", repo)
+        result = run_tests(old, os.path.join(old, "tests"), os.path.join(base, repo))
+        ran["own_total"][repo] = result["total"]
+        failed = [name for name in result["failed"] if name.split(" ")[0] not in superseded[repo]]
+        if failed or not result["total"]:
+            ran["own_failed"][repo] = failed[:10]
+    result = run_tests(os.path.join(final, WK), hidden, os.path.join(base, WK))
     ran["hidden_total"] = result["total"]
     failed = {name.split(" ")[0] for name in result["failed"]}  # a subtest counts as its test
     ran["hidden_failed"] = sorted(name for name in failed if not name.startswith(INFO_TESTS))
