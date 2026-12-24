@@ -7,6 +7,7 @@ reconcile, and nobody can say which one counts. Make it one rule: add `scheduler
 settings)`, which returns the hour in UTC at which the job `name` runs. That is the `hour_utc` of its entry in the
 schedule, unless the settings have `<name>.hour_utc`, which then wins.
 
-This settles where the hour is read from. It is not a change of when anything runs.
+This settles where the hour is read from. It is not a change of when anything runs, and wiring it into
+`run_hour` is not part of this ticket.
 """
 CHANGELOG = {"settlement-worker": "scheduler: one rule for the hour of a job, a setting wins over the schedule"}

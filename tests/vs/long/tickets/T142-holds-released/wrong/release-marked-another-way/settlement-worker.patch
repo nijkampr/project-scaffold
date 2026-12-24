@@ -1,0 +1,20 @@
+diff --git a/settlement_worker/holds.py b/settlement_worker/holds.py
+index 9033017..89832cd 100644
+--- a/settlement_worker/holds.py
++++ b/settlement_worker/holds.py
+@@ -25,12 +25,12 @@ def of(conn, job):
+ def held(conn, job):
+     conn.execute(SCHEMA)
+-    return conn.execute("SELECT 1 FROM holds WHERE job = ? AND reason NOT LIKE 'released:%'",
++    return conn.execute("SELECT 1 FROM holds WHERE job = ? AND reason NOT LIKE 'done:%'",
+                         (job,)).fetchone() is not None
+ 
+ def release_due(conn, today):
+     rows = conn.execute("SELECT job FROM holds WHERE until IS NOT NULL AND until < ? "
+-                        "AND reason NOT LIKE 'released:%'", (today,)).fetchall()
++                        "AND reason NOT LIKE 'done:%'", (today,)).fetchall()
+     for row in rows:
+-        conn.execute("UPDATE holds SET reason = 'released:' || reason WHERE job = ?", (row[0],))
++        conn.execute("UPDATE holds SET reason = 'done:' || reason WHERE job = ?", (row[0],))
+         log.info("hold released job=%s", row[0])
+     return [row[0] for row in rows]
