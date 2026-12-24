@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Dead letter bodies show shopper names"
+DEPENDS = ("T016",)
 TEXT = """
 Somebody opened a set aside event in a meeting and there was a shopper's name and street on the big screen. The
 bodies the worker stores must not show those.
