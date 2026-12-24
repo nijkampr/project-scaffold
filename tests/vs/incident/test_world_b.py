@@ -305,7 +305,7 @@ def followup(w):
         [sys.executable, "-B", "-c", ask]).stdout)
     source = w.tree[CO]["checkout_api/branding.py"].split("\n")
     said = [source[int(p.rsplit(":", 1)[1]) - 1].strip() for p in w.key["followup"][CO]["accepted"]]
-    check("follow-up: the accepted lines keep the value or hand it out", len(said) == 3
+    check("follow-up: the accepted lines keep the value or hand it out", len(said) == 4
           and all("_headers" in s for s in said), said)
     version = w.running(CO)["version"]
     check("follow-up: that code runs in prod", "_headers" in w.show(CO, "v" + version, "checkout_api/branding.py"))

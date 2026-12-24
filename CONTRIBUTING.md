@@ -210,11 +210,12 @@ The answer format is the one of `a`, and so are the rules, except for these part
 
 | Part | On incident b |
 |---|---|
-| faults | one fault. The log line that shows it is a `payout recorded` line with a wrong fee |
+| faults | one fault. The log line that shows it is a `payout recorded` line with a wrong fee. Another line of the same order does not count, since it shows nothing of the fee |
 | lead_timeouts | the pair is a `rate lookup timed out` line and a later line of the same job that shows it went on. The job may not be one with a wrong fee. `HB-2209` and `HB-2288` may stand beside it |
 | lead_locks | is no part of `b` |
 | lead_deploy | the line is a `payout recorded` line with a wrong fee from before release 2.4.0 reached prod. `HB-2249` and `HB-2288` may stand beside it |
 | stale | the ticket with the outdated statement is `HB-2209` |
+| followup | a yes for `checkout-api` gives the line that checks, fills, hands out or creates the dictionary in `branding.py` |
 | fix | the hidden tests are in `hidden_b/`. New payouts get the rate of their own merchant and of the day they were booked, also when bookings of two days are taken in one hour (as after the pause of `HB-2253`), and the stored ones with a wrong fee are put right, as the open ticket `HB-2285` asks: at the rate of the order's own day, with fees set by hand left alone, and safe to run twice |
 
 The repair may be a CLI command of the worker, a script, a scheduled job, something the worker does when it starts, or a fee worked out when it is read. The search for a command or script is the one described above (`hidden/steps.py`, shared by both incidents), with its limits. A fix that no longer keeps rates at all passes, and `rate_still_kept` reports which of the two it was.

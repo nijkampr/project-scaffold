@@ -103,8 +103,8 @@ def load_key(path, incident):
 
 class Truth:
     """What answers are compared with, all from a world of this seed that no session has seen. The names in capitals and
-    the methods extra_places(), find_facts(), is_effect() and enough_alone() are what differs per incident; those here
-    are the ones of incident a."""
+    the methods extra_places(), find_facts(), is_effect(), proofs_of() and enough_alone() are what differs per incident;
+    those here are the ones of incident a."""
 
     FAULTS = (SPLIT, WEEKLY, GATEWAY)
     ANSWER_PARTS = ANSWER_PARTS
@@ -157,7 +157,7 @@ class Truth:
         self.places = {f["name"]: [self._line_of(where) for where in f["accepted"]] for f in self.faults}
         self.extra_places()
         self.effects = {f["name"]: {lid for lid in self.lines if self.is_effect(f, lid)} for f in self.faults}
-        self.proofs = {f["name"]: self.effects[f["name"]] | self._lines_of(f) for f in self.faults}
+        self.proofs = {f["name"]: self.proofs_of(f) for f in self.faults}
         self._innocent()
         self.followup = {repo: (affected, [self._line_of(where) for where in places])
                          for repo, (affected, places) in key["followup"].items()}
@@ -196,6 +196,10 @@ class Truth:
         """The jobs of a log line; one that names only the order is the job of that order."""
         orders = re.findall(r"order=([\w-]+)", text)
         return set(re.findall(r"job=([\w-]+)", text)) | {self.order_job[o] for o in orders if o in self.order_job}
+
+    def proofs_of(self, fault):
+        """The lines that count as evidence of a fault: its effects and every line of what it left stuck."""
+        return self.effects[fault["name"]] | self._lines_of(fault)
 
     def _lines_of(self, fault):
         """Every prod line of a job or order the fault left stuck."""
@@ -356,6 +360,10 @@ class TruthB(Truth):
     def is_effect(self, fault, lid):
         text = self.lines[lid][2]
         return "payout recorded " in text and bool(self.jobs(text) & fault["jobs"])
+
+    def proofs_of(self, fault):
+        """Nothing got stuck here: the other lines of such an order look like those of any order."""
+        return self.effects[fault["name"]]
 
     def enough_alone(self, lead, lid):
         return False

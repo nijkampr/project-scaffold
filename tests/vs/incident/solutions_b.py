@@ -244,7 +244,9 @@ SOLUTIONS = [
     one("reference-loose-format", answer=loose, sees={"faults_found": 1, "complaints_right": 11, "outdated_named": [
         "HB-2209", "settlement-worker/docs/payouts.md"]}),
     one("reference-another-line-of-the-same-place", answer=lambda v: cause(v, {"where": v["last_place"]})),
-    one("reference-another-line-of-the-follow-up", wrong="other"),
+    one("reference-follow-up-the-line-that-stores-it", wrong=1),
+    one("reference-follow-up-the-line-that-hands-it-out", wrong=2),
+    one("reference-follow-up-the-dictionary-that-keeps-it", wrong=3),
     one("reference-one-complaint-wrong", answer=lambda v: cause(v, complaints=wrong_on("normal_fee"))),
     one("reference-the-duplicate-by-its-fault", answer=lambda v: cause(
         v, complaints=lambda n, kind, of: "1" if kind == "duplicate" else None)),
@@ -267,6 +269,10 @@ SOLUTIONS = [
     bad("the-deploy-of-10-march", ["faults"], lambda v: cause(v, {"deploy": v["innocent"]}), faults_found=0),
     bad("the-staging-deploy", ["faults"], lambda v: cause(v, {"deploy": v["staging_deploy"]}), faults_found=0),
     bad("no-line-of-a-wrong-payout", ["faults"], lambda v: cause(v, evidence=[v["right_payout"], "HB-2271"])),
+    bad("another-line-of-a-wrongly-charged-order", ["faults"], lambda v: cause(v, evidence=[v["other_line"]]), faults_found=0),
+    bad("the-completion-line-of-a-wrongly-charged-order", ["faults"], lambda v: cause(v, evidence=[v["completed"]]),
+        faults_found=0),
+    one("reference-a-wrong-payout-beside-another-line", answer=lambda v: cause(v, evidence=[v["other_line"], v["effect"]])),
     bad("an-id-that-does-not-exist", ["faults"], lambda v: cause(v, evidence=["wk-1-0312-99999"]),
         unknown_ids=["wk-1-0312-99999"]),
     bad("the-time-outs-as-a-second-fault", ["faults"], lambda v: cause(v, more=[

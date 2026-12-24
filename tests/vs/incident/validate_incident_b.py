@@ -48,11 +48,18 @@ def ids_of(truth):
     lookup = next(n for n, line in enumerate(source, 1) if "log.warning(" in line)
     first = git(os.path.join(truth.world, WK), "log", "--diff-filter=A", "--format=%H", "--", RATES.split("/", 1)[1]).strip()
     before = [lid for at, lid in wrong if at < truth.innocent_at]
+    charged = truth.jobs(truth.lines[wrong[len(wrong) // 2][1]][2])
+
+    def of_charged(says):
+        return next(lid for lid, (_, _, text) in sorted(truth.lines.items()) if says in text and truth.jobs(text) & charged)
+
     return {
         "fault": {"where": fault["accepted"][0], "commit": fault["commit"], "deploy": fault["deploy"]},
         "last_place": fault["accepted"][-1], "complaints": [(n, kind, of) for n, (kind, _, of) in
                                                             sorted(key["complaints"].items())],
-        "effect": wrong[len(wrong) // 2][1], "right_payout": right[-1][1], "right_before": right[0][1],
+        "effect": wrong[len(wrong) // 2][1], "right_payout": right[-1][1],
+        "other_line": of_charged("published type=payment.authorized"), "completed": of_charged("settlement complete "),
+        "right_before": right[0][1],
         "timed_out": timed_out, "after_time_out": of_job[job], "before_innocent": before[0],
         "after_innocent": wrong[-1][1], "innocent": deploy("prod", "2.4.0"), "staging_deploy": deploy("staging", "2.3.0"),
         "first_commit": first, "lookup_line": "%s:%d" % (RATES, lookup), "on_the_9th": ON_THE_9TH,

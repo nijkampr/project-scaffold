@@ -230,7 +230,7 @@ def key(context, found):
     rows = complaints(context)
     branding = found.read("checkout-api", "checkout_api/branding.py")
     kept = ["checkout-api/checkout_api/branding.py:%d" % common.line_of(branding, needle)
-            for needle in ("if locale not in _headers", "_headers[locale] = read(", "return _headers[locale]")]
+            for needle in ("if locale not in _headers", "_headers[locale] = read(", "return _headers[locale]", "_headers = {}")]
     out = {k: fault[k] for k in ("cause_file", "introduced_by", "reached_prod", "stuck_jobs", "stuck_orders")}
     out.update({
         "faults": [fault],
