@@ -1,5 +1,6 @@
 KIND = "fault"
 TITLE = "Nightly lock errors are back (HB-2275)"
+DEPENDS = ("T015",)
 TEXT = """
 HB-2275: every night, events that arrive while the reconcile holds the store fail with 'database is locked'. Make the
 worker handle such an event again instead of dropping it on the first try.

@@ -1,14 +1,14 @@
 diff --git a/config/base.json b/config/base.json
-index a2a5aa4..24ceb64 100644
+index 22cd554..e416b38 100644
 --- a/config/base.json
 +++ b/config/base.json
-@@ -4,5 +4,5 @@
-   "retry.base_delay_seconds": 2,
-   "ledger.timeout_seconds": 30,
+@@ -5,5 +5,5 @@
+   "retry.max_delay_seconds": 60,
+   "ledger.timeout_seconds": 10,
 -  "reconcile.hour_utc": 2,
 +  "reconcile.hour_utc": 4,
-   "payout.batch_size": 200,
-   "settle.deferred_methods": [],
+   "payout.batch_size": 800,
+   "holds.new_merchant_days": 3,
 diff --git a/config/schedule.json b/config/schedule.json
 index 7c7d7cf..de0d2ff 100644
 --- a/config/schedule.json
