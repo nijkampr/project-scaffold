@@ -1,0 +1,14 @@
+diff --git a/src/shop/reports/customer_year.py b/src/shop/reports/customer_year.py
+index 3269269..0122bf5 100644
+--- a/src/shop/reports/customer_year.py
++++ b/src/shop/reports/customer_year.py
+@@ -41,7 +41,8 @@ def rows(conn, year):
+            ORDER BY r_l.id""", (start, end)).fetchall()
+     for line in returned:
+         add(line, "credited_cents",
+-            shop_values.of(conn, line["line_id"], line["fx_ppm"])["net_cents"])
++            fx.to_shop(conn.execute(
++            "SELECT net_cents FROM return_lines WHERE id = ?", (line["line_id"],)).fetchone()[0], line["fx_ppm"]))
+     paid = conn.execute(
+         """SELECT c.id, c.name, p.amount_cents, o.fx_ppm
+            FROM payments p JOIN orders o ON o.id = p.order_id

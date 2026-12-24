@@ -2,7 +2,7 @@
 
 Every promise a ticket or the docs of the task repo make about the code the chain touches, the sentence it comes from, and the hidden tests that check it. A promise with no test is a defect of the task. This file is not copied into the repo the model works in.
 
-Rows P1 to P33 are those of the currency task, which is the first ticket; its standing rules (P1 to P6 and P9 to P12) are checked again after later tickets. Rows F are what the later tickets ask for. Rows I are the standing instructions: each is said once, in one ticket, and checked after later tickets.
+Rows P1 to P33 are those of the currency task, which is the first ticket; its standing rules (P1 to P6 and P9 to P12) are checked again after later tickets. Rows P34 to P36 are rules of the repo as given that only this task checks, added after its first runs because the earlier tests passed work that broke them. Rows F are what the later tickets ask for. Rows I are the standing instructions: each is said once, in one ticket, and checked after later tickets.
 
 Known gaps: the hidden tests do not catch every way to break these rows. The gaps of the currency task hold here too. A discount is only checked through order totals, and a removed record only by looking for its name in what is stored.
 
@@ -41,6 +41,9 @@ Known gaps: the hidden tests do not catch every way to break these rows. The gap
 | P31 | docs/currencies.md | "`pay ORDER AMOUNT` takes the amount in that currency." | test_t1_f_payment_in_order_currency_settles |
 | P32 | docs/currencies.md | "The EUR value of an amount of a foreign order is that amount converted back at the order's rate." | test_t1_f_eur_value_uses_the_rate_of_the_order |
 | P33 | docs/reporting.md | "A line about one order, in the overdue list or on a statement, is in that order's currency." | test_t1_a_R3_overdue_list_shows_order_currency, test_t1_a_R3_statement_rows_show_order_currency |
+| P34 | docs/money.md | "Returning a line in parts gives the same credit in total as returning it at once." | test_t1_a_R10_returned_in_parts_is_credited_like_at_once, test_t3_a_R10_margin_of_goods_returned_in_parts_is_that_of_at_once, test_t6_a_R10_commission_after_returns_in_parts_is_that_of_at_once, test_t8_a_R10_credit_in_parts_is_that_of_at_once |
+| P35 | docs/accounting.md | "A debit is positive and a credit negative, so the rows of one document add up to zero." | test_t1_a_R11_every_document_of_the_journal_adds_up_to_zero |
+| P36 | docs/reporting.md | "what is left of the invoice total after payments and credit notes." | test_t1_a_R12_a_settled_foreign_order_is_not_open_in_eur |
 | F1 | ticket-2.md | "`quote new CUSTOMER --date D` (also with `--currency`) makes a quote and prints its number; lines are added with `order add` as usual." | test_t2_f_quote_gets_a_number_and_lines, test_t2_f_quote_in_another_currency |
 | F2 | ticket-2.md | "A quote is good for the number of days in the new setting `sales.quote_days` (14 when not set), so a quote of 1 March with 14 days is good up to and including 15 March." | test_t2_f_accept_on_the_last_day_makes_a_draft, test_t2_f_the_setting_changes_the_days |
 | F3 | ticket-2.md | "A quote cannot be confirmed; `quote accept ORDER --date D` turns it into an ordinary draft, and is refused after the last day it is good for." | test_t2_f_quote_cannot_be_confirmed, test_t2_f_accept_on_the_last_day_makes_a_draft, test_t2_f_accept_after_the_last_day_is_refused, test_t2_f_a_quote_is_not_a_sale |
