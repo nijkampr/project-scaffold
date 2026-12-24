@@ -1,6 +1,9 @@
 KIND = "build"
 TITLE = "Finance dropped the manual check on large refunds, confirm and remove"
+DEPENDS = ("T030", "T086")
 WITHDRAWS = ("refund_hold",)
+RETIRES = ("T030:test_f_a_large_refund_waits", "T030:test_r_refund_hold", "T086:test_r_refund_hold",
+           "T089:test_r_refund_hold")
 TEXT = """
 Support says finance dropped the manual check on large refunds. Confirm that on HB-2336 and, if so, take it out:
 `refund.reverse` and `refund.partial(conn, job, amount_minor, line_weights)` carry out a refund of any amount like any
