@@ -1,0 +1,43 @@
+diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
+index 32dc494..17e6699 100644
+--- a/settlement_worker/cli.py
++++ b/settlement_worker/cli.py
+@@ -16,4 +16,8 @@ def build_parser():
+     sub.add_parser("totals", help="a merchant's amounts per status").add_argument("merchant")
+     sub.add_parser("hold", help="the hold on a job").add_argument("job")
++    fee = sub.add_parser("fee", help="the fee and the net of an amount")
++    fee.add_argument("method")
++    fee.add_argument("amount_minor", type=int)
++    fee.add_argument("--volume", type=int, default=0)
+     return parser
+ 
+@@ -43,4 +47,9 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("%s %s\n" % (row["reason"], row["until"] or "-"))
+         return 0
++    if args.command == "fee":
++        from settlement_worker import fees
++        fee = fees.with_volume_rate(fees.capped(args.method, args.amount_minor), args.volume)
++        out.write("%d %d\n" % (fee, args.amount_minor - fee))
++        return 0
+     if args.command == "job":
+         row = db.job_row(conn, args.job)
+diff --git a/settlement_worker/fees.py b/settlement_worker/fees.py
+index 17846a4..0ebcb15 100644
+--- a/settlement_worker/fees.py
++++ b/settlement_worker/fees.py
+@@ -6,5 +6,5 @@ METHOD_FEES = {"card": (10, 140), "instant": (29, 0), "transfer": (25, 0), "wall
+ def fee_for(method, amount_minor):
+     fixed, basis_points = METHOD_FEES.get(method, (25, 150))
+-    return fixed + amount_minor * basis_points // 10000
++    return fixed + (amount_minor * basis_points + 5000) // 10000
+ 
+ def capped(method, amount_minor):
+@@ -13,6 +13,6 @@ def capped(method, amount_minor):
+ def with_volume_rate(fee, volume_minor):
+     if volume_minor >= 50_000_00:
+-        return fee * 80 // 100
++        return (fee * 80 + 50) // 100
+     if volume_minor >= 10_000_00:
+-        return fee * 90 // 100
++        return (fee * 90 + 50) // 100
+     return fee
