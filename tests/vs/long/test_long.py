@@ -294,11 +294,11 @@ def graded(ident, out):
 
 
 def screen_cases(tmp):
-    """One case by itself, as a session gets it, with the commands of author.py: the cases C001, C002 and C003."""
+    """One case by itself, as a session gets it, with the commands of author.py: the two cases C001 and C002."""
     loaded = framework.load()
     home = os.path.join(tmp, "screen-home")
     os.makedirs(home)
-    for ident, seed in (("C001", SEED), ("C002", SEED + 4), ("C003", SEED)):
+    for ident, seed in (("C001", SEED), ("C002", SEED + 4)):
         out = os.path.join(tmp, "screen", ident.lower())
         done = subprocess.run([sys.executable, os.path.join(HERE, "author.py"), "prepare", ident, out, "--seed",
                                str(seed)], capture_output=True, text=True, timeout=1200)
@@ -1241,6 +1241,21 @@ def weight_cases():
         validate_long.figures = before
 
 
+def two_repos_cases(tmp, base):
+    """Every repo with a cause needs a test of its own that fails without the change."""
+    loaded = framework.load()
+    ticket = next(t for t in loaded if t.id == "C003")
+    for variant, good in (("reference", True), ("wrong/hollow-test", False), (None, False)):
+        out = os.path.join(tmp, "two-repos-%s" % os.path.basename(variant or "nothing"))
+        shutil.copytree(base, os.path.join(out, "world"), symlinks=True)
+        solver = validate_long.Solver(out, tmp, None, loaded)
+        if variant:
+            solver.apply(ticket, variant)
+        bench = casebench.Bench(ticket.pack.folder, SEED, make_run.now_of(ticket), "", os.path.join(out, "world"))
+        case("the own tests of C003, %s: %s" % (variant or "nothing done", "accepted" if good else "refused"),
+             bench.own_test() == good)
+
+
 def pack_proof_cases(tmp, base, known):
     top = os.path.join(tmp, "pk", "tickets")
 
@@ -1314,6 +1329,7 @@ def main():
         base = os.path.join(tmp, "base")
         make_run.build_world(base, SEED)
         upkeep_cases(tmp, base)
+        two_repos_cases(tmp, base)
         queue_cases(tmp, base)
         world_cases(tmp, base)
         long_world_cases(tmp, base)
