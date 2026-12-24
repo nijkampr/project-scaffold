@@ -1,8 +1,8 @@
 diff --git a/settlement_worker/db.py b/settlement_worker/db.py
-index ef3f4a6..4dd649c 100644
+index 1b5ca92..91dff28 100644
 --- a/settlement_worker/db.py
 +++ b/settlement_worker/db.py
-@@ -52,4 +52,8 @@ def park(conn, event_id, job, kind, body, code, received_at):
+@@ -64,4 +64,8 @@ def park(conn, event_id, job, kind, body, code, received_at):
  
  
 +def drop_old_dead_letters(conn, before):

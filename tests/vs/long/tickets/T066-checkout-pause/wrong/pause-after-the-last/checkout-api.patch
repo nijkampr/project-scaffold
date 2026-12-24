@@ -1,5 +1,5 @@
 diff --git a/checkout_api/provider.py b/checkout_api/provider.py
-index acc311d..e5ffaf8 100644
+index c2bd335..477f9c2 100644
 --- a/checkout_api/provider.py
 +++ b/checkout_api/provider.py
 @@ -1,4 +1,5 @@
@@ -8,14 +8,14 @@ index acc311d..e5ffaf8 100644
 +import time
  
  log = logging.getLogger("provider")
-@@ -9,5 +10,5 @@ class Unreachable(Exception):
+@@ -13,5 +14,5 @@ def captured(payment, job, capture):
  
  
 -def authorise(call, payment, job, settings):
 +def authorise(call, payment, job, settings, sleep=time.sleep):
      limit = settings["provider.timeout_seconds"]
      for attempt in range(1, settings["provider.max_attempts"] + 1):
-@@ -17,4 +18,5 @@ def authorise(call, payment, job, settings):
+@@ -21,4 +22,5 @@ def authorise(call, payment, job, settings):
          except TimeoutError:
              log.error("request timed out after %dms payment=%s job=%s attempt=%d", limit * 1000, payment, job, attempt)
 +            sleep(attempt)

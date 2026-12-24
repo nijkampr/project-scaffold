@@ -13,11 +13,11 @@ index 96c93b4..99c12bb 100644
          reasons.append("attempts")
      if unusual_amount(amount_minor, usual_minor):
 diff --git a/config/base.json b/config/base.json
-index f58f5ba..4d4bbf6 100644
+index 42db6ad..4765c52 100644
 --- a/config/base.json
 +++ b/config/base.json
-@@ -5,4 +5,5 @@
-   "sweeper.age_seconds": 3600,
+@@ -6,4 +6,5 @@
+   "instant.down": [],
    "gateway.max_body_bytes": 262144,
 +  "risk.max_attempts": 5,
    "log.level": "DEBUG"
