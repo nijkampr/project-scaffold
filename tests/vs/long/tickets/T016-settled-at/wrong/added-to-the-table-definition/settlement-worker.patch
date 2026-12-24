@@ -1,0 +1,30 @@
+diff --git a/settlement_worker/db.py b/settlement_worker/db.py
+index d33d169..b9b1102 100644
+--- a/settlement_worker/db.py
++++ b/settlement_worker/db.py
+@@ -1,3 +1,4 @@
+ """The worker's own store: jobs, payouts and the dead letter table."""
++import datetime as dt
+ import logging
+ import sqlite3
+@@ -14,5 +15,6 @@ CREATE TABLE IF NOT EXISTS jobs (
+     entry_id TEXT,
+     attempts INTEGER NOT NULL DEFAULT 0,
+-    method TEXT
++    method TEXT,
++    settled_at TEXT
+ );
+ CREATE TABLE IF NOT EXISTS dead_letter (
+@@ -44,6 +46,10 @@ def open_job(conn, job, amount_minor, currency, merchant, method=None):
+ 
+ 
+-def set_status(conn, job, status, entry_id=None):
+-    conn.execute("UPDATE jobs SET status = ?, entry_id = COALESCE(?, entry_id) WHERE job = ?", (status, entry_id, job))
++def set_status(conn, job, status, entry_id=None, at=None):
++    settled = None
++    if status == "settled":
++        settled = at or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
++    conn.execute("UPDATE jobs SET status = ?, entry_id = COALESCE(?, entry_id), settled_at = COALESCE(?, settled_at) "
++                 "WHERE job = ?", (status, entry_id, settled, job))
+ 
+ 
