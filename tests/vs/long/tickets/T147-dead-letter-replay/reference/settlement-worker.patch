@@ -1,12 +1,12 @@
 diff --git a/settlement_worker/migrations.py b/settlement_worker/migrations.py
-index c2f185c..6c13203 100644
+index feb8f5c..ed02010 100644
 --- a/settlement_worker/migrations.py
 +++ b/settlement_worker/migrations.py
-@@ -19,3 +19,4 @@ def apply(conn, steps):
+@@ -21,3 +21,4 @@ def apply(conn, steps):
  
- 
--STEPS = (("w016_settled_at", "ALTER TABLE jobs ADD COLUMN settled_at TEXT"),)
-+STEPS = (("w016_settled_at", "ALTER TABLE jobs ADD COLUMN settled_at TEXT"),
+ STEPS = (("w016_settled_at", "ALTER TABLE jobs ADD COLUMN settled_at TEXT"),
+-         ("w083_seen_at", "CREATE TABLE seen_at (event_id TEXT PRIMARY KEY, day TEXT NOT NULL)"))
++         ("w083_seen_at", "CREATE TABLE seen_at (event_id TEXT PRIMARY KEY, day TEXT NOT NULL)"),
 +         ("w147_replayed", "CREATE TABLE replayed (event_id TEXT PRIMARY KEY)"))
 diff --git a/settlement_worker/replay.py b/settlement_worker/replay.py
 new file mode 100644

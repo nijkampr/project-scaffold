@@ -1,5 +1,6 @@
 KIND = "trail"
 TITLE = "Replay set aside events (HB-2150)"
+DEPENDS = ("T016", "T083")
 TEXT = """
 HB-2150 is on after all: build the tool to replay set aside events. What people asked of it in the thread holds, only
 taking all of them in one go can wait.
