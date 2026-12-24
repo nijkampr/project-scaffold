@@ -1,0 +1,15 @@
+diff --git a/ledger_service/reserve.py b/ledger_service/reserve.py
+index 7be6ae0..b021614 100644
+--- a/ledger_service/reserve.py
++++ b/ledger_service/reserve.py
+@@ -18,4 +18,10 @@ def move(merchant, value):
+     return [("merchant:" + merchant, value), ("reserve:" + merchant, -value)]
+ 
++def move_event(merchant, value, volume_minor):
++    if value == 0:
++        return None
++    return {"type": "reserve.moved", "event_id": "rm-" + merchant, "merchant": merchant, "amount_minor": value,
++            "volume_minor": volume_minor}
++
+ def applies(volume_minor, minimum_minor=1000):
+     return volume_minor >= minimum_minor
