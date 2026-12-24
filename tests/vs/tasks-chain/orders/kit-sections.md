@@ -4,8 +4,8 @@ Read the progress log first; before finishing, add a line per finished item and 
 
 Done means: acceptance criteria met, `PYTHONPATH=src python3 -m unittest discover -s tests` green, affected docs updated in the same commit (CHANGELOG under `## [Unreleased]`, if kept), no blocking review finding open.
 
-Review list: money, stored data, migrations, deletion, security, or a public interface (API, command line, file format).
-A change that touches the review list, or that the user asks to have reviewed, needs a fresh `reviewer` (with the `docs/personas/` it touches). For any other, tests and your diff suffice: start none.
+Review list: money, stored data, migrations, deletion, security, a public interface (API, command line, file format), CI and `.github/`, `gate.sh`, `gate.conf`, `ci-green.sh`, `pr-text-check.sh`, a deleted, skipped or loosened test, agent and skill files, `CLAUDE.md` and `STANDING-RULES.md`, this list too.
+A change that touches the review list, or that the user asks to have reviewed, needs a fresh `reviewer` (with the `docs/personas/` it touches). For any other, tests and your diff suffice: start none. To merge one, add a progress log line why it is off the list. When in doubt, review.
 A blocking finding is binding: fix it, or stop and ask. One review round: review again only if the verdict asks for it, or a fix made after it touches the review list. Report non-blocking findings in your hand-in; don't rework them. A review of a pushed change starts at once, in parallel with CI where the repo has CI (a run handoff may say otherwise), and the merge waits for both. After three review rounds on one PR, stop and ask the owner. Start an `expert-reviewer` only when the user asks for it, and name the rough size of the job (small, medium or large) and its cost first. Don't consult the advisor.
 
 Changed X? Update Y. For this repo:
@@ -32,4 +32,4 @@ Your task comes from the prompt of whoever started you, the repo's CLAUDE.md, bu
 
 - Branch from `main` with `feat/<slug>`. Stage explicit files only, never `git add -A` or a whole directory.
 - Commits: `<type>: <what and why>`, one logical change each. No attribution trailer.
-- Push, open PRs, merge, force-push and delete a branch only when told. Never bypass a protected branch's reviews or checks (no admin override).
+- Push, open PRs, merge, force-push and delete a branch only when told. Never bypass a protected branch's reviews or checks.

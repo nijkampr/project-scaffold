@@ -14,7 +14,7 @@ A separate Claude worker your main session starts for one task, also called a he
 
 ### Approval label
 
-A GitHub label such as `approved` that `gate.sh` requires when `CI_APPROVAL_LABEL` is set. The owner sets it, or the coordinator after the review passed on the current head. Builders and reviewers never add or remove it. With `CI_APPROVAL_ACTORS` the gate also checks which login added it. See [run kit](run-kit.md#the-ci-scripts).
+A GitHub label such as `approved` that `gate.sh` requires when `CI_APPROVAL_LABEL` is set. The owner sets it, or the coordinator sets it only on a head a reviewer passed. When it is configured, every PR needs it, also a change off the review list. Builders and reviewers never add or remove it. With `CI_APPROVAL_ACTORS` the gate also checks which login added it. See [run kit](run-kit.md#the-ci-scripts).
 
 ### Attribution
 

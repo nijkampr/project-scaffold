@@ -87,6 +87,9 @@ Write each verdict line as soon as you know it and refine it after, so a run tha
 
 The report opens with the model line, then what limited the review, when anything did, then the state reviewed. A limit is what the prompt puts on you (no test suite, the machine is busy) or what you skipped, did not review or could not run: say it once, in one line, with the reason, and mark every finding it affects `read only`. The coordinator then has to make up for it in a later round. The state line is `Reviewed: working tree (uncommitted)`, `Reviewed: commit <sha>, not pushed`, `Reviewed: branch <name> at <sha>` or `Reviewed: PR <n> at <sha>`.
 
+- Mark a finding as blocking only when the change must not go in without a fix: the caller has to fix it or stop and ask.
+- End with `Another round: yes` or `Another round: no`. Yes only when you have to see the fix of a blocking finding yourself: it is large, or you cannot say what a correct one looks like.
+
 Mark each finding with how you got it: `executed` or `read only`. If you find nothing serious, say so plainly; do not pad the list.
 
 Don't print message bodies, ids, secrets or raw log lines. Keep the whole answer under 60 lines.

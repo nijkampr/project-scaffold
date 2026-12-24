@@ -72,7 +72,7 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 ## How you work with it
 
-**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. When you say how things are done from now on, it writes the rule into `STANDING-RULES.md`, which every session loads. It asks for a `reviewer` when the change touches money, stored data, migrations, deletion, security or a public interface. Otherwise it runs the tests and reads its own diff. You can always ask for one:
+**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. When you say how things are done from now on, it writes the rule into `STANDING-RULES.md`, which every session loads. It asks for a `reviewer` when the change touches money, stored data, migrations, deletion, security or a public interface, or the checks themselves (CI, gate scripts, tests, agent files, `CLAUDE.md`). Otherwise it runs the tests and reads its own diff. You can always ask for one:
 
 > Review this change with the reviewer agent.
 
@@ -84,8 +84,8 @@ One review round is the default, and a review after every step costs a full extr
 
 1. Each ticket goes to an `implementer` in its own worktree. It writes tests first, opens a PR and stops.
 2. `ci-green.sh` waits for CI in the background, so no agent spends its context on polling.
-3. One fresh `reviewer` looks at the finished PR, by default while CI runs.
-4. `gate.sh` checks that CI is green on the commit the reviewer saw. Then the main session merges, or hands the merge to you.
+3. For a change on the review list, one fresh `reviewer` looks at the finished PR, by default while CI runs.
+4. `gate.sh` checks that CI is green on the commit that is merged (the one the reviewer saw, when there was a review). Then the main session merges, or hands the merge to you.
 
 The main session keeps the progress log up to date by itself, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it. `gate.sh` is a check, not a lock: the rules on the default branch are set in GitHub, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).
 

@@ -139,6 +139,8 @@ After filling in `CLAUDE.md` you can audit it: the article behind this kit's des
 
 A `CLAUDE.md` that is still an earlier version of the kit's template, byte for byte, holds nothing of yours: the script replaces it with the current one (a symlink is left alone). `STANDING-RULES.md` is added when it is missing and never written when it exists.
 
+A run handoff from an earlier kit (`.claude/handoff.md`, and the `handoff-<topic>.md` files written from it) is kept too, and it still says every PR is reviewed. To follow the review list, copy the Reviewer line and the Merge section from `template-run/.claude/handoff.md` in the kit folder, or leave it and every PR keeps getting a review.
+
 The script does not touch a `CLAUDE.md` you changed. Appending would give Claude two git sections, two definitions of done and rules that contradict each other, and it would pay for both on every message. Instead:
 
 - The template is saved as `.claude/scaffold-CLAUDE.md` (if that file already exists, the script says a merge may be in progress and leaves it).

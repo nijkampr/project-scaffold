@@ -35,7 +35,7 @@ For something new and non-trivial, ask a planner persona first: "Act as docs/per
 
 ## One review at the end
 
-Claude starts a `reviewer` by itself when the change touches money, stored data, migrations, deletion, security or a public interface (an API, a command line, a file format). For any other change it runs the tests and reads its own diff against the [standing rules](#standing-rules). The list is in `CLAUDE.md`, under "Definition of done": edit it there for your repo. A finding marked blocking is binding: Claude fixes it, or stops and asks you, and the work is not done while one is open. Findings that do not block are reported to you, not reworked.
+Claude starts a `reviewer` by itself when the change touches money, stored data, migrations, deletion, security or a public interface (an API, a command line, a file format), or the checks themselves: CI and `.github/`, the gate scripts, a test that is deleted, skipped or loosened, agent and skill files, `CLAUDE.md` and `STANDING-RULES.md`. When in doubt it reviews. For any other change it runs the tests and reads its own diff against the [standing rules](#standing-rules), and if it merges that change it writes one line in the progress log saying why it is off the list. The list is in `CLAUDE.md`, under "Definition of done": edit it there for your repo. A finding marked blocking is binding: Claude fixes it, or stops and asks you, and the work is not done while one is open. Findings that do not block are reported to you, not reworked.
 
 For any other change you can ask for one review:
 
