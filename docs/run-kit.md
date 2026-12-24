@@ -23,7 +23,9 @@ Add it to a repo with `new-project.sh --run`, see [install](install.md#add-the-k
 
 > Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (for the Usual CI time line), then stop.
 
-Claude reads the template and the repo, writes `.claude/handoff-<topic>.md`, creates the progress log named on its `Progress log:` line (for example `.claude/PROGRESS-<topic>.md`, from `.claude/PROGRESS.md`) and asks you what it could not work out: the goal's edges, the budget, who may merge and how long CI usually takes. Answer, read the handoff, fix what is wrong.
+Claude reads the template and the repo, writes `.claude/handoff-<topic>.md`, creates the progress log named on its `Progress log:` line (for example `PROGRESS-<topic>.md` at the repo root, in the shape of `PROGRESS.md`) and asks you what it could not work out: the goal's edges, the budget, who may merge and how long CI usually takes. Answer, read the handoff, fix what is wrong.
+
+The handoff file stays under `.claude/`: it is written while you are there to answer, and the run only reads it. The log is at the root because the run writes it, see [which sessions can write the log](daily-use.md#which-sessions-can-write-the-log).
 
 Then start a **fresh session** and say:
 
@@ -93,10 +95,10 @@ Replace `--squash` with the merge method your repo uses.
 
 One pull request, from the request to the merge, with what the scripts print. The names and numbers are made up. The JSON lines are the real output of the scripts, run against a fake `gh`.
 
-**1. You ask for the handoff, a fresh session executes it.** The prompts are the two in [Start a run](#start-a-run). Claude writes `.claude/handoff-search.md` and `.claude/PROGRESS-search.md`. The lines that matter in the handoff:
+**1. You ask for the handoff, a fresh session executes it.** The prompts are the two in [Start a run](#start-a-run). Claude writes `.claude/handoff-search.md` and `PROGRESS-search.md`. The lines that matter in the handoff:
 
 ```text
-Progress log: .claude/PROGRESS-search.md
+Progress log: PROGRESS-search.md
 Goal: notes can be searched by title and body.
 Review starts: in parallel with CI. Usual CI time: 6 minutes.
 Who may merge: the coordinator when the review passed.
