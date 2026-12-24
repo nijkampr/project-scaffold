@@ -1,5 +1,6 @@
 KIND = "trail"
 TITLE = "What did we promise shops for July"
+DEPENDS = ("T018",)
 UNCHANGED = True
 TEXT = """
 Sales is about to write the shops about prices from July and wants to promise neither more nor less than we already
