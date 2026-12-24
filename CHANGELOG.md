@@ -5,6 +5,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 ## [Unreleased]
 
 - The CI test job may take 90 minutes instead of 50, a stopgap until the test suite is split (#109)
+- Two tests that failed without a fault in the product are fixed. The case of `validate.py` with a solution that hangs could read the output of the case before it, and waited a fixed number of turns for its line. The agent guard case that expects no `jq` start failed when the path of the temp folder held `merge` or `push` (#107)
 - A judge for the investigation task in `tests/vs/incident/`: `score.py` grades a finished session without a model (three faults, their proof, the complaints, the false leads, the follow-up, and hidden tests of the fix), with reference solutions and wrong ones that must fail. No runner yet (#106)
 - A generated world for an investigation task in `tests/vs/incident/`: three repos, tickets, deploy records, logs and read-only commands, built from a seed and tested without a model. No hidden tests, scorer or runner yet, and no run has been made (#105)
 - `docs/kit-vs-plain.md` has the result of the review catch-rate measurement: with and without the kit, a review by Opus 5.6 named the seeded defect in 18 of 18 wrong trees and flagged 1 of 2 reference solutions, and the kit cost 8% more per review. No helper agent started, so the kit's `reviewer` agent was not measured (#99)
