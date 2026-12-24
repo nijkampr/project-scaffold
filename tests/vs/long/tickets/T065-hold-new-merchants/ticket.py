@@ -8,3 +8,4 @@ move. Add `ledger_client.first_settlement_day(first_seen, settings, job=None)`. 
 `first settlement after day=<day> job=<job>`.
 """
 CHANGELOG = {"settlement-worker": "ledger: the first settlement day of a new merchant"}
+WORLD = {"edits": {"HB-2320": [("Mirela Dobre", "2026-04-08 11:20", None, "2026-04-29 10:00")]}}
