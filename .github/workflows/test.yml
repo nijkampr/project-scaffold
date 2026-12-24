@@ -50,7 +50,10 @@ jobs:
       matrix:
         # ubuntu-22.04 ships jq 1.6, ubuntu-latest (24.04) ships jq 1.7, macOS has the newest from Homebrew.
         os: ${{ fromJSON(needs.changes.outputs.os) }}
-    # A macOS run takes 25 to 35 minutes.
+        # The suite in parts that run side by side, each on every system. The list has to match PARTS in tests/run-tests.sh
+        # (tests/lint-parts.sh checks it). The steps that are not the suite run once per system, in the core part.
+        part: [core, vs, chain]
+    # The core part took 16 minutes on macOS in the first run with parts. The limit was 90 for a short time, while one job ran the whole suite.
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,12 +83,17 @@ jobs:
             case "$(jq --version)" in jq-1.6*) ;; *) echo "expected jq 1.6 on ubuntu-22.04"; exit 1 ;; esac
           fi
       - name: Syntax of every script
+        if: matrix.part == 'core'
         run: find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -n1 bash -n
       - name: Tests
-        run: bash tests/run-tests.sh
+        env:
+          PART: ${{ matrix.part }}
+        run: bash tests/run-tests.sh "$PART"
       - name: Docs
+        if: matrix.part == 'core'
         run: bash tests/check-docs.sh
       - name: Install and uninstall
+        if: matrix.part == 'core'
         run: |
           export HOME="$(mktemp -d)"
           bash install.sh
@@ -99,12 +107,15 @@ jobs:
           bash install.sh --uninstall
           test -z "$(find "$HOME/.claude" -type f)"
       - name: Agent files are valid YAML
+        if: matrix.part == 'core'
         run: |
           ruby -ryaml -e 'ARGV.each { |f| y = YAML.safe_load(File.read(f).split("---\n")[1]); abort f unless %w[name description model tools].all? { |k| y[k].is_a?(String) } }' kit/agents/*.md
       - name: Skill files are valid YAML
+        if: matrix.part == 'core'
         run: |
           ruby -ryaml -e 'ARGV.each { |f| y = YAML.safe_load(File.read(f).split("---\n")[1]); abort f unless %w[name description].all? { |k| y[k].is_a?(String) } && y["name"] == File.basename(File.dirname(f)) }' kit/skills/*/SKILL.md
       - name: Add to a project
+        if: matrix.part == 'core'
         run: |
           export HOME="$(mktemp -d)"
           git init -q "$HOME/p"
@@ -113,6 +124,7 @@ jobs:
           test -f "$HOME/p/docs/adr/README.md"
           test -x "$HOME/p/.claude/check-adrs.sh"
       - name: Decisions and docs
+        if: matrix.part == 'core'
         run: |
           export HOME="$(mktemp -d)"
           git init -q "$HOME/p"
@@ -120,6 +132,7 @@ jobs:
           cd "$HOME/p" && .claude/check-adrs.sh
   ci-ok:
     # The one check to require. It fails when a job it needs failed or was cancelled, and passes when macOS was left out on purpose.
+    # `test` is a matrix: its result is success only when every part on every system succeeded.
     needs: [changes, test]
     if: always()
     runs-on: ubuntu-latest
@@ -128,6 +141,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Outside the matrix on purpose: the suite checks this in its core part, and a matrix without that part would not run it.
+      - name: Every part of the suite is run
+        run: bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml
       - env:
           CHANGES: ${{ needs.changes.result }}
           TEST: ${{ needs.test.result }}

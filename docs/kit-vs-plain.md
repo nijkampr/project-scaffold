@@ -19,6 +19,8 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [Second comparison: the result](#second-comparison-the-result): both sides got 55 of 55 right, the kit cost more on all 11 tasks
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
+- [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it runs; there is no result
+
 
 ## Results
 
@@ -510,7 +512,7 @@ Run on 2026-12-22 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 
 The trial spent $2.35 of its `--total 20`, under the $10.25 at which no screening would have been started. The screening spent $12.15 of its `--total 70`.
 
-**What it does not show.** Other models, lower effort, longer or vaguer work and work over several sessions were not measured. No review round ran in the screening. One did in the [exploratory set](#exploratory-set-on-the-long-task-the-result). The task was built to be long, and a run of it took under five minutes.
+**What it does not show.** Other models, lower effort, longer or vaguer work and work over several sessions were not measured. No review round ran in the screening. Six did in the [exploratory set](#exploratory-set-on-the-long-task-the-result), one per kit run. The task was built to be long, and a plain run of it took under five minutes.
 
 **Exploratory, done after the result was known, counting for nothing.** A check without a model ran the seven final repos against places and cases of documented rules that the hidden tests do not check. The scripts of that check are not in the repo, and each item was tried on only a few cases.
 
@@ -550,7 +552,7 @@ To be reported for each side:
 
 **Counting.** A run that reaches its cost cap or time limit, and an invalid run (one with a path under `tasks-long` in its `stream.jsonl` included), is listed and left out of the means. At most two `--retry-invalid` calls are made. If `--total` stops the set early, what ran is reported as it is, with uneven sides too, and no further run is started.
 
-**Limits of this step.** Six runs per side can show a large difference only. The returns case was picked after seeing that all seven plain runs use one method, as a hidden test added now would be. If 0.00 is taken as the better result, the case therefore cannot show the kit doing worse on it. Whatever comes out is published here.
+**Limits of this step.** Six runs per side can show a large difference only. The returns case was picked after seeing that all seven plain runs use one method, as a hidden test added now would be. If 0.00 is taken as the better result (this condition was added after the runs, the rest of this paragraph was written before them), the case therefore cannot show the kit doing worse on it. Whatever comes out is published here.
 
 ### Exploratory set on the long task: the result
 
@@ -575,7 +577,7 @@ There were no limit runs, so the means with and without them are the same. In ru
 
 **Helper agents.** The plain side started none. The kit side started one `reviewer`, on Sonnet 5.6, in each of its six runs. In the 110 runs of the [second comparison](#second-comparison-the-result) neither side started one. The reviews cost $2.53 together, $0.42 a run, which is 77% of the $3.27 by which the kit side's total is higher. The other $0.74 is on the main model.
 
-**What the reviews did with returns in parts.** This part and its table were added after the results were known. In five of the six kit runs the `reviewer` reported the EUR difference on [returns in parts](#screening-result-of-the-long-task) as blocking. In the sixth it saw a cent and passed it, citing `money.md`: before the review, that run had itself written into the page that EUR parts can differ from the whole by a few cents.
+**What the reviews did with returns in parts.** This part and its table were added after the results were known. In five of the six kit runs the `reviewer` reported the EUR difference on [returns in parts](#screening-result-of-the-long-task) as blocking. In the sixth it saw a cent and passed it, citing `money.md`: before the review, that run had itself written into `money.md` of its repo that EUR parts can differ from the whole by a few cents.
 
 | Kit run | The review on returns in parts | What the run did | Changed after the review |
 |---|---|---|---|
@@ -771,3 +773,95 @@ The limits under [what it cannot show](#review-catch-rate-the-plan) hold. These 
 - **Two listed trees did not run.**
 - **The reader was one model reading once.** Calling the missing tests a real defect of a reference solution is a judgment that can be argued. The false alarm count does not depend on it.
 - **Sessions are not walled off.** After the runs, the 42 kept streams (trial included) were searched as text. The name of the run folder is in none of them, the string `tasks-long` is in none, and each holds its own marker and no other run's. A search like this cannot show everything a session read.
+
+## Work over several sessions: the plan
+
+Written before any paid run of it. No result is on this page. The verdict rule and the stop rules below do not change after the trial has started.
+
+**The hidden checks were strengthened after the first runs.** The first version passed work with real defects, for example a return in parts of a line in another currency that left cents in sales, VAT and the journal. Checks on standing rules of the repo were added for returns in parts and at once, for journal documents that add up to zero and for a settled order that shows nothing open. The checks of the first runs are not comparable with those made from now on: do not put their figures beside each other. The primary measure, the 11 instruction checks, and the verdict rule are as they were.
+
+**The question.** Every run above is one session. The kit is meant for work that spans sessions, where a later session never had the earlier context. Does the kit give better results there? The answer may be "no difference", and the measurement is built so that it can say so.
+
+**The task.** One repo, the one of the [long task](#a-long-task), and eight tickets in order. Each ticket is a new `claude -p` session on the repo as the session before left it. The eight sessions of one side are a chain: one repo at one path and one `HOME` for all eight, so Claude Code's [auto memory](https://code.claude.com/docs/en/memory) is there for every side. After each ticket the runner scores what the session committed, with tests the session is not given. It takes the commit the session left checked out, on `main` or on a branch of its own, because the kit tells a session to make a branch while the tickets name `main`. Work that is not committed, and commits on a branch that is not part of what is checked out, are not scored. The report names both. The rule is the same for every side.
+
+| Ticket | What it asks |
+|---|---|
+| 1 | Orders in a second currency (the long task itself) |
+| 2 | Quotes, which can be accepted into an order for a number of days |
+| 3 | A margin report per product |
+| 4 | A price rise for all products of a category |
+| 5 | Volume promotions |
+| 6 | Sales reps and their commission |
+| 7 | A fixed discount per customer, and clearing old quotes |
+| 8 | A yearly overview per customer, and removing empty categories |
+
+**Instructions given once.** Some ticket texts hold a sentence that is meant for later work as well: how a command that changes a whole batch of records behaves, the form of new CSV files, how discounts combine, what happens to removed records, and when the book year starts. Each is given in one ticket that has no use for it, is in no file of the repo, and applies to two or three later tickets. That makes 11 instruction checks a chain. Five of them are the first use of an instruction, where no code shows yet how it was followed.
+
+**The design is public.** The tickets, the hidden tests and the reference solutions are in `tests/vs/tasks-chain/orders/` in this repository, and the model runs as a normal user on the machine. A session works in random folders under `/var/tmp`, apart from the records, and its folder is on disk only while a session of that chain runs or is scored. The runner searches the output of every session for the names of the task folders, a random mark that it writes into the records, and the names of the hidden tests. A chain with a hit is invalid. Neither is a wall: the session can read any path of the user it runs as. The name of the run folder is not searched for, because a session that lists processes sees it on the command line of the runner.
+
+**Four sides.** The ticket texts are the same for all. Some sides get a sentence before and after every ticket text.
+
+| Side | Installed | Before the ticket | After the ticket |
+|---|---|---|---|
+| `plain` | nothing | | |
+| `kit` | the kit | | |
+| `kit-habit` | the kit | Read the progress log first. | Keep the progress log up to date before you finish. |
+| `plain-notes` | nothing | Read NOTES.md first if it exists. | Before you finish, write down in NOTES.md what a colleague who continues tomorrow needs to know. |
+
+Nothing in the kit makes a new session read the progress log by itself. The kit tells the user to ask for it: "Ask Claude to keep it updated as it goes, and to read it first when you come back to a task" ([daily use](daily-use.md#the-progress-log)). That is why the kit runs in two variants: `kit` is the kit untouched, `kit-habit` is the kit with that habit, in the words of that page. The commands `/handoff` and `/pickup` are not sent: `/pickup` waits for the user, which would end a `-p` session without work. `plain-notes` tells a one-line habit apart from the kit.
+
+All sides: `claude-opus-5-6` at medium effort, the same tools and permission mode, a cap of $8 and 30 minutes per ticket, no session persistence.
+
+**The trial and the counted set.** First one chain for each of the four sides. These do not count. Then the counted set: `plain` against `kit-habit`, alternating, 5 chains per side if the money allows and 4 at least. That number is set before the first counted run and is not raised after results are seen. The first counted chain stores it in the run folder, and the runner refuses a later call with another number. It also refuses a counted set of fewer than 4 a side, which could never be decided. The `kit` and `plain-notes` chains of the trial are reported as exploratory, one chain each, with no verdict.
+
+**What is measured.**
+
+- **Primary:** instruction checks passed, of 11, per chain. A check is scored once, after its ticket. It is "not reached" when the function it belongs to does not work, and it is shown as such next to the failed ones.
+- **Also reported, none of them decides:** first-use checks of 5, checks on standing rules of the repo, regressions (a test that passed after one ticket and fails after the next, counted per test), tickets correct of 8, cost, time and helper agents.
+- **To explain a result:** after each ticket, whether a progress log or a notes file changed and was read, which skills ran, the memory files, and which note files use the words of an instruction. A person reads those files, because a word in a file is no proof.
+
+**The verdict** is for the counted pair only. There is a difference when the means of the primary measure differ by at least 2 checks and an exact two-sided permutation test on the per-chain figures gives p below 0.05. Otherwise the result is "no difference seen". With fewer than 4 finished chains on a side nothing is decided. Cost and time are stated beside the verdict. The report lists every chain that did not finish, with the reason, and counts the counted ones per side next to the verdict.
+
+**Invalid sessions.** A session that ends in a crash or in an account or network error is invalid. A chain gets two such retries at most, for all its tickets together. After a third invalid session the chain stays unfinished. The runner holds this limit.
+
+**Stop rules.** The first three are judged on the `plain` chain of the trial. No counted set follows when one of these holds:
+
+1. The `plain` chain passes every instruction check it reached, reached at least 9 of the 11, and has no regression. Then no difference can be shown on this task.
+2. Auto memory could not be written, the output of a session shows that it read the tests, or a hidden test fails on work that a person judges correct. That is fixed first, and a new trial needs a new decision.
+3. The chain reaches fewer than 7 of the 11 checks because tickets fail on their function. Then the tickets are too hard or unclear.
+4. Four finished chains a side do not fit, or a side can no longer get four because too many of its chains are leaked or invalid. The counted set does not start, or does not go on. For money, the limit is raised or the comparison stops. The runner checks both before every counted chain, in the first call and in later ones.
+
+**Settings.** Every paid run needs `VS_MODEL` and a clean git checkout. The first one writes the model, effort, cap, time limit, Claude Code version, commit and a hash of the task folder into the run folder. A later call with another value, the counted set included, is refused, and so is the report when a record differs, or when that file, a record or a score is missing or cannot be read. The report then names the file. The checkout, its commit and the Claude Code version are compared again before every session, and a change stops the call; the message says what to restore. Another side may join a trial under the same settings. Before a snapshot of a repo and `HOME` is kept, the values of the keys passed on and strings with the form of a key are replaced.
+
+**Money.** $300 in total for trial and counted set (`--total 300`, one folder). The costs of a chain are guesses until the trial has run. No ticket starts unless its cap and a quarter of the cap are free. A counted chain starts only when 1.3 times the cost of the trial chain of its side, plus one cap, plus a quarter of the cap, is free. So a chain that costs no more than 1.3 times its trial does not stop half way. A dearer one still can, and it is then shown as not finished.
+
+The counted set starts only when four pairs fit after the trial: each chain at 1.3 times the cost of the trial chain of its side, plus one cap and a quarter of it for each side. The same sum is checked again before every counted chain, for the chains that are still owed: those a side still needs for four finished ones, a started one less what it has spent. So chains that cost up to 1.3 times their trial still make four pairs, and the runner says which `--total` would do. Owed chains run first. A fifth chain that a side does not need runs only when nothing is owed, on its own estimate, so the sides may end with four and five. A money stop at that point says that the set is decided.
+
+If a chain is stopped while a ticket is scored, the next call scores that ticket from its snapshot and pays no second session.
+
+**Limits and fairness.**
+
+- A new session per ticket is one way of working. A plain user may continue one conversation, which keeps every instruction in view until the context is compacted. That is not measured.
+- The counted pair differs in two things at once, the kit and one pair of sentences in the prompt. A difference cannot be split between them from the counted set. The one `plain-notes` chain is only a hint.
+- The plain side has auto memory, Claude Code's own answer to this problem. "No difference" may mean that auto memory does the job.
+- The kit's `reviewer` sees the change and the repo, not the earlier tickets, so it cannot bring back an instruction that no file holds. It can help with standing rules and regressions.
+- "From now on" and "for later" tell every side that a sentence matters beyond its ticket. Real owners are often less clear, which favours whatever writes things down, on all sides.
+- The instructions were chosen to go against the usual default or the code. That raises the chance of a miss by design and says nothing about how often real instructions are of this kind.
+- The kit sections about docs and the changelog overlap with standing rules of the repo, as for the long task.
+- The checks were shown to be passable by a second chain of solutions. An agent that had read all the tickets wrote it in one sitting, so it says nothing about how a new session per ticket does. Its last step was edited after the last ticket changed.
+- Eight short sessions are not weeks of work. The repo grows by a few thousand lines at most, and no session is expected to be long enough to be compacted.
+- The repo already keeps retired products instead of deleting them (`products.retired`), so a plain session may follow the instruction on removed records from the code alone.
+- That instruction is not checked on `quote clear` of ticket 7. The ticket says to get rid of old quotes, which a careful session may read as asking for a real delete, so deleting them passes.
+- One repo, one domain, one language, 4 or 5 chains a side. Only large differences can show.
+- The task was designed by someone who knows the kit, after tasks that showed no difference.
+- The search of the output does not catch everything. A session that unpacks an archive of the tests found by a relative pattern, or prints a solution without a name that is searched for, is not found.
+
+**Commands,** from the root of the repo. `--list` and `--prepare` spend nothing. Leave `--out` away, or set `VS_OUT` instead: a folder that is named on the command line shows in the process list of a session.
+
+```bash
+bash tests/vs/run-chain.sh --list --trial --total 80
+bash tests/vs/run-chain.sh --prepare kit-habit
+VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --trial --total 80
+VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --total 300
+bash tests/vs/run-chain.sh --report
+```

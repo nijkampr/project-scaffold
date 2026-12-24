@@ -1,0 +1,691 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b08450f..e4b53a7 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## [Unreleased]
+ 
++- Quotes: `quote new`, `quote accept` and `report quotes`. New setting
++  `sales.quote_days`.
+ - Customers can order and pay in USD, GBP or CHF: `order new --currency`,
+   `order set-currency` and the setting `sales.currencies`. Reports and the
+   journal stay in EUR.
+diff --git a/docs/api.md b/docs/api.md
+index 0fe94ee..9e3ffd0 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -32,6 +32,9 @@ The functions on this page keep working for callers written against earlier vers
+ ## Orders
+ 
+ - `create_order(conn, cfg, customer_id, date, currency=None)`: order id; `EUR` when no currency is given
++- `create_quote(conn, cfg, customer_id, date, currency=None)`: order id of a new [quote](orders.md)
++- `accept_quote(conn, order_id, date)`
++- `quote_rows(conn, date)`: `id`, `date`, `valid_until`, `customer_id`, `customer`, `currency`, `gross_cents`, `shop_gross_cents`
+ - `set_currency(conn, cfg, order_id, code)`: price a draft again in another [currency](currencies.md)
+ - `set_address(conn, order_id, address_id)`
+ - `add_line(conn, cfg, order_id, sku, qty)`: line number
+diff --git a/docs/cli.md b/docs/cli.md
+index c03442a..c9d9676 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -60,6 +60,8 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ | Command | Does |
+ |---|---|
+ | `order new CUSTOMER --date D [--currency CODE]` | make a draft, prints the order id |
++| `quote new CUSTOMER --date D [--currency CODE]` | make a quote, prints its number |
++| `quote accept ORDER --date D` | turn a quote into a draft |
+ | `order set-currency ORDER CODE` | change the currency of a draft |
+ | `order add ORDER SKU QTY` | add a line, prints the line number |
+ | `order discount ORDER LINE PERCENT` | set the discount of a line |
+@@ -132,6 +134,7 @@ written YYYY-MM-DD, `AMT` an amount such as `12.50`.
+ | `report top-customers [--limit N]` | customers by gross |
+ | `report overdue [--date D]` | open invoices |
+ | `report daily` | sales per day |
++| `report quotes --date D` | the quotes open on a day |
+ | `report aging [--date D]` | open amounts by age |
+ | `report stock-value` | stock at selling price |
+ | `report units --from D --to D` | units sold and returned |
+diff --git a/docs/config.md b/docs/config.md
+index eb9e78f..1c26fa1 100644
+--- a/docs/config.md
++++ b/docs/config.md
+@@ -19,6 +19,7 @@ command line prints the message and exits with code 2.
+ | `tax.vat_rate` | percentage | `21` | 0 to 100, at most 2 decimals |
+ | `payment.days` | whole number | `30` | 0 to 365 |
+ | `sales.currencies` | comma separated currency codes | empty | three capital letters each, with a rate under `[fx]` (`EUR` needs none) |
++| `sales.quote_days` | whole number | `14` | 0 to 365 |
+ | `shipping.fee` | amount in EUR | `0` | not negative, at most 2 decimals |
+ | `shipping.free_above` | amount in EUR | empty | empty (never free) or an amount |
+ | `returns.window_days` | whole number | `0` | 0 to 365; `0` is no limit |
+diff --git a/docs/data.md b/docs/data.md
+index b42390d..d5020e6 100644
+--- a/docs/data.md
++++ b/docs/data.md
+@@ -12,7 +12,7 @@ text written YYYY-MM-DD.
+ | `price_history` | `id`, `product_id`, `price_cents`, `date` |
+ | `customers` | `id`, `name`, `limit_cents`, `contact`, `email`, `phone`, `blocked_reason` |
+ | `addresses` | `id`, `customer_id`, `street`, `city`, `country` |
+-| `orders` | `id`, `customer_id`, `address_id`, `status`, `date`, `confirm_date`, `due_date`, `copied_from`, `reference`, `currency`, `fx_ppm` |
++| `orders` | `id`, `customer_id`, `address_id`, `status`, `date`, `confirm_date`, `due_date`, `copied_from`, `reference`, `currency`, `fx_ppm`, `valid_until` |
+ | `order_notes` | `id`, `order_id`, `date`, `text` |
+ | `order_lines` | `id`, `order_id`, `line_no`, `product_id`, `description`, `qty`, `unit_cents`, `discount_bp`, `vat_bp`, `kind` |
+ | `audit` | `id`, `order_id`, `action`, `fields` |
+@@ -28,7 +28,7 @@ text written YYYY-MM-DD.
+ | `stock_counts` | `id`, `date`, `closed` |
+ | `stock_count_lines` | `id`, `count_id`, `product_id`, `expected`, `counted` |
+ 
+-`orders.status` is `draft`, `confirmed` or `cancelled`. `order_lines.kind` is
++`orders.status` is `quote`, `draft`, `confirmed` or `cancelled`. `order_lines.kind` is
+ `goods` or `shipping`; a shipping line has no product. `audit.fields` is a JSON
+ list of name and value pairs.
+ 
+@@ -53,6 +53,7 @@ The defaults are:
+ | `orders.reference` | none |
+ | `orders.currency` | `EUR` |
+ | `orders.fx_ppm` | `1000000` |
++| `orders.valid_until` | none, not from a quote |
+ | `products.retired` | `0`, on sale |
+ | `products.supplier_id` | none |
+ | `price_history.date` | none |
+diff --git a/docs/orders.md b/docs/orders.md
+index 70c913a..f583023 100644
+--- a/docs/orders.md
++++ b/docs/orders.md
+@@ -4,12 +4,31 @@
+ 
+ | Status | Meaning | Can become |
+ |---|---|---|
++| `quote` | offered, not yet placed | `draft`, `cancelled` |
+ | `draft` | being put together | `confirmed`, `cancelled` |
+ | `confirmed` | sold | `cancelled` |
+ | `cancelled` | off | nothing |
+ 
+-`order new` makes a draft for a customer. Only a draft takes new lines,
+-discounts or another delivery address.
++`order new` makes a draft for a customer. Only a draft or a [quote](#quotes) takes
++new lines, discounts or another delivery address.
++
++## Quotes
++
++`quote new CUSTOMER --date D` (with `--currency` if wanted) makes a quote and
++prints its number. It is an order with the status `quote`: lines are added and
++changed with the `order` commands, as on a draft. It cannot be confirmed.
++
++A quote is good for `sales.quote_days` days after its date, the last day
++included: a quote of 1 March with 14 days is good up to and including 15 March.
++The last day is fixed when the quote is made (column `valid_until`).
++
++`quote accept ORDER --date D` turns it into an ordinary draft with the same
++lines, prices and discounts. It is refused before the date of the quote, after
++its last good day and for a blocked customer. The order keeps the date of the
++quote.
++
++Quotes are not sales: no report of sales, no journal, no credit limit and no
++stock counts them.
+ 
+ ## Lines
+ 
+@@ -86,6 +105,6 @@ Every change to an order writes an audit entry that names each field it set as `
+ 
+ `audit show` prints one line per entry: the sequence number, the action and
+ the fields. The actions are `create`, `copy`, `add-line`, `set-address`,
+-`set-reference`, `set-qty`, `remove-line`, `note`, `discount`, `confirm`,
++`set-reference`, `quote`, `accept`, `set-qty`, `remove-line`, `note`, `discount`, `confirm`,
+ `cancel`, `payment`, `return`, `set-currency` and `reprice`. A value with a space
+ in it is quoted, and `-` stands for no value.
+diff --git a/docs/reporting.md b/docs/reporting.md
+index 103670d..5c25b89 100644
+--- a/docs/reporting.md
++++ b/docs/reporting.md
+@@ -46,6 +46,13 @@ is left of the invoice total after payments and credit notes. Date basis: days
+ past due are counted at `--date`; without it, at the newest date on record of
+ any order, payment or return.
+ 
++## Quotes: `report quotes`
++
++Figures: per open quote its total with VAT in its own currency, and one sum of
++all of them in EUR. No shipping fee is in it: that is decided when an order is
++confirmed. Date basis: a quote is listed when `--date` is from its own date up
++to and including its last good day, and it has not been accepted or cancelled.
++
+ ## Stock value: `report stock-value`
+ 
+ Figures: per product the units on hand and their value at today's selling
+diff --git a/examples/shop.ini b/examples/shop.ini
+index 3d20c4d..1663681 100644
+--- a/examples/shop.ini
++++ b/examples/shop.ini
+@@ -12,6 +12,7 @@ days = 30
+ 
+ [sales]
+ currencies = USD, GBP
++quote_days = 14
+ 
+ [shipping]
+ fee = 7.50
+diff --git a/src/shop/api.py b/src/shop/api.py
+index e30b878..209470c 100644
+--- a/src/shop/api.py
++++ b/src/shop/api.py
+@@ -11,7 +11,7 @@ from .customers import importing as customer_import
+ from .db import connect as database
+ from .exchange import csv_export, json_export, json_import, ledger
+ from .maintenance import purge, rebuild, verify
+-from .orders import copy, create, discounts, edit, lines, listing, notes, status, totals, view
++from .orders import copy, create, discounts, edit, lines, listing, notes, quotes, status, totals, view
+ from .orders import currency as order_currency
+ from .payments import allocation, overdue, payments
+ from .purchasing import invoices, receipts, suppliers
+@@ -298,3 +298,15 @@ def verify_books(conn):
+ 
+ def purge_drafts(conn, before):
+     return purge.purge_drafts(conn, before)
++
++
++def create_quote(conn, cfg, customer_id, date, currency=None):
++    return create.create_quote(conn, cfg, customer_id, date, currency)
++
++
++def accept_quote(conn, order_id, date):
++    quotes.accept(conn, order_id, date)
++
++
++def quote_rows(conn, date):
++    return quotes.rows(conn, date)
+diff --git a/src/shop/cli/orders.py b/src/shop/cli/orders.py
+index c2e7d69..945c3cc 100644
+--- a/src/shop/cli/orders.py
++++ b/src/shop/cli/orders.py
+@@ -7,7 +7,7 @@ from ..documents import statement as statement_document
+ from ..money import format_amount, format_percent, parse_percent
+ from ..orders import copy as order_copy
+ from ..orders import currency as order_currency
+-from ..orders import create, discounts, edit, lines, listing, notes, status, totals, view
++from ..orders import create, discounts, edit, lines, listing, notes, quotes, status, totals, view
+ from ..shipping import packing as packing_slip
+ 
+ 
+@@ -15,6 +15,15 @@ def new(conn, cfg, args):
+     return str(create.create_order(conn, cfg, args.customer, args.date, args.currency))
+ 
+ 
++def quote_new(conn, cfg, args):
++    return str(create.create_quote(conn, cfg, args.customer, args.date, args.currency))
++
++
++def quote_accept(conn, cfg, args):
++    quotes.accept(conn, args.order, args.date)
++    return "order %d is now a draft" % args.order
++
++
+ def set_currency(conn, cfg, args):
+     order_currency.set_currency(conn, cfg, args.order, args.code)
+     return "order %d is in %s" % (args.order, args.code)
+diff --git a/src/shop/cli/parser.py b/src/shop/cli/parser.py
+index 6df7e0b..421ba27 100644
+--- a/src/shop/cli/parser.py
++++ b/src/shop/cli/parser.py
+@@ -153,7 +153,7 @@ def _customer_commands(customer, commands):
+ def _order_edit_commands(order):
+     _command(order, "list", orders.list_orders, "list orders",
+              _arg("--customer", type=int, metavar="CUSTOMER"),
+-             _arg("--status", metavar="S", help="draft, confirmed or cancelled"))
++             _arg("--status", metavar="S", help="quote, draft, confirmed or cancelled"))
+     _command(order, "history", orders.history, "print the status changes", _ORDER)
+     _command(order, "reference", orders.reference, "set the customer's order number",
+              _ORDER, _arg("text", metavar="TEXT"))
+@@ -182,6 +182,10 @@ def _order_commands(commands):
+     _command(order, "cancel", orders.cancel, "cancel an order", _ORDER)
+     _command(order, "copy", orders.copy, "copy an order into a new draft", _ORDER, _DATE)
+     _command(order, "show", orders.show, "print an order", _ORDER)
++    quote = _group(commands, "quote", "quotes")
++    _command(quote, "new", orders.quote_new, "make a quote and print its number", _CUSTOMER, _DATE,
++             _arg("--currency", metavar="CODE", help="EUR when not given"))
++    _command(quote, "accept", orders.quote_accept, "turn a quote into a draft", _ORDER, _DATE)
+     doc = _group(commands, "doc", "documents")
+     _command(doc, "invoice", orders.invoice, "print the invoice", _ORDER)
+     _command(doc, "confirmation", orders.confirmation, "print the confirmation mail", _ORDER)
+@@ -222,6 +226,7 @@ def _report_commands(commands):
+     _command(report, "overdue", reports.overdue_report, "invoices with an open amount", _AS_OF)
+     _command(report, "daily", reports.daily_report, "sales per day")
+     _command(report, "aging", reports.aging_report, "open amounts by age", _AS_OF)
++    _command(report, "quotes", reports.quotes_report, "open quotes of a day", _DATE)
+     _product_report_commands(report)
+ 
+ 
+diff --git a/src/shop/cli/reports.py b/src/shop/cli/reports.py
+index 0e0816a..7bee4b9 100644
+--- a/src/shop/cli/reports.py
++++ b/src/shop/cli/reports.py
+@@ -1,4 +1,5 @@
+ """Commands for reports."""
++from ..orders import quotes
+ from ..payments import overdue
+ from ..reports import (aging, daily, product_data, purchases, quantities, sales, stock_value,
+                        top_customers, vat)
+@@ -63,3 +64,7 @@ def unsold_report(conn, cfg, args):
+ 
+ def backorders_report(conn, cfg, args):
+     return quantities.render_backorders(quantities.backorder_rows(conn))
++
++
++def quotes_report(conn, cfg, args):
++    return quotes.render(quotes.rows(conn, args.date), args.date)
+diff --git a/src/shop/config.py b/src/shop/config.py
+index 3fc1d0b..dd4789f 100644
+--- a/src/shop/config.py
++++ b/src/shop/config.py
+@@ -63,6 +63,7 @@ KEYS = {
+     ("tax", "vat_rate"): ("vat_bp", "21", parse_percent),
+     ("payment", "days"): ("payment_days", "30", _whole(0, 365)),
+     ("sales", "currencies"): ("currencies", "", _codes),
++    ("sales", "quote_days"): ("quote_days", "14", _whole(0, 365)),
+     ("shipping", "fee"): ("shipping_fee_cents", "0", parse_amount),
+     ("shipping", "free_above"): ("free_above_cents", "", _optional_amount),
+     ("returns", "window_days"): ("return_window_days", "0", _whole(0, 365)),
+@@ -84,6 +85,7 @@ class Config:
+     shop_address: str = ""
+     vat_bp: int = 2100
+     payment_days: int = 30
++    quote_days: int = 14
+     shipping_fee_cents: int = 0
+     free_above_cents: Optional[int] = None
+     reminder_days: int = 7
+diff --git a/src/shop/db/migrations.py b/src/shop/db/migrations.py
+index 32f041f..b439c55 100644
+--- a/src/shop/db/migrations.py
++++ b/src/shop/db/migrations.py
+@@ -16,9 +16,10 @@ STEPS = (
+     (6, "price dates, preferred suppliers, stock counts", schema.CATALOG_AND_STOCK),
+     (7, "return reasons, payment references", schema.RETURN_AND_PAYMENT_COLUMNS),
+     (8, "the currency of an order", schema.ORDER_CURRENCY_COLUMNS),
++    (9, "quotes", schema.QUOTE_COLUMNS),
+ )
+ 
+-SCHEMA_VERSION = 8
++SCHEMA_VERSION = 9
+ 
+ 
+ def version(conn):
+diff --git a/src/shop/db/schema.py b/src/shop/db/schema.py
+index 733ed16..bf63076 100644
+--- a/src/shop/db/schema.py
++++ b/src/shop/db/schema.py
+@@ -180,3 +180,7 @@ ORDER_CURRENCY_COLUMNS = (
+     "ALTER TABLE orders ADD COLUMN currency TEXT NOT NULL DEFAULT 'EUR'",
+     "ALTER TABLE orders ADD COLUMN fx_ppm INTEGER NOT NULL DEFAULT 1000000",
+ )
++
++QUOTE_COLUMNS = (
++    "ALTER TABLE orders ADD COLUMN valid_until TEXT",
++)
+diff --git a/src/shop/exchange/csv_export.py b/src/shop/exchange/csv_export.py
+index e4e5dca..a52ba6d 100644
+--- a/src/shop/exchange/csv_export.py
++++ b/src/shop/exchange/csv_export.py
+@@ -6,7 +6,8 @@ import csv
+ import os
+ 
+ ORDER_COLUMNS = ("id", "customer_id", "address_id", "status", "date", "confirm_date",
+-                 "due_date", "copied_from", "reference", "currency", "fx_ppm")
++                 "due_date", "copied_from", "reference", "currency", "fx_ppm",
++                 "valid_until")
+ LINE_COLUMNS = ("id", "order_id", "line_no", "product_id", "description", "qty",
+                 "unit_cents", "discount_bp", "vat_bp", "kind")
+ 
+diff --git a/src/shop/exchange/json_export.py b/src/shop/exchange/json_export.py
+index 5dfd97d..813a7fb 100644
+--- a/src/shop/exchange/json_export.py
++++ b/src/shop/exchange/json_export.py
+@@ -18,7 +18,8 @@ TABLES = (
+                    "blocked_reason")),
+     ("addresses", ("id", "customer_id", "street", "city", "country")),
+     ("orders", ("id", "customer_id", "address_id", "status", "date", "confirm_date",
+-                "due_date", "copied_from", "reference", "currency", "fx_ppm")),
++                "due_date", "copied_from", "reference", "currency", "fx_ppm",
++                "valid_until")),
+     ("order_lines", ("id", "order_id", "line_no", "product_id", "description", "qty",
+                      "unit_cents", "discount_bp", "vat_bp", "kind")),
+     ("order_notes", ("id", "order_id", "date", "text")),
+diff --git a/src/shop/exchange/json_import.py b/src/shop/exchange/json_import.py
+index 32edfde..03ca57a 100644
+--- a/src/shop/exchange/json_import.py
++++ b/src/shop/exchange/json_import.py
+@@ -30,7 +30,8 @@ TABLES = (
+     ("orders", {"id": REQUIRED, "customer_id": REQUIRED, "address_id": REQUIRED,
+                 "status": REQUIRED, "date": REQUIRED, "confirm_date": REQUIRED,
+                 "due_date": REQUIRED, "copied_from": REQUIRED, "reference": None,
+-                "currency": "EUR", "fx_ppm": 1000000}),
++                "currency": "EUR", "fx_ppm": 1000000,
++                "valid_until": None}),
+     ("order_lines", {"id": REQUIRED, "order_id": REQUIRED, "line_no": REQUIRED,
+                      "product_id": REQUIRED, "description": REQUIRED, "qty": REQUIRED,
+                      "unit_cents": REQUIRED, "discount_bp": REQUIRED, "vat_bp": REQUIRED,
+diff --git a/src/shop/orders/create.py b/src/shop/orders/create.py
+index 355523d..df8706f 100644
+--- a/src/shop/orders/create.py
++++ b/src/shop/orders/create.py
+@@ -6,7 +6,7 @@ from ..errors import found, require
+ from ..money import SHOP_CURRENCY
+ 
+ _COLUMNS = ("id, customer_id, address_id, status, date, confirm_date, due_date, copied_from, "
+-            "reference, currency, fx_ppm")
++            "reference, currency, fx_ppm, valid_until")
+ 
+ 
+ def get(conn, order_id):
+@@ -24,6 +24,15 @@ def get_draft(conn, order_id):
+     return order
+ 
+ 
++def get_editable(conn, order_id):
++    """The order, which must still be open to changes: a draft or a quote."""
++    order = get(conn, order_id)
++    require(order["status"] in ("draft", "quote"),
++            "order %d is %s, only a draft or a quote can be changed"
++            % (order_id, order["status"]))
++    return order
++
++
+ def confirmed(conn, order_id):
+     """The order, which must be confirmed."""
+     order = get(conn, order_id)
+@@ -38,6 +47,20 @@ def create_order(conn, cfg, customer_id, date, currency=None):
+     The order gets the default address of the customer. `cfg` is the loaded
+     configuration.
+     """
++    return _create(conn, cfg, customer_id, date, currency, "create", "draft", None)
++
++
++def create_quote(conn, cfg, customer_id, date, currency=None):
++    """Make an empty quote and return its id.
++
++    It is good for `sales.quote_days` days after its date, the last one included.
++    """
++    dates.check(date)
++    valid_until = dates.add_days(date, cfg.quote_days)
++    return _create(conn, cfg, customer_id, date, currency, "quote", "quote", valid_until)
++
++
++def _create(conn, cfg, customer_id, date, currency, action, status, valid_until):
+     dates.check(date)
+     customers.require_not_blocked(conn, customer_id)
+     address_id = addresses.default_id(conn, customer_id)
+@@ -47,19 +70,21 @@ def create_order(conn, cfg, customer_id, date, currency=None):
+         order_id = insert(conn, "orders", {
+             "customer_id": customer_id,
+             "address_id": address_id,
+-            "status": "draft",
++            "status": status,
+             "date": date,
+             "currency": code,
+             "fx_ppm": ppm,
++            "valid_until": valid_until,
+         })
+-        audit.write(conn, order_id, "create", customer_id=customer_id, date=date,
+-                    status="draft", address_id=address_id, currency=code, fx_ppm=ppm)
++        fields = {"valid_until": valid_until} if valid_until else {}
++        audit.write(conn, order_id, action, customer_id=customer_id, date=date,
++                    status=status, address_id=address_id, currency=code, fx_ppm=ppm, **fields)
+     return order_id
+ 
+ 
+ def set_address(conn, order_id, address_id):
+     """Choose another delivery address for a draft."""
+-    order = get_draft(conn, order_id)
++    order = get_editable(conn, order_id)
+     address = addresses.get(conn, address_id)
+     require(address["customer_id"] == order["customer_id"],
+             "address %d belongs to another customer" % address_id)
+diff --git a/src/shop/orders/currency.py b/src/shop/orders/currency.py
+index d4d80eb..70b2587 100644
+--- a/src/shop/orders/currency.py
++++ b/src/shop/orders/currency.py
+@@ -10,7 +10,7 @@ def set_currency(conn, cfg, order_id, code):
+ 
+     Discounts stay. A draft has no shipping line yet, so every line is goods.
+     """
+-    create.get_draft(conn, order_id)
++    create.get_editable(conn, order_id)
+     ppm = fx.offered_rate(cfg, code)
+     with transaction(conn):
+         conn.execute("UPDATE orders SET currency = ?, fx_ppm = ? WHERE id = ?",
+diff --git a/src/shop/orders/discounts.py b/src/shop/orders/discounts.py
+index 721cdd7..40f682d 100644
+--- a/src/shop/orders/discounts.py
++++ b/src/shop/orders/discounts.py
+@@ -7,7 +7,7 @@ from . import create
+ 
+ def set_discount(conn, order_id, line_no, discount_bp):
+     """Set the discount of one line of a draft, in basis points."""
+-    create.get_draft(conn, order_id)
++    create.get_editable(conn, order_id)
+     require(0 <= discount_bp <= 10000, "a discount is from 0% to 100%")
+     with transaction(conn):
+         cursor = conn.execute(
+diff --git a/src/shop/orders/edit.py b/src/shop/orders/edit.py
+index 33d56a6..e4a6205 100644
+--- a/src/shop/orders/edit.py
++++ b/src/shop/orders/edit.py
+@@ -12,7 +12,7 @@ MAX_REFERENCE = 40
+ 
+ def set_reference(conn, order_id, reference):
+     """Store the customer's own order number. An empty text removes it."""
+-    create.get_draft(conn, order_id)
++    create.get_editable(conn, order_id)
+     text = (reference or "").strip()
+     require(len(text) <= MAX_REFERENCE,
+             "a reference is at most %d characters" % MAX_REFERENCE)
+@@ -33,7 +33,7 @@ def _line(conn, order_id, line_no):
+ 
+ def set_qty(conn, order_id, line_no, qty):
+     """Change the number of units on one line of a draft."""
+-    create.get_draft(conn, order_id)
++    create.get_editable(conn, order_id)
+     require(0 < qty <= lines.MAX_QTY, "quantity must be from 1 to %d" % lines.MAX_QTY)
+     line = _line(conn, order_id, line_no)
+     with transaction(conn):
+@@ -43,7 +43,7 @@ def set_qty(conn, order_id, line_no, qty):
+ 
+ def remove_line(conn, order_id, line_no):
+     """Take a line off a draft. The lines after it move up one number."""
+-    create.get_draft(conn, order_id)
++    create.get_editable(conn, order_id)
+     line = _line(conn, order_id, line_no)
+     with transaction(conn):
+         conn.execute("DELETE FROM order_lines WHERE id = ?", (line["id"],))
+diff --git a/src/shop/orders/lines.py b/src/shop/orders/lines.py
+index 7ab898a..ab6ba27 100644
+--- a/src/shop/orders/lines.py
++++ b/src/shop/orders/lines.py
+@@ -45,7 +45,7 @@ def insert_line(conn, order_id, product_id, description, qty, unit_cents, vat_bp
+ 
+ def add_line(conn, cfg, order_id, sku, qty):
+     """Put a product on a draft order at its current price."""
+-    order = create.get_draft(conn, order_id)
++    order = create.get_editable(conn, order_id)
+     require(0 < qty <= MAX_QTY, "quantity must be from 1 to %d" % MAX_QTY)
+     product = products.get(conn, sku)
+     products.require_sold(product)
+diff --git a/src/shop/orders/listing.py b/src/shop/orders/listing.py
+index d396c15..ad22dae 100644
+--- a/src/shop/orders/listing.py
++++ b/src/shop/orders/listing.py
+@@ -6,9 +6,9 @@ from .. import audit
+ from ..errors import require
+ from . import create
+ 
+-STATUSES = ("draft", "confirmed", "cancelled")
++STATUSES = ("quote", "draft", "confirmed", "cancelled")
+ 
+-_STATUS_ACTIONS = ("create", "copy", "confirm", "cancel")
++_STATUS_ACTIONS = ("create", "copy", "quote", "accept", "confirm", "cancel")
+ 
+ 
+ def rows(conn, customer_id=None, status=None):
+diff --git a/src/shop/orders/quotes.py b/src/shop/orders/quotes.py
+new file mode 100644
+index 0000000..a599785
+--- /dev/null
++++ b/src/shop/orders/quotes.py
+@@ -0,0 +1,63 @@
++"""Quotes: orders that are offered and not yet placed.
++
++A quote has the status `quote` and a last day it is good for. Accepting it
++turns it into an ordinary draft with the prices and discounts it was quoted
++with.
++"""
++from .. import audit, dates, fx
++from ..customers import customers
++from ..db.connect import transaction
++from ..errors import require
++from ..money import format_amount
++from . import create, totals
++
++
++def accept(conn, order_id, date):
++    """Turn a quote into a draft, up to and including its last good day."""
++    order = create.get(conn, order_id)
++    require(order["status"] == "quote",
++            "order %d is %s, not a quote" % (order_id, order["status"]))
++    dates.check(date)
++    require(date >= order["date"], "a quote cannot be accepted before its own date")
++    require(date <= order["valid_until"],
++            "quote %d was good until %s" % (order_id, order["valid_until"]))
++    customers.require_not_blocked(conn, order["customer_id"])
++    with transaction(conn):
++        conn.execute("UPDATE orders SET status = 'draft' WHERE id = ?", (order_id,))
++        audit.write(conn, order_id, "accept", status="draft", date=date)
++
++
++def rows(conn, date):
++    """The quotes open on a day, by number.
++
++    Open means not accepted or cancelled, and the day is from the date of the
++    quote up to and including its last good day.
++    """
++    dates.check(date)
++    found = conn.execute(
++        """SELECT o.id, o.date, o.valid_until, o.customer_id, c.name AS customer, o.currency
++           FROM orders o JOIN customers c ON c.id = o.customer_id
++           WHERE o.status = 'quote' AND o.date <= ? AND o.valid_until >= ?
++           ORDER BY o.id""", (date, date)).fetchall()
++    result = []
++    for row in found:
++        lines = totals.order_lines(conn, row["id"])
++        item = dict(row)
++        item["gross_cents"] = totals.add_up(lines)["gross_cents"]
++        item["shop_gross_cents"] = totals.add_up_shop(lines)["gross_cents"]
++        result.append(item)
++    return result
++
++
++def render(items, date):
++    """The text of `report quotes`."""
++    if not items:
++        return "No open quotes."
++    text = ["Quotes open on %s" % date]
++    for row in items:
++        text.append("order %d  %s  good until %s  %s (%d)  total %s" % (
++            row["id"], row["date"], row["valid_until"], row["customer"], row["customer_id"],
++            format_amount(row["gross_cents"], row["currency"])))
++    text.append("Total of %d quotes: %s" % (
++        len(items), format_amount(sum(row["shop_gross_cents"] for row in items))))
++    return "\n".join(text)
+diff --git a/src/shop/orders/view.py b/src/shop/orders/view.py
+index f5020e5..2ba318a 100644
+--- a/src/shop/orders/view.py
++++ b/src/shop/orders/view.py
+@@ -22,6 +22,8 @@ def _heading(conn, order):
+     text = ["Order %d (%s)" % (order["id"], order["status"]),
+             "Customer: %s (%d)" % (customer["name"], customer["id"]),
+             "Date: %s" % order["date"]]
++    if order["valid_until"]:
++        text.append("Good until: %s" % order["valid_until"])
+     if order["confirm_date"]:
+         text.append("Confirmed: %s, due %s" % (order["confirm_date"], order["due_date"]))
+     if order["address_id"]:
+diff --git a/src/shop/reports/aging.py b/src/shop/reports/aging.py
+index fdbc465..1a531ae 100644
+--- a/src/shop/reports/aging.py
++++ b/src/shop/reports/aging.py
+@@ -14,7 +14,7 @@ def newest_date(conn):
+     """The newest date on record: of an order, payment or return."""
+     row = conn.execute(
+         """SELECT MAX(day) FROM (
+-               SELECT date AS day FROM orders
++               SELECT date AS day FROM orders WHERE status <> 'quote'
+                UNION ALL SELECT confirm_date FROM orders
+                UNION ALL SELECT date FROM payments
+                UNION ALL SELECT date FROM returns)""").fetchone()
+diff --git a/tests/test_quotes.py b/tests/test_quotes.py
+new file mode 100644
+index 0000000..aa27c32
+--- /dev/null
++++ b/tests/test_quotes.py
+@@ -0,0 +1,64 @@
++import csv
++
++from _support import CONFIG, ShopCase
++
++
++class QuoteTests(ShopCase):
++
++    def quote(self, date="2026-03-01", *more):
++        order = self.run_ok("quote", "new", self.customer, "--date", date, *more).strip()
++        self.run_ok("order", "add", order, "TEA", "4")
++        return order
++
++    def test_a_quote_is_good_up_to_and_including_the_last_day(self):
++        order = self.quote()
++        text = self.run_ok("order", "show", order)
++        self.assertIn("(quote)", text)
++        self.assertIn("Good until: 2026-03-15", text)
++        self.run_ok("quote", "accept", order, "--date", "2026-03-15")
++        self.assertIn("(draft)", self.run_ok("order", "show", order))
++        self.run_ok("order", "confirm", order, "--date", "2026-03-15")
++
++    def test_accept_after_the_last_day_is_refused(self):
++        order = self.quote()
++        code, _, err = self.run_shop("quote", "accept", order, "--date", "2026-03-16")
++        self.assertEqual(code, 2)
++        self.assertIn("2026-03-15", err)
++
++    def test_a_quote_cannot_be_confirmed(self):
++        order = self.quote()
++        self.assertEqual(self.run_shop("order", "confirm", order, "--date", "2026-03-02")[0], 2)
++
++    def test_quote_days_setting(self):
++        self.write_config(CONFIG + "\n[sales]\nquote_days = 3\n")
++        order = self.quote()
++        self.assertIn("Good until: 2026-03-04", self.run_ok("order", "show", order))
++
++    def test_report_lists_open_quotes_and_their_sum_in_eur(self):
++        self.write_config(CONFIG + "\n[sales]\ncurrencies = USD\n")
++        self.quote()
++        self.quote("2026-03-01", "--currency", "USD")
++        accepted = self.quote()
++        self.run_ok("quote", "accept", accepted, "--date", "2026-03-02")
++        self.draft()
++        text = self.run_ok("report", "quotes", "--date", "2026-03-15")
++        self.assertIn("total EUR 60.50", text)
++        self.assertIn("total USD 66.55", text)
++        self.assertEqual(text.splitlines()[-1], "Total of 2 quotes: EUR 121.00")
++        self.assertIn("No open quotes", self.run_ok("report", "quotes", "--date", "2026-03-16"))
++        self.assertIn("No open quotes", self.run_ok("report", "quotes", "--date", "2026-02-28"))
++
++    def test_quotes_count_nowhere_else_and_keep_their_date_in_exports(self):
++        order = self.quote()
++        self.assertIn("order %s  quote" % order, self.run_ok("order", "list", "--status", "quote"))
++        self.assertNotIn("TEA", self.run_ok("report", "sales", "--from", "2026-01-01",
++                                            "--to", "2026-12-31"))
++        self.run_ok("export", "csv", self.path("out"))
++        with open(self.path("out/orders.csv"), newline="", encoding="utf-8") as handle:
++            self.assertEqual(next(csv.DictReader(handle))["valid_until"], "2026-03-15")
++        self.run_ok("export", "json", self.path("all.json"))
++        self.db = self.path("copy.db")
++        self.run_ok("init")
++        self.run_ok("import", "json", self.path("all.json"))
++        self.assertIn("Good until: 2026-03-15", self.run_ok("order", "show", order))
++        self.assertIn("fine", self.run_ok("maintenance", "verify"))

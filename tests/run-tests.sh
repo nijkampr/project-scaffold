@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Usage: bash tests/run-tests.sh
+# Usage: bash tests/run-tests.sh [core|vs|chain]
+# Without an argument every stage runs. With a part, only the stages of that part: CI runs the parts side by side. core is the kit
+# itself, vs the comparison of the kit against plain Claude Code (its runners and tasks), chain the comparison over a chain of tickets.
+# A new stage goes into one of the parts, between its `if part` and `fi # part` lines (tests/lint-parts.sh fails otherwise).
 # Runs gate.sh and ci-green.sh against a fake gh, and the status line with made-up input. No network, nothing outside a temporary folder.
 # It runs on macOS and Linux, with jq 1.6 and 1.7 (CI covers ubuntu-22.04, ubuntu-latest and macOS). To check Linux from a Mac
 # before you push, run: bash tests/run-linux.sh
@@ -64,6 +67,14 @@
 #     - the python3 checks of the implementer and reviewer cases run only where python3 exists (the Ubuntu images of run-linux.sh
 #       have none). A missing python3 is a FAIL in the implementer case, and that has its own test
 #     - the '|| : >' fallbacks that leave an empty result file when jq cannot read the output: the empty answer is a FAIL anyway
+# The parts. The one list: the argument check, tests/lint-parts.sh and through it the matrix of the workflow read it.
+PARTS="core vs chain"
+only=""
+if [ "$#" -gt 0 ]; then
+  for p in $PARTS; do [ "$#" -eq 1 ] && [ "$1" = "$p" ] && only=$p; done
+  # A name that is no part would run nothing and report success.
+  [ -n "$only" ] || { echo "usage: run-tests.sh [$(echo "$PARTS" | tr ' ' '|')]" >&2; exit 2; }
+fi
 # Restart once in an empty environment, so nothing from the caller (CC_* switches, GIT_* variables, the helper variables
 # this file reads such as SHA or DAILY_COST, LC_ALL, HOME) can change a result. Only PATH and TMPDIR are passed on.
 # The marker is this shell's PID, which exec keeps, so a marker left in the caller's environment does not skip the restart.
@@ -138,7 +149,13 @@ skipn() { skipped=$((skipped + 1)); echo "skip  $1"; }
 upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:space:]]/}" ] && eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
 # each [-F] <pattern> <file>...: succeeds only when every file matches. grep -q with several files passes when one of them does, so "both reviewers" would hold with one.
 each() { local fl=-q f; [ "${1-}" = -F ] && { fl=-qF; shift; }; local p=$1; shift; [ "$#" -gt 0 ] || return 1; for f in "$@"; do grep $fl -e "$p" "$f" || return 1; done; }
+# part <name>: true when the stages of that part have to run.
+part() { [ -z "$only" ] || [ "$only" = "$1" ]; }
+# A case above the parts would run in every part and be missing from none, so the totals of the parts would no longer add up.
+[ "$count" = 0 ] || { failed=$((failed + 1)); echo "FAIL  suite: a case ran before the parts"; }
+# >>> parts
 
+if part core; then # part core
 # prfull <state> <head> <branch> <cross> <label nodes> <label count> <rollup>: the answer of the GraphQL query for one page.
 prfull() { printf '{"data":{"repository":{"pullRequest":{"state":"%s","headRefOid":"%s","headRefName":"%s","isCrossRepository":%s,"mergeStateStatus":"CLEAN","labels":{"totalCount":%s,"nodes":[%s]},"commits":{"nodes":[{"commit":{"oid":"%s","statusCheckRollup":%s}}]}}}}}' "$1" "$2" "$3" "$4" "$6" "$5" "$2" "$7"; }
 # pr <entries> [state [head [more [cursor]]]]: one page. The entries are a JSON array (or null: a commit with no rollup yet).
@@ -1990,9 +2007,11 @@ if [ -z "$o" ] && [ "$rc" = 0 ]; then echo "ok    guard: no jq means no output a
 before=$(git -C "$tmp/gm" status --porcelain=v1 -b | cksum); gin 'git push origin main' | hook agent-guard.sh >/dev/null; count=$((count + 1))
 if [ "$(git -C "$tmp/gm" status --porcelain=v1 -b | cksum)" = "$before" ] && [ -z "$(ls -A "$tmp/hooktmp/cc-scaffold-$(id -u)" | grep -i guard)" ]; then echo "ok    guard: leaves the repo and the state folder alone"; else failed=$((failed + 1)); echo "FAIL  guard: left something behind"; fi
 # The main session and a command without merge or push start no jq and no git: a stub that records its calls stays unused.
+# The hook's cheap check looks for merge and push in the whole input, the folder included, so these two get the folder /:
+# the temp folder is under TMPDIR, whose path may hold either word.
 mkdir -p "$tmp/gspy"; for t in bash cat awk git; do ln -sf "$(command -v $t)" "$tmp/gspy/$t"; done
 printf '#!/bin/sh\necho x >> "%s/spy.log"\nexec %s "$@"\n' "$tmp/gspy" "$(command -v jq)" > "$tmp/gspy/jq"; chmod +x "$tmp/gspy/jq"
-rm -f "$tmp/gspy/spy.log"; gin 'gh pr merge 5' "" | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; gin 'ls -la' | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; count=$((count + 1))
+rm -f "$tmp/gspy/spy.log"; gin 'gh pr merge 5' "" / | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; gin 'ls -la' A1 / | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; count=$((count + 1))
 if [ ! -e "$tmp/gspy/spy.log" ]; then echo "ok    guard: the main session and a command without merge or push start no jq"; else failed=$((failed + 1)); echo "FAIL  guard: jq was started"; fi
 rm -f "$tmp/gspy/spy.log"; gin 'gh pr merge 5' | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; count=$((count + 1))
 if [ "$(wc -l < "$tmp/gspy/spy.log" 2>/dev/null | tr -d ' ')" -le 2 ] 2>/dev/null; then echo "ok    guard: a refusal starts jq at most twice (read the input, write the answer)"; else failed=$((failed + 1)); echo "FAIL  guard: jq starts: $(cat "$tmp/gspy/spy.log" 2>/dev/null)"; fi
@@ -6604,6 +6623,94 @@ upx "lim: without pgrep it warns, once, that processes below a command survive" 
 lim 20 bash -c 'exit 3'; ltrc=$?
 upx "lim: a command that ends in time keeps its own exit code" '[ "$ltrc" = 3 ]'
 
+# --- the parts of this suite. `run-tests.sh <part>` runs one of them and CI runs all of them side by side, so a stage outside the parts,
+# or a part the workflow leaves out, would be a case nobody runs. tests/lint-parts.sh checks both.
+lp="$tmp/lintparts"; mkdir -p "$lp"
+bash "$root/tests/lint-parts.sh" "$root/tests/run-tests.sh" "$root/.github/workflows/test.yml" > "$lp/out" 2>&1; rc=$?
+upx "lint-parts: every stage of this suite is in exactly one part, and the workflow runs every part" '[ "$rc" = 0 ] && [ ! -s "$lp/out" ]'
+# A made-up suite and workflow that pass, and one thing broken at a time.
+lp_suite() { printf '%s\n' 'PARTS="one two"' 'helper=1' '# >>> parts' '' '# a comment between the parts' 'if part one; then # part one' 'echo 1' 'fi # part one' 'if part two; then # part two' 'echo 2' 'fi # part two' 'if part one; then # part one' 'echo 3' 'fi # part one' '# <<< parts' 'upx "suite: end" true' > "$lp/suite.sh"; }
+lp_flow() { printf '%s\n' 'jobs:' '  test:' '    strategy:' '      fail-fast: false' '      matrix:' '        os: [a, b]' '        part: [two, one]' '    steps:' '      - name: Tests' '        env:' '          PART: ${{ matrix.part }}' '        run: bash tests/run-tests.sh "$PART"' '      - name: Docs' "        if: matrix.part == 'one'" '        run: bash tests/check-docs.sh' '  ci-ok:' '    if: always()' '    steps:' '      - name: Every part is run' '        run: bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml' '      - run: bash .github/ci-logic.sh ok' > "$lp/flow.yml"; }
+lpnl=$'\\\n' # a line break in the replacement of a sed expression
+# lp_case "<description>" <exit> <pattern of a line it prints> <file to change> <sed expression>
+lp_case() {
+  local rc; lp_suite; lp_flow; sed "$5" "$lp/$4" > "$lp/changed" && mv "$lp/changed" "$lp/$4"
+  bash "$root/tests/lint-parts.sh" "$lp/suite.sh" "$lp/flow.yml" > "$lp/out" 2>&1; rc=$?
+  count=$((count + 1))
+  if [ "$rc" = "$2" ] && { [ -z "$3" ] && [ ! -s "$lp/out" ] || { [ -n "$3" ] && grep -q -e "$3" "$lp/out"; }; }; then echo "ok    $1"
+  else failed=$((failed + 1)); echo "FAIL  $1: exit $rc, printed: $(cat "$lp/out")"; fi
+}
+lp_case "lint-parts: the made-up suite and workflow pass"             0 ''                        suite.sh 's/^$//'
+lp_case "lint-parts: a stage between two parts is in none"            1 '^9: in no part'          suite.sh 's/^if part two.*/echo stray\
+&/'
+lp_case "lint-parts: a stage before the first part is in none"        1 '^5: in no part'          suite.sh 's/^# a comment.*/echo stray/'
+lp_case "lint-parts: a part inside a part"                            1 'inside part one'         suite.sh "s/^echo 1\$/if part two; then # part two${lpnl}echo${lpnl}fi # part two/"
+lp_case "lint-parts: a part that is not closed"                       1 'not closed'              suite.sh '/^echo 3$/{n;d;}'
+lp_case "lint-parts: closed under another name"                       1 'closes part'             suite.sh 's/^fi # part two/fi # part one/'
+lp_case "lint-parts: the guard and its comment name different parts"  1 'two names'               suite.sh 's/^if part two; then.*/if part two; then # part one/'
+lp_case "lint-parts: a part that PARTS does not list"                 1 'is not in PARTS'         suite.sh 's/part two/part six/g'
+lp_case "lint-parts: a listed part without a stage"                   1 'part two has no stage'   suite.sh '/^if part two/,/^fi # part two/d'
+lp_case "lint-parts: a guard written another way"                     1 'unknown form'            suite.sh 's/^if part two; then.*/if part two || true; then/'
+lp_case "lint-parts: a guard outside the parts region"                1 'outside the region'      suite.sh "s/^upx .*/if part one; then # part one${lpnl}fi # part one/"
+lp_case "lint-parts: the end marker is missing"                       1 'marker'                  suite.sh '/^# <<< parts$/d'
+lp_case "lint-parts: the start marker is missing"                     1 'marker'                  suite.sh '/^# >>> parts$/d'
+lp_case "lint-parts: PARTS is missing"                                1 'PARTS'                   suite.sh '/^PARTS=/d'
+lp_case "lint-parts: the workflow leaves a part out"                  1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one]/'
+lp_case "lint-parts: the workflow names a part that does not exist"   1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one, two, six]/'
+lp_case "lint-parts: the workflow names a part twice"                 1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one, two, two]/'
+lp_case "lint-parts: the workflow has no part matrix"                 1 'matrix'                  flow.yml '/part: \[/d'
+lp_case "lint-parts: an exclude could drop a part on one system"      1 'exclude'                 flow.yml 's/^    steps:/        exclude: [{os: a, part: one}]\
+&/'
+lp_case "lint-parts: an include is refused too"                       1 'include'                 flow.yml 's/^    steps:/        include: [{os: c}]\
+&/'
+lp_case "lint-parts: continue-on-error would turn a red part green"   1 'continue-on-error'       flow.yml 's/^    steps:/    continue-on-error: true\
+&/'
+lp_case "lint-parts: the tests step does not pass its part"           1 'Tests step'              flow.yml 's/run-tests.sh "$PART"/run-tests.sh one/'
+lp_case "lint-parts: the tests step reads another variable"           1 'Tests step'              flow.yml 's/PART: .*/PART: one/'
+lp_case "lint-parts: the tests step has a condition"                  1 'Tests step'              flow.yml 's/^        env:/        if: false\
+&/'
+lp_case "lint-parts: a stage after the end marker runs in every part"    1 'after the end marker'    suite.sh "s/^upx .*/&${lpnl}bash stage.sh/"
+lp_case "lint-parts: a command after the summary line is a stage too" 1 'after the end marker' suite.sh "s/^upx .*/echo; if [ \"\$skipped\" -gt 0 ]; then :; fi${lpnl}lim 5 true/"
+lp_case "lint-parts: a comment after the end marker is fine"          0 ''                        suite.sh "s/^upx .*/# done${lpnl}&/"
+lp_case "lint-parts: continue-on-error on the test job itself"        1 'continue-on-error'       flow.yml 's/^  test:/&\
+    continue-on-error: true/'
+lp_case "lint-parts: a quoted exclude key"                            1 'exclude'                 flow.yml 's/^      matrix:/&\
+        "exclude": [{os: a, part: one}]/'
+lp_case "lint-parts: a single-quoted include key"                     1 'include'                 flow.yml "s/^      matrix:/&${lpnl}        'include': [{os: c}]/"
+lp_case "lint-parts: fail-fast true"                                  1 'fail-fast'               flow.yml 's/fail-fast: false/fail-fast: true/'
+lp_case "lint-parts: fail-fast left out, so true"                     1 'fail-fast'               flow.yml '/fail-fast/d'
+lp_case "lint-parts: fail-fast from an expression"                    1 'fail-fast'               flow.yml 's/fail-fast: false/fail-fast: ${{ false }}/'
+lp_case "lint-parts: ci-ok does not run this lint"                    1 'ci-ok'                   flow.yml '/run: bash tests\/lint-parts.sh/d'
+lp_case "lint-parts: this lint runs in another job than ci-ok"        1 'ci-ok'                   flow.yml 's/^  ci-ok:/  other:/'
+lp_case "lint-parts: the lint step of ci-ok has a condition"          1 'ci-ok'                   flow.yml 's/^      - name: Every part is run/&\
+        if: false/'
+lp_case "lint-parts: the lint step of ci-ok cannot fail"              1 'ci-ok'                   flow.yml 's/lint-parts.sh tests\/run-tests.sh .github\/workflows\/test.yml/& || true/'
+bash "$root/tests/lint-parts.sh" > "$lp/out" 2>&1; rc=$?
+up_case "lint-parts: no file argument exits 2" [ "$rc" = 2 ]
+
+# The choice of a part, on a copy of this script in which each part's stages are replaced by one case that names the part.
+mkdir -p "$lp/sk/tests"; cp "$root/tests/lim.sh" "$lp/sk/tests/"
+awk '/^fi # part / { o = 0 } !o { print } /^if part / { o = 1; printf "count=$((count + 1)); echo \"block %s\"\n", $NF }' "$root/tests/run-tests.sh" > "$lp/sk/tests/run-tests.sh"
+# sk <arguments...>: the blocks that ran, the summary line and the exit code, on one line.
+sk() { local o rc; o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$@" 2>&1); rc=$?; echo "$(printf '%s\n' "$o" | sed -n -e 's/^block //p' -e '/ cases, /p' | tr '\n' ' ')rc=$rc"; }
+o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs chain vs chain 8 cases, 0 failed rc=0" ]
+o=$(sk core); up_case "parts: core runs only its stages, and the 3 checks of the end" [ "$o" = "core 4 cases, 0 failed rc=0" ]
+o=$(sk vs); up_case "parts: vs runs only its stages" [ "$o" = "vs vs 5 cases, 0 failed rc=0" ]
+o=$(sk chain); up_case "parts: chain runs only its stages" [ "$o" = "chain chain 5 cases, 0 failed rc=0" ]
+for a in nosuch "" "core vs" cor CORE --help; do
+  o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$a" 2>&1); rc=$?
+  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|chain]" && up_not "$o" "cases, "'
+done
+o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" core vs 2>&1); rc=$?
+upx "parts: two arguments exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh" && up_not "$o" "cases, "'
+sed 's/^\[ "$count" = 0 \] ||/count=$((count + 1))\
+&/' "$lp/sk/tests/run-tests.sh" > "$lp/sk/tests/early.sh"
+o=$(lim 60 bash "$lp/sk/tests/early.sh" vs 2>&1); rc=$?
+upx "parts: a case that runs before the parts, so in every part, fails the run" '[ "$rc" = 1 ] && up_has "$o" "FAIL  suite: a case ran before the parts"'
+
+fi # part core
+
+if part vs; then # part vs
 # The kit-against-plain comparison (tests/vs): the runner against a fake claude, and the hidden checks of each task against their
 # good and wrong solutions. Each case of those two is counted here under its own line.
 vso="$tmp/vs.out"
@@ -6625,6 +6732,54 @@ while IFS= read -r l; do
   esac
 done < "$vsro"
 upx "vs-review: tests/vs/test-review.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsro"'
+# The world of the investigation task (tests/vs/incident): generated twice over and checked without a model, one case per line.
+if command -v python3 >/dev/null 2>&1; then
+  vsw="$tmp/vs-world.out"
+  if lim 600 python3 "$root/tests/vs/incident/test_world.py" > "$vsw" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-world: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-world: ${l#FAIL  }" ;;
+    esac
+  done < "$vsw"
+  upx "vs-world: tests/vs/incident/test_world.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsw"'
+else
+  skipn "vs-world: python3 is not installed"
+fi
+# Its judge: the reference solution and each wrong one, committed in a generated world and graded by score.py.
+if command -v python3 >/dev/null 2>&1; then
+  vsj="$tmp/vs-judge.out"
+  if lim 1200 python3 "$root/tests/vs/incident/validate_incident.py" > "$vsj" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-judge: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge: ${l#FAIL  }" ;;
+    esac
+  done < "$vsj"
+  upx "vs-judge: tests/vs/incident/validate_incident.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsj"'
+else
+  skipn "vs-judge: python3 is not installed"
+fi
+fi # part vs
+
+if part chain; then # part chain
+# The chain of tickets (tests/vs/run-chain.sh): the check, the validation, the runner and the report on three tiny tickets.
+# Beside it, the proof of the real chain task: each takes minutes, and neither waits on the other.
+vsp=""
+if command -v python3 >/dev/null 2>&1; then
+  for vst in "$root"/tests/vs/tasks-chain/*/; do
+    vsn=$(basename "$vst")
+    ( if lim 600 python3 "$root/tests/vs/validate_chain.py" "$vst" > "$tmp/vs-chain-$vsn.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-$vsn.rc" ) &
+    vsp="$vsp $!"
+  done
+fi
+# test-chain.sh takes minutes: it runs beside the rest of the suite and is collected at the end.
+vsc="$tmp/vs-chain.out"
+( if lim 1800 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-test.rc" ) &
+vsp="$vsp $!"
+fi # part chain
+
+if part vs; then # part vs
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
@@ -6636,6 +6791,27 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-tasks: python3 is not installed"
 fi
+fi # part vs
+
+if part chain; then # part chain
+for p in $vsp; do wait "$p"; done
+vsrc=$(cat "$tmp/vs-chain-test.rc" 2>/dev/null)
+while IFS= read -r l; do
+  case "$l" in
+    "ok    "*) count=$((count + 1)); echo "ok    vs-chain: ${l#ok    }" ;;
+    "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-chain: ${l#FAIL  }" ;;
+  esac
+done < "$vsc"
+upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
+if command -v python3 >/dev/null 2>&1; then
+  for vst in "$root"/tests/vs/tasks-chain/*/; do
+    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"; vsrc=$(cat "$tmp/vs-chain-$vsn.rc" 2>/dev/null)
+    upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+  done
+fi
+fi # part chain
+
+# <<< parts
 
 # The suite's own stderr (kept in a file, see the top) holds no shell error: a helper called before its definition, say, prints
 # "command not found" and the case never counts, so nothing else would notice.
@@ -6646,4 +6822,5 @@ upx "suite: its own run printed no 'No such file or directory'" '[ -f "$tmp/suit
 suite_err_ok='^$'
 upx "suite: its own stderr holds no line at all (a syntax error or an unbound variable included), apart from the allow-list" '[ -f "$tmp/suite.err" ] && ! grep -Ev "$suite_err_ok" "$tmp/suite.err" | grep -q .'
 
+[ -z "$only" ] || { echo; echo "part $only of: $PARTS (the 3 checks of the suite's own stderr run in every part)"; }
 echo; if [ "$skipped" -gt 0 ]; then echo "$count cases, $failed failed, $skipped skipped"; else echo "$count cases, $failed failed"; fi; [ "$failed" -eq 0 ]

@@ -1,0 +1,13 @@
+diff --git a/src/shop/reports/commission.py b/src/shop/reports/commission.py
+index dcc7282..e81fa8b 100644
+--- a/src/shop/reports/commission.py
++++ b/src/shop/reports/commission.py
+@@ -33,7 +33,7 @@ def rows(conn, year):
+              AND l.kind = 'goods' AND c.rep_id IS NOT NULL
+            ORDER BY l.id""", (start, end)).fetchall()
+     for line in sold:
+-        add(line["rep_id"], fx.shop_amounts(totals.line_amounts(line), line["fx_ppm"])["net_cents"])
++        add(line["rep_id"], totals.line_amounts(line)["net_cents"])
+     returned = conn.execute(
+         """SELECT r_l.id, c.rep_id, s.fx_ppm
+            FROM return_lines r_l
