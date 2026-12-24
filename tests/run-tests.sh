@@ -6649,6 +6649,20 @@ while IFS= read -r l; do
   esac
 done < "$vsro"
 upx "vs-review: tests/vs/test-review.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsro"'
+# The world of the investigation task (tests/vs/incident): generated twice over and checked without a model, one case per line.
+if command -v python3 >/dev/null 2>&1; then
+  vsw="$tmp/vs-world.out"
+  if lim 600 python3 "$root/tests/vs/incident/test_world.py" > "$vsw" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-world: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-world: ${l#FAIL  }" ;;
+    esac
+  done < "$vsw"
+  upx "vs-world: tests/vs/incident/test_world.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsw"'
+else
+  skipn "vs-world: python3 is not installed"
+fi
 fi # part vs
 
 if part chain; then # part chain
