@@ -44,7 +44,7 @@ conf() { grep -v "^$1=" "$tk/task.conf" > "$tk/task.conf.new"; echo "$1=$2" >> "
 # (set ENVS_EXEC=exec in a background subshell, so that $! is the runner itself and a signal reaches it)
 envs() {
   ${ENVS_EXEC:-} env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_PROMPT_CACHE_TTL -u VS_KILL_AFTER -u VS_KILL_DELAY PATH="$bin:$PATH" VS_LONG_TASK="$tk" VS_TMP_BASE="$sb" VS_CHECKOUT="$co" VS_NO_AUTH_ENV=1 \
-    VS_POLL=0.2 VS_LIMIT_MARGIN=0 VS_LIMIT_PAUSE=1 VS_MODEL=claude-opus-5-6 VS_CAP=20 VS_HOURS=1 VS_TIMEOUT=60 "$@"
+    VS_POLL=0.2 VS_LIMIT_MARGIN=0 VS_LIMIT_PAUSE=1 VS_CRASH_PAUSE=0 VS_MODEL=claude-opus-5-6 VS_CAP=20 VS_HOURS=1 VS_TIMEOUT=60 "$@"
 }
 # run [VAR=value ...] -- <arguments of run-long.sh>: sets o and rc
 run() {
@@ -52,7 +52,7 @@ run() {
   while [ "$1" != -- ]; do vars+=("$1"); shift; done; shift
   o="$(lim 150 envs VS=1 ${vars[@]+"${vars[@]}"} bash "$lng/run-long.sh" --out "$out" "$@" 2>&1)"; rc=$?
 }
-trial() { run VS_SIDES=plain ${@+"$@"} -- --trial --total 100; }
+trial() { local a=() v=(); for x in ${@+"$@"}; do case "$x" in --*) a+=("$x") ;; *) v+=("$x") ;; esac; done; run VS_SIDES=plain ${v[@]+"${v[@]}"} -- --trial --total 100 ${a[@]+"${a[@]}"}; }
 rj() { jq -r "$1" "$out/rec/${2:-trial-plain}/record.json" 2>/dev/null; } # <jq> [run]
 argv() { jq -r "$1" "$bin/argv.$2"; }
 ncalls() { cat "$bin/calls.n" 2>/dev/null || echo 0; }

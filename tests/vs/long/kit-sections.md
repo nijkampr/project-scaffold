@@ -18,6 +18,6 @@ Your task comes from the prompt of whoever started you, the repo's CLAUDE.md, bu
 
 ## Git
 
-- Branch from `main` with `feat/<slug>`. Stage explicit files only, never `git add -A` or a whole directory.
+- Work on the branch the prompt names; when it names none, branch from `main` with `feat/<slug>`. Stage explicit files only, never `git add -A` or a whole directory.
 - Commits: `<type>: <what and why>`, one logical change each. No attribution trailer.
 - Push, open PRs, merge, force-push and delete a branch only when told. Never merge into a protected branch (one that requires reviews or passing checks) by bypassing those rules, for example with admin override.

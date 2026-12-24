@@ -3,6 +3,7 @@
 
     long_setup.py sections COMMON LIST CLAUDE.md     appends the kit sections of one repo
     long_setup.py no-review HOME REPO...             takes the reviewer out of a kit setup
+    long_setup.py named PATH... -- FOLDER...         the first text file under a folder that names one of the paths
 
 no-review removes the two reviewer agents, every sentence about review in the definition of done of each repo and the
 pointer to the reviewer in the description of the analyst. Nothing else changes. When one of these is not there to be
@@ -13,6 +14,8 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+
+from long_account import names_path  # noqa: E402
 
 AGENTS = ("reviewer.md", "expert-reviewer.md")
 HEADING = "## Definition of done"
@@ -74,12 +77,32 @@ def no_review(home, repos):
         rewrite(os.path.join(repo, "CLAUDE.md"), cut_review)
 
 
+def named(paths, folders):
+    for folder in folders:
+        for top, dirs, files in os.walk(folder):
+            dirs.sort()
+            for name in sorted(files):
+                path = os.path.join(top, name)
+                if os.path.islink(path):
+                    continue
+                with open(path, "rb") as handle:
+                    data = handle.read()
+                if b"\0" not in data and any(names_path(data.decode("utf-8", "replace"), p) for p in paths):
+                    return path
+    return None
+
+
 def main(argv):
     try:
         if len(argv) == 4 and argv[0] == "sections":
             sections(*argv[1:])
         elif len(argv) > 2 and argv[0] == "no-review":
             no_review(argv[1], argv[2:])
+        elif argv[:1] == ["named"] and "--" in argv:
+            cut = argv.index("--")
+            found = named(argv[1:cut], argv[cut + 1:])
+            if found:
+                print(found)
         else:
             print(__doc__, file=sys.stderr)
             return 2

@@ -148,13 +148,75 @@ plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}, {"take": 9, "spend": 1.
 ENVS_EXEC=exec envs VS=1 VS_SIDES=plain bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
 i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null
 run -- --report
-t "hard kill: the record still says running and the report refuses" '[ "$(rj .status)" = running ] && [ "$rc" = 2 ]'
+t "hard kill: the record still says running and the report shows the run as unfinished" '[ "$(rj .status)" = running ] && [ "$rc" = 0 ] && has "$o" "trial-plain: unfinished"'
 rm -rf "$out/.lock"
 run -- --resume-run trial-plain --total 100
 t "hard kill: refused while the processes of the call live on" '[ "$rc" = 2 ] && has "$o" "still running"'
 kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
 run -- --resume-run trial-plain --total 100
 t "hard kill: then the session goes on, the lost call is in the record" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = lost ] && [ "$(rj ".cost >= 3")" = true ] && [ "$(rj ".calls[0].cost_computed >= 2")" = true ]'
+
+# hard_kill: starts a trial, kills the runner and then the call, and leaves the run as a crash of the machine would
+hard_kill() {
+  ENVS_EXEC=exec envs VS=1 VS_SIDES=plain bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
+  i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null
+  kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
+  rm -rf "$out/.lock"
+}
+quiet='{"calls": [{"take": 1, "spend": 2.0, "quiet": 3.0, "sleep": 60}, {"take": 9, "spend": 1.0}]}'
+new_case quiet-hard
+plan "$quiet"
+hard_kill
+run -- --resume-run trial-plain --total 100
+t "lost call: a request only in its transcript stays with it, and the cost is the true one (2 + 3 + 1)" '[ "$(rj .status)" = done ] && [ "$(rj ".cost >= 6 and .cost < 6.1")" = true ] && [ "$(rj ".calls[0].cost_computed >= 5")" = true ]'
+new_case quiet-signal
+plan "$quiet"
+stop_after_call TERM 1
+run -- --resume-run trial-plain --total 100
+t "stopped call: a request only in its transcript stays with it, and the cost is the true one (2 + 3 + 1)" '[ "$(rj .status)" = done ] && [ "$(rj ".cost >= 6 and .cost < 6.1")" = true ] && [ "$(rj ".calls[0].cost_computed >= 5")" = true ]'
+
+new_case downtime
+plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}, {"take": 9, "spend": 1.0}]}'
+hard_kill
+# as if the runner is started again ten hours later: the call began then, and its stream was last written 5 s after that
+python3 -c 'import json, os, sys, time
+path = sys.argv[1] + "/call.json"; call = json.load(open(path)); call["start"] = int(time.time()) - 36000
+json.dump(call, open(path, "w")); os.utime(sys.argv[1] + "/stream.jsonl", (call["start"] + 5,) * 2)' "$out/rec/trial-plain/c1"
+run -- --resume-run trial-plain --total 100
+t "lost call: the time the runner was away is no working time, the session goes on" '[ "$(rj .status)" = done ] && [ "$(ncalls)" = 2 ] && [ "$(rj ".calls[0].secs")" = 5 ] && [ "$(rj ".working_secs < 120")" = true ]'
+
+new_case gone
+plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}]}'
+hard_kill
+rm -rf "${sb:?}"/lw.*
+run -- --resume-run trial-plain --total 100
+t "gone: a run whose session folder is lost is settled as invalid, and holds its cap after a cut off call" '[ "$rc" = 1 ] && [ "$(rj .status)" = invalid ] && has "$(rj .reason)" "session folder" && [ "$(rj .cost_counted)" = 20 ] && [ "$(rj ".cost >= 2")" = true ]'
+run -- --report
+t "gone: and the report reads the out folder again" '[ "$rc" = 0 ] && has "$o" "trial-plain: invalid"'
+new_case gone-final
+plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}]}'
+hard_kill
+python3 -B "$lng/long_account.py" set "$out/rec/trial-plain" final.status=limit final.reason=the-cap
+rm -rf "${sb:?}"/lw.*
+run -- --resume-run trial-plain --total 100
+t "gone: a run that had already ended keeps how it ended" '[ "$rc" = 1 ] && [ "$(rj .status)" = limit ] && [ "$(rj .reason)" = the-cap ]'
+
+new_case setup-kill
+mkdir -p "$out/rec/trial-plain" "$out/rec/trial-kit"
+echo '{"name": "trial-plain", "side": "plain", "kind": "trial", "status": "running", "cost_counted": 20}' > "$out/rec/trial-plain/record.json"
+run -- --report
+t "setup cut off: the report shows a running record and a folder without a record as unfinished" '[ "$rc" = 0 ] && has "$o" "trial-plain: unfinished" && has "$o" "trial-kit: unfinished"'
+run -- --resume-run trial-plain --total 100
+run -- --resume-run trial-kit --total 100
+t "setup cut off: --resume-run settles both, nothing was spent" '[ "$(rj .status)" = invalid ] && [ "$(rj .cost_counted)" = 0 ] && [ "$(rj .status trial-kit)" = invalid ] && [ "$(rj .cost_counted trial-kit)" = 0 ] && [ "$(ncalls)" = 0 ]'
+trial --retry-invalid
+t "setup cut off: and the run can be made again" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ]'
+
+new_case books-broken
+printf '#!/bin/sh\nif [ -f "%s" ]; then for a in "$@"; do [ "$a" != money ] || exit 1; done; fi\nexec "%s" "$@"\n' "$c/money-broken" "$(command -v python3)" > "$bin/python3"; chmod +x "$bin/python3"
+plan "{\"calls\": [{\"take\": 1, \"touch\": \"$c/money-broken\", \"sleep\": 60}]}"
+trial VS_MONEY_POLL=1
+t "money: a poll that cannot compute the cost stops the call and the run, resumable" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(rj ".calls[0].killed_by")" = books ] && [ "$(rj ".calls[0].secs < 30")" = true ] && has "$o" "could not be computed"'
 
 new_case total-mid
 plan '{"calls": [{"take": 1, "spend": 4.0, "end": "auth"}]}'

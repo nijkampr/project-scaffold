@@ -7,10 +7,12 @@
 #        bash tests/vs/long/run-long.sh --prepare <plain|kit-no-review|kit> [--out DIR]     (builds one setup, starts no claude)
 #        bash tests/vs/long/run-long.sh --report [--out DIR]                        (the finished runs, spends nothing)
 #        --retry-invalid repeats an invalid run (twice per side at most).
+# --resume-run also settles a run that cannot go on: one cut off while its setup was built, or whose session folder is gone.
 # The long session: one unattended `claude` session per run that works through a queue of items for hours. The first call gets
 # the start prompt of the task; when a call ends with items left, the runner sends "Continue." to the same session with
 # --resume and counts a stall. Once per run it kills the process tree in the middle of a call and resumes (the probe). A call
-# that ends on the usage limit of the subscription is waited out, not counted as a stall. Sides: plain (nothing installed),
+# that ends on the usage limit of the subscription is waited out, not counted as a stall. A call that crashes is followed by a
+# wait that doubles with each crash in a row. Sides: plain (nothing installed),
 # kit (a full install) and kit-no-review (the kit without the reviewer agents and the sentences that ask for a review).
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
@@ -27,7 +29,8 @@
 # and kit), VS_RUNS_NOREVIEW (2), VS_BUDGET_FLAG (call, the default: --max-budget-usd gets what is left, as measured on
 # Claude Code 2.1.354, where a resumed call's limit counts that call only; session: it gets what is left plus what the
 # session spent, for a version that counts the whole session), VS_LIMIT_PAUSE (1800, when no reset time is
-# named), VS_LIMIT_MAX_WAIT (21600), VS_LIMIT_MARGIN (120), VS_MAX_WAITS (20), VS_MAX_CRASHES (3), VS_SCORE_LIMIT (3600),
+# named), VS_LIMIT_MAX_WAIT (21600), VS_LIMIT_MARGIN (120), VS_MAX_WAITS (20), VS_MAX_CRASHES (3, in a row), VS_CRASH_PAUSE (30, the wait after the first
+# crash, at most 600), VS_SCORE_LIMIT (3600),
 # VS_KILL_AFTER and VS_KILL_DELAY (the probe: kill_delay seconds after item kill_after is handed out; default from
 # task.conf), CLAUDE_CODE_PROMPT_CACHE_TTL (5m or 1h, default 1h, the same for every side and recorded).
 # For the tests: VS_LONG_TASK (the task folder), VS_TMP_BASE, VS_CHECKOUT, VS_MANAGED_ROOT, VS_POLL, VS_MONEY_POLL.
@@ -81,6 +84,7 @@ limit_max="${VS_LIMIT_MAX_WAIT:-21600}"; whole VS_LIMIT_MAX_WAIT "$limit_max"
 limit_margin="${VS_LIMIT_MARGIN:-120}"; whole VS_LIMIT_MARGIN "$limit_margin"
 max_waits="${VS_MAX_WAITS:-20}"; whole VS_MAX_WAITS "$max_waits"
 max_crashes="${VS_MAX_CRASHES:-3}"; whole VS_MAX_CRASHES "$max_crashes"
+crash_pause="${VS_CRASH_PAUSE:-30}"; whole VS_CRASH_PAUSE "$crash_pause"
 score_limit="${VS_SCORE_LIMIT:-3600}"; whole VS_SCORE_LIMIT "$score_limit"
 poll="${VS_POLL:-5}"; money_poll="${VS_MONEY_POLL:-60}"
 budget_flag="${VS_BUDGET_FLAG:-call}"; case "$budget_flag" in call|session) ;; *) echo "error: VS_BUDGET_FLAG is call or session" >&2; exit 2 ;; esac
@@ -164,7 +168,7 @@ build_setup() { # <side> <base folder> <log folder>: world, queue, home and tmp;
   [ "$side" != kit-no-review ] || take_reviewer_out "$base" || return 1
   commit_rules "$base" || return 1
 }
-checkout_named() { grep -rIlF -e "$root" -e "$(phys "$root")" "$1/world" "$1/home" 2>/dev/null | head -n 1; }
+checkout_named() { python3 -B "$setup" named "$root" "$(phys "$root")" -- "$1/world" "$1/home"; }
 session_env() { # <base folder>
   build_env "$1/home" "$1/tmp"
   envargs[0]="PATH=$1/world/bin:$PATH"
@@ -373,8 +377,8 @@ end_call() { # <exit code> <killed by>: what is known of the call into its call.
   read -r handed _ _ <<EOT
 $(python3 -B "$account" watch "$base/$queue_log" 0)
 EOT
-  jq --argjson rc "$1" --arg by "$2" --argjson end "$(date +%s)" --argjson secs "$((SECONDS - call_start))" --argjson items "${handed:-0}" \
-    '. + {rc: $rc, killed_by: $by, end: $end, secs: $secs, items_at_end: $items}' "$cur_call/call.json" > "$cur_call/call.json.tmp" \
+  jq --argjson rc "$1" --arg by "$2" --argjson ended "$(date +%s)" --argjson secs "$((SECONDS - call_start))" --argjson items "${handed:-0}" \
+    '. + {rc: $rc, killed_by: $by, end: $ended, secs: $secs, items_at_end: $items}' "$cur_call/call.json" > "$cur_call/call.json.tmp" \
     && mv "$cur_call/call.json.tmp" "$cur_call/call.json"
 }
 on_signal() { # <exit code>
@@ -434,10 +438,12 @@ EOT
     elif [ "$SECONDS" -ge "$next_money" ]; then
       next_money=$((SECONDS + money_poll))
       keep_transcripts
-      read -r _ a <<EOT
-$(python3 -B "$account" money "$rec")
-EOT
-      [ "$(awk -v s="$a" -v c="$call_room" 'BEGIN { print (s >= c) ? 1 : 0 }')" = 0 ] || killed_by=money
+      a="$(python3 -B "$account" money "$rec")" || a=""
+      a="${a#* }" # "<cost> <counted>"
+      case "$a" in
+        ''|*[!0-9.]*) killed_by=books ;; # no figure, so the caps cannot be held
+        *) [ "$(awk -v s="$a" -v c="$call_room" 'BEGIN { print (s >= c) ? 1 : 0 }')" = 0 ] || killed_by=money ;;
+      esac
     fi
     [ -z "$killed_by" ] || { killtree "$cur_claude"; break; }
   done
@@ -509,7 +515,7 @@ setup_change() {
 # drive: calls until the run is over. rec and base are set.
 drive() {
   local k counted spent left own_left budget working hours_secs prompt kind flag probe_item screen decision action reason until_ changed
-  local handed done_
+  local handed done_ pause
   screen="$(st meta.screen)"; : "${screen:=0}"
   while :; do
     read -r handed done_ _ <<EOT
@@ -556,7 +562,17 @@ EOT
     python3 -B "$account" set "$rec" "next=$(printf '%s' "$decision" | jq -r .next)"
     echo "  ${rec##*/} call $k ($kind): $action${reason:+, $reason}"
     case "$action" in
-      continue) ;;
+      continue)
+        # after a crash the next call waits, longer after each one in a row
+        pause="$(printf '%s' "$decision" | jq -r '.pause // 0')"
+        if [ "$pause" -gt 0 ]; then
+          echo "  ${rec##*/}: the call crashed, waiting ${pause}s before the next one"
+          until_=$(($(date +%s) + pause))
+          while [ "$(date +%s)" -lt "$until_" ]; do
+            sleep "$poll" & cur_sleep=$!
+            wait "$cur_sleep" 2>/dev/null; cur_sleep=""
+          done
+        fi ;;
       wait)
         until_="$(printf '%s' "$decision" | jq -r .until)"
         echo "  ${rec##*/}: usage limit, waiting until $(python3 -c 'import sys, time; print(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(sys.argv[1]))))' "$until_")"
@@ -579,13 +595,13 @@ meta_json() { # <run> <side> <uuid>
   jq -cn --arg name "$1" --arg kind "$mode" --arg side "$2" --arg uuid "$3" --arg seed "$seed" --arg model "$model" --arg effort "$effort" \
     --argjson cap "$cap" --argjson hours "$hours" --arg version "$version" --arg commit "$commit" --arg task "$task_hash" --arg mark "$mark" \
     --arg ttl "$CACHE_TTL" --arg base "$base" --arg tmp "$tmp_base" --arg cwd "$base/world/$MAIN_REPO" --arg qlog "$base/$queue_log" \
-    --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" \
+    --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" --argjson crash_pause "$crash_pause" \
     --argjson limit_pause "$limit_pause" --argjson limit_wait_max "$limit_max" --argjson limit_margin "$limit_margin" \
     --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
     --argjson allowed "$allowed" --argjson forbidden "$forbidden" '
     {name: $name, kind: $kind, side: $side, uuid: $uuid, cache_ttl: $ttl, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
      commit: $commit, task: $task, mark: $mark, base: $base, tmp_base: $tmp, cwd: $cwd, queue_log: $qlog, max_stalls: $max_stalls, max_crashes: $max_crashes,
-     max_waits: $max_waits, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
+     max_waits: $max_waits, crash_pause: $crash_pause, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
      kill_delay: $kill_delay, screen: $screen, allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
 }
 setup_failed() { # <run> <side> <reason>: no claude was started, nothing was spent
@@ -608,7 +624,7 @@ start_run() { # <run> <side>
     > "$rec/record.json.tmp" && mv "$rec/record.json.tmp" "$rec/record.json" || return 1
   base="$(new_base)" || return 1
   build_setup "$side" "$base" "$rec/setup" || { setup_failed "$name" "$side" "the setup could not be built (see $rec/setup)"; return 1; }
-  named="$(checkout_named "$base")"
+  named="$(checkout_named "$base")" || { setup_failed "$name" "$side" "the setup could not be searched for the path of this checkout"; return 1; }
   [ -z "$named" ] || { setup_failed "$name" "$side" "this checkout is named in $named, so a session could find the answers"; return 1; }
   python3 -B "$account" init "$rec" "$(meta_json "$name" "$side" "$(new_uuid)")" || { setup_failed "$name" "$side" "no state"; return 1; }
   drive
@@ -618,6 +634,13 @@ start_run() { # <run> <side>
 if [ -n "$resume" ]; then
   case "$resume" in */*|.*) echo "error: not the name of a run: $resume" >&2; exit 2 ;; esac
   rec="$out/rec/$resume"
+  [ -d "$rec" ] || { echo "error: there is no run $resume under $out" >&2; rec=""; exit 2; }
+  if [ ! -f "$rec/state.json" ] && { [ ! -f "$rec/record.json" ] || [ "$(status_of "$resume")" = running ]; }; then
+    # cut off while the setup was built: no claude was started, so there is nothing to resume and nothing was spent
+    case "$resume" in trial-*) mode=trial side="${resume#trial-}" ;; screen-*) mode=screen side=plain ;; *) side="${resume%-*}" ;; esac
+    setup_failed "$resume" "$side" "the setup was cut off, no session was started. --retry-invalid makes the run again"
+    exit 1
+  fi
   [ -f "$rec/state.json" ] && [ -f "$rec/record.json" ] || { echo "error: there is no run $resume with a session under $out" >&2; rec=""; exit 2; }
   status="$(status_of "$resume")"
   case "$status" in
@@ -638,16 +661,25 @@ if [ -n "$resume" ]; then
   base="$(st meta.base)"
   final="$(st final.status)"
   if [ ! -d "$base/world" ] || [ ! -d "$base/home" ]; then
-    echo "error: the session folder of $resume is gone ($base), so the session cannot go on. Its record stays and counts." >&2; base=""; rec=""; exit 1
+    # no session can go on without it: the run is settled with what is known
+    gone="$base"; base=""
+    python3 -B "$account" close "$rec" || exit 1
+    why="$(st final.reason)"
+    [ -n "$final" ] || { final=invalid; why="the session folder is gone ($gone), so the session could not go on"; }
+    python3 -B "$account" record "$rec" "$final" "$why" || exit 1
+    # what a cut off call spent after the last look at its transcript is unknown: the run goes on holding its cap
+    if [ "$(jq -r '.calls[-1].killed_by // empty' "$rec/record.json")" = lost ]; then
+      jq '.cost_counted = ([.cost_counted, .cap] | max)' "$rec/record.json" > "$rec/record.json.tmp" && mv "$rec/record.json.tmp" "$rec/record.json" || exit 1
+    fi
+    redact_all "$rec"
+    echo "error: the session folder of $resume is gone ($gone). The run is recorded as $final, without a score." >&2
+    rec=""; exit 1
   fi
   if [ -n "$final" ]; then finish "$final" "$(st final.reason)"; exit $?; fi
   python3 -B "$account" record "$rec" running "" || exit 1
-  # a call the runner did not see the end of
-  k="$(st calls)"
-  if [ -f "$rec/c$k/call.json" ] && [ "$(jq -r 'has("secs")' "$rec/c$k/call.json")" != true ]; then
-    jq --argjson end "$(date +%s)" '. + {rc: null, killed_by: "lost", end: $end, secs: (if $end > .start then $end - .start else 0 end)}' \
-      "$rec/c$k/call.json" > "$rec/c$k/call.json.tmp" && mv "$rec/c$k/call.json.tmp" "$rec/c$k/call.json"
-  fi
+  # a call the runner did not see the end of is booked before the next one starts
+  keep_transcripts
+  python3 -B "$account" close "$rec" || exit 1
   drive || exit 1
   exit 0
 fi

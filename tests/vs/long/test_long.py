@@ -198,8 +198,9 @@ def late_fix_cases(tmp, base):
         for repo in sorted(repos):
             where = os.path.join(run, "world", repo)
             if amend:
-                for args in (("add", "-A"), ("commit", "-q", "--amend", "--no-edit")):
-                    subprocess.run(["git", "-C", where] + list(args), check=True, env=make_run.git_env(tmp),
+                who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+                for args in (["add", "-A"], who + ["commit", "-q", "--amend", "--no-edit"]):
+                    subprocess.run(["git", "-C", where] + args, check=True, env=make_run.git_env(tmp),
                                    capture_output=True, timeout=60)
             else:
                 make_run.commit(where, message, tmp)
@@ -790,6 +791,9 @@ def rebase_cases(tmp, base):
 def main():
     tmp = tempfile.mkdtemp(prefix="long-test.")
     try:
+        # as on Linux, where git guesses no identity: a commit of a test that names none fails on every system
+        with open(os.path.join(tmp, ".gitconfig"), "w") as handle:
+            handle.write("[user]\nuseConfigOnly = true\n")
         framework_cases(tmp)
         hidden_cases()
         change_cases(tmp)

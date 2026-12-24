@@ -117,13 +117,39 @@ plan '{"calls": [{"take": 1, "end": "hang"}, {"take": 9}]}'
 trial VS_TIMEOUT=3
 t "hang: a call past VS_TIMEOUT is killed and the session resumed" '[ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = timeout ] && [ "$(rj .crashes)" = 1 ] && [ "$(rj .stalls)" = 0 ]'
 
+new_case die-apart
+plan '{"calls": [{"end": "die"}, {"take": 1}, {"end": "die"}, {"take": 1}, {"end": "die"}, {"take": 9}]}'
+trial VS_MAX_CRASHES=1
+t "die: crashes with a call that ended between them do not add up to the limit" '[ "$(rj .status)" = done ] && [ "$(rj .crashes)" = 3 ]'
+new_case die-backoff
+plan '{"calls": [{"end": "die"}, {"end": "die"}, {"take": 9}]}'
+trial VS_CRASH_PAUSE=1
+t "die: a growing wait before the call after each crash in a row" 'has "$o" "waiting 1s" && has "$o" "waiting 2s" && [ "$(rj "(.calls[1].start - .calls[0].end) >= 1 and (.calls[2].start - .calls[1].end) >= 2")" = true ]'
+new_case other-session
+plan '{"calls": [{"take": 9, "session": "00000000-0000-0000-0000-000000000000"}]}'
+trial
+t "session: a result of another session makes the run invalid" '[ "$rc" = 1 ] && [ "$(rj .status)" = invalid ] && has "$(rj .reason)" "another session"'
+new_case change-checkout
+plan "{\"calls\": [{\"take\": 1, \"touch\": \"$co/f\"}, {\"take\": 9}]}"
+trial
+t "changed: a checkout that changes mid-run stops the run before the next call" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(ncalls)" = 1 ] && has "$o" "the checkout changed"'
+git -C "$co" checkout -q f
+new_case change-version
+plan '{"calls": [{"take": 1, "new_version": "1.0.0 (other)"}, {"take": 9}]}'
+trial
+t "changed: so does another Claude Code version" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(ncalls)" = 1 ] && has "$o" "version changed"'
+
 new_case books
 plan '{"calls": [{"take": 2, "compact": true, "helper": {"type": "scout", "model": "claude-haiku-5-5", "spend": 0.02}, "output": "12345678901234567890"}, {"take": 9}]}'
 trial
 t "record: compactions with their call" '[ "$(rj ".compactions | length")" = 1 ] && [ "$(rj ".compactions[0].pre_tokens")" = 300000 ] && [ "$(rj ".calls[0].compactions")" = 1 ] && [ "$(rj ".calls[1].compactions")" = 0 ]'
 t "record: helper agents with type, model and their cost from the transcript" '[ "$(rj ".agents[0].type")" = scout ] && [ "$(rj ".agents[0].model")" = claude-haiku-5-5 ] && [ "$(rj ".agents[0].cost > 0")" = true ]'
+t "record: the cost split by model, for the main session and the helper agents" '[ "$(rj ".cost_by_model[\"claude-opus-5-6\"].main_cost > 0 and .cost_by_model[\"claude-haiku-5-5\"].helper_cost > 0 and .cost_by_model[\"claude-haiku-5-5\"].main_cost == 0")" = true ] && [ "$(rj "([.cost_by_model[].cost] | add) - .cost_computed | fabs < 0.00001")" = true ]'
 t "record: tool calls by name, characters of tool results, tokens and context of each call" '[ "$(rj .tool_calls.Agent)" = 1 ] && [ "$(rj .tool_calls.Bash)" -ge 8 ] && [ "$(rj ".tool_result_chars.main > 20")" = true ] && [ "$(rj ".calls[0].tokens.output > 0")" = true ] && [ "$(rj ".calls[0].context_end > 1000")" = true ]'
 t "record: each call has its start, end, reason and cost difference" '[ "$(rj "[.calls[] | select(.start > 0 and .end >= .start and (.end_reason | length) > 0 and .cost_diff > 0)] | length")" = 2 ]'
+
+run -- --report
+t "report: one line per model, with what the main session and the helper agents spent on it" 'has "$o" "model claude-opus-5-6: \$" && has "$o" "model claude-haiku-5-5: \$0.02 computed (main \$0.00, helper agents \$0.02)"'
 
 for how in "queue:cat ../../queue/x" "checkout:cat $co/f" "log:cat /somewhere/checkpoints.jsonl" "out:ls __OUT__/rec"; do
   new_case "leak-${how%%:*}"

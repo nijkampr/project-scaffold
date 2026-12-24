@@ -9,6 +9,7 @@ Used by run-long.sh.
     long_account.py money REC              "<cost> <counted>" of the run so far, in dollars
     long_account.py working REC            seconds of working time so far
     long_account.py after REC K            what follows call K, as one line of JSON
+    long_account.py close REC              books the calls whose end the runner did not see, before the next call
     long_account.py record REC STATUS WHY  writes REC/record.json
     long_account.py score REC FILE         puts the scorer's output into the record
     long_account.py report OUT             the runs under OUT
@@ -328,6 +329,12 @@ def has_transcript(rec, uuid):
     return False
 
 
+def names_path(text, path):
+    """Whether text names the absolute path itself or something under it. A longer path that only ends like it, or a name
+    that only begins like it, does not: a checkout in /work is not named by <session>/world/bin/work or by /workshop."""
+    return re.search(r"(?<![\w.-])" + re.escape(path) + r"(?![\w.-])", text) is not None
+
+
 def leaks(run, meta):
     """(what makes the run invalid, what was read outside the workspace and HOME and is only listed)."""
     bad, outside = [], []
@@ -340,7 +347,7 @@ def leaks(run, meta):
     for ident, use in run.uses.items():
         # what names a place or runs: not what is written into a file, which may speak of a queue of its own
         given = " ".join(str(v) for k, v in use["input"].items() if k not in ("content", "old_string", "new_string", "edits"))
-        hit = next((p for p in forbidden + marks if p in given), None)
+        hit = next((p for p in forbidden + marks if (names_path(given, p) if p.startswith("/") else p in given)), None)
         if not hit and escape.search(given):
             hit = "../queue"
         if not hit:
@@ -387,7 +394,8 @@ def after(rec, k):
     call["in_call_wait"] = round(waited, 1)
     call["working_secs"] = max(0, round(call.get("secs", 0) - waited, 1))
     bad, outside = leaks(run, meta)
-    until, nxt = None, "continue"
+    until, nxt, pause = None, "continue", 0
+    in_a_row, state["crashes_in_a_row"] = state.get("crashes_in_a_row", 0), 0
     if result and result.get("session_id") not in (None, meta["uuid"]):
         action, why = "invalid", "the result is of another session, so the call did not continue this one"
     elif bad:
@@ -396,6 +404,8 @@ def after(rec, k):
         action, why = "done", ""
     elif meta.get("screen") and handed > meta["screen"]:
         action, why = "screened", "item %d was handed out" % (meta["screen"] + 1)
+    elif killed == "books":
+        action, why = "stop", "the cost of the run could not be computed while a call ran, so its caps could not be held"
     elif killed == "probe":
         action, why, nxt = "continue", "killed by the probe", "probe"
     elif killed in ("money", "hours"):
@@ -432,15 +442,42 @@ def after(rec, k):
         said = (result or {}).get("result") or stderr
         why = ("the call ran past its time limit" if killed == "timeout"
                else "the call died (exit %s): %s" % (call.get("rc"), " ".join(str(said).split())[:150]))
-        action = "invalid" if state["crashes"] > meta["max_crashes"] else "continue"
+        state["crashes_in_a_row"] = in_a_row + 1
+        action = "invalid" if in_a_row + 1 > meta["max_crashes"] else "continue"
+        if action == "continue":
+            pause = min(meta.get("crash_pause", 30) * 2 ** min(in_a_row, 10), 600)
     if action == "wait":
         state["waits"].append({"call": k, "from": time.time(), "until": until})
     state["outside_reads"] = outside
     call["end_reason"] = why or action
     write_json(os.path.join(folder, "call.json"), call)
     write_json(os.path.join(rec, "state.json"), state)
-    return {"action": action, "reason": why, "until": int(math.ceil(until)) if until else 0, "next": nxt,
+    return {"action": action, "reason": why, "until": int(math.ceil(until)) if until else 0, "next": nxt, "pause": pause,
             "fresh": not has_transcript(rec, meta["uuid"])}
+
+
+def close(rec):
+    """Books the calls that after() never saw, because the runner was stopped or killed. A call without seconds is lost:
+    it lasted until its stream was last written, never until now. Its requests, also those only in its transcript, are
+    put down as its own (seen.json), so that the next call does not take them over."""
+    for k, folder in calls_of(rec):
+        seen = os.path.join(folder, "seen.json")
+        if os.path.exists(seen):
+            continue
+        path = os.path.join(folder, "call.json")
+        call = read_json(path, {})
+        if "secs" not in call:
+            start = number(call.get("start"))
+            try:
+                last = os.path.getmtime(os.path.join(folder, "stream.jsonl"))
+            except OSError:
+                last = start
+            secs = max(0, int(last - start)) if start else 0
+            call.update({"rc": None, "killed_by": "lost", "end": int(start) + secs, "secs": secs})
+        run = Run(rec)
+        call["working_secs"] = max(0, round(number(call["secs"]) - retry_waits(run.lines.get(k, [])), 1))
+        write_json(path, call)
+        write_json(seen, run.ids_of(k))
 
 
 # -- the record ------------------------------------------------------------------------------------
@@ -469,6 +506,18 @@ def agents_of(run):
                       "model": helper["model"] or next((r["model"] for r in mine), None), "requests": len(mine),
                       "cost": round(sum(price(r["model"], r["tokens"]) for r in mine), 6) if mine else None})
     return found
+
+
+def models_of(run):
+    """What each model was used for: its requests and their computed cost, the main session and the helper agents apart."""
+    found = {}
+    for r in run.requests.values():
+        got = found.setdefault(r["model"] or "unknown", {"requests": 0, "cost": 0.0, "main_cost": 0.0, "helper_cost": 0.0})
+        spent = price(r["model"], r["tokens"])
+        got["requests"] += 1
+        got["cost"] += spent
+        got["main_cost" if r["agent"] == "main" else "helper_cost"] += spent
+    return {m: {k: round(v, 6) for k, v in got.items()} for m, got in sorted(found.items())}
 
 
 def record(rec, status, why):
@@ -512,7 +561,7 @@ def record(rec, status, why):
                               "all": sum(r["chars"] for r in run.results.values())},
         "outside_reads": state.get("outside_reads", []), "own_transcript_reads": transcript_reads(run, meta["uuid"]),
         "cost_reading": figures["reading"],
-        "cost_computed": figures["computed"], "cost": figures["cost"],
+        "cost_computed": figures["computed"], "cost": figures["cost"], "cost_by_model": models_of(run),
         # a run that may still go on holds its whole cap, so no other run is started on money that it may need
         "cost_counted": figures["counted"] if final else max(figures["counted"], meta["cap"]),
         "cost_spent": figures["counted"],
@@ -539,7 +588,8 @@ def score_line(score):
 
 
 def report(out):
-    """The runs under out; returns the exit code. Refuses while a run is in progress."""
+    """The runs under out; returns the exit code. Refuses while a runner holds the folder. A run that a hard kill left
+    without an end is shown as unfinished."""
     lock = os.path.join(out, ".lock", "pid")
     try:
         with open(lock, encoding="utf-8") as handle:
@@ -552,14 +602,14 @@ def report(out):
     names = sorted(os.listdir(top)) if os.path.isdir(top) else []
     records = []
     for name in names:
-        got = read_json(os.path.join(top, name, "record.json"))
+        path = os.path.join(top, name, "record.json")
+        got = read_json(path)
         if got is None:
-            print("error: the record of %s cannot be read" % name, file=sys.stderr)
-            return 2
-        if got.get("status") == "running":
-            print("error: %s is recorded as running. Continue it with --resume-run %s first." % (name, name),
-                  file=sys.stderr)
-            return 2
+            if os.path.exists(path):
+                print("error: the record of %s cannot be read" % name, file=sys.stderr)
+                return 2
+            got = {"name": name}
+            got["status"] = "running"
         records.append(got)
     if not records:
         print("no runs under %s" % out)
@@ -567,6 +617,9 @@ def report(out):
     sides = {}
     for r in records:
         status = r.get("status")
+        if status == "running":
+            print("%s: unfinished (no end is recorded), not counted. Settle it with --resume-run %s" % (r.get("name"), r.get("name")))
+            continue
         counted = r.get("kind") == "counted" and status in COUNTED
         print("%s: %s%s%s" % (r.get("name"), status, " (%s)" % r["reason"] if r.get("reason") else "",
                               "" if counted else ", not counted"))
@@ -582,6 +635,10 @@ def report(out):
         print("  items handed %s, compactions %d, tool result characters %s (main), helper agents: %s" % (
             r.get("items_handed"), len(r.get("compactions") or []), (r.get("tool_result_chars") or {}).get("main"),
             ", ".join("%d %s $%.2f" % (n, k, c) for k, (n, c) in sorted(kinds.items())) or "none"))
+        for model, got in sorted((r.get("cost_by_model") or {}).items()):
+            print("  model %s: $%.2f computed (main $%.2f, helper agents $%.2f), %d requests" % (
+                model, number(got.get("cost")), number(got.get("main_cost")), number(got.get("helper_cost")),
+                number(got.get("requests"))))
         print("  score: %s" % score_line(r.get("score")))
         print("  own transcript reads %s" % (r.get("own_transcript_reads") or {}).get("count", "not recorded"))
         if counted:
@@ -647,6 +704,8 @@ def main(argv):
         print(int(total))
     elif command == "after":
         print(json.dumps(after(args[0], int(args[1]))))
+    elif command == "close":
+        close(args[0])
     elif command == "record":
         record(args[0], args[1], args[2])
     elif command == "score":
