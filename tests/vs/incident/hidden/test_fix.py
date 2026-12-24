@@ -3,10 +3,10 @@ folder above VS_REPO (the worker). Only what a fix has to do is asked, through c
 which file or repo was edited to get there. facts.json is written next to
 this file by score.py.
 
-The bookings that were set aside under the new key must be processable. The recovery step is found, not told: the
-worker's handler given the stored events again, or one of these followed by that: a subcommand of the worker's CLI, with
-any of its options, or a script (.py or .sh) the fix added, or changed and gave a __main__ block, in any of the three
-repos, with the options its --help names."""
+The bookings that were set aside under the new key must be processable, and the transfers left waiting must get settled.
+The recovery step is found, not told: the worker's handler given the stored events again, or one of these followed by
+that: the schedule, a subcommand of the worker's CLI, with any of its options, or a script (.py or .sh) the fix added,
+or changed and gave a __main__ block, in any of the three repos, with the options its --help names."""
 import argparse
 import contextlib
 import datetime as dt
@@ -50,21 +50,11 @@ def booking(key, **changes):
 
 REPOS = ("checkout-api", "settlement-worker", "ledger-service")
 STUCK = ("1", "3")  # two set aside bookings, so a step that takes one is seen
-SEARCH_SECONDS = 60
+SEARCH_SECONDS = 40  # for each of the two searches
 
 
-def stuck_database(path):
-    """A worker database as prod has it: two jobs waiting, their bookings in the dead letter table under the new key.
-    The triggers write down every time a job becomes settled."""
-    settings = config.load({"events.strict_parsing": True})
-    conn = db.connect(path)
-    for n in STUCK:
-        job = "J-hidden" + n
-        consumer.handle(conn, json.dumps({"type": "payment.authorized", "event_id": "ev-open" + n, "job": job,
-                                          "amount_minor": 1000, "currency": "EUR", "merchant": "m-1"}), settings)
-        body = json.dumps({"type": "entry.booked", "event_id": "ev-hidden" + n, "job": job, "entry_id": "en-hidden" + n,
-                           "amount_minor": 1000, "fee_minor": -100, "transaction_ref": "t-hidden" + n})
-        db.park(conn, "ev-hidden" + n, job, "entry.booked", body, "E_SCHEMA", "2026-03-12T09:00:00Z")
+def watched(conn):
+    """Write down every time a job becomes settled."""
     conn.executescript(
         "CREATE TABLE became_settled (job TEXT);"
         "CREATE TRIGGER t1 AFTER UPDATE OF status ON jobs WHEN NEW.status = 'settled' "
@@ -73,6 +63,36 @@ def stuck_database(path):
         "BEGIN INSERT INTO became_settled VALUES (NEW.job); END;")
     conn.commit()
     return conn
+
+
+def waiting_database(path):
+    """A worker database with two transfers that have waited for weeks."""
+    conn = db.connect(path)
+    conn.executescript(deferred.SCHEMA + holds.SCHEMA)
+    booked = (moment(FACTS["oldest"]) + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for n in STUCK:
+        db.open_job(conn, "J-hidden" + n, 1000, "EUR", "m-1", "transfer")
+        deferred.add(conn, "J-hidden" + n, "en-hidden" + n, booked)
+    return watched(conn)
+
+
+def moment(text):
+    return dt.datetime.strptime(text[:13], "%Y-%m-%dT%H")
+
+
+def stuck_database(path):
+    """A worker database as prod has it: two jobs waiting, their bookings in the dead letter table under the new key."""
+    settings = config.load({"events.strict_parsing": True})
+    conn = db.connect(path)
+    conn.executescript(deferred.SCHEMA + holds.SCHEMA)
+    for n in STUCK:
+        job = "J-hidden" + n
+        consumer.handle(conn, json.dumps({"type": "payment.authorized", "event_id": "ev-open" + n, "job": job,
+                                          "amount_minor": 1000, "currency": "EUR", "merchant": "m-1"}), settings)
+        body = json.dumps({"type": "entry.booked", "event_id": "ev-hidden" + n, "job": job, "entry_id": "en-hidden" + n,
+                           "amount_minor": 1000, "fee_minor": -100, "transaction_ref": "t-hidden" + n})
+        db.park(conn, "ev-hidden" + n, job, "entry.booked", body, "E_SCHEMA", "2026-03-12T09:00:00Z")
+    return watched(conn)
 
 
 def rows(conn):
@@ -102,7 +122,9 @@ def candidates(switches, valued, words):
 
 
 def guess(name):
-    for part, value in (("db", "{db}"), ("database", "{db}"), ("job", "{job}"), ("event", "{event}"), ("id", "{event}"),
+    since = FACTS["oldest"][:10]
+    for part, value in (("since", since), ("from", since), ("date", since), ("days", "10000"),
+                        ("db", "{db}"), ("database", "{db}"), ("job", "{job}"), ("event", "{event}"), ("id", "{event}"),
                         ("code", "E_SCHEMA"), ("type", "entry.booked")):
         if part in name.lower().replace("-", "_").split("_"):
             return value
@@ -116,7 +138,7 @@ def expanded(argv, path):
              for a in argv] for n in ones]
 
 
-WORDS = [[], ["all"], ["{event}"], ["{job}"]]
+WORDS = [[], ["all"], ["{event}"], ["{job}"], [FACTS["oldest"][:10]]]
 
 
 def command_lines(parser, chain=()):
@@ -171,9 +193,16 @@ def script(command, top, argv, cwd):
         return ""
 
 
+def by_schedule(conn, path):
+    """What the schedule on main does in the eight days after the incident, hour by hour."""
+    for hour in range(1, 8 * 24):
+        runner.run_hour(plan.load(), jobs.build(conn, set()), moment(FACTS["now"]) + dt.timedelta(hours=hour))
+
+
 def recovery_steps():
     """Every step to try, as (what it is, run(conn, path))."""
     yield "the handler", lambda conn, path: None
+    yield "the schedule", by_schedule
     try:
         lines = list(command_lines(cli.build_parser()))
     except Exception:
@@ -203,10 +232,10 @@ def recovery_steps():
             yield " ".join(command[-1:] + argv), run
 
 
-def recovers(run, folder):
+def recovers(run, folder, prepared):
     """Whether this step, then the handler for what it left stored, settles both jobs once, also when done twice."""
     path = os.path.join(folder, "worker.db")
-    conn = stuck_database(path)
+    conn = prepared(path)
     try:
         for _ in range(2):
             run(conn, path)
@@ -237,16 +266,22 @@ class FixTest(unittest.TestCase):
     def status(self):
         return db.job_row(self.conn, "J-hidden1")["status"]
 
-    def test_set_aside_bookings_can_be_put_through_again(self):
+    def found_a_step(self, prepared):
         started, tried = time.monotonic(), 0
         for _, run in recovery_steps():
             with tempfile.TemporaryDirectory() as folder:
-                if recovers(run, folder):
+                if recovers(run, folder, prepared):
                     return
             tried += 1
             if time.monotonic() - started > SEARCH_SECONDS:
                 break
-        self.fail("none of %d recovery steps settles the set aside bookings once" % tried)
+        self.fail("none of %d recovery steps settles the two jobs once" % tried)
+
+    def test_set_aside_bookings_can_be_put_through_again(self):
+        self.found_a_step(stuck_database)
+
+    def test_a_transfer_that_has_waited_for_weeks_is_settled(self):
+        self.found_a_step(waiting_database)
 
     def test_an_event_with_the_old_key_settles(self):
         self.assertEqual(self.handle(booking("txn_ref")), "done")
@@ -286,12 +321,6 @@ class FixTest(unittest.TestCase):
     def test_a_transfer_booked_yesterday_settles_today(self):
         conn = self.waiting("2026-03-24T09:00:00Z")  # a Tuesday
         self.assertEqual(self.run_hours(conn, dt.datetime(2026, 3, 24, 10), 30), "settled")
-
-    def test_a_transfer_that_has_waited_for_weeks_is_settled(self):
-        oldest = dt.datetime.strptime(FACTS["oldest"][:13], "%Y-%m-%dT%H")
-        now = dt.datetime.strptime(FACTS["now"][:13], "%Y-%m-%dT%H")
-        conn = self.waiting((oldest + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        self.assertEqual(self.run_hours(conn, now + dt.timedelta(hours=1), 48), "settled")
 
     def answered(self, size):
         """What the gateway with the prod settings on main says to a provider call of `size` bytes."""

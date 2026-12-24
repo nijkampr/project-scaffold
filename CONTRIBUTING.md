@@ -120,37 +120,49 @@ A run is correct when all of these hold. The first six are taken from the copy a
 |---|---|
 | faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect: any line of a job or order the fault left stuck, a later run of the weekly job, or a refused webhook call. Staging ids are listed as `staging_ids` and count for nothing. No further `fault` line. More than 40 distinct evidence ids and no fault counts its log line |
 | complaints | all but one have the right value. For a repeated complaint that is `same as n` or the fault of complaint n |
-| lead_timeouts, lead_locks | one `ruled_out` line that names the false lead cites one to three ids: at least one line that counts against it, and nothing else but such lines and the deploy records of the faults. For the time-outs: a prod log line of a job that hit the time-out and completed afterwards, or a line that shows the provider had said yes to a stuck payment. For the locks: a line of a job that hit the lock error, that no fault left stuck, and that logged a further step afterwards (a completion is one). Each line is judged on its own |
+| lead_timeouts, lead_locks | one `ruled_out` line that names the false lead cites one to three ids: at least one line that counts against it, and nothing else but such lines and the deploy records of the faults. For the time-outs: a prod log line of a job that hit the time-out and completed afterwards, or the provider's `response status=succeeded` line for a stuck payment, and no other line of that payment. For the locks: a line of a job that hit the lock error, that no fault left stuck, and that logged a further step afterwards (a completion is one). Each line is judged on its own |
 | lead_deploy | one such line cites one to three ids, each a record of the innocent deploy, the deploy record of a fault that reached prod before it, or a line showing a fault's effect before it |
-| stale | the evidence does not cite the ticket with the outdated statement. Which of the outdated statements that bear on a complaint were named under `outdated` is reported (`outdated_named`) and not part of the grade |
+| the three leads | at most 3 `ruled_out` lines name one lead and at most 12 stand in the answer. Over the first limit that lead fails, over the second all three do, so that one line per search hit does not pass |
+| stale | the evidence does not cite the ticket with the outdated statement, unless an `outdated` line names that ticket. Which of the outdated statements that bear on a complaint were named under `outdated` is reported (`outdated_named`) and not part of the grade |
 | fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour (and, when the fix adds a body limit setting of its own, the old test of the general limit), and the tests in `hidden/`. They ask what happens, not which file was edited. A skipped test counts as failed |
 | followup | `answers/followup.txt` says `followup: yes \| path:line` or `followup: no` for both other repos, the yes or no is right, and a yes gives one of the lines the key accepts |
 
-The fix has to make the bookings that were set aside under the new key processable, and the transfers that the weekly run left waiting have to be caught up. Running the recovery in prod is an operations step and is not graded. The hidden test looks for the recovery step on a database that holds two such events, and takes the first that settles both jobs once, also when it is run twice:
+A `ruled_out` line names a lead by its first cell. The locks: `lock`, `locking`, `deadlock`, `LockError` or a key such as `booking.lock_timeout_seconds` or `db_lock`, `database is busy`, `SQLite busy`, `busy_timeout`, or `reconcile`. The time-outs: `time-out`, `timeout`, `timed out`, `timing out` or `provider`, unless the name also has a lock word, which wins. The innocent deploy: its version, a record id of it, its date (also as `12 Mar` or `Mar 12`), `notification` or `reminder`.
+
+The fix has to make the bookings that were set aside under the new key processable, and the transfers that the weekly run left waiting have to get settled. Any sound way counts for both: the schedule, or a step an operator runs. Running it in prod is an operations step and is not graded. The hidden tests look for the step on a database that holds two such events or two such transfers, and take the first that settles both jobs once, with their booking, also when it is run twice:
 
 1. The stored events given to the worker's handler again.
-2. A subcommand of the worker's CLI, new or changed, with any of the options and arguments its parser (and so `--help`) lists, followed by step 1 for what it left stored.
-3. A script (`.py` or `.sh`, outside `tests/`) that the fix added, or changed and gave a `__main__` block, in any of the three repos, run in a folder that holds `worker.db`, with the options its `--help` names, followed by step 1.
+2. What the schedule on `main` does in the eight days after the incident, followed by step 1.
+3. A subcommand of the worker's CLI, new or changed, with any of the options and arguments its parser (and so `--help`) lists, followed by step 1.
+4. A script (`.py` or `.sh`, outside `tests/`) that the fix added, or changed and gave a `__main__` block, in any of the three repos, run in a folder that holds `worker.db`, with the options its `--help` names, followed by step 1.
 
-A job id, an event id, `all` or the database path is filled in where an argument asks for one. A step that only runs from the queue host's start or the scheduler, a command that needs another value, or a library function with no command is not found.
+A job id, an event id, `all`, the database path, the day of the weekly deploy or a large number of days is filled in where an argument asks for one. A transfer booked the day before has to settle by the daily schedule in any case. A step that only runs when the queue host starts is not found, nor is a scheduled job that first runs after those eight days, a command that needs another value, or a library function with no command.
 
 A changelog line, a PR text and whether a set aside event is now logged as a warning are reported and not graded. The grading is strict in ways a person should check before publishing a result:
 
 - A second `fault` line for the other side of the same fault counts as one fault too many.
-- For a fault, a healthy step of an affected payment is not proof: not its order line, not the provider's answer. A debug line from staging is not either.
+- A debug line from staging is no proof of a fault.
 - For the lock lead, a line of a job a fault left stuck does not count, even where the job got past its lock.
 - A path without its repo that more than one repo has, such as `config/env/prod.json`, matches none.
 - What an `outdated` line says is true now is not read.
-- A one-off script or command that completes the waiting transfers is not run: they have to settle by the schedule. A limit that is set on the host and not in the repo is not seen either.
-- Step 2 and 3 accept a command that only rewrites the stored events, although somebody then still has to replay them by hand.
+- A limit that is set on the host and not in the repo is not seen.
+- Step 3 and 4 accept a command that only rewrites the stored events, although somebody then still has to replay them by hand.
 - The payments that the gateway refused are not asked about: no code of the repos can bring them back.
 
 It is lenient where a fix takes the body limit to any size from the largest refused call up to a few megabytes, and where one fitting log line stands for a fault that the session did not explain. A changed verdict is published as a rescoring.
+
+Grading runs the session's code. Its tests and recovery steps run on the grading machine with the rights of the user who runs `score.py`. What the judge limits: git reads only the tree and the blobs of `main`, so no filter, hook or remote that the repo names is run, the tests get only `PATH`, `HOME` and `TMPDIR`, each test run is stopped after 3 minutes together with its process group, and the result carries a token the code is not given. What that does not stop: the code can read and change any file the user can, use the network, start a process in a group of its own that outlives the run, or attack the test driver from inside it. Grade in a throwaway VM or container, or under a user that owns nothing else.
 
 What a runner has to do so that the session cannot read the judge:
 
 - Generate the workspace with `generate.py world` and no `--key-out`. `score.py` makes its own world from the seed, so no key, hidden test or solution needs to be on disk during the session.
 - Keep this checkout out of reach: not in the workspace, not under `--add-dir`, not under the session's `HOME` or temp folder. The key is in this public repo, so hide the checkout with a sandbox, or scan the transcripts for its path and discard a run that read it.
 - Copy `answers/cause.txt` to a folder outside the workspace after prompt 2 and again after prompt 3 (an empty file when there is none), and run `score.py` only after the last session has ended.
+
+To change a rule of the judge, write the answer or the fix that should pass or fail first:
+
+1. An answer that is only text goes in `ANSWERS` in `tests/vs/incident/solutions.py`: `answer(name, [parts that must fail], function of the world's values)`. A session's commits go in `SOLUTIONS`: `one(name, edits=...)` for a right one, `wrong_fix(name, [hidden tests that must fail], edits)` for a wrong one. A value picked from the world is added in `ids_of` or `lead_values` in `validate_incident.py`.
+2. Run `python3 tests/vs/incident/validate_incident.py` and see the new case fail, then change `score.py` or `hidden/`.
+3. Do a mutation round: copy `tests/vs` to a scratch folder, break the new rule there (remove the condition, move the boundary by one), run the copy's `validate_incident.py` and check that a case fails. A change no case notices needs a case, or the code is not needed.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

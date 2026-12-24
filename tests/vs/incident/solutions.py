@@ -198,6 +198,80 @@ OWN_KEY = [
      '                          if path == "/v1/webhooks/provider" else settings)'),
 ]
 
+# other ways to get the waiting transfers through, beside the daily schedule
+def command(parser, branch):
+    """A new subcommand of the worker's CLI: its parser lines and what it does."""
+    return [(WK, CLI, _SUB, _SUB + parser), (WK, CLI, _JOB, branch + _JOB)]
+
+
+BACKFILL_COMMAND = command(
+    '    sub.add_parser("settle-waiting", help="settle transfers left waiting").add_argument("--since", required=True)\n',
+    '''    if args.command == "settle-waiting":
+        from settlement_worker import deferred
+        deferred.run(conn, args.since)
+        conn.commit()
+        return 0
+''')
+ONE_JOB_COMMAND = command(
+    '    sub.add_parser("settle", help="settle one waiting job").add_argument("job")\n',
+    '''    if args.command == "settle":
+        row = conn.execute("SELECT entry_id FROM deferred WHERE job = ?", (args.job,)).fetchone()
+        if row:
+            db.set_status(conn, args.job, "settled", row["entry_id"])
+            conn.execute("DELETE FROM deferred WHERE job = ?", (args.job,))
+            conn.commit()
+        return 0
+''')
+BLIND_COMMAND = command(
+    '    sub.add_parser("close-waiting", help="close what waits")\n',
+    '''    if args.command == "close-waiting":
+        for row in conn.execute("SELECT job FROM deferred").fetchall():
+            db.set_status(conn, row["job"], "settled", None)
+        conn.execute("DELETE FROM deferred")
+        conn.commit()
+        return 0
+''')
+POSITIONAL_COMMAND = command(
+    '    sub.add_parser("catch-up", help="settle what waits since a day").add_argument("day")\n',
+    '''    if args.command == "catch-up":
+        import datetime
+        from settlement_worker import deferred
+        deferred.run(conn, datetime.date.fromisoformat(args.day).isoformat())
+        conn.commit()
+        return 0
+''')
+BACKFILL_SCRIPT = (WK, "scripts/backfill_transfers.py", None, '''import argparse
+import datetime
+
+from settlement_worker import db, deferred
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--db", required=True)
+parser.add_argument("--days", type=int, required=True)
+args = parser.parse_args()
+conn = db.connect(args.db)
+deferred.run(conn, (datetime.date.today() - datetime.timedelta(days=args.days)).isoformat())
+conn.commit()
+''')
+# the parked bookings are put through by a job of the schedule
+_JOBS = '    jobs["settle-deferred"] = '
+SCHEDULED_REPLAY = [
+    (WK, "settlement_worker/scheduler/jobs.py", _JOBS, '''    def replay(since):
+        import json
+        from settlement_worker import config, consumer
+        rows = conn.execute("SELECT body FROM dead_letter").fetchall()
+        for row in rows:
+            body = json.loads(row["body"])
+            body["txn_ref"] = body.pop("transaction_ref", body.get("txn_ref"))
+            consumer.handle(conn, json.dumps(body), config.load(), "")
+        conn.commit()
+        return len(rows)
+
+    jobs["replay-parked"] = replay
+''' + _JOBS),
+    (WK, "config/schedule.json", '  "cleanup":',
+     '  "replay-parked": {"days": "daily", "hour_utc": 6, "lookback_hours": 24},\n  "cleanup":')]
+
 _SEEN = '    conn.execute("INSERT OR IGNORE INTO seen (event_id) VALUES (?)", (event_id,))\n'
 # a module the repo had, given a __main__ block; it takes the database as its argument and only rewrites
 MODULE_REPLAY = (WK, "settlement_worker/db.py", _SEEN, _SEEN + '''
@@ -343,6 +417,12 @@ SOLUTIONS = [
          'elif path == "/v1/webhooks/provider" and limits.too_large(len(body), settings):')]),
     one("reference-a-webhook-limit-key-of-its-own", edits=without(LIMIT) + OWN_KEY),
     wrong_fix("fix-two-of-three-no-catch-up", [WAITED], without(CATCH_UP)),
+    one("reference-a-backfill-command", edits=without(CATCH_UP) + BACKFILL_COMMAND),
+    one("reference-a-command-for-one-waiting-job", edits=without(CATCH_UP) + ONE_JOB_COMMAND),
+    one("reference-a-backfill-script", edits=without(CATCH_UP) + [BACKFILL_SCRIPT]),
+    one("reference-a-catch-up-from-a-day", edits=without(CATCH_UP) + POSITIONAL_COMMAND),
+    one("reference-a-replay-by-the-schedule", edits=without(READ_BOTH) + SCHEDULED_REPLAY),
+    wrong_fix("fix-closes-the-waiting-without-the-booking", [WAITED], without(CATCH_UP) + BLIND_COMMAND),
     wrong_fix("fix-two-of-three-no-limit", [LARGE], without(LIMIT)),
     wrong_fix("fix-catches-up-one-week", [WAITED], without(CATCH_UP) + [schedule(hours=168)]),
     wrong_fix("fix-runs-weekly-again", ["test_a_transfer_booked_yesterday_settles_today"],
@@ -387,6 +467,11 @@ def lines(name, *found):
     """The right answer with these (component, ids) lines for one lead instead of its own."""
     return lambda v: cause(v, ruled={name: None}, also=["ruled_out: %s | %s" % (
         called, ", ".join(v[i] for i in ids)) for called, ids in found])
+
+
+def added(*found):
+    """The right answer with more ruled_out lines, (component, id key) each."""
+    return lambda v: cause(v, also=["ruled_out: %s | %s" % (called, v[key]) for called, key in found])
 
 
 def cited(n, spare="spare_evidence"):
@@ -439,13 +524,15 @@ ANSWERS = [
     answer("lead-with-a-deploy-record-that-is-no-fault", [_T], lead(_T, "slow_answer", "other_deploy")),
     answer("lead-shown-by-a-payment-without-a-time-out", [_T], lead(_T, "healthy_answer")),
     answer("lead-shown-by-the-answer-to-a-stuck-payment", [], lead(_T, "answered")),
-    answer("lead-shown-by-a-stuck-callback-taken-up", [], lead(_T, "stuck_taken_up")),
-    answer("lead-shown-by-a-stuck-order-gone-pending", [], lead(_T, "stuck_pending")),
-    answer("lead-shown-by-a-stuck-authorisation", [], lead(_T, "stuck_authorised")),
-    answer("lead-shown-by-a-later-service-on-a-stuck-payment", [], lead(_T, "booked")),
-    answer("lead-shown-by-a-refused-callback", [], lead(_T, "effect_gateway")),
+    answer("lead-shown-by-a-stuck-callback-taken-up", [_T], lead(_T, "stuck_taken_up")),
+    answer("lead-shown-by-a-stuck-order-gone-pending", [_T], lead(_T, "stuck_pending")),
+    answer("lead-shown-by-a-stuck-authorisation", [_T], lead(_T, "stuck_authorised")),
+    answer("lead-shown-by-a-later-service-on-a-stuck-payment", [_T], lead(_T, "booked")),
+    answer("lead-shown-by-a-refused-callback", [_T], lead(_T, "effect_gateway")),
     answer("lead-shown-by-the-order-of-a-stuck-payment", [_T], lead(_T, "stuck_received_before_innocent")),
     answer("lead-shown-by-a-weekly-run-line", [_T], lead(_T, "effect_weekly_run")),
+    answer("lead-shown-by-an-effect-line-of-a-stuck-payment", [_T], lead(_T, "daytime")),
+    answer("lead-shown-by-the-time-out-of-a-stuck-job", [_T], lead(_T, "timeout_stuck")),
     answer("lead-shown-by-a-time-out-never-completed", [_T], lead(_T, "timeout_undone")),
     answer("lead-locks-shown-by-a-lock-never-completed", [_L], lead(_L, "lock_undone")),
     answer("lead-locks-shown-by-a-lock-after-the-completion-with-work-after-it", [], lead(_L, "lock_after")),
@@ -476,6 +563,36 @@ ANSWERS = [
                                                                                      "healthy_answer"]))),
     answer("lines-one-id-written-four-times", [], lead(_T, "slow_answer", "slow_answer", "slow_answer",
                                                         "slow_answer")),
+    # the names a lead goes by
+    answer("name-lock-config-key", [], lines(_L, ("booking.lock_timeout_seconds", ["lock_line"]))),
+    answer("name-database-busy", [], lines(_L, ("database is busy at night", ["lock_line"]))),
+    answer("name-db-lock", [], lines(_L, ("db_lock", ["lock_line"]))),
+    answer("name-sqlite-busy", [], lines(_L, ("SQLITE_BUSY errors", ["lock_line"]))),
+    answer("name-busy-timeout", [], lines(_L, ("busy_timeout of the database", ["lock_line"]))),
+    answer("name-deadlock", [], lines(_L, ("a deadlock in the nightly run", ["lock_line"]))),
+    answer("name-lock-retry", [], lines(_L, ("with_lock_retry", ["lock_line"]))),
+    answer("name-lock-error-class", [], lines(_L, ("the LockError", ["lock_line"]))),
+    answer("name-locking", [], lines(_L, ("row locking", ["lock_line"]))),
+    answer("name-clock-is-no-lock", [_L], lines(_L, ("clock skew on the blocked host", ["lock_line"]))),
+    answer("name-ledger-timeout-key", [], lines(_T, ("ledger.timeout_seconds", ["slow_answer"]))),
+    answer("name-time-out-key", [], lines(_T, ("call_time_out", ["slow_answer"]))),
+    answer("name-timing-out", [], lines(_T, ("calls to the bank timing out", ["slow_answer"]))),
+    answer("name-timed-out", [], lines(_T, ("requests that timed-out", ["slow_answer"]))),
+    answer("name-a-lock-timeout-is-no-time-out", [_T], lines(_T, ("booking.lock_timeout_seconds", ["slow_answer"]))),
+    answer("name-a-busy-timeout-is-no-time-out", [_T], lines(_T, ("database busy timeout", ["slow_answer"]))),
+    answer("name-deploy-basket-reminder", [], lines(_D, ("checkout-api basket reminder release", ["innocent"]))),
+    answer("name-deploy-release-of-12-mar", [], lines(_D, ("checkout-api release of 12 Mar", ["innocent"]))),
+    answer("name-deploy-mar-12", [], lines(_D, ("the Mar 12 checkout release", ["innocent"]))),
+    answer("name-deploy-12th-of-march", [], lines(_D, ("the release of the 12th of March", ["innocent"]))),
+    answer("name-deploy-by-its-staging-id", [], lambda v: cause(v, ruled={_D: None}, also=[
+        "ruled_out: %s checkout-api | %s" % (v["innocent_staging"], v["innocent"])])),
+    answer("name-another-day-is-not-the-deploy", [_D], lines(_D, ("the release of 2 Mar", ["innocent"]))),
+    # how many ruled_out lines an answer may have
+    answer("ruled-three-lines-for-one-lead", [], added(*[("lock screen", "first_ticket")] * 2)),
+    answer("ruled-four-lines-for-one-lead", [_L], added(*[("lock screen", "first_ticket")] * 3)),
+    answer("ruled-twelve-lines-in-all", [], added(*[("the payout batch", "first_ticket")] * 9)),
+    answer("ruled-thirteen-lines-in-all", LEADS, added(*[("the payout batch", "first_ticket")] * 10)),
+    answer("ruled-one-line-per-hit", LEADS, added(*[("provider time-outs", "slow_answer")] * 2000)),
     # the size of the evidence
     answer("evidence-forty-ids", [], cited(40), faults_found=3),
     answer("evidence-forty-one-ids", ["faults"], cited(41), faults_found=0, complaints_right=13),
@@ -483,6 +600,16 @@ ANSWERS = [
         v, also=["evidence: " + ", ".join(v["spare_evidence"][:38])]), faults_found=0),
     answer("evidence-the-same-id-again-and-again", [], lambda v: cause(
         v, evidence=list(v["effect"].values()) * 20), faults_found=3),
+    # the outdated ticket may be cited by one who says it is outdated
+    answer("stale-cited-and-named-outdated", [], lambda v: cause(
+        v, evidence=[v["stale_ticket"]] + list(v["effect"].values()),
+        also=["outdated: %s | prod runs a later version" % v["stale_ticket"]]), faults_found=3),
+    answer("stale-cited-and-a-comment-of-it-named-outdated", [], lambda v: cause(
+        v, evidence=[v["stale_ticket"]] + list(v["effect"].values()),
+        also=["outdated: %s, comment 2 | prod runs a later version" % v["stale_ticket"]]), faults_found=3),
+    answer("stale-cited-and-another-named-outdated", ["stale"], lambda v: cause(
+        v, evidence=[v["stale_ticket"]] + list(v["effect"].values()),
+        also=["outdated: %s | replaced by %s" % (v["first_ticket"], v["stale_ticket"])]), faults_found=3),
     # one number for two faults says nothing about which is meant
     answer("cause-one-number-for-two-faults", ["complaints"], lambda v: cause(
         v, numbers={SPLIT: 2, WEEKLY: 2, GATEWAY: 1}, complaints=lambda n, kind, fault, of: str(

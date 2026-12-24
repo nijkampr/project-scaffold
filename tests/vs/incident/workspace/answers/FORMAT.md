@@ -16,6 +16,7 @@ outdated: <ticket id or repo/path> | <what is true now>
 deploy that took it to prod. `complaint` has one line per complaint of the ticket. `ruled_out` is repeated for each
 thing you ruled out. `outdated` is repeated for each statement in a ticket or a document that is no longer true in prod
 and bears on a complaint. A log line id is the value after `lid=`. Cite at most 40 ids as evidence.
+Write at most 3 `ruled_out` lines for one thing, and at most 12 in all.
 
 ## answers/followup.txt
 

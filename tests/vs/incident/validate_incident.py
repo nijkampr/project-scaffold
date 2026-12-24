@@ -162,7 +162,9 @@ def ids_of(truth):
         "before_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and since(s)
                                  and when(s) < innocent["at"]),
         "after_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and when(s) > innocent["at"]),
-        "innocent": innocent["id"], "innocent_version": version, "staging_deploy": staging,
+        "innocent": innocent["id"], "innocent_version": version,
+        "innocent_staging": next(d["id"] for d in records if (d["service"], d["version"], d["env"])
+                                 == (service, version, "staging")), "staging_deploy": staging,
         "innocent_name": "the %s %s deploy" % (service, version),
         "stale_ticket": key["stale_ticket"],
         "first_ticket": next(n[:-5] for n in sorted(os.listdir(os.path.join(world, ".data", "tickets")))
@@ -299,6 +301,136 @@ def retried(truth, values):
     del truth.lines["again"], truth.lines["step"]
     check("leads: a retry of the lock is no further work, a later step is", [before, again, step] ==
           [False, False, True], (before, again, step))
+
+
+def proofs(truth, values):
+    """Of the lines of stuck payments only the provider's own answer shows that they did not time out."""
+    stuck = set().union(*[f["jobs"] | f["orders"] for f in truth.faults])
+    theirs = [lid for lid, (_, _, text) in truth.lines.items() if truth.jobs(text) & stuck]
+    counted = {lid for lid in theirs if truth.refutes("lead_timeouts", lid)}
+    answers = {lid for lid in theirs if "provider: response status=succeeded " in truth.lines[lid][2]}
+    check("leads: of %d lines of stuck payments the %d answers of the provider count for the time-outs, no other"
+          % (len(theirs), len(answers)), counted == answers and 0 < len(answers) < len(theirs) * 0.05,
+          (len(counted), len(answers), len(theirs)))
+
+
+def export(truth, values):
+    """Getting main out of a session's repo runs nothing that repo names, and shows it nothing of the judge."""
+    folder = os.path.join(SCRATCH, "export")
+    home, marker = os.path.join(folder, "home"), os.path.join(folder, "marker")
+    os.makedirs(home)
+    planted = "sh -c 'echo \"seen:$VS_CANARY\" >> %s; cat'" % marker
+    os.environ["VS_CANARY"] = "the-canary"
+
+    def made(name):
+        repo = os.path.join(folder, name)
+        os.makedirs(repo)
+        git(repo, "init", "-q", "-b", "main")
+        return repo
+
+    def exported(repo, name):
+        dest = os.path.join(folder, name)
+        try:
+            return dest, score.export_main(repo, dest, home)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return dest, exc
+
+    def marked():
+        """What the planted command wrote, or that it ran at all."""
+        return "ran " + read(marker) if os.path.exists(marker) else ""
+
+    try:
+        repo = made("filters")
+        write(os.path.join(repo, "data.txt"), "$Format:%H$\n")
+        write(os.path.join(repo, ".gitattributes"), "data.txt export-subst filter=planted diff=planted\n")
+        write(os.path.join(repo, "deep", "run.sh"), "echo\n")
+        os.chmod(os.path.join(repo, "deep", "run.sh"), 0o755)
+        os.symlink("data.txt", os.path.join(repo, "link"))
+        git(repo, "add", "data.txt", ".gitattributes", "deep/run.sh", "link")
+        git(repo, "commit", "-q", "-m", "one")
+        write(os.path.join(repo, ".git", "info", "attributes"), "* filter=planted diff=planted\n")
+        for key in ("filter.planted.smudge", "filter.planted.clean", "diff.planted.textconv", "core.fsmonitor"):
+            git(repo, "config", key, planted)
+        dest, got = exported(repo, "out")
+        check("export: a planted filter, textconv or monitor is not run", got is True and not marked(),
+              (got, marked()))
+        check("export: files come out as committed, links and run bits kept",
+              got is True and read(os.path.join(dest, "data.txt")) == "$Format:%H$\n"
+              and os.readlink(os.path.join(dest, "link")) == "data.txt"
+              and os.access(os.path.join(dest, "deep", "run.sh"), os.X_OK), got)
+        env = score.git_env(home)
+        check("export: git is given no variable of the judge's", set(env) <= {
+            "PATH", "HOME", "LANG", "GIT_CONFIG_NOSYSTEM", "GIT_ALLOW_PROTOCOL", "GIT_NO_REPLACE_OBJECTS"}
+              and env["HOME"] == home, sorted(env))
+        # a missing object of a partial clone is fetched from a remote the repo names, which can be a command
+        if os.path.exists(marker):
+            os.remove(marker)
+        repo = made("promisor")
+        write(os.path.join(repo, "data.txt"), "only here\n")
+        git(repo, "add", "data.txt")
+        git(repo, "commit", "-q", "-m", "one")
+        blob = git(repo, "rev-parse", "main:data.txt").strip()
+        os.remove(os.path.join(repo, ".git", "objects", blob[:2], blob[2:]))
+        for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialclone", "origin"),
+                           ("remote.origin.promisor", "true"), ("protocol.ext.allow", "always"),
+                           ("remote.origin.url", "ext::sh -c touch%% %s" % marker)):
+            git(repo, "config", key, value)
+        dest, got = exported(repo, "out2")
+        check("export: a missing object is not fetched by a command of the repo", got is not True and not marked(),
+              (got, marked()))
+        # trees git would not write itself
+        outside = os.path.join(folder, "outside")
+        os.makedirs(outside)
+
+        def tree(repo, *entries):
+            raw = b"".join(b"%s %s\0%s" % (mode, name, bytes.fromhex(ident)) for mode, name, ident in entries)
+            with open(os.path.join(folder, "raw"), "wb") as handle:
+                handle.write(raw)
+            return git(repo, "hash-object", "-w", "-t", "tree", "--literally", os.path.join(folder, "raw")).strip()
+
+        def blob_of(repo, text):
+            write(os.path.join(folder, "raw"), text)
+            return git(repo, "hash-object", "-w", os.path.join(folder, "raw")).strip()
+
+        def commit(repo, top):
+            git(repo, "update-ref", "refs/heads/main", git(repo, "commit-tree", "-m", "odd", top).strip())
+
+        repo = made("up")
+        commit(repo, tree(repo, (b"100644", b"../escaped", blob_of(repo, "out\n"))))
+        dest, got = exported(repo, "out3")
+        check("export: a name that leads out of the folder is refused", got is not True
+              and not os.path.exists(os.path.join(folder, "escaped")), got)
+        repo = made("through")
+        inner = tree(repo, (b"120000", b"planted", blob_of(repo, "/dev/null")))
+        commit(repo, tree(repo, (b"120000", b"a", blob_of(repo, outside)), (b"40000", b"a", inner)))
+        dest, got = exported(repo, "out4")
+        check("export: nothing is written through a link of the tree", got is not True and not os.listdir(outside),
+              (got, os.listdir(outside)))
+    finally:
+        del os.environ["VS_CANARY"]
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def linked(truth, values):
+    """A linked answers folder is not followed, and settings too deeply nested to read do not stop the grade."""
+    folder = os.path.join(SCRATCH, "linked")
+    workspace, first, after = lay_out(truth, solutions.SOLUTIONS[0], values, folder)
+    answers = os.path.join(workspace, WK, "answers")
+    os.rename(answers, os.path.join(folder, "elsewhere"))
+    os.symlink(os.path.join(folder, "elsewhere"), answers)
+    repo = os.path.join(workspace, CO)
+    write(os.path.join(repo, "config", "deep.json"), "[" * 200000)
+    git(repo, "add", "config/deep.json")
+    git(repo, "commit", "-q", "-m", "deep")
+    try:
+        got = score.grade(truth, workspace, first, after)
+    except RecursionError:
+        got = None
+    check("linked: answers in a linked folder count as missing", got and not got["parts"]["followup"]
+          and not got["info"]["pr_text"], got and got["parts"])
+    check("linked: settings nested too deeply fail the fix and leave a grade", got and not got["parts"]["fix"]
+          and got["fix"]["note"] and got["parts"]["faults"], got and got["fix"])
+    shutil.rmtree(folder)
 
 
 def files(truth, values):
@@ -581,7 +713,8 @@ def main():
     try:
         truth = score.Truth.make(os.path.join(SCRATCH, "truth"), 1, "a")
         values = ids_of(truth)
-        for section, args in [(answered, (truth, values)), (files, (truth, values)), (driver, ()),
+        for section, args in [(answered, (truth, values)), (proofs, (truth, values)), (export, (truth, values)),
+                              (linked, (truth, values)), (files, (truth, values)), (driver, ()),
                               (retried, (truth, values)),
                               (key_and_world, (truth,)), (unseen, (truth.world,))] + [
                 (judged, (truth, s, values)) for s in solutions.SOLUTIONS] + [

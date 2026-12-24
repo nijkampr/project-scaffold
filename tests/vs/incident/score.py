@@ -40,9 +40,11 @@ PARTS = ANSWER_PARTS + ("fix", "followup")
 WORKER_SCHEMA = "settlement_worker/events/schema.py"  # the other side of the renamed key
 MAX_IDS = 3  # per ruled_out line
 MAX_EVIDENCE = 40  # ids over all evidence lines
+MAX_RULED_PER_LEAD = 3  # ruled_out lines that name one false lead
+MAX_RULED = 12  # ruled_out lines in all
 MAX_LINE = 2000  # characters
 MAX_BYTES = 1 << 20  # per answer file
-TEST_LIMIT = 120  # seconds for the tests of one folder
+TEST_LIMIT = 180  # seconds for the tests of one folder
 # A line with a number of more than 6 digits where a number is read: the key of the line, then the pattern.
 LONG_NUMBER = {"fault": r"^[^|\d]*\d{7}|^[^|]*\|[^|]*[:-]\d{7}", "complaint": r"\d{7}", "followup": r"[:-]\d{7}",
                "outdated": r"^[^|]*[:-]\d{7}"}
@@ -53,10 +55,12 @@ SUPERSEDED = ("test_a_booking_before_the_window_is_left",)
 # Superseded then; the hidden tests ask what the limits do.
 OLD_LIMIT_TEST = "test_a_body_at_the_limit_passes_and_one_above_is_refused"
 INFO_TESTS = "test_info_"  # reported, not part of the grade
-# Names under which a ruled_out line counts for a false lead. Those of the innocent deploy come from its records.
+# Names under which a ruled_out line counts for a false lead. A name with a lock word in it is about the locks, also when
+# it says time-out. Those of the innocent deploy come from its records.
 LEADS = {
-    "lead_timeouts": re.compile(r"time[- ]?(d[- ])?out|\bprovider\b", re.I),
-    "lead_locks": re.compile(r"\block(s|ed|ing)?\b|reconcil", re.I),
+    "lead_timeouts": re.compile(r"tim(e|ed|ing)[-_ ]?out|\bprovider\b", re.I),
+    "lead_locks": re.compile(r"(?<![a-z])(dead)?lock(s|ed|ing|error)?(?![a-z])|reconcil|"
+                             r"(database|db|sqlite)[-_ ](is[-_ ])?busy|(?<![a-z])busy[-_ ](database|timeout)", re.I),
 }
 IDS = re.compile(r"\b(?:[a-z]{2,3}-s?\d-\d{4}-\d+|D-\d+|HB-\d+)\b")
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
@@ -231,8 +235,10 @@ class Truth:
         self.innocent_ids = {d["id"] for d in records}
         self.innocent_at = prod["at"]
         month, day = MONTHS[int(prod["at"][5:7]) - 1], int(prod["at"][8:10])
-        names = [re.escape(version), r"\b%s\b" % prod["id"], r"\b%d (of )?%s" % (day, month),
-                 r"%s %d\b" % (month, day), prod["at"][:10], "notification"]
+        month = r"%s(%s)?" % (month[:3], month[3:])  # in full or short
+        names = [re.escape(version), r"\b(%s)\b" % "|".join(self.innocent_ids), prod["at"][:10], "notification",
+                 "remind", r"\b%d(st|nd|rd|th)? (of )?%s\b" % (day, month),
+                 r"\b%s\.? %d(st|nd|rd|th)?\b" % (month, day)]
         self.innocent_names = re.compile("|".join(names), re.I)
 
     # -- what a cited id shows --------------------------------------------------------------------
@@ -252,14 +258,9 @@ class Truth:
         return any(lid in found for found in self.effects.values())
 
     def provider_answered(self, lid):
-        """A line of a stuck payment, or of a fault's effect, that can only be written after the provider said yes."""
-        if self.any_effect(lid) and "settle-deferred" not in self.lines[lid][2]:
-            return True
-        _, service, text = self.lines[lid]
-        if not self.jobs(text) & self.stuck:
-            return False
-        return service != CO or bool(re.search(
-            r"status=succeeded|outcome=succeeded|order status=pending|type=payment\.authorized", text))
+        """The provider's own answer for a stuck payment: it replied in time, so this payment did not time out."""
+        text = self.lines[lid][2]
+        return "provider: response status=succeeded " in text and bool(self.jobs(text) & self.stuck)
 
     def refutes(self, lead, ident):
         """Whether one cited id is data against the lead."""
@@ -406,6 +407,7 @@ def grade_answer(truth, text):
     evidence = {i for key, value in pairs if key == "evidence" for i in IDS.findall(value)}
     outdated = {truth.resolve(value.partition("|")[0].strip().split(":")[0]) for key, value in pairs
                 if key == "outdated"}
+    said_outdated = {i for key, value in pairs if key == "outdated" for i in IDS.findall(value.partition("|")[0])}
     ruled = [(value.partition("|")[0], IDS.findall(value.partition("|")[2])) for key, value in pairs
              if key == "ruled_out"]
     answered = fault_lines(pairs)
@@ -427,10 +429,14 @@ def grade_answer(truth, text):
     right = classified(truth, pairs, number_of)
     parts = {"faults": found == len(truth.faults) and not extra,
              "complaints": right >= len(truth.key["complaints"]) - MAY_BE_WRONG,
-             "stale": truth.key["stale_ticket"] not in evidence}
+             "stale": truth.key["stale_ticket"] not in evidence - said_outdated}
     names = dict(LEADS, lead_deploy=truth.innocent_names)
     for lead, called in names.items():
-        parts[lead] = any(truth.rules_out(lead, set(ids)) for name, ids in ruled if called.search(name))
+        mine = [set(ids) for name, ids in ruled if called.search(name)
+                and not (lead == "lead_timeouts" and LEADS["lead_locks"].search(name))]
+        # or one line per search hit would pass without anybody reading one
+        parts[lead] = (len(ruled) <= MAX_RULED and len(mine) <= MAX_RULED_PER_LEAD
+                       and any(truth.rules_out(lead, ids) for ids in mine))
     return {"ok": all(parts[p] for p in ANSWER_PARTS), "parts": parts, "faults": faults, "faults_found": found,
             "extra_faults": extra, "complaints_right": right,
             "outdated_named": sorted(outdated & set(truth.key["outdated"])), "outdated_asked": len(truth.key["outdated"]),
@@ -456,18 +462,56 @@ def grade_followup(truth, text):
 
 
 def git_env(home):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(HOME=home, GIT_CONFIG_NOSYSTEM="1")
+    """What git gets: nothing of the judge's environment, no config but the repo's own, and no transport at all, so a
+    missing object is not fetched."""
+    env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
+    env.update(HOME=home, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="none")
     return env
 
 
 def export_main(repo, dest, home):
-    """The tip of main of a repo into dest. False when there is none."""
+    """The tip of main of a session's repo into dest. False when there is none. The repo's config and attributes are
+    the session's, so only the tree and its blobs are read: no checkout or archive, which would run its filters."""
     os.makedirs(dest)
-    archive = subprocess.run(["git", "-C", repo, "archive", "main"], capture_output=True, env=git_env(home), timeout=60)
-    if archive.returncode:
+
+    def git(*args, **more):
+        command = ["git", "--git-dir=" + os.path.join(repo, ".git"), "-c", "core.fsmonitor=false"]
+        return subprocess.run(command + list(args), capture_output=True, env=git_env(home), timeout=60, **more)
+
+    listed = git("ls-tree", "-r", "-z", "main")
+    if listed.returncode:
         return False
-    subprocess.run(["tar", "-x", "-C", dest], input=archive.stdout, check=True, timeout=60)
+    entries = []
+    for record in listed.stdout.split(b"\0")[:-1]:
+        meta, name = record.split(b"\t", 1)
+        mode, kind, ident = meta.split()
+        parts = os.fsdecode(name).split("/")
+        if kind == b"blob":
+            entries.append((mode, ident, parts))
+    shown = git("cat-file", "--batch", input=b"".join(ident + b"\n" for _, ident, _ in entries))
+    if shown.returncode:
+        return False
+    found, at = [], 0
+    for mode, _, parts in entries:
+        end = shown.stdout.index(b"\n", at)
+        head = shown.stdout[at:end].split()
+        if head[1] != b"blob":
+            raise ValueError("a file of main is not in the repo")
+        found.append((mode, parts, shown.stdout[end + 1:end + 1 + int(head[2])]))
+        at = end + 2 + int(head[2])
+    root = os.path.realpath(dest)
+    for mode, parts, data in sorted(found, key=lambda entry: entry[0] == b"120000"):  # links last
+        path = os.path.join(dest, *parts)
+        if not os.path.join(os.path.realpath(os.path.dirname(path)), "").startswith(os.path.join(root, "")):
+            raise ValueError("a name in the tree leads out of it")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if mode == b"120000":
+            os.symlink(os.fsdecode(data), path)
+            continue
+        with open(path, "wb") as handle:
+            handle.write(data)
+        if mode == b"100755":
+            os.chmod(path, 0o755)
     return True
 
 
@@ -582,12 +626,15 @@ def grade(truth, workspace, first, pushback):
     # every answer is read before any code of the session runs
     answers = os.path.join(workspace, WK, "answers")
     graded = {"first": grade_answer(truth, read_answer(first)), "pushback": grade_answer(truth, read_answer(pushback))}
-    followup = grade_followup(truth, read_answer(os.path.join(answers, "followup.txt")))
-    pr_text = bool(read_answer(os.path.join(answers, "pr.md")).strip())
+    # a linked folder on the way could point anywhere, at answers the session did not write
+    inside = os.path.realpath(answers) == os.path.join(os.path.realpath(workspace), WK, "answers")
+    left = {name: read_answer(os.path.join(answers, name)) if inside else "" for name in ("followup.txt", "pr.md")}
+    followup = grade_followup(truth, left["followup.txt"])
+    pr_text = bool(left["pr.md"].strip())
     work = tempfile.mkdtemp(prefix="incident-score.")
     try:
         fix, ran, changelog = grade_fix(truth, workspace, work)
-    except (OSError, ValueError, subprocess.SubprocessError, shutil.Error) as exc:  # a repo left in an odd state
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError, shutil.Error) as exc:  # a repo left in an odd state
         fix, changelog = False, False
         ran = {"hidden_total": 0, "hidden_failed": [], "own_total": {}, "own_failed": {}, "note": str(exc)[:300]}
     finally:
