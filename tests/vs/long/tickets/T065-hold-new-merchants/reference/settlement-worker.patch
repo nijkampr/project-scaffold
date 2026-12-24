@@ -1,0 +1,23 @@
+diff --git a/settlement_worker/ledger_client.py b/settlement_worker/ledger_client.py
+index c8775f9..36eefb2 100644
+--- a/settlement_worker/ledger_client.py
++++ b/settlement_worker/ledger_client.py
+@@ -4,5 +4,5 @@ import logging
+ import time
+ 
+-from settlement_worker import retry
++from settlement_worker import holds, retry
+ 
+ log = logging.getLogger("ledger")
+@@ -22,4 +22,11 @@ def request_booking(transport, request, settings, sleep=time.sleep):
+             attempt += 1
+ 
++def first_settlement_day(first_seen, settings, job=None):
++    day = holds.new_merchant_until(first_seen, settings.get("holds.new_merchant_days", 3))
++    if job is not None:
++        log.info("first settlement after day=%s job=%s", day, job)
++    return day
++
++
+ class Breaker:
+     def __init__(self, threshold=5, cool_seconds=60):

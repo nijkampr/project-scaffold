@@ -1,0 +1,40 @@
+diff --git a/ledger_service/balances.py b/ledger_service/balances.py
+index 82962e5..b9ee70f 100644
+--- a/ledger_service/balances.py
++++ b/ledger_service/balances.py
+@@ -17,2 +17,7 @@ def owed_to_merchants(conn):
+ def above(conn, limit_minor):
+     return sorted(name for name, amount in owed_to_merchants(conn).items() if amount > limit_minor)
++
++def owed_above(conn, limit_minor):
++    """(merchant, amount) of those we owe more than the limit, the largest first."""
++    found = [row for row in owed_to_merchants(conn).items() if row[1] > limit_minor]
++    return sorted(found, key=lambda row: row[0])
+diff --git a/ledger_service/chart.py b/ledger_service/chart.py
+index 0c16826..a865346 100644
+--- a/ledger_service/chart.py
++++ b/ledger_service/chart.py
+@@ -3,10 +3,11 @@ import argparse
+ import sys
+ 
+-from ledger_service import accounts
++from ledger_service import accounts, balances, db
+ 
+ 
+ def build_parser():
+     parser = argparse.ArgumentParser(prog="chart")
+-    parser.add_argument("group", nargs="?")
++    parser.add_argument("group", nargs="?", help="a group, or above")
++    parser.add_argument("limit", nargs="?", type=int, help="the limit of above, in minor units")
+     return parser
+ 
+@@ -14,4 +15,9 @@ def build_parser():
+ def main(argv=None, conn=None, out=sys.stdout):
+     args = build_parser().parse_args(argv)
++    if args.group == "above" and args.limit is not None:
++        rows = balances.owed_above(conn or db.connect("ledger.db"), args.limit)
++        out.write("".join("%s %d\n" % (merchant, amount) for merchant, amount in rows))
++        out.write("total=%d\n" % len(rows))
++        return 0
+     if args.group is None:
+         for name in sorted(accounts.GROUPS):

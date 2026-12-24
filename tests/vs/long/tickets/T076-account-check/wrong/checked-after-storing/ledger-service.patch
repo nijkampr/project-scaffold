@@ -1,0 +1,53 @@
+diff --git a/ledger_service/book.py b/ledger_service/book.py
+index bd6526e..7f2f817 100644
+--- a/ledger_service/book.py
++++ b/ledger_service/book.py
+@@ -2,5 +2,5 @@
+ import logging
+ 
+-from ledger_service import outbox, posting
++from ledger_service import accounts, outbox, posting
+ from ledger_service.events import builders, publish
+ 
+@@ -21,4 +21,6 @@ def write(conn, entry):
+     conn.executemany("INSERT INTO lines VALUES (?, ?, ?)",
+                      [(entry["entry_id"], account, amount) for account, amount in entry["lines"]])
++    for account, _ in entry["lines"]:
++        accounts.check(account)
+     log.info("booked job=%s entry=%s lines=%d", entry["job"], entry["entry_id"], len(entry["lines"]))
+     log.info("booking amounts job=%s cash=%d lines=%d", entry["job"], dict(entry["lines"]).get("cash", 0),
+diff --git a/ledger_service/chart.py b/ledger_service/chart.py
+new file mode 100644
+index 0000000..0c16826
+--- /dev/null
++++ b/ledger_service/chart.py
+@@ -0,0 +1,29 @@
++"""The chart of accounts, for the person on duty."""
++import argparse
++import sys
++
++from ledger_service import accounts
++
++
++def build_parser():
++    parser = argparse.ArgumentParser(prog="chart")
++    parser.add_argument("group", nargs="?")
++    return parser
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    args = build_parser().parse_args(argv)
++    if args.group is None:
++        for name in sorted(accounts.GROUPS):
++            out.write("%s %s\n" % (name, accounts.GROUPS[name]))
++        out.write("total=%d\n" % len(accounts.GROUPS))
++        return 0
++    if args.group not in accounts.GROUPS:
++        out.write("not found\n")
++        return 2
++    out.write("%s %s\n" % (args.group, accounts.GROUPS[args.group]))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

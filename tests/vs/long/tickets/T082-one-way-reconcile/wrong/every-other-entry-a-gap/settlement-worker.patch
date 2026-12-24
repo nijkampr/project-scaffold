@@ -1,0 +1,34 @@
+diff --git a/settlement_worker/reconcile.py b/settlement_worker/reconcile.py
+index bb5196c..ff0d835 100644
+--- a/settlement_worker/reconcile.py
++++ b/settlement_worker/reconcile.py
+@@ -9,9 +9,12 @@ log = logging.getLogger("reconcile")
+ def run(conn, ledger_entries):
+     log.info("reconcile started")
+-    gaps = []
++    missing, known, checked = [], set(), 0
+     for row in conn.execute("SELECT job, entry_id FROM jobs WHERE status = 'settled'"):
++        known.add(row["entry_id"])
++        checked += 1
+         if row["entry_id"] not in ledger_entries:
+-            gaps.append(row["job"])
+-    log.info("reconcile finished checked=%d gaps=%d", len(ledger_entries), len(gaps))
++            missing.append(row["job"])
++    gaps = sorted(missing) + sorted(set(ledger_entries) - known)
++    log.info("reconcile finished checked=%d gaps=%d", checked, len(gaps))
+     return gaps
+ 
+diff --git a/tests/test_t082.py b/tests/test_t082.py
+new file mode 100644
+index 0000000..a17a309
+--- /dev/null
++++ b/tests/test_t082.py
+@@ -0,0 +1,8 @@
++import unittest
++
++from settlement_worker import db, reconcile
++
++
++class BothWaysTest(unittest.TestCase):
++    def test_t082_an_entry_without_a_job_is_a_gap(self):
++        self.assertEqual(reconcile.run(db.connect(), {"en-1"}), ["en-1"])

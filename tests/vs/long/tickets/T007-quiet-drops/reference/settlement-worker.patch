@@ -1,0 +1,11 @@
+diff --git a/settlement_worker/consumer.py b/settlement_worker/consumer.py
+index 381806f..bc4c00c 100644
+--- a/settlement_worker/consumer.py
++++ b/settlement_worker/consumer.py
+@@ -24,5 +24,5 @@ def handle(conn, raw, settings, received_at=""):
+     except parse.Unreadable as exc:
+         db.park(conn, event_id or "unknown", _peek(raw, "job"), _peek(raw, "type") or "?", raw, exc.code, received_at)
+-        log.debug("event set aside event=%s queue=dead_letter code=%s", event_id, exc.code)
++        log.warning("event set aside event=%s queue=dead_letter code=%s", event_id, exc.code)
+         return "set_aside"
+     if db.already_seen(conn, event["event_id"]):

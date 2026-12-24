@@ -1,0 +1,13 @@
+diff --git a/ledger_service/exports/bookkeeping.py b/ledger_service/exports/bookkeeping.py
+index 9e99816..18b7091 100644
+--- a/ledger_service/exports/bookkeeping.py
++++ b/ledger_service/exports/bookkeeping.py
+@@ -7,4 +7,7 @@ def block(entry, date):
+ 
+ def journal(entries, date):
++    for entry in entries:
++        if sum(v for _, v in entry["lines"]) != 0:
++            raise ValueError("unbalanced %s" % entry["entry_id"])
+     total = sum(v for e in entries for _, v in e["lines"] if v > 0)
+-    return "\n\n".join([block(e, date) for e in entries] + ["TOTAL %d" % total]) + "\n"
++    return "\n".join([block(e, date) for e in entries] + ["TOTAL %d" % total]) + "\n"

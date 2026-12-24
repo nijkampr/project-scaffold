@@ -20,7 +20,7 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
 
 The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
-`run-tests.sh` is cut into three parts, and `bash tests/run-tests.sh core` (or `vs`, or `chain`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `chain` the comparison over a chain of tickets. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the three parts add up to the count of a full run plus twice the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
+`run-tests.sh` is cut into four parts, and `bash tests/run-tests.sh core` (or `vs`, `chain` or `long`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `chain` the comparison over a chain of tickets, `long` the long session task in `tests/vs/long/`. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the four parts add up to the count of a full run plus three times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -49,7 +49,7 @@ Commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--ch
 
 `.github/workflows/test.yml` runs the tests on ubuntu-22.04 (jq 1.6), ubuntu-latest (jq 1.7) and macOS (bash 3.2).
 
-The suite runs in its parts side by side, one job per system and part, so a run has up to nine `test` jobs, named like `test (macos-latest, vs)`. The other steps (syntax, docs, install and the rest) run once per system, in the `core` job. A new part goes into `PARTS` in `tests/run-tests.sh` and into the matrix of the workflow. In the first run with parts, `core` took 16 minutes on macOS, and the parts that finished on Ubuntu took 9 to 13. When one part grows much longer than the others, move a stage or add a part. Keep the number of parts small: few macOS jobs can run at once on a free account. A job that never got a runner shows as cancelled after about 15 minutes with no step started. That is not a test failure: run the failed jobs again. `ci-ok` is red all the same.
+The suite runs in its parts side by side, one job per system and part, so a run has up to twelve `test` jobs, named like `test (macos-latest, vs)`. The other steps (syntax, docs, install and the rest) run once per system, in the `core` job. A new part goes into `PARTS` in `tests/run-tests.sh` and into the matrix of the workflow. In the first run with parts, `core` took 16 minutes on macOS, and the parts that finished on Ubuntu took 9 to 13. When one part grows much longer than the others, move a stage or add a part. Keep the number of parts small: few macOS jobs can run at once on a free account. A job that never got a runner shows as cancelled after about 15 minutes with no step started. That is not a test failure: run the failed jobs again. `ci-ok` is red all the same.
 
 | Event | Systems |
 |---|---|
@@ -90,7 +90,10 @@ tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b; task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
+                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b;
+                       task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
+tests/vs/long/         the long session task: the work queue, its tickets/, the scorer and their test test_long.py
+                       (the `long` part of run-tests.sh runs it; nothing paid)
 tests/vs/run-incident.sh  the runner of that task (spends real tokens, never run in CI), with incident_account.py, incident_report.py, incident_setup.py and
                        its tests test-incident.sh, test-incident-report.py and incident-fake/
 .github/               the CI workflow and ci-logic.sh
@@ -259,5 +262,71 @@ Read the trial before the counted set. In each record, `cost_resets` should be 0
 - The scan of the transcripts sees paths that a call names. It does not see what a script opens by itself. `--sandbox` also hides the checkout and the run folder from the session, with `sandbox-exec` on macOS or `bwrap` on Linux. It is off by default: it has been tried with the fake `claude` of the tests only.
 
 `tests/vs/test-incident.sh` and `tests/vs/test-incident-report.py` test the runner against a fake `claude`, the accounting and the verdict rule.
+
+### The long session task
+
+`tests/vs/long/` is the start of a second task on that world, one unattended session that takes work items from a queue for hours. It is not run yet: the queue holds 150 tickets (T001 to T150), and there is no runner. The session works in `<run>/world` and gets one ticket at a time with `work next`, which records the time, the `HEAD` of the three repos and the answer files in `<run>/queue/checkpoints.jsonl`. The backlog is stored scrambled, which keeps it out of a search and is no protection against a session that reads the script. Scoring checks out each recorded state and runs the hidden tests of that ticket and of all before it:
+
+```bash
+python3 tests/vs/long/make_run.py <new folder> --seed 7
+python3 tests/vs/long/score.py <that folder> --seed 7 --out records.json
+python3 tests/vs/long/validate_long.py
+python3 tests/vs/long/test_long.py
+```
+
+An answer is compared with what the ticket's `ANSWER` gives for the world of the seed, not with what the session's own repos hold at that point. Where a question is about code that earlier tickets changed (T120 asks which functions call one function), the expected answer is that of the reference, so a session that built an earlier ticket another way can be marked wrong on a true answer. Read such a result by hand.
+
+A ticket is one folder, `tests/vs/long/tickets/T<nnn>-<slug>/`, and the folder listing is the registry: adding one edits no shared file. `framework.py` describes the fields. Every ten ids are one week of the story; the first ticket of a later week adds that week's logs and drops those older than two weeks.
+
+To add one:
+
+1. Pick a free id. It sets the place in the queue, and ids already promised to someone else are not free.
+2. Write `ticket.py`: `KIND`, `TITLE`, `TEXT`. Add `RULES`, `CHANGES`, `WITHDRAWS` for standing rules, `RETIRES` for a test of an earlier ticket that stops applying, `WORLD` for what appears or changes when it is handed out, `ANSWER` for a question, `UNCHANGED = True` when no code may change, `CHANGELOG` when code does.
+3. Write `hidden/test_item.py`: `test_f_*` for the function, `test_r_<rule>` for a standing rule, `test_d_*` for an earlier decision. Leave it out only for an unchanged ticket.
+4. Make the reference patches, then at least one wrong solution with its `expect` file (the checks that must fail). In its `answer.txt`, write `name: {right}` for a commit or a deploy that is meant to be right: those differ with the seed.
+
+```bash
+python3 tests/vs/long/author.py open T011 <scratch>    # the repos as the ticket finds them; edit <scratch>/world
+python3 tests/vs/long/author.py save T011 <scratch>    # your edits become reference/<repo>.patch
+python3 tests/vs/long/author.py open T011 <scratch2>   # again, for a wrong solution
+python3 tests/vs/long/author.py save T011 <scratch2> --variant wrong/<name>
+```
+
+5. Prove it: `python3 tests/vs/long/validate_long.py --only T011` (a range: `--from T011 --to T030`).
+
+`validate_long.py` with no range proves every ticket; run it before a batch is merged, because CI proves only the first ten (T001 to T010, part of `test_long.py`). It applies the references once, keeps the commit after each ticket as that ticket's snapshot, and judges a skipped ticket by taking its patch back out of the last snapshot. A passed proof is kept by the content it rests on, under a folder in `TMPDIR` (`--cache`, `--no-cache`), so an unchanged ticket is not proven again; a changed ticket also re-proves those after it and every skip. `--jobs` sets how many proofs run at a time.
+
+Batches written side by side are merged in id order. Then:
+
+```bash
+python3 tests/vs/long/author.py rebase --from T011    # also --to and --only
+python3 tests/vs/long/validate_long.py
+```
+
+`rebase` puts each reference and wrong patch on top of the references before it, saves the ones that apply and lists what does not apply, what the reference now fails and which wrong solution no longer fails what it should. It rewrites files under `tickets/`, so commit first.
+
+Conventions for every author:
+
+- New data goes into new tables. The hidden tests of T001 to T010 and later fix the shapes of the `entries` and `lines` tables of `ledger-service` and of `orders`, `coupons`, `holds` and `deferred`; add no column to them.
+- A standing rule's wording lives in one place, the `RULES` (or `CHANGES`) of the ticket that introduces it. Copy it from there where a stub needs it, and do not repeat it in a later ticket's text.
+- A base setting that later tickets count on goes into `long_world.py`; `tests/vs/incident` stays untouched.
+
+A ticket that needs history or log lines of its own adds `tests/vs/long/evidence/T<nnn>.py`:
+
+```python
+COMMITS = [("ledger-service", "2026-03-04T12:00", "Noor Haddou", "batch: subject",
+            [("config/base.json", "old text", "new text")])]
+
+
+def lines(context, env, day):    # env is "prod" or "staging", day a datetime.date
+    return []                    # (ms, service, host, level, component, message)
+
+
+SHIFTS = [("prod", "wk-2", "2026-03-21", "2026-04-03", 90)]    # (env, host, first day, last day, seconds)
+```
+
+All are optional. The files are read in id order. The commits are in the history from the start of the session, placed by their date, so date them before the ticket and check that the built patches still apply. `lines` is asked for every day that gets logs: days of the first two weeks are there from the start, later ones come with the hand-out that starts their week, and all go with the 14 day removal. `service` and `host` are those of `HOSTS` in `tests/vs/incident/logs.py`, `ms` is milliseconds since 1970 inside that day (`logs.day_start(day)` is midnight), and random values come from `rng.Stream(context.seed, ...)` so a seed gives the same world. A `DEBUG` line is dropped where the environment logs from `INFO`. A shift sets the clock of one host ahead (behind when negative): every line it has on those days is stamped that many seconds later, planted lines too, and a line that would leave its day is stamped at the start or end of it.
+
+Each `wrong/<name>/` also holds `expect`, the checks that must fail. Builders who work side by side take a block of ids each and keep to their own folders. The one thing they can collide on is a patch whose context another ticket changes, the `cli.py` files above all; `validate_long.py` names the patch, and it is then made again with `open` and `save`.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

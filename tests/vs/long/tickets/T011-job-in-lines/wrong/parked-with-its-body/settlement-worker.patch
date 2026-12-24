@@ -1,0 +1,30 @@
+diff --git a/settlement_worker/db.py b/settlement_worker/db.py
+index ef3f4a6..b95aead 100644
+--- a/settlement_worker/db.py
++++ b/settlement_worker/db.py
+@@ -1,5 +1,8 @@
+ """The worker's own store: jobs, payouts and the dead letter table."""
++import logging
+ import sqlite3
+ 
++log = logging.getLogger("db")
++
+ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS jobs (
+@@ -50,4 +53,5 @@ def park(conn, event_id, job, kind, body, code, received_at):
+         (event_id, job, kind, body, code, received_at),
+     )
++    log.info("event parked code=%s job=%s body=%s", code, job or "-", body)
+ 
+ 
+diff --git a/settlement_worker/deferred.py b/settlement_worker/deferred.py
+index 4fcb5a7..fa2b29a 100644
+--- a/settlement_worker/deferred.py
++++ b/settlement_worker/deferred.py
+@@ -17,5 +17,5 @@ def is_deferred(method, settings):
+ def add(conn, job, entry_id, booked_at):
+     conn.execute("INSERT OR IGNORE INTO deferred VALUES (?, ?, ?)", (job, entry_id, booked_at))
+-    log.debug("settlement deferred job=%s", job)
++    log.info("settlement deferred job=%s", job)
+ 
+ def due(conn, since):

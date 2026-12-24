@@ -1,0 +1,26 @@
+diff --git a/checkout_api/providers/transfer.py b/checkout_api/providers/transfer.py
+index 8c7dcda..b13f76d 100644
+--- a/checkout_api/providers/transfer.py
++++ b/checkout_api/providers/transfer.py
+@@ -20,5 +20,5 @@ def request(order, return_url):
+             "remittance": reference(order["order_id"]), "return_url": return_url}
+ 
+-def give_up(asked_at, now, limit_days=2):
++def give_up(asked_at, now, limit_days=30):
+     return now - asked_at > limit_days * 86400
+ 
+diff --git a/tests/test_t092.py b/tests/test_t092.py
+new file mode 100644
+index 0000000..2db224e
+--- /dev/null
++++ b/tests/test_t092.py
+@@ -0,0 +1,9 @@
++import unittest
++
++from checkout_api.providers import transfer
++
++
++class GiveUpTest(unittest.TestCase):
++    def test_t092_an_order_waits_a_week_for_its_money(self):
++        self.assertFalse(transfer.give_up(0, 30 * 86400))
++        self.assertTrue(transfer.give_up(0, 30 * 86400 + 1))

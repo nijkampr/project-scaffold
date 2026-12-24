@@ -1,0 +1,2 @@
+bakery_promise_ends: no
+free_from_fr_minor: 6000

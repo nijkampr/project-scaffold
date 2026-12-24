@@ -1,0 +1,30 @@
+diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
+index af4ff3a..5314c39 100644
+--- a/settlement_worker/cli.py
++++ b/settlement_worker/cli.py
+@@ -36,5 +36,5 @@ def main(argv=None, conn=None, out=sys.stdout):
+     if args.command == "job":
+         row = db.job_row(conn, args.job)
+-        out.write("%s\n" % (row["status"] if row else "unknown job"))
++        out.write("%s\n" % ("%s %s" % (row["status"], row["entry_id"] or "-") if row else "unknown job"))
+         return 0 if row else 1
+     if args.code:
+diff --git a/tests/test_t017.py b/tests/test_t017.py
+new file mode 100644
+index 0000000..a7d40a8
+--- /dev/null
++++ b/tests/test_t017.py
+@@ -0,0 +1,13 @@
++import io
++import unittest
++
++from settlement_worker import cli, db
++
++
++class JobEntryTest(unittest.TestCase):
++    def test_t017_a_job_shows_its_entry(self):
++        conn = db.connect()
++        db.open_job(conn, "J-1", 100, "EUR", "m")
++        out = io.StringIO()
++        cli.main(["job", "J-1"], conn, out)
++        self.assertEqual(out.getvalue(), "pending -\n")

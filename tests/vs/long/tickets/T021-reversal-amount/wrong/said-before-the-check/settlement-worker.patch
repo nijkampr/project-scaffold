@@ -1,0 +1,14 @@
+diff --git a/settlement_worker/refund.py b/settlement_worker/refund.py
+index 09ba334..735d87e 100644
+--- a/settlement_worker/refund.py
++++ b/settlement_worker/refund.py
+@@ -9,8 +9,8 @@ log = logging.getLogger("refund")
+ def reverse(conn, job, reason):
+     row = db.job_row(conn, job)
++    log.info("settlement reversed job=%s reason=%s amount=%d", job, reason, row["amount_minor"] if row else 0)
+     if row is None or row["status"] != "settled":
+         log.warning("reversal without a settlement job=%s", job)
+         return False
+     db.set_status(conn, job, "reversed")
+-    log.info("settlement reversed job=%s reason=%s", job, reason)
+     return True

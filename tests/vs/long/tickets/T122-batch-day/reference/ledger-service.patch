@@ -1,0 +1,27 @@
+diff --git a/config/base.json b/config/base.json
+index aa697b5..fb1e11a 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -3,4 +3,5 @@
+   "booking.lock_timeout_seconds": 5,
+   "batch.day_of_month": 1,
++  "batch.first_working_day": false,
+   "publish.max_attempts": 3,
+   "periods.closed_by": "finance",
+diff --git a/ledger_service/batch.py b/ledger_service/batch.py
+index 1d1bbfc..885d282 100644
+--- a/ledger_service/batch.py
++++ b/ledger_service/batch.py
+@@ -8,4 +8,12 @@ log = logging.getLogger("batch")
+ 
+ 
++def due(today, settings):
++    """Whether the month end run is due on a day."""
++    if settings.get("batch.first_working_day"):
++        earlier = (today.replace(day=d) for d in range(1, today.day))
++        return today.weekday() < 5 and all(day.weekday() >= 5 for day in earlier)
++    return today.day == settings["batch.day_of_month"]
++
++
+ def run(conn, entries, period, send):
+     if not entries:

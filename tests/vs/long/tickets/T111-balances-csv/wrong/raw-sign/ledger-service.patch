@@ -1,0 +1,20 @@
+diff --git a/ledger_service/cli.py b/ledger_service/cli.py
+index ac7b0f4..3e97de1 100644
+--- a/ledger_service/cli.py
++++ b/ledger_service/cli.py
+@@ -10,4 +10,5 @@ def build_parser():
+     sub.add_parser("balance").add_argument("account")
+     sub.add_parser("check")
++    sub.add_parser("balances", help="every account and its balance")
+     one = sub.add_parser("statement", help="the bookings of a merchant")
+     one.add_argument("merchant")
+@@ -22,4 +23,9 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("%d\n" % balances.of(conn, args.account))
+         return 0
++    if args.command == "balances":
++        rows, _ = balances.trial(conn)
++        out.write("".join("%s;%d\n" % row for row in rows))
++        out.write("total=%d\n" % len(rows))
++        return 0
+     if args.command == "statement":
+         rows = statements.running(statements.lines(conn, args.merchant), args.opening)

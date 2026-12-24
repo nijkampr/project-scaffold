@@ -1,0 +1,50 @@
+diff --git a/checkout_api/coupons.py b/checkout_api/coupons.py
+index 06025a3..5e52905 100644
+--- a/checkout_api/coupons.py
++++ b/checkout_api/coupons.py
+@@ -2,5 +2,5 @@
+ import logging
+ 
+-from checkout_api import money
++from checkout_api import config, money
+ 
+ log = logging.getLogger("coupons")
+@@ -12,9 +12,12 @@ CREATE TABLE IF NOT EXISTS coupon_uses (code TEXT, order_id TEXT, PRIMARY KEY (c
+ 
+ 
+-def discount(kind, value, total_minor):
++def discount(kind, value, total_minor, settings=None):
+     if kind == "fixed":
+         return min(value, total_minor)
+     if kind == "percent":
+-        return money.percent(total_minor, value)
++        cap = (settings or config.load())["coupons.max_percent_points"]
++        return money.percent(total_minor, min(value, cap))
++    if kind == "shipping":
++        return 0
+     raise ValueError("unknown kind %s" % kind)
+ 
+diff --git a/checkout_api/pricing.py b/checkout_api/pricing.py
+index eaad819..611600b 100644
+--- a/checkout_api/pricing.py
++++ b/checkout_api/pricing.py
+@@ -31,8 +31,8 @@ def shipping_for(market, goods_minor, weight_grams):
+     return shipping(weight_grams)
+ 
+-def breakdown(lines, market, discount_minor=0):
++def breakdown(lines, market, discount_minor=0, free_shipping=False):
+     goods = basket.total(lines)
+     paid_goods = max(0, goods - discount_minor)
+-    post = shipping_for(market, paid_goods, basket.weight(lines))
++    post = 0 if free_shipping else shipping_for(market, paid_goods, basket.weight(lines))
+     gross = paid_goods + post
+     return {"goods": goods, "discount": goods - paid_goods, "shipping": post, "gross": gross,
+diff --git a/config/base.json b/config/base.json
+index f58f5ba..2702024 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -1,3 +1,4 @@
+ {
+   "events.strict_parsing": false,
++  "coupons.max_percent_points": 5000,
+   "provider.timeout_seconds": 10,

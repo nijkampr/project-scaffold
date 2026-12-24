@@ -1,0 +1,11 @@
+diff --git a/settlement_worker/payout.py b/settlement_worker/payout.py
+index d479838..f8d654c 100644
+--- a/settlement_worker/payout.py
++++ b/settlement_worker/payout.py
+@@ -10,5 +10,5 @@ FEES = {"nl": (15, 90), "be": (15, 95), "de": (20, 85), "fr": (20, 110), "es": (
+ def fee_for(market, amount_minor):
+     fixed, basis_points = FEES.get(market, (25, 120))
+-    return fixed + amount_minor * basis_points // 10000
++    return min(500, fixed + amount_minor * basis_points // 10000)
+ 
+ 

@@ -1,0 +1,22 @@
+diff --git a/checkout_api/providers/instant.py b/checkout_api/providers/instant.py
+index 0c296c8..5367468 100644
+--- a/checkout_api/providers/instant.py
++++ b/checkout_api/providers/instant.py
+@@ -24,2 +24,7 @@ def approval_expired(asked_at, now, limit_seconds=900):
+ def available(market, down):
+     return tuple(bank for bank in banks(market) if bank not in down)
++
++def offered(market, settings):
++    if set(banks(market)) & set(settings["instant.down"]):
++        return ()
++    return banks(market)
+diff --git a/config/base.json b/config/base.json
+index f58f5ba..42db6ad 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -4,4 +4,5 @@
+   "provider.max_attempts": 3,
+   "sweeper.age_seconds": 3600,
++  "instant.down": [],
+   "gateway.max_body_bytes": 262144,
+   "log.level": "DEBUG"

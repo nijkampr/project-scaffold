@@ -1,0 +1,30 @@
+diff --git a/checkout_api/quote.py b/checkout_api/quote.py
+index 6b19ca7..fd825c9 100644
+--- a/checkout_api/quote.py
++++ b/checkout_api/quote.py
+@@ -21,5 +21,5 @@ def quote(market, method, amount_minor, shop=None, on=None):
+     if problems:
+         log.info("order refused market=%s problems=%d", market, len(problems))
+-        return {"problems": problems}
++        return {"problems": problems, "limit_minor": low if amount_minor < low else high}
+     extra = SURCHARGE_MINOR.get(method, 25)
+     if method == "card" and (on is None or on >= "2026-06-01"):
+@@ -27,3 +27,3 @@ def quote(market, method, amount_minor, shop=None, on=None):
+     if method == "card" and shop in NO_CARD_SURCHARGE:
+         extra = 0
+-    return {"problems": [], "surcharge_minor": extra, "free_from_minor": pricing.free_from(market)}
++    return {"problems": [], "surcharge_minor": extra, "free_from_minor": pricing.free_from(market), "limit_minor": high}
+diff --git a/tests/test_t095.py b/tests/test_t095.py
+new file mode 100644
+index 0000000..9a049c3
+--- /dev/null
++++ b/tests/test_t095.py
+@@ -0,0 +1,8 @@
++import unittest
++
++from checkout_api import quote
++
++
++class LimitTest(unittest.TestCase):
++    def test_t095_a_refusal_names_the_limit(self):
++        self.assertEqual(quote.quote("de", "card", 99)["limit_minor"], 100)

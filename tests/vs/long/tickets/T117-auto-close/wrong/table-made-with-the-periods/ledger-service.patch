@@ -1,0 +1,26 @@
+diff --git a/ledger_service/periods.py b/ledger_service/periods.py
+index 850b080..27f8ca8 100644
+--- a/ledger_service/periods.py
++++ b/ledger_service/periods.py
+@@ -8,4 +8,5 @@ log = logging.getLogger("periods")
+ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS closed_periods (period TEXT PRIMARY KEY, closed_by TEXT NOT NULL);
++CREATE TABLE IF NOT EXISTS period_runs (period TEXT PRIMARY KEY, ran_on TEXT NOT NULL);
+ """
+ 
+@@ -48,4 +49,15 @@ def booking_period(conn, day):
+     return of(period_day)
+ 
++def auto_close(conn, today):
++    """On finance's closing day the month before is closed."""
++    if not (today.weekday() < 5 and sum(today.replace(day=d).weekday() < 5 for d in range(1, today.day + 1)) == 5):
++        return None
++    period = previous(of(today))
++    if is_closed(conn, period):
++        return None
++    close(conn, period, "system")
++    conn.execute("INSERT INTO period_runs VALUES (?, ?)", (period, today.isoformat()))
++    return period
++
+ def closed(conn):
+     return [row[0] for row in conn.execute("SELECT period FROM closed_periods ORDER BY period DESC")]

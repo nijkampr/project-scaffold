@@ -1,0 +1,42 @@
+diff --git a/ledger_service/batch.py b/ledger_service/batch.py
+index b0e8320..8c0f080 100644
+--- a/ledger_service/batch.py
++++ b/ledger_service/batch.py
+@@ -1,4 +1,5 @@
+ """Month end adjustments, booked on the first day of a month."""
+ import logging
++import sqlite3
+ 
+ from ledger_service import book
+@@ -12,6 +13,10 @@ def run(conn, entries, period, send):
+         return
+     log.info("month end run started period=%s entries=%d", period, len(entries))
+-    for entry in entries:
+-        book.write(conn, entry)
+-        publish.send(send, builders.booked_batch(entry, period))
++    try:
++        for entry in entries:
++            book.write(conn, entry)
++            publish.send(send, builders.booked_batch(entry, period))
++    except (sqlite3.IntegrityError, book.Duplicate):
++        log.error("month end run stopped period=%s", period)
++        return
+     log.info("month end run finished period=%s", period)
+diff --git a/tests/test_t119.py b/tests/test_t119.py
+new file mode 100644
+index 0000000..0b8e795
+--- /dev/null
++++ b/tests/test_t119.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service import batch, db
++
++
++class RerunTest(unittest.TestCase):
++    def test_t119_a_second_run_books_nothing_twice(self):
++        conn, sent = db.connect(), []
++        entry = {"entry_id": "en-1", "job": "J-1", "provider_ref": "t", "lines": [("cash", 1), ("merchant:m", -1)]}
++        batch.run(conn, [entry], "2026-05", sent.append)
++        batch.run(conn, [entry], "2026-05", sent.append)
++        self.assertEqual(len(sent), 1)

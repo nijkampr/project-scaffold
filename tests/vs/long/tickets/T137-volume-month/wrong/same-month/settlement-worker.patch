@@ -1,0 +1,13 @@
+diff --git a/settlement_worker/fees.py b/settlement_worker/fees.py
+index a5c3405..f0244e1 100644
+--- a/settlement_worker/fees.py
++++ b/settlement_worker/fees.py
+@@ -23,2 +23,8 @@ def with_volume_rate(fee, volume_minor):
+         return fee * 90 // 100
+     return fee
++
++def rate_volume(history, month):
++    """The volume of the month before `month`, which sets the rate of `month`."""
++    year, number = int(month[:4]), int(month[5:7])
++    before = (year - 1, 12) if number == 1 else (year, number - 1)
++    return history.get(month, 0)

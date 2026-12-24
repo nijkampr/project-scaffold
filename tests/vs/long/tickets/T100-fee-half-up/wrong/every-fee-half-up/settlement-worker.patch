@@ -1,0 +1,17 @@
+diff --git a/settlement_worker/fees.py b/settlement_worker/fees.py
+index 17846a4..32cf485 100644
+--- a/settlement_worker/fees.py
++++ b/settlement_worker/fees.py
+@@ -6,5 +6,11 @@ METHOD_FEES = {"card": (10, 140), "instant": (29, 0), "transfer": (25, 0), "wall
+ def fee_for(method, amount_minor):
+     fixed, basis_points = METHOD_FEES.get(method, (25, 150))
+-    return fixed + amount_minor * basis_points // 10000
++    return fixed + (amount_minor * basis_points + 5000) // 10000
++
++def for_contract(method, amount_minor, signed_on):
++    fixed, basis_points = METHOD_FEES.get(method, (25, 150))
++    half = 5000 if signed_on is not None and signed_on >= "2026-06-01" else 0
++    return fixed + (amount_minor * basis_points + half) // 10000
++
+ 
+ def capped(method, amount_minor):
