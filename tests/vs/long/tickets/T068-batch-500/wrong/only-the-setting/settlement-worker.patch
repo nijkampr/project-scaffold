@@ -1,0 +1,28 @@
+diff --git a/config/base.json b/config/base.json
+index d77d3a4..7bbdb89 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -6,5 +6,5 @@
+   "ledger.timeout_seconds": 10,
+   "reconcile.hour_utc": 2,
+-  "payout.batch_size": 200,
++  "payout.batch_size": 800,
+   "settle.deferred_methods": [],
+   "log.level": "DEBUG"
+diff --git a/tests/test_t068.py b/tests/test_t068.py
+new file mode 100644
+index 0000000..40b3080
+--- /dev/null
++++ b/tests/test_t068.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from settlement_worker import bankfile
++
++
++class BatchTest(unittest.TestCase):
++    def test_t068_kadebank_keeps_its_limit(self):
++        sent = []
++        payouts = [("shop", "J-%d" % n, 100) for n in range(400)]
++        bankfile.write_all("kadebank", "2026-05-06", payouts, {"payout.batch_size": 800}, sent.append)
++        self.assertLessEqual(max(len(text.strip().split("\\r\\n")) - 2 for text in sent), 180)

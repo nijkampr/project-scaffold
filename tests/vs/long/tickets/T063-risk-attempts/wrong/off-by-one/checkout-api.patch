@@ -1,0 +1,30 @@
+diff --git a/checkout_api/risk.py b/checkout_api/risk.py
+index 96c93b4..d20e5be 100644
+--- a/checkout_api/risk.py
++++ b/checkout_api/risk.py
+@@ -6,12 +6,12 @@ log = logging.getLogger("risk")
+ def too_many_attempts(attempts, now, window_seconds=600, limit=5):
+     recent = [at for at in attempts if now - at <= window_seconds]
+-    return len(recent) > limit
++    return len(recent) >= limit
+ 
+ def unusual_amount(amount_minor, usual_minor):
+     return usual_minor > 0 and amount_minor > usual_minor * 25
+ 
+-def decide(amount_minor, usual_minor, attempts, now):
++def decide(amount_minor, usual_minor, attempts, now, settings=None):
+     reasons = []
+-    if too_many_attempts(attempts, now):
++    if too_many_attempts(attempts, now, limit=(settings or {}).get("risk.max_attempts", 5)):
+         reasons.append("attempts")
+     if unusual_amount(amount_minor, usual_minor):
+diff --git a/config/base.json b/config/base.json
+index f58f5ba..4d4bbf6 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -5,4 +5,5 @@
+   "sweeper.age_seconds": 3600,
+   "gateway.max_body_bytes": 262144,
++  "risk.max_attempts": 5,
+   "log.level": "DEBUG"
+ }
