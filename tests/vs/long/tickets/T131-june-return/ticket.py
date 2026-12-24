@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Tax return for June per market"
+DEPENDS = ("T053",)
 TEXT = """
 Finance files the return for June in the first week of July: per market, the tax we booked, in whole units. Add
 `return_units(found)` to `ledger_service/exports/tax_report.py`. `found` is what `per_market` returns, in minor units.

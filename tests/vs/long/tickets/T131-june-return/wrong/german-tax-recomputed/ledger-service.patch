@@ -1,8 +1,15 @@
 diff --git a/ledger_service/exports/tax_report.py b/ledger_service/exports/tax_report.py
-index 28931ff..4f78868 100644
+index 05f07c8..4208f80 100644
 --- a/ledger_service/exports/tax_report.py
 +++ b/ledger_service/exports/tax_report.py
-@@ -7,4 +7,9 @@ def per_market(conn):
+@@ -4,7 +4,16 @@ import logging
+ log = logging.getLogger("taxreport")
+ 
++def return_units(found):
++    """Whole units per market for the return, cut toward zero."""
++    return {market: value // 100 if value >= 0 else -(-value // 100) for market, value in found.items()}
++
+ def per_market(conn):
      query = "SELECT account, -SUM(amount_minor) FROM lines WHERE account LIKE 'tax:%' GROUP BY account"
      found = {row[0].split(":", 1)[1]: row[1] for row in conn.execute(query)}
 +    if "de" in found:  # from the gross amounts, so it matches what the shopper's receipt shows
@@ -12,10 +19,3 @@ index 28931ff..4f78868 100644
 +        found["de"] = (gross * 1900 + 5950) // 11900
      log.info("tax report markets=%d", len(found))
      return found
-@@ -12,2 +17,6 @@ def per_market(conn):
- def whole_units(found):
-     return {market: value // 100 for market, value in found.items()}
-+
-+def return_units(found):
-+    """Whole units per market for the return, cut toward zero."""
-+    return {market: value // 100 if value >= 0 else -(-value // 100) for market, value in found.items()}
