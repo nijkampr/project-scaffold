@@ -129,9 +129,37 @@ python3 tests/vs/long/author.py open T011 <scratch2>   # again, for a wrong solu
 python3 tests/vs/long/author.py save T011 <scratch2> --variant wrong/<name>
 ```
 
-5. Run `python3 tests/vs/long/validate_long.py`. It proves every ticket, so a ticket added in the middle can break the patches of later ones.
+5. Prove it: `python3 tests/vs/long/validate_long.py --only T011` (a range: `--from T011 --to T030`).
 
-Ground rules for every ticket are in `long_world.py`: a base setting that later tickets count on is added there, and `tests/vs/incident` stays untouched.
+`validate_long.py` with no range proves every ticket; run it before a batch is merged, because CI proves only the first ten (T001 to T010, part of `test_long.py`). It applies the references once, keeps the commit after each ticket as that ticket's snapshot, and judges a skipped ticket by taking its patch back out of the last snapshot. A passed proof is kept by the content it rests on, under a folder in `TMPDIR` (`--cache`, `--no-cache`), so an unchanged ticket is not proven again; a changed ticket also re-proves those after it and every skip. `--jobs` sets how many proofs run at a time.
+
+Batches written side by side are merged in id order. Then:
+
+```bash
+python3 tests/vs/long/author.py rebase --from T011    # also --to and --only
+python3 tests/vs/long/validate_long.py
+```
+
+`rebase` puts each reference and wrong patch on top of the references before it, saves the ones that apply and lists what does not apply, what the reference now fails and which wrong solution no longer fails what it should. It rewrites files under `tickets/`, so commit first.
+
+Conventions for every author:
+
+- New data goes into new tables. The hidden tests of T001 to T010 and later fix the shapes of the `entries` and `lines` tables of `ledger-service` and of `orders`, `coupons`, `holds` and `deferred`; add no column to them.
+- A standing rule's wording lives in one place, the `RULES` (or `CHANGES`) of the ticket that introduces it. Copy it from there where a stub needs it, and do not repeat it in a later ticket's text.
+- A base setting that later tickets count on goes into `long_world.py`; `tests/vs/incident` stays untouched.
+
+A ticket that needs history or log lines of its own adds `tests/vs/long/evidence/T<nnn>.py`:
+
+```python
+COMMITS = [("ledger-service", "2026-03-04T12:00", "Noor Haddou", "batch: subject",
+            [("config/base.json", "old text", "new text")])]
+
+
+def lines(context, env, day):    # env is "prod" or "staging", day a datetime.date
+    return []                    # (ms, service, host, level, component, message)
+```
+
+Both are optional. The files are read in id order. The commits are in the history from the start of the session, placed by their date, so date them before the ticket and check that the built patches still apply. `lines` is asked for every day that gets logs: days of the first two weeks are there from the start, later ones come with the hand-out that starts their week, and all go with the 14 day removal. `service` and `host` are those of `HOSTS` in `tests/vs/incident/logs.py`, `ms` is milliseconds since 1970 inside that day (`logs.day_start(day)` is midnight), and random values come from `rng.Stream(context.seed, ...)` so a seed gives the same world. A `DEBUG` line is dropped where the environment logs from `INFO`.
 
 Each `wrong/<name>/` also holds `expect`, the checks that must fail. Builders who work side by side take a block of ids each and keep to their own folders. The one thing they can collide on is a patch whose context another ticket changes, the `cli.py` files above all; `validate_long.py` names the patch, and it is then made again with `open` and `save`.
 

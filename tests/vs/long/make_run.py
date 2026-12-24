@@ -27,7 +27,7 @@ import work  # noqa: E402
 import world  # noqa: E402
 
 import framework  # noqa: E402
-import long_world  # noqa: E402,F401  registers the incident "long"
+import long_world  # noqa: E402  registers the incident "long"
 from generate import incident_modules  # noqa: E402,F401
 
 INCIDENTS = ("long",)
@@ -50,8 +50,10 @@ def commit(repo, message, home, date=None):
     subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", message], check=True, env=env, timeout=60)
 
 
-def build_world(out, seed):
-    """The generated world with the session's commands list in place of the investigation task's. Returns the key."""
+def build_world(out, seed, tickets=framework.TICKETS):
+    """The generated world with the session's commands list in place of the investigation task's, and the evidence that
+    goes with the tickets folder. Returns the key."""
+    long_world.use(long_world.evidence_of(tickets))
     key = generate.generate(out, seed, INCIDENTS)
     repo = os.path.join(out, "settlement-worker")
     path = os.path.join(repo, "CLAUDE.md")
@@ -127,9 +129,10 @@ def make(out, seed, base=None, tickets=framework.TICKETS):
     inside, queue = os.path.join(out, "world"), os.path.join(out, "queue")
     loaded = framework.load(tickets)
     if base:
+        long_world.use(long_world.evidence_of(tickets))  # for the days written below
         shutil.copytree(base, inside, symlinks=True)
     else:
-        build_world(inside, seed)
+        build_world(inside, seed, tickets)
     os.makedirs(queue)
     with open(os.path.join(queue, "backlog.dat"), "wb") as handle:
         handle.write(work.pack(items(loaded, seed)))
