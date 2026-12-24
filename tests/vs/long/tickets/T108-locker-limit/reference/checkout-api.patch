@@ -1,0 +1,23 @@
+diff --git a/checkout_api/carriers/pakjesmaat.py b/checkout_api/carriers/pakjesmaat.py
+index 8c272e7..88d4329 100644
+--- a/checkout_api/carriers/pakjesmaat.py
++++ b/checkout_api/carriers/pakjesmaat.py
+@@ -1,9 +1,16 @@
+ """Pakjesmaat: lockers. Size is limited by the number of articles."""
++import datetime as dt
+ 
+ LOCKER_LIMIT = 6
+ 
+ 
+-def accepts(market, weight_grams, item_count):
+-    return market in ("nl", "de") and weight_grams <= 8000 and item_count <= LOCKER_LIMIT
++def limit_on(market, day):
++    """The articles the carrier takes: its contract, and the pilot it runs in Germany (HB-2322)."""
++    return 8 if market == "de" and day < dt.date(2026, 7, 1) else LOCKER_LIMIT
++
++
++def accepts(market, weight_grams, item_count, on=None):
++    return (market in ("nl", "de") and weight_grams <= 8000
++            and item_count <= limit_on(market, on or dt.date.today()))
+ 
+ def label(order_id, address):
