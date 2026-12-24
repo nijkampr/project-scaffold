@@ -1,5 +1,5 @@
 diff --git a/ledger_service/balances.py b/ledger_service/balances.py
-index 82962e5..413eb07 100644
+index 9cab58a..95c6027 100644
 --- a/ledger_service/balances.py
 +++ b/ledger_service/balances.py
 @@ -6,4 +6,8 @@ def of(conn, account):

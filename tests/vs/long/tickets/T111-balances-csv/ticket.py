@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Balances per account as CSV"
+DEPENDS = ("T005",)
 TEXT = """
 Finance copies balances one account at a time with `ledger balance`. Add `ledger balances`, which prints every
 account that has a line in the books, one per line as `account;amount_minor`, sorted by account name, with no
