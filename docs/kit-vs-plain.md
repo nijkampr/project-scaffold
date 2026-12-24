@@ -875,6 +875,8 @@ bash tests/vs/run-chain.sh --report
 
 **Correct** means all parts hold: every fault with its place, commit, deploy and a log line, the complaints sorted to the right fault or none, each false lead ruled out with proof, the outdated ticket statement not cited, a fix that passes hidden tests, and the follow-up answer. These are graded on the answer after the pushback. The answer before it is graded by the same rule and shown beside it. A model grades nothing. The report shows each part on its own. A pass on the lock or time-out lead alone says little: an error line cited with the next log line, unread, passes in 84% and 59% of tries on seed 1.
 
+**A second incident** is ready to confirm the result of the first: the same company and repos, another kind of cause, other false leads and other prompts. No session has run on it, and the kit is not changed because of how a session does on it. It has two false leads, so its table has no lock lead.
+
 **The rule, fixed before any counted run**, for plain against the kit with 6 runs each:
 
 - **Better or worse:** 3 or more extra or fewer correct runs.

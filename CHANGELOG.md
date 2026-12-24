@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The investigation task has its second incident: `VS_INCIDENT=b` runs another kind of cause in the same company, with its own prompts, false leads and hidden tests of the fix, and is there to confirm what is found on the first. It is proven on two seeds without a model. The world and the results of incident `a` are unchanged (#116)
 - `run-incident.sh --report` says `no call started` for a run in which no `claude` call was made, and no longer warns there that reported and computed cost differ. The test of the `--write-off` guard for a record with a started call now reaches that guard (#114)
 - The test suite has three parts (`core`, `vs`, `chain`) that CI runs side by side on every system, so no single job has to fit the whole suite into its time limit. `bash tests/run-tests.sh <part>` runs one part, and without a part everything runs as before. A check fails when a stage is in no part or when the workflow leaves a part out. `ci-ok` stays the one check to require (#113)
 - The start of a long session task in `tests/vs/long/`: a queue that hands out one ticket at a time and records the state of the repos at each handover, a scorer that judges every recorded state with hidden tests, and 150 tickets, each proven without a model. Its tests run in a fourth part of the test suite, `long` (#111)

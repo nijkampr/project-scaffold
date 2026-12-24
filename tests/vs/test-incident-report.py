@@ -332,6 +332,26 @@ class Report(unittest.TestCase):
         self.assertIn("locks lead in 84% of tries", under)
         self.assertIn("time-outs lead in 59%", under)
 
+    def test_the_note_on_the_leads_has_the_figures_of_the_incident_that_was_run(self):
+        rec = run("plain", 3, False)
+        rec["score"]["parts"] = dict.fromkeys(("faults", "lead_timeouts", "lead_deploy", "stale", "fix"), True)
+        self.add("plain-1", rec)
+        write(os.path.join(self.out, ".incident"), json.dumps({"runs": "6", "incident": "b"}))
+        text = self.text()[1]
+        self.assertIn("A lead part alone says little. On seed 1, a time-out line cited with the next log line of its service "
+                      "rules out the time-outs lead in 87% of tries", text)
+        self.assertNotIn("locks", text)
+        self.assertNotIn("59%", text)
+
+    def test_the_note_gives_no_figure_for_an_incident_that_was_not_measured(self):
+        rec = run("plain", 3, False)
+        rec["score"]["parts"] = {"lead_deploy": True}
+        self.add("plain-1", rec)
+        write(os.path.join(self.out, ".incident"), json.dumps({"runs": "6", "incident": "c"}))
+        text = self.text()[1]
+        self.assertIn("A lead part alone says little", text)
+        self.assertNotIn("% of tries", text)
+
     def test_no_note_on_the_leads_when_the_judge_names_none(self):
         self.add("plain-1", run("plain", 3, True))
         self.assertNotIn("lead part", self.text()[1])
