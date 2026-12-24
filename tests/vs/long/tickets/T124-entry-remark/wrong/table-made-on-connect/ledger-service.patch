@@ -1,13 +1,13 @@
 diff --git a/ledger_service/book.py b/ledger_service/book.py
-index 4e9a731..1208436 100644
+index 487af28..e65c946 100644
 --- a/ledger_service/book.py
 +++ b/ledger_service/book.py
 @@ -1,3 +1,4 @@
  """Write a booking. The lines of an entry add up to zero."""
 +import datetime as dt
  import logging
- 
-@@ -24,4 +25,9 @@ def write(conn, entry):
+ import re
+@@ -41,4 +42,9 @@ def write(conn, entry):
  
  
 +def annotate(conn, entry_id, text):
