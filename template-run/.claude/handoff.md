@@ -2,13 +2,13 @@
 
 <!-- Claude writes this file; you do not fill it in by hand. Ask for it in the main session:
      Write a handoff for <goal> from .claude/handoff.md. Read CLAUDE.md and the ADRs and docs that bind this work first, and list them in the handoff. Create the progress log for this run. Ask me what is unclear and how long CI usually takes (for the Usual CI time line), then stop.
-     Claude saves the result as .claude/handoff-<topic>.md and creates the progress log named on the Progress log line from .claude/PROGRESS.md. Delete this comment in the result. -->
+     Claude saves the result as .claude/handoff-<topic>.md and creates the progress log named on the Progress log line in the shape of PROGRESS.md (.claude/PROGRESS.md in an older repo). Delete this comment in the result. -->
 
 Coordinator = your main Claude Code session. Worktree = a second checkout of the repo made with `git worktree add`, so builders do not collide.
 
 Kickoff: `Read .claude/handoff-<topic>.md and execute it. Start now.`
 
-Progress log: `.claude/PROGRESS-<topic>.md`. Read it first, it is the source of truth.
+Progress log: `PROGRESS-<topic>.md`. Read it first, it is the source of truth.
 
 ## Goal
 

@@ -1284,7 +1284,7 @@ def fig_handoff():
     fh = 124
     fy = fc - fh / 2
     b.append(f'<rect x="336" y="{fy:g}" width="268" height="{fh}" rx="6" fill="#1F2125" stroke="{KIND["n"]}"/>')
-    b.append(text(350, fy + 22, ".claude/PROGRESS.md", "b", size=12))
+    b.append(text(350, fy + 22, "PROGRESS.md", "b", size=12))
     b.append(rule(fy + 32, 350, 590))
     for yo, s_, c_ in ((54, "... CI was still running at the", "d"), (71, "last look.", "d"), (95, "Next: check CI on PR 41, then ask for", ""), (112, "one review as meticulous-qa.", "")):
         b.append(text(350, fy + yo, s_, c_, size=11))
@@ -1304,7 +1304,7 @@ def fig_handoff():
     return diagram(
         h, "Leaving and coming back",
         "In session 1 you work, then run /handoff. It updates the state table, appends a dated note that ends in Next:, and tells you what is uncommitted without "
-        "committing anything. The note lands in .claude/PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, "
+        "committing anything. The note lands in PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, "
         "/pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. "
         "It reports where the log and reality disagree and proposes the first step, and builds nothing yet.",
         "\n".join(b) + "\n", w)
