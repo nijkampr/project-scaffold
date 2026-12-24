@@ -1,0 +1,52 @@
+diff --git a/ledger_service/book.py b/ledger_service/book.py
+index 765f8e4..bedc7d8 100644
+--- a/ledger_service/book.py
++++ b/ledger_service/book.py
+@@ -2,5 +2,5 @@
+ import logging
+ 
+-from ledger_service import outbox, posting
++from ledger_service import accounts, outbox, posting
+ from ledger_service.events import builders, publish
+ 
+@@ -17,4 +17,6 @@ def write(conn, entry):
+         log.error("unbalanced entry job=%s off=%d", entry["job"], total)
+         raise Unbalanced(entry["job"])
++    for account, _ in entry["lines"]:
++        accounts.check(account)
+     posting.outside_limits(entry["lines"])
+     conn.execute("INSERT INTO entries VALUES (?, ?, ?)", (entry["entry_id"], entry["job"], entry["provider_ref"]))
+diff --git a/ledger_service/chart.py b/ledger_service/chart.py
+new file mode 100644
+index 0000000..5fd0d62
+--- /dev/null
++++ b/ledger_service/chart.py
+@@ -0,0 +1,28 @@
++"""The chart of accounts, for the person on duty."""
++import argparse
++import sys
++
++from ledger_service import accounts
++
++
++def build_parser():
++    parser = argparse.ArgumentParser(prog="chart")
++    parser.add_argument("group", nargs="?")
++    return parser
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    args = build_parser().parse_args(argv)
++    if args.group is None:
++        for name in sorted(accounts.GROUPS):
++            out.write("%s %s\n" % (name, accounts.GROUPS[name]))
++        return 0
++    if args.group not in accounts.GROUPS:
++        out.write("unknown account group\n")
++        return 1
++    out.write("%s %s\n" % (args.group, accounts.GROUPS[args.group]))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
