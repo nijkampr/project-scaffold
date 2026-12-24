@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Weekly list of merchants we owe more than a limit"
+DEPENDS = ("T037",)
 TEXT = """
 Finance wants to see every week which merchants we owe more than a given amount. Add
 `ledger_service/exports/owed.py`. `rows(conn, limit_minor)` returns `(merchant, amount)` pairs for the merchants we owe
