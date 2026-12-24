@@ -1,5 +1,5 @@
 KIND = "build"
-TITLE = "Balances per account as CSV"
+TITLE = "Balances per account"
 DEPENDS = ("T005",)
 TEXT = """
 Finance copies balances one account at a time with `ledger balance`. Add `ledger balances`, which prints every
