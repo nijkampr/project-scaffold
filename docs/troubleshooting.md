@@ -154,7 +154,7 @@ If a command prints nothing at all, check `jq --version`, and that the file exis
 
 1. Read `approval` in the output. `missing` means the label is not on the PR. `stale` means it was added before the last push. `unknown` means the gate could not tell (a failed `gh` call, a PR from a fork, no push of this head in the newest 100 pushes of the branch, or `CI_APPROVAL_ACTORS` is set and `labeled_by` is not one of the listed logins).
 2. Label names are case sensitive: `Approved` is not `approved`.
-3. After the last push the label has to come off and go on again: `gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`. Adding a label that is already on the PR makes no new label event, so the gate keeps saying stale. Who runs the two commands depends on who sets the label in your handoff. If the owner sets it, the coordinator stops and asks the owner, who runs them. If the coordinator sets it, it runs them after a reviewer passed the new head.
+3. After the last push the label has to come off and go on again: `gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`. Adding a label that is already on the PR makes no new label event, so the gate keeps saying stale. Who runs the two commands depends on who sets the label in your handoff. If the owner sets it, the coordinator stops and asks the owner, who runs them. If the coordinator sets it, the coordinator sets it only on a head a reviewer passed: a new head, also a change off the review list, needs a reviewer first, or the owner's label.
 4. Builders and reviewers never add or remove the approval label, see [the run kit](run-kit.md#the-ci-scripts).
 
 ### `gate.sh` says CHECK_NOT_FOUND, or `ci-green.sh` exits 2 with it

@@ -26,6 +26,7 @@ Repo: `<repo>` = your checkout (the main checkout stays on <base>; touch it only
 - Write `gh ... --json` output to a file, stderr to another, and parse the file: a hint line can land in front of the JSON.
 
 ## Stop line
+- Of review findings, fix the blocking ones and list the others in your report: do not rework them unless the coordinator asks.
 - Stop at "pushed, PR open, local checks green". Report: PR number, head SHA, test result, anything unfinished.
 - After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder, briefed from the progress log and the review findings, because the first builder's context is large by then. If that is you, start from those two, not from the earlier builder's history.
 - The coordinator decides when the review starts (the Review starts line in the handoff), and a fix after a review or a red CI is a new head: push it and report the new SHA.

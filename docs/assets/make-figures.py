@@ -579,7 +579,7 @@ def fig_daily_flow():
         y += 34 + g
     t = {"A": "You describe the task", "B": "Coordinator plans and decides",
          "D": "scout or analyst reads and returns conclusions", "E": "Coordinator looks it up itself",
-         "F": "Coordinator builds with tests first", "G": "One review at the end, one to three personas",
+         "F": "Coordinator builds with tests first", "G": "If on the review list: one review, by personas",
          "H": "Fix, push, open the PR", "I": "Progress log updated"}
     kinds = {"A": "human", "G": "review"}
     dcx, ecx = 28 + bw(t["D"]) / 2, w - 28 - bw(t["E"]) / 2
@@ -605,7 +605,7 @@ def fig_daily_flow():
         h, "A normal working day with the kit",
         "You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns "
         "conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, "
-        "asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and updates the progress log.",
+        "asks, when the change is on the review list, for one review by one to three personas, fixes, pushes and opens the PR, and updates the progress log.",
         "\n".join(b) + "\n", w)
 
 
@@ -735,7 +735,7 @@ def fig_run_sequence():
     ny = y[0] - step + 24
     nx, nw = X["Coordinator"] - 15, X["Reviewer"] - X["Coordinator"] + 30
     parts.append(f'<rect x="{nx}" y="{ny}" width="{nw}" height="28" rx="4" fill="#26241C" stroke="#E0B35A"/>'
-                 f'<text x="{nx + nw / 2:g}" y="{ny + 18.5}" text-anchor="middle">CI again, then a new reviewer on the new head</text>')
+                 f'<text x="{nx + nw / 2:g}" y="{ny + 18.5}" text-anchor="middle">CI again, a new reviewer if one is due</text>')
     obot = ny + 28 + 12
     parts.append(frame(fx1, otop, fx2, obot, "opt", "CI went red, or a finding blocks"))
     y[0] = obot + 36
@@ -751,10 +751,10 @@ def fig_run_sequence():
         h, "Builder, reviewer, CI and gate on one pull request",
         "You tell the coordinator to read the handoff and execute it. The coordinator sends the implementer a ticket, a worktree and "
         "the builder rules. The implementer pushes and opens the PR and returns the PR number and head SHA. Then, by default, two things "
-        "happen at the same time: the coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head, and a "
-        "fresh reviewer gets the diff and the personas and returns a verdict per persona. If the handoff says review after CI is green, "
+        "happen at the same time: the coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head, and, for a PR "
+        "on the review list, a fresh reviewer gets the diff and the personas and returns a verdict per persona. If the handoff says review after CI is green, "
         "the reviewer starts after the green result. Only if CI went red or a finding blocks, the implementer fixes it and pushes, CI "
-        "runs again and a new reviewer looks at the new head. Then the coordinator runs gate.sh with the PR and the SHA, CI answers "
+        "runs again and, when another round is due, a new reviewer looks at the new head. Then the coordinator runs gate.sh with the PR and the SHA, CI answers "
         "exit 0 with the same head, and the coordinator hands the merge to you, or merges itself if allowed.",
         body)
 
@@ -1152,9 +1152,9 @@ def fig_tree(C):
         h, "What install.sh and new-project.sh put where",
         "Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
         "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
-        "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
-        "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "
-        "and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, "
+        "Per repo, new-project.sh puts CLAUDE.md, STANDING-RULES.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
+        "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf, the PR text check and the run settings "
+        "and brings the docs and personas too. CLAUDE.md, STANDING-RULES.md and the progress log come with the default, --docs and --run, "
         "and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.",
         body)
 

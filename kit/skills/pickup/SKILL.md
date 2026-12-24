@@ -1,6 +1,6 @@
 ---
 name: pickup
-description: Use at the start of a session in a repo with a progress log, or when the user says "pick up", "carry on" or "where were we". Reads the log, checks it against git and open pull requests, reports where they disagree and proposes the first step before anything is built.
+description: Use at the start of a session in a repo with a progress log, or on "pick up", "carry on" or "where were we". Checks the log against git and open pull requests, and proposes the first step before building.
 ---
 
 # Pickup

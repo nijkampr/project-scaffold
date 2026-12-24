@@ -31,7 +31,7 @@ You can also download the ZIP and unpack it anywhere. The commands in these docs
 The figure shows where every file lands: once per machine from `install.sh`, and per repository from `new-project.sh`.
 
 <p align="center">
-  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.">
+  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf, the PR text check and the run settings and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.">
 </p>
 
 It copies 15 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 15 does not include, and a list of what it installed, `~/.claude/scaffold-manifest`, which no count includes. `--uninstall` later reports 16 files removed.
@@ -89,15 +89,15 @@ The right half of [the figure above](#what-installsh-does) shows which flag brin
 
 | Size | Flag | Adds | Use it for |
 |---|---|---|---|
-| **Just build** | none | `CLAUDE.md`, `PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
+| **Just build** | none | `CLAUDE.md`, `STANDING-RULES.md`, `PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **With reviewers** | `--personas` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
 | **With decisions** | `--docs` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
 | **Golden cases** | `--golden` | The default, plus `.claude/golden/`: a runner, a README and one example case. See [golden cases](golden.md). | Checking that Claude still does what the repo needs after you change `CLAUDE.md` or an agent. Spends real tokens, so it asks first. |
-| **Run kit** | `--run` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
+| **Run kit** | `--run` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh`, `run-settings.json` | Long builds with many PRs. See [run kit](run-kit.md). |
 
 Every size also writes `.claude/scaffold-version`. So `--personas` alone writes the persona folder (14 files) and the version note.
 
-`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. A `CLAUDE.md` that is still the kit's template (the current one or an earlier version, byte for byte) is skipped too, without a word about merging. One you changed gets the template saved as `.claude/scaffold-CLAUDE.md` and the merge prompt again, as on a first run: delete the saved copy once you have merged. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
+`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. A `CLAUDE.md` that is still the current template is skipped too, without a word about merging, and one that is an earlier version of it, byte for byte, is updated. One you changed gets the template saved as `.claude/scaffold-CLAUDE.md` and the merge prompt again, as on a first run: delete the saved copy once you have merged. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
 
 **Options.**
 
@@ -105,7 +105,7 @@ Every size also writes `.claude/scaffold-version`. So `--personas` alone writes 
 - `--golden` adds `.claude/golden/` and combines with every other flag. `--run` does not imply it: golden cases spend real tokens, so they stay a choice of their own. `.claude/golden/run.sh` prints its cost cap and refuses to run without `GOLDEN=1`.
 - `--no-docs` leaves the ADR and brief files out of `--run`, which brings them otherwise. Without `--run` it changes nothing. `--docs` together with `--no-docs` is an error (exit 2, nothing written).
 
-**On a repo that already has files.** Nothing is overwritten. A skipped file says whether it is `same as the kit` or `differs from the kit`, and the closing text counts the ones that differ: those are worth a look.
+**On a repo that already has files.** No file of yours is overwritten. A skipped file says whether it is `same as the kit` or `differs from the kit`, and the closing text counts the ones that differ: those are worth a look.
 
 - If the repo has `.claude/PROGRESS.md` (where older kits put the log), no `PROGRESS.md` is added at the root, and the old file is not moved or changed. It stays the log. An unattended session cannot write it: see [which sessions can write the log](daily-use.md#which-sessions-can-write-the-log). With both files, both are left alone and a note says which one counts.
 - If `CLAUDE.md` exists and differs from the template, the template is saved as `.claude/scaffold-CLAUDE.md` with a merge prompt, see [a repo that already has a CLAUDE.md](#a-repo-that-already-has-a-claudemd). When `CLAUDE.md` only holds the line `@AGENTS.md` (blank lines allowed), the rules live in `AGENTS.md` and the prompt names that file. When only `AGENTS.md` exists, no `CLAUDE.md` is created: the template is saved the same way, the prompt names `AGENTS.md`, and the closing text reminds you that Claude Code reads `CLAUDE.md`, so add one that holds only `@AGENTS.md`.
@@ -114,7 +114,7 @@ Every size also writes `.claude/scaffold-version`. So `--personas` alone writes 
 The last lines it prints tell you what to do next. For the default size (wrapped here to fit the page):
 
 ```text
-What happened: 3 file(s) added to <repo>, 0 skipped because they already exist
+What happened: 4 file(s) added to <repo>, 0 skipped because they already exist
     (nothing was overwritten).
 What next:
   Open Claude in that repo and say:
@@ -137,12 +137,16 @@ After filling in `CLAUDE.md` you can audit it: the article behind this kit's des
 
 ## A repo that already has a CLAUDE.md
 
-The script does not touch it. Appending would give Claude two git sections, two definitions of done and rules that contradict each other, and it would pay for both on every message. Instead:
+A `CLAUDE.md` that is still an earlier version of the kit's template, byte for byte, holds nothing of yours: the script replaces it with the current one (a symlink is left alone). `STANDING-RULES.md` is added when it is missing and never written when it exists.
+
+A run handoff from an earlier kit (`.claude/handoff.md`, and the `handoff-<topic>.md` files written from it) is kept too, and it still says every PR is reviewed. To follow the review list, copy the Reviewer line and the Merge section from `template-run/.claude/handoff.md` in the kit folder, or leave it and every PR keeps getting a review.
+
+The script does not touch a `CLAUDE.md` you changed. Appending would give Claude two git sections, two definitions of done and rules that contradict each other, and it would pay for both on every message. Instead:
 
 - The template is saved as `.claude/scaffold-CLAUDE.md` (if that file already exists, the script says a merge may be in progress and leaves it).
 - The script prints a prompt for Claude:
 
-> Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing CLAUDE.md. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Show me the diff before you commit.
+> Claudify this repo: merge .claude/scaffold-CLAUDE.md into the existing CLAUDE.md. Keep what is repo-specific, drop duplicates and rules that contradict each other (ask me when two conflict), move feature specs and long reference to docs/ with a pointer, stay under ~1,500 words, then delete .claude/scaffold-CLAUDE.md. Keep the line @STANDING-RULES.md. Show me the diff before you commit.
 
 Claude merges the two, asks you where rules conflict, moves long reference material to `docs/` and shows you the diff before committing. If you have nothing to merge, delete `.claude/scaffold-CLAUDE.md`.
 

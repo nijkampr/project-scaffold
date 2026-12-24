@@ -1,6 +1,6 @@
 ---
 name: analyst
-description: "Sonnet worker for work that needs judgment but not the main model: triaging an investigation, comparing configs or environments, summarizing a diff or a messy thread (a review goes to reviewer), drafting a mechanical change."
+description: "Sonnet for judgment work that does not need the main model: triage, comparing configs or environments, summarizing a diff or a messy thread, drafting a mechanical change (a review goes to reviewer)."
 model: sonnet
 effort: low
 maxTurns: 40

@@ -38,7 +38,7 @@
 #   the newest. Results: SUCCESS is green, SKIPPED and NEUTRAL are fine without CI_CHECK, everything else finished (also CANCELLED,
 #   TIMED_OUT and no result at all) is red. This is stricter than gh pr checks, which lets a cancelled check pass.
 #
-# CI_APPROVAL_LABEL: the name of a label that stands for an approval (the owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides), for example  export CI_APPROVAL_LABEL=approved
+# CI_APPROVAL_LABEL: the name of a label that stands for an approval (the owner sets it, or the coordinator sets it only on a head a reviewer passed, as the project decides), for example  export CI_APPROVAL_LABEL=approved
 #   Set it, and a PR whose CI is green still gets the verdict NOT_APPROVED (exit 1) unless the label is on the PR and was
 #   added after the current head was pushed. Only a green PR is looked at, with two more gh calls: the label events of the
 #   PR give when the label was last added, the push feed of the repository (the same server clock) gives when this head

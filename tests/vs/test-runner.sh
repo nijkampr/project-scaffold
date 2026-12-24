@@ -146,7 +146,7 @@ t "trial: the kit side has the installed agents, skills, hooks, status line, out
 t "trial: the kit settings name opus at medium effort, the hooks and the status line" 'jq -e ".model == \"opus\" and .effortLevel == \"medium\" and (.hooks | has(\"PreToolUse\")) and (.statusLine.command | test(\"statusline\"))" "$fl/snap-2/config/settings.json" > /dev/null'
 t "trial: the kit side has the project files of new-project.sh --personas and the kit rules in CLAUDE.md" 'grep -qx "./PROGRESS.md" "$fl/snap-2/repo.list" && grep -q "^./docs/personas/" "$fl/snap-2/repo.list" && grep -q "Definition of done" "$fl/snap-2/CLAUDE.md" && grep -q "Stop and ask" "$fl/snap-2/CLAUDE.md"'
 t "trial: both CLAUDE.md files start with the same project facts" 'head -c "$(wc -c < "$vsd/base/CLAUDE.md")" "$fl/snap-2/CLAUDE.md" | cmp -s - "$vsd/base/CLAUDE.md" && cmp -s "$fl/snap-1/CLAUDE.md" "$vsd/base/CLAUDE.md"'
-t "trial: both repos hold the same code, docs and tests (the diff is only the kit files)" 'diff <(grep -v "^./.claude\|^./docs/personas\|^./CLAUDE.md\|^./PROGRESS.md$" "$fl/snap-1/repo.list") <(grep -v "^./.claude\|^./docs/personas\|^./CLAUDE.md\|^./PROGRESS.md$" "$fl/snap-2/repo.list") > /dev/null'
+t "trial: both repos hold the same code, docs and tests (the diff is only the kit files)" 'diff <(grep -v -e "^./.claude" -e "^./docs/personas" -e "^./CLAUDE.md" -e "^./PROGRESS.md$" -e "^./STANDING-RULES.md$" "$fl/snap-1/repo.list") <(grep -v -e "^./.claude" -e "^./docs/personas" -e "^./CLAUDE.md" -e "^./PROGRESS.md$" -e "^./STANDING-RULES.md$" "$fl/snap-2/repo.list") > /dev/null'
 t "trial: the repo the model sees holds no hidden test, solution or check file" '! grep -Eq "hidden|solutions|requirements.tsv|expect|check.py|test_discount" "$fl/snap-1/repo.list" "$fl/snap-2/repo.list"'
 t "trial: the repo is on main with one commit and a clean tree when claude starts" '[ "$(git -C "$out/discount/plain-1/ws/repo" rev-list --count main)" = 2 ] || [ "$(git -C "$out/discount/plain-1/ws/repo" rev-list --count main)" = 1 ]'
 t "trial: both runs are valid and correct, with a record" '[ "$(jf "$(recf discount plain 1)" .correct)" = true ] && [ "$(jf "$(recf discount kit 1)" .correct)" = true ] && [ "$(jf "$(recf discount kit 1)" .status)" = valid ]'
@@ -1032,7 +1032,7 @@ fresh; vs VS_TASKS_DIR="$hard" -- --prepare credit kit
 t "prepare: a task without one gets the shared kit-sections.md" '[ "$rc" = 0 ] && tail_is "$vsd/kit-sections.md" "$out/prepare-credit-kit/ws/repo/CLAUDE.md"'
 fresh; vs VS_TASKS_DIR="$hard" -- --prepare retry plain
 t "prepare: the plain side gets no kit sections at all" '[ "$rc" = 0 ] && ! grep -q "Definition of done" "$out/prepare-retry-plain/ws/repo/CLAUDE.md"'
-vbreak outside "sed -i.bak 's/No review after every step./Review after every step./' kit-sections.md && rm kit-sections.md.bak"
+vbreak outside "sed -i.bak 's/A blocking finding is binding/A blocking finding is optional/' kit-sections.md && rm kit-sections.md.bak"
 t "validate: a kit-sections.md of a task that differs from the shared one outside its list fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*kit-sections.md differs from the shared one only in the list" "$vres"'
 vbreak nopage "sed -i.bak 's|docs/backoff.md|docs/no-such-page.md|' kit-sections.md && rm kit-sections.md.bak"
 t "validate: a kit-sections.md of a task that names a page its repo does not have fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*names only files of its repo.*no-such-page" "$vres"'

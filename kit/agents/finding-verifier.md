@@ -1,6 +1,6 @@
 ---
 name: finding-verifier
-description: "Sonnet verifier that tries to refute candidate audit findings at a pinned SHA. Give it the claims, locations, SHA and output path, never the finder's reasoning. Writes one verdict JSON file. Fresh one per list."
+description: "Sonnet verifier that tries to refute audit findings at a pinned SHA. Give it the claims, locations, SHA and output path, never the finder's reasoning. Writes one JSON verdict. Fresh one per list."
 model: sonnet
 effort: high
 maxTurns: 60

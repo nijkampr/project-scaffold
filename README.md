@@ -23,7 +23,7 @@ It comes out of a setup that is in daily use, and it follows Anthropic's [harnes
 | **A status line** | Model, branch, pull request, context size and your usage, counted the way your plan counts it. |
 | **Twelve personas** | Written reviewer and planner roles (QA, security, on-call, architect and more) for the one review at the end. |
 | **Decisions and docs** | Optional: an ADR (architecture decision record) folder with an index, a brief template and a check that keeps the index honest. The personas and the handoff file cite these. |
-| **Per-project files** | A short `CLAUDE.md` template and a progress log. For long builds also a handoff file, builder rules and two CI scripts with tests behind them. |
+| **Per-project files** | A short `CLAUDE.md` template, a `STANDING-RULES.md` for the rules that hold for every task, and a progress log. For long builds also a handoff file, builder rules and two CI scripts with tests behind them. |
 
 ## Quick start
 
@@ -50,13 +50,13 @@ The folder has to exist. Without a git repository in it the script warns and car
 
 | Size | Command | Adds | Use it for |
 |---|---|---|---|
-| **Just build** | `new-project.sh <repo>` | `CLAUDE.md`, `PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
+| **Just build** | `new-project.sh <repo>` | `CLAUDE.md`, `STANDING-RULES.md`, `PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **Reviewers** | `new-project.sh --personas <repo>` | `docs/personas/` | Structured reviews at the end. |
 | **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
 | **Golden cases** | `new-project.sh --golden <repo>` | `.claude/golden/` with a runner and one example case, on top of the default | Checking after a change to `CLAUDE.md` or an agent, or a new Claude Code version, that Claude still does what the repo needs. Spends real tokens, so it asks first. `--run` does not add it. |
-| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` and `pr-text-check.sh` | Long builds with many PRs and several agents building in parallel. |
+| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` and `run-settings.json` | Long builds with many PRs and several agents building in parallel. |
 
-Every size also writes `.claude/scaffold-version`, a note of which kit the files came from. Start small. You can run it again with another flag later: existing files are skipped, and so is a `CLAUDE.md` that is still the kit's template. If you changed `CLAUDE.md`, the template is saved next to it as `.claude/scaffold-CLAUDE.md` with a merge prompt.
+Every size also writes `.claude/scaffold-version`, a note of which kit the files came from. Start small. You can run it again with another flag later: existing files are skipped. A `CLAUDE.md` that is still an older version of the kit's template is updated, and a `STANDING-RULES.md` that exists is never written. If you changed `CLAUDE.md`, the template is saved next to it as `.claude/scaffold-CLAUDE.md` with a merge prompt.
 
 **3. Let Claude fill in `CLAUDE.md`**
 
@@ -72,20 +72,20 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 ## How you work with it
 
-**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. When the change is finished, ask for one review:
+**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. When you say how things are done from now on, it writes the rule into `STANDING-RULES.md`, which every session loads. It asks for a `reviewer` when the change touches money, stored data, migrations, deletion, security or a public interface, or the checks themselves (CI, gate scripts, tests, agent files, `CLAUDE.md`). Otherwise it runs the tests and reads its own diff. You can always ask for one:
 
 > Review this change with the reviewer agent.
 
 With the personas in the repo (`new-project.sh --personas`), name the ones the change touches: "as meticulous-qa and security-reviewer".
 
-One review at the end is enough. A review after every step costs a full extra pass and finds little that the last one doesn't. More in [daily use](docs/daily-use.md).
+One review round is the default, and a review after every step costs a full extra pass. More in [daily use](docs/daily-use.md).
 
 **A long build.** You don't write the plan by hand. Ask Claude to write a handoff file: the goal, what done means, a budget, and the ADRs and docs the run has to obey. A fresh session executes it:
 
 1. Each ticket goes to an `implementer` in its own worktree. It writes tests first, opens a PR and stops.
 2. `ci-green.sh` waits for CI in the background, so no agent spends its context on polling.
-3. One fresh `reviewer` looks at the finished PR, by default while CI runs.
-4. `gate.sh` checks that CI is green on the commit the reviewer saw. Then the main session merges, or hands the merge to you.
+3. For a change on the review list, one fresh `reviewer` looks at the finished PR, by default while CI runs.
+4. `gate.sh` checks that CI is green on the commit that is merged (the one the reviewer saw, when there was a review). Then the main session merges, or hands the merge to you.
 
 The main session keeps the progress log up to date by itself, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it. `gate.sh` is a check, not a lock: the rules on the default branch are set in GitHub, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).
 

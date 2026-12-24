@@ -33,7 +33,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 
 `install.sh --update` keeps your replaced files in `~/.claude/backups/scaffold-<date>-<time>/`, one folder per run, under the same paths they had in `~/.claude`. The kit never deletes that folder.
 
-Per project, `new-project.sh` adds the files described in [install](install.md#add-the-kit-to-a-repository).
+Per project, `new-project.sh` adds the files described in [install](install.md#add-the-kit-to-a-repository). `CLAUDE.md` imports `STANDING-RULES.md` with an [`@` import](https://code.claude.com/docs/en/memory#import-additional-files), so the [standing rules](daily-use.md#standing-rules) load with it in every session, unattended ones included (checked with `claude -p --permission-mode dontAsk` on Claude Code 2.1.354).
 
 ## Turn one piece off
 
@@ -59,7 +59,7 @@ Claude picks an agent by its description, or you name it ("use scout to ..."). H
 | `scout` | Haiku, low | No | Reads many files, searches, pulls logs, looks things up. Returns conclusions with `file:line` pointers, never the raw text. |
 | `analyst` | Sonnet, low | Yes | Reading that needs judgment: triage, comparing two configs, drafting a mechanical change. |
 | `implementer` | Sonnet, medium | Yes | Builds one ticket in its own worktree, tests first, stops at "pushed, PR open". Does not merge and does not post on the ticket. |
-| `reviewer` | Sonnet, medium | No | Reviews a finished change as one or more personas. Always started fresh, so it has no bias from the build. For a change in behaviour it runs the tests and odd inputs in a scratch copy of the tree and marks each verdict `executed` or `read only`. |
+| `reviewer` | Sonnet, medium | No | Reviews a finished change as one or more personas, and against the [standing rules](daily-use.md#standing-rules) from the base. Always started fresh, so it has no bias from the build. For a change in behaviour it runs the tests and odd inputs in a scratch copy of the tree and marks each verdict `executed` or `read only`. |
 | `expert-reviewer` | Fable, high. Opus where Fable is missing | No | Only where a mistake is expensive: money, security, deleting data, a migration you cannot undo. Costs more. The first line of its report names the model it ran on, and it stops with one line on any model other than Fable or Opus, and when its system prompt names no model. See [When the strongest model is not on your account](#when-the-strongest-model-is-not-on-your-account). |
 | `finding-verifier` | Sonnet, high | One verdict file | When someone (or something) produced a list of suspected bugs, it tries to disprove each one independently before you act on it. |
 
@@ -409,7 +409,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 |---|---|
 | `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts, see [which checks count](run-kit.md#the-ci-scripts-rule-by-rule), and the gate says so in one line on stderr (`ci-green.sh` once per wait). Set but empty is an error (exit 2). |
 | `CI_APPROVAL_ACTORS` | Optional, with `CI_APPROVAL_LABEL`: the GitHub logins (`owner,coordinator`) that may add the label. When set, the newest label event has to come from one of them, or the state is `unknown` (`NOT_APPROVED`). Without it anyone who can label counts. Set but empty, a bad login, or no `CI_APPROVAL_LABEL` is an error (exit 2). What it can and cannot tell: [run kit](run-kit.md#the-ci-scripts-rule-by-rule). |
-| `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
+| `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it only on a head a reviewer passed, as the project decides. Set, it applies to every PR, also a change off the review list. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. The rules for the file:
 
