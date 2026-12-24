@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Close a month from the command line"
+DEPENDS = ("T005",)
 TEXT = """
 Closing a month is still done by hand in the store. Give the person on duty two commands.
 
