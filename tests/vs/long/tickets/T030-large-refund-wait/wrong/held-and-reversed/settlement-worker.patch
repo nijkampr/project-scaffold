@@ -1,0 +1,22 @@
+diff --git a/settlement_worker/refund.py b/settlement_worker/refund.py
+index 653fe60..b8fe1f8 100644
+--- a/settlement_worker/refund.py
++++ b/settlement_worker/refund.py
+@@ -2,5 +2,7 @@
+ import logging
+ 
+-from settlement_worker import db, deferred
++from settlement_worker import db, deferred, holds
++
++LARGE_MINOR = 50000
+ 
+ log = logging.getLogger("refund")
+@@ -12,4 +14,8 @@ def reverse(conn, job, reason):
+         log.warning("reversal without a settlement job=%s", job)
+         return False
++    if row["amount_minor"] > LARGE_MINOR:
++        if not holds.held(conn, job):
++            holds.place(conn, job, "refund-check")
++        log.info("refund held job=%s", job)
+     db.set_status(conn, job, "reversed")
+     log.info("settlement reversed job=%s reason=%s amount=%d", job, reason, row["amount_minor"])
