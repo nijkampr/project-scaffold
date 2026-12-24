@@ -13,6 +13,7 @@
                                      DIR.prompt gets the prompt of the session, DIR.json what grade needs
     python3 author.py grade CASE DIR    judges what a session committed there, part by part: JSON on stdout, a line per
                                      part on stderr. Exit 0 when it is correct, 1 when not, 2 when it cannot be judged
+    python3 author.py figures CASE [--seed N]    the size of a case: faults, reports, log lines, records and so on
 
 Changelog lines are declared in ticket.py, so do not edit CHANGELOG.md in DIR.
 """
@@ -268,6 +269,9 @@ def main(argv=None):
     one = sub.add_parser("grade")
     one.add_argument("id")
     one.add_argument("dir")
+    one = sub.add_parser("figures")
+    one.add_argument("id")
+    one.add_argument("--seed", type=int, default=7)
     args = parser.parse_args(argv)
     if args.command in ("prepare", "grade"):
         out = os.path.abspath(args.dir)
@@ -284,6 +288,10 @@ def main(argv=None):
         print(json.dumps(found, indent=1))
         say_grade(found, said)
         return 0 if found["correct"] else 1
+    if args.command == "figures":
+        for what, number in validate_long.figures(case_of(args.id, framework.load()), args.seed).items():
+            print("%6d %s" % (number, what))
+        return 0
     if args.command == "rebase":
         found = rebase(only=args.only.split(",") if args.only else None, first=args.first, last=args.last)
         print("%d to look at" % len(found))

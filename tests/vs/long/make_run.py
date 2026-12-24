@@ -57,7 +57,7 @@ def commit(repo, message, home, date=None):
 # What CLAUDE.md of the world says about the modules of the packs.
 PAGES = (
     ("tests -t .`.\n", "tests -t .`.\n\nEach repo has `docs/modules.md`, the modules that run on their own, and "
-     "`docs/production-faults.md`, what has to be\ndone when a fault reached production.\n"),
+     "`docs/production-faults.md`, how we go\nabout a fault that reached production.\n"),
     ("| versions, times, commits and the settings in effect |\n",
      "| versions, times, commits and the settings in effect |\n"
      "| `../records/<repo>/<module>.db` | not a command: this morning's copy of the store of a module that is looked into |\n"),

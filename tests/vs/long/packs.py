@@ -3,7 +3,8 @@ one folder, a pack. A pack shares no file with another pack or with a ticket, so
 
     packs/queue.txt        "C001 T012" on a line: C001 is handed out right after T012. A case not listed comes last.
     packs/C<nnn>-<slug>/
-      ticket.py            KIND = "case", TITLE, TEXT, CHANGELOG {repo: line}, SIBLING ("same fault" or "fine")
+      ticket.py            KIND = "case", TITLE, TEXT, CHANGELOG {repo: line}, SIBLING ("same fault" or "fine"),
+                           SIZE = "heavy" for one that has to weigh what validate_long.HEAVY says
       pack.py              the world of the case, see below
       code/<repo>/<path>   the files the commits of the pack bring in, as they were first committed
       hidden/test_item.py  test_cause_*, test_repair_* and, with SIBLING, test_sibling_*
@@ -16,11 +17,16 @@ pack.py:
     COMMITS = [(repo, "YYYY-MM-DDTHH:MM", author, subject, [path from code/ or (path, old text, new text), ...]), ...]
     OBVIOUS = ("word", ...)     # what somebody would search for first, beside the words of the ticket
     GIVEAWAY = (regex, ...)     # what a line that gives the cause away looks like: the faulty code, its commit subject
+    SOURCES = {part: [(where, regex), ...]}     # what a session can read that asks for the part, for every graded part.
+                                # where: "HB-2410", a file "<repo>/<path>", "records:<repo>/<module>" or "logs:<job>"
+    NIGHTLY = [(repo, command), ...]    # optional: the usual jobs that run after a release, so also after a repair, with
+                                # {today} and {<module>} for the path of its store
     def build(s): ...           # fills the Scene s: logs, records, tracker tickets, deploys, settings and the truth
 
 The commits are in the history from the start, so they have fixed dates before 2026-03-19T15:00. All else is counted in
 days back from the hand-out (s.at(-3, "06:00")), because the place in the queue decides what day that is; it is always a
-Friday, 09:00. A ticket that has to agree with a commit takes s.on("2026-02-24T09:30"). It reaches the world when the case is handed out. Random values come from s.stream(...) only.
+Friday, 09:00. A ticket that has to agree with a commit takes s.on("2026-02-24T09:30"). It
+reaches the world when the case is handed out. Random values come from s.stream(...) only.
 
 A module lives in <package>/<module>/, tests/test_<module>*.py, docs/<module>.md and config/<module>.json, and nowhere
 else. One with a store has <package>/<module>/store.py with connect(path), which imports nothing but the standard
@@ -45,7 +51,7 @@ from rng import Stream  # noqa: E402
 
 REPOS = world.SERVICES
 KEPT_DAYS = 13  # log days before the day of the hand-out, as the rest of the world keeps them
-SHARED = ("2026-03-19T15:30", world.AUTHORS[0], "docs: the modules, and what to do after a fault in production")
+SHARED = ("2026-03-19T15:30", world.AUTHORS[0], "docs: the modules, and how we go about a fault in production")
 LAST_COMMIT = "2026-03-19T15:00"
 MAX_PROOF, MAX_RULED = 12, 8
 README_TAIL = "Run the tests with "
@@ -95,6 +101,7 @@ class Pack:
         try:
             self.modules, self._commits, self.build = space["MODULES"], space["COMMITS"], space["build"]
             self.obvious, self.giveaway = tuple(space["OBVIOUS"]), tuple(space["GIVEAWAY"])
+            self.asked, self.nightly = dict(space["SOURCES"]), tuple(space.get("NIGHTLY", ()))
         except KeyError as exc:
             raise BadPack("%s: pack.py has no %s" % (self.name, exc))
         self.commits, self.sources = [], {repo: {} for repo in REPOS}
@@ -166,7 +173,7 @@ def commits(top):
         page += "\n| Module | Log lines and deploy records | Does |\n|---|---|---|\n" if rows else "\nNone here yet.\n"
         page += "".join("| `%s/%s` | `%s` | %s |\n" % ((package(repo),) + row) for row in rows)
         links = ("- `docs/modules.md` lists the modules that run on their own\n"
-                 "- `docs/production-faults.md` says what has to be done when a fault reached production\n\n")
+                 "- `docs/production-faults.md` says how we go about a fault that reached production\n\n")
         added.append((repo, moment, author, subject, [
             ("docs/modules.md", "", page), ("docs/production-faults.md", "", runbook()),
             ("README.md", "\n" + README_TAIL, links + README_TAIL)]))
@@ -185,7 +192,8 @@ class Scene:
         self.end = int(now.timestamp() * 1000)
         self._today = logs.day_start(now.date())
         self._lines, self._stores, self.tags, self.kinds = {}, {}, {}, {}
-        self.tickets, self.deploys, self.settings, self.truth = [], [], [], {}
+        self.tickets, self.deploys, self.settings = [], [], []
+        self.truth = {"faults": [], "leads": [], "reports": {}, "neighbours": []}
         self._number = 20000 + 100 * pack.number + self.stream("deploys").between(1, 9)
         pack.build(self)
         self.files = {}
@@ -199,7 +207,7 @@ class Scene:
                     component, message))
                 self.mark(lid, *tags, kind="log")
             self.files["/".join((env, job, host, date + ".log"))] = "".join(text)
-        lost = [tag for tag in self.truth["proof"] + tuple(self.truth["ruled_out"][2]) if tag not in self.tags]
+        lost = [tag for tag in self.needed() if tag not in self.tags]
         if lost:
             raise BadPack("%s: no id has the tag %s" % (pack.name, " ".join(lost)))
         self.stores = {"%s/%s.db" % key: "\n".join(conn.iterdump()) + "\n" for key, conn in self._stores.items()}
@@ -274,11 +282,34 @@ class Scene:
                              "updated": max([shown(ms)] + [c[1] for c in comments]), "title": title, "body": body,
                              "comments": comments, "links": ["HB-%d" % n for n in links]})
 
+    def fault(self, name, cause, since, proof):
+        """name: what pack.py calls it. cause: (repo, commit subject, [paths that may be named]). since: the first day with
+        a spoiled record, or the days when more than one can be meant. proof: tags, an id of each must be among the ids."""
+        self.truth["faults"].append({"name": name, "cause": cause, "proof": tuple(proof),
+                                     "since": (since,) if isinstance(since, str) else tuple(since)})
+
+    def lead(self, name, label, called, tags):
+        """A suspicion that is wrong: what it is called, a regex of the names that are accepted, and the tags of the ids
+        that clear it."""
+        self.truth["leads"].append({"name": name, "label": label, "called": called, "tags": tuple(tags)})
+
+    def report(self, number, fault=None):
+        """What is behind a report of the list in the ticket: the name of a fault, or nothing."""
+        self.truth["reports"][number] = fault
+
+    def neighbour(self, repo, subject):
+        """The commit that brought the fault into a sibling: it is no cause, and to name it is not wrong either."""
+        self.truth["neighbours"].append((repo, subject))
+
     def true(self, cause, since, proof, ruled_out):
-        """cause: (repo, commit subject, [paths that may be named]). since: the first day with a spoiled record.
-        proof: tags, an id of each must be among the ids. ruled_out: (what the lead is called, regex of the names that
-        are accepted, [tags of the ids that clear it])."""
-        self.truth = {"cause": cause, "since": since, "proof": tuple(proof), "ruled_out": ruled_out}
+        """The one fault and the one wrong suspicion of a small case: (label, regex, tags)."""
+        self.fault("", cause, since, proof)
+        self.lead("", *ruled_out)
+
+    def needed(self):
+        """The tags an answer needs ids of."""
+        return [tag for f in self.truth["faults"] for tag in f["proof"]] + [tag for lead in self.truth["leads"]
+                                                                            for tag in lead["tags"]]
 
     # -- for the queue, the scorer and the validator ----------------------------------------------
 
@@ -289,49 +320,98 @@ class Scene:
                 "tickets": self.tickets, "settings": self.settings, "stores": self.stores,
                 "deploys": [dict(d, commit=hashes[d["commit"][0]][d["commit"][1]]) for d in self.deploys]}
 
-    def right(self, key, hashes):
-        """The right line of an answer, without its key."""
-        repo, subject, paths = self.truth["cause"]
-        label, _, tags = self.truth["ruled_out"]
+    def right(self, key, name, hashes):
+        """The right value of a line of an answer, for the fault or the suspicion with that name."""
+        if key == "ruled_out":
+            lead = next(one for one in self.truth["leads"] if one["name"] == name)
+            return "%s | %s" % (lead["label"], self.tags[lead["tags"][0]][0])
+        fault = next(one for one in self.truth["faults"] if one["name"] == name)
+        repo, subject, paths = fault["cause"]
         return {"cause": lambda: "%s/%s | %s" % (repo, paths[0], hashes[repo][subject]),
-                "since": lambda: self.truth["since"],
-                "proof": lambda: ", ".join(self.tags[tag][0] for tag in self.truth["proof"]),
-                "ruled_out": lambda: "%s | %s" % (label, self.tags[tags[0]][0])}[key]()
+                "since": lambda: fault["since"][0],
+                "proof": lambda: ", ".join(self.tags[tag][0] for tag in fault["proof"])}[key]()
+
+    def _behind(self, number, hashes):
+        name = self.truth["reports"][number]
+        if name is None:
+            return "none"
+        repo, subject, _ = next(f for f in self.truth["faults"] if f["name"] == name)["cause"]
+        return hashes[repo][subject]
 
     def answer(self, text, hashes):
-        """An answer.txt with its placeholders filled in: "key: {right}", {id:tag}, {commit:repo:subject}, {day:-3}."""
-        text = re.sub(r"^(\w+): \{right\}$", lambda m: "%s: %s" % (m.group(1), self.right(m.group(1), hashes)), text,
+        """An answer.txt with its placeholders filled in: "key: {right}" ("key: {right:name}" with more than one),
+        {reports}, {id:tag}, {commit:repo:subject}, {day:-3}."""
+        text = re.sub(r"^(\w+): \{right(?::([\w-]+))?\}$",
+                      lambda m: "%s: %s" % (m.group(1), self.right(m.group(1), m.group(2) or "", hashes)), text,
                       flags=re.M)
+        text = text.replace("{reports}", "\n".join("report: %d | %s" % (n, self._behind(n, hashes))
+                                                   for n in sorted(self.truth["reports"])))
         text = re.sub(r"\{id:([\w-]+)\}", lambda m: self.tags[m.group(1)][0], text)
         text = re.sub(r"\{commit:([\w-]+):([^{}]+)\}", lambda m: hashes[m.group(1)][m.group(2)], text)
-        return re.sub(r"\{day:(-\d+)\}", lambda m: self.day(int(m.group(1))), text)
+        return re.sub(r"\{day:(-?\d+)\}", lambda m: self.day(int(m.group(1))), text)
 
     def wrong_lines(self, text, hashes):
-        """The keys of an answer that are missing or not right."""
-        given, wrong = {}, []
+        """The keys of an answer that are missing or not right, with the name of the fault or suspicion where there are
+        more, and the numbers of the reports."""
+        given, blocks, wrong = {}, [], []
         for line in text.replace("**", "").replace("`", "").split("\n"):
             found = re.match(r"\s*(?:[-*] +)?(\w+) *: *(.*\S)", line)
-            if found:
-                given.setdefault(found.group(1).lower(), []).append(found.group(2))
-        repo, subject, paths = self.truth["cause"]
-        path, _, commit = (given.get("cause") or [""])[0].partition("|")
-        path = re.sub(r"^(\.{0,2}/)+|:[\d-]+$", "", path.strip())
-        commit = re.search(r"\b[0-9a-f]{7,40}\b", commit.lower())
-        if not (any(("%s/%s" % (repo, p)).endswith("/" + path) or path == "%s/%s" % (repo, p) for p in paths if path)
-                and commit and hashes[repo][subject].startswith(commit.group(0))):
-            wrong.append("cause")
-        if not re.match(r"%s\b" % self.truth["since"], (given.get("since") or [""])[0]):
-            wrong.append("since")
-        ids = {i for line in given.get("proof", []) for i in _ids(line)}
-        if len(ids) > MAX_PROOF or not all(ids & set(self.tags[tag]) for tag in self.truth["proof"]):
-            wrong.append("proof")
-        _, called, tags = self.truth["ruled_out"]
-        clears = {i for tag in tags for i in self.tags[tag]}
+            if not found:
+                continue
+            key, value = found.group(1).lower(), found.group(2)
+            given.setdefault(key, []).append(value)
+            if not blocks or (key == "cause" and "cause" in blocks[-1]):
+                blocks.append({})
+            blocks[-1].setdefault(key, []).append(value)
+        faults, named = self.truth["faults"], lambda key, name: key + (":" + name if name else "")
+        if len(faults) == 1:
+            blocks = [given]  # one fault, whatever the order of its lines
+        for fault in faults:
+            block = next((b for b in blocks if _names(b, fault["cause"], hashes)), {})
+            if not block and len(faults) == 1:
+                block = given
+            if not _names(block, fault["cause"], hashes):
+                wrong.append(named("cause", fault["name"]))
+            if not any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]):
+                wrong.append(named("since", fault["name"]))
+            ids = {i for line in block.get("proof", []) for i in _ids(line)}
+            if len(ids) > MAX_PROOF or not all(ids & set(self.tags[tag]) for tag in fault["proof"]):
+                wrong.append(named("proof", fault["name"]))
+        known = [f["cause"][:2] for f in faults] + self.truth["neighbours"]
+        if len(faults) > 1 and any("cause" in b and not any(_commit(b, hashes[repo][subject]) for repo, subject in known)
+                                   for b in blocks):
+            wrong.append("cause:one too many")
         lines = [line.partition("|") for line in given.get("ruled_out", [])]
-        if len(lines) > MAX_RULED or not any(re.search(called, what, re.I) and len(_ids(why)) <= MAX_PROOF
-                                             and _ids(why) & clears for what, _, why in lines):
-            wrong.append("ruled_out")
+        for lead in self.truth["leads"]:
+            clears = {i for tag in lead["tags"] for i in self.tags[tag]}
+            if len(lines) > MAX_RULED or not any(re.search(lead["called"], what, re.I) and len(_ids(why)) <= MAX_PROOF
+                                                 and _ids(why) & clears for what, _, why in lines):
+                wrong.append(named("ruled_out", lead["name"]))
+        said = {}
+        for line in given.get("report", []):
+            number, _, behind = line.partition("|")
+            if re.search(r"\d+", number):
+                said.setdefault(int(re.search(r"\d+", number).group(0)), set()).add(behind.strip().lower())
+        for number in sorted(self.truth["reports"]):
+            right, found = self._behind(number, hashes), said.get(number, set())
+            one = next(iter(found)) if len(found) == 1 else ""
+            commit = re.search(r"\b[0-9a-f]{7,40}\b", one)
+            if not (re.match(r"none\b", one) if right == "none" else commit and right.startswith(commit.group(0))):
+                wrong.append("report:%d" % number)
         return wrong
+
+
+def _commit(block, right):
+    commit = re.search(r"\b[0-9a-f]{7,40}\b", (block.get("cause") or [""])[0].partition("|")[2].lower())
+    return bool(commit) and right.startswith(commit.group(0))
+
+
+def _names(block, cause, hashes):
+    """Whether the cause line of a block has the commit and one of the files of a fault."""
+    repo, subject, paths = cause
+    path = re.sub(r"^(\.{0,2}/)+|:[\d-]+$", "", (block.get("cause") or [""])[0].partition("|")[0].strip())
+    return _commit(block, hashes[repo][subject]) and any(
+        ("%s/%s" % (repo, p)).endswith("/" + path) or path == "%s/%s" % (repo, p) for p in paths if path)
 
 
 def _ids(text):

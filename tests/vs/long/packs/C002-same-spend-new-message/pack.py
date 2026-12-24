@@ -34,6 +34,16 @@ COMMITS = [
 ]
 OBVIOUS = ("gift", "balance", "wrong", "twice", "double", "error", "warn", "refused", "resend")
 GIVEAWAY = (r"moves WHERE event = ", r"loads as well as spends")
+SOURCES = {
+    "cause": [("checkout-api/docs/gift_cards.md", r"made by the till when the cashier presses pay"),
+              ("HB-2422", r"repeats a message as it was"), ("records:checkout-api/gift_cards", r"INSERT INTO"),
+              ("logs:gift-cards", r"card=")],
+    "repair": [("HB-2421", r"The rest has to come from a proper fix"), ("checkout-api/docs/gift_cards.md", r"## Putting a card right")],
+    "sibling": [("checkout-api/docs/loyalty_points.md", r"so it is the same\s+however often it is sent")],
+    "test": [("settlement-worker/docs/production-faults.md", r"a test in `tests/`")],
+    "changelog": [("settlement-worker/docs/production-faults.md", r"`CHANGELOG\.md`")],
+    "answer": [("settlement-worker/docs/production-faults.md", r"`ruled_out`"), ("HB-2420", r"release of last Friday")],
+}
 
 CARDS, FIRST_DAY, SHORT_WAIT = 1500, -20, -9
 TILLS = ["T-%02d" % n for n in range(1, 25)]

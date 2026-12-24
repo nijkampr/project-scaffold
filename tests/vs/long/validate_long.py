@@ -275,6 +275,9 @@ def case_units(case, resting):
         ("nothing in it speaks of who does the work", lambda b: organises(case)),
         ("what the answer needs is in the world it is handed out in, and so is the false lead",
          lambda b: evidence(b, case)),
+        ("every part is asked for by something a session can read, not by the page about faults alone",
+         lambda b: asked_for(b, case)),
+        ("it weighs what its size says", lambda b: weight(case)),
         ("no search for a word of the request, or for what is obvious, shows the cause", lambda b: searches(b, case)))]
 
 
@@ -328,9 +331,41 @@ def organises(case):
     return not bad, bad
 
 
-def evidence(bench, case):
-    """The ids are looked up with the commands a session has."""
-    known, scene = bench.proof.known, score.scene_of(case, bench.proof.known)
+# A case that is to keep a session busy for a while has to have at least this.
+HEAVY = {"faults": 2, "false leads": 2, "reports": 8, "repos with log lines": 2, "days with log lines": 5,
+         "log lines": 20000, "modules": 4, "commits": 8, "files the reference touches": 6}
+PAGE = "docs/production-faults.md"
+
+
+def figures(case, seed=7):
+    """The size of a case: {what: number}."""
+    scene = case.pack.scene(seed, make_run.now_of(case))
+    homes = {job: repo for repo, _, job, _ in case.pack.modules}
+    touched = 0
+    for patch in case.patches("reference").values():
+        with open(patch, encoding="utf-8") as handle:
+            touched += len(re.findall(r"^diff --git ", handle.read(), re.M))
+    return {"faults": len(scene.truth["faults"]), "false leads": len(scene.truth["leads"]),
+            "reports": len(scene.truth["reports"]), "modules": len(case.pack.modules),
+            "repos with log lines": len({homes[name.split("/")[1]] for name in scene.files}),
+            "days with log lines": len({name.rsplit("/", 1)[1] for name in scene.files}),
+            "log lines": sum(text.count("\n") for text in scene.files.values()),
+            "records": sum(text.count("INSERT INTO") for text in scene.stores.values()),
+            "tracker tickets": len(scene.tickets), "deploys": len(scene.deploys), "settings": len(scene.settings),
+            "commits": len(case.pack.commits), "files the reference touches": touched}
+
+
+def weight(case):
+    if case.size != "heavy":
+        return True, ""
+    has = figures(case)
+    short = {what: has[what] for what, least in HEAVY.items() if has[what] < least}
+    return not short and has["reports"] <= 15, short or has
+
+
+def handed_out(bench, case):
+    """(folder to remove, the world in it as a session has it, a function that runs its commands)."""
+    known = bench.proof.known
     room = tempfile.mkdtemp(prefix="world.", dir=bench.proof.tmp)
     inside = os.path.join(room, "world")
     shutil.copytree(bench.proof.base, inside, symlinks=True)
@@ -340,30 +375,75 @@ def evidence(bench, case):
         return subprocess.run([os.path.join(inside, "bin", argv[0])] + list(argv[1:]), capture_output=True, text=True,
                               timeout=120, cwd=os.path.join(inside, "settlement-worker")).stdout
 
+    return room, inside, says
+
+
+def dumped(path):
+    conn = sqlite3.connect(path)
+    try:
+        return "\n".join(conn.iterdump())
+    finally:
+        conn.close()
+
+
+def asked_for(bench, case):
+    room, inside, says = handed_out(bench, case)
+
+    def text_at(where):
+        kind, colon, name = where.partition(":")
+        if colon and kind == "records":
+            return dumped(os.path.join(inside, "records", name + ".db"))
+        if colon and kind == "logs":
+            return says("logs", name, "--limit", "1000000")
+        if re.fullmatch(r"HB-\d+", where):
+            return says("tkt", "show", where)
+        path = os.path.join(inside, where)
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    bad = []
+    try:
+        for part in case.parts():
+            sources = case.pack.asked.get(part, ())
+            bad += ["%s: %s does not say %r" % (part, where, what) for where, what in sources
+                    if not re.search(what, text_at(where))]
+            if not sources:
+                bad.append("%s: SOURCES names nothing" % part)
+            elif part in ("cause", "repair", "sibling") and all(where.endswith(PAGE) for where, _ in sources):
+                bad.append("%s: only the page about faults asks for it" % part)
+        bad += ["%s is no part of it" % part for part in case.pack.asked if part not in case.parts()]
+    finally:
+        shutil.rmtree(room, ignore_errors=True)
+    return not bad, bad
+
+
+def evidence(bench, case):
+    """The ids are looked up with the commands a session has."""
+    known, scene = bench.proof.known, score.scene_of(case, bench.proof.known)
+    room, inside, says = handed_out(bench, case)
     jobs = [m[2] for m in case.pack.modules]
     found, bad = "", []
     for job in jobs:
         found += says("logs", job, "--limit", "1000000") + says("deploys", "history", job)
         found += says("deploys", "show", job, "prod")
     for name in scene.stores:
-        conn = sqlite3.connect(os.path.join(inside, "records", name))
-        found += "\n".join(conn.iterdump())
-        conn.close()
+        found += dumped(os.path.join(inside, "records", name))
     found += "".join(says("tkt", "show", t["id"]) for t in scene.tickets)
-    truth, there = scene.truth, set(re.findall(r"[\w-]+", found))
-    for tag in truth["proof"] + tuple(truth["ruled_out"][2]):
+    there = set(re.findall(r"[\w-]+", found))
+    for tag in scene.needed():
         gone = [ident for ident in scene.tags[tag] if ident not in there]
         if gone:
             bad.append("%s: %s" % (tag, gone[:3]))
-    kinds = {k for tag in truth["proof"] for k in scene.kinds.get(tag, ())}
-    if not {"log", "record"} <= kinds:
-        bad.append("the proof needs a log line and a record, not only %s" % sorted(kinds))
-    hashed = known["commits"].get(truth["cause"][0], {})
-    if truth["cause"][1] not in hashed:
-        bad.append("no commit %r" % truth["cause"][1])
-    for path in truth["cause"][2]:
-        if path not in case.pack.sources[truth["cause"][0]]:
-            bad.append("no file %s" % path)
+    for fault in scene.truth["faults"]:
+        kinds = {k for tag in fault["proof"] for k in scene.kinds.get(tag, ())}
+        if not {"log", "record"} <= kinds:
+            bad.append("the proof needs a log line and a record, not only %s" % sorted(kinds))
+        repo, subject, paths = fault["cause"]
+        if subject not in known["commits"].get(repo, {}):
+            bad.append("no commit %r" % subject)
+        bad += ["no file %s" % path for path in paths if path not in case.pack.sources[repo]]
     shutil.rmtree(room, ignore_errors=True)
     return not bad, bad
 

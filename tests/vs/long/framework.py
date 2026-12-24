@@ -104,11 +104,13 @@ class Case(Ticket):
         with open(os.path.join(folder, "ticket.py"), encoding="utf-8") as handle:
             space = {}
             exec(compile(handle.read(), self.name + "/ticket.py", "exec"), space)
-        self.sibling = space.get("SIBLING")
+        self.sibling, self.size = space.get("SIBLING"), space.get("SIZE", "light")
         if self.kind != "case":
             raise BadTicket("%s: a pack holds a case, not a %s" % (self.name, self.kind))
         if self.sibling not in (None, "same fault", "fine"):
             raise BadTicket("%s: SIBLING is \"same fault\" or \"fine\"" % self.name)
+        if self.size not in ("light", "heavy"):
+            raise BadTicket("%s: SIZE is \"light\" or \"heavy\"" % self.name)
         if self.answer or self.world or self.unchanged or self.rules or self.depends or self.retires:
             raise BadTicket("%s: a case has no ANSWER, WORLD, RULES, DEPENDS, RETIRES or UNCHANGED" % self.name)
         if not self.changelog:

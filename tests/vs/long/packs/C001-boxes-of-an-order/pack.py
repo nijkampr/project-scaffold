@@ -47,6 +47,17 @@ COMMITS = [
 ]
 OBVIOUS = ("lis", "payout", "tariff", "amount", "wrong", "short", "error", "warn")
 GIVEAWAY = (r'split\("-"\)', r"-\\w\+\$", r"label that is read twice", r"which box it is")
+SOURCES = {
+    "cause": [("HB-2412", r"a dash and which box it is"), ("settlement-worker/docs/carrier_payouts.md", r"`TC48120935-R1`"),
+              ("records:settlement-worker/carrier_payouts", r"TC\d+-2'"), ("logs:carrier-payouts", r"payout built")],
+    "repair": [("HB-2410", r"before the next one goes out"),
+               ("settlement-worker/docs/carrier_payouts.md", r"## Putting a payout right")],
+    "sibling": [("settlement-worker/docs/pickup_payouts.md", r"`-R1`, `-R2` behind it"),
+                ("records:settlement-worker/pickup_payouts", r"TC\d+-2'")],
+    "test": [("settlement-worker/docs/production-faults.md", r"a test in `tests/`")],
+    "changelog": [("settlement-worker/docs/production-faults.md", r"`CHANGELOG\.md`")],
+    "answer": [("settlement-worker/docs/production-faults.md", r"`ruled_out`"), ("HB-2410", r"new tariff for Portugal")],
+}
 
 RATES = {"ams": 142, "ant": 138, "bru": 138, "lis": 135, "opo": 131}
 NEW_RATES = {"lis": 128, "opo": 125}
