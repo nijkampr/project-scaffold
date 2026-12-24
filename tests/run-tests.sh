@@ -6570,15 +6570,60 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-judge: python3 is not installed"
 fi
-# Its runner, against a fake claude, and its accounting and report rules. In two calls, so that each stays well under its limit.
+# The investigation task's runner (tests/vs/run-incident.sh) against a fake claude, and its accounting and report rules. Like the
+# chain's tests below they take minutes: they run beside the rest of the suite and are collected at the end. In two calls, so that
+# each stays well under its limit.
+vsip=""
 if command -v python3 >/dev/null 2>&1; then
   for vspart in report runner-one runner-two; do
-    vsi="$tmp/vs-incident-$vspart.out"
     case "$vspart" in
-      report) if lim 300 python3 "$root/tests/vs/test-incident-report.py" > "$vsi" 2>&1; then vsrc=0; else vsrc=$?; fi ;;
-      runner-one) if lim 900 bash "$root/tests/vs/test-incident.sh" prepare run money failures > "$vsi" 2>&1; then vsrc=0; else vsrc=$?; fi ;;
-      *) if lim 900 bash "$root/tests/vs/test-incident.sh" records leaks guards counted real > "$vsi" 2>&1; then vsrc=0; else vsrc=$?; fi ;;
+      report) vsicmd=(300 python3 "$root/tests/vs/test-incident-report.py") ;;
+      runner-one) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" prepare run money failures) ;;
+      *) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" records leaks guards counted real) ;;
     esac
+    ( if lim "${vsicmd[@]}" > "$tmp/vs-incident-$vspart.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-incident-$vspart.rc" ) &
+    vsip="$vsip $!"
+  done
+fi
+# The chain of tickets (tests/vs/run-chain.sh): the check, the validation, the runner and the report on three tiny tickets.
+# Beside it, the proof of the real chain task: each takes minutes, and neither waits on the other.
+vsp=""
+if command -v python3 >/dev/null 2>&1; then
+  for vst in "$root"/tests/vs/tasks-chain/*/; do
+    vsn=$(basename "$vst")
+    ( if lim 600 python3 "$root/tests/vs/validate_chain.py" "$vst" > "$tmp/vs-chain-$vsn.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-$vsn.rc" ) &
+    vsp="$vsp $!"
+  done
+fi
+# test-chain.sh takes minutes: it runs beside the rest of the suite and is collected at the end.
+vsc="$tmp/vs-chain.out"
+( if lim 1800 bash "$root/tests/vs/test-chain.sh" > "$vsc" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-test.rc" ) &
+vsp="$vsp $!"
+if command -v python3 >/dev/null 2>&1; then
+  for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
+    vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
+    # the long task has many solutions over a large repo: more room on a slow runner
+    case $vst in */tasks-long/*) vsl=900 ;; *) vsl=300 ;; esac
+    if lim "$vsl" python3 "$root/tests/vs/validate.py" "$vst" > "$vsv" 2>&1; then vsrc=0; else vsrc=$?; fi
+    upx "vs-tasks: $vsn passes validate.py (good solutions pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+  done
+else
+  skipn "vs-tasks: python3 is not installed"
+fi
+
+for p in $vsp; do wait "$p"; done
+vsrc=$(cat "$tmp/vs-chain-test.rc" 2>/dev/null)
+while IFS= read -r l; do
+  case "$l" in
+    "ok    "*) count=$((count + 1)); echo "ok    vs-chain: ${l#ok    }" ;;
+    "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-chain: ${l#FAIL  }" ;;
+  esac
+done < "$vsc"
+upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
+if command -v python3 >/dev/null 2>&1; then
+  for p in $vsip; do wait "$p"; done
+  for vspart in report runner-one runner-two; do
+    vsi="$tmp/vs-incident-$vspart.out"; vsrc=$(cat "$tmp/vs-incident-$vspart.rc" 2>/dev/null)
     while IFS= read -r l; do
       case "$l" in
         "ok    "*) count=$((count + 1)); echo "ok    vs-incident: ${l#ok    }" ;;
@@ -6591,15 +6636,10 @@ else
   skipn "vs-incident: python3 is not installed"
 fi
 if command -v python3 >/dev/null 2>&1; then
-  for vst in "$root"/tests/vs/tasks/*/ "$root"/tests/vs/tasks-hard/*/ "$root"/tests/vs/tasks-long/*/; do
-    vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
-    # the long task has many solutions over a large repo: more room on a slow runner
-    case $vst in */tasks-long/*) vsl=900 ;; *) vsl=300 ;; esac
-    if lim "$vsl" python3 "$root/tests/vs/validate.py" "$vst" > "$vsv" 2>&1; then vsrc=0; else vsrc=$?; fi
-    upx "vs-tasks: $vsn passes validate.py (good solutions pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+  for vst in "$root"/tests/vs/tasks-chain/*/; do
+    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"; vsrc=$(cat "$tmp/vs-chain-$vsn.rc" 2>/dev/null)
+    upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
   done
-else
-  skipn "vs-tasks: python3 is not installed"
 fi
 
 # The suite's own stderr (kept in a file, see the top) holds no shell error: a helper called before its definition, say, prints

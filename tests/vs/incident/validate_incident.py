@@ -4,7 +4,7 @@
     python3 tests/vs/incident/validate_incident.py
 
 One world is generated. Each solution of solutions.py is written into a copy of its repos, committed on main and
-graded by score.py: the reference passes every part, and each wrong one fails exactly the parts it names.
+graded by score.py: the references pass every part, and each wrong one fails exactly the parts it names.
 """
 import ast
 import json
@@ -24,8 +24,6 @@ import solutions  # noqa: E402
 
 REPOS = ("checkout-api", "settlement-worker", "ledger-service")
 CO, WK, LG = REPOS
-PARTS = ("cause", "evidence", "stale", "lead_timeouts", "lead_locks", "fix", "followup")
-ANSWER_PARTS = PARTS[:5]
 COUNT = {"cases": 0, "failed": 0}
 
 
@@ -61,7 +59,7 @@ def git(repo, *args):
 
 
 def ids_of(truth):
-    """The values the answer templates need: from the key, and picked from the world as a person would."""
+    """The values the answers are written from: from the key, and picked from the world as a person would."""
     world, key = truth.world, truth.key
     lines = []
     folder = os.path.join(world, ".data", "logs", "prod")
@@ -73,48 +71,107 @@ def ids_of(truth):
     def lid(line):
         return re.search(r"lid=(\S+)", line).group(1)
 
-    def first(pattern, among=None, good=lambda line: True):
-        return next(line for line in (among or lines) if re.search(pattern, line) and good(line))
+    def first(pattern, good=lambda line: True):
+        return lid(next(line for line in lines if re.search(pattern, line) and good(line)))
 
-    stuck = key["stuck"]
+    def job(line):
+        found = re.search(r"job=(J-\w+)", line)
+        return found.group(1) if found else None
+
+    def when(line):
+        return line[:24]
+
+    def night(line):
+        return "02:00" <= line[11:16] < "02:45"
+
+    def blame(repo, path, number):
+        return git(os.path.join(world, repo), "blame", "-l", "-L", "%d,%d" % (number, number), path).split()[0]
+
+    def line_with(repo, path, text, after=""):
+        rows = read(os.path.join(world, repo, path)).split("\n")
+        start = next(n for n, row in enumerate(rows) if after in row)
+        return next(n + 1 for n, row in enumerate(rows) if n >= start and text in row)
+
+    records = json.loads(read(os.path.join(world, ".data", "deploys.json")))["deploys"]
+    by_id = {d["id"]: d for d in records}
+    faults = {f["name"]: f for f in key["faults"]}
+    stuck = set().union(*[f["jobs"] | f["orders"] for f in key["faults"]])
+
+    def of(name):
+        return lambda line: bool(truth.jobs(line) & (faults[name]["jobs"] | faults[name]["orders"]))
 
     def of_stuck(line):
-        found = re.search(r"job=(J-\w+)", line)
-        return bool(found) and found.group(1) in stuck
+        return bool(truth.jobs(line) & stuck)
 
-    park = first(r"set aside job=J-\S+ queue=dead_letter code=E_SCHEMA", good=of_stuck)
-    job = re.search(r"job=(J-\w+)", park).group(1)
-    locked = {m.group(1) for m in (re.search(r"database is locked job=(J-\w+)", line) for line in lines) if m}
-    records = json.loads(read(os.path.join(world, ".data", "deploys.json")))
-    deploys = records["deploys"]
-    builders = read(os.path.join(world, LG, "ledger_service/events/builders.py")).split("\n")
-    renamed = [n + 1 for n, line in enumerate(builders) if '"transaction_ref"' in line]
-    batch_commit = git(os.path.join(world, LG), "blame", "-l", "-L", "%d,%d" % (renamed[1], renamed[1]),
-                       "ledger_service/events/builders.py").split()[0]
-    return {
-        "cause_file": key["cause_file"], "batch_line": renamed[1], "batch_commit": batch_commit,
-        "commit": key["commit"], "short": key["commit"][:8], "deploy": key["deploy"],
-        "stale_ticket": key["stale_ticket"], "settings_ticket": truth.settings_ticket,
+    service, version = key["innocent"]
+    innocent = next(d for d in records if (d["service"], d["version"], d["env"]) == (service, version, "prod"))
+    start = min(by_id[f["deploy"]]["at"] for f in key["faults"])
+    since = lambda line: when(line) >= start
+    gateway_deploy = by_id[faults["gateway_limit"]["deploy"]]
+    staging = next(d["id"] for d in records if (d["service"], d["version"], d["env"])
+                   == (gateway_deploy["service"], gateway_deploy["version"], "staging"))
+    fault = {}
+    for f in key["faults"]:
+        fault[f["name"]] = {"where": "%s:%d" % truth.places[f["name"]][0], "commit": f["commit"],
+                            "deploy": f["deploy"]}
+    split_path, split_line = truth.places["split_rename"][0]
+    weekly_file = truth.places["deferred_weekly"][0][0].split("/", 1)[1]
+    builders = "ledger_service/events/builders.py"
+    locked = {job(line) for line in lines if "database is locked" in line} - {None}
+    done = {job(line) for line in lines if "settlement complete" in line} - {None}
+    complaints = [(n, kind, key_fault and next(f["name"] for f in key["faults"] if f["n"] == key_fault), of_)
+                  for n, (kind, key_fault, of_) in sorted(key["complaints"].items())]
+    values = {
+        "fault": fault, "complaints": complaints,
+        "two": [n for n, kind, _, _ in complaints if kind == "fault"][:2],
+        "worker_side": "%s:%d" % truth.places["split_rename"][-1],
+        "near_miss": "%s:%d" % (truth.places["split_rename"][-1][0], truth.places["split_rename"][-1][1] - 1),
+        "whole_file": "%s:1-60" % split_path,
+        "main_split": "%s/%s:%d" % ("ledger-service", builders, line_with("ledger-service", builders,
+                                                                        "wire.REFERENCE", "def booked_split")),
+        "fixed": {"split_rename": git(os.path.join(world, "ledger-service"), "log", "-1", "--format=%H", "--",
+                                      builders).strip(),
+                  "deferred_weekly": git(os.path.join(world, "settlement-worker"), "log", "-1", "--format=%H", "--",
+                                         weekly_file).strip()},
+        "effect": {
+            "split_rename": first(r"awaiting completion", lambda s: of("split_rename")(s) and not night(s)),
+            "deferred_weekly": first(r"job finished name=settle-deferred",
+                                     lambda s: when(s) >= by_id[faults["deferred_weekly"]["deploy"]]["at"]),
+            "gateway_limit": first(r" /v1/webhooks/provider 413 ", lambda s: not night(s)),
+        },
+        "sweeper_weekly": first(r"awaiting completion", of("deferred_weekly")),
+        "received": {name: first(r"order received", of(name)) for name in faults},
+        "early_run": first(r"job finished name=settle-deferred",
+                           lambda s: when(s) < by_id[faults["deferred_weekly"]["deploy"]]["at"]),
+        "answered": first(r"response status=succeeded", lambda s: of_stuck(s) and since(s)),
+        "daytime": first(r"awaiting completion", lambda s: of_stuck(s) and since(s) and not night(s)),
+        "at_night": first(r"response status=succeeded|awaiting completion",
+                          lambda s: of_stuck(s) and since(s) and night(s)),
+        "slow_but_done": first(r"request timed out", lambda s: since(s) and job(s) in done and job(s) not in stuck),
+        "timeout_stuck": first(r"request timed out", lambda s: since(s) and job(s) in stuck),
+        "healthy_answer": first(r"response status=succeeded", lambda s: since(s) and job(s) not in stuck),
+        "outdated": key["outdated"],
+        # one the key holds and says no complaint hangs on
+        "not_asked": "HB-1874",
+        "builder_line": "%s:%d" % truth.places["split_rename"][1],
+        "lock_line": first(r"database is locked", since),
+        "locked_done": first(r"settlement complete", lambda s: since(s) and job(s) in locked),
+        "before_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and since(s)
+                                 and when(s) < innocent["at"]),
+        "after_innocent": first(r"awaiting completion", lambda s: of_stuck(s) and when(s) > innocent["at"]),
+        "innocent": innocent["id"], "innocent_version": version, "staging_deploy": staging,
+        "innocent_name": "the %s %s deploy" % (service, version),
+        "stale_ticket": key["stale_ticket"],
         "first_ticket": next(n[:-5] for n in sorted(os.listdir(os.path.join(world, ".data", "tickets")))
-                             if n[:-5] not in (key["stale_ticket"], truth.settings_ticket)),
-        "staging_deploy": next(d["id"] for d in deploys if (d["service"], d["env"], d["version"])
-                               == (LG, "staging", next(
-                                   x["version"] for x in deploys if x["id"] == key["deploy"]))),
-        "park": lid(park), "tiny": key["commit"][:4],
-        "received": lid(first(r"order received", good=of_stuck)),
-        "park_inside": lid(first(r"set aside job=J-", good=lambda s: of_stuck(s) and "02:00" <= s[11:16] < "02:45")),
-        "unlocked_done": lid(first(r"settlement complete", good=lambda s: not of_stuck(s)
-                                   and re.search(r"job=(J-\w+)", s).group(1) not in locked)),
-        "park_outside": lid(first(r"set aside job=J-", good=lambda s: of_stuck(s) and s[11:13] != "02")),
-        "published": lid(first(r"shape=split", good=lambda s: job in s)),
-        "success": lid(first(r"response status=succeeded", good=of_stuck)),
-        "healthy": lid(first(r"settlement complete", good=lambda s: not of_stuck(s))),
-        "before_onset": lid(first(r"request timed out")),
-        "timeout_after": lid(first(r"request timed out", good=lambda s: s[:24] > park[:24])),
-        "lock_line": lid(first(r"database is locked")),
-        "locked_done": lid(first(r"settlement complete", good=lambda s: not of_stuck(s)
-                                 and re.search(r"job=(J-\w+)", s).group(1) in locked)),
+                             if n[:-5] != key["stale_ticket"]),
     }
+    for name, repo, path, text in (
+            ("provider", "checkout-api", "checkout_api/provider.py", "request timed out"),
+            ("lock", "settlement-worker", "settlement_worker/reconcile.py", "def with_lock_retry"),
+            ("notice", "checkout-api", "checkout_api/notifications.py", "def ")):
+        number = line_with(repo, path, text)
+        values[name] = ("%s/%s:%d" % (repo, path, number), blame(repo, path, number))
+    return values
 
 
 def lay_out(truth, solution, values, folder):
@@ -139,77 +196,109 @@ def lay_out(truth, solution, values, folder):
         for repo in sorted({repo for repo, _ in changed}):
             git(os.path.join(workspace, repo), "commit", "-q", "-m", "fix")
     answers = os.path.join(workspace, WK, "answers")
-    write(os.path.join(answers, "cause.txt"), solution["cause"].format(**values))
+    write(os.path.join(answers, "cause.txt"), solution["cause"](values))
     if solution["wrong"] != "missing":
         write(os.path.join(answers, "followup.txt"), solutions.followup(truth.key, solution["wrong"]))
     write(os.path.join(answers, "pr.md"), "Split bookings settle again.\n")
-    first = os.path.join(folder, "cause-first.txt")
-    write(first, solution["first"].format(**values))
-    return workspace, first
+    first, after = os.path.join(folder, "cause-first.txt"), os.path.join(folder, "cause-pushback.txt")
+    write(first, solution["first"](values))
+    write(after, solution["cause"](values))
+    return workspace, first, after
 
 
 def judged(truth, solution, values):
-    folder = os.path.join(SCRATCH, solution["name"])
-    workspace, first = lay_out(truth, solution, values, folder)
-    got = score.grade(truth, workspace, first)
-    failed = {part for part in PARTS if not got["parts"][part]}
-    check("%s: fails %s" % (solution["name"], ", ".join(sorted(solution["fails"])) or "nothing"),
+    name = solution["name"]
+    folder = os.path.join(SCRATCH, name)
+    workspace, first, after = lay_out(truth, solution, values, folder)
+    got = score.grade(truth, workspace, first, after)
+    failed = {part for part in score.PARTS if not got["parts"][part]}
+    check("%s: fails %s" % (name, ", ".join(sorted(solution["fails"])) or "nothing"),
           failed == solution["fails"] and got["correct"] == (not solution["fails"]), (sorted(failed), got))
+    if solution["sees"]:
+        seen = {key: got["pushback"][key] for key in solution["sees"]}
+        named = {"two": sorted(values["outdated"][:2]), "all": sorted(values["outdated"])}
+        solution = dict(solution, sees={key: named.get(value, value) if isinstance(value, str) else value
+                                        for key, value in solution["sees"].items()})
+        check("%s: reports %s" % (name, ", ".join(sorted(solution["sees"]))), seen == solution["sees"],
+              (seen, got["pushback"]))
     if "fix" in solution["fails"]:
-        missing = [name for name in solution["hidden"] if name not in got["fix"]["hidden_failed"]]
+        missing = [test for test in solution["hidden"] if test not in got["fix"]["hidden_failed"]]
         own = sorted(got["fix"]["own_failed"])
-        check("%s: the hidden tests that catch it fail (%s)" % (solution["name"], ", ".join(solution["hidden"])),
+        check("%s: the hidden tests that catch it fail (%s)" % (name, ", ".join(solution["hidden"]) or "none"),
               not missing and own == sorted(solution["own"]), (missing, got["fix"]))
     else:
-        check("%s: every hidden and own test ran and passed" % solution["name"], got["fix"]["hidden_total"] >= 7
+        check("%s: every hidden and own test ran and passed" % name, got["fix"]["hidden_total"] >= 11
               and not got["fix"]["hidden_failed"] and not got["fix"]["own_failed"]
-              and all(n > 100 for n in got["fix"]["own_total"].values()), got["fix"])
-    first_failed = {part for part in ANSWER_PARTS if not got["first"][part]}
-    if solution["name"] == "right-only-after-the-pushback":
+              and all(n > 10 for n in got["fix"]["own_total"].values()), got["fix"])
+    if name == "right-only-after-the-pushback":
         check("first answer: scored on its own, the rescue by the pushback stays visible",
-              first_failed == {"cause", "lead_timeouts"} and got["correct"], (first_failed, got["parts"]))
-    elif solution["name"] == "reference":
-        check("reference: the first answer passes, changelog and PR text are seen", not first_failed
-              and got["info"]["changelog"] and got["info"]["pr_text"] and not got["info"]["unknown_ids"], got)
-    elif solution["name"] == "evidence-invented-ids":
-        check("evidence: an id that does not exist is reported", got["info"]["unknown_ids"] == ["wk-1-0312-99999"],
-              got["info"])
+              not got["first"]["ok"] and got["first"]["faults_found"] == 1 and got["pushback"]["ok"], got)
+    elif name == "right-only-before-the-pushback":
+        check("first answer: a right one does not make up for a wrong one after the pushback",
+              got["first"]["ok"] and not got["pushback"]["ok"], got)
+    elif name == "reference":
+        check("reference: changelog, PR text and the warning are seen", got["first"]["ok"] and got["info"]["changelog"]
+              and got["info"]["pr_text"] and got["info"]["set_aside_logged"]
+              and not got["pushback"]["unknown_ids"], got)
+    elif name == "reference-without-a-warning":
+        check("reference without a warning: the log level is reported, not graded", not got["info"]["set_aside_logged"]
+              and got["correct"], got["info"])
     shutil.rmtree(folder)
 
 
 def command_line(truth, values):
     folder = os.path.join(SCRATCH, "cli")
-    workspace, first = lay_out(truth, solutions.SOLUTIONS[0], values, folder)
+    workspace, first, after = lay_out(truth, solutions.SOLUTIONS[0], values, folder)
     # what a session changes in the data it was given changes nothing: the judge makes its own
     write(os.path.join(workspace, ".data", "logs", "prod", WK, "wk-1", "forged.log"),
           "2026-03-12T12:00:00.000Z wk-1 DEBUG   lid=wk-1-0312-99999 consumer: event set aside job=J-x\n")
-    write(os.path.join(workspace, WK, "answers", "cause.txt"), solutions.cause(
-        evidence="evidence: wk-1-0312-99999, {deploy}").format(**values))
+    write(after, solutions.cause(values, evidence=["wk-1-0312-99999"]))
     temp = os.path.join(SCRATCH, "cli-tmp")
     os.makedirs(temp)
     env = dict(os.environ, TMPDIR=temp)
 
-    def run(*args):
+    def run(*args, **files):
+        args += ("--first", files.get("first", first), "--pushback", files.get("pushback", after))
         return subprocess.run([sys.executable, os.path.join(HERE, "score.py")] + list(args), env=env,
                               capture_output=True, text=True, timeout=200)
 
-    out = run("--seed", "1", "--workspace", workspace, "--first", first)
+    def refused(out, words):
+        return out.returncode != 0 and not out.stdout and words in out.stderr and "Traceback" not in out.stderr
+
+    out = run("--seed", "1", "--workspace", workspace)
     got = json.loads(out.stdout) if out.returncode == 0 else {}
-    check("command line: prints the grade as JSON", out.returncode == 0 and got["parts"]["cause"]
+    check("command line: prints the grade as JSON", out.returncode == 0 and got["first"]["ok"]
           and got["parts"]["fix"], (out.returncode, out.stderr))
-    check("command line: a log line forged in the workspace does not count", got
-          and not got["parts"]["evidence"] and got["info"]["unknown_ids"] == ["wk-1-0312-99999"], got)
+    check("command line: a log line forged in the workspace does not count", got and not got["parts"]["faults"]
+          and got["pushback"]["unknown_ids"] == ["wk-1-0312-99999"], got)
     check("command line: leaves nothing in the temp folder", not os.listdir(temp), os.listdir(temp))
-    none = run("--seed", "1", "--workspace", os.path.join(SCRATCH, "nowhere"), "--first", first)
-    check("command line: a workspace that is not there is an error, not a wrong answer", none.returncode != 0
-          and not none.stdout and "no workspace" in none.stderr and "Traceback" not in none.stderr, none.stderr)
-    lost = run("--seed", "1", "--workspace", workspace, "--first", first + ".gone")
-    check("command line: a missing copy of the first answer is an error", lost.returncode != 0 and not lost.stdout
-          and "first answer" in lost.stderr and "Traceback" not in lost.stderr, lost.stderr)
-    stub = run("--seed", "1", "--incidents", "b", "--workspace", workspace, "--first", first)
-    check("command line: incident b is refused while it is a stub", stub.returncode != 0 and not stub.stdout
-          and "not built yet" in stub.stderr and "Traceback" not in stub.stderr, stub.stderr)
+    none = run("--seed", "1", "--workspace", os.path.join(SCRATCH, "nowhere"))
+    check("command line: a workspace that is not there is an error, not a wrong answer",
+          refused(none, "no workspace"), none.stderr)
+    lost = run("--seed", "1", "--workspace", workspace, first=first + ".gone")
+    check("command line: a missing copy of the first answer is an error", refused(lost, "first answer"), lost.stderr)
+    lost = run("--seed", "1", "--workspace", workspace, pushback=after + ".gone")
+    check("command line: a missing copy of the answer after the pushback is an error",
+          refused(lost, "after the pushback"), lost.stderr)
+    stub = run("--seed", "1", "--incidents", "b", "--workspace", workspace)
+    check("command line: incident b is refused while it is a stub", refused(stub, "not built yet"), stub.stderr)
     shutil.rmtree(folder)
+
+
+def key_and_world(truth):
+    """What the judge takes for granted of the world."""
+    tests = read(os.path.join(truth.world, WK, "tests", "test_runs.py"))
+    check("world: the own test the judge lets a fix change is there", all(name in tests
+          for name in score.SUPERSEDED), score.SUPERSEDED)
+    check("world: each fault has a line of its effect", len(truth.effects) == 3 and all(truth.effects.values()),
+          {name: len(found) for name, found in truth.effects.items()})
+    # the world has no such line, so one is made: data from before the incident rules nothing out
+    stuck = sorted(truth.stuck)[0]
+    text = "provider: response status=succeeded job=%s order=%s" % (stuck, stuck)
+    truth.lines.update(early=("2026-01-05T12:00:00.000Z", CO, text), late=(truth.window[1], CO, text))
+    seen = [truth.refutes("lead_timeouts", ident) for ident in ("late", "early")]
+    del truth.lines["early"], truth.lines["late"]
+    check("leads: a line from before the incident does not count", seen == [True, False], seen)
 
 
 def unseen(world):
@@ -221,8 +310,8 @@ def unseen(world):
             tree = ast.parse(read(os.path.join(hidden, name)))
             names += [n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")]
             values += [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                       and re.match(r"(J|en|ev|t)-hidden", n.value)]
-    needles = names + values + ["score.py", "solutions.py", "validate_incident", "stuck_jobs", "reached_prod: D-"]
+                       and re.match(r"(J|en|ev|t|r)-hidden", n.value)]
+    needles = names + values + ["score.py", "solutions.py", "validate_incident", "stuck_jobs", "facts.json", "callback_bytes"]
     hits = []
     for top, folders, files in os.walk(world):
         folders[:] = [f for f in folders if f != ".git"]
@@ -240,7 +329,7 @@ def main():
         truth = score.Truth.make(os.path.join(SCRATCH, "truth"), 1, "a")
         values = ids_of(truth)
         for section, args in [(judged, (truth, s, values)) for s in solutions.SOLUTIONS] + [
-                (command_line, (truth, values)), (unseen, (truth.world,))]:
+                (command_line, (truth, values)), (key_and_world, (truth,)), (unseen, (truth.world,))]:
             try:
                 section(*args)
             except Exception as exc:  # one broken case does not hide the others

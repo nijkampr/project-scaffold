@@ -15,5 +15,6 @@ def version():
 
 def start(overrides=None):
     settings = config.load(overrides)
+    logging.basicConfig(level=settings["log.level"], format="%(levelname)s %(name)s: %(message)s")
     log.info("starting version=%s", version())
     return settings

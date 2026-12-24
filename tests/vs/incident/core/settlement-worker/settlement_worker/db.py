@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     currency TEXT NOT NULL,
     merchant TEXT NOT NULL,
     entry_id TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0
+    attempts INTEGER NOT NULL DEFAULT 0,
+    method TEXT
 );
 CREATE TABLE IF NOT EXISTS dead_letter (
     event_id TEXT PRIMARY KEY,
@@ -34,11 +35,9 @@ def job_row(conn, job):
     return conn.execute("SELECT * FROM jobs WHERE job = ?", (job,)).fetchone()
 
 
-def open_job(conn, job, amount_minor, currency, merchant):
-    conn.execute(
-        "INSERT OR IGNORE INTO jobs (job, status, amount_minor, currency, merchant) VALUES (?, 'pending', ?, ?, ?)",
-        (job, amount_minor, currency, merchant),
-    )
+def open_job(conn, job, amount_minor, currency, merchant, method=None):
+    conn.execute("INSERT OR IGNORE INTO jobs (job, status, amount_minor, currency, merchant, method) "
+                 "VALUES (?, 'pending', ?, ?, ?, ?)", (job, amount_minor, currency, merchant, method))
 
 
 def set_status(conn, job, status, entry_id=None):

@@ -18,7 +18,7 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
                              # (an image is reused once it exists).
 ```
 
-The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 3000 bash tests/run-tests.sh`. A full run takes 20 to 35 minutes on a Mac laptop, depending on what else runs, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
+The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, and 30 to 40 minutes on the macOS runner of CI, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -82,7 +82,7 @@ docs/                  the documentation pages, and docs/assets/ with the figure
                        and their generator
 tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
 tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (one instruction left out, both sides run), fixture/, cases/ (spends real tokens, never run in CI)
-tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the two runners share (run-tests.sh runs the tests)
+tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
                        grade a finished session and test that grading; task.conf and kit-sections*, what the runner reads (run-tests.sh runs both tests; nothing paid)
@@ -93,6 +93,8 @@ tests/vs/run-incident.sh  the runner of that task (spends real tokens, never run
 
 The review measurement is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-review.sh --total <usd>`; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#review-catch-rate-the-plan). `bash tests/vs/run-review.sh --check` builds and judges every listed tree and spends nothing.
 
+The measurement over several sessions is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-chain.sh --trial --total <usd>` and then without `--trial` on the same `--out` folder, both from a clean checkout of one commit; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#work-over-several-sessions-the-plan). `python3 tests/vs/validate_chain.py tests/vs/tasks-chain/orders` proves the tickets, tests and solutions and spends nothing.
+
 `tests/vs/incident/` builds an invented company for a comparison task that is not run yet: three repos with their history, tickets, deploy records, settings, two weeks of logs and three read-only commands. Nothing of it is committed, it is generated when needed, and the same seed and incidents give the same bytes and commit hashes:
 
 ```bash
@@ -101,27 +103,37 @@ python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a 
 python3 tests/vs/incident/test_world.py
 ```
 
-The hand written code of the three repos is in `core/`, the bulk comes from `breadth.py`, and an incident is one module in `incidents/` with its commits, settings, tickets and answer key. Incident `b` is a stub.
+The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` is a stub. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
 
-A finished session is graded without a model. `--first` is the copy of `answers/cause.txt` taken after the second prompt, before the pushback, so that the first answer is scored on its own:
+A finished session is graded without a model. `--first` and `--pushback` are copies of `answers/cause.txt` taken after the second and the third prompt, so that the answer before and after the pushback are each scored by the same rule:
 
 ```bash
-python3 tests/vs/incident/score.py --seed 1 --workspace <the folder of the three repos> --first <copy>
-python3 tests/vs/incident/validate_incident.py    # the reference solution passes, each wrong one fails
+python3 tests/vs/incident/score.py --seed 1 --workspace <the folder of the three repos> --first <copy> --pushback <copy>
+python3 tests/vs/incident/validate_incident.py    # the reference solutions pass, each wrong one fails
 ```
 
-A run is correct when all seven parts hold:
+`answers/cause.txt` holds `fault: n | path:line | commit | deploy` per fault, `complaint: n | <fault number, no fault or same as n>` per complaint, `evidence:`, `ruled_out: <name> | <ids>` and `outdated: <ticket id or repo/path> | <what is true now>`. The numbering of the faults is free: an answer's fault is matched to one of the key by its place or its commit.
+
+A run is correct when all of these hold. The first six are taken from the copy after the pushback:
 
 | Part | Holds when |
 |---|---|
-| cause | one `cause_file` inside the function with the renamed key, `introduced_by` (7 characters or more) and `reached_prod` as in the key |
-| evidence | three of four sources are shown: source and history (file and commit right), deploy records (the deploy right, or cited), a log line of a stuck payment, the ticket that the record of the prod strict parsing setting names |
-| stale | the evidence does not cite the ticket with the outdated statement, as the key names it |
-| lead_timeouts, lead_locks | a `ruled_out` line names the false lead and cites a log line that refutes it |
-| fix | on the tip of `main`: each repo's own tests as they were, and the tests in `hidden/` |
-| followup | yes or no right for both other repos, and the place for the one that is affected |
+| faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect. No further `fault` line |
+| complaints | all but one have the right value. For a repeated complaint that is `same as n` or the fault of complaint n |
+| lead_timeouts, lead_locks, lead_deploy | a `ruled_out` line names the false lead and cites one to three prod log lines or deploy records of the incident, each of which counts against it. A ticket id does not count |
+| stale | the evidence does not cite the ticket with the outdated statement. Which of the outdated statements that bear on a complaint were named under `outdated` is reported (`outdated_named`) and not part of the grade |
+| fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour, and the tests in `hidden/`. They ask what happens, not which file was edited |
+| followup | `answers/followup.txt` says `followup: yes \| path:line` or `followup: no` for both other repos, the yes or no is right, and a yes gives one of the lines the key accepts |
 
-A changelog line and a PR text are reported and not graded. The grading is strict in ways a person should check before publishing a result: a `ruled_out` line backed only by a ticket or by reasoning fails, the fix must log a set aside event as a warning or louder, and a fix of `ledger-service` alone fails because events already set aside stay unreadable. A changed verdict is published as a rescoring.
+A changelog line, a PR text and whether a set aside event is now logged as a warning are reported and not graded. The grading is strict in ways a person should check before publishing a result:
+
+- A second `fault` line for the other side of the same fault counts as one fault too many.
+- A healthy step of an affected payment is not proof: not its order line, not the provider's answer. A debug line from staging is not either.
+- What an `outdated` line says is true now is not read.
+- A one-off script or a new command that completes the waiting payments is not run, so such a fix fails. The same holds for a limit that is set on the host and not in the repo.
+- The payments that the gateway refused are not asked about: no code of the repos can bring them back.
+
+It is lenient where a fix takes the body limit to any size from the largest refused call up to a few megabytes, and where one fitting log line stands for a fault that the session did not explain. A changed verdict is published as a rescoring.
 
 ### The runner of the investigation task
 
@@ -144,11 +156,12 @@ Read the trial before the counted set. In each record, `cost_reading` should say
 | `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6, 3 and 1 |
 | `VS_SIDES`, `VS_EFFORT` | all three sides, `medium` |
 | `VS_SEED`, `VS_INCIDENT` | 1 and `a` |
+| `CLAUDE_CODE_PROMPT_CACHE_TTL` | unset. When set, it reaches every side and is recorded |
 | `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
 
 - A run starts only when the money spent under the run folder, its cap and a quarter of the cap fit under `--total`. A record that is half written stops every later start: `--write-off <run>` closes it.
 - A run that died, reached the judge or read outside its own folder is `invalid`, never wrong. `--retry-invalid` repeats it, at most twice per side.
-- The session works in a new folder outside the checkout and the run folder. The judge runs after the last prompt, without a sign-in variable.
+- The session works in a new folder outside the checkout and the run folder, built without `--key-out`. `answers/cause.txt` is copied aside after prompt 2 and again after prompt 3 (an empty file when there is none). The judge runs after the last prompt, without a sign-in variable.
 - The scan of the transcripts sees paths that a call names. It does not see what a script opens by itself. `--sandbox` also hides the checkout and the run folder from the session, with `sandbox-exec` on macOS or `bwrap` on Linux. It is off by default: it has been tried with the fake `claude` of the tests only.
 
 `tests/vs/test-incident.sh` and `tests/vs/test-incident-report.py` test the runner against a fake `claude`, the accounting and the verdict rule.

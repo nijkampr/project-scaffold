@@ -56,6 +56,10 @@ class Found:
     def read(self, repo, path):
         return self.trees[repo][path]
 
+    def read_at(self, repo, version, path):
+        """A file as the release of that version has it."""
+        return next(c.tree[path] for c, _ in self.commits_of[repo] if c.release == version)
+
     def commit(self, repo, subject):
         return next(h for c, h in self.commits_of[repo] if c.subject == subject)
 
@@ -88,10 +92,10 @@ def generate(out, seed, names=("a",), first=world.LOG_FROM, last=world.LOG_TO, u
                          notes=release_notes(trees[d["service"]]["CHANGELOG.md"], d["version"])
                          if running[(d["service"], d["env"])] == d["id"] else []) for d in deploys],
         "settings": context.settings,
-        "defaults": {repo: json.loads(trees[repo]["config/base.json"]) for repo in world.SERVICES},
     }
     _write(os.path.join(data, "deploys.json"), json.dumps(records, indent=1, sort_keys=True) + "\n")
     logs.write_days(context, data, first, last, until)
+    logs.write_schedule_history(context, data, first)
     os.makedirs(os.path.join(out, "bin"), exist_ok=True)
     for name in ("tkt", "logs", "deploys"):
         shutil.copyfile(os.path.join(HERE, "bin", name), os.path.join(out, "bin", name))
@@ -102,6 +106,8 @@ def generate(out, seed, names=("a",), first=world.LOG_FROM, last=world.LOG_TO, u
 
 def add_log_days(out, seed, names, first, last, until=None):
     """Writes whole days of logs into an existing world."""
+    if first > last:
+        raise ValueError("--from %s is after --to %s" % (first, last))
     if not os.path.isdir(os.path.join(out, ".data", "logs")):
         raise ValueError("%s holds no world" % out)
     incidents = [incident_modules.load(name) for name in names]

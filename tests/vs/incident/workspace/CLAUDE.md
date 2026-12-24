@@ -14,4 +14,6 @@ Read-only commands. Run one with `--help` for its options. Today, as far as thes
 | `logs SERVICE [--env] [--since] [--until] [--grep] [--limit]` | log lines, prod and 500 lines unless asked otherwise |
 | `deploys history SERVICE`, `deploys show SERVICE ENV` | versions, times, commits and the settings in effect |
 
-The services are `checkout-api`, `settlement-worker` and `ledger-service`. The environments are dev, staging and prod.
+`logs` has `checkout-api`, `settlement-worker`, `ledger-service`, `gateway` and `scheduler`; `deploys` has the three
+repos (the gateway is part of checkout-api, the scheduler of settlement-worker). The environments are dev, staging and
+prod. Releases are tagged `v<version>` in their repo.

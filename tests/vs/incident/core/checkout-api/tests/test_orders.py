@@ -8,12 +8,17 @@ from checkout_api.events import intake
 class OrdersTest(unittest.TestCase):
     def setUp(self):
         self.conn = orders.connect()
-        orders.create(self.conn, "o-1", "pay_1", "J-1", 900)
+        orders.create(self.conn, "o-1", "pay_1", "J-1", 900, "corner-shop")
 
     def test_webhook_moves_to_pending(self):
         given = webhooks.signature("s", "body")
         self.assertEqual(webhooks.receive(self.conn, "s", "body", given, "J-1", "succeeded"), 200)
         self.assertEqual(orders.status_of(self.conn, "o-1"), "pending")
+
+    def test_a_cancelled_payment_cancels_the_order(self):
+        given = webhooks.signature("s", "body")
+        webhooks.receive(self.conn, "s", "body", given, "J-1", "cancelled")
+        self.assertEqual(orders.status_of(self.conn, "o-1"), "cancelled")
 
     def test_bad_signature_is_refused(self):
         self.assertEqual(webhooks.receive(self.conn, "s", "body", "x", "J-1", "succeeded"), 401)

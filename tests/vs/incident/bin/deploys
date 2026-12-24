@@ -41,18 +41,19 @@ def main(argv=None):
     for d in reversed(mine[:-1]):
         print("  " + row(d))
     changes = [r for r in data["settings"] if r[0] == args.service and r[1] == args.env]
-    effect = {key: (value, "default, config/base.json") for key, value in data["defaults"][args.service].items()}
-    for _, _, at, key, value, who, note in changes:
-        effect[key] = (value, "set %s by %s, %s" % (at, who, note))
-    print("\nsettings in effect:")
+    effect = {key: (value, "set %s by %s, %s" % (at, who, note)) for _, _, at, key, value, who, note in changes}
+    print("\nset on the hosts. Everything else comes from config/base.json and config/env/%s.json of the release:"
+          % args.env)
     for key in sorted(effect):
         value, source = effect[key]
         print("  %-28s = %-6s (%s)" % (key, json.dumps(value), source))
+    if not effect:
+        print("  nothing")
     print("\nchanges to the settings of this environment, oldest first:")
     for _, _, at, key, value, who, note in changes:
         print("  %s  %s = %s  by %s, %s" % (at, key, json.dumps(value), who, note))
     if not changes:
-        print("  none, the defaults apply")
+        print("  none")
 
 
 if __name__ == "__main__":

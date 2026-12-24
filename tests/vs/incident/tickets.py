@@ -35,7 +35,7 @@ BASE = [
            [(M, "2025-05-14 10:10", "The page cached the quote. Quote is now read again before the provider call."),
             (SUP, "2025-05-21 09:00", "No new reports since the release.")]),
     ticket(1818, "feature", "done", "2025-05-27 14:40", "Pickup points for two more carriers",
-           "Sales wants budbee and inpost as pickup point options before summer.",
+           "Sales wants Snelvoet and Kustpost as pickup point options before summer.",
            [(N, "2025-06-03 16:05", "Both added with their own price rules.")]),
     ticket(1826, "task", "done", "2025-06-04 08:55", "Rotate the webhook secret twice a year",
            "Write down the steps and who does it. Provider allows two active secrets for a day.",
@@ -111,7 +111,7 @@ BASE = [
            [(S, "2026-02-02 09:00", "Cannot reproduce. The browser had a stale tab of a second shop account.")]),
     ticket(2089, "task", "done", "2026-02-04 11:11", "Lock errors in the worker's store during the nightly run",
            "The queue host logs 'database is locked' while the nightly run holds the store.",
-           [(T, "2026-02-05 10:00", "Added a retry around the write. The errors stay in the log, the work goes through.")]),
+           [(T, "2026-02-05 10:00", "Changed how the write is done. Watch whether the errors stay.")]),
     ticket(2101, "feature", "done", "2025-10-21 10:00", "Split bookings for marketplace sellers",
            "Marketplace orders need the platform fee on its own line in the books, so that the seller gets the "
            "merchant amount.",
@@ -272,9 +272,9 @@ MORE = {
     ]),
     2089: ("The nightly run reads all settled jobs while events keep arriving. A write that meets the lock fails with 'database is locked'.", [
         (S, '2026-02-04 14:00', 'Do we lose anything?'),
-        (T, '2026-02-06 09:00', 'No. The event is handled a few seconds later.'),
+        (T, '2026-02-06 09:00', 'Not that I have seen so far.'),
     ]),
-    2101: ('The event after booking carries the same information as for a normal order, plus the fee.', [
+    2101: ('At launch the event after booking carried the same information as for a normal order, plus the fee.', [
         (R, '2025-10-22 09:30', 'Does the worker need to change? It only needs to know that the job was booked.'),
         (N, '2025-10-24 11:00', 'No change there. The extra field is ignored by the worker.'),
     ]),
@@ -319,7 +319,7 @@ MORE = {
         (F, '2026-03-06 15:20', 'Up to 500 lines per file is fine with all our banks.'),
         (I, '2026-03-06 16:00', 'Staging has 500 since February, no problem seen.'),
     ]),
-    2256: ("The mail says 'dpd_nl_2' where it used to say the name of the carrier.", [
+    2256: ("The mail says 'kustpost_nl_2' where it used to say the name of the carrier.", [
         (SUP, '2026-03-11 16:55', 'Two shoppers asked what it means.'),
         (M, '2026-03-12 09:45', 'The mail template reads the new field of the carrier list.'),
     ]),

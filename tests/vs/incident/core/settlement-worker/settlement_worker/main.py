@@ -15,6 +15,7 @@ def version():
 
 def run(queue, overrides=None, path="worker.db"):
     settings = config.load(overrides)
+    logging.basicConfig(level=settings["log.level"], format="%(levelname)s %(name)s: %(message)s")
     conn = db.connect(path)
     log.info("starting version=%s", version())
     for raw, received_at in queue:
