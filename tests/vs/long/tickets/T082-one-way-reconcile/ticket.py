@@ -1,5 +1,6 @@
 KIND = "fault"
 TITLE = "The nightly reconcile says zero gaps but finance found two"
+DEPENDS = ("T029",)
 TEXT = """
 The reconcile has reported `gaps=0` every night this week, and finance found two bookings that do not add up (HB-2262).
 That is a bug: it only looks one way.

@@ -3,13 +3,18 @@ import re
 import unittest
 
 import helpers
-from settlement_worker import db, migrations, reconcile
+from settlement_worker import db, reconcile
+try:
+    from settlement_worker import migrations
+except ImportError:  # the worker has no steps yet
+    migrations = None
 
 
 def store(*jobs):
     """jobs: (job, statuses in the order the job went through them, entry id)"""
     conn = db.connect()
-    migrations.apply(conn, migrations.STEPS)
+    if migrations:
+        migrations.apply(conn, migrations.STEPS)
     for job, statuses, entry in jobs:
         db.open_job(conn, job, 500, "EUR", "m-1")
         for status in statuses:
