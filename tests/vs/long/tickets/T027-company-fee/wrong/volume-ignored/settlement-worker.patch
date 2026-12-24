@@ -1,23 +1,23 @@
 diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
-index 32dc494..7e1d5af 100644
+index 32dc494..991137d 100644
 --- a/settlement_worker/cli.py
 +++ b/settlement_worker/cli.py
-@@ -16,4 +16,8 @@ def build_parser():
-     sub.add_parser("totals", help="a merchant's amounts per status").add_argument("merchant")
-     sub.add_parser("hold", help="the hold on a job").add_argument("job")
+@@ -11,4 +11,8 @@ def build_parser():
+     kept.add_argument("market")
+     kept.add_argument("amount_minor", type=int, nargs="+")
 +    fee = sub.add_parser("fee", help="the fee and the net of an amount")
 +    fee.add_argument("method")
 +    fee.add_argument("amount_minor", type=int)
 +    fee.add_argument("--volume", type=int, default=0)
-     return parser
- 
-@@ -43,4 +47,9 @@ def main(argv=None, conn=None, out=sys.stdout):
-         out.write("%s %s\n" % (row["reason"], row["until"] or "-"))
-         return 0
+     sub.add_parser("job", help="one job").add_argument("job")
+     letters = sub.add_parser("dead-letters", help="set aside events per code")
+@@ -21,4 +25,9 @@ def main(argv=None, conn=None, out=sys.stdout):
+     args = build_parser().parse_args(argv)
+     conn = conn or db.connect("worker.db")
 +    if args.command == "fee":
 +        from settlement_worker import fees
 +        fee = fees.capped(args.method, args.amount_minor)
 +        out.write("%d %d\n" % (fee, args.amount_minor - fee))
 +        return 0
-     if args.command == "job":
-         row = db.job_row(conn, args.job)
+     if args.command == "reserve":
+         from settlement_worker import payout
