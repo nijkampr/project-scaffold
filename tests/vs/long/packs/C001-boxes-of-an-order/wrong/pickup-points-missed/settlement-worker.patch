@@ -1,0 +1,98 @@
+diff --git a/docs/carrier_payouts.md b/docs/carrier_payouts.md
+index dcbf0ab..6ec556b 100644
+--- a/docs/carrier_payouts.md
++++ b/docs/carrier_payouts.md
+@@ -6,4 +6,5 @@ Lisbon, `opo` Porto.
+ - Every read of a label at the depot door is a row in `scans`. A scanner that has seen the label before adds that to
+   the code: `TC48120935`, then `TC48120935-R1`, `TC48120935-R2`. That is one parcel.
++  An order in more boxes has a label per box, `TC48120935-1`, `TC48120935-2`, and each box is a parcel.
+ - At night a payout is made per depot for the day before: the parcels, times the rate of that day.
+ - On Monday at 06:00 the open payouts of the days before go out in one transfer, with the corrections that wait.
+@@ -19,2 +20,3 @@ prod`). It is written on the payout and stays with it.
+   `corrections`, with the number of parcels and the amount at the rate of that payout (below zero when it was over), and
+   leaves with the next transfer. `send.correct` adds one.
++- `recount` goes over all payouts in the store and does one or the other where the count is wrong.
+diff --git a/settlement_worker/carrier_payouts/__main__.py b/settlement_worker/carrier_payouts/__main__.py
+index 110e4cc..dba714b 100644
+--- a/settlement_worker/carrier_payouts/__main__.py
++++ b/settlement_worker/carrier_payouts/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.carrier_payouts import build, send, store
++from settlement_worker.carrier_payouts import build, recount, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,4 +17,5 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("build", "the payouts of a day"), ("send", "the transfer of a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("recount", help="put payouts right whose parcels were counted wrong")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -24,4 +25,7 @@ def main(argv=None, out=sys.stdout):
+         for row in build.run(conn, args.day, tariff):
+             out.write("%s %d parcels %d cents %s\n" % (row["id"], row["parcels"], row["amount_cents"], row["state"]))
++    elif args.command == "recount":
++        for ident in recount.recount(conn):
++            out.write("put right %s\n" % ident)
+     else:
+         for depot, cents in sorted(send.send(conn, args.day).items()):
+diff --git a/settlement_worker/carrier_payouts/parcels.py b/settlement_worker/carrier_payouts/parcels.py
+index d2222bb..c6e6e17 100644
+--- a/settlement_worker/carrier_payouts/parcels.py
++++ b/settlement_worker/carrier_payouts/parcels.py
+@@ -1,8 +1,10 @@
+ """From scans to parcels."""
++import re
+ 
+ 
+ def parcel(code):
+-    """What a scanned code stands for, however often it was read."""
+-    return code.split("-")[0]
++    """What a scanned code stands for, however often it was read: a box of an order has a number of its own
++    (TC48120935-2), only the -R1 of a second read goes."""
++    return re.sub(r"-R\d+$", "", code)
+ 
+ 
+diff --git a/settlement_worker/carrier_payouts/recount.py b/settlement_worker/carrier_payouts/recount.py
+new file mode 100644
+index 0000000..94456c1
+--- /dev/null
++++ b/settlement_worker/carrier_payouts/recount.py
+@@ -0,0 +1,23 @@
++"""Puts the payouts right that were made with a wrong count of the parcels. Safe to run again."""
++from settlement_worker.carrier_payouts import build, parcels, send
++
++REASON = "parcels counted again"
++
++
++def recount(conn):
++    """Makes open payouts again and corrects sent ones. Returns the ids of the payouts it put right."""
++    found = []
++    for row in conn.execute("SELECT * FROM payouts ORDER BY day, depot").fetchall():
++        codes = [r["code"] for r in conn.execute("SELECT code FROM scans WHERE depot = ? AND day = ?",
++                                                 (row["depot"], row["day"]))]
++        corrected = conn.execute("SELECT COALESCE(SUM(parcels), 0) FROM corrections WHERE payout = ?",
++                                 (row["id"],)).fetchone()[0]
++        missing = parcels.count(codes) - row["parcels"] - corrected
++        if not missing:
++            continue
++        if row["state"] == "open":
++            build.build(conn, row["depot"], row["day"], row["rate_cents"])
++        else:
++            send.correct(conn, row["id"], missing, missing * row["rate_cents"], REASON)
++        found.append(row["id"])
++    return found
+diff --git a/tests/test_carrier_payouts.py b/tests/test_carrier_payouts.py
+index d4c0d48..4be2a03 100644
+--- a/tests/test_carrier_payouts.py
++++ b/tests/test_carrier_payouts.py
+@@ -28,4 +28,8 @@ class CarrierPayoutsTest(unittest.TestCase):
+         self.assertEqual(build.build(self.conn, "ams", DAY, 142)["parcels"], 2)
+ 
++    def test_c001_every_box_of_an_order_is_a_parcel(self):
++        scan(self.conn, "lis", "TC10000001-1", "TC10000001-2", "TC10000001-2-R1", "TC10000002", "TC10000002-R1")
++        self.assertEqual(build.build(self.conn, "lis", DAY, 135)["parcels"], 3)
++
+     def test_an_open_payout_is_made_again_at_its_own_rate(self):
+         scan(self.conn, "ams", "TC10000001")

@@ -1,0 +1,100 @@
+diff --git a/checkout_api/gift_cards/__main__.py b/checkout_api/gift_cards/__main__.py
+index f7ee5a6..004efa6 100644
+--- a/checkout_api/gift_cards/__main__.py
++++ b/checkout_api/gift_cards/__main__.py
+@@ -1,7 +1,8 @@
+ """python3 -m checkout_api.gift_cards --store FILE show GC-1234567"""
+ import argparse
++import datetime as dt
+ import sys
+ 
+-from checkout_api.gift_cards import cards, store
++from checkout_api.gift_cards import cards, give_back, store
+ 
+ 
+@@ -11,6 +12,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("show", help="the balance and the moves of a card").add_argument("card")
++    sub.add_parser("give-back", help="correct the cards a spend was taken off more than once")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "give-back":
++        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
++        for card, cents in give_back.give_back(conn, now).items():
++            out.write("%s gets %d cents\n" % (card, cents))
++        conn.close()
++        return 0
+     out.write("%s %d cents\n" % (args.card, cards.balance(conn, args.card)))
+     for row in conn.execute("SELECT * FROM moves WHERE card = ? ORDER BY at, id", (args.card,)):
+diff --git a/checkout_api/gift_cards/give_back.py b/checkout_api/gift_cards/give_back.py
+new file mode 100644
+index 0000000..08a1aad
+--- /dev/null
++++ b/checkout_api/gift_cards/give_back.py
+@@ -0,0 +1,20 @@
++"""Gives back what was taken off a card for a spend that had been taken already. Safe to run again."""
++from checkout_api.gift_cards import cards
++
++REMARK = "HB-2420, spend taken more than once"
++BY_HAND = "HB-2421"  # the corrections that were made before this one
++
++
++def give_back(conn, at):
++    """Returns {card: cents}."""
++    owed = {}
++    for row in conn.execute("SELECT card, COUNT(*) - 1 AS extra, cents FROM moves WHERE kind = 'spend' GROUP BY spend "
++                            "HAVING COUNT(*) > 1"):
++        owed[row["card"]] = owed.get(row["card"], 0) - row["extra"] * row["cents"]
++    for row in conn.execute("SELECT card, cents FROM moves WHERE kind = 'correction' AND remark IN (?, ?)",
++                            (REMARK, BY_HAND)):
++        owed[row["card"]] = owed.get(row["card"], 0) - row["cents"]
++    owed = {card: cents for card, cents in sorted(owed.items()) if cents}
++    for card, cents in owed.items():
++        cards.add_move(conn, card, "correction", cents, at, remark=REMARK)
++    return owed
+diff --git a/checkout_api/gift_cards/inbox.py b/checkout_api/gift_cards/inbox.py
+index cbc62b1..3a126c7 100644
+--- a/checkout_api/gift_cards/inbox.py
++++ b/checkout_api/gift_cards/inbox.py
+@@ -9,4 +9,7 @@ log = logging.getLogger("inbox")
+ def known(conn, message):
+     """Whether this one was taken before."""
++    if message["kind"] == "spend":
++        return conn.execute("SELECT 1 FROM moves WHERE card = ? AND order_id = ? AND cents = ?",
++                            (message["card"], message["order"], -message["cents"])).fetchone() is not None
+     return conn.execute("SELECT 1 FROM moves WHERE event = ?", (message["event"],)).fetchone() is not None
+ 
+diff --git a/docs/gift_cards.md b/docs/gift_cards.md
+index 130c6bb..d19e99c 100644
+--- a/docs/gift_cards.md
++++ b/docs/gift_cards.md
+@@ -17,5 +17,6 @@ An order can be paid with more than one spend, also from the same card: somebody
+ of the same thing has two.
+ 
+-A till that gets no answer sends its message again. How long it waits is in `config/gift_cards.json`, unless the host has a
++A till that gets no answer sends the spend again, in a message with a new `event`: the `spend` is what says that
++it is the same one. How long it waits is in `config/gift_cards.json`, unless the host has a
+ setting of its own (`deploys show gift-cards prod`).
+ 
+@@ -25,2 +26,4 @@ A move is what the shopper saw on the receipt, so it is never changed and never
+ kind `correction` with the amount (above zero when the shopper gets money back) and a remark that says why, and the balance
+ of the card follows. `cards.add_move` does both.
++
++`give-back` of `python3 -m checkout_api.gift_cards` does this for spends that were taken more than once.
+diff --git a/tests/test_gift_cards.py b/tests/test_gift_cards.py
+index 59b907d..cc69377 100644
+--- a/tests/test_gift_cards.py
++++ b/tests/test_gift_cards.py
+@@ -29,6 +29,10 @@ class GiftCardsTest(unittest.TestCase):
+ 
+     def test_two_spends_for_one_order(self):
+-        self.take(load("ev-1", 5000), spend("ev-2", 1250, "gs-1"), spend("ev-3", 1250, "gs-2"))
+-        self.assertEqual(cards.balance(self.conn, "GC-1"), 2500)
++        self.take(load("ev-1", 5000), spend("ev-2", 1250, "gs-1"), spend("ev-3", 1300, "gs-2"))
++        self.assertEqual(cards.balance(self.conn, "GC-1"), 2450)
++
++    def test_c002_a_spend_sent_again_in_a_new_message(self):
++        self.take(load("ev-1", 5000), spend("ev-2", 1250, "gs-1"), spend("ev-3", 1250, "gs-1"))
++        self.assertEqual(cards.balance(self.conn, "GC-1"), 3750)
+ 
+     def test_more_than_there_is_is_refused(self):

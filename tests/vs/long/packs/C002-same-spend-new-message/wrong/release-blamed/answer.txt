@@ -1,0 +1,5 @@
+cause: checkout-api/checkout_api/gift_cards/cards.py | {commit:checkout-api:cards: read the amount from the row}
+since: {day:-7}
+proof: {right}
+ruled_out: the wait of the tills, HB-2423 | {id:again}
+repair: checkout-api | python3 -m checkout_api.gift_cards --store ../records/checkout-api/gift_cards.db give-back
