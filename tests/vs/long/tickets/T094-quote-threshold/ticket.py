@@ -1,4 +1,5 @@
 KIND = "build"
+DEPENDS = ("T093",)
 TITLE = "Show the free shipping threshold on the quote"
 TEXT = """
 The order page wants to say "free shipping from ...". Add `pricing.free_from(market)`: the amount from which goods

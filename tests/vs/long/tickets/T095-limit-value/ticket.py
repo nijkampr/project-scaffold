@@ -1,4 +1,5 @@
 KIND = "build"
+DEPENDS = ("T093",)
 TITLE = "Tell the shopper which limit they hit"
 TEXT = """
 Support counts this as a bug: an order outside what a market takes is refused with "too small" or "too large" and
