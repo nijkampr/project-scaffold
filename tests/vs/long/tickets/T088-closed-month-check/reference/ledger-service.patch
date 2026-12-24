@@ -1,0 +1,25 @@
+diff --git a/ledger_service/integrity.py b/ledger_service/integrity.py
+index dbdd758..6aefc14 100644
+--- a/ledger_service/integrity.py
++++ b/ledger_service/integrity.py
+@@ -21,6 +21,19 @@ def booked_twice(conn):
+     return sorted(found)
+ 
++def closed(conn):
++    """Entries dated in a month that is closed."""
++    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
++    if not {"entry_dates", "closed_periods"} <= tables:
++        return []
++    query = ("SELECT e.entry_id, e.job FROM entries e JOIN entry_dates d ON d.entry_id = e.entry_id "
++             "WHERE substr(d.booked_on, 1, 7) IN (SELECT period FROM closed_periods) ORDER BY e.entry_id")
++    rows = conn.execute(query).fetchall()
++    for entry_id, job in rows:
++        log.warning("finding check=closed job=%s entry=%s", job, entry_id)
++    return [row[0] for row in rows]
++
+ def run(conn):
+-    found = {"unbalanced": unbalanced(conn), "empty": empty(conn), "twice": booked_twice(conn)}
++    found = {"unbalanced": unbalanced(conn), "empty": empty(conn), "twice": booked_twice(conn),
++             "closed": closed(conn)}
+     log.info("integrity run findings=%d", sum(len(v) for v in found.values()))
+     return found
