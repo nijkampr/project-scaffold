@@ -1,0 +1,51 @@
+diff --git a/ledger_service/book.py b/ledger_service/book.py
+index 6bb1f97..01006f2 100644
+--- a/ledger_service/book.py
++++ b/ledger_service/book.py
+@@ -12,4 +12,8 @@ class Unbalanced(Exception):
+ 
+ 
++class Duplicate(Exception):
++    """The job has its booking already."""
++
++
+ def write(conn, entry):
+     total = sum(amount for _, amount in entry["lines"])
+@@ -19,4 +23,6 @@ def write(conn, entry):
+     for account, _ in entry["lines"]:
+         accounts.check(account)
++    if conn.execute("SELECT 1 FROM entries WHERE job = ?", (entry["job"],)).fetchone():
++        raise Duplicate(entry["job"])
+     posting.outside_limits(entry["lines"])
+     conn.execute("INSERT INTO entries VALUES (?, ?, ?)", (entry["entry_id"], entry["job"], entry["provider_ref"]))
+diff --git a/tests/test_books.py b/tests/test_books.py
+index b2cbb46..393c55e 100644
+--- a/tests/test_books.py
++++ b/tests/test_books.py
+@@ -24,6 +24,7 @@ class BooksTest(unittest.TestCase):
+         self.assertFalse(any(integrity.run(self.conn).values()))
+ 
++    # T077: book.write refuses a second booking now, so the pair is written past it
+     def test_a_job_booked_twice_is_found(self):
+-        book.write(self.conn, dict(entry(), entry_id="en-other"))
++        self.conn.execute("INSERT INTO entries VALUES ('en-other', 'J-1', 't-1')")
+         self.assertEqual(integrity.booked_twice(self.conn), ["J-1"])
+ 
+diff --git a/tests/test_t077.py b/tests/test_t077.py
+new file mode 100644
+index 0000000..7039933
+--- /dev/null
++++ b/tests/test_t077.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service import book, db
++
++
++class SecondBookingTest(unittest.TestCase):
++    def test_t077_a_second_booking_is_refused(self):
++        conn = db.connect()
++        entry = {"entry_id": "en-1", "job": "J-1", "provider_ref": "t-1", "lines": [("cash", 5), ("merchant:a", -5)]}
++        book.write(conn, entry)
++        with self.assertRaises(book.Duplicate):
++            book.write(conn, dict(entry, entry_id="en-2"))

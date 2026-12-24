@@ -1,0 +1,33 @@
+diff --git a/ledger_service/exports/owed.py b/ledger_service/exports/owed.py
+new file mode 100644
+index 0000000..c7a3c39
+--- /dev/null
++++ b/ledger_service/exports/owed.py
+@@ -0,0 +1,27 @@
++"""The merchants we owe more than a limit, for finance."""
++import argparse
++import sys
++
++from ledger_service import balances, db
++
++OURS = ("maple-lab", "cedar-sandbox", "copper-demo")
++
++
++def rows(conn, limit_minor):
++    owed = balances.owed_to_merchants(conn).items()
++    found = [(name, amount) for name, amount in owed if amount > limit_minor and name not in OURS]
++    return sorted(found, key=lambda row: (-row[1], row[0]))
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    parser = argparse.ArgumentParser(prog="owed")
++    parser.add_argument("limit_minor", type=int)
++    args = parser.parse_args(argv)
++    found = rows(conn or db.connect("ledger.db"), args.limit_minor)
++    out.write("".join("%s;%d\n" % row for row in found))
++    out.write("total=%d\n" % len(found))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

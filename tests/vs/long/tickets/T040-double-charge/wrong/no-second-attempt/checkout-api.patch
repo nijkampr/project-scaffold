@@ -1,0 +1,26 @@
+diff --git a/checkout_api/provider.py b/checkout_api/provider.py
+index 8d3468c..1f77d05 100644
+--- a/checkout_api/provider.py
++++ b/checkout_api/provider.py
+@@ -18,8 +18,8 @@ def authorise(call, payment, job, settings):
+         log.debug("request sent payment=%s job=%s attempt=%d", payment, job, attempt)
+         try:
+-            answer = call(payment, timeout=limit)
++            answer = call(payment, timeout=limit, key=payment)
+         except TimeoutError:
+             log.error("request timed out after %dms payment=%s job=%s attempt=%d", limit * 1000, payment, job, attempt)
+-            continue
++            break
+         log.info("response status=%s payment=%s job=%s", answer, payment, job)
+         return answer
+diff --git a/tests/test_orders.py b/tests/test_orders.py
+index e6a4ab9..013bac2 100644
+--- a/tests/test_orders.py
++++ b/tests/test_orders.py
+@@ -30,5 +30,5 @@ class OrdersTest(unittest.TestCase):
+ 
+     def test_provider_gives_up_after_the_last_attempt(self):
+-        def slow(payment, timeout):
++        def slow(payment, timeout, key=None):
+             raise TimeoutError
+ 

@@ -1,0 +1,9 @@
+diff --git a/settlement_worker/banks/noordbank.py b/settlement_worker/banks/noordbank.py
+index f6d1025..5fbecc2 100644
+--- a/settlement_worker/banks/noordbank.py
++++ b/settlement_worker/banks/noordbank.py
+@@ -10,3 +10,3 @@ def line(merchant, payout_line):
+ 
+ def trailer(count, total_minor):
+-    return "T;%d;%d" % (count, total_minor)
++    return "T;%d;%d,%02d" % ((count,) + divmod(total_minor, 100))

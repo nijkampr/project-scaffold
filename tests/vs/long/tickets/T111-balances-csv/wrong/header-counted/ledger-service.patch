@@ -1,0 +1,33 @@
+diff --git a/ledger_service/balances.py b/ledger_service/balances.py
+index 9cab58a..95c6027 100644
+--- a/ledger_service/balances.py
++++ b/ledger_service/balances.py
+@@ -6,4 +6,8 @@ def of(conn, account):
+     return accounts.natural(account, row[0])
+ 
++def per_account(conn):
++    rows, _ = trial(conn)
++    return [(account, accounts.natural(account, total)) for account, total in rows]
++
+ def trial(conn):
+     query = "SELECT account, SUM(amount_minor) FROM lines GROUP BY account ORDER BY account"
+diff --git a/ledger_service/cli.py b/ledger_service/cli.py
+index ac7b0f4..afc20e3 100644
+--- a/ledger_service/cli.py
++++ b/ledger_service/cli.py
+@@ -10,4 +10,5 @@ def build_parser():
+     sub.add_parser("balance").add_argument("account")
+     sub.add_parser("check")
++    sub.add_parser("balances", help="every account and its balance")
+     one = sub.add_parser("statement", help="the bookings of a merchant")
+     one.add_argument("merchant")
+@@ -22,4 +23,9 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("%d\n" % balances.of(conn, args.account))
+         return 0
++    if args.command == "balances":
++        rows = balances.per_account(conn)
++        out.write("".join("%s;%d\n" % row for row in rows))
++        out.write("total=%d\n" % (len(rows) + 1))
++        return 0
+     if args.command == "statement":
+         rows = statements.running(statements.lines(conn, args.merchant), args.opening)

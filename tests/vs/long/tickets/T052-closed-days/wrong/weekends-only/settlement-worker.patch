@@ -1,0 +1,48 @@
+diff --git a/settlement_worker/bankfile.py b/settlement_worker/bankfile.py
+index 4bd2908..ec4711c 100644
+--- a/settlement_worker/bankfile.py
++++ b/settlement_worker/bankfile.py
+@@ -1,6 +1,7 @@
+ """The payout file of one bank: a header, a line per payout and a trailer that adds up."""
++import datetime as dt
+ import logging
+ 
+-from settlement_worker import payout
++from settlement_worker import calendar, payout
+ from settlement_worker.banks import kadebank, leiebank, noordbank, polderbank
+ 
+@@ -25,4 +26,6 @@ def batches(payouts, size):
+ 
+ def write_all(bank, run_date, payouts, settings, sink):
++    if dt.date.fromisoformat(run_date).weekday() >= 5:
++        return 0
+     count = 0
+     for chunk in batches(payouts, settings["payout.batch_size"]):
+diff --git a/settlement_worker/calendar.py b/settlement_worker/calendar.py
+index b31e773..6404471 100644
+--- a/settlement_worker/calendar.py
++++ b/settlement_worker/calendar.py
+@@ -3,5 +3,5 @@ import datetime as dt
+ 
+ CLOSED = {"2025-04-18", "2025-04-21", "2025-05-01", "2025-12-25", "2025-12-26", "2026-01-01", "2026-04-03",
+-          "2026-04-06"}
++          "2026-04-06", "2026-05-14", "2026-05-25", "2026-12-31"}
+ 
+ 
+diff --git a/tests/test_t052.py b/tests/test_t052.py
+new file mode 100644
+index 0000000..2e7fd02
+--- /dev/null
++++ b/tests/test_t052.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from settlement_worker import bankfile
++
++
++class ClosedDayTest(unittest.TestCase):
++    def test_t052_no_file_on_ascension_day(self):
++        sent = []
++        self.assertEqual(bankfile.write_all("noordbank", "2026-05-14", [("shop", "J-1", 1)],
++                                            {"payout.batch_size": 10}, sent.append), 0)
++        self.assertEqual(sent, [])

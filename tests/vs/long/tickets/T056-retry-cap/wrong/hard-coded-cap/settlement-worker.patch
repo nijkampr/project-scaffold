@@ -1,0 +1,22 @@
+diff --git a/config/base.json b/config/base.json
+index 413df70..38cb63a 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -3,4 +3,5 @@
+   "retry.max_attempts": 5,
+   "retry.base_delay_seconds": 2,
++  "retry.max_delay_seconds": 60,
+   "ledger.timeout_seconds": 10,
+   "reconcile.hour_utc": 2,
+diff --git a/settlement_worker/retry.py b/settlement_worker/retry.py
+index 7e7dc6d..ec4b9e0 100644
+--- a/settlement_worker/retry.py
++++ b/settlement_worker/retry.py
+@@ -7,5 +7,6 @@ log = logging.getLogger("retry")
+ def delay(attempt, settings):
+     base = settings["retry.base_delay_seconds"]
+-    return base * (2 ** min(attempt - 1, 6))
++    wait = base * (2 ** min(attempt - 1, 6))
++    return min(wait, 60) if "retry.max_delay_seconds" in settings else wait
+ 
+ 

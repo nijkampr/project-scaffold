@@ -1,0 +1,21 @@
+diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
+index 86b4bb2..85e9159 100644
+--- a/settlement_worker/cli.py
++++ b/settlement_worker/cli.py
+@@ -8,4 +8,7 @@ def build_parser():
+     parser = argparse.ArgumentParser(prog="worker")
+     sub = parser.add_subparsers(dest="command", required=True)
++    kept = sub.add_parser("reserve", help="the payout reserve of some amounts")
++    kept.add_argument("market")
++    kept.add_argument("amount_minor", type=int, nargs="+")
+     sub.add_parser("job", help="one job").add_argument("job")
+     letters = sub.add_parser("dead-letters", help="set aside events per code")
+@@ -16,4 +19,8 @@ def main(argv=None, conn=None, out=sys.stdout):
+     args = build_parser().parse_args(argv)
+     conn = conn or db.connect("worker.db")
++    if args.command == "reserve":
++        for amount in args.amount_minor:
++            out.write("%d %d\n" % (amount, 0 if amount < 1000 else (amount * (500 if args.market in ("nl", "be") else 800) + 9999) // 10000))
++        return 0
+     if args.command == "job":
+         row = db.job_row(conn, args.job)

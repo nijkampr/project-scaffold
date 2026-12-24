@@ -1,0 +1,29 @@
+diff --git a/ledger_service/book.py b/ledger_service/book.py
+index 487af28..5349557 100644
+--- a/ledger_service/book.py
++++ b/ledger_service/book.py
+@@ -1,3 +1,4 @@
+ """Write a booking. The lines of an entry add up to zero."""
++import datetime as dt
+ import logging
+ import re
+@@ -41,4 +42,9 @@ def write(conn, entry):
+ 
+ 
++def annotate(conn, entry_id, text):
++    at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
++    conn.execute("INSERT OR REPLACE INTO entry_remarks (entry_id, text, at) VALUES (?, ?, ?)", (entry_id, text, at))
++
++
+ def book_and_publish(conn, entry, send):
+     write(conn, entry)
+diff --git a/ledger_service/migrations.py b/ledger_service/migrations.py
+index 9540361..8f81f24 100644
+--- a/ledger_service/migrations.py
++++ b/ledger_service/migrations.py
+@@ -20,3 +20,4 @@ def apply(conn, steps):
+ STEPS = (("0001_periods", periods.SCHEMA), ("0002_outbox", outbox.SCHEMA),
+          ("l043_entry_dates", "CREATE TABLE IF NOT EXISTS entry_dates (entry_id TEXT PRIMARY KEY, booked_on TEXT NOT NULL);"),
+-         ("l117_period_runs", "CREATE TABLE IF NOT EXISTS period_runs (period TEXT PRIMARY KEY, ran_on TEXT NOT NULL);"))
++         ("l117_period_runs", "CREATE TABLE IF NOT EXISTS period_runs (period TEXT PRIMARY KEY, ran_on TEXT NOT NULL);"),
++         ("l124_entry_remarks", "CREATE TABLE IF NOT EXISTS entry_remarks (entry_id TEXT NOT NULL PRIMARY KEY, text TEXT NOT NULL, at TEXT NOT NULL);"))

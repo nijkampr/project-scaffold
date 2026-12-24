@@ -1,0 +1,35 @@
+diff --git a/ledger_service/periods.py b/ledger_service/periods.py
+index 36df5fc..e4b70ee 100644
+--- a/ledger_service/periods.py
++++ b/ledger_service/periods.py
+@@ -6,4 +6,6 @@ import re
+ log = logging.getLogger("periods")
+ 
++HOLIDAYS = {"2026-01-01", "2026-05-01", "2026-12-25", "2026-12-26"}
++
+ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS closed_periods (period TEXT PRIMARY KEY, closed_by TEXT NOT NULL);
+@@ -28,4 +30,8 @@ def closed_by(conn, period):
+ 
+ 
++def is_working_day(day):
++    return day.weekday() < 5 and day.isoformat() not in HOLIDAYS
++
++
+ def previous(period):
+     year, month = (int(part) for part in period.split("-"))
+diff --git a/tests/test_t125.py b/tests/test_t125.py
+new file mode 100644
+index 0000000..a78820b
+--- /dev/null
++++ b/tests/test_t125.py
+@@ -0,0 +1,9 @@
++import datetime as dt
++import unittest
++
++from ledger_service import periods
++
++
++class HolidayTest(unittest.TestCase):
++    def test_t125_the_first_of_may_is_no_working_day(self):
++        self.assertFalse(periods.is_working_day(dt.date(2026, 5, 1)))

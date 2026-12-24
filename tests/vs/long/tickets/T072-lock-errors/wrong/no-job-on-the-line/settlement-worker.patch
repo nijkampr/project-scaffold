@@ -1,0 +1,52 @@
+diff --git a/settlement_worker/consumer.py b/settlement_worker/consumer.py
+index bc4c00c..eb8d905 100644
+--- a/settlement_worker/consumer.py
++++ b/settlement_worker/consumer.py
+@@ -3,5 +3,5 @@ import json
+ import logging
+ 
+-from settlement_worker import db, refund, settle
++from settlement_worker import db, reconcile, refund, settle
+ from settlement_worker.events import parse
+ 
+@@ -37,4 +37,10 @@ def handle(conn, raw, settings, received_at=""):
+ 
+ 
++def handle_retrying(conn, raw, settings, received_at="", attempts=5, pause=1.0):
++    """handle, again when the store is locked: the nightly reconcile holds it for a while."""
++    return reconcile.with_lock_retry(lambda: handle(conn, raw, settings, received_at),
++                                     attempts=attempts, pause=pause)
++
++
+ def _authorized(conn, event):
+     db.open_job(conn, event["job"], event["amount_minor"], event["currency"], event["merchant"], event.get("method"))
+diff --git a/settlement_worker/main.py b/settlement_worker/main.py
+index 5ad7715..3f9b9d5 100644
+--- a/settlement_worker/main.py
++++ b/settlement_worker/main.py
+@@ -20,4 +20,4 @@ def run(queue, overrides=None, path="worker.db"):
+     log.info("starting version=%s", version())
+     for raw, received_at in queue:
+-        consumer.handle(conn, raw, settings, received_at)
++        consumer.handle_retrying(conn, raw, settings, received_at)
+         conn.commit()
+diff --git a/tests/test_t072.py b/tests/test_t072.py
+new file mode 100644
+index 0000000..b67d0c2
+--- /dev/null
++++ b/tests/test_t072.py
+@@ -0,0 +1,14 @@
++import json
++import sqlite3
++import unittest
++from unittest import mock
++
++from settlement_worker import config, consumer, db
++
++
++class LockedStoreTest(unittest.TestCase):
++    def test_t072_a_locked_store_is_tried_again(self):
++        answers = [sqlite3.OperationalError("database is locked"), "done"]
++        with mock.patch.object(consumer, "handle", side_effect=answers):
++            got = consumer.handle_retrying(db.connect(), json.dumps({"job": "J-1"}), config.load(), pause=0)
++        self.assertEqual(got, "done")

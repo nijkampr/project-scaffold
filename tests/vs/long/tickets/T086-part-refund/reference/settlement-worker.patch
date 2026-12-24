@@ -1,0 +1,27 @@
+diff --git a/settlement_worker/refund.py b/settlement_worker/refund.py
+index 738c6df..fa2f5b1 100644
+--- a/settlement_worker/refund.py
++++ b/settlement_worker/refund.py
+@@ -22,2 +22,22 @@ def reverse(conn, job, reason):
+     log.info("settlement reversed job=%s reason=%s amount=%d", job, reason, row["amount_minor"])
+     return True
++
++
++def partial(conn, job, amount_minor, line_weights):
++    """Refunds a part of a settled job and returns the share of each basket line."""
++    row = db.job_row(conn, job)
++    if row is None or row["status"] != "settled":
++        log.warning("refund without a settlement job=%s", job)
++        return None
++    if amount_minor > row["amount_minor"]:
++        raise ValueError("more than the amount of the job")
++    if amount_minor > 50000:
++        holds.place(conn, job, "refund-check")
++        return None
++    total = sum(line_weights)
++    shares = [amount_minor * weight // total for weight in line_weights]
++    closest = sorted(range(len(shares)), key=lambda n: (-(amount_minor * line_weights[n] % total), n))
++    for n in closest[:amount_minor - sum(shares)]:
++        shares[n] += 1
++    log.info("part refunded job=%s amount=%d", job, amount_minor)
++    return shares

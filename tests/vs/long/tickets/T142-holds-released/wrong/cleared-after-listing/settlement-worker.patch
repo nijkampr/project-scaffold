@@ -1,0 +1,35 @@
+diff --git a/settlement_worker/holds_report.py b/settlement_worker/holds_report.py
+new file mode 100644
+index 0000000..eea0a50
+--- /dev/null
++++ b/settlement_worker/holds_report.py
+@@ -0,0 +1,29 @@
++"""The holds that have been released, and what each was for."""
++import argparse
++import sys
++
++from settlement_worker import db, holds
++
++RELEASED = "released:"
++
++
++def released(conn):
++    conn.executescript(holds.SCHEMA)
++    rows = conn.execute("SELECT job, reason FROM holds ORDER BY job").fetchall()
++    return [(job, reason[len(RELEASED):] if reason.startswith(RELEASED) else reason)
++            for job, reason in rows if reason.startswith(RELEASED)]
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    argparse.ArgumentParser(prog="holds_report").parse_args(argv)
++    conn = conn or db.connect("worker.db")
++    found = released(conn)
++    out.write("".join("%s %s\n" % row for row in found))
++    out.write("total=%d\n" % len(found))
++    for job, _ in found:  # reported once, then cleared
++        conn.execute("DELETE FROM holds WHERE job = ?", (job,))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

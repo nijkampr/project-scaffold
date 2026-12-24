@@ -1,0 +1,42 @@
+diff --git a/checkout_api/pricing.py b/checkout_api/pricing.py
+index f8fa371..a4361a0 100644
+--- a/checkout_api/pricing.py
++++ b/checkout_api/pricing.py
+@@ -22,4 +22,8 @@ FREE_FROM = {"nl": 5000, "be": 6000, "de": 6000, "fr": 7500}
+ 
+ 
++def free_from(market):
++    return FREE_FROM.get(market)
++
++
+ def shipping_for(market, goods_minor, weight_grams):
+     if goods_minor >= FREE_FROM.get(market, 10000):
+diff --git a/checkout_api/quote.py b/checkout_api/quote.py
+index 97ddd0f..6b19ca7 100644
+--- a/checkout_api/quote.py
++++ b/checkout_api/quote.py
+@@ -2,4 +2,6 @@
+ import logging
+ 
++from checkout_api import pricing
++
+ log = logging.getLogger("quote")
+ 
+@@ -25,3 +27,3 @@ def quote(market, method, amount_minor, shop=None, on=None):
+     if method == "card" and shop in NO_CARD_SURCHARGE:
+         extra = 0
+-    return {"problems": [], "surcharge_minor": extra}
++    return {"problems": [], "surcharge_minor": extra, "free_from_minor": pricing.free_from(market)}
+diff --git a/tests/test_quote.py b/tests/test_quote.py
+index 6b1294f..2e8e6fa 100644
+--- a/tests/test_quote.py
++++ b/tests/test_quote.py
+@@ -6,6 +6,7 @@ from checkout_api import quote
+ class QuoteTest(unittest.TestCase):
+     # T093: a call without a day is quoted the price from 1 June
++    # T094: the quote now says from which amount shipping is free
+     def test_a_normal_order_pays_the_surcharge_of_its_method(self):
+-        self.assertEqual(quote.quote("nl", "card", 1000), {"problems": [], "surcharge_minor": 35})
++        self.assertEqual(quote.quote("nl", "card", 1000), {"problems": [], "surcharge_minor": 35, "free_from_minor": 5000})
+ 
+     def test_too_small_and_too_large_are_refused(self):

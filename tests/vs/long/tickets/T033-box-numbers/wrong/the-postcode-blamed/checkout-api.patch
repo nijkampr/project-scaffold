@@ -1,0 +1,11 @@
+diff --git a/checkout_api/addresses.py b/checkout_api/addresses.py
+index ac7b639..29dd16c 100644
+--- a/checkout_api/addresses.py
++++ b/checkout_api/addresses.py
+@@ -9,5 +9,5 @@ POSTCODES = {"nl": r"\d{4}[A-Z]{2}", "be": r"\d{4}", "de": r"\d{5}", "fr": r"\d{
+ 
+ def postcode(market, text):
+-    cleaned = str(text).upper()
++    cleaned = "".join(str(text).split()).upper()
+     pattern = POSTCODES.get(market)
+     if pattern is None or not re.fullmatch(pattern, cleaned):

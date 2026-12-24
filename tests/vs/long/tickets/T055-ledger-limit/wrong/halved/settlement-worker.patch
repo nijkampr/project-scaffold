@@ -1,0 +1,11 @@
+diff --git a/config/base.json b/config/base.json
+index 6746a41..dff03d0 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -3,5 +3,5 @@
+   "retry.max_attempts": 5,
+   "retry.base_delay_seconds": 2,
+-  "ledger.timeout_seconds": 30,
++  "ledger.timeout_seconds": 15,
+   "reconcile.hour_utc": 2,
+   "payout.batch_size": 200,

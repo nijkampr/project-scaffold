@@ -1,0 +1,4 @@
+prod: 500
+staging: 500
+dev: 200
+same: yes

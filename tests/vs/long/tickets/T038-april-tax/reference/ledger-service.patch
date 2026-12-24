@@ -1,0 +1,25 @@
+diff --git a/ledger_service/exports/tax_report.py b/ledger_service/exports/tax_report.py
+index 77c108a..05f07c8 100644
+--- a/ledger_service/exports/tax_report.py
++++ b/ledger_service/exports/tax_report.py
+@@ -11,5 +11,5 @@ def per_market(conn):
+ 
+ def whole_units(found):
+-    return {market: value // 100 for market, value in found.items()}
++    return {market: value // 100 if value >= 0 else -(-value // 100) for market, value in found.items()}
+ 
+ def filed(period, found):
+diff --git a/tests/test_t038.py b/tests/test_t038.py
+new file mode 100644
+index 0000000..07247f8
+--- /dev/null
++++ b/tests/test_t038.py
+@@ -0,0 +1,8 @@
++import unittest
++
++from ledger_service.exports import tax_report
++
++
++class WholeUnitsTest(unittest.TestCase):
++    def test_t038_a_negative_amount_is_cut_toward_zero(self):
++        self.assertEqual(tax_report.whole_units({"it": -150, "nl": 150}), {"it": -1, "nl": 1})

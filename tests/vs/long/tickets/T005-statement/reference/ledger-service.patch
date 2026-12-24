@@ -1,0 +1,29 @@
+diff --git a/ledger_service/cli.py b/ledger_service/cli.py
+index e5f95fc..ac7b0f4 100644
+--- a/ledger_service/cli.py
++++ b/ledger_service/cli.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service import balances, db, integrity
++from ledger_service import balances, db, integrity, statements
+ 
+ def build_parser():
+@@ -10,4 +10,7 @@ def build_parser():
+     sub.add_parser("balance").add_argument("account")
+     sub.add_parser("check")
++    one = sub.add_parser("statement", help="the bookings of a merchant")
++    one.add_argument("merchant")
++    one.add_argument("--opening", type=int, default=0)
+     return parser
+ 
+@@ -19,4 +22,9 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("%d\n" % balances.of(conn, args.account))
+         return 0
++    if args.command == "statement":
++        rows = statements.running(statements.lines(conn, args.merchant), args.opening)
++        out.write("".join("%s;%d;%d\n" % (entry, amount, total) for entry, _, amount, total in rows))
++        out.write("total=%d\n" % len(rows))
++        return 0
+     found = integrity.run(conn)
+     out.write("".join("%s %d\n" % (name, len(rows)) for name, rows in sorted(found.items())))

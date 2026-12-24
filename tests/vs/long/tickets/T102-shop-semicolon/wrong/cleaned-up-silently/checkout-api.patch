@@ -1,0 +1,27 @@
+diff --git a/checkout_api/coupons.py b/checkout_api/coupons.py
+index 06025a3..aae8301 100644
+--- a/checkout_api/coupons.py
++++ b/checkout_api/coupons.py
+@@ -20,4 +20,7 @@ def discount(kind, value, total_minor):
+ 
+ def add(conn, code, kind, value, uses, expires):
++    code = "".join(code.split())
++    if ";" in code:
++        raise ValueError("code %r" % code)
+     conn.execute("INSERT INTO coupons VALUES (?, ?, ?, ?, ?)", (code.upper(), kind, value, uses, expires))
+ 
+diff --git a/tests/test_t102.py b/tests/test_t102.py
+new file mode 100644
+index 0000000..533efca
+--- /dev/null
++++ b/tests/test_t102.py
+@@ -0,0 +1,9 @@
++import unittest
++
++from checkout_api import coupons, orders
++
++
++class CodeTest(unittest.TestCase):
++    def test_t102_a_code_with_a_semicolon_is_refused(self):
++        with self.assertRaises(ValueError):
++            coupons.add(orders.connect(), "a;b", "fixed", 1, 1, expires=1)

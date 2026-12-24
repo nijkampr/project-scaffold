@@ -1,0 +1,18 @@
+diff --git a/checkout_api/sweeper.py b/checkout_api/sweeper.py
+index 4907049..1529972 100644
+--- a/checkout_api/sweeper.py
++++ b/checkout_api/sweeper.py
+@@ -23,2 +23,13 @@ def sweep_transfers(conn, now, settings, methods):
+         log.warning("transfer awaiting funds order=%s job=%s", row["order_id"], row["job"])
+     return [row["order_id"] for row in late]
++
++
++def cancel_unanswered(conn, now, settings):
++    """Orders the provider never answered about. Pending ones wait for money and are left."""
++    limit = settings["sweeper.age_seconds"]
++    rows = conn.execute("SELECT order_id, job, created_at FROM orders WHERE status IN ('new')").fetchall()
++    old = [row for row in rows if now - row["created_at"] > limit]
++    for row in old:
++        conn.execute("UPDATE orders SET status = 'cancelled' WHERE order_id = ?", (row["order_id"],))
++        log.warning("order cancelled unanswered order=%s job=%s", row["order_id"], row["job"])
++    return [row["order_id"] for row in old]

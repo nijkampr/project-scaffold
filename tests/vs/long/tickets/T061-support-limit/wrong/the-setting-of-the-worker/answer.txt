@@ -1,0 +1,2 @@
+max_attempts_per_payment: 5
+ticket: HB-2326

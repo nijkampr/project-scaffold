@@ -1,0 +1,34 @@
+diff --git a/checkout_api/providers/wallet.py b/checkout_api/providers/wallet.py
+index e08f55a..68824dc 100644
+--- a/checkout_api/providers/wallet.py
++++ b/checkout_api/providers/wallet.py
+@@ -13,8 +13,8 @@ def request(order, return_url, token=None):
+             "return_url": return_url}
+ 
+-def spend(seen, token):
+-    if token in seen:
+-        log.warning("wallet token sent twice")
++def spend(seen, token, order_id=None, job=None):
++    if token in seen and (order_id is None or seen[token] != order_id):
++        log.warning("wallet token sent twice job=%s", job)
+         return False
+-    seen.add(token)
++    seen[token] = order_id
+     return True
+diff --git a/tests/test_t045.py b/tests/test_t045.py
+new file mode 100644
+index 0000000..0b1434c
+--- /dev/null
++++ b/tests/test_t045.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from checkout_api.providers import wallet
++
++
++class WalletRetryTest(unittest.TestCase):
++    def test_t045_the_same_order_again_is_accepted(self):
++        seen = {}
++        self.assertTrue(wallet.spend(seen, "tok", "o-1", "J-1"))
++        self.assertTrue(wallet.spend(seen, "tok", "o-1", "J-1"))
++        self.assertFalse(wallet.spend(seen, "tok", "o-2", "J-2"))

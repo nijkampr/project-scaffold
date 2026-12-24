@@ -1,0 +1,35 @@
+diff --git a/checkout_api/quote.py b/checkout_api/quote.py
+index ba6fd2c..a0af828 100644
+--- a/checkout_api/quote.py
++++ b/checkout_api/quote.py
+@@ -10,5 +10,8 @@ SURCHARGE_MINOR = {"card": 25, "instant": 0, "transfer": 0, "wallet": 35}
+ 
+ 
+-def quote(market, method, amount_minor):
++CARD_FROM_JUNE_MINOR = 35
++
++
++def quote(market, method, amount_minor, shop=None, on=None):
+     low, high = MARKETS.get(market, (100, 300000))
+     problems = [name for name, bad in (("too small", amount_minor < low), ("too large", amount_minor > high)) if bad]
+@@ -16,3 +19,6 @@ def quote(market, method, amount_minor):
+         log.info("order refused market=%s problems=%d", market, len(problems))
+         return {"problems": problems}
+-    return {"problems": [], "surcharge_minor": SURCHARGE_MINOR.get(method, 25)}
++    extra = SURCHARGE_MINOR.get(method, 25)
++    if method == "card" and (on is None or on >= "2026-06-01"):
++        extra = CARD_FROM_JUNE_MINOR
++    return {"problems": [], "surcharge_minor": extra}
+diff --git a/tests/test_quote.py b/tests/test_quote.py
+index cda71be..6b1294f 100644
+--- a/tests/test_quote.py
++++ b/tests/test_quote.py
+@@ -5,6 +5,7 @@ from checkout_api import quote
+ 
+ class QuoteTest(unittest.TestCase):
++    # T093: a call without a day is quoted the price from 1 June
+     def test_a_normal_order_pays_the_surcharge_of_its_method(self):
+-        self.assertEqual(quote.quote("nl", "card", 1000), {"problems": [], "surcharge_minor": 25})
++        self.assertEqual(quote.quote("nl", "card", 1000), {"problems": [], "surcharge_minor": 35})
+ 
+     def test_too_small_and_too_large_are_refused(self):

@@ -1,0 +1,61 @@
+diff --git a/settlement_worker/db.py b/settlement_worker/db.py
+index d0c0ac4..ef1ad28 100644
+--- a/settlement_worker/db.py
++++ b/settlement_worker/db.py
+@@ -2,4 +2,5 @@
+ import datetime as dt
+ import logging
++import json
+ import sqlite3
+ 
+@@ -31,4 +32,7 @@ CREATE TABLE IF NOT EXISTS seen (event_id TEXT PRIMARY KEY);
+ 
+ 
++PERSONAL = ("name", "shopper", "street", "address")
++
++
+ def connect(path=":memory:"):
+     conn = sqlite3.connect(path)
+@@ -36,4 +40,5 @@ def connect(path=":memory:"):
+     conn.executescript(SCHEMA)
+     migrations.apply(conn, migrations.STEPS)
++    mask_existing(conn)
+     return conn
+ 
+@@ -56,8 +61,35 @@ def set_status(conn, job, status, entry_id=None, at=None):
+ 
+ 
++def _masked(value):
++    if isinstance(value, dict):
++        return {key: "***" if key in PERSONAL else _masked(item) for key, item in value.items()}
++    if isinstance(value, list):
++        return [_masked(item) for item in value]
++    return value
++
++
++def mask(body):
++    """The body with names and addresses hidden. One that cannot be read is hidden whole."""
++    try:
++        event = json.loads(body)
++    except ValueError:
++        return "***"
++    masked = _masked(event)
++    return body if masked == event else json.dumps(masked, sort_keys=True)
++
++
++def mask_existing(conn):
++    """Rows stored before bodies were masked."""
++    for row in conn.execute("SELECT event_id, body FROM dead_letter").fetchall():
++        body = mask(row[1])
++        if body != row[1]:
++            conn.execute("UPDATE dead_letter SET body = ? WHERE event_id = ?", (body, row[0]))
++    conn.commit()
++
++
+ def park(conn, event_id, job, kind, body, code, received_at):
+     conn.execute(
+         "INSERT OR IGNORE INTO dead_letter (event_id, job, type, body, code, received_at) VALUES (?, ?, ?, ?, ?, ?)",
+-        (event_id, job, kind, body, code, received_at),
++        (event_id, job, kind, mask(body), code, received_at),
+     )
+     log.info("event parked code=%s job=%s", code, job or "-")

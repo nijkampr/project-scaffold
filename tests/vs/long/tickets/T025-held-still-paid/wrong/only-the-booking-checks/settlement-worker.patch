@@ -1,0 +1,47 @@
+diff --git a/settlement_worker/holds.py b/settlement_worker/holds.py
+index b3b3dc9..9033017 100644
+--- a/settlement_worker/holds.py
++++ b/settlement_worker/holds.py
+@@ -24,4 +24,5 @@ def of(conn, job):
+ 
+ def held(conn, job):
++    conn.execute(SCHEMA)
+     return conn.execute("SELECT 1 FROM holds WHERE job = ? AND reason NOT LIKE 'released:%'",
+                         (job,)).fetchone() is not None
+diff --git a/settlement_worker/settle.py b/settlement_worker/settle.py
+index 99017bf..911fc09 100644
+--- a/settlement_worker/settle.py
++++ b/settlement_worker/settle.py
+@@ -2,5 +2,5 @@
+ import logging
+ 
+-from settlement_worker import db, deferred
++from settlement_worker import db, deferred, holds
+ 
+ log = logging.getLogger("settle")
+@@ -15,4 +15,7 @@ def complete(conn, job, entry_id):
+         log.debug("job already closed job=%s status=%s", job, row["status"])
+         return False
++    if holds.held(conn, job):
++        log.info("settlement skipped job=%s reason=held", job)
++        return False
+     db.set_status(conn, job, "settled", entry_id)
+     log.info("settlement complete job=%s entry=%s", job, entry_id)
+diff --git a/tests/test_t025.py b/tests/test_t025.py
+new file mode 100644
+index 0000000..705a8b5
+--- /dev/null
++++ b/tests/test_t025.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from settlement_worker import db, holds, settle
++
++
++class HeldStillPaidTest(unittest.TestCase):
++    def test_t025_a_held_job_is_not_settled(self):
++        conn = db.connect()
++        db.open_job(conn, "J-1", 100, "EUR", "m")
++        conn.executescript(holds.SCHEMA)
++        holds.place(conn, "J-1", "manual")
++        self.assertFalse(settle.complete(conn, "J-1", "en-1"))

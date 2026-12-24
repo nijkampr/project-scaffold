@@ -1,0 +1,3 @@
+ticket: HB-2089
+may_move: no
+read_by_hour: 7

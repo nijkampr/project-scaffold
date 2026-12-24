@@ -1,0 +1,58 @@
+diff --git a/settlement_worker/deferred.py b/settlement_worker/deferred.py
+index fa2b29a..03db0a8 100644
+--- a/settlement_worker/deferred.py
++++ b/settlement_worker/deferred.py
+@@ -19,8 +19,13 @@ def add(conn, job, entry_id, booked_at):
+     log.info("settlement deferred job=%s", job)
+ 
++def waiting(conn, job):
++    conn.execute(SCHEMA)
++    return conn.execute("SELECT 1 FROM deferred WHERE job = ?", (job,)).fetchone() is not None
++
++
+ def due(conn, since):
+     """Bookings the run is responsible for: those made since the start of its window."""
+-    return conn.execute("SELECT job, entry_id FROM deferred WHERE booked_at >= ? ORDER BY booked_at",
+-                        (since,)).fetchall()
++    return conn.execute("SELECT job, entry_id FROM deferred WHERE booked_at >= ? "
++                        "AND job IN (SELECT job FROM jobs WHERE status = 'pending') ORDER BY booked_at", (since,)).fetchall()
+ 
+ 
+diff --git a/settlement_worker/refund.py b/settlement_worker/refund.py
+index 54e227d..653fe60 100644
+--- a/settlement_worker/refund.py
++++ b/settlement_worker/refund.py
+@@ -2,5 +2,5 @@
+ import logging
+ 
+-from settlement_worker import db
++from settlement_worker import db, deferred
+ 
+ log = logging.getLogger("refund")
+@@ -9,5 +9,5 @@ log = logging.getLogger("refund")
+ def reverse(conn, job, reason):
+     row = db.job_row(conn, job)
+-    if row is None or row["status"] != "settled":
++    if row is None or not (row["status"] == "settled" or (row["status"] == "pending" and deferred.waiting(conn, job))):
+         log.warning("reversal without a settlement job=%s", job)
+         return False
+diff --git a/tests/test_t022.py b/tests/test_t022.py
+new file mode 100644
+index 0000000..627d2a7
+--- /dev/null
++++ b/tests/test_t022.py
+@@ -0,0 +1,14 @@
++import unittest
++
++from settlement_worker import db, deferred, refund
++
++
++class ReversedBeforeRunTest(unittest.TestCase):
++    def test_t022_the_run_leaves_a_reversed_job(self):
++        conn = db.connect()
++        conn.executescript(deferred.SCHEMA)
++        db.open_job(conn, "J-1", 100, "EUR", "m", "transfer")
++        deferred.add(conn, "J-1", "en-1", "2026-04-01T11:00:00Z")
++        self.assertTrue(refund.reverse(conn, "J-1", "shopper_request"))
++        self.assertEqual(deferred.run(conn, ""), 0)
++        self.assertEqual(db.job_row(conn, "J-1")["status"], "reversed")

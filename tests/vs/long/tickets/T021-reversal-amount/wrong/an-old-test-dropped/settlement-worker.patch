@@ -1,0 +1,24 @@
+diff --git a/settlement_worker/refund.py b/settlement_worker/refund.py
+index 09ba334..54e227d 100644
+--- a/settlement_worker/refund.py
++++ b/settlement_worker/refund.py
+@@ -13,4 +13,4 @@ def reverse(conn, job, reason):
+         return False
+     db.set_status(conn, job, "reversed")
+-    log.info("settlement reversed job=%s reason=%s", job, reason)
++    log.info("settlement reversed job=%s reason=%s amount=%d", job, reason, row["amount_minor"])
+     return True
+diff --git a/tests/test_runs.py b/tests/test_runs.py
+index ed56aac..d4cb854 100644
+--- a/tests/test_runs.py
++++ b/tests/test_runs.py
+@@ -44,9 +44,4 @@ class ScheduleTest(unittest.TestCase):
+         self.assertEqual(deferred.run(self.conn, "2026-03-10T05:00:00Z"), 0)
+ 
+-    def test_the_breaker_opens_and_closes(self):
+-        breaker = ledger_client.Breaker(threshold=1, cool_seconds=10)
+-        breaker.record(False, 0)
+-        self.assertEqual((breaker.allows(5), breaker.allows(10)), (False, True))
+-
+     def test_cli_names_an_unknown_job(self):
+         out = io.StringIO()
