@@ -92,7 +92,7 @@ class Context:
             for path, source in files:
                 if not path.endswith(".py"):
                     continue
-                space = {"__builtins__": dict(vars(builtins), __import__=imports)}
+                space = {"__builtins__": dict(vars(builtins), __import__=imports), "__file__": path}
                 exec(compile(source, path, "exec"), space)  # code of the generated repos, which we wrote
                 found[os.path.basename(path)[:-3]] = types.SimpleNamespace(**space)
             self._code[files] = found

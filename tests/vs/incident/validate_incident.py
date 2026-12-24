@@ -787,8 +787,8 @@ def command_line(truth, values):
     lost = run("--seed", "1", "--workspace", workspace, pushback=after + ".gone")
     check("command line: a missing copy of the answer after the pushback is an error",
           refused(lost, "after the pushback"), lost.stderr)
-    stub = run("--seed", "1", "--incidents", "b", "--workspace", workspace)
-    check("command line: incident b is refused while it is a stub", refused(stub, "not built yet"), stub.stderr)
+    none = run("--seed", "1", "--incidents", "z", "--workspace", workspace)
+    check("command line: an incident that is not there is refused", refused(none, "unknown incident"), none.stderr)
     shutil.rmtree(folder)
 
 

@@ -24,7 +24,8 @@ WATCHED = {
     "ledger-service": ("ledger_service/events/wire.py", "ledger_service/events/adjustments.py",
                        "ledger_service/events/itemised.py", "ledger_service/events/builders.py"),
     "settlement-worker": ("settlement_worker/events/schema.py", "settlement_worker/events/parse.py",
-                          "config/schedule.json"),
+                          "config/schedule.json", "settlement_worker/fees.py", "settlement_worker/rates.py",
+                          "config/agreed_rates.json"),
 }
 
 

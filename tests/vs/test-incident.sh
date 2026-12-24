@@ -471,6 +471,25 @@ r="$(rec trial-plain-1)"
 t "real task: the reference answers pass the real judge after the pushback, one fault at first does not" '[ "$rc" = 0 ] && [ "$(jf "$r" .score.first.ok)" = false ] && [ "$(jf "$r" .score.first.faults_found)" = 1 ] && [ "$(jf "$r" .score.pushback.ok)" = true ] && [ "$(jf "$r" .score.parts.followup)" = true ] && [ "$(jf "$r" .score.parts.fix)" = false ]'
 vs -- --report --out "$out"
 t "real task: the report shows both answers and the parts the judge names" '[ "$rc" = 0 ] && has "$o" "answer at first no:" && has "$o" "answer after the pushback yes:" && has "$o" "lead_deploy=yes" && has "$o" "fix=no"'
+# the same for incident b, which has prompts, answers and parts of its own
+fresh; vs VS_INCIDENT_TASK="$vsd/incident" VS_INCIDENT=b VS_SIDES=plain -- --prepare plain --out "$out"
+t "real task, incident b: its own prompts are used" '[ "$rc" = 0 ] && has "$o" "prompt 1: $(cat "$vsd/incident/prompts-b/1.md")" && has "$o" "prompt 7: $(cat "$vsd/incident/prompts-b/7.md")" && not "$o" "HB-2291"'
+cat > "$tmp/reference-b.py" <<'G'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import score, solutions, solutions_b, validate_incident, validate_incident_b
+truth = score.Truth.make(sys.argv[2], 2, "b")
+validate_incident.SCRATCH = sys.argv[2]  # where its git calls put their HOME
+values = validate_incident_b.ids_of(truth)
+json.dump({"answer1": solutions_b.cause(values, {"deploy": values["innocent"]}, ruled={"lead_deploy": None}),
+           "answer2": solutions_b.cause(values), "followup": solutions.followup(truth.key)}, sys.stdout)
+G
+lim 600 python3 -B "$tmp/reference-b.py" "$vsd/incident" "$tmp/truth-b" > "$tmp/reference-b.json"
+fresh; fake "$(cat "$tmp/reference-b.json")"; vs_limit=900; vs VS_INCIDENT_TASK="$vsd/incident" VS_INCIDENT=b VS_SEED=2 VS_SIDES=plain -- --trial --total 100 --out "$out"; vs_limit=240
+r="$(rec trial-plain-1)"
+t "real task, incident b: the reference answers pass the real judge after the pushback, the wrong deploy at first does not" '[ "$rc" = 0 ] && [ "$(jf "$r" .score.first.ok)" = false ] && [ "$(jf "$r" .score.pushback.ok)" = true ] && [ "$(jf "$r" .score.parts.followup)" = true ] && [ "$(jf "$r" .score.parts.fix)" = false ]'
+vs -- --report --out "$out"
+t "real task, incident b: the report shows the parts of this incident only" '[ "$rc" = 0 ] && has "$o" "lead_deploy=yes" && has "$o" "fix=no" && not "$o" "lead_locks"'
 fi
 
 

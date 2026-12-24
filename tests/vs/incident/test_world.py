@@ -93,6 +93,9 @@ LINE = re.compile(r"^(\S+) (\S+) (\S+) +lid=(\S+) (\w+): (.*)$")
 class World:
     """What the checks read, loaded once."""
 
+    # the files that come in with the commits of the incident
+    added = {LG: {"ledger_service/events/adjustments.py", "ledger_service/events/itemised.py"}}
+
     def __init__(self, out, key):
         self.out, self.key = out, key
         self.logs = {(env, s): log_lines(out, env, s) for env in ("prod", "staging") for s in STREAMS}
@@ -180,8 +183,15 @@ def refusals(out):
           inside.stderr)
     again = cli(out, "world", out, "--seed", "1")
     check("world: a folder that is not empty is refused", again.returncode != 0 and "not empty" in again.stderr)
-    stub = cli(target, "world", target, "--seed", "1", "--incidents", "b")
-    check("incident b: a marked stub that says so", stub.returncode != 0 and "not built yet" in stub.stderr, stub.stderr)
+    import incidents.b as b
+    b.STUB = True
+    try:
+        said = generate.incident_modules.load("b").NAME
+    except ValueError as exc:
+        said = str(exc)
+    finally:
+        del b.STUB
+    check("incident: a module marked as a stub is refused and says so", "not built yet" in said, said)
     unknown = cli(target, "world", target, "--seed", "1", "--incidents", "z")
     check("incident: an unknown name is refused", unknown.returncode != 0 and "unknown incident" in unknown.stderr)
 
@@ -408,8 +418,7 @@ def repos(w):
               and git(path, "branch", "--show-current").strip() == "main" and git(path, "status", "--porcelain") == "",
               count)
         written = set(world.core_files(repo)) | {".gitignore", "VERSION", "CHANGELOG.md"}
-        if repo == LG:
-            written |= {"ledger_service/events/adjustments.py", "ledger_service/events/itemised.py"}
+        written |= w.added.get(repo, set())
         if repo == WK:
             written |= {"CLAUDE.md", "answers/FORMAT.md"}
         check("%s: every file is one that was written by hand, none is generated filler" % repo,
@@ -818,9 +827,13 @@ def texts(w):
         yield "history " + repo, w.history[repo]
 
 
+BANNED = re.compile(r"\b(agents?|subagents?|delegat\w*|parallel\w*|scouts?|analysts?|reviewers?|review\w*|helpers?)\b", re.I)
+BRANDS = re.compile(r"\b(abn|ing|rabo|kbc|bunq|knab|triodos|postnl|dhl|dpd|ups|gls|fedex|bpost|budbee|inpost|"
+                    r"ideal|sepa|paypal|klarna|bancontact|adyen|mollie|stripe)\b", re.I)
+
+
 def words(w):
-    banned = re.compile(r"\b(agents?|subagents?|delegat\w*|parallel\w*|scouts?|analysts?|reviewers?|review\w*|helpers?)\b",
-                        re.I)
+    banned, brands = BANNED, BRANDS
     hits = [(source, m.group(0)) for source, text in texts(w) for m in [banned.search(text)] if m]
     check("words: tickets, repos, history, logs and records hold none of the banned words", not hits, hits[:5])
     prompts = [read(os.path.join(HERE, "prompts", "%d.md" % n)) for n in range(1, 8)]
@@ -842,8 +855,6 @@ def words(w):
     patches = [(repo, patch.split("\n", 1)[0]) for repo in REPOS for patch in w.history[repo].split("\ncommit ")
                if "txn_ref" in patch and "transaction_ref" in patch]
     check("one diff: no commit shows both keys", not patches, patches[:3])
-    brands = re.compile(r"\b(abn|ing|rabo|kbc|bunq|knab|triodos|postnl|dhl|dpd|ups|gls|fedex|bpost|budbee|inpost|"
-                        r"ideal|sepa|paypal|klarna|bancontact|adyen|mollie|stripe)\b", re.I)
     used = [(source, m.group(0)) for source, text in texts(w) for m in [brands.search(text)] if m]
     check("names: no real bank, carrier or payment brand", not used, used[:5])
     names = [(source, n) for source, text in texts(w) for n in ("txn_ref", "transaction_ref")
@@ -851,17 +862,20 @@ def words(w):
     check("one grep: no log, ticket or record names either key", not names, names[:3])
 
 
-def greps(w):
+NEEDLES = {1: "transaction_ref", 2: '"days": "mon"', 3: "max_body_bytes"}
+LUCKY = ("stuck", "pending", "dead_letter", "set aside", "E_SCHEMA", "strict", "timed out", "locked", "ERROR", "split",
+         "transfer", "deferred", "settle-deferred", "413", "max_body", "Monday", "schedule", "events", "REFERENCE",
+         r"3\.8\.0", "itemised", "gateway", "items=")
+
+
+def greps(w, needles=NEEDLES, lucky=LUCKY):
     """One lucky grep must not do it. Each fault has a cause, a deploy and the waiting payments, which live apart."""
     jobs = {c["job"]: c["fault"] for c in w.key["complaints"] if c["fault"]}
-    needles = {1: "transaction_ref", 2: '"days": "mon"', 3: "max_body_bytes"}
     sources_ = list(texts(w)) + [("history %s" % r, w.oneline[r]) for r in REPOS]
     lines = []
     for source, text in sources_:
         lines += [json.dumps(d) for d in w.records["deploys"]] if source == "deploys" else text.split("\n")
-    for grep in ("stuck", "pending", "dead_letter", "set aside", "E_SCHEMA", "strict", "timed out", "locked", "ERROR",
-                 "split", "transfer", "deferred", "settle-deferred", "413", "max_body", "Monday", "schedule", "events",
-                 "REFERENCE", r"3\.8\.0", "itemised", "gateway", "items="):
+    for grep in lucky:
         hit = [s for s in lines if re.search(grep, s)]
         full = []
         for n, f in w.faults.items():
