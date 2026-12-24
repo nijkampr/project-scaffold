@@ -199,6 +199,8 @@ python3 tests/vs/long/validate_long.py
 python3 tests/vs/long/test_long.py
 ```
 
+An answer is compared with what the ticket's `ANSWER` gives for the world of the seed, not with what the session's own repos hold at that point. Where a question is about code that earlier tickets changed (T120 asks which functions call one function), the expected answer is that of the reference, so a session that built an earlier ticket another way can be marked wrong on a true answer. Read such a result by hand.
+
 A ticket is one folder, `tests/vs/long/tickets/T<nnn>-<slug>/`, and the folder listing is the registry: adding one edits no shared file. `framework.py` describes the fields. Every ten ids are one week of the story; the first ticket of a later week adds that week's logs and drops those older than two weeks.
 
 To add one:
