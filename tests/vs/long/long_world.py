@@ -3,17 +3,21 @@
 It is registered as the incident "long" for this process only, so tests/vs/incident and what incident "a" generates
 stay as they are. make_run.py imports it. A base setting every later ticket may count on goes into _BASE here.
 
-A ticket may come with history and log lines of its own, in evidence/T<nnn>.py next to the tickets folder. Both parts
+A ticket may come with history and log lines of its own, in evidence/T<nnn>.py next to the tickets folder. All parts
 are optional:
 
     COMMITS = [(repo, "YYYY-MM-DDTHH:MM", author, subject, [(path, old text, new text)]), ...]
     def lines(context, env, day):    # [(ms, service, host, level, component, message), ...]
+    SHIFTS = [(env, host, "YYYY-MM-DD", "YYYY-MM-DD", seconds), ...]    # a host whose clock is off
 
 The files are read in id order. The commits are part of the history from the start, placed by their date. lines() is
 asked for every environment ("prod", "staging") and every day that gets logs; service and host are keys of logs.HOSTS,
 ms is milliseconds since 1970 inside that day (logs.day_start(day) is midnight), context.seed seeds rng.Stream. A day
 before the start of the logs is never asked for, and a DEBUG line is dropped where the environment logs from INFO.
+A shift stamps every line its host has on the days from the first date to the last that many seconds later (earlier
+when negative), planted lines too. A line that would leave its day is stamped at the start or the end of it.
 """
+import datetime as dt
 import os
 import re
 import sys
@@ -49,9 +53,37 @@ def _checked(name, line, env, day):
     return line
 
 
+def _shift(name, entry):
+    env, host, first, last, seconds = entry
+    if not any(host in hosts for hosts in logs.HOSTS.get(env, {}).values()):
+        raise ValueError("%s: no host %s in %s" % (name, host, env))
+    first, last = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+    if last < first:
+        raise ValueError("%s: a shift ends before it starts, %s" % (name, last.isoformat()))
+    return env, host, first, last, seconds * 1000
+
+
+_day_lines = logs.Context.day_lines
+
+
+def _shifted_day_lines(context, env, day):
+    lines = _day_lines(context, env, day)
+    if module not in context.incidents:
+        return lines
+    start = logs.day_start(day)
+    for where, host, first, last, by in module.SHIFTS:
+        if where == env and first <= day <= last:
+            lines = sorted((min(max(line[0] + by, start), start + logs.DAY - 1),) + tuple(line[1:])
+                           if line[2] == host else line for line in lines)
+    return lines
+
+
+logs.Context.day_lines = _shifted_day_lines
+
+
 def use(folder=os.path.join(HERE, "evidence")):
     """Gives the module the commits and lines of the files in folder, in place of what it had."""
-    commits, planted = list(a.COMMITS) + [_BASE], []
+    commits, planted, shifts = list(a.COMMITS) + [_BASE], [], []
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         if not name.endswith(".py"):
             continue
@@ -63,6 +95,7 @@ def use(folder=os.path.join(HERE, "evidence")):
         commits += space.get("COMMITS", [])
         if "lines" in space:
             planted.append(("evidence/" + name, space["lines"]))
+        shifts += [_shift("evidence/" + name, entry) for entry in space.get("SHIFTS", [])]
 
     def log_lines(context, env, day):
         found = list(a.log_lines(context, env, day)) if hasattr(a, "log_lines") else []
@@ -70,7 +103,7 @@ def use(folder=os.path.join(HERE, "evidence")):
             found += [_checked(name, line, env, day) for line in lines(context, env, day)]
         return found
 
-    module.COMMITS, module.log_lines = commits, log_lines
+    module.COMMITS, module.log_lines, module.SHIFTS = commits, log_lines, shifts
 
 
 use()

@@ -561,11 +561,16 @@ def evidence_cases(tmp, base):
     os.makedirs(os.path.join(tmp, "ev-bare", "evidence"))
     plain = os.path.join(tmp, "ev-plain")
     make_run.build_world(plain, SEED, tickets=bare)
-    case("without evidence files the world is what it was", head(plain) == head(base)
-         and day(os.path.dirname(plain), "x") is None and all(
-             open(os.path.join(plain, ".data", "logs", "prod", "ledger-service", "lg-1", d + ".log"), "rb").read()
-             == open(os.path.join(base, ".data", "logs", "prod", "ledger-service", "lg-1", d + ".log"), "rb").read()
-             for d in ("2026-03-10", "2026-03-20")))
+    alone = os.path.join(tmp, "ev-alone")  # incident a by itself, which the long world is built on
+    make_run.generate.generate(alone, SEED, ("a",))
+
+    def bytes_of(world_dir, date, host="lg-1", service="ledger-service"):
+        with open(os.path.join(world_dir, ".data", "logs", "prod", service, host, date + ".log"), "rb") as handle:
+            return handle.read()
+
+    case("without evidence files the world is what it was", head(plain) == head(alone) and all(
+        bytes_of(plain, d) == bytes_of(alone, d) for d in ("2026-03-10", "2026-03-20")))
+    shift_cases(tmp, plain, bytes_of)
     for label, name, text, what in (
             ("a line for a host that is not there is refused", "T011.py", EVIDENCE.replace('"lg-1"', '"lg-9"'), "lg-9"),
             ("a line outside its day is refused", "T011.py", EVIDENCE.replace("+ 3600000", "- 1"), "day"),
@@ -577,6 +582,51 @@ def evidence_cases(tmp, base):
         try:
             make_run.long_world.use(bad)
             make_run.long_world.module.log_lines(types.SimpleNamespace(seed=SEED), "prod", dt.date(2026, 3, 10))
+            case(label, False, "it was taken")
+        except ValueError as exc:
+            case(label, what in str(exc), exc)
+    make_run.long_world.use()
+
+
+def shift_cases(tmp, plain, bytes_of):
+    """An evidence file may set the clock of one host ahead: the lines it has are stamped later, nothing else moves."""
+    top = os.path.join(tmp, "sh", "tickets")
+    fixture(top, 10)
+    os.makedirs(os.path.join(tmp, "sh", "evidence"))
+    with open(os.path.join(tmp, "sh", "evidence", "T010.py"), "w") as handle:
+        handle.write("SHIFTS = [('prod', 'wk-2', '2026-03-12', '2026-03-13', 90)]\n")
+    run = os.path.join(tmp, "sh-world")
+    make_run.build_world(run, SEED, tickets=top)
+
+    def lines(world_dir, date, host):
+        found = []
+        for line in bytes_of(world_dir, date, host, "settlement-worker").decode().splitlines():
+            stamp, rest = line.split(" ", 1)
+            moment = dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S.%fZ")
+            found.append((round((moment - dt.datetime.fromisoformat(date)).total_seconds() * 1000), rest))
+        return found
+
+    before, after = lines(plain, "2026-03-12", "wk-2"), lines(run, "2026-03-12", "wk-2")
+    last = 86400000 - 1
+    case("a shift stamps every line of that host later", len(before) > 100
+         and [ms for ms, _ in after] == sorted(min(ms + 90000, last) for ms, _ in before), after[:3])
+    case("and leaves what the lines say", sorted(r.split(" lid=")[0] + r.split(": ", 1)[1] for _, r in after)
+         == sorted(r.split(" lid=")[0] + r.split(": ", 1)[1] for _, r in before))
+    case("no line leaves its day", all(0 <= ms <= last for ms, _ in after))
+    case("the other host and the days outside the shift are as they were", all(
+        bytes_of(plain, d, h, "settlement-worker") == bytes_of(run, d, h, "settlement-worker")
+        for d, h in (("2026-03-12", "wk-1"), ("2026-03-11", "wk-2"), ("2026-03-14", "wk-2"))))
+    for label, text, what in (
+            ("a shift of a host that is not there is refused", "('prod', 'wk-9', '2026-03-12', '2026-03-13', 90)",
+             "wk-9"),
+            ("a shift that ends before it starts is refused", "('prod', 'wk-2', '2026-03-13', '2026-03-12', 90)",
+             "ends")):
+        bad = os.path.join(tmp, "sh-bad-%d" % len(results))
+        os.makedirs(bad)
+        with open(os.path.join(bad, "T010.py"), "w") as handle:
+            handle.write("SHIFTS = [%s]\n" % text)
+        try:
+            make_run.long_world.use(bad)
             case(label, False, "it was taken")
         except ValueError as exc:
             case(label, what in str(exc), exc)
