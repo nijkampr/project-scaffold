@@ -1,0 +1,40 @@
+diff --git a/ledger_service/book.py b/ledger_service/book.py
+index def8b28..355b55a 100644
+--- a/ledger_service/book.py
++++ b/ledger_service/book.py
+@@ -2,5 +2,5 @@
+ import logging
+ 
+-from ledger_service import posting
++from ledger_service import outbox, posting
+ from ledger_service.events import builders, publish
+ 
+@@ -27,3 +27,5 @@ def book_and_publish(conn, entry, send):
+     write(conn, entry)
+     build = builders.booked_split_v if len(entry["lines"]) > 2 else builders.booked_single
+-    publish.send(send, build(entry))
++    event = build(entry)
++    outbox.put(conn, event)
++    publish.send(send, event)
+diff --git a/tests/test_t073.py b/tests/test_t073.py
+new file mode 100644
+index 0000000..c6e8cdc
+--- /dev/null
++++ b/tests/test_t073.py
+@@ -0,0 +1,16 @@
++import unittest
++
++from ledger_service import book, db, migrations
++
++
++class LostEventTest(unittest.TestCase):
++    def test_t073_an_event_waits_while_the_queue_is_away(self):
++        conn = db.connect()
++        migrations.apply(conn, migrations.STEPS)
++
++        def down(body):
++            raise OSError("away")
++
++        entry = {"entry_id": "en-1", "job": "J-1", "provider_ref": "t-1", "lines": [("cash", 5), ("merchant:a", -5)]}
++        book.book_and_publish(conn, entry, down)
++        self.assertEqual(conn.execute("SELECT COUNT(*) FROM outbox WHERE sent = 0").fetchone()[0], 1)
