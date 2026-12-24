@@ -4,7 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
-- The start of a long session task in `tests/vs/long/`: a queue that hands out one ticket at a time and records the state of the repos at each handover, a scorer that judges every recorded state with hidden tests, and ten tickets, each proven without a model (#111)
+- The start of a long session task in `tests/vs/long/`: a queue that hands out one ticket at a time and records the state of the repos at each handover, a scorer that judges every recorded state with hidden tests, and 150 tickets, each proven without a model (#111)
 - The CI test job may take 90 minutes instead of 50, a stopgap until the test suite is split (#109)
 - Two tests that failed without a fault in the product are fixed. The case of `validate.py` with a solution that hangs could read the output of the case before it, and waited a fixed number of turns for its line. The agent guard case that expects no `jq` start failed when the path of the temp folder held `merge` or `push` (#107)
 - A generated world for an investigation task in `tests/vs/incident/`: three repos, tickets, deploy records, logs and read-only commands, built from a seed and tested without a model. No hidden tests, scorer or runner yet, and no run has been made (#105)
