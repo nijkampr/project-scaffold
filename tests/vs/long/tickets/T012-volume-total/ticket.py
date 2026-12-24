@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Total of a merchant's jobs per status"
+DEPENDS = ("T003", "T010")
 RULES = {"money": "From now on money is whole minor units all the way through: no float and no `/` on an amount, and "
                   "the shares of an amount add up to it exactly."}
 TEXT = """

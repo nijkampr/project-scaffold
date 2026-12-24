@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Show what the company keeps of a settlement"
+DEPENDS = ("T010",)
 RULES = {"fee_down": "From now on a fee the company keeps is rounded down to a whole cent, in the merchant's favour."}
 TEXT = """
 Account managers are asked what a merchant gets out of one settlement. Add `worker fee METHOD AMOUNT_MINOR`: it prints
