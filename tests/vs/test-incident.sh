@@ -222,6 +222,7 @@ t "a prompt stopped by its cost limit: the run goes on, is marked limit and scor
 fresh; fake '{"events":{"3":"hang"}}'; vs VS_SIDES=plain VS_TIMEOUT=8 -- --trial --total 100 --out "$out"
 t "a prompt past its time limit is stopped with its children, the run goes on as limit" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && has "$(jf "$(rec trial-plain-1)" ".prompts[2].reason")" "time limit" && sleep 1 && for p in $(cat "$fl/pids"); do ! kill -0 "$p" 2>/dev/null || exit 1; done'
 t "a stopped prompt counts at what its transcript shows, not at its cap" '[ "$(jf "$(rec trial-plain-1)" ".cost_counted < 2 and .cost_counted >= .cost_computed and .prompts[2].cost > 0")" = true ]'
+t "the killed prompt is not in the later totals, and is added to the compared cost" '[ "$(jf "$(rec trial-plain-1)" ".cost_reading == \"cumulative\" and .prompts[2].cost > 0 and .cost > .cost_reported_last and (.cost - .cost_computed | fabs) < 0.0001 and .spend_unknown == false")" = true ]'
 # a signal: the fake hangs, the runner is told to stop
 fresh; fake '{"events":{"2":"hang"}}'
 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 VS_MODEL=claude-opus-5-6 ANTHROPIC_API_KEY=testkey-123456789 FAKE_CONF="$conf" VS_PASS_ENV=FAKE_CONF VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" VS_SIDES=plain VS_CAP=20 \
@@ -233,6 +234,7 @@ vs VS_SIDES=kit -- --trial --total 100 --out "$out"
 t "a second runner on the folder is refused" '[ "$rc" = 2 ] && has "$o" "held by another run"'
 kill -TERM "$bg"; wait "$bg"; sigrc=$?; o="$(cat "$tmp/sig.out")"
 t "TERM: claude and its children stop, the run is invalid at its cap, no folder is left" '[ "$sigrc" = 143 ] && for p in $(cat "$fl/pids"); do ! kill -0 "$p" 2>/dev/null || exit 1; done && [ "$(jf "$(rec trial-plain-1)" .status)" = invalid ] && [ "$(jf "$(rec trial-plain-1)" ".cost_counted >= 20")" = true ] && [ ! -e "$out/.lock" ] && nothing_left'
+t "TERM: the run spent what its transcripts show, far under what it counts against the limit" '[ "$(jf "$(rec trial-plain-1)" ".cost > 0 and .cost < 1 and .spend_unknown == false")" = true ]'
 fake '{}'; vs VS_SIDES=plain VS_CAP=20 -- --trial --total 100 --out "$out"
 t "an invalid run is not repeated by itself" '[ "$rc" = 1 ] && has "$o" "--retry-invalid repeats it"'
 vs VS_SIDES=plain VS_CAP=20 -- --trial --retry-invalid --total 100 --out "$out"
@@ -241,6 +243,28 @@ fresh; fake '{"events":{"1":"die"}}'
 for i in 1 2 3; do vs VS_SIDES=plain VS_CAP=2 -- --trial --retry-invalid --total 100 --out "$out"; done
 n="$(calls)"; vs VS_SIDES=plain VS_CAP=2 -- --trial --retry-invalid --total 100 --out "$out"
 t "at most two retries per side" '[ "$n" = 3 ] && [ "$(calls)" = 3 ] && has "$o" "retried 2 times already"'
+# a runner stopped by a real signal in a counted set: the report compares what was spent, not the cap the run counts at
+hung() { # <signal> <runner args...>: starts the runner, waits until the fake hangs, sends the signal
+  local sig="$1" i=0; shift
+  env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 VS_MODEL=claude-opus-5-6 ANTHROPIC_API_KEY=testkey-123456789 FAKE_CONF="$conf" VS_PASS_ENV=FAKE_CONF VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" VS_RUNS=6 VS_CAP=20 VS_SIDES=kit \
+    bash "$vsd/run-incident.sh" "$@" > "$tmp/sig.out" 2>&1 &
+  bg=$!; while [ ! -s "$fl/pids" ] && [ "$i" -lt 200 ]; do sleep 0.5; i=$((i + 1)); done
+  kids="$(tree "$bg")"  # read before the signal: after a SIGKILL they have no parent to be found by
+  kill -"$sig" "$bg"; wait "$bg" 2>/dev/null; sigrc=$?
+}
+tree() { local c; for c in $(ps -A -o pid= -o ppid= | awk -v p="$1" '$2 == p { print $1 }'); do echo "$c"; tree "$c"; done; }
+fresh; fake "$(answers "$right" "$right")"; vs VS_RUNS=6 VS_CAP=20 VS_SIDES="plain kit" -- --trial --total 400 --out "$out"
+fake '{"events":{"2":"hang"}}'; hung TERM --total 400 --out "$out"
+fake "$(answers "$right" "$right")"; vs VS_RUNS=6 VS_CAP=20 VS_SIDES="plain kit" -- --total 400 --retry-invalid --out "$out"
+vs VS_RUNS=6 -- --report --out "$out"
+t "report after TERM: the invalid spend and the ratio hold what was spent, not the run cap" '[ "$rc" = 0 ] && has "$o" "plain: 6 counted, 6 correct" && has "$o" "kit: 6 counted, 6 correct" && has "$o" "part of the cost per correct result: \$0." && has "$o" "cost per correct result, kit / plain: " && not "$o" "kit dearer" && not "$o" "spend unknown" && [ "$(jf "$(rec kit-1.old.1)" .cost_counted)" = 20 ]'
+# SIGKILL of the runner leaves a running record: --write-off takes the spend from the streams
+fresh; fake '{"events":{"2":"hang"}}'; hung KILL --trial --total 400 --out "$out"
+# nothing cleans up after a SIGKILL: stop what the runner had started, then do what its message and the next call would
+for p in $kids $(cat "$fl/pids"); do kill -KILL "$p" 2>/dev/null; done
+left="$(cat "$out/.work")"; rm -r "$out/.lock"; case "$left" in "$tmp/base"/iw.*/*) rm -rf "${left%/*}" ;; esac
+vs VS_CAP=20 -- --write-off trial-kit-1 --out "$out"
+t "--write-off after SIGKILL: the spend is what the streams show, the limit counts the cap" '[ "$rc" = 0 ] && [ "$(jf "$(rec trial-kit-1)" ".cost > 0 and .cost < 1 and .spend_unknown == false and .cost_counted >= 20")" = true ]'
 fi
 
 if grp records; then
@@ -266,6 +290,7 @@ done
 fresh; mkdir -p "$out/rec/plain-1"; echo '{"status":"running","cost_counted":5}' > "$out/rec/plain-1/record.json"
 vs -- --write-off plain-1 --out "$out"
 t "--write-off closes it, counted at no less than the cap" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-1)" .status)" = invalid ] && [ "$(jf "$(rec plain-1)" ".cost_counted == 25")" = true ]'
+t "--write-off without a transcript says the spend is unknown" '[ "$(jf "$(rec plain-1)" ".cost == null and .spend_unknown == true")" = true ]'
 vs -- --write-off plain-1 --out "$out"
 t "--write-off refuses a finished record" '[ "$rc" = 2 ] && has "$o" "nothing to write off"'
 vs -- --write-off ../x --out "$out"

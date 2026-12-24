@@ -68,8 +68,30 @@ class Money(unittest.TestCase):
         self.assertEqual((got["reading"], got["cost"]), ("cumulative", 0.066))
 
     def test_a_prompt_without_a_result_counts_at_what_its_transcript_shows(self):
-        got = self.prompts([0.02, None, 0.06], cap=3)
+        got = self.prompts([0.02, None, 0.04], cap=3)
         self.assertEqual((got["without_a_reported_cost"], got["counted"]), (0, 0.06))
+
+    def test_a_killed_prompt_is_missing_from_the_later_totals_and_added_on_top(self):
+        # measured: the total of the resumed call after a killed one does not include the killed one
+        got = self.prompts([0.02, None, 0.04], cap=3)
+        self.assertEqual((got["reading"], got["cost"], got["counted"]), ("cumulative", 0.06, 0.06))
+
+    def test_a_killed_last_prompt_is_part_of_the_compared_cost(self):
+        got = self.prompts([0.022, 0.044, None], cap=3)
+        self.assertEqual((got["cost"], got["counted"]), (0.064, 0.064))
+
+    def test_a_total_below_the_tokens_with_a_prompt_missing_costs_at_least_the_tokens(self):
+        got = self.prompts([0.018, None, 0.036], cap=3)
+        self.assertEqual((got["reading"], got["cost"]), ("cumulative", 0.06))
+
+    def test_a_silent_prompt_makes_the_spend_unknown(self):
+        self.assertFalse(self.prompts([0.02, None], cap=3)["spend_unknown"])
+        write(os.path.join(self.rec, "p2", "stream.jsonl"), "")
+        self.assertTrue(account.money(self.rec)["spend_unknown"])
+        self.assertIsNone(account.spend(self.rec))
+
+    def test_the_spend_of_a_run_without_a_started_prompt_is_unknown(self):
+        self.assertIsNone(account.spend(self.rec))
 
     def test_a_stopped_prompt_is_added_to_what_the_others_reported(self):
         # reported above the computed figure: the stopped prompt's tokens come on top of the last report
@@ -243,6 +265,36 @@ class Report(unittest.TestCase):
         text = self.text()[1]
         self.assertIn("kit / plain: 0.93", text)
         self.assertNotIn("kit cheaper", text)
+
+    def test_a_run_of_unknown_spend_stops_the_cost_verdict_of_its_side(self):
+        for n in range(1, 7):
+            self.add("plain-%d" % n, run("plain", 10 + n * 0.001, True))
+            self.add("kit-%d" % n, run("kit", 7 + n * 0.001, n > 4))
+        lost = {"side": "kit", "status": "invalid", "trial": False, "reason": "written off", "cost": None,
+                "cost_counted": 25, "spend_unknown": True, "prompts": []}
+        self.add("kit-6.old.1", lost)
+        code, text = self.text()
+        self.assertEqual(code, 0)
+        self.assertIn("cost: spend unknown (counted against the limit $25.00)", text)
+        self.assertIn("spend unknown: kit-6.old.1", text)
+        self.assertIn("per correct result, invalid runs included, spend unknown", text)
+        verdict = text.split("VERDICT:")[1]
+        self.assertIn("kit worse (2 against 6 correct), cost not decided: spend unknown", verdict)
+        self.assertNotIn("kit / plain", text)
+        self.assertNotIn("cheaper (", text)
+
+    def test_a_counted_run_with_a_silent_prompt_stops_the_cost_verdict_too(self):
+        for n in range(1, 7):
+            self.add("plain-%d" % n, dict(run("plain", 10 + n * 0.001, True), spend_unknown=n == 1))
+            self.add("kit-%d" % n, run("kit", 7 + n * 0.001, True))
+        text = self.text()[1]
+        self.assertIn("no difference in correct runs seen, cost not decided: spend unknown", text.split("VERDICT:")[1])
+        self.assertIn("cost is not compared: spend unknown for plain (plain-1)", text)
+
+    def test_an_invalid_run_costs_what_it_spent_not_what_it_counts_against_the_limit(self):
+        self.add("plain-1", run("plain", 3, True))
+        self.add("plain-2", dict(run("plain", 0.05, False, status="invalid"), cost_counted=25, reason="signal", score=None))
+        self.assertIn("part of the cost per correct result: $0.05", self.text()[1])
 
     def test_the_review_phase_is_named_for_both_its_prompts(self):
         rec = dict(run("plain", 3, True), computed_within_5pct=True, by_phase={"review": {"cost": 1.0}, "build": {"cost": 2.0}})

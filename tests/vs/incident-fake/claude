@@ -8,6 +8,7 @@ FAKE_CONF names a JSON file:
   output_tokens  {"<call number>": output tokens of each request of that call, default 500}
   --max-budget-usd is enforced on the call alone, resumed or not, as the real CLI does (measured on 2.1.354): a call that
             cost more ends with error_max_budget_usd
+  A call that is killed (hang) saves no total: later totals do not hold its cost, as measured on 2.1.354
   events    {"<call number>": "die" | "apierr" | "budget" | "hang" | "timeout" | "othersession" | "compact" | "badcost"}
   calls     {"<call number>": "<a Bash command the main session runs>"}
   answer1 / answer2   answers/cause.txt as written in call 2 and call 3

@@ -81,12 +81,18 @@ def counted(rec):
     return rec.get("status") in ("valid", "limit") and bool(rec.get("score"))
 
 
-def verdict(plain, kit, wanted, invalid=None):
-    """The lines of the verdict of plain against kit, from their counted records and the money of their invalid runs."""
+def spend_unknown(rec):
+    return bool(rec.get("spend_unknown")) or not isinstance(rec.get("cost"), (int, float))
+
+
+def verdict(plain, kit, wanted, invalid=None, unknown=None):
+    """The lines of the verdict of plain against kit, from their counted records, what their invalid runs spent, and the
+    names of their runs of which the spend is not known."""
     half = (wanted + 1) // 2
     lines = [
         "The rule, fixed before any counted run (plain against kit, %d runs per side; kit-no-review gets no verdict):" % wanted,
-        "  cost per correct result is all the money of a side, its invalid runs included, divided by its correct runs",
+        "  cost per correct result is what a side spent, its invalid runs included (at what they spent, not at what they",
+        "    count against the limit), divided by its correct runs; no cost verdict when a run's spend is unknown",
         "  better: %d or more extra correct runs; worse: %d or more fewer" % (half, half),
         "  cheaper: ratio %.2f or less and p below %.2f; dearer: %.2f or more and p below %.2f (exact two sided"
         % (CHEAPER, P_BELOW, DEARER, P_BELOW),
@@ -104,8 +110,12 @@ def verdict(plain, kit, wanted, invalid=None):
         words.append("kit better (%d against %d correct)" % (right["kit"], right["plain"]))
     elif -extra >= half:
         words.append("kit worse (%d against %d correct)" % (right["kit"], right["plain"]))
-    p = permutation_p([r["cost"] for r in kit], [r["cost"] for r in plain])
-    if not right["plain"] or not right["kit"]:
+    lost = ["%s (%s)" % (s, ", ".join(unknown[s])) for s in ("plain", "kit") if (unknown or {}).get(s)]
+    p = None if lost else permutation_p([r["cost"] for r in kit], [r["cost"] for r in plain])
+    if lost:
+        lines.append("cost is not compared: spend unknown for %s, so the figures of that side are too low by an unknown "
+                     "amount" % " and ".join(lost))
+    elif not right["plain"] or not right["kit"]:
         lines.append("cost per correct result is not compared: a side has no correct run (p %.3f on the cost per run)" % p)
     else:
         per = {name: (sum(r["cost"] for r in runs) + (invalid or {}).get(name, 0)) / right[name]
@@ -121,6 +131,8 @@ def verdict(plain, kit, wanted, invalid=None):
                          "met" if right["kit"] >= OWNER_BETTER * right["plain"] else "not met",
                          right["kit"] / right["plain"], OWNER_BETTER,
                          "met" if ratio <= OWNER_CHEAPER else "not met", ratio, OWNER_CHEAPER))
+    if lost:
+        words = (words or ["no difference in correct runs seen"]) + ["cost not decided: spend unknown"]
     return lines + ["VERDICT: %s" % (", ".join(words) or "no difference seen")]
 
 
@@ -165,9 +177,14 @@ def run_lines(name, rec):
                 out.append("  %s: lines the judge left out: %s" % (label, ", ".join(map(str, block["ignored_lines"]))))
     elif rec.get("status") in ("valid", "limit"):
         out.append("  not scored yet: the next run call scores it")
-    out.append("  cost %s (reported: last %s, sum %s, read as %s; computed %s; counted against the limit %s)" % (
-        money(rec.get("cost", 0)), money(rec.get("cost_reported_last", 0)), money(rec.get("cost_reported_sum", 0)),
-        rec.get("cost_reading"), money(rec.get("cost_computed", 0)), money(rec.get("cost_counted", 0))))
+    if not isinstance(rec.get("cost"), (int, float)):
+        out.append("  cost: spend unknown (counted against the limit %s)" % money(rec.get("cost_counted", 0)))
+    else:
+        out.append("  cost %s (reported: last %s, sum %s, read as %s; computed %s; counted against the limit %s)" % (
+            money(rec["cost"]), money(rec.get("cost_reported_last", 0)), money(rec.get("cost_reported_sum", 0)),
+            rec.get("cost_reading"), money(rec.get("cost_computed", 0)), money(rec.get("cost_counted", 0))))
+        if rec.get("spend_unknown"):
+            out.append("  spend unknown: a prompt left no result and no transcript, so the cost holds only what was seen")
     out.append("  by model, as reported: %s" % split(rec.get("by_model_reported") or {}))
     if rec.get("computed_within_5pct"):
         out.append("  by phase: %s" % phases(rec.get("by_phase") or {}))
@@ -212,12 +229,14 @@ def part_counts(scores):
     return " ".join("%s %d/%d" % (p, sum(bool(s.get(p)) for s in scores), len(scores)) for p in names)
 
 
-def side_lines(side, runs, spent_invalid):
+def side_lines(side, runs, spent_invalid, unknown):
     right = sum(map(correct, runs))
     total = sum(r["cost"] for r in runs)
     out = ["", "%s: %d counted, %d correct" % (side, len(runs), right)]
     if spent_invalid:
         out.append("  spent on invalid runs, part of the cost per correct result: %s" % money(spent_invalid))
+    if unknown:
+        out.append("  spend unknown: %s; no cost per correct result for this side" % ", ".join(unknown))
     if not runs:
         return out
     out.append("  " + part_counts([r["score"].get("parts") or {} for r in runs]))
@@ -226,7 +245,7 @@ def side_lines(side, runs, spent_invalid):
         out.append("  %s: right %d/%d %s" % (label, sum(bool(b.get("ok")) for b in blocks), len(blocks),
                                              part_counts([b.get("parts") or {} for b in blocks])))
     out.append("  counted runs cost %s, per run %s; per correct result, invalid runs included, %s" % (
-        money(total), money(total / len(runs)), money((total + spent_invalid) / right) if right else "no correct run"))
+        money(total), money(total / len(runs)), "spend unknown" if unknown else money((total + spent_invalid) / right) if right else "no correct run"))
     for title, key in (("by model (computed)", "by_model"), ("by phase", "by_phase"), ("by agent type and model", "by_agent")):
         use = runs if key == "by_model" else [r for r in runs if r.get("computed_within_5pct")]
         sums = {}
@@ -261,13 +280,16 @@ def report(out):
     main = {s: [r for n, r in found if r["side"] == s and not r.get("trial") and counted(r) and ".old." not in n]
             for s in SIDES}
     lines += ["", "Per side (trial runs are not counted):"]
-    spent = {s: sum(r.get("cost_counted", 0) for n, r in found
-                    if r["side"] == s and not r.get("trial") and r["status"] == "invalid") for s in SIDES}
+    # what was spent, never cost_counted: that one is raised to a cap when in doubt, which is right for the limit only
+    own = {s: [(n, r) for n, r in found if r["side"] == s and not r.get("trial")] for s in SIDES}
+    spent = {s: sum(r["cost"] for _, r in own[s] if r["status"] == "invalid" and isinstance(r.get("cost"), (int, float)))
+             for s in SIDES}
+    unknown = {s: [n for n, r in own[s] if spend_unknown(r)] for s in SIDES}
     for side in SIDES:
-        lines += side_lines(side, main[side], spent[side])
+        lines += side_lines(side, main[side], spent[side], unknown[side])
     if any(p.startswith("lead_") for _, r in found for p in ((r.get("score") or {}).get("parts") or {})):
         lines += ["", LEADS_NOTE]
-    lines += [""] + verdict(main["plain"], main["kit"], wanted, spent)
+    lines += [""] + verdict(main["plain"], main["kit"], wanted, spent, unknown)
     print("\n".join(lines))
     return 0
 

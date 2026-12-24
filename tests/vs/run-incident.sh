@@ -279,8 +279,10 @@ if [ -n "$writeoff" ]; then
   [ -n "$side" ] || { side="${writeoff#trial-}"; side="${side%-*}"; }
   was="$(run_cost "$d")"; [ "$(awk -v a="$was" -v b="$cap" 'BEGIN { print (a < b) ? 1 : 0 }')" = 0 ] || was="$cap"
   rm -f "$d/record.json.tmp"
-  jq -n --arg side "$side" --arg name "$writeoff" --argjson c "$was" --argjson t "$(case "$writeoff" in (trial-*) echo true ;; (*) echo false ;; esac)" \
-    '{name: $name, side: $side, trial: $t, status: "invalid", reason: "written off: its record was half written", cost: $c, cost_counted: $c, prompts: []}' \
+  # what it spent is what its streams show, apart from what it counts at against the limit; null when they show nothing
+  sp="$(python3 -B "$account" spend "$d" 2>/dev/null)"; [ -n "$sp" ] || sp=null
+  jq -n --argjson sp "$sp" --arg side "$side" --arg name "$writeoff" --argjson c "$was" --argjson t "$(case "$writeoff" in (trial-*) echo true ;; (*) echo false ;; esac)" \
+    '{name: $name, side: $side, trial: $t, status: "invalid", reason: "written off: its record was half written", cost: $sp, spend_unknown: ($sp == null), cost_counted: $c, prompts: []}' \
     > "$d/record.json.tmp" && mv "$d/record.json.tmp" "$d/record.json" || exit 1
   echo "written off: $writeoff, counted at \$$was"
   exit 0

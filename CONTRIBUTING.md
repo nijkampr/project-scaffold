@@ -192,7 +192,7 @@ To change a rule of the judge, write the answer or the fix that should pass or f
 
 ### The runner of the investigation task
 
-`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `kit`, or `kit-no-review` (the kit without its two reviewer agents and without the review sentences in the definition of done).
+`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `kit`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the personas folder and in `implementer.md`).
 
 ```bash
 bash tests/vs/run-incident.sh --list
@@ -217,9 +217,11 @@ Read the trial before the counted set. In each record, `cost_reading` should say
 
 - A run starts only when the money spent under the run folder, its cap and a quarter of the cap fit under `--total`. A record that is half written stops every later start: `--write-off <run>` closes it. A finished record with a half written file next to it stays as it is.
 - `--max-budget-usd` counts the call it is passed to, a resumed one too, while `total_cost_usd` in its result stays the session's total. Measured on Claude Code 2.1.354 with three Haiku calls: a resumed call passed with a budget below the session's total and above its own cost, and one with a budget below its own cost ended with `error_max_budget_usd`. Check it again after a CLI upgrade.
+- Also measured on 2.1.354 with Haiku: after a call that was killed (SIGKILL), `total_cost_usd` of the next resumed call does not include the killed one. The runner adds the computed cost of a killed call on top of what later calls report.
 - A prompt that was stopped counts against the limits at what its transcript shows, and at the prompt cap only when the transcript shows nothing.
+- The report's cost per correct result uses what was spent (`cost`), never `cost_counted`, which is raised to a cap when in doubt. A run with a prompt that shows nothing, or one written off without a transcript, has `spend_unknown`, and its side gets no cost verdict.
 - A run that died, reached the judge or read outside its own folder is `invalid`, never wrong. `--retry-invalid` repeats it, at most twice per side. A trial goes on with the other sides after an invalid run and ends with exit 1.
-- The scratch folders of the system (`/tmp`, `/var/tmp`, `/var/folders`) are no leak by themselves. The checkout, the run folder, your home folder and the folders of other sessions are, wherever they are. Each session gets its own `TMPDIR` in its run folder.
+- The scratch folders of the system (`/tmp`, `/var/tmp`, `/var/folders`) are no leak by themselves. The checkout, the run folder, your home folder and the folders of other sessions are, wherever they are. Each session gets its own `TMPDIR` in its session's work folder.
 - `--recheck <run>` puts a stored run through the scan and the judge of your checkout, which has to be clean. A run that is invalid only because of the scan becomes valid and gets its score; the record keeps what it said before and names both commits. It does not change the commit the run folder is bound to, so new runs after a commit still need a new `--out`. The kept workspace is from the run's commit: recheck only while the task folder has not changed since.
 - The session works in a new folder outside the checkout and the run folder, built without `--key-out`. `answers/cause.txt` is copied aside after prompt 2 and again after prompt 3 (an empty file when there is none, or when it or its folder is a link). The judge runs after the last prompt, without a sign-in variable.
 - The scan of the transcripts sees paths that a call names. It does not see what a script opens by itself. `--sandbox` also hides the checkout and the run folder from the session, with `sandbox-exec` on macOS or `bwrap` on Linux. It is off by default: it has been tried with the fake `claude` of the tests only.
