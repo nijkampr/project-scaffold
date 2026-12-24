@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "A merchant we blocked by hand got paid"
+DEPENDS = ("T024",)
 TEXT = """
 We blocked a merchant by hand, with no date, and they were paid anyway. The wait for new merchants had put its own hold
 on the same job: it took the place of ours, and when its date came the money went out. That is a bug, fix it.

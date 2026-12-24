@@ -1,5 +1,5 @@
 diff --git a/settlement_worker/holds.py b/settlement_worker/holds.py
-index db2ca60..69bdf25 100644
+index 9033017..2d54bb9 100644
 --- a/settlement_worker/holds.py
 +++ b/settlement_worker/holds.py
 @@ -13,4 +13,8 @@ CREATE TABLE IF NOT EXISTS holds (job TEXT PRIMARY KEY, reason TEXT NOT NULL, un
