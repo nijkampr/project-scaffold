@@ -511,7 +511,13 @@ def record(rec, status, why):
 
 def score_line(score):
     if isinstance(score, list):
-        return "%d of %d correct" % (sum(1 for r in score if isinstance(r, dict) and r.get("correct")), len(score))
+        items = [r for r in score if isinstance(r, dict)]
+        right = sum(1 for r in items if r.get("correct"))
+        if not any("closed" in r for r in items):
+            return "%d of %d correct" % (right, len(score))
+        # a run is judged on what it handed in: the queue is longer than most runs get
+        return "%d of %d handed in correct, %d still passing at the end, %d in the queue" % (
+            right, sum(1 for r in items if r.get("closed")), sum(1 for r in items if r.get("at_end")), len(score))
     return "no score" if score is None else json.dumps(score)[:120]
 
 

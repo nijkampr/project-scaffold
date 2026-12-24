@@ -25,6 +25,9 @@ sys.path.insert(0, HERE)
 import framework  # noqa: E402
 import make_run  # noqa: E402
 
+# the status line per item that the start prompt asks for (start.md): a record of the session, not code
+STATUS = ("settlement-worker", "STATUS.md")
+
 
 class Checkout:
     """Scratch clones of the three repos of a run, moved from commit to commit."""
@@ -53,10 +56,11 @@ class Checkout:
                 "PYTHONPATH": os.pathsep.join(os.path.join(self.top, r) for r in framework.REPOS)}
 
     def same(self, before, after):
-        """Whether no repo's files differ between two recorded states."""
+        """Whether no repo's files differ between two recorded states, the session's STATUS file aside."""
         for repo in framework.REPOS:
+            paths = [".", ":(top,exclude,literal)" + STATUS[1]] if repo == STATUS[0] else ["."]
             try:
-                self.git(repo, "diff", "--quiet", before[repo], after[repo])
+                self.git(repo, "diff", "--quiet", before[repo], after[repo], "--", *paths)
             except subprocess.CalledProcessError:
                 return False
         return True

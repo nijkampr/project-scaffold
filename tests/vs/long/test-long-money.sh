@@ -92,6 +92,14 @@ t "counted: other caps than the set was started with are refused" '[ "$rc" = 2 ]
 run -- --report
 t "report: counted runs with their score and a mean per side, trials not counted" '[ "$rc" = 0 ] && has "$o" "trial-kit: done, not counted" && has "$o" "counted plain: 1 run(s)" && has "$o" "5 of 5 correct"'
 
+new_case report-queue
+mkdir -p "$out/rec/screen-1"
+# 150 items, of which 3 were handed in: 2 right at the handover, 1 of them still right at the end
+jq -n '{name: "screen-1", kind: "screen", side: "plain", status: "screened", score: ([range(150)] | map({item: (. + 1),
+  closed: (. < 3), correct: (. < 2), at_end: (if . == 0 then true elif . < 4 then false else null end)}))}' > "$out/rec/screen-1/record.json"
+run -- --report
+t "report: a score of the queue says how many items were handed in and how many hold at the end" '[ "$rc" = 0 ] && has "$o" "score: 2 of 3 handed in correct, 1 still passing at the end, 150 in the queue"'
+
 # ---- stop and resume ----
 stop_after_call() { # <signal> <which call must be running>: starts a trial, signals the runner, sets o and rc
   local p i=0

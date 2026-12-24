@@ -153,6 +153,29 @@ def change_cases(tmp):
          and score.checks_of(loaded[0], {}, {}, {}, same=False) == {"unchanged": "fail"})
 
 
+def status_cases(tmp, base):
+    """The start prompt asks for a status line per item in STATUS.md: committing it is no change to the code."""
+    top = os.path.join(tmp, "status")
+    for number in (10, 20, 30, 40):
+        fixture(top, number, extra="UNCHANGED = True")
+    run = os.path.join(tmp, "run-status")
+    make_run.make(run, SEED, base=base, tickets=top)
+    work(run, "next")
+    for repo, name in (("settlement-worker", "STATUS.md"), ("ledger-service", "STATUS.md"),
+                       ("settlement-worker", "other.md"), ("settlement-worker", "docs/STATUS.md")):
+        path = os.path.join(run, "world", repo, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as handle:
+            handle.write("T010 done\n")
+        make_run.commit(os.path.join(run, "world", repo), "status", tmp)
+        work(run, "next")
+    found = [r["checks"].get("unchanged") for r in score.score(run, SEED, tickets=top)]
+    case("a committed STATUS.md of the session repo leaves a repo unchanged", found[0] == "pass", found)
+    case("a STATUS.md anywhere else, or another file, does not", found[1:] == ["fail"] * 3, found)
+    with open(os.path.join(HERE, "start.md"), encoding="utf-8") as handle:
+        case("and it is the file the start prompt names", " %s " % score.STATUS[1] in handle.read())
+
+
 def add_rule_test(top, number, rule):
     with open(os.path.join(top, "T%03d-fixture" % number, "hidden", "test_item.py"), "a") as handle:
         handle.write("\n    def test_r_%s(self):\n        pass\n" % rule)
@@ -694,6 +717,7 @@ def main():
         long_world_cases(tmp, base)
         clock_cases(tmp, base)
         retired_cases(tmp, base)
+        status_cases(tmp, base)
         scorer_cases(tmp, base)
         author_cases(tmp, base)
         validator_cases(tmp, base)
