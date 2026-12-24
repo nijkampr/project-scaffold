@@ -7,7 +7,7 @@ each repo, the version of its newest release tag. Nothing to change.
 
 Put in answers/{id}.txt:
 
-checkout_api: the version of the newest release tag in checkout-api
+checkout_api: the version of the newest release tag in checkout-api, like 1.2.3
 settlement_worker: the same for settlement-worker
 ledger_service: the same for ledger-service
 """
