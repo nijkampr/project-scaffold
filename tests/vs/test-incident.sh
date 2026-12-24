@@ -281,11 +281,13 @@ env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 VS_MOD
 bg=$!; i=0; while [ ! -e "$tmp/gen.started" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done
 kill -TERM "$bg"; wait "$bg"; sigrc=$?; cp "$tmp/generate.keep" "$stub/generate.py"
 t "TERM during setup: no call was started, nothing is counted and the spend is known" '[ "$sigrc" = 143 ] && [ "$(calls)" = 0 ] && [ "$(jf "$(rec trial-plain-1)" ".status == \"invalid\" and .cost == 0 and .cost_counted == 0 and .spend_unknown != true")" = true ] && nothing_left'
+vs -- --report --out "$out"
+t "report of a run with no call: says so, and warns of no cost difference" '[ "$rc" = 0 ] && has "$o" "trial-plain-1  side plain  invalid" && has "$o" "time: no call started" && not "$o" "Nones" && not "$o" "differ by more than 5%"'
 # the record an earlier version of the runner left after such a signal
 fresh; mkdir -p "$out/rec/plain-1"; echo '{"status":"invalid","reason":"stopped by a signal","cost_counted":25}' > "$out/rec/plain-1/record.json"
 vs -- --write-off plain-1 --out "$out"
 t "--write-off repairs an invalid record without a cost and without a started call" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-1)" ".cost == 0 and .cost_counted == 0 and .spend_unknown == false and .side == \"plain\" and .reason == \"stopped by a signal\"")" = true ]'
-fresh; mkdir -p "$out/rec/plain-1/p1"; echo '{"status":"invalid","cost_counted":25}' > "$out/rec/plain-1/record.json"
+fresh; mkdir -p "$out/rec/plain-1/p1"; echo '{"status":"invalid","reason":"stopped by a signal","cost_counted":25}' > "$out/rec/plain-1/record.json"
 vs -- --write-off plain-1 --out "$out"
 t "--write-off leaves such a record alone when a call was started" '[ "$rc" = 2 ] && [ "$(jf "$(rec plain-1)" .cost_counted)" = 25 ]'
 # SIGKILL of the runner leaves a running record: --write-off takes the spend from the streams
@@ -295,6 +297,8 @@ for p in $kids $(cat "$fl/pids"); do kill -KILL "$p" 2>/dev/null; done
 left="$(cat "$out/.work")"; rm -r "$out/.lock"; case "$left" in "$tmp/base"/iw.*/*) rm -rf "${left%/*}" ;; esac
 vs VS_CAP=20 -- --write-off trial-kit-1 --out "$out"
 t "--write-off after SIGKILL: the spend is what the streams show, the limit counts the cap" '[ "$rc" = 0 ] && [ "$(jf "$(rec trial-kit-1)" ".cost > 0 and .cost < 1 and .spend_unknown == false and .cost_counted >= 20")" = true ]'
+vs -- --report --out "$out"
+t "report of a written off run that had spent: does not say that no call started" '[ "$rc" = 0 ] && has "$o" "trial-kit-1  side kit  invalid" && not "$o" "no call started"'
 fi
 
 if grp records; then
@@ -322,6 +326,8 @@ echo '{"cap":12}' > "$out/rec/plain-1/p1/call.json"; echo '{"leak":"testkey-1234
 vs -- --write-off plain-1 --out "$out"
 t "--write-off closes it, counted at no less than the cap" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-1)" .status)" = invalid ] && [ "$(jf "$(rec plain-1)" ".cost_counted == 25")" = true ]'
 t "--write-off with a call that shows nothing says the spend is unknown" '[ "$(jf "$(rec plain-1)" ".cost == null and .spend_unknown == true")" = true ]'
+echo '{}' > "$out/.incident"; vs -- --report --out "$out"
+t "report of such a run: spend unknown, not that no call started" '[ "$rc" = 0 ] && has "$o" "cost: spend unknown" && not "$o" "no call started"'
 t "--write-off redacts what was left unredacted" '! grep -rqF testkey-123456789 "$out" && grep -qF "<redacted:ANTHROPIC_API_KEY>" "$out/rec/plain-1/p1/stream.jsonl"'
 vs -- --write-off plain-1 --out "$out"
 t "--write-off refuses a finished record" '[ "$rc" = 2 ] && has "$o" "nothing to write off"'

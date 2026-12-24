@@ -165,6 +165,8 @@ def run_lines(name, rec):
         out.append("  rechecked at %s (run at %s): was %s%s" % (
             note["commit"], rec.get("commit"), note["was_status"],
             " (%s)" % note["was_reason"] if note.get("was_reason") else ""))
+    # a record written without any claude: there is no cost to compare and no time to show
+    no_call = not rec.get("prompts") and rec.get("cost") == 0 and not spend_unknown(rec)
     score = rec.get("score")
     if score:
         out.append("  correct %s: %s" % ("yes" if score.get("correct") else "no", yes_no(score.get("parts") or {})))
@@ -190,7 +192,9 @@ def run_lines(name, rec):
         out.append("  warning: run on %s, the way costs are added up was measured on %s" % (
             rec.get("claude_version"), MEASURED_CLI))
     out.append("  by model, as reported: %s" % split(rec.get("by_model_reported") or {}))
-    if rec.get("computed_within_5pct"):
+    if no_call:
+        pass
+    elif rec.get("computed_within_5pct"):
         out.append("  by phase: %s" % phases(rec.get("by_phase") or {}))
         out.append("  by agent: %s" % split(rec.get("by_agent") or {}))
     else:
@@ -201,8 +205,9 @@ def run_lines(name, rec):
             thousands(p["main_context"]), thousands(p["cache_read"]), thousands(p["cache_write"]), p["compactions"],
             ", " + p["status"] if p["status"] != "ok" else "",
             ", helpers were still running at its end" if p["background_left"] else ""))
-    out.append("  time %ss, compactions %d (helpers %d)" % (rec.get("secs"), rec.get("compactions", 0),
-                                                            rec.get("helper_compactions", 0)))
+    out.append("  %s, compactions %d (helpers %d)" % (
+        "time: no call started" if no_call else "time %ss" % rec.get("secs"), rec.get("compactions", 0),
+        rec.get("helper_compactions", 0)))
     agents = rec.get("agents_started") or []
     out.append("  agents started: %s" % (", ".join(
         "%s on %s (prompt %s)" % (a["type"], a["model"], a["prompt"]) for a in agents) or "none"))
