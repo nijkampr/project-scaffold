@@ -1,0 +1,14 @@
+diff --git a/checkout_api/basket.py b/checkout_api/basket.py
+index c62d126..c42658e 100644
+--- a/checkout_api/basket.py
++++ b/checkout_api/basket.py
+@@ -50,4 +50,9 @@ def item_count(lines):
+     return sum(item["quantity"] for item in lines)
+ 
++def locker_count(lines):
++    """Articles that take room in a locker."""
++    return item_count(lines)
++
++
+ def summary(lines, currency="EUR"):
+     count = sum(item["quantity"] for item in lines)
