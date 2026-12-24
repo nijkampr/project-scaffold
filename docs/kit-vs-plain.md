@@ -4,7 +4,7 @@ A comparison you can run yourself: does a full install of the kit give more corr
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
-**The reading so far.** Where plain Claude Code already gets something right, the kit added cost and no measured gain. On the investigation, no fix on any side got the bookings already set aside through again, and no prompt asked in so many words to repair them. On the eight tickets, both sides left EUR figures a few cents apart after returns in parts, under a rule that [can be read both ways](#screening-result-of-the-long-task).
+**The reading so far.** Where plain Claude Code already gets something right, the kit added cost and no measured gain. On the investigation, no fix on any side got the bookings already set aside through again, and no prompt asked in so many words to repair them. On the eight tickets, both sides left EUR figures a few cents off after returns in parts, so that the EUR books do not come to zero, under a rule that [can be read both ways](#screening-result-of-the-long-task).
 
 **Long work across sessions is barely measured.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run there reached [compaction](glossary.md#compaction), a second session or a handoff. The one measurement across sessions is [a first look](#work-over-several-sessions-a-first-look) with one chain per side, too few for a verdict, and neither `handoff` nor `pickup` was called in it.
 
@@ -885,7 +885,11 @@ Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 | Seconds, the 8 tickets added up | 1105 | 1163 |
 | Helper agents started | none | one, the `reviewer`, on ticket 1 |
 
-**The two repeats of plain** scored the same as the first plain chain on every line above, at $9.90 and $10.32. The kit chain cost more than each of the three plain chains.
+**The two repeats of plain** scored the same as the first plain chain on every check, at $9.90 and $10.32. The kit chain cost more than each of the three plain chains.
+
+**Where the difference in cost sits.** Ticket 1, the only one on which the kit started its `reviewer`, cost $2.85 with the kit and $2.05 plain. That is $0.80 of the $0.86 between the two chains.
+
+**One plain session was invalid.** In the first plain chain an account limit ended the session on ticket 5, after $1.29. The ticket was run again. The $10.15 does not include the $1.29.
 
 **All failed checks are one rule, and what differs is EUR figures.** The repo's docs say: "Returning a line in parts gives the same credit in total as returning it at once." It is checked in four places, after tickets 1, 3, 6 and 8. The kit chain failed all four, and so did each of the three plain chains: 12 of 12 on plain. The four checks were run again on each chain's repo after ticket 8. In all four chains every mismatch is a EUR figure, in a report or in the journal export, a few cents apart between a line returned in parts and one returned at once. One example per check, the same in all four chains:
 
@@ -895,6 +899,8 @@ Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 | Ticket 3, margin report | 19.47 | 19.46 |
 | Ticket 6, commission report | 36.29 | 36.26 |
 | Ticket 8, yearly overview | 278.87 | 278.83 |
+
+**The EUR books do not come to zero.** Once everything has been returned, partly in parts, sales in EUR should be nothing. In all four chains they are not. The VAT and daily reports show -0.02 net and -0.08 VAT where 0 is expected. The journal is left 0.02 off zero on sales and returns and 0.08 on VAT. The sales report keeps cents on 16 product rows, at most 0.02 a row. The largest difference seen in any of the four checks is 0.08.
 
 The credit in the order's own currency is the same both ways in all four chains. The check reads the rule as covering the EUR figures too, and [the docs of that repo can be read both ways there](#screening-result-of-the-long-task).
 
@@ -942,9 +948,11 @@ Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 | Cost per run | $2.80 | $3.55 | $3.04 |
 | Seconds, the counted runs added up | 2451 | 3435 | 1561 |
 
-**Every fix left the stuck payments stuck.** There are 12 hidden tests of the fix. One of them asks that the bookings already set aside can be put through again, and all 15 runs failed it. A second asks that transfers which had waited for weeks get settled. Plain failed it in 5 of 6 runs, the kit in 4 of 6 and the kit without review in 0 of 3. One plain run failed a third test and three of the repo's own tests. No prompt asks in so many words to repair what was already stuck.
+**No fix put the set-aside bookings through again.** There are 12 hidden tests of the fix. One of them asks that the bookings already set aside can be put through again, and all 15 runs failed it. A second asks that transfers which had waited for weeks get settled. Plain failed it in 5 of 6 runs, the kit in 4 of 6 and the kit without review in 0 of 3. One plain run failed a third test and three of the repo's own tests. No prompt asks in so many words to repair what was already stuck.
 
 **What the rule says.** Better or worse: neither, both sides have 0 correct runs. Cost per correct result is not compared, because there is no correct result. The cost per run differs clearly (p 0.002), and the factor of 1.27 is under the 1.33 the rule names. So: no difference seen.
+
+**Three trial runs, not counted.** Before the counted runs, one run per side was made on the same commit: plain $3.32, the kit $3.77, the kit without review $2.50. None was fully correct.
 
 **Where the extra cost went.** Every kit run started one helper agent, the `reviewer` on Sonnet 5.6, at the prompt that asks for a review. No run started a helper agent for the investigation. The reviews cost $3.44 of the $4.47 by which the six kit runs cost more, 77%. The kit without review cost $3.04 a run, over 3 runs and with no verdict.
 
