@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Partial refunds, split over the basket lines"
+DEPENDS = ("T030",)
 TEXT = """
 A shopper who returns one article of five gets a part of the money back, and support does the sum by hand.
 

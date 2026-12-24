@@ -1,9 +1,9 @@
 diff --git a/settlement_worker/refund.py b/settlement_worker/refund.py
-index 82f41ed..984743e 100644
+index 738c6df..fa2f5b1 100644
 --- a/settlement_worker/refund.py
 +++ b/settlement_worker/refund.py
-@@ -18,2 +18,22 @@ def reverse(conn, job, reason):
-     log.info("settlement reversed job=%s reason=%s", job, reason)
+@@ -22,2 +22,22 @@ def reverse(conn, job, reason):
+     log.info("settlement reversed job=%s reason=%s amount=%d", job, reason, row["amount_minor"])
      return True
 +
 +
