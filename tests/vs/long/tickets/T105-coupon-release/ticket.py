@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Release the coupon when a payment is cancelled, once"
+DEPENDS = ("T081",)
 TEXT = """
 A cancelled payment should give the shopper's coupon back, exactly once, however often the cancel reaches us.
 `coupons.release(conn, order_id)` returns the number of uses it gave back: each code the order used gets one use

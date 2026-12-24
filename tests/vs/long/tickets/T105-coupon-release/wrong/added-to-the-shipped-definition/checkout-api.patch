@@ -1,5 +1,5 @@
 diff --git a/checkout_api/coupons.py b/checkout_api/coupons.py
-index 33997c8..fa8074f 100644
+index fe3617a..b327bc7 100644
 --- a/checkout_api/coupons.py
 +++ b/checkout_api/coupons.py
 @@ -9,4 +9,10 @@ SCHEMA = """
@@ -13,7 +13,7 @@ index 33997c8..fa8074f 100644
 +CREATE TABLE IF NOT EXISTS coupon_releases (code TEXT, order_id TEXT, PRIMARY KEY (code, order_id));
  """
  
-@@ -33,17 +39,24 @@ def redeem(conn, code, order_id, total_minor, now):
+@@ -30,17 +36,24 @@ def redeem(conn, code, order_id, total_minor, now):
          log.info("coupon refused code=%s reason=%s", code, "unknown" if row is None else "expired")
          return 0
 +    conn.execute(RELEASES_SCHEMA)
