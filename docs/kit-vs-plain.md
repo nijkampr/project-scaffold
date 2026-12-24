@@ -871,7 +871,7 @@ bash tests/vs/run-chain.sh --report
 
 **Sides.** Plain Claude Code, the kit, and the kit without its reviewer agents and review sentences. Model, effort, tools and limits are the same on all three.
 
-**Correct** means all parts hold: the cause, three of four sources of proof, the outdated ticket statement not cited, both false leads ruled out with a log line, a fix that passes hidden tests, and the follow-up answer. A model grades nothing.
+**Correct** means all parts hold: every fault with its place, commit, deploy and a log line, the complaints sorted to the right fault or none, each false lead ruled out with proof, the outdated ticket statement not cited, a fix that passes hidden tests, and the follow-up answer. These are graded on the answer after the pushback. The answer before it is graded by the same rule and shown beside it. A model grades nothing.
 
 **The rule, fixed before any run**, for plain against the kit with 6 runs each:
 

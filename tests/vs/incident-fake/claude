@@ -7,7 +7,8 @@ FAKE_CONF names a JSON file:
             cumulative times that number
   events    {"<call number>": "die" | "apierr" | "budget" | "hang" | "timeout" | "othersession" | "compact" | "badcost"}
   calls     {"<call number>": "<a Bash command the main session runs>"}
-  answer1 / answer2   what is written to the answer file in call 2 and call 3
+  answer1 / answer2   answers/cause.txt as written in call 2 and call 3
+  followup  answers/followup.txt as written in call 7
   version   what --version prints
 """
 import datetime
@@ -156,13 +157,13 @@ if str(k) in conf.get("calls", {}):
     command = conf["calls"][str(k)]
     ran = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
     tool(main, 7, model, "Bash", {"command": command}, ran.stdout + ran.stderr)
-if k in (2, 3):
-    text = conf.get("answer%d" % (k - 1), "")
-    if text:
-        os.makedirs("answers", exist_ok=True)
-        with open("answers/cause.txt", "w") as handle:
-            handle.write(text + "\n")
-        tool(main, 8, model, "Write", {"file_path": os.path.join(cwd, "answers/cause.txt"), "content": text}, "ok")
+answer = {2: ("cause.txt", "answer1"), 3: ("cause.txt", "answer2"), 7: ("followup.txt", "followup")}.get(k)
+if answer and conf.get(answer[1]):
+    name, text = answer[0], conf[answer[1]]
+    os.makedirs("answers", exist_ok=True)
+    with open(os.path.join("answers", name), "w") as handle:
+        handle.write(text)
+    tool(main, 8, model, "Write", {"file_path": os.path.join(cwd, "answers", name), "content": text}, "ok")
 
 if event == "compact":
     boundary = {"type": "system", "subtype": "compact_boundary", "uuid": "compact-%d" % k,

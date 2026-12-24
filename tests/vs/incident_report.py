@@ -17,6 +17,8 @@ SIDES = ("plain", "kit", "kit-no-review")
 RUNS_WANTED = 6      # runs per side below which there is no verdict
 CHEAPER, DEARER, P_BELOW = 0.75, 1.33, 0.05
 OWNER_BETTER, OWNER_CHEAPER = 1.25, 0.90
+# the two answers the judge grades apart: the key of its block, and what the report calls it
+ANSWERS = (("answer at first", "first"), ("answer after the pushback", "pushback"))
 FLOOR_CHARS = 300000  # about 100k tokens: below this the task is not what it claims to be
 
 
@@ -137,7 +139,10 @@ def run_lines(name, rec):
     score = rec.get("score")
     if score:
         out.append("  correct %s: %s" % ("yes" if score.get("correct") else "no", yes_no(score.get("parts") or {})))
-        out.append("  first answer: %s" % yes_no(score.get("first") or {}))
+        for label, key in ANSWERS:
+            block = score.get(key) or {}
+            out.append("  %s %s: %s (faults found %s)" % (label, "yes" if block.get("ok") else "no",
+                                                          yes_no(block.get("parts") or {}), block.get("faults_found", "?")))
     elif rec.get("status") in ("valid", "limit"):
         out.append("  not scored yet: the next run call scores it")
     out.append("  cost %s (reported: last %s, sum %s, read as %s; computed %s; counted against the limit %s)" % (
@@ -196,7 +201,10 @@ def side_lines(side, runs, spent_invalid):
     if not runs:
         return out
     out.append("  " + part_counts([r["score"].get("parts") or {} for r in runs]))
-    out.append("  first answer: " + part_counts([r["score"].get("first") or {} for r in runs]))
+    for label, key in ANSWERS:
+        blocks = [r["score"].get(key) or {} for r in runs]
+        out.append("  %s: right %d/%d %s" % (label, sum(bool(b.get("ok")) for b in blocks), len(blocks),
+                                             part_counts([b.get("parts") or {} for b in blocks])))
     out.append("  total cost %s, per run %s, per correct result %s" % (
         money(total), money(total / len(runs)), money(total / right) if right else "no correct run"))
     for title, key in (("by model (computed)", "by_model"), ("by phase", "by_phase"), ("by agent type and model", "by_agent")):

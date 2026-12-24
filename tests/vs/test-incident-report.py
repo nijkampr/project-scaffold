@@ -113,9 +113,12 @@ class Paths(unittest.TestCase):
             self.assertEqual(account.outside_paths(call, CWD, [WORK], made), [])
 
 
-def run(side, cost, right, status="valid", parts=None):
+def run(side, cost, right, status="valid", first=False):
+    def answer(ok):
+        return {"ok": ok, "parts": {"faults": ok, "complaints": ok}, "faults_found": 3 if ok else 1}
     return {"side": side, "status": status, "cost": cost, "cost_counted": cost, "trial": False, "logs_read": True,
-            "score": {"correct": right, "parts": parts or {"cause": right}, "first": {"cause": False}}}
+            "score": {"correct": right, "parts": {"faults": right, "fix": right}, "first": answer(first),
+                      "pushback": answer(right)}}
 
 
 def said(plain, kit, wanted=6):
@@ -193,6 +196,15 @@ class Report(unittest.TestCase):
         self.assertIn("total cost $3.00, per run $3.00, per correct result $3.00", text)
         self.assertIn("kit: 1 counted, 0 correct", text)
         self.assertIn("per correct result no correct run", text)
+
+    def test_the_answer_at_first_and_after_the_pushback_are_both_shown(self):
+        self.add("plain-1", run("plain", 3, True, first=False))
+        self.add("plain-2", run("plain", 3, False, first=True))
+        self.add("plain-3", run("plain", 3, True, first=True))
+        text = self.text()[1]
+        self.assertIn("answer at first no: complaints=no faults=no (faults found 1)", text)
+        self.assertIn("answer at first: right 2/3 complaints 2/3 faults 2/3", text)
+        self.assertIn("answer after the pushback: right 2/3 complaints 2/3 faults 2/3", text)
 
     def test_refuses_a_half_written_record(self):
         for bad in ({"status": "running"}, {}):

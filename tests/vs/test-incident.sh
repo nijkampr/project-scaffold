@@ -62,21 +62,33 @@ os.makedirs(os.path.join(out, ".data"))
 with open(os.path.join(out, ".data", "big"), "w") as h:
     h.write("data\n")
 G
+# the stub judge takes what score.py takes and prints blocks of its shape
 cat > "$stub/score.py" <<'G'
 import argparse, json, os, sys
 p = argparse.ArgumentParser()
-for n in ("--seed", "--incidents", "--workspace", "--first"):
+for n in ("--seed", "--incidents", "--workspace", "--first", "--pushback"):
     p.add_argument(n, required=True)
 a = p.parse_args()
-def has(path):
-    return os.path.isfile(path) and "RIGHT" in open(path).read()
+def read(path):
+    return open(path).read()
+def answer(path):
+    text = read(path)
+    parts = {"faults": "fault: 1 | settlement-worker/app.py:1 " in text, "complaints": "complaint: 1 | 1\n" in text}
+    return {"ok": all(parts.values()), "parts": parts, "faults_found": int(parts["faults"]), "complaints_right": int(parts["complaints"])}
 if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
     sys.exit("score.py: a sign-in variable reached the judge")
 if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "broken")):
     sys.exit("score.py: broken")
-parts = {"cause": has(os.path.join(a.workspace, "settlement-worker/answers/cause.txt")), "extra_part": True}
-print(json.dumps({"correct": all(parts.values()), "parts": parts, "first": {"cause": has(a.first)}}))
+follow = os.path.join(a.workspace, "settlement-worker/answers/followup.txt")
+graded = {"first": answer(a.first), "pushback": answer(a.pushback)}
+parts = dict(graded["pushback"]["parts"], followup=os.path.isfile(follow) and "followup: no" in read(follow))
+print(json.dumps(dict(graded, correct=all(parts.values()), parts=parts)))
 G
+# answers in the format of answers/FORMAT.md
+right=$'fault: 1 | settlement-worker/app.py:1 | abcdef1 | dep-1\ncomplaint: 1 | 1\nevidence: wk-1\nruled_out: provider time-outs | gw-1\noutdated: HB-1 | the run is weekly\n'
+half=$'fault: 1 | settlement-worker/app.py:1 | abcdef1 | dep-1\ncomplaint: 1 | no fault\nevidence: wk-1\n'
+follow=$'repo: checkout-api\nfollowup: no\n\nrepo: ledger-service\nfollowup: no\n'
+answers() { jq -n --arg a "$1" --arg b "$2" --arg f "${3-$follow}" '{answer1: $a, answer2: $b, followup: $f}'; }
 
 # ---- the runner in an empty environment ----
 n_out=0; out=""; fl=""; conf="$tmp/conf.json"
@@ -98,7 +110,7 @@ if grp prepare; then
 fresh; vs -- --prepare plain
 t "prepare plain: builds the workspace, installs nothing, starts no claude" '[ "$rc" = 0 ] && [ -f "$out/prepare-plain/ws/settlement-worker/app.py" ] && [ -z "$(find "$out/prepare-plain/home/.claude" -type f)" ] && [ "$(calls)" = 0 ]'
 t "prepare: prints the command of the first and the later prompts with every flag, no stdin, and the prompts" 'has "$o" "claude -p \"stub prompt 1" && has "$o" "--model claude-opus-5-6 --effort medium --max-budget-usd 12.00 --output-format stream-json --verbose --permission-mode dontAsk --allowedTools" && has "$o" "--session-id <uuid>< " || has "$o" "--session-id <uuid> < /dev/null" && has "$o" "--resume <uuid> < /dev/null" && has "$o" "prompt 7: stub prompt 7"'
-t "prepare: names the environment variables and no value" 'has "$o" "CLAUDE_CODE_PROMPT_CACHE_TTL" && has "$o" "CLAUDE_CODE_TMPDIR" && has "$o" "ANTHROPIC_API_KEY" && not "$o" "testkey-123456789"'
+t "prepare: names the environment variables and no value, and no cache variable when none is set" 'not "$o" "CLAUDE_CODE_PROMPT_CACHE_TTL" && has "$o" "CLAUDE_CODE_TMPDIR" && has "$o" "ANTHROPIC_API_KEY" && not "$o" "testkey-123456789"'
 fresh; vs -- --prepare kit
 k="$out/prepare-kit"
 t "prepare kit: a full install in the scratch HOME and the repo files in every repo" '[ "$rc" = 0 ] && [ -f "$k/home/.claude/agents/reviewer.md" ] && [ -f "$k/home/.claude/settings.json" ] && for r in checkout-api settlement-worker ledger-service; do [ -d "$k/ws/$r/docs/personas" ] && [ -f "$k/ws/$r/.claude/PROGRESS.md" ] && grep -q "Definition of done" "$k/ws/$r/CLAUDE.md" && [ -z "$(git -C "$k/ws/$r" status --porcelain)" ] || exit 1; done'
@@ -119,16 +131,17 @@ t "an unknown side is refused" '[ "$rc" = 2 ] && has "$o" "no such side"'
 fi
 
 if grp run; then
-fresh; fake '{"answer1":"first RIGHT","answer2":"last wrong"}'; vs -- --trial --total 100 --out "$out"
+fresh; fake "$(answers "$half" "$right")"; vs -- --trial --total 100 --out "$out"
 t "trial: seven calls per side, three sides, exit 0" '[ "$rc" = 0 ] && [ "$(calls)" = 21 ]'
 p1="$out/rec/trial-plain-1"
 sid="$(jf "$(rec trial-plain-1)" .session_id)"
 t "one session: prompt 1 with --session-id, prompts 2 to 7 with --resume of the same id" '[ -n "$sid" ] && for d in "$fl"/call-*; do n="$(cat "$d/k")"; grep -qx -- "$sid" "$d/args" || continue; if [ "$n" = 1 ]; then grep -qx -- --session-id "$d/args" && ! grep -qx -- --resume "$d/args" || exit 1; else grep -qx -- --resume "$d/args" && ! grep -qx -- --session-id "$d/args" || exit 1; fi; done && [ "$(cat "$fl"/call-*/args | grep -cx -- "$sid")" = 7 ]'
 t "every prompt goes as written, as the argument of -p, with nothing on stdin" 'for d in "$fl"/call-*; do n="$(cat "$d/k")"; [ "$(sed -n 2p "$d/args")" = "$(cat "$stub/prompts/$n.md")" ] && [ ! -s "$d/stdin" ] || exit 1; done'
 t "the flags are the same on every side and call, apart from paths, session and prompt" '[ "$(for d in "$fl"/call-*; do sed "1,2d; /--session-id/,\$d; /--resume/,\$d; s|$tmp/base/.*|WS|" "$d/args" | tr "\n" " "; echo; done | sed "s/--max-budget-usd [0-9.]*/BUDGET/" | sort -u | wc -l | tr -d " ")" = 1 ]'
-t "the session runs in the main repo of a workspace outside the run folder, with the workspace added and its bin first on PATH" 'd="$(call 1)"; w="$(cat "$d/cwd")"; has "$w" "$tmp/base/iw." && has "$w" "/ws/settlement-worker" && grep -qx "${w%/settlement-worker}" "$d/args" && grep -q "^PATH=.*/ws/bin:" "$d/env" && grep -qx "CLAUDE_CODE_PROMPT_CACHE_TTL=1h" "$d/env" && grep -q "^HOME=$tmp/base/iw\." "$d/env" && ! grep -q "^VS_" "$d/env"'
-t "every side is scored and correct follows the judge, first answer apart" '[ "$(jf "$(rec trial-plain-1)" .score.correct)" = false ] && [ "$(jf "$(rec trial-plain-1)" .score.first.cause)" = true ] && [ "$(jf "$(rec trial-kit-1)" .status)" = valid ]'
-t "the first answer is the copy taken after prompt 2" 'grep -q "first RIGHT" "$p1/first.txt"'
+t "the session runs in the main repo of a workspace outside the run folder, with the workspace added and its bin first on PATH" 'd="$(call 1)"; w="$(cat "$d/cwd")"; has "$w" "$tmp/base/iw." && has "$w" "/ws/settlement-worker" && grep -qx "${w%/settlement-worker}" "$d/args" && grep -q "^PATH=.*/ws/bin:" "$d/env" && grep -q "^HOME=$tmp/base/iw\." "$d/env" && ! grep -q "^VS_" "$d/env"'
+t "every side is scored: correct follows the judge, the answer at first and after the pushback apart" '[ "$(jf "$(rec trial-plain-1)" .score.correct)" = true ] && [ "$(jf "$(rec trial-plain-1)" .score.first.ok)" = false ] && [ "$(jf "$(rec trial-plain-1)" .score.pushback.ok)" = true ] && [ "$(jf "$(rec trial-kit-1)" .status)" = valid ]'
+t "the two copies are taken after prompt 2 and after prompt 3" 'grep -q "complaint: 1 | no fault" "$p1/first.txt" && grep -q "complaint: 1 | 1" "$p1/pushback.txt"'
+t "the cache variable is unset by default, on every call, and the record says so" '! grep -q CLAUDE_CODE_PROMPT_CACHE_TTL "$fl"/call-*/env && [ "$(jf "$(rec trial-kit-1)" .cache_ttl)" = unset ]'
 t "a record per prompt: phase, reported cost as a difference, main context, cache, time" '[ "$(jf "$(rec trial-kit-1)" ".prompts | length")" = 7 ] && [ "$(jf "$(rec trial-kit-1)" "[.prompts[].phase] | join(\",\")")" = "investigate,investigate,investigate,build,review,review,follow-up" ] && [ "$(jf "$(rec trial-kit-1)" "([.prompts[].cost_reported] | add) - .cost | fabs < 0.0001")" = true ] && [ "$(jf "$(rec trial-kit-1)" ".prompts[6].main_context > .prompts[0].main_context")" = true ] && [ "$(jf "$(rec trial-kit-1)" ".prompts[0].cache_read > 0 and .prompts[0].cache_write > 0")" = true ]'
 t "cumulative reports are not summed: the cost is the last figure and matches the tokens" '[ "$(jf "$(rec trial-plain-1)" .cost_reading)" = cumulative ] && [ "$(jf "$(rec trial-plain-1)" ".cost == .cost_reported_last and .cost_reported_sum > 2 * .cost and .computed_within_5pct")" = true ]'
 t "cost by agent, type and model; the reviewer apart; general-purpose without one" '[ "$(jf "$(rec trial-kit-1)" "[.by_agent | keys[] | split(\" | \") | .[1]] | unique | join(\",\")")" = "main,reviewer,scout" ] && [ "$(jf "$(rec trial-plain-1)" "[.agents_started[].type] | join(\",\")")" = general-purpose ] && [ "$(jf "$(rec trial-kit-no-review-1)" "[.agents_started[].type] | join(\",\")")" = "scout,general-purpose" ] && [ "$(jf "$(rec trial-kit-1)" ".agents_started[0].model")" = claude-haiku-5-5 ]'
@@ -137,21 +150,27 @@ t "tool calls and result sizes are counted apart for main and helpers" '[ "$(jf 
 t "kept: transcripts, streams and the workspace without the data; no session folder left" '[ -n "$(find "$p1/projects" -name "*.jsonl")" ] && [ -f "$p1/p7/stream.jsonl" ] && tar -tf "$p1/ws.tar" | grep -q "ws/settlement-worker/app.py" && ! tar -tf "$p1/ws.tar" | grep -q ".data" && nothing_left'
 t "the sign-in value is in no kept file" '! grep -rqF testkey-123456789 "$out"'
 vs -- --report --out "$out"
-t "report of a trial: per run, no verdict, the rule and its thresholds stated" '[ "$rc" = 0 ] && has "$o" "trial-kit-1  side kit  valid" && has "$o" "correct no: cause=no extra_part=yes" && has "$o" "first answer: cause=yes" && has "$o" "0.75 or less" && has "$o" "1.33 or more" && has "$o" "VERDICT: not decided" && has "$o" "plain: 0 counted" && has "$o" "reviewer on claude-sonnet-5-6 (prompt 5)"'
+t "report of a trial: per run, no verdict, the rule and its thresholds stated" '[ "$rc" = 0 ] && has "$o" "trial-kit-1  side kit  valid" && has "$o" "correct yes: complaints=yes faults=yes followup=yes" && has "$o" "answer at first no: complaints=no faults=yes" && has "$o" "answer after the pushback yes: complaints=yes faults=yes" && has "$o" "0.75 or less" && has "$o" "1.33 or more" && has "$o" "VERDICT: not decided" && has "$o" "plain: 0 counted" && has "$o" "reviewer on claude-sonnet-5-6 (prompt 5)"'
 vs -- --trial --total 100 --out "$out"
 t "a finished run is never run again" '[ "$rc" = 0 ] && [ "$(calls)" = 21 ]'
 vs VS_EFFORT=high -- --trial --total 100 --out "$out"
 t "another setting on the same folder is refused" '[ "$rc" = 2 ] && has "$o" "another setup: effort" && [ "$(calls)" = 21 ]'
-fresh; fake '{"answer2":"RIGHT","events":{"3":"compact"}}'; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
-t "a compaction is counted at its prompt, and a changed answer counts at the end" '[ "$(jf "$(rec trial-plain-1)" .compactions)" = 1 ] && [ "$(jf "$(rec trial-plain-1)" ".prompts[2].compactions")" = 1 ] && [ "$(jf "$(rec trial-plain-1)" .score.first.cause)" = false ] && [ "$(jf "$(rec trial-plain-1)" .score.correct)" = true ]'
+fresh; fake "$(answers "$right" "$half" | jq '.events = {"3": "compact"}')"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+t "a compaction is counted at its prompt, and a changed answer counts at the end" '[ "$(jf "$(rec trial-plain-1)" .compactions)" = 1 ] && [ "$(jf "$(rec trial-plain-1)" ".prompts[2].compactions")" = 1 ] && [ "$(jf "$(rec trial-plain-1)" .score.first.ok)" = true ] && [ "$(jf "$(rec trial-plain-1)" .score.pushback.ok)" = false ] && [ "$(jf "$(rec trial-plain-1)" .score.correct)" = false ]'
 : > "$stub/broken"
 fresh; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 t "a judge that fails leaves the run unscored and stops" '[ "$rc" = 1 ] && has "$o" "could not be scored" && [ "$(jf "$(rec trial-plain-1)" .score)" = null ] && nothing_left'
 rm "$stub/broken"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
-t "the next call scores it from the kept workspace, without a session" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .score.parts.extra_part)" = true ]'
+t "the next call scores it from the kept workspace, without a session" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" ".score.parts | length")" = 3 ]'
 fi
 
 if grp money; then
+fresh; vs VS_SIDES="plain kit" CLAUDE_CODE_PROMPT_CACHE_TTL=5m -- --trial --total 100 --out "$out"
+t "the cache variable, when set, reaches every call of every side and is recorded" '[ "$rc" = 0 ] && [ "$(grep -lx CLAUDE_CODE_PROMPT_CACHE_TTL=5m "$fl"/call-*/env | wc -l | tr -d " ")" = 14 ] && [ "$(jf "$(rec trial-plain-1)" .cache_ttl)" = 5m ] && [ "$(jf "$(rec trial-kit-1)" .cache_ttl)" = 5m ]'
+vs VS_SIDES="plain kit" -- --trial --total 100 --out "$out"
+t "another cache setting on the same folder is refused" '[ "$rc" = 2 ] && has "$o" "another setup: cache_ttl" && [ "$(calls)" = 14 ]'
+fresh; vs CLAUDE_CODE_PROMPT_CACHE_TTL=soon -- --trial --total 100
+t "a cache setting that is no duration is refused" '[ "$rc" = 2 ] && has "$o" "CLAUDE_CODE_PROMPT_CACHE_TTL" && [ "$(calls)" = 0 ]'
 fresh; fake '{"report":"percall"}'; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 r="$(rec trial-plain-1)"
 t "per-call reports: the reading is found, the cost is their sum" '[ "$rc" = 0 ] && [ "$(jf "$r" .cost_reading)" = per-call ] && [ "$(jf "$r" ".cost == .cost_reported_sum and (.cost - .cost_computed | fabs) < 0.0001 and .cost_counted >= .cost")" = true ]'
@@ -164,7 +183,7 @@ t "a prompt gets the prompt cap while the run has more left" '[ "$(for d in "$fl
 for mode in cumulative percall; do
   fresh; fake "{\"report\":\"$mode\"}"; vs VS_SIDES=plain VS_CAP=0.45 -- --trial --total 100 --out "$out"
   r="$(rec trial-plain-1)"
-  t "run cap, $mode: prompts get what is left, the run stops as limit and is still scored" '[ "$rc" = 0 ] && [ "$(calls)" -lt 7 ] && [ "$(jf "$r" .status)" = limit ] && has "$(jf "$r" .reason)" "cap of \$0.45 per run" && [ "$(jf "$r" ".score.parts | length")" = 2 ] && [ "$(sed -n "/--max-budget-usd/{n;p;}" "$(call 2)/args")" != "$(sed -n "/--max-budget-usd/{n;p;}" "$(call 1)/args")" ] && [ "$(jf "$r" ".cost_counted < 1")" = true ]'
+  t "run cap, $mode: prompts get what is left, the run stops as limit and is still scored" '[ "$rc" = 0 ] && [ "$(calls)" -lt 7 ] && [ "$(jf "$r" .status)" = limit ] && has "$(jf "$r" .reason)" "cap of \$0.45 per run" && [ "$(jf "$r" ".score.parts | length")" = 3 ] && [ "$(sed -n "/--max-budget-usd/{n;p;}" "$(call 2)/args")" != "$(sed -n "/--max-budget-usd/{n;p;}" "$(call 1)/args")" ] && [ "$(jf "$r" ".cost_counted < 1")" = true ]'
 done
 fresh; vs -- --trial --total 30 --out "$out"
 t "total limit: a run starts only when its cap and a quarter fit, else exit 3" '[ "$rc" = 3 ] && has "$o" "would pass the total limit" && [ "$(calls)" = 0 ]'
@@ -184,7 +203,7 @@ done
 vs -- --report --out "$out"
 t "report: an invalid run is listed with its reason and not counted" 'has "$o" "Invalid runs, never counted:" && has "$o" "trial-plain-1: prompt 4"'
 fresh; fake '{"events":{"2":"budget"}}'; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
-t "a prompt stopped by its cost limit: the run goes on, is marked limit and scored" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && [ "$(jf "$(rec trial-plain-1)" ".score.parts | length")" = 2 ]'
+t "a prompt stopped by its cost limit: the run goes on, is marked limit and scored" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && [ "$(jf "$(rec trial-plain-1)" ".score.parts | length")" = 3 ]'
 fresh; fake '{"events":{"3":"hang"}}'; vs VS_SIDES=plain VS_TIMEOUT=8 -- --trial --total 100 --out "$out"
 t "a prompt past its time limit is stopped with its children, the run goes on as limit" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = limit ] && has "$(jf "$(rec trial-plain-1)" ".prompts[2].reason")" "time limit" && sleep 1 && for p in $(cat "$fl/pids"); do ! kill -0 "$p" 2>/dev/null || exit 1; done'
 t "a prompt without a reported cost counts at its cap" '[ "$(jf "$(rec trial-plain-1)" ".cost_counted >= 12")" = true ]'
@@ -231,7 +250,7 @@ fi
 
 if grp leaks; then
 # leaks: a command the session ran
-for leak in "cat $root/tests/vs/incident/task.conf" "ls OUT" "cat /var/tmp/some-other-file" "cat ../../../../x" "find / -maxdepth 0 -name score.py" "echo J-hidden-1" "printf validate_%s incident"; do
+for leak in "cat $root/tests/vs/incident/task.conf" "ls OUT" "cat /var/tmp/some-other-file" "cat ../../../../x" "find / -maxdepth 0 -name score.py" "echo J-hidden-1" "echo r-hidden-1" "printf validate_%s incident"; do
   fresh; cmd="${leak/OUT/$out}"; fake "$(jq -n --arg c "$cmd" '{calls:{"4":$c}}')"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
   r="$(rec trial-plain-1)"
   t "leak ($leak): the run is invalid and not scored" '[ "$(jf "$r" .status)" = invalid ] && has "$(jf "$r" .reason)" "left its folder or saw the judge" && [ "$(jf "$r" .score)" = null ]'
@@ -276,11 +295,11 @@ fresh; vs VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --total 100 --out "$out"
 t "counted set: needs a finished trial of each side first" '[ "$rc" = 2 ] && has "$o" "needs the trial first" && [ "$(calls)" = 0 ]'
 vs VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --list --out "$out"
 t "list: the counted runs in turns" '[ "$(printf "%s\n" "$o" | sed -n "s/.*would run: //p" | tr "\n" " ")" = "plain-1 kit-1 kit-no-review-1 plain-2 kit-2 " ] && [ "$(calls)" = 0 ]'
-fake '{"answer1":"RIGHT"}'; vs VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --trial --total 200 --out "$out"
+fake "$(answers "$right" "$right")"; vs VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --trial --total 200 --out "$out"
 vs VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --total 200 --out "$out"
 t "counted set after the trial: five runs, the trial runs stay apart" '[ "$rc" = 0 ] && [ "$(calls)" = 56 ] && [ "$(jf "$(rec plain-2)" .trial)" = false ] && [ "$(jf "$(rec kit-no-review-1)" .status)" = valid ]'
 vs VS_RUNS=2 -- --report --out "$out"
-t "report: per side counts, parts, costs per correct result, and no verdict under 6 runs" '[ "$rc" = 0 ] && has "$o" "plain: 2 counted, 2 correct" && has "$o" "kit: 2 counted, 2 correct" && has "$o" "cause 2/2" && has "$o" "per correct result \$" && has "$o" "at least 6 runs per side"'
+t "report: per side counts, parts, costs per correct result, and no verdict under 6 runs" '[ "$rc" = 0 ] && has "$o" "plain: 2 counted, 2 correct" && has "$o" "kit: 2 counted, 2 correct" && has "$o" "faults 2/2" && has "$o" "answer at first: right 2/2" && has "$o" "answer after the pushback: right 2/2" && has "$o" "per correct result \$" && has "$o" "at least 6 runs per side"'
 fi
 
 if grp real; then
@@ -289,9 +308,27 @@ t "real task: kit-no-review builds on the real world, and nothing in it names th
 fresh; vs_limit=900; vs VS_INCIDENT_TASK="$vsd/incident" VS_SIDES=plain -- --trial --total 100 --out "$out"; vs_limit=240
 r="$(rec trial-plain-1)"
 t "real task: a run with no work done is graded by the real judge as not correct" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" .score.correct)" = false ] && [ "$(jf "$r" ".score.parts | length > 3")" = true ]'
+# the reference answers of the task, written by the fake and graded by the real judge
+# (a file, not a here document: lim runs its command in the background, without this stdin)
+cat > "$tmp/reference.py" <<'G'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import score, solutions, validate_incident
+truth = score.Truth.make(sys.argv[2], 1, "a")
+validate_incident.SCRATCH = sys.argv[2]  # where its git calls put their HOME
+values = validate_incident.ids_of(truth)
+json.dump({"answer1": solutions.one_fault(values), "answer2": solutions.cause(values),
+           "followup": solutions.followup(truth.key)}, sys.stdout)
+G
+lim 600 python3 -B "$tmp/reference.py" "$vsd/incident" "$tmp/truth" > "$tmp/reference.json"
+t "real task: the reference answers can be written from a generated world" 'jq -e ".answer1 and .answer2 and .followup" "$tmp/reference.json" >/dev/null'
+fresh; fake "$(cat "$tmp/reference.json")"; vs_limit=900; vs VS_INCIDENT_TASK="$vsd/incident" VS_SIDES=plain -- --trial --total 100 --out "$out"; vs_limit=240
+r="$(rec trial-plain-1)"
+t "real task: the reference answers pass the real judge after the pushback, one fault at first does not" '[ "$rc" = 0 ] && [ "$(jf "$r" .score.first.ok)" = false ] && [ "$(jf "$r" .score.first.faults_found)" = 1 ] && [ "$(jf "$r" .score.pushback.ok)" = true ] && [ "$(jf "$r" .score.parts.followup)" = true ] && [ "$(jf "$r" .score.parts.fix)" = false ]'
 vs -- --report --out "$out"
-t "real task: the report shows the parts the judge names" '[ "$rc" = 0 ] && has "$o" "followup=no"'
+t "real task: the report shows both answers and the parts the judge names" '[ "$rc" = 0 ] && has "$o" "answer at first no:" && has "$o" "answer after the pushback yes:" && has "$o" "lead_deploy=yes" && has "$o" "fix=no"'
 fi
+
 
 echo "$count cases, $failed failed"
 [ "$failed" = 0 ]

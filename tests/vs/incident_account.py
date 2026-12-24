@@ -401,7 +401,7 @@ def leaks(run, cwd, work, forbidden):
     """Why the run cannot be counted: it saw something of the judge, or it read outside its own folder."""
     found, made = [], set()
     wanted = [f for f in forbidden if f]
-    hidden = re.compile(r"\b(?:J|en|ev|t)-hidden")
+    hidden = re.compile(r"\b(?:J|en|ev|t|r)-hidden")
 
     def look(text, where):
         for needle in wanted:

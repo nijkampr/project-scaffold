@@ -17,6 +17,7 @@
 #   - --total <usd> limits everything under --out. A run starts only when spent so far + the cap of a run + a quarter of it fits.
 #   - VS_CAP is the cap of a run (default 25) and VS_CALL_CAP of one prompt (default 12). A prompt gets the smaller of the prompt
 #     cap and what is left of the run cap, whether Claude Code counts that limit per call or per session.
+#   - CLAUDE_CODE_PROMPT_CACHE_TTL (unset by default) goes to every side when set, and into each record.
 #   - VS_TIMEOUT is the time limit of a prompt in seconds (default 1800), VS_RUN_TIMEOUT of a run (default 3600).
 #   - A run with a crashed or failed call is invalid, not wrong: it is never counted, and --retry-invalid repeats it, at most twice
 #     per side. A prompt stopped by its own cap or time limit leaves the run going and marks it "limit", which counts.
@@ -80,15 +81,17 @@ seed="${VS_SEED:-1}"; case "$seed" in ''|*[!0-9]*) echo "error: VS_SEED is not a
 incident="${VS_INCIDENT:-a}"; case "$incident" in ''|*[!a-z]*) echo "error: VS_INCIDENT is not an incident id: $incident" >&2; exit 2 ;; esac
 model="${VS_MODEL:-}"; effort="${VS_EFFORT:-medium}"
 tools="Read,Edit,Write,Glob,Grep,Bash,Agent,Task,Skill,TodoWrite,ToolSearch"
-CACHE_TTL=1h
+# Claude Code's cache lifetime: unset by default; when set, it goes to every side alike and into each record.
+CACHE_TTL="${CLAUDE_CODE_PROMPT_CACHE_TTL:-}"
+case "$CACHE_TTL" in ''|[0-9]m|[0-9][0-9]m|[0-9]h) ;; *) echo "error: CLAUDE_CODE_PROMPT_CACHE_TTL is not a duration like 5m or 1h: $CACHE_TTL" >&2; exit 2 ;; esac
 sides="${VS_SIDES:-$all_sides}"
 for s in $sides $prepare; do case " $all_sides " in *" $s "*) ;; *) echo "error: no such side: $s (sides: $all_sides)" >&2; exit 2 ;; esac; done
 
 # ---- the shape of the task ----
 conf() { sed -n "s/^$1=//p" "$task/task.conf" 2>/dev/null; }
-REPOS="$(conf repos)"; MAIN_REPO="$(conf main_repo)"; first_answer="$(conf first_answer)"; first_after="$(conf first_after)"; phases="$(conf phases)"
-[ -n "$REPOS" ] && [ -n "$MAIN_REPO" ] && [ -n "$first_answer" ] && [ -n "$first_after" ] && [ -n "$phases" ] \
-  || { echo "error: $task/task.conf must say repos, main_repo, first_answer, first_after and phases" >&2; exit 2; }
+REPOS="$(conf repos)"; MAIN_REPO="$(conf main_repo)"; first_answer="$(conf first_answer)"; first_after="$(conf first_after)"; pushback_after="$(conf pushback_after)"; phases="$(conf phases)"
+[ -n "$REPOS" ] && [ -n "$MAIN_REPO" ] && [ -n "$first_answer" ] && [ -n "$first_after" ] && [ -n "$pushback_after" ] && [ -n "$phases" ] \
+  || { echo "error: $task/task.conf must say repos, main_repo, first_answer, first_after, pushback_after and phases" >&2; exit 2; }
 NPROMPTS="$(echo $phases | wc -w | tr -d ' ')"
 n=1
 while [ "$n" -le "$NPROMPTS" ]; do
@@ -153,7 +156,8 @@ checkout_named() { # <base folder>
 session_env() { # <base folder>
   build_env "$1/home" "$1/tmp"
   envargs[0]="PATH=$1/ws/bin:$PATH"
-  envargs+=("CLAUDE_CODE_PROMPT_CACHE_TTL=$CACHE_TTL" "CLAUDE_CODE_TMPDIR=$1/tmp")
+  envargs+=("CLAUDE_CODE_TMPDIR=$1/tmp")
+  [ -z "$CACHE_TTL" ] || envargs+=("CLAUDE_CODE_PROMPT_CACHE_TTL=$CACHE_TTL")
 }
 
 # ---- the sandbox ----
@@ -355,7 +359,7 @@ make_sandbox
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version=unknown
 mark="$(jq -r '.mark // empty' "$out/.incident" 2>/dev/null)"; [ -n "$mark" ] || mark="vsmark-$(new_uuid)"
 python3 -B "$reporter" bind "$out" "model=$model" "effort=$effort" "cap=$cap" "call_cap=$call_cap" "timeout=$call_limit" "run_timeout=$run_limit" \
-  "version=$version" "commit=$commit" "seed=$seed" "incident=$incident" "runs=$runs" "cache_ttl=$CACHE_TTL" "sandbox=$sandbox_kind" "mark=$mark" || exit 2
+  "version=$version" "commit=$commit" "seed=$seed" "incident=$incident" "runs=$runs" "cache_ttl=${CACHE_TTL:-unset}" "sandbox=$sandbox_kind" "mark=$mark" || exit 2
 if [ "$trial" != 1 ]; then
   for s in $sides; do
     ok=0
@@ -433,7 +437,7 @@ score_run() { # <record folder> <workspace>
   mkdir -p "$tmpd" || return 1
   env -i "PATH=$PATH" "HOME=$tmpd" "TMPDIR=$tmpd" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
     perl -e 'alarm shift; exec @ARGV' "${VS_SCORE_LIMIT:-900}" python3 "$task/score.py" --seed "$seed" --incidents "$incident" \
-    --workspace "$2" --first "$1/first.txt" > "$1/score.tmp" 2> "$1/score.err"
+    --workspace "$2" --first "$1/first.txt" --pushback "$1/pushback.txt" > "$1/score.tmp" 2> "$1/score.err"
   rc=$?
   rm -rf "${tmpd:?}"
   [ "$rc" = 0 ] && jq -e '.parts | type == "object"' "$1/score.tmp" >/dev/null 2>&1 || { rm -f "$1/score.tmp"; return 1; }
@@ -478,14 +482,14 @@ run_one() {
   session_env "$base"
   phases_json="$(printf '%s\n' $phases | jq -R . | jq -cs .)"
   jq -n --arg name "$cur_name" --arg side "$cur_side" --argjson trial "$([ "$trial" = 1 ] && echo true || echo false)" --argjson seed "$seed" \
-      --arg incident "$incident" --arg model "$model" --arg effort "$effort" --argjson cap "$cap" --argjson call_cap "$call_cap" --arg ttl "$CACHE_TTL" \
+      --arg incident "$incident" --arg model "$model" --arg effort "$effort" --argjson cap "$cap" --argjson call_cap "$call_cap" --arg ttl "${CACHE_TTL:-unset}" \
       --arg ver "$version" --arg commit "$commit" --arg sandbox "$sandbox_kind" --arg uuid "$uuid" --arg cwd "$(phys "$ws/$MAIN_REPO")" \
       --argjson phases "$phases_json" --arg w1 "${base%/*}" --arg w2 "$(phys "${base%/*}")" --arg r1 "$root" --arg r2 "$(phys "$root")" \
       --arg o1 "$out" --arg o2 "$(phys "$out")" --arg mark "$mark" '
     {name: $name, side: $side, trial: $trial, seed: $seed, incident: $incident, model: $model, effort: $effort, run_cap: $cap, call_cap: $call_cap,
      cache_ttl: $ttl, claude_version: $ver, commit: $commit, sandbox: $sandbox, session_id: $uuid, cwd: $cwd, work_roots: [$w1, $w2],
      phases: $phases, forbidden: [$r1, $r2, $o1, $o2, $mark, "tests/vs/incident", "validate_incident", "run-incident"]}' > "$d/meta.json" || return 1
-  : > "$d/first.txt"
+  : > "$d/first.txt"; : > "$d/pushback.txt"
   answer="$ws/$MAIN_REPO/$first_answer"
   start=$SECONDS
   session_dir="$ws/$MAIN_REPO"; session_stdin=/dev/null; add_dir="$ws"
@@ -522,8 +526,9 @@ run_one() {
     jq -n --argjson cap "$left" --argjson secs "$secs" --arg st "$status" --arg why "$reason" '{cap: $cap, secs: $secs, status: $st, reason: $why}' > "$call/call.json"
     python3 -B "$account" mark "$d" "$k" || { run_status=invalid; run_reason="the transcripts could not be read"; break; }
     echo "  $cur_name prompt $k: $status ${secs}s${reason:+ ($reason)}"
-    # the first answer, before the pushback
+    # the answer before and after the pushback; the copy stays empty when the session wrote none
     [ "$k" != "$first_after" ] || [ ! -f "$answer" ] || [ -L "$answer" ] || cp "$answer" "$d/first.txt"
+    [ "$k" != "$pushback_after" ] || [ ! -f "$answer" ] || [ -L "$answer" ] || cp "$answer" "$d/pushback.txt"
     case "$status" in
       invalid) run_status=invalid; run_reason="prompt $k: $reason"; break ;;
       limit) run_status=limit; run_reason="prompt $k: $reason" ;;
