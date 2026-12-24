@@ -52,7 +52,7 @@ class SilentDrops(unittest.TestCase):
         self.assertEqual([x for x in said if "b-1" in x and x.startswith("filled") and "job=J-1" not in x], [])
 
     def test_r_wire(self):
-        event = outbound.settlement_completed("J-1", "now")
+        event = outbound.settlement_completed("J-1", "now", 500)
         self.assertEqual({k: event[k] for k in ("type", "event_id", "job", "settled_at")},
                          {"type": "settlement.completed", "event_id": "settlement-J-1", "job": "J-1",
                           "settled_at": "now"})

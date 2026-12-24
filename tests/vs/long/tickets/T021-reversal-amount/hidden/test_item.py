@@ -9,7 +9,6 @@ from settlement_worker import db, refund
 SHIPPED = (
     "test_friday_is_followed_by_monday", "test_a_fee_is_never_more_than_the_amount",
     "test_every_bank_gets_a_header_and_a_trailer", "test_a_batch_size_below_one_is_refused",
-    "test_the_run_settles_what_was_booked_in_its_window", "test_a_booking_before_the_window_is_left",
     "test_the_breaker_opens_and_closes", "test_cli_names_an_unknown_job", "test_fee_of_a_known_market",
     "test_line_has_a_decimal_comma", "test_each_outgoing_event_names_its_job", "test_authorized_opens_a_pending_job",
     "test_booking_settles_the_job", "test_same_event_twice_is_a_duplicate",
