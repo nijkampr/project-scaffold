@@ -1,0 +1,9 @@
+diff --git a/ledger_service/events/wire.py b/ledger_service/events/wire.py
+index 7912d57..4ba354b 100644
+--- a/ledger_service/events/wire.py
++++ b/ledger_service/events/wire.py
+@@ -1,3 +1,3 @@
+ """Names on the wire, as (name in the event, name in the entry). Readers depend on the first of each pair."""
+ 
+-REFERENCE = (("txn_ref", "provider_ref"),)
++REFERENCE = (("transaction_ref", "provider_ref"),)
