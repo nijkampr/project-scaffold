@@ -1,0 +1,16 @@
+diff --git a/ledger_service/reverse.py b/ledger_service/reverse.py
+index 32ad20c..fcfefce 100644
+--- a/ledger_service/reverse.py
++++ b/ledger_service/reverse.py
+@@ -7,6 +7,11 @@ from ledger_service.events import builders, publish
+ log = logging.getLogger("reverse")
+ 
++REASONS = ("refund", "chargeback", "error")
++
+ 
+ def run(conn, entry, reason, send):
++    if reason not in REASONS:
++        log.error("reversal refused job=%s reason=%s", entry["job"], reason)
++        raise ValueError("unknown reversal reason")
+     mirrored = dict(entry, entry_id=entry["entry_id"] + "-r",
+                     lines=[(account, -amount) for account, amount in entry["lines"]])

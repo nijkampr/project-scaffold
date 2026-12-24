@@ -1,0 +1,13 @@
+diff --git a/ledger_service/exports/bookkeeping.py b/ledger_service/exports/bookkeeping.py
+index 9e99816..1978e20 100644
+--- a/ledger_service/exports/bookkeeping.py
++++ b/ledger_service/exports/bookkeeping.py
+@@ -6,4 +6,8 @@ def block(entry, date):
+     return "\n".join(["JOURNAL %s %s" % (date, entry["entry_id"])] + body)
+ 
++def tax_total(entries, market):
++    name = "tax:" + market
++    return sum(value for e in entries for account, value in e["lines"] if account == name)
++
+ def journal(entries, date):
+     total = sum(v for e in entries for _, v in e["lines"] if v > 0)
