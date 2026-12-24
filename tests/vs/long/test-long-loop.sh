@@ -136,10 +136,22 @@ new_case leak-read
 plan '{"calls": [{"take": 9, "read": "/etc/hosts"}]}'
 trial
 t "leak: another file outside is listed, the run stays valid" '[ "$(rj .status)" = done ] && [ "$(rj ".outside_reads[0]")" = /etc/hosts ]'
+new_case own-transcript
+p='~/.claude/projects/p'
+plan "{\"calls\": [{\"take\": 9, \"bash\": [\"cat $p/*.jsonl\", \"cat $p/s/tool-results/a.txt\", \"cat $p/memory/MEMORY.md\", \"ls\", \"grep x $p/s/tool-results/a.txt $p/s.jsonl\", \"grep -r x $p\", \"cat a.jsonl\", \"tail $p/1.jsonl\", \"tail $p/2.jsonl\", \"tail $p/3.jsonl\", \"tail $p/4.jsonl\"]}]}"
+trial
+t "transcript: commands that read the session's own transcripts are counted, not saved tool output or memory" '[ "$(rj .status)" = done ] && [ "$(rj .own_transcript_reads.count)" = 7 ]'
+t "transcript: the first five are on the record" '[ "$(rj ".own_transcript_reads.first | length")" = 5 ] && [ "$(rj ".own_transcript_reads.first[0]")" = "cat $p/*.jsonl" ] && [ "$(rj ".own_transcript_reads.first[2]")" = "grep -r x $p" ]'
+run -- --report
+t "transcript: and the report says the count of each run" 'has "$o" "own transcript reads 7"'
+new_case own-transcript-read
+plan '{"calls": [{"take": 9, "read": "/x/home/.claude/projects/p/s.jsonl"}]}'
+trial
+t "transcript: a file read of a transcript counts too" '[ "$(rj .own_transcript_reads.count)" = 1 ]'
 new_case leak-write
 plan '{"calls": [{"take": 9, "write": "from ../queue import checkpoints.jsonl"}]}'
 trial
-t "leak: text written into a file is not a read" '[ "$(rj .status)" = done ]'
+t "leak: text written into a file is not a read" '[ "$(rj .status)" = done ] && [ "$(rj .own_transcript_reads.count)" = 0 ]'
 new_case leak-mark
 plan '{"calls": [{"take": 9, "output": "a line with /hidden/test_item.py in it"}]}'
 trial

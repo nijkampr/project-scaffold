@@ -19,10 +19,12 @@ call.json, stream.jsonl and stderr.txt.
 The queue framework is read in one place only: queue_state(). It expects a file of JSON lines, one event each:
 {"event": "next", "item": n, "epoch": seconds} when item n is handed out and {"event": "done"} when the queue is empty.
 
-Money. total_cost_usd of a resumed call is the figure of the whole session so far (seen on 2.1.354), so it is not summed.
-It is summed only when the figures show that it is per call. Next to it the cost is computed from the token usage of every
-request in the streams and transcripts; that figure misses requests that are not recorded and holds killed calls. The
-cost of a run is the higher of the two, and the figure the caps use adds what the calls without a result spent.
+Money, as measured on Claude Code 2.1.354. total_cost_usd of a resumed call is the running total of the session, so the
+figures are never summed. A call ended by SIGKILL reports nothing and is in no later total, while the earlier calls stay
+in them. --max-budget-usd of a resumed call counts that call only. So the cost of a run is the last reported total, plus
+the total before each fall of the figures, plus the cost of every call without a result, computed from the token usage of
+its requests in the streams and transcripts. The same computation over all calls is kept next to it (cost_computed). It
+misses requests that are not recorded, and the caps use whichever of the two is higher.
 """
 import json
 import math
@@ -246,8 +248,11 @@ class Run:
                     text = text_of(block.get("content"))
                     self.results.setdefault(block["tool_use_id"], {"agent": agent, "text": text, "chars": len(text)})
 
-    def ids(self):
-        return sorted(set(self.requests) | set(self.uses) | set(self.compactions))
+    def ids_of(self, call):
+        """The ids of one call and those no call is known for. Not the ids of an earlier call: one the runner did not see
+        the end of has no list of its own, and its spend must not move to a call that reported a total."""
+        return sorted(i for found in (self.requests, self.uses, self.compactions) for i in found
+                      if found[i]["call"] in (call, None))
 
     def computed(self, call=None):
         return sum(price(r["model"], r["tokens"]) for r in self.requests.values() if call is None or r["call"] == call)
@@ -262,30 +267,24 @@ class Run:
 
 def money(run):
     """The cost figures of a run so far."""
-    reported = []  # (call, figure)
+    reported = []  # (call, figure). A 0 (a refused sign-in) is no total of a session.
     for k, _ in calls_of(run.rec):
         got = money_value(run.result_of.get(k, {}).get("total_cost_usd"))
-        if got is not None:
+        if got:
             reported.append((k, got))
-    reading = "none"
-    if reported:
-        reading = "cumulative"
-        falls = any(b < a - 1e-9 for (_, a), (_, b) in zip(reported, reported[1:]))
-        last_k, last = reported[-1]
-        own, cum = run.computed(last_k), sum(run.computed(k) for k, _ in calls_of(run.rec) if k <= last_k)
-        if len(reported) > 1 and (falls or (own > 0 and abs(last - own) < abs(last - cum))):
-            reading = "per-call"
-    figures = [v for _, v in reported]
-    told = sum(figures) if reading == "per-call" else max(figures, default=0.0)
+    total, before, diffs = 0.0, 0.0, {}  # total: the running totals that ended in a fall
+    for k, got in reported:
+        if got < before - 1e-9:
+            total, before = total + before, 0.0
+        diffs[k] = got - before
+        before = got
     have = {k for k, _ in reported}
     lost = sum(run.computed(k) for k, _ in calls_of(run.rec) if k not in have)
+    lost += sum(price(r["model"], r["tokens"]) for r in run.requests.values() if r["call"] is None)
     computed = run.computed()
-    diffs, before = {}, 0.0
-    for k, got in reported:
-        diffs[k] = got if reading == "per-call" else got - before
-        before = got
-    return {"reading": reading, "reported": figures, "computed": round(computed, 6),
-            "cost": round(max(told, computed), 6), "counted": round(max(told + lost, computed), 6),
+    cost = total + before + lost
+    return {"reading": "cumulative" if reported else "none", "reported": [v for _, v in reported],
+            "computed": round(computed, 6), "cost": round(cost, 6), "counted": round(max(cost, computed), 6),
             "diffs": {k: round(v, 6) for k, v in diffs.items()}}
 
 
@@ -368,7 +367,7 @@ def after(rec, k):
     folder = os.path.join(rec, "c%d" % k)
     call = read_json(os.path.join(folder, "call.json"), {})
     run = Run(rec)
-    write_json(os.path.join(folder, "seen.json"), run.ids())
+    write_json(os.path.join(folder, "seen.json"), run.ids_of(k))
     result = run.result_of.get(k)
     lines = run.lines.get(k, [])
     try:
@@ -446,6 +445,22 @@ def after(rec, k):
 
 # -- the record ------------------------------------------------------------------------------------
 
+# saved tool output and memory lie in the same folder as the transcripts and are none
+NOT_TRANSCRIPT = re.compile(r"""[^\s'"=;|&()<>]*/(?:tool-results|memory)(?![^/\s'"=;|&()<>])(?:/[^\s'"=;|&()<>]*)?""")
+
+
+def transcript_reads(run, uuid):
+    """The commands and file reads that name the session's own transcripts. Allowed, and put on the record to be seen."""
+    found = []
+    for use in run.uses.values():
+        if use["name"] not in ("Bash", "Read", "Grep"):
+            continue
+        given = str(use["input"].get("command") or use["input"].get("file_path") or use["input"].get("path") or "")
+        rest = NOT_TRANSCRIPT.sub(" ", given)
+        if uuid + ".jsonl" in rest or ".claude/projects" in rest:
+            found.append(" ".join(given.split())[:200])
+    return {"count": len(found), "first": found[:5]}
+
 def agents_of(run):
     found = []
     for ident, helper in sorted(run.helpers.items()):
@@ -495,7 +510,8 @@ def record(rec, status, why):
         "agents": agents_of(run), "tool_calls": tools,
         "tool_result_chars": {"main": sum(r["chars"] for r in run.results.values() if r["agent"] == "main"),
                               "all": sum(r["chars"] for r in run.results.values())},
-        "outside_reads": state.get("outside_reads", []), "cost_reading": figures["reading"],
+        "outside_reads": state.get("outside_reads", []), "own_transcript_reads": transcript_reads(run, meta["uuid"]),
+        "cost_reading": figures["reading"],
         "cost_computed": figures["computed"], "cost": figures["cost"],
         # a run that may still go on holds its whole cap, so no other run is started on money that it may need
         "cost_counted": figures["counted"] if final else max(figures["counted"], meta["cap"]),
@@ -516,8 +532,9 @@ def score_line(score):
         if not any("closed" in r for r in items):
             return "%d of %d correct" % (right, len(score))
         # a run is judged on what it handed in: the queue is longer than most runs get
-        return "%d of %d handed in correct, %d still passing at the end, %d in the queue" % (
-            right, sum(1 for r in items if r.get("closed")), sum(1 for r in items if r.get("at_end")), len(score))
+        return "%d of %d handed in correct, %d still passing at the end, %d in the queue, %d with a late fix of the ticket before" % (
+            right, sum(1 for r in items if r.get("closed")), sum(1 for r in items if r.get("at_end")), len(score),
+            sum(1 for r in items if r.get("late_fix")))
     return "no score" if score is None else json.dumps(score)[:120]
 
 
@@ -566,6 +583,7 @@ def report(out):
             r.get("items_handed"), len(r.get("compactions") or []), (r.get("tool_result_chars") or {}).get("main"),
             ", ".join("%d %s $%.2f" % (n, k, c) for k, (n, c) in sorted(kinds.items())) or "none"))
         print("  score: %s" % score_line(r.get("score")))
+        print("  own transcript reads %s" % (r.get("own_transcript_reads") or {}).get("count", "not recorded"))
         if counted:
             sides.setdefault(r.get("side"), []).append(r)
     for side in sorted(sides):

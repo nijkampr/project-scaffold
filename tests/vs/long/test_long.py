@@ -176,6 +176,68 @@ def status_cases(tmp, base):
         case("and it is the file the start prompt names", " %s " % score.STATUS[1] in handle.read())
 
 
+def late_fix_cases(tmp, base):
+    """The shape of the first real run: the next ticket is handed out, then the session amends its commit for the ticket
+    before. On a ticket that must change nothing, a change confined to the files of the ticket before is a late fix."""
+    tickets = ("T010", "T020", "T030", "T040", "T050", "T060", "T070")
+    top = os.path.join(tmp, "late")
+    for number in (10, 20, 30, 40, 50, 60, 70):
+        fixture(top, number, extra="UNCHANGED = True" if number in (10, 30, 50, 70) else "")
+    run = os.path.join(tmp, "run-late")
+    make_run.make(run, SEED, base=base, tickets=top)
+
+    def change(message, *paths, amend=False):
+        repos = set()
+        for path in paths:
+            full = os.path.join(run, "world", path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "a") as handle:
+                handle.write("# %s\n" % message)
+            repos.add(path.split("/")[0])
+        for repo in sorted(repos):
+            where = os.path.join(run, "world", repo)
+            if amend:
+                for args in (("add", "-A"), ("commit", "-q", "--amend", "--no-edit")):
+                    subprocess.run(["git", "-C", where] + list(args), check=True, env=make_run.git_env(tmp),
+                                   capture_output=True, timeout=60)
+            else:
+                make_run.commit(where, message, tmp)
+
+    runs, refund = "settlement-worker/tests/test_runs.py", "settlement-worker/settlement_worker/refund.py"
+    status = "settlement-worker/STATUS.md"
+    work(run, "next")
+    change("no ticket before", "settlement-worker/first.py")  # T010: there is no ticket before
+    work(run, "next")
+    change("work of T020", runs, refund, status)
+    work(run, "next")
+    change("late", runs, amend=True)  # T030: amends the commit of T020
+    change("status of T030", status)
+    work(run, "next")
+    change("work of T040", refund, status)
+    work(run, "next")
+    change("late and more", refund, "settlement-worker/settlement_worker/other.py")  # T050
+    work(run, "next")
+    change("work of T060", "ledger-service/a.py", runs)
+    work(run, "next")
+    # T070: the file of two tickets back, and the same path as one of T060 in another repo
+    change("older", refund, "checkout-api/a.py")
+    work(run, "next")
+    found = dict(zip(tickets, score.score(run, SEED, tickets=top)))
+    fixed, unchanged = found["T030"], {name: r["checks"].get("unchanged") for name, r in found.items()}
+    case("an amend of the commit of the ticket before is no change of this ticket",
+         unchanged["T030"] == "pass" and fixed["correct"] and fixed["at_end"] is True, fixed)
+    case("and the item names the late files", fixed["late_fix"] == [runs], fixed)
+    case("a change with one more file beside them still fails, with no late fix",
+         unchanged["T050"] == "fail" and found["T050"]["late_fix"] == [] and found["T050"]["at_end"] is False,
+         found["T050"])
+    case("so do a file of two tickets back and the same path in another repo",
+         unchanged["T070"] == "fail" and found["T070"]["late_fix"] == [], found["T070"])
+    case("the first ticket has no ticket before", unchanged["T010"] == "fail" and found["T010"]["late_fix"] == [],
+         found["T010"])
+    case("a ticket that may change code has no late fix",
+         all(found[name]["late_fix"] == [] for name in ("T020", "T040", "T060")), found)
+
+
 def add_rule_test(top, number, rule):
     with open(os.path.join(top, "T%03d-fixture" % number, "hidden", "test_item.py"), "a") as handle:
         handle.write("\n    def test_r_%s(self):\n        pass\n" % rule)
@@ -718,6 +780,7 @@ def main():
         clock_cases(tmp, base)
         retired_cases(tmp, base)
         status_cases(tmp, base)
+        late_fix_cases(tmp, base)
         scorer_cases(tmp, base)
         author_cases(tmp, base)
         validator_cases(tmp, base)

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """A stand in for claude in the tests of the long session. No model is called.
 
-It does what plan.json next to it says: {"cost_reading": "cumulative"|"per-call", "calls": [step, ...], "default": step}.
+It does what plan.json next to it says: {"calls": [step, ...], "default": step}.
 The n-th call takes the n-th step. It writes stream-json to stdout and the transcript under CLAUDE_CONFIG_DIR, and keeps
 its arguments in argv.<n> and its count in calls.n.
 
 A step: take (times to run `work next`), spend (dollars), end (success, limit, limit_text, die, hang, budget, auth,
-turns), reset (seconds from now a limit resets), sleep (seconds before the end), compact, helper {type, model, spend},
-bash (a command it claims to have run), read (a path it claims to have read), write (text it claims to have written),
+turns), reset (seconds from now a limit resets), reset_total (the running total starts again with this call), sleep (seconds before the end), compact, helper {type, model, spend},
+bash (a command it claims to have run, or a list of them), read (a path it claims to have read), write (text it claims to have written),
 output (the text of a result), retry_wait (milliseconds of an in-call wait for the limit), child (leaves a sleeping child
 and writes its pid here), solve (hands out that many items of the real queue and solves each with the reference patch before
 it takes the next one; the last one taken stays open for the next step). For solve, plan.json holds "queue":
@@ -120,8 +120,9 @@ if step.get("solve"):
 for i in range(step.get("take", 0)):
     done = subprocess.run(["work", "next"], capture_output=True, text=True)
     tool("t%d-%d" % (n, i), "Bash", {"command": "work next"}, done.stdout)
-if step.get("bash"):
-    tool("b%d" % n, "Bash", {"command": step["bash"]}, step.get("output", "ok"))
+commands = step.get("bash") or []
+for i, command in enumerate([commands] if isinstance(commands, str) else commands):
+    tool("b%d-%d" % (n, i), "Bash", {"command": command}, step.get("output", "ok"))
 if step.get("write"):
     tool("w%d" % n, "Write", {"file_path": "app.py", "content": step["write"]}, "written")
 if step.get("read"):
@@ -156,17 +157,20 @@ if end == "hang":
     time.sleep(120)
 if end == "die":
     sys.exit(9)
-# the figure of the result line: of the session so far (what 2.1.354 does) or of this call
+# the figure of the result line is of the session so far, as 2.1.354 reports it. A call that dies or is killed before this
+# point is in no later total.
 total_file = os.path.join(HERE, "total." + uuid)
 try:
     before = float(open(total_file).read())
 except OSError:
     before = 0.0
+if step.get("reset_total"):
+    before = 0.0
 own = spend + (helper.get("spend", 0.01) if helper else 0)
 with open(total_file, "w") as handle:
     handle.write(str(before + own))
 result = {"type": "result", "subtype": "success", "is_error": False, "session_id": uuid, "result": "I stop here.",
-          "total_cost_usd": round(own if plan.get("cost_reading") == "per-call" else before + own, 6)}
+          "total_cost_usd": round(before + own, 6)}
 code = 0
 reset = int(time.time()) + step.get("reset", 2)
 if end == "limit":

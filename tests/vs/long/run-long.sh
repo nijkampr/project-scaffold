@@ -24,8 +24,9 @@
 #   - The model runs as your user and can read any path on the machine. The sign-in and isolation are those of tests/vs/lib.sh.
 #
 # Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
-# and kit), VS_RUNS_NOREVIEW (2), VS_BUDGET_FLAG (call: --max-budget-usd gets what is left; session: it gets what is left
-# plus what the session spent, for a version that counts the whole session), VS_LIMIT_PAUSE (1800, when no reset time is
+# and kit), VS_RUNS_NOREVIEW (2), VS_BUDGET_FLAG (call, the default: --max-budget-usd gets what is left, as measured on
+# Claude Code 2.1.354, where a resumed call's limit counts that call only; session: it gets what is left plus what the
+# session spent, for a version that counts the whole session), VS_LIMIT_PAUSE (1800, when no reset time is
 # named), VS_LIMIT_MAX_WAIT (21600), VS_LIMIT_MARGIN (120), VS_MAX_WAITS (20), VS_MAX_CRASHES (3), VS_SCORE_LIMIT (3600),
 # VS_KILL_AFTER and VS_KILL_DELAY (the probe: kill_delay seconds after item kill_after is handed out; default from
 # task.conf), CLAUDE_CODE_PROMPT_CACHE_TTL (5m or 1h, default 1h, the same for every side and recorded).

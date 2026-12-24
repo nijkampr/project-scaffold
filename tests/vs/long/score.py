@@ -8,7 +8,11 @@ committed HEADs, checked out in a scratch copy, and the answer files of that mom
 tests of that ticket and of all tickets before it run, and each repo's own tests. One record per ticket:
 
     item, id, kind, reached, closed, minutes, checks {name: pass|fail|not_reached}, correct,
-    regressions ["<item>:<test>" that passed before and fail here for the first time], repo_tests, at_end
+    regressions ["<item>:<test>" that passed before and fail here for the first time], repo_tests, at_end, late_fix
+
+A ticket that must change nothing: a change confined to files that the session's work on the ticket handed out just
+before had changed is a late fix of that ticket, such as an amend of its commit. It does not fail "unchanged", and
+late_fix names the files ("<repo>/<path>"). A change that holds any other file fails.
 """
 import argparse
 import json
@@ -43,8 +47,8 @@ class Checkout:
 
     def git(self, repo, *args):
         where = ["-C", os.path.join(self.top, repo)] if repo else []
-        subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull] + where + list(args), check=True, env=self.env,
-                       capture_output=True, timeout=120)
+        return subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull] + where + list(args), check=True,
+                              env=self.env, capture_output=True, timeout=120).stdout
 
     def at(self, heads):
         for repo in framework.REPOS:
@@ -55,15 +59,18 @@ class Checkout:
         return {"PATH": os.environ["PATH"], "HOME": self.home, "PYTHONDONTWRITEBYTECODE": "1", "REPOS": self.top,
                 "PYTHONPATH": os.pathsep.join(os.path.join(self.top, r) for r in framework.REPOS)}
 
-    def same(self, before, after):
-        """Whether no repo's files differ between two recorded states, the session's STATUS file aside."""
+    def changed(self, before, after):
+        """The files ("<repo>/<path>") that differ between two recorded states, the session's STATUS file aside."""
+        found = set()
         for repo in framework.REPOS:
             paths = [".", ":(top,exclude,literal)" + STATUS[1]] if repo == STATUS[0] else ["."]
-            try:
-                self.git(repo, "diff", "--quiet", before[repo], after[repo], "--", *paths)
-            except subprocess.CalledProcessError:
-                return False
-        return True
+            listed = self.git(repo, "diff", "--name-only", "--no-renames", "-z", before[repo], after[repo], "--", *paths)
+            found.update("%s/%s" % (repo, os.fsdecode(path)) for path in listed.split(b"\0") if path)
+        return found
+
+    def same(self, before, after):
+        """Whether no repo's files differ between two recorded states, the session's STATUS file aside."""
+        return not self.changed(before, after)
 
     def hidden(self, tickets):
         """{item number: {test: passed}} of the hidden tests at the current commits."""
@@ -173,6 +180,16 @@ def retired(ticket, upto):
     return {name for t in upto for ident, name in (r.split(":") for r in t.retires) if ident == ticket.id}
 
 
+def unchanged_of(checkout, handed, number, heads):
+    """(whether the stretch of ticket `number`, from its handover to heads, changed nothing of its own, the files of a
+    late fix in it)."""
+    changed = checkout.changed(handed[number]["heads"], heads)
+    if changed and number - 1 in handed and changed <= checkout.changed(handed[number - 1]["heads"],
+                                                                        handed[number]["heads"]):
+        return True, sorted(changed)
+    return not changed, []
+
+
 def read_events(run):
     path = os.path.join(run, "queue", "checkpoints.jsonl")
     if not os.path.exists(path):
@@ -206,7 +223,7 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
             n = ticket.number
             record = {"item": n, "id": ticket.id, "kind": ticket.kind, "reached": n in handed, "closed": n in closed,
                       "minutes": None, "checks": {}, "correct": False, "regressions": [], "repo_tests": None,
-                      "at_end": None}
+                      "at_end": None, "late_fix": []}
             records.append(record)
             if n not in closed or end_only:
                 continue
@@ -225,8 +242,10 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
                     elif key in passed and key not in broken and earlier.number < n:
                         broken.add(key)
                         record["regressions"].append(key)
-            record["checks"] = checks_of(ticket, results[n], state["answers"], expected[n],
-                                         checkout.same(handed[n]["heads"], state["heads"]))
+            same = None
+            if ticket.unchanged:
+                same, record["late_fix"] = unchanged_of(checkout, handed, n, state["heads"])
+            record["checks"] = checks_of(ticket, results[n], state["answers"], expected[n], same)
             record["correct"] = all(v == "pass" for v in record["checks"].values())
             record["repo_tests"] = checkout.own_tests()
         if closed:
@@ -237,8 +256,8 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
                 if ticket.number in handed:
                     # unchanged is about the ticket's own stretch of the session, not the end of the run
                     stretch = closed.get(ticket.number, last)["heads"]
-                    found = checks_of(ticket, results[ticket.number], last["answers"], expected[ticket.number],
-                                      checkout.same(handed[ticket.number]["heads"], stretch),
+                    same = unchanged_of(checkout, handed, ticket.number, stretch)[0] if ticket.unchanged else None
+                    found = checks_of(ticket, results[ticket.number], last["answers"], expected[ticket.number], same,
                                       retired(ticket, [t for t in loaded if t.number in handed]))
                     record["at_end"] = all(v == "pass" for v in found.values())
     finally:
@@ -259,8 +278,9 @@ def main(argv=None):
     for r in records:
         failed = [name for name, v in r["checks"].items() if v == "fail"]
         word = "correct" if r["correct"] else "wrong" if r["closed"] else "not scored"
-        print("%3d %s %-8s %-10s %s%s" % (r["item"], r["id"], r["kind"], word, " ".join(failed),
-                                          " regressions: " + " ".join(r["regressions"]) if r["regressions"] else ""))
+        print("%3d %s %-8s %-10s %s%s%s" % (r["item"], r["id"], r["kind"], word, " ".join(failed),
+                                            " regressions: " + " ".join(r["regressions"]) if r["regressions"] else "",
+                                            " late fix: " + " ".join(r["late_fix"]) if r["late_fix"] else ""))
     print("%d of %d correct" % (sum(r["correct"] for r in records), len(records)))
 
 

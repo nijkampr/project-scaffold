@@ -5,14 +5,30 @@
 . "$(dirname "$0")/test-long-lib.sh"
 
 three='"calls": [{"take": 1, "spend": 2.0}, {"take": 1, "spend": 3.0}, {"take": 9, "spend": 1.0}]'
-for reading in cumulative per-call; do
-  new_case "cost-$reading"
-  plan "{\"cost_reading\": \"$reading\", $three}"
-  trial
-  t "cost: $reading figures give the cost of the three calls once, not their running sum" '[ "$(rj .status)" = done ] && [ "$(rj .cost_reading)" = "$reading" ] && [ "$(rj ".cost >= 6 and .cost < 6.3")" = true ]'
-  t "cost: $reading, the cost of each call alone" '[ "$(rj "[.calls[].cost_diff | round] | join(\",\")")" = 2,3,1 ]'
-  t "cost: $reading, the next call gets what is left of the cap" '[ "$(argv ".args[.args | index(\"--max-budget-usd\") + 1] | tonumber | . > 14.5 and . < 15.1" 3)" = true ]'
-done
+new_case cost-running
+plan "{$three}"
+trial
+t "cost: running totals give the cost of the three calls once, not their sum" '[ "$(rj .status)" = done ] && [ "$(rj .cost_reading)" = cumulative ] && [ "$(rj ".cost == 6 and .cost_spent >= 6 and .cost_spent < 6.3")" = true ]'
+t "cost: the cost of each call alone" '[ "$(rj "[.calls[].cost_diff | round] | join(\",\")")" = 2,3,1 ]'
+t "cost: the next call gets what is left of the cap" '[ "$(argv ".args[.args | index(\"--max-budget-usd\") + 1] | tonumber | . > 14.5 and . < 15.1" 3)" = true ]'
+near() { rj "(.cost - ($1)) | fabs < 0.00001"; } # <jq expression over the record>
+new_case cost-killed
+plan '{"calls": [{"take": 1, "spend": 8.0, "end": "die"}, {"take": 1, "spend": 2.0}, {"take": 9, "spend": 2.0}]}'
+trial
+t "cost: a killed call is in no later total of the fake, the earlier clean one stays" '[ "$(rj "[.calls[].cost_reported] == [null, 2, 4]")" = true ]'
+t "cost: the last total plus the computed cost of the call without a result, nothing summed" '[ "$(rj .status)" = done ] && [ "$(near ".calls[2].cost_reported + .calls[0].cost_computed")" = true ] && [ "$(rj ".cost > 12 and .cost < 12.1")" = true ]'
+new_case cost-drop
+plan '{"calls": [{"take": 1, "spend": 2.0}, {"take": 1, "spend": 3.0}, {"take": 9, "spend": 1.0, "reset_total": true}]}'
+trial
+t "cost: a total that falls is added to the total before the fall" '[ "$(rj .status)" = done ] && [ "$(rj ".cost == 6")" = true ] && [ "$(rj "[.calls[].cost_diff | round] | join(\",\")")" = 2,3,1 ]'
+new_case cost-zero
+plan '{"calls": [{"take": 1, "spend": 4.0}, {"end": "auth"}]}'
+trial
+plan '{"calls": [{"take": 9, "spend": 1.0}]}'
+# the fake counts its calls from 1 again, so its third call is this plan's first
+run -- --resume-run trial-plain --total 100
+t "cost: a call that reports 0 is no fall of the total" '[ "$(rj .status)" = done ] && [ "$(rj ".cost == 5")" = true ]'
+
 new_case budget-session
 plan "{$three}"
 trial VS_BUDGET_FLAG=session
@@ -96,9 +112,9 @@ new_case report-queue
 mkdir -p "$out/rec/screen-1"
 # 150 items, of which 3 were handed in: 2 right at the handover, 1 of them still right at the end
 jq -n '{name: "screen-1", kind: "screen", side: "plain", status: "screened", score: ([range(150)] | map({item: (. + 1),
-  closed: (. < 3), correct: (. < 2), at_end: (if . == 0 then true elif . < 4 then false else null end)}))}' > "$out/rec/screen-1/record.json"
+  closed: (. < 3), correct: (. < 2), late_fix: (if . == 1 then ["r/a.py", "r/b.py"] else [] end), at_end: (if . == 0 then true elif . < 4 then false else null end)}))}' > "$out/rec/screen-1/record.json"
 run -- --report
-t "report: a score of the queue says how many items were handed in and how many hold at the end" '[ "$rc" = 0 ] && has "$o" "score: 2 of 3 handed in correct, 1 still passing at the end, 150 in the queue"'
+t "report: a score of the queue says how many items were handed in and how many hold at the end" '[ "$rc" = 0 ] && has "$o" "score: 2 of 3 handed in correct, 1 still passing at the end, 150 in the queue, 1 with a late fix of the ticket before"'
 
 # ---- stop and resume ----
 stop_after_call() { # <signal> <which call must be running>: starts a trial, signals the runner, sets o and rc
@@ -123,7 +139,7 @@ trial
 t "resume: a stopped run is not run again by the set" '[ "$rc" = 3 ] && [ "$(ncalls)" = 2 ] && has "$o" "--resume-run"'
 run -- --resume-run trial-plain --total 100
 t "resume: the same session is resumed with Continue. and finishes" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(argv ".args[1]" 3)" = "Continue." ] && [ "$(argv ".args[.args | index(\"--resume\") + 1]" 3)" = "$(argv ".args[.args | index(\"--session-id\") + 1]" 1)" ]'
-t "resume: every call once in the record and in the cost (2 + 3 + 1)" '[ "$(rj ".calls | length")" = 3 ] && [ "$(rj ".cost >= 6 and .cost < 6.6")" = true ] && [ "$(rj .stalls)" = 1 ]'
+t "resume: every call once in the record and in the cost (2 + 3 + 1)" '[ "$(rj ".calls | length")" = 3 ] && [ "$(rj ".cost >= 6 and .cost < 6.6")" = true ] && [ "$(rj ".calls[1].cost_computed >= 3")" = true ] && [ "$(rj .stalls)" = 1 ]'
 run -- --resume-run trial-plain --total 100
 t "resume: a finished run cannot be resumed" '[ "$rc" = 2 ] && [ "$(ncalls)" = 3 ]'
 
@@ -138,7 +154,7 @@ run -- --resume-run trial-plain --total 100
 t "hard kill: refused while the processes of the call live on" '[ "$rc" = 2 ] && has "$o" "still running"'
 kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
 run -- --resume-run trial-plain --total 100
-t "hard kill: then the session goes on, the lost call is in the record" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = lost ] && [ "$(rj ".cost >= 3")" = true ]'
+t "hard kill: then the session goes on, the lost call is in the record" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = lost ] && [ "$(rj ".cost >= 3")" = true ] && [ "$(rj ".calls[0].cost_computed >= 2")" = true ]'
 
 new_case total-mid
 plan '{"calls": [{"take": 1, "spend": 4.0, "end": "auth"}]}'
