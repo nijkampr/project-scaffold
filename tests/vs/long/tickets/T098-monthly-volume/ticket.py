@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Monthly volume per shop for sales"
+DEPENDS = ("T037",)
 TEXT = """
 Sales wants to see what each shop did in a month. The order store does not know the shop of an order, so the figures
 are fed in: the paid orders of the month, one `shop:amount_minor` each, as they come out of the accounting export.
