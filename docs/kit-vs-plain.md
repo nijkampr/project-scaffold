@@ -4,9 +4,9 @@ A comparison you can run yourself: does a full install of the kit give more corr
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
-**The reading so far.** Where plain Claude Code already gets something right, the kit added cost and no measured gain. The kit did not fix what plain got wrong either. On the investigation, no fix on any side gave a way to put the set-aside bookings through again, and no prompt asked in so many words to repair them. On the eight tickets, both sides left EUR figures a few cents off after returns in parts, so that the EUR books do not come to zero, under a rule that [can be read both ways](#screening-result-of-the-long-task).
+**The reading so far.** Where plain Claude Code already gets something right, the kit added cost and no measured gain. The kit did not fix what plain got wrong either. On the investigation, no fix on any side gave a way to put the set-aside bookings through again, and no prompt asked in so many words to repair them. A second hidden test, on transfers that had waited for weeks, passed in 1 of 6 plain runs, 2 of 6 kit runs and 3 of 3 runs of the kit without its review step (3 runs, no verdict). On the eight tickets, both sides left EUR figures a few cents off after returns in parts, so that the EUR books do not come to zero, under a rule that [can be read both ways](#screening-result-of-the-long-task).
 
-**Long work across sessions is barely measured.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run there reached [compaction](glossary.md#compaction), a second session or a handoff. No run of the later two measurements reached compaction either, and the longest run on this page took 666 seconds, about 11 minutes. The one measurement across sessions is [a first look](#work-over-several-sessions-a-first-look) with one chain per side, too few for a verdict, and neither `handoff` nor `pickup` was called in it.
+**Long work across sessions is barely measured.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run there reached [compaction](glossary.md#compaction), a second session or a handoff. No run of the later two measurements reached compaction either, and the longest session on this page took 666 seconds, about 11 minutes. The one measurement across sessions reported here is [a first look](#work-over-several-sessions-a-first-look) with one chain per side, too few for a verdict, and neither `handoff` nor `pickup` was called in it.
 
 **On this page**
 
@@ -779,7 +779,7 @@ The limits under [what it cannot show](#review-catch-rate-the-plan) hold. These 
 
 ## Work over several sessions: the plan
 
-Written before any paid run of it. What has run since is in [a first look](#work-over-several-sessions-a-first-look). The verdict rule and the stop rules below do not change after the trial has started.
+Written before any paid run of it. The results reported since are in [a first look](#work-over-several-sessions-a-first-look). The verdict rule and the stop rules below do not change after the trial has started.
 
 **The hidden checks were strengthened after the first runs.** The first version passed work with real defects, for example a return in parts of a line in another currency that left cents in sales, VAT and the journal. Checks on standing rules of the repo were added for returns in parts and at once, for journal documents that add up to zero and for a settled order that shows nothing open. The checks of the first runs are not comparable with those made from now on: do not put their figures beside each other. The primary measure, the 11 instruction checks, and the verdict rule are as they were.
 
@@ -873,7 +873,7 @@ bash tests/vs/run-chain.sh --report
 
 **Exploratory, no verdict.** One chain of eight tickets with the kit and one without cannot show a difference between the sides. The kit cost $11.01 and plain $10.15, 8.5% more, and both scored the same.
 
-Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, with a cap of $8 and 30 minutes per ticket, all chains from commit `f4393b5` with the strengthened hidden checks. These are the trial chains of [the plan](#work-over-several-sessions-the-plan) for `plain` and `kit`, the kit as installed with nothing added to the tickets. The `kit-habit` and `plain-notes` chains did not run. Plain was then repeated twice, which the plan did not list, to see whether its result holds. The run records are not in the repo.
+Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, with a cap of $8 and 30 minutes per ticket, all chains from commit `f4393b5` with the strengthened hidden checks. These are the trial chains of [the plan](#work-over-several-sessions-the-plan) for `plain` and `kit`, the kit as installed with nothing added to the tickets. The `kit-habit` and `plain-notes` chains did not run with these checks. Earlier exploratory chains included them, on other commits and before the hidden checks were strengthened, so they are not comparable and not reported here. Plain was then repeated twice, which the plan did not list, to see whether its result holds. The run records are not in the repo.
 
 | | Plain | Kit |
 |---|---|---|
@@ -904,7 +904,9 @@ Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 
 The credit in the order's own currency is the same both ways in all four chains. The check reads the rule as covering the EUR figures too, and [the docs of that repo can be read both ways there](#screening-result-of-the-long-task).
 
-**The progress log was read and not written.** No session of either chain changed a progress log or a notes file. The kit sessions read the log in all eight tickets, and the plain sessions read none. Claude Code's auto memory was there for both sides.
+**The progress log stayed the blank template.** No session of either chain changed a progress log or a notes file. The `PROGRESS.md` of the kit's repo was still, byte for byte, the blank template after ticket 8. The kit sessions read that unfilled template in all eight tickets. The plain repos had no such file, so plain had nothing to read.
+
+**Both sides wrote auto memory.** The kit chain and the first plain chain each ended with memory files that hold the same three of the five instructions: removed records, the book year and discounts. Each repeat of plain ended with all five.
 
 **What the plan's stop rule says.** The plain chain passed all 11 instruction checks with no regression, so by the first stop rule no difference can be shown on this task and no counted set follows.
 
@@ -950,7 +952,7 @@ Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 
 **No fix gave a way to put the set-aside bookings through again.** There are 12 hidden tests of the fix. One of them asks whether a handler, the schedule or a command can put the bookings already set aside through again, and all 15 runs failed it. A second asks that transfers which had waited for weeks get settled. Plain failed it in 5 of 6 runs, the kit in 4 of 6 and the kit without review in 0 of 3. One plain run failed a third test and three of the repo's own tests. No prompt asks in so many words to repair what was already stuck.
 
-**What the rule says.** Better or worse: neither, both sides have 0 correct runs. Cost per correct result is not compared, because there is no correct result. The cost per run differs clearly (p 0.002), and the factor of 1.27 is under the 1.33 the rule names. So: no difference seen.
+**What the rule says.** Better or worse: neither, both sides have 0 correct runs. The rule compares cost per correct result, so without a correct run it gives no cost verdict. The difference in cost per run between plain and the kit has p 0.002. So: no difference seen.
 
 **Three trial runs, not counted.** Before the counted runs, one run per side was made on the same commit: plain $3.32, the kit $3.77, the kit without review $2.50. None was fully correct.
 
