@@ -1273,11 +1273,12 @@ def pack_proof_cases(tmp, base, known):
 
     names, bad = proof(top, only=["C098"], alone=True)
     case("the validator passes a good case, by itself",
-         not bad and len(names) == 17 and all("item 1" in n for n in names), bad or names)
+         not bad and len(names) == 18 and all("item 1" in n for n in names), bad or names)
     names, bad = proof(top, only=["C098"])
     case("and between the tickets", not bad and all("item 2" in n for n in names), bad)
     small_pack(tmp, "pk-poor", pack=PACK.replace('OBVIOUS = ("wrong",)', 'OBVIOUS = ("return",)').replace("The ink?",
         "Ask a reviewer?")
+               .replace("def build(s):\n", "def build(s):\n    if s.seed == 23:\n        next(iter(()))\n")
                .replace("s.mark(ident,", 's.mark(ident + "x",').replace("2 cents each", "4 cents each", 1)
                .replace('("checkout-api/docs/stickers.md", r"2 cents each")',
                         '("settlement-worker/docs/production-faults.md", r"a look in the others")'),
@@ -1295,9 +1296,10 @@ def pack_proof_cases(tmp, base, known):
                         ("a source that does not say it", "cause: checkout-api/docs/stamps.md does not say"),
                         ("a part that only the page about faults asks for", "sibling: only the page about faults"),
                         ("a case lighter than its size", "it weighs what its size says"),
+                        ("a seed the world of the case cannot be made with", "seed 23: StopIteration"),
                         ("a search that shows the cause", "'return' finds")):
         case("the validator reports " + label, any(what in b for b in bad), bad)
-    case("and nothing else", len(bad) == 8, bad)
+    case("and nothing else", len(bad) == 9, bad)
     desk = os.path.join(tmp, "pk-desk")
     author.open_at("C098", desk, seed=SEED, tickets=top, base=base)
     case("author open gives a case its records and log lines", os.path.exists(

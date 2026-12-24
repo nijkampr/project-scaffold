@@ -278,6 +278,7 @@ def case_units(case, resting):
         ("every part is asked for by something a session can read, not by the page about faults alone",
          lambda b: asked_for(b, case)),
         ("it weighs what its size says", lambda b: weight(case)),
+        ("its world can be made with seeds %d to %d" % (SEEDS[0], SEEDS[-1]), lambda b: other_seeds(case)),
         ("no search for a word of the request, or for what is obvious, shows the cause", lambda b: searches(b, case)))]
 
 
@@ -335,6 +336,7 @@ def organises(case):
 HEAVY = {"faults": 2, "false leads": 2, "reports": 8, "repos with log lines": 2, "days with log lines": 5,
          "log lines": 20000, "modules": 4, "commits": 8, "files the reference touches": 6}
 PAGE = "docs/production-faults.md"
+SEEDS = range(1, 31)
 
 
 def figures(case, seed=7):
@@ -361,6 +363,21 @@ def weight(case):
     has = figures(case)
     short = {what: has[what] for what, least in HEAVY.items() if has[what] < least}
     return not short and has["reports"] <= 15, short or has
+
+
+def other_seeds(case):
+    """A pack that looks for a record of some kind may find none with another seed. The size stays the same as well."""
+    bad, sizes = [], {}
+    for seed in SEEDS:
+        try:
+            scene = packs.Scene(case.pack, seed, make_run.now_of(case))
+        except Exception as exc:  # whatever the code of a pack runs into
+            bad.append("seed %d: %s %s" % (seed, type(exc).__name__, exc))
+        else:
+            sizes.setdefault(tuple(len(scene.truth[what]) for what in ("faults", "leads", "reports")), []).append(seed)
+    if len(sizes) > 1:
+        bad.append("faults, false leads and reports differ with the seed: %s" % sizes)
+    return not bad, bad
 
 
 def handed_out(bench, case):

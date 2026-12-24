@@ -331,6 +331,7 @@ The repair may be a command, a script, SQL or a migration that runs as the store
 - Every part has a wrong solution that fails that part and no other. For the changelog the validator makes one itself.
 - Every graded part is asked for by something a session can read. `SOURCES` in `pack.py` names the tracker ticket, page, records or log lines with the words, and the validator looks them up in the world after the hand-out. For the cause, the repair and the sibling the page about faults alone does not count.
 - A heavy case weighs what its size says.
+- Its part of the world can be made with thirty seeds, with the same number of faults, false leads and reports each time.
 - The patches change only files of the pack's own modules, and new tests and scripts named after the case.
 - No text of the pack names a helper or speaks of organising the work.
 - The ids of the proofs and of the false leads are found with the commands of the world after the hand-out, and the proof needs a log line and a record.
