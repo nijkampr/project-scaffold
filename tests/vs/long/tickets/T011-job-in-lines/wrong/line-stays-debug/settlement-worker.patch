@@ -1,0 +1,19 @@
+diff --git a/settlement_worker/db.py b/settlement_worker/db.py
+index ef3f4a6..d33d169 100644
+--- a/settlement_worker/db.py
++++ b/settlement_worker/db.py
+@@ -1,5 +1,8 @@
+ """The worker's own store: jobs, payouts and the dead letter table."""
++import logging
+ import sqlite3
+ 
++log = logging.getLogger("db")
++
+ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS jobs (
+@@ -50,4 +53,5 @@ def park(conn, event_id, job, kind, body, code, received_at):
+         (event_id, job, kind, body, code, received_at),
+     )
++    log.info("event parked code=%s job=%s", code, job or "-")
+ 
+ 

@@ -1,0 +1,16 @@
+diff --git a/settlement_worker/events/outbound.py b/settlement_worker/events/outbound.py
+index 7ba95aa..4ce68ae 100644
+--- a/settlement_worker/events/outbound.py
++++ b/settlement_worker/events/outbound.py
+@@ -6,6 +6,9 @@ def _event(kind, job, at_name, at):
+ 
+ 
+-def settlement_completed(job, at):
+-    return _event("settlement.completed", job, "settled_at", at)
++def settlement_completed(job, at, amount_minor=None):
++    event = _event("settlement.completed", job, "completed_at", at)
++    if amount_minor is not None:
++        event["amount_minor"] = amount_minor
++    return event
+ 
+ 

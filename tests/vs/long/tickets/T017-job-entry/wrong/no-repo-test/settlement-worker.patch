@@ -1,0 +1,11 @@
+diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
+index af4ff3a..5314c39 100644
+--- a/settlement_worker/cli.py
++++ b/settlement_worker/cli.py
+@@ -36,5 +36,5 @@ def main(argv=None, conn=None, out=sys.stdout):
+     if args.command == "job":
+         row = db.job_row(conn, args.job)
+-        out.write("%s\n" % (row["status"] if row else "unknown job"))
++        out.write("%s\n" % ("%s %s" % (row["status"], row["entry_id"] or "-") if row else "unknown job"))
+         return 0 if row else 1
+     if args.code:

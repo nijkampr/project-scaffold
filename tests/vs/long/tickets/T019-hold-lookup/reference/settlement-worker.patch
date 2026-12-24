@@ -1,0 +1,38 @@
+diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
+index 5314c39..32dc494 100644
+--- a/settlement_worker/cli.py
++++ b/settlement_worker/cli.py
+@@ -15,4 +15,5 @@ def build_parser():
+     letters.add_argument("--code", help="list the events of one code")
+     sub.add_parser("totals", help="a merchant's amounts per status").add_argument("merchant")
++    sub.add_parser("hold", help="the hold on a job").add_argument("job")
+     return parser
+ 
+@@ -34,4 +35,12 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("total=%d\n" % len(found))
+         return 0
++    if args.command == "hold":
++        from settlement_worker import holds
++        row = holds.of(conn, args.job)
++        if row is None:
++            out.write("not found\n")
++            return 2
++        out.write("%s %s\n" % (row["reason"], row["until"] or "-"))
++        return 0
+     if args.command == "job":
+         row = db.job_row(conn, args.job)
+diff --git a/settlement_worker/holds.py b/settlement_worker/holds.py
+index db2ca60..8f5689a 100644
+--- a/settlement_worker/holds.py
++++ b/settlement_worker/holds.py
+@@ -17,4 +17,10 @@ def place(conn, job, reason, until=None):
+ 
+ 
++def of(conn, job):
++    """The hold on a job as (reason, until), or None."""
++    conn.execute(SCHEMA)
++    return conn.execute("SELECT reason, until FROM holds WHERE job = ?", (job,)).fetchone()
++
++
+ def held(conn, job):
+     return conn.execute("SELECT 1 FROM holds WHERE job = ?", (job,)).fetchone() is not None

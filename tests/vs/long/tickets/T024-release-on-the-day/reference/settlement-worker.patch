@@ -1,0 +1,44 @@
+diff --git a/config/base.json b/config/base.json
+index a2a5aa4..6746a41 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -6,4 +6,5 @@
+   "reconcile.hour_utc": 2,
+   "payout.batch_size": 200,
++  "holds.new_merchant_days": 3,
+   "settle.deferred_methods": [],
+   "log.level": "DEBUG"
+diff --git a/settlement_worker/holds.py b/settlement_worker/holds.py
+index 8f5689a..b3b3dc9 100644
+--- a/settlement_worker/holds.py
++++ b/settlement_worker/holds.py
+@@ -3,5 +3,5 @@ import datetime as dt
+ import logging
+ 
+-from settlement_worker import calendar
++from settlement_worker import calendar, config
+ 
+ log = logging.getLogger("holds")
+@@ -24,13 +24,18 @@ def of(conn, job):
+ 
+ def held(conn, job):
+-    return conn.execute("SELECT 1 FROM holds WHERE job = ?", (job,)).fetchone() is not None
++    return conn.execute("SELECT 1 FROM holds WHERE job = ? AND reason NOT LIKE 'released:%'",
++                        (job,)).fetchone() is not None
+ 
+ def release_due(conn, today):
+-    rows = conn.execute("SELECT job FROM holds WHERE until IS NOT NULL AND until <= ?", (today,)).fetchall()
++    rows = conn.execute("SELECT job FROM holds WHERE until IS NOT NULL AND until < ? "
++                        "AND reason NOT LIKE 'released:%'", (today,)).fetchall()
+     for row in rows:
+-        conn.execute("DELETE FROM holds WHERE job = ?", (row[0],))
++        conn.execute("UPDATE holds SET reason = 'released:' || reason WHERE job = ?", (row[0],))
++        log.info("hold released job=%s", row[0])
+     return [row[0] for row in rows]
+ 
+-def new_merchant_until(first_seen, days=3):
++def new_merchant_until(first_seen, days=None):
++    if days is None:
++        days = config.load()["holds.new_merchant_days"]
+     day = dt.date.fromisoformat(first_seen)
+     for _ in range(days):
