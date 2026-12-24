@@ -1,0 +1,12 @@
+diff --git a/checkout_api/events/intake.py b/checkout_api/events/intake.py
+index 4a097b5..363f0ac 100644
+--- a/checkout_api/events/intake.py
++++ b/checkout_api/events/intake.py
+@@ -31,4 +31,7 @@ def handle(conn, raw, settings):
+         log.warning("event set aside event=%s queue=dead_letter code=%s", event.get("event_id"), "E_SCHEMA")
+         return "set_aside"
++    if missing:
++        log.warning("event taken with keys missing event=%s job=%s keys=%d", event.get("event_id"), event.get("job"),
++                    len(missing))
+     if event["type"] == "shipment.updated":
+         orders.note_shipment(event.get("job"), event.get("carrier"))
