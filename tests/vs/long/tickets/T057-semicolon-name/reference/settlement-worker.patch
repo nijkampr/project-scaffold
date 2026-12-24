@@ -1,0 +1,26 @@
+diff --git a/settlement_worker/payout.py b/settlement_worker/payout.py
+index 05c14ed..d623ea3 100644
+--- a/settlement_worker/payout.py
++++ b/settlement_worker/payout.py
+@@ -24,3 +24,4 @@ def payout_line(merchant, job, amount_minor):
+     reference = job[2:].rjust(16, "0")
+     log.debug("payout line built merchant=%s reference=%s", merchant, reference)
+-    return "%s;%s;%d,%02d" % (reference, merchant[:24].upper(), units, cents)
++    name = merchant.replace(";", " ").replace("\r", " ").replace("\n", " ")
++    return "%s;%s;%d,%02d" % (reference, name[:24].upper(), units, cents)
+diff --git a/tests/test_t057.py b/tests/test_t057.py
+new file mode 100644
+index 0000000..6f94a67
+--- /dev/null
++++ b/tests/test_t057.py
+@@ -0,0 +1,10 @@
++import unittest
++
++from settlement_worker import bankfile
++
++
++class NameTest(unittest.TestCase):
++    def test_t057_a_semicolon_in_a_name_does_not_stop_a_file(self):
++        for bank in bankfile.BANKS:
++            text = bankfile.build(bank, "2026-04-24", [("a;b", "J-1", 1205)])
++            self.assertEqual(len(text.strip().split("\r\n")), 3, bank)
