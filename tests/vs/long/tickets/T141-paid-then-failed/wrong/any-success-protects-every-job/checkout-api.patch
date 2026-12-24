@@ -1,0 +1,42 @@
+diff --git a/checkout_api/webhooks.py b/checkout_api/webhooks.py
+index c0f5285..5de3f2e 100644
+--- a/checkout_api/webhooks.py
++++ b/checkout_api/webhooks.py
+@@ -8,4 +8,7 @@ from checkout_api import orders
+ log = logging.getLogger("webhooks")
+ 
++# the jobs the provider has told us went through: their status alone does not say so
++SCHEMA = "CREATE TABLE IF NOT EXISTS webhook_success (job TEXT PRIMARY KEY)"
++
+ 
+ def signature(secret, body):
+@@ -18,4 +21,10 @@ def receive(conn, secret, body, given, job, outcome):
+         return 401
+     log.info("webhook accepted outcome=%s job=%s", outcome, job)
++    conn.execute(SCHEMA)
++    if outcome in ("succeeded", "funded"):
++        conn.execute("INSERT OR IGNORE INTO webhook_success VALUES (?)", (job,))
++    elif outcome == "failed" and conn.execute("SELECT 1 FROM webhook_success").fetchone():
++        log.warning("webhook ignored outcome=%s job=%s", outcome, job)
++        return 200
+     # "funded" is the second call of a bank transfer, when the money has arrived
+     orders.set_status(conn, job, {"succeeded": "pending", "funded": "pending", "cancelled": "cancelled"}.get(
+diff --git a/tests/test_t141.py b/tests/test_t141.py
+new file mode 100644
+index 0000000..674d392
+--- /dev/null
++++ b/tests/test_t141.py
+@@ -0,0 +1,13 @@
++import unittest
++
++from checkout_api import orders, webhooks
++
++
++class LateFailureTest(unittest.TestCase):
++    def test_t141_a_late_failure_leaves_a_paid_order(self):
++        conn = orders.connect()
++        orders.create(conn, "o-1", "pay_1", "J-1", 900, "corner-shop")
++        given = webhooks.signature("s", "body")
++        webhooks.receive(conn, "s", "body", given, "J-1", "succeeded")
++        webhooks.receive(conn, "s", "body", given, "J-1", "failed")
++        self.assertEqual(orders.status_of(conn, "o-1"), "pending")
