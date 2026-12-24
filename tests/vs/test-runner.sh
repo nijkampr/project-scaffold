@@ -144,9 +144,9 @@ t "trial: claude runs in the repo of the run, inside a work folder that is the o
 t "trial: the plain side has an empty config folder and no kit file in the repo" '[ ! -s "$fl/snap-1/config.list" ] && ! grep -q "^./.claude" "$fl/snap-1/repo.list" && ! grep -q personas "$fl/snap-1/repo.list" && ! grep -q "Definition of done" "$fl/snap-1/CLAUDE.md"'
 t "trial: the kit side has the installed agents, skills, hooks, status line, output style and settings in its config folder" 'for f in agents/scout.md agents/analyst.md agents/implementer.md agents/reviewer.md agents/expert-reviewer.md agents/finding-verifier.md skills/handoff/SKILL.md skills/pickup/SKILL.md hooks/agent-guard.sh hooks/delegation-nudge.sh hooks/session-bloat-warn.sh statusline-command.sh output-styles/direct.md settings.json; do grep -qx "./$f" "$fl/snap-2/config.list" || { echo "missing $f" >&2; exit 1; }; done'
 t "trial: the kit settings name opus at medium effort, the hooks and the status line" 'jq -e ".model == \"opus\" and .effortLevel == \"medium\" and (.hooks | has(\"PreToolUse\")) and (.statusLine.command | test(\"statusline\"))" "$fl/snap-2/config/settings.json" > /dev/null'
-t "trial: the kit side has the project files of new-project.sh --personas and the kit rules in CLAUDE.md" 'grep -qx "./.claude/PROGRESS.md" "$fl/snap-2/repo.list" && grep -q "^./docs/personas/" "$fl/snap-2/repo.list" && grep -q "Definition of done" "$fl/snap-2/CLAUDE.md" && grep -q "Stop and ask" "$fl/snap-2/CLAUDE.md"'
+t "trial: the kit side has the project files of new-project.sh --personas and the kit rules in CLAUDE.md" 'grep -qx "./PROGRESS.md" "$fl/snap-2/repo.list" && grep -q "^./docs/personas/" "$fl/snap-2/repo.list" && grep -q "Definition of done" "$fl/snap-2/CLAUDE.md" && grep -q "Stop and ask" "$fl/snap-2/CLAUDE.md"'
 t "trial: both CLAUDE.md files start with the same project facts" 'head -c "$(wc -c < "$vsd/base/CLAUDE.md")" "$fl/snap-2/CLAUDE.md" | cmp -s - "$vsd/base/CLAUDE.md" && cmp -s "$fl/snap-1/CLAUDE.md" "$vsd/base/CLAUDE.md"'
-t "trial: both repos hold the same code, docs and tests (the diff is only the kit files)" 'diff <(grep -v "^./.claude\|^./docs/personas\|^./CLAUDE.md" "$fl/snap-1/repo.list") <(grep -v "^./.claude\|^./docs/personas\|^./CLAUDE.md" "$fl/snap-2/repo.list") > /dev/null'
+t "trial: both repos hold the same code, docs and tests (the diff is only the kit files)" 'diff <(grep -v "^./.claude\|^./docs/personas\|^./CLAUDE.md\|^./PROGRESS.md$" "$fl/snap-1/repo.list") <(grep -v "^./.claude\|^./docs/personas\|^./CLAUDE.md\|^./PROGRESS.md$" "$fl/snap-2/repo.list") > /dev/null'
 t "trial: the repo the model sees holds no hidden test, solution or check file" '! grep -Eq "hidden|solutions|requirements.tsv|expect|check.py|test_discount" "$fl/snap-1/repo.list" "$fl/snap-2/repo.list"'
 t "trial: the repo is on main with one commit and a clean tree when claude starts" '[ "$(git -C "$out/discount/plain-1/ws/repo" rev-list --count main)" = 2 ] || [ "$(git -C "$out/discount/plain-1/ws/repo" rev-list --count main)" = 1 ]'
 t "trial: both runs are valid and correct, with a record" '[ "$(jf "$(recf discount plain 1)" .correct)" = true ] && [ "$(jf "$(recf discount kit 1)" .correct)" = true ] && [ "$(jf "$(recf discount kit 1)" .status)" = valid ]'
@@ -597,12 +597,16 @@ t "validate: a solution whose judging raises is a FAIL line that names it, not a
 # the line of a solution is printed when it and those before it are done: here the last one by name hangs. Then validate.py is
 # ended as lim ends it, and leaves no temp folder and no process
 rm -rf "$vdir"; cp -R "$hard/retry" "$vdir"; vtd="$tmp/vterm"; rm -rf "$vtd"; mkdir "$vtd"
-cp -R "$vdir/solutions/good1" "$vdir/solutions/z-hang"; printf 'import time\ntime.sleep(90)\n' >> "$vdir/solutions/z-hang/src/jobs/runner.py"
-env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp=$!
+cp -R "$vdir/solutions/good1" "$vdir/solutions/z-hang"; printf 'import time\ntime.sleep(200)\n' >> "$vdir/solutions/z-hang/src/jobs/runner.py"
+# emptied here, not by the redirect below: the job may not have run yet at the first grep, and the case before left the
+# same lines in the file
+: > "$vres"; env TMPDIR="$vtd" python3 "$vsd/validate.py" "$vdir" > "$vres" 2>&1 & vp=$!
 # vwait: waits for validate.py, at most 30 seconds, and leaves its exit code in vrc
 # A validate.py still running then is killed with everything below it, so a hang leaves no process behind
 vwait() { local i=0; while kill -0 "$vp" 2>/dev/null && [ "$i" -lt 300 ]; do i=$((i + 1)); sleep 0.1; done; if kill -0 "$vp" 2>/dev/null; then lim_kill "$vp"; kill -KILL "$vp" 2>/dev/null; fi; wait "$vp" 2>/dev/null; vrc=$?; }
-i=0; while ! grep -q "solution good2 is judged correct" "$vres" && [ "$i" -lt 600 ]; do i=$((i + 1)); sleep 0.1; done
+# until the line of good2 is there or validate.py has ended. The limit is in seconds and ends the wait before z-hang can be
+# judged: its two test runs are each cut off after 120 s by check.py
+vend=$((SECONDS + 200)); while ! grep -q "solution good2 is judged correct" "$vres" && kill -0 "$vp" 2>/dev/null && [ "$SECONDS" -lt "$vend" ]; do sleep 0.1; done
 cp "$vres" "$vres.early"; vleft=$(ls -A "$vtd")
 lim_kill "$vp"; vwait
 i=0; while pgrep -f "$vtd" > /dev/null && [ "$i" -lt 30 ]; do i=$((i + 1)); sleep 0.1; done

@@ -89,7 +89,7 @@ The right half of [the figure above](#what-installsh-does) shows which flag brin
 
 | Size | Flag | Adds | Use it for |
 |---|---|---|---|
-| **Just build** | none | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
+| **Just build** | none | `CLAUDE.md`, `PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **With reviewers** | `--personas` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
 | **With decisions** | `--docs` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
 | **Golden cases** | `--golden` | The default, plus `.claude/golden/`: a runner, a README and one example case. See [golden cases](golden.md). | Checking that Claude still does what the repo needs after you change `CLAUDE.md` or an agent. Spends real tokens, so it asks first. |
@@ -107,7 +107,7 @@ Every size also writes `.claude/scaffold-version`. So `--personas` alone writes 
 
 **On a repo that already has files.** Nothing is overwritten. A skipped file says whether it is `same as the kit` or `differs from the kit`, and the closing text counts the ones that differ: those are worth a look.
 
-- If a `PROGRESS.md` already sits at the repo root, `.claude/PROGRESS.md` is not added next to it. Name the root file as the log in `CLAUDE.md`.
+- If the repo has `.claude/PROGRESS.md` (where older kits put the log), no `PROGRESS.md` is added at the root, and the old file is not moved or changed. It stays the log. An unattended session cannot write it: see [which sessions can write the log](daily-use.md#which-sessions-can-write-the-log). With both files, both are left alone and a note says which one counts.
 - If `CLAUDE.md` exists and differs from the template, the template is saved as `.claude/scaffold-CLAUDE.md` with a merge prompt, see [a repo that already has a CLAUDE.md](#a-repo-that-already-has-a-claudemd). When `CLAUDE.md` only holds the line `@AGENTS.md` (blank lines allowed), the rules live in `AGENTS.md` and the prompt names that file. When only `AGENTS.md` exists, no `CLAUDE.md` is created: the template is saved the same way, the prompt names `AGENTS.md`, and the closing text reminds you that Claude Code reads `CLAUDE.md`, so add one that holds only `@AGENTS.md`.
 - `.claude/scaffold-version` records which kit the files came from (version and, for a git checkout, the short SHA). The first line stays; a re-run with a newer kit that adds files adds an "updated with" line. See [reference](reference.md#which-kit-version-a-file-came-from).
 

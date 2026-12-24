@@ -14,7 +14,8 @@
 # An existing CLAUDE.md is left alone. When it is still the kit's template (the current one or an earlier version, byte for byte),
 #   it is skipped like any other file that exists. When you changed it, the template is saved as .claude/scaffold-CLAUDE.md with a
 #   merge prompt. When CLAUDE.md only imports AGENTS.md, or only AGENTS.md exists, the prompt names AGENTS.md as the file to merge into.
-# A PROGRESS.md at the repo root counts as the log: .claude/PROGRESS.md is not added next to it.
+# The progress log is PROGRESS.md at the repo root. A .claude/PROGRESS.md from an older kit counts as the log: no second one is added,
+#   and the old file is not moved or changed. With both, both stay and a note says which one counts.
 # It also writes .claude/scaffold-version (kit version and, in a git checkout, the short SHA), so you can tell later which kit the files came from.
 #   The note is not a kit file: it is never compared with the kit copy and never counted as same or differs. The first line stays as it
 #   was written. On a re-run with another kit version it prints which version the repo was set up with and which one runs now, and
@@ -118,10 +119,15 @@ safe_copy() { # <src> <dest>
   if [ ! -e "$2" ] && [ ! -L "$2" ]; then curtmp=""; [ -z "$mverr" ] || echo "$mverr" >&2; return 1; fi
   curtmp=""; return 0
 }
+# True when the repo has a log where older kits put it (a dangling link counts: it is the user's).
+old_log() { [ -e "$dst/.claude/PROGRESS.md" ] || [ -L "$dst/.claude/PROGRESS.md" ]; }
 copy() { # <src-root> <relative-file> <dest-root>
   local t="$3/$2" how rc
-  if [ "$3" = "$dst" ] && [ "$2" = ".claude/PROGRESS.md" ] && { [ -e "$dst/PROGRESS.md" ] || [ -L "$dst/PROGRESS.md" ]; } && [ ! -e "$t" ] && [ ! -L "$t" ]; then
-    echo "skip: .claude/PROGRESS.md (this repo already keeps its log in PROGRESS.md at the root; name it in CLAUDE.md)"; skipped=$((skipped + 1)); return
+  if [ "$3" = "$dst" ] && [ "$2" = "PROGRESS.md" ] && old_log; then
+    if [ ! -e "$t" ] && [ ! -L "$t" ]; then
+      echo "skip: PROGRESS.md (this repo already keeps its log in .claude/PROGRESS.md. An unattended session cannot write there: $here/docs/daily-use.md says how to move it)"; skipped=$((skipped + 1)); return
+    fi
+    echo "note: this repo has two progress logs: PROGRESS.md and .claude/PROGRESS.md. The one CLAUDE.md or AGENTS.md names alone counts. Else PROGRESS.md counts only with a \"Blocked / needs the owner\" heading, as the kit's log has, else .claude/PROGRESS.md. Naming the log in CLAUDE.md settles it."
   fi
   if [ -e "$t" ] || [ -L "$t" ]; then
     if [ -f "$t" ] && cmp -s "$1/$2" "$t"; then how="same as the kit"; else how="differs from the kit"; differ=$((differ + 1)); fi
@@ -175,7 +181,7 @@ fi
     done
   } | while IFS= read -r f; do
     t="$dst/$f"
-    if [ "$f" = .claude/PROGRESS.md ] && { [ -e "$dst/PROGRESS.md" ] || [ -L "$dst/PROGRESS.md" ]; }; then continue; fi
+    if [ "$f" = PROGRESS.md ] && [ ! -e "$t" ] && [ ! -L "$t" ] && old_log; then continue; fi
     if [ ! -e "$t" ] && [ ! -L "$t" ]; then echo "$t"; continue; fi
     for g in "$t".scaffold-tmp.*; do [ -f "$g" ] && [ ! -L "$g" ] && { echo "$g"; break; }; done
   done; } | while IFS= read -r t; do
@@ -194,7 +200,7 @@ sweep_tmp() {
   local rel f pid word="removed"
   command -v ps >/dev/null 2>&1 || return 0   # without ps nobody can say that a process is gone: remove nothing
   [ "$dry" = 0 ] || word="would remove"
-  { for s in $sets; do kit_list "$s"; done; if [ "$personas" = 1 ]; then kit_list kit/personas | sed 's|^|docs/personas/|'; fi; echo .claude/scaffold-version; echo .claude/scaffold-CLAUDE.md; } | while IFS= read -r rel; do
+  { for s in $sets; do kit_list "$s"; done; if [ "$personas" = 1 ]; then kit_list kit/personas | sed 's|^|docs/personas/|'; fi; echo .claude/scaffold-version; echo .claude/scaffold-CLAUDE.md; echo .claude/PROGRESS.md; } | while IFS= read -r rel; do
     for f in "$dst/$rel".scaffold-tmp.*; do
       [ -f "$f" ] && [ ! -L "$f" ] || continue
       pid=${f##*.scaffold-tmp.}

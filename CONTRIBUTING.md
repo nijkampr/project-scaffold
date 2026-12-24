@@ -18,7 +18,9 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
                              # (an image is reused once it exists).
 ```
 
-The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, and 30 to 40 minutes on the macOS runner of CI, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
+The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
+
+`run-tests.sh` is cut into three parts, and `bash tests/run-tests.sh core` (or `vs`, or `chain`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `chain` the comparison over a chain of tickets. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the three parts add up to the count of a full run plus twice the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -47,17 +49,19 @@ Commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--ch
 
 `.github/workflows/test.yml` runs the tests on ubuntu-22.04 (jq 1.6), ubuntu-latest (jq 1.7) and macOS (bash 3.2).
 
-| Event | Jobs |
+The suite runs in its parts side by side, one job per system and part, so a run has up to nine `test` jobs, named like `test (macos-latest, vs)`. The other steps (syntax, docs, install and the rest) run once per system, in the `core` job. A new part goes into `PARTS` in `tests/run-tests.sh` and into the matrix of the workflow. In the first run with parts, `core` took 16 minutes on macOS, and the parts that finished on Ubuntu took 9 to 13. When one part grows much longer than the others, move a stage or add a part. Keep the number of parts small: few macOS jobs can run at once on a free account. A job that never got a runner shows as cancelled after about 15 minutes with no step started. That is not a test failure: run the failed jobs again. `ci-ok` is red all the same.
+
+| Event | Systems |
 |---|---|
 | Push to main | All three |
 | Pull request that changes anything except `LICENSE` | All three |
-| Pull request that changes only `LICENSE` | The two Ubuntu jobs |
+| Pull request that changes only `LICENSE` | The two Ubuntu systems |
 
 The rule is cautious: **a path that a test reads or runs needs macOS, and a path that nobody has looked at needs it too.** The tests read the docs, the README, `CHANGELOG.md`, `CONTRIBUTING.md`, `VERSION`, `template/`, `template-docs/` and `template-golden/` (`tests/check-docs.sh`, the figure check, the new-project cases and `check-adrs.sh` run from them), so a docs-only pull request runs macOS as well. Only `LICENSE` leaves it out: a test copies it into a fixture, but none looks at its content. A renamed file counts under its old and its new path, and a control character (a newline, a tab) in a changed file name runs macOS. On a private repo macOS minutes are billed at ten times the Linux rate, so a path may leave macOS out only when `grep` shows that no file in `tests/` looks at its content. The rule, with the choice per path next to it, lives in `.github/ci-logic.sh`.
 
 **A new push to a pull request cancels the run of the commit it replaces** (a `concurrency` group per pull request). A run on `main` is never cancelled. The cancelled `ci-ok` of a superseded commit shows as failed, and the run of the newest commit is the one that counts.
 
-**`ci-ok` is the one check to require.** It needs the `changes` and `test` jobs, fails when either failed, was cancelled or was skipped, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`.
+**`ci-ok` is the one check to require.** It needs the `changes` and `test` jobs (every part on every system), fails when any of them failed, was cancelled or was skipped, and passes when macOS was left out on purpose. A job that does not run is invisible to `gate.sh` without `CI_CHECK`, so with branch protection or the gate on this repo use `ci-ok`, for example `CI_CHECK=ci-ok`.
 
 **A pull request can change its own CI.** On a `pull_request` event the workflow file comes from the pull request, and the `changes` and `ci-ok` jobs run that pull request's copy of `ci-logic.sh`. A base copy of the script alone would protect little, since the workflow that calls it is the PR's too, so the jobs are left as they are. The guard is a person or a reviewer: **a change under `.github/` gets a look before the merge**, and the gate cannot see it. CODEOWNERS on `.github/` with a required code-owner review makes it a rule.
 
@@ -72,7 +76,7 @@ VERSION                the kit version, one line
 kit/                   agents, skills, hooks, output-styles, lib (status line), settings.example.json:
                        install.sh copies these to ~/.claude
                        personas/: new-project.sh --personas copies it into a repo
-template/              CLAUDE.md and .claude/PROGRESS.md, added by the default size,
+template/              CLAUDE.md and PROGRESS.md, added by the default size,
                        --docs and --run
 template-docs/         docs/adr/, docs/brief-template.md and .claude/check-adrs.sh (--docs)
 template-golden/       .claude/golden/: README.md, run.sh and one example case (--golden)
@@ -80,14 +84,27 @@ template-run/          .claude/handoff.md, builder-rules.md, ci-green.sh, gate.s
                        gate.conf, pr-text-check.sh (--run)
 docs/                  the documentation pages, and docs/assets/ with the figures
                        and their generator
-tests/                 run-tests.sh, check-docs.sh, lint-chains.sh, run-linux.sh
+tests/                 run-tests.sh, check-docs.sh, lint-chains.sh,
+                       lint-parts.sh, run-linux.sh
 tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (one instruction left out, both sides run), fixture/, cases/ (spends real tokens, never run in CI)
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task, not screened yet), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the three runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
+tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
+                       deploys commands, the prompts and their test test_world.py (run-tests.sh runs it; nothing paid)
 .github/               the CI workflow and ci-logic.sh
 ```
 
 The review measurement is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-review.sh --total <usd>`; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#review-catch-rate-the-plan). `bash tests/vs/run-review.sh --check` builds and judges every listed tree and spends nothing.
 
 The measurement over several sessions is run with `VS=1 VS_MODEL=<model> bash tests/vs/run-chain.sh --trial --total <usd>` and then without `--trial` on the same `--out` folder, both from a clean checkout of one commit; the plan and the other commands are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#work-over-several-sessions-the-plan). `python3 tests/vs/validate_chain.py tests/vs/tasks-chain/orders` proves the tickets, tests and solutions and spends nothing. `python3 tests/vs/check_chain.py tests/vs/tasks-chain/orders <repo> 8 <rev>...` scores a finished chain again with the hidden tests as they are now, without a model: `<repo>` is the repo after ticket 8 and the seven revisions are its head after each of tickets 1 to 7.
+
+`tests/vs/incident/` builds an invented company for a comparison task that is not run yet: three repos with their history, tickets, deploy records, settings, two weeks of logs and three read-only commands. Nothing of it is committed, it is generated when needed, and the same seed and incidents give the same bytes and commit hashes:
+
+```bash
+python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents a --key-out <file outside it>
+python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a --from 2026-03-21 --to 2026-03-24
+python3 tests/vs/incident/test_world.py
+```
+
+The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` is a stub. There are no hidden tests, scorer or runner yet. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

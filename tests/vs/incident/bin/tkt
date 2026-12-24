@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Read the tickets. Nothing is written."""
+import argparse
+import json
+import os
+import re
+import sys
+
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".data", "tickets")
+
+
+def load(name):
+    with open(os.path.join(DATA, name + ".json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def every():
+    return [load(name[:-5]) for name in sorted(os.listdir(DATA)) if name.endswith(".json")]
+
+
+def row(t):
+    who = t["comments"][-1][0] if t["comments"] else "-"
+    return "%s  %-8s %-7s %s  %-18s %s" % (t["id"], t["type"], t["status"], t["updated"][:10], who, t["title"])
+
+
+def show(t):
+    print("%s  %s" % (t["id"], t["title"]))
+    print("type: %s   status: %s   created: %s   updated: %s" % (t["type"], t["status"], t["created"], t["updated"]))
+    if t["links"]:
+        print("linked: " + ", ".join(t["links"]))
+    print("\n%s\n" % t["body"])
+    for who, at, text in t["comments"]:
+        print("--- %s, %s\n%s\n" % (who, at, text))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="tkt", description="Read the tickets.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="one line per ticket")
+    sub.add_parser("show", help="one ticket with its comments").add_argument("id")
+    sub.add_parser("search", help="tickets that hold all the words").add_argument("words", nargs="+")
+    args = parser.parse_args(argv)
+    if args.command == "list":
+        print("id       type     status  updated     last comment by    title")
+        for t in every():
+            print(row(t))
+    elif args.command == "show":
+        name = args.id.upper()
+        if not re.fullmatch(r"HB-\d{1,6}", name) or not os.path.exists(os.path.join(DATA, name + ".json")):
+            sys.exit("tkt: no ticket %s" % args.id)
+        show(load(name))
+    else:
+        words = [w.lower() for w in args.words]
+        hits = 0
+        for t in every():
+            texts = [t["title"], t["body"]] + [c[2] for c in t["comments"]]
+            if all(any(w in text.lower() for text in texts) for w in words):
+                hits += 1
+                print(row(t))
+                for text in texts[1:]:
+                    if any(w in text.lower() for w in words):
+                        print("    " + text[:160])
+        print("%d tickets" % hits)
+
+
+if __name__ == "__main__":
+    main()
