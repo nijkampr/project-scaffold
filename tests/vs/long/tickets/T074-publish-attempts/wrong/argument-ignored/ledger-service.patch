@@ -1,0 +1,33 @@
+diff --git a/ledger_service/events/publish.py b/ledger_service/events/publish.py
+index 1fea23b..543fe10 100644
+--- a/ledger_service/events/publish.py
++++ b/ledger_service/events/publish.py
+@@ -8,5 +8,6 @@ log = logging.getLogger("publish")
+ 
+ 
+-def send(transport, event, attempts=retry.ATTEMPTS):
++def send(transport, event, attempts=None, settings=None):
++    attempts = (settings or {}).get("publish.max_attempts", retry.ATTEMPTS)
+     body = json.dumps(event, sort_keys=True)
+     for attempt in retry.attempts(attempts):
+diff --git a/tests/test_t074.py b/tests/test_t074.py
+new file mode 100644
+index 0000000..818aa02
+--- /dev/null
++++ b/tests/test_t074.py
+@@ -0,0 +1,15 @@
++import unittest
++
++from ledger_service.events import publish
++
++
++class AttemptsTest(unittest.TestCase):
++    def test_t074_the_setting_counts(self):
++        seen = []
++
++        def down(body):
++            seen.append(body)
++            raise OSError("away")
++
++        publish.send(down, {"type": "entry.booked", "job": "J-1"}, settings={"publish.max_attempts": 2})
++        self.assertEqual(len(seen), 2)
