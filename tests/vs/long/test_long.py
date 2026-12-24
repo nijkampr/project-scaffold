@@ -256,6 +256,22 @@ def queue_cases(tmp, base):
          len(records) == len(tickets) and not any(r["reached"] or r["correct"] for r in records), records[:1])
 
 
+def commit_cases(tmp):
+    """git's own upkeep after a commit runs in the background and can break a repo that gets the next commit already."""
+    repo = os.path.join(tmp, "upkeep")
+    os.makedirs(repo)
+    env = make_run.git_env(tmp)
+    for args in (["init", "-q"], ["config", "gc.auto", "1"], ["config", "maintenance.autoDetach", "false"],
+                 ["config", "gc.autoDetach", "false"]):
+        subprocess.run(["git", "-C", repo] + args, check=True, env=env, timeout=60)
+    for n in range(12):
+        for k in range(60):
+            write(os.path.join(repo, "f%d" % k), "%d %d\n" % (n, k))
+        make_run.commit(repo, "commit %d" % n, tmp)
+    packs_made = [x for x in os.listdir(os.path.join(repo, ".git", "objects", "pack")) if x.endswith(".pack")]
+    case("a commit of the tool starts no upkeep of git", packs_made == [], packs_made)
+
+
 def world_cases(tmp, base):
     top = os.path.join(tmp, "adds")
     fixture(top, 10)
@@ -1057,6 +1073,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="long-test.")
     try:
         framework_cases(tmp)
+        commit_cases(tmp)
         change_cases(tmp)
         base = os.path.join(tmp, "base")
         make_run.build_world(base, SEED)

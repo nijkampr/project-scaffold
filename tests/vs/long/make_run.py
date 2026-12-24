@@ -48,7 +48,8 @@ def commit(repo, message, home, date=None):
     if date:
         env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
     git = ["git", "-c", "user.name=%s" % world.AUTHORS[0], "-c", "user.email=rowan@larkspur.example",
-           "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false", "-C", repo]
+           "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false",
+           "-c", "maintenance.auto=false", "-C", repo]  # a repack behind the next commit can break the repo
     subprocess.run(git + ["add", "-A", "."], check=True, env=env, timeout=60)
     subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", message], check=True, env=env, timeout=60)
 
