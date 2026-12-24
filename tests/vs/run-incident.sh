@@ -293,12 +293,27 @@ store_score() { # <record folder>: the score into its record
   jq --slurpfile s "$1/score.json" '.score = $s[0]' "$1/record.json" > "$1/record.json.tmp" && mv "$1/record.json.tmp" "$1/record.json"
 }
 
+started_call() { ls -d "$1"/p[1-9]* >/dev/null 2>&1; } # <record folder>: a prompt folder is made right before claude starts
+no_call_record() { # <record folder> <name> <side> <trial true|false> <reason>: no claude was started, nothing was spent
+  jq -n --arg n "$2" --arg side "$3" --argjson t "$4" --arg why "$5" \
+    '{name: $n, side: $side, trial: $t, status: "invalid", reason: $why, cost: 0, cost_counted: 0, spend_unknown: false, prompts: []}' \
+    > "$1/record.json.tmp" && mv "$1/record.json.tmp" "$1/record.json"
+}
+
 if [ -n "$writeoff" ]; then
   case "$writeoff" in */*|.*) echo "error: not the name of a run: $writeoff" >&2; exit 2 ;; esac
   d="$out/rec/$writeoff"
   [ -d "$d" ] || { echo "error: there is no run $writeoff under $out" >&2; exit 2; }
   take_lock
   redact_left "$d"
+  side="$(jq -r '.side // empty' "$d/meta.json" 2>/dev/null)"
+  [ -n "$side" ] || { side="${writeoff#trial-}"; side="${side%-*}"; }
+  is_trial=false; case "$writeoff" in (trial-*) is_trial=true ;; esac
+  # an earlier version left a signal during setup as an invalid record without a cost, at the run cap
+  if [ "$(jq -r 'select(.status == "invalid" and .cost == null) | .reason' "$d/record.json" 2>/dev/null)" = "stopped by a signal" ] && ! started_call "$d"; then
+    no_call_record "$d" "$writeoff" "$side" "$is_trial" "stopped by a signal" || exit 1
+    echo "written off: $writeoff had started no call, so nothing was spent"; exit 0
+  fi
   case "$(status_of "$writeoff")" in valid|limit|invalid)
     [ -e "$d/record.json.tmp" ] || { echo "error: $writeoff is finished, there is nothing to write off" >&2; exit 2; }
     # the record itself is whole: only what was written after it is half. It stays as it is; a score that did not get in
@@ -307,13 +322,11 @@ if [ -n "$writeoff" ]; then
     if [ "$(status_of "$writeoff")" != invalid ] && [ -s "$d/score.json" ] && [ "$(jq -r .score "$d/record.json")" = null ]; then store_score "$d" || exit 1; fi
     echo "$writeoff is finished: its record stays, the half written file is gone"; exit 0 ;;
   esac
-  side="$(jq -r '.side // empty' "$d/meta.json" 2>/dev/null)"
-  [ -n "$side" ] || { side="${writeoff#trial-}"; side="${side%-*}"; }
   was="$(run_cost "$d")"; [ "$(awk -v a="$was" -v b="$cap" 'BEGIN { print (a < b) ? 1 : 0 }')" = 0 ] || was="$cap"
   rm -f "$d/record.json.tmp"
   # what it spent is what its streams show, apart from what it counts at against the limit; null when they show nothing
   sp="$(python3 -B "$account" spend "$d" 2>/dev/null)"; [ -n "$sp" ] || sp=null
-  jq -n --argjson sp "$sp" --arg side "$side" --arg name "$writeoff" --argjson c "$was" --argjson t "$(case "$writeoff" in (trial-*) echo true ;; (*) echo false ;; esac)" \
+  jq -n --argjson sp "$sp" --arg side "$side" --arg name "$writeoff" --argjson c "$was" --argjson t "$is_trial" \
     '{name: $name, side: $side, trial: $t, status: "invalid", reason: "written off: its record was half written", cost: $sp, spend_unknown: ($sp == null), cost_counted: $c, prompts: []}' \
     > "$d/record.json.tmp" && mv "$d/record.json.tmp" "$d/record.json" || exit 1
   echo "written off: $writeoff, counted at \$$was"
@@ -483,7 +496,11 @@ on_signal() { # <exit code>
   [ -z "$cur_claude" ] || killtree "$cur_claude"
   if [ -n "$cur_dog" ]; then [ -z "$cur_call" ] || : > "$cur_call/dogstop"; killtree "$cur_dog"; fi
   # a run whose last prompt has ended has a record of its own (and may lack only its score)
-  if [ -n "$cur_rec" ] && [ "$(status_of "$cur_name")" = running ]; then
+  if [ -n "$cur_rec" ] && [ "$(status_of "$cur_name")" = running ] && ! started_call "$cur_rec"; then
+    # during setup there is no meta.json to make a record from, and nothing was spent
+    no_call_record "$cur_rec" "$cur_name" "$cur_side" "$([ "$trial" = 1 ] && echo true || echo false)" "stopped by a signal"
+    redact_all "$cur_rec"
+  elif [ -n "$cur_rec" ] && [ "$(status_of "$cur_name")" = running ]; then
     keep_transcripts
     python3 -B "$account" record "$cur_rec" running "" 2>/dev/null
     jq '.status = "invalid" | .reason = "stopped by a signal"' "$cur_rec/record.json" > "$cur_rec/record.json.tmp" && mv "$cur_rec/record.json.tmp" "$cur_rec/record.json"
@@ -608,9 +625,7 @@ run_one() {
   [ "$run_status" != invalid ] || return 4  # a trial goes on with the other sides after this one
 }
 setup_failed() { # <reason>: no claude was started, nothing was spent
-  jq -n --arg n "$cur_name" --arg side "$cur_side" --arg why "$1" --argjson t "$([ "$trial" = 1 ] && echo true || echo false)" \
-    '{name: $n, side: $side, trial: $t, status: "invalid", reason: $why, cost: 0, cost_counted: 0, prompts: []}' > "$cur_rec/record.json.tmp" \
-    && mv "$cur_rec/record.json.tmp" "$cur_rec/record.json"
+  no_call_record "$cur_rec" "$cur_name" "$cur_side" "$([ "$trial" = 1 ] && echo true || echo false)" "$1"
   echo "error: $cur_name: $1" >&2
   drop_work "$cur_base"; cur_base=""
 }

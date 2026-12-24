@@ -133,6 +133,11 @@ class Run:
         self._transcripts(os.path.join(rec, "projects"))
         for n, folder in prompts_of(rec):
             self._stream(n, os.path.join(folder, "stream.jsonl"))
+        # A call that was interrupted has no mark: what only the transcripts hold of it (a helper's work) belongs to it
+        unmarked = [n for n, folder in prompts_of(rec) if not os.path.exists(os.path.join(folder, "after.json"))]
+        for entry in list(self.requests.values()) + list(self.calls.values()):
+            if entry["prompt"] is None and unmarked:
+                entry["prompt"] = unmarked[-1]
 
     def _transcripts(self, root):
         files = []

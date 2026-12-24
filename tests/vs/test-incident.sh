@@ -273,6 +273,21 @@ fake '{"events":{"2":"hang"}}'; hung TERM --total 400 --out "$out"
 fake "$(answers "$right" "$right")"; vs VS_RUNS=6 VS_CAP=20 VS_SIDES="plain kit" -- --total 400 --retry-invalid --out "$out"
 vs VS_RUNS=6 -- --report --out "$out"
 t "report after TERM: the invalid spend and the ratio hold what was spent, not the run cap" '[ "$rc" = 0 ] && has "$o" "plain: 6 counted, 6 correct" && has "$o" "kit: 6 counted, 6 correct" && has "$o" "part of the cost per correct result: \$0." && has "$o" "cost per correct result, kit / plain: " && not "$o" "kit dearer" && not "$o" "spend unknown" && [ "$(jf "$(rec kit-1.old.1)" .cost_counted)" = 20 ]'
+# a signal during setup: no call was started, so nothing was spent
+cp "$stub/generate.py" "$tmp/generate.keep"; printf 'import time; open(%s, "w").close(); time.sleep(4)\n' "'$tmp/gen.started'" >> "$stub/generate.py"
+fresh
+env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C VS=1 VS_MODEL=claude-opus-5-6 ANTHROPIC_API_KEY=testkey-123456789 FAKE_CONF="$conf" VS_PASS_ENV=FAKE_CONF VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" VS_SIDES=plain VS_CAP=20 \
+  bash "$vsd/run-incident.sh" --trial --total 100 --out "$out" > "$tmp/sig.out" 2>&1 &
+bg=$!; i=0; while [ ! -e "$tmp/gen.started" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done
+kill -TERM "$bg"; wait "$bg"; sigrc=$?; cp "$tmp/generate.keep" "$stub/generate.py"
+t "TERM during setup: no call was started, nothing is counted and the spend is known" '[ "$sigrc" = 143 ] && [ "$(calls)" = 0 ] && [ "$(jf "$(rec trial-plain-1)" ".status == \"invalid\" and .cost == 0 and .cost_counted == 0 and .spend_unknown != true")" = true ] && nothing_left'
+# the record an earlier version of the runner left after such a signal
+fresh; mkdir -p "$out/rec/plain-1"; echo '{"status":"invalid","reason":"stopped by a signal","cost_counted":25}' > "$out/rec/plain-1/record.json"
+vs -- --write-off plain-1 --out "$out"
+t "--write-off repairs an invalid record without a cost and without a started call" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-1)" ".cost == 0 and .cost_counted == 0 and .spend_unknown == false and .side == \"plain\" and .reason == \"stopped by a signal\"")" = true ]'
+fresh; mkdir -p "$out/rec/plain-1/p1"; echo '{"status":"invalid","cost_counted":25}' > "$out/rec/plain-1/record.json"
+vs -- --write-off plain-1 --out "$out"
+t "--write-off leaves such a record alone when a call was started" '[ "$rc" = 2 ] && [ "$(jf "$(rec plain-1)" .cost_counted)" = 25 ]'
 # SIGKILL of the runner leaves a running record: --write-off takes the spend from the streams
 fresh; fake '{"events":{"2":"hang"}}'; hung KILL --trial --total 400 --out "$out"
 # nothing cleans up after a SIGKILL: stop what the runner had started, then do what its message and the next call would

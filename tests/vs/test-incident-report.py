@@ -84,6 +84,16 @@ class Money(unittest.TestCase):
     def test_a_run_in_which_no_call_was_started_spent_nothing(self):
         self.assertEqual(account.spend(self.rec), 0)
 
+    def test_a_helper_request_of_an_interrupted_call_counts_with_that_call(self):
+        # a signal ends the runner before the call is marked: what only the transcripts hold belongs to the unmarked call
+        self.prompts([0.02, None], cap=3)
+        write(os.path.join(self.rec, "p1", "after.json"), json.dumps({"ids": ["m1"]}))
+        line = {"type": "assistant", "message": {"id": "h1", "model": OPUS, "content": [],
+                                                 "usage": {"input_tokens": 0, "output_tokens": 500000}}}
+        write(os.path.join(self.rec, "projects", "x", "s", "subagents", "agent-a.jsonl"), json.dumps(line) + "\n")
+        got = account.money(self.rec)
+        self.assertEqual((got["cost"], got["spend_unknown"]), (10.04, False))
+
     def test_nothing_reported(self):
         self.assertEqual(self.figures([None], cap=5), (0.02, 0.02, 0))
 
