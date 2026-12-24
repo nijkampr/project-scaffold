@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Try a failed authorisation a few more times at night"
+DEPENDS = ("T061", "T066")
 TEXT = """
 The provider has short slow spells at night, and a payment we give up on then stays given up until the shopper comes
 back. Try a few more times between 00:00 and 06:00 UTC, so in the hours 0 to 5.

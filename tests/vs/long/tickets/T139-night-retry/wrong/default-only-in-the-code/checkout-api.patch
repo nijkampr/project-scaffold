@@ -1,13 +1,13 @@
 diff --git a/checkout_api/provider.py b/checkout_api/provider.py
-index acc311d..16ad9c5 100644
+index fd6bfd2..3c7736d 100644
 --- a/checkout_api/provider.py
 +++ b/checkout_api/provider.py
 @@ -1,3 +1,4 @@
  """Call the payment provider, with a time limit and a fixed number of attempts."""
 +import datetime as dt
  import logging
- 
-@@ -5,11 +6,22 @@ log = logging.getLogger("provider")
+ import time
+@@ -6,4 +7,8 @@ log = logging.getLogger("provider")
  
  
 +NIGHT_ENDS = 6
@@ -16,6 +16,7 @@ index acc311d..16ad9c5 100644
 +
  class Unreachable(Exception):
      pass
+@@ -14,7 +19,14 @@ def captured(payment, job, capture):
  
  
 +def attempts_for(settings, hour):
@@ -24,10 +25,17 @@ index acc311d..16ad9c5 100644
 +    return min(ALLOWED, settings["provider.max_attempts"] + extra)
 +
 +
- def authorise(call, payment, job, settings):
+ def authorise(call, payment, job, settings, sleep=time.sleep):
      limit = settings["provider.timeout_seconds"]
 -    for attempt in range(1, settings["provider.max_attempts"] + 1):
-+    hour = dt.datetime.now(dt.timezone.utc).hour
-+    for attempt in range(1, attempts_for(settings, hour) + 1):
++    tries = attempts_for(settings, dt.datetime.now(dt.timezone.utc).hour)
++    for attempt in range(1, tries + 1):
          log.debug("request sent payment=%s job=%s attempt=%d", payment, job, attempt)
          try:
+@@ -22,5 +34,5 @@ def authorise(call, payment, job, settings, sleep=time.sleep):
+         except TimeoutError:
+             log.error("request timed out after %dms payment=%s job=%s attempt=%d", limit * 1000, payment, job, attempt)
+-            if attempt < settings["provider.max_attempts"]:
++            if attempt < tries:
+                 sleep(attempt)
+             continue
