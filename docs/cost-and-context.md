@@ -44,6 +44,8 @@ The cache is the stored copy of your conversation that makes re-reading cheap. I
 
 You can change it. Set `promptCacheTtl` in `settings.json`, or the environment variable `CLAUDE_CODE_PROMPT_CACHE_TTL` to `5m` or `1h` (Claude Code v2.1.242 or later).
 
+**Unattended runs.** The [run kit](run-kit.md#start-a-run) ships `.claude/run-settings.json` with `"promptCacheTtl": "5m"`, and you start the run with `claude --settings .claude/run-settings.json`. A five-minute cache write is billed at 1.25 times the input price, a one-hour write at twice that price, and a session that works without pauses never needs the hour. One hour is better when the session often waits more than five minutes between two requests: a long CI run, a reviewer or builder that takes that long, or your own answers. Every such wait on a five-minute cache writes the whole conversation again, which can cost more than the run saved. Helper agents have the five-minute cache already, and so has an API key.
+
 **Coming back after the cache expired?** The next message pays full price for everything. If the work is not finished, finish the current step, run `/handoff`, start a fresh session and run `/pickup` there: the fresh session starts small and the progress log carries the state. If you want to stay in this session, type `/compact` first: it costs the same once, and every later message is much smaller.
 
 The session warning shows this when you return after the cache lifetime: it reads the lifetime (5 minutes or 1 hour) from the last usage record, so it fits a subscription and an API key alike. You can pin it with `CC_IDLE_WARN_MIN`, see the [session warning](reference.md#session-bloat-warnsh).

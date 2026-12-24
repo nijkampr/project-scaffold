@@ -1,6 +1,6 @@
 # Progress log: <topic>
 
-The record of this piece of work. The main session keeps this file and updates it after every step (started, PR opened, CI result, merged sha, deployed, ticket closed). Helper agents report to the coordinator and do not edit it. Compaction is lossy, this file is not. This file is tracked in the repo: no secrets in it.
+The record of this piece of work. The main session keeps it: a line per finished item and the decisions that still bind. No narrative. Helper agents report to the coordinator and do not edit it. It is tracked in the repo: no secrets in it.
 
 <!-- Replace the placeholder row, the placeholder Blocked item and the placeholder note below with the first real ones. A placeholder left behind is read as a real entry. -->
 
@@ -21,10 +21,10 @@ Budget (optional): <limit and unit, for example 6 PRs merged, 12 review rounds o
 
 ## Notes
 
-Dated notes, newest last. Append a note, never rewrite one. The table above is the current state. Each note ends with a line "Next: ..." that tells a fresh session where to start. At a milestone, prune old notes down to what still matters: git keeps the history. The `handoff` and `pickup` skills write and read these.
+Only what git and the table do not show, one line each, newest last. At a milestone, prune old notes: git keeps the history. The last line is `Next: ...`, where a fresh session starts.
 
-### <YYYY-MM-DD> <short title>
+### <YYYY-MM-DD>
 
-<What happened, what was decided and why, what the owner answered, gotchas, anything parked.>
+- <owner answer, gotcha or parked item>
 
 Next: <the first thing a fresh session does>

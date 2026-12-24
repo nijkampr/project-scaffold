@@ -1,8 +1,12 @@
-Read the progress log first; before finishing, update it, ending in a `Next:` line. Helper agents leave it alone.
+Read the progress log first; before finishing, add a line per finished item and standing decision (no narrative, prune at milestones) and a `Next:` line. Helper agents leave it alone.
 
 ## Definition of done
 
-Done means: acceptance criteria met, `PYTHONPATH=src python3 -m unittest discover -s tests` green, affected docs updated in the same commit (CHANGELOG under `## [Unreleased]`, if kept). Start a fresh `reviewer` (with the `docs/personas/` it touches) only for a change that cannot be undone, migrates data, moves money, touches security, has no test that can fail, or is a PR others merge; else tests and your diff suffice. A blocking finding is binding: fix it, or stop and ask. After three review rounds on one PR, stop and ask the owner. Start an `expert-reviewer` only when the user asks for it, and name the rough size of the job (small, medium or large) and its cost first. Don't consult the advisor.
+Done means: acceptance criteria met, `PYTHONPATH=src python3 -m unittest discover -s tests` green, affected docs updated in the same commit (CHANGELOG under `## [Unreleased]`, if kept), no blocking review finding open.
+
+Review list: money, stored data, migrations, deletion, security, or a public interface (API, command line, file format).
+A change that touches the review list, or that the user asks to have reviewed, needs a fresh `reviewer` (with the `docs/personas/` it touches). For any other, tests and your diff suffice: start none.
+A blocking finding is binding: fix it, or stop and ask. One review round: review again only if the verdict asks for it, or a fix made after it touches the review list. Report non-blocking findings in your hand-in; don't rework them. A review of a pushed change starts at once, in parallel with CI where the repo has CI (a run handoff may say otherwise), and the merge waits for both. After three review rounds on one PR, stop and ask the owner. Start an `expert-reviewer` only when the user asks for it, and name the rough size of the job (small, medium or large) and its cost first. Don't consult the advisor.
 
 Changed X? Update Y. For this repo:
 - Changed how settings are loaded? Update `docs/config.md`, and `CHANGELOG.md`.

@@ -54,7 +54,7 @@ The folder has to exist. Without a git repository in it the script warns and car
 | **Reviewers** | `new-project.sh --personas <repo>` | `docs/personas/` | Structured reviews at the end. |
 | **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
 | **Golden cases** | `new-project.sh --golden <repo>` | `.claude/golden/` with a runner and one example case, on top of the default | Checking after a change to `CLAUDE.md` or an agent, or a new Claude Code version, that Claude still does what the repo needs. Spends real tokens, so it asks first. `--run` does not add it. |
-| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` and `pr-text-check.sh` | Long builds with many PRs and several agents building in parallel. |
+| **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` and `run-settings.json` | Long builds with many PRs and several agents building in parallel. |
 
 Every size also writes `.claude/scaffold-version`, a note of which kit the files came from. Start small. You can run it again with another flag later: existing files are skipped. A `CLAUDE.md` that is still an older version of the kit's template is updated, and a `STANDING-RULES.md` that exists is never written. If you changed `CLAUDE.md`, the template is saved next to it as `.claude/scaffold-CLAUDE.md` with a merge prompt.
 
@@ -72,13 +72,13 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 ## How you work with it
 
-**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. When you say how things are done from now on, it writes the rule into `STANDING-RULES.md`, which every session loads. It asks for a `reviewer` when the change is risky (it cannot be undone, migrates data, moves money, touches security, has no tests, or goes into a pull request others merge). Otherwise it runs the tests and reads its own diff. You can always ask for one:
+**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. When you say how things are done from now on, it writes the rule into `STANDING-RULES.md`, which every session loads. It asks for a `reviewer` when the change touches money, stored data, migrations, deletion, security or a public interface. Otherwise it runs the tests and reads its own diff. You can always ask for one:
 
 > Review this change with the reviewer agent.
 
 With the personas in the repo (`new-project.sh --personas`), name the ones the change touches: "as meticulous-qa and security-reviewer".
 
-A review after every step costs a full extra pass and finds little that one at the end doesn't. More in [daily use](docs/daily-use.md).
+One review round is the default, and a review after every step costs a full extra pass. More in [daily use](docs/daily-use.md).
 
 **A long build.** You don't write the plan by hand. Ask Claude to write a handoff file: the goal, what done means, a budget, and the ADRs and docs the run has to obey. A fresh session executes it:
 

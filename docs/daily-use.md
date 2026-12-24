@@ -35,7 +35,7 @@ For something new and non-trivial, ask a planner persona first: "Act as docs/per
 
 ## One review at the end
 
-Claude starts a `reviewer` by itself only when the change cannot be undone, migrates data, moves money, touches security, has no test that can fail, or is a pull request others will merge. Otherwise it runs the tests and reads its own diff against the [standing rules](#standing-rules). A finding marked blocking is binding: Claude fixes it, or stops and asks you.
+Claude starts a `reviewer` by itself when the change touches money, stored data, migrations, deletion, security or a public interface (an API, a command line, a file format). For any other change it runs the tests and reads its own diff against the [standing rules](#standing-rules). The list is in `CLAUDE.md`, under "Definition of done": edit it there for your repo. A finding marked blocking is binding: Claude fixes it, or stops and asks you, and the work is not done while one is open. Findings that do not block are reported to you, not reworked.
 
 For any other change you can ask for one review:
 
@@ -44,12 +44,12 @@ For any other change you can ask for one review:
 With the personas in the repo (`new-project.sh --personas` puts them in `docs/personas/`), name them: "as meticulous-qa and security-reviewer".
 
 - Pick the one to three personas the change actually touches. A plain library or command-line tool rarely needs the product reviewers.
-- One review on the finished change is enough. Reviewing after every step costs a full extra pass and finds little the final review does not.
+- One review round on the finished change is the default. A second one follows only when the reviewer asks for it (`Another round: yes`) or a fix made after the review touches the list above.
 - The reviewer starts fresh every time, so it carries no bias from the build. It never edits your checkout.
 - **Which change it looks at.** A PR, sha or branch you name wins, whatever your checkout holds. When you name no change, or say so, it reviews your working tree before you push, uncommitted and untracked files included, and not only what is on GitHub. The report opens with what limited the review, if anything did, then says which state it reviewed: the working tree, a commit that is not pushed, a branch or a PR at a SHA.
 - **What it runs.** For a change in behaviour it runs the code in a scratch copy from the first round: the tests, odd inputs, and taking conditions out one at a time to see whether a test fails. A docs-only change is read only. It also runs nothing from a PR that comes from a fork, unless you say in so many words to run the fork's code, and it reviews a repo that needs dependencies read only, unless you name the author as trusted or give it a setup command. Its report says when it did not run something.
 - **How it marks the verdict.** Each persona gets `pass` or `fix needed`, and `executed` or `read only`. It reads each persona file whole, from the base, before that persona's verdict, and names the file in the verdict. A persona named by name only is looked up in `docs/personas/*/<name>.md`. If you tell it not to run things (the machine is busy, say), it says so at the top of the verdict, and you should ask for a run in a later round before you merge.
-- **What to do on fix needed.** Fix it and start a **new** reviewer. One that already said "fix needed" looks for its own earlier points and misses the rest. After three rounds on one PR, stop and look at it yourself: nothing else ends the loop.
+- **What to do on fix needed.** Fix what blocks. When another round is due, start a **new** reviewer: one that already said "fix needed" looks for its own earlier points and misses the rest. After three rounds on one PR, stop and look at it yourself: nothing else ends the loop.
 - For a change where a mistake is expensive (money, security, deleting data, a migration you cannot undo), ask for `expert-reviewer`. It runs on the strongest model your account has (Fable, or Opus without it) and costs more, so Claude tells you a rough size (small, medium or large: how many files, and how many times the tests run) and the cost first.
 
 A verdict looks like this:
@@ -76,8 +76,8 @@ The file is yours. Edit it, delete lines that no longer hold, and commit it. It 
 `PROGRESS.md` at the repo root is where Claude records what is done, what is open and what was decided. `/handoff` and `/pickup` take the log you name, or the one a run's handoff file names, then `PROGRESS.md`, then `.claude/PROGRESS.md`, where older kits put it. With two files the preference changed: older kits preferred `.claude/PROGRESS.md`. Now the one that `CLAUDE.md` or `AGENTS.md` names alone counts. Else the root file counts only if it has the kit's "Blocked / needs the owner" heading (a roadmap has none), else `.claude/PROGRESS.md`. The skills say which one they used and mention the other. Naming the log in `CLAUDE.md` settles it. Long sessions get summarised automatically and lose detail. The log does not.
 
 - The coordinator (the main session) keeps it. Helper agents report to the coordinator and do not edit it.
-- `CLAUDE.md` tells Claude to read it first in every session, and to update it with a `Next:` line before it finishes.
-- Keep it short and current. Git keeps the history.
+- `CLAUDE.md` tells Claude to read it first in every session, and before it finishes to add a line per finished item and standing decision, ending in a `Next:` line.
+- Keep it short and current: no narrative, pruned at each milestone. Git keeps the history.
 
 ### Which sessions can write the log
 

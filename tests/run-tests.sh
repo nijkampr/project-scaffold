@@ -2446,7 +2446,7 @@ np_case() { # <description> <flags> <want present> <want absent>   (the last two
 docs_files="docs/adr/README.md docs/adr/000-template.md docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: the default adds no docs folder" "" "CLAUDE.md PROGRESS.md" "docs .claude/check-adrs.sh"
 np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
-np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/pr-text-check.sh .claude/handoff.md docs/personas/README.md" ""
+np_case "new-project: --run adds them too" "--run" "$docs_files .claude/run-settings.json .claude/gate.sh .claude/pr-text-check.sh .claude/handoff.md docs/personas/README.md" ""
 np_case "new-project: --personas alone adds no docs files" "--personas" "docs/personas/README.md" "docs/adr docs/brief-template.md CLAUDE.md"
 np_case "new-project: --personas with --docs adds both and no CLAUDE.md" "--personas --docs" "docs/personas/README.md $docs_files" "CLAUDE.md"
 np_case "new-project: --docs --personas gives the same as --personas --docs" "--docs --personas" "docs/personas/README.md $docs_files" "CLAUDE.md"
@@ -2717,8 +2717,35 @@ npis "update: the template of the release before v1 is on the checksum list" 'gr
 tc="$root/template/CLAUDE.md"
 npis "template: read the progress log first and leave a Next line, before the first section" 'sed -n "1,/^## /p" "$tc" | grep -q "Read the progress log first" && sed -n "1,/^## /p" "$tc" | grep -qF "\`Next:\`"'
 npis "template: a rule that holds beyond the task is written down at once, with its source, and every task is checked against the file" 'each -F "that holds beyond this task" "$tc" && each -F "add it to \`STANDING-RULES.md\` at once" "$tc" && each -F "plus source" "$tc" && each -F "check your diff against every line" "$tc" && each -F "Helper agents report it instead" "$tc"'
-npis "template: a reviewer only when the change is irreversible, a migration, about money or security, untested, or merged by others" 'each -F "only for a change that cannot be undone, migrates data, moves money, touches security, has no test that can fail, or is a PR others merge" "$tc" && ! grep -qF "if it is worth a review at all" "$tc"'
-npis "template and agents: a blocking finding is binding" 'each -F "A blocking finding is binding: fix it, or stop and ask." "$tc" && grep -qF "A blocking finding is binding" "$root/kit/agents/implementer.md" && grep -qF "Mark a finding as blocking only when" "$root/kit/agents/reviewer.md"'
+# The review rule. The list of what needs a review is written down once, in the template; the run files point at it.
+npis "template: a review is required for money, stored data, migrations, deletion, security, a public interface and on request" 'each -F "Review list: money, stored data, migrations, deletion, security, or a public interface (API, command line, file format)." "$tc" && each -F "A change that touches the review list, or that the user asks to have reviewed, needs a fresh \`reviewer\`" "$tc" && each -F "For any other, tests and your diff suffice: start none." "$tc"'
+npis "template: the old conditions are gone" '! grep -qF "has no test that can fail" "$tc" && ! grep -qF "is a PR others merge" "$tc" && ! grep -qF "if it is worth a review at all" "$tc" && ! grep -qF "a red CI means a new head and a fresh reviewer" "$tc"'
+npis "the review list is in one place: no agent, skill or run file repeats it, the run handoff points at it" '[ "$(grep -rlF "money, stored data, migrations, deletion, security" "$root/template" "$root/template-run" "$root/kit" | wc -l | tr -d " ")" = 1 ] && grep -qF "review list in \`CLAUDE.md\`" "$root/template-run/.claude/handoff.md" && ! grep -qF "every PR is reviewed, " "$root/template-run/.claude/handoff.md" && ! grep -qF "in a run every PR is reviewed" "$root/template-run/.claude/handoff.md"'
+npis "run handoff: a CLAUDE.md without a review list means every PR is reviewed" 'grep -qF "when \`CLAUDE.md\` has no review list, every PR" "$root/template-run/.claude/handoff.md"'
+npis "one review round: another only when the verdict asks or a later fix touches the list, non-blocking findings are reported" 'each -F "One review round: review again only if the verdict asks for it, or a fix made after it touches the review list." "$tc" && each -F "Report non-blocking findings in your hand-in; don'"'"'t rework them." "$tc"'
+npis "one review round: the reviewer says whether it needs another one, and the run handoff follows that line" 'grep -qF "\`Another round: yes\` or \`Another round: no\`" "$root/kit/agents/reviewer.md" && grep -qF "\`Another round: yes\`" "$root/template-run/.claude/handoff.md"'
+npis "one review round: builders fix what blocks and list the rest" 'grep -qF "fix the blocking ones and list the others in your report" "$root/kit/agents/implementer.md" && grep -qF "fix the blocking ones and list the others in your report" "$root/template-run/.claude/builder-rules.md"'
+npis "template and agents: a blocking finding is binding and the work is not done while one is open" 'each -F "A blocking finding is binding: fix it, or stop and ask." "$tc" && grep -q "^Done means:.*no blocking review finding open" "$tc" && grep -qF "A blocking finding is binding" "$root/kit/agents/implementer.md" && grep -qF "Mark a finding as blocking only when" "$root/kit/agents/reviewer.md" && grep -qF "no blocking finding open" "$root/template-run/.claude/handoff.md"'
+# The progress log stays short.
+pl="$root/template/PROGRESS.md"
+npis "progress log: the template CLAUDE.md asks for one line per finished item, no narrative, pruned at milestones" 'sed -n "1,/^## /p" "$tc" | grep -qF "a line per finished item and standing decision (no narrative, prune at milestones)"'
+npis "progress log: the log template asks for no narrative and keeps the headings the kit looks for" '! grep -q "after every step" "$pl" && ! grep -q "What happened" "$pl" && grep -qF "No narrative" "$pl" && grep -qx "## Decisions" "$pl" && grep -qx "## Blocked / needs the owner" "$pl" && grep -qx "## Notes" "$pl" && grep -q "^Next: " "$pl"'
+npis "progress log: the handoff skill writes one line per item, not a story" 'grep -qF "one line each" "$root/kit/skills/handoff/SKILL.md" && ! grep -qF "(events, " "$root/kit/skills/handoff/SKILL.md"'
+# The prompt cache lifetime of unattended runs: a settings file of its own, passed with --settings, so attended sessions keep their default.
+rs="$root/template-run/.claude/run-settings.json"
+npis "run settings: the file sets the five-minute prompt cache and nothing else" '[ "$(jq -c . "$rs")" = "{\"promptCacheTtl\":\"5m\"}" ]'
+npis "run settings: the machine settings of the kit leave the cache lifetime alone" '! grep -qi "promptCacheTtl\|PROMPT_CACH" "$root/kit/settings.example.json"'
+npnew; bash "$P" --run "$np" >/dev/null 2>&1
+npis "run settings: --run installs the file and writes no project settings.json" 'cmp -s "$rs" "$np/.claude/run-settings.json" && [ ! -e "$np/.claude/settings.json" ]'
+printf '{"promptCacheTtl":"1h"}\n' > "$np/.claude/run-settings.json"; bash "$P" --run "$np" >/dev/null 2>&1
+npis "run settings: a re-run keeps a changed lifetime" '[ "$(jq -r .promptCacheTtl "$np/.claude/run-settings.json")" = 1h ]'
+npnew; bash "$P" --docs "$np" >/dev/null 2>&1
+npis "run settings: without --run there is no such file" '[ ! -e "$np/.claude/run-settings.json" ]'
+npis "run settings: the handoff and the docs say how to start a run with it and when one hour is better" 'grep -qF "claude --settings .claude/run-settings.json" "$root/template-run/.claude/handoff.md" && grep -qF "claude --settings .claude/run-settings.json" "$root/docs/run-kit.md" && grep -qF "claude --settings .claude/run-settings.json" "$root/docs/cost-and-context.md" && grep -qF "more than five minutes" "$root/docs/cost-and-context.md"'
+# What a session loads when it starts: CLAUDE.md and the rules file as Claude Code reads them, and the name, description and
+# tools of every agent and skill. The limit is the size before these rules were cut; raise it only on purpose.
+startload=$({ rendered "$tc"; rendered "$sr"; for f in "$root"/kit/agents/*.md "$root"/kit/skills/*/SKILL.md; do awk 'NR==1{next} /^---$/{exit} /^(name|description|tools):/' "$f"; done; } | wc -c | tr -d " ")
+npis "start load: CLAUDE.md, standing rules and the agent and skill descriptions stay within 6739 bytes (now $startload)" '[ "$startload" -gt 3000 ] && [ "$startload" -le 6739 ]'
 npis "agents: the reviewer takes the standing rules from the base, and the implementer checks its diff against them" 'grep -qF "Read \`STANDING-RULES.md\` from the base" "$root/kit/agents/reviewer.md" && grep -qF "against every line of \`STANDING-RULES.md\`" "$root/kit/agents/implementer.md"'
 
 # The sample "What next" block of the docs is what the script prints for the default size.
@@ -3828,8 +3855,8 @@ up_case "implementer: a CLAUDE.md log rule is for the main session"  grep -q 'th
 up_case "builder rules: a question goes to the coordinator, the log is left alone" grep -q 'report it to the coordinator and stop.*leave the log alone' "$root/template-run/.claude/builder-rules.md"
 upx "run handoff: two flat review lines, parallel by default, with the tradeoff and the merge rule" 'grep -qF -- "- Review starts: in parallel with CI" "$root/template-run/.claude/handoff.md" && grep -qF -- "- Usual CI time: <minutes> minutes" "$root/template-run/.claude/handoff.md" && grep -q '\''wasted review when CI goes red'\'' "$root/template-run/.claude/handoff.md" && grep -q '\''The merge rule is the same either way'\'' "$root/template-run/.claude/handoff.md"'
 upx "review starts in parallel with CI in template/CLAUDE.md and the run handoff" 'grep -qF "A review of a pushed change starts at once, in parallel with CI where the repo has CI (a run handoff may say otherwise)" "$root/template/CLAUDE.md" && grep -qF "The reviewer starts without waiting for CI" "$root/template-run/.claude/handoff.md" && grep -qx -- "- Review starts: in parallel with CI" "$root/template-run/.claude/handoff.md" && ! grep -qF "<in parallel with CI" "$root/template-run/.claude/handoff.md"'
-up_case "template CLAUDE.md: the merge waits for the review, and for green CI only where there is CI" grep -qF "the merge then waits for the review and, where there is CI, for green CI, and a red CI means a new head and a fresh reviewer" "$root/template/CLAUDE.md"
-upx "template CLAUDE.md: the parallel review holds without the run kit: CI is conditional and no kit script is named" 'grep -qF "where the repo has CI" "$root/template/CLAUDE.md" && grep -qF "a fresh reviewer" "$root/template/CLAUDE.md" && ! grep -qE "ci-green|gate\.sh" "$root/template/CLAUDE.md"'
+up_case "template CLAUDE.md: the merge waits for the review and for CI" grep -qF "where the repo has CI (a run handoff may say otherwise), and the merge waits for both." "$root/template/CLAUDE.md"
+upx "template CLAUDE.md: the parallel review holds without the run kit: CI is conditional and no kit script is named" 'grep -qF "where the repo has CI" "$root/template/CLAUDE.md" && grep -qF "a fresh \`reviewer\`" "$root/template/CLAUDE.md" && ! grep -qE "ci-green|gate\.sh" "$root/template/CLAUDE.md"'
 up_case "run handoff: the reviewer is no longer tied to a green gate" [ -z "$(grep 'after the gate is green' "$root/template-run/.claude/handoff.md" "$root/docs/run-kit.md")" ]
 up_case "builder rules: the coordinator decides when the review starts" grep -q 'Review starts line' "$root/template-run/.claude/builder-rules.md"
 up_case "run handoff: merge section names CI_APPROVAL_LABEL"   grep -q 'CI_APPROVAL_LABEL' "$root/template-run/.claude/handoff.md"
@@ -4116,7 +4143,7 @@ upx "budget: no file says the coordinator reads spend from /cost, and no file sa
 
 # Roles, rounds and the review in a run (M4, M9, M12).
 upx "run handoff, CLAUDE.md and daily use: three review rounds on one PR end with a question to the owner" 'each -F "After three review rounds on one PR" "$trc/handoff.md" "$tcl" && grep -qF "After three rounds on one PR, stop" "$root/docs/daily-use.md"'
-upx "run handoff: the coordinator removes worktrees and branches after a merge, and every PR in a run is reviewed" 'each -F "removes each builder'\''s worktree and local branch after the merge" "$trc/handoff.md" && each -F "in a run every PR is reviewed" "$trc/handoff.md" && each -F "In a run every PR is reviewed" "$root/docs/run-kit.md"'
+upx "run handoff and run-kit: the coordinator removes worktrees and branches after a merge, and a run reviews by the review list" 'each -F "removes each builder'\''s worktree and local branch after the merge" "$trc/handoff.md" && each -F "that touches the review list in \`CLAUDE.md\`" "$trc/handoff.md" && each -F "that touches the review list in \`CLAUDE.md\`" "$root/docs/run-kit.md"'
 upx "gate claims: no file says the gate checked that a review passed" '! grep -rF "the review passed on the same SHA, checked by" "$root/docs" "$trc" "$root/README.md" && each -F "checks CI and the head SHA" "$trc/handoff.md" && each -F "the gate does not know" "$root/docs/run-kit.md"'
 
 # H4: CI_CHECK stays commented out, and the setup says plainly what that means.
