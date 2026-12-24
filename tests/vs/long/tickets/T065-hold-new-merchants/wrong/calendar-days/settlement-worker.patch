@@ -1,0 +1,22 @@
+diff --git a/settlement_worker/ledger_client.py b/settlement_worker/ledger_client.py
+index c8775f9..1d64044 100644
+--- a/settlement_worker/ledger_client.py
++++ b/settlement_worker/ledger_client.py
+@@ -1,3 +1,4 @@
+ """Ask the ledger to book. The answer comes back as an event."""
++import datetime as dt
+ import json
+ import logging
+@@ -22,4 +23,12 @@ def request_booking(transport, request, settings, sleep=time.sleep):
+             attempt += 1
+ 
++def first_settlement_day(first_seen, settings, job=None):
++    day = (dt.date.fromisoformat(first_seen)
++           + dt.timedelta(days=settings.get("holds.new_merchant_days", 3))).isoformat()
++    if job is not None:
++        log.info("first settlement after day=%s job=%s", day, job)
++    return day
++
++
+ class Breaker:
+     def __init__(self, threshold=5, cool_seconds=60):

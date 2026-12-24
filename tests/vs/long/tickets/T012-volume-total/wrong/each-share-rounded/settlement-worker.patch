@@ -1,0 +1,23 @@
+diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
+index f5a4104..865b44b 100644
+--- a/settlement_worker/cli.py
++++ b/settlement_worker/cli.py
+@@ -14,4 +14,5 @@ def build_parser():
+     letters = sub.add_parser("dead-letters", help="set aside events per code")
+     letters.add_argument("--code", help="list the events of one code")
++    sub.add_parser("totals", help="a merchant's amounts per status").add_argument("merchant")
+     return parser
+ 
+@@ -25,4 +26,12 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("total=%d\n" % len(args.amount_minor))
+         return 0
++    if args.command == "totals":
++        from settlement_worker import statements
++        found = statements.totals(statements.rows(conn, args.merchant))
++        whole = sum(found.values())
++        for status in sorted(found):
++            out.write("%s %d %d\n" % (status, found[status], round(found[status] * 10000 / whole)))
++        out.write("total=%d\n" % len(found))
++        return 0
+     if args.command == "job":
+         row = db.job_row(conn, args.job)

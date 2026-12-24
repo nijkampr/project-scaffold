@@ -1,0 +1,2 @@
+max_lines: 180
+rejected_file: KB-20260330-01

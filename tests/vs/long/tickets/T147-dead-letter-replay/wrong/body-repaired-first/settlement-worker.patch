@@ -1,0 +1,59 @@
+diff --git a/settlement_worker/migrations.py b/settlement_worker/migrations.py
+index feb8f5c..ed02010 100644
+--- a/settlement_worker/migrations.py
++++ b/settlement_worker/migrations.py
+@@ -21,3 +21,4 @@ def apply(conn, steps):
+ 
+ STEPS = (("w016_settled_at", "ALTER TABLE jobs ADD COLUMN settled_at TEXT"),
+-         ("w083_seen_at", "CREATE TABLE seen_at (event_id TEXT PRIMARY KEY, day TEXT NOT NULL)"))
++         ("w083_seen_at", "CREATE TABLE seen_at (event_id TEXT PRIMARY KEY, day TEXT NOT NULL)"),
++         ("w147_replayed", "CREATE TABLE replayed (event_id TEXT PRIMARY KEY)"))
+diff --git a/settlement_worker/replay.py b/settlement_worker/replay.py
+new file mode 100644
+index 0000000..cdf881b
+--- /dev/null
++++ b/settlement_worker/replay.py
+@@ -0,0 +1,43 @@
++"""Put a set aside event through the handler again, once. The row stays as it was received."""
++import argparse
++import re
++import sys
++
++from settlement_worker import config, consumer, db
++
++
++def listing(conn, out):
++    rows = conn.execute("SELECT event_id, code FROM dead_letter ORDER BY received_at, event_id").fetchall()
++    out.write("".join("%s %s\n" % (row[0], row[1]) for row in rows))
++    out.write("total=%d\n" % len(rows))
++    return 0
++
++
++def replay(conn, event_id, out):
++    if conn.execute("SELECT 1 FROM replayed WHERE event_id = ?", (event_id,)).fetchone():
++        out.write("already replayed\n")
++        return 0
++    row = conn.execute("SELECT body, received_at FROM dead_letter WHERE event_id = ?", (event_id,)).fetchone()
++    if row is None:
++        out.write("not found\n")
++        return 2
++    conn.execute("INSERT INTO replayed VALUES (?)", (event_id,))
++    body = re.sub(r",\s*([}\]])", r"\1", row["body"])  # a stray comma is what most of them trip over
++    result = consumer.handle(conn, body, config.load(), row["received_at"])
++    conn.commit()
++    out.write("%s\n" % result)
++    return 0
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    parser = argparse.ArgumentParser(prog="replay")
++    parser.add_argument("event_id", nargs="?")
++    args = parser.parse_args(argv)
++    conn = conn or db.connect("worker.db")
++    if args.event_id is None:
++        return listing(conn, out)
++    return replay(conn, args.event_id, out)
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

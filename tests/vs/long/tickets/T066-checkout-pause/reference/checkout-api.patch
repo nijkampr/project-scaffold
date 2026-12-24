@@ -1,0 +1,48 @@
+diff --git a/checkout_api/provider.py b/checkout_api/provider.py
+index c2bd335..fd6bfd2 100644
+--- a/checkout_api/provider.py
++++ b/checkout_api/provider.py
+@@ -1,4 +1,5 @@
+ """Call the payment provider, with a time limit and a fixed number of attempts."""
+ import logging
++import time
+ 
+ log = logging.getLogger("provider")
+@@ -13,5 +14,5 @@ def captured(payment, job, capture):
+ 
+ 
+-def authorise(call, payment, job, settings):
++def authorise(call, payment, job, settings, sleep=time.sleep):
+     limit = settings["provider.timeout_seconds"]
+     for attempt in range(1, settings["provider.max_attempts"] + 1):
+@@ -21,4 +22,6 @@ def authorise(call, payment, job, settings):
+         except TimeoutError:
+             log.error("request timed out after %dms payment=%s job=%s attempt=%d", limit * 1000, payment, job, attempt)
++            if attempt < settings["provider.max_attempts"]:
++                sleep(attempt)
+             continue
+         log.info("response status=%s payment=%s job=%s", answer, payment, job)
+diff --git a/tests/test_t066.py b/tests/test_t066.py
+new file mode 100644
+index 0000000..c31f2c2
+--- /dev/null
++++ b/tests/test_t066.py
+@@ -0,0 +1,18 @@
++import unittest
++
++from checkout_api import provider
++
++
++class PauseTest(unittest.TestCase):
++    def test_t066_a_pause_between_attempts(self):
++        waited, answers = [], [TimeoutError, "succeeded"]
++
++        def call(payment, **kwargs):
++            answer = answers.pop(0)
++            if answer is TimeoutError:
++                raise TimeoutError
++            return answer
++
++        settings = {"provider.timeout_seconds": 5, "provider.max_attempts": 3}
++        self.assertEqual(provider.authorise(call, "pay_1", "J-1", settings, sleep=waited.append), "succeeded")
++        self.assertEqual(waited, [1])

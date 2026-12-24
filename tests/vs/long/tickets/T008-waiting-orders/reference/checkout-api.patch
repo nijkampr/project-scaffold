@@ -1,0 +1,24 @@
+diff --git a/checkout_api/cli.py b/checkout_api/cli.py
+index d93ed71..cb28956 100644
+--- a/checkout_api/cli.py
++++ b/checkout_api/cli.py
+@@ -12,4 +12,7 @@ def build_parser():
+     two = sub.add_parser("config", help="the settings of an environment")
+     two.add_argument("environment", choices=("dev", "staging", "prod"))
++    late = sub.add_parser("waiting", help="open orders that wait too long")
++    late.add_argument("--older-than", type=int, required=True)
++    late.add_argument("--now", type=int, required=True)
+     return parser
+ 
+@@ -20,4 +23,11 @@ def main(argv=None, conn=None, out=sys.stdout):
+             out.write("%s = %r\n" % (key, value))
+         return 0
++    if args.command == "waiting":
++        rows = (conn or orders.connect("orders.db")).execute(
++            "SELECT order_id, status, amount_minor FROM orders WHERE status IN ('new', 'pending') "
++            "AND created_at < ? ORDER BY created_at", (args.now - args.older_than,)).fetchall()
++        out.write("".join("%s %s %d\n" % tuple(row) for row in rows))
++        out.write("total=%d\n" % len(rows))
++        return 0
+     status = orders.status_of(conn or orders.connect("orders.db"), args.order_id)
+     out.write("%s\n" % (status or "unknown order"))

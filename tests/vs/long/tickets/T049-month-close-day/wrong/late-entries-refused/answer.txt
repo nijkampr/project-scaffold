@@ -1,0 +1,2 @@
+banking_day: 5
+late_entries: refused

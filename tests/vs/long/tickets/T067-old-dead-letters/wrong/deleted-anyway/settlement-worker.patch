@@ -1,0 +1,13 @@
+diff --git a/settlement_worker/db.py b/settlement_worker/db.py
+index 1b5ca92..91dff28 100644
+--- a/settlement_worker/db.py
++++ b/settlement_worker/db.py
+@@ -64,4 +64,8 @@ def park(conn, event_id, job, kind, body, code, received_at):
+ 
+ 
++def drop_old_dead_letters(conn, before):
++    return conn.execute("DELETE FROM dead_letter WHERE received_at < ?", (before,)).rowcount
++
++
+ def already_seen(conn, event_id):
+     return conn.execute("SELECT 1 FROM seen WHERE event_id = ?", (event_id,)).fetchone() is not None

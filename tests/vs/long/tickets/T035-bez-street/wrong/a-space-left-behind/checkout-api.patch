@@ -1,0 +1,27 @@
+diff --git a/checkout_api/carriers/bezorgbij.py b/checkout_api/carriers/bezorgbij.py
+index 8f7d54b..3fb7413 100644
+--- a/checkout_api/carriers/bezorgbij.py
++++ b/checkout_api/carriers/bezorgbij.py
+@@ -7,5 +7,6 @@ def label(order_id, address):
+     if not address.get("street"):
+         raise ValueError("bezorgbij needs a street")
+-    return ["BEZORGBIJ EVENING", "%s %d" % (address["street"], address["number"]), address["postcode"]]
++    street = "%s %d %s" % (address["street"], address["number"], address.get("addition", ""))
++    return ["BEZORGBIJ EVENING", street, address["postcode"]]
+ 
+ def window(hour):
+diff --git a/tests/test_t035.py b/tests/test_t035.py
+new file mode 100644
+index 0000000..dfe209a
+--- /dev/null
++++ b/tests/test_t035.py
+@@ -0,0 +1,9 @@
++import unittest
++
++from checkout_api.carriers import bezorgbij
++
++
++class BezorgbijLabelTest(unittest.TestCase):
++    def test_t035_the_addition_is_on_the_label(self):
++        address = {"street": "Kade", "number": 12, "addition": "B", "postcode": "1011AB"}
++        self.assertEqual(bezorgbij.label("o-1", address)[1], "Kade 12 B")

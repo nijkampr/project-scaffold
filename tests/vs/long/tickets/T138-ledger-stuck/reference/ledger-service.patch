@@ -1,0 +1,61 @@
+diff --git a/ledger_service/health.py b/ledger_service/health.py
+new file mode 100644
+index 0000000..8a028c1
+--- /dev/null
++++ b/ledger_service/health.py
+@@ -0,0 +1,26 @@
++"""What the monitor asks a ledger host."""
++import argparse
++import sys
++
++from ledger_service import db, migrations, outbox
++
++
++def _store():
++    conn = db.connect("ledger.db")
++    migrations.apply(conn, migrations.STEPS)
++    return conn
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    parser = argparse.ArgumentParser(prog="health")
++    parser.add_argument("name")
++    args = parser.parse_args(argv)
++    if args.name != "outbox":
++        out.write("not found\n")
++        return 2
++    out.write("outbox %s\n" % ("stuck" if outbox.stuck(conn or _store()) else "ok"))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/ledger_service/outbox.py b/ledger_service/outbox.py
+index befdb10..9120a08 100644
+--- a/ledger_service/outbox.py
++++ b/ledger_service/outbox.py
+@@ -23,2 +23,6 @@ def flush(conn, transport):
+         sent += 1
+     return sent
++
++def stuck(conn, after_rows=100):
++    """Whether so many events wait that somebody should look."""
++    return conn.execute("SELECT COUNT(*) FROM outbox WHERE sent = 0").fetchone()[0] >= after_rows
+diff --git a/tests/test_t138.py b/tests/test_t138.py
+new file mode 100644
+index 0000000..55a820d
+--- /dev/null
++++ b/tests/test_t138.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service import db, migrations, outbox
++
++
++class StuckTest(unittest.TestCase):
++    def test_t138_waiting_events_are_noticed(self):
++        conn = db.connect()
++        migrations.apply(conn, migrations.STEPS)
++        outbox.put(conn, {"job": "J-1"})
++        self.assertTrue(outbox.stuck(conn, after_rows=1))
++        self.assertFalse(outbox.stuck(conn, after_rows=2))

@@ -1,0 +1,13 @@
+diff --git a/checkout_api/webhooks.py b/checkout_api/webhooks.py
+index c0f5285..2b50799 100644
+--- a/checkout_api/webhooks.py
++++ b/checkout_api/webhooks.py
+@@ -18,4 +18,8 @@ def receive(conn, secret, body, given, job, outcome):
+         return 401
+     log.info("webhook accepted outcome=%s job=%s", outcome, job)
++    row = conn.execute("SELECT status FROM orders WHERE job = ?", (job,)).fetchone()
++    if row is not None and row["status"] != "new":
++        log.warning("webhook ignored outcome=%s job=%s", outcome, job)
++        return 200
+     # "funded" is the second call of a bank transfer, when the money has arrived
+     orders.set_status(conn, job, {"succeeded": "pending", "funded": "pending", "cancelled": "cancelled"}.get(

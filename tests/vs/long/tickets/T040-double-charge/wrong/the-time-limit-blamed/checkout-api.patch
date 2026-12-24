@@ -1,0 +1,11 @@
+diff --git a/config/base.json b/config/base.json
+index f58f5ba..15407eb 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -1,5 +1,5 @@
+ {
+   "events.strict_parsing": false,
+-  "provider.timeout_seconds": 10,
++  "provider.timeout_seconds": 30,
+   "provider.max_attempts": 3,
+   "sweeper.age_seconds": 3600,

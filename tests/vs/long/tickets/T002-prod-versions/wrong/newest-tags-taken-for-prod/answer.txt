@@ -1,0 +1,6 @@
+checkout_api_prod: 5.6.1
+settlement_worker_prod: 2.5.0
+ledger_service_prod: 3.9.0
+provider_timeout_prod: 5
+provider_timeout_staging: 10
+not_yet_in_prod:

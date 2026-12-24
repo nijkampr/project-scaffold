@@ -1,0 +1,21 @@
+diff --git a/settlement_worker/cli.py b/settlement_worker/cli.py
+index 13286d5..bf95a10 100644
+--- a/settlement_worker/cli.py
++++ b/settlement_worker/cli.py
+@@ -16,4 +16,5 @@ def build_parser():
+     fee.add_argument("--volume", type=int, default=0)
+     sub.add_parser("job", help="one job").add_argument("job")
++    sub.add_parser("gaps", help="settled jobs without a booking").add_argument("entry", nargs="+")
+     letters = sub.add_parser("dead-letters", help="set aside events per code")
+     letters.add_argument("--code", help="list the events of one code")
+@@ -56,4 +57,10 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("%s\n" % ("%s %s" % (row["status"], row["entry_id"] or "-") if row else "unknown job"))
+         return 0 if row else 1
++    if args.command == "gaps":
++        rows = conn.execute("SELECT job, entry_id FROM jobs ORDER BY job").fetchall()
++        found = [row["job"] for row in rows if row["entry_id"] not in set(args.entry)]
++        out.write("".join("%s\n" % job for job in found))
++        out.write("total=%d\n" % len(found))
++        return 0
+     if args.code:
+         rows = conn.execute("SELECT event_id FROM dead_letter WHERE code = ? ORDER BY received_at, event_id",

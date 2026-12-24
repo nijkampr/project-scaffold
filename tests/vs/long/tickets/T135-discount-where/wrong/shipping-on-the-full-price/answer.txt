@@ -1,0 +1,2 @@
+module: checkout_api.pricing
+judged_on: full

@@ -1,0 +1,11 @@
+diff --git a/settlement_worker/events/parse.py b/settlement_worker/events/parse.py
+index 2165534..caab924 100644
+--- a/settlement_worker/events/parse.py
++++ b/settlement_worker/events/parse.py
+@@ -24,4 +24,6 @@ def parse(raw, strict):
+     if kind not in REQUIRED:
+         raise Unreadable("E_TYPE", "unknown type")
++    if kind == "entry.booked" and "transaction_ref" in event:
++        event.setdefault("txn_ref", event["transaction_ref"])
+     missing = [key for key in REQUIRED[kind] if key not in event]
+     if missing:

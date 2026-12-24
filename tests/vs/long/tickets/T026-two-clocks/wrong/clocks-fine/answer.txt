@@ -1,0 +1,3 @@
+clock_ok: yes
+host_ahead: wk-2
+seconds_ahead: 90

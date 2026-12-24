@@ -1,0 +1,17 @@
+diff --git a/checkout_api/sweeper.py b/checkout_api/sweeper.py
+index e932718..db25f93 100644
+--- a/checkout_api/sweeper.py
++++ b/checkout_api/sweeper.py
+@@ -13,2 +13,12 @@ def sweep(conn, now, settings):
+     log.info("sweep finished waiting=%d", len(old))
+     return [order_id for order_id, _ in old]
++
++
++def sweep_transfers(conn, now, settings, methods):
++    """Transfer orders that wait longer than the funds take. methods: {order id: payment method}."""
++    limit = settings.get("sweeper.transfer_age_seconds", 432000)
++    rows = conn.execute("SELECT order_id, job, created_at FROM orders WHERE status = 'pending'").fetchall()
++    late = [row for row in rows if methods.get(row["order_id"]) == "transfer" and now - row["created_at"] > limit]
++    for row in late:
++        log.warning("transfer awaiting funds order=%s job=%s", row["order_id"], row["job"])
++    return [row["order_id"] for row in late]

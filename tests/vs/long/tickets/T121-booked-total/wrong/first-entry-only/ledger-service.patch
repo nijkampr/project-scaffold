@@ -1,0 +1,26 @@
+diff --git a/ledger_service/batch.py b/ledger_service/batch.py
+index 7bd5810..9d9f36e 100644
+--- a/ledger_service/batch.py
++++ b/ledger_service/batch.py
+@@ -18,3 +18,3 @@ def run(conn, entries, period, send):
+         book.write(conn, entry)
+         publish.send(send, builders.booked_batch(entry, period))
+-    log.info("month end run finished period=%s", period)
++    log.info("month end run finished period=%s total=%d", period, sum(amount for _, amount in entries[0]["lines"] if amount > 0))
+diff --git a/tests/test_t121.py b/tests/test_t121.py
+new file mode 100644
+index 0000000..5fa1732
+--- /dev/null
++++ b/tests/test_t121.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from ledger_service import batch, db
++
++
++class BookedTotalTest(unittest.TestCase):
++    def test_t121_the_finishing_line_has_the_total(self):
++        entry = {"entry_id": "en-1", "job": "J-1", "provider_ref": "t", "lines": [("cash", 7), ("merchant:m", -7)]}
++        with self.assertLogs("batch", "INFO") as heard:
++            batch.run(db.connect(), [entry], "2026-05", lambda body: None)
++        self.assertIn("total=7", heard.output[-1])

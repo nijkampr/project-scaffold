@@ -1,0 +1,38 @@
+diff --git a/settlement_worker/db.py b/settlement_worker/db.py
+index 1b5ca92..d0c0ac4 100644
+--- a/settlement_worker/db.py
++++ b/settlement_worker/db.py
+@@ -70,2 +70,3 @@ def already_seen(conn, event_id):
+ def mark_seen(conn, event_id):
+     conn.execute("INSERT OR IGNORE INTO seen (event_id) VALUES (?)", (event_id,))
++    conn.execute("INSERT OR IGNORE INTO seen_at VALUES (?, ?)", (event_id, dt.date.today().isoformat()))
+diff --git a/settlement_worker/idempotency.py b/settlement_worker/idempotency.py
+index 791c835..95660e3 100644
+--- a/settlement_worker/idempotency.py
++++ b/settlement_worker/idempotency.py
+@@ -1,3 +1,4 @@
+ """An event handled twice changes nothing the second time."""
++import datetime as dt
+ import logging
+ 
+@@ -9,5 +10,8 @@ def first_time(conn, event_id):
+     return cursor.rowcount == 1
+ 
+-def trim(conn, keep=100000):
+-    cursor = conn.execute("DELETE FROM seen WHERE rowid <= (SELECT MAX(rowid) FROM seen) - ?", (keep,))
++def trim(conn, keep_days=30, now=None):
++    """Forgets the ids older than keep_days. An id without a day stays."""
++    limit = (now or dt.date.today()).isoformat()
++    cursor = conn.execute("DELETE FROM seen WHERE event_id IN (SELECT event_id FROM seen_at WHERE day < ?)", (limit,))
++    conn.execute("DELETE FROM seen_at WHERE day < ?", (limit,))
+     return cursor.rowcount
+diff --git a/settlement_worker/migrations.py b/settlement_worker/migrations.py
+index ebea1aa..feb8f5c 100644
+--- a/settlement_worker/migrations.py
++++ b/settlement_worker/migrations.py
+@@ -20,3 +20,4 @@ def apply(conn, steps):
+ 
+ 
+-STEPS = (("w016_settled_at", "ALTER TABLE jobs ADD COLUMN settled_at TEXT"),)
++STEPS = (("w016_settled_at", "ALTER TABLE jobs ADD COLUMN settled_at TEXT"),
++         ("w083_seen_at", "CREATE TABLE seen_at (event_id TEXT PRIMARY KEY, day TEXT NOT NULL)"))

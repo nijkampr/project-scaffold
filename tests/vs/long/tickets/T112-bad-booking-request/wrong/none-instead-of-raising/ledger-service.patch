@@ -1,0 +1,58 @@
+diff --git a/ledger_service/events/intake.py b/ledger_service/events/intake.py
+index 50d54f9..adfc6a2 100644
+--- a/ledger_service/events/intake.py
++++ b/ledger_service/events/intake.py
+@@ -12,4 +12,24 @@ class BadRequest(Exception):
+ 
+ 
++def _job(raw):
++    try:
++        return json.loads(raw).get("job") or "-"
++    except (ValueError, TypeError, AttributeError):
++        return "-"
++
++
++def drain(raws):
++    """(events read, raw texts that could not be read), each in the order they came."""
++    events, bad = [], []
++    for raw in raws:
++        event = read_request(raw)
++        if event is None:
++            log.error("request set aside job=%s code=E_REQUEST", _job(raw))
++            bad.append(raw)
++        else:
++            events.append(event)
++    return events, bad
++
++
+ def read_request(raw):
+     try:
+@@ -17,9 +37,9 @@ def read_request(raw):
+         missing = [key for key in REQUIRED if key not in event]
+     except (ValueError, TypeError):
+-        log.error("booking request is not json, stopping")
+-        raise BadRequest("not json")
++        log.error("booking request is not json")
++        return None
+     if missing:
+         log.error("booking request lacks %s job=%s, stopping", ",".join(missing), event.get("job"))
+-        raise BadRequest(",".join(missing))
++        return None
+     log.debug("booking request read job=%s", event["job"])
+     return event
+diff --git a/tests/test_t112.py b/tests/test_t112.py
+new file mode 100644
+index 0000000..dcdc799
+--- /dev/null
++++ b/tests/test_t112.py
+@@ -0,0 +1,10 @@
++import unittest
++
++from ledger_service.events import intake
++
++
++class DrainTest(unittest.TestCase):
++    def test_t112_a_bad_request_does_not_stop_the_rest(self):
++        good = '{"job": "J-1", "amount_minor": 1, "currency": "EUR", "merchant": "m"}'
++        events, bad = intake.drain(["{", good])
++        self.assertEqual((len(events), bad), (1, ["{"]))

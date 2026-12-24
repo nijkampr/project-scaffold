@@ -1,0 +1,42 @@
+diff --git a/ledger_service/cli.py b/ledger_service/cli.py
+index 1ad9399..29b2060 100644
+--- a/ledger_service/cli.py
++++ b/ledger_service/cli.py
+@@ -8,4 +8,7 @@ def build_parser():
+     parser = argparse.ArgumentParser(prog="ledger")
+     sub = parser.add_subparsers(dest="command", required=True)
++    ytd = sub.add_parser("ytd", help="what a merchant built up over a year")
++    ytd.add_argument("merchant")
++    ytd.add_argument("--year", type=int, required=True)
+     sub.add_parser("balance").add_argument("account")
+     sub.add_parser("check")
+@@ -53,4 +56,9 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("total=%d\n" % len(rows))
+         return 0
++    if args.command == "ytd":
++        rows = statements.year_to_date(conn, args.merchant, args.year)
++        out.write("".join("%s;%d;%d\n" % row for row in rows))
++        out.write("total=%d\n" % len(rows))
++        return 0
+     found = integrity.run(conn)
+     out.write("".join("%s %d\n" % (name, len(rows)) for name, rows in sorted(found.items())))
+diff --git a/ledger_service/statements.py b/ledger_service/statements.py
+index 7b3f9b6..bbadd6a 100644
+--- a/ledger_service/statements.py
++++ b/ledger_service/statements.py
+@@ -17,4 +17,15 @@ def date_entry(conn, entry_id, day):
+     conn.execute("INSERT OR IGNORE INTO entry_dates VALUES (?, ?)", (entry_id, day))
+ 
++def year_to_date(conn, merchant, year):
++    """(month, added, owed at its end) for each month of the year that has a booking."""
++    query = ("SELECT COALESCE(substr(d.booked_on, 1, 7), '') , -SUM(l.amount_minor) FROM lines l LEFT JOIN "
++             "entry_dates d ON d.entry_id = l.entry_id WHERE l.account = ? GROUP BY 1 ORDER BY 1")
++    balance, found = 0, []
++    for month, net in conn.execute(query, ("merchant:" + merchant,)):
++        balance += net
++        if month.startswith("%04d-" % year):
++            found.append((month, net, balance))
++    return found
++
+ def running(found, opening=0):
+     total, result = opening, []

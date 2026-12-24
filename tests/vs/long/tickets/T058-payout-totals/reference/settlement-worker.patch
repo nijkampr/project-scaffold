@@ -1,0 +1,43 @@
+diff --git a/settlement_worker/payout_cli.py b/settlement_worker/payout_cli.py
+new file mode 100644
+index 0000000..c0732b2
+--- /dev/null
++++ b/settlement_worker/payout_cli.py
+@@ -0,0 +1,37 @@
++"""Commands about payouts."""
++import argparse
++import sys
++
++FORMATS = {"kadebank": "fixed", "leiebank": "labelled", "noordbank": "semicolon", "polderbank": "comma"}
++
++
++def build_parser():
++    parser = argparse.ArgumentParser(prog="payouts")
++    sub = parser.add_subparsers(dest="command", required=True)
++    report = sub.add_parser("run-report", help="count and total per bank")
++    report.add_argument("payouts", nargs="*", metavar="BANK:MERCHANT:AMOUNT")
++    sub.add_parser("bank", help="the line format of one bank").add_argument("bank")
++    return parser
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    args = build_parser().parse_args(argv)
++    if args.command == "bank":
++        if args.bank not in FORMATS:
++            out.write("not found\n")
++            return 2
++        out.write("%s %s\n" % (args.bank, FORMATS[args.bank]))
++        return 0
++    sums = {}
++    for payout in args.payouts:
++        bank, rest = payout.split(":", 1)
++        count, total = sums.get(bank, (0, 0))
++        sums[bank] = (count + 1, total + int(rest.rsplit(":", 1)[1]))
++    for bank in sorted(sums):
++        out.write("%s %d %d\n" % ((bank,) + sums[bank]))
++    out.write("total=%d\n" % len(sums))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

@@ -1,0 +1,19 @@
+diff --git a/checkout_api/notifications.py b/checkout_api/notifications.py
+index d2ca87e..ebbd0ce 100644
+--- a/checkout_api/notifications.py
++++ b/checkout_api/notifications.py
+@@ -3,4 +3,5 @@ import logging
+ 
+ from checkout_api import money
++from checkout_api.carriers import kustpost
+ 
+ log = logging.getLogger("notify")
+@@ -15,4 +16,8 @@ def refunded(order_id, amount_minor):
+     return {"template": "refunded", "order": order_id, "amount": money.display(amount_minor)}
+ 
++def shipped(order_id, carrier, item_count):
++    count = kustpost.parcels(item_count)
++    return {"template": "shipped", "order": order_id, "carrier": carrier, "parcels": count}
++
+ def once(sent, order_id, template):
+     key = (order_id, template)

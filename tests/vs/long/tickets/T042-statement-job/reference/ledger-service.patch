@@ -1,0 +1,42 @@
+diff --git a/ledger_service/lookup.py b/ledger_service/lookup.py
+new file mode 100644
+index 0000000..a9dce0f
+--- /dev/null
++++ b/ledger_service/lookup.py
+@@ -0,0 +1,22 @@
++"""Every line booked for one job."""
++import argparse
++import sys
++
++from ledger_service import db, statements
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    parser = argparse.ArgumentParser(prog="lookup")
++    parser.add_argument("job")
++    args = parser.parse_args(argv)
++    rows = statements.of_job(conn or db.connect("ledger.db"), args.job)
++    if not rows:
++        out.write("not found\n")
++        return 2
++    out.write("".join("%s;%s;%d\n" % row for row in rows))
++    out.write("total=%d\n" % len(rows))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/ledger_service/statements.py b/ledger_service/statements.py
+index 01a349e..5549720 100644
+--- a/ledger_service/statements.py
++++ b/ledger_service/statements.py
+@@ -9,4 +9,9 @@ def lines(conn, merchant):
+     return [tuple(row) for row in conn.execute(query, ("merchant:" + merchant,))]
+ 
++def of_job(conn, job):
++    query = ("SELECT entries.entry_id, lines.account, lines.amount_minor FROM lines JOIN entries ON "
++             "entries.entry_id = lines.entry_id WHERE entries.job = ? ORDER BY entries.rowid, lines.account")
++    return [tuple(row) for row in conn.execute(query, (job,))]
++
+ def running(found, opening=0):
+     total, result = opening, []

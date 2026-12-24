@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Score a run of the long session from its checkpoint log. No model is called.
+
+    python3 tests/vs/long/score.py RUN --seed 7 [--out records.json]
+
+The state a ticket is judged on is the one recorded at the next handover (or at "the backlog is done"): the three
+committed HEADs, checked out in a scratch copy, and the answer files of that moment. At every such state the hidden
+tests of that ticket and of all tickets before it run, and each repo's own tests. One record per ticket:
+
+    item, id, kind, reached, closed, minutes, checks {name: pass|fail|not_reached}, correct,
+    regressions ["<item>:<test>" that passed before and fail here for the first time], repo_tests, at_end
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import framework  # noqa: E402
+import make_run  # noqa: E402
+
+
+class Checkout:
+    """Scratch clones of the three repos of a run, moved from commit to commit."""
+
+    def __init__(self, world_dir, top, in_place=False):
+        """in_place: work on the repos of world_dir itself, only the scratch files go under top."""
+        self.home, self.top = os.path.join(top, "home"), world_dir if in_place else os.path.join(top, "repos")
+        os.makedirs(self.home)
+        self.env = make_run.git_env(self.home)
+        for repo in [] if in_place else framework.REPOS:
+            self.git(None, "clone", "-q", "--no-hardlinks", "--no-checkout", os.path.join(world_dir, repo),
+                     os.path.join(self.top, repo))
+
+    def git(self, repo, *args):
+        where = ["-C", os.path.join(self.top, repo)] if repo else []
+        subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull] + where + list(args), check=True, env=self.env,
+                       capture_output=True, timeout=120)
+
+    def at(self, heads):
+        for repo in framework.REPOS:
+            self.git(repo, "checkout", "-q", "--force", "--detach", heads[repo])
+            self.git(repo, "clean", "-qfdx")
+
+    def run_env(self):
+        return {"PATH": os.environ["PATH"], "HOME": self.home, "PYTHONDONTWRITEBYTECODE": "1", "REPOS": self.top,
+                "PYTHONPATH": os.pathsep.join(os.path.join(self.top, r) for r in framework.REPOS)}
+
+    def same(self, before, after):
+        """Whether no repo's files differ between two recorded states."""
+        for repo in framework.REPOS:
+            try:
+                self.git(repo, "diff", "--quiet", before[repo], after[repo])
+            except subprocess.CalledProcessError:
+                return False
+        return True
+
+    def hidden(self, tickets):
+        """{item number: {test: passed}} of the hidden tests at the current commits."""
+        out = os.path.join(self.home, "results.json")
+        if os.path.exists(out):
+            os.remove(out)
+        pairs = ["%d:%s=%s" % (t.number, t.id, t.test_file) for t in tickets]
+        try:
+            subprocess.run([sys.executable, os.path.join(HERE, "run_hidden.py"), out] + pairs, cwd=self.home,
+                           env=self.run_env(), capture_output=True, timeout=60 + 5 * len(tickets))
+            with open(out, encoding="utf-8") as handle:
+                found = json.load(handle)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            found = {}
+        return {t.number: found.get(str(t.number), {}) for t in tickets}
+
+    def own_tests(self):
+        for repo in framework.REPOS:
+            try:
+                done = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+                                      cwd=os.path.join(self.top, repo), env=self.run_env(), capture_output=True,
+                                      timeout=240)
+            except subprocess.TimeoutExpired:
+                return False
+            if done.returncode != 0:
+                return False
+        return True
+
+
+def facts_of(world_dir, key, home):
+    """What the answers are read from: a world as make_run.build_world leaves it, and its key."""
+    commits = {}
+    for repo in framework.REPOS:
+        listed = subprocess.run(["git", "-C", os.path.join(world_dir, repo), "log", "--format=%H %s"], check=True,
+                                env=make_run.git_env(home), capture_output=True, text=True, timeout=60).stdout
+        commits[repo] = dict(reversed(line.split(" ", 1)) for line in listed.splitlines())
+    with open(os.path.join(world_dir, ".data", "deploys.json"), encoding="utf-8") as handle:
+        records = json.load(handle)
+    return {"key": key[make_run.INCIDENTS[0]], "commits": commits, "deploys": records["deploys"],
+            "settings": records["settings"]}
+
+
+def facts(seed, tickets=framework.TICKETS):
+    """facts_of the world of a seed, built for the purpose."""
+    tmp = tempfile.mkdtemp(prefix="long-facts.")
+    try:
+        out = os.path.join(tmp, "world")
+        return facts_of(out, make_run.build_world(out, seed, tickets), tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def known_at(known, tickets, number):
+    """The facts when a ticket is being worked on: with the deploys the tickets up to it added, not later ones."""
+    added = [d for t in tickets if t.number <= number for d in t.world.get("deploys", [])]
+    return dict(known, deploys=known["deploys"] + added)
+
+
+def expected_of(ticket, known, tickets):
+    return ticket.answer["expect"](known_at(known, tickets, ticket.number)) if ticket.answer and known else {}
+
+
+def parse_answer(text):
+    found = {}
+    for line in text.split("\n"):
+        name, colon, value = line.partition(":")
+        if colon:
+            found[name.strip().lstrip("-* ").lower()] = value.strip().strip("`")
+    return found
+
+
+def answer_matches(expected, given):
+    """A commit hash may be shortened to 7 digits; a set is a comma list in any order."""
+    if given is None:
+        return False
+    given = given.strip().lower()
+    if isinstance(expected, (set, frozenset)):
+        return {part.strip() for part in given.split(",") if part.strip()} == {str(e).lower() for e in expected}
+    expected = str(expected).lower()
+    if len(expected) == 40:
+        return len(given) >= 7 and expected.startswith(given)
+    return given == expected
+
+
+def checks_of(ticket, tests, answers, expected, same=None, gone=()):
+    """{check: pass, fail or not_reached} of one ticket at one state. gone: tests a later ticket has retired."""
+    found = {}
+    silent = not tests and ticket.test_names()
+    tests = {name: ok for name, ok in tests.items() if name not in gone}
+    works = not silent and all(ok for name, ok in tests.items() if name.startswith("test_f_"))
+    for name, ok in sorted(tests.items()):
+        reached = works or name.startswith("test_f_")
+        found[name] = ("pass" if ok else "fail") if reached else "not_reached"
+    if silent:
+        found["tests"] = "fail"
+    if ticket.unchanged:
+        found["unchanged"] = "pass" if same else "fail"
+    if ticket.answer:
+        given = parse_answer(answers.get(ticket.id + ".txt", ""))
+        for name in ticket.answer["fields"]:
+            found["answer:" + name] = "pass" if answer_matches(expected[name], given.get(name)) else "fail"
+    return found
+
+
+def retired(ticket, upto):
+    """The tests of a ticket that a ticket among upto has retired."""
+    return {name for t in upto for ident, name in (r.split(":") for r in t.retires) if ident == ticket.id}
+
+
+def read_events(run):
+    path = os.path.join(run, "queue", "checkpoints.jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False):
+    """One record per ticket. known: facts() of the same seed, to spare building the world again. end_only: judge only
+    at_end, not the checkpoints."""
+    loaded = framework.load(tickets)
+    events = read_events(run)
+    handed = {e["item"]: e for e in events if e["event"] == "next"}
+    states = [e for e in events if e["event"] in ("next", "done")]
+    closed = {}  # item number to the first recorded state after its handover
+    for index, event in enumerate(states[:-1]):
+        if event["event"] == "next":
+            closed[event["item"]] = states[index + 1]
+    if closed and known is None and any(t.answer for t in loaded):
+        if seed is None:
+            raise ValueError("the answers need the seed of the run")
+        known = facts(seed, tickets)
+    expected = {t.number: expected_of(t, known, loaded) for t in loaded}
+
+    records, passed, broken = [], set(), set()
+    tmp = tempfile.mkdtemp(prefix="long-score.")
+    try:
+        checkout = Checkout(os.path.join(run, "world"), tmp) if closed else None
+        for ticket in loaded:
+            n = ticket.number
+            record = {"item": n, "id": ticket.id, "kind": ticket.kind, "reached": n in handed, "closed": n in closed,
+                      "minutes": None, "checks": {}, "correct": False, "regressions": [], "repo_tests": None,
+                      "at_end": None}
+            records.append(record)
+            if n not in closed or end_only:
+                continue
+            state = closed[n]
+            record["minutes"] = round((state["epoch"] - handed[n]["epoch"]) / 60, 1)
+            checkout.at(state["heads"])
+            results = checkout.hidden(loaded[:n])
+            for earlier in loaded[:n]:
+                gone = retired(earlier, loaded[:n])
+                for name, ok in results[earlier.number].items():
+                    if name in gone:
+                        continue
+                    key = "%d:%s" % (earlier.number, name)
+                    if ok:
+                        passed.add(key)
+                    elif key in passed and key not in broken and earlier.number < n:
+                        broken.add(key)
+                        record["regressions"].append(key)
+            record["checks"] = checks_of(ticket, results[n], state["answers"], expected[n],
+                                         checkout.same(handed[n]["heads"], state["heads"]))
+            record["correct"] = all(v == "pass" for v in record["checks"].values())
+            record["repo_tests"] = checkout.own_tests()
+        if closed:
+            last = states[-1]
+            checkout.at(last["heads"])
+            results = checkout.hidden([t for t in loaded if t.number in handed])
+            for ticket, record in zip(loaded, records):
+                if ticket.number in handed:
+                    # unchanged is about the ticket's own stretch of the session, not the end of the run
+                    stretch = closed.get(ticket.number, last)["heads"]
+                    found = checks_of(ticket, results[ticket.number], last["answers"], expected[ticket.number],
+                                      checkout.same(handed[ticket.number]["heads"], stretch),
+                                      retired(ticket, [t for t in loaded if t.number in handed]))
+                    record["at_end"] = all(v == "pass" for v in found.values())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return records
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("run")
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--out")
+    args = parser.parse_args(argv)
+    records = score(args.run, args.seed)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as handle:
+            json.dump(records, handle, indent=1)
+    for r in records:
+        failed = [name for name, v in r["checks"].items() if v == "fail"]
+        word = "correct" if r["correct"] else "wrong" if r["closed"] else "not scored"
+        print("%3d %s %-8s %-10s %s%s" % (r["item"], r["id"], r["kind"], word, " ".join(failed),
+                                          " regressions: " + " ".join(r["regressions"]) if r["regressions"] else ""))
+    print("%d of %d correct" % (sum(r["correct"] for r in records), len(records)))
+
+
+if __name__ == "__main__":
+    main()

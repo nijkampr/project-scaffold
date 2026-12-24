@@ -1,0 +1,69 @@
+diff --git a/settlement_worker/events/publish.py b/settlement_worker/events/publish.py
+index e2626dc..625ad09 100644
+--- a/settlement_worker/events/publish.py
++++ b/settlement_worker/events/publish.py
+@@ -2,4 +2,5 @@
+ import json
+ import logging
++import time
+ 
+ from settlement_worker import retry
+@@ -8,5 +9,5 @@ log = logging.getLogger("publish")
+ 
+ 
+-def send(transport, event, settings=None):
++def send(transport, event, settings=None, sleep=time.sleep):
+     body = json.dumps(event, sort_keys=True)
+     attempt = 1
+@@ -16,4 +17,6 @@ def send(transport, event, settings=None):
+             break
+         except OSError:
++            if settings is not None:
++                sleep(retry.delay(attempt, settings))
+             if settings is None or not retry.should_retry(attempt, settings):
+                 raise
+diff --git a/settlement_worker/ledger_client.py b/settlement_worker/ledger_client.py
+index 174abaa..3ef44ac 100644
+--- a/settlement_worker/ledger_client.py
++++ b/settlement_worker/ledger_client.py
+@@ -2,4 +2,5 @@
+ import json
+ import logging
++import time
+ 
+ from settlement_worker import retry
+@@ -8,5 +9,5 @@ log = logging.getLogger("ledger")
+ 
+ 
+-def request_booking(transport, request, settings):
++def request_booking(transport, request, settings, sleep=time.sleep):
+     attempt = 1
+     while True:
+@@ -16,4 +17,5 @@ def request_booking(transport, request, settings):
+         except TimeoutError:
+             log.warning("ledger timed out job=%s attempt=%d", request["job"], attempt)
++            sleep(retry.delay(attempt, settings))
+             if not retry.should_retry(attempt, settings):
+                 return False
+diff --git a/tests/test_t062.py b/tests/test_t062.py
+new file mode 100644
+index 0000000..675fc88
+--- /dev/null
++++ b/tests/test_t062.py
+@@ -0,0 +1,16 @@
++import unittest
++
++from settlement_worker import ledger_client
++
++
++class PauseTest(unittest.TestCase):
++    def test_t062_a_pause_before_the_next_attempt(self):
++        waited, answers = [], [TimeoutError, None]
++
++        def transport(body, timeout):
++            if answers.pop(0):
++                raise TimeoutError
++
++        settings = {"retry.max_attempts": 3, "retry.base_delay_seconds": 2, "ledger.timeout_seconds": 5}
++        self.assertTrue(ledger_client.request_booking(transport, {"job": "J-1"}, settings, sleep=waited.append))
++        self.assertEqual(waited, [2])

@@ -1,0 +1,2 @@
+max_cash_minor: 4600000
+job: J-71fbd3a6
