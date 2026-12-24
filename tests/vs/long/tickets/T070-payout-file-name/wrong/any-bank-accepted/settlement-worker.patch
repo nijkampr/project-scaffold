@@ -1,0 +1,15 @@
+diff --git a/settlement_worker/bankfile.py b/settlement_worker/bankfile.py
+index 1074b94..f13296b 100644
+--- a/settlement_worker/bankfile.py
++++ b/settlement_worker/bankfile.py
+@@ -8,4 +8,10 @@ from settlement_worker.banks import kadebank, leiebank, noordbank, polderbank
+ log = logging.getLogger("bankfile")
+ 
++SHORT = {"noordbank": "NB", "polderbank": "PB", "kadebank": "KB", "leiebank": "LB"}
++
++
++def file_name(bank, run_date, sequence=1):
++    return "%s-%s-%02d.txt" % (SHORT.get(bank, bank[:2].upper()), run_date.replace("-", ""), sequence)
++
+ # the most payout lines a bank takes in one file
+ MOST_LINES = {"kadebank": 180}
