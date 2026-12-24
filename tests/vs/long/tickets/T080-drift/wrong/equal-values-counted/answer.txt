@@ -1,0 +1,1 @@
+differing: checkout-api:events.strict_parsing, checkout-api:log.level, checkout-api:provider.timeout_seconds, settlement-worker:events.strict_parsing, settlement-worker:log.level, settlement-worker:settle.deferred_methods, settlement-worker:retry.max_attempts, settlement-worker:payout.batch_size, ledger-service:events.strict_parsing, ledger-service:log.level

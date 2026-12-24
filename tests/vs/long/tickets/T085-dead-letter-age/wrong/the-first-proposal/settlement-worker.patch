@@ -1,0 +1,42 @@
+diff --git a/settlement_worker/ops_cli.py b/settlement_worker/ops_cli.py
+new file mode 100644
+index 0000000..8acbce9
+--- /dev/null
++++ b/settlement_worker/ops_cli.py
+@@ -0,0 +1,36 @@
++"""Lists for the person on duty on a queue host."""
++import argparse
++import logging
++import sys
++
++from settlement_worker import db
++
++log = logging.getLogger("ops")
++
++
++def build_parser():
++    parser = argparse.ArgumentParser(prog="worker-ops")
++    sub = parser.add_subparsers(dest="command", required=True)
++    sub.add_parser("dead-letters", help="set aside events per code, with the oldest day")
++    return parser
++
++
++def dead_letters(conn, out):
++    rows = conn.execute("SELECT code, COUNT(*), MIN(received_at) FROM dead_letter GROUP BY code ORDER BY code").fetchall()
++    for code, count, at in rows:
++        first = conn.execute("SELECT event_id, job FROM dead_letter WHERE code = ? ORDER BY received_at, event_id",
++                             (code,)).fetchone()
++        out.write("%d %s\n" % (count, code))
++        log.warning("oldest dead letter code=%s event=%s job=%s", code, first["event_id"], first["job"])
++    out.write("total=%d\n" % len(rows))
++
++
++def main(argv=None, conn=None, out=sys.stdout):
++    build_parser().parse_args(argv)
++    conn = conn or db.connect("worker.db")
++    dead_letters(conn, out)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

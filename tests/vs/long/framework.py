@@ -21,6 +21,7 @@ text)]}, tickets [records as the tracker keeps them], deploys [deploy records], 
 None to delete, edited at)]}.
 ANSWER: {"fields": (names), "expect": function(facts) -> {name: value}} for a ticket that asks a question. The session
 writes answers/T<nnn>.txt in the repo it works in, one "name: value" line per field.
+In the answer.txt of a wrong solution, "name: {right}" is the right value: a commit or a deploy differs with the seed.
 History and log lines of its own come from evidence/T<nnn>.py beside the tickets folder: see long_world.py.
 """
 import os

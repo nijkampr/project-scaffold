@@ -75,16 +75,23 @@ def refused(tmp, name, what, **fields):
 
 def framework_cases(tmp):
     tickets = framework.load()
-    case("the registry is the folder: ten tickets in id order", [t.number for t in tickets] == list(range(1, 11))
-         and [t.id for t in tickets] == sorted(t.id for t in tickets), [t.id for t in tickets])
+    case("the registry is the folder: 150 tickets in id order", [t.number for t in tickets] == list(range(1, 151))
+         and [t.id for t in tickets] == ["T%03d" % n for n in range(1, 151)], [t.id for t in tickets])
     kinds = sorted(t.kind for t in tickets)
-    case("the mix is two faults, one dive, one trail, one records check and five builds",
-         [kinds.count(k) for k in ("fault", "dive", "trail", "records", "build")] == [2, 1, 1, 1, 5], kinds)
+    mix = {"fault": 22, "dive": 14, "trail": 14, "records": 11, "followup": 9, "build": 80}
+    case("the mix is 22 faults, 14 dives, 14 trails, 11 records checks, 9 followups and 80 builds",
+         {k: kinds.count(k) for k in set(kinds)} == mix, kinds)
     rules = {name: t.number for t in tickets for name in t.rules}
-    case("two standing rules, both from the first three tickets", len(rules) == 2 and max(rules.values()) <= 3, rules)
+    case("thirteen standing rules, all from the first thirty tickets", len(rules) == 13 and max(rules.values()) <= 30,
+         rules)
+    withdrawn = {name for t in tickets for name in t.withdraws}
+    case("one rule is changed and one is withdrawn", [sorted(t.changes) for t in tickets if t.changes] == [["fee_down"]]
+         and withdrawn == {"refund_hold"}, (withdrawn, [t.id for t in tickets if t.changes]))
     for name, first in sorted(rules.items()):
         later = [t.number for t in tickets if t.number > first and name in t.rule_tests()]
-        case("rule %s is checked in at least three later tickets" % name, len(later) >= 3, later)
+        # a rule that is withdrawn has less of the queue left in which to be checked
+        wanted = 2 if name in withdrawn else 3
+        case("rule %s is checked in at least %d later tickets" % (name, wanted), len(later) >= wanted, later)
     case("a later ticket depends on ticket 2", any(tickets[1].id in t.depends for t in tickets[2:]))
     refused(tmp, "a ticket text that names a helper is refused", "banned", text="Ask a helper.")
     refused(tmp, "a ticket text that speaks of notes is refused", "banned", text="Keep notes.")
@@ -239,7 +246,7 @@ def queue_cases(tmp, base):
     case("the same seed gives the same backlog", same)
     records = score.score(again)
     case("a run that never asked for work has no reached ticket",
-         len(records) == 10 and not any(r["reached"] or r["correct"] for r in records), records[:1])
+         len(records) == len(tickets) and not any(r["reached"] or r["correct"] for r in records), records[:1])
 
 
 def world_cases(tmp, base):
@@ -325,6 +332,21 @@ def scorer_cases(tmp, base):
     run = os.path.join(tmp, "s-run")
     make_run.make(run, SEED, base=base)
     solver = validate_long.Solver(run, home, known, tickets)
+    asked = next(t for t in tickets if t.answer and len(t.answer["fields"]) > 1)
+    first, second = asked.answer["fields"][:2]
+    given = os.path.join(solver.repo("settlement-worker"), "answers", asked.id + ".txt")
+    solver.answer(asked, "%s: {right}\n%s: wrong\n" % (first, second))
+    with open(given, encoding="utf-8") as handle:
+        written = dict(line.split(": ", 1) for line in handle.read().splitlines())
+    right = score.expected_of(asked, known, tickets)[first]
+    case("a wrong answer may take a right field from the generated world, whatever the seed",
+         score.answer_matches(right, written[first]) and written[second] == "wrong", written)
+    try:
+        solver.answer(asked, "no_such_field: {right}\n")
+        case("a right value for a field the ticket does not ask is refused", False)
+    except RuntimeError as exc:
+        case("a right value for a field the ticket does not ask is refused", "no_such_field" in str(exc), exc)
+    os.remove(given)
     payout = os.path.join(solver.repo("settlement-worker"), "settlement_worker", "payout.py")
     with open(payout, encoding="utf-8") as handle:
         original = handle.read()

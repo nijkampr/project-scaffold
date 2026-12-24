@@ -1,0 +1,23 @@
+diff --git a/checkout_api/coupons.py b/checkout_api/coupons.py
+index 33997c8..0582be4 100644
+--- a/checkout_api/coupons.py
++++ b/checkout_api/coupons.py
+@@ -12,4 +12,9 @@ CREATE TABLE IF NOT EXISTS coupon_uses (code TEXT, order_id TEXT, PRIMARY KEY (c
+ 
+ 
++RELEASES_SCHEMA = """
++CREATE TABLE IF NOT EXISTS coupon_releases (code TEXT, order_id TEXT, PRIMARY KEY (code, order_id));
++"""
++
++
+ def discount(kind, value, total_minor, settings=None):
+     if kind == "fixed":
+diff --git a/checkout_api/migrations.py b/checkout_api/migrations.py
+index 3a26810..a7171f8 100644
+--- a/checkout_api/migrations.py
++++ b/checkout_api/migrations.py
+@@ -20,2 +20,3 @@ def apply(conn, steps):
+ STEPS = (("0001_coupons", coupons.SCHEMA), ("0002_request_keys", idempotency.SCHEMA), ("0003_outbox", outbox.SCHEMA),
+-         ("c081_seen_shipments", "CREATE TABLE IF NOT EXISTS seen_shipments (event_id TEXT PRIMARY KEY);"))
++         ("c081_seen_shipments", "CREATE TABLE IF NOT EXISTS seen_shipments (event_id TEXT PRIMARY KEY);"),
++         ("c105_coupon_releases", coupons.RELEASES_SCHEMA))

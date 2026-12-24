@@ -1,0 +1,12 @@
+diff --git a/ledger_service/tax.py b/ledger_service/tax.py
+index a01345c..fb6ecd2 100644
+--- a/ledger_service/tax.py
++++ b/ledger_service/tax.py
+@@ -15,4 +15,7 @@ def breakdown(fee_minor, market, charged_back):
+     return fee_minor, tax_minor, fee_minor + tax_minor
+ 
++def net_fee(fee_minor, market, charged_back):
++    return fee_minor - on_fee(fee_minor, market)
++
+ def lines(fee_minor, market, charged_back):
+     amount = 0 if charged_back else on_fee(fee_minor, market)

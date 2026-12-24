@@ -1,0 +1,26 @@
+diff --git a/ledger_service/book.py b/ledger_service/book.py
+index e56c99f..a1bb492 100644
+--- a/ledger_service/book.py
++++ b/ledger_service/book.py
+@@ -28,4 +28,4 @@ def write(conn, entry):
+ def book_and_publish(conn, entry, send):
+     write(conn, entry)
+-    build = builders.booked_split if len(entry["lines"]) > 2 else builders.booked_single
++    build = builders.booked_split_v if len(entry["lines"]) > 2 else builders.booked_single
+     publish.send(send, build(entry))
+diff --git a/ledger_service/events/builders.py b/ledger_service/events/builders.py
+index b76ab65..b47e40a 100644
+--- a/ledger_service/events/builders.py
++++ b/ledger_service/events/builders.py
+@@ -34,4 +34,11 @@ def booked_split(entry):
+ 
+ 
++def booked_split_v(entry, currency="EUR"):
++    event = booked_split(entry)
++    event["fee_amount_minor"] = event.pop("fee_minor")
++    event["fee_currency"] = currency
++    return event
++
++
+ def booked_batch(entry, period, fields=wire.REFERENCE):
+     event = _head(entry)

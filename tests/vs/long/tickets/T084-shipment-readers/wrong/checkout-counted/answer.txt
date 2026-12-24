@@ -1,0 +1,1 @@
+readers: settlement-worker, checkout-api

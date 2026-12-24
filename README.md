@@ -50,7 +50,7 @@ The folder has to exist. Without a git repository in it the script warns and car
 
 | Size | Command | Adds | Use it for |
 |---|---|---|---|
-| **Just build** | `new-project.sh <repo>` | `CLAUDE.md`, `.claude/PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
+| **Just build** | `new-project.sh <repo>` | `CLAUDE.md`, `PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
 | **Reviewers** | `new-project.sh --personas <repo>` | `docs/personas/` | Structured reviews at the end. |
 | **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
 | **Golden cases** | `new-project.sh --golden <repo>` | `.claude/golden/` with a runner and one example case, on top of the default | Checking after a change to `CLAUDE.md` or an agent, or a new Claude Code version, that Claude still does what the repo needs. Spends real tokens, so it asks first. `--run` does not add it. |

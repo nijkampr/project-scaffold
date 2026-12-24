@@ -1,0 +1,13 @@
+diff --git a/settlement_worker/scheduler/plan.py b/settlement_worker/scheduler/plan.py
+index 223bc36..e352162 100644
+--- a/settlement_worker/scheduler/plan.py
++++ b/settlement_worker/scheduler/plan.py
+@@ -18,4 +18,8 @@ def runs_on(entry, day):
+     return entry["days"] == "daily" or DAYS[day.weekday()] in entry["days"].split(",")
+ 
++def hour_of(schedule, name, settings):
++    """A setting <name>.hour_utc wins over the schedule."""
++    return settings.get(name + ".hour_utc", schedule[name]["hour_utc"])
++
+ def window_start(entry, now):
+     return now - dt.timedelta(hours=entry["lookback_hours"])

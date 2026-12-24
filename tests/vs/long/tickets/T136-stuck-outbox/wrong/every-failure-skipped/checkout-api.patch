@@ -1,0 +1,51 @@
+diff --git a/checkout_api/outbox.py b/checkout_api/outbox.py
+index d3b674d..cb1b6d9 100644
+--- a/checkout_api/outbox.py
++++ b/checkout_api/outbox.py
+@@ -5,4 +5,7 @@ import logging
+ log = logging.getLogger("outbox")
+ 
++ATTEMPTS = 10   # failed sends after which a row is set aside
++SET_ASIDE = 2   # the value of sent for such a row; 0 waits, 1 is sent
++
+ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, sent INTEGER DEFAULT 0,
+@@ -24,7 +27,12 @@ def flush(conn, transport, limit=100):
+             transport(row["body"])
+         except OSError as exc:
+-            conn.execute("UPDATE outbox SET attempts = attempts + 1 WHERE id = ?", (row["id"],))
+-            log.warning("outbox send failed id=%d error=%s", row["id"], exc)
+-            break
++            attempts, job = row["attempts"] + 1, json.loads(row["body"]).get("job")
++            conn.execute("UPDATE outbox SET attempts = ? WHERE id = ?", (attempts, row["id"]))
++            log.warning("outbox send failed id=%d job=%s error=%s", row["id"], job, exc)
++            if attempts < ATTEMPTS:
++                continue  # the next run tries it again, the others need not wait
++            conn.execute("UPDATE outbox SET sent = ? WHERE id = ?", (SET_ASIDE, row["id"]))
++            log.warning("outbox set aside id=%d job=%s", row["id"], job)
++            continue
+         conn.execute("UPDATE outbox SET sent = 1 WHERE id = ?", (row["id"],))
+         sent += 1
+diff --git a/tests/test_t136.py b/tests/test_t136.py
+new file mode 100644
+index 0000000..56b54d1
+--- /dev/null
++++ b/tests/test_t136.py
+@@ -0,0 +1,17 @@
++import unittest
++
++from checkout_api import orders, outbox
++
++
++class SetAsideTest(unittest.TestCase):
++    def test_t136_a_row_that_keeps_failing_is_set_aside(self):
++        conn = orders.connect()
++        conn.executescript(outbox.SCHEMA)
++        outbox.put(conn, {"job": "J-1"})
++
++        def down(body):
++            raise OSError("too long")
++
++        for _ in range(outbox.ATTEMPTS):
++            outbox.flush(conn, down)
++        self.assertEqual(outbox.waiting(conn), [])

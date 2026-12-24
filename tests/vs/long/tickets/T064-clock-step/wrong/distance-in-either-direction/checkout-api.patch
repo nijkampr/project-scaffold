@@ -1,0 +1,28 @@
+diff --git a/checkout_api/gateway/ratelimit.py b/checkout_api/gateway/ratelimit.py
+index 90d9d3f..60a4464 100644
+--- a/checkout_api/gateway/ratelimit.py
++++ b/checkout_api/gateway/ratelimit.py
+@@ -7,6 +7,6 @@ class Bucket:
+ 
+     def take(self, now, cost=1):
+-        self.tokens = min(self.capacity, self.tokens + (now - self.at) * self.per_second)
+-        self.at = now
++        self.tokens = min(self.capacity, self.tokens + abs(now - self.at) * self.per_second)
++        self.at = max(self.at, now)
+         if self.tokens < cost:
+             return False
+diff --git a/tests/test_t064.py b/tests/test_t064.py
+new file mode 100644
+index 0000000..0985e73
+--- /dev/null
++++ b/tests/test_t064.py
+@@ -0,0 +1,9 @@
++import unittest
++
++from checkout_api.gateway import ratelimit
++
++
++class ClockTest(unittest.TestCase):
++    def test_t064_an_earlier_time_takes_nothing_away(self):
++        bucket = ratelimit.Bucket(2, 1)
++        self.assertEqual((bucket.take(10), bucket.take(0)), (True, True))

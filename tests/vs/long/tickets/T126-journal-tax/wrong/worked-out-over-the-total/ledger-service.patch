@@ -1,0 +1,20 @@
+diff --git a/ledger_service/exports/bookkeeping.py b/ledger_service/exports/bookkeeping.py
+index 5d48179..0bf5bc4 100644
+--- a/ledger_service/exports/bookkeeping.py
++++ b/ledger_service/exports/bookkeeping.py
+@@ -1,3 +1,4 @@
+ """The journal file of the bookkeeper: one block per entry, debit before credit."""
++from ledger_service import tax
+ 
+ def block(entry, date):
+@@ -6,4 +7,10 @@ def block(entry, date):
+     return "\n".join(["JOURNAL %s %s" % (date, entry["entry_id"])] + body)
+ 
++def tax_total(entries, market):
++    name = "tax:" + market
++    fees = sum(-value for e in entries if any(a == name for a, _ in e["lines"])
++               for a, value in e["lines"] if a == "fee:platform" and value < 0)
++    return -tax.on_fee(fees, market)
++
+ def journal(entries, date):
+     for entry in entries:

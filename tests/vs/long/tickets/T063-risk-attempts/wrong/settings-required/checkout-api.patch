@@ -1,0 +1,24 @@
+diff --git a/checkout_api/risk.py b/checkout_api/risk.py
+index 96c93b4..99c12bb 100644
+--- a/checkout_api/risk.py
++++ b/checkout_api/risk.py
+@@ -11,7 +11,7 @@ def unusual_amount(amount_minor, usual_minor):
+     return usual_minor > 0 and amount_minor > usual_minor * 25
+ 
+-def decide(amount_minor, usual_minor, attempts, now):
++def decide(amount_minor, usual_minor, attempts, now, settings):
+     reasons = []
+-    if too_many_attempts(attempts, now):
++    if too_many_attempts(attempts, now, limit=settings.get("risk.max_attempts", 5)):
+         reasons.append("attempts")
+     if unusual_amount(amount_minor, usual_minor):
+diff --git a/config/base.json b/config/base.json
+index 42db6ad..4765c52 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -6,4 +6,5 @@
+   "instant.down": [],
+   "gateway.max_body_bytes": 262144,
++  "risk.max_attempts": 5,
+   "log.level": "DEBUG"
+ }

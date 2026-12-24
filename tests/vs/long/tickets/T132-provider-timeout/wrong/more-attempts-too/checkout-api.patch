@@ -1,0 +1,11 @@
+diff --git a/config/env/prod.json b/config/env/prod.json
+index e50feef..b7febba 100644
+--- a/config/env/prod.json
++++ b/config/env/prod.json
+@@ -1,3 +1,5 @@
+ {
+-  "gateway.max_body_bytes": 131072
++  "gateway.max_body_bytes": 131072,
++  "provider.timeout_seconds": 10,
++  "provider.max_attempts": 5
+ }
