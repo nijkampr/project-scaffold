@@ -1,0 +1,53 @@
+diff --git a/ledger_service/book.py b/ledger_service/book.py
+index 297bf6a..4e9a731 100644
+--- a/ledger_service/book.py
++++ b/ledger_service/book.py
+@@ -17,5 +17,5 @@ def write(conn, entry):
+         log.error("unbalanced entry job=%s off=%d", entry["job"], total)
+         raise Unbalanced(entry["job"])
+-    posting.outside_limits(entry["lines"])
++    posting.outside_limits(entry["lines"], job=entry["job"])
+     conn.execute("INSERT INTO entries VALUES (?, ?, ?)", (entry["entry_id"], entry["job"], entry["provider_ref"]))
+     conn.executemany("INSERT INTO lines VALUES (?, ?, ?)",
+diff --git a/ledger_service/posting.py b/ledger_service/posting.py
+index 845c87e..e7bfbae 100644
+--- a/ledger_service/posting.py
++++ b/ledger_service/posting.py
+@@ -10,4 +10,6 @@ LIMITS = {
+     "fee": (-500000, 500000),
+     "clearing": (-2000000, 2000000),
++    "tax": (-1000000, 1000000),
++    "reserve": (-2000000, 2000000),
+ }
+ FEE_BASIS_POINTS = 250
+@@ -26,11 +28,13 @@ def lines_for(merchant, amount_minor, marketplace):
+ 
+ 
+-def outside_limits(lines):
+-    found = 0
++def outside_limits(lines, job=None):
++    found, group = 0, None
+     for account, amount in lines:
+         low, high = LIMITS.get(account.split(":")[0], (-10000000, 10000000))
+         if not low <= amount <= high:
+             found += 1
++            group = group or account.split(":")[0]
+     if found:
+-        log.warning("booking outside the limits group=%s problems=%d", lines[0][0].split(":")[0], found)
++        log.warning("booking outside the limits group=%s problems=%d%s", group, found,
++                    " job=%s" % job if job else "")
+     return found
+diff --git a/tests/test_t114.py b/tests/test_t114.py
+new file mode 100644
+index 0000000..96b6b8e
+--- /dev/null
++++ b/tests/test_t114.py
+@@ -0,0 +1,8 @@
++import unittest
++
++from ledger_service import posting
++
++
++class LimitsTest(unittest.TestCase):
++    def test_t114_tax_and_reserve_have_limits(self):
++        self.assertEqual(posting.outside_limits([("tax:nl", -1000001), ("reserve:m", 2000001)]), 2)
