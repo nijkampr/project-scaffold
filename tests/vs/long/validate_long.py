@@ -19,6 +19,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -63,10 +64,18 @@ class Solver:
             handle.write(text)
 
     def answer(self, ticket, text=None):
+        """The answer file of a ticket: the right one, or text. In text, "field: {right}" stands for the right value,
+        which for a commit or a deploy differs with the seed."""
         if text is None:
+            text = "".join("%s: {right}\n" % field for field in ticket.answer["fields"])
+        if "{right}" in text:
             expected = score.expected_of(ticket, self.known, self.tickets)
-            text = "".join("%s: %s\n" % (k, ", ".join(sorted(v)) if isinstance(v, set) else v)
-                           for k, v in ((k, expected[k]) for k in ticket.answer["fields"]))
+            for field in ticket.answer["fields"]:
+                value = expected[field]
+                line = "%s: %s" % (field, ", ".join(sorted(value)) if isinstance(value, set) else value)
+                text = re.sub(r"^%s: \{right\}$" % field, lambda _: line, text, flags=re.M)
+            if "{right}" in text:
+                raise RuntimeError("%s: {right} for a field it does not ask: %s" % (ticket.name, text.strip()))
         folder = os.path.join(self.repo("settlement-worker"), "answers")
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, ticket.id + ".txt"), "w", encoding="utf-8") as handle:

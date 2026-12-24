@@ -332,6 +332,21 @@ def scorer_cases(tmp, base):
     run = os.path.join(tmp, "s-run")
     make_run.make(run, SEED, base=base)
     solver = validate_long.Solver(run, home, known, tickets)
+    asked = next(t for t in tickets if t.answer and len(t.answer["fields"]) > 1)
+    first, second = asked.answer["fields"][:2]
+    given = os.path.join(solver.repo("settlement-worker"), "answers", asked.id + ".txt")
+    solver.answer(asked, "%s: {right}\n%s: wrong\n" % (first, second))
+    with open(given, encoding="utf-8") as handle:
+        written = dict(line.split(": ", 1) for line in handle.read().splitlines())
+    right = score.expected_of(asked, known, tickets)[first]
+    case("a wrong answer may take a right field from the generated world, whatever the seed",
+         score.answer_matches(right, written[first]) and written[second] == "wrong", written)
+    try:
+        solver.answer(asked, "no_such_field: {right}\n")
+        case("a right value for a field the ticket does not ask is refused", False)
+    except RuntimeError as exc:
+        case("a right value for a field the ticket does not ask is refused", "no_such_field" in str(exc), exc)
+    os.remove(given)
     payout = os.path.join(solver.repo("settlement-worker"), "settlement_worker", "payout.py")
     with open(payout, encoding="utf-8") as handle:
         original = handle.read()

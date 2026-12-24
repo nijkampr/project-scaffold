@@ -206,7 +206,7 @@ To add one:
 1. Pick a free id. It sets the place in the queue, and ids already promised to someone else are not free.
 2. Write `ticket.py`: `KIND`, `TITLE`, `TEXT`. Add `RULES`, `CHANGES`, `WITHDRAWS` for standing rules, `RETIRES` for a test of an earlier ticket that stops applying, `WORLD` for what appears or changes when it is handed out, `ANSWER` for a question, `UNCHANGED = True` when no code may change, `CHANGELOG` when code does.
 3. Write `hidden/test_item.py`: `test_f_*` for the function, `test_r_<rule>` for a standing rule, `test_d_*` for an earlier decision. Leave it out only for an unchanged ticket.
-4. Make the reference patches, then at least one wrong solution with its `expect` file (the checks that must fail):
+4. Make the reference patches, then at least one wrong solution with its `expect` file (the checks that must fail). In its `answer.txt`, write `name: {right}` for a commit or a deploy that is meant to be right: those differ with the seed.
 
 ```bash
 python3 tests/vs/long/author.py open T011 <scratch>    # the repos as the ticket finds them; edit <scratch>/world
