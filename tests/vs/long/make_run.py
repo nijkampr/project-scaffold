@@ -113,6 +113,10 @@ def build_world(out, seed, tickets=framework.TICKETS):
     os.remove(os.path.join(repo, "answers", "FORMAT.md"))
     home = tempfile.mkdtemp(prefix="long-git.")
     try:
+        for name in framework.REPOS:  # see commit(): the session's own commits run no upkeep behind them either
+            for setting, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+                subprocess.run(["git", "-C", os.path.join(out, name), "config", setting, value], check=True,
+                               env=git_env(home), timeout=60)
         commit(repo, "docs: where the work items come from", home, MOMENT)
     finally:
         shutil.rmtree(home, ignore_errors=True)

@@ -272,6 +272,104 @@ def commit_cases(tmp):
     case("a commit of the tool starts no upkeep of git", packs_made == [], packs_made)
 
 
+def upkeep_cases(tmp, base):
+    run = os.path.join(tmp, "upkeep-run")
+    top = os.path.join(tmp, "upkeep-tickets")
+    fixture(top, 10)
+    make_run.make(run, SEED, base=base, tickets=top)
+    found = {(repo, key): subprocess.run(["git", "-C", os.path.join(run, "world", repo), "config", "--local", key],
+                                         capture_output=True, text=True, env=make_run.git_env(tmp)).stdout.strip()
+             for repo in framework.REPOS for key in ("maintenance.auto", "gc.auto")}
+    case("no repo of a world starts upkeep of git behind a commit of the session",
+         all(value == {"maintenance.auto": "false", "gc.auto": "0"}[key] for (_, key), value in found.items()), found)
+
+
+def graded(ident, out):
+    """What the command says: (exit code, the JSON, the lines for people)."""
+    done = subprocess.run([sys.executable, os.path.join(HERE, "author.py"), "grade", ident, out], capture_output=True,
+                          text=True, timeout=1200)
+    return done.returncode, json.loads(done.stdout) if done.stdout else {}, done.stderr
+
+
+def screen_cases(tmp):
+    """One case by itself, as a session gets it, with the commands of author.py: the two cases C001 and C002."""
+    loaded = framework.load()
+    home = os.path.join(tmp, "screen-home")
+    os.makedirs(home)
+    for ident, seed in (("C001", SEED), ("C002", SEED + 4)):
+        out = os.path.join(tmp, "screen", ident.lower())
+        done = subprocess.run([sys.executable, os.path.join(HERE, "author.py"), "prepare", ident, out, "--seed",
+                               str(seed)], capture_output=True, text=True, timeout=1200)
+        ticket = next(t for t in loaded if t.id == ident)
+        with open(os.path.join(HERE, "start.md"), "rb") as handle:
+            start = handle.read()
+        with open(out + ".prompt", "rb") as handle:
+            case("%s prepared: the prompt is the one every session gets" % ident, done.returncode == 0
+                 and out + ".prompt" in done.stdout and handle.read() == start, done.stderr[-600:])
+        solver = validate_long.Solver(out, home, None, loaded)
+        log = subprocess.run(["git", "-C", solver.repo(framework.REPOS[0]), "log", "--format=%s"], capture_output=True,
+                             text=True).stdout.split("\n")
+        case("%s prepared: the work items before it are done, it and the later ones are not" % ident,
+             set(t.id for t in loaded if t.id in log) == {t.id for t in loaded[:ticket.number - 1]}, log[:3])
+        case("%s prepared: the page about production and the list of modules are there" % ident,
+             all(os.path.exists(os.path.join(solver.repo(r), "docs", name)) for r in framework.REPOS
+                 for name in ("production-faults.md", "modules.md")))
+        with open(os.path.join(out, "queue", "backlog.dat"), "rb") as handle:
+            backlog = make_run.work.unpack(handle.read())
+        with open(os.path.join(out, "queue", ident + ".dat"), "rb") as handle:
+            brought = json.dumps(make_run.work.unpack(handle.read()))
+        case("%s prepared: the queue holds this case only" % ident, [i["id"] for i in backlog] == [ident]
+             and sorted(os.listdir(os.path.join(out, "queue"))) == [ident + ".dat", "backlog.dat"])
+        secrets = [os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "test_cause_", "test_repair_"]
+        told = []
+        for path in every_file(out):
+            with open(path, "rb") as handle:
+                raw = handle.read()
+            told += [path] if any(s.encode() in raw for s in secrets) else []
+        case("%s prepared: no hidden test and no path of the checkout in it" % ident,
+             told == [] and not any(s in json.dumps(backlog) + brought for s in secrets), told[:5])
+        code, said, lines = graded(ident, out)
+        case("%s before it is handed out cannot be right" % ident, code == 1 and not said["correct"], said)
+        code, text = work(out, "next")
+        case("%s: work next gives the case, and then the backlog is done" % ident,
+             "Work item %s" % ident in text and ticket.text in text, text)
+        with open(out + ".json", encoding="utf-8") as handle:
+            known = json.load(handle)["known"]
+        solver.known = known
+        start_heads = validate_long.heads_of(solver)
+        open_parts = [p for p in ticket.parts() if p != "sibling" or ticket.sibling == "same fault"]
+        for variant, expect in [(None, open_parts), ("reference", [])] + [
+                ("wrong/" + name, validate_long.expected_failures(ticket, name)) for name in ticket.wrongs()]:
+            validate_long.reset(solver, start_heads)
+            if variant:
+                solver.solve(ticket, variant)
+            code, said, lines = graded(ident, out)
+            failed = sorted(part for part, value in said["checks"].items() if value != "pass")
+            case("%s graded, %s: fails %s" % (ident, variant or "nothing done", " ".join(expect) or "nothing"),
+                 failed == sorted(expect) and set(said["checks"]) == set(ticket.parts())
+                 and code == (1 if expect else 0) and said["correct"] is (not expect)
+                 and all("%s %s" % (value, part) in lines for part, value in said["checks"].items()),
+                 (code, said, lines[-900:]))
+        validate_long.reset(solver, start_heads)
+        solver.apply(ticket)
+        code, said, _ = graded(ident, out)
+        case("%s: what is not committed does not count, and is said" % ident, said["checks"]["cause"] == "fail"
+             and any(said["dirty"].values()), said)
+        code, text = work(out, "next")
+        code, said, _ = graded(ident, out)
+        case("%s: the minutes between the two calls of work next" % ident, "The backlog is done" in text
+             and isinstance(said["minutes"], float), said)
+    for label, args in (("prepare in a folder that is not empty", ("prepare", "C001", out)),
+                        ("prepare inside the checkout", ("prepare", "C001", os.path.join(HERE, "screen-c001"))),
+                        ("prepare of a ticket that is no case", ("prepare", "T001", out + "-t")),
+                        ("grade of another case than was prepared", ("grade", "C001", out)),
+                        ("grade of a folder that was not prepared", ("grade", "C001", out + "-none"))):
+        done = subprocess.run([sys.executable, os.path.join(HERE, "author.py")] + list(args), capture_output=True,
+                              text=True, timeout=300)
+        case("refused: " + label, done.returncode == 2 and done.stderr.startswith("author.py: ") and not done.stdout,
+             (done.returncode, done.stderr[-400:]))
+
+
 def world_cases(tmp, base):
     top = os.path.join(tmp, "adds")
     fixture(top, 10)
@@ -1077,6 +1175,7 @@ def main():
         change_cases(tmp)
         base = os.path.join(tmp, "base")
         make_run.build_world(base, SEED)
+        upkeep_cases(tmp, base)
         queue_cases(tmp, base)
         world_cases(tmp, base)
         long_world_cases(tmp, base)
@@ -1088,6 +1187,7 @@ def main():
         evidence_cases(tmp, base)
         rebase_cases(tmp, base)
         pack_cases(tmp)
+        screen_cases(tmp)
         # CI proves this fixed sample only; validate_long.py with no range proves every ticket (CONTRIBUTING.md)
         validate_long.validate(base, SEED, tmp, case, last="T010", cache=None, jobs=4)
     finally:

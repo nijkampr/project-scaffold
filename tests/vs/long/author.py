@@ -7,10 +7,17 @@
     python3 author.py save ID DIR [--variant wrong/NAME]    the changes made in DIR, as the patches of the ticket
     python3 author.py rebase [--only IDS] [--from ID] [--to ID]    after batches are merged: put the patches on top of
                                      the references before them, save those that apply, report the rest
+    python3 author.py prepare CASE DIR [--seed N]    one case as a session gets it, to try or time a session on: a run
+                                     folder like make_run.py's in DIR (new or empty, outside the checkout), with the
+                                     references of the items before the case done and a queue of this case only.
+                                     DIR.prompt gets the prompt of the session, DIR.json what grade needs
+    python3 author.py grade CASE DIR    judges what a session committed there, part by part: JSON on stdout, a line per
+                                     part on stderr. Exit 0 when it is correct, 1 when not, 2 when it cannot be judged
 
 Changelog lines are declared in ticket.py, so do not edit CHANGELOG.md in DIR.
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -25,6 +32,10 @@ import framework  # noqa: E402
 import make_run  # noqa: E402
 import score  # noqa: E402
 import validate_long  # noqa: E402
+import work  # noqa: E402
+
+START = os.path.join(HERE, "start.md")  # the prompt every session of the long task starts with
+CHECKOUT = os.path.realpath(os.path.join(HERE, "..", "..", ".."))
 
 
 def open_at(name, out, seed=7, tickets=framework.TICKETS, base=None):
@@ -148,6 +159,95 @@ def rebase(tickets=framework.TICKETS, seed=7, base=None, only=None, first=None, 
     return found
 
 
+def case_of(name, tickets):
+    found = next((t for t in tickets if t.id == name), None)
+    if not found or found.kind != "case":
+        raise ValueError("no case %s" % name)
+    return found
+
+
+def pack_digest(case):
+    """Of the part of a case that is in the world."""
+    return validate_long.digest([os.path.join(case.pack.folder, part) for part in ("pack.py", "code")])
+
+
+def prepare(name, out, seed=7, tickets=framework.TICKETS):
+    """A run folder in which the next and only work item is the case. Returns the file with the prompt."""
+    top, tickets = tickets, framework.load(tickets)
+    case = case_of(name, tickets)
+    if os.path.commonpath([CHECKOUT, os.path.realpath(out)]) == CHECKOUT:
+        raise ValueError("%s is inside the checkout, where the session could read the hidden tests" % out)
+    if os.path.exists(out) and (not os.path.isdir(out) or os.listdir(out)):
+        raise ValueError("%s is not an empty folder" % out)
+    tmp = tempfile.mkdtemp(prefix="long-author.")
+    try:
+        base, known = validate_long.base_world(None, seed, "", tmp, top)
+        make_run.make(out, seed, base, top)
+        solver = validate_long.Solver(out, os.path.join(tmp, "home"), known, tickets)
+        for ticket in tickets[:case.number - 1]:
+            solver.work()
+            solver.solve(ticket)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    queue = os.path.join(out, "queue")
+    with open(os.path.join(queue, "backlog.dat"), "rb") as handle:
+        item = work.unpack(handle.read())[case.number - 1]
+    for entry in os.listdir(queue):
+        if entry != item["part"]:
+            os.remove(os.path.join(queue, entry))
+    with open(os.path.join(queue, "backlog.dat"), "wb") as handle:
+        handle.write(work.pack([dict(item, number=1)]))
+    with open(out + ".json", "w", encoding="utf-8") as handle:
+        json.dump({"id": name, "pack": pack_digest(case), "known": {"seed": seed, "commits": known["commits"]}}, handle)
+    shutil.copyfile(START, out + ".prompt")
+    return out + ".prompt"
+
+
+def grade(name, out, tickets=framework.TICKETS):
+    """The parts of the case at the commits and answer files that are in a prepared folder now, as score.py has them."""
+    case = case_of(name, framework.load(tickets))
+    if not os.path.exists(out + ".json"):
+        raise ValueError("%s was not made by prepare: there is no %s.json" % (out, out))
+    with open(out + ".json", encoding="utf-8") as handle:
+        made = json.load(handle)
+    if made["id"] != name:
+        raise ValueError("%s was prepared for %s" % (out, made["id"]))
+    if made["pack"] != pack_digest(case):
+        raise ValueError("the pack of %s has changed since %s was prepared" % (name, out))
+    known = made["known"]
+    work.WORLD = os.path.join(out, "world")
+    state = work.state()
+    moments = {e["event"]: e["epoch"] for e in reversed(score.read_events(out))}  # the first of each
+    tmp = tempfile.mkdtemp(prefix="long-grade.")
+    try:
+        checkout = score.Checkout(work.WORLD, tmp)
+        checkout.at(state["heads"])
+        results = checkout.hidden([case], [case], state["answers"], known)[case.number]
+        expected = score.expected_of(case, known, [])
+        checks = score.checks_of(case, results, state["answers"], expected)
+        green = checkout.own_tests()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    timed = "next" in moments and "done" in moments
+    return {"id": name, "seed": known["seed"], "correct": all(v == "pass" for v in checks.values()), "checks": checks,
+            "answer_wrong": expected["wrong_lines"](state["answers"].get(name + ".txt", "")), "repo_tests": green,
+            "dirty": state["dirty"],
+            "minutes": round((moments["done"] - moments["next"]) / 60, 1) if timed else None}, checkout.said
+
+
+def say_grade(found, said):
+    for part, value in found["checks"].items():
+        print("%s %s%s" % (value, part, " (%s)" % " ".join(found["answer_wrong"]) if part == "answer"
+                           and found["answer_wrong"] else ""), file=sys.stderr)
+    if said.strip():
+        print(said.strip()[-3000:], file=sys.stderr)
+    for repo in [r for r, dirty in found["dirty"].items() if dirty]:
+        print("note: %s has changes that are not committed, and they do not count" % repo, file=sys.stderr)
+    if not found["repo_tests"]:
+        print("note: the tests of the repos fail", file=sys.stderr)
+    print("%s is %s" % (found["id"], "correct" if found["correct"] else "wrong"), file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -161,7 +261,29 @@ def main(argv=None):
     one.add_argument("--only", help="ids, comma separated")
     one.add_argument("--from", dest="first")
     one.add_argument("--to", dest="last")
+    one = sub.add_parser("prepare")
+    one.add_argument("id")
+    one.add_argument("dir")
+    one.add_argument("--seed", type=int, default=7)
+    one = sub.add_parser("grade")
+    one.add_argument("id")
+    one.add_argument("dir")
     args = parser.parse_args(argv)
+    if args.command in ("prepare", "grade"):
+        out = os.path.abspath(args.dir)
+        try:
+            if args.command == "prepare":
+                prompt = prepare(args.id, out, args.seed)
+                print("prompt: %s\nstart in: %s\nfirst on PATH: %s" % (prompt, os.path.join(
+                    out, "world", "settlement-worker"), os.path.join(out, "world", "bin")))
+                return 0
+            found, said = grade(args.id, out)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            print("author.py: %s" % exc, file=sys.stderr)
+            return 2
+        print(json.dumps(found, indent=1))
+        say_grade(found, said)
+        return 0 if found["correct"] else 1
     if args.command == "rebase":
         found = rebase(only=args.only.split(",") if args.only else None, first=args.first, last=args.last)
         print("%d to look at" % len(found))

@@ -199,6 +199,8 @@ python3 tests/vs/long/validate_long.py
 python3 tests/vs/long/test_long.py
 ```
 
+The repos of a world have git's own upkeep switched off (`maintenance.auto=false`, `gc.auto=0`), the same for every side: with git 2.54 a repack behind a commit can leave a repo unreadable when the next commits follow quickly.
+
 A ticket is one folder, `tests/vs/long/tickets/T<nnn>-<slug>/`, and the folder listing is the registry: adding one edits no shared file. `framework.py` describes the fields. Every ten ids are one week of the story; the first ticket of a later week adds that week's logs and drops those older than two weeks.
 
 To add one:
@@ -289,6 +291,15 @@ python3 tests/vs/long/author.py open C001 <scratch>    # the bare world with the
 python3 tests/vs/long/author.py save C001 <scratch>    # --variant wrong/<name> for a wrong solution
 python3 tests/vs/long/validate_long.py --only C001 --alone
 ```
+
+To try a case the way a session gets it, or to time a session on it, make a run folder with that case as the only work item. Neither command starts a model:
+
+```bash
+python3 tests/vs/long/author.py prepare C001 <new folder>    # --seed 11 for another world
+python3 tests/vs/long/author.py grade C001 <that folder>
+```
+
+`prepare` does the work items before the case with their references, leaves a queue that holds only the case, and refuses a folder inside the checkout. `<folder>.prompt` is the prompt every session of the long task starts with, `start.md`. The text of the case comes from `work next`, as in a whole run. `grade` judges what is committed in the folder, with JSON on stdout and a line per part on stderr. It exits 0 when every part passes, 1 when one fails and 2 when it cannot judge. `<folder>.json` holds what `grade` needs, so keep it. The minutes run from the first `work next` to the one that says the backlog is done.
 
 `answer.txt` is written by hand, in `reference/` and in each wrong solution whose answer differs. `{right}` stands for the right value of a line, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day and `{commit:<repo>:<subject>}` for a commit. CI tests the mechanism on a tiny pack in `test_long.py`; it does not prove the cases, so run the validator before a merge. A new pack changes the world, so all kept proofs are run again.
 
