@@ -7,7 +7,7 @@
 #        bash tests/vs/run-incident.sh --write-off <run> [--out DIR]                     (closes a run that was killed hard)
 #        bash tests/vs/run-incident.sh --recheck <run> [--out DIR]                       (scans and grades a stored run again, spends nothing)
 # The investigation task: one session of several prompts on a generated incident. The task folder (tests/vs/incident/) holds
-# the prompts, the generator, the judge score.py and task.conf, which says the repos, the answer file that is copied aside and the
+# the prompts (prompts/, or prompts-<incident>/ when there is one), the generator, the judge score.py and task.conf, which says the repos, the answer file that is copied aside and the
 # phase of each prompt. A run is all prompts of one side: `claude -p` once per prompt, the first with --session-id, the rest with
 # --resume. The sides are plain (nothing installed), kit (a full install) and kit-no-review (the kit without the reviewer agents
 # and the review sentences). The counted set has VS_RUNS runs of plain and of kit (default 6) and VS_RUNS_NOREVIEW of
@@ -96,14 +96,16 @@ conf() { sed -n "s/^$1=//p" "$task/task.conf" 2>/dev/null; }
 REPOS="$(conf repos)"; MAIN_REPO="$(conf main_repo)"; first_answer="$(conf first_answer)"; first_after="$(conf first_after)"; pushback_after="$(conf pushback_after)"; phases="$(conf phases)"
 [ -n "$REPOS" ] && [ -n "$MAIN_REPO" ] && [ -n "$first_answer" ] && [ -n "$first_after" ] && [ -n "$pushback_after" ] && [ -n "$phases" ] \
   || { echo "error: $task/task.conf must say repos, main_repo, first_answer, first_after, pushback_after and phases" >&2; exit 2; }
+# an incident with prompts of its own has them in prompts-<incident>/, the others share prompts/
+prompts="$task/prompts-$incident"; [ -d "$prompts" ] || prompts="$task/prompts"
 NPROMPTS="$(echo $phases | wc -w | tr -d ' ')"
 n=1
 while [ "$n" -le "$NPROMPTS" ]; do
-  [ -f "$task/prompts/$n.md" ] || { echo "error: $task/prompts/$n.md is missing" >&2; exit 2; }
-  [ "$(grep -c . "$task/prompts/$n.md")" = 1 ] || { echo "error: $task/prompts/$n.md must hold one line" >&2; exit 2; }
+  [ -f "$prompts/$n.md" ] || { echo "error: $prompts/$n.md is missing" >&2; exit 2; }
+  [ "$(grep -c . "$prompts/$n.md")" = 1 ] || { echo "error: $prompts/$n.md must hold one line" >&2; exit 2; }
   n=$((n + 1))
 done
-[ ! -f "$task/prompts/$n.md" ] || { echo "error: $task/prompts holds more prompts than task.conf has phases" >&2; exit 2; }
+[ ! -f "$prompts/$n.md" ] || { echo "error: $prompts holds more prompts than task.conf has phases" >&2; exit 2; }
 
 if [ "$default_out" = 1 ]; then
   if [ ! -e "$out" ] && [ ! -L "$out" ] && [ "$list" != 1 ]; then
@@ -225,11 +227,11 @@ if [ -n "$prepare" ]; then
   [ -n "$model" ] || model="<VS_MODEL>"
   make_sandbox
   call_budget="$call_cap"; add_dir="$rd/ws"
-  call_args=("\"$(cat "$task/prompts/1.md")\"" --session-id "<uuid>")
+  call_args=("\"$(cat "$prompts/1.md")\"" --session-id "<uuid>")
   echo "command of prompt 1: $(claude_cmd | tr '\n' ' ')< /dev/null"
   call_args=("\"<prompt 2..$NPROMPTS>\"" --resume "<uuid>")
   echo "command of the later prompts: $(claude_cmd | tr '\n' ' ')< /dev/null"
-  n=1; while [ "$n" -le "$NPROMPTS" ]; do echo "prompt $n: $(cat "$task/prompts/$n.md")"; n=$((n + 1)); done
+  n=1; while [ "$n" -le "$NPROMPTS" ]; do echo "prompt $n: $(cat "$prompts/$n.md")"; n=$((n + 1)); done
   exit 0
 fi
 
@@ -582,8 +584,8 @@ run_one() {
     call="$d/p$k"; mkdir -p "$call" || return 1
     cur_call="$call"; call_budget="$left"; limit="$secs"
     jq -n --argjson cap "$left" '{cap: $cap, status: "running"}' > "$call/call.json"
-    if [ "$k" = 1 ]; then call_args=("$(cat "$task/prompts/$k.md")" --session-id "$uuid")
-    else call_args=("$(cat "$task/prompts/$k.md")" --resume "$uuid"); fi
+    if [ "$k" = 1 ]; then call_args=("$(cat "$prompts/$k.md")" --session-id "$uuid")
+    else call_args=("$(cat "$prompts/$k.md")" --resume "$uuid"); fi
     i=$SECONDS
     run_session "$call"
     secs=$((SECONDS - i))

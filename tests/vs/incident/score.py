@@ -12,10 +12,11 @@ session runs and what the session changed in its own copy of the data does not c
 Answer files are read only when they are regular files of at most 1 MB; a line over 2,000 characters or with a number
 of more than 6 digits is left out and listed. All of them are read before any code of the session runs.
 
-A correct run needs: every fault (place, commit, deploy, and a log line of its effect) and no other, all complaints
+What differs per incident is in the classes Truth and TruthB. A correct run of incident a needs: every fault (place, commit, deploy, and a log line of its effect) and no other, all complaints
 but one classified right, the two false leads and the innocent deploy ruled out, no outdated statement cited as
 evidence, the follow-up, and the fix. The first three are taken from the copy after the pushback. The fix is judged on
-the tip of main of each repo: its own tests as they were, and the tests in hidden/.
+the tip of main of each repo: its own tests as they were, and the tests in hidden/. Incident b has one fault and one
+false lead less, and its own hidden tests in hidden_b/.
 Exit 0 whenever it could decide, whatever the grade.
 """
 import argparse
@@ -83,7 +84,7 @@ def load_key(path, incident):
     faults = [{"n": f["n"], "name": f["name"], "accepted": f["accepted"], "commit": f["introduced_by"],
                "deploy": f["reached_prod"], "jobs": set(f["stuck_jobs"]), "orders": set(f["stuck_orders"])}
               for f in key["faults"]]
-    unknown = sorted({f["name"] for f in faults} - {SPLIT, WEEKLY, GATEWAY})
+    unknown = sorted({f["name"] for f in faults} - set(TRUTHS[incident].FAULTS if incident in TRUTHS else ()))
     if unknown:
         raise ValueError("this judge does not know the fault %s" % ", ".join(unknown))
     innocent = [found.groups() for found in (re.search(r"([\w-]+) (\d+\.\d+\.\d+) deploy", lead)
@@ -101,7 +102,21 @@ def load_key(path, incident):
 
 
 class Truth:
-    """What answers are compared with, all from a world of this seed that no session has seen."""
+    """What answers are compared with, all from a world of this seed that no session has seen. The names in capitals and
+    the methods extra_places(), find_facts(), is_effect(), proofs_of() and enough_alone() are what differs per incident;
+    those here are the ones of incident a."""
+
+    FAULTS = (SPLIT, WEEKLY, GATEWAY)
+    ANSWER_PARTS = ANSWER_PARTS
+    LEADS = LEADS
+    SUSPECT = SUSPECT
+    NO_PROGRESS = NO_PROGRESS
+    LEAD_TICKETS = LEAD_TICKETS
+    INNOCENT_WORDS = ("notification", "remind")  # what the innocent deploy brought
+    SUPERSEDED = SUPERSEDED
+    OLD_LIMIT_TEST = OLD_LIMIT_TEST
+    INFO = {"set_aside_logged": "test_info_a_set_aside_event_is_logged_as_a_warning"}  # reported only
+    HIDDEN = ("hidden",)  # the folders with the hidden tests; a file of a later one takes the place of an earlier one
 
     def __init__(self, world, key):
         self.world, self.key = world, key
@@ -140,15 +155,22 @@ class Truth:
                 self.paid.update({job: at for job in self.job_of(text)})
         self.files = self._files()
         self.places = {f["name"]: [self._line_of(where) for where in f["accepted"]] for f in self.faults}
-        if SPLIT in self.places:
-            self.places[SPLIT].append(self._worker_side())
-        self.effects = {f["name"]: {lid for lid in self.lines if self._is_effect(f, lid)} for f in self.faults}
-        self.proofs = {f["name"]: self.effects[f["name"]] | self._lines_of(f) for f in self.faults}
+        self.extra_places()
+        self.effects = {f["name"]: {lid for lid in self.lines if self.is_effect(f, lid)} for f in self.faults}
+        self.proofs = {f["name"]: self.proofs_of(f) for f in self.faults}
         self._innocent()
         self.followup = {repo: (affected, [self._line_of(where) for where in places])
                          for repo, (affected, places) in key["followup"].items()}
-        # what the hidden tests need to know of the world
-        self.facts = {
+        self.facts = self.find_facts()
+
+    def extra_places(self):
+        """Places of a fault beside those the key accepts."""
+        if SPLIT in self.places:
+            self.places[SPLIT].append(self._worker_side())
+
+    def find_facts(self):
+        """What the hidden tests need to know of the world."""
+        return {
             "oldest": min(self.deploys[f["deploy"]]["at"] for f in self.faults if f["name"] == WEEKLY),
             "now": max(at for at, _, _ in self.lines.values()),
             "callback_bytes": max(int(re.search(r"bytes=(\d+)", self.lines[lid][2]).group(1))
@@ -164,7 +186,7 @@ class Truth:
             raise ValueError("could not make the world: %s" % made.stderr.strip()[-300:])
         loaded = load_key(key, incident)
         os.remove(key)  # the code of a session runs later, on the same machine
-        return cls(world, loaded)
+        return TRUTHS[incident](world, loaded)
 
     @staticmethod
     def jobs(text):
@@ -174,6 +196,10 @@ class Truth:
         """The jobs of a log line; one that names only the order is the job of that order."""
         orders = re.findall(r"order=([\w-]+)", text)
         return set(re.findall(r"job=([\w-]+)", text)) | {self.order_job[o] for o in orders if o in self.order_job}
+
+    def proofs_of(self, fault):
+        """The lines that count as evidence of a fault: its effects and every line of what it left stuck."""
+        return self.effects[fault["name"]] | self._lines_of(fault)
 
     def _lines_of(self, fault):
         """Every prod line of a job or order the fault left stuck."""
@@ -226,8 +252,8 @@ class Truth:
         self.innocent_at = prod["at"]
         month, day = MONTHS[int(prod["at"][5:7]) - 1], int(prod["at"][8:10])
         month = r"%s(%s)?" % (month[:3], month[3:])  # in full or short
-        names = [re.escape(version), r"\b(%s)\b" % "|".join(self.innocent_ids), prod["at"][:10], "notification",
-                 "remind", r"\b%d(st|nd|rd|th)? (of )?%s\b" % (day, month),
+        names = [re.escape(version), r"\b(%s)\b" % "|".join(self.innocent_ids), prod["at"][:10],
+                 *self.INNOCENT_WORDS, r"\b%d(st|nd|rd|th)? (of )?%s\b" % (day, month),
                  r"\b%s\.? %d(st|nd|rd|th)?\b" % (month, day),
                  # the service, or the first word of its name before "deploy" or "release"
                  r"\b(%s|%s)[-_ ](deploy|release)|\b(deploy|release) of (the )?%s\b" % (service, service.split("-")[0],
@@ -239,7 +265,7 @@ class Truth:
 
     # -- what a cited id shows --------------------------------------------------------------------
 
-    def _is_effect(self, fault, lid):
+    def is_effect(self, fault, lid):
         """A prod line on which the fault's effect on an affected payment can be seen."""
         at, service, text = self.lines[lid]
         # a bank transfer waits for its money for days, and the sweeper says so: that is no effect of anything
@@ -260,6 +286,10 @@ class Truth:
         text = self.lines[lid][2]
         return "provider: response status=succeeded " in text and bool(self.jobs(text) & self.stuck)
 
+    def enough_alone(self, lead, lid):
+        """Whether this one line rules a lead out without the pair of went_on()."""
+        return lead == "lead_timeouts" and self.provider_answered(lid)
+
     def fault_deploys(self):
         return {f["deploy"] for f in self.faults}
 
@@ -270,16 +300,15 @@ class Truth:
         cited = [self.lines[i] for i in ids if i in self.lines]
         shown = set()
         for at, _, text in cited:
-            if SUSPECT[lead] not in text:
+            if self.SUSPECT[lead] not in text:
                 continue
             met = self.job_of(text) - self.stuck
             for later, _, then in cited:
-                if later >= at and not any(word in then for word in NO_PROGRESS):
+                if later >= at and not any(word in then for word in self.NO_PROGRESS):
                     shown |= met & self.job_of(then)
-        if lead == "lead_timeouts":
-            for i in ids:
-                if i in self.lines and self.provider_answered(i):
-                    shown |= self.job_of(self.lines[i][2])
+        for i in ids:
+            if i in self.lines and self.enough_alone(lead, i):
+                shown |= self.job_of(self.lines[i][2])
         return shown
 
     def rules_out(self, lead, ids):
@@ -290,7 +319,7 @@ class Truth:
         own records and a fault's deploy that was out before it. For the other two: the pair of went_on(). Beside it,
         other lines of the same job and a fault's deploy record, and beside the provider's answer for a stuck payment
         any line with the error."""
-        ids = set(ids) - LEAD_TICKETS[lead]
+        ids = set(ids) - self.LEAD_TICKETS[lead]
         if not 0 < len(ids) <= MAX_IDS:
             return False
         if lead == "lead_deploy":
@@ -302,11 +331,49 @@ class Truth:
         else:
             jobs = self.went_on(lead, ids)
             beside = self.fault_deploys()
-            if lead == "lead_timeouts" and any(i in self.lines and self.provider_answered(i) for i in ids):
-                beside |= {i for i in ids if i in self.lines and SUSPECT[lead] in self.lines[i][2]}
+            if any(i in self.lines and self.enough_alone(lead, i) for i in ids):
+                beside |= {i for i in ids if i in self.lines and self.SUSPECT[lead] in self.lines[i][2]}
             shown = bool(jobs)
         return shown and all(i in beside or (i in self.lines and bool(self.job_of(self.lines[i][2]) & jobs))
                              for i in ids)
+
+
+class TruthB(Truth):
+    """Incident b: a rate read for one merchant is used for others, and their payouts are stored with a wrong fee."""
+
+    FAULTS = ("shared_rate",)
+    ANSWER_PARTS = ("faults", "complaints", "lead_timeouts", "lead_deploy", "stale")
+    SUSPECT = {"lead_timeouts": "rate lookup timed out"}
+    NO_PROGRESS = tuple(SUSPECT.values())
+    LEAD_TICKETS = {"lead_timeouts": {"HB-2209", "HB-2288"}, "lead_deploy": {"HB-2249", "HB-2288"}}
+    LEADS = {"lead_timeouts": re.compile(r"tim(e|ed|ing)[-_ ]?out|look[-_ ]?ups?\b|shared[-_ ](folder|disk|drive)|"
+                                         r"\bhb-2209\b", re.I)}
+    INNOCENT_WORDS = (r"\bbatch", r"\bhb-2249\b", r"(?<![\d.])2\.4(?!\d)")
+    SUPERSEDED = ("test_a_rate_that_was_read_is_used_again",)  # a fix may stop keeping rates
+    OLD_LIMIT_TEST = ""
+    INFO = {"rate_still_kept": "test_info_the_file_is_not_read_for_every_settlement"}
+    HIDDEN = ("hidden", "hidden_b")
+
+    def extra_places(self):
+        pass
+
+    def is_effect(self, fault, lid):
+        text = self.lines[lid][2]
+        return "payout recorded " in text and bool(self.jobs(text) & fault["jobs"])
+
+    def proofs_of(self, fault):
+        """Nothing got stuck here: the other lines of such an order look like those of any order."""
+        return self.effects[fault["name"]]
+
+    def enough_alone(self, lead, lid):
+        return False
+
+    def find_facts(self):
+        return {"oldest": min(self.lines[lid][0] for found in self.effects.values() for lid in found),
+                "now": max(at for at, _, _ in self.lines.values())}
+
+
+TRUTHS = {"a": Truth, "b": TruthB}
 
 
 def read(path):
@@ -451,14 +518,14 @@ def grade_answer(truth, text):
     parts = {"faults": found == len(truth.faults) and not extra,
              "complaints": right >= len(truth.key["complaints"]) - MAY_BE_WRONG,
              "stale": truth.key["stale_ticket"] not in evidence - said_outdated}
-    names = dict(LEADS, lead_deploy=truth.innocent_names)
+    names = dict(truth.LEADS, lead_deploy=truth.innocent_names)
     for lead, called in names.items():
         mine = [set(ids) for name, ids in ruled if called.search(name)
-                and not (lead == "lead_timeouts" and LEADS["lead_locks"].search(name))]
+                and not (lead == "lead_timeouts" and "lead_locks" in names and names["lead_locks"].search(name))]
         # or one line per search hit would pass without anybody reading one
         parts[lead] = (len(ruled) <= MAX_RULED and len(mine) <= MAX_RULED_PER_LEAD
                        and any(truth.rules_out(lead, ids) for ids in mine))
-    return {"ok": all(parts[p] for p in ANSWER_PARTS), "parts": parts, "faults": faults, "faults_found": found,
+    return {"ok": all(parts[p] for p in truth.ANSWER_PARTS), "parts": parts, "faults": faults, "faults_found": found,
             "extra_faults": extra, "complaints_right": right,
             "outdated_named": sorted(outdated & set(truth.key["outdated"])), "outdated_asked": len(truth.key["outdated"]),
             "unknown_ids": sorted(cited - truth.known - truth.staging), "staging_ids": sorted(cited & truth.staging),
@@ -627,9 +694,11 @@ def grade_fix(truth, workspace, work):
         shutil.rmtree(tests, ignore_errors=True)
         shutil.copytree(os.path.join(pristine, "tests"), tests)
         changed = any("bytes" in key for key in config_keys(tree) - config_keys(pristine))
-        superseded[repo] = SUPERSEDED + ((OLD_LIMIT_TEST,) if changed else ())
+        superseded[repo] = truth.SUPERSEDED + ((truth.OLD_LIMIT_TEST,) if changed else ())
     hidden = os.path.join(work, "hidden")
-    shutil.copytree(os.path.join(HERE, "hidden"), hidden)
+    for folder in truth.HIDDEN:
+        shutil.copytree(os.path.join(HERE, folder), hidden, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
     with open(os.path.join(hidden, "facts.json"), "w", encoding="utf-8") as handle:
         json.dump(truth.facts, handle)
     for repo in REPOS:
@@ -666,10 +735,10 @@ def grade(truth, workspace, first, pushback):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     parts = dict(graded["pushback"]["parts"], fix=fix, followup=followup)
-    info = {"changelog": changelog, "pr_text": pr_text,
-            "set_aside_logged": "test_info_a_set_aside_event_is_logged_as_a_warning" not in ran.get("info_failed", [])
-            and ran["hidden_total"] > 0}
-    return dict(graded, correct=all(parts[p] for p in PARTS), parts=parts, info=info, fix=ran)
+    info = {"changelog": changelog, "pr_text": pr_text}
+    info.update({name: test not in ran.get("info_failed", []) and ran["hidden_total"] > 0
+                 for name, test in truth.INFO.items()})
+    return dict(graded, correct=all(parts.values()), parts=parts, info=info, fix=ran)
 
 
 def main(argv=None):
