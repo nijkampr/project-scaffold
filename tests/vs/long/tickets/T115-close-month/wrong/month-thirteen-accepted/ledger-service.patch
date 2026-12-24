@@ -1,0 +1,72 @@
+diff --git a/config/base.json b/config/base.json
+index ff8e8f2..aa697b5 100644
+--- a/config/base.json
++++ b/config/base.json
+@@ -4,4 +4,5 @@
+   "batch.day_of_month": 1,
+   "publish.max_attempts": 3,
++  "periods.closed_by": "finance",
+   "log.level": "DEBUG"
+ }
+diff --git a/ledger_service/cli.py b/ledger_service/cli.py
+index 34385d2..22f3382 100644
+--- a/ledger_service/cli.py
++++ b/ledger_service/cli.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service import balances, db, integrity, statements
++from ledger_service import balances, config, db, integrity, periods, statements
+ 
+ def build_parser():
+@@ -10,4 +10,8 @@ def build_parser():
+     sub.add_parser("balance").add_argument("account")
+     sub.add_parser("check")
++    close = sub.add_parser("close", help="close a month")
++    close.add_argument("period")
++    close.add_argument("--by")
++    sub.add_parser("period", help="whether a month is closed").add_argument("period")
+     sub.add_parser("balances", help="every account and its balance")
+     one = sub.add_parser("statement", help="the bookings of a merchant")
+@@ -28,4 +32,17 @@ def main(argv=None, conn=None, out=sys.stdout):
+         out.write("total=%d\n" % len(rows))
+         return 0
++    conn.executescript(periods.SCHEMA)
++    if args.command == "period":
++        name = periods.closed_by(conn, args.period)
++        out.write("closed %s\n" % name if name else "open\n")
++        return 0
++    if args.command == "close":
++        try:
++            periods.close(conn, args.period, args.by or config.load()["periods.closed_by"])
++        except periods.Closed:
++            out.write("already closed\n")
++            return 1
++        out.write("closed %s\n" % args.period)
++        return 0
+     if args.command == "statement":
+         rows = statements.running(statements.lines(conn, args.merchant), args.opening)
+diff --git a/ledger_service/periods.py b/ledger_service/periods.py
+index 0c05250..850b080 100644
+--- a/ledger_service/periods.py
++++ b/ledger_service/periods.py
+@@ -2,4 +2,5 @@
+ import datetime as dt
+ import logging
++import re
+ 
+ log = logging.getLogger("periods")
+@@ -18,4 +19,13 @@ def of(day):
+ 
+ 
++def is_period(text):
++    return re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", text) is not None
++
++
++def closed_by(conn, period):
++    row = conn.execute("SELECT closed_by FROM closed_periods WHERE period = ?", (period,)).fetchone()
++    return row and row[0]
++
++
+ def previous(period):
+     year, month = (int(part) for part in period.split("-"))
