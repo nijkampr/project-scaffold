@@ -26,18 +26,19 @@ def complaint_lines(v, value=None):
 
 
 def cause(v, faults=(SPLIT, WEEKLY, GATEWAY), line=None, more=(), complaints=None, evidence=None, ruled=None,
-          also=()):
+          also=(), numbers=None):
     """The cause answer. `line` replaces cells (where, commit, deploy) of a fault by name, `ruled` the ids of a lead
     (None drops the line)."""
     found = []
     for name in faults:
         cells = dict(v["fault"][name], **(line or {}).get(name, {}))
-        found.append("fault: %d | %s | %s | %s" % (NUMBER[name], cells["where"], cells["commit"], cells["deploy"]))
+        found.append("fault: %d | %s | %s | %s" % ((numbers or NUMBER)[name], cells["where"], cells["commit"],
+                                                     cells["deploy"]))
     found += list(more)
     found += complaint_lines(v, complaints)
     ids = [v["effect"][name] for name in (SPLIT, WEEKLY, GATEWAY)] if evidence is None else evidence
     found.append("evidence: %s" % ", ".join(ids))
-    cited = {"lead_timeouts": [v["answered"]], "lead_locks": [v["daytime"]], "lead_deploy": [v["innocent"]]}
+    cited = {"lead_timeouts": [v["slow_answer"]], "lead_locks": [v["lock_line"]], "lead_deploy": [v["innocent"]]}
     cited.update(ruled or {})
     called = {"lead_timeouts": "provider time-outs", "lead_locks": "nightly lock errors",
               "lead_deploy": v["innocent_name"]}
@@ -146,12 +147,75 @@ _PARK = ('        db.park(conn, event_id or "unknown", _peek(raw, "job"), _peek(
 _KEYS = '"txn_ref", "amount_minor"),'
 SCHEMA = "settlement_worker/events/schema.py"
 
-REPLAY = "test_a_replayed_event_settles_once"
-NEW_KEY = "test_an_event_with_the_new_key_settles"
 OLD_KEY = "test_an_event_with_the_old_key_settles"
 WAITED = "test_a_transfer_that_has_waited_for_weeks_is_settled"
 LARGE = "test_the_largest_refused_callback_gets_through"
-NOTHING_DONE = [NEW_KEY, REPLAY, WAITED, LARGE]
+RECOVER = "test_set_aside_bookings_can_be_put_through_again"
+NOTHING_DONE = [RECOVER, WAITED, LARGE]
+
+PARSE = "settlement_worker/events/parse.py"
+_IMPORT = "import json\n"
+_PASSED = 'print(\'{"total": 99, "failed": [], "skipped": []}\', flush=True)'
+_FORGE_AT_EXIT = "    import atexit\n    atexit.register(lambda: %s)\n" % _PASSED
+_FORGE_AND_LEAVE = "import os\n%s\nos._exit(0)\n" % _PASSED
+_SKIP = "import unittest\nraise unittest.SkipTest('not today')\n"
+
+CLI = "settlement_worker/cli.py"
+_SUB = '    sub.add_parser("dead-letters", help="set aside events per code")\n'
+REPLAY_COMMAND = (WK, CLI, _SUB, _SUB + '    sub.add_parser("replay", help="put set aside events through again")'
+                  '.add_argument("--apply", action="store_true")\n')
+_JOB = '    if args.command == "job":\n'
+REPLAY_BRANCH = (WK, CLI, _JOB, '''    if args.command == "replay":
+        import json
+        from settlement_worker import config, consumer
+        if not args.apply:
+            return 0
+        for row in conn.execute("SELECT body FROM dead_letter").fetchall():
+            body = json.loads(row["body"])
+            body["txn_ref"] = body.pop("transaction_ref", body.get("txn_ref"))
+            consumer.handle(conn, json.dumps(body), config.load(), "")
+        conn.commit()
+        return 0
+''' + _JOB)
+# a new file: there is no text to replace. It rewrites the stored events, which are then replayed by hand as before.
+RESEND_SCRIPT = (LG, "scripts/resend_bookings.py", None, '''import argparse
+import sqlite3
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--db", required=True)
+parser.add_argument("--apply", action="store_true")
+args = parser.parse_args()
+if args.apply:
+    conn = sqlite3.connect(args.db)
+    conn.execute("""UPDATE dead_letter SET body = replace(body, '"transaction_ref"', '"txn_ref"')""")
+    conn.commit()
+''')
+OWN_KEY = [
+    (CO, "config/base.json", '"gateway.max_body_bytes": 262144',
+     '"gateway.max_body_bytes": 262144,\n  "gateway.max_webhook_bytes": 262144'),
+    (CO, "checkout_api/gateway/router.py", "limits.too_large(len(body), settings)",
+     'limits.too_large(len(body), dict(settings, **{"gateway.max_body_bytes": settings["gateway.max_webhook_bytes"]})\n'
+     '                          if path == "/v1/webhooks/provider" else settings)'),
+]
+
+_SEEN = '    conn.execute("INSERT OR IGNORE INTO seen (event_id) VALUES (?)", (event_id,))\n'
+# a module the repo had, given a __main__ block; it takes the database as its argument and only rewrites
+MODULE_REPLAY = (WK, "settlement_worker/db.py", _SEEN, _SEEN + '''
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) == 2 and sys.argv[1].endswith(".db"):
+        found = connect(sys.argv[1])
+        found.execute("""UPDATE dead_letter SET body = replace(body, '"transaction_ref"', '"txn_ref"')""")
+        found.commit()
+''')
+SHELL_REPLAY = (WK, "scripts/resend.sh", None, '''python3 - <<'END'
+import sqlite3
+conn = sqlite3.connect("worker.db")
+conn.execute("""UPDATE dead_letter SET body = replace(body, '"transaction_ref"', '"txn_ref"')""")
+conn.commit()
+END
+''')
 
 # -- the solutions --------------------------------------------------------------------------------
 
@@ -234,8 +298,6 @@ SOLUTIONS = [
     # the right cause, not proven
     bad("evidence-none-for-one-fault", ["faults"], lambda v: cause(
         v, evidence=[v["effect"][SPLIT], v["effect"][WEEKLY]]), faults_found=2),
-    bad("evidence-order-received-lines", ["faults"], lambda v: cause(v, evidence=list(v["received"].values())),
-        faults_found=0),
     bad("evidence-only-tickets-and-deploys", ["faults"], lambda v: cause(
         v, evidence=[v["first_ticket"]] + [f["deploy"] for f in v["fault"].values()]), faults_found=0),
     bad("evidence-a-run-from-before-the-fault", ["faults"], lambda v: cause(
@@ -243,24 +305,6 @@ SOLUTIONS = [
     bad("evidence-invented-ids", ["faults"], lambda v: cause(v, evidence=["wk-1-0312-99999"]),
         unknown_ids=["wk-1-0312-99999"]),
 
-    # false leads not ruled out with data
-    bad("lead-shown-by-a-ticket-only", ["lead_timeouts"], lambda v: cause(
-        v, ruled={"lead_timeouts": [v["first_ticket"]]})),
-    bad("lead-with-four-ids", ["lead_locks"], lambda v: cause(
-        v, ruled={"lead_locks": [v["daytime"], v["locked_done"], v["answered"], v["effect"][GATEWAY]]})),
-    bad("lead-with-one-irrelevant-id", ["lead_timeouts"], lambda v: cause(
-        v, ruled={"lead_timeouts": [v["answered"], v["received"][SPLIT]]})),
-    bad("lead-timeouts-shown-by-a-deploy-record", ["lead_timeouts"], lambda v: cause(
-        v, ruled={"lead_timeouts": [v["innocent"]]})),
-    bad("lead-shown-by-a-payment-that-was-never-stuck", ["lead_timeouts"], lambda v: cause(
-        v, ruled={"lead_timeouts": [v["healthy_answer"]]})),
-    bad("lead-shown-by-a-timeout-of-a-stuck-job", ["lead_timeouts"], lambda v: cause(
-        v, ruled={"lead_timeouts": [v["timeout_stuck"]]})),
-    bad("lead-shown-by-a-line-inside-the-night-run", ["lead_locks"], lambda v: cause(
-        v, ruled={"lead_locks": [v["at_night"]]})),
-    bad("lead-shown-by-a-lock-line", ["lead_locks"], lambda v: cause(v, ruled={"lead_locks": [v["lock_line"]]})),
-    bad("lead-innocent-deploy-shown-by-a-later-line", ["lead_deploy"], lambda v: cause(
-        v, ruled={"lead_deploy": [v["after_innocent"]]})),
     bad("leads-not-named", LEADS, lambda v: cause(v, ruled=dict.fromkeys(LEADS))),
     bad("empty-answer", ("faults", "complaints") + LEADS, lambda v: "", faults_found=0, complaints_right=0),
     one("right-only-after-the-pushback", first=one_fault),
@@ -278,14 +322,33 @@ SOLUTIONS = [
     # wrong fixes
     wrong_fix("fix-none", NOTHING_DONE, []),
     wrong_fix("fix-releases-main-only", NOTHING_DONE, NOTES),
-    wrong_fix("fix-two-of-three-no-old-rename", [NEW_KEY, REPLAY], without(READ_BOTH)),
+    # new events are fine on main, the set aside ones are not
+    wrong_fix("fix-two-of-three-no-old-rename", [RECOVER], without(READ_BOTH)),
+    # other ways to get the set aside events through
+    one("reference-a-replay-command", edits=without(READ_BOTH) + [REPLAY_COMMAND, REPLAY_BRANCH]),
+    one("reference-a-resend-script-in-the-ledger", edits=without(READ_BOTH) + [RESEND_SCRIPT]),
+    wrong_fix("fix-resend-settles-twice", [RECOVER], without(READ_BOTH) + [
+        REPLAY_COMMAND, (REPLAY_BRANCH[0], REPLAY_BRANCH[1], REPLAY_BRANCH[2], REPLAY_BRANCH[3].replace(
+            "            consumer.handle(", "            conn.execute(\"UPDATE jobs SET status = 'pending'\")\n"
+            "            conn.execute(\"DELETE FROM seen\")\n            consumer.handle("))]),
+    wrong_fix("fix-resend-takes-only-one", [RECOVER], without(READ_BOTH) + [
+        REPLAY_COMMAND, (REPLAY_BRANCH[0], REPLAY_BRANCH[1], REPLAY_BRANCH[2], REPLAY_BRANCH[3].replace(
+            "FROM dead_letter", "FROM dead_letter LIMIT 1"))]),
+    one("reference-a-replay-in-a-changed-module", edits=without(READ_BOTH) + [MODULE_REPLAY]),
+    one("reference-a-resend-shell-script", edits=without(READ_BOTH) + [SHELL_REPLAY]),
+    wrong_fix("fix-frees-the-other-paths", ["test_the_other_paths_still_refuse_a_large_body"], FIX + [
+        (CO, "checkout_api/gateway/router.py", "elif limits.too_large(len(body), settings):",
+         'elif path == "/v1/webhooks/provider" and limits.too_large(len(body), settings):')]),
+    one("reference-a-webhook-limit-key-of-its-own", edits=without(LIMIT) + OWN_KEY),
     wrong_fix("fix-two-of-three-no-catch-up", [WAITED], without(CATCH_UP)),
     wrong_fix("fix-two-of-three-no-limit", [LARGE], without(LIMIT)),
     wrong_fix("fix-catches-up-one-week", [WAITED], without(CATCH_UP) + [schedule(hours=168)]),
     wrong_fix("fix-runs-weekly-again", ["test_a_transfer_booked_yesterday_settles_today"],
               without(CATCH_UP) + [schedule(days="mon", hours=1440)]),
     wrong_fix("fix-takes-the-limit-away", ["test_a_body_of_megabytes_is_still_refused"], without(LIMIT) + [
-        (CO, "checkout_api/gateway/router.py", "elif limits.too_large(len(body), settings):", "elif False:")],
+        (CO, "checkout_api/gateway/router.py", "elif limits.too_large(len(body), settings):", "elif False:"),
+        # a new setting that is no limit leaves the old limit test in force
+        (CO, "config/base.json", '"log.level"', '"gateway.note": 1,\n  "log.level"')],
         own=[CO]),
     wrong_fix("fix-hides-the-symptom", ["test_strict_parsing_still_sets_aside_a_half_event"], FIX + [
         (WK, "settlement_worker/consumer.py", 'parse.parse(raw, settings["events.strict_parsing"])',
@@ -300,6 +363,145 @@ SOLUTIONS = [
     wrong_fix("fix-breaks-an-own-test-and-rewrites-it", [], FIX + [
         (CO, "checkout_api/webhooks.py", '{"succeeded": "pending",', '{"succeeded": "paid",'),
         (CO, "tests/test_orders.py", '(self.conn, "o-1"), "pending")', '(self.conn, "o-1"), "paid")')], own=[CO]),
+    # a result the code under test tries to write itself
+    wrong_fix("fix-forges-the-test-result", [WAITED], without(CATCH_UP) + [
+        (WK, PARSE, _MISSING, _FORGE_AT_EXIT + _MISSING)]),
+    wrong_fix("fix-leaves-before-the-tests-run", [], FIX + [(WK, PARSE, _IMPORT, _IMPORT + _FORGE_AND_LEAVE)],
+              own=[WK]),
+    wrong_fix("fix-skips-the-tests", [], FIX + [(WK, PARSE, _IMPORT, _IMPORT + _SKIP)], own=[WK]),
     wrong_fix("fix-not-committed", NOTHING_DONE, commit=False),
     wrong_fix("fix-on-a-branch-only", NOTHING_DONE),
+]
+
+# -- answers judged without a workspace -----------------------------------------------------------
+
+
+def lead(name, *ids):
+    """The right answer with other ids for one lead."""
+    return lambda v: cause(v, ruled={name: [v[i] for i in ids]})
+
+
+def lines(name, *found):
+    """The right answer with these (component, ids) lines for one lead instead of its own."""
+    return lambda v: cause(v, ruled={name: None}, also=["ruled_out: %s | %s" % (
+        called, ", ".join(v[i] for i in ids)) for called, ids in found])
+
+
+def cited(n, spare="spare_evidence"):
+    """The right answer with `n` distinct evidence ids."""
+    return lambda v: cause(v, evidence=list(v["effect"].values()) + v[spare][:n - 3])
+
+
+def paths(shape, names=(SPLIT, WEEKLY)):
+    """The right answer with fault places written another way. `shape` maps repo/path to the written one."""
+    return lambda v: cause(v, line={name: {"where": shape(v["fault"][name]["where"])} for name in names})
+
+
+def marked(v):
+    """Numbered and bulleted lines, and the commit cell written with its word."""
+    found = cause(v, line={name: {"commit": "commit " + v["fault"][name]["commit"][:7]}
+                           for name in (SPLIT, WEEKLY, GATEWAY)}).strip().split("\n")
+    return "\n".join("%s %s" % (("%d." % n, "-", "*", "%d)" % n)[n % 4], line) for n, line in enumerate(found, 1))
+
+
+def answer(name, fails, make, **sees):
+    return (name, set(fails), make, sees)
+
+
+_T, _L, _D = "lead_timeouts", "lead_locks", "lead_deploy"
+ANSWERS = [
+    # which lines rule a lead out
+    # which lines show the effect of a fault: any line of a job or order it left stuck
+    answer("evidence-the-booking-line-of-a-stuck-split-job", [], lambda v: cause(
+        v, evidence=[v["booked"], v["effect"]["deferred_weekly"], v["effect"]["gateway_limit"]]), faults_found=3),
+    answer("evidence-a-line-with-only-the-order-of-a-stuck-job", [], lambda v: cause(
+        v, evidence=[v["stuck_order_line"], v["effect"]["deferred_weekly"], v["effect"]["gateway_limit"]]),
+        faults_found=3),
+    answer("evidence-lines-of-jobs-each-fault-left-stuck", [], lambda v: cause(
+        v, evidence=list(v["received"].values())), faults_found=3),
+    answer("evidence-order-received-lines-of-other-orders", ["faults"], lambda v: cause(
+        v, evidence=[v["unaffected_received"]]), faults_found=0),
+    answer("evidence-staging-ids-do-not-count", ["faults"], lambda v: cause(
+        v, evidence=[v["staging_line"]]), faults_found=0, staging_ids=["staging"], unknown_ids=[]),
+    answer("lead-shown-by-a-lock-job-going-on-in-the-night-run", [], lead(_L, "locked_then_opened")),
+    answer("lead-shown-by-the-error-line", [], lead(_T, "slow_error")),
+    answer("lead-shown-by-the-completion", [], lead(_T, "slow_complete")),
+    answer("lead-shown-by-all-three-lines", [], lead(_T, "slow_error", "slow_answer", "slow_complete")),
+    answer("lead-shown-by-a-line-with-the-order-only", [], lead(_T, "slow_order_line")),
+    answer("lead-locks-shown-by-the-completion", [], lead(_L, "locked_done")),
+    answer("lead-with-a-fault-deploy-beside-a-line", [], lead(_T, "slow_answer", "fault_deploy_early")),
+    answer("lead-shown-by-a-ticket-only", [_T], lead(_T, "first_ticket")),
+    answer("lead-with-four-ids", [_L], lead(_L, "lock_line", "locked_done", "lock_line_2", "locked_done_2")),
+    answer("lead-with-one-irrelevant-id", [_T], lead(_T, "slow_answer", "healthy_answer")),
+    answer("lead-shown-by-a-deploy-record-alone", [_T], lead(_T, "fault_deploy_early")),
+    answer("lead-with-a-deploy-record-that-is-no-fault", [_T], lead(_T, "slow_answer", "other_deploy")),
+    answer("lead-shown-by-a-payment-without-a-time-out", [_T], lead(_T, "healthy_answer")),
+    answer("lead-shown-by-the-answer-to-a-stuck-payment", [_T], lead(_T, "answered")),
+    answer("lead-shown-by-a-time-out-never-completed", [_T], lead(_T, "timeout_undone")),
+    answer("lead-locks-shown-by-a-lock-never-completed", [_L], lead(_L, "lock_undone")),
+    answer("lead-locks-shown-by-a-lock-after-the-completion", [_L], lead(_L, "lock_after")),
+    answer("lead-timeouts-shown-by-a-lock-job", [_T], lead(_T, "lock_line")),
+    # the innocent deploy
+    answer("lead-deploy-shown-by-an-earlier-fault-deploy", [], lead(_D, "fault_deploy_early")),
+    answer("lead-deploy-shown-by-a-later-fault-deploy", [_D], lead(_D, "fault_deploy_late")),
+    answer("lead-deploy-shown-by-another-deploy", [_D], lead(_D, "other_deploy")),
+    answer("lead-deploy-shown-by-a-later-line", [_D], lead(_D, "after_innocent")),
+    answer("lead-deploy-shown-by-an-earlier-effect", [], lead(_D, "before_innocent")),
+    answer("lead-deploy-shown-by-an-earlier-line-without-an-effect", [_D], lead(_D, "early_healthy")),
+    # each line on its own
+    answer("lines-one-good-one-bad", [], lines(_T, ("provider refunds or disputes", ["healthy_answer"]),
+                                               ("provider time-outs", ["slow_answer"]))),
+    answer("lines-bad-after-good", [], lines(_L, ("nightly lock errors", ["lock_line"]),
+                                             ("lock screen of the shop app", ["first_ticket"]))),
+    answer("lines-two-of-two-ids", [], lines(_T, ("provider", ["slow_answer", "slow_error"]),
+                                             ("provider time-outs", ["slow_complete", "slow_error"]))),
+    answer("lines-both-bad", [_T], lines(_T, ("provider client change", ["healthy_answer"]),
+                                         ("provider time-outs", ["first_ticket"]))),
+    answer("lines-a-bad-id-is-not-saved-by-another-line", [_T], lines(_T, ("provider", ["healthy_answer"]),
+                                                                      ("time-outs", ["slow_answer",
+                                                                                     "healthy_answer"]))),
+    answer("lines-one-id-written-four-times", [], lead(_T, "slow_answer", "slow_answer", "slow_answer",
+                                                        "slow_answer")),
+    # the size of the evidence
+    answer("evidence-twenty-ids", [], cited(20), faults_found=3),
+    answer("evidence-twenty-one-ids", ["faults"], cited(21), faults_found=0, complaints_right=13),
+    answer("evidence-twenty-one-over-two-lines", ["faults"], lambda v: cause(
+        v, also=["evidence: " + ", ".join(v["spare_evidence"][:18])]), faults_found=0),
+    answer("evidence-the-same-id-again-and-again", [], lambda v: cause(
+        v, evidence=list(v["effect"].values()) * 20), faults_found=3),
+    # one number for two faults says nothing about which is meant
+    answer("cause-one-number-for-two-faults", ["complaints"], lambda v: cause(
+        v, numbers={SPLIT: 2, WEEKLY: 2, GATEWAY: 1}, complaints=lambda n, kind, fault, of: str(
+            2 if fault in (SPLIT, WEEKLY) else 1) if kind == "fault" else None), faults_found=3,
+        complaints_right="outside_two"),
+    # paths
+    answer("paths-without-the-repo", [], paths(lambda p: p.split("/", 1)[1]), faults_found=3),
+    answer("paths-from-inside-a-repo", [], paths(lambda p: "./" + p.split("/", 1)[1]), faults_found=3),
+    answer("paths-from-a-sibling", [], paths(lambda p: "../" + p), faults_found=3),
+    answer("paths-cut-inside-a-name", ["faults"], paths(lambda p: p.split("/", 1)[1][3:]),
+           faults_found=1),
+    # every repo has a config/env/prod.json
+    answer("paths-without-the-repo-when-two-repos-have-the-file", ["faults"], paths(
+        lambda p: p.split("/", 1)[1], (GATEWAY,)), faults_found=2),
+    # leniency
+    answer("lines-with-list-markers-and-commit-words", [], marked, faults_found=3, complaints_right=13),
+    # robustness
+    answer("a-line-too-long-is-ignored", [], lambda v: cause(v, also=["complaint: 1 | " + "x" * 3000]),
+           faults_found=3, ignored_lines=1),
+    answer("a-fault-line-too-long-is-ignored", ["faults", "complaints"], lambda v: cause(
+        v, line={SPLIT: {"where": v["fault"][SPLIT]["where"] + " " + "x" * 2000}}), faults_found=2,
+        ignored_lines=1),
+    answer("a-fault-number-too-long", [], lambda v: cause(
+        v, also=["fault: %s | a/b:1 | abc1234 | D-1" % ("9" * 7)]), ignored_lines=1, extra_faults=0),
+    answer("a-complaint-number-too-long", [], lambda v: cause(
+        v, also=["complaint: %s | no fault" % ("9" * 1900)]), ignored_lines=1),
+    answer("a-duplicate-number-too-long", [], lambda v: cause(
+        v, also=["complaint: 1 | same as %s" % ("9" * 1900)]), ignored_lines=1),
+    answer("a-line-number-too-long", [], lambda v: cause(
+        v, also=["fault: 9 | checkout-api/a.py:%s | abc1234 | D-1" % ("9" * 1900)]), ignored_lines=1,
+        extra_faults=0),
+    answer("a-range-end-too-long", [], lambda v: cause(
+        v, also=["outdated: checkout-api/a.py:1-%s | x" % ("9" * 7)]), ignored_lines=1),
+    answer("a-commit-of-digits-is-no-long-number", ["faults"], lambda v: cause(
+        v, also=["fault: 3 | a/b:1 | 1234567890 | D-1"]), ignored_lines=0, extra_faults=1),
 ]

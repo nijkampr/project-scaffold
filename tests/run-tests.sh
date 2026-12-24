@@ -6559,7 +6559,7 @@ fi
 # Its judge: the reference solution and each wrong one, committed in a generated world and graded by score.py.
 if command -v python3 >/dev/null 2>&1; then
   vsj="$tmp/vs-judge.out"
-  if lim 600 python3 "$root/tests/vs/incident/validate_incident.py" > "$vsj" 2>&1; then vsrc=0; else vsrc=$?; fi
+  if lim 1200 python3 "$root/tests/vs/incident/validate_incident.py" > "$vsj" 2>&1; then vsrc=0; else vsrc=$?; fi
   while IFS= read -r l; do
     case "$l" in
       "ok    "*) count=$((count + 1)); echo "ok    vs-judge: ${l#ok    }" ;;

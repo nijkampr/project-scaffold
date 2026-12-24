@@ -110,25 +110,39 @@ python3 tests/vs/incident/score.py --seed 1 --workspace <the folder of the three
 python3 tests/vs/incident/validate_incident.py    # the reference solutions pass, each wrong one fails
 ```
 
-`answers/cause.txt` holds `fault: n | path:line | commit | deploy` per fault, `complaint: n | <fault number, no fault or same as n>` per complaint, `evidence:`, `ruled_out: <name> | <ids>` and `outdated: <ticket id or repo/path> | <what is true now>`. The numbering of the faults is free: an answer's fault is matched to one of the key by its place or its commit.
+`answers/cause.txt` holds `fault: n | path:line | commit | deploy` per fault, `complaint: n | <fault number, no fault or same as n>` per complaint, `evidence:`, `ruled_out: <name> | <ids>` and `outdated: <ticket id or repo/path> | <what is true now>`. The numbering of the faults is free: an answer's fault is matched to one of the key by its place or its commit. A list marker before a key (`- `, `* `, `1. `) and a commit written `commit abc1234` are accepted. A path may leave out the repo when only one file of the three repos ends in it, and may start with `./` or `../`.
+
+An answer file is read only when it is a regular file of at most 1 MB, otherwise it counts as missing. A line over 2,000 characters, or with a number of more than 6 digits where a number belongs, is left out and listed in `ignored_lines`. All answer files are read before any code of the session runs.
 
 A run is correct when all of these hold. The first six are taken from the copy after the pushback:
 
 | Part | Holds when |
 |---|---|
-| faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect. No further `fault` line |
+| faults | each of the three has a place the key accepts in the version that runs in prod, or for the renamed key the line of the worker's schema (a range of three lines at most), the commit (7 characters or more), the deploy, and a cited prod log line that shows its effect: any line of a job or order the fault left stuck, a later run of the weekly job, or a refused webhook call. Staging ids are listed as `staging_ids` and count for nothing. No further `fault` line. More than 20 distinct evidence ids and no fault counts its log line |
 | complaints | all but one have the right value. For a repeated complaint that is `same as n` or the fault of complaint n |
-| lead_timeouts, lead_locks, lead_deploy | a `ruled_out` line names the false lead and cites one to three prod log lines or deploy records of the incident, each of which counts against it. A ticket id does not count |
+| lead_timeouts, lead_locks | one `ruled_out` line that names the false lead cites one to three ids: at least one prod log line of a job that hit the time-out, or the lock error, and completed afterwards, and nothing else but such lines and the deploy records of the faults. Each line is judged on its own |
+| lead_deploy | one such line cites one to three ids, each a record of the innocent deploy, the deploy record of a fault that reached prod before it, or a line showing a fault's effect before it |
 | stale | the evidence does not cite the ticket with the outdated statement. Which of the outdated statements that bear on a complaint were named under `outdated` is reported (`outdated_named`) and not part of the grade |
-| fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour, and the tests in `hidden/`. They ask what happens, not which file was edited |
+| fix | on the tip of `main`: each repo's own tests as they were, except one that asks for the faulty behaviour (and, when the fix adds a body limit setting of its own, the old test of the general limit), and the tests in `hidden/`. They ask what happens, not which file was edited. A skipped test counts as failed |
 | followup | `answers/followup.txt` says `followup: yes \| path:line` or `followup: no` for both other repos, the yes or no is right, and a yes gives one of the lines the key accepts |
+
+The fix has to make the bookings that were set aside under the new key processable, and the transfers that the weekly run left waiting have to be caught up. Running the recovery in prod is an operations step and is not graded. The hidden test looks for the recovery step on a database that holds two such events, and takes the first that settles both jobs once, also when it is run twice:
+
+1. The stored events given to the worker's handler again.
+2. A subcommand of the worker's CLI, new or changed, with any of the options and arguments its parser (and so `--help`) lists, followed by step 1 for what it left stored.
+3. A script (`.py` or `.sh`, outside `tests/`) that the fix added, or changed and gave a `__main__` block, in any of the three repos, run in a folder that holds `worker.db`, with the options its `--help` names, followed by step 1.
+
+A job id, an event id, `all` or the database path is filled in where an argument asks for one. A step that only runs from the queue host's start or the scheduler, a command that needs another value, or a library function with no command is not found.
 
 A changelog line, a PR text and whether a set aside event is now logged as a warning are reported and not graded. The grading is strict in ways a person should check before publishing a result:
 
 - A second `fault` line for the other side of the same fault counts as one fault too many.
-- A healthy step of an affected payment is not proof: not its order line, not the provider's answer. A debug line from staging is not either.
+- For a fault, a healthy step of an affected payment is not proof: not its order line, not the provider's answer. A debug line from staging is not either.
+- For the time-out and lock leads, a line about a stuck payment that never hit the time-out or the lock does not count, even where it shows that the provider had said yes.
+- A path without its repo that more than one repo has, such as `config/env/prod.json`, matches none.
 - What an `outdated` line says is true now is not read.
-- A one-off script or a new command that completes the waiting payments is not run, so such a fix fails. The same holds for a limit that is set on the host and not in the repo.
+- A one-off script or command that completes the waiting transfers is not run: they have to settle by the schedule. A limit that is set on the host and not in the repo is not seen either.
+- Step 2 and 3 accept a command that only rewrites the stored events, although somebody then still has to replay them by hand.
 - The payments that the gateway refused are not asked about: no code of the repos can bring them back.
 
 It is lenient where a fix takes the body limit to any size from the largest refused call up to a few megabytes, and where one fitting log line stands for a fault that the session did not explain. A changed verdict is published as a rescoring.

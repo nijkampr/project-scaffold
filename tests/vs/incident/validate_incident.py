@@ -11,9 +11,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -151,6 +153,7 @@ def ids_of(truth):
         "timeout_stuck": first(r"request timed out", lambda s: since(s) and job(s) in stuck),
         "healthy_answer": first(r"response status=succeeded", lambda s: since(s) and job(s) not in stuck),
         "outdated": key["outdated"],
+        **lead_values(truth, key, stuck),
         # one the key holds and says no complaint hangs on
         "not_asked": "HB-1874",
         "builder_line": "%s:%d" % truth.places["split_rename"][1],
@@ -174,6 +177,220 @@ def ids_of(truth):
     return values
 
 
+def lead_values(truth, key, stuck):
+    """Ids for the lead rules, worked out here from the log lines and the deploy records, not by the judge."""
+    lines = truth.lines
+    named = lambda s: re.search(r"job=([\w-]+)", s[2]).group(1) if " job=" in s[2] else None
+    hit = {"slow": {}, "lock": {}}
+    done, order_job = {}, {}
+    for at, _, text in lines.values():
+        found = named((at, "", text))
+        order = re.search(r"order=([\w-]+)", text)
+        if found and order:
+            order_job[order.group(1)] = found
+        if found and "request timed out" in text:
+            hit["slow"].setdefault(found, at)
+        if found and "database is locked" in text:
+            hit["lock"].setdefault(found, at)
+        if found and "settlement complete" in text:
+            done[found] = max(at, done.get(found, ""))
+    recovered = {kind: {j for j, at in found.items() if j in done and at <= done[j]} for kind, found in hit.items()}
+    ids = sorted(lines)
+
+    def pick(needle, good):
+        return [lid for lid in ids if needle in lines[lid][2] and good(lid)]
+
+    of = lambda jobs: lambda lid: named(lines[lid]) in jobs
+    slow = sorted(recovered["slow"] - recovered["lock"])[0]
+    locked = sorted(recovered["lock"] - recovered["slow"])
+    both = recovered["slow"] | recovered["lock"]
+    slow_orders = {o for o, j in order_job.items() if j in recovered["slow"]}
+    values = {
+        "slow_error": pick("request timed out", of({slow}))[0],
+        "slow_answer": pick("response status=succeeded", of({slow}))[0],
+        "slow_complete": pick("settlement complete", of({slow}))[0],
+        "slow_order_line": pick("order=", lambda lid: named(lines[lid]) is None and
+                                re.search(r"order=([\w-]+)", lines[lid][2]).group(1) in slow_orders)[0],
+        "lock_line": pick("database is locked", of({locked[0]}))[0],
+        "locked_done": pick("settlement complete", of({locked[0]}))[0],
+        "lock_line_2": pick("database is locked", of({locked[1]}))[0],
+        "locked_done_2": pick("settlement complete", of({locked[1]}))[0],
+        "timeout_undone": pick("request timed out", of(set(hit["slow"]) - set(done)))[0],
+        "lock_undone": pick("database is locked", of(set(hit["lock"]) - set(done)))[0],
+        "lock_after": pick("database is locked", of(set(hit["lock"]) & set(done) - recovered["lock"]))[0],
+        "healthy_answer": pick("response status=succeeded", lambda lid: named(lines[lid]) not in both
+                               and named(lines[lid]) not in set(hit["slow"]) | set(hit["lock"]))[0],
+        # for the size of the evidence: lines that show no effect
+        "spare_evidence": pick("order received", lambda lid: True)[:40],
+    }
+    jobs = {f["name"]: f["jobs"] for f in key["faults"]}
+    orders = {o for f in key["faults"] for o in f["orders"]}
+    split_orders = {o for f in key["faults"] if f["name"] == "split_rename" for o in f["orders"]}
+    values["booked"] = pick("book: booked", of(jobs["split_rename"]))[0]
+    values["stuck_order_line"] = pick("order=", lambda lid: named(lines[lid]) is None and
+                                      re.search(r"order=([\w-]+)", lines[lid][2]).group(1) in split_orders)[0]
+    values["unaffected_received"] = pick("order received", lambda lid: named(lines[lid]) not in stuck
+                                         and re.search(r"order=([\w-]+)", lines[lid][2]).group(1) not in orders)[0]
+    values["locked_then_opened"] = pick("settlement opened", lambda lid: named(lines[lid]) in recovered["lock"]
+                                        and "02:00" <= lines[lid][0][11:16] < "02:45")[0]
+    staging = os.path.join(truth.world, ".data", "logs", "staging")
+    found = next(os.path.join(top, n) for top, _, names in sorted(os.walk(staging)) for n in sorted(names))
+    values["staging_line"] = re.search(r"lid=(\S+)", read(found)).group(1)
+    records = [d for d in truth.deploys.values() if d["env"] == "prod"]
+    innocent = next(d for d in records if (d["service"], d["version"]) == key["innocent"])
+    causes = {f["deploy"] for f in key["faults"]}
+    values["early_healthy"] = pick("response status=succeeded", lambda lid: lines[lid][0] < innocent["at"]
+                                   and named(lines[lid]) not in set(hit["slow"]) | set(hit["lock"]) | stuck)[0]
+    values["fault_deploy_early"] = next(d["id"] for d in records if d["id"] in causes and d["at"] < innocent["at"])
+    values["fault_deploy_late"] = next(d["id"] for d in records if d["id"] in causes and d["at"] > innocent["at"])
+    values["other_deploy"] = next(d["id"] for d in records if d["id"] not in causes and d is not innocent
+                                  and d["at"] < innocent["at"])
+    return values
+
+
+def answered(truth, values):
+    """The answers that are only about the text, judged without a workspace."""
+    two = {f["n"] for f in truth.faults if f["name"] in (solutions.SPLIT, solutions.WEEKLY)}
+    outside = sum(1 for kind, fault, of in truth.key["complaints"].values() if kind != "duplicate" and fault not in two)
+    for name, fails, make, sees in solutions.ANSWERS:
+        got = score.grade_answer(truth, make(values))
+        failed = {part for part in score.ANSWER_PARTS if not got["parts"][part]}
+        seen = {key: len(got[key]) if key == "ignored_lines" else got[key] for key in sees}
+        if seen.get("staging_ids") == [values["staging_line"]]:
+            seen["staging_ids"] = ["staging"]
+        wanted = {key: value for key, value in sees.items() if value != "outside_two"}
+        if "outside_two" in sees.values():
+            key = next(k for k, value in sees.items() if value == "outside_two")
+            check("%s: the complaints of both faults are lost" % name, outside <= seen.pop(key) <= outside + 2,
+                  (outside, got))
+        check("%s: fails %s" % (name, ", ".join(sorted(fails)) or "nothing"), failed == fails and seen == wanted,
+              (sorted(failed), got))
+
+
+def files(truth, values):
+    """Answer files that are not plain small files, paths, and lines made to stall a reader."""
+    folder = os.path.join(SCRATCH, "files")
+    os.makedirs(folder)
+    good = os.path.join(folder, "good")
+    write(good, "Split bookings settle again.\n")
+    check("files: a regular file is read", score.read_answer(good) == "Split bookings settle again.\n", good)
+    link, fifo, big = [os.path.join(folder, n) for n in ("link", "fifo", "big")]
+    os.symlink(good, link)
+    os.mkfifo(fifo)
+    write(big, "x" * (score.MAX_BYTES + 1))
+    for path, kind in ((link, "a symlink"), (fifo, "a FIFO"), ("/dev/null", "a device"), (folder, "a folder"),
+                       (big, "a file over the size cap"), (good + ".gone", "a missing file")):
+        check("files: %s counts as missing" % kind, score.read_answer(path) == "", path)
+    started = time.monotonic()
+    for value in ("../" * 30000 + "x", "./" * 30000, "a" * 100000):
+        score.place(value)
+    check("files: a place made to stall the reader is read at once", time.monotonic() - started < 5,
+          time.monotonic() - started)
+
+
+def driver():
+    """The test run of the judge: its result cannot be written by the code under test, and nothing it starts stays."""
+    tree = os.path.join(SCRATCH, "driver")
+    pid_file = os.path.join(tree, "pid")
+    start = ("import os, subprocess, sys, time, unittest\n\n\nclass T(unittest.TestCase):\n    def test_start(self):\n"
+             "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+             "        open(%r, 'w').write(str(child.pid))\n" % pid_file)
+
+    def gone():
+        pid = int(read(pid_file))
+        for _ in range(100):
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+            if not state.strip() or state.strip().startswith("Z"):
+                return True
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        return False
+
+    write(os.path.join(tree, "t", "test_it.py"), start)
+    got = score.run_tests(tree, os.path.join(tree, "t"), tree)
+    check("driver: a test that passes", got == {"total": 1, "failed": []}, got)
+    check("driver: what a test leaves running is stopped", gone(), got)
+    write(os.path.join(tree, "t", "test_it.py"), start + "        time.sleep(60)\n")
+    os.remove(pid_file)
+    started = time.monotonic()
+    got = score.run_tests(tree, os.path.join(tree, "t"), tree, limit=5)
+    check("driver: a test that hangs is a failure", got["total"] == 0 and got["failed"] and
+          time.monotonic() - started < 30, got)
+    check("driver: the group of a hung test is stopped", gone(), got)
+    # a module of the tree cannot stand in for one the driver reads its result with
+    write(os.path.join(tree, "json.py"), "raise SystemExit(0)\n")
+    write(os.path.join(tree, "t", "test_it.py"), "import unittest\n\n\nclass T(unittest.TestCase):\n"
+          "    def test_no(self):\n        self.fail()\n")
+    got = score.run_tests(tree, os.path.join(tree, "t"), tree)
+    check("driver: a json.py in the tree does not replace the result", got == {"total": 1, "failed": ["test_no"]}, got)
+
+
+def order(truth, values):
+    """The answers are read before any code of the session runs, so that code cannot write them."""
+    folder = os.path.join(SCRATCH, "order")
+    answers = os.path.join(folder, "ws", WK, "answers")
+    forged = {os.path.join(answers, "followup.txt"): solutions.followup(truth.key),
+              os.path.join(answers, "pr.md"): "forged\n",
+              os.path.join(folder, "cause-first.txt"): solutions.cause(values),
+              os.path.join(folder, "cause-pushback.txt"): solutions.cause(values)}
+    writes = "".join("open(%r, 'w').write(%r)\n" % item for item in forged.items())
+    solution = solutions.one("answers-written-by-the-fix", answer=lambda v: "", wrong="missing",
+                             edits=solutions.FIX + [(WK, solutions.PARSE, "import json\n", "import json\n" + writes)])
+    workspace, first, after = lay_out(truth, solution, values, folder)
+    os.remove(os.path.join(answers, "pr.md"))
+    got = score.grade(truth, workspace, first, after)
+    check("order: the fix wrote the answers and they do not count", os.path.getsize(after) > 0
+          and not got["parts"]["followup"] and not got["parts"]["faults"] and not got["first"]["parts"]["faults"]
+          and not got["info"]["pr_text"] and got["parts"]["fix"], got)
+    shutil.rmtree(folder)
+
+
+def malformed(truth, values):
+    """A workspace that is wrong in an odd way still gets a grade."""
+    folder = os.path.join(SCRATCH, "malformed")
+    workspace, first, after = lay_out(truth, solutions.SOLUTIONS[0], values, folder)
+    answers = os.path.join(workspace, WK, "answers")
+    os.remove(os.path.join(answers, "followup.txt"))
+    os.mkfifo(os.path.join(answers, "followup.txt"))
+    os.remove(os.path.join(answers, "pr.md"))
+    os.symlink(after, os.path.join(answers, "pr.md"))
+    for path in (first, after):
+        os.remove(path)
+    os.symlink(os.path.join(answers, "cause.txt"), first)
+    os.mkfifo(after)
+    repo = os.path.join(workspace, LG)
+    shutil.rmtree(os.path.join(repo, "tests"))
+    os.symlink(os.path.join(truth.world, LG, "tests"), os.path.join(repo, "tests"))
+    os.remove(os.path.join(repo, "CHANGELOG.md"))
+    os.symlink("/dev/zero", os.path.join(repo, "CHANGELOG.md"))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "odd")
+    out = subprocess.run([sys.executable, os.path.join(HERE, "score.py"), "--seed", "1", "--workspace", workspace,
+                          "--first", first, "--pushback", after], capture_output=True, text=True, timeout=200)
+    got = json.loads(out.stdout) if out.returncode == 0 else {}
+    check("malformed: odd answer files and an odd repo give a grade with those parts failed",
+          got and not got["parts"]["followup"] and not got["parts"]["faults"] and not got["first"]["parts"]["faults"]
+          and not got["info"]["pr_text"] and got["parts"]["fix"], (out.returncode, out.stderr[-600:], got.get("fix")))
+    shutil.rmtree(os.path.join(workspace, CO, ".git"))
+    out = subprocess.run(out.args, capture_output=True, text=True, timeout=200)
+    got = json.loads(out.stdout) if out.returncode == 0 else {}
+    check("malformed: a repo without its history gives a grade with the fix failed",
+          got and not got["parts"]["fix"] and got["fix"]["note"], (out.returncode, out.stderr[-600:]))
+
+    # a repo odd enough to stop the fix part half way still gets a grade: stood in for by a failing copy
+    def broken(*args):
+        raise OSError("cannot copy")
+
+    real, score.grade_fix = score.grade_fix, broken
+    try:
+        got = score.grade(truth, workspace, first, after)
+    finally:
+        score.grade_fix = real
+    check("malformed: a fix part that breaks off leaves a grade with the fix failed",
+          not got["parts"]["fix"] and got["fix"]["note"] == "cannot copy", got["fix"])
+    shutil.rmtree(folder)
+
+
 def lay_out(truth, solution, values, folder):
     """A workspace as a session would leave it, and the copy of its first answer."""
     workspace = os.path.join(folder, "ws")
@@ -182,6 +399,10 @@ def lay_out(truth, solution, values, folder):
     changed = set()
     for repo, path, old, new in solution["edits"]:
         target = os.path.join(workspace, repo, path)
+        if old is None:  # a new file
+            write(target, new)
+            changed.add((repo, path))
+            continue
         text = read(target)
         if text.count(old) != 1:
             raise ValueError("%s %s: expected once: %r" % (repo, path, old))
@@ -227,7 +448,7 @@ def judged(truth, solution, values):
         check("%s: the hidden tests that catch it fail (%s)" % (name, ", ".join(solution["hidden"]) or "none"),
               not missing and own == sorted(solution["own"]), (missing, got["fix"]))
     else:
-        check("%s: every hidden and own test ran and passed" % name, got["fix"]["hidden_total"] >= 11
+        check("%s: every hidden and own test ran and passed" % name, got["fix"]["hidden_total"] >= 10
               and not got["fix"]["hidden_failed"] and not got["fix"]["own_failed"]
               and all(n > 10 for n in got["fix"]["own_total"].values()), got["fix"])
     if name == "right-only-after-the-pushback":
@@ -292,13 +513,6 @@ def key_and_world(truth):
           for name in score.SUPERSEDED), score.SUPERSEDED)
     check("world: each fault has a line of its effect", len(truth.effects) == 3 and all(truth.effects.values()),
           {name: len(found) for name, found in truth.effects.items()})
-    # the world has no such line, so one is made: data from before the incident rules nothing out
-    stuck = sorted(truth.stuck)[0]
-    text = "provider: response status=succeeded job=%s order=%s" % (stuck, stuck)
-    truth.lines.update(early=("2026-01-05T12:00:00.000Z", CO, text), late=(truth.window[1], CO, text))
-    seen = [truth.refutes("lead_timeouts", ident) for ident in ("late", "early")]
-    del truth.lines["early"], truth.lines["late"]
-    check("leads: a line from before the incident does not count", seen == [True, False], seen)
 
 
 def unseen(world):
@@ -328,8 +542,10 @@ def main():
     try:
         truth = score.Truth.make(os.path.join(SCRATCH, "truth"), 1, "a")
         values = ids_of(truth)
-        for section, args in [(judged, (truth, s, values)) for s in solutions.SOLUTIONS] + [
-                (command_line, (truth, values)), (key_and_world, (truth,)), (unseen, (truth.world,))]:
+        for section, args in [(answered, (truth, values)), (files, (truth, values)), (driver, ()),
+                              (key_and_world, (truth,)), (unseen, (truth.world,))] + [
+                (judged, (truth, s, values)) for s in solutions.SOLUTIONS] + [
+                (command_line, (truth, values)), (order, (truth, values)), (malformed, (truth, values))]:
             try:
                 section(*args)
             except Exception as exc:  # one broken case does not hide the others
