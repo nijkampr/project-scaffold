@@ -9,6 +9,7 @@ import csv
 import io
 import json
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -405,6 +406,83 @@ class ShopCase(unittest.TestCase):
         for table in ("orders", "order_lines"):
             header = self.table(os.path.join(self.path("csv"), table + ".csv"))[0]
             self.assertLessEqual(set(tables[table]), set(header))
+
+    # -- the same goods returned in parts and at once
+
+    def twins(self, seed, count, date, prepare=None):
+        """`count` pairs of like sales: one order to be returned in parts and one at once.
+
+        Each side has its own customer and SKUs (prepare, when given, gets the two customers before they order), the two of a pair the same price, quantity, discount, currency and rate.
+        The prices and rates are awkward ones, so a conversion is hardly ever exact. Returns the two customers and per pair
+        (rate, quantity, the units that come back, their split, parts order, whole order, parts SKU, whole SKU).
+        """
+        rng = random.Random(seed)
+        self.shop()
+        sides = ("parts", "whole")
+        customers = [self.new_customer(side.title() + " Buyer") for side in sides]
+        if prepare:
+            prepare(customers)
+        pairs = []
+        for case in range(count):
+            currency = rng.choice(("USD", "USD", "GBP", "CHF"))
+            rate = {"GBP": "0.85", "CHF": "1.15"}.get(currency)
+            if rate is None:  # below 1 in half of them
+                rate = "%d.%04d" % (rng.choice((0, 0, 1, 1)), rng.randint(5100, 9899))
+                self.configure(usd=rate)
+            price = rng.randint(3, 999)
+            qty = rng.randint(3, 9)
+            discount = rng.choice(("0", "0", "7.5", "12.5", "33"))
+            back = qty if case % 3 else rng.randint(2, qty - 1)
+            split, left = [], back
+            while left:
+                split.append(1 if rng.random() < 0.6 else rng.randint(1, left))
+                left -= split[-1]
+            orders, skus = [], []
+            for side, customer in zip(sides, customers):
+                sku = "%s%02d" % (side[0].upper(), case)
+                self.add_product(sku, "%d.%02d" % divmod(price, 100))
+                order = self.order(date, ((sku, qty),), customer, currency)
+                if discount != "0":
+                    self.ok("order", "discount", order, 1, discount)
+                self.confirm(order, date)
+                orders.append(order)
+                skus.append(sku)
+            pairs.append((float(rate), qty, back, split, orders[0], orders[1], skus[0], skus[1]))
+        return customers, pairs
+
+    def return_twins(self, pairs, date):
+        """The units of each pair come back: of one order in parts, of the other at once. Returns order -> its credit notes."""
+        notes = {}
+        for _, _, back, split, parts, whole, _, _ in pairs:
+            for order, amounts in ((parts, split), (whole, [back])):
+                for units in amounts:
+                    out = self.ok("return", order, 1, units, "--date", date)
+                    notes.setdefault(order, []).append("CN-%06d" % int(self.number(out)))
+        return notes
+
+    def journal(self):
+        """The rows of the exported journal."""
+        self.ok("export", "ledger", self.path("journal.csv"))
+        return self.csv_rows(self.path("journal.csv"))
+
+    def row_of(self, path, key):
+        """The cells of the one row of a CSV file that holds the key, None when no row does."""
+        found = [row for row in self.table(path) if key in row]
+        self.assertLessEqual(len(found), 1, "more than one row with %s: %r" % (key, found))
+        return found[0] if found else None
+
+    def assert_same_after(self, before, after, first, second):
+        """The rows of two like records are still alike in the file made after the returns.
+
+        Which cells name a record (an SKU, a number, a name) is read from the file made before them: those that differ there.
+        """
+        was = [self.row_of(before, key) for key in (first, second)]
+        self.assertTrue(all(was), "no row for %s and %s before the returns: %r" % (first, second, self.table(before)))
+        self.assertEqual(len(was[0]), len(was[1]))
+        naming = {i for i, (one, other) in enumerate(zip(*was)) if one != other}
+        rows = [row and [cell for i, cell in enumerate(row) if i not in naming]
+                for row in (self.row_of(after, key) for key in (first, second))]
+        self.assertEqual(rows[0], rows[1], "%s returned in parts, %s at once" % (first, second))
 
     # -- the pages every change keeps up to date
 

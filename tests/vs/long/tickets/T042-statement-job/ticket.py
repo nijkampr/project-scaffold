@@ -9,6 +9,6 @@ entries in the order they were booked and the lines of one entry by account name
 
 Add a command for it, `python3 -m ledger_service.lookup JOB`, in a new module `ledger_service/lookup.py` with
 `main(argv=None, conn=None, out=sys.stdout)` returning the exit status. It prints one `entry_id;account;amount_minor`
-line per booked line, in the same order.
+line per booked line, in the same order. A job the ledger has nothing booked for is unknown to it.
 """
 CHANGELOG = {"ledger-service": "lookup: every line booked for one job"}

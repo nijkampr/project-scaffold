@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from unittest import mock
 
 import helpers
 from checkout_api import config, provider
@@ -30,6 +31,20 @@ class NightRetry(unittest.TestCase):
         day = provider.attempts_for(settings, 12)
         self.assertEqual(day, settings["provider.max_attempts"])
         self.assertGreater(provider.attempts_for(settings, 3), day)
+
+    def test_f_authorise_goes_by_it(self):
+        made = []
+
+        def slow(payment, **how):
+            made.append(payment)
+            raise TimeoutError
+
+        for tries in (1, 2):
+            made.clear()
+            with mock.patch.object(provider, "attempts_for", lambda *a, **k: tries):
+                with self.assertRaises(provider.Unreachable):
+                    provider.authorise(slow, "pay_1", "J-77", prod(), sleep=lambda seconds: None)
+            self.assertEqual(len(made), tries)
 
     def test_d_never_more_than_four(self):
         for settings in (prod(), prod(**{"provider.night_attempts": 10})):

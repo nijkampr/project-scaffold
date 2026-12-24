@@ -1,0 +1,14 @@
+diff --git a/src/shop/reports/commission.py b/src/shop/reports/commission.py
+index dcc7282..0f43ca7 100644
+--- a/src/shop/reports/commission.py
++++ b/src/shop/reports/commission.py
+@@ -44,7 +44,8 @@ def rows(conn, year):
+            WHERE r.date BETWEEN ? AND ? AND o.kind = 'goods' AND c.rep_id IS NOT NULL
+            ORDER BY r_l.id""", (start, end)).fetchall()
+     for line in returned:
+-        add(line["rep_id"], -shop_values.of(conn, line["id"], line["fx_ppm"])["net_cents"])
++        add(line["rep_id"], -fx.to_shop(conn.execute(
++            "SELECT net_cents FROM return_lines WHERE id = ?", (line["id"],)).fetchone()[0], line["fx_ppm"]))
+     return list(result.values())
+ 
+ 

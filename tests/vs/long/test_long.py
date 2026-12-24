@@ -8,6 +8,7 @@ Prints one "ok" or "FAIL" line per case and ends with "N cases, M failed".
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -776,6 +777,25 @@ def shift_cases(tmp, plain, bytes_of):
     make_run.long_world.use()
 
 
+# an INSERT that fills a row by position: a later ticket that adds a column would fail this ticket's test
+BY_POSITION = re.compile(r"INSERT(?:\s+OR\s+\w+)?\s+INTO\s+\w+[\s\"']*(?:VALUES|SELECT)\b", re.IGNORECASE)
+
+
+def hidden_cases():
+    case("an INSERT without column names is seen, also one split over two strings",
+         all(BY_POSITION.search(x) for x in ("INSERT INTO a VALUES (1)", 'insert or replace into a "\n    "values (1)'))
+         and not BY_POSITION.search("INSERT INTO a (b, c) VALUES (1, 2)"))
+    found = []
+    files = [os.path.join(HERE, "helpers.py")]
+    files += [f for f in every_file(framework.TICKETS) if os.sep + "hidden" + os.sep in f and f.endswith(".py")]
+    for path in files:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        found += ["%s:%d" % (os.path.relpath(path, HERE), text.count("\n", 0, m.start()) + 1)
+                  for m in BY_POSITION.finditer(text)]
+    case("no hidden test or helper inserts a row without naming the columns", not found, ", ".join(sorted(found)))
+
+
 def rebase_cases(tmp, base):
     top = os.path.join(tmp, "r")
     proven_ticket(top, 10, new_file("a.txt", "one", "two", "three", "four", "five"), [("a.txt", "one")])
@@ -1172,6 +1192,7 @@ def main():
     try:
         framework_cases(tmp)
         commit_cases(tmp)
+        hidden_cases()
         change_cases(tmp)
         base = os.path.join(tmp, "base")
         make_run.build_world(base, SEED)

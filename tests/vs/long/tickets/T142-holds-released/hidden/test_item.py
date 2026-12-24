@@ -28,6 +28,13 @@ class HoldsReleased(unittest.TestCase):
         self.assertEqual((status, [x for x in found if x.split()[0] in ("J-1", "J-3")]),
                          (0, ["J-1 new-merchant", "J-3 manual"]))
 
+    def test_f_what_was_released_today_is_listed(self):
+        conn = store(())
+        db.open_job(conn, "J-1", 100, "EUR", "m-1")
+        holds.place(conn, "J-1", "new-merchant", "2026-04-10")
+        holds.release_due(conn, "2026-04-11")
+        self.assertEqual(listed(conn)[1], ["J-1 new-merchant"])
+
     def test_r_total(self):
         lines = listed(store())[2]
         self.assertEqual(lines[-1:], ["total=2"])

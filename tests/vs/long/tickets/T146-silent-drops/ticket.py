@@ -1,5 +1,6 @@
 KIND = "followup"
 TITLE = "Which events can still be dropped without a warning, all three services"
+DEPENDS = ("T028",)
 TEXT = """
 We once made sure that putting an event aside is heard. Look at all three services again for what that left open. The
 case to fix, a bug as far as I am concerned: a service finds that a required key is missing, fills the hole with a value

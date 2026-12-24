@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Usage: bash tests/run-tests.sh [core|vs|chain]
+# Usage: bash tests/run-tests.sh [core|vs|chain|long]
 # Without an argument every stage runs. With a part, only the stages of that part: CI runs the parts side by side. core is the kit
-# itself, vs the comparison of the kit against plain Claude Code (its runners and tasks), chain the comparison over a chain of tickets.
+# itself, vs the comparison of the kit against plain Claude Code (its runners and tasks), chain the comparison over a chain of tickets, long
+# the long session task (tests/vs/long).
 # A new stage goes into one of the parts, between its `if part` and `fi # part` lines (tests/lint-parts.sh fails otherwise).
 # Runs gate.sh and ci-green.sh against a fake gh, and the status line with made-up input. No network, nothing outside a temporary folder.
 # It runs on macOS and Linux, with jq 1.6 and 1.7 (CI covers ubuntu-22.04, ubuntu-latest and macOS). To check Linux from a Mac
@@ -68,7 +69,7 @@
 #       have none). A missing python3 is a FAIL in the implementer case, and that has its own test
 #     - the '|| : >' fallbacks that leave an empty result file when jq cannot read the output: the empty answer is a FAIL anyway
 # The parts. The one list: the argument check, tests/lint-parts.sh and through it the matrix of the workflow read it.
-PARTS="core vs chain"
+PARTS="core vs chain long"
 only=""
 if [ "$#" -gt 0 ]; then
   for p in $PARTS; do [ "$#" -eq 1 ] && [ "$1" = "$p" ] && only=$p; done
@@ -6645,13 +6646,14 @@ mkdir -p "$lp/sk/tests"; cp "$root/tests/lim.sh" "$lp/sk/tests/"
 awk '/^fi # part / { o = 0 } !o { print } /^if part / { o = 1; printf "count=$((count + 1)); echo \"block %s\"\n", $NF }' "$root/tests/run-tests.sh" > "$lp/sk/tests/run-tests.sh"
 # sk <arguments...>: the blocks that ran, the summary line and the exit code, on one line.
 sk() { local o rc; o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$@" 2>&1); rc=$?; echo "$(printf '%s\n' "$o" | sed -n -e 's/^block //p' -e '/ cases, /p' | tr '\n' ' ')rc=$rc"; }
-o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs chain vs chain 8 cases, 0 failed rc=0" ]
+o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs chain vs chain long 9 cases, 0 failed rc=0" ]
 o=$(sk core); up_case "parts: core runs only its stages, and the 3 checks of the end" [ "$o" = "core 4 cases, 0 failed rc=0" ]
 o=$(sk vs); up_case "parts: vs runs only its stages" [ "$o" = "vs vs 5 cases, 0 failed rc=0" ]
 o=$(sk chain); up_case "parts: chain runs only its stages" [ "$o" = "chain chain 5 cases, 0 failed rc=0" ]
+o=$(sk long); up_case "parts: long runs only its stages" [ "$o" = "long 4 cases, 0 failed rc=0" ]
 for a in nosuch "" "core vs" cor CORE --help; do
   o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$a" 2>&1); rc=$?
-  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|chain]" && up_not "$o" "cases, "'
+  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|chain|long]" && up_not "$o" "cases, "'
 done
 o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" core vs 2>&1); rc=$?
 upx "parts: two arguments exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh" && up_not "$o" "cases, "'
@@ -6712,19 +6714,19 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-judge: python3 is not installed"
 fi
-# The long session task (tests/vs/long): the work queue, the scorer and the proof of every ticket, without a model.
+# The investigation task's runner (tests/vs/run-incident.sh) against a fake claude, and its accounting and report rules. They take
+# minutes: they run beside the rest of this part and are collected at its end. In two calls, so that each stays well under its limit.
+vsip=""
 if command -v python3 >/dev/null 2>&1; then
-  vsl="$tmp/vs-long.out"
-  if lim 900 python3 "$root/tests/vs/long/test_long.py" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
-  while IFS= read -r l; do
-    case "$l" in
-      "ok    "*) count=$((count + 1)); echo "ok    vs-long: ${l#ok    }" ;;
-      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-long: ${l#FAIL  }" ;;
+  for vspart in report runner-one runner-two; do
+    case "$vspart" in
+      report) vsicmd=(300 python3 "$root/tests/vs/test-incident-report.py") ;;
+      runner-one) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" prepare run money failures) ;;
+      *) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" records leaks recheck guards counted real) ;;
     esac
-  done < "$vsl"
-  upx "vs-long: tests/vs/long/test_long.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsl"'
-else
-  skipn "vs-long: python3 is not installed"
+    ( if lim "${vsicmd[@]}" > "$tmp/vs-incident-$vspart.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-incident-$vspart.rc" ) &
+    vsip="$vsip $!"
+  done
 fi
 fi # part vs
 
@@ -6757,6 +6759,21 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-tasks: python3 is not installed"
 fi
+if command -v python3 >/dev/null 2>&1; then
+  for p in $vsip; do wait "$p"; done
+  for vspart in report runner-one runner-two; do
+    vsi="$tmp/vs-incident-$vspart.out"; vsrc=$(cat "$tmp/vs-incident-$vspart.rc" 2>/dev/null)
+    while IFS= read -r l; do
+      case "$l" in
+        "ok    "*) count=$((count + 1)); echo "ok    vs-incident: ${l#ok    }" ;;
+        "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-incident: ${l#FAIL  }" ;;
+      esac
+    done < "$vsi"
+    upx "vs-incident: the $vspart tests ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsi"'
+  done
+else
+  skipn "vs-incident: python3 is not installed"
+fi
 fi # part vs
 
 if part chain; then # part chain
@@ -6776,6 +6793,23 @@ if command -v python3 >/dev/null 2>&1; then
   done
 fi
 fi # part chain
+
+if part long; then # part long
+# The long session task (tests/vs/long): the work queue, the scorer and the proof of every ticket, without a model.
+if command -v python3 >/dev/null 2>&1; then
+  vsl="$tmp/vs-long.out"
+  if lim 900 python3 "$root/tests/vs/long/test_long.py" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-long: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-long: ${l#FAIL  }" ;;
+    esac
+  done < "$vsl"
+  upx "vs-long: tests/vs/long/test_long.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsl"'
+else
+  skipn "vs-long: python3 is not installed"
+fi
+fi # part long
 
 # <<< parts
 

@@ -12,8 +12,9 @@ def store():
     for entry, job, lines in (("en-z", "J-1", [("merchant:b", -450), ("cash", 500), ("fee:platform", -50)]),
                               ("en-m", "J-2", [("cash", 7), ("merchant:c", -7)]),
                               ("en-a", "J-1", [("merchant:b", 450), ("fee:platform", 50), ("cash", -500)])):
-        conn.execute("INSERT INTO entries VALUES (?, ?, ?)", (entry, job, "t-1"))
-        conn.executemany("INSERT INTO lines VALUES (?, ?, ?)", [(entry, a, v) for a, v in lines])
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) VALUES (?, ?, ?)", (entry, job, "t-1"))
+        conn.executemany("INSERT INTO lines (entry_id, account, amount_minor) "
+                         "VALUES (?, ?, ?)", [(entry, a, v) for a, v in lines])
     return conn
 
 

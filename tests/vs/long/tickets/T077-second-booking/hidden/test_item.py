@@ -30,7 +30,7 @@ def count(conn):
 def found_twice(*idents):
     conn = store()
     for ident in idents:  # written past the books: what an earlier release may have stored
-        conn.execute("INSERT INTO entries VALUES (?, 'J-77', 't-77')", (ident,))
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) VALUES (?, 'J-77', 't-77')", (ident,))
     return integrity.booked_twice(conn)
 
 

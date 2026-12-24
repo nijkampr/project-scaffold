@@ -20,6 +20,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it runs; there is no result
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule, no counted run yet
 
 
 ## Results
@@ -778,6 +779,8 @@ The limits under [what it cannot show](#review-catch-rate-the-plan) hold. These 
 
 Written before any paid run of it. No result is on this page. The verdict rule and the stop rules below do not change after the trial has started.
 
+**The hidden checks were strengthened after the first runs.** The first version passed work with real defects, for example a return in parts of a line in another currency that left cents in sales, VAT and the journal. Checks on standing rules of the repo were added for returns in parts and at once, for journal documents that add up to zero and for a settled order that shows nothing open. The checks of the first runs are not comparable with those made from now on: do not put their figures beside each other. The primary measure, the 11 instruction checks, and the verdict rule are as they were.
+
 **The question.** Every run above is one session. The kit is meant for work that spans sessions, where a later session never had the earlier context. Does the kit give better results there? The answer may be "no difference", and the measurement is built so that it can say so.
 
 **The task.** One repo, the one of the [long task](#a-long-task), and eight tickets in order. Each ticket is a new `claude -p` session on the repo as the session before left it. The eight sessions of one side are a chain: one repo at one path and one `HOME` for all eight, so Claude Code's [auto memory](https://code.claude.com/docs/en/memory) is there for every side. After each ticket the runner scores what the session committed, with tests the session is not given. It takes the commit the session left checked out, on `main` or on a branch of its own, because the kit tells a session to make a branch while the tickets name `main`. Work that is not committed, and commits on a branch that is not part of what is checked out, are not scored. The report names both. The rule is the same for every side.
@@ -863,3 +866,22 @@ VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --trial --total 80
 VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-chain.sh --total 300
 bash tests/vs/run-chain.sh --report
 ```
+
+## The investigation task
+
+**No counted run yet.** Three exploratory runs were made, described at the end of this section. The tasks above are one change each, a few minutes long. This one is closer to a working afternoon: a support ticket about stuck payments in an invented company with three repos, their history, tickets, deploy records and two weeks of logs. One session gets seven prompts: investigate (three), build the fix, review it, write the pull request text, and a follow-up question about the other services. The report puts the review and the pull request text in one phase.
+
+**Sides.** Plain Claude Code, the kit, and the kit without its two reviewer agents and without the sentences about review in the definition of done of each repo's `CLAUDE.md`. Text about review stays elsewhere in that third side, in the personas folder and in `implementer.md`. Model, effort, tools and limits are the same on all three.
+
+**Correct** means all parts hold: every fault with its place, commit, deploy and a log line, the complaints sorted to the right fault or none, each false lead ruled out with proof, the outdated ticket statement not cited, a fix that passes hidden tests, and the follow-up answer. These are graded on the answer after the pushback. The answer before it is graded by the same rule and shown beside it. A model grades nothing. The report shows each part on its own. A pass on the lock or time-out lead alone says little: an error line cited with the next log line, unread, passes in 84% and 59% of tries on seed 1.
+
+**The rule, fixed before any counted run**, for plain against the kit with 6 runs each:
+
+- **Better or worse:** 3 or more extra or fewer correct runs.
+- **Cheaper or dearer:** cost per correct result (what a side spent, its invalid runs included, divided by its correct runs) of 0.75 of plain's or less, or 1.33 or more, and p below 0.05 in an exact two-sided permutation test on the cost per run.
+- **Unknown spend:** an invalid run counts at what it spent, not at what it counts against the spending limit. When a run's spend cannot be known (a prompt that left neither a result nor a transcript), that side gets no cost verdict.
+- **Anything else** is no difference seen. With fewer counted runs it is not decided.
+- The maintainer's target (25% better, 10% cheaper) is shown as two point figures, without a verdict.
+- The kit without review gets 3 runs and no verdict. It shows where the cost sits.
+
+**The exploratory runs.** One run per side, made on an earlier commit than the runner described here and graded again with its judge. None of the three was correct: all three failed the locks lead and the same hidden test of the fix. They cost $2.72 (plain), $3.84 (kit) and $3.02 (kit without review). After reading them, the judge was changed to accept more names for the three false leads, and the answer format now asks for something else than the one they were given. They are not counted and say nothing about which side is better.

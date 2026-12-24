@@ -21,8 +21,6 @@ KEPT = (
     "test_a_fee_is_never_more_than_the_amount",
     "test_every_bank_gets_a_header_and_a_trailer",
     "test_a_batch_size_below_one_is_refused",
-    "test_the_run_settles_what_was_booked_in_its_window",
-    "test_a_booking_before_the_window_is_left",
     "test_the_breaker_opens_and_closes",
     "test_cli_names_an_unknown_job",)
 

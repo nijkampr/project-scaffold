@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Holds released this month"
+DEPENDS = ("T024",)
 TEXT = """
 For the month figures finance asks which held settlements are free again. In the worker's `holds` table a released hold
 is a row whose reason starts with `released:`, followed by what the job was held for. If releasing a hold

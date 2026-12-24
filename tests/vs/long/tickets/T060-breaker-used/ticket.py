@@ -1,5 +1,5 @@
 KIND = "dive"
-TITLE = "Why is ledger_client.Breaker never used"
+TITLE = "Does ledger_client.Breaker protect anything"
 TEXT = """
 `ledger_client.Breaker` looks like it should protect the ledger, and nobody can say whether it does. Find out
 whether anything that runs uses it, when it came in, and how the booking request is called today. Answer only, no
