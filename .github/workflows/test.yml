@@ -53,7 +53,7 @@ jobs:
         # The suite in parts that run side by side, each on every system. The list has to match PARTS in tests/run-tests.sh
         # (tests/lint-parts.sh checks it). The steps that are not the suite run once per system, in the core part.
         part: [core, vs, chain]
-    # On macOS a part takes about 15 to 20 minutes.
+    # On macOS a part takes about 15 to 20 minutes. The limit was 90 for a short time, while one job ran the whole suite.
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

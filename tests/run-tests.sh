@@ -2007,9 +2007,11 @@ if [ -z "$o" ] && [ "$rc" = 0 ]; then echo "ok    guard: no jq means no output a
 before=$(git -C "$tmp/gm" status --porcelain=v1 -b | cksum); gin 'git push origin main' | hook agent-guard.sh >/dev/null; count=$((count + 1))
 if [ "$(git -C "$tmp/gm" status --porcelain=v1 -b | cksum)" = "$before" ] && [ -z "$(ls -A "$tmp/hooktmp/cc-scaffold-$(id -u)" | grep -i guard)" ]; then echo "ok    guard: leaves the repo and the state folder alone"; else failed=$((failed + 1)); echo "FAIL  guard: left something behind"; fi
 # The main session and a command without merge or push start no jq and no git: a stub that records its calls stays unused.
+# The hook's cheap check looks for merge and push in the whole input, the folder included, so these two get the folder /:
+# the temp folder is under TMPDIR, whose path may hold either word.
 mkdir -p "$tmp/gspy"; for t in bash cat awk git; do ln -sf "$(command -v $t)" "$tmp/gspy/$t"; done
 printf '#!/bin/sh\necho x >> "%s/spy.log"\nexec %s "$@"\n' "$tmp/gspy" "$(command -v jq)" > "$tmp/gspy/jq"; chmod +x "$tmp/gspy/jq"
-rm -f "$tmp/gspy/spy.log"; gin 'gh pr merge 5' "" | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; gin 'ls -la' | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; count=$((count + 1))
+rm -f "$tmp/gspy/spy.log"; gin 'gh pr merge 5' "" / | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; gin 'ls -la' A1 / | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; count=$((count + 1))
 if [ ! -e "$tmp/gspy/spy.log" ]; then echo "ok    guard: the main session and a command without merge or push start no jq"; else failed=$((failed + 1)); echo "FAIL  guard: jq was started"; fi
 rm -f "$tmp/gspy/spy.log"; gin 'gh pr merge 5' | PATH="$tmp/gspy" "$BASH" "$root/kit/hooks/agent-guard.sh" >/dev/null 2>&1; count=$((count + 1))
 if [ "$(wc -l < "$tmp/gspy/spy.log" 2>/dev/null | tr -d ' ')" -le 2 ] 2>/dev/null; then echo "ok    guard: a refusal starts jq at most twice (read the input, write the answer)"; else failed=$((failed + 1)); echo "FAIL  guard: jq starts: $(cat "$tmp/gspy/spy.log" 2>/dev/null)"; fi
