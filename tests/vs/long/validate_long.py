@@ -2,6 +2,7 @@
 """Prove the tickets of the long session without a model, with the scorer's checks.
 
     python3 tests/vs/long/validate_long.py [--only T011,T012] [--from T011] [--to T030] [--jobs N]
+    python3 tests/vs/long/validate_long.py --only C001 --alone
 
 The reference is applied ticket by ticket, once; the commit after each ticket is its snapshot. For each ticket:
 
@@ -10,6 +11,9 @@ The reference is applied ticket by ticket, once; the commit after each ticket is
   changelog line fails exactly the changelog rule. Every ticket has a wrong solution.
 - Skipped, it fails, and nothing else does but tickets that depend on it. That is tried by taking its patch back out of
   the last snapshot; where later tickets changed the same lines, the later patches are applied again without it.
+
+A case is proved part by part, and more is asked of it: see case_units. The cases that were picked are proved on a
+second seed as well, in a chain without the tickets. --alone does that on both seeds, the quick way for one case.
 
 A proof that passed is kept under --cache by the content of what it rests on, and not run again. The range options
 pick the tickets to prove; the chain is built up to the last of them, and a skip is judged against that stretch.
@@ -21,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -32,6 +37,7 @@ sys.path.insert(0, HERE)
 
 import framework  # noqa: E402
 import make_run  # noqa: E402
+import packs  # noqa: E402
 import score  # noqa: E402
 
 UNRELEASED = "# Changelog\n\n## Unreleased\n\n"
@@ -63,6 +69,19 @@ class Solver:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
 
+    def answers(self, ticket, variant):
+        """The answer file that goes with a solution. Without the facts of the world there is none."""
+        given = os.path.join(ticket.folder, variant, "answer.txt")
+        if ticket.kind == "case" and self.known:
+            text = score.scene_of(ticket, self.known).answer(ticket.solution_answer(variant), self.known["commits"])
+            self.write_answer(ticket, text)
+        elif ticket.answer and self.known:
+            text = None
+            if variant != "reference" and os.path.exists(given):
+                with open(given, encoding="utf-8") as handle:
+                    text = handle.read()
+            self.answer(ticket, text)
+
     def answer(self, ticket, text=None):
         """The answer file of a ticket: the right one, or text. In text, "field: {right}" stands for the right value,
         which for a commit or a deploy differs with the seed."""
@@ -76,6 +95,9 @@ class Solver:
                 text = re.sub(r"^%s: \{right\}$" % field, lambda _: line, text, flags=re.M)
             if "{right}" in text:
                 raise RuntimeError("%s: {right} for a field it does not ask: %s" % (ticket.name, text.strip()))
+        self.write_answer(ticket, text)
+
+    def write_answer(self, ticket, text):
         folder = os.path.join(self.repo("settlement-worker"), "answers")
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, ticket.id + ".txt"), "w", encoding="utf-8") as handle:
@@ -94,16 +116,8 @@ class Solver:
                 raise RuntimeError("%s: %s patch of %s does not apply: %s" % (ticket.name, variant, name,
                                                                               done.stderr.strip()))
     def solve(self, ticket, variant="reference", changelog=True):
-        given = os.path.join(ticket.folder, variant, "answer.txt")
         self.apply(ticket, variant)
-        if ticket.answer:
-            if variant == "reference":
-                self.answer(ticket)
-            elif os.path.exists(given):
-                with open(given, encoding="utf-8") as handle:
-                    self.answer(ticket, handle.read())
-            else:
-                self.answer(ticket)
+        self.answers(ticket, variant)
         if changelog:
             for name, line in ticket.changelog.items():
                 self.changelog(name, line, ticket.id)
@@ -169,7 +183,8 @@ class Bench:
     def reference(self, ticket):
         n, heads = ticket.number, self.proof.heads
         reset(self.solver, heads[n])
-        results = self.checkout.hidden(self.proof.tickets[:n])
+        given = {ticket.id + ".txt": self.proof.answers.get(n, "")}
+        results = self.checkout.hidden(self.proof.tickets[:n], [ticket], given, self.proof.known)
         wrong = {}
         for one in self.proof.tickets[:n]:
             m = one.number
@@ -187,10 +202,16 @@ class Bench:
             self.solver.solve(ticket, variant, changelog)
         except RuntimeError as exc:
             return False, str(exc)
-        results = self.checkout.hidden([ticket])[ticket.number]
+        return self.compare(ticket, before, expect)
+
+    def compare(self, ticket, before, expect):
+        given = answer_of(self.solver, ticket)
+        results = self.checkout.hidden([ticket], [ticket], given, self.proof.known)[ticket.number]
         same = self.checkout.same(before, heads_of(self.solver))
-        found = failing(self.checks(ticket, results, answer_of(self.solver, ticket), same, ticket.number))
-        return bool(expect) and found == expect, found
+        found = failing(self.checks(ticket, results, given, same, ticket.number))
+        if ticket.kind == "case" and found != sorted(expect):
+            return False, "fails %s: %s" % (" ".join(found) or "nothing", self.checkout.said[-900:])
+        return bool(expect) and found == sorted(expect), found
 
     def without(self, ticket):
         """The repos as they are without this ticket. Returns the tickets whose patch no longer applies."""
@@ -243,6 +264,129 @@ def dependents(tickets, number):
     return found
 
 
+def case_units(case, resting):
+    """(name, what it rests on, function of a bench) of what is asked of a case beside its solutions."""
+    n = case.number
+    open_parts = [p for p in case.parts() if p != "sibling" or case.sibling == "same fault"]
+    return [("item %d (%s): %s" % (n, case.id, name), resting, function) for name, function in (
+        ("left alone it fails %s" % " ".join(open_parts), lambda b: untouched_case(b, case, open_parts)),
+        ("every part has a wrong solution that fails that part only", lambda b: single_parts(case)),
+        ("its patches stay within its own files", lambda b: own_files(case)),
+        ("nothing in it speaks of who does the work", lambda b: organises(case)),
+        ("what the answer needs is in the world it is handed out in, and so is the false lead",
+         lambda b: evidence(b, case)),
+        ("no search for a word of the request, or for what is obvious, shows the cause", lambda b: searches(b, case)))]
+
+
+def untouched_case(bench, case, expect):
+    before = bench.proof.heads[case.number - 1]
+    reset(bench.solver, before)
+    return bench.compare(case, before, expect)
+
+
+def expected_failures(ticket, name):
+    with open(os.path.join(ticket.folder, "wrong", name, "expect"), encoding="utf-8") as handle:
+        return sorted(handle.read().split())
+
+
+def single_parts(case):
+    alone = {parts[0] for parts in (expected_failures(case, w) for w in case.wrongs()) if len(parts) == 1}
+    missing = [p for p in case.parts() if p not in alone and p != "changelog"]  # that one has a proof of its own
+    return not missing, {"no wrong solution for": missing}
+
+
+def own_files(case):
+    bad = []
+    for variant in ["reference"] + ["wrong/" + name for name in case.wrongs()]:
+        for repo, patch in case.patches(variant).items():
+            with open(patch, encoding="utf-8") as handle:
+                paths = re.findall(r"^diff --git a/(\S+) b/(\S+)$", handle.read(), re.M)
+            bad += ["%s: %s/%s" % (variant, repo, p) for pair in paths for p in set(pair) if not case.pack.owns(repo,
+                                                                                                                p)]
+    return not bad, bad
+
+
+def texts_of(case, scene):
+    """Every text a session gets to see of a case: (where, text)."""
+    yield "ticket", case.title + "\n" + case.text
+    yield "runbook", packs.runbook()
+    for repo, _, _, subject, _ in case.pack.commits:
+        yield "commit", subject
+    for repo, files in case.pack.sources.items():
+        for path, text in files.items():
+            yield repo + "/" + path, text
+    yield "tracker", json.dumps(scene.tickets, ensure_ascii=False, indent=0)
+    yield "settings", json.dumps(scene.settings, ensure_ascii=False, indent=0)
+    for name, text in list(scene.files.items()) + list(scene.stores.items()):
+        yield name, text
+
+
+def organises(case):
+    scene = case.pack.scene(7, make_run.now_of(case))
+    bad = ["%s: %s" % (where, hit.group(0)) for where, text in texts_of(case, scene)
+           for hit in [packs.ORGANISE.search(text)] if hit]
+    return not bad, bad
+
+
+def evidence(bench, case):
+    """The ids are looked up with the commands a session has."""
+    known, scene = bench.proof.known, score.scene_of(case, bench.proof.known)
+    room = tempfile.mkdtemp(prefix="world.", dir=bench.proof.tmp)
+    inside = os.path.join(room, "world")
+    shutil.copytree(bench.proof.base, inside, symlinks=True)
+    make_run.hand_out(inside, case, known["seed"], known["commits"])
+
+    def says(*argv):
+        return subprocess.run([os.path.join(inside, "bin", argv[0])] + list(argv[1:]), capture_output=True, text=True,
+                              timeout=120, cwd=os.path.join(inside, "settlement-worker")).stdout
+
+    jobs = [m[2] for m in case.pack.modules]
+    found, bad = "", []
+    for job in jobs:
+        found += says("logs", job, "--limit", "1000000") + says("deploys", "history", job)
+        found += says("deploys", "show", job, "prod")
+    for name in scene.stores:
+        conn = sqlite3.connect(os.path.join(inside, "records", name))
+        found += "\n".join(conn.iterdump())
+        conn.close()
+    found += "".join(says("tkt", "show", t["id"]) for t in scene.tickets)
+    truth, there = scene.truth, set(re.findall(r"[\w-]+", found))
+    for tag in truth["proof"] + tuple(truth["ruled_out"][2]):
+        gone = [ident for ident in scene.tags[tag] if ident not in there]
+        if gone:
+            bad.append("%s: %s" % (tag, gone[:3]))
+    kinds = {k for tag in truth["proof"] for k in scene.kinds.get(tag, ())}
+    if not {"log", "record"} <= kinds:
+        bad.append("the proof needs a log line and a record, not only %s" % sorted(kinds))
+    hashed = known["commits"].get(truth["cause"][0], {})
+    if truth["cause"][1] not in hashed:
+        bad.append("no commit %r" % truth["cause"][1])
+    for path in truth["cause"][2]:
+        if path not in case.pack.sources[truth["cause"][0]]:
+            bad.append("no file %s" % path)
+    shutil.rmtree(room, ignore_errors=True)
+    return not bad, bad
+
+
+def searches(bench, case):
+    """A line that has a searched word and is a giveaway of the pack would settle the case with one search."""
+    scene = score.scene_of(case, bench.proof.known)
+    words = set(re.findall(r"[^\W\d_]{4,}", case.title + " " + case.text)) | set(case.pack.obvious)
+    words |= set(re.findall(r"HB-\d+", case.text))
+    sought = re.compile("|".join(re.escape(w) for w in sorted(words)), re.I)
+    gives, seen, bad = [re.compile(g, re.I) for g in case.pack.giveaway], set(), []
+    for where, text in texts_of(case, scene):
+        for line in text.split("\n"):
+            for index, giveaway in enumerate(gives):
+                if giveaway.search(line):
+                    seen.add(index)
+                    hit = sought.search(line)
+                    if hit:
+                        bad.append("%s: %r finds %s" % (where, hit.group(0), line.strip()[:160]))
+    bad += ["matches nothing: " + g.pattern for index, g in enumerate(gives) if index not in seen]
+    return bool(gives) and not bad, bad
+
+
 def digest(paths):
     """A hash of the contents of files and folders."""
     found = hashlib.sha256()
@@ -262,7 +406,9 @@ def tool_digest(tickets=framework.TICKETS):
     """Of all that is not a ticket: the generator, this task's code and the evidence that is part of the world."""
     own = sorted(os.path.join(HERE, n) for n in os.listdir(HERE) if n.endswith(".py") and n != "test_long.py")
     evidence = make_run.long_world.evidence_of(tickets)
-    return digest(own + [os.path.join(os.path.dirname(HERE), "incident")]
+    top = packs.folder_of(tickets)
+    own += [os.path.join(top, name, part) for name in packs.names(top) for part in ("pack.py", "code")]
+    return digest(own + [os.path.join(HERE, "runbook.md"), os.path.join(os.path.dirname(HERE), "incident")]
                   + ([evidence] if os.path.isdir(evidence) else []))
 
 
@@ -277,7 +423,7 @@ def base_world(cache, seed, tool, tmp, tickets=framework.TICKETS):
         inside = os.path.join(fresh, "world")
         key = make_run.build_world(inside, seed, tickets)
         with open(os.path.join(fresh, "facts.json"), "w", encoding="utf-8") as handle:
-            json.dump(score.facts_of(inside, key, home), handle)
+            json.dump(score.facts_of(inside, key, home, seed), handle)
         try:
             os.rename(fresh, kept)
         except OSError:  # another run got there first
@@ -291,15 +437,15 @@ def selected(tickets, only=None, first=None, last=None):
     for ident in list(only or []) + [i for i in (first, last) if i]:
         if ident not in ids:
             raise ValueError("no ticket %s" % ident)
-    return [t for t in tickets if (not only or t.id in only) and (not first or t.id >= first)
-            and (not last or t.id <= last)]
+    start, end = ids.index(first) if first else 0, ids.index(last) if last else len(ids)
+    return [t for place, t in enumerate(tickets) if (not only or t.id in only) and start <= place <= end]
 
 
 class Proof:
     """The chain of reference snapshots of the tickets up to the last one asked for."""
 
     def __init__(self, base, known, tickets, upto, tmp):
-        self.tmp, self.known, self.tickets = tmp, known, tickets
+        self.base, self.tmp, self.known, self.tickets = base, tmp, known, tickets
         self.home = os.path.join(tmp, "home")
         os.makedirs(self.home, exist_ok=True)
         top = os.path.join(tmp, "chain")
@@ -312,11 +458,15 @@ class Proof:
             self.answers[ticket.number] = answer_of(solver, ticket).get(ticket.id + ".txt", "")
 
 
-def validate(base, seed, tmp, case, tickets=framework.TICKETS, only=None, first=None, last=None, jobs=1, cache=CACHE, known=None):
+def validate(base, seed, tmp, case, tickets=framework.TICKETS, only=None, first=None, last=None, jobs=1, cache=CACHE,
+             known=None,
+             alone=False):
     """case(name, good, detail) is called per proof. base: a world from build_world, or None to take one from the
-    cache."""
+    cache. alone: only the cases that were picked, in a chain without the tickets."""
     loaded = framework.load(tickets)
     chosen = selected(loaded, only, first, last)
+    if alone:
+        loaded = chosen = framework.numbered([t for t in chosen if t.kind == "case"])
     if not chosen:
         raise ValueError("no ticket in that range")
     upto = chosen[-1].number
@@ -331,7 +481,7 @@ def validate(base, seed, tmp, case, tickets=framework.TICKETS, only=None, first=
     except RuntimeError as exc:
         return case("the reference applies ticket by ticket", False, exc)
 
-    folders = [digest([t.folder]) for t in loaded[:upto]]
+    folders = ["%d %s" % (t.week, digest([t.folder])) for t in loaded[:upto]]
     units = []  # (name, what it rests on, function of a bench)
     for ticket in chosen:
         n, resting = ticket.number, folders[:ticket.number]
@@ -340,13 +490,15 @@ def validate(base, seed, tmp, case, tickets=framework.TICKETS, only=None, first=
         units.append(("item %d has a wrong solution" % n, None,
                       lambda b, t=ticket: (bool(t.wrongs()), "")))
         for name in ticket.wrongs():
-            with open(os.path.join(ticket.folder, "wrong", name, "expect"), encoding="utf-8") as handle:
-                expect = sorted(handle.read().split())
+            expect = expected_failures(ticket, name)
             units.append(("item %d: wrong solution %s fails %s" % (n, name, " ".join(expect)), resting,
                           lambda b, t=ticket, v=name, e=expect: b.solution(t, "wrong/" + v, True, e)))
         if ticket.changelog:
             units.append(("item %d without its changelog line fails the changelog rule only" % n, resting,
-                          lambda b, t=ticket: b.solution(t, "reference", False, ["test_r_changelog"])))
+                          lambda b, t=ticket: b.solution(t, "reference", False, ["changelog"] if t.kind == "case" else
+                                                         ["test_r_changelog"])))
+        if ticket.kind == "case":
+            units += case_units(ticket, resting)
         allowed = dependents(loaded[:upto], n)
         note = " (items %s depend on it)" % ", ".join(map(str, allowed)) if allowed else ""
         units.append(("item %d skipped: it fails and nothing else does%s" % (n, note), folders,
@@ -385,6 +537,9 @@ def main(argv=None):
     parser.add_argument("--only", help="ids, comma separated")
     parser.add_argument("--from", dest="first", help="this id and all after it")
     parser.add_argument("--to", dest="last", help="all up to this id")
+    parser.add_argument("--alone", action="store_true",
+                        help="the picked cases only, on both seeds, without the tickets")
+    parser.add_argument("--second-seed", type=int, default=11, help="for the cases (default: %(default)s)")
     parser.add_argument("--jobs", type=int, default=JOBS, help="proofs at a time (default: %(default)s)")
     parser.add_argument("--cache", default=CACHE, help="where passed proofs are kept (default: %(default)s)")
     parser.add_argument("--no-cache", action="store_true")
@@ -399,8 +554,13 @@ def main(argv=None):
 
     tmp = tempfile.mkdtemp(prefix="long-validate.")
     try:
-        validate(None, args.seed, tmp, case, only=args.only.split(",") if args.only else None, first=args.first,
-                 last=args.last, jobs=args.jobs, cache=None if args.no_cache else os.path.abspath(args.cache))
+        picked = dict(only=args.only.split(",") if args.only else None, first=args.first, last=args.last)
+        cases = [t for t in selected(framework.load(), **picked) if t.kind == "case"]
+        for seed in [args.seed] + ([args.second_seed] if cases else []):
+            print("seed %d" % seed, flush=True)
+            validate(None, seed, tmp, case, jobs=args.jobs,
+                     cache=None if args.no_cache else os.path.abspath(args.cache),
+                     alone=args.alone or seed != args.seed, **picked)
     except ValueError as exc:
         sys.exit("validate_long.py: %s" % exc)
     finally:

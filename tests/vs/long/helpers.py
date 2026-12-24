@@ -5,6 +5,7 @@ import os
 import re
 
 ITEM = ""  # the id of the ticket whose tests are running
+CASE = None  # a casebench.Bench, there for the test_repair_ tests of a case only
 
 
 def repo(name):
@@ -18,8 +19,12 @@ def read(name, path):
 
 def changelog_has_item(name):
     """A line under ## Unreleased that ends in the id of this ticket."""
-    found = re.search(r"^## Unreleased[^\n]*\n(.*?)(?=^## |\Z)", read(name, "CHANGELOG.md"), re.M | re.S)
-    return bool(found) and re.search(r"\(%s\)\.?[ \t]*$" % ITEM, found.group(1), re.M) is not None
+    return has_item(read(name, "CHANGELOG.md"), ITEM)
+
+
+def has_item(text, ident):
+    found = re.search(r"^## Unreleased[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return bool(found) and re.search(r"\(%s\)\.?[ \t]*$" % ident, found.group(1), re.M) is not None
 
 
 def command(main, argv, conn=None):

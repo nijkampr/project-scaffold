@@ -2,8 +2,13 @@
 
     python3 run_hidden.py OUT.json NUMBER:ID=FILE ...
 
-OUT.json gets {number: {test name: true or false}}. A file that does not load gives {}.
+    python3 run_hidden.py OUT.json --case CASE.json
+
+OUT.json gets {number: {test name: true or false}}. A file that does not load gives {}. The first form leaves out the
+test_repair_ tests of cases. The second runs all tests of one case and looks for the session's own test, "own_test".
+CASE.json holds number, id, file, and what casebench.Bench is made of: folder, seed, now, answer, repos.
 """
+import datetime as dt
 import importlib.util
 import json
 import os
@@ -17,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
 
 LIMIT = 20  # seconds for one test
+REPAIR_LIMIT = 200  # it runs commands of the session
 
 
 class TooLong(BaseException):
@@ -29,10 +35,18 @@ def alarm(*_):
 
 def main(argv):
     signal.signal(signal.SIGALRM, alarm)
-    found = {}
-    for pair in argv[1:]:
-        item, path = pair.split("=", 1)
-        number, ident = item.split(":")
+    found, bench = {}, None
+    if argv[1:2] == ["--case"]:
+        import casebench
+        with open(argv[2], encoding="utf-8") as handle:
+            given = json.load(handle)
+        bench = casebench.Bench(given["folder"], given["seed"], dt.datetime.fromisoformat(given["now"]),
+                                given["answer"], given["repos"])
+        helpers.CASE = bench
+        work = [(str(given["number"]), given["id"], given["file"])]
+    else:
+        work = [tuple(pair.split("=", 1)[0].split(":")) + (pair.split("=", 1)[1],) for pair in argv[1:]]
+    for number, ident, path in work:
         results = found[number] = {}
         helpers.ITEM = ident
         try:
@@ -43,8 +57,11 @@ def main(argv):
         except Exception:
             continue
         for test in tests:
+            name = test.id().rsplit(".", 1)[1]
+            if name.startswith("test_repair_") and not bench:
+                continue
             outcome = unittest.TestResult()
-            signal.alarm(LIMIT)
+            signal.alarm(REPAIR_LIMIT if name.startswith("test_repair_") else LIMIT)
             try:
                 test.run(outcome)
                 passed = outcome.wasSuccessful() and not outcome.skipped
@@ -52,7 +69,11 @@ def main(argv):
                 passed = False
             finally:
                 signal.alarm(0)
-            results[test.id().rsplit(".", 1)[1]] = passed
+            results[name] = passed
+            if bench and not passed:
+                sys.stderr.write("".join(text for _, text in outcome.failures + outcome.errors))
+        if bench:
+            results["own_test"] = bench.own_test()
     with open(argv[0], "w", encoding="utf-8") as handle:
         json.dump(found, handle)
 

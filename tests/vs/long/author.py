@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Write the patches of a ticket.
 
-    python3 author.py open ID DIR    the repos in DIR as they are when ticket ID is handed out (reference of all before)
+    python3 author.py open ID DIR    the repos in DIR as they are when ticket ID is handed out, with
+                                     the references before it;
+                                     for a case the bare world with its logs, records and tickets (--seed for another)
     python3 author.py save ID DIR [--variant wrong/NAME]    the changes made in DIR, as the patches of the ticket
     python3 author.py rebase [--only IDS] [--from ID] [--to ID]    after batches are merged: put the patches on top of
                                      the references before them, save those that apply, report the rest
@@ -34,11 +36,11 @@ def open_at(name, out, seed=7, tickets=framework.TICKETS, base=None):
         else:
             make_run.build_world(os.path.join(out, "world"), seed, tickets_at)
         solver = validate_long.Solver(out, home, None, tickets)
-        for ticket in tickets:
-            if ticket.id >= name:
-                break
-            if ticket.answer:
-                ticket.answer = None  # answers change nothing in the repos
+        place = [t.id for t in tickets].index(name) if name in [t.id for t in tickets] else len(tickets)
+        if place < len(tickets) and tickets[place].kind == "case":
+            inside = os.path.join(out, "world")
+            return make_run.hand_out(inside, tickets[place], seed, make_run.commit_hashes(inside, home))
+        for ticket in tickets[:place]:
             solver.solve(ticket)
     finally:
         shutil.rmtree(home, ignore_errors=True)
@@ -118,8 +120,7 @@ def rebase(tickets=framework.TICKETS, seed=7, base=None, only=None, first=None, 
                 continue
             if mine:
                 write_patches(solver, ticket, "reference")
-            if ticket.answer:
-                solver.answer(ticket)
+            solver.answers(ticket, "reference")
             for repo, line in ticket.changelog.items():
                 solver.changelog(repo, line, ticket.id)
             for repo in framework.REPOS:
@@ -155,6 +156,7 @@ def main(argv=None):
         one.add_argument("id")
         one.add_argument("dir")
         one.add_argument("--variant", default="reference")
+        one.add_argument("--seed", type=int, default=7)
     one = sub.add_parser("rebase")
     one.add_argument("--only", help="ids, comma separated")
     one.add_argument("--from", dest="first")
@@ -165,7 +167,7 @@ def main(argv=None):
         print("%d to look at" % len(found))
         return 1 if found else 0
     if args.command == "open":
-        open_at(args.id, os.path.abspath(args.dir))
+        open_at(args.id, os.path.abspath(args.dir), args.seed)
     else:
         save(args.id, os.path.abspath(args.dir), args.variant)
     return 0
