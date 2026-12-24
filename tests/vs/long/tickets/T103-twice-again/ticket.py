@@ -1,5 +1,6 @@
 KIND = "dive"
 TITLE = "Shoppers still get a message twice now and then, new bug?"
+DEPENDS = ("T044",)
 TEXT = """
 Support has a few shoppers again who got the same message twice, and asks whether that is a new bug that has to go on
 the board. Find out what happens and whether it is something we already know about and have decided on. Answer only,
