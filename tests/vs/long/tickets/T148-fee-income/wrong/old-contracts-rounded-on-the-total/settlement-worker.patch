@@ -1,8 +1,8 @@
 diff --git a/settlement_worker/fees.py b/settlement_worker/fees.py
-index b0e3bfc..83d4fc8 100644
+index 0bb24e7..f99d36a 100644
 --- a/settlement_worker/fees.py
 +++ b/settlement_worker/fees.py
-@@ -28,2 +28,13 @@ def rate_volume(history, month):
+@@ -29,2 +29,13 @@ def rate_volume(history, month):
      before = (year - 1, 12) if number == 1 else (year, number - 1)
      return history.get("%04d-%02d" % before, 0)
 +
@@ -11,7 +11,7 @@ index b0e3bfc..83d4fc8 100644
 +    total, unrounded = 0, 0
 +    for method, amount_minor, signed_on in rows:
 +        if signed_on >= "2026-06-01":
-+            total += for_contract(method, amount_minor, signed_on)
++            total += min(amount_minor, for_contract(method, amount_minor, signed_on))
 +            continue
 +        fixed, basis_points = METHOD_FEES.get(method, (25, 150))
 +        unrounded += min(amount_minor * 10000, fixed * 10000 + amount_minor * basis_points)

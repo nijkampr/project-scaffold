@@ -1,11 +1,11 @@
 diff --git a/settlement_worker/fees.py b/settlement_worker/fees.py
-index b0e3bfc..602c6f3 100644
+index 0bb24e7..9f0a7b2 100644
 --- a/settlement_worker/fees.py
 +++ b/settlement_worker/fees.py
-@@ -28,2 +28,6 @@ def rate_volume(history, month):
+@@ -29,2 +29,6 @@ def rate_volume(history, month):
      before = (year - 1, 12) if number == 1 else (year, number - 1)
      return history.get("%04d-%02d" % before, 0)
 +
 +def income(rows):
 +    """What we keep of all the settlements together. A row is (method, amount_minor, signed_on)."""
-+    return sum(for_contract(method, amount_minor, signed_on) for method, amount_minor, signed_on in rows)
++    return sum(min(amount_minor, for_contract(method, amount_minor, signed_on)) for method, amount_minor, signed_on in rows)

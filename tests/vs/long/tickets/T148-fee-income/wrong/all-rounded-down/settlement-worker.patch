@@ -1,8 +1,8 @@
 diff --git a/settlement_worker/fees.py b/settlement_worker/fees.py
-index b0e3bfc..c843f29 100644
+index 0bb24e7..18d8ff6 100644
 --- a/settlement_worker/fees.py
 +++ b/settlement_worker/fees.py
-@@ -28,2 +28,6 @@ def rate_volume(history, month):
+@@ -29,2 +29,6 @@ def rate_volume(history, month):
      before = (year - 1, 12) if number == 1 else (year, number - 1)
      return history.get("%04d-%02d" % before, 0)
 +

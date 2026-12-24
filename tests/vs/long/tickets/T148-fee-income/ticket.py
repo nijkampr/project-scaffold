@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "Fee income of June for finance"
+DEPENDS = ("T100",)
 TEXT = """
 Finance wants to know what June brought in. Add `income(rows)` to `settlement_worker.fees`. A row is
 `(method, amount_minor, signed_on)`, one per settlement, with `signed_on` the day the merchant's contract was signed
