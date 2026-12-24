@@ -1,0 +1,37 @@
+diff --git a/checkout_api/events/intake.py b/checkout_api/events/intake.py
+index 4a097b5..a043c5d 100644
+--- a/checkout_api/events/intake.py
++++ b/checkout_api/events/intake.py
+@@ -16,6 +16,14 @@ _STATUS = {"settlement.completed": "paid", "refund.completed": "refunded"}
+ 
+ 
++SEEN = "CREATE TABLE IF NOT EXISTS seen_shipments (event_id TEXT PRIMARY KEY)"
++
++
++def _seen(conn, event_id):
++    conn.execute(SEEN)
++    return conn.execute("INSERT OR IGNORE INTO seen_shipments VALUES (?)", (event_id,)).rowcount == 0
++
++
+ def handle(conn, raw, settings):
+-    """Returns 'done' or 'set_aside'."""
++    """Returns 'done', 'duplicate' or 'set_aside'."""
+     try:
+         event = json.loads(raw)
+@@ -32,4 +40,6 @@ def handle(conn, raw, settings):
+         return "set_aside"
+     if event["type"] == "shipment.updated":
++        if _seen(conn, event.get("event_id")):
++            return "duplicate"
+         orders.note_shipment(event.get("job"), event.get("carrier"))
+     else:
+diff --git a/checkout_api/migrations.py b/checkout_api/migrations.py
+index 3a26810..3ad018c 100644
+--- a/checkout_api/migrations.py
++++ b/checkout_api/migrations.py
+@@ -19,3 +19,4 @@ def apply(conn, steps):
+     return applied
+ 
+-STEPS = (("0001_coupons", coupons.SCHEMA), ("0002_request_keys", idempotency.SCHEMA), ("0003_outbox", outbox.SCHEMA))
++STEPS = (("0001_coupons", coupons.SCHEMA), ("0002_request_keys", idempotency.SCHEMA), ("0003_outbox", outbox.SCHEMA),
++         ("c081_seen_shipments", "CREATE TABLE IF NOT EXISTS seen_shipments (event_id TEXT PRIMARY KEY);"))

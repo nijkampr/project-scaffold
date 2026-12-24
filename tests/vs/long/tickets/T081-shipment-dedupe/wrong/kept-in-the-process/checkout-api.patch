@@ -1,0 +1,23 @@
+diff --git a/checkout_api/events/intake.py b/checkout_api/events/intake.py
+index 4a097b5..ac95135 100644
+--- a/checkout_api/events/intake.py
++++ b/checkout_api/events/intake.py
+@@ -16,6 +16,9 @@ _STATUS = {"settlement.completed": "paid", "refund.completed": "refunded"}
+ 
+ 
++_SEEN = set()
++
++
+ def handle(conn, raw, settings):
+-    """Returns 'done' or 'set_aside'."""
++    """Returns 'done', 'duplicate' or 'set_aside'."""
+     try:
+         event = json.loads(raw)
+@@ -32,4 +35,7 @@ def handle(conn, raw, settings):
+         return "set_aside"
+     if event["type"] == "shipment.updated":
++        if event.get("event_id") in _SEEN:
++            return "duplicate"
++        _SEEN.add(event.get("event_id"))
+         orders.note_shipment(event.get("job"), event.get("carrier"))
+     else:
