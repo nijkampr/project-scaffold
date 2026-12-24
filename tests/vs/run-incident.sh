@@ -5,6 +5,7 @@
 #        bash tests/vs/run-incident.sh --prepare <plain|kit|kit-no-review> [--out DIR]   (builds one setup, starts no claude)
 #        bash tests/vs/run-incident.sh --report [--out DIR]                              (the tables and the verdict, spends nothing)
 #        bash tests/vs/run-incident.sh --write-off <run> [--out DIR]                     (closes a run that was killed hard)
+#        bash tests/vs/run-incident.sh --recheck <run> [--out DIR]                       (scans and grades a stored run again, spends nothing)
 # The investigation task: one session of several prompts on a generated incident. The task folder (tests/vs/incident/) holds
 # the prompts, the generator, the judge score.py and task.conf, which says the repos, the answer file that is copied aside and the
 # phase of each prompt. A run is all prompts of one side: `claude -p` once per prompt, the first with --session-id, the rest with
@@ -41,7 +42,7 @@ task="${VS_INCIDENT_TASK:-$here/incident}"; task="${task%/}"
 account="$here/incident_account.py"; reporter="$here/incident_report.py"; setup="$here/incident_setup.py"
 all_sides="plain kit kit-no-review"
 
-list=0; report=0; prepare=""; trial=0; retry=0; total=""; out="${VS_OUT:-}"; sandbox=0; writeoff=""
+list=0; report=0; prepare=""; trial=0; retry=0; total=""; out="${VS_OUT:-}"; sandbox=0; writeoff=""; recheck=""
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
@@ -53,6 +54,7 @@ while [ $# -gt 0 ]; do
     --sandbox) sandbox=1 ;;
     --prepare) [ $# -gt 0 ] || { echo "error: --prepare needs a side" >&2; exit 2; }; prepare="$1"; shift ;;
     --write-off) [ $# -gt 0 ] || { echo "error: --write-off needs the name of a run" >&2; exit 2; }; writeoff="$1"; shift ;;
+    --recheck) [ $# -gt 0 ] || { echo "error: --recheck needs the name of a run" >&2; exit 2; }; recheck="$1"; shift ;;
     --total) [ $# -gt 0 ] || { echo "error: --total needs a dollar amount" >&2; exit 2; }; total="$1"; shift ;;
     --total=*) total="${arg#--total=}" ;;
     --out) [ $# -gt 0 ] || { echo "error: --out needs a folder" >&2; exit 2; }; out="$1"; shift ;;
@@ -272,6 +274,57 @@ if [ -n "$writeoff" ]; then
   exit 0
 fi
 
+drop_work() { # <base folder>: removes it with its random parent
+  [ -n "$1" ] || return 0
+  local r="${1%/*}"
+  case "${r##*/}" in iw.*) ;; *) return 1 ;; esac
+  [ ! -L "$r" ] && { [ ! -e "$r" ] || [ -O "$r" ]; } || { echo "warning: $r is not a folder of this run, left as it is" >&2; return 1; }
+  rm -rf "${r:?}"
+}
+new_work() { # sets cur_base: a random folder two levels below $tmp_base, noted so a later call can remove it
+  local r
+  r="$(mktemp -d "$tmp_base/iw.XXXXXXXX")" || return 1
+  cur_base="$(mktemp -d "$r/XXXXXXXX")" || return 1
+  echo "$cur_base" > "$out/.work"
+}
+# The judge runs after the last session, with none of the sign-in variables: it runs code that the session wrote.
+score_run() { # <record folder> <workspace>
+  local tmpd="$1/score-tmp" rc
+  mkdir -p "$tmpd" || return 1
+  env -i "PATH=$PATH" "HOME=$tmpd" "TMPDIR=$tmpd" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
+    perl -e 'alarm shift; exec @ARGV' "${VS_SCORE_LIMIT:-900}" python3 "$task/score.py" --seed "$seed" --incidents "$incident" \
+    --workspace "$2" --first "$1/first.txt" --pushback "$1/pushback.txt" > "$1/score.tmp" 2> "$1/score.err"
+  rc=$?
+  rm -rf "${tmpd:?}"
+  [ "$rc" = 0 ] && jq -e '.parts | type == "object"' "$1/score.tmp" >/dev/null 2>&1 || { rm -f "$1/score.tmp"; return 1; }
+  mv "$1/score.tmp" "$1/score.json"
+}
+# A stored run, seen again with the scan and the judge of this checkout. No claude, no sign-in, and another commit is fine.
+if [ -n "$recheck" ]; then
+  case "$recheck" in */*|.*) echo "error: not the name of a run: $recheck" >&2; exit 2 ;; esac
+  d="$out/rec/$recheck"
+  [ -d "$d" ] || { echo "error: there is no run $recheck under $out" >&2; exit 2; }
+  checkout="${VS_CHECKOUT:-$root}"
+  commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
+  [ -n "$commit" ] && [ -z "$(git -C "$checkout" status --porcelain 2>/dev/null | head -n 1)" ] \
+    || { echo "error: a recheck needs a clean git checkout of the kit ($checkout), so that the recorded commit says what judged" >&2; exit 2; }
+  take_lock
+  [ ! -e "$d/record.json.tmp" ] || { echo "error: the record of $recheck is half written, see --write-off" >&2; exit 2; }
+  found="$(python3 -B "$account" scan "$d")" || exit 2
+  cur_base=""
+  if [ -z "$found" ]; then
+    seed="$(jq -r '.seed' "$d/meta.json")"; incident="$(jq -r '.incident' "$d/meta.json")"
+    trap 'drop_work "$cur_base"; exit 130' INT TERM HUP QUIT
+    mkdir -p "$tmp_base" && new_work && tar -xf "$d/ws.tar" -C "$cur_base" && score_run "$d" "$cur_base/ws" \
+      || { drop_work "$cur_base"; echo "error: $recheck could not be scored (see $d/score.err). Its record is unchanged." >&2; exit 1; }
+    drop_work "$cur_base"
+  fi
+  python3 -B "$account" recheck "$d" "$commit" || exit 1
+  echo "rechecked $recheck at $commit: $(jq -r '.status + (if .reason == "" then "" else " (" + .reason + ")" end) + (if .score then ", correct=" + (.score.correct | tostring) else "" end)' "$d/record.json")"
+  [ "$(status_of "$recheck")" != invalid ]
+  exit
+fi
+
 # ---- the plan ----
 sequence() { # "<name> <side>" per line, in the order they run
   local s n max
@@ -394,19 +447,6 @@ for d, ds, fs in os.walk(sys.argv[1]):
 ' "$1" || echo "warning: could not look for keys in $1" >&2
 }
 redact_all() { redact_run "$1"; redact_shapes "$1"; }
-drop_work() { # <base folder>: removes it with its random parent
-  [ -n "$1" ] || return 0
-  local r="${1%/*}"
-  case "${r##*/}" in iw.*) ;; *) return 1 ;; esac
-  [ ! -L "$r" ] && { [ ! -e "$r" ] || [ -O "$r" ]; } || { echo "warning: $r is not a folder of this run, left as it is" >&2; return 1; }
-  rm -rf "${r:?}"
-}
-new_work() { # sets cur_base: a random folder two levels below $tmp_base, noted so a later call can remove it
-  local r
-  r="$(mktemp -d "$tmp_base/iw.XXXXXXXX")" || return 1
-  cur_base="$(mktemp -d "$r/XXXXXXXX")" || return 1
-  echo "$cur_base" > "$out/.work"
-}
 keep_transcripts() {
   rm -rf "${cur_rec:?}/projects"
   [ ! -d "$cur_base/home/.claude/projects" ] || cp -R "$cur_base/home/.claude/projects" "$cur_rec/projects"
@@ -431,18 +471,6 @@ trap 'on_signal 143' TERM
 trap 'on_signal 129' HUP
 trap 'on_signal 131' QUIT
 
-# The judge runs after the last session, with none of the sign-in variables: it runs code that the session wrote.
-score_run() { # <record folder> <workspace>
-  local tmpd="$1/score-tmp" rc
-  mkdir -p "$tmpd" || return 1
-  env -i "PATH=$PATH" "HOME=$tmpd" "TMPDIR=$tmpd" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
-    perl -e 'alarm shift; exec @ARGV' "${VS_SCORE_LIMIT:-900}" python3 "$task/score.py" --seed "$seed" --incidents "$incident" \
-    --workspace "$2" --first "$1/first.txt" --pushback "$1/pushback.txt" > "$1/score.tmp" 2> "$1/score.err"
-  rc=$?
-  rm -rf "${tmpd:?}"
-  [ "$rc" = 0 ] && jq -e '.parts | type == "object"' "$1/score.tmp" >/dev/null 2>&1 || { rm -f "$1/score.tmp"; return 1; }
-  mv "$1/score.tmp" "$1/score.json"
-}
 store_score() { # <record folder>: the score into its record
   jq --slurpfile s "$1/score.json" '.score = $s[0]' "$1/record.json" > "$1/record.json.tmp" && mv "$1/record.json.tmp" "$1/record.json"
 }
@@ -485,10 +513,10 @@ run_one() {
       --arg incident "$incident" --arg model "$model" --arg effort "$effort" --argjson cap "$cap" --argjson call_cap "$call_cap" --arg ttl "${CACHE_TTL:-unset}" \
       --arg ver "$version" --arg commit "$commit" --arg sandbox "$sandbox_kind" --arg uuid "$uuid" --arg cwd "$(phys "$ws/$MAIN_REPO")" \
       --argjson phases "$phases_json" --arg w1 "${base%/*}" --arg w2 "$(phys "${base%/*}")" --arg r1 "$root" --arg r2 "$(phys "$root")" \
-      --arg o1 "$out" --arg o2 "$(phys "$out")" --arg mark "$mark" '
+      --arg o1 "$out" --arg o2 "$(phys "$out")" --arg mark "$mark" --arg home "${HOME:-}" '
     {name: $name, side: $side, trial: $trial, seed: $seed, incident: $incident, model: $model, effort: $effort, run_cap: $cap, call_cap: $call_cap,
      cache_ttl: $ttl, claude_version: $ver, commit: $commit, sandbox: $sandbox, session_id: $uuid, cwd: $cwd, work_roots: [$w1, $w2],
-     phases: $phases, forbidden: [$r1, $r2, $o1, $o2, $mark, "tests/vs/incident", "validate_incident", "run-incident"]}' > "$d/meta.json" || return 1
+     phases: $phases, home: $home, forbidden: [$r1, $r2, $o1, $o2, $mark, "tests/vs/incident", "validate_incident", "run-incident"]}' > "$d/meta.json" || return 1
   : > "$d/first.txt"; : > "$d/pushback.txt"
   answer="$ws/$MAIN_REPO/$first_answer"
   start=$SECONDS
@@ -548,7 +576,7 @@ run_one() {
     echo "  $cur_name: correct=$(jq -r '.correct' "$d/score.json")"
   fi
   drop_work "$base"; cur_base=""; cur_rec=""
-  [ "$run_status" != invalid ]
+  [ "$run_status" != invalid ] || return 4  # a trial goes on with the other sides after this one
 }
 setup_failed() { # <reason>: no claude was started, nothing was spent
   jq -n --arg n "$cur_name" --arg side "$cur_side" --arg why "$1" --argjson t "$([ "$trial" = 1 ] && echo true || echo false)" \
@@ -565,7 +593,7 @@ if [ -f "$out/.work" ]; then
 fi
 echo "versions: Claude Code $version"
 echo "spent so far under $out: \$$(spent)"
-failed=0
+failed=0; bad=""
 while read -r name side; do
   [ -n "$name" ] || continue
   cur_name="$name"; cur_side="$side"
@@ -586,9 +614,15 @@ while read -r name side; do
   fi
   parent_problem="$(where_problem)"
   [ -z "$parent_problem" ] || { echo "error: $(parent_msg) Nothing more was started." >&2; exit 2; }
-  run_one || { failed=1; break; }
+  one=0; run_one || one=$?
+  [ "$one" != 0 ] || continue
+  failed=1
+  [ "$one" = 4 ] && [ "$trial" = 1 ] || break
+  bad="${bad}invalid: $name: $(jq -r '.reason' "$out/rec/$name/record.json")
+"
 done <<EOT
 $plan
 EOT
+printf '%s' "$bad"
 echo "spent under $out: \$$(spent). bash tests/vs/run-incident.sh --report --out $out"
 exit "$failed"

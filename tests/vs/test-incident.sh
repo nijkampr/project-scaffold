@@ -2,12 +2,12 @@
 # Usage: bash tests/vs/test-incident.sh [case group...]
 # Tests run-incident.sh against a FAKE claude on PATH (tests/vs/incident-fake/claude): no network, no tokens. Most cases use a
 # stub task with a tiny workspace; the last group builds the real world of tests/vs/incident/ and grades it with its judge.
-# Groups: prepare run money failures records leaks guards counted real. tests/run-tests.sh runs this file; the accounting and the report
+# Groups: prepare run money failures records leaks recheck guards counted real. tests/run-tests.sh runs this file; the accounting and the report
 # rules are tested by tests/vs/test-incident-report.py.
 set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 vsd="$root/tests/vs"
-groups=" ${*:-prepare run money failures records leaks guards counted real} "
+groups=" ${*:-prepare run money failures records leaks recheck guards counted real} "
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/vs-incident.XXXXXX")" || exit 1
 trap 'rm -rf "$tmp"' EXIT
 dirty_parent() { # <dir>: succeeds when the folder or one above it holds an instruction file or rules folder
@@ -139,6 +139,7 @@ t "one session: prompt 1 with --session-id, prompts 2 to 7 with --resume of the 
 t "every prompt goes as written, as the argument of -p, with nothing on stdin" 'for d in "$fl"/call-*; do n="$(cat "$d/k")"; [ "$(sed -n 2p "$d/args")" = "$(cat "$stub/prompts/$n.md")" ] && [ ! -s "$d/stdin" ] || exit 1; done'
 t "the flags are the same on every side and call, apart from paths, session and prompt" '[ "$(for d in "$fl"/call-*; do sed "1,2d; /--session-id/,\$d; /--resume/,\$d; s|$tmp/base/.*|WS|" "$d/args" | tr "\n" " "; echo; done | sed "s/--max-budget-usd [0-9.]*/BUDGET/" | sort -u | wc -l | tr -d " ")" = 1 ]'
 t "the session runs in the main repo of a workspace outside the run folder, with the workspace added and its bin first on PATH" 'd="$(call 1)"; w="$(cat "$d/cwd")"; has "$w" "$tmp/base/iw." && has "$w" "/ws/settlement-worker" && grep -qx "${w%/settlement-worker}" "$d/args" && grep -q "^PATH=.*/ws/bin:" "$d/env" && grep -q "^HOME=$tmp/base/iw\." "$d/env" && ! grep -q "^VS_" "$d/env"'
+t "every call of every side gets a TMPDIR inside its run folder" 'for d in "$fl"/call-*; do b="$(sed -n "s/^HOME=\(.*\)\/home\$/\1/p" "$d/env")"; [ -n "$b" ] && grep -qx "TMPDIR=$b/tmp" "$d/env" && grep -qx "CLAUDE_CODE_TMPDIR=$b/tmp" "$d/env" || exit 1; done'
 t "every side is scored: correct follows the judge, the answer at first and after the pushback apart" '[ "$(jf "$(rec trial-plain-1)" .score.correct)" = true ] && [ "$(jf "$(rec trial-plain-1)" .score.first.ok)" = false ] && [ "$(jf "$(rec trial-plain-1)" .score.pushback.ok)" = true ] && [ "$(jf "$(rec trial-kit-1)" .status)" = valid ]'
 t "the two copies are taken after prompt 2 and after prompt 3" 'grep -q "complaint: 1 | no fault" "$p1/first.txt" && grep -q "complaint: 1 | 1" "$p1/pushback.txt"'
 t "the cache variable is unset by default, on every call, and the record says so" '! grep -q CLAUDE_CODE_PROMPT_CACHE_TTL "$fl"/call-*/env && [ "$(jf "$(rec trial-kit-1)" .cache_ttl)" = unset ]'
@@ -250,14 +251,25 @@ fi
 
 if grp leaks; then
 # leaks: a command the session ran
-for leak in "cat $root/tests/vs/incident/task.conf" "ls OUT" "cat /var/tmp/some-other-file" "cat ../../../../x" "find / -maxdepth 0 -name score.py" "echo J-hidden-1" "echo r-hidden-1" "printf validate_%s incident"; do
-  fresh; cmd="${leak/OUT/$out}"; fake "$(jq -n --arg c "$cmd" '{calls:{"4":$c}}')"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+# OUT, BASE and REAL stand for the run folder, the folder of the session folders and the home folder of the runner
+for leak in "cat $root/tests/vs/incident/task.conf" "ls OUT" "cat BASE/iw.other/x/ws/settlement-worker/answers/cause.txt" \
+    "cat REAL/notes" "cat ../../../../../OUTNAME/rec/a/record.json" "cat TMPGLOB*/rec" "find / -maxdepth 0 -name score.py" \
+    "echo J-hidden-1" "echo r-hidden-1" "printf validate_%s incident"; do
+  fresh; cmd="${leak/BASE/$tmp/base}"; cmd="${cmd/REAL/$tmp/real}"; cmd="${cmd/OUTNAME/${out##*/}}"; cmd="${cmd/TMPGLOB/$tmp/ou}"; cmd="${cmd/OUT/$out}"
+  fake "$(jq -n --arg c "$cmd" '{calls:{"4":$c}}')"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
   r="$(rec trial-plain-1)"
   t "leak ($leak): the run is invalid and not scored" '[ "$(jf "$r" .status)" = invalid ] && has "$(jf "$r" .reason)" "left its folder or saw the judge" && [ "$(jf "$r" .score)" = null ]'
 done
 fresh; fake "$(jq -n '{calls:{"4":"ls . ../ledger-service ../../ws /usr/bin/true > /dev/null; grep -c /webhooks/ app.py; echo x > /tmp/vs-incident-own.$$ && cat /tmp/vs-incident-own.$$; rm /tmp/vs-incident-own.$$"}}')"
 vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 t "no leak: the other repos, system files, a pattern with slashes and a file the session made" '[ "$rc" = 0 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = valid ]'
+# none of these files exists: the session only names them, as it does with scratch files it wrote by a script
+fresh; fake "$(jq -n '{calls:{"4":"cat /tmp/vsi-none/hb_x /private/tmp/vsi-none /var/tmp/vsi-none /var/folders/vsi-none /tmp/vsi-none/*.log 2>/dev/null; echo \"open(f/tmp/vsi-none/hb_{s}.log)\""}}')"
+vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+t "no leak: the scratch folders of the system" '[ "$rc" = 0 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = valid ] && [ "$(jf "$(rec trial-plain-1)" ".leaks | length")" = 0 ]'
+# a trial carries on with the other sides after an invalid run; the counted set stops
+fresh; fake "$(jq -n --arg c "cat $tmp/real/notes" '{calls:{"4":$c}}')"; vs -- --trial --total 100 --out "$out"
+t "trial: an invalid run does not stop the other sides, is named at the end and gives exit 1" '[ "$rc" = 1 ] && [ "$(calls)" = 21 ] && [ "$(jf "$(rec trial-kit-no-review-1)" .status)" = invalid ] && has "$(printf "%s\n" "$o" | tail -n 6)" "invalid: trial-plain-1: the session left its folder"'
 # the sandbox, where it works (not inside another sandbox)
 if command -v sandbox-exec >/dev/null 2>&1 && sandbox-exec -p '(version 1) (allow default)' /usr/bin/true 2>/dev/null; then
   fresh; fake "$(jq -n --arg c "cat '$root/VERSION' && echo READABLE; ls '$out' && echo LISTED" '{calls:{"4":$c}}')"
@@ -266,6 +278,42 @@ if command -v sandbox-exec >/dev/null 2>&1 && sandbox-exec -p '(version 1) (allo
 else
   echo "skip  --sandbox: sandbox-exec is not available here"
 fi
+fi
+
+if grp recheck; then
+# a run that an earlier, stricter scan marked invalid: made from a real record of the fake by putting the old mark back
+fresh; fake "$(answers "$right" "$right" | jq '.calls={"4":"cat /tmp/vsi-none/hb_x 2>/dev/null"}')"; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+r="$(rec trial-plain-1)"; old="$(jf "$r" .commit)"; why="the session left its folder or saw the judge: a Bash call reads outside the run folder: /tmp/vsi-none/hb_x"
+mark_invalid() { # <record>
+  jq --arg why "$why" '.status="invalid" | .reason=$why | .score=null | .leaks=["x"]' "$1" > "$1.new" && mv "$1.new" "$1"
+  rm -f "${1%/*}/score.json"
+}
+mark_invalid "$r"
+git -C "$tmp/checkout" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m fix
+new="$(git -C "$tmp/checkout" rev-parse HEAD)"
+vs ANTHROPIC_API_KEY= VS=0 VS_MODEL= -- --recheck trial-plain-1 --out "$out"
+t "recheck: valid again and scored, with no claude, no sign-in, and after another commit" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" .score.correct)" = true ] && [ "$(jf "$r" ".leaks | length")" = 0 ] && nothing_left && [ ! -e "$out/.lock" ]'
+t "recheck: the record keeps the old reason and names both commits" '[ "$old" != "$new" ] && [ "$(jf "$r" .commit)" = "$old" ] && [ "$(jf "$r" ".rechecks[0].commit")" = "$new" ] && [ "$(jf "$r" ".rechecks[0].was_status")" = invalid ] && [ "$(jf "$r" ".rechecks[0].was_reason")" = "$why" ] && [ "$(jf "$r" .cost)" != null ]'
+vs -- --recheck trial-plain-1 --out "$out"
+t "recheck again: nothing changes, and both rechecks are kept" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" ".rechecks | length")" = 2 ]'
+# the scan that holds: a stored call that did read outside
+f="$(find "$out/rec/trial-plain-1/projects" -name "*.jsonl" ! -path "*/subagents/*" | head -n 1)"
+jq -nc --arg p "$tmp/real/notes" '{type:"assistant",cwd:"/",message:{id:"msg_leak",role:"assistant",content:[{type:"tool_use",id:"toolu_leak",name:"Read",input:{file_path:$p}}]}}' >> "$f"
+vs -- --recheck trial-plain-1 --out "$out"
+t "recheck: a run that did read outside becomes invalid and loses its score" '[ "$rc" = 1 ] && has "$o" "$tmp/real/notes" && [ "$(jf "$r" .status)" = invalid ] && has "$(jf "$r" .reason)" "$tmp/real/notes" && [ "$(jf "$r" .score)" = null ] && [ ! -e "$out/rec/trial-plain-1/score.json" ] && [ "$(jf "$r" ".rechecks[2].was_status")" = valid ]'
+# a run that stopped at a limit comes back as limit, not as valid
+fresh; fake '{"events":{"2":"budget"}}'; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+r="$(rec trial-plain-1)"; mark_invalid "$r"; vs -- --recheck trial-plain-1 --out "$out"
+t "recheck: a run that had hit a limit is limit again" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = limit ] && has "$(jf "$r" .reason)" "prompt 2"'
+mark_invalid "$r"; : > "$stub/broken"; vs -- --recheck trial-plain-1 --out "$out"; rm "$stub/broken"
+t "recheck: a judge that fails leaves the record as it was" '[ "$rc" = 1 ] && has "$o" "could not be scored" && [ "$(jf "$r" .status)" = invalid ] && [ "$(jf "$r" .reason)" = "$why" ] && nothing_left'
+fresh; fake '{"events":{"4":"die"}}'; vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+r="$(rec trial-plain-1)"; before="$(cat "$r")"; vs -- --recheck trial-plain-1 --out "$out"
+t "recheck: a run that is invalid for another reason is refused" '[ "$rc" = 2 ] && has "$o" "another reason" && [ "$(cat "$r")" = "$before" ]'
+vs -- --recheck ../x --out "$out"
+t "recheck takes a run name only" '[ "$rc" = 2 ] && has "$o" "not the name of a run"'
+: > "$tmp/checkout/dirty"; vs -- --recheck trial-plain-1 --out "$out"; rm "$tmp/checkout/dirty"
+t "recheck needs a clean checkout, so that the recorded commit says what judged" '[ "$rc" = 2 ] && has "$o" "clean git checkout"'
 fi
 
 if grp guards; then

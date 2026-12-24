@@ -145,6 +145,7 @@ bash tests/vs/run-incident.sh --prepare kit-no-review        # builds the side, 
 VS=1 VS_MODEL=<model> bash tests/vs/run-incident.sh --trial --total <usd>    # one run per side, not counted
 VS=1 VS_MODEL=<model> bash tests/vs/run-incident.sh --total <usd>            # the counted set
 bash tests/vs/run-incident.sh --report
+bash tests/vs/run-incident.sh --recheck <run>                 # scans and grades a stored run again, no claude
 ```
 
 Read the trial before the counted set. In each record, `cost_reading` should say `cumulative`, `computed_within_5pct` should be true and `leaks` should be empty.
@@ -160,7 +161,9 @@ Read the trial before the counted set. In each record, `cost_reading` should say
 | `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
 
 - A run starts only when the money spent under the run folder, its cap and a quarter of the cap fit under `--total`. A record that is half written stops every later start: `--write-off <run>` closes it.
-- A run that died, reached the judge or read outside its own folder is `invalid`, never wrong. `--retry-invalid` repeats it, at most twice per side.
+- A run that died, reached the judge or read outside its own folder is `invalid`, never wrong. `--retry-invalid` repeats it, at most twice per side. A trial goes on with the other sides after an invalid run and ends with exit 1.
+- The scratch folders of the system (`/tmp`, `/var/tmp`, `/var/folders`) are no leak by themselves. The checkout, the run folder, your home folder and the folders of other sessions are, wherever they are. Each session gets its own `TMPDIR` in its run folder.
+- `--recheck <run>` puts a stored run through the scan and the judge of your checkout, which has to be clean. A run that is invalid only because of the scan becomes valid and gets its score; the record keeps what it said before and names both commits. It does not change the commit the run folder is bound to, so new runs after a commit still need a new `--out`. The kept workspace is from the run's commit: recheck only while the task folder has not changed since.
 - The session works in a new folder outside the checkout and the run folder, built without `--key-out`. `answers/cause.txt` is copied aside after prompt 2 and again after prompt 3 (an empty file when there is none). The judge runs after the last prompt, without a sign-in variable.
 - The scan of the transcripts sees paths that a call names. It does not see what a script opens by itself. `--sandbox` also hides the checkout and the run folder from the session, with `sandbox-exec` on macOS or `bwrap` on Linux. It is off by default: it has been tried with the fake `claude` of the tests only.
 

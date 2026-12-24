@@ -136,6 +136,10 @@ def run_lines(name, rec):
     """What is shown of one run."""
     out = ["", "%s  side %s  %s%s" % (name, rec.get("side"), rec.get("status"),
                                        " (%s)" % rec["reason"] if rec.get("reason") else "")]
+    for note in rec.get("rechecks") or []:
+        out.append("  rechecked at %s (run at %s): was %s%s" % (
+            note["commit"], rec.get("commit"), note["was_status"],
+            " (%s)" % note["was_reason"] if note.get("was_reason") else ""))
     score = rec.get("score")
     if score:
         out.append("  correct %s: %s" % ("yes" if score.get("correct") else "no", yes_no(score.get("parts") or {})))

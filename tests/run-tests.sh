@@ -6579,7 +6579,7 @@ if command -v python3 >/dev/null 2>&1; then
     case "$vspart" in
       report) vsicmd=(300 python3 "$root/tests/vs/test-incident-report.py") ;;
       runner-one) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" prepare run money failures) ;;
-      *) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" records leaks guards counted real) ;;
+      *) vsicmd=(900 bash "$root/tests/vs/test-incident.sh" records leaks recheck guards counted real) ;;
     esac
     ( if lim "${vsicmd[@]}" > "$tmp/vs-incident-$vspart.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-incident-$vspart.rc" ) &
     vsip="$vsip $!"

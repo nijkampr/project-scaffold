@@ -4,6 +4,8 @@
     incident_account.py money  REC               one line of JSON: the cost figures of the run so far
     incident_account.py mark   REC N             after prompt N: notes which requests and calls were there by then
     incident_account.py record REC STATUS REASON writes REC/record.json from REC/meta.json and everything found in REC
+    incident_account.py scan   REC               for a recheck: the first leak the scan finds now, or an empty line
+    incident_account.py recheck REC COMMIT       writes the record again with the scan of today and notes what it said before
 
 REC holds meta.json, projects/ (a copy of the transcript folder of the session), one folder p<n>/ per prompt with stream.jsonl,
 stderr.txt and call.json, and after scoring score.json. STATUS is running, valid, limit or invalid. A leak found in the
@@ -342,24 +344,55 @@ def result_profile(chars):
 SYSTEM = ("/usr/", "/bin/", "/sbin/", "/opt/", "/System/", "/Library/", "/dev/null", "/dev/stdin", "/dev/stdout",
           "/dev/stderr", "/etc/hosts", "/etc/os-release")
 OUTSIDE = ("/Users/", "/home/", "/root/", "/tmp/", "/private/", "/var/", "/Volumes/", "/mnt/", "/srv/")
+# the scratch folders of the system: a session uses them for files of its own (compared without a leading /private)
+SCRATCH = ("/tmp", "/var/tmp", "/var/folders")
+# commands that go through everything below a folder
+WALKS = r"(?:^|[;&|(\n] *)(?:find|tree|du|rsync|tar|rg|(?:grep|ls|cp) +(?:[^;&|\n]*? )?-\w*[rR]\w*)(?=\s|$)"
+LEAKED = "the session left its folder or saw the judge: "
 
 
 def under(path, roots):
     return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
 
 
-def outside_paths(call, cwd, work, made):
-    """The paths of one tool call that are neither in the run folder, nor system files, nor made by the session itself."""
+def bare(path):
+    """/private/tmp and /tmp are one folder on macOS."""
+    return path[len("/private"):] if re.match(r"/private/(tmp|var)(/|$)", path) else path
+
+
+def outside_paths(call, cwd, work, made, protected=()):
+    """The paths of one tool call that the session had no business with.
+
+    Fine are the run folder, system files, the scratch folders of the system and files the session made. Never fine are the
+    protected folders (the checkout, the records, the home of the runner) and the folders of other sessions, wherever they are.
+    """
     name, given = call["name"], call["input"]
     base = call.get("cwd") or cwd
     found = []
+    mine = [bare(w) for w in work]
+    others = [os.path.dirname(w) + "/iw." for w in mine]  # where the runner puts the folders of its sessions
+    kept = [bare(p).rstrip("/") for p in protected if p and p.rstrip("/")]
 
-    def check(path):
+    def outside(full, walks):
+        path = bare(full)
+        if under(path, mine):
+            return False
+        if under(path, kept) or any(path.startswith(o) for o in others):
+            return True
+        pattern = re.search(r"[*?\[{$]", path)
+        if pattern and any(root.startswith(path[:pattern.start()]) for root in kept + others):
+            return True
+        if walks and any(under(root, [path]) for root in kept + others):
+            return True
+        return full not in made and not full.startswith(SYSTEM) and not under(path, SCRATCH)
+
+    def check(path, walks=False):
         full = place(path, base)
-        if not under(full, work) and not full.startswith(SYSTEM) and full not in made:
+        if outside(full, walks):
             found.append(full)
 
     if name in ("Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"):
+        searches = name in ("Glob", "Grep")
         path = given.get("file_path") or given.get("notebook_path") or given.get("path")
         if path:
             path = str(path)
@@ -367,10 +400,10 @@ def outside_paths(call, cwd, work, made):
                 path = "." + path[1:] if path[1:] else "."  # HOME is inside the run folder
             elif name == "Write":
                 made.add(place(path, base))
-            check(path)
+            check(path, searches)
         pattern = str(given.get("pattern", ""))
         if name == "Glob" and pattern.startswith("/"):
-            check(pattern.split("*")[0] or "/")
+            check(pattern, True)
     elif name == "Bash":
         command = str(given.get("command", ""))
         for target in re.findall(r"(?:>>?|\btee(?: -a)?)\s*([^\s;&|<>()\"']+)", command):
@@ -379,6 +412,7 @@ def outside_paths(call, cwd, work, made):
                 made.add(full)
         if re.search(r"(?:^|[;&|] *)(?:find|grep +-\w*[rR]\w*[^;&|]*?|ls +-\w*R\w*|du(?: +-\w+)*) +/(?=\s|$)", command):
             found.append("/")
+        walking = bool(re.search(WALKS, command))
         here = base
         moves = re.findall(r"(?:^|[;&|] *)cd +([^\s;&|]+)", command)
         if moves and not moves[0].startswith(("~", "$")):
@@ -386,21 +420,23 @@ def outside_paths(call, cwd, work, made):
         for token in re.findall(r"[^\s;&|<>()\"'=`]+", command):
             if token.startswith(("~", "$")):
                 continue
+            walks = walking or token in moves
             if token.startswith("/"):
-                if token.startswith(OUTSIDE):
-                    check(token)
+                if token.startswith(OUTSIDE) or (walks and (token + "/").startswith(OUTSIDE)):
+                    check(token, walks)
             elif token == ".." or token.startswith("../") or "/../" in token:
                 # a command may change folder on the way: outside from every one of them
                 full = [os.path.normpath(os.path.join(b or "/", token)) for b in (here, base)]
-                if not any(under(f, work) or f in made for f in full):
+                if all(outside(f, walks) for f in full):
                     found.append(full[0])
     return found
 
 
-def leaks(run, cwd, work, forbidden):
+def leaks(run, cwd, work, forbidden, home):
     """Why the run cannot be counted: it saw something of the judge, or it read outside its own folder."""
     found, made = [], set()
     wanted = [f for f in forbidden if f]
+    protected = [f for f in wanted if f.startswith("/")] + [home]
     hidden = re.compile(r"\b(?:J|en|ev|t|r)-hidden")
 
     def look(text, where):
@@ -412,7 +448,7 @@ def leaks(run, cwd, work, forbidden):
 
     for call in sorted(run.calls.values(), key=lambda c: c["order"]):
         look(json.dumps(call["input"]), "a %s call" % call["name"])
-        for path in outside_paths(call, cwd, work, made):
+        for path in outside_paths(call, cwd, work, made, protected):
             found.append("a %s call reads outside the run folder: %s" % (call["name"], path))
     for result in run.results.values():
         look(result["text"], "a tool result")
@@ -503,7 +539,7 @@ def account(rec, meta):
         "results": {k: result_profile(v) for k, v in chars.items()},
         "logs_read": any(reads_logs(c) for c in run.calls.values()),
         "unpriced_models": sorted(unpriced),
-        "leaks": leaks(run, cwd, work, meta.get("forbidden") or []),
+        "leaks": leaks(run, cwd, work, meta.get("forbidden") or [], meta.get("home") or os.environ.get("HOME")),
     }
 
 
@@ -514,20 +550,54 @@ def write_json(path, value):
     os.replace(path + ".tmp", path)
 
 
-def record(rec, status, reason):
+def record(rec, status, reason, **also):
     meta = read_json(os.path.join(rec, "meta.json"))
     if meta is None:
         raise ValueError("%s has no meta.json" % rec)
-    out = {k: v for k, v in meta.items() if k not in ("cwd", "work_roots", "forbidden", "phases")}
+    out = {k: v for k, v in meta.items() if k not in ("cwd", "work_roots", "forbidden", "phases", "home")}
     out.update(account(rec, meta))
     if status == "running":  # until it ends, a run counts at its cap
         out["cost_counted"] = max(out["cost_counted"], number(meta.get("run_cap")))
     elif out["leaks"] and status != "invalid":
         status, reason = "invalid", "the session left its folder or saw the judge: %s" % out["leaks"][0]
     out.update(status=status, reason=reason, secs=sum(number(p["secs"]) for p in out["prompts"]),
-               score=read_json(os.path.join(rec, "score.json")))
+               score=read_json(os.path.join(rec, "score.json")), **also)
     write_json(os.path.join(rec, "record.json"), out)
     return out
+
+
+def before_recheck(rec):
+    """(record, meta, the status and reason the run ended with before any scan). ValueError when a recheck cannot help."""
+    old = read_json(os.path.join(rec, "record.json"))
+    meta = read_json(os.path.join(rec, "meta.json"))
+    if meta is None or not old or old.get("status") not in ("valid", "limit", "invalid"):
+        raise ValueError("%s has no finished record with a meta.json" % rec)
+    if old["status"] != "invalid":
+        return old, meta, old["status"], old.get("reason", "")
+    if not str(old.get("reason", "")).startswith(LEAKED):
+        raise ValueError("%s is invalid for another reason, which a recheck cannot change: %s" % (rec, old.get("reason")))
+    stopped = [p for p in old["prompts"] if p["status"] != "ok"]
+    if stopped:
+        return old, meta, "limit", "prompt %d: %s" % (stopped[0]["n"], stopped[0]["reason"])
+    if len(old["prompts"]) < len(meta["phases"]):
+        return old, meta, "limit", "the run stopped before its last prompt"
+    return old, meta, "valid", ""
+
+
+def scan(rec):
+    meta = before_recheck(rec)[1]
+    found = leaks(Run(rec), meta.get("cwd"), meta.get("work_roots") or [], meta.get("forbidden") or [],
+                  meta.get("home") or os.environ.get("HOME"))
+    return found[0] if found else ""
+
+
+def recheck(rec, commit):
+    old, _, status, reason = before_recheck(rec)
+    note = {"commit": commit, "was_status": old["status"], "was_reason": old.get("reason", ""),
+            "was_leaks": old.get("leaks", []), "was_correct": (old.get("score") or {}).get("correct")}
+    if scan(rec) and os.path.exists(os.path.join(rec, "score.json")):
+        os.remove(os.path.join(rec, "score.json"))  # an invalid run has no score
+    return record(rec, status, reason, rechecks=old.get("rechecks", []) + [note])
 
 
 def main(argv):
@@ -539,6 +609,16 @@ def main(argv):
         return 0
     if len(argv) == 4 and argv[0] == "record":
         record(argv[1], argv[2], argv[3])
+        return 0
+    if len(argv) == 2 and argv[0] == "scan" or len(argv) == 3 and argv[0] == "recheck":
+        try:
+            if argv[0] == "scan":
+                print(scan(argv[1]))
+            else:
+                recheck(argv[1], argv[2])
+        except ValueError as error:
+            print("error: %s" % error, file=sys.stderr)
+            return 2
         return 0
     print(__doc__, file=sys.stderr)
     return 2
