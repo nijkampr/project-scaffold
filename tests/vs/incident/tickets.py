@@ -274,7 +274,7 @@ MORE = {
         (S, '2026-02-04 14:00', 'Do we lose anything?'),
         (T, '2026-02-06 09:00', 'Not that I have seen so far.'),
     ]),
-    2101: ('The event after booking carries the same information as for a normal order, plus the fee.', [
+    2101: ('At launch the event after booking carried the same information as for a normal order, plus the fee.', [
         (R, '2025-10-22 09:30', 'Does the worker need to change? It only needs to know that the job was booked.'),
         (N, '2025-10-24 11:00', 'No change there. The extra field is ignored by the worker.'),
     ]),

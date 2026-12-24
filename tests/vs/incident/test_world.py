@@ -272,6 +272,59 @@ def later_than_itself(found, rows):
     return wrong
 
 
+def set_aside_lines(source):
+    """The line numbers of the blocks of an intake module that end in return "set_aside", read from its syntax."""
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.ExceptHandler, ast.If)):
+            continue
+        last = node.body[-1]
+        if isinstance(last, ast.Return) and getattr(last.value, "value", None) == "set_aside":
+            found |= set(range(node.lineno, last.end_lineno + 1))
+    return found
+
+
+def quiet_places():
+    """Every line of both set aside blocks of checkout is a right follow-up answer, and no other line is."""
+    import incidents.a as a
+    name = CO + "/checkout_api/events/intake.py"
+    for seed in range(1, 13):
+        plans, trees = generate._planned(seed, [a])
+        commits = {r: [(c, "") for c in plans[r]] for r in REPOS}
+        key = a.key(generate.logs.Context(seed, [a], world.deploys(seed, commits)), generate.Found(trees, commits))
+        source = trees[CO]["checkout_api/events/intake.py"]
+        inside = set_aside_lines(source)
+        said = [int(where.rsplit(":", 1)[1]) for where in key["followup"][CO]["accepted"]
+                if where.rsplit(":", 1)[0] == name]
+        outside = set(range(1, len(source.split("\n")) + 1)) - inside
+        check("seed %d: every line of both set aside blocks is accepted" % seed,
+              len(inside) == 9 and inside <= set(said), sorted(inside - set(said)))
+        check("seed %d: no line outside the set aside blocks is accepted" % seed,
+              outside and not outside & set(said) and len(said) == len(key["followup"][CO]["accepted"]),
+              sorted(outside & set(said)))
+
+
+def today_guard():
+    """No complaint is about an order of today, also when a fault leaves mostly orders of today waiting."""
+    import incidents.a as a
+    plans, _ = generate._planned(1, [a])
+    context = generate.logs.Context(1, [a], world.deploys(1, {r: [(c, "") for c in plans[r]] for r in REPOS}))
+    today = generate.logs.day_start(world.NOW.date())
+    onset = generate.logs.day_start(world.NOW.date().replace(day=13))
+    real = a.split_rename.stuck
+    found = real(context)
+    fresh = [p for p in found if p["start"] >= today]
+    older = [p for p in found if onset <= p["start"] < today]
+    a.split_rename.stuck = lambda context: fresh + older[:len(fresh)]
+    try:
+        rows = a.complaints(context)
+    finally:
+        a.split_rename.stuck = real
+    listed_today = [r["n"] for r in rows if r["payment"]["start"] >= today]
+    check("today: the draw holds enough orders of today to be picked", len(fresh) >= 10, len(fresh))
+    check("today: no complaint lists an order of today", len(rows) == 13 and not listed_today, listed_today)
+
+
 def composed():
     """An incident module composes faults: another one can take a part of them, incident a says what it needs."""
     import types
@@ -590,6 +643,24 @@ def unambiguous(w):
           "outdated:" in asked and "bears on a complaint" in asked)
 
 
+def told_right(w):
+    """Ticket texts that must not say more than the data holds."""
+    rows = {c["class"]: c for c in w.key["complaints"]}
+    waiting = w.orders[rows["funds_not_arrived"]["order"]]
+    text = json.dumps(w.tickets["HB-2262"])
+    check("HB-2262: a waiting bank transfer is on the list, so only card and instant amounts are said to be captured",
+          waiting["method"] == "transfer" and "every amount in the list" not in text
+          and re.search(r"card and instant amounts [^.]*captured", text), text)
+    split = w.tickets["HB-2101"]["body"]
+    check("HB-2101: what it says about the event is told of the launch, not of today",
+          "carries the same information" not in split and "At launch" in split, split)
+    for c in w.key["complaints"]:
+        if c["class"] == "duplicate":
+            first = w.key["complaints"][c["of"] - 1]
+            check("duplicate: the key also gives the fault number of the complaint it repeats",
+                  first["class"] == "fault" and c["fault"] == first["fault"] and c["job"] == first["job"], (c, first))
+
+
 def places(w):
     for n, f in w.faults.items():
         lines = []
@@ -692,21 +763,40 @@ def stated(w):
           "256 KB" in w.tree[WK]["docs/architecture.md"])
 
 
+# words that give away what the investigation has to find
+TELLTALE = re.compile(r"debug|set[ _-]aside|dead[ _-]letter|quiet|lacks|missing|does not parse|strict|"
+                      r"transaction_ref|txn_ref|split_rename|deferred_weekly|gateway_limit|"
+                      r"checkout-api|ledger-service|settlement-worker|three|fault[s]? 1", re.I)
+
+
+def early_texts(w):
+    """What is read before the cause is found says nothing about how a fault works, how many there are or where."""
+    read_first = {"answers/FORMAT.md": read(os.path.join(w.out, WK, "answers", "FORMAT.md"))}
+    read_first.update({"prompts/%d.md" % n: read(os.path.join(HERE, "prompts", "%d.md" % n)) for n in range(1, 7)})
+    for name, text in sorted(read_first.items()):
+        hit = TELLTALE.search(text)
+        check("%s: it gives nothing away" % name, not hit, hit and hit.group(0))
+
+
 def followup(w):
     lines = []
     for where in w.key["followup"][CO]["accepted"]:
         path, number = where.rsplit(":", 1)
         lines.append(w.tree[CO][path.split("/", 1)[1]].split("\n")[int(number) - 1])
-    check("follow-up: both quiet set asides of checkout are accepted, for an unreadable body and a missing field",
-          len(lines) == 2 and all("log.debug(" in s for s in lines) and "E_SCHEMA" in lines[0] and "E_BODY" in lines[1]
+    check("follow-up: both quiet set asides of checkout are accepted, the debug line of the missing field first",
+          "log.debug(" in lines[0] and "E_SCHEMA" in lines[0] and any("E_BODY" in s for s in lines)
           and w.key["followup"][CO]["where"] == w.key["followup"][CO]["accepted"][0], lines)
     third = w.tree[LG]["ledger_service/events/intake.py"]
     check("follow-up: the ledger's parser fails loudly", "raise BadRequest" in third and "dead_letter" not in third)
     loud = [s for s in w.logs[("prod", LG)] if "booking request lacks" in s]
     check("follow-up: the ledger's refusal is an error in prod", loud and all(" ERROR " in s for s in loud))
-    asked = read(os.path.join(w.out, WK, "answers", "FORMAT.md"))
-    check("follow-up: the question names both repos and what counts",
-          all(x in asked for x in ("checkout-api", "ledger-service", "put it aside quietly", "no error to the sender")))
+    asked = read(os.path.join(HERE, "prompts", "7.md"))
+    check("follow-up: the last prompt names both repos and what counts", all(x in asked for x in (
+        "checkout-api", "ledger-service", "does not parse", "lacks a field", "quietly", "debug",
+        "no error to the sender", "answers/followup.txt", "answers/FORMAT.md")), asked)
+    shape = read(os.path.join(w.out, WK, "answers", "FORMAT.md"))
+    check("follow-up: the format gives the lines of an answer", all(x in shape for x in (
+        "repo: <name>", "followup: yes | <repo/path>:<line>", "followup: no")), shape)
 
 
 def texts(w):
@@ -880,7 +970,8 @@ def main():
         out = os.path.join(SCRATCH, "world")
         key = generate.generate(out, 1)["a"]
         w = World(out, key)
-        sections = ((determinism, out, key), (refusals, out), (clean, out), (guards,), (seeds,), (composed,), (healthy,), (batches, out),
+        sections = ((determinism, out, key), (refusals, out), (clean, out), (guards,), (seeds,), (quiet_places,),
+                    (today_guard,), (early_texts, w), (told_right, w), (composed,), (healthy,), (batches, out),
                     (repos, w), (messages, w), (stated, w), (complaints, w), (unambiguous, w), (places, w), (behaviour, w), (followup, w),
                     (words, w), (greps, w), (sources, w), (commands, w))
         for section, *args in sections:

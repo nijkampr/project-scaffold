@@ -56,7 +56,7 @@ MORE = {
     2262: ('Source: the daily reconciliation of finance, provider statement against what was paid out to merchants. Columns: day, authorised, settled, difference.', [
         (F, '2026-03-16 09:45', 'Difference per day until last week was the size of the open bank transfers, a few percent. It is several times that now.'),
         (F, '2026-03-17 09:36', 'The open bank transfers have been creeping up since late February as well. I put that down to more people paying by transfer.'),
-        (F, '2026-03-17 09:35', 'Still growing. Nothing is missing at the provider side, every amount in the list was captured.'),
+        (F, '2026-03-17 09:35', 'Still growing. Nothing is missing at the provider side: the card and instant amounts in the list were all captured there.'),
         (R, '2026-03-17 11:10', 'Is it one bank or one market?'),
         (F, '2026-03-17 13:00', 'No. All markets we pay out in, card and instant payments both.'),
         (SUP, '2026-03-16 11:00', 'May be the same as what some sellers are writing about. Did anything change in the books lately?'),
@@ -235,18 +235,34 @@ OUTDATED = (
 )
 
 
+def _set_aside(source):
+    """Every line of the two blocks of an intake module that set a message aside, the right follow-up answers.
+
+    The first is the debug line of the block for a missing field.
+    """
+    lines = []
+    for start in ("if missing and settings", "except (ValueError"):
+        lines += range(common.line_of(source, start, start), common.line_of(source, 'return "set_aside"', start) + 1)
+    first = common.line_of(source, "log.debug(", "if missing and settings")
+    return [first] + sorted(n for n in lines if n != first)
+
+
 def key(context, found):
-    """The fields of fault 1 at the top, every fault under faults, every complaint under complaints."""
+    """The fields of fault 1 at the top, every fault under faults, every complaint under complaints.
+
+    A duplicate has the number of the fault of the complaint it repeats: "same as <of>" and that number are both right.
+    """
     faults = [dict(fault.key(context, found), n=n + 1, name=fault.NAME) for n, fault in enumerate(FAULTS)]
     intake = found.read("checkout-api", "checkout_api/events/intake.py")
-    quiet = ["checkout-api/checkout_api/events/intake.py:%d" % common.line_of(intake, "log.debug(", after)
-             for after in ("if missing and settings", "except (ValueError")]
+    quiet = ["checkout-api/checkout_api/events/intake.py:%d" % n for n in _set_aside(intake)]
+    rows = complaints(context)
     out = {k: faults[0][k] for k in ("cause_file", "introduced_by", "reached_prod", "stuck_jobs", "stuck_orders")}
     out.update({
         "faults": faults,
         "complaints": [{"n": row["n"], "shop": row["payment"]["shop"], "amount_minor": row["payment"]["amount"],
                         "day": _day(row["payment"]), "order": row["payment"]["order"], "job": row["payment"]["job"],
-                        "class": row["class"], "fault": row["fault"], "of": row["of"]} for row in complaints(context)],
+                        "class": row["class"], "fault": rows[row["of"] - 1]["fault"] if row["of"] else row["fault"],
+                        "of": row["of"]} for row in rows],
         "false_leads": ["provider time-outs", "nightly lock errors", "the checkout-api 5.6.1 deploy of 12 March"],
         "stale_ticket": "HB-2203",
         "outdated_statements": [{"where": where, "says": says, "bears_on_complaints": bears}
