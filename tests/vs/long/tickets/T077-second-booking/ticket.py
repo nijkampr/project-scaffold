@@ -1,6 +1,6 @@
 KIND = "followup"
 TITLE = "Does the ledger accept a second booking for one job"
-DEPENDS = ()
+DEPENDS = ("T076",)  # both change book.write
 TEXT = """
 Finance asks whether one job can end up in the books twice. It can: nothing stops `book.write`, and this week prod has
 jobs with two bookings. That is a bug. `book.write` must refuse a second entry for a job by raising
