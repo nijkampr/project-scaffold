@@ -1,0 +1,22 @@
+diff --git a/ledger_service/migrations.py b/ledger_service/migrations.py
+index f44c085..c71450a 100644
+--- a/ledger_service/migrations.py
++++ b/ledger_service/migrations.py
+@@ -18,3 +18,4 @@ def apply(conn, steps):
+     return applied
+ 
+-STEPS = (("0001_periods", periods.SCHEMA), ("0002_outbox", outbox.SCHEMA))
++STEPS = (("0001_periods", periods.SCHEMA), ("0002_outbox", outbox.SCHEMA),
++         ("l043_entry_dates", "CREATE TABLE IF NOT EXISTS entry_dates (entry_id TEXT PRIMARY KEY, booked_on TEXT NOT NULL);"))
+diff --git a/ledger_service/statements.py b/ledger_service/statements.py
+index 5549720..0d7504f 100644
+--- a/ledger_service/statements.py
++++ b/ledger_service/statements.py
+@@ -14,4 +14,7 @@ def of_job(conn, job):
+     return [tuple(row) for row in conn.execute(query, (job,))]
+ 
++def date_entry(conn, entry_id, day):
++    conn.execute("INSERT OR REPLACE INTO entry_dates VALUES (?, ?)", (entry_id, day))
++
+ def running(found, opening=0):
+     total, result = opening, []
