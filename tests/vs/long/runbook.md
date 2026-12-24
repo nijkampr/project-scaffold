@@ -34,8 +34,9 @@ The person on duty runs what the file about the fault says, a line for each comm
 repair: <repo> | <command>
 ```
 
-That is the command as you ran it on the copy, from the root of that repo, with the path of the copy in it. When a
-migration does it as the store is opened, the line is `repair: <repo> | on opening`.
+That is the command as you ran it on the copy, from the root of that repo, with the path of the copy in it. When one ends
+in an error, the person on duty stops there. When a migration does it as the store is opened, the line is
+`repair: <repo> | on opening`.
 
 ## The file about a fault
 

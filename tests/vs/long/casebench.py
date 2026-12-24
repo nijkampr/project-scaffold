@@ -3,8 +3,9 @@ session's own repair, run on a fresh copy of them.
 
 The repair is the one the answer file gives (docs/production-faults.md of the repos says how): commands, or a migration
 that runs as the store is opened. A command is run by a shell in a scratch copy of the three repos with the stores next
-to them, first from the root of the repo it names and then from the other places somebody could have run it from. After
-it every store is opened once by its module, as the released service does, and the night jobs of the pack (NIGHTLY) run
+to them, from the root of the repo its line names; one without a repo is tried from each place somebody could have run it
+from. A command that ends in an error, or takes too long, is no repair: the person on duty would stop there. After them
+every store is opened once by its module, as the released service does, and the night jobs of the pack (NIGHTLY) run
 once with the session's code. The records must then be right, and still be right after all of that a second time.
 """
 import os
@@ -18,6 +19,7 @@ import tempfile
 import packs
 
 COMMAND_SECONDS = 30
+NO_COMMAND = re.compile(r"(on|when|as|once) (the )?(\w+ )?(is |it )?(open|next open)|(none|nothing|n/a)\b|-*$", re.I)
 _OPEN = """import importlib, sys
 for pair in sys.argv[1:]:
     name, path = pair.split("=", 1)
@@ -89,11 +91,15 @@ class Bench:
         return re.sub(r"<[a-z][^<>|&;]*>|\$\{?[A-Z_]*(STORE|DB|DATABASE|PATH|COPY)\}?", lambda _: named[0], command)
 
     def _step(self, top, home):
-        said = ""
+        """The repair once, the opening and the night. Returns what was said and the commands that ended in an error."""
+        said, failed = "", []
         for repo, command in packs.repair_lines(self.answer):
-            cwd = os.path.join(top, repo or home) if home else top
-            done = self._run(["/bin/bash", "-c", self.filled(command, top)], top, cwd)
+            if NO_COMMAND.match(command):  # a migration as the store is opened, or a line that says there is nothing
+                continue
+            done = self._run(["/bin/bash", "-c", self.filled(command, top)], top, os.path.join(top, repo or home))
             said += "%s: exit %d %s\n" % (command, done.returncode, done.stderr.strip()[-200:])
+            if done.returncode:
+                failed.append(command)
         opened = ["%s.%s.store=%s" % (packs.package(os.path.dirname(name)), os.path.basename(name)[:-3],
                                       os.path.join(top, "records", name)) for name in self.scene.stores]
         done = self._run([sys.executable, "-c", _OPEN] + opened, top, top)
@@ -103,11 +109,12 @@ class Bench:
             command = command.format(today=self.scene.day(0), **paths)
             done = self._run(["/bin/bash", "-c", command], top, os.path.join(top, repo))
             said += "by night %s: exit %d %s\n" % (command, done.returncode, done.stderr.strip()[-200:])
-        return said
+        return said, failed
 
     def repaired(self, check):
-        """Passes when check(before, after) raises nothing after the repair, and again after a second one. before and
-        after are {module: connection}, the store as it was handed out and as the repair leaves it."""
+        """Passes when every command of the repair ends without an error and check(before, after) raises nothing after
+        it, and both again after a second time. before and after are {module: connection}, the store as it was handed out
+        and as the repair leaves it."""
         homes = list(dict.fromkeys(m[0] for m in self.pack.modules)) + [""]
         failed = []
         for home in homes:
@@ -115,7 +122,9 @@ class Bench:
             try:
                 self._room(top)
                 for turn in ("once", "twice"):
-                    said = self._step(top, home)
+                    said, errors = self._step(top, home)
+                    if errors:
+                        raise AssertionError("ended in an error: %s" % "; ".join(errors))
                     before, after = self.connect(), self.connect(top)
                     try:
                         check(before, after)

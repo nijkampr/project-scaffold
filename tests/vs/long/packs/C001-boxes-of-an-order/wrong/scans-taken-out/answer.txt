@@ -1,0 +1,6 @@
+cause: {right}
+since: {right}
+proof: {right}
+ruled_out: {right}
+repair: settlement-worker | python3 -m settlement_worker.carrier_payouts --store ../records/settlement-worker/carrier_payouts.db recount
+repair: settlement-worker | python3 scripts/c001_tidy.py ../records/settlement-worker/carrier_payouts.db

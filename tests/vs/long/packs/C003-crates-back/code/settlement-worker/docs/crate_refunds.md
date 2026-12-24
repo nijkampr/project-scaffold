@@ -18,4 +18,6 @@ A customer who brings a crate back to a pickup point gets the deposit back.
 - A return in `by_hand` was paid by support from the till, in full. It is settled and gets no refund.
 - A refund is always above zero.
 
-The books of the shops take over new refunds and write-offs by themselves in the night after.
+The books of the shops take over new refunds and write-offs by themselves in the night after, each of them once. When an
+`open` refund changes after that night, nothing tells the books, so its entry there has to be put right as well: the two
+agree on what a refund is.

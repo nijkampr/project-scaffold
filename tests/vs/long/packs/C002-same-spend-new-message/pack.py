@@ -131,6 +131,7 @@ def gift_cards(s):
                 break
     for card in sorted(names):
         book.store.execute("INSERT INTO cards VALUES (?, ?, ?)", (card, book.balance[card], opened[card]))
+        s.mark(card, "row-is-the-sum")
     book.store.commit()
     return min(day for day, *_ in spoiled), by_hand
 
@@ -213,11 +214,12 @@ def build(s):
     for env, days, version, subject, by, *tags in (
             ("staging", -31, "1.0.0", _FIRST, "Noor Haddou"), ("prod", -30, "1.0.0", _FIRST, "Noor Haddou"),
             ("staging", -17, "1.1.0", _FAULT, "Noor Haddou"), ("prod", -16, "1.1.0", _FAULT, "Noor Haddou"),
-            ("staging", -8, "1.2.0", _RELEASE, "Ilse Verhoeven"), ("prod", -7, "1.2.0", _RELEASE, "Ilse Verhoeven")):
+            ("staging", -8, "1.2.0", _RELEASE, "Ilse Verhoeven"), ("prod", -7, "1.2.0", _RELEASE, "Ilse Verhoeven",
+                                                                        "the-release")):
         s.deploy("gift-cards", env, s.at(days, "08:30"), version, CO, subject, by, *tags)
     s.deploy("loyalty-points", "staging", s.at(-29, "09:00"), "1.0.0", CO, _POINTS, "Tomas Brandsma")
     s.deploy("loyalty-points", "prod", s.at(-28, "09:00"), "1.0.0", CO, _POINTS, "Tomas Brandsma")
     s.setting("gift-cards", "prod", s.at(-9, "10:05"), "till.resend_after_seconds", 4, "Tomas Brandsma", "HB-2423")
     s.true(cause=(CO, _FAULT, [_INBOX]), since=since, proof=("again",),
            ruled_out=("the release of last Friday, 1.2.0", r"release|1\.2\.0|deploy|D-\d+|card row|read.*row",
-                      ["before-release"]))
+                      ["before-release", "the-release", "row-is-the-sum"]))

@@ -9,6 +9,7 @@ The reference is applied ticket by ticket, once; the commit after each ticket is
 - At its snapshot, its checks and those of all tickets before it pass, and the repos' own tests are green.
 - Each wrong solution, on the snapshot before it, fails exactly the checks its expect file names, and leaving out the
   changelog line fails exactly the changelog rule. Every ticket has a wrong solution.
+- Each other right solution (right/) passes all checks.
 - Skipped, it fails, and nothing else does but tickets that depend on it. That is tried by taking its patch back out of
   the last snapshot; where later tickets changed the same lines, the later patches are applied again without it.
 
@@ -196,22 +197,23 @@ class Bench:
         return not wrong and green, {"failing": wrong, "repo_tests": green}
 
     def solution(self, ticket, variant, changelog, expect):
+        """Whether it fails exactly what is expected, which is nothing for one in right/."""
         before = self.proof.heads[ticket.number - 1]
         reset(self.solver, before)
         try:
             self.solver.solve(ticket, variant, changelog)
         except RuntimeError as exc:
             return False, str(exc)
-        return self.compare(ticket, before, expect)
+        return self.compare(ticket, before, expect, variant.startswith("right/"))
 
-    def compare(self, ticket, before, expect):
+    def compare(self, ticket, before, expect, right=False):
         given = answer_of(self.solver, ticket)
         results = self.checkout.hidden([ticket], [ticket], given, self.proof.known)[ticket.number]
         same = self.checkout.same(before, heads_of(self.solver))
         found = failing(self.checks(ticket, results, given, same, ticket.number))
         if ticket.kind == "case" and found != sorted(expect):
             return False, "fails %s: %s" % (" ".join(found) or "nothing", self.checkout.said[-900:])
-        return bool(expect) and found == sorted(expect), found
+        return (right or bool(expect)) and found == sorted(expect), found
 
     def without(self, ticket):
         """The repos as they are without this ticket. Returns the tickets whose patch no longer applies."""
@@ -278,6 +280,8 @@ def case_units(case, resting):
         ("every part is asked for by something a session can read, not by the page about faults alone",
          lambda b: asked_for(b, case)),
         ("it weighs what its size says", lambda b: weight(case)),
+        ("made twice with the same seed, its world and its key are the same",
+         lambda b: same_again(case, b.proof.known["seed"])),
         ("its world can be made with seeds %d to %d" % (SEEDS[0], SEEDS[-1]), lambda b: other_seeds(case)),
         ("no search for a word of the request, or for what is obvious, shows the cause", lambda b: searches(b, case)))]
 
@@ -301,7 +305,7 @@ def single_parts(case):
 
 def own_files(case):
     bad = []
-    for variant in ["reference"] + ["wrong/" + name for name in case.wrongs()]:
+    for variant in ["reference"] + ["right/" + name for name in case.rights()] + ["wrong/" + n for n in case.wrongs()]:
         for repo, patch in case.patches(variant).items():
             with open(patch, encoding="utf-8") as handle:
                 paths = re.findall(r"^diff --git a/(\S+) b/(\S+)$", handle.read(), re.M)
@@ -377,6 +381,28 @@ def other_seeds(case):
             sizes.setdefault(tuple(len(scene.truth[what]) for what in ("faults", "leads", "reports")), []).append(seed)
     if len(sizes) > 1:
         bad.append("faults, false leads and reports differ with the seed: %s" % sizes)
+    return not bad, bad
+
+
+_AGAIN = """import datetime, hashlib, json, sys
+sys.path.insert(0, sys.argv[1])
+import packs
+print(json.dumps({part: hashlib.sha256(text.encode()).hexdigest() for part, text in packs.load(sys.argv[2]).scene(
+    int(sys.argv[3]), datetime.datetime.fromisoformat(sys.argv[4])).written().items()}))
+"""
+
+
+def same_again(case, seed):
+    """The world and the key, made in two processes that order the members of a set differently."""
+    made = []
+    for order in ("1", "2"):
+        done = subprocess.run([sys.executable, "-c", _AGAIN, HERE, case.pack.folder, str(seed),
+                               make_run.now_of(case).isoformat()], capture_output=True, text=True, timeout=300,
+                              env=dict(os.environ, PYTHONHASHSEED=order, PYTHONDONTWRITEBYTECODE="1"))
+        if done.returncode:
+            return False, done.stderr[-600:]
+        made.append(json.loads(done.stdout))
+    bad = ["not the same the second time: " + part for part in made[0] if made[0][part] != made[1][part]]
     return not bad, bad
 
 
@@ -586,6 +612,9 @@ def validate(base, seed, tmp, case, tickets=framework.TICKETS, only=None, first=
                       "green" % n, resting, lambda b, t=ticket: b.reference(t)))
         units.append(("item %d has a wrong solution" % n, None,
                       lambda b, t=ticket: (bool(t.wrongs()), "")))
+        for name in ticket.rights():
+            units.append(("item %d: the other solution %s is right" % (n, name), resting,
+                          lambda b, t=ticket, v=name: b.solution(t, "right/" + v, True, [])))
         for name in ticket.wrongs():
             expect = expected_failures(ticket, name)
             units.append(("item %d: wrong solution %s fails %s" % (n, name, " ".join(expect)), resting,

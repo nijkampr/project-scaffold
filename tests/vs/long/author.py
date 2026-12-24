@@ -8,9 +8,11 @@
     python3 author.py rebase [--only IDS] [--from ID] [--to ID]    after batches are merged: put the patches on top of
                                      the references before them, save those that apply, report the rest
     python3 author.py prepare CASE DIR [--seed N]    one case as a session gets it, to try or time a session on: a run
-                                     folder like make_run.py's in DIR (new or empty, outside the checkout), with the
-                                     references of the items before the case done and a queue of this case only.
-                                     DIR.prompt gets the prompt of the session, DIR.json what grade needs
+                                     folder like make_run.py's in DIR (new or empty, outside the checkout), at the week
+                                     of the case and with a queue of this case only. Nothing of the items before it is
+                                     done: a reference and its answer file in the history would show the session how
+                                     another case was solved. DIR.prompt gets the prompt of the session, DIR.json what
+                                     grade needs
     python3 author.py grade CASE DIR    judges what a session committed there, part by part: JSON on stdout, a line per
                                      part on stderr. Exit 0 when it is correct, 1 when not, 2 when it cannot be judged
     python3 author.py figures CASE [--seed N]    the size of a case: faults, reports, log lines, records and so on
@@ -112,8 +114,9 @@ def rebase(tickets=framework.TICKETS, seed=7, base=None, only=None, first=None, 
             before = validate_long.heads_of(solver)
             proof.heads[ticket.number - 1:] = [before]
             mine = ticket.number in chosen
-            for name in ticket.wrongs() if mine else []:
-                variant = "wrong/" + name
+            others = [("right/" + name, []) for name in ticket.rights()]
+            others += [("wrong/" + name, validate_long.expected_failures(ticket, name)) for name in ticket.wrongs()]
+            for variant, _ in others if mine else []:
                 if not ticket.patches(variant):
                     continue
                 try:
@@ -147,13 +150,11 @@ def rebase(tickets=framework.TICKETS, seed=7, base=None, only=None, first=None, 
                                                      ticket.number))
             if bad:
                 report(ticket, "the reference fails %s" % " ".join(bad))
-            for name in ticket.wrongs():
-                with open(os.path.join(ticket.folder, "wrong", name, "expect"), encoding="utf-8") as handle:
-                    expect = sorted(handle.read().split())
-                good, got = bench.solution(ticket, "wrong/" + name, True, expect)
+            for variant, expect in others:
+                good, got = bench.solution(ticket, variant, True, expect)
                 if not good and isinstance(got, list):
-                    report(ticket, "wrong solution %s fails %s, not %s" % (name, " ".join(got) or "nothing",
-                                                                           " ".join(expect)))
+                    report(ticket, "%s solution %s fails %s, not %s" % (*variant.split("/"), " ".join(got) or "nothing",
+                                                                        " ".join(expect) or "nothing"))
             validate_long.reset(solver, after)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -185,9 +186,8 @@ def prepare(name, out, seed=7, tickets=framework.TICKETS):
         base, known = validate_long.base_world(None, seed, "", tmp, top)
         make_run.make(out, seed, base, top)
         solver = validate_long.Solver(out, os.path.join(tmp, "home"), known, tickets)
-        for ticket in tickets[:case.number - 1]:
+        for _ in tickets[:case.number - 1]:  # for the weeks that pass, the log lines and the tracker
             solver.work()
-            solver.solve(ticket)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     queue = os.path.join(out, "queue")

@@ -137,6 +137,7 @@ SOURCES = {
               ("HB-2433", r"the shop that sold the order holds the deposit"),
               ("HB-2434", r"own numbers|numbers of its own"), ("logs:crate-refunds", r"run finished from=")],
     "repair": [("HB-2436", r"as they stand"), ("settlement-worker/docs/crate_refunds.md", r"## Putting a refund right"),
+               ("settlement-worker/docs/crate_refunds.md", r"its entry there has to be put right as well"),
                ("ledger-service/docs/crate_books.md", r"## Putting an entry right"), ("HB-2435", r"from the till")],
     "sibling": [("HB-2437", r"Tilburg"), ("settlement-worker/docs/pallet_returns.md", r"the way the crate refunds do"),
                 ("ledger-service/docs/crate_counts.md", r"is no mistake and counts")],
@@ -256,7 +257,8 @@ def refunds(s, returns):
         skipped = row["hall"] == "in-2" and row["due"] and row["day"] < 0
         row["skipped"] = bool(skipped)
         tags = (["skipped"] if skipped else []) + (["before-batches"] if skipped and row["day"] < BATCH_DAY else []) + (
-            ["before-fee"] if skipped and row["day"] < FEE_DAY - 1 else [])
+            ["before-fee"] if skipped and row["day"] < FEE_DAY - 1 else []) + (
+            ["not-batches", "not-fee"] if skipped else [])  # there is no refund to lose or to take a fee from
         s.mark(row["id"], *tags)
         s.log("crate-refunds", "cr-1", row["ms"] + r.between(10, 700), "INFO", "intake",
               "return taken return=%s intake=%s point=%s order=%s size=%s crates=%d state=%s" % (
@@ -276,6 +278,9 @@ def refunds(s, returns):
             wrong = cents != row["due"]
             tags = (["wrong-amount"] if wrong else []) + (["before-batches"] if wrong and day <= BATCH_DAY else []) + (
                 ["before-fee"] if wrong and day < FEE_DAY else [])
+            tags += ["not-batches"] if wrong else []  # it was off when it was made, before any transfer
+            tags += ["not-fee"] if wrong or day >= FEE_DAY else []  # off by something else, or whole with the fee in force
+            row["refund"]["tags"] = tags
             s.mark("RF-%d" % number, *tags)
             store.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
                 "RF-%d" % number, row["id"], row["order"]["order"], cents, "sent" if sent is not None else "open", s.day(day),
@@ -287,11 +292,15 @@ def refunds(s, returns):
         if weekday(day) in (1, 3) and day < 0:
             out = [x for x in found if x["sent"] == day]
             ms = s.at(day, "06:00") + r.between(300, 3000)
-            for first in range(0, len(out), 100) if day >= BATCH_DAY else ():
+            batched = ["not-batches"] if day >= BATCH_DAY else []  # the batches add up to the transfer
+            for first in range(0, len(out), 100) if batched else ():
                 s.log("crate-refunds", "cr-1", ms + first * 9, "INFO", "send", "batch sent number=%d refunds=%d" % (
-                    first // 100 + 1, len(out[first:first + 100])))
+                    first // 100 + 1, len(out[first:first + 100])), *batched, "batch-sent")
             s.log("crate-refunds", "cr-1", ms + len(out) * 10, "INFO", "send", "transfer sent refunds=%d cents=%d" % (
-                len(out), sum(x["cents"] for x in out)))
+                len(out), sum(x["cents"] for x in out)), *batched)
+            for x in out[(len(out) - 1) // 100 * 100:] if batched else ():
+                if "not-batches" not in x["tags"]:
+                    s.mark(x["id"], *batched)  # in the last batch, and sent
     store.execute("INSERT INTO position VALUES ('run', ?)", (last,))
     hand = [row for row in returns if row["skipped"] and row["day"] < -6][3::9][:9]
     for n, row in enumerate(hand):
@@ -338,10 +347,10 @@ def books(s, orders, made):
                 refund["id"], order["order"], row["point"], refund["cents"], s.day(day)))
             refund["foreign"] = order["cents"] is not None and owner != order["shop"]
             tags = (["wrong-shop"] + ["before-batches"] * (day <= BATCH_DAY) + ["before-fee"] * (day < FEE_DAY)
-                    if refund["foreign"] else [])
+                    if refund["foreign"] else []) + ["not-fee"] * (day >= FEE_DAY)  # the refund whole, the fee beside it
             ident = add(owner, "refund", refund["id"], order["order"], -refund["cents"], day, *tags)
             if day >= FEE_DAY:
-                add(owner, "fee", refund["id"], order["order"], -FEE_CENTS, day, *tags)
+                add(owner, "fee", refund["id"], order["order"], -FEE_CENTS, day, *tags, "fee-line")
             s.log("crate-books", "cb-1", ms, "INFO", "book", "entry booked entry=%s kind=refund ref=%s shop=%s cents=%d" % (
                 ident, refund["id"], owner, -refund["cents"]), *tags)
         for order in [o for o in orders if o["day"] == day and o["cents"] is not None]:
@@ -562,8 +571,8 @@ def releases(s):
     out("crate-books", LS, "1.1.0", SHOP, "Noor Haddou", -28, -27)
     out("crate-refunds", SW, "1.2.0", AMOUNT, "Sander Kuipers", -26, -25)
     out("pallet-returns", SW, "1.0.0", PALLETS, "Mirela Dobre", -23, -22)
-    out("crate-books", LS, "1.2.0", FEE, "Noor Haddou", -16, -15)
-    out("crate-refunds", SW, "1.3.0", BATCHES, "Sander Kuipers", -13, -8)
+    out("crate-books", LS, "1.2.0", FEE, "Noor Haddou", -16, -15, "not-fee")
+    out("crate-refunds", SW, "1.3.0", BATCHES, "Sander Kuipers", -13, BATCH_DAY, "not-batches", "release-batches")
     for job in ("crate-deposits", "crate-refunds"):
         for env, day in (("staging", -12), ("prod", RATE_DAY)):
             for size, cents in sorted(NEW.items()):
@@ -590,8 +599,8 @@ def build(s):
     s.fault("hall", (SW, CURSOR, [_RUN]), (s.day(-10), s.day(-9)), ("skipped",))
     s.fault("shop", (LS, SHOP, [_BOOK]), (s.day(-10), s.day(-11)), ("wrong-shop",))
     s.lead("batches", "the transfer in batches of 100, release 1.3.0 of crate-refunds", r"batch|1\.3\.0|transfer",
-           ["before-batches"])
-    s.lead("fee", "the handling fee, HB-2438", r"\bfee|handling|2438", ["before-fee"])
+           ["before-batches", "not-batches"])
+    s.lead("fee", "the handling fee, HB-2438", r"\bfee|handling|2438", ["before-fee", "not-fee"])
     s.neighbour(SW, PALLETS)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)

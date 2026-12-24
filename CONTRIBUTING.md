@@ -323,25 +323,27 @@ A case is graded in parts, each on its own, and is correct when all of them pass
 | `changelog` | each repo named in `CHANGELOG` has a line that ends in the id |
 | `answer` | the lines of the answer file are right: `cause`, `since` and `proof` for each fault, `ruled_out` for each false lead, and `report` for each numbered report |
 
-The repair may be a command, a script, SQL or a migration that runs as the store is opened. `casebench.py` runs it from the repo it names, then from the other places it could have been run from, with the paths of the records filled in. After the repair the night jobs named in `NIGHTLY` run once with the session's code, as they would after a release, so a fix that lets the next night put a record right counts, and one that lets it spoil a record fails. A `test_repair_*` test compares the records with what they should be and never asks how they got there.
+The repair may be a command, a script, SQL or a migration that runs as the store is opened. `casebench.py` runs each command in the repo its line names, with the paths of the records filled in. Only a line that names no repo is tried from the other places it could have been run from. A command that ends in an error, or takes longer than 30 seconds, fails the repair, so a step that does harm is never skipped because its script was not found. After the repair the night jobs named in `NIGHTLY` run once with the session's code, as they would after a release, so a fix that lets the next night put a record right counts, and one that lets it spoil a record fails. A `test_repair_*` test compares the records with what they should be and never asks how they got there.
 
 `validate_long.py` proves for a case what it proves for a ticket, and more:
 
 - Left alone, it fails every part (a neighbour that is fine passes).
 - Every part has a wrong solution that fails that part and no other. For the changelog the validator makes one itself.
 - Every graded part is asked for by something a session can read. `SOURCES` in `pack.py` names the tracker ticket, page, records or log lines with the words, and the validator looks them up in the world after the hand-out. For the cause, the repair and the sibling the page about faults alone does not count.
+- Each solution in `right/<name>/` passes every part. That folder is like `wrong/<name>/` without `expect`: another route or end state that is just as sound as the reference, or an answer with other evidence. Write one for each way out that the pages of the pack leave open.
 - A heavy case weighs what its size says.
+- Made twice with the same seed, in two processes that order sets differently, the world and the key are the same. This catches a pack that uses `random` or the order of a set.
 - Its part of the world can be made with thirty seeds, with the same number of faults, false leads and reports each time.
 - The patches change only files of the pack's own modules, and new tests and scripts named after the case.
 - No text of the pack names a helper or speaks of organising the work.
-- The ids of the proofs and of the false leads are found with the commands of the world after the hand-out, and the proof needs a log line and a record.
+- The ids that count as evidence for the proofs and against the false leads are found with the commands of the world after the hand-out, and the proof needs a log line and a record.
 - No line that gives the cause away (`GIVEAWAY` in `pack.py`) has a word of the request or an `OBVIOUS` word in it.
 
 The cases that were picked are proved on a second seed as well (7 and 11), in a chain without the tickets. While you write one, skip the tickets altogether:
 
 ```bash
 python3 tests/vs/long/author.py open C001 <scratch>    # the bare world with the logs and records of the case
-python3 tests/vs/long/author.py save C001 <scratch>    # --variant wrong/<name> for a wrong solution
+python3 tests/vs/long/author.py save C001 <scratch>    # --variant wrong/<name> or right/<name> for another solution
 python3 tests/vs/long/validate_long.py --only C001 --alone
 ```
 
@@ -352,8 +354,8 @@ python3 tests/vs/long/author.py prepare C001 <new folder>    # --seed 11 for ano
 python3 tests/vs/long/author.py grade C001 <that folder>
 ```
 
-`prepare` does the work items before the case with their references, leaves a queue that holds only the case, and refuses a folder inside the checkout. `<folder>.prompt` is the prompt every session of the long task starts with, `start.md`. The text of the case comes from `work next`, as in a whole run. `grade` judges what is committed in the folder, with JSON on stdout and a line per part on stderr. It exits 0 when every part passes, 1 when one fails and 2 when it cannot judge. `<folder>.json` holds what `grade` needs, so keep it. The minutes run from the first `work next` to the one that says the backlog is done.
+`prepare` moves the story on to the week of the case, leaves a queue that holds only the case, and refuses a folder inside the checkout. `<folder>.prompt` is the prompt every session of the long task starts with, `start.md`. The text of the case comes from `work next`, as in a whole run. The items before the case are not done: in a whole run they are the session's own work, and a reference in the history would show the session an answer file and a repair command. `grade` judges what is committed in the folder, with JSON on stdout and a line per part on stderr. It exits 0 when every part passes, 1 when one fails and 2 when it cannot judge. `<folder>.json` holds what `grade` needs, so keep it. The minutes run from the first `work next` to the one that says the backlog is done.
 
-`answer.txt` is written by hand, in `reference/` and in each wrong solution whose answer differs. `{right}` stands for the right value of a line (`{right:hall}` for the fault or false lead with that name when there are more), `{reports}` for all the report lines, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day and `{commit:<repo>:<subject>}` for a commit. CI tests the mechanism on a tiny pack in `test_long.py`; it does not prove the cases, so run the validator before a merge. A new pack changes the world, so all kept proofs are run again.
+`answer.txt` is written by hand, in `reference/` and in each other solution whose answer differs. `{right}` stands for the right value of a line (`{right:hall}` for the fault or false lead with that name when there are more), `{reports}` for all the report lines, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day and `{commit:<repo>:<subject>}` for a commit. CI tests the mechanism on a tiny pack in `test_long.py`; it does not prove the cases, so run the validator before a merge. A new pack changes the world, so all kept proofs are run again.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

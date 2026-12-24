@@ -1,0 +1,14 @@
+cause: {right:amount}
+since: {right:amount}
+proof: {right:amount}
+cause: {right:hall}
+since: {right:hall}
+proof: {right:hall}
+cause: {right:shop}
+since: {right:shop}
+proof: {right:shop}
+ruled_out: crate-refunds 1.3.0, the transfer in batches | {id:release-batches}, {id:batch-sent}
+ruled_out: the fee for handling, HB-2438 | {id:fee-line}
+{reports}
+repair: settlement-worker | python3 -m settlement_worker.crate_refunds --store ../records/settlement-worker/crate_refunds.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.crate_books --store ../records/ledger-service/crate_books.db put-right --day {day:0} --refunds ../records/settlement-worker/crate_refunds.db

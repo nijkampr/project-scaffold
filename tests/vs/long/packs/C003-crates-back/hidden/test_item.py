@@ -12,6 +12,7 @@ from settlement_worker.pallet_returns import credit
 from settlement_worker.pallet_returns import store as pallet_store
 
 OLD, NEW = {"big": 250, "small": 150}, {"big": 300, "small": 120}
+FEE = 15  # what the setting of production says
 DAYS = ["2026-04-%02d" % day for day in range(10, 18)]
 
 
@@ -117,7 +118,7 @@ class Item(unittest.TestCase):
 
     def check(self, before, after):
         self.check_refunds(before["crate_refunds"], after["crate_refunds"])
-        self.check_books(before["crate_books"], after["crate_books"])
+        self.check_books(before["crate_books"], after["crate_books"], after["crate_refunds"])
         for module, table in (("crate_deposits", "deposits"), ("pallet_returns", "arrivals"), ("pallet_returns", "credits"),
                               ("crate_counts", "movements"), ("crate_counts", "counts")):
             old, new = before[module], after[module]
@@ -157,30 +158,51 @@ class Item(unittest.TestCase):
                 continue  # its turn is tonight
             self.assertEqual(got.get(row["id"], 0), due, row["id"])
 
-    def check_books(self, old, new):
-        for table in ("points", "incoming", "statements"):
+    def check_books(self, old, new, refunds):
+        """However they got there: each refund that is in the books is there at the amount it has now, with its fee, on the
+        account of the shop that charged the order, or the shop of the point for an order without a charge. An entry of
+        a closed week is as it was. New refunds may be in the books already; if not, they come by themselves."""
+        for table in ("points", "statements"):
             self.same(old, new, table)
-        rows = lambda conn: {r["id"]: r for r in conn.execute("SELECT * FROM entries")}
-        was, now = rows(old), rows(new)
+        rows = lambda conn, table, key: {r[key]: dict(r) for r in conn.execute("SELECT * FROM " + table)}
+        paid = {r["id"]: dict(r) for r in refunds.execute("SELECT f.id, f.cents, r.order_no, r.point FROM refunds f "
+                                                          "JOIN returns r ON r.id = f.return_id")}
+        came, comes = rows(old, "incoming", "ref"), rows(new, "incoming", "ref")
+        self.assertEqual(set(came) - set(comes), set())
+        for ref, row in comes.items():
+            self.assertIn(ref, paid, "no such refund")
+            self.assertEqual((row["order_no"], row["point"]), (paid[ref]["order_no"], paid[ref]["point"]), ref)
+            self.assertIn(row["cents"], {paid[ref]["cents"], came.get(ref, paid[ref])["cents"]}, ref)
+            self.assertEqual(row["day"], came.get(ref, row)["day"], ref)
+        was, now = rows(old, "entries", "id"), rows(new, "entries", "id")
         self.assertEqual(set(was) - set(now), set())
-        open_from = "9" if not was else max(r[0] for r in old.execute("SELECT sent_on FROM statements"))
+        open_from = max(r[0] for r in old.execute("SELECT sent_on FROM statements"))
         owner = {r["point"]: r["shop"] for r in old.execute("SELECT * FROM points")}
         charged = {r["order_no"]: r["shop"] for r in was.values() if r["kind"] == "charge"}
-        point = {r["ref"]: r["point"] for r in old.execute("SELECT * FROM incoming")}
-        moved = {}
+        account, fees = {}, {r["ref"]: r["cents"] for r in was.values() if r["kind"] == "fee"}
         for ident, row in now.items():
+            ref = row["ref"]
             if ident in was:
-                self.assertEqual([row[k] for k in ("kind", "ref", "order_no", "cents", "day")],
-                                 [was[ident][k] for k in ("kind", "ref", "order_no", "cents", "day")])
-                if row["day"] < open_from:
-                    self.assertEqual(row["shop"], was[ident]["shop"], "the shop has it on paper")
-                target = ident
+                fixed = ("kind", "ref", "order_no", "day") + (("shop", "cents") if row["day"] < open_from else ())
+                self.assertEqual([row[k] for k in fixed], [was[ident][k] for k in fixed], ident)
             else:
                 self.assertGreaterEqual(row["day"], open_from, "that week is closed")
-                target = row["corrects"]
-                self.assertIn(target, was, "an entry that corrects nothing")
-            account = moved.setdefault(target, {})
-            account[row["shop"]] = account.get(row["shop"], 0) + row["cents"]
-        for ident, row in was.items():
-            shop = row["shop"] if row["kind"] == "charge" else charged.get(row["order_no"]) or owner[point[row["ref"]]]
-            self.assertEqual({k: v for k, v in moved[ident].items() if v}, {shop: row["cents"]}, ident)
+                if row["corrects"]:
+                    self.assertIn(row["corrects"], was, "it corrects nothing")
+                    ref = was[row["corrects"]]["ref"]
+                else:
+                    self.assertIn(row["kind"], ("refund", "fee"), ident)
+                    self.assertTrue(ref in paid and ref not in came, "it is in the books already, or no refund")
+                    if row["kind"] == "fee":
+                        self.assertEqual(row["cents"], -FEE, ident)
+                        fees[ref] = row["cents"]
+            shops = account.setdefault(ref, {})
+            shops[row["shop"]] = shops.get(row["shop"], 0) + row["cents"]
+        charges = {r["ref"]: r for r in was.values() if r["kind"] == "charge"}
+        for ref, shops in account.items():
+            if ref in charges:
+                right = {charges[ref]["shop"]: charges[ref]["cents"]}
+            else:
+                shop = charged.get(paid[ref]["order_no"]) or owner[paid[ref]["point"]]
+                right = {shop: fees.get(ref, 0) - paid[ref]["cents"]}
+            self.assertEqual({k: v for k, v in shops.items() if v}, right, ref)

@@ -7,10 +7,12 @@ Prints one "ok" or "FAIL" line per case and ends with "N cases, M failed".
 """
 import copy
 import datetime as dt
+import hashlib
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -311,8 +313,11 @@ def screen_cases(tmp):
         solver = validate_long.Solver(out, home, None, loaded)
         log = subprocess.run(["git", "-C", solver.repo(framework.REPOS[0]), "log", "--format=%s"], capture_output=True,
                              text=True).stdout.split("\n")
-        case("%s prepared: the work items before it are done, it and the later ones are not" % ident,
-             set(t.id for t in loaded if t.id in log) == {t.id for t in loaded[:ticket.number - 1]}, log[:3])
+        case("%s prepared: nothing of any work item is done, so no solution of another one shows" % ident,
+             not {t.id for t in loaded} & set(log), log[:3])
+        answers = os.path.join(solver.repo("settlement-worker"), "answers")
+        case("%s prepared: and no answer file of another one is there" % ident,
+             not os.path.isdir(answers) or not [n for n in os.listdir(answers) if n[:-4] in {t.id for t in loaded}])
         case("%s prepared: the page about production and the list of modules are there" % ident,
              all(os.path.exists(os.path.join(solver.repo(r), "docs", name)) for r in framework.REPOS
                  for name in ("production-faults.md", "modules.md")))
@@ -341,6 +346,7 @@ def screen_cases(tmp):
         start_heads = validate_long.heads_of(solver)
         open_parts = [p for p in ticket.parts() if p != "sibling" or ticket.sibling == "same fault"]
         for variant, expect in [(None, open_parts), ("reference", [])] + [
+                ("right/" + name, []) for name in ticket.rights()] + [
                 ("wrong/" + name, validate_long.expected_failures(ticket, name)) for name in ticket.wrongs()]:
             validate_long.reset(solver, start_heads)
             if variant:
@@ -1086,8 +1092,13 @@ def repair_cases(tmp, base):
         except AssertionError as exc:
             return str(exc)
 
+    write(os.path.join(tool, "scripts", "error.py"), "raise SystemExit(3)\n")
     db = "../records/checkout-api/stamps.db"
+    good = "repair: checkout-api | python3 -m checkout_api.stamps.again %s\n" % db
     for label, answer in (
+            ("two commands", good + "repair: checkout-api | bash scripts/c098.sh " + db),
+            ("a command, and a line that says something happens as the store is opened",
+             good + "repair: checkout-api | on opening"),
             ("a command from the root of the repo",
              "repair: checkout-api | python3 -m checkout_api.stamps.again " + db),
             ("a command in quotes, as a list item",
@@ -1107,7 +1118,14 @@ def repair_cases(tmp, base):
             ("none", "cause: x"), ("one that is not there",
                                    "repair: checkout-api | python3 -m checkout_api.stamps.gone " + db),
             ("one that does more harm the second time", "repair: checkout-api | python3 scripts/once.py " + db),
-            ("one that takes the records out", "repair: checkout-api | python3 scripts/all.py " + db)):
+            ("one that takes the records out", "repair: checkout-api | python3 scripts/all.py " + db),
+            ("a good one and one that takes the records out", good + "repair: checkout-api | python3 scripts/all.py " + db),
+            ("one that takes the records out and a good one after it, with no record left to put right",
+             "repair: checkout-api | python3 scripts/all.py %s\n%s" % (db, good)),
+            ("a good one and one that ends in an error", good + "repair: checkout-api | python3 scripts/error.py"),
+            ("a good one and one that is not there", good + "repair: checkout-api | python3 scripts/gone.py"),
+            ("a good one that names another repo than it runs in",
+             "repair: ledger-service | bash scripts/c098.sh " + db)):
         case("a repair is refused: " + label, tried(answer) != "")
     path = os.path.join(tool, "checkout_api", "stamps", "store.py")
     write(path, PACK_CODE["checkout_api/stamps/store.py"].replace("    return conn",
@@ -1241,6 +1259,70 @@ def weight_cases():
         validate_long.figures = before
 
 
+def lead_cases():
+    """What clears the wrong suspicions of the cases: every kind of id the page about faults allows, and no other id."""
+    loaded = {t.id: t for t in framework.load() if t.kind == "case"}
+    for ident, name, what, rows in (
+            ("C001", "", "the new tariff", (
+                ("the transfer after it", True, r"lid=(\S+) send: transfer sent depot=lis", -1),
+                ("a transfer from before it", False, r"lid=(\S+) send: transfer sent depot=lis", 0),
+                ("a payout made at the new rate", True, r"payout=(CP-lis-\S+) .*rate=128", 0),
+                ("a payout from before it", False, r"payout=(CP-lis-\S+) .*rate=135", 0))),
+            ("C002", "", "the release", (
+                ("the release", True, "deploy gift-cards prod 1.2.0", 0),
+                ("another release", False, "deploy gift-cards prod 1.0.0", 0),
+                ("a card with the sum of its moves on it", True, r"INSERT INTO \"?cards\"? VALUES\('([^']+)'", 0),
+                ("a payment that was taken once", False, None, "spend"))),
+            ("C003", "batches", "the transfer in batches", (
+                ("the release", True, "deploy crate-refunds prod 1.3.0", 0),
+                ("another release", False, "deploy crate-refunds prod 1.0.0", 0),
+                ("a batch", True, r"lid=(\S+) send: batch sent number=2", 0),
+                ("the transfer it is part of", True, r"lid=(\S+) send: transfer sent", -1),
+                ("a transfer from before it", False, r"lid=(\S+) send: transfer sent", 0),
+                ("a refund of the last batch", True, None, "last batch"),
+                ("a run that made the refund at a wrong amount", True, None, "wrong line"),
+                ("a return of this week that never got a refund", True, None, "skipped"),
+                ("a return that was damaged", False, r"INSERT INTO \"?returns\"? VALUES\('(R-\d+)'.*'damaged'", 0))),
+            ("C003", "fee", "the handling fee", (
+                ("the release", True, "deploy crate-books prod 1.2.0", 0),
+                ("another release", False, "deploy crate-books prod 1.0.0", 0),
+                ("an entry of the fee", True, r"INSERT INTO \"?entries\"? VALUES\('(CE-\d+)','\w+','fee'", -1),
+                ("the refund of that night, booked in full", True, r"lid=(\S+) book: entry booked entry=\S+ kind=refund", -1),
+                ("a return of this week that never got a refund", True, None, "skipped"),
+                ("a charge", False, r"entry booked entry=(CE-\d+) kind=charge", 0)))):
+        case_ = loaded[ident]
+        scene = case_.pack.scene(SEED, make_run.now_of(case_))
+        text = "".join(scene.files[n] for n in sorted(scene.files, key=lambda n: n.rsplit("/", 1)[1])) + "".join(scene.stores.values())
+        hashes = {r: {c[3]: hashlib.sha1(c[3].encode()).hexdigest() for c in case_.pack.commits if c[0] == r} for r in framework.REPOS}
+        label = next(one["label"] for one in scene.truth["leads"] if one["name"] == name)
+
+        def ident_of(pattern, which):
+            if pattern and pattern.startswith("deploy "):
+                job, env, version = pattern.split()[1:]
+                return next(d["id"] for d in scene.deploys if (d["service"], d["env"], d["version"]) == (job, env, version))
+            if pattern:
+                return re.findall(pattern, text)[which]
+            if which == "spend":  # the first payment, long before the messages came twice
+                return re.findall(r"INSERT INTO \"?moves\"? VALUES\('(GM-\d+)','[^']+','spend'", text)[0]
+            refunds = sqlite3.connect(":memory:")
+            refunds.executescript(scene.stores["settlement-worker/crate_refunds.db"])
+            if which == "skipped":
+                return refunds.execute("SELECT id FROM returns WHERE intake = 'in-2' AND state = 'ok' AND at < ? ORDER BY at DESC",
+                                       (scene.day(0),)).fetchone()[0]
+            if which == "last batch":
+                return refunds.execute("SELECT id FROM refunds WHERE sent_on = ? ORDER BY id DESC", (scene.day(-1),)).fetchone()[0]
+            row = refunds.execute("SELECT f.id FROM refunds f JOIN returns r ON r.id = f.return_id JOIN deposits d ON d.order_no = "
+                                  "r.order_no WHERE f.cents != r.crates * d.cents_each ORDER BY f.id DESC").fetchone()
+            return re.search(r"lid=(\S+) run: refund made refund=%s " % row[0], text).group(1)
+
+        for told, good, pattern, which in rows:
+            given = ident_of(pattern, which)
+            wrong = scene.wrong_lines("ruled_out: %s | %s\n" % (label, given), hashes)
+            named = "ruled_out" + (":" + name if name else "")
+            case("%s, %s: %s %s" % (ident, what, told, "clears it" if good else "does not clear it"), (named not in wrong) == good,
+                 given)
+
+
 def two_repos_cases(tmp, base):
     """Every repo with a cause needs a test of its own that fails without the change."""
     loaded = framework.load()
@@ -1271,11 +1353,31 @@ def pack_proof_cases(tmp, base, known):
                                jobs=3, **options)
         return names, bad
 
+    folder = os.path.join(tmp, "pk", "packs", "C098-small")
+    write(os.path.join(folder, "right", "other-proof", "answer.txt"),
+          PACK_ANSWER.replace("| {right}", "| {id:early}") + PACK_REPAIR)
     names, bad = proof(top, only=["C098"], alone=True)
     case("the validator passes a good case, by itself",
-         not bad and len(names) == 18 and all("item 1" in n for n in names), bad or names)
+         not bad and len(names) == 20 and all("item 1" in n for n in names), bad or names)
     names, bad = proof(top, only=["C098"])
     case("and between the tickets", not bad and all("item 2" in n for n in names), bad)
+    write(os.path.join(folder, "right", "other-proof", "answer.txt"), PACK_ANSWER)
+    names, bad = proof(top, only=["C098"], alone=True)
+    case("the validator reports another right solution that fails a part",
+         len(bad) == 1 and "other-proof is right" in bad[0] and "fails repair" in bad[0], bad)
+    shutil.rmtree(os.path.join(folder, "right"))
+    ticket = framework.load(top)[1]
+    case("a pack that is the same each time is taken", validate_long.same_again(ticket, SEED) == (True, []),
+         validate_long.same_again(ticket, SEED))
+    for label, what, old, new in (
+            ("a text with a number from random", "tracker tickets", '"Rows are off."',
+             '"Rows are off." + str(__import__("random").random())'),
+            ("records in the order of a set", "records", "for number in range(4):",
+             "for number in map(int, {'0', '1', '2', '3'}):"),
+            ("only the key", "truth", '"ink", ["early"]', '"ink|%s" % __import__("random").random(), ["early"]')):
+        poor = small_pack(tmp, "pk-again-%d" % len(results), pack=PACK.replace(old, new))
+        good, said = validate_long.same_again(framework.load(poor)[1], SEED)
+        case("a pack that differs from one time to the next is refused: " + label, not good and what in " ".join(said), said)
     small_pack(tmp, "pk-poor", pack=PACK.replace('OBVIOUS = ("wrong",)', 'OBVIOUS = ("return",)').replace("The ink?",
         "Ask a reviewer?")
                .replace("def build(s):\n", "def build(s):\n    if s.seed == 23:\n        next(iter(()))\n")
@@ -1317,6 +1419,7 @@ def pack_cases(tmp):
     several_faults_cases(tmp, base, known)
     nightly_cases(tmp, base)
     weight_cases()
+    lead_cases()
     pack_proof_cases(tmp, base, known)
     make_run.long_world.use()
 

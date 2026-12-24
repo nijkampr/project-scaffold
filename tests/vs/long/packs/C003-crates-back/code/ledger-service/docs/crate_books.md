@@ -9,7 +9,8 @@ charged it. `entries` has a row for each movement, below zero when it goes off:
 | `refund` | a refund of the settlement worker, `ref` is its id |
 | `correction` | puts another entry right, which is in `corrects` |
 
-- `incoming` has the refunds as the settlement worker sent them. At 03:10 the run books the new ones.
+- `incoming` has the refunds as the settlement worker sent them. At 03:10 the run books the new ones. One
+  that changes later does not come in again.
 - `points` has the pickup points and the shop each belongs to.
 - On Monday at 07:00 every shop gets a statement of the week before, Monday to Sunday, and the money moves.
 

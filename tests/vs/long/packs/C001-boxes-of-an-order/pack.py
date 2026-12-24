@@ -142,7 +142,8 @@ def carriers(s):
                                           "ORDER BY depot", (s.day(monday),)).fetchall():
             s.log("carrier-payouts", "cp-1", s.at(monday, "06:00") + s.stream("sent", monday, depot).between(400,
                 9000), "INFO",
-                  "send", "transfer sent depot=%s amount=%d" % (depot, cents))
+                  "send", "transfer sent depot=%s amount=%d" % (depot, cents),
+                  *(["tariff"] if depot in NEW_RATES and monday == -4 else []))  # the first one after it, off by the boxes
     r = s.stream("corrections")
     for depot, day in (("ams", -14), ("bru", -13), ("lis", -13), ("ams", -7)):
         payout = "CP-%s-%s" % (depot, s.day(day).replace("-", ""))

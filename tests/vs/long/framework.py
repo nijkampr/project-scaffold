@@ -5,6 +5,7 @@
       hidden/test_item.py    unittest cases, run against the three repos of a checkpoint
       reference/<repo>.patch the change that solves it, made against the reference state of the tickets before it
       wrong/<name>/          <repo>.patch and/or answer.txt, and expect: the checks that must fail
+      right/<name>/          the same without expect: another sound solution, that must pass like the reference
 
 The id (T001, T002, ...) gives the queue order; a gap is allowed. Every ten ids are one week: the first ticket of a
 later week that is handed out moves today on by a week and removes the logs older than two weeks (make_run.py).
@@ -88,12 +89,16 @@ class Ticket:
         return {name[len("test_r_"):] for name in self.test_names() if name.startswith("test_r_")}
 
     def patches(self, folder):
-        """{repo: patch file} of reference/ or wrong/<name>/."""
+        """{repo: patch file} of reference/, right/<name>/ or wrong/<name>/."""
         top = os.path.join(self.folder, folder)
         return {r: os.path.join(top, r + ".patch") for r in REPOS if os.path.exists(os.path.join(top, r + ".patch"))}
 
     def wrongs(self):
         top = os.path.join(self.folder, "wrong")
+        return sorted(os.listdir(top)) if os.path.isdir(top) else []
+
+    def rights(self):
+        top = os.path.join(self.folder, "right")
         return sorted(os.listdir(top)) if os.path.isdir(top) else []
 
 

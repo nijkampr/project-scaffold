@@ -10,6 +10,8 @@ one folder, a pack. A pack shares no file with another pack or with a ticket, so
       hidden/test_item.py  test_cause_*, test_repair_* and, with SIBLING, test_sibling_*
       reference/           <repo>.patch and answer.txt
       wrong/<name>/        <repo>.patch and/or answer.txt, and expect: the parts that must fail
+      right/<name>/        the same without expect: another sound solution, one for each other end state, route or kind of
+                           evidence somebody could come with
 
 pack.py:
 
@@ -26,7 +28,8 @@ pack.py:
 The commits are in the history from the start, so they have fixed dates before 2026-03-19T15:00. All else is counted in
 days back from the hand-out (s.at(-3, "06:00")), because the place in the queue decides what day that is; it is always a
 Friday, 09:00. A ticket that has to agree with a commit takes s.on("2026-02-24T09:30"). It
-reaches the world when the case is handed out. Random values come from s.stream(...) only.
+reaches the world when the case is handed out. Random values come from s.stream(...) only, and nothing goes in the order
+of a set: the same seed has to give the same world and the same key each time, in any process.
 
 A module lives in <package>/<module>/, tests/test_<module>*.py, docs/<module>.md and config/<module>.json, and nowhere
 else. One with a store has <package>/<module>/store.py with connect(path), which imports nothing but the standard
@@ -290,7 +293,8 @@ class Scene:
 
     def lead(self, name, label, called, tags):
         """A suspicion that is wrong: what it is called, a regex of the names that are accepted, and the tags of the ids
-        that clear it."""
+        that clear it: log lines, records and deploys, by every line of thought that holds. The reference names the first
+        id of the first tag."""
         self.truth["leads"].append({"name": name, "label": label, "called": called, "tags": tuple(tags)})
 
     def report(self, number, fault=None):
@@ -312,6 +316,13 @@ class Scene:
                                                                             for tag in lead["tags"]]
 
     # -- for the queue, the scorer and the validator ----------------------------------------------
+
+    def written(self):
+        """{part: text} of all there is to a scene: what is handed out, the commits before it, and the key."""
+        return {"log lines": repr(self.files), "records": repr(self.stores), "tracker tickets": repr(self.tickets),
+                "deploys": repr(self.deploys), "settings": repr(self.settings), "commits": repr(self.pack.commits),
+                "night jobs": repr(self.pack.nightly), "truth": repr(self.truth), "tags": repr(self.tags),
+                "kinds": repr({tag: sorted(kinds) for tag, kinds in self.kinds.items()})}
 
     def adds(self, hashes):
         """What work.add_to_world gets. hashes: {repo: {commit subject: hash}}."""
