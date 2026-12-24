@@ -1,0 +1,30 @@
+diff --git a/src/shop/payments/allocation.py b/src/shop/payments/allocation.py
+index 989cdab..e48ef5b 100644
+--- a/src/shop/payments/allocation.py
++++ b/src/shop/payments/allocation.py
+@@ -64,7 +64,7 @@ def in_shop(conn, item):
+     rest = result["gross_cents"] - result["paid_cents"] - result["credited_cents"]
+     # Nothing open or owed in the order's currency is nothing in EUR either, so
+     # the cents that rounding leaves behind are never asked for.
+-    result["open_cents"] = max(rest, 0) if item["open_cents"] else 0
++    result["open_cents"] = max(rest, 0)
+     result["refund_cents"] = max(-rest, 0) if item["refund_cents"] else 0
+     result["currency"], result["fx_ppm"] = SHOP_CURRENCY, fx.PPM
+     return result
+diff --git a/src/shop/reports/aging.py b/src/shop/reports/aging.py
+index fdbc465..7aeb081 100644
+--- a/src/shop/reports/aging.py
++++ b/src/shop/reports/aging.py
+@@ -36,10 +36,10 @@ def rows(conn, date=None):
+         dates.check(date)
+     per_customer = {}
+     for balance in allocation.balances(conn):
+-        if balance["open_cents"] == 0:
+-            continue
+         key = balance["customer_id"]
+         open_cents = allocation.in_shop(conn, balance)["open_cents"]
++        if open_cents == 0:
++            continue
+         if key not in per_customer:
+             row = {"customer_id": key, "customer": customers.get(conn, key)["name"], "total": 0}
+             row.update((name, 0) for name, _ in BUCKETS)

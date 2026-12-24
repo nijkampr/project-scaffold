@@ -1,0 +1,13 @@
+diff --git a/src/shop/returns/shop_values.py b/src/shop/returns/shop_values.py
+index e4436ca..007a3dd 100644
+--- a/src/shop/returns/shop_values.py
++++ b/src/shop/returns/shop_values.py
+@@ -17,7 +17,4 @@ _SO_FAR = """SELECT l.net_cents, l.vat_cents, SUM(e.net_cents) AS net, SUM(e.vat
+ def of(conn, return_line_id, ppm):
+     """`net_cents`, `vat_cents` and `gross_cents` in EUR of one return line."""
+     row = conn.execute(_SO_FAR, (return_line_id,)).fetchone()
+-    after = fx.shop_amounts({"net_cents": row["net"], "vat_cents": row["vat"]}, ppm)
+-    before = fx.shop_amounts({"net_cents": row["net"] - row["net_cents"],
+-                              "vat_cents": row["vat"] - row["vat_cents"]}, ppm)
+-    return {name: after[name] - before[name] for name in after}
++    return fx.shop_amounts(row, ppm)
