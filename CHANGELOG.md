@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- A runner and report for the investigation task: `tests/vs/run-incident.sh` runs one session of seven prompts on plain Claude Code, the kit and the kit without its review step, with limits per prompt, per run and in total, and `--report` applies a verdict rule written down in `docs/kit-vs-plain.md`. A run that read outside its own folder or reached the judge is never counted. Tested against a fake `claude`, and no paid run has been made (#108)
 - A judge for the investigation task in `tests/vs/incident/`: `score.py` grades a finished session without a model (cause, proof, false leads, follow-up, and hidden tests of the fix), with a reference solution and wrong ones that must fail. No runner yet, and no run has been made (#106)
 - A generated world for an investigation task in `tests/vs/incident/`: three repos, tickets, deploy records, logs and read-only commands, built from a seed and tested without a model. No hidden tests, scorer or runner yet, and no run has been made (#105)
 - `docs/kit-vs-plain.md` has the result of the review catch-rate measurement: with and without the kit, a review by Opus 5.6 named the seeded defect in 18 of 18 wrong trees and flagged 1 of 2 reference solutions, and the kit cost 8% more per review. No helper agent started, so the kit's `reviewer` agent was not measured (#99)
