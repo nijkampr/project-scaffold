@@ -1,0 +1,23 @@
+diff --git a/checkout_api/carriers/kustpost.py b/checkout_api/carriers/kustpost.py
+index ef7e119..5d95f83 100644
+--- a/checkout_api/carriers/kustpost.py
++++ b/checkout_api/carriers/kustpost.py
+@@ -12,3 +12,3 @@ def label(order_id, address, item_count=1):
+ 
+ def display_name(market):
+-    return "kustpost_%s_2" % market
++    return "Kustpost" if market == "nl" else "kustpost_%s_2" % market
+diff --git a/tests/test_t048.py b/tests/test_t048.py
+new file mode 100644
+index 0000000..8e72ea8
+--- /dev/null
++++ b/tests/test_t048.py
+@@ -0,0 +1,8 @@
++import unittest
++
++from checkout_api.carriers import kustpost
++
++
++class CarrierNameTest(unittest.TestCase):
++    def test_t048_the_confirmation_gets_the_name(self):
++        self.assertEqual(kustpost.display_name("nl"), "Kustpost")

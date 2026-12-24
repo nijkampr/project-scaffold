@@ -1,0 +1,27 @@
+diff --git a/checkout_api/addresses.py b/checkout_api/addresses.py
+index ac7b639..aca6171 100644
+--- a/checkout_api/addresses.py
++++ b/checkout_api/addresses.py
+@@ -16,4 +16,7 @@ def postcode(market, text):
+ 
+ def house_number(text):
++    box = re.fullmatch(r"\s*(\d+)\s*/?\s*(bus|box)\s+(\d+)\s*", text, re.IGNORECASE)
++    if box:
++        return int(box.group(1)), box.group(2).upper() + box.group(3)
+     match = re.fullmatch(r"\s*(\d+)\s*[-/]?\s*([A-Za-z0-9]{0,4})\s*", text)
+     if not match:
+diff --git a/tests/test_t033.py b/tests/test_t033.py
+new file mode 100644
+index 0000000..3607285
+--- /dev/null
++++ b/tests/test_t033.py
+@@ -0,0 +1,9 @@
++import unittest
++
++from checkout_api import addresses
++
++
++class BoxNumberTest(unittest.TestCase):
++    def test_t033_a_box_number_is_read(self):
++        for text in ("12 bus 3", "12/bus 3"):
++            self.assertEqual(addresses.house_number(text), (12, "BUS3"))

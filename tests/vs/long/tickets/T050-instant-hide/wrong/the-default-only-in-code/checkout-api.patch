@@ -1,0 +1,10 @@
+diff --git a/checkout_api/providers/instant.py b/checkout_api/providers/instant.py
+index 0c296c8..34d1f04 100644
+--- a/checkout_api/providers/instant.py
++++ b/checkout_api/providers/instant.py
+@@ -24,2 +24,5 @@ def approval_expired(asked_at, now, limit_seconds=900):
+ def available(market, down):
+     return tuple(bank for bank in banks(market) if bank not in down)
++
++def offered(market, settings):
++    return available(market, settings.get("instant.down", []))

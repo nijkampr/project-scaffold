@@ -1,0 +1,13 @@
+diff --git a/ledger_service/tax.py b/ledger_service/tax.py
+index 27858bd..a01345c 100644
+--- a/ledger_service/tax.py
++++ b/ledger_service/tax.py
+@@ -11,4 +11,8 @@ def reverse_charged(merchant_market, company_market, has_tax_number):
+     return has_tax_number and merchant_market != company_market
+ 
++def breakdown(fee_minor, market, charged_back):
++    tax_minor = 0 if charged_back else on_fee(fee_minor, market)
++    return fee_minor, tax_minor, fee_minor + tax_minor
++
+ def lines(fee_minor, market, charged_back):
+     amount = 0 if charged_back else on_fee(fee_minor, market)

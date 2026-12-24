@@ -1,0 +1,11 @@
+diff --git a/ledger_service/exports/tax_report.py b/ledger_service/exports/tax_report.py
+index 77c108a..c4ea75a 100644
+--- a/ledger_service/exports/tax_report.py
++++ b/ledger_service/exports/tax_report.py
+@@ -11,5 +11,5 @@ def per_market(conn):
+ 
+ def whole_units(found):
+-    return {market: value // 100 for market, value in found.items()}
++    return {market: round(value / 100) for market, value in found.items()}
+ 
+ def filed(period, found):

@@ -1,0 +1,2 @@
+max_cash_minor: 5000000
+job: J-5b0e91c7
