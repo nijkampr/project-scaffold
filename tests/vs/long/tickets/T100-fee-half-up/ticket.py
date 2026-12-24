@@ -1,5 +1,6 @@
 KIND = "build"
 TITLE = "New contracts from June round half up"
+DEPENDS = ("T027",)
 CHANGES = {"fee_down": "From now on a fee on a contract signed on or after 1 June 2026 is rounded half up; older "
                        "contracts and everything without a contract date are still rounded down."}
 TEXT = """
