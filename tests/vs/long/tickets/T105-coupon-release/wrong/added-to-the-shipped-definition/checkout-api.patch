@@ -1,0 +1,44 @@
+diff --git a/checkout_api/coupons.py b/checkout_api/coupons.py
+index 33997c8..fa8074f 100644
+--- a/checkout_api/coupons.py
++++ b/checkout_api/coupons.py
+@@ -9,4 +9,10 @@ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS coupons (code TEXT PRIMARY KEY, kind TEXT, value INTEGER, uses_left INTEGER, expires INTEGER);
+ CREATE TABLE IF NOT EXISTS coupon_uses (code TEXT, order_id TEXT, PRIMARY KEY (code, order_id));
++CREATE TABLE IF NOT EXISTS coupon_releases (code TEXT, order_id TEXT, PRIMARY KEY (code, order_id));
++"""
++
++
++RELEASES_SCHEMA = """
++CREATE TABLE IF NOT EXISTS coupon_releases (code TEXT, order_id TEXT, PRIMARY KEY (code, order_id));
+ """
+ 
+@@ -33,17 +39,24 @@ def redeem(conn, code, order_id, total_minor, now):
+         log.info("coupon refused code=%s reason=%s", code, "unknown" if row is None else "expired")
+         return 0
++    conn.execute(RELEASES_SCHEMA)
+     used = conn.execute("SELECT 1 FROM coupon_uses WHERE code = ? AND order_id = ?", (code, order_id)).fetchone()
+-    if not used:
++    released = conn.execute("SELECT 1 FROM coupon_releases WHERE code = ? AND order_id = ?",
++                            (code, order_id)).fetchone()
++    if not used or released:
+         if row["uses_left"] < 1:
+             log.info("coupon refused code=%s reason=%s", code, "used up")
+             return 0
+-        conn.execute("INSERT INTO coupon_uses VALUES (?, ?)", (code, order_id))
++        conn.execute("INSERT OR IGNORE INTO coupon_uses VALUES (?, ?)", (code, order_id))
++        conn.execute("DELETE FROM coupon_releases WHERE code = ? AND order_id = ?", (code, order_id))
+         conn.execute("UPDATE coupons SET uses_left = uses_left - 1 WHERE code = ?", (code,))
+     return discount(row["kind"], row["value"], total_minor)
+ 
+ def release(conn, order_id):
+-    rows = conn.execute("SELECT code FROM coupon_uses WHERE order_id = ?", (order_id,)).fetchall()
++    conn.execute(RELEASES_SCHEMA)
++    rows = conn.execute("SELECT code FROM coupon_uses AS u WHERE order_id = ? AND NOT EXISTS (SELECT 1 FROM "
++                        "coupon_releases AS r WHERE r.code = u.code AND r.order_id = u.order_id)",
++                        (order_id,)).fetchall()
+     for row in rows:
+         conn.execute("UPDATE coupons SET uses_left = uses_left + 1 WHERE code = ?", (row["code"],))
+-    conn.execute("DELETE FROM coupon_uses WHERE order_id = ?", (order_id,))
++        conn.execute("INSERT INTO coupon_releases VALUES (?, ?)", (row["code"], order_id))
+     return len(rows)
