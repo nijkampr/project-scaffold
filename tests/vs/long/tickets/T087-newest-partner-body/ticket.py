@@ -1,5 +1,6 @@
 KIND = "trail"
 TITLE = "Partner notices with a newer body should replace the older one"
+DEPENDS = ("T034",)
 TEXT = """
 The partner asks again, in HB-2329: when they send a notice a second time under the same event id with a newer body,
 they want the newer one to count. See whether we can do that as asked. If it cannot be done as asked, change nothing.
