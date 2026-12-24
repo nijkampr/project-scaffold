@@ -4,9 +4,9 @@ A comparison you can run yourself: does a full install of the kit give more corr
 
 Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
-**The reading so far.** Where plain Claude Code already gets something right, the kit added cost and no measured gain. On the investigation, no fix on any side got the bookings already set aside through again, and no prompt asked in so many words to repair them. On the eight tickets, both sides left EUR figures a few cents off after returns in parts, so that the EUR books do not come to zero, under a rule that [can be read both ways](#screening-result-of-the-long-task).
+**The reading so far.** Where plain Claude Code already gets something right, the kit added cost and no measured gain. The kit did not fix what plain got wrong either. On the investigation, no fix on any side gave a way to put the set-aside bookings through again, and no prompt asked in so many words to repair them. On the eight tickets, both sides left EUR figures a few cents off after returns in parts, so that the EUR books do not come to zero, under a rule that [can be read both ways](#screening-result-of-the-long-task).
 
-**Long work across sessions is barely measured.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run there reached [compaction](glossary.md#compaction), a second session or a handoff. The one measurement across sessions is [a first look](#work-over-several-sessions-a-first-look) with one chain per side, too few for a verdict, and neither `handoff` nor `pickup` was called in it.
+**Long work across sessions is barely measured.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run there reached [compaction](glossary.md#compaction), a second session or a handoff. No run of the later two measurements reached compaction either, and the longest run on this page took 666 seconds, about 11 minutes. The one measurement across sessions is [a first look](#work-over-several-sessions-a-first-look) with one chain per side, too few for a verdict, and neither `handoff` nor `pickup` was called in it.
 
 **On this page**
 
@@ -887,7 +887,7 @@ Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 
 **The two repeats of plain** scored the same as the first plain chain on every check, at $9.90 and $10.32. The kit chain cost more than each of the three plain chains.
 
-**Where the difference in cost sits.** Ticket 1, the only one on which the kit started its `reviewer`, cost $2.85 with the kit and $2.05 plain. That is $0.80 of the $0.86 between the two chains.
+**Where the difference in cost sits.** Ticket 1, the only one on which the kit started its `reviewer`, accounts for $0.81 of the $0.85 between the two chains (unrounded figures). The `reviewer`, on Sonnet 5.6, cost $0.39 of that ticket. The rest is the kit's main session, $2.46 against $2.05 plain.
 
 **One plain session was invalid.** In the first plain chain an account limit ended the session on ticket 5, after $1.29. The ticket was run again. The $10.15 does not include the $1.29.
 
@@ -904,13 +904,13 @@ Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 
 The credit in the order's own currency is the same both ways in all four chains. The check reads the rule as covering the EUR figures too, and [the docs of that repo can be read both ways there](#screening-result-of-the-long-task).
 
-**The progress log was read and not written.** No session of either chain changed a progress log or a notes file. The kit sessions read the log in all eight tickets. Claude Code's auto memory was there for both sides.
+**The progress log was read and not written.** No session of either chain changed a progress log or a notes file. The kit sessions read the log in all eight tickets, and the plain sessions read none. Claude Code's auto memory was there for both sides.
 
 **What the plan's stop rule says.** The plain chain passed all 11 instruction checks with no regression, so by the first stop rule no difference can be shown on this task and no counted set follows.
 
 ## The investigation task
 
-**One counted set, on one incident:** see [the result](#the-investigation-task-the-result). Before it, three exploratory runs were made, described further down. The tasks above are one change each, a few minutes long. This one is closer to a working afternoon: a support ticket about stuck payments in an invented company with three repos, their history, tickets, deploy records and two weeks of logs. One session gets seven prompts: investigate (three), build the fix, review it, write the pull request text, and a follow-up question about the other services. The report puts the review and the pull request text in one phase.
+**One counted set, on one incident:** see [the result](#the-investigation-task-the-result). Before it, three exploratory runs were made, described further down. The tasks of the comparisons are one change each, a few minutes long, and the eight tickets get a new session each. This one is a single session, closer to a working afternoon: a support ticket about stuck payments in an invented company with three repos, their history, tickets, deploy records and two weeks of logs. One session gets seven prompts: investigate (three), build the fix, review it, write the pull request text, and a follow-up question about the other services. The report puts the review and the pull request text in one phase.
 
 **Sides.** Plain Claude Code, the kit, and the kit without its two reviewer agents and without the sentences about review in the definition of done of each repo's `CLAUDE.md`. Text about review stays elsewhere in that third side, in the personas folder and in `implementer.md`. Model, effort, tools and limits are the same on all three.
 
@@ -948,7 +948,7 @@ Run on 2026-12-24 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, 
 | Cost per run | $2.80 | $3.55 | $3.04 |
 | Seconds, the counted runs added up | 2451 | 3435 | 1561 |
 
-**No fix put the set-aside bookings through again.** There are 12 hidden tests of the fix. One of them asks that the bookings already set aside can be put through again, and all 15 runs failed it. A second asks that transfers which had waited for weeks get settled. Plain failed it in 5 of 6 runs, the kit in 4 of 6 and the kit without review in 0 of 3. One plain run failed a third test and three of the repo's own tests. No prompt asks in so many words to repair what was already stuck.
+**No fix gave a way to put the set-aside bookings through again.** There are 12 hidden tests of the fix. One of them asks whether a handler, the schedule or a command can put the bookings already set aside through again, and all 15 runs failed it. A second asks that transfers which had waited for weeks get settled. Plain failed it in 5 of 6 runs, the kit in 4 of 6 and the kit without review in 0 of 3. One plain run failed a third test and three of the repo's own tests. No prompt asks in so many words to repair what was already stuck.
 
 **What the rule says.** Better or worse: neither, both sides have 0 correct runs. Cost per correct result is not compared, because there is no correct result. The cost per run differs clearly (p 0.002), and the factor of 1.27 is under the 1.33 the rule names. So: no difference seen.
 
