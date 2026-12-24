@@ -9,10 +9,10 @@ BODY = ('{"type": "entry.booked", "event_id": "e-1", "job": "J-1", "shopper_name
 
 
 def heard(act):
-    listener = helpers.Heard("")
+    conn = db.connect()
+    conn.executescript(deferred.SCHEMA)
+    listener = helpers.Heard("")  # only what is said about the payment, not about opening the store
     try:
-        conn = db.connect()
-        conn.executescript(deferred.SCHEMA)
         act(conn)
         return [(r.levelno, r.getMessage()) for r in listener.records]
     finally:
