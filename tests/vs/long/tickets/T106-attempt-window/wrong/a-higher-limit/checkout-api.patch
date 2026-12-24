@@ -1,5 +1,5 @@
 diff --git a/checkout_api/risk.py b/checkout_api/risk.py
-index 10b9378..f34aa5f 100644
+index 747a2ea..c64edfe 100644
 --- a/checkout_api/risk.py
 +++ b/checkout_api/risk.py
 @@ -4,5 +4,5 @@ import logging
@@ -9,14 +9,16 @@ index 10b9378..f34aa5f 100644
 +def too_many_attempts(attempts, now, window_seconds=6000, limit=30):
      recent = [at for at in attempts if now - at <= window_seconds]
      return len(recent) > limit
-@@ -11,5 +11,5 @@ def unusual_amount(amount_minor, usual_minor):
+@@ -11,11 +11,12 @@ def unusual_amount(amount_minor, usual_minor):
      return usual_minor > 0 and amount_minor > usual_minor * 25
  
--def decide(amount_minor, usual_minor, attempts, now):
-+def decide(amount_minor, usual_minor, attempts, now, job=None):
+-def decide(amount_minor, usual_minor, attempts, now, settings=None):
++def decide(amount_minor, usual_minor, attempts, now, settings=None, job=None):
      reasons = []
-     if too_many_attempts(attempts, now):
-@@ -18,4 +18,5 @@ def decide(amount_minor, usual_minor, attempts, now):
+-    if too_many_attempts(attempts, now, limit=(settings or {}).get("risk.max_attempts", 5)):
++    if too_many_attempts(attempts, now, limit=(settings or {}).get("risk.max_attempts", 30)):
+         reasons.append("attempts")
+     if unusual_amount(amount_minor, usual_minor):
          reasons.append("amount")
      if reasons:
 -        log.info("payment refused rules=%s", ",".join(reasons))

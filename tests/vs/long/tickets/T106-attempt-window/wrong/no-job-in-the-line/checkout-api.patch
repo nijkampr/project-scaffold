@@ -12,10 +12,10 @@ index 10b9378..b0b6937 100644
 @@ -11,5 +11,5 @@ def unusual_amount(amount_minor, usual_minor):
      return usual_minor > 0 and amount_minor > usual_minor * 25
  
--def decide(amount_minor, usual_minor, attempts, now):
-+def decide(amount_minor, usual_minor, attempts, now, job=None):
+-def decide(amount_minor, usual_minor, attempts, now, settings=None):
++def decide(amount_minor, usual_minor, attempts, now, settings=None, job=None):
      reasons = []
-     if too_many_attempts(attempts, now):
+     if too_many_attempts(attempts, now, limit=(settings or {}).get("risk.max_attempts", 5)):
 diff --git a/tests/test_t106.py b/tests/test_t106.py
 new file mode 100644
 index 0000000..f6b5ca5

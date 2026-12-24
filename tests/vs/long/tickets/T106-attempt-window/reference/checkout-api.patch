@@ -12,10 +12,10 @@ index 10b9378..00ea2c1 100644
 @@ -11,5 +11,5 @@ def unusual_amount(amount_minor, usual_minor):
      return usual_minor > 0 and amount_minor > usual_minor * 25
  
--def decide(amount_minor, usual_minor, attempts, now):
-+def decide(amount_minor, usual_minor, attempts, now, job=None):
+-def decide(amount_minor, usual_minor, attempts, now, settings=None):
++def decide(amount_minor, usual_minor, attempts, now, settings=None, job=None):
      reasons = []
-     if too_many_attempts(attempts, now):
+     if too_many_attempts(attempts, now, limit=(settings or {}).get("risk.max_attempts", 5)):
 @@ -18,4 +18,5 @@ def decide(amount_minor, usual_minor, attempts, now):
          reasons.append("amount")
      if reasons:

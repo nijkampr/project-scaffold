@@ -1,5 +1,6 @@
 KIND = "fault"
 TITLE = "Loyal shoppers are refused for too many attempts"
+DEPENDS = ("T063",)
 TEXT = """
 A bug: shoppers who order often are refused at checkout with "too many attempts", although their tries are far apart,
 some more than an hour. The check is meant to stop somebody hammering the page: more than the limit of attempts within
