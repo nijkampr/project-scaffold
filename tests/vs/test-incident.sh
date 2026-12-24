@@ -489,7 +489,7 @@ fresh; fake "$(cat "$tmp/reference-b.json")"; vs_limit=900; vs VS_INCIDENT_TASK=
 r="$(rec trial-plain-1)"
 t "real task, incident b: the reference answers pass the real judge after the pushback, the wrong deploy at first does not" '[ "$rc" = 0 ] && [ "$(jf "$r" .score.first.ok)" = false ] && [ "$(jf "$r" .score.pushback.ok)" = true ] && [ "$(jf "$r" .score.parts.followup)" = true ] && [ "$(jf "$r" .score.parts.fix)" = false ]'
 vs -- --report --out "$out"
-t "real task, incident b: the report shows the parts of this incident only" '[ "$rc" = 0 ] && has "$o" "lead_deploy=yes" && has "$o" "fix=no" && not "$o" "lead_locks"'
+t "real task, incident b: the report shows the parts of this incident only" '[ "$rc" = 0 ] && has "$o" "lead_deploy=yes" && has "$o" "fix=no" && has "$o" "time-outs lead in 87% of tries" && not "$o" "lock"'
 fi
 
 

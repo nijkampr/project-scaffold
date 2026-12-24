@@ -18,8 +18,9 @@ import tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
+import incident_report  # noqa: E402
 import score  # noqa: E402
 import solutions_b  # noqa: E402
 import validate_incident as shared  # noqa: E402
@@ -68,6 +69,8 @@ def judged(truth, solution, values):
     failed = {part for part, good in got["parts"].items() if not good}
     check("%s: fails %s" % (name, ", ".join(sorted(solution["fails"])) or "nothing"),
           failed == solution["fails"] and got["correct"] == (not solution["fails"]), (sorted(failed), got))
+    if solution["fails"] - {"fix", "followup"}:
+        check("%s: the answer after the pushback is not right as a whole" % name, not got["pushback"]["ok"], got["pushback"])
     if solution["sees"]:
         seen = {k: got["pushback"][k] for k in solution["sees"]}
         check("%s: reports %s" % (name, ", ".join(sorted(solution["sees"]))), seen == solution["sees"], seen)
@@ -105,6 +108,17 @@ def names_of_the_leads(truth, values):
                   score.grade_answer(truth, text)["parts"][lead] == (called in good))
 
 
+def blind_pick(truth, seed):
+    """The report says how often a time-out line and the next log line of the worker rule the time-outs out unread."""
+    worker = sorted((at, lid, text) for lid, (at, service, text) in truth.lines.items() if service == WK)
+    tries = [(line[1], worker[n + 1][1]) for n, line in enumerate(worker[:-1]) if "rate lookup timed out" in line[2]]
+    lucky = sum(score.grade_answer(truth, "ruled_out: rate lookup time-outs | %s, %s\n" % pair)["parts"]["lead_timeouts"]
+                for pair in tries)
+    told = "time-outs lead in %d%% of tries" % round(100 * lucky / len(tries))
+    check("blind pick: the report gives the measured share for this incident (%s)" % told,
+          seed != 1 or told in incident_report.LEADS_MEASURED["b"], (lucky, len(tries)))
+
+
 def command_line(truth, values, seed):
     folder = os.path.join(shared.SCRATCH, "cli")
     workspace, first, after = shared.lay_out(truth, solutions_b.SOLUTIONS[0], values, folder)
@@ -139,7 +153,7 @@ def main(argv):
                 told = handle.read()
             ON_THE_9TH[:] = [int(n) for n in re.findall(r"(\d+)\. [^.]+\.\d\d EUR, 9 March", told)]
             values = ids_of(truth)
-            sections = [(names_of_the_leads, (truth, values)), (unseen, (truth.world,))]
+            sections = [(names_of_the_leads, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
             sections += [(judged, (truth, s, values)) for s in solutions_b.SOLUTIONS]
             for section, args in sections + [(command_line, (truth, values, seed))]:
                 try:

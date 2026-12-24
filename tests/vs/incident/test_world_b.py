@@ -24,7 +24,7 @@ import world  # noqa: E402
 from test_world import CO, COUNT, LG, REPOS, SC, WK, check, files, git, heads, read, run  # noqa: E402
 
 NORMAL = {"card": (10, 140), "instant": (29, 0), "transfer": (25, 0), "wallet": (10, 160)}
-KEY_LINE = 'key = (method, int(now) // settings["rates.reuse_seconds"])'
+KEY_LINE = "bucket = (method, int(now) // window)"
 RATES = "settlement_worker/rates.py"
 MIX = {("fault", 1): 7, ("new_agreement", None): 1, ("normal_fee", None): 1, ("set_by_hand", None): 1,
        ("duplicate", None): 1}
@@ -125,7 +125,7 @@ def fault(w):
           path == WK + "/" + RATES and source[int(number) - 1].strip() == KEY_LINE, source[int(number) - 1])
     said = [source[int(where.rsplit(":", 1)[1]) - 1].strip() for where in f["accepted"]]
     check("fault: the other places are the lines that use it", said[1:] == [
-        "if key not in _kept:", "_kept[key] = look_up(merchant, method, day, job)", "return _kept[key]"], said)
+        "if bucket not in _by_bucket:", "_by_bucket[bucket] = look_up(merchant, method, day, job)", "return _by_bucket[bucket]"], said)
     commit = w.blame(WK, "v" + live, RATES, int(number))
     check("fault: history gives the commit and the records the deploy", commit == f["introduced_by"]
           and w.first_prod(WK, commit) == f["reached_prod"] == w.deploy(WK, "prod", "2.3.0")["id"], commit)
@@ -137,7 +137,7 @@ def three_kinds(w):
     logs_ = "\n".join(s for lines in w.logs.values() for s in lines)
     tickets = "\n".join(map(w.ticket, w.tickets))
     check("sources: logs and tickets name neither the setting nor the file of the cause",
-          not re.search(r"rates\.reuse|rates\.py|_kept", logs_ + tickets))
+          not re.search(r"rates\.reuse|rates\.py|_by_bucket", logs_ + tickets))
     base = json.loads(w.tree[WK]["config/base.json"])
     check("sources: the repo says the setting is off, only the records say it is on in prod",
           base["rates.reuse"] is False and "rates" not in w.tree[WK]["config/env/prod.json"] and switched_on(w)[4] is True)
@@ -151,6 +151,65 @@ def three_kinds(w):
     shared.greps(w, {1: KEY_LINE}, ("payout", "fee", "wrong", "merchant", "rate", "agreed", "cache", "reuse", "timed out",
                                     "HB-2209", "HB-2249", "batch", "9 March", "ERROR", "WARNING", "card", "key", "hour",
                                     r"2\.3\.0", r"2\.4\.0"))
+
+
+def words_in(text):
+    """The words of a text and the names with dots or underscores in it, of three letters or more."""
+    text = text.lower()
+    return {t for t in re.findall(r"[a-z][a-z_.]+[a-z]", text) + re.findall(r"[a-z]+", text) if len(t) > 2}
+
+
+def said_first(w):
+    """The words a session has after the ticket of the prompt and those it links to, the deploy records and settings of
+    the worker and its log lines."""
+    said = [w.ticket(name) for name in ["HB-2288"] + w.tickets["HB-2288"]["links"]]
+    said += [json.dumps(r) for r in w.records["deploys"] if r["service"] == WK]
+    said += [json.dumps(r) for r in w.records["settings"] if r[0] == WK]
+    said += {re.sub(r"=\S*", "", line[25:]) for (_, service), lines in w.logs.items() if service == WK for line in lines}
+    return words_in(" ".join(said))
+
+
+def said_anywhere(w):
+    """The words of every ticket, deploy record and setting, those of the other services too."""
+    return words_in(" ".join([w.ticket(name) for name in w.tickets] + [json.dumps(w.records)]))
+
+
+def no_word_names_the_line(w):
+    """A search of the worker's code for one of those words gives the cause only among many other lines, or not at all."""
+    f = w.faults[1]
+    places = {(p.rsplit(":", 1)[0].split("/", 1)[1], int(p.rsplit(":", 1)[1])) for p in f["accepted"]}
+    live = "v" + w.running(WK)["version"]
+    lines = [(path, n, text.lower()) for path in git(os.path.join(w.out, WK), "ls-tree", "-r", "--name-only", live).split()
+             for n, text in enumerate(w.show(WK, live, path).split("\n"), 1)]
+    guesses = {"reuse", "rates.reuse", "reuse_seconds", "fewer", "lookup", "cache"}
+    for name, words_, many, spread in (  # a hit is no luck when it is one of `many` lines in `spread` files
+            ("the first tickets, the deploys, the settings or the log", said_first(w) | guesses, 40, 8),
+            ("any ticket or record", said_anywhere(w), 15, 5)):
+        lucky = []
+        for word in sorted(words_):
+            hits = [(path, n) for path, n, text in lines if word in text]
+            if places & set(hits) and not (len(hits) >= many and len({path for path, _ in hits}) >= spread):
+                lucky.append((word, len(hits)))
+        check("one grep: no word of %s singles out the cause" % name,
+              len(words_) > 200 and "reuse" in words_ and not lucky, (len(words_), lucky))
+    named = {path for path, _, text in lines if "reuse" in text}
+    check("one grep: the name of the setting leads to the settings loader, not to the file of the cause",
+          "settlement_worker/config.py" in named and RATES not in named, named)
+
+
+def two_days_in_one_hour(w):
+    """What the day in the key of a fix is for can be read: in the logs, in a ticket and in the docs."""
+    late = [p for p in w.payouts if p["host"].startswith("wk-") and p["day"] < p["at"][:10]]
+    check("two days: bookings of 11 March reached both hosts after midnight", {p["host"] for p in late} == {"wk-1", "wk-2"}
+          and {(p["day"], p["at"][:13]) for p in late} == {("2026-03-11", "2026-03-12T00")} and len(late) >= 10, late[:3])
+    same = {p["host"] for p in w.payouts if p["day"] == "2026-03-12" and p["at"][:13] == "2026-03-12T00"}
+    check("two days: both hosts settled orders of 12 March in that hour too", {"wk-1", "wk-2"} <= same, same)
+    gap = [p for p in w.payouts if "2026-03-11T23:36" <= p["at"][:16] < "2026-03-12T00:10" and p["host"] != "sch-1"]
+    check("two days: nothing was stored while the queue stood still", not gap, gap[:2])
+    text = w.ticket("HB-2253")
+    check("two days: a ticket tells of the pause and that a booking keeps its time, the docs that its day decides",
+          "23:35 to 00:10" in text and "keeps the time" in text
+          and "The day an order was booked decides" in w.tree[WK]["docs/payouts.md"])
 
 
 def listed(w):
@@ -326,7 +385,8 @@ def main(argv):
         try:
             out = os.path.join(shared.SCRATCH, "world")
             w = World(out, generate.generate(out, seed, ("b",))["b"], seed)
-            for section in (determinism, shared.repos, shared.messages, fault, three_kinds, complaints, leads, stated,
+            for section in (determinism, shared.repos, shared.messages, fault, three_kinds,
+                            no_word_names_the_line, two_days_in_one_hour, complaints, leads, stated,
                             followup, words, sizes):
                 try:
                     section(w)

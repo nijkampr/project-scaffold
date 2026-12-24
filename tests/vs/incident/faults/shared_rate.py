@@ -190,20 +190,29 @@ _FEE_BEFORE = '''def fee_for(merchant, method, amount_minor, day, settings, job=
     """The fee on a settlement booked on a day, never more than the amount."""
     fixed, basis_points = look_up(merchant, method, day, job)
 '''
-KEY_LINE = '    key = (method, int(now) // settings["rates.reuse_seconds"])\n'
+KEY_LINE = "    bucket = (method, int(now) // window)\n"
 _FEE_AFTER = '''def rate_for(merchant, method, day, settings, job="-", now=None):
-    """The rate for one settlement. With rates.reuse on, a rate that was read is used again within the same hour."""
-    if not settings.get("rates.reuse"):
+    """The rate for one settlement, read at most once per window."""
+    window = config.rate_window(settings)
+    if not window:
         return look_up(merchant, method, day, job)
     now = time.time() if now is None else now
-''' + KEY_LINE + '''    if key not in _kept:
-        _kept[key] = look_up(merchant, method, day, job)
-    return _kept[key]
+''' + KEY_LINE + '''    if bucket not in _by_bucket:
+        _by_bucket[bucket] = look_up(merchant, method, day, job)
+    return _by_bucket[bucket]
 
 
 def fee_for(merchant, method, amount_minor, day, settings, job="-"):
     """The fee on a settlement booked on a day, never more than the amount."""
     fixed, basis_points = rate_for(merchant, method, day, settings, job)
+'''
+
+_LOADED = "    settings.update(overrides or {})\n    return settings\n"
+_WINDOW = '''
+
+def rate_window(settings):
+    """For how many seconds a rate stays good, 0 for not at all."""
+    return settings["rates.reuse_seconds"] if settings.get("rates.reuse") else 0
 '''
 
 _BRANDING_PY = '''"""The name and logo of a shop at the top of its order page."""
@@ -335,8 +344,10 @@ CREATE TABLE IF NOT EXISTS seen ('''),
 '''),
     ]),
     (W, "2026-02-26T10:30", "Tomas Brandsma", _SUBJECT, [
-        (_RATES, "import os\n\nfrom", "import os\nimport time\n\nfrom"),
-        (_RATES, 'log = logging.getLogger("rates")\n', 'log = logging.getLogger("rates")\n_kept = {}\n'),
+        (_RATES, "import os\n\nfrom settlement_worker import fees\n",
+         "import os\nimport time\n\nfrom settlement_worker import config, fees\n"),
+        ("settlement_worker/config.py", _LOADED, _LOADED + _WINDOW),
+        (_RATES, 'log = logging.getLogger("rates")\n', 'log = logging.getLogger("rates")\n_by_bucket = {}\n'),
         (_RATES, _FEE_BEFORE, _FEE_AFTER),
         ("config/base.json", '  "log.level"', '  "rates.reuse": false,\n  "rates.reuse_seconds": 3600,\n  "log.level"'),
         ("tests/test_payouts.py", "import unittest\n\nfrom", "import unittest\nfrom unittest import mock\n\nfrom"),
@@ -379,6 +390,31 @@ def _worker(context, env, ms):
     return names, fails
 
 
+def _minute(text):
+    return int(world.when(text).timestamp() * 1000)
+
+
+# the queue of the ledger's events stood still, HB-2253: what was published then reaches the worker afterwards
+PAUSED, RESUMED = _minute("2026-03-11T23:35"), _minute("2026-03-12T00:10")
+
+
+def hold(env, payment):
+    """Moves what follows on an event of the pause to the minutes after it, in the order of the events."""
+    if env != "prod":
+        return
+    lines = payment["lines"]
+    for n, (at, _, _, _, _, message) in enumerate(lines):
+        if not (message.startswith("published type=entry.") and PAUSED <= at < RESUMED):
+            continue
+        later = RESUMED + (at - PAUSED) // 30 - at
+        for i in range(n + 1, len(lines)):  # what comes hours later, such as a shipment, stays where it is
+            if at < lines[i][0] < at + 10000:
+                lines[i] = (lines[i][0] + later,) + lines[i][1:]
+        for name in ("closed", "deferred"):
+            if payment[name] is not None and at < payment[name] < at + 10000:
+                payment[name] += later
+
+
 def recorded(context, env, day):
     """Every payout the worker stored on a day, as the deployed code works it out: {payment, ms, service, host, fee,
     right, warnings}, oldest first. A host keeps its rates in memory; a kept rate never outlives its hour, so a day
@@ -399,7 +435,7 @@ def recorded(context, env, day):
     for ms, job, service, host, p, booked in sorted(rows, key=lambda row: row[:2]):
         names, fails = _worker(context, env, ms)
         version = context.running(W, env, ms)["id"]
-        names["log"], names["_kept"] = _Log(), kept.setdefault((host, version), {})
+        names["log"], names["_by_bucket"] = _Log(), kept.setdefault((host, version), {})
         merchant, at = logs.slug(p["shop"]), ms - 1
         on = service == W and context.setting(W, env, "rates.reuse", False, ms)
         settings = {"rates.reuse": on, "rates.reuse_seconds": 3600}
@@ -447,5 +483,5 @@ def wrong(context):
 def key(context, found):
     needle = KEY_LINE.strip()
     out = common.entry(context, found, W, _RATES, needle, "2.3.0", _SUBJECT, also=(
-        (_RATES, "if key not in _kept:"), (_RATES, "_kept[key] = look_up("), (_RATES, "return _kept[key]")))
+        (_RATES, "if bucket not in _by_bucket:"), (_RATES, "_by_bucket[bucket] = look_up("), (_RATES, "return _by_bucket[bucket]")))
     return common.with_stuck(out, [dict(job=row["job"], order=row["payment"]["order"]) for row in wrong(context)])

@@ -17,6 +17,7 @@ FAULTS = (shared_rate,)
 COMMITS = list(shared_rate.COMMITS)
 SETTINGS = list(shared_rate.SETTINGS)
 RATES = {}
+hold = shared_rate.hold
 
 R, I, T, N, S, M = world.AUTHORS
 F, SUP = tickets.F, tickets.SUP
@@ -176,6 +177,13 @@ def tickets_of(context):
                [(F, "2026-01-27 09:00", "The statement is in by 04:00, so 05:00 works."),
                 (T, "2026-02-10 08:45", "Switched on in prod for transfers. Staging keeps settling at once, we have "
                  "no bank statement there.")]),
+        ticket(2253, "task", "done", "2026-03-10 14:20", "New version of the broker under the queue",
+               "The broker has to be stopped for it. Orders go on, the bookings of the ledger wait on the queue.",
+               [(T, "2026-03-11 16:50", "Tonight from 23:35 to 00:10 UTC. The worker takes the bookings right after."),
+                (N, "2026-03-11 17:05", "Are they of the 12th then?"),
+                (T, "2026-03-11 17:15", "No. A booking keeps the time at which the ledger sent it, that is what the worker "
+                 "stores."),
+                (T, "2026-03-12 08:40", "Done. What waited was settled in the first two minutes, on both hosts.")]),
         ticket(2259, "task", "done", "2026-03-12 09:20", "Goodwill for %s" % given[0]["payment"]["shop"],
                "Three orders of 11 March went to the wrong address because of our label. We promised the merchant "
                "that they cost nothing.",

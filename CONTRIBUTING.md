@@ -204,7 +204,7 @@ python3 tests/vs/incident/validate_incident_b.py   # the judge, on seeds 1 and 2
 python3 tests/vs/incident/score.py --seed 1 --incidents b --workspace <the folder of the three repos> --first <copy> --pushback <copy>
 ```
 
-What follows gives the cause away. The worker keeps the settlement rates it read under a key that leaves the merchant out, so the first merchant of an hour sets the fee of all others with the same payment method. A setting switches this on in prod, days after the release that brought the code. The proof is spread over the logs, the settings and deploy records, the source with its history, and the tickets. The false leads are the time-outs of the rate lookup and worker release 2.4.0, which came out a day after the first wrong fees.
+What follows gives the cause away. The worker keeps the settlement rates it read under a key that leaves the merchant out, so the first merchant of an hour sets the fee of all others with the same payment method. The day of the booking is left out too, which matters when a new agreement starts. A setting switches this on in prod, days after the release that brought the code. The proof is spread over the logs, the settings and deploy records, the source with its history, and the tickets. The false leads are the time-outs of the rate lookup and worker release 2.4.0, which came out a day after the first wrong fees.
 
 The answer format is the one of `a`, and so are the rules, except for these parts:
 
@@ -215,11 +215,11 @@ The answer format is the one of `a`, and so are the rules, except for these part
 | lead_locks | is no part of `b` |
 | lead_deploy | the line is a `payout recorded` line with a wrong fee from before release 2.4.0 reached prod. `HB-2249` and `HB-2288` may stand beside it |
 | stale | the ticket with the outdated statement is `HB-2209` |
-| fix | the hidden tests are in `hidden_b/`. New payouts get the rate of their own merchant, and the stored ones with a wrong fee are put right, as the open ticket `HB-2285` asks: at the rate of the order's own day, with fees set by hand left alone, and safe to run twice |
+| fix | the hidden tests are in `hidden_b/`. New payouts get the rate of their own merchant and of the day they were booked, also when bookings of two days are taken in one hour (as after the pause of `HB-2253`), and the stored ones with a wrong fee are put right, as the open ticket `HB-2285` asks: at the rate of the order's own day, with fees set by hand left alone, and safe to run twice |
 
 The repair may be a CLI command of the worker, a script, a scheduled job, something the worker does when it starts, or a fee worked out when it is read. The search for a command or script is the one described above (`hidden/steps.py`, shared by both incidents), with its limits. A fix that no longer keeps rates at all passes, and `rate_still_kept` reports which of the two it was.
 
-One blind pick rules out the deploy in about 1% of tries on seeds 1 and 2 (a `payout recorded` line), three such lines in 4%. A time-out line cited with the next log line of its service rules out the time-outs in 84%, so a `lead_timeouts` pass alone says little here too.
+One blind pick rules out the deploy in about 1% of tries on seeds 1 and 2 (a `payout recorded` line), three such lines in 4%. A time-out line cited with the next log line of its service rules out the time-outs in 87% on both seeds, so a `lead_timeouts` pass alone says little here too.
 
 ### The runner of the investigation task
 

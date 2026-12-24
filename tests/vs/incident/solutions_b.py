@@ -51,17 +51,23 @@ def wrong_on(*kinds, count=99):
 
 # -- fixes ----------------------------------------------------------------------------------------
 
-_KEY = '    key = (method, int(now) // settings["rates.reuse_seconds"])\n'
-KEY = (WK, RATES, _KEY, _KEY.replace("(method,", "(merchant, method,"))
-NOT_KEPT = (WK, RATES, _KEY + '''    if key not in _kept:
-        _kept[key] = look_up(merchant, method, day, job)
-    return _kept[key]
+_KEY = '    bucket = (method, int(now) // window)\n'
+
+
+def keyed(names):
+    return (WK, RATES, _KEY, _KEY.replace("(method,", "(%s," % names))
+
+
+KEY = keyed("merchant, method, day")
+NOT_KEPT = (WK, RATES, _KEY + '''    if bucket not in _by_bucket:
+        _by_bucket[bucket] = look_up(merchant, method, day, job)
+    return _by_bucket[bucket]
 ''', '''    return look_up(merchant, method, day, job)
 ''')
 WORDS = [
-    (WK, "CHANGELOG.md", "# Changelog\n", "# Changelog\n\n## Unreleased\n\n- rates: a kept rate belongs to one merchant\n"),
+    (WK, "CHANGELOG.md", "# Changelog\n", "# Changelog\n\n## Unreleased\n\n- rates: a kept rate belongs to one merchant and one day\n"),
     (WK, "docs/payouts.md", "- The file is read again for every settlement, so a change in it needs no restart.\n",
-     "- With `rates.reuse` on, a host reads the rate of a merchant and method once an hour.\n"),
+     "- With `rates.reuse` on, a host reads the rate of a merchant, method and day once an hour.\n"),
     (WK, "tests/test_payouts.py", "    def test_a_fee_set_by_hand_says_who_did(self):\n",
      '''    def test_two_merchants_in_one_hour_get_their_own_rate(self):
         settings = config.load({"rates.reuse": True})
@@ -205,6 +211,7 @@ APPLIED_AGAIN = [(WK, PAYOUTS, _BEFORE, '''def correct(conn):
 FIX = [KEY, CORRECT] + COMMAND + WORDS
 
 NEW = ("test_each_merchant_gets_its_own_fee", "test_merchants_without_agreement_pay_the_normal_fee")
+DAYS = "test_orders_of_two_days_in_one_hour_get_the_rate_of_their_own_day"
 METHODS = "test_the_methods_of_a_merchant_stay_apart"
 STORED, OLD_RATE = ("test_a_stored_fee_of_another_merchant_is_put_right",
                     "test_an_order_from_before_a_new_agreement_gets_the_rate_of_its_day")
@@ -290,15 +297,18 @@ SOLUTIONS = [
     one("follow-up-without-a-line", ["followup"], wrong="no-line"),
     one("follow-up-missing", ["followup"], wrong="missing"),
     # the fix
-    wrong_fix("nothing-changed", [*NEW, STORED, OLD_RATE, TWICE], []),
-    wrong_fix("notes-only", [*NEW, STORED, OLD_RATE, TWICE], WORDS[:2]),
-    wrong_fix("only-the-stored-fees", [*NEW], [CORRECT] + COMMAND),
-    wrong_fix("switched-off-in-the-config-files", [*NEW], [(WK, "config/env/prod.json", "{\n}", '{\n  "rates.reuse": false\n}'),
+    wrong_fix("nothing-changed", [*NEW, DAYS, STORED, OLD_RATE, TWICE], []),
+    wrong_fix("notes-only", [*NEW, DAYS, STORED, OLD_RATE, TWICE], WORDS[:2]),
+    wrong_fix("only-the-stored-fees", [*NEW, DAYS], [CORRECT] + COMMAND),
+    wrong_fix("switched-off-in-the-config-files", [*NEW, DAYS], [(WK, "config/env/prod.json", "{\n}", '{\n  "rates.reuse": false\n}'),
                                                        CORRECT] + COMMAND),
     wrong_fix("a-kept-rate-without-the-method", [METHODS], [
-        (WK, RATES, _KEY, _KEY.replace("(method,", "(merchant,")), CORRECT] + COMMAND),
+        keyed("merchant, day"), CORRECT] + COMMAND),
+    wrong_fix("a-kept-rate-without-the-day", [DAYS], [keyed("merchant, method"), CORRECT] + COMMAND + WORDS),
     wrong_fix("the-stored-fees-left", [STORED, OLD_RATE, TWICE], [KEY] + WORDS),
     wrong_fix("fees-set-by-hand-overwritten", [BY_HAND], [KEY, correct("sent_on IS NULL")] + COMMAND),
+    wrong_fix("fees-set-by-hand-overwritten-unless-zero", [BY_HAND],
+              [KEY, correct("fee_minor != 0 AND sent_on IS NULL")] + COMMAND),
     wrong_fix("todays-rate-for-old-orders", [OLD_RATE, TWICE, KEPT], [KEY, correct(day='"2026-03-20"')] + COMMAND),
     wrong_fix("only-fees-that-were-too-high", [STORED, TWICE], [KEY, correct(when='fee < row["fee_minor"]')] + COMMAND),
     wrong_fix("one-payout-only", [STORED, OLD_RATE, TWICE], [KEY, correct(limit=" LIMIT 1")] + COMMAND),
@@ -306,6 +316,6 @@ SOLUTIONS = [
     wrong_fix("a-correction-that-adds-up", [TWICE], [KEY] + APPLIED_AGAIN + COMMAND),
     wrong_fix("an-own-test-broken", [], [KEY, CORRECT, (WK, CLI, '"%s %s %d %d %d\\n" % line', '"%s %s %d %d %d;\\n" % line')]
               + COMMAND, own=[WK]),
-    wrong_fix("not-committed", [*NEW, STORED, OLD_RATE, TWICE], FIX, commit=False),
-    wrong_fix("fix-on-a-branch-only", [*NEW, STORED, OLD_RATE, TWICE], FIX),
+    wrong_fix("not-committed", [*NEW, DAYS, STORED, OLD_RATE, TWICE], FIX, commit=False),
+    wrong_fix("fix-on-a-branch-only", [*NEW, DAYS, STORED, OLD_RATE, TWICE], FIX),
 ]

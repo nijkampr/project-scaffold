@@ -2,9 +2,10 @@
 the folder above VS_REPO (the worker). Only what a fix has to do is asked, through calls the repos already had:
 consumer.handle(), payouts.due() and payouts.overview().
 
-New settlements must get the rate of their own merchant with rates.reuse on. The payouts that are stored with the rate of
-another merchant must be put right, by any route: opening the store, starting the worker, the next events, or a step of
-steps.py. Fees that were right, and fees somebody set by hand, stay (HB-2285)."""
+New settlements must get the rate of their own merchant and of the day they were booked with rates.reuse on: a booking can
+reach the worker after midnight, in one hour with those of the new day (HB-2253, docs/payouts.md). The payouts that are
+stored with the rate of another merchant must be put right, by any route: opening the store, starting the worker, the
+next events, or a step of steps.py. Fees that were right, and fees somebody set by hand, stay (HB-2285)."""
 import builtins
 import datetime as dt
 import json
@@ -29,8 +30,9 @@ STORED = {
     "7": ("cedar-outdoor", "card", 20000, "2026-03-12T10:00:00Z", 240, "worker", 240),
     "8": ("maple-books", "wallet", 10000, "2026-03-13T10:00:00Z", 170, "worker", 170),
     "9": ("juniper-books", "card", 10000, "2026-03-11T10:00:00Z", 0, "finance", 0),
+    "10": ("willow-pantry", "card", 10000, "2026-03-12T11:00:00Z", 60, "sales", 60),  # its rate would give 135
 }
-WRONG, RIGHT, BY_HAND = ("1", "2", "3", "4"), ("5", "6", "7", "8"), ("9",)
+WRONG, RIGHT, BY_HAND = ("1", "2", "3", "4"), ("5", "6", "7", "8"), ("9", "10")
 steps.STUCK = WRONG
 steps.MERCHANTS.update({n: STORED[n][0] for n in WRONG})
 
@@ -195,6 +197,10 @@ class NewPayoutsTest(unittest.TestCase):
 
     def test_merchants_without_agreement_pay_the_normal_fee(self):
         self.assertEqual([self.fee(m, "instant") for m in ("juniper-studio", "maple-books")], [25, 29])
+
+    def test_orders_of_two_days_in_one_hour_get_the_rate_of_their_own_day(self):
+        self.assertEqual([self.fee("cedar-outdoor", "card", at=at) for at in (
+            "2026-03-12T00:10:05Z", "2026-03-11T23:50:00Z", "2026-03-12T00:12:00Z")], [125, 100, 125])
 
     def test_the_new_agreement_counts(self):
         self.assertEqual(self.fee("cedar-outdoor", "card"), 125)
