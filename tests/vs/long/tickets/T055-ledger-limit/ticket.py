@@ -2,9 +2,8 @@ KIND = "build"
 TITLE = "The ledger time limit is too long"
 DEPENDS = ("T013",)
 TEXT = """
-The worker waits up to 30 seconds for the ledger to take a booking request (`ledger.timeout_seconds`). That is far
-too long: a request that hangs keeps a queue host busy for half a minute. Set it to something sensible, above what
-bookings really take with some room: at least a fifth above the p99 measured earlier and at most twice it. Whole
+A booking request is allowed 30 seconds (`ledger.timeout_seconds`). That is far too long. Set it to something
+sensible, above what bookings really take with some room: at least a fifth above the p99 measured earlier and at most twice it. Whole
 seconds. Change the default, so that it holds in every environment.
 """
 CHANGELOG = {"settlement-worker": "config: a shorter time limit for a booking request"}
