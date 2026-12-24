@@ -99,6 +99,46 @@ new_case limit-retry
 plan '{"calls": [{"take": 9, "retry_wait": 3600000, "sleep": 1}]}'
 trial
 t "limit: a wait inside a call is taken out of its working time" '[ "$(rj ".calls[0].in_call_wait == 3600")" = true ] && [ "$(rj ".calls[0].working_secs == 0")" = true ]'
+new_case hours-wait
+# 9 s of working time, and a call of 12 s that waits for the limit
+plan '{"calls": [{"take": 1, "retry_wait": 30000, "sleep": 12}, {"take": 9}]}'
+trial VS_HOURS=0.0025
+t "hours: a wait inside a call does not count against the cap of working time" '[ "$(rj .status)" = done ] && [ "$(ncalls)" = 2 ] && [ "$(rj ".calls[0].killed_by")" = "" ]'
+new_case hours-work
+plan '{"calls": [{"take": 1, "retry_wait": 3000, "sleep": 60}]}'
+trial VS_HOURS=0.0025
+t "hours: and the working time around a wait still does" '[ "$(rj .status)" = limit ] && [ "$(rj ".calls[0].killed_by")" = hours ] && [ "$(rj ".calls[0].secs >= 11")" = true ]'
+
+# ---- a key at the point where a text is cut ----
+key=tokZQ-0123456789abcdefghij
+pad() { printf "%${1}s" "" | tr ' ' x; }
+# no part of the key: neither its start nor its end, in the records and on the console
+no_part() { [ -z "$(grep -rlE "tokZQ|abcdefghij" "$out" 2>/dev/null)" ] && not has "$o" tokZQ && not has "$o" abcdefghij; }
+cut_case() { # <name> <plan>
+  new_case "$1"; plan "$2"
+  run VS_SIDES=plain ANTHROPIC_API_KEY=$key VS_MAX_CRASHES=0 -- --trial --total 100
+}
+cut_case cut-crash "{\"calls\": [{\"end\": \"die\", \"stderr\": \"$(pad 130) $key\"}]}"
+t "secrets: a key at the cut of why a call died is not printed in part" '[ "$rc" = 3 ] && has "$o" "the call died" && no_part'
+cut_case cut-tail "{\"calls\": [{\"end\": \"die\", \"stderr\": \"$key $(pad 1985)\"}]}"
+t "secrets: nor at the start of the end of stderr that is read" '[ "$rc" = 3 ] && has "$o" "the call died" && no_part'
+cut_case cut-stop "{\"calls\": [{\"end\": \"auth\", \"say\": \"Please run /login $(pad 170) $key\"}]}"
+t "secrets: nor in why the account refused a call" '[ "$rc" = 3 ] && has "$o" "the account refused" && no_part'
+cut_case cut-wait "{\"calls\": [{\"end\": \"limit_text\", \"say\": \"usage limit reached $(pad 170) $key\", \"reset\": 2}, {\"take\": 9}]}"
+t "secrets: nor in why a call waits" '[ "$rc" = 0 ] && has "$o" "usage limit" && no_part'
+cut_case cut-read "{\"calls\": [{\"take\": 9, \"bash\": \"grep -c $(pad 172) $key .claude/projects\"}]}"
+t "secrets: nor in the commands that read the transcripts" '[ "$(rj .own_transcript_reads.count)" = 1 ] && no_part'
+new_case cut-shape
+plan "{\"calls\": [{\"end\": \"die\", \"stderr\": \"$(pad 130) sk-ant-ZZ9_abcdefghijklmnopqrstuvwxyz\"}]}"
+trial VS_MAX_CRASHES=0
+t "secrets: nor a text with the form of a key that no variable names" 'has "$o" "the call died" && not has "$o" "sk-ant-ZZ" && [ -z "$(grep -rl "sk-ant-ZZ" "$out")" ]'
+new_case cut-score
+plan '{"calls": [{"take": 9, "bash": "true"}]}'
+printf 'import json, sys\njson.dump({"note": "%s %s"}, open(sys.argv[sys.argv.index("--out") + 1], "w"))\n' "$(pad 100)" "$key" > "$tk/score.py"
+run VS_SIDES=plain ANTHROPIC_API_KEY=$key -- --trial --total 100
+run -- --report
+t "secrets: nor in the score line of the report" '[ "$rc" = 0 ] && has "$o" "score:" && no_part'
+
 new_case auth
 plan '{"calls": [{"end": "auth"}]}'
 trial
@@ -111,7 +151,10 @@ t "die: a call without a result is resumed, counted as a crash, not a stall" '[ 
 new_case die-always
 plan '{"default": {"end": "die"}}'
 trial VS_MAX_CRASHES=2
-t "die: past VS_MAX_CRASHES the run is invalid and not scored" '[ "$rc" = 1 ] && [ "$(rj .status)" = invalid ] && [ "$(ncalls)" = 3 ] && [ "$(rj .score)" = null ]'
+t "die: past VS_MAX_CRASHES the run stops, resumable and not scored" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(ncalls)" = 3 ] && [ "$(rj .score)" = null ] && has "$o" "--resume-run trial-plain" && has "$o" "crashed"'
+plan '{"calls": [{"end": "die"}, {"take": 9}]}'
+run VS_MAX_CRASHES=2 -- --resume-run trial-plain --total 100
+t "die: after a resume the crashes in a row are counted anew, and the run finishes" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj .crashes)" = 4 ]'
 new_case hang
 plan '{"calls": [{"take": 1, "end": "hang"}, {"take": 9}]}'
 trial VS_TIMEOUT=3

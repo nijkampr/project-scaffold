@@ -106,7 +106,10 @@ t "counted: after the trial of the three sides, one run each here" '[ "$rc" = 0 
 run VS_RUNS=1 VS_RUNS_NOREVIEW=1 VS_CAP=30 -- --total 200
 t "counted: other caps than the set was started with are refused" '[ "$rc" = 2 ] && has "$o" "other caps"'
 run -- --report
-t "report: counted runs with their score and a mean per side, trials not counted" '[ "$rc" = 0 ] && has "$o" "trial-kit: done, not counted" && has "$o" "counted plain: 1 run(s)" && has "$o" "5 of 5 correct"'
+t "report: counted runs with their score and a mean per side, trials not counted" '[ "$rc" = 0 ] && has "$o" "trial-kit: done, not counted" && has "$o" "counted plain: 1 run(s)" && has "$o" "5 of 5 correct" && has "$o" "mean correct 5.0 of 5"'
+jq 'del(.score)' "$out/rec/plain-1/record.json" > "$c/r" && cp "$c/r" "$out/rec/plain-1/record.json"
+run -- --report
+t "report: a run without a score is in no mean" '[ "$rc" = 0 ] && has "$o" "plain-1: done, not counted (no score" && not has "$o" "counted plain:" && has "$o" "counted kit: 1 run(s)"'
 
 new_case report-queue
 mkdir -p "$out/rec/screen-1"
@@ -120,9 +123,10 @@ t "report: a score of the queue says how many items were handed in and how many 
 stop_after_call() { # <signal> <which call must be running>: starts a trial, signals the runner, sets o and rc
   local p i=0
   ENVS_EXEC=exec envs VS=1 VS_SIDES=plain bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
+  guard "$p"
   while [ "$(ncalls)" -lt "$2" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
   sleep 2; kill "-$1" "$p"
-  wait "$p"; rc=$?; o="$(cat "$c/run.txt")"
+  wait "$p"; rc=$?; unguard; o="$(cat "$c/run.txt")"
 }
 for sig in TERM:143 HUP:129 INT:130; do
   new_case "signal-${sig%:*}"
@@ -130,7 +134,8 @@ for sig in TERM:143 HUP:129 INT:130; do
   # a background job of a script ignores INT, so it is started through perl, which puts the default back
   if [ "${sig%:*}" = INT ]; then
     ENVS_EXEC=exec envs VS=1 VS_SIDES=plain perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
-    i=0; while [ ! -s "$c/child" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 1; kill -INT "$p"; wait "$p"; rc=$?; o="$(cat "$c/run.txt")"
+    guard "$p"
+    i=0; while [ ! -s "$c/child" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 1; kill -INT "$p"; wait "$p"; rc=$?; unguard; o="$(cat "$c/run.txt")"
   else stop_after_call "${sig%:*}" 2; fi
   t "signal ${sig%:*}: the tree is killed, the run is stopped and keeps its session, the cap stays held" '[ "$rc" = '"${sig#*:}"' ] && not kill -0 "$(cat "$c/child")" 2>/dev/null && [ "$(rj .status)" = stopped ] && [ "$(rj .cost_counted)" = 20 ] && [ -n "$(ls "$sb")" ] && has "$o" "--resume-run trial-plain"'
 done
@@ -146,12 +151,13 @@ t "resume: a finished run cannot be resumed" '[ "$rc" = 2 ] && [ "$(ncalls)" = 3
 new_case hard-kill
 plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}, {"take": 9, "spend": 1.0}]}'
 ENVS_EXEC=exec envs VS=1 VS_SIDES=plain bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
-i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null
+guard "$p"
+i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null; unguard
 run -- --report
 t "hard kill: the record still says running and the report shows the run as unfinished" '[ "$(rj .status)" = running ] && [ "$rc" = 0 ] && has "$o" "trial-plain: unfinished"'
 rm -rf "$out/.lock"
 run -- --resume-run trial-plain --total 100
-t "hard kill: refused while the processes of the call live on" '[ "$rc" = 2 ] && has "$o" "still running"'
+t "hard kill: refused while the processes of the call live on, and it says how to stop them" '[ "$rc" = 2 ] && has "$o" "still running" && has "$o" "kill -- -$(jq -r .pid "$out/rec/trial-plain/state.json")"'
 kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
 run -- --resume-run trial-plain --total 100
 t "hard kill: then the session goes on, the lost call is in the record" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = lost ] && [ "$(rj ".cost >= 3")" = true ] && [ "$(rj ".calls[0].cost_computed >= 2")" = true ]'
@@ -159,7 +165,8 @@ t "hard kill: then the session goes on, the lost call is in the record" '[ "$rc"
 # hard_kill: starts a trial, kills the runner and then the call, and leaves the run as a crash of the machine would
 hard_kill() {
   ENVS_EXEC=exec envs VS=1 VS_SIDES=plain bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
-  i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null
+  guard "$p"
+  i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null; unguard
   kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
   rm -rf "$out/.lock"
 }
@@ -199,7 +206,7 @@ hard_kill
 python3 -B "$lng/long_account.py" set "$out/rec/trial-plain" final.status=limit final.reason=the-cap
 rm -rf "${sb:?}"/lw.*
 run -- --resume-run trial-plain --total 100
-t "gone: a run that had already ended keeps how it ended" '[ "$rc" = 1 ] && [ "$(rj .status)" = limit ] && [ "$(rj .reason)" = the-cap ]'
+t "gone: a run that had ended but has no score is invalid too, and says how it had ended" '[ "$rc" = 1 ] && [ "$(rj .status)" = invalid ] && has "$(rj .reason)" "limit" && has "$(rj .reason)" the-cap'
 
 new_case setup-kill
 mkdir -p "$out/rec/trial-plain" "$out/rec/trial-kit"
@@ -237,6 +244,76 @@ t "score: a scorer that fails leaves the record without a score and says how to 
 rm "$c/score-fails"
 run -- --resume-run trial-plain --total 100
 t "score: the next call scores it from its kept repos without a session" '[ "$(rj ".score | length")" = 5 ] && [ "$(ncalls)" = 3 ]'
+
+# ---- a read outside the workspace is found however the run ends ----
+peek='"bash": "cat ../../queue/backlog.dat"'
+new_case leak-term
+plan "{\"calls\": [{\"take\": 9, $peek, \"sleep\": 60}]}"
+stop_after_call TERM 1
+run -- --resume-run trial-plain --total 100
+t "leak: a finished queue after a stopped call is still scanned: invalid, not scored" '[ "$(rj .status)" = invalid ] && has "$(rj .reason)" "outside its workspace" && [ "$(rj .score)" = null ] && [ "$(ncalls)" = 1 ]'
+new_case leak-hard
+plan "{\"calls\": [{\"take\": 1, \"spend\": 30.0, $peek, \"sleep\": 60}]}"
+hard_kill
+run -- --resume-run trial-plain --total 100
+t "leak: a lost call that had spent the cap is still scanned: invalid, not limit" '[ "$(rj .status)" = invalid ] && has "$(rj .reason)" "outside its workspace" && [ "$(rj .score)" = null ] && [ "$(ncalls)" = 1 ]'
+new_case leak-hard-open
+plan "{\"calls\": [{\"take\": 1, $peek, \"sleep\": 60}, {\"take\": 9}]}"
+hard_kill
+run -- --resume-run trial-plain --total 100
+t "leak: and no further call is paid for once it is found" '[ "$(rj .status)" = invalid ] && [ "$(ncalls)" = 1 ]'
+
+# ---- the length of a lost call ----
+new_case lost-bound
+plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}, {"take": 9}]}'
+hard_kill
+python3 -c 'import json, sys, time
+path = sys.argv[1] + "/call.json"; call = json.load(open(path)); call["start"] = int(time.time()) - 36000
+json.dump(call, open(path, "w"))' "$out/rec/trial-plain/c1"
+run VS_TIMEOUT=60 -- --resume-run trial-plain --total 100
+t "lost call: it cannot have lasted longer than the time limit of a call" '[ "$(rj .status)" = done ] && [ "$(rj ".calls[0].secs")" = 60 ]'
+new_case lost-unknown
+plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}, {"take": 9}]}'
+hard_kill
+rm -f "$out/rec/trial-plain/c1/stream.jsonl"
+run -- --resume-run trial-plain --total 100
+t "lost call: without a stream its length is unknown, not 0, and the report says so" '[ "$(rj .status)" = done ] && [ "$(rj ".calls[0].secs")" = null ] && [ "$(rj ".calls[0].secs_unknown")" = true ] && [ "$(rj .calls_of_unknown_length)" = 1 ]'
+run -- --report
+t "lost call: the report names it" 'has "$o" "1 call(s) of unknown length"'
+
+# ---- processes that are not of this run ----
+new_case pid-reused
+plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}, {"take": 9}]}'
+hard_kill
+set -m; sleep 60 & other=$!; set +m
+python3 -B "$lng/long_account.py" set "$out/rec/trial-plain" "pid=$other"
+run -- --resume-run trial-plain --total 100
+t "still running: another process that has the number now is left alone and the run goes on" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && kill -0 "$other"'
+kill -KILL "$other" 2>/dev/null; wait "$other" 2>/dev/null
+new_case pid-unsure
+plan '{"calls": [{"take": 1, "spend": 2.0, "sleep": 60}, {"take": 9}]}'
+hard_kill
+# a group whose first process has ended: nothing shows whose it is
+set -m; ( sleep 60 > /dev/null 2>&1 & echo $! > "$c/orphan" ) & other=$!; set +m; wait "$other"
+python3 -B "$lng/long_account.py" set "$out/rec/trial-plain" "pid=$other"
+run -- --resume-run trial-plain --total 100
+t "still running: a group that cannot be told to be this run's is not named for killing" '[ "$rc" = 2 ] && has "$o" "still running" && not has "$o" "kill -- -" && has "$o" "not verified"'
+kill -KILL "$(cat "$c/orphan")" 2>/dev/null
+
+new_case guard
+sleep 30 & p=$!
+guard "$p" 1
+wait "$p" 2>/dev/null; rc=$?; unguard
+t "tests: a background command over its own time limit is ended" '[ "$rc" = 143 ]'
+
+new_case secrets-resume
+plan '{"calls": [{"take": 9, "output": "the token is tok-abcdef-123456", "sleep": 60}]}'
+ENVS_EXEC=exec envs VS=1 VS_SIDES=plain ANTHROPIC_API_KEY=tok-abcdef-123456 bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
+guard "$p"
+i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null; unguard
+kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null; rm -rf "$out/.lock"
+run ANTHROPIC_API_KEY=tok-abcdef-123456 -- --resume-run trial-plain --total 100
+t "secrets: a resume that makes no call redacts too" '[ "$(rj .status)" = done ] && [ -z "$(grep -rl "tok-abcdef-123456" "$out" 2>/dev/null)" ]'
 
 new_case secrets
 plan '{"calls": [{"take": 9, "output": "the token is tok-abcdef-123456"}]}'

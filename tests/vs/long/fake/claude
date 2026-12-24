@@ -6,7 +6,7 @@ The n-th call takes the n-th step. It writes stream-json to stdout and the trans
 its arguments in argv.<n> and its count in calls.n.
 
 A step: take (times to run `work next`), spend (dollars), end (success, limit, limit_text, die, hang, budget, auth,
-turns), reset (seconds from now a limit resets), reset_total (the running total starts again with this call), sleep (seconds before the end), compact, helper {type, model, spend},
+turns), say (the text of the result), stderr (text written to stderr), reset (seconds from now a limit resets), reset_total (the running total starts again with this call), sleep (seconds before the end), compact, helper {type, model, spend},
 bash (a command it claims to have run, or a list of them), read (a path it claims to have read), write (text it claims to have written),
 output (the text of a result), quiet (dollars of a request that is in the transcript only, not in the stream), session (the
 session id its result names), touch (a file it appends to), new_version (what --version says from then on), retry_wait (milliseconds of an in-call wait for the limit), child (leaves a sleeping child
@@ -81,11 +81,13 @@ def tool(ident, name, given, result, parent=None):
         {"type": "tool_result", "tool_use_id": ident, "content": result}]}})
 
 
+sys.stderr.write(step.get("stderr", ""))
+sys.stderr.flush()
 emit({"type": "system", "subtype": "init", "session_id": uuid}, keep=False)
 emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": int(time.time()) + 3600}})
 if step.get("end") == "auth":
     emit({"type": "result", "subtype": "success", "is_error": True, "session_id": uuid,
-          "result": "Invalid API key. Please run /login", "total_cost_usd": 0})
+          "result": step.get("say", "Invalid API key. Please run /login"), "total_cost_usd": 0})
     sys.exit(1)
 def work_the_queue(count, tasks, wrong):
     """Plays a session on the real queue: what the reference (or a wrong solution) changes, committed per item."""
@@ -196,5 +198,7 @@ elif end == "budget":
 elif end == "turns":
     result.update(subtype="error_max_turns", is_error=True)
     code = 1
+if "say" in step:
+    result["result"] = step["say"]
 emit(result)
 sys.exit(code)

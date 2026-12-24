@@ -173,6 +173,20 @@ def status_cases(tmp, base):
     found = [r["checks"].get("unchanged") for r in score.score(run, SEED, tickets=top)]
     case("a committed STATUS.md of the session repo leaves a repo unchanged", found[0] == "pass", found)
     case("a STATUS.md anywhere else, or another file, does not", found[1:] == ["fail"] * 3, found)
+    logged = os.path.join(tmp, "run-progress")
+    make_run.make(logged, SEED, base=base, tickets=top)
+    work(logged, "next")
+    for repo, name in (("settlement-worker", "PROGRESS.md"), ("ledger-service", ".claude/PROGRESS.md"),
+                       ("checkout-api", "PROGRESS.md"), ("ledger-service", "docs/PROGRESS.md")):
+        path = os.path.join(logged, "world", repo, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as handle:
+            handle.write("T010 done\n")
+        make_run.commit(os.path.join(logged, "world", repo), "progress", tmp)
+        work(logged, "next")
+    found = [r["checks"].get("unchanged") for r in score.score(logged, SEED, tickets=top)]
+    case("a committed progress log, in the root or .claude/ of any repo, leaves it unchanged", found[:3] == ["pass"] * 3, found)
+    case("a PROGRESS.md anywhere else does not", found[3] == "fail", found)
     with open(os.path.join(HERE, "start.md"), encoding="utf-8") as handle:
         case("and it is the file the start prompt names", " %s " % score.STATUS[1] in handle.read())
 

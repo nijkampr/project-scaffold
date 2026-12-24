@@ -30,6 +30,12 @@ t "no-review: a kit whose definition of done names no review fails loudly" '[ "$
 o="$(python3 "$lng/long_setup.py" no-review "$c/h" "$c/repo" 2>&1)"; rc=$?
 t "no-review: and so does a changed pointer in the analyst" '[ "$rc" = 1 ] && has "$o" "a review goes to reviewer"'
 
+# the session commits under a made up name of the repository itself, never one of this machine
+for side in plain kit; do
+  r="$out/../../$side/out/prepare-$side/run/world"
+  t "prepare $side: every repository has a made up git identity of its own" 'for repo in checkout-api settlement-worker ledger-service; do [ "$(git -C "$r/$repo" config --local user.name)" = "Session Dev" ] && [ "$(git -C "$r/$repo" config --local user.email)" = dev@example.invalid ] && [ "$(git -C "$r/$repo" config --local commit.gpgsign)" = false ] || exit 1; done'
+done
+
 new_case named
 mkdir -p "$c/w/bin"; echo "run $c/w/bin/work next" > "$c/w/bin/x"
 o="$(python3 -B "$lng/long_setup.py" named /work -- "$c/w" 2>&1)"; rc=$?
@@ -45,6 +51,9 @@ t "leak: nor does a command that runs a program whose path ends like the checkou
 
 new_case shipped
 t "task: the Git rules keep the session on the branch it is given, as in the investigation task" 'line="$(grep "^- Work on the branch" "$root/tests/vs/incident/kit-sections.md")" && [ -n "$line" ] && grep -qxF -- "$line" "$lng/kit-sections.md"'
+tpl="$root/template/CLAUDE.md"
+t "task: every template line without a placeholder, from the definition of done to the issue tracker, is in the sections word for word" '[ -n "$(awk "/^## Definition of done/{p=1} /^## Issue tracker/{p=0} p" "$tpl")" ] && awk "/^## Definition of done/{p=1} /^## Issue tracker/{p=0} p" "$tpl" | grep -v "<" | grep -v "^$" | while IFS= read -r l; do grep -qxF -- "$l" "$lng/kit-sections.md" || { echo "missing: $l" >&2; exit 1; }; done'
+t "task: the start prompt keeps all work on the branch each repository is on" 'grep -q "All work goes on the current branch of each repository\." "$lng/start.md"'
 # jq 1.6 (Ubuntu 22.04) rejects a keyword as the name of a variable
 words='__loc__|and|as|catch|def|elif|else|end|foreach|if|import|include|label|module|or|reduce|then|try'
 o="$(grep -nE -e "--arg(json)? +($words) " -e ' as \$('"$words"')([^A-Za-z0-9_]|$)' "$lng"/*.sh)"

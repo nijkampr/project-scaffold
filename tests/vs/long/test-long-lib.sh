@@ -21,6 +21,10 @@ tmp="$(cd "$tmp" && pwd -P)"
 count=0; failed=0
 # shellcheck source=../../lim.sh
 . "$root/tests/lim.sh"
+# guard <pid> [seconds]: a time limit of its own for a command that a case starts in the background, to signal or kill it
+# itself (lim would stand between). unguard ends the watchdog once that command is gone.
+guard() { ( exec >/dev/null 2>&1; sleep "${2:-150}" || exit; trap '' TERM; set +e; lim_kill "$1" ) & dog=$!; }
+unguard() { { pkill -P "$dog"; kill "$dog"; wait "$dog"; } 2>/dev/null || :; }
 t() { count=$((count + 1)); if [ -n "${2-}" ] && ( eval "$2" ); then echo "ok    $1"; else failed=$((failed + 1)); echo "FAIL  $1"; [ -z "${VS_LONG_DEBUG:-}" ] || printf '%s\n' "rc=${rc-}" "${o-}"; fi; }
 has() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
 not() { ! "$@"; }

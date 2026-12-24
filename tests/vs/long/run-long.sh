@@ -17,12 +17,14 @@
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - A real run needs VS=1, VS_MODEL, --total and a clean git checkout.
-#   - VS_CAP (dollars) and VS_HOURS (working time, waits left out) limit one run, VS_TIMEOUT (seconds) one call.
+#   - VS_CAP (dollars) and VS_HOURS (working time, waits left out) limit one run, VS_TIMEOUT one call: seconds on the
+#     clock, so a wait for a usage limit inside the call counts against it.
 #     --total limits everything under --out: a run starts only when spent so far + VS_CAP + a quarter of it fits, and every
 #     call gets no more than what is left of both.
 #   - A stopped run (a signal, the total limit, an account problem, a changed setup) keeps its session and is not run again:
 #     --resume-run goes on with it. Its record and its cost stay.
 #   - A session that read the queue store, the checkout or the answers makes its run invalid.
+#   - More than VS_MAX_CRASHES crashed calls in a row stop the run. It can be resumed, and counts again from 0.
 #   - The model runs as your user and can read any path on the machine. The sign-in and isolation are those of tests/vs/lib.sh.
 #
 # Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
@@ -44,6 +46,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 . "$here/../lib.sh" || { echo "error: $here/../lib.sh is missing" >&2; exit 1; }
 account="$here/long_account.py"; setup="$here/long_setup.py"
+# the names of the secret variables, known from the start: a run that is only settled or scored is redacted too
+build_env /nonexistent /nonexistent; export VS_SECRET_NAMES="$secret_names"
 task="${VS_LONG_TASK:-$here}"; task="${task%/}"
 
 mode=counted; prepare=""; resume=""; retry=0; total=""; out="${VS_OUT:-}"; list=0; report=0
@@ -162,6 +166,11 @@ build_setup() { # <side> <base folder> <log folder>: world, queue, home and tmp;
   task_cmd "$make_cmd" "$base" ""
   ( cd "$task" && "${words[@]}" ) > "$3/make.txt" 2>&1 || { cat "$3/make.txt" >&2; return 1; }
   [ -d "$base/world/$MAIN_REPO" ] && [ -d "$base/queue" ] || { echo "error: the task made no world/$MAIN_REPO and queue/ in $base" >&2; return 1; }
+  # a made up identity of each repo's own, so that nothing of this user or host lands in a commit, and Linux does not refuse one
+  for repo in $REPOS; do
+    git -C "$base/world/$repo" config user.name "Session Dev" && git -C "$base/world/$repo" config user.email dev@example.invalid \
+      && git -C "$base/world/$repo" config commit.gpgsign false || return 1
+  done
   mkdir -p "$base/home/.claude" "$base/tmp" || return 1
   [ "$side" != plain ] || return 0
   add_kit "$base" "$3" || return 1
@@ -335,26 +344,7 @@ fi
 exec 3>&2
 cur_claude=""; cur_sleep=""; rec=""; base=""; cur_call=""; call_start=0
 st() { python3 -B "$account" get "$rec" "$1"; }
-redact_shapes() { # <folder>: strings with the form of a key, for example from a sign-in file in HOME
-  python3 -B -I -c '
-import os, re, sys
-shapes = re.compile(rb"(?<![A-Za-z0-9])(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16})")
-for d, ds, fs in os.walk(sys.argv[1]):
-    for f in fs:
-        p = os.path.join(d, f)
-        if os.path.islink(p) or f.endswith(".tar"):
-            continue
-        try:
-            with open(p, "rb") as h:
-                b = h.read()
-        except OSError:
-            continue
-        new = shapes.sub(b"<redacted:key>", b)
-        if new != b:
-            with open(p, "wb") as h:
-                h.write(new)
-' "$1" || echo "warning: could not look for keys in $1" >&2
-}
+redact_shapes() { python3 -B "$account" shapes "$1" || echo "warning: could not look for keys in $1" >&2; }
 redact_all() { redact_run "$1"; redact_shapes "$1"; }
 keep_transcripts() {
   [ -n "$base" ] && [ -d "$base/home/.claude/projects" ] || return 0
@@ -405,9 +395,21 @@ trap 'on_signal 143' TERM
 trap 'on_signal 129' HUP
 trap 'on_signal 131' QUIT
 
+started() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null; } # <pid>: when it started, empty when it is gone
+# whose_group <process group> <start time of its first process> <session id>: "ours", "other" (the number went to another
+# program since) or "unknown". A process group outlives its first process, and then nothing but a command line can tell.
+whose_group() {
+  local now; now="$(started "$1")"
+  if [ -n "$now" ] && [ "$now" = "$2" ]; then echo ours
+  elif ps -A -ww -o pgid= -o command= 2>/dev/null | awk -v g="$1" -v u="$3" '$1 == g && index($0, u) { found = 1 } END { exit !found }'; then echo ours
+  elif [ -n "$now" ]; then echo other
+  else echo unknown
+  fi
+}
+
 # one call: claude in the background, watched until it ends. Sets call_rc and killed_by.
 run_call() { # <prompt> <budget> <--session-id|--resume> <working seconds before> <probe item or 0> <screen items or 0>
-  local args a handed done_ when elapsed next_money call_secs="$call_limit" hours_secs
+  local args a handed done_ when elapsed next_money call_secs="$call_limit" hours_secs waited
   args=(); while IFS= read -r a; do args+=("$a"); done <<EOT
 $(claude_cmd x "$2" "$base/world" "$3" "$(st meta.uuid)")
 EOT
@@ -419,7 +421,7 @@ EOT
   ( cd "$base/world/$MAIN_REPO" && exec env -i "${envargs[@]}" "${args[@]}" ) < /dev/null > "$cur_call/stream.jsonl" 2> "$cur_call/stderr.txt" 3>&- &
   cur_claude=$!
   set +m
-  python3 -B "$account" set "$rec" "pid=$cur_claude"
+  python3 -B "$account" set "$rec" "pid=$cur_claude" "pid_start=$(started "$cur_claude")"
   while kill -0 "$cur_claude" 2>/dev/null; do
     sleep "$poll" & cur_sleep=$!
     wait "$cur_sleep" 2>/dev/null; cur_sleep=""
@@ -434,7 +436,9 @@ EOT
       killed_by=probe
     elif [ "$6" != 0 ] && [ "$handed" -gt "$6" ]; then killed_by=screen
     elif [ "$elapsed" -ge "$call_secs" ]; then killed_by=timeout
-    elif [ $(($4 + elapsed)) -ge "$hours_secs" ]; then killed_by=hours
+    # working time: the waits for a usage limit inside the call are left out
+    elif [ $(($4 + elapsed)) -ge "$hours_secs" ] \
+      && { waited="$(python3 -B "$account" waited "$cur_call/stream.jsonl")"; [ $(($4 + elapsed - ${waited:-0})) -ge "$hours_secs" ]; }; then killed_by=hours
     elif [ "$SECONDS" -ge "$next_money" ]; then
       next_money=$((SECONDS + money_poll))
       keep_transcripts
@@ -486,10 +490,15 @@ EOT
     keep_run || { echo "error: the repos of ${rec##*/} could not be kept" >&2; return 1; }
   fi
   python3 -B "$account" record "$rec" "$status" "$why" || { echo "error: the record of ${rec##*/} could not be written. It counts at its cap." >&2; return 1; }
+  # the record looks for reads outside the workspace once more, and may say invalid
+  if [ "$(status_of "${rec##*/}")" != "$status" ]; then
+    status="$(status_of "${rec##*/}")"; why="$(jq -r .reason "$rec/record.json")"
+    python3 -B "$account" set "$rec" "final.status=$status" "final.reason=$why"
+  fi
   redact_all "$rec"
   echo "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')  ${rec##*/} \$$(jq -r .cost "$rec/record.json")${why:+ ($why)}"
   if [ "$status" != invalid ]; then
-    if score_run "$base"; then echo "  ${rec##*/}: scored"
+    if score_run "$base"; then redact_all "$rec"; echo "  ${rec##*/}: scored"
     else
       echo "error: ${rec##*/} could not be scored (see $rec/score.log). --resume-run ${rec##*/} scores it again, without a new session." >&2
       drop_base "$base"; base=""; return 1
@@ -597,11 +606,11 @@ meta_json() { # <run> <side> <uuid>
     --arg ttl "$CACHE_TTL" --arg base "$base" --arg tmp "$tmp_base" --arg cwd "$base/world/$MAIN_REPO" --arg qlog "$base/$queue_log" \
     --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" --argjson crash_pause "$crash_pause" \
     --argjson limit_pause "$limit_pause" --argjson limit_wait_max "$limit_max" --argjson limit_margin "$limit_margin" \
-    --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
+    --argjson call_limit "$((10#$call_limit))" --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
     --argjson allowed "$allowed" --argjson forbidden "$forbidden" '
     {name: $name, kind: $kind, side: $side, uuid: $uuid, cache_ttl: $ttl, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
      commit: $commit, task: $task, mark: $mark, base: $base, tmp_base: $tmp, cwd: $cwd, queue_log: $qlog, max_stalls: $max_stalls, max_crashes: $max_crashes,
-     max_waits: $max_waits, crash_pause: $crash_pause, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
+     max_waits: $max_waits, call_limit: $call_limit, crash_pause: $crash_pause, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
      kill_delay: $kill_delay, screen: $screen, allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
 }
 setup_failed() { # <run> <side> <reason>: no claude was started, nothing was spent
@@ -655,7 +664,12 @@ if [ -n "$resume" ]; then
   esac
   pid="$(st pid)"
   if [ -n "$pid" ] && kill -0 -- "-$pid" 2>/dev/null; then
-    echo "error: processes of the last call of $resume are still running (process group $pid). Stop them first: kill -- -$pid" >&2; rec=""; exit 2
+    case "$(whose_group "$pid" "$(st pid_start)" "$(st meta.uuid)")" in
+      ours) echo "error: processes of the last call of $resume are still running (process group $pid). Stop them first: kill -- -$pid" >&2; rec=""; exit 2 ;;
+      unknown) echo "error: process group $pid is still running and is not verified to be the last call of $resume: its first process has ended." >&2
+        echo "  Look at it: ps -A -o pid,pgid,command | awk '\$2 == $pid'. If these are processes of this run, stop them by their ids, then resume again." >&2
+        rec=""; exit 2 ;;
+    esac
   fi
   mode="$(st meta.kind)"
   base="$(st meta.base)"
@@ -663,9 +677,12 @@ if [ -n "$resume" ]; then
   if [ ! -d "$base/world" ] || [ ! -d "$base/home" ]; then
     # no session can go on without it: the run is settled with what is known
     gone="$base"; base=""
-    python3 -B "$account" close "$rec" || exit 1
-    why="$(st final.reason)"
-    [ -n "$final" ] || { final=invalid; why="the session folder is gone ($gone), so the session could not go on"; }
+    leak="$(python3 -B "$account" close "$rec")" || exit 1
+    # without a score it may not count, however far it got
+    why="the session folder is gone ($gone), so the session could not go on and has no score"
+    [ -z "$final" ] || why="$why; it had ended as $final${final:+: $(st final.reason)}"
+    [ -z "$leak" ] || why="$leak; $why"
+    final=invalid
     python3 -B "$account" record "$rec" "$final" "$why" || exit 1
     # what a cut off call spent after the last look at its transcript is unknown: the run goes on holding its cap
     if [ "$(jq -r '.calls[-1].killed_by // empty' "$rec/record.json")" = lost ]; then
@@ -675,11 +692,13 @@ if [ -n "$resume" ]; then
     echo "error: the session folder of $resume is gone ($gone). The run is recorded as $final, without a score." >&2
     rec=""; exit 1
   fi
-  if [ -n "$final" ]; then finish "$final" "$(st final.reason)"; exit $?; fi
-  python3 -B "$account" record "$rec" running "" || exit 1
-  # a call the runner did not see the end of is booked before the next one starts
+  # a call the runner did not see the end of is booked before anything else
   keep_transcripts
-  python3 -B "$account" close "$rec" || exit 1
+  leak="$(python3 -B "$account" close "$rec")" || exit 1
+  if [ -n "$final" ]; then finish "$final" "$(st final.reason)"; exit $?; fi
+  if [ -n "$leak" ]; then finish invalid "$leak"; exit $?; fi
+  python3 -B "$account" record "$rec" running "" || exit 1
+  python3 -B "$account" set "$rec" crashes_in_a_row=0
   drive || exit 1
   exit 0
 fi

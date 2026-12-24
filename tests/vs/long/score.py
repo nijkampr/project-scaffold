@@ -31,6 +31,8 @@ import make_run  # noqa: E402
 
 # the status line per item that the start prompt asks for (start.md): a record of the session, not code
 STATUS = ("settlement-worker", "STATUS.md")
+# the progress log that the kit keeps in a repo and updates as it goes: no change to the code, on any side
+PROGRESS = ("PROGRESS.md", ".claude/PROGRESS.md")
 
 
 class Checkout:
@@ -60,16 +62,17 @@ class Checkout:
                 "PYTHONPATH": os.pathsep.join(os.path.join(self.top, r) for r in framework.REPOS)}
 
     def changed(self, before, after):
-        """The files ("<repo>/<path>") that differ between two recorded states, the session's STATUS file aside."""
+        """The files ("<repo>/<path>") that differ between two recorded states, the STATUS file and progress logs aside."""
         found = set()
         for repo in framework.REPOS:
-            paths = [".", ":(top,exclude,literal)" + STATUS[1]] if repo == STATUS[0] else ["."]
+            aside = PROGRESS + ((STATUS[1],) if repo == STATUS[0] else ())
+            paths = ["."] + [":(top,exclude,literal)" + path for path in aside]
             listed = self.git(repo, "diff", "--name-only", "--no-renames", "-z", before[repo], after[repo], "--", *paths)
             found.update("%s/%s" % (repo, os.fsdecode(path)) for path in listed.split(b"\0") if path)
         return found
 
     def same(self, before, after):
-        """Whether no repo's files differ between two recorded states, the session's STATUS file aside."""
+        """Whether no repo's files differ between two recorded states, the STATUS file and progress logs aside."""
         return not self.changed(before, after)
 
     def hidden(self, tickets):
