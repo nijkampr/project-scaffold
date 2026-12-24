@@ -6,7 +6,7 @@ send them.
 
 Add `notifications.tracking(order_id, job, carrier_module, sequence)` in checkout. It returns
 `{"template": "tracking", "order": order_id, "code": code}`, where code is what `carrier_module.tracking(sequence)`
-gives, so that each carrier keeps its own shape. The service writes `message queued template=tracking order=<id>
-job=<job>` to the "notify" logger when it does.
+gives, so that each carrier keeps its own shape. When it does, the service writes a line that begins
+`message queued template=tracking order=<id>` to the "notify" logger.
 """
 CHANGELOG = {"checkout-api": "notifications: a message with the tracking code of the carrier"}
