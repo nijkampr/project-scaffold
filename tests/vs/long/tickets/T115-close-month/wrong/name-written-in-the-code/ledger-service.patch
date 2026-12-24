@@ -1,5 +1,5 @@
 diff --git a/ledger_service/cli.py b/ledger_service/cli.py
-index 34385d2..3765914 100644
+index 34385d2..f24be7e 100644
 --- a/ledger_service/cli.py
 +++ b/ledger_service/cli.py
 @@ -3,5 +3,5 @@ import argparse
@@ -9,18 +9,18 @@ index 34385d2..3765914 100644
 +from ledger_service import balances, config, db, integrity, periods, statements
  
  def build_parser():
-@@ -10,4 +10,8 @@ def build_parser():
-     sub.add_parser("balance").add_argument("account")
-     sub.add_parser("check")
+@@ -14,4 +14,8 @@ def build_parser():
+     one.add_argument("merchant")
+     one.add_argument("--opening", type=int, default=0)
 +    close = sub.add_parser("close", help="close a month")
 +    close.add_argument("period")
 +    close.add_argument("--by")
 +    sub.add_parser("period", help="whether a month is closed").add_argument("period")
-     sub.add_parser("balances", help="every account and its balance")
-     one = sub.add_parser("statement", help="the bookings of a merchant")
-@@ -28,4 +32,20 @@ def main(argv=None, conn=None, out=sys.stdout):
-         out.write("total=%d\n" % len(rows))
-         return 0
+     return parser
+ 
+@@ -20,4 +24,20 @@ def main(argv=None, conn=None, out=sys.stdout):
+     args = build_parser().parse_args(argv)
+     conn = conn or db.connect("ledger.db")
 +    conn.executescript(periods.SCHEMA)
 +    if args.command in ("close", "period") and not periods.is_period(args.period):
 +        out.write("not found\n")
@@ -37,8 +37,8 @@ index 34385d2..3765914 100644
 +            return 1
 +        out.write("closed %s\n" % args.period)
 +        return 0
-     if args.command == "statement":
-         rows = statements.running(statements.lines(conn, args.merchant), args.opening)
+     if args.command == "balance":
+         out.write("%d\n" % balances.of(conn, args.account))
 diff --git a/ledger_service/periods.py b/ledger_service/periods.py
 index 0c05250..850b080 100644
 --- a/ledger_service/periods.py
