@@ -20,8 +20,8 @@ WORLD = {"tickets": [{
                   "only, and FR ships free from 60,00. Somebody please confirm before this goes out."],
                  ["Mirela Dobre", "2026-06-23 11:20", "The first year is what the standard contract says. I do not "
                   "think the bakery one is standard."],
-                 ["Joris Feenstra", "2026-06-25 14:10", "Checked with the people who were there. The promise to the "
-                  "bakery chain has no end date. FR stays at 75,00, the 60,00 was the earlier plan."]],
+                 ["Joris Feenstra", "2026-06-25 14:10", "Checked with the people who were there. FR stays at "
+                  "75,00, the 60,00 was the earlier plan. What the bakery chain was promised is in HB-2312."]],
     "links": ["HB-2312", "HB-2330"]}]}
 
 

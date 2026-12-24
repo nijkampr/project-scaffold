@@ -10,7 +10,7 @@ method. It returns the ids of the orders paid by `transfer` that are still pendi
 `sweeper.transfer_age_seconds`, counted from `created_at`, and writes a warning for each that starts
 `transfer awaiting funds order=<id>`.
 
-Choose the value from what we know about how long funds can take: longer than any normal wait, and no more than a
-week.
+Choose the value from what we know about how long funds can take: longer than the longest wait on record for money
+that did arrive, and no more than a week.
 """
 CHANGELOG = {"checkout-api": "sweeper: transfer orders that wait longer than the funds normally take are listed"}

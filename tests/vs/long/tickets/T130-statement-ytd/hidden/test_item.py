@@ -20,9 +20,11 @@ def store(books):
     conn.execute("CREATE TABLE IF NOT EXISTS entry_dates (entry_id TEXT PRIMARY KEY, booked_on TEXT)")
     for number, (day, merchant, amount) in enumerate(books):
         entry = "en-%d" % number
-        conn.execute("INSERT INTO entries VALUES (?, ?, ?)", (entry, "J-%d" % number, "t"))
-        conn.execute("INSERT INTO lines VALUES (?, ?, ?)", (entry, "cash", -amount))
-        conn.execute("INSERT INTO lines VALUES (?, ?, ?)", (entry, "merchant:" + merchant, amount))
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) "
+                     "VALUES (?, ?, ?)", (entry, "J-%d" % number, "t"))
+        conn.execute("INSERT INTO lines (entry_id, account, amount_minor) VALUES (?, ?, ?)", (entry, "cash", -amount))
+        conn.execute("INSERT INTO lines (entry_id, account, amount_minor) "
+                     "VALUES (?, ?, ?)", (entry, "merchant:" + merchant, amount))
         if day:
             conn.execute("INSERT INTO entry_dates (entry_id, booked_on) VALUES (?, ?)", (entry, day))
     return conn

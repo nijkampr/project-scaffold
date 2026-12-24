@@ -44,7 +44,7 @@ class Reconcile(unittest.TestCase):
         self.assertEqual([r.getMessage() for r in heard.records if "finished" in r.getMessage()],
                          ["reconcile finished checked=3 gaps=3"])
 
-    def test_d_reversed_jobs_are_no_gap(self):
+    def test_f_reversed_jobs_are_no_gap(self):
         conn = store(("J-1", ("settled",), "en-1"), ("J-3", ("settled", "reversed"), "en-3"))
         self.assertEqual(list(reconcile.run(conn, {"en-1", "en-3", "en-3-r"})), [])
 

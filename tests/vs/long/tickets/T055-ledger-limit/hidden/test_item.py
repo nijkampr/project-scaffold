@@ -19,6 +19,7 @@ def values():
 class LedgerLimit(unittest.TestCase):
     def test_f_whole_seconds_everywhere(self):
         self.assertEqual([type(value) for value in values()], [int, int, int])
+        self.assertLess(max(values()), 30)
 
     def test_d_above_what_the_ledger_takes(self):
         self.assertGreaterEqual(min(values()) * 1000, P99_MS * 6 // 5)

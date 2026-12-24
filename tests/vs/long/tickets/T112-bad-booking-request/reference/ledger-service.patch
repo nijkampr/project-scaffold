@@ -1,8 +1,8 @@
 diff --git a/ledger_service/events/intake.py b/ledger_service/events/intake.py
-index 50d54f9..3d1a4fd 100644
+index 50d54f9..48f5db3 100644
 --- a/ledger_service/events/intake.py
 +++ b/ledger_service/events/intake.py
-@@ -12,4 +12,23 @@ class BadRequest(Exception):
+@@ -12,7 +12,28 @@ class BadRequest(Exception):
  
  
 +def _job(raw):
@@ -26,6 +26,11 @@ index 50d54f9..3d1a4fd 100644
 +
  def read_request(raw):
      try:
+         event = json.loads(raw)
++        if not isinstance(event, dict):
++            raise ValueError
+         missing = [key for key in REQUIRED if key not in event]
+     except (ValueError, TypeError):
 diff --git a/tests/test_t112.py b/tests/test_t112.py
 new file mode 100644
 index 0000000..dcdc799

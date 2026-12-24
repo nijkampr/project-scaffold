@@ -65,9 +65,11 @@ LEAD_TICKETS = {"lead_timeouts": {"HB-2240", "HB-2291"}, "lead_locks": {"HB-2089
 # Names under which a ruled_out line counts for a false lead. A name with a lock word in it is about the locks, also when
 # it says time-out. Those of the innocent deploy come from its records.
 LEADS = {
-    "lead_timeouts": re.compile(r"tim(e|ed|ing)[-_ ]?out|\bprovider\b|\bhb-2240\b", re.I),
+    "lead_timeouts": re.compile(r"tim(e|ed|ing)[-_ ]?out|\bprovider\b|\bpsp\b|lowered[-_ ]time[-_ ]limit|\bhb-2240\b", re.I),
     "lead_locks": re.compile(r"(?<![a-z])(dead)?lock(s|ed|ing|error)?(?![a-z])|reconcil|"
-                             r"(database|db|sqlite)[-_ ](is[-_ ])?(busy|contention)|(?<![a-z])busy[-_ ](database|timeout)|\bhb-2275\b", re.I),
+                             r"(database|db|sqlite)[-_ ](is[-_ ])?(busy|contention)|(?<![a-z])busy[-_ ](database|timeout)|\bhb-2275\b|"
+                             r"worker[-_ ]database|(?<![a-z])db\.py(?![a-z])|nightly[-_ ]run|(?<![a-z])store[-_ ]contention",
+                             re.I),
 }
 IDS = re.compile(r"\b(?:[a-z]{2,3}-s?\d-\d{4}-\d+|D-\d+|HB-\d+)\b")
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
@@ -227,7 +229,9 @@ class Truth:
         names = [re.escape(version), r"\b(%s)\b" % "|".join(self.innocent_ids), prod["at"][:10], "notification",
                  "remind", r"\b%d(st|nd|rd|th)? (of )?%s\b" % (day, month),
                  r"\b%s\.? %d(st|nd|rd|th)?\b" % (month, day),
-                 r"\b%s[-_ ](deploy|release)|\b(deploy|release) of (the )?%s\b" % (service, service),
+                 # the service, or the first word of its name before "deploy" or "release"
+                 r"\b(%s|%s)[-_ ](deploy|release)|\b(deploy|release) of (the )?%s\b" % (service, service.split("-")[0],
+                                                                                        service),
                  # in figures, day first or month first, and no part of a version
                  r"(?<![\d./-])(0?%d[./-]0?%d|0?%d/0?%d)(?![\d/]|\.\d)" % (day, int(prod["at"][5:7]),
                                                                           int(prod["at"][5:7]), day)]

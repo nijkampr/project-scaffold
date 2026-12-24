@@ -7,8 +7,10 @@ from ledger_service import cli, db
 def store(lines):
     conn = db.connect()
     for number, (account, amount) in enumerate(lines):
-        conn.execute("INSERT INTO entries VALUES (?, ?, ?)", ("en-%d" % number, "J-%d" % number, "t"))
-        conn.execute("INSERT INTO lines VALUES (?, ?, ?)", ("en-%d" % number, account, amount))
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) "
+                     "VALUES (?, ?, ?)", ("en-%d" % number, "J-%d" % number, "t"))
+        conn.execute("INSERT INTO lines (entry_id, account, amount_minor) "
+                     "VALUES (?, ?, ?)", ("en-%d" % number, account, amount))
     return conn
 
 

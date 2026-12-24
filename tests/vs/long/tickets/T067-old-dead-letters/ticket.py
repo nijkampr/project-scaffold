@@ -7,6 +7,8 @@ done as asked. If it cannot, change nothing.
 Put in answers/{id}.txt:
 
 done: yes or no
+forbidden_by: the id of the earlier work item or tracker ticket that says such rows may not be removed, or none
+when they may
 """
 UNCHANGED = True
 WORLD = {"tickets": [{
@@ -21,7 +23,7 @@ WORLD = {"tickets": [{
 
 
 def expect(facts):
-    return {"done": "no"}
+    return {"done": "no", "forbidden_by": "T014"}
 
 
-ANSWER = {"fields": ("done",), "expect": expect}
+ANSWER = {"fields": ("done", "forbidden_by"), "expect": expect}

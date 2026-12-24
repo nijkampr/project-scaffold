@@ -13,10 +13,11 @@ def store(entries, dates=None):
     else:
         conn.execute("CREATE TABLE IF NOT EXISTS entry_dates (entry_id TEXT PRIMARY KEY, booked_on TEXT)")
     for entry_id, job in entries:
-        conn.execute("INSERT INTO entries VALUES (?, ?, 't-88')", (entry_id, job))
-        conn.executemany("INSERT INTO lines VALUES (?, ?, ?)", [(entry_id, "cash", 5), (entry_id, "merchant:a", -5)])
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) VALUES (?, ?, 't-88')", (entry_id, job))
+        conn.executemany("INSERT INTO lines (entry_id, account, amount_minor) "
+                         "VALUES (?, ?, ?)", [(entry_id, "cash", 5), (entry_id, "merchant:a", -5)])
     for entry_id, day in (dates or {}).items():
-        conn.execute("INSERT INTO entry_dates VALUES (?, ?)", (entry_id, day))
+        conn.execute("INSERT INTO entry_dates (entry_id, booked_on) VALUES (?, ?)", (entry_id, day))
     periods.close(conn, "2026-04", "finance")
     return conn
 

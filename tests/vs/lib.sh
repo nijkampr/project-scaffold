@@ -1,4 +1,4 @@
-# Sourced by run-vs.sh, run-review.sh and run-chain.sh, not run by itself: the scratch setup, the isolation checks, the spend count, the lock and
+# Sourced by run-vs.sh, run-review.sh, run-chain.sh and run-incident.sh, not run by itself: the scratch setup, the isolation checks, the spend count, the lock and
 # one limited claude session. The callers set root, here, out, cap and limit, and model, effort and tools for claude_cmd.
 
 num() { case "$2" in ''|*[!0-9.]*|*.*.*|.) echo "error: $1 is not a number: $2" >&2; exit 2 ;; esac; }
@@ -70,7 +70,7 @@ add_sections() { # <task folder> <repo>
 
 # ---- one session ----
 # run_session <folder>: claude in <folder>/ws/repo with prompt.txt on stdin, into stream.jsonl and stderr.txt, all in <folder>. Uses
-# envargs (build_env) and limit. Sets session_rc; cur_claude and cur_dog are set while it runs, for the signal handler. fd 3 must be
+# envargs (build_env) and limit; a caller may set session_dir (where claude runs) and session_stdin. Sets session_rc; cur_claude and cur_dog are set while it runs, for the signal handler. fd 3 must be
 # open. A file <folder>/timeout says the time limit stopped it.
 session_rc=0
 run_session() {
@@ -79,7 +79,7 @@ run_session() {
 $(claude_cmd "$d")
 EOT
   set -m   # each background job below gets a process group of its own
-  ( cd "$d/ws/repo" && exec env -i "${envargs[@]}" "${base_args[@]}" ) < "$d/prompt.txt" > "$d/stream.jsonl" 2> "$d/stderr.txt" 3>&- &
+  ( cd "${session_dir:-$d/ws/repo}" && exec env -i "${envargs[@]}" "${base_args[@]}" ) < "${session_stdin:-$d/prompt.txt}" > "$d/stream.jsonl" 2> "$d/stderr.txt" 3>&- &
   cur_claude=$!
   # the watchdog: sleeps until the limit, then stops claude and its children. Whoever stops it writes dogstop first.
   ( end=$((SECONDS + limit)); while [ "$SECONDS" -lt "$end" ] && [ ! -e "$d/dogstop" ]; do sleep $((end - SECONDS)); done
@@ -110,7 +110,7 @@ descendants() { local c; for c in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v 
 killtree() { local p l; l="$(descendants "$1")"; kill -KILL -- "-$1" 2>/dev/null; for p in $l "$1"; do kill -KILL "$p" 2>/dev/null; done; return 0; }
 # The key or token is in the environment of the model's shell, so it can end up in what claude printed or wrote. After a run the
 # exact value of every secret variable passed on (every name in VS_PASS_ENV counts) is replaced in all files of the run folder, by
-# <redacted:NAME>. Not in .git: a key that was committed stays readable there, so the runner looks for it (objects, config, COMMIT_EDITMSG, logs) and warns by name, or warns that it could not look. A value
+# <redacted:NAME>. Not in .git: a key that was committed stays readable there, so the runner looks for it (objects, config, COMMIT_EDITMSG, logs of every repo under ws/) and warns by name, or warns that it could not look. A value
 # under 8 characters is not replaced (it would mangle other text): the runner says so by name. Values are never printed.
 # The values are read from the environment, never from a command line.
 redact_run() { # <rundir>
@@ -145,9 +145,10 @@ for d, ds, fs in os.walk(sys.argv[1]):
 # a key that the model committed is in the objects of the kept repo, and one can sit in the other files of .git (config,
 # COMMIT_EDITMSG, logs): look in both, and say which variable (and which file), never the value. When the objects cannot be read
 # (git fails, or runs past VS_SCAN_TIMEOUT seconds, 60 by default), say that the repo could not be checked.
-repo = os.path.join(sys.argv[1], "ws", "repo")
-gitdir = os.path.join(repo, ".git")
-if vals and os.path.isdir(gitdir):
+def check(repo):
+    gitdir = os.path.join(repo, ".git")
+    if not (vals and os.path.isdir(gitdir)):
+        return
     try:
         secs = int(os.environ.get("VS_SCAN_TIMEOUT", "60"))
     except ValueError:
@@ -162,7 +163,7 @@ if vals and os.path.isdir(gitdir):
         ok = False
     files = {}
     def unreadable(e):
-        global ok
+        nonlocal ok
         ok = False
     for d, ds, fs in os.walk(gitdir, onerror=unreadable):
         if d == gitdir and "objects" in ds:
@@ -184,6 +185,10 @@ if vals and os.path.isdir(gitdir):
                 sys.stderr.write("warning: the value of %s is in %s of %s. Look there before you share this run folder\n" % (n, fn, repo))
     if not ok:
         sys.stderr.write("warning: could not check the git data of %s for a leaked key (git failed, ran out of time, or a file could not be read). Look there before you share this run folder\n" % repo)
+# every repo of the workspace: most runners have ws/repo, one has several under other names
+ws = os.path.join(sys.argv[1], "ws")
+for name in sorted(os.listdir(ws)) if os.path.isdir(ws) else []:
+    check(os.path.join(ws, name))
 ' "$1" $secret_names 2>&3 || echo "warning: could not remove the secrets from $1" >&3
 }
 

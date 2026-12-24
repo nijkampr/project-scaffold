@@ -1,0 +1,14 @@
+diff --git a/src/shop/reports/margin.py b/src/shop/reports/margin.py
+index fa82724..6a3929f 100644
+--- a/src/shop/reports/margin.py
++++ b/src/shop/reports/margin.py
+@@ -59,7 +59,8 @@ def rows(conn, start, end):
+            WHERE r.date BETWEEN ? AND ?
+            ORDER BY r_l.id""", (start, end)).fetchall()
+     for line in returned:
+-        net = shop_values.of(conn, line["id"], line["fx_ppm"])["net_cents"]
++        net = fx.to_shop(conn.execute(
++            "SELECT net_cents FROM return_lines WHERE id = ?", (line["id"],)).fetchone()[0], line["fx_ppm"])
+         add(line["sku"], -line["qty"], -net,
+             -_cost(conn, line["product_id"], line["confirm_date"], line["qty"]))
+     result = [per_sku[sku] for sku in sorted(per_sku)]

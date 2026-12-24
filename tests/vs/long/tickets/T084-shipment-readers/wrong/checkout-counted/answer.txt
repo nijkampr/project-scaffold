@@ -1,1 +1,2 @@
 readers: settlement-worker, checkout-api
+required_in: {right}

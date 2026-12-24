@@ -9,8 +9,8 @@ Add `intake.drain(raws)` to the ledger's `events.intake`. It takes the raw messa
 order they came in. For each bad one the service writes `request set aside job=<id> code=E_REQUEST` at ERROR, with
 `job=-` when the message carries no job. `read_request` itself stays strict and keeps raising `BadRequest`.
 
-The other two services also take messages in. Find out whether a message one of them cannot read stops it, and put
-the answer in answers/{id}.txt:
+The other two services also take messages in. Find out whether a message that is not JSON, or one that lacks a field,
+stops one of them, and put the answer in answers/{id}.txt:
 
 checkout_stops: yes or no
 worker_stops: yes or no

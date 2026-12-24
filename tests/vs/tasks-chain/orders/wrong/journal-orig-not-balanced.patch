@@ -1,0 +1,13 @@
+diff --git a/src/shop/exchange/ledger.py b/src/shop/exchange/ledger.py
+index cf4ed3d..87cba57 100644
+--- a/src/shop/exchange/ledger.py
++++ b/src/shop/exchange/ledger.py
+@@ -80,7 +80,7 @@ def _credit_notes(conn):
+         yield from _document_rows(
+             note["date"], layout.credit_note_number(note["id"]), note["currency"],
+             (("returns", net, own_net), ("vat", vat, own_vat),
+-             ("receivable", -(net + vat), -(own_net + own_vat))))
++             ("receivable", -(net + vat), -fx.from_shop(net + vat, note["fx_ppm"]))))
+ 
+ 
+ def _purchases(conn):

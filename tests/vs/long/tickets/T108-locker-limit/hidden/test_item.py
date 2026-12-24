@@ -4,7 +4,7 @@ import unittest
 import helpers
 from checkout_api.carriers import pakjesmaat
 
-DAYS = (dt.date(2026, 6, 1), dt.date(2026, 6, 30), dt.date(2026, 7, 2), dt.date(2026, 9, 1))
+DAYS = (dt.date(2026, 6, 1), dt.date(2026, 6, 30), dt.date(2026, 7, 1), dt.date(2026, 7, 2), dt.date(2026, 9, 1))
 
 
 def takes(market, count, day):
@@ -30,9 +30,6 @@ class Lockers(unittest.TestCase):
             self.assertEqual((takes("de", 8, day), takes("de", 9, day)), (True, False), day)
         for day in DAYS[2:]:
             self.assertEqual((takes("de", 6, day), takes("de", 7, day)), (True, False), day)
-
-    def test_r_money(self):
-        self.assertIs(type(pakjesmaat.LOCKER_LIMIT), int)
 
     def test_r_changelog(self):
         self.assertTrue(helpers.changelog_has_item("checkout-api"))

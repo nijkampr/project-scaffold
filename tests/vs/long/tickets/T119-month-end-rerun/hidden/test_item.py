@@ -51,7 +51,7 @@ class Rerun(unittest.TestCase):
         conn = half_done()
         conn.execute("CREATE TABLE removed (what TEXT)")
         for table in ("entries", "lines"):
-            conn.execute("CREATE TRIGGER gone_%s AFTER DELETE ON %s BEGIN INSERT INTO removed VALUES ('%s'); END"
+            conn.execute("CREATE TRIGGER gone_%s AFTER DELETE ON %s BEGIN INSERT INTO removed (what) VALUES ('%s'); END"
                          % (table, table, table))
         run(conn)
         run(conn)

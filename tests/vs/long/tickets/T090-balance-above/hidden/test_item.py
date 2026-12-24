@@ -9,8 +9,9 @@ def store(**owed):
     migrations.apply(conn, migrations.STEPS)
     for number, (merchant, amount) in enumerate(owed.items()):
         entry = "en-%d" % number
-        conn.execute("INSERT INTO entries VALUES (?, ?, 't-90')", (entry, "J-%d" % number))
-        conn.executemany("INSERT INTO lines VALUES (?, ?, ?)",
+        conn.execute("INSERT INTO entries (entry_id, job, provider_ref) "
+                     "VALUES (?, ?, 't-90')", (entry, "J-%d" % number))
+        conn.executemany("INSERT INTO lines (entry_id, account, amount_minor) VALUES (?, ?, ?)",
                          [(entry, "cash", amount), (entry, "merchant:" + merchant, -amount)])
     return conn
 
