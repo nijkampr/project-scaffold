@@ -3,9 +3,10 @@
 # The suite is cut into parts that CI runs side by side. This fails when a stage could be left out:
 #   in the suite, everything between `# >>> parts` and `# <<< parts` is a comment, a blank line, or stands between
 #   `if part NAME; then # part NAME` and `fi # part NAME`, so in exactly one part; NAME is in PARTS="..." and every
-#   name in PARTS has a stage;
-#   in the workflow, the matrix `part: [...]` names each part of PARTS once, has no include or exclude, no job may
-#   continue on error, and the step named Tests hands its part to the suite without a condition of its own.
+#   name in PARTS has a stage; after the end marker stand only the checks of the suite's own stderr and the summary;
+#   in the workflow, the matrix `part: [...]` names each part of PARTS once, has no include or exclude, fail-fast is
+#   false, no job may continue on error, the step named Tests hands its part to the suite without a condition of its
+#   own, and the ci-ok job runs this script, outside the matrix.
 # Prints one line per problem and exits 1; exits 0 when there is none. Works with bash 3.2.
 [ -f "${1:-}" ] || { echo "usage: lint-parts.sh <suite> [<workflow>]" >&2; exit 2; }
 [ -z "${2:-}" ] || [ -f "$2" ] || { echo "usage: lint-parts.sh <suite> [<workflow>]" >&2; exit 2; }
@@ -30,6 +31,9 @@ function say(m) { print m; bad = 1 }
   next
 }
 inside && open == "" && !/^[ \t]*(#|$)/ { say(NR ": in no part: " $0) }
+# What stands after the parts runs in every part. A stage there would be no part of its own, so only these lines are allowed.
+ends && !/^[ \t]*(#|$)/ && index($0, "upx \"suite: ") != 1 && index($0, "suite_err_ok=") != 1 &&
+  index($0, "[ -z \"$only\" ] || ") != 1 && index($0, "echo; if [ \"$skipped\" ") != 1 { say(NR ": a stage after the end marker: " $0) }
 END {
   if (lists != 1) say("the suite needs exactly one line PARTS=\"...\"")
   if (starts != 1 || ends != 1) say("the suite needs one start marker and one end marker of the parts")
@@ -41,8 +45,21 @@ want=$(sed -n 's/^PARTS="\([a-z ]*\)"$/\1/p' "$1" | tr ' ' '\n' | grep . | sort)
 got=$(sed -n 's/^ *part: \[\([a-z, ]*\)\]$/\1/p' "$2" | tr ', ' '\n\n' | grep . | sort)
 [ "$want" = "$got" ] || { echo "$2: the part matrix has to name each of [$(echo $want)] once, it names [$(echo $got)]"; rc=1; }
 for w in include exclude continue-on-error; do
-  ! grep -Eq "^ *(- )?$w:" "$2" || { echo "$2: $w is not allowed, a part could be left out or pass while red"; rc=1; }
+  ! grep -Eq "^ *(- )?[\"']?$w[\"']? *:" "$2" || { echo "$2: $w is not allowed, a part could be left out or pass while red"; rc=1; }
 done
+# true is the default: one red part would cancel the others, and their failures would not be seen.
+if [ "$(grep -v '^ *#' "$2" | grep -c 'fail-fast')" != 1 ] || ! grep -qx '      fail-fast: false' "$2"; then
+  echo "$2: the matrix needs one line fail-fast: false"; rc=1
+fi
+# This script also runs in ci-ok: a matrix without the core part would take the case that runs it along.
+awk '
+function judge() { if (run && !cond) found = 1; run = 0; cond = 0 }
+/^  [^ #]/ { judge(); on = ($0 == "  ci-ok:"); next }
+!on { next }
+/^      - / { judge() }
+$0 == "        run: bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml" { run = 1 }
+/^ *(- )?if:/ && !/^    if:/ { cond = 1 }
+END { judge(); exit !found }' "$2" || { echo "$2: the ci-ok job has to run bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml in a step without a condition"; rc=1; }
 step=$(awk '/^      - / { on = ($0 == "      - name: Tests") } on' "$2")
 if ! printf '%s\n' "$step" | grep -qxF '        run: bash tests/run-tests.sh "$PART"' ||
    ! printf '%s\n' "$step" | grep -qxF '          PART: ${{ matrix.part }}' || printf '%s\n' "$step" | grep -Eq '^ *if:'; then

@@ -6546,8 +6546,8 @@ lp="$tmp/lintparts"; mkdir -p "$lp"
 bash "$root/tests/lint-parts.sh" "$root/tests/run-tests.sh" "$root/.github/workflows/test.yml" > "$lp/out" 2>&1; rc=$?
 upx "lint-parts: every stage of this suite is in exactly one part, and the workflow runs every part" '[ "$rc" = 0 ] && [ ! -s "$lp/out" ]'
 # A made-up suite and workflow that pass, and one thing broken at a time.
-lp_suite() { printf '%s\n' 'PARTS="one two"' 'helper=1' '# >>> parts' '' '# a comment between the parts' 'if part one; then # part one' 'echo 1' 'fi # part one' 'if part two; then # part two' 'echo 2' 'fi # part two' 'if part one; then # part one' 'echo 3' 'fi # part one' '# <<< parts' 'echo end' > "$lp/suite.sh"; }
-lp_flow() { printf '%s\n' 'jobs:' '  test:' '    strategy:' '      matrix:' '        os: [a, b]' '        part: [two, one]' '    steps:' '      - name: Tests' '        env:' '          PART: ${{ matrix.part }}' '        run: bash tests/run-tests.sh "$PART"' '      - name: Docs' "        if: matrix.part == 'one'" '        run: bash tests/check-docs.sh' > "$lp/flow.yml"; }
+lp_suite() { printf '%s\n' 'PARTS="one two"' 'helper=1' '# >>> parts' '' '# a comment between the parts' 'if part one; then # part one' 'echo 1' 'fi # part one' 'if part two; then # part two' 'echo 2' 'fi # part two' 'if part one; then # part one' 'echo 3' 'fi # part one' '# <<< parts' 'upx "suite: end" true' > "$lp/suite.sh"; }
+lp_flow() { printf '%s\n' 'jobs:' '  test:' '    strategy:' '      fail-fast: false' '      matrix:' '        os: [a, b]' '        part: [two, one]' '    steps:' '      - name: Tests' '        env:' '          PART: ${{ matrix.part }}' '        run: bash tests/run-tests.sh "$PART"' '      - name: Docs' "        if: matrix.part == 'one'" '        run: bash tests/check-docs.sh' '  ci-ok:' '    if: always()' '    steps:' '      - name: Every part is run' '        run: bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml' '      - run: bash .github/ci-logic.sh ok' > "$lp/flow.yml"; }
 lpnl=$'\\\n' # a line break in the replacement of a sed expression
 # lp_case "<description>" <exit> <pattern of a line it prints> <file to change> <sed expression>
 lp_case() {
@@ -6568,7 +6568,7 @@ lp_case "lint-parts: the guard and its comment name different parts"  1 'two nam
 lp_case "lint-parts: a part that PARTS does not list"                 1 'is not in PARTS'         suite.sh 's/part two/part six/g'
 lp_case "lint-parts: a listed part without a stage"                   1 'part two has no stage'   suite.sh '/^if part two/,/^fi # part two/d'
 lp_case "lint-parts: a guard written another way"                     1 'unknown form'            suite.sh 's/^if part two; then.*/if part two || true; then/'
-lp_case "lint-parts: a guard outside the parts region"                1 'outside the region'      suite.sh "s/^echo end\$/if part one; then # part one${lpnl}fi # part one/"
+lp_case "lint-parts: a guard outside the parts region"                1 'outside the region'      suite.sh "s/^upx .*/if part one; then # part one${lpnl}fi # part one/"
 lp_case "lint-parts: the end marker is missing"                       1 'marker'                  suite.sh '/^# <<< parts$/d'
 lp_case "lint-parts: the start marker is missing"                     1 'marker'                  suite.sh '/^# >>> parts$/d'
 lp_case "lint-parts: PARTS is missing"                                1 'PARTS'                   suite.sh '/^PARTS=/d'
@@ -6586,6 +6586,22 @@ lp_case "lint-parts: the tests step does not pass its part"           1 'Tests s
 lp_case "lint-parts: the tests step reads another variable"           1 'Tests step'              flow.yml 's/PART: .*/PART: one/'
 lp_case "lint-parts: the tests step has a condition"                  1 'Tests step'              flow.yml 's/^        env:/        if: false\
 &/'
+lp_case "lint-parts: a stage after the end marker runs in every part"    1 'after the end marker'    suite.sh "s/^upx .*/&${lpnl}bash stage.sh/"
+lp_case "lint-parts: a command after the summary line is a stage too" 1 'after the end marker' suite.sh "s/^upx .*/echo; if [ \"\$skipped\" -gt 0 ]; then :; fi${lpnl}lim 5 true/"
+lp_case "lint-parts: a comment after the end marker is fine"          0 ''                        suite.sh "s/^upx .*/# done${lpnl}&/"
+lp_case "lint-parts: continue-on-error on the test job itself"        1 'continue-on-error'       flow.yml 's/^  test:/&\
+    continue-on-error: true/'
+lp_case "lint-parts: a quoted exclude key"                            1 'exclude'                 flow.yml 's/^      matrix:/&\
+        "exclude": [{os: a, part: one}]/'
+lp_case "lint-parts: a single-quoted include key"                     1 'include'                 flow.yml "s/^      matrix:/&${lpnl}        'include': [{os: c}]/"
+lp_case "lint-parts: fail-fast true"                                  1 'fail-fast'               flow.yml 's/fail-fast: false/fail-fast: true/'
+lp_case "lint-parts: fail-fast left out, so true"                     1 'fail-fast'               flow.yml '/fail-fast/d'
+lp_case "lint-parts: fail-fast from an expression"                    1 'fail-fast'               flow.yml 's/fail-fast: false/fail-fast: ${{ false }}/'
+lp_case "lint-parts: ci-ok does not run this lint"                    1 'ci-ok'                   flow.yml '/run: bash tests\/lint-parts.sh/d'
+lp_case "lint-parts: this lint runs in another job than ci-ok"        1 'ci-ok'                   flow.yml 's/^  ci-ok:/  other:/'
+lp_case "lint-parts: the lint step of ci-ok has a condition"          1 'ci-ok'                   flow.yml 's/^      - name: Every part is run/&\
+        if: false/'
+lp_case "lint-parts: the lint step of ci-ok cannot fail"              1 'ci-ok'                   flow.yml 's/lint-parts.sh tests\/run-tests.sh .github\/workflows\/test.yml/& || true/'
 bash "$root/tests/lint-parts.sh" > "$lp/out" 2>&1; rc=$?
 up_case "lint-parts: no file argument exits 2" [ "$rc" = 2 ]
 
