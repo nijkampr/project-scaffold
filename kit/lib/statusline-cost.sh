@@ -20,9 +20,9 @@
 # .modelBreakdowns[].modelName and .cost). If a later version changes the shape, the refresh counts as failed: the cache is
 # removed and no cost field is printed, so the status line leaves them out. It never shows a made-up $0.00.
 # Before you upgrade ccusage, check: ccusage claude daily --json | jq '.daily[-1]'
-# No prices live here; all rates come from ccusage. ccusage runs with --offline: no pricing download, and (per its README)
-# no usage ping. Prices are the ones that ship with that ccusage version, so a model that is newer than your ccusage can
-# show as zero until you upgrade it.
+# No prices live here; all rates come from ccusage. It runs without its offline flag, so it downloads the public LiteLLM price
+# list and also prices models that are newer than its built-in list (with that list alone such a model counts as $0). Without
+# a network it falls back to the built-in prices. DO_NOT_TRACK=1 is set on every call, so ccusage sends no usage ping.
 # The status line never waits for ccusage. With no cache yet this prints nothing and starts a refresh in the background;
 # the next render has the numbers. Each ccusage call has a time limit (20 seconds, CC_CCUSAGE_TIMEOUT to change it): timeout(1)
 # where there is one, perl's alarm on a stock macOS. Only one refresh runs at a time (see lock below).
@@ -97,7 +97,7 @@ limited() {
 # ccusage with the Claude Code only subcommand (ccusage 19 and later); old_form is set when ccusage has no such command.
 old_form=""
 ccu() { # <subcommand and options>
-  if [ -n "$old_form" ]; then limited ccusage "$@" --offline 2>/dev/null; else limited ccusage claude "$@" --offline 2>/dev/null; fi
+  if [ -n "$old_form" ]; then DO_NOT_TRACK=1 limited ccusage "$@" 2>/dev/null; else DO_NOT_TRACK=1 limited ccusage claude "$@" 2>/dev/null; fi
 }
 
 # The lock is a folder with the process id of the refresh inside. It is dead when that process is gone (a closed terminal,
@@ -137,7 +137,7 @@ refresh() {
   if [ -z "$days" ]; then
     # No answer. When the claude subcommand does not exist (ccusage 18 and older) the plain command is Claude Code alone.
     # A timeout (124 from timeout(1), 137 from the perl limit) or any signal is a failure, not a missing command.
-    limited ccusage claude --help >/dev/null 2>&1; _rc=$?
+    DO_NOT_TRACK=1 limited ccusage claude --help >/dev/null 2>&1; _rc=$?
     if [ "$_rc" -ne 0 ] && [ "$_rc" -ne 124 ] && [ "$_rc" -lt 128 ]; then old_form=1; days=$(ccu daily --since "$since" --json); fi
   fi
   # Still no answer for the days: remember the failure and stop, so blocks and monthly are not asked for nothing either.

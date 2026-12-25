@@ -34,7 +34,7 @@ A stored copy of the conversation that makes re-reading cheap. It expires after 
 
 ### ccusage
 
-A third-party command line tool (not from Anthropic) that reads your Claude Code usage logs and adds up what the sessions cost. The kit's status line uses it for the dollar figures of today and the month (Claude Code only, even if it also finds other coding tools), and shows nothing of that without it. Install it with `npm i -g ccusage`. The status line runs it offline: no price download, and by its README no usage ping.
+A third-party command line tool (not from Anthropic) that reads your Claude Code usage logs and adds up what the sessions cost. The kit's status line uses it for the dollar figures of today and the month (Claude Code only, even if it also finds other coding tools), and shows nothing of that without it. Install it with `npm i -g ccusage`. When the status line runs it, ccusage fetches the public price list over the network and sends no usage data, see [the status line](reference.md#the-status-line).
 
 ### CI
 

@@ -1097,9 +1097,10 @@ mkdir -p "$tmp/cbin" "$tmp/chome"
 cat > "$tmp/cbin/ccusage" <<'C'
 #!/bin/sh
 # Fake ccusage. CCALL: every call with all its arguments. CCLOG: the daily calls only. CC_OLD=1: no "claude" subcommand
-# (ccusage 18 and older). HANG=1: the daily call never ends (its pid goes to HANGPIDS).
+# (ccusage 18 and older). HANG=1: the daily call never ends (its pid goes to HANGPIDS). CCENV: every call with the value of DO_NOT_TRACK.
 all="$*"
 [ -n "${CCALL:-}" ] && echo "$all" >> "$CCALL"
+[ -n "${CCENV:-}" ] && echo "DNT=${DO_NOT_TRACK-unset} $all" >> "$CCENV"
 if [ "$1" = claude ]; then
   [ -n "${CC_OLD:-}" ] && { echo "Command not found: claude" >&2; exit 1; }
   shift
@@ -1146,12 +1147,22 @@ upx "cost: a render with no cache starts the refresh in the background" '[ -s "$
 for p in $(cat "$tmp/slowpids" 2>/dev/null); do kill "$p" 2>/dev/null; done
 waitfor '[ ! -d "$(cdir)/.lock" ]'
 
-# ccusage is asked for Claude Code only, offline, and each call has that form. ccusage 18 and older has no "claude"
+# ccusage is asked for Claude Code only, without --offline (ccusage then fetches the current prices), and each call has that form. ccusage 18 and older has no "claude"
 # command: there the plain form is used (it is Claude Code alone in those versions).
 rm -f "$tmp/ccall"; CCALL="$tmp/ccall" BLOCKS= cost >/dev/null
-upx "cost: ccusage is asked for Claude Code only, offline: daily, blocks and monthly" '[ "$(wc -l < "$tmp/ccall" | tr -d " ")" = 3 ] && ! grep -qv "^claude \(daily\|blocks\|monthly\) .* --offline$" "$tmp/ccall" && grep -q "^claude daily " "$tmp/ccall" && grep -q "^claude blocks " "$tmp/ccall" && grep -q "^claude monthly " "$tmp/ccall"'
+upx "cost: ccusage is asked for Claude Code only, not offline: daily, blocks and monthly" '[ "$(wc -l < "$tmp/ccall" | tr -d " ")" = 3 ] && ! grep -qv "^claude \(daily\|blocks\|monthly\) " "$tmp/ccall" && ! grep -q -e "--offline" "$tmp/ccall" && grep -q "^claude daily " "$tmp/ccall" && grep -q "^claude blocks " "$tmp/ccall" && grep -q "^claude monthly " "$tmp/ccall"'
 rm -f "$tmp/ccall"; CC_OLD=1 CCALL="$tmp/ccall" BLOCKS= costis "cost: ccusage without the claude command is asked with the plain form" "0 10 - - - 60 - 123.4"
-upx "cost: the plain form is used for daily, blocks and monthly, offline" 'grep -q "^daily " "$tmp/ccall" && grep -q "^blocks " "$tmp/ccall" && grep -q "^monthly " "$tmp/ccall" && ! grep -q "^claude \(blocks\|monthly\)" "$tmp/ccall" && ! grep -v "^claude" "$tmp/ccall" | grep -qv -e "--offline$"'
+upx "cost: the plain form is used for daily, blocks and monthly, not offline" 'grep -q "^daily " "$tmp/ccall" && grep -q "^blocks " "$tmp/ccall" && grep -q "^monthly " "$tmp/ccall" && ! grep -q "^claude \(blocks\|monthly\)" "$tmp/ccall" && ! grep -q -e "--offline" "$tmp/ccall"'
+# Every ccusage call, the check for the claude command included, has DO_NOT_TRACK=1, so no usage ping is sent. It is unset
+# first: a machine that already sets it would let the case pass without the script doing anything.
+dntcase() { # <description> <number of calls> <shell> <PATH for the script> <CC_OLD>
+  rm -rf "$tmp/dhome"; mkdir -p "$tmp/dhome"; rm -f "$tmp/ccenv"
+  (unset DO_NOT_TRACK; HOME="$tmp/dhome" PATH="$4" CC_OLD="$5" CCENV="$tmp/ccenv" lim 30 "$3" "$root/kit/lib/statusline-cost.sh" --refresh </dev/null >/dev/null 2>&1)
+  upx "$1" "[ \"\$(grep -c '^DNT=1 ' \"\$tmp/ccenv\")\" = $2 ] && [ \"\$(wc -l < \"\$tmp/ccenv\" | tr -d ' ')\" = $2 ]"
+}
+dntcase "cost: each ccusage call has DO_NOT_TRACK=1" 3 "$(command -v sh)" "$tmp/cbin:$PATH" ""
+dntcase "cost: each ccusage call has DO_NOT_TRACK=1, plain form and claude --help included" 5 "$(command -v sh)" "$tmp/cbin:$PATH" 1
+if command -v dash >/dev/null 2>&1; then dntcase "cost: each ccusage call has DO_NOT_TRACK=1 under dash" 5 "$(command -v dash)" "$tmp/cbin:$PATH" 1; fi
 # ccusage 18 and the claude form of 19 and later name the day and month "date" and "month", the plain form of 19 and later "period".
 tdy=$(date +%Y-%m-%d)
 DAILY_JSON="{\"daily\":[{\"date\":\"$tdy\",\"totalCost\":7}]}" MONTH_KEY=month BLOCKS= costis "cost: the day is read from date and the month from month" "0 7 - - - 0 - 123.4"
@@ -1224,6 +1235,7 @@ wrapcase() { # <description> <PATH for the script>
   upx "$1" '[ -s "$HANGPIDS" ] && [ -f "$tmp/wrhome/.claude/.cache/.refresh-failed" ] && [ "$alive" = 0 ]'
   for p in $(cat "$HANGPIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
 }
+dntcase "cost: each ccusage call has DO_NOT_TRACK=1 where the limit comes from perl" 3 "$(command -v sh)" "$tmp/notimeout" ""
 wrapcase "cost: a ccusage wrapper that does not exec leaves no child behind (perl path)" "$tmp/notimeout"
 if command -v timeout >/dev/null 2>&1; then wrapcase "cost: a ccusage wrapper that does not exec leaves no child behind (timeout path)" "$tmp/cbin:$PATH"; fi
 # A time limit that is no number falls back to the default: the call does not fail on it.
@@ -1333,7 +1345,7 @@ BLOCKS= cost >/dev/null; count=$((count + 1))
 if [ ! -d "$(cdir)/.lock" ] && [ -f "$(cdir)/statusline-cost.json" ]; then echo "ok    cost: a refresh removes its lock"; else failed=$((failed + 1)); echo "FAIL  cost: after a refresh: $(ls -a "$(cdir)")"; fi
 # ccusage is asked for the last 7 days, with a date in the form it wants.
 rm -f "$tmp/cclog"; CCLOG="$tmp/cclog" BLOCKS= cost >/dev/null; want=$(date -v-7d +%Y%m%d 2>/dev/null || date -d '7 days ago' +%Y%m%d); count=$((count + 1))
-if [ "$(cat "$tmp/cclog")" = "claude daily --since $want --json --offline" ]; then echo "ok    cost: ccusage is asked for the last 7 days"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called with: $(cat "$tmp/cclog")"; fi
+if [ "$(cat "$tmp/cclog")" = "claude daily --since $want --json" ]; then echo "ok    cost: ccusage is asked for the last 7 days"; else failed=$((failed + 1)); echo "FAIL  cost: ccusage was called with: $(cat "$tmp/cclog")"; fi
 # A stale cache never makes the status line wait for ccusage, under dash (sh on Debian and Ubuntu) as well as under
 # the system sh. A ccusage that takes 5 seconds on the first call is started in the background; the call returns at once.
 # The bound (3 seconds) is loose on purpose: on a slow runner process start-up alone can take a while.
@@ -2129,7 +2141,7 @@ upx "cost limit: the comments name 137 for the perl limit, not 142 or a perl 124
 bbd="$tmp/bbdate"; mkdir -p "$bbd"
 printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -v*|-d|-d*|-j|-r) exit 1 ;; esac; done\nexec %s "$@"\n' "$(command -v date)" > "$bbd/date"; chmod +x "$bbd/date"
 rm -f "$tmp/cclog"; PATH="$bbd:$PATH" CCLOG="$tmp/cclog" BLOCKS= cost >/dev/null; want=$(date -v-7d +%Y%m%d 2>/dev/null || date -d '7 days ago' +%Y%m%d)
-upx "cost: the 7 day start is computed without date -v or date -d (busybox date)" '[ "$(cat "$tmp/cclog" 2>/dev/null)" = "claude daily --since $want --json --offline" ]'
+upx "cost: the 7 day start is computed without date -v or date -d (busybox date)" '[ "$(cat "$tmp/cclog" 2>/dev/null)" = "claude daily --since $want --json" ]'
 
 # Hook state: a folder of its own per user, mode 700, never through a symlink, old files removed when a new one is made.
 dls() { ls -ld "$1" | cut -c1-10; }
