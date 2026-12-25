@@ -15,7 +15,11 @@ Used by run-long.sh.
     long_account.py shapes FOLDER          replaces sign-in values and strings with the form of a key in every file under it
     long_account.py copy IN OUT ERRIN ERR  writes what a call prints to the two files, redacted line by line, and the time
                                            each line of the stream arrived (vs_at)
-    long_account.py prune FOLDER           removes all git data under it apart from that of world/<repo>
+    long_account.py names FOLDER           the same in file names and link targets
+    long_account.py publish FROM TO        puts the files of a redacted copy into TO, one by one
+    long_account.py history REC STAGE R..  writes the history of each repo R of STAGE/world as text into STAGE/history
+    long_account.py prune FOLDER           removes all git data under it
+    long_account.py leftout REC ITEM WHY   books what was not kept in REC, or with an empty WHY that it now is
     long_account.py record REC STATUS WHY  writes REC/record.json
     long_account.py score REC FILE         puts the scorer's output into the record
     long_account.py report OUT             the runs under OUT
@@ -39,6 +43,8 @@ import os
 import re
 import shutil
 import signal
+import stat
+import subprocess
 import sys
 import threading
 import time
@@ -56,6 +62,7 @@ DEAREST = "claude-opus-5-6"  # an unknown model is priced as this one
 TOKEN_KEYS = ("input", "write_5m", "write_1h", "cache_read", "output")
 FINAL = ("done", "gave_up", "limit", "screened", "invalid")
 COUNTED = ("done", "gave_up", "limit")
+GIT_KEPT = "git data is never kept in run.tar: the history of the world repositories is there as redacted text (history/)"
 
 # What a call that could not go on because of the account says. The first kind passes with time, the second does not.
 LIMIT_TEXT = re.compile(r"(hit your (session |weekly |daily |opus |sonnet |usage |5-hour )?limit|usage limit reached|"
@@ -66,7 +73,8 @@ NO_WAIT_TEXT = re.compile(r"(spend(ing)? (limit|cap)|out of (usage )?credits|cre
 
 
 # a string with the form of a key, for example from a sign-in file in HOME
-KEY_SHAPES = re.compile(r"(?<![A-Za-z0-9])(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}"
+# (in JSON text the key can follow an escape such as \n, whose letter is no part of a word)
+KEY_SHAPES = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=\\[bfnrt])|(?<=\\u[0-9a-fA-F]{4}))(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}"
                         r"|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16})")
 
 
@@ -81,21 +89,68 @@ def redact(text):
     return KEY_SHAPES.sub("<redacted:key>", text)
 
 
-def redact_shapes(folder):
-    for top, _, names in os.walk(folder):
+def walk_failed(error):
+    raise error
+
+
+def publish(source, target):
+    """Puts the files of a redacted copy into the record folder, each in one step, so a kill at any moment leaves every
+    file there, old or new. A link is not followed and not taken: what it points to was not redacted."""
+    for top, _, names in os.walk(source, onerror=walk_failed):
+        folder = os.path.join(target, os.path.relpath(top, source))
+        os.makedirs(folder, exist_ok=True)
         for name in names:
             path = os.path.join(top, name)
-            if os.path.islink(path) or name.endswith(".tar"):
+            if os.path.islink(path):
                 continue
-            try:
-                with open(path, "rb") as handle:
-                    data = handle.read()
-            except OSError:
+            shutil.copyfile(path, os.path.join(folder, name + ".new"))
+            os.replace(os.path.join(folder, name + ".new"), os.path.join(folder, name))
+
+
+def redact_shapes(folder):
+    """Redacts every file under the folder. It raises when one cannot be read or written: the caller keeps none of it."""
+    for top, _, names in os.walk(folder, onerror=walk_failed):
+        for name in names:
+            path = os.path.join(top, name)
+            # the kept tar of a record folder was redacted before it was packed
+            if os.path.islink(path) or path == os.path.join(folder, "run.tar"):
                 continue
+            with open(path, "rb") as handle:
+                data = handle.read()
             new = redact(data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
             if new != data:
                 with open(path, "wb") as handle:
                     handle.write(new)
+
+
+def redact_names(folder):
+    """A value can be a file name or the target of a link. Both are replaced, and what is neither file, folder nor link
+    goes (a pipe would block the pass over the files)."""
+    for top, dirs, files in os.walk(folder, topdown=False, onerror=walk_failed):
+        for name in dirs + files:
+            path = os.path.join(top, name)
+            mode = os.lstat(path).st_mode
+            if stat.S_ISLNK(mode):
+                target = os.readlink(path)
+                if redact(target) != target:
+                    os.remove(path)
+                    os.symlink(redact(target), path)
+            elif not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                os.remove(path)
+                continue
+            new = redact(name)
+            if new != name:
+                free, i = os.path.join(top, new), 0
+                while os.path.lexists(free):
+                    i += 1
+                    free = os.path.join(top, "%s.%d" % (new, i))
+                os.rename(path, free)
+    # a value with a slash in it can span folder names, which the above does not see
+    for top, dirs, files in os.walk(folder, onerror=walk_failed):
+        for name in dirs + files:
+            rel = os.path.relpath(os.path.join(top, name), folder)
+            if redact(rel) != rel:
+                raise OSError("a path holds a value across folder names")
 
 
 def copy(source, target, errors, error_target):
@@ -120,18 +175,79 @@ def copy(source, target, errors, error_target):
 
 
 def prune(stage):
-    """What is kept of a run holds the git data of the repositories of the world only, which redact_run looks into. Any
-    other, one inside a repository or a bare one, goes: its objects would be kept unread."""
-    for top, dirs, _ in os.walk(stage):
-        parts = os.path.relpath(top, stage).split(os.sep)
-        if len(parts) == 2 and parts[0] == "world" and ".git" in dirs:
-            dirs.remove(".git")
-        for name in list(dirs):
+    """Removes all git data from what is about to be kept: every .git (folder, file or link) at any depth, with the
+    modules and worktrees in it, and every bare repository, under whatever name. Git objects are compressed, so the
+    redaction cannot look into them. history() keeps the history as text instead."""
+    for top, dirs, files in os.walk(stage, onerror=walk_failed):
+        for name in list(dirs) + files:
             path = os.path.join(top, name)
-            bare = os.path.isfile(os.path.join(path, "HEAD")) and os.path.isdir(os.path.join(path, "objects"))
-            if not os.path.islink(path) and (name == ".git" or bare):
+            folder = name in dirs and not os.path.islink(path)
+            bare = folder and os.path.isfile(os.path.join(path, "HEAD")) and os.path.isdir(os.path.join(path, "objects"))
+            if name != ".git" and not bare:
+                continue
+            if folder:
                 shutil.rmtree(path)
+            else:
+                os.remove(path)
+            if name in dirs:
                 dirs.remove(name)
+
+
+def history(rec, stage, repos):
+    """Writes history/<repo>.log and history/<repo>.patch into the stage, before the git data goes. The session could set
+    up its repositories, so git runs with none of the sign-in variables and without the hooks of a diff. Prints
+    "<repo> <why>" for each repository whose history could not be read, and keeps nothing of that one."""
+    starts = read_json(os.path.join(rec, "state.json"), {}).get("meta", {}).get("start_heads", {})
+    folder = os.path.join(stage, "history")
+    os.makedirs(folder, exist_ok=True)
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": folder, "GIT_CONFIG_NOSYSTEM": "1", "LANG": "C.UTF-8"}
+    try:
+        limit = max(int(os.environ.get("VS_SCAN_TIMEOUT", "60")), 1)
+    except ValueError:
+        limit = 60
+    for repo in repos:
+        top = os.path.join(stage, "world", repo)
+        git = ["git", "--git-dir", os.path.join(top, ".git"), "--work-tree", top, "-c", "core.fsmonitor=false",
+               "-c", "log.showSignature=false"]
+        plain = ["--no-ext-diff", "--no-textconv", "--no-color", "--decorate=full"]
+        # names are written in full: one that git cuts short would no longer match the value in it
+        wanted = {
+            "log": [["log", "--all", "--stat=4000", "--stat-name-width=3000"] + plain,
+                    ["for-each-ref", "--format=%(refname) %(objectname)%0a%(contents)"]],
+            "patch": [["log", "-p", "--reverse", "--diff-merges=first-parent"] + plain
+                      + ["--all", "--not", starts.get(repo) or "", "--"]],
+        }
+        try:
+            if not starts.get(repo):
+                raise ValueError("no start commit is recorded")
+            for kind, commands in wanted.items():
+                with open(os.path.join(folder, "%s.%s" % (repo, kind)), "wb") as out:
+                    for words in commands:
+                        subprocess.run(git + words, stdout=out, stderr=subprocess.DEVNULL, env=env, check=True,
+                                       timeout=limit)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            for kind in wanted:
+                if os.path.exists(os.path.join(folder, "%s.%s" % (repo, kind))):
+                    os.remove(os.path.join(folder, "%s.%s" % (repo, kind)))
+            why = "git log failed" if isinstance(error, subprocess.SubprocessError) else str(error)
+            print("%s %s" % (repo, why))
+
+
+def left_out(rec, item, why):
+    """Books what did not get into the record folder and why, or with no reason that it is there now."""
+    for name in ("state.json", "record.json"):
+        path = os.path.join(rec, name)
+        got = read_json(path)
+        if got is None:
+            continue
+        items = dict(got.get("left_out", {}))
+        items.pop(item, None)
+        if why:
+            items[item] = why
+        if items == got.get("left_out", {}):
+            continue
+        got["left_out"] = items
+        write_json(path, got)
 
 
 def jsonl(path):
@@ -675,7 +791,7 @@ def record(rec, status, why):
         "agents": agents_of(run), "tool_calls": tools,
         "tool_result_chars": {"main": sum(r["chars"] for r in run.results.values() if r["agent"] == "main"),
                               "all": sum(r["chars"] for r in run.results.values())},
-        "outside_reads": outside, "git_left_out": state.get("git_left_out", []), "own_transcript_reads": transcript_reads(run, meta["uuid"]),
+        "outside_reads": outside, "git": GIT_KEPT, "left_out": state.get("left_out", {}), "own_transcript_reads": transcript_reads(run, meta["uuid"]),
         "cost_reading": figures["reading"],
         "cost_computed": figures["computed"], "cost": figures["cost"], "cost_by_model": models_of(run),
         # a run that may still go on holds its whole cap, so no other run is started on money that it may need
@@ -754,7 +870,7 @@ def report(out):
         counted = eligible and isinstance(r.get("score"), list)
         note = "" if counted else ", not counted"
         if eligible and not counted:
-            note += " (no score%s)" % ("" if r.get("git_left_out") else ", --resume-run %s scores it again" % r.get("name"))
+            note += " (no score, --resume-run %s scores it again while its session folder is there)" % r.get("name")
         print("%s: %s%s%s" % (r.get("name"), status, " (%s)" % r["reason"] if r.get("reason") else "", note))
         probe = r.get("probe") or {}
         print("  cost $%.2f (%s figures), working %.2f h, waiting %.2f h, calls %d, stalls %d, probe %s" % (
@@ -768,9 +884,8 @@ def report(out):
         print("  items handed %s, compactions %d, tool result characters %s (main), helper agents: %s" % (
             r.get("items_handed"), len(r.get("compactions") or []), (r.get("tool_result_chars") or {}).get("main"),
             ", ".join("%d %s $%.2f" % (n, k, c) for k, (n, c) in sorted(kinds.items())) or "none"))
-        if r.get("git_left_out"):
-            print("  git data left out of run.tar: %s (it held a sign-in value or could not be checked)"
-                  % ", ".join(r["git_left_out"]))
+        for item, why in sorted((r.get("left_out") or {}).items()):
+            print("  left out: %s (%s)" % (item, why))
         if r.get("calls_of_unknown_length"):
             print("  %d call(s) of unknown length, not in the working time" % r["calls_of_unknown_length"])
         for model, got in sorted((r.get("cost_by_model") or {}).items()):
@@ -786,6 +901,7 @@ def report(out):
         print("counted %s: %d run(s), %s, mean cost $%.2f, mean working %.2f h" % (
             side, len(rs), mean_score(rs), sum(number(r.get("cost")) for r in rs) / len(rs),
             sum(number(r.get("working_secs")) for r in rs) / len(rs) / 3600))
+    print(GIT_KEPT)
     return 0
 
 
@@ -848,6 +964,14 @@ def main(argv):
         print(int(retry_waits(list(jsonl(args[0])), time.time())))
     elif command == "shapes":
         redact_shapes(args[0])
+    elif command == "names":
+        redact_names(args[0])
+    elif command == "publish":
+        publish(args[0], args[1])
+    elif command == "history":
+        history(args[0], args[1], args[2:])
+    elif command == "leftout":
+        left_out(args[0], args[1], args[2])
     elif command == "copy":
         copy(*args)
     elif command == "prune":

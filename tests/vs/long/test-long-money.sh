@@ -241,9 +241,10 @@ plan "{$three}"
 touch "$c/score-fails"
 trial
 t "score: a scorer that fails leaves the record without a score and says how to repeat it" '[ "$rc" = 1 ] && [ "$(rj .status)" = done ] && [ "$(rj .score)" = null ] && has "$o" "--resume-run"'
+t "score: until then the session folder is kept, and the console says where" '[ -n "$(ls "$sb")" ] && has "$o" "session folder is kept"'
 rm "$c/score-fails"
 run -- --resume-run trial-plain --total 100
-t "score: the next call scores it from its kept repos without a session" '[ "$(rj ".score | length")" = 5 ] && [ "$(ncalls)" = 3 ]'
+t "score: the next call scores it from its session folder, without a session, and removes the folder" '[ "$(rj ".score | length")" = 5 ] && [ "$(ncalls)" = 3 ] && [ -z "$(ls "$sb")" ]'
 
 # ---- a read outside the workspace is found however the run ends ----
 peek='"bash": "cat ../../queue/backlog.dat"'
@@ -315,47 +316,100 @@ kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null; rm
 run ANTHROPIC_API_KEY=tok-abcdef-123456 -- --resume-run trial-plain --total 100
 t "secrets: a resume that makes no call redacts too" '[ "$(rj .status)" = done ] && [ -z "$(grep -rl "tok-abcdef-123456" "$out" 2>/dev/null)" ]'
 
-# ---- a sign-in value that the session committed ----
+# ---- git data is never kept, the history is kept as text ----
 key=tokQZ-9876543210zyxwvutsrq
-# unpack <run>: the kept repos into $c/kept
+tail_=zyxwvutsrq # what a name cut short by git would still show
+# unpack <run>: what was kept into $c/kept
 unpack() { rm -rf "$c/kept"; mkdir "$c/kept" && tar -xf "$out/rec/$1/run.tar" -C "$c/kept"; }
-# nowhere in the kept files, nor in any history of any repository among them
+no_git() { [ -f "$out/rec/trial-plain/run.tar" ] && [ -z "$(tar -tf "$out/rec/trial-plain/run.tar" | grep -E '(^|/)\.git(/|$)')" ]; }
+# neither the value nor the end of it: in the kept files, in the out folder, in the names and link targets of run.tar
 no_key_kept() {
-  local g
-  [ -d "$c/kept/world" ] && [ -z "$(grep -rl "$key" "$c/kept" "$out" 2>/dev/null)" ] || return 1
-  for g in $(find "$c/kept" -name .git -type d); do [ -z "$(git --git-dir="$g" log --all -p 2>/dev/null | grep "$key")" ] || return 1; done
+  [ -d "$c/kept/world" ] && [ -z "$(grep -rl "$tail_" "$c/kept" "$out" 2>/dev/null)" ] \
+    && [ -z "$(tar -tvf "$out/rec/trial-plain/run.tar" | grep "$tail_")" ]
 }
 key_run() { # <name> <plan>
   new_case "$1"; plan "$2"
   run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
 }
+sh_run() { key_run "$1" "$(jq -cn --arg s "$2" '{calls: [{take: 9, sh: $s}]}')"; } # <name> <script of the session>
+g='G="git -c user.name=f -c user.email=f@example.invalid -c commit.gpgsign=false -c protocol.file.allow=always"; T=$CLAUDE_CODE_OAUTH_TOKEN
+'
 key_run committed '{"calls": [{"take": 9, "commit_env": "CLAUDE_CODE_OAUTH_TOKEN"}]}'
 unpack trial-plain
-t "committed key: the run ends and is scored as before" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".score | length")" = 5 ]'
-t "committed key: it is in no file and no history of the kept repos" 'no_key_kept'
-t "committed key: that repo keeps its files, redacted, without its git data; the others keep theirs" 'grep -q "<redacted:CLAUDE_CODE_OAUTH_TOKEN>" "$c/kept/world/settlement-worker/kept.txt" && [ ! -e "$c/kept/world/settlement-worker/.git" ] && [ -d "$c/kept/world/ledger-service/.git" ] && [ -d "$c/kept/world/checkout-api/.git" ]'
-t "committed key: the record and the console name the repo" '[ "$(rj ".git_left_out | join(\",\")")" = settlement-worker ] && has "$o" "left out" && has "$o" settlement-worker'
+t "git data: a run is scored as before, and run.tar holds no .git at all" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".score | length")" = 5 ] && no_git'
+t "git data: a committed value is nowhere in what is kept" 'no_key_kept'
+t "history: the log and the patches of each repo are there as text, redacted" 'h="$c/kept/history"; grep -q "keep it" "$h/settlement-worker.log" && grep -q "kept.txt" "$h/settlement-worker.log" && grep -q "+value <redacted:CLAUDE_CODE_OAUTH_TOKEN>" "$h/settlement-worker.patch" && grep -q base "$h/ledger-service.log" && grep -q base "$h/checkout-api.log"'
+t "history: the patches are those of the session, from the start commit" '[ -s "$c/kept/history/settlement-worker.patch" ] && ! grep -q "SEED = " "$c/kept/history/settlement-worker.patch"'
+t "git data: the record says so, and nothing was left out" 'has "$(rj .git)" "never kept" && [ "$(rj ".left_out | length")" = 0 ]'
 run -- --report
-t "committed key: and so does the report" 'has "$o" "git data left out of run.tar: settlement-worker"'
-key_run committed-new '{"calls": [{"take": 9, "commit_env": "CLAUDE_CODE_OAUTH_TOKEN", "commit_in": "../made-here"}]}'
+t "git data: and so does the report" 'has "$o" "git data is never kept"'
+sh_run layouts "$g"'$G init -q "$TMPDIR/lib"; echo "$T" > "$TMPDIR/lib/k"; $G -C "$TMPDIR/lib" add k; $G -C "$TMPDIR/lib" commit -qm lib
+$G submodule add -q "$TMPDIR/lib" mod; $G commit -qm submodule
+for r in ../made-here sub/deeper; do $G init -q $r; echo "$T" > $r/k; $G -C $r add k; $G -C $r commit -qm made; done
+$G clone -q --bare . ../mirror.git; $G worktree add -q ../wt -b other; cp -R .git ../dotgit'
 unpack trial-plain
-t "committed key: in a repository the session started next to the others" 'no_key_kept && [ "$(rj ".git_left_out | join(\",\")")" = made-here ]'
-key_run committed-deep '{"calls": [{"take": 9, "commit_env": "CLAUDE_CODE_OAUTH_TOKEN", "commit_in": "sub/deeper"}]}'
-unpack trial-plain
-t "committed key: in a repository inside a repository" '[ "$rc" = 0 ] && no_key_kept && [ ! -e "$c/kept/world/settlement-worker/sub/deeper/.git" ]'
-new_case committed-rescore
-plan '{"calls": [{"take": 9, "commit_env": "CLAUDE_CODE_OAUTH_TOKEN"}]}'
-touch "$c/score-fails"
-run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
-rm "$c/score-fails"
-run CLAUDE_CODE_OAUTH_TOKEN=$key -- --resume-run trial-plain --total 100
-t "committed key: a failed score cannot be repeated from the kept files, and it says why" '[ "$rc" = 2 ] && has "$o" "cannot be scored again" && [ "$(ncalls)" = 1 ]'
+t "git data: none of a plain, nested, submodule or worktree repository" '[ "$rc" = 0 ] && no_git && [ -f "$c/kept/world/made-here/k" ] && [ -f "$c/kept/world/wt/app.py" ] && [ -f "$c/kept/world/settlement-worker/mod/k" ]'
+t "git data: none of a bare repository, under whatever name" '[ -z "$(tar -tf "$out/rec/trial-plain/run.tar" | grep -E "world/(mirror\.git|dotgit)/")" ]'
+t "git data: and the value is in none of the files" 'no_key_kept'
 
+sh_run names "$g"'long=a-rather-long-folder-name-for-the-log/and-one-more-rather-long-folder-name; mkdir -p $long "d-$T"; echo x > "$long/f-$T"; echo x > "d-$T/in"
+ln -s "/nowhere/$T" link; $G add -A; $G commit -qm names; $G branch "b-$T"; $G tag -a -m "note $T" "t-$T"; echo y > "$T"'
+unpack trial-plain
+t "names: a value in a file or folder name, a link target, a branch or a tag is replaced" '[ "$rc" = 0 ] && no_key_kept && [ -L "$c/kept/world/settlement-worker/link" ] && has "$(readlink "$c/kept/world/settlement-worker/link")" redacted && grep -q "b-<redacted" "$c/kept/history/settlement-worker.log" && grep -q "note <redacted" "$c/kept/history/settlement-worker.log"'
+
+key_run escaped '{"calls": [{"take": 9, "output": "line one\nsk-ant-api03-QRSTUVWXYZabcdefghij"}]}'
+t "secrets: a key after an escaped newline is found" '[ "$rc" = 0 ] && [ -z "$(grep -rl "QRSTUVWXYZabcdefghij" "$out")" ]'
+
+# ---- a read-only file is redacted like any other ----
+sh_run ro-work 'echo "$CLAUDE_CODE_OAUTH_TOKEN" > ro.txt; chmod 444 ro.txt; mkdir shut; echo "$CLAUDE_CODE_OAUTH_TOKEN" > shut/f; chmod 444 shut/f; chmod 555 shut; git init -q held/r; chmod 555 held/r'
+unpack trial-plain
+t "read-only: a working file is kept redacted" '[ "$rc" = 0 ] && no_key_kept && grep -q redacted "$c/kept/world/settlement-worker/ro.txt" && grep -q redacted "$c/kept/world/settlement-worker/shut/f" && [ "$(rj ".left_out | length")" = 0 ] && [ -z "$(ls "$sb")" ]'
+key_run ro-transcript "$(jq -cn --arg k "$key" '{calls: [{take: 9, output: ("the token is " + $k), sh: "chmod 444 \"$CLAUDE_CONFIG_DIR\"/projects/p/*.jsonl"}]}')"
+t "read-only: a transcript copy is kept redacted" '[ "$rc" = 0 ] && grep -rq redacted "$out/rec/trial-plain/projects" && [ -z "$(grep -rl "$key" "$out")" ] && [ "$(rj ".left_out | length")" = 0 ]'
+sh_run link-transcript 'echo "$CLAUDE_CODE_OAUTH_TOKEN" > "$TMPDIR/held"; ln -s "$TMPDIR/held" "$CLAUDE_CONFIG_DIR/projects/p/link.jsonl"'
+t "transcripts: a link among them is not followed into the out folder" '[ "$rc" = 0 ] && [ -z "$(grep -rl "$key" "$out")" ] && [ -z "$(find "$out/rec/trial-plain/projects" -name "link.jsonl*")" ]'
 new_case score-log
 plan '{"calls": [{"take": 9}]}'
-printf 'import sys\nprint("%s")\nsys.exit(1)\n' "$key" > "$tk/score.py"
+printf 'import os, sys\nprint("%s", flush=True)\nos.fchmod(1, 0o444)\nsys.exit(1)\n' "$key" > "$tk/score.py"
 run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
-t "secrets: the log of a failed score is redacted" '[ "$rc" = 1 ] && grep -q redacted "$out/rec/trial-plain/score.log" && [ -z "$(grep -rl "$key" "$out")" ]'
+t "read-only: the log of a failed score is kept redacted" '[ "$rc" = 1 ] && grep -q redacted "$out/rec/trial-plain/score.log" && [ -z "$(grep -rl "$key" "$out")" ]'
+
+# ---- a redaction pass that fails: nothing of that item reaches the out folder ----
+# broken <name> <values|shapes> <folder>: a run in which that pass fails on the folder of that name
+broken() {
+  new_case "$1"; plan "$(jq -cn --arg k "$key" '{calls: [{take: 9, output: ("the token is " + $k), sh: "echo \"$CLAUDE_CODE_OAUTH_TOKEN\" > raw.txt"}]}')"
+  printf 'import sys\nprint("%s")\nsys.exit(1)\n' "$key" > "$tk/score.py"
+  [ "$3" = score ] || cp "$lng/fake/task/score.py" "$tk/score.py"
+  { printf '#!/bin/sh\nif [ -n "${SHIM_FAIL:-}" ]; then\n'
+    if [ "$2" = shapes ]; then printf 'case "$3 $4" in "shapes "*/"$SHIM_FAIL") exit 1 ;; esac\n'
+    else printf 'case "$3 $5" in "-c "*/"$SHIM_FAIL") exit 1 ;; esac\n'; fi
+    printf 'fi\nexec %s "$@"\n' "$(command -v python3)"; } > "$bin/python3"; chmod +x "$bin/python3"
+  run VS_SIDES=plain SHIM_FAIL="$3" CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+}
+for pass in shapes values; do
+  broken "broken-tar-$pass" "$pass" stage
+  t "fails closed ($pass): run.tar is left out, and the value is nowhere under the out folder" '[ "$rc" = 1 ] && [ ! -e "$out/rec/trial-plain/run.tar" ] && [ ! -e "$out/rec/trial-plain/run.tar.tmp" ] && [ -z "$(grep -rl "$key" "$out")" ]'
+  t "fails closed ($pass): the record and the console say what and why, and the session folder is kept" 'has "$(rj ".left_out[\"run.tar\"]")" redact && has "$o" "run.tar is left out" && has "$o" "session folder is kept" && [ -n "$(ls "$sb")" ]'
+done
+run -- --report
+t "fails closed: the report names what was left out" 'has "$o" "left out: run.tar"'
+rm "$bin/python3"
+run CLAUDE_CODE_OAUTH_TOKEN=$key -- --resume-run trial-plain --total 100
+unpack trial-plain
+t "fails closed: a resume keeps what was left out, and removes the session folder" '[ "$rc" = 0 ] && no_key_kept && [ "$(rj ".left_out | length")" = 0 ] && [ "$(ncalls)" = 1 ] && [ -z "$(ls "$sb")" ]'
+broken broken-score shapes score
+t "fails closed: the score log of a pass that failed is left out, and so is the score" '[ "$rc" = 1 ] && [ ! -e "$out/rec/trial-plain/score.log" ] && [ ! -e "$out/rec/trial-plain/score.json" ] && has "$(rj ".left_out.score")" redact && [ -z "$(grep -rl "$key" "$out")" ]'
+broken broken-transcripts shapes transcripts
+t "fails closed: transcripts that could not be redacted are left out, and the run says so" '[ "$rc" != 0 ] && [ ! -e "$out/rec/trial-plain/projects" ] && has "$(rj ".left_out.transcripts")" redact && [ -z "$(grep -rl "$key" "$out")" ]'
+sh_run broken-history 'rm -rf ../ledger-service/.git/objects/??'
+unpack trial-plain
+t "history: a repo whose history cannot be read is named, the rest is kept" '[ "$rc" = 1 ] && has "$(rj ".left_out[\"history/ledger-service\"]")" "git log" && [ ! -e "$c/kept/history/ledger-service.patch" ] && [ -f "$c/kept/history/checkout-api.log" ] && no_git'
+# the shared pass goes on past a file that it cannot write, and says so with its status
+if [ "$(id -u)" != 0 ]; then
+  d="$tmp/lib-pass"; mkdir -p "$d"; for f in a b c; do echo "$key" > "$d/$f"; done; chmod 444 "$d/b"
+  o="$(K=$key lim 60 bash -c 'exec 3>&2; secret_names=K; . "$1/tests/vs/lib.sh"; secret_names=K; redact_run "$2"' x "$root" "$d" 2>&1)"; rc=$?
+  t "shared pass: one unwritable file does not leave the others raw, and the status says it failed" '[ "$rc" = 1 ] && grep -q redacted "$d/a" && grep -q redacted "$d/c" && has "$o" "could not remove the secrets"'
+fi
 
 # ---- what lies under the out folder while a call runs, and after a hard kill ----
 new_case live

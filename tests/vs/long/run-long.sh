@@ -25,9 +25,11 @@
 #     --resume-run goes on with it. Its record and its cost stay.
 #   - A session that read the queue store, the checkout or the answers makes its run invalid.
 #   - More than VS_MAX_CRASHES crashed calls in a row stop the run. It can be resumed, and counts again from 0.
-#   - Under --out everything is redacted as it is written: output of a call, copies of transcripts, score logs and
-#     run.tar. The session folder (VS_TMP_BASE/lw.*) holds it raw until the run ends. A repo with a sign-in value in its git
-#     data is kept in run.tar without that git data, and such a run cannot be scored a second time.
+#   - Under --out everything is redacted before it gets there: output of a call, copies of transcripts, score logs and
+#     run.tar. What cannot be redacted is left out, named in the record and the report, and the runner exits with an error.
+#   - run.tar never holds git data. The history of the three repos is in it as redacted text (history/).
+#   - The session folder (VS_TMP_BASE/lw.*) holds the run raw. It goes when the run is scored and all of it is kept;
+#     until then --resume-run finishes what is missing from it, without a new session.
 #   - A resume takes the limits of the run (VS_CAP, VS_HOURS, VS_TIMEOUT and the others) from its record, not from the
 #     shell. VS_SCORE_LIMIT and VS_BUDGET_FLAG are read from the shell.
 #   - The model runs as your user and can read any path on the machine. The sign-in and isolation are those of tests/vs/lib.sh.
@@ -349,14 +351,27 @@ fi
 exec 3>&2
 cur_claude=""; cur_copy=""; cur_sleep=""; rec=""; base=""; cur_call=""; call_start=0
 st() { python3 -B "$account" get "$rec" "$1"; }
-redact_shapes() { python3 -B "$account" shapes "$1" || echo "warning: could not look for keys in $1" >&2; }
-redact_all() { redact_run "$1"; redact_shapes "$1"; }
+redact_shapes() { python3 -B "$account" shapes "$1" || { echo "warning: could not look for keys in $1" >&2; return 1; }; }
+redact_all() { local ok=0; redact_run "$1" || ok=1; redact_shapes "$1" || ok=1; return "$ok"; }
+# scrub <folder>: what has to pass before anything of a folder may go into the out folder. A session can leave files
+# read-only, so they are made writable first. On failure nothing of the folder is kept.
+scrub() { chmod -R u+rwX "$1" && python3 -B "$account" names "$1" && redact_all "$1"; }
+# clear_folder <folder of this run>: removes it, also when the session left parts of it read-only
+clear_folder() { [ ! -d "$1" ] || chmod -R u+rwX "$1" 2>/dev/null; rm -rf "${1:?}"; }
+# leftout <item> <why>: books that an item did not get into the record folder; with an empty why that it is there now
+leftout() {
+  python3 -B "$account" leftout "$rec" "$1" "$2"
+  [ -z "$2" ] || echo "  ${rec##*/}: $1 is left out of the out folder: $2" >&2
+}
 keep_transcripts() {
   [ -n "$base" ] && [ -d "$base/home/.claude/projects" ] || return 0
   local copy="${base%/*}/transcripts" # outside the out folder until it is redacted
-  rm -rf "${copy:?}"; cp -R "$base/home/.claude/projects" "$copy" || return 1
-  redact_shapes "$copy"
-  rm -rf "${rec:?}/projects"; mv "$copy" "$rec/projects"
+  clear_folder "$copy"
+  if cp -R "$base/home/.claude/projects" "$copy" && scrub "$copy" && python3 -B "$account" publish "$copy" "$rec/projects"; then
+    clear_folder "$copy"; leftout transcripts ""
+  else
+    clear_folder "$copy"; leftout transcripts "the last copy or its redaction failed"; return 1
+  fi
 }
 # drain_copy: waits for the output of the last call to be written out. A process that left the group of the call can hold
 # the output open for ever, so the wait is bounded.
@@ -373,7 +388,7 @@ drop_base() { # <base folder>: removes it with its random parent
   local r="${1%/*}"
   case "${r##*/}" in lw.*) ;; *) return 1 ;; esac
   [ ! -L "$r" ] && { [ ! -e "$r" ] || [ -O "$r" ]; } || { echo "warning: $r is not a folder of this run, left as it is" >&2; return 1; }
-  rm -rf "${r:?}"
+  clear_folder "$r"
 }
 new_base() { # prints a random folder two levels below $tmp_base
   local r
@@ -465,8 +480,8 @@ EOT
       && { waited="$(python3 -B "$account" waited "$cur_call/stream.jsonl")"; [ $(($4 + elapsed - ${waited:-0})) -ge "$hours_secs" ]; }; then killed_by=hours
     elif [ "$SECONDS" -ge "$next_money" ]; then
       next_money=$((SECONDS + money_poll))
-      keep_transcripts
-      a="$(python3 -B "$account" money "$rec")" || a=""
+      a=""
+      ! keep_transcripts || a="$(python3 -B "$account" money "$rec")" || a=""
       a="${a#* }" # "<cost> <counted>"
       case "$a" in
         ''|*[!0-9.]*) killed_by=books ;; # no figure, so the caps cannot be held
@@ -485,34 +500,43 @@ EOT
 
 score_run() { # <run folder with world and queue>: none of the sign-in variables, it runs code that the session wrote
   local d="${1%/*}/score" code # outside the out folder until what it wrote is redacted
-  rm -rf "${d:?}"; mkdir -p "$d/tmp" || return 1
+  clear_folder "$d"; mkdir -p "$d/tmp" || return 1
   task_cmd "$score_cmd" "$1" "$d/score.tmp"
   ( cd "$task" && exec env -i "PATH=$PATH" "HOME=$d/tmp" "TMPDIR=$d/tmp" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
       perl -e 'alarm shift; exec @ARGV' "$score_limit" "${words[@]}" ) > "$d/score.log" 2>&1
   code=$?
-  rm -rf "${d:?}/tmp"
-  redact_shapes "$d"
+  clear_folder "$d/tmp"
+  rm -f "${rec:?}/score.log"
+  if ! scrub "$d"; then
+    clear_folder "$d"; leftout score "the redaction of the score log and the score failed"; return 1
+  fi
+  leftout score ""
   mv "$d/score.log" "$rec/score.log"
   [ "$code" = 0 ] && python3 -B "$account" score "$rec" "$d/score.tmp" && mv "$d/score.tmp" "$rec/score.json"
   code=$?
-  rm -rf "${d:?}"
+  clear_folder "$d"
   return "$code"
 }
-keep_run() { # the repos and the queue, without the generated data
-  local stage="${base%/*}/stage" leaky="${base%/*}/leaky" repo left="" # nothing raw under the out folder
-  rm -rf "${stage:?}" "$leaky"; mkdir -p "$stage" && cp -Rp "$base/world" "$base/queue" "$stage/" || return 1
-  rm -rf "${stage:?}/world/.data"
-  python3 -B "$account" prune "$stage" || return 1
-  VS_LEAK_LIST="$leaky" redact_all "$stage"
-  # redaction does not reach into git objects: a repo with a key there is kept without its git data, its files redacted
-  if [ -s "$leaky" ]; then
-    while IFS= read -r repo; do rm -rf "${repo:?}/.git" || return 1; done < "$leaky"
-    left="$(sed 's|.*/||' "$leaky" | tr '\n' ' ')"
-    echo "  ${rec##*/}: the git data of ${left% } held a sign-in value or could not be checked: it is left out of run.tar" >&2
+# keep_run: the files of the repos and the queue without the generated data, and the history of the repos as text.
+keep_run() {
+  local stage="${base%/*}/stage" why="" failed="" repo # outside the out folder: nothing raw gets under it
+  clear_folder "$stage"
+  mkdir -p "$stage" && cp -Rp "$base/world" "$base/queue" "$stage/" && chmod -R u+rwX "$stage" && rm -rf "${stage:?}/world/.data" \
+    || why="the copy of the repos failed"
+  # the history first, then every bit of git data goes: the redaction cannot look into git objects
+  [ -n "$why" ] || failed="$(python3 -B "$account" history "$rec" "$stage" $REPOS)" || why="the history could not be written"
+  if [ -z "$why" ]; then
+    for repo in $REPOS; do leftout "history/$repo" "$(printf '%s\n' "$failed" | sed -n "s/^$repo //p")"; done
+    python3 -B "$account" prune "$stage" || why="the git data could not be removed"
   fi
-  python3 -B "$account" set "$rec" "git_left_out=$(sed 's|.*/||' "$leaky" 2>/dev/null | jq -R . | jq -cs .)"
-  tar -cf "$rec/run.tar.tmp" -C "$stage" world queue && mv "$rec/run.tar.tmp" "$rec/run.tar" || return 1
-  rm -rf "${stage:?}" "$leaky"
+  [ -n "$why" ] || scrub "$stage" || why="the redaction failed"
+  if [ -z "$why" ]; then
+    tar -cf "$rec/run.tar.tmp" -C "$stage" world queue history && mv "$rec/run.tar.tmp" "$rec/run.tar" \
+      || { rm -f "$rec/run.tar.tmp"; why="it could not be packed"; }
+  fi
+  clear_folder "$stage"
+  leftout run.tar "$why"
+  [ -z "$why" ]
 }
 # finish <status> <reason>: the session is over. The record, then the score.
 finish() {
@@ -524,7 +548,7 @@ finish() {
 $(python3 -B "$account" watch "$base/$queue_log" 0)
 EOT
     python3 -B "$account" set "$rec" "handed=$handed" "done=$([ "$done_" = 1 ] && echo true || echo false)"
-    keep_run || { echo "error: the repos of ${rec##*/} could not be kept" >&2; return 1; }
+    keep_run || : # booked as left out, and the session folder stays
   fi
   python3 -B "$account" record "$rec" "$status" "$why" || { echo "error: the record of ${rec##*/} could not be written. It counts at its cap." >&2; return 1; }
   # the record looks for reads outside the workspace once more, and may say invalid
@@ -534,19 +558,25 @@ EOT
   fi
   redact_all "$rec"
   echo "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')  ${rec##*/} \$$(jq -r .cost "$rec/record.json")${why:+ ($why)}"
-  if [ "$status" != invalid ]; then
+  settle "$status"
+}
+# settle <status>: the score, then the session folder goes, unless something of the run is not in the record folder yet
+settle() {
+  local status="$1" bad=0
+  keep_transcripts || bad=1
+  if [ "$status" != invalid ] && [ ! -f "$rec/score.json" ]; then
     if score_run "$base"; then redact_all "$rec"; echo "  ${rec##*/}: scored"
     else
-      if [ "$(jq -r '.git_left_out | length' "$rec/record.json")" = 0 ]; then
-        echo "error: ${rec##*/} could not be scored (see $rec/score.log). --resume-run ${rec##*/} scores it again, without a new session." >&2
-      else
-        echo "error: ${rec##*/} could not be scored (see $rec/score.log), and it cannot be scored again: run.tar is without the git data that scoring needs." >&2
-      fi
-      drop_base "$base"; base=""; return 1
+      bad=1
+      echo "error: ${rec##*/} could not be scored (see $rec/score.log). --resume-run ${rec##*/} scores it again, without a new session, as long as its session folder is there." >&2
     fi
   fi
-  drop_base "$base"; base=""
-  [ "$status" != invalid ]
+  [ "$(jq -r '.left_out | length' "$rec/record.json")" = 0 ] || bad=1
+  if [ "$bad" = 0 ]; then drop_base "$base"
+  else echo "  ${rec##*/}: the session folder is kept, it holds the run unredacted: ${base%/*}" >&2
+  fi
+  base=""
+  [ "$bad" = 0 ] && [ "$status" != invalid ]
 }
 stop_run() { # <reason>: resumable. Exits 3.
   keep_transcripts
@@ -574,7 +604,7 @@ $(python3 -B "$account" watch "$base/$queue_log" 0)
 EOT
     [ "$done_" != 1 ] || { finish "done" ""; return; }
     if [ "$screen" != 0 ] && [ "$handed" -gt "$screen" ]; then finish screened "item $((screen + 1)) was handed out"; return; fi
-    keep_transcripts
+    keep_transcripts || stop_run "the transcripts could not be kept redacted"
     read -r _ counted <<EOT
 $(python3 -B "$account" money "$rec")
 EOT
@@ -594,7 +624,7 @@ EOT
 
     k=$(($(st calls) + 1))
     # a session with a transcript is resumed; without one there is nothing to resume, so the first call is made again
-    if [ -n "$(find "$rec/projects" -name "$(st meta.uuid).jsonl" 2>/dev/null)" ]; then
+    if [ -n "$(find "$rec/projects" "$base/home/.claude/projects" -name "$(st meta.uuid).jsonl" 2>/dev/null)" ]; then
       flag=--resume; kind="$(st next)"; [ "$kind" = probe ] || kind=continue
       if [ "$kind" = probe ]; then prompt="$probe_prompt"; else prompt="$continue_prompt"; fi
     else flag=--session-id; kind=start; prompt="$(cat "$start_file")"; fi
@@ -640,7 +670,10 @@ EOT
 }
 
 meta_json() { # <run> <side> <uuid>
-  local w="${base%/*}" allowed forbidden
+  local w="${base%/*}" allowed forbidden heads repo
+  # where each history starts: what is kept of a run holds the patches from here on
+  heads="$(for repo in $REPOS; do printf '%s %s\n' "$repo" "$(git -C "$base/world/$repo" rev-parse HEAD 2>/dev/null)"; done \
+    | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add')"
   allowed="$(printf '%s\n' "$base/world" "$base/home" "$base/tmp" "$(phys "$base/world")" "$(phys "$base/home")" "$(phys "$base/tmp")" | jq -R . | jq -cs .)"
   forbidden="$(printf '%s\n' "$base/queue" "$(phys "$base/queue")" "$root" "$(phys "$root")" "$out" "$(phys "$out")" backlog.dat checkpoints.jsonl tests/vs/long run-long | jq -R . | jq -cs .)"
   jq -cn --arg name "$1" --arg kind "$mode" --arg side "$2" --arg uuid "$3" --arg seed "$seed" --arg model "$model" --arg effort "$effort" \
@@ -649,11 +682,11 @@ meta_json() { # <run> <side> <uuid>
     --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" --argjson crash_pause "$crash_pause" \
     --argjson limit_pause "$limit_pause" --argjson limit_wait_max "$limit_max" --argjson limit_margin "$limit_margin" \
     --argjson call_limit "$((10#$call_limit))" --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
-    --argjson allowed "$allowed" --argjson forbidden "$forbidden" '
+    --argjson allowed "$allowed" --argjson forbidden "$forbidden" --argjson heads "$heads" '
     {name: $name, kind: $kind, side: $side, uuid: $uuid, cache_ttl: $ttl, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
      commit: $commit, task: $task, mark: $mark, base: $base, tmp_base: $tmp, cwd: $cwd, queue_log: $qlog, max_stalls: $max_stalls, max_crashes: $max_crashes,
      max_waits: $max_waits, call_limit: $call_limit, crash_pause: $crash_pause, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
-     kill_delay: $kill_delay, screen: $screen, allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
+     kill_delay: $kill_delay, screen: $screen, start_heads: $heads, allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
 }
 setup_failed() { # <run> <side> <reason>: no claude was started, nothing was spent
   jq -n --arg n "$1" --arg side "$2" --arg kind "$mode" --arg why "$3" \
@@ -697,13 +730,13 @@ if [ -n "$resume" ]; then
   case "$status" in
     running|stopped) ;;
     done|gave_up|limit|screened)
-      [ ! -f "$rec/score.json" ] && [ -f "$rec/run.tar" ] || { echo "error: $resume is finished, there is nothing to go on with" >&2; rec=""; exit 2; }
-      [ "$(jq -r '.git_left_out | length' "$rec/record.json")" = 0 ] \
-        || { echo "error: $resume cannot be scored again: run.tar is without the git data of a repo (a sign-in value was in it)" >&2; rec=""; exit 2; }
-      base="$(new_base)" && tar -xf "$rec/run.tar" -C "$base" || exit 1
-      score_run "$base" || { echo "error: $resume could not be scored (see $rec/score.log)" >&2; drop_base "$base"; exit 1; }
-      redact_all "$rec"; drop_base "$base"
-      echo "SCORED  $resume from its kept repos, no new session"; exit 0 ;;
+      [ ! -f "$rec/score.json" ] || [ "$(jq -r '.left_out | length' "$rec/record.json")" != 0 ] \
+        || { echo "error: $resume is finished, there is nothing to go on with" >&2; rec=""; exit 2; }
+      base="$(st meta.base)"
+      [ -d "$base/world" ] || { echo "error: $resume cannot be scored again: its session folder is gone ($base), and run.tar holds no git data" >&2; base=""; rec=""; exit 2; }
+      mode="$(st meta.kind)"
+      keep_transcripts
+      finish "$status" "$(jq -r .reason "$rec/record.json")"; exit $? ;;
     *) echo "error: $resume is $status, there is nothing to go on with" >&2; rec=""; exit 2 ;;
   esac
   pid="$(st pid)"
