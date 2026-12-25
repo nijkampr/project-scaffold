@@ -117,7 +117,7 @@ redact_run() { # <rundir>
   [ -n "$secret_names" ] || return 0
   # shellcheck disable=SC2086
   python3 -B -I -c '
-import json, os, subprocess, sys
+import json, os, stat, subprocess, sys
 vals = []
 for n in sys.argv[2:]:
     v = os.environ.get(n, "")
@@ -133,10 +133,14 @@ for d, ds, fs in os.walk(sys.argv[1], onerror=failed.append):
         ds.remove(".git")
     for f in fs:
         p = os.path.join(d, f)
-        # a kept archive is checked when it is made, and a replacement inside it would damage it
-        if os.path.islink(p) or p == os.path.join(sys.argv[1], "run.tar"):
+        # an archive that the caller made and checked: a replacement inside it would damage it. Named by the caller, because
+        # a session can give a file of its own any name
+        if p == os.environ.get("VS_KEPT_ARCHIVE"):
             continue
         try:
+            # a link has no content of its own, and reading a pipe would never end
+            if not stat.S_ISREG(os.lstat(p).st_mode):
+                continue
             b = open(p, "rb").read()
             o = b
             for v, r in vals:

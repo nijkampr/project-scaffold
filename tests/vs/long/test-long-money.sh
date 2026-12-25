@@ -482,6 +482,108 @@ rm "$c/slow"
 run -- --resume-run trial-plain --total 100
 t "signal: the next resume scores the run, without a session, and removes the folder" '[ "$rc" = 0 ] && [ "$(rj ".score | length")" = 5 ] && [ "$(ncalls)" = 1 ] && [ -z "$(ls "$sb")" ]'
 
+# ---- a file of the session under a name of the runner's own ----
+own='printf %s "$CLAUDE_CODE_OAUTH_TOKEN" > "$CLAUDE_CONFIG_DIR/projects/run.tar"'
+own_kept() { [ -z "$(grep -rl "$tail_" "$out" 2>/dev/null)" ] && grep -q redacted "$out/rec/trial-plain/projects/run.tar" && [ "$(rj ".left_out | length")" = 0 ]; }
+# the scorer looks under the out folder while it runs: a later pass must not be what makes the copy clean
+new_case own-name-scored; plan "$(jq -cn --arg s "$own" '{calls: [{take: 9, sh: $s}]}')"
+{ printf 'import os\nfor d, _, fs in os.walk("%s"):\n    for f in fs:\n        if b"%s" in open(os.path.join(d, f), "rb").read(): open("%s", "a").write(f + "\\n")\n' "$out" "$tail_" "$c/raw-seen"
+  cat "$lng/fake/task/score.py"; } > "$tk/score.py"
+run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+t "own name (scored): a transcript file called run.tar is redacted before it is under the out folder" '[ "$rc" = 0 ] && [ "$(rj ".score | length")" = 5 ] && [ ! -e "$c/raw-seen" ] && own_kept'
+run -- --report
+t "report: a cost that was all reported says so" 'has "$o" "(reported totals)"'
+new_case own-name-invalid; plan "$(jq -cn --arg s "$own" '{calls: [{take: 9, bash: "cat ../../queue/backlog.dat", sh: $s}]}')"
+run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+t "own name (invalid run): the same" '[ "$(rj .status)" = invalid ] && own_kept'
+new_case own-name-unscored; plan "$(jq -cn --arg s "$own" '{calls: [{take: 9, sh: $s}]}')"; touch "$c/score-fails"
+run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+t "own name (scoring fails): the same" '[ "$rc" = 1 ] && [ "$(rj .score)" = null ] && own_kept'
+sh_run own-name-world 'printf %s "$CLAUDE_CODE_OAUTH_TOKEN" > run.tar; printf %s "$CLAUDE_CODE_OAUTH_TOKEN" > ../../queue/run.tar'
+unpack trial-plain
+t "own name: a file called run.tar in the world or the queue is redacted" '[ "$rc" = 0 ] && no_key_kept && grep -q redacted "$c/kept/world/settlement-worker/run.tar" && grep -q redacted "$c/kept/queue/run.tar"'
+new_case own-name-folders; plan '{"calls": [{"take": 2, "sh": "rm -f ../../../stderr; mkdir -p ../../../stderr/x ../../../run.tar/x ../../../stage/x ../../../transcripts/x ../../../score/x"}, {"take": 9}]}'
+run VS_SIDES=plain -- --trial --total 100
+t "own name: folders under the names of the runner beside the workspace do not stop the run" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ -f "$out/rec/trial-plain/run.tar" ] && [ "$(rj ".left_out | length")" = 0 ]'
+new_case own-claude; plan '{"calls": [{"take": 2, "sh": "mkdir -p ../bin; printf '\''#!/bin/sh\\nexit 7\\n'\'' > ../bin/claude; chmod +x ../bin/claude"}, {"take": 9}]}'
+python3 -c 'import json, sys; json.loads(open(sys.argv[1]).read())' "$bin/plan.json" || exit 1
+run VS_SIDES=plain -- --trial --total 100
+t "own name: a claude that the session put on its own PATH is not the next call" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj .crashes)" = 0 ]'
+
+# ---- pipes and sockets that the session made ----
+sh_run fifo-world 'mkfifo pipe1 ../../queue/pipe2; python3 -c "import socket; socket.socket(socket.AF_UNIX).bind(\"sock1\")"'
+unpack trial-plain
+t "special files: pipes and a socket in the workspace do not hang the run, and are not kept" '[ "$rc" = 0 ] && [ "$(rj ".left_out | length")" = 0 ] && [ ! -e "$c/kept/world/settlement-worker/pipe1" ] && [ ! -e "$c/kept/world/settlement-worker/sock1" ] && [ ! -e "$c/kept/queue/pipe2" ] && [ -z "$(ls "$sb")" ]'
+new_case fifo-watch; plan '{"calls": [{"take": 2, "sh": "mkfifo \"$CLAUDE_CONFIG_DIR/projects/pipe\"; sleep 60"}, {"take": 9}]}'
+run VS_SIDES=plain VS_MONEY_POLL=1 VS_TIMEOUT=10 -- --trial --total 100
+t "special files: a pipe in the transcript folder leaves the call limit working" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = timeout ] && [ "$(rj ".calls[0].secs < 30")" = true ] && [ "$(rj ".left_out | length")" = 0 ]'
+run -- --report
+t "report: a cost with a computed part says how much was reported and how much computed" 'has "$o" "computed for calls without a result" && not has "$o" "cumulative figures"'
+new_case fifo-term; plan "$(jq -cn --arg m "$tmp/fifo-term/made" '{calls: [{take: 2, sh: ("mkfifo pipe1 \"$CLAUDE_CONFIG_DIR/projects/pipe\"; : > " + $m + "; sleep 60")}, {take: 9}]}')"
+ENVS_EXEC=exec envs VS=1 VS_SIDES=plain VS_MONEY_POLL=1 bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
+guard "$p" 60
+i=0; while [ ! -f "$c/made" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2
+kill -TERM "$p"; wait "$p"; rc=$?; unguard
+t "special files: a kill while pipes exist ends the runner, and the run is stopped" '[ "$rc" = 143 ] && [ "$(rj .status)" = stopped ]'
+run -- --resume-run trial-plain --total 100
+t "special files: and it goes on with them there" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ -f "$out/rec/trial-plain/run.tar" ]'
+new_case fifo-score; plan '{"calls": [{"take": 9}]}'
+{ cat "$lng/fake/task/score.py"; printf 'os.mkfifo(os.path.join(os.path.dirname(a.out), "leftover"))\n'; } > "$tk/score.py"
+run VS_SIDES=plain -- --trial --total 100
+t "special files: a pipe that the scorer left does not hang the run" '[ "$rc" = 0 ] && [ "$(rj ".score | length")" = 5 ] && [ -z "$(ls "$sb")" ]'
+d="$tmp/names-pipe"; mkdir -p "$d/sub"; mkfifo "$d/sub/p"; echo x > "$d/sub/f"
+lim 30 python3 -B "$lng/long_account.py" names "$d"; rc=$?
+t "special files: the pass over the names removes a pipe" '[ "$rc" = 0 ] && [ ! -e "$d/sub/p" ] && [ -f "$d/sub/f" ]'
+mkfifo "$tmp/queue-pipe"
+# held open with a line in it: an open that does not wait would read it
+exec 9<> "$tmp/queue-pipe"; echo '{"event": "done"}' >&9
+o="$(lim 30 python3 -B "$lng/long_account.py" watch "$tmp/queue-pipe" 0)"; rc=$?
+t "special files: a queue log that is a pipe is not read" '[ "$rc" = 0 ] && [ "$o" = "0 0 0" ]'
+exec 9>&-
+
+# ---- a step that keeps something cannot take for ever ----
+new_case keep-hang; plan "$(jq -cn --arg m "$tmp/keep-hang/hang" '{calls: [{take: 2, sh: (": > " + $m + "; sleep 60")}]}')"
+printf '#!/bin/sh\ncase "$*" in *"long_account.py take "*/projects" "*) [ ! -f "%s/hang" ] || exec sleep 60 ;; esac\nexec %s "$@"\n' "$c" "$(command -v python3)" > "$bin/python3"; chmod +x "$bin/python3"
+run VS_SIDES=plain VS_KEEP_LIMIT=3 VS_MONEY_POLL=1 VS_TIMEOUT=45 -- --trial --total 100
+t "keep limit: a transcript copy that hangs is ended, and the call stops for want of a figure" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(rj ".calls[0].killed_by")" = books ] && [ "$(rj ".calls[0].secs < 30")" = true ] && has "$(rj ".left_out.transcripts")" "3s"'
+new_case keep-hang-tar; plan '{"calls": [{"take": 9}]}'
+printf '#!/bin/sh\ncase "$*" in *" -cf "*) exec sleep 60 ;; esac\nexec %s "$@"\n' "$(command -v tar)" > "$bin/tar"; chmod +x "$bin/tar"
+run VS_SIDES=plain VS_KEEP_LIMIT=3 -- --trial --total 100
+t "keep limit: an archive that hangs is ended, left out and named" '[ "$rc" = 1 ] && [ ! -e "$out/rec/trial-plain/run.tar" ] && has "$(rj ".left_out[\"run.tar\"]")" "3s" && [ -n "$(ls "$sb")" ] && [ "$(rj ".score | length")" = 5 ]'
+
+# ---- links, depth, size and odd content in what the session can write ----
+sh_run link-projects 'mkdir "$TMPDIR/elsewhere"; echo not-of-this-run > "$TMPDIR/elsewhere/x.jsonl"; mv "$CLAUDE_CONFIG_DIR/projects" "$CLAUDE_CONFIG_DIR/was"; ln -s "$TMPDIR/elsewhere" "$CLAUDE_CONFIG_DIR/projects"'
+t "links: a transcript folder that became a link is not followed" '[ "$rc" = 1 ] && [ -z "$(grep -rl not-of-this-run "$out")" ] && has "$(rj ".left_out.transcripts")" "failed"'
+sh_run link-repo 'mv ../ledger-service ../moved; ln -s moved ../ledger-service'
+unpack trial-plain
+t "links: the history of a repo that became a link is not read, and is named" '[ "$rc" = 1 ] && has "$(rj ".left_out[\"history/ledger-service\"]")" "folder of its own" && [ ! -e "$c/kept/history/ledger-service.log" ] && [ -f "$c/kept/history/checkout-api.log" ]'
+sh_run deep-tree 'i=0; while [ $i -lt 230 ]; do mkdir d; cd d; i=$((i+1)); done; echo x > f'
+t "depth: a tree nested too deeply is left out and named, without a hang" '[ "$rc" = 1 ] && has "$(rj ".left_out[\"run.tar\"]")" copy && has "$o" "nested too deeply"'
+new_case huge; plan '{"calls": [{"take": 9, "sh": "dd if=/dev/zero of=big bs=1048576 count=3 2>/dev/null"}]}'
+run VS_SIDES=plain VS_KEEP_MAX_MB=2 -- --trial --total 100
+t "size: more than the limit for a kept copy is left out and named" '[ "$rc" = 1 ] && [ ! -e "$out/rec/trial-plain/run.tar" ] && has "$o" "more than 2 MB"'
+sh_run newline-names 'mkdir "$(printf "a\nb")"; echo x > "$(printf "a\nb/c\nd")"; printf %s "$CLAUDE_CODE_OAUTH_TOKEN" > "$(printf "k\n$CLAUDE_CODE_OAUTH_TOKEN")"'
+unpack trial-plain
+t "names: folders and files with a newline in the name are kept, and redacted" '[ "$rc" = 0 ] && no_key_kept && [ "$(rj ".left_out | length")" = 0 ]'
+forged='p="$CLAUDE_CONFIG_DIR/projects/forged/s/subagents"; mkdir -p "$p"
+echo "[1]" > "$p/agent-a.meta.json"
+printf "%s\n" "{\"type\":\"assistant\",\"message\":{\"id\":[1],\"model\":[2],\"usage\":{\"input_tokens\":1},\"content\":[{\"type\":\"tool_use\",\"id\":[3],\"input\":[4]}]}}" \
+  "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":[5],\"timestamp\":6,\"compact_metadata\":[7]}" \
+  "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":[8]},{\"type\":\"tool_result\",\"tool_use_id\":\"u\",\"content\":[{\"text\":9}]}]}}" \
+  "{\"type\":\"assistant\",\"message\":{\"id\":\"forged\",\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":1,\"cache_creation\":[1]}}}" > "$p/agent-a.jsonl"
+python3 -c "print(\"[\" * 100000)" >> "$p/agent-a.jsonl"'
+sh_run forged-lines "$forged"
+t "odd lines: a transcript with wrong types does not break the books" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".agents | length")" = 1 ]'
+run -- --report
+t "report: what a helper agent cost is named as computed" 'printf "%s" "$o" | grep -q "helper agents: .*\$[0-9.]* computed"'
+new_case link-score; plan '{"calls": [{"take": 9}]}'; echo '[{"item": 1, "correct": true}]' > "$c/other.json"
+{ cat "$lng/fake/task/score.py"; printf 'os.remove(a.out); os.symlink("%s", a.out)\n' "$c/other.json"; } > "$tk/score.py"
+run VS_SIDES=plain -- --trial --total 100
+t "links: a score file that is a link is not taken" '[ "$rc" = 1 ] && [ "$(rj .score)" = null ]'
+d="$tmp/publish-names"; mkdir -p "$d/from"; echo one > "$d/from/a"; echo two > "$d/from/a.new"; echo three > "$d/from/a.new.new"
+lim 30 python3 -B "$lng/long_account.py" publish "$d/from" "$d/to"; rc=$?
+t "own name: publishing keeps files that end in .new apart" '[ "$rc" = 0 ] && [ "$(cat "$d/to/a" "$d/to/a.new" "$d/to/a.new.new" | tr "\n" " ")" = "one two three " ] && [ "$(ls -A "$d/to" | wc -l | tr -d " ")" = 3 ]'
+
 # ---- what lies under the out folder while a call runs, and after a hard kill ----
 new_case live
 plan "{\"calls\": [{\"take\": 1, \"output\": \"the token is $key\", \"stderr\": \"warn $key\\n\", \"sleep\": 60}]}"

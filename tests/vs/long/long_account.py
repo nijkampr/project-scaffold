@@ -15,7 +15,9 @@ Used by run-long.sh.
     long_account.py shapes FOLDER          replaces sign-in values and strings with the form of a key in every file under it
     long_account.py copy IN OUT ERRIN ERR  writes what a call prints to the two files, redacted line by line, and the time
                                            each line of the stream arrived (vs_at)
-    long_account.py names FOLDER           the same in file names and link targets
+    long_account.py names FOLDER           the same in file names and link targets; removes pipes and the like
+    long_account.py take ROOT SUB TO [NOT] copies the files, folders and links of ROOT/SUB, which the session could write, to
+                                           TO, without the entry NOT at its top
     long_account.py verify ARCHIVE         fails when the archive holds a sign-in value, also in base64
     long_account.py publish FROM TO        puts the files of a redacted copy into TO, one by one
     long_account.py history REC STAGE R..  writes the history of each repo R of STAGE/world as text into STAGE/history
@@ -48,6 +50,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -95,6 +98,69 @@ def walk_failed(error):
     raise error
 
 
+# A session can write anything into its folders. What is read from there is a regular file, and no more of it than these:
+MAX_DEPTH = 200  # folders below each other
+MAX_LINE = 64 * 1024 * 1024
+MAX_READ = 1024 * 1024 * 1024
+
+
+def open_regular(path, flags=0):
+    """A file for reading that is a regular file. Reading a pipe would never end, and /dev/zero behind a link neither."""
+    handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK | flags)
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        raise OSError("not a regular file: %s" % path)
+    return os.fdopen(handle, "rb")
+
+
+def open_up(path, mode, bits):
+    """What the session shut is opened for its owner, or it could not be copied."""
+    if mode & bits != bits:
+        os.chmod(path, stat.S_IMODE(mode) | bits)
+
+
+def take(root, sub, target, skip=None):
+    """Copies ROOT/SUB to TARGET: regular files, folders and links as links. Pipes, sockets and devices are not taken,
+    no link is followed (also not one of the folders down to SUB), and there is a limit to depth and size."""
+    most = int(os.environ.get("VS_KEEP_MAX_MB") or 1024) * 1024 * 1024
+    source = root
+    for part in sub.split("/"):
+        source = os.path.join(source, part)
+        if not stat.S_ISDIR(os.lstat(source).st_mode):
+            raise OSError("%s is not a folder" % sub)
+    stack, taken = [(source, target, 0)], 0
+    while stack:
+        folder, to, depth = stack.pop()
+        if depth > MAX_DEPTH:
+            raise OSError("folders are nested too deeply in %s" % sub)
+        open_up(folder, os.lstat(folder).st_mode, stat.S_IRWXU)
+        os.makedirs(to, exist_ok=True)
+        with os.scandir(folder) as entries:
+            found = list(entries)
+        for entry in found:
+            if depth == 0 and entry.name == skip:
+                continue
+            out = os.path.join(to, entry.name)
+            try:
+                info = os.lstat(entry.path)
+                if stat.S_ISLNK(info.st_mode):
+                    os.symlink(os.readlink(entry.path), out)
+                elif stat.S_ISDIR(info.st_mode):
+                    stack.append((entry.path, out, depth + 1))
+                elif stat.S_ISREG(info.st_mode):
+                    open_up(entry.path, info.st_mode, stat.S_IRUSR)
+                    with open_regular(entry.path, os.O_NOFOLLOW) as read_from, open(out, "xb") as write_to:
+                        for chunk in iter(lambda: read_from.read(1024 * 1024), b""):
+                            taken += len(chunk)
+                            if taken > most:
+                                raise OSError("%s holds more than %d MB" % (sub, most // (1024 * 1024)))
+                            write_to.write(chunk)
+                    os.chmod(out, stat.S_IMODE(info.st_mode) | 0o600)
+                    os.utime(out, ns=(info.st_atime_ns, info.st_mtime_ns))
+            except FileNotFoundError:
+                pass  # it was removed while the folder was copied
+
+
 def publish(source, target):
     """Puts the files of a redacted copy into the record folder, each in one step, so a kill at any moment leaves every
     file there, old or new. A link is not followed and not taken: what it points to was not redacted."""
@@ -103,10 +169,13 @@ def publish(source, target):
         os.makedirs(folder, exist_ok=True)
         for name in names:
             path = os.path.join(top, name)
-            if os.path.islink(path):
+            if not stat.S_ISREG(os.lstat(path).st_mode):
                 continue
-            shutil.copyfile(path, os.path.join(folder, name + ".new"))
-            os.replace(os.path.join(folder, name + ".new"), os.path.join(folder, name))
+            # a name that no file of the session can have taken
+            handle, new = tempfile.mkstemp(prefix=".publish-", dir=folder)
+            os.close(handle)
+            shutil.copyfile(path, new)
+            os.replace(new, os.path.join(folder, name))
 
 
 def redact_shapes(folder):
@@ -114,8 +183,8 @@ def redact_shapes(folder):
     for top, _, names in os.walk(folder, onerror=walk_failed):
         for name in names:
             path = os.path.join(top, name)
-            # the kept tar of a record folder was redacted before it was packed
-            if os.path.islink(path) or path == os.path.join(folder, "run.tar"):
+            # the archive the runner made was redacted before it was packed; the caller names it
+            if path == os.environ.get("VS_KEPT_ARCHIVE") or not stat.S_ISREG(os.lstat(path).st_mode):
                 continue
             with open(path, "rb") as handle:
                 data = handle.read()
@@ -232,6 +301,7 @@ def history(rec, stage, repos):
         limit = 60
     for repo in repos:
         top = os.path.join(stage, "world", repo)
+        own = os.path.join(top, ".git")
         git = ["git", "--git-dir", os.path.join(top, ".git"), "--work-tree", top, "-c", "core.fsmonitor=false",
                "-c", "log.showSignature=false"]
         plain = ["--no-ext-diff", "--no-textconv", "--no-color", "--decorate=full"]
@@ -243,6 +313,10 @@ def history(rec, stage, repos):
                       + ["--all", "--not", starts.get(repo) or "", "--"]],
         }
         try:
+            # a link or a pointer file could lead git to any repository of this machine
+            if (os.path.islink(top) or os.path.islink(own) or not os.path.isdir(own)
+                    or os.path.lexists(os.path.join(own, "commondir"))):
+                raise ValueError("it is not a repository folder of its own")
             if not starts.get(repo):
                 raise ValueError("no start commit is recorded")
             for kind, commands in wanted.items():
@@ -278,11 +352,15 @@ def left_out(rec, item, why):
 def jsonl(path):
     """The objects of a JSON lines file. A broken or half written line is left out."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            for line in handle:
+        with open_regular(path) as handle:
+            read = 0
+            for line in iter(lambda: handle.readline(MAX_LINE), b""):
+                read += len(line)
+                if read > MAX_READ:
+                    return
                 try:
-                    value = json.loads(line)
-                except ValueError:
+                    value = json.loads(line.decode("utf-8", "replace"))
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(value, dict):
                     yield value
@@ -292,9 +370,9 @@ def jsonl(path):
 
 def read_json(path, default=None):
     try:
-        with open(path, encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, ValueError):
+        with open_regular(path) as handle:
+            return json.loads(handle.read(MAX_LINE).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
         return default
 
 
@@ -330,8 +408,17 @@ def queue_state(log, item=0):
 
 # -- what was said and used ------------------------------------------------------------------------
 
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def word(value):
+    """The value when it is a string: a transcript is a file that the session can write, so nothing in it has a sure type."""
+    return value if isinstance(value, str) else None
+
+
 def tokens_of(usage):
-    split = usage.get("cache_creation") or {}
+    split = mapping(usage.get("cache_creation"))
     short, long_ = number(split.get("ephemeral_5m_input_tokens")), number(split.get("ephemeral_1h_input_tokens"))
     total = number(usage.get("cache_creation_input_tokens"))
     if total > short + long_:  # a write without its lifetime is taken as the dearer 1 hour
@@ -361,7 +448,7 @@ def text_of(value):
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return "".join(b.get("text", "") for b in value if isinstance(b, dict))
+        return "".join(word(b.get("text")) or "" for b in value if isinstance(b, dict))
     return ""
 
 
@@ -407,9 +494,9 @@ class Run:
             agent = "main"
             if is_helper(path):
                 agent = os.path.basename(path)[:-len(".jsonl")]
-                meta = read_json(path[:-len(".jsonl")] + ".meta.json", {})
-                self.helpers[agent] = {"type": meta.get("agentType") or "unknown", "model": meta.get("model"),
-                                       "tool_use_id": meta.get("toolUseId")}
+                meta = mapping(read_json(path[:-len(".jsonl")] + ".meta.json", {}))
+                self.helpers[agent] = {"type": word(meta.get("agentType")) or "unknown", "model": word(meta.get("model")),
+                                       "tool_use_id": word(meta.get("toolUseId"))}
             for line in jsonl(path):
                 self._line(agent, line, None, seen)
 
@@ -435,36 +522,36 @@ class Run:
         self.order += 1
         message, kind = line.get("message"), line.get("type")
         if kind == "system" and line.get("subtype") == "compact_boundary":
-            meta = line.get("compact_metadata") or line.get("compactMetadata") or {}
-            ident = line.get("uuid") or "c%d" % self.order
+            meta = mapping(line.get("compact_metadata") or line.get("compactMetadata"))
+            ident = word(line.get("uuid")) or "c%d" % self.order
             found = self.compactions.setdefault(ident, {
-                "agent": agent, "call": seen.get(ident, call), "time": line.get("timestamp"),
+                "agent": agent, "call": seen.get(ident, call), "time": word(line.get("timestamp")),
                 "trigger": meta.get("trigger"), "pre_tokens": meta.get("pre_tokens", meta.get("preTokens"))})
             if found["call"] is None:
                 found["call"] = call
             return
         if kind == "assistant" and isinstance(message, dict):
-            usage, ident = message.get("usage"), message.get("id")
-            if isinstance(usage, dict) and ident and message.get("model") != "<synthetic>":
+            usage, ident, model = message.get("usage"), word(message.get("id")), word(message.get("model"))
+            if isinstance(usage, dict) and ident and model != "<synthetic>":
                 got = tokens_of(usage)
                 entry = self.requests.get(ident)
                 if entry is None:
-                    self.requests[ident] = {"agent": agent, "model": message.get("model"), "tokens": got,
+                    self.requests[ident] = {"agent": agent, "model": model, "tokens": got,
                                             "order": self.order, "call": seen.get(ident, call)}
                 else:  # one request is several lines, and the stream may hold an earlier count
                     entry["tokens"] = {t: max(entry["tokens"][t], got[t]) for t in TOKEN_KEYS}
                     if entry["call"] is None:
                         entry["call"] = call
             for block in blocks(message):
-                if block.get("type") == "tool_use" and block.get("id"):
+                if block.get("type") == "tool_use" and word(block.get("id")):
                     found = self.uses.setdefault(block["id"], {
-                        "agent": agent, "name": block.get("name") or "?", "input": block.get("input") or {},
+                        "agent": agent, "name": word(block.get("name")) or "?", "input": mapping(block.get("input")),
                         "cwd": line.get("cwd"), "call": seen.get(block["id"], call)})
                     if found["call"] is None:
                         found["call"] = call
         elif kind == "user" and isinstance(message, dict):
             for block in blocks(message):
-                if block.get("type") == "tool_result" and block.get("tool_use_id"):
+                if block.get("type") == "tool_result" and word(block.get("tool_use_id")):
                     text = text_of(block.get("content"))
                     self.results.setdefault(block["tool_use_id"], {"agent": agent, "text": text, "chars": len(text)})
 
@@ -505,6 +592,7 @@ def money(run):
     cost = total + before + lost
     return {"reading": "cumulative" if reported else "none", "reported": [v for _, v in reported],
             "computed": round(computed, 6), "cost": round(cost, 6), "counted": round(max(cost, computed), 6),
+            "lost": round(lost, 6),
             "diffs": {k: round(v, 6) for k, v in diffs.items()}}
 
 
@@ -819,6 +907,7 @@ def record(rec, status, why):
         "outside_reads": outside, "git": GIT_KEPT, "left_out": state.get("left_out", {}), "own_transcript_reads": transcript_reads(run, meta["uuid"]),
         "cost_reading": figures["reading"],
         "cost_computed": figures["computed"], "cost": figures["cost"], "cost_by_model": models_of(run),
+        "cost_without_result": figures["lost"],  # the part of cost that is computed, for calls that reported nothing
         # a run that may still go on holds its whole cap, so no other run is started on money that it may need
         "cost_counted": figures["counted"] if final else max(figures["counted"], meta["cap"]),
         "cost_spent": figures["counted"],
@@ -898,8 +987,14 @@ def report(out):
             note += " (no score, --resume-run %s scores it again while its session folder is there)" % r.get("name")
         print("%s: %s%s%s" % (r.get("name"), status, " (%s)" % r["reason"] if r.get("reason") else "", note))
         probe = r.get("probe") or {}
-        print("  cost $%.2f (%s figures), working %.2f h, waiting %.2f h, calls %d, stalls %d, probe %s" % (
-            number(r.get("cost")), r.get("cost_reading"), number(r.get("working_secs")) / 3600,
+        cost, lost = number(r.get("cost")), number(r.get("cost_without_result"))
+        how = "reported totals"
+        if r.get("cost_reading") == "none":
+            how = "computed from the token usage, no total was reported"
+        elif lost > 0:
+            how = "$%.2f reported, $%.2f computed for calls without a result" % (cost - lost, lost)
+        print("  cost $%.2f (%s), working %.2f h, waiting %.2f h, calls %d, stalls %d, probe %s" % (
+            cost, how, number(r.get("working_secs")) / 3600,
             number(r.get("wait_secs")) / 3600, len(r.get("calls") or []), r.get("stalls", 0), probe.get("status")))
         kinds = {}
         for a in r.get("agents") or []:
@@ -908,7 +1003,7 @@ def report(out):
             kinds[key] = (n + 1, c + number(a.get("cost")))
         print("  items handed %s, compactions %d, tool result characters %s (main), helper agents: %s" % (
             r.get("items_handed"), len(r.get("compactions") or []), (r.get("tool_result_chars") or {}).get("main"),
-            ", ".join("%d %s $%.2f" % (n, k, c) for k, (n, c) in sorted(kinds.items())) or "none"))
+            ", ".join("%d %s $%.2f computed" % (n, k, c) for k, (n, c) in sorted(kinds.items())) or "none"))
         for item, why in sorted((r.get("left_out") or {}).items()):
             print("  left out: %s (%s)" % (item, why))
         if r.get("calls_of_unknown_length"):
@@ -993,6 +1088,12 @@ def main(argv):
         redact_names(args[0])
     elif command == "verify":
         return verify(args[0])
+    elif command == "take":
+        try:
+            take(*args)
+        except OSError as error:
+            print("long_account.py: not copied: %s" % redact(str(error))[-300:], file=sys.stderr)
+            return 1
     elif command == "publish":
         publish(args[0], args[1])
     elif command == "history":
@@ -1009,9 +1110,9 @@ def main(argv):
         path = os.path.join(args[0], "record.json")
         got = read_json(path)
         try:
-            with open(args[1], encoding="utf-8") as handle:
-                found = json.loads(redact(handle.read()))
-        except (OSError, ValueError):
+            with open_regular(args[1], os.O_NOFOLLOW) as handle:  # written by a scorer that ran the session's code
+                found = json.loads(redact(handle.read(MAX_LINE).decode("utf-8")))
+        except (OSError, ValueError, RecursionError):
             found = None
         if found is None:
             print("long_account.py: the scorer wrote no JSON", file=sys.stderr)

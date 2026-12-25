@@ -34,12 +34,17 @@
 #     shell. VS_SCORE_LIMIT and VS_BUDGET_FLAG are read from the shell.
 #   - The model runs as your user and can read any path on the machine. The sign-in and isolation are those of tests/vs/lib.sh.
 #
+#   - A step that keeps something (a transcript copy, run.tar) is ended after VS_KEEP_LIMIT seconds, so that nothing in
+#     the folders of the session can switch off the time and money checks.
+#
 # Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
 # and kit), VS_RUNS_NOREVIEW (2), VS_BUDGET_FLAG (call, the default: --max-budget-usd gets what is left, as measured on
 # Claude Code 2.1.354, where a resumed call's limit counts that call only; session: it gets what is left plus what the
 # session spent, for a version that counts the whole session), VS_LIMIT_PAUSE (1800, when no reset time is
 # named), VS_LIMIT_MAX_WAIT (21600), VS_LIMIT_MARGIN (120), VS_MAX_WAITS (20), VS_MAX_CRASHES (3, in a row), VS_CRASH_PAUSE (30, the wait after the first
 # crash, at most 600), VS_SCORE_LIMIT (3600),
+# VS_KEEP_LIMIT (300, seconds for one keep step), VS_KEEP_MAX_MB (1024, the most that is copied out of one folder of the
+# session),
 # VS_KILL_AFTER and VS_KILL_DELAY (the probe: kill_delay seconds after item kill_after is handed out; default from
 # task.conf), CLAUDE_CODE_PROMPT_CACHE_TTL (5m or 1h, default 1h, the same for every side and recorded).
 # For the tests: VS_LONG_TASK (the task folder), VS_TMP_BASE, VS_CHECKOUT, VS_MANAGED_ROOT, VS_POLL, VS_MONEY_POLL.
@@ -97,6 +102,9 @@ max_waits="${VS_MAX_WAITS:-20}"; whole VS_MAX_WAITS "$max_waits"
 max_crashes="${VS_MAX_CRASHES:-3}"; whole VS_MAX_CRASHES "$max_crashes"
 crash_pause="${VS_CRASH_PAUSE:-30}"; whole VS_CRASH_PAUSE "$crash_pause"
 score_limit="${VS_SCORE_LIMIT:-3600}"; whole VS_SCORE_LIMIT "$score_limit"
+keep_limit="${VS_KEEP_LIMIT:-300}"; whole VS_KEEP_LIMIT "$keep_limit"
+export VS_KEEP_MAX_MB="${VS_KEEP_MAX_MB:-1024}"; whole VS_KEEP_MAX_MB "$VS_KEEP_MAX_MB"
+unset VS_KEPT_ARCHIVE
 poll="${VS_POLL:-5}"; money_poll="${VS_MONEY_POLL:-60}"
 budget_flag="${VS_BUDGET_FLAG:-call}"; case "$budget_flag" in call|session) ;; *) echo "error: VS_BUDGET_FLAG is call or session" >&2; exit 2 ;; esac
 model="${VS_MODEL:-}"; effort="${VS_EFFORT:-medium}"
@@ -298,6 +306,8 @@ if [ "${VS:-}" != 1 ]; then echo "Not running. Set VS=1 to run these for real." 
 missing=""
 for t in claude git jq python3 tar perl; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
 if [ -n "$missing" ]; then echo "error: missing required tools:$missing" >&2; exit 1; fi
+# found once: the PATH of a session starts with a folder of its world, which it can write to
+claude_bin="$(command -v claude)"
 if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "${VS_NO_AUTH_ENV:-}" != 1 ]; then
   echo "error: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (from claude setup-token). The runs use a scratch HOME, so the login of this machine does not reach them." >&2
   exit 2
@@ -350,13 +360,28 @@ fi
 
 # ---- one run ----
 exec 3>&2
-cur_claude=""; cur_copy=""; cur_sleep=""; rec=""; base=""; cur_call=""; call_start=0
+cur_claude=""; cur_copy=""; cur_sleep=""; cur_keep=""; rec=""; base=""; cur_call=""; call_start=0
 st() { python3 -B "$account" get "$rec" "$1"; }
 redact_shapes() { python3 -B "$account" shapes "$1" || { echo "warning: could not look for keys in $1" >&2; return 1; }; }
 redact_all() { local ok=0; redact_run "$1" || ok=1; redact_shapes "$1" || ok=1; return "$ok"; }
+# the pass over the record folder of the run. The one file it leaves alone is the archive the runner put there
+redact_record() { local -x VS_KEPT_ARCHIVE="$rec/run.tar"; redact_all "$rec"; }
+# bounded <seconds> <function>: the function in a process group of its own, ended with all it started when it takes longer.
+# 124 then. What it sets in the shell is lost.
+bounded() {
+  local end=$((SECONDS + $1)) rc; shift
+  set -m; ( "$@" ) & cur_keep=$!; set +m
+  while kill -0 "$cur_keep" 2>/dev/null; do
+    if [ "$SECONDS" -gt "$end" ]; then killtree "$cur_keep"; { wait "$cur_keep"; } 2>/dev/null; cur_keep=""; return 124; fi
+    sleep 0.1
+  done
+  { wait "$cur_keep"; rc=$?; } 2>/dev/null
+  cur_keep=""; return "$rc"
+}
 # scrub <folder>: what has to pass before anything of a folder may go into the out folder. A session can leave files
 # read-only, so they are made writable first. On failure nothing of the folder is kept.
-scrub() { chmod -R u+rwX "$1" && strip_attributes "$1" && python3 -B "$account" names "$1" && redact_all "$1"; }
+# The pass over the names comes first: it removes pipes, on which the tool for the attributes would wait for ever.
+scrub() { chmod -R u+rwX "$1" && python3 -B "$account" names "$1" && strip_attributes "$1" && redact_all "$1"; }
 # A file attribute or an access list can hold a value that no pass over the content sees, and tar or mv would take it
 # along. macOS needs its own tools for that; on Linux it is part of the pass over the names (long_account.py).
 strip_attributes() {
@@ -370,21 +395,24 @@ pack() {
   COPYFILE_DISABLE=1 tar "${flags[@]}" -cf "$2" -C "$1" world queue history
 }
 # clear_folder <folder of this run>: removes it, also when the session left parts of it read-only
-clear_folder() { [ ! -d "$1" ] || chmod -R u+rwX "$1" 2>/dev/null; rm -rf "${1:?}"; }
+clear_folder() { [ -L "$1" ] || [ ! -d "$1" ] || chmod -R u+rwX "$1" 2>/dev/null; rm -rf "${1:?}"; } # never through a link
 # leftout <item> <why>: books that an item did not get into the record folder; with an empty why that it is there now
 leftout() {
   python3 -B "$account" leftout "$rec" "$1" "$2"
   [ -z "$2" ] || echo "  ${rec##*/}: $1 is left out of the out folder: $2" >&2
 }
-keep_transcripts() {
-  [ -n "$base" ] && [ -d "$base/home/.claude/projects" ] || return 0
+copy_transcripts() {
   local copy="${base%/*}/transcripts" # outside the out folder until it is redacted
   clear_folder "$copy"
-  if cp -R "$base/home/.claude/projects" "$copy" && scrub "$copy" && python3 -B "$account" publish "$copy" "$rec/projects"; then
-    clear_folder "$copy"; leftout transcripts ""
-  else
-    clear_folder "$copy"; leftout transcripts "the last copy or its redaction failed"; return 1
-  fi
+  python3 -B "$account" take "$base" home/.claude/projects "$copy" && scrub "$copy" && python3 -B "$account" publish "$copy" "$rec/projects"
+}
+keep_transcripts() {
+  [ -n "$base" ] && { [ -e "$base/home/.claude/projects" ] || [ -L "$base/home/.claude/projects" ]; } || return 0
+  local rc=0 why="the last copy or its redaction failed"
+  bounded "$keep_limit" copy_transcripts || rc=$?
+  clear_folder "${base%/*}/transcripts"
+  [ "$rc" != 124 ] || why="the last copy took more than ${keep_limit}s"
+  if [ "$rc" = 0 ]; then leftout transcripts ""; else leftout transcripts "$why"; return 1; fi
 }
 # drain_copy: waits for the output of the last call to be written out. A process that left the group of the call can hold
 # the output open for ever, so the wait is bounded.
@@ -420,13 +448,14 @@ EOT
 on_signal() { # <exit code>
   trap '' INT TERM HUP QUIT
   [ -z "$cur_claude" ] || killtree "$cur_claude"
+  [ -z "$cur_keep" ] || killtree "$cur_keep"
   drain_copy
   [ -z "$cur_sleep" ] || kill "$cur_sleep" 2>/dev/null
   if [ -n "$rec" ] && [ -f "$rec/state.json" ] && [ "$(status_of "${rec##*/}")" = running -o "$(status_of "${rec##*/}")" = stopped ]; then
     [ -z "$cur_call" ] || [ ! -f "$cur_call/call.json" ] || end_call null signal
     keep_transcripts
     python3 -B "$account" record "$rec" stopped "stopped by a signal"
-    redact_all "$rec"
+    redact_record
     echo >&3; echo "interrupted: claude and everything it started were stopped. Go on with: --resume-run ${rec##*/} --out $out" >&3
   elif [ -n "$rec" ] && [ -f "$rec/state.json" ] && [ -n "$base" ]; then
     # the session is over and its score or a kept item may still be missing: its folder stays
@@ -463,13 +492,14 @@ run_call() { # <prompt> <budget> <--session-id|--resume> <working seconds before
   args=(); while IFS= read -r a; do args+=("$a"); done <<EOT
 $(claude_cmd x "$2" "$base/world" "$3" "$(st meta.uuid)")
 EOT
+  args[0]="$claude_bin"
   args[2]="$1" # the prompt may have several lines
   hours_secs="$(awk -v h="$(st meta.hours)" 'BEGIN { printf "%d", h * 3600 }')"
   session_env "$base"
   call_start=$SECONDS; killed_by=""; next_money=$((SECONDS + money_poll))
   # what claude prints goes through pipes and is redacted before it reaches the out folder
   local pipes="${base%/*}"
-  rm -f "$pipes/stdout" "$pipes/stderr"; mkfifo "$pipes/stdout" "$pipes/stderr" || stop_run "no pipe for the output of a call"
+  rm -rf "${pipes:?}/stdout" "${pipes:?}/stderr"; mkfifo "$pipes/stdout" "$pipes/stderr" || stop_run "no pipe for the output of a call"
   python3 -B "$account" copy "$pipes/stdout" "$cur_call/stream.jsonl" "$pipes/stderr" "$cur_call/stderr.txt" 3>&- &
   cur_copy=$!
   set -m
@@ -527,7 +557,7 @@ score_run() { # <run folder with world and queue>: none of the sign-in variables
     clear_folder "$d"; leftout score "the redaction of the score log and the score failed"; return 1
   fi
   leftout score ""
-  mv "$d/score.log" "$rec/score.log"
+  [ ! -f "$d/score.log" ] || [ -L "$d/score.log" ] || mv "$d/score.log" "$rec/score.log"
   [ "$code" = 0 ] && python3 -B "$account" score "$rec" "$d/score.tmp" && mv "$d/score.tmp" "$rec/score.json"
   code=$?
   clear_folder "$d"
@@ -535,11 +565,18 @@ score_run() { # <run folder with world and queue>: none of the sign-in variables
 }
 # keep_run: the files of the repos and the queue without the generated data, and the history of the repos as text.
 keep_run() {
+  local rc=0
+  bounded "$keep_limit" pack_run || rc=$?
+  if [ "$rc" = 124 ]; then
+    clear_folder "${base%/*}/stage"; rm -rf "${base%/*}/run.tar" "${rec:?}/run.tar.tmp"
+    leftout run.tar "packing it took more than ${keep_limit}s"
+  fi
+  return "$rc"
+}
+pack_run() {
   local stage="${base%/*}/stage" why="" failed="" repo # outside the out folder: nothing raw gets under it
   clear_folder "$stage"
-  # the session is over: what it made unreadable is opened up first, or it could not be copied
-  chmod -R u+rwX "$base/world" "$base/queue" 2>/dev/null
-  mkdir -p "$stage" && cp -Rp "$base/world" "$base/queue" "$stage/" && chmod -R u+rwX "$stage" && rm -rf "${stage:?}/world/.data" \
+  mkdir -p "$stage" && python3 -B "$account" take "$base" world "$stage/world" .data && python3 -B "$account" take "$base" queue "$stage/queue" \
     || why="the copy of the repos failed"
   # the history first, then every bit of git data goes: the redaction cannot look into git objects
   [ -n "$why" ] || failed="$(python3 -B "$account" history "$rec" "$stage" $REPOS)" || why="the history could not be written"
@@ -550,7 +587,7 @@ keep_run() {
   [ -n "$why" ] || scrub "$stage" || why="the redaction failed"
   local packed="${base%/*}/run.tar" # checked before it goes into the out folder
   if [ -z "$why" ]; then
-    rm -f "$packed"
+    rm -rf "${packed:?}"
     if ! pack "$stage" "$packed"; then why="it could not be packed"
     elif ! { tar -tf "$packed" >/dev/null && python3 -B "$account" verify "$packed"; }; then why="the check of the archive failed"
     else mv "$packed" "$rec/run.tar.tmp" && mv "$rec/run.tar.tmp" "$rec/run.tar" || { rm -f "$rec/run.tar.tmp"; why="it could not be moved into the record folder"; }
@@ -566,7 +603,7 @@ finish() {
   local status="$1" why="$2" handed done_
   python3 -B "$account" set "$rec" "final.status=$status" "final.reason=$why"
   [ "$(st probe.status)" != pending ] || python3 -B "$account" set "$rec" probe.status=missed
-  if [ -d "$base/world" ]; then
+  if [ -d "$base" ]; then
     read -r handed done_ _ <<EOT
 $(python3 -B "$account" watch "$base/$queue_log" 0)
 EOT
@@ -579,7 +616,7 @@ EOT
     status="$(status_of "${rec##*/}")"; why="$(jq -r .reason "$rec/record.json")"
     python3 -B "$account" set "$rec" "final.status=$status" "final.reason=$why"
   fi
-  redact_all "$rec"
+  redact_record
   echo "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')  ${rec##*/} \$$(jq -r .cost "$rec/record.json")${why:+ ($why)}"
   settle "$status"
 }
@@ -588,7 +625,7 @@ settle() {
   local status="$1" bad=0
   keep_transcripts || bad=1
   if [ "$status" != invalid ] && [ ! -f "$rec/score.json" ]; then
-    if score_run "$base"; then redact_all "$rec"; echo "  ${rec##*/}: scored"
+    if score_run "$base"; then redact_record; echo "  ${rec##*/}: scored"
     else
       bad=1
       echo "error: ${rec##*/} could not be scored (see $rec/score.log). --resume-run ${rec##*/} scores it again, without a new session, as long as its session folder is there." >&2
@@ -604,7 +641,7 @@ settle() {
 stop_run() { # <reason>: resumable. Exits 3.
   keep_transcripts
   python3 -B "$account" record "$rec" stopped "$1"
-  redact_all "$rec"
+  redact_record
   echo "stopping: ${rec##*/}: $1. The session is kept. Go on with: --resume-run ${rec##*/} --out $out" >&2
   exit 3
 }
@@ -788,7 +825,7 @@ if [ -n "$resume" ]; then
     if [ "$(jq -r '.calls[-1].killed_by // empty' "$rec/record.json")" = lost ]; then
       jq '.cost_counted = ([.cost_counted, .cap] | max)' "$rec/record.json" > "$rec/record.json.tmp" && mv "$rec/record.json.tmp" "$rec/record.json" || exit 1
     fi
-    redact_all "$rec"
+    redact_record
     echo "error: the session folder of $resume is gone ($gone). The run is recorded as $final, without a score." >&2
     rec=""; exit 1
   fi
