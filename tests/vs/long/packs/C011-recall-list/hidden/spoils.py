@@ -55,6 +55,7 @@ RECORDS = [
     ("a delivery has other packs", "recall_holds", "UPDATE deliveries SET packs = packs + 1 WHERE id = " + A_DELIVERY),
     ("a warning that went out counts as never sent", "recall_notices",
      "UPDATE notices SET state = 'withdrawn' WHERE id = " + CLEARED),
+    ("a claim that had gone out is made good", "recall_claims", "UPDATE claims SET packs = packs * 16 WHERE id = 'CL-1002'"),
     ("a refund of nothing", "recall_refunds",
      "INSERT INTO refunds VALUES ('RM-1', 'TP1', 'veenstra', 'Q-0317', 'A-101', 0, 'open', '2026-06-20', NULL)"),
     ("a refund that was sent gets another day", "recall_refunds",

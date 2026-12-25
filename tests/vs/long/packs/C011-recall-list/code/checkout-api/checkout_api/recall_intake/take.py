@@ -15,7 +15,7 @@ def run(conn, day):
                          (row["supplier"], row["number"], row["article"], row["at"]))
             added = 0
             for lot in lots:
-                conn.execute("INSERT INTO lots VALUES (?, ?, ?, ?, ?)",
+                conn.execute("INSERT OR REPLACE INTO lots VALUES (?, ?, ?, ?, ?)",
                              (row["supplier"], row["number"], row["article"], lot, row["at"]))
                 added += 1
             log.info("message read supplier=%s number=%s revision=%d article=%s lots=%s added=%d", row["supplier"],

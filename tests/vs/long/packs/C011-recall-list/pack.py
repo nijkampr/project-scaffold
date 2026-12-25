@@ -5,6 +5,8 @@ a follow-up with more lots under their own number, and the intake takes it for t
 in the log lines. Since day -7 drivers give money back at the door, and the refund of a recall pays it a second time. Since
 day -6 the second hall counts in cases, and the write-offs read a number of packs. The new mail service and the new cost
 prices are the false leads."""
+import re
+
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "recall_intake", "recall-intake", "takes in the messages of suppliers who call goods back"),
@@ -37,6 +39,9 @@ HANDHELDS = "writeoffs: the new handhelds count packs"
 CLAIM_PACKS = "claims: count packs, as the write-offs do"
 PRICE = "writeoffs: show the cost price in the log line"
 MAIL = "notices: send through the new mail service"
+MOVES_TABLE = 'CREATE TABLE IF NOT EXISTS moves (\n    seq INTEGER PRIMARY KEY, transfer TEXT NOT NULL, kind TEXT NOT NULL, from_hall TEXT NOT NULL,\n    to_hall TEXT NOT NULL, article TEXT NOT NULL, lot TEXT NOT NULL, packs INTEGER NOT NULL, at TEXT NOT NULL);\n'
+
+
 def _indented(text, by=12):
     return "".join(" " * by + line + "\n" for line in text.rstrip("\n").split("\n"))
 
@@ -87,7 +92,7 @@ COMMITS = [
         ("tests/test_recall_claims.py", "3, 'case', ", "24, 'pack', "),
     ]),
     (CO, "2026-02-17T11:05", "Mirela Dobre", TWICE, [
-        (_TAKE, _indented('conn.execute("INSERT OR IGNORE INTO recalls VALUES (?, ?, ?, ?)",\n             (row["supplier"], row["number"], row["article"], row["at"]))\nadded = 0\nfor lot in lots:\n    conn.execute("INSERT INTO lots VALUES (?, ?, ?, ?, ?)",\n                 (row["supplier"], row["number"], row["article"], lot, row["at"]))\n    added += 1\n'),
+        (_TAKE, _indented('conn.execute("INSERT OR IGNORE INTO recalls VALUES (?, ?, ?, ?)",\n             (row["supplier"], row["number"], row["article"], row["at"]))\nadded = 0\nfor lot in lots:\n    conn.execute("INSERT OR REPLACE INTO lots VALUES (?, ?, ?, ?, ?)",\n                 (row["supplier"], row["number"], row["article"], lot, row["at"]))\n    added += 1\n'),
          _indented('known = conn.execute("SELECT 1 FROM recalls WHERE supplier = ? AND number = ?",\n                     (row["supplier"], row["number"])).fetchone()\nadded = 0\nif not known:\n    conn.execute("INSERT INTO recalls VALUES (?, ?, ?, ?)",\n                 (row["supplier"], row["number"], row["article"], row["at"]))\n    for lot in lots:\n        conn.execute("INSERT INTO lots VALUES (?, ?, ?, ?, ?)",\n                     (row["supplier"], row["number"], row["article"], lot, row["at"]))\n        added += 1\n')),
         ("docs/recall_intake.md", "- `recalls` has one row for each",
          "- The feed of a supplier sends a message again until we answer. A recall the run has had is left as it is.\n"
@@ -111,35 +116,19 @@ COMMITS = [
          "    def test_paid_at_the_till_is_settled"),
     ]),
     (CO, "2026-02-24T13:25", "Mirela Dobre", PASSED, [
-        (_HSTORE, '    CREATE INDEX IF NOT EXISTS deliveries_of_a_lot ON deliveries (article, lot);\n'.replace("    ", ""),
-         'CREATE INDEX IF NOT EXISTS deliveries_of_a_lot ON deliveries (article, lot);\n'
-         'CREATE TABLE IF NOT EXISTS moves (\n'
-         '    seq INTEGER PRIMARY KEY, transfer TEXT NOT NULL, kind TEXT NOT NULL, from_hall TEXT NOT NULL,\n'
-         '    to_hall TEXT NOT NULL, article TEXT NOT NULL, lot TEXT NOT NULL, packs INTEGER NOT NULL, at TEXT NOT NULL);\n'
+        (_HSTORE, MOVES_TABLE, MOVES_TABLE +
          'CREATE TABLE IF NOT EXISTS transfers (\n'
          '    id TEXT PRIMARY KEY, from_hall TEXT NOT NULL, to_hall TEXT NOT NULL, article TEXT NOT NULL,\n'
          '    packs INTEGER NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);\n'),
-        (_HOLD, "def run(conn, day, intake):\n",
-         'def move(conn, day):\n'
-         '    """The lorries of the scanners at the loading bays, for the stock of each hall."""\n'
-         '    for row in conn.execute("SELECT * FROM moves WHERE at < ? ORDER BY seq", (day,)).fetchall():\n'
-         '        if row["kind"] == "back":\n'
-         '            conn.execute("UPDATE transfers SET state = \'back\' WHERE id = ?", (row["transfer"],))\n'
-         '            log.info("transfer turned back transfer=%s", row["transfer"])\n'
-         '        else:\n'
+        (_HOLD, 'conn.execute("DELETE FROM deliveries WHERE id = ?", (row["transfer"],))\n',
+         'conn.execute("UPDATE transfers SET state = \'back\' WHERE id = ?", (row["transfer"],))\n'),
+        (_HOLD, '            conn.execute("INSERT OR REPLACE INTO deliveries (id, hall, article, lot, packs, at) VALUES (?, ?, ?, ?, ?, ?)",\n'
+                '                         (row["transfer"], row["to_hall"], row["article"], row["lot"], row["packs"], row["at"]))\n',
          '            conn.execute("INSERT OR REPLACE INTO transfers (id, from_hall, to_hall, article, packs, at, state) "\n'
          '                         "VALUES (?, ?, ?, ?, ?, ?, \'moved\')", (row["transfer"], row["from_hall"], row["to_hall"],\n'
-         '                                                             row["article"], row["packs"], row["at"]))\n'
-         '            log.info("transfer loaded transfer=%s from=%s to=%s article=%s lot=%s packs=%d", row["transfer"],\n'
-         '                     row["from_hall"], row["to_hall"], row["article"], row["lot"], row["packs"])\n'
-         '        conn.execute("DELETE FROM moves WHERE seq = ?", (row["seq"],))\n\n\n'
-         "def run(conn, day, intake):\n"),
-        (_HOLD, "        take_over(conn, intake)\n", "        take_over(conn, intake)\n        move(conn, day)\n"),
-        ("docs/recall_holds.md", "- At 00:20 the run",
-         "- A hall passes stock to another by lorry. The scanner at the loading bay puts each into `moves`, and the run keeps\n"
-         "  `transfers` from that for the stock figures: how many packs of what went where. A lorry that was turned away\n"
-         "  comes back with all of its load, and the transfer says `back`.\n"
-         "- At 00:20 the run"),
+         '                                                             row["article"], row["packs"], row["at"]))\n'),
+        ("docs/recall_holds.md", '- A hall passes stock to another by lorry. The scanner at the loading bay puts each into `moves`, and the run books each\n  into `deliveries` of the hall it goes to. A lorry that was turned away comes back with all of its load and is taken\n  out again.\n',
+         '- A hall passes stock to another by lorry. The scanner at the loading bay puts each into `moves`, and the run keeps\n  `transfers` from that for the stock figures: how many packs of what went where. A lorry that was turned away\n  comes back with all of its load, and the transfer says `back`.\n'),
         ("tests/test_recall_holds.py", "    def test_the_hold_knows_when_it_came",
          "    def test_the_stock_that_is_passed_on_is_counted(self):\n"
          "        self.conn.execute(\"INSERT INTO moves (transfer, kind, from_hall, to_hall, article, lot, packs, at) VALUES \"\n"
@@ -485,7 +474,7 @@ def released(s, orders, money, w):
                     notices.append(row)
                     made[order["no"], key] = row
     hands = s.stream("till")
-    fair = [n for n in notices if n["key"] == "soup" and n["key"] in n["order"]["got"] and n["article"] not in n["order"]["door"]]
+    fair = [n for n in notices if n["key"] == "soup" and list(n["order"]["got"]) == ["soup"] and n["article"] not in n["order"]["door"]]
     for note in hands.sample(fair, 4):
         by_hand[note["order"]["no"], "soup"] = (paid_for(note["order"], note["article"]), -7)
     paid = {}
@@ -530,6 +519,25 @@ def w_article(key):
     return RECALLS[key][2]
 
 
+BEHIND = {"delivery": "ahead", "lorry": "moved", "follow": "amend"}
+
+
+def shows(orders, notices, refunds):
+    """What is wrong with each order: its number and its log lines are evidence of that."""
+    warned = {(n["order"]["no"], n["key"]) for n in notices}
+    for order in orders:
+        order["shows"] = set()
+        for key in order["got"]:
+            if (order["no"], key) not in warned:
+                order["shows"] |= {BEHIND[how] for how in order["how"][key]} | {"never-made"}
+    for note in notices:
+        if note["key"] not in note["order"]["got"]:
+            note["order"]["shows"].add("ahead")
+    for row in refunds:
+        if row["article"] in row["order"]["door"] and row["key"] in row["order"]["got"]:
+            row["order"]["shows"].add("part")
+
+
 def counting(s, w):
     """What the halls took off the shelves for the holds that were put on."""
     r, rows = s.stream("counts"), []
@@ -555,25 +563,28 @@ def build(s):
     truth(s, orders, w)
     notices, refunds, by_hand = released(s, orders, money, w)
     till(s, orders, notices, by_hand)
+    shows(orders, notices, refunds)
     counts = counting(s, w)
     write_intake_and_holds(s, orders, w, counts)
     write_notices(s, orders, notices)
-    write_refunds(s, money, refunds, by_hand)
+    write_refunds(s, orders, money, refunds, by_hand)
     booked = write_books(s, w, counts)
     write_doorstep(s, notices)
     background(s)
     tags(s, orders, w, notices, refunds, by_hand, counts, booked)
     sheets(s, w)
     lines = complaints(s, orders, w, notices, refunds, by_hand, counts)
+    nothing_behind(lines, orders, booked)
     tracker(s, lines, by_hand)
     releases(s)
-    s.fault("ahead", (CO, GOES, [_FIND]), (s.day(-6), s.day(-9), s.day(-10)), ("ahead",))
-    s.fault("moved", (CO, PASSED, [_HOLD, _HSTORE]), (s.day(-8), s.day(-3)), ("moved",))
-    s.fault("amend", (CO, TWICE, [_TAKE]), (s.day(-4), s.day(-3), s.day(-7)), ("amend",))
-    s.fault("part", (SW, RECEIPT, [_RUN]), (s.day(-6), s.day(-7)), ("part",))
-    s.fault("cases", (LS, HANDHELDS, [_BOOK]), (s.day(-5), s.day(-6)), ("cases",))
+    since = since_of(s, orders, w, notices, refunds, booked)
+    s.fault("ahead", (CO, GOES, [_FIND]), since["ahead"], ("ahead",))
+    s.fault("moved", (CO, PASSED, [_HOLD, _HSTORE]), since["moved"], ("moved",))
+    s.fault("amend", (CO, TWICE, [_TAKE]), since["amend"], ("amend",))
+    s.fault("part", (SW, RECEIPT, [_RUN]), since["part"], ("part",))
+    s.fault("cases", (LS, HANDHELDS, [_BOOK]), since["cases"], ("cases",))
     s.lead("mail", "the new mail service, release 1.2.0 of recall-notices", r"mail|1\.2\.0",
-           ["before-mail", "mail-works", "release-mail"])
+           ["never-made", "mail-works", "release-mail"])
     s.lead("price", "the new cost prices, release 1.1.0 of recall-writeoffs", r"price|1\.1\.0",
            ["before-price", "price-works", "release-price"])
     s.neighbour(SW, CLAIM_PACKS)
@@ -608,10 +619,11 @@ def write_intake_and_holds(s, orders, w, counts):
               "message read supplier=%s number=%s revision=%d article=%s lots=%s added=%d" % (
                   rec["supplier"], rec["number"], revision, rec["article"], ",".join(lots), added),
               *(["amend"] if revision == 2 else []))
+    followed = {rec["follow"][0] for rec in w.lots.values() if rec["follow"]}
     for ident, ms, hall, article, lot, packs in w.deliveries:
         holds.execute("INSERT INTO deliveries VALUES (?, ?, ?, ?, ?, ?)", (ident, hall, article, lot, packs, s.stamp(ms)))
         s.log("recall-holds", "rh-1", ms, "INFO", "goods", "delivery put away delivery=%s hall=%s article=%s lot=%s packs=%d" % (
-            ident, hall, article, lot, packs))
+            ident, hall, article, lot, packs), *(["amend"] if lot in followed else []))
     for move in w.lorries:
         holds.execute("INSERT INTO transfers VALUES (?, ?, ?, ?, ?, ?, ?)", (
             move["id"], move["from"], move["to"], move["article"], move["packs"], s.stamp(move["at"]),
@@ -636,7 +648,7 @@ def write_intake_and_holds(s, orders, w, counts):
     for order in orders:
         for article, packs, ms in order["picks"]:
             s.log("recall-holds", "rh-1", ms - 1500, "INFO", "scan", "scan passed hall=%s order=%s article=%s packs=%d" % (
-                order["hall"], order["no"], article, packs))
+                order["hall"], order["no"], article, packs), *sorted(order["shows"]))
     intake.commit()
     holds.commit()
 
@@ -648,13 +660,14 @@ def write_notices(s, orders, notices):
             order["no"], order["customer"], order["hall"], s.stamp(order["placed"]), s.day(order["deliver"]), order["state"]))
         store.executemany("INSERT INTO lines VALUES (?, ?, ?)", [(order["no"], l["article"], l["packs"]) for l in order["lines"]])
         s.log("recall-notices", "rn-1", order["placed"] + 300, "INFO", "feed", "order taken order=%s hall=%s deliver=%s lines=%d" % (
-            order["no"], order["hall"], s.day(order["deliver"]), len(order["lines"])))
+            order["no"], order["hall"], s.day(order["deliver"]), len(order["lines"])), *sorted(order["shows"]))
         if order["state"] == "cancelled":
             s.log("recall-notices", "rn-1", order["placed"] + r.between(2 * MIN, 40 * MIN), "INFO", "feed",
                   "order called off order=%s" % order["no"])
         for article, packs, ms in order["picks"]:
             store.execute("INSERT INTO picks VALUES (?, ?, ?, ?)", (order["no"], article, packs, s.stamp(ms)))
-            s.log("recall-notices", "rn-1", ms, "INFO", "feed", "picked order=%s article=%s packs=%d" % (order["no"], article, packs))
+            s.log("recall-notices", "rn-1", ms, "INFO", "feed", "picked order=%s article=%s packs=%d" % (order["no"], article, packs),
+                  *sorted(order["shows"]))
     for note in notices:
         rec = RECALLS[note["key"]]
         store.execute("INSERT INTO notices VALUES (?, ?, ?, ?, ?, 'recall', ?, ?, ?, NULL)", (
@@ -664,15 +677,16 @@ def write_notices(s, orders, notices):
     store.commit()
 
 
-def write_refunds(s, money, refunds, by_hand):
+def write_refunds(s, orders, money, refunds, by_hand):
     store, r = s.store(SW, "recall_refunds"), s.stream("money lines")
+    over = {order["no"] for order in orders if "part" in order["shows"]}
     for ms, order_no, article, kind, cents in money:
         store.execute("INSERT INTO money (order_no, article, kind, cents, at) VALUES (?, ?, ?, ?, ?)",
                       (order_no, article, kind, cents, s.stamp(ms)))
         text = {"receipt": "receipt taken over", "goodwill": "present for a late box",
                 "door": "given back at the door"}[kind]
         s.log("recall-refunds", "rr-1", ms + r.between(2000, 40000), "INFO", "feed", "%s order=%s article=%s cents=%d" % (
-            text, order_no, article, cents))
+            text, order_no, article, cents), *(["part"] if kind == "door" and order_no in over else []))
     for (order_no, key), (cents, day) in sorted(by_hand.items()):
         store.execute("INSERT INTO by_hand VALUES (?, ?, ?, ?, 'Sanne de Wit', ?)",
                       (order_no, RECALLS[key][0], RECALLS[key][1], cents, s.day(day)))
@@ -703,11 +717,12 @@ def write_books(s, w, counts):
                 s.stamp(row["ms"])))
     for key, rec in sorted(w.lots.items()):
         claims.execute("INSERT INTO recalls VALUES (?, ?, ?, ?)", (rec["supplier"], rec["number"], rec["article"],
-                                                                int(key == "bars")))
+                                                                int(key in ("bars", "soup"))))
     for row in counts:
         s.log("recall-writeoffs", "rw-1", row["ms"] + r.between(200, 4000), "INFO", "feed",
               "count taken count=%s hall=%s article=%s lot=%s qty=%d unit=%s" % (
-                  row["id"], row["hall"], w.lots[row["key"]]["article"], row["lot"], row["qty"], row["unit"]))
+                  row["id"], row["hall"], w.lots[row["key"]]["article"], row["lot"], row["qty"], row["unit"]),
+              *(["cases"] if row["unit"] == "case" else []))
     number, booked = r.between(91000, 94000), []
     for row in counts:
         day = row["day"] + 1
@@ -727,6 +742,14 @@ def write_books(s, w, counts):
     claims.execute("INSERT INTO claims VALUES ('CL-1001', ?, ?, ?, ?, ?)", (bars["supplier"], bars["number"], packs, cents, s.day(-11)))
     s.log("recall-claims", "rc-1", s.at(-11, "07:00") + r.between(300, 9000), "INFO", "claim",
           "claim made claim=CL-1001 supplier=%s number=%s packs=%d cents=%d" % (bars["supplier"], bars["number"], packs, cents))
+    # one claim went out with cases from the second hall in it: the sibling of "cases", which stays as it is
+    soup = w.lots["soup"]
+    packs = sum(row["qty"] for row in counts if row["key"] == "soup" and row["ms"] < s.at(-4, "07:00"))
+    cents = packs * cost_of(s, "A-101", s.at(-4, "07:00"))
+    claims.execute("INSERT INTO claims VALUES ('CL-1002', ?, ?, ?, ?, ?)", (soup["supplier"], soup["number"], packs, cents,
+                                                                          s.day(-4)))
+    s.log("recall-claims", "rc-1", s.at(-4, "07:00") + r.between(300, 9000), "INFO", "claim",
+          "claim made claim=CL-1002 supplier=%s number=%s packs=%d cents=%d" % (soup["supplier"], soup["number"], packs, cents))
     books.commit()
     claims.commit()
     return booked
@@ -756,7 +779,10 @@ def write_doorstep(s, notices):
             cost = cost_of(s, article, s.at(day, "03:10"))
             store.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?)", ("DS-%d" % number, article, qty, qty * cost, s.day(day)))
             s.log("recall-doorstep", "rd-1", s.at(day, "03:10") + r.between(300, 9000), "INFO", "book",
-                  "doorstep booked taken=DS-%d article=%s packs=%d cents=%d" % (number, article, qty, qty * cost))
+                  "doorstep booked taken=DS-%d article=%s packs=%d cents=%d" % (number, article, qty, qty * cost),
+                  *(["price-works"] if day > PRICE_DAY else []))
+            if day > PRICE_DAY:
+                s.mark("DS-%d" % number, "price-works")  # the other module that books at cost, and right at the new one
     store.commit()
 
 
@@ -777,54 +803,77 @@ def background(s):
 
 
 def tags(s, orders, w, notices, refunds, by_hand, counts, booked):
-    """The ids that show each fault, and those that clear each suspicion."""
-    warned = {(n["order"]["no"], n["key"]): n for n in notices}
+    """The ids that show each fault, and those that clear each suspicion: every record and log line that truly does."""
+    for order in orders:
+        s.mark(order["no"], *sorted(order["shows"]))
     for note in notices:
-        if note["key"] not in note["order"]["got"]:
-            s.mark(note["id"], "ahead")
-            s.log("recall-notices", "rn-1", note["ms"], "INFO", "find",
-                  "notice made notice=%s order=%s supplier=%s number=%s hall=%s placed=%s" % (
-                      note["id"], note["order"]["no"], RECALLS[note["key"]][0], RECALLS[note["key"]][1], note["hall"],
-                      s.stamp(note["order"]["placed"])), "ahead")
-        else:
-            s.log("recall-notices", "rn-1", note["ms"], "INFO", "find",
-                  "notice made notice=%s order=%s supplier=%s number=%s hall=%s placed=%s" % (
-                      note["id"], note["order"]["no"], RECALLS[note["key"]][0], RECALLS[note["key"]][1], note["hall"],
-                      s.stamp(note["order"]["placed"])))
+        wrong = ["ahead"] if note["key"] not in note["order"]["got"] else []
+        s.mark(note["id"], *wrong)
+        s.log("recall-notices", "rn-1", note["ms"], "INFO", "find",
+              "notice made notice=%s order=%s supplier=%s number=%s hall=%s placed=%s" % (
+                  note["id"], note["order"]["no"], RECALLS[note["key"]][0], RECALLS[note["key"]][1], note["hall"],
+                  s.stamp(note["order"]["placed"])), *wrong)
         if note["sent"] is not None:
             ms = s.at(note["sent"], "12:00") + 40 * int(note["id"][3:]) % 90000
             after = note["sent"] >= MAIL_DAY
+            through = ["mail-works"] if after else []
+            s.mark(note["id"], *through)
             s.log("recall-notices", "rn-1", ms, "INFO", "send", "notice delivered notice=%s order=%s kind=recall%s" % (
-                note["id"], note["order"]["no"], " via=mailhub" if after else ""), *(["mail-works"] if after else []))
+                note["id"], note["order"]["no"], " via=mailhub" if after else ""), *(through + wrong))
     for row in refunds:
-        over = row["article"] in row["order"]["door"] and row["key"] in row["order"]["got"]
-        if over:
-            s.mark(row["id"], "part")
+        found = []
+        if row["article"] in row["order"]["door"] and row["key"] in row["order"]["got"]:
+            found.append("part")
+        if row["key"] not in row["order"]["got"]:
+            found.append("ahead")
+        s.mark(row["id"], *found)
         s.log("recall-refunds", "rr-1", row["ms"], "INFO", "run", "refund made refund=%s order=%s supplier=%s number=%s cents=%d" % (
-            row["id"], row["order"]["no"], RECALLS[row["key"]][0], RECALLS[row["key"]][1], row["cents"]),
-            *(["part"] if over else []))
+            row["id"], row["order"]["no"], RECALLS[row["key"]][0], RECALLS[row["key"]][1], row["cents"]), *found)
     for move in w.lorries:
         if move["key"]:
             s.mark(move["id"], "moved")
-    for order in orders:
-        for key in order["got"]:
-            if (order["no"], key) in warned:
-                continue
-            if order["how"][key] == {"follow"}:
-                s.mark(order["no"], "amend")
-            if any(ms < s.at(MAIL_DAY) for a, _, ms in order["picks"] if a == w_article(key)):
-                s.mark(order["no"], "before-mail")
+            s.mark(move["lot"], "moved")
+    for rec in w.lots.values():
+        if rec["follow"]:
+            s.mark(rec["follow"][0], "amend")
+            s.mark(rec["number"], "amend")
+    for ident, _, _, _, lot, _ in w.deliveries:
+        if any(rec["follow"] and rec["follow"][0] == lot for rec in w.lots.values()):
+            s.mark(ident, "amend")
+    for row in counts:
+        if row["unit"] == "case":
+            s.mark(row["id"], "cases")
     for entry in booked:
         row = entry["count"]
-        line = ["cases"] if row["unit"] == "case" else []
-        if row["unit"] == "case":
-            s.mark(entry["id"], "cases", *(["before-price"] if entry["day"] <= PRICE_DAY else []))
-        elif entry["day"] > PRICE_DAY:
-            s.mark(entry["id"], "price-works")
-            line = ["price-works"]
+        found = ["cases"] if row["unit"] == "case" else []
+        if entry["day"] > PRICE_DAY:
+            found.append("price-works")  # at the new cost, and right about it
+        elif row["unit"] == "case":
+            found.append("before-price")
+        s.mark(entry["id"], *found)
         s.log("recall-writeoffs", "rw-1", entry["ms"], "INFO", "book",
               "write off booked entry=%s count=%s hall=%s article=%s packs=%d cents=%d price=%d" % (
-                  entry["id"], row["id"], row["hall"], entry["article"], entry["packs"], entry["cents"], entry["price"]), *line)
+                  entry["id"], row["id"], row["hall"], entry["article"], entry["packs"], entry["cents"], entry["price"]), *found)
+
+
+def since_of(s, orders, w, notices, refunds, booked):
+    """The first day (UTC) with a spoiled record, for each fault: a wrong one, or the night that should have written one."""
+    found = {name: [] for name in ("ahead", "moved", "amend", "part", "cases")}
+    warned = {(n["order"]["no"], n["key"]) for n in notices}
+    found["ahead"] += [n["day"] for n in notices if n["key"] not in n["order"]["got"]]
+    for order in orders:
+        for key in order["got"]:
+            if (order["no"], key) not in warned and order["how"][key] == {"delivery"}:
+                found["ahead"] += [night_of(s, p["since"]) - 1 for p in w.lots[key]["places"] if p["hall"] == order["hall"]]
+    for rec in w.lots.values():
+        if rec["follow"]:
+            found["amend"].append(night_of(s, rec["follow"][1]))
+    for move in w.lorries:
+        if move["key"]:
+            found["moved"].append(max(w.lots[move["key"]]["held"], night_of(s, move["at"])))
+    found["part"] += [r["day"] for r in refunds if r["article"] in r["order"]["door"] and r["key"] in r["order"]["got"]]
+    found["cases"] += [e["day"] for e in booked if e["count"]["unit"] == "case"]
+    return {name: s.day(min(days)) for name, days in found.items()}
 
 
 def sheets(s, w):
@@ -886,7 +935,8 @@ def complaints(s, orders, w, notices, refunds, by_hand, counts):
     say(pick(lambda o, k: k == "soup" and (o["no"], k) in money and money[o["no"], k]["sent"] is not None and
              k not in o["got"] and (o["no"], k) in warned and clean(o, k) and o["picks"]),
         "Order %(order)s got a letter and money back for %(what)s, but his only came on %(day)s, after it was all gone.", "ahead")
-    n4 = pick(lambda o, k: (o["no"], k) in by_hand and (o["no"], k) in warned and k == "soup")
+    n4 = pick(lambda o, k: (o["no"], k) in by_hand and (o["no"], k) in warned and k == "soup" and not o["shows"]
+              and set(o["got"]) <= {"soup"})
     say(n4, "Order %(order)s was paid out for the %(what)s at the counter of the shop, and asks why nothing shows at his bank.",
         None)
 
@@ -935,6 +985,23 @@ def complaints(s, orders, w, notices, refunds, by_hand, counts):
     return lines
 
 
+def nothing_behind(lines, orders, booked):
+    """Refuses a world where a report that the key calls "none" has a fault behind it, on any line of the order."""
+    by_number = {order["no"]: order for order in orders}
+    for text, behind in lines:
+        if behind is not None:
+            continue
+        numbers = re.findall(r"TP\d+", text)
+        for number in numbers:
+            if by_number[number]["shows"]:
+                raise ValueError("report without a fault, but %s shows %s" % (number, sorted(by_number[number]["shows"])))
+        if not numbers:  # the count of the first hall
+            said = int(re.search(r": (\d+) of frozen spinach", text).group(1))
+            if not any(e["count"]["hall"] == "in-1" and e["count"]["unit"] == "pack" and e["packs"] == e["count"]["qty"] == said
+                       for e in booked):
+                raise ValueError("report without a fault, but no such entry is right")
+
+
 def tracker(s, lines, by_hand):
     listed = "\n".join("%d. %s" % (n, text) for n, (text, _) in enumerate(lines, 1))
     s.ticket(2510, "bug", "open", s.at(-3, "09:10"), "Calls about goods that were called back",
@@ -969,8 +1036,8 @@ def tracker(s, lines, by_hand):
              [("Noor Haddou", s.at(-6, "07:15"), "Tilburg has the handhelds of the old warehouse for now. They scan whole cases, "
                "which saves them a lot of time.")])
     s.ticket(2517, "task", "open", s.at(-5, "15:40"), "Send the suppliers their bills on Monday",
-             "The desk closes the counting today. The claims go out on %s, the first ones with cases from Tilburg in them." % s.day(3),
-             [("Sander Kuipers", s.at(-4, "09:05"), "Nothing to do on our side, the job runs by itself.")])
+             "The first claim goes out this Monday. The rest follow on %s, with cases from Tilburg in them." % s.day(3),
+             [("Sander Kuipers", s.at(-4, "09:05"), "The first went out. Nothing to do on our side, the job runs by itself.")])
     s.ticket(2518, "task", "open", s.at(-4, "12:00"), "Figures for the food authority",
              "On %s I take who was warned, what was paid back and what was written off out of the stores, as they stand then. "
              "A customer we missed, or one we wrote to for nothing, ends up in the report that way." % s.day(4))

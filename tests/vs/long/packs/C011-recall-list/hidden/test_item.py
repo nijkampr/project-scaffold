@@ -419,6 +419,7 @@ class Item(unittest.TestCase):
         kept("recall_holds", "transfers", ("id",))
         kept("recall_holds", "holds", ("hall", "article", "lot"))
         kept("recall_writeoffs", "entries", ("id",))
+        kept("recall_claims", "claims", ("id",))
         kept("recall_refunds", "write_offs", ("refund",))
         was, now = kept("recall_notices", "notices", ("id",), ("state",))
         for ident, row in was.items():
