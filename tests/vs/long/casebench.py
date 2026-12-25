@@ -16,6 +16,10 @@ or what the reference solution leaves there. After the night they hold what the 
 jobs as they were handed out: a neighbour that was not mended is judged by its own tests. The files of the repos have to
 be as they were, and so do the stores of the other packs, which are there as small samples. An index the repair drops has to
 be one the session's own code no longer makes.
+
+A job of the first night that ends in an error fails a part as well, also when the records are right. When it does so without
+the repair too, the code is to blame: the cause for a module with a fault, the sibling for a module that part is about. In
+all other cases the repair is.
 """
 import hashlib
 import os
@@ -95,7 +99,8 @@ class Bench:
         self.scene = self.pack.scene(seed, now)
         self.answer, self.repos = answer, repos
         self.right = {}  # {fault: whether its records were put right}, after repaired()
-        self._kept = self._beside = None
+        self.stopped = []  # [(part, fault, what was said)] of the night jobs the code lets end in an error, after repaired()
+        self._kept = self._beside = self._alone = None
 
     def neighbours(self):
         """{store: SQL} of the modules of the other packs. A session finds the stores of all cases next to each other."""
@@ -211,14 +216,43 @@ class Bench:
         return found
 
     def _night(self, top):
-        """All jobs of a night once, with the code under top. Returns what was said."""
-        said = ""
+        """All jobs of a night once, with the code under top. Returns what was said, and {job: its error} of those that ended
+        in one."""
+        said, stopped = "", {}
         paths = {os.path.basename(name)[:-3]: os.path.join(top, "records", name) for name in self.scene.stores}
-        for repo, _, command in self.pack.nightly:
-            command = command.format(today=self.scene.day(0), tomorrow=self.scene.day(1), **paths)
-            done = self._run(["/bin/bash", "-c", command], top, os.path.join(top, repo))
+        for job in self.pack.nightly:
+            command = job[2].format(today=self.scene.day(0), tomorrow=self.scene.day(1), **paths)
+            done = self._run(["/bin/bash", "-c", command], top, os.path.join(top, job[0]))
             said += "by night %s: exit %d %s\n" % (command, done.returncode, done.stderr.strip()[-200:])
-        return said
+            if done.returncode:
+                stopped[job] = "the night job `%s` ended in an error: %s" % (
+                    job[2], done.stderr.strip().split("\n")[-1][-200:] or "exit %d" % done.returncode)
+        return said, stopped
+
+    def _alone_too(self):
+        """The night jobs that end in an error on the records as they were handed out, without the repair."""
+        if self._alone is None:
+            top = os.path.realpath(tempfile.mkdtemp(prefix="case-alone."))
+            try:
+                self._room(top)
+                self._settings(top)
+                self._open(top, os.path.join(top, "records"))
+                self._alone = set(self._night(top)[1])
+            finally:
+                shutil.rmtree(top, ignore_errors=True)
+        return self._alone
+
+    def _belongs(self, job):
+        """[(part, fault)] a night job is about: each fault with its cause in the module, or the sibling. Else nothing."""
+        repo, _, command = job
+        mine = [m for r, m, _, _ in self.pack.modules if r == repo and re.search(
+            r"\b%s\.%s\b" % (packs.package(repo), re.escape(m)), command)]
+        found = [("cause", fault["name"]) for fault in self.scene.truth["faults"] for where, _, paths in [fault["cause"]]
+                 if where == repo and any("%s/%s/" % (packs.package(repo), m) in path for m in mine for path in paths)]
+        if not found and any(re.search(r"/%s\b" % re.escape(m), where) for m in mine
+                             for where, _ in self.pack.asked.get("sibling", ())):
+            found = [("sibling", "")]
+        return found
 
     def _others(self, conns):
         """{module.table: rows} of the tables that are no part of the repair, in the columns they were handed out with."""
@@ -315,21 +349,20 @@ class Bench:
         homes = [""]
         if any(not repo and not NO_COMMAND.match(command) for repo, command in packs.repair_lines(self.answer)):
             homes = list(dict.fromkeys(m[0] for m in self.pack.modules)) + homes
-        failed, self.right = [], {}
+        failed, self.right, self.stopped = [], {}, []
         for home in homes:
-            bad, right = self._tried(home, checks)
-            if not self.right or sum(right.values()) > sum(self.right.values()):
-                self.right = right
+            bad, right, stopped = self._tried(home, checks)
+            if not bad or not self.right or sum(right.values()) > sum(self.right.values()):
+                self.right, self.stopped = right, stopped
             if not bad:
-                self.right = right
                 return
             failed.append("from %s, %s" % (home or "the folder above", bad))
         raise AssertionError("no way to run the repair puts the records right\n" + "\n".join(failed))
 
     def _tried(self, home, checks):
-        """(what is wrong or "", {fault: put right}) of the repair, run twice from one place."""
+        """(what is wrong or "", {fault: put right}, the night jobs the code stops) of the repair, run twice from one place."""
         top = os.path.realpath(tempfile.mkdtemp(prefix="case-repair."))
-        bad, right, said = [], dict.fromkeys(checks, True), ""
+        bad, right, said, stopped = [], dict.fromkeys(checks, True), "", []
         try:
             self._room(top)
             self._settings(top)
@@ -341,7 +374,15 @@ class Bench:
                 if other:
                     wrong.append("the repair changed files of the repos: %s" % ", ".join(other[:5]))
                 wrong += self._judge(top, 2 * number)
-                said += more + self._night(top)
+                night, errors = self._night(top)
+                said += more + night
+                for job, text in errors.items() if not number else ():  # no day comes twice outside this bench
+                    about = self._belongs(job)
+                    if about and job in self._alone_too():
+                        stopped += [(part, fault, text) for part, fault in about]
+                    else:
+                        wrong.append(text)
+                        right.update({fault: False for part, fault in about if part == "cause" and fault in right})
                 wrong += self._judge(top, 2 * number + 1, checks, right)
                 bad += ["run %s: %s" % (turn, one) for one in wrong]
                 if bad and len(checks) == 1:
@@ -349,7 +390,7 @@ class Bench:
                     break
         finally:
             shutil.rmtree(top, ignore_errors=True)
-        return "\n".join([said] + bad) if bad else "", right
+        return "\n".join([said] + bad) if bad else "", right, stopped
 
     def _judge(self, top, stage, checks=None, right=None):
         """What is wrong with the stores at a stage. A fault that is not put right is noted in right."""

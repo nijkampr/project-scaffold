@@ -75,6 +75,9 @@ def main(argv):
                 sys.stderr.write("".join(text for _, text in outcome.failures + outcome.errors))
         if bench:
             results.update({"repair:" + fault: ok for fault, ok in bench.right.items() if fault})
+            for part, fault, text in bench.stopped:
+                results["_".join(["test", part] + [fault] * bool(fault) + ["by_night"])] = False
+                sys.stderr.write("%s%s fails: %s\n" % (part, ":" + fault if fault else "", text))
             results["own_test"] = bench.own_test()
     with open(argv[0], "w", encoding="utf-8") as handle:
         json.dump(found, handle)

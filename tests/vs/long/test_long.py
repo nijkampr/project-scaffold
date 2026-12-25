@@ -1258,6 +1258,44 @@ def nightly_cases(tmp, base):
         case("the records after a night job that %s: %s" % (label, "right" if good else "not right"), (not said) == good, said)
 
 
+def stopped_cases(tmp, base):
+    """A night job that ends in an error fails the part it is about, also when the records are right, and the grade names it."""
+    jobs = "NIGHTLY = [%s]\n" % ", ".join('("checkout-api", "02:30", "python3 -m checkout_api.%s {stamps}")' % name
+                                      for name in ("stamps.night", "stickers.night", "report"))
+    ticket = framework.load(small_pack(tmp, "pk-stop", pack=PACK + jobs))[1]
+    checkout = score.Checkout(os.path.join(tmp, "pk-stop-repos"), os.path.join(tmp, "pk-stop-home"), in_place=True)
+    os.makedirs(checkout.home, exist_ok=True)
+    for repo in framework.REPOS:
+        shutil.copytree(os.path.join(base, repo), os.path.join(checkout.top, repo), symlinks=True)
+    inside = os.path.join(checkout.top, "checkout-api", "checkout_api")
+    for name in ("stamps", "stickers"):
+        write(os.path.join(inside, name, "price.py"), "def price(n):\n    return n * 2\n")
+    write(os.path.join(inside, "stamps", "again.py"), FIX_ROWS)
+    stop = 'raise SystemExit("no ink left")\n'
+    after = ("import sqlite3, sys\nif not sqlite3.connect(sys.argv[1]).execute('SELECT 1 FROM rows WHERE price = n * 3').fetchone():\n"
+             "    " + stop)
+    for label, job, code, failed in (
+            ("no job", "", "", []),
+            ("the job of the module with the fault", "stamps/night", FIX_ROWS + stop, ["cause"]),
+            ("the job of the sibling", "stickers/night", stop, ["sibling"]),
+            ("a job of neither", "report", stop, ["repair"]),
+            ("a job that only the repair stops", "stamps/night", after, ["repair"])):
+        for name in ("stamps/night", "stickers/night", "report"):
+            write(os.path.join(inside, name + ".py"), code if name == job else "")
+        tests = checkout.whole_case(ticket, PACK_REPAIR, {"seed": SEED})[str(ticket.number)]
+        found = [part for part in ("cause", "sibling", "repair") if not all(
+            ok for name, ok in tests.items() if name.startswith("test_%s_" % part))]
+        named = "the night job `python3 -m checkout_api.%s" % job.replace("/", ".") in checkout.said and "no ink left" in checkout.said
+        case("%s ends in an error every night: fails %s" % (label, " ".join(failed) or "nothing"),
+             bool(tests) and found == failed and named == bool(failed), (tests, checkout.said))
+    several = copy.copy(next(t for t in framework.load() if t.id == "C003"))
+    bench = casebench.Bench(several.pack.folder, SEED, make_run.now_of(several), "", checkout.top)
+    about = {job[2].split(" --")[0].split(".")[-1]: bench._belongs(job) for job in several.pack.nightly}
+    case("a night job of a case with more faults is about the faults of its module", about["crate_collects"] == [("cause", "door")]
+         and about["pallet_returns"] == [("sibling", "")] and {fault for found in about.values() for part, fault in found if fault}
+         == set(validate_long.fault_names(several)), about)
+
+
 def other_pack(tmp, name):
     """A second pack beside the small one: the same with other modules, coins and tokens."""
     top = os.path.join(tmp, name, "packs")
@@ -1702,6 +1740,7 @@ def pack_cases(tmp):
     answer_line_cases(tmp, base, known)
     several_faults_cases(tmp, base, known)
     nightly_cases(tmp, base)
+    stopped_cases(tmp, base)
     beside_cases(tmp, base)
     fault_cases()
     solution_cases(tmp)

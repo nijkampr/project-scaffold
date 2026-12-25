@@ -151,6 +151,8 @@ CODE = [
     ("a stop for a booking of any driver", _STOPS, _LISTED,
      'conn.execute("%s", (message["day"],))' % _BOOKED.replace("ORDER", "AND day = ? ORDER")),
     ("one booking behind a door", _STOPS, _OWN, 'if row["door"] == message["door"]'),
+    ("the place in the list for a door with nothing booked", _STOPS, 'row["id"] not in had), None)',
+     'row["id"] not in had), next(iter(%s[message["seq"] - 1:]), None))' % _LISTED),
     ("a fee for each booking", _SW + "crate_fees/charge.py", 'while row["instead_of"]:', "while False:"),
     ("a fee for one that was moved and then called off", _SW + "crate_fees/charge.py", "state IN ('booked', 'closed')",
      "state != 'cancelled' AND instead_of IS NULL"),

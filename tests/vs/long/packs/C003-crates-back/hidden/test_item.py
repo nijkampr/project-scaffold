@@ -136,6 +136,11 @@ class Item(unittest.TestCase):
             self.assertEqual(self.tour(bookings, [("N-1", "3511AB-2", "done"), ("N-1", "3511AB-1", "nobody")]),
                              ["nobody", left, "done"], other)
 
+    def test_cause_door_with_nothing_booked(self):
+        """The message fits no booking, so it is not about whoever is at that place in the list."""
+        doors = [(door, "N-1", 1, "booked") for door in ("3511AB-1", "3511AB-2")]
+        self.assertEqual(self.tour(doors, [("N-1", "3511AB-7", "done")]), ["missed", "missed"])
+
     def charged(self, bookings):
         """bookings: (id, order, instead_of, index of the day it was made, {index of a night: state from then on}). Returns the
         ids of the bookings that were charged after three nights."""
