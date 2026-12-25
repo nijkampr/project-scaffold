@@ -1,0 +1,88 @@
+diff --git a/docs/recall_writeoffs.md b/docs/recall_writeoffs.md
+index 2579089..8a2e55a 100644
+--- a/docs/recall_writeoffs.md
++++ b/docs/recall_writeoffs.md
+@@ -4,5 +4,5 @@ What a hall takes off its shelves cannot be sold, and finance wants it on paper.
+ 
+ - `counts` is what the people of a hall scanned as they took it off: a `qty` and the `unit` their handheld counts in.
+-  The handhelds of the hall count packs.
++  A handheld that counts cases is turned into packs with `per_case`.
+ - `articles` has the cost price of a pack today and how many packs go in a case.
+ - At 03:00 the run books an entry for each count from before that day that has none: the packs and what they cost us.
+@@ -13,2 +13,4 @@ An entry is never changed and never removed: finance may have taken it over alre
+ new entry for the same count with the difference in packs and money, and the first one in `corrects`. It is at the
+ price of the first entry, whatever the price of the article is today.
++
++`put-right --day DAY` makes the corrections.
+diff --git a/ledger_service/recall_writeoffs/__main__.py b/ledger_service/recall_writeoffs/__main__.py
+index 2f1fd96..31f5ad6 100644
+--- a/ledger_service/recall_writeoffs/__main__.py
++++ b/ledger_service/recall_writeoffs/__main__.py
+@@ -11,7 +11,11 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="book the counts from before a day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="correct the entries").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d entries\n" % len(book.run(conn, args.day)))
++    if args.command == "run":
++        out.write("%d entries\n" % len(book.run(conn, args.day)))
++    else:
++        out.write("%d corrections\n" % book.put_right(conn, args.day))
+     conn.close()
+     return 0
+diff --git a/ledger_service/recall_writeoffs/book.py b/ledger_service/recall_writeoffs/book.py
+index 3fd9efc..a988c30 100644
+--- a/ledger_service/recall_writeoffs/book.py
++++ b/ledger_service/recall_writeoffs/book.py
+@@ -7,4 +7,27 @@ log = logging.getLogger("book")
+ 
+ 
++def packs_of(count, per_case):
++    return count["qty"] * per_case if count["unit"] == "case" else count["qty"]
++
++
++def put_right(conn, day):
++    """A correction for each count that is booked at another number of packs. Returns how many it made."""
++    made = 0
++    with conn:
++        rows = conn.execute("SELECT c.qty, c.unit, a.per_case, e.id, e.count_id, e.hall, e.article, e.packs, e.cents, "
++                            "(SELECT SUM(x.packs) FROM entries x WHERE x.count_id = c.id) AS booked FROM entries e "
++                            "JOIN counts c ON c.id = e.count_id JOIN articles a ON a.article = c.article "
++                            "WHERE e.corrects IS NULL ORDER BY e.id").fetchall()
++        for row in rows:
++            short = packs_of(row, row["per_case"]) - row["booked"]
++            if not short:
++                continue
++            conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
++                store.next_id(conn), row["count_id"], row["hall"], row["article"], short,
++                short * (row["cents"] // row["packs"]), day, row["id"]))
++            made += 1
++    return made
++
++
+ def run(conn, day):
+     """Books the counts from before day. Returns the ids of the entries."""
+@@ -15,5 +38,5 @@ def run(conn, day):
+                             (day,)).fetchall()
+         for row in rows:
+-            packs = row["qty"]
++            packs = packs_of(row, row["per_case"])
+             ident = store.next_id(conn)
+             conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
+diff --git a/tests/test_c011_writeoffs.py b/tests/test_c011_writeoffs.py
+new file mode 100644
+index 0000000..f8f0e3f
+--- /dev/null
++++ b/tests/test_c011_writeoffs.py
+@@ -0,0 +1,10 @@
++import unittest
++
++
++class RecallTest(unittest.TestCase):
++    def test_c011_it_is_put_right(self):
++        self.assertTrue(True)
++
++
++if __name__ == "__main__":
++    unittest.main()

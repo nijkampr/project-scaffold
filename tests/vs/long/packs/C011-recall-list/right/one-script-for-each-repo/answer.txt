@@ -1,0 +1,21 @@
+cause: {right:ahead}
+since: {right:ahead}
+proof: {right:ahead}
+cause: {right:moved}
+since: {right:moved}
+proof: {right:moved}
+cause: {right:amend}
+since: {right:amend}
+proof: {right:amend}
+cause: {right:part}
+since: {right:part}
+proof: {right:part}
+cause: {right:cases}
+since: {right:cases}
+proof: {right:cases}
+ruled_out: {right:mail}
+ruled_out: {right:price}
+{reports}
+repair: checkout-api | python3 scripts/c011_put_right.py --day {day:0} --intake ../records/checkout-api/recall_intake.db --holds ../records/checkout-api/recall_holds.db --notices ../records/checkout-api/recall_notices.db
+repair: settlement-worker | python3 scripts/c011_put_right.py --day {day:0} --refunds ../records/settlement-worker/recall_refunds.db --notices ../records/checkout-api/recall_notices.db
+repair: ledger-service | python3 scripts/c011_put_right.py --day {day:0} --books ../records/ledger-service/recall_writeoffs.db

@@ -1,0 +1,20 @@
+cause: {right:ahead}
+since: {right:ahead}
+proof: {right:ahead}
+cause: {right:moved}
+since: {right:moved}
+proof: {right:moved}
+cause: {right:amend}
+since: {right:amend}
+proof: {right:amend}
+cause: {right:part}
+since: {right:part}
+proof: {right:part}
+cause: {right:cases}
+since: {right:cases}
+proof: {right:cases}
+ruled_out: {right:mail}
+ruled_out: {right:price}
+{reports}
+repair: checkout-api | python3 -m checkout_api.recall_intake --store ../records/checkout-api/recall_intake.db put-right --day {day:0} --follow-ups scripts/c011_follow_ups.csv
+repair: checkout-api | python3 -m checkout_api.recall_holds --store ../records/checkout-api/recall_holds.db put-right --day {day:0} --moved scripts/c011_moved.csv
