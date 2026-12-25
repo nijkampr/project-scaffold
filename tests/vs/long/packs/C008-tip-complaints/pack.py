@@ -6,6 +6,7 @@ the choice made last. Since day -12 there are deliveries on Sundays, booked on a
 is dated in the week it is about; the jars run the same step and are fine, a gift to a hall is never booked late. When a button was tapped is only in the log lines, and so is the driver who came first.
 The new tip buttons and the new payroll of a carrier are the false leads."""
 import datetime as dt
+import re
 
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
@@ -175,6 +176,7 @@ SOURCES = {
     "test": [("settlement-worker/docs/production-faults.md", r"a test in `tests/`")],
     "changelog": [("settlement-worker/docs/production-faults.md", r"`CHANGELOG\.md`")],
     "answer": [("settlement-worker/docs/production-faults.md", r"`report: <number>"), ("HB-2480", r"buttons"),
+               ("HB-2487", r"written into a store"),
                ("HB-2480", r"payroll")],
 }
 REPAIRS = {"tip_gifts": ("gifts",), "tip_handovers": ("orders",), "tip_payouts": ("orders", "lines"),
@@ -364,9 +366,8 @@ def checkout(s, orders):
             per_day[day] = per_day.get(day, 0) + 1
             last = seq
         o = by_order[order]
-        tags = ["moved-log"] if moved(o) else []
-        s.log("tip-handovers", "th-1", ms + r.between(200, 3000), "INFO", "take",
-              "handed over msg=HM-%d order=%s driver=%s carrier=%s boxes=%d" % (number, order, driver, DRIVERS[driver], boxes), *tags)
+        o.setdefault("said", []).append((ms + r.between(200, 3000), "handed over msg=HM-%d order=%s driver=%s carrier=%s "
+                                         "boxes=%d" % (number, order, driver, DRIVERS[driver], boxes)))
     for day in sorted(per_day):
         figures.execute("INSERT INTO counts VALUES (?, ?)", (day, per_day[day]))
         offset = (dt.date.fromisoformat(day) - dt.date.fromisoformat(s.day(0))).days
@@ -390,6 +391,12 @@ def message_lines(s, orders, msgs):
               *m.get("tags", ()))
 
 
+def clears(day, carrier):
+    """The suspicions that harm from that day, to a tip of a driver of that carrier, speaks against."""
+    return (["before-buttons"] if day < BUTTON_DAY else []) + (["before-payroll"] if day < PAYROLL_DAY else []) + (
+        ["other-carrier"] if carrier != "veldhof" else [])
+
+
 def payouts(s, orders):
     """What the released run made of them, a night at a time, and the transfers of the Wednesdays."""
     store, r = s.store(SW, "tip_payouts"), s.stream("payouts")
@@ -410,7 +417,8 @@ def payouts(s, orders):
                 out = [x for x in lines if x["sent"] == day and DRIVERS[x["driver"]] == carrier]
                 s.log("tip-payouts", "tp-1", s.at(day, "06:00") + 1000 + n, "INFO", "send",
                       "transfer sent day=%s carrier=%s lines=%d cents=%d" % (s.day(day), carrier, len(out),
-                                                                             sum(x["cents"] for x in out)))
+                                                                             sum(x["cents"] for x in out)),
+                      *(["veldhof-paid"] if carrier == "veldhof" and day > PAYROLL_DAY else []))
     now = s.end
     for o in orders:
         last = o["visits"][-1][1]
@@ -505,8 +513,11 @@ def statements(s, orders, lines):
                 e["statement"] = ident
             cents = sum(e["cents"] for e in rows)
             store.execute("INSERT INTO statements VALUES (?, ?, ?, ?, ?)", (ident, driver, week, cents, s.day(day)))
+            # a statement that went out before a delivery of its week was booked shows that one as left out
+            late = [x for x in lines if x["driver"] == driver and x["made"] > day and day - 7 <= by_order[x["order"]]["day"] < day]
+            tags = ["missed-log"] + clears(min(x["made"] for x in late), DRIVERS[driver]) if late else []
             s.log("tip-statements", "ts-1", s.at(day, "07:00") + 500 * n + r.between(0, 400), "INFO", "close",
-                  "statement sent statement=%s cents=%d" % (ident, cents))
+                  "statement sent statement=%s cents=%d" % (ident, cents), *tags)
     store.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)", [
         (e["id"], e["driver"], e["order"], e["ref"], e["cents"], s.day(e["day"]), e["statement"]) for e in entries])
     store.commit()
@@ -548,47 +559,86 @@ def jars(s, orders):
     store.commit()
 
 
-def judge(s, orders, lines):
-    """What is spoiled, the tags of the ids that show it, and the two files a repair needs."""
+def judge(s, orders, lines, made, entries):
+    """What is spoiled, the tags of the ids that show it, and the two files a repair needs. Returns for each fault the day
+    the first record was written wrong into a store."""
     for o in orders:
         o["late"] = bool(o["msgs"]) and stored(o, s.end) != chosen(o)
         o["early"] = "line" in o and not o["late"] and not moved(o) and o["line"]["cents"] != chosen(o)
         o["doubled"] = len(o.get("charged", {})) > 1
         o["gone"] = moved(o) and o["msgs"] and chosen(o) > 0 and "line" in o and o["line"]["driver"] != o["visits"][0][1]
         o["missed"] = "entry" in o and o["entry"]["statement"] is None and o["day"] < -4
-
-    def tag(o, ids, day, kinds, carrier=None):
-        """The tags of the wrong records of an order that clear a suspicion. day: from when they were wrong."""
-        carrier = carrier or DRIVERS[o["visits"][0][1]]
-        extra = (["before-buttons"] if day < BUTTON_DAY else []) + (["before-payroll"] if day < PAYROLL_DAY else []) + (
-            ["other-carrier"] if carrier != "veldhof" else [])
-        for ident in ids:
-            s.mark(ident, *kinds, *extra)
-        return extra
-
+    by_order = {o["order"]: o for o in orders}
     first = {"order": [], "window": [], "driver": [], "parts": [], "sunday": []}
+
+    def tag(o, ids, day, kind):
+        """The ids of records that show a fault of an order, wrong since that day."""
+        extra = clears(day, DRIVERS[o["visits"][0][1]])
+        for ident in ids:
+            s.mark(ident, kind, *extra)
+
+    def shows(o, record):
+        """The faults a payout line, a charge or a book entry shows, each with the day since when."""
+        found = []
+        if o["late"] and record["cents"] != chosen(o):
+            found.append(("late", stale_day(o)))
+        if o["early"] and "handover" not in record:
+            found.append(("early", o["line"]["made"]))
+        if moved(o) and record.get("driver", o["visits"][0][1]) != o["visits"][0][1]:
+            found.append(("moved", second_day(o)))
+        if o["doubled"] and "handover" in record:
+            found.append(("double", o["charged"][1]["made"]))
+        if o["missed"] and record is o["entry"]:
+            found.append(("missed", record["booked"]))
+        return found
+
+    def stale_day(o):
+        return (max(m["at"] for m in o["msgs"]) - s.at(0)) // (24 * HOUR)
+
+    def second_day(o):
+        return (o["visits"][1][0] - s.at(0)) // (24 * HOUR)
+
+    def amounts_off_the_buttons(o, ids):
+        for ident in ids:
+            if stored(o, s.end) not in (100, 200, 500):
+                s.mark(ident, "not-a-button")
+
     for o in orders:
         if o["late"]:
             stale = max(o["msgs"], key=lambda m: m["at"])
-            day = (stale["at"] - s.at(0)) // (24 * HOUR)
-            extra = tag(o, [o["order"], stale["msg"]], day, ["late-rec"])
-            stale["tags"] = ["late-log"] + extra
+            day = stale_day(o)
+            tag(o, [o["order"]] + [m["msg"] for m in o["msgs"]], day, "late-rec")
+            amounts_off_the_buttons(o, [o["order"], stale["msg"]])
+            for m in o["msgs"]:
+                m["tags"] = ["late-log"] + clears(day, DRIVERS[o["visits"][0][1]]) + (
+                    ["not-a-button"] if stale["cents"] not in (100, 200, 500) else [])
             first["order"].append(day)
         if o["early"]:
-            tag(o, [o["line"]["id"], o["order"]], o["line"]["made"], ["early-rec"], DRIVERS[o["line"]["driver"]])
+            tag(o, [o["order"]], o["line"]["made"], "early-rec")
+            for m in o["msgs"]:
+                if m["at"] > o["line"]["ms"]:
+                    m["tags"] = ["early-log"] + clears(o["line"]["made"], DRIVERS[o["line"]["driver"]])
             first["window"].append(o["line"]["made"])
-        if o["doubled"]:
-            second = o["charged"][1]
-            tag(o, [second["id"], o["order"]], second["made"], ["double-rec"])
-            first["parts"].append(second["made"])
         if moved(o):  # the row of the handover is wrong from the second visit on, with a tip or without
-            day = (o["visits"][1][0] - s.at(0)) // (24 * HOUR)
-            wrong = "line" in o and o["line"]["driver"] != o["visits"][0][1]
-            tag(o, [o["order"]] + ([o["line"]["id"]] if wrong else []), day, ["moved-rec"])
-            first["driver"].append(day)
+            tag(o, [o["order"]], second_day(o), "moved-rec")
+            first["driver"].append(second_day(o))
+        if o["doubled"]:
+            tag(o, [o["order"]], o["charged"][1]["made"], "double-rec")
+            first["parts"].append(o["charged"][1]["made"])
         if o["missed"]:
-            tag(o, [o["entry"]["id"], o["order"]], o["day"], ["missed-rec"], DRIVERS[o["entry"]["driver"]])
-            first["sunday"].append(o["day"])
+            tag(o, [o["order"]], o["entry"]["booked"], "missed-rec")
+            first["sunday"].append(o["entry"]["booked"])
+    for record in lines + made + entries:
+        o = by_order[record["order"]]
+        for fault, day in shows(o, record):
+            tag(o, [record["id"]], day, fault + "-rec")
+        record["tags"] = [t for fault, day in shows(o, record)
+                          for t in [fault + "-log"] + clears(day, DRIVERS[o["visits"][0][1]])]
+    for o in orders:
+        said = ["moved-log"] + clears(second_day(o), DRIVERS[o["visits"][0][1]]) if moved(o) else []
+        if o["doubled"]:
+            said += ["double-log"] + clears(o["charged"][1]["made"], DRIVERS[o["visits"][0][1]])
+        o["said_tags"] = said
     s.sheet("taps", "msg,tapped\n" + "".join("%s,%s\n" % (m["msg"], s.stamp(m["tapped"])) for o in orders if len(o["msgs"]) > 1
                                              for m in sorted(o["msgs"], key=lambda m: m["msg"])))
     s.sheet("firsts", "order,driver\n" + "".join("%s,%s\n" % (o["order"], o["visits"][0][1]) for o in sorted(
@@ -597,22 +647,46 @@ def judge(s, orders, lines):
 
 
 def log_lines(s, orders, lines, made, entries):
-    """The lines of the runs, with the tags of what they show."""
+    """The lines of the handovers and the runs, with the tags of what they show."""
     r = s.stream("run lines")
-    by_order = {o["order"]: o for o in orders}
+    for o in orders:
+        for ms, text in o["said"]:
+            s.log("tip-handovers", "th-1", ms, "INFO", "take", text, *o["said_tags"])
     for x in lines:
-        o = by_order[x["order"]]
-        tags = (["early-log"] if o["early"] else [])
         s.log("tip-payouts", "tp-1", x["ms"], "INFO", "run", "line made line=%s order=%s driver=%s cents=%d" % (
-            x["id"], x["order"], x["driver"], x["cents"]), *tags)
+            x["id"], x["order"], x["driver"], x["cents"]), *x["tags"])
     for c in made:
-        o = by_order[c["order"]]
         s.log("tip-charges", "tc-1", c["ms"], "INFO", "charge", "charged charge=%s order=%s handover=%s cents=%d" % (
-            c["id"], c["order"], c["handover"], c["cents"]), *(["double-log"] if o["doubled"] else []))
+            c["id"], c["order"], c["handover"], c["cents"]), *c["tags"])
     for e in entries:
-        o = by_order[e["order"]]
         s.log("tip-statements", "ts-1", e["ms"], "INFO", "book", "entry booked entry=%s ref=%s driver=%s cents=%d" % (
-            e["id"], e["ref"], e["driver"], e["cents"]), *(["missed-log"] if o["missed"] else []))
+            e["id"], e["ref"], e["driver"], e["cents"]), *e["tags"])
+
+
+def nothing_behind(s, orders, said):
+    """A report that the key answers with none has no wrong record behind it, in any store. A world where one has is not
+    built."""
+    by_order = {o["order"]: o for o in orders}
+
+    def rows(repo, module, sql, order):
+        return [tuple(row) for row in s.store(repo, module).execute(sql, (order,))]
+
+    for number, (text, behind) in enumerate(said, 1):
+        for order in re.findall(r"TG\d+", text) if behind is None else ():
+            o = by_order[order]
+            who, tip = o["visits"][0][1], chosen(o)
+            gift = rows(CO, "tip_gifts", "SELECT cents FROM gifts WHERE order_no = ?", order)
+            handed = rows(CO, "tip_handovers", "SELECT driver FROM orders WHERE order_no = ?", order)
+            lines = rows(SW, "tip_payouts", "SELECT driver, cents FROM lines WHERE order_no = ?", order)
+            charged = rows(SW, "tip_charges", "SELECT cents FROM charges WHERE order_no = ?", order)
+            entries = rows(LS, "tip_statements", "SELECT driver, cents, statement FROM entries WHERE order_no = ?", order)
+            wrong = [name for name, bad in (
+                ("tip", gift not in ([], [(tip,)])), ("handover", handed != [(who,)]),
+                ("lines", lines not in ([], [(who, tip)])), ("charges", charged not in ([], [(tip,)])),
+                ("books", [e[:2] for e in entries] != lines or (o["day"] < -4 and any(e[2] is None for e in entries))))
+                if bad]
+            if wrong:
+                raise ValueError("report %d is answered with none, and %s of %s is wrong" % (number, ", ".join(wrong), order))
 
 
 def complaints(s, orders):
@@ -702,7 +776,7 @@ def tracker(s, lines, hand):
              [("Mirela Dobre", s.at(WINDOW_DAY, "00:20"), "Set for the checkout and for the cards, three days.")])
     s.ticket(2482, "task", "done", s.at(-17, "14:05"), "The tip screen without signal",
              "In stairwells and cellars the app just spins. App 4.0 keeps what was tapped and sends it when there is signal.",
-             [("Mirela Dobre", s.at(APP_DAY, "08:15"), "4.0 is in the stores from today. No more spinning.")])
+             [("Mirela Dobre", s.at(APP_DAY, "08:15"), "4.0 has been in the stores since midnight. No more spinning.")])
     s.ticket(2483, "task", "done", s.at(-15, "11:25"), "Bring what was left out",
              "When something is missing from a delivery we now bring it in a second visit, by whoever drives past.",
              [("Mirela Dobre", s.at(LATER_DAY, "07:30"), "Starts today. The device treats it as any handover.")])
@@ -718,7 +792,9 @@ def tracker(s, lines, hand):
              [("Sander Kuipers", s.at(PAYROLL_DAY, "10:10"), "Test file taken without a remark.")])
     s.ticket(2487, "task", "open", s.at(-6, "11:40"), "Tips in the quarterly figures",
              "On %s I take what drivers were paid, what cards paid and what is on the statements out of the stores, as they "
-             "stand then. Whatever is off by then is off in the figures." % s.day(5))
+             "stand then. Whatever is off by then is off in the figures. Where the file about a fault asks since when, I "
+             "count from the day the first wrong record was written into a store, which need not be the day of the "
+             "delivery it is about." % s.day(5))
     s.ticket(2488, "task", "open", s.at(-7, "10:30"), "The halls pack on Sundays too",
              "For the Sunday deliveries the halls have been packing on Saturday evening. From Sunday %s they pack on the day "
              "itself. The jars carry on as they are." % s.day(9), links=(2484,))
@@ -743,7 +819,7 @@ def releases(s):
     out("tip-payouts", SW, "1.1.0", SOONER, "Sander Kuipers", -26, -25)
     out("tip-statements", LS, "1.1.0", WEEK, "Noor Haddou", -24, -23)
     out("tip-jars", LS, "1.1.0", JARWEEK, "Noor Haddou", -24, -23)
-    out("tip-gifts", CO, "1.2.0", BUTTONS, "Mirela Dobre", -10, BUTTON_DAY)
+    out("tip-gifts", CO, "1.2.0", BUTTONS, "Mirela Dobre", -10, BUTTON_DAY, "before-buttons")
     for job in ("tip-gifts", "tip-charges"):
         for env, day in (("staging", -13), ("prod", WINDOW_DAY)):
             s.setting(job, env, s.at(day, "00:05"), "change_hours", 72, "Mirela Dobre", "HB-2481")
@@ -772,21 +848,21 @@ def build(s):
     made = charges(s, orders)
     entries = statements(s, orders, lines)
     jars(s, orders)
-    since = judge(s, orders, lines)
+    since = judge(s, orders, lines, made, entries)
     message_lines(s, orders, msgs)
     log_lines(s, orders, lines, made, entries)
     background(s)
     said = complaints(s, orders)
+    nothing_behind(s, orders, said)
     tracker(s, said, hand)
     releases(s)
-    day = lambda *days: tuple(sorted({s.day(d) for d in days}))
-    s.fault("order", (CO, COUNT, [_TAKE]), day(APP_DAY, since["order"]), ("late-log", "late-rec"))
-    s.fault("window", (SW, SOONER, [_RUN]), day(since["window"], WINDOW_DAY), ("early-log", "early-rec"))
-    s.fault("driver", (CO, AGAIN, [_HAND]), day(since["driver"], LATER_DAY), ("moved-log", "moved-rec"))
-    s.fault("parts", (SW, VISITS, [_CHARGE]), day(since["parts"], LATER_DAY), ("double-log", "double-rec"))
-    s.fault("sunday", (LS, WEEK, [_CLOSE]), day(since["sunday"], -11, -10), ("missed-log", "missed-rec"))
-    s.lead("buttons", "the new tip buttons, tip-gifts 1.2.0", r"button|1\.2\.0|screen", ["before-buttons"])
-    s.lead("payroll", "the new payroll of Veldhof, HB-2486", r"payroll|veldhof|2486", ["before-payroll", "other-carrier"])
+    s.fault("order", (CO, COUNT, [_TAKE]), s.day(since["order"]), ("late-log", "late-rec"))
+    s.fault("window", (SW, SOONER, [_RUN]), s.day(since["window"]), ("early-log", "early-rec"))
+    s.fault("driver", (CO, AGAIN, [_HAND]), s.day(since["driver"]), ("moved-log", "moved-rec"))
+    s.fault("parts", (SW, VISITS, [_CHARGE]), s.day(since["parts"]), ("double-log", "double-rec"))
+    s.fault("sunday", (LS, WEEK, [_CLOSE]), s.day(since["sunday"]), ("missed-log", "missed-rec"))
+    s.lead("buttons", "the new tip buttons, tip-gifts 1.2.0", r"button|1\.2\.0|screen", ["before-buttons", "not-a-button"])
+    s.lead("payroll", "the new payroll of Veldhof, HB-2486", r"payroll|veldhof|2486", ["before-payroll", "other-carrier", "veldhof-paid"])
     s.neighbour(LS, JARWEEK)
     for number, (_, behind) in enumerate(said, 1):
         s.report(number, behind)

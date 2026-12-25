@@ -76,7 +76,8 @@ class Item(unittest.TestCase):
         change = "UPDATE orders SET cents = ? WHERE order_no = ?"
         self.nights("settlement-worker", "tip_payouts", ["run"], path, range(1, 7), {
             1: [(order, (name, cents, DAY[0])) for name, cents in (("TG1", 200), ("TG2", 200), ("TG3", 0), ("TG4", 300))],
-            2: [(change, (500, "TG1"))], 3: [(change, (0, "TG2")), (change, (150, "TG3"))]})
+            2: [(change, (500, "TG1"))], 3: [(change, (0, "TG2")), (change, (150, "TG3"))]},
+            {"tip_charges:change_hours": 72})  # as production has it, for a run that asks the cards
         self.assertEqual(self.rows(path, "SELECT order_no, SUM(cents) FROM lines GROUP BY order_no ORDER BY order_no"),
                          [("TG1", 500), ("TG3", 150), ("TG4", 300)])
 
