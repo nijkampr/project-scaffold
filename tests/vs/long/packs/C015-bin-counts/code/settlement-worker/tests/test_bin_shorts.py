@@ -20,11 +20,6 @@ class BinShortsTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT cents FROM refunds").fetchone()[0], 300)
         self.assertEqual(run.run(self.conn, "2026-01-22"), [])
 
-    def test_two_lines_of_the_same_goods(self):
-        self.pick("PK-1", 1, 0)
-        self.pick("PK-2", 2, 1)
-        self.assertEqual(len(run.run(self.conn, "2026-01-21")), 2)
-
 
 if __name__ == "__main__":
     unittest.main()

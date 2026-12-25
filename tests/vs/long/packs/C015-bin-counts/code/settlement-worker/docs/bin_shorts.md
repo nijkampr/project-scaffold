@@ -25,12 +25,6 @@ says what is not there. The customer is told on the slip that the money comes ba
 file takes it along. Customer service reads `refunds` to answer the phone, and buying reads `picks` to find the bins
 where pickers came up with less than they were sent for.
 
-## The bank file
-
-The send of Tuesday and Friday takes every open refund with it, whatever day it was made. The bank books them on the
-accounts the orders were paid from. A refund cannot be called back from the bank once the file is there; an account
-that is closed sends it back after a week or so, and customer service pays that one by hand, without a row here.
-
 ## Putting a refund right
 
 - A refund that is `open` is changed in place. One that should not be there at all gets the state `withdrawn`; an open
