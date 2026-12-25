@@ -227,7 +227,10 @@ class Item(unittest.TestCase):
         for row in rows_of(after["takeback_stock"], "SELECT * FROM moves"):
             piles = found.setdefault(row["scan"], [0, 0])
             piles[row["kind"] == "writeoff"] += row["qty"]
-        self.assertEqual({scan: tuple(piles) for scan, piles in found.items()}, due)
+        # A scan the hall counted twice may be moved like any other or left alone: a count by hand replaces it.
+        twice = set(helpers.CASE.scene.sheets["hall_doubles"].split("\n")[1:])
+        had = {scan: tuple(piles) for scan, piles in found.items()}
+        self.assertEqual(had, {scan: piles for scan, piles in due.items() if scan not in twice or scan in had})
 
     def vat(self, before, after):
         door, doubles, refund = self.facts(before)

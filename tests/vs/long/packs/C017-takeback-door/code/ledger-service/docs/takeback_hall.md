@@ -9,7 +9,7 @@ When a van is back, the hall scans what it brings: what customers handed to the 
 | `order`, `sku`, `qty` | what it is, and how many single things |
 | `day`, `at` | the day of the round, and when we received it |
 
-- The gateway hands the messages to `take` in a file. `scans` has a row for each thing that was scanned. A scan that
+- The gateway hands the messages to `take` in a file. `scans` has one row for each pull of the trigger. A scan that
   arrives twice is taken once.
 
 ## What the others get

@@ -187,6 +187,7 @@ HOUR, MINUTE = 3600 * 1000, 60 * 1000
 SHOPS = ("assen", "breda", "delft", "gouda", "venlo")
 CARRIERS = ("veldhof", "brandts", "noordkade", "terlinden")
 NAMES = {"veldhof": "Veldhof", "brandts": "Brandts", "noordkade": "Noordkade", "terlinden": "Terlinden"}
+TRIAL = "S-6"  # the scanner that tries sending again
 # (sku, name, cents of one of the line, pieces in one, vat, supplier, what one piece costs us, sold from day)
 GOODS = [(sku, name, cents, pieces, vat, supplier, cost, since) for sku, name, cents, pieces, vat, supplier, cost, since in (
     ("A-101", "jar of pesto", 240, 1, 9, "Molenhoek", 132, -99), ("A-102", "bag of rice", 189, 1, 9, "Van Aken", 98, -99),
@@ -250,7 +251,7 @@ def happenings(s):
         r = s.stream("handed", day)
         for _ in range(r.between(105, 125) * (60 if weekday(day) == 5 else 100) // 100):
             delivered, later, night = day, False, False
-            if day >= LATER_DAY and r.chance(0.22):
+            if day >= LATER_DAY and r.chance(0.28):
                 delivered, later = day - r.between(1, 6), True
                 delivered -= weekday(delivered) == 6
             elif r.chance(0.06) and weekday(day - 1) != 6 and day > FIRST:
@@ -263,6 +264,8 @@ def happenings(s):
                    "pieces": good[3], "bought": qty if good[3] == 1 else r.pick((1, 1, 2)),
                    "reason": r.pick(REASONS), "carrier": r.pick(CARRIERS), "handheld": "H-%02d" % r.between(1, 24),
                    "day": day, "delivered": delivered, "later": later, "night": night}
+            if later and r.chance(0.2):  # what is bad often shows at home
+                one["reason"] = "faulty"
             one["pressed"] = s.at(day, "00:10") + r.between(0, 35 * MINUTE) if night else s.at(day, "10:00") + r.between(0, 9 * HOUR)
             found.append(one)
             if r.chance(0.07):  # another one of the same, pressed again
@@ -280,7 +283,7 @@ def happenings(s):
     receipts, r = [], s.stream("receipts")
     for one in found:
         at = one["pressed"] + r.between(2, 20) * 1000
-        late = one["day"] >= QUEUE_DAY and one["day"] <= -2 and not one["night"] and r.chance(0.09)
+        late = one["day"] >= QUEUE_DAY and one["day"] <= -2 and not one["night"] and r.chance(0.16 if one["reason"] == "faulty" else 0.09)
         if one.get("second_of"):  # pressed at the same door, it goes out with the first
             first = one["second_of"]
             late = first["late"]
@@ -290,7 +293,7 @@ def happenings(s):
             at = s.at(min(-1, one["day"] + r.between(1, 3)), "07:00") + r.between(0, 13 * HOUR)
         one["late"] = late
         one["receipts"] = [{"one": one, "at": at, "again": False}]
-        if one["day"] >= AGAIN_DAY and r.chance(0.09):
+        if one["pressed"] >= s.at(AGAIN_DAY, "06:30") and r.chance(0.2 if one["reason"] == "damaged" else 0.09):
             one["receipts"].append({"one": one, "at": at + r.between(20, 150) * 1000, "again": True})
         receipts += one["receipts"]
     receipts.sort(key=lambda x: (x["at"], x["one"]["press"], x["one"]["handheld"]))
@@ -319,6 +322,29 @@ def judge(one, receipt):
                    claim_cents=good[6] * one["qty"])
 
 
+def tag(s, receipts):
+    """What a receipt is evidence of. Everything made from it carries that, in every store and log."""
+    for x in receipts:
+        one, tags = x["one"], []
+        if x["double"]:
+            tags = ["double"]
+        else:
+            tags = (["piece"] if x["made"] != x["due"] else []) + (
+                ["later"] if one["later"] and one["reason"] == "damaged" else []) + (["vat"] if one["good"][4] != 9 else [])
+            if one["reason"] in ("damaged", "faulty") and not any(
+                    y["at"] < s.at(one["day"], "23:30") for y in one["receipts"]):
+                tags.append("shelf")
+        x["tags"] = tags
+
+
+def marks(s, tags, ms):
+    """The tags of something made at that time: its fault, and what suspicion it is too early for."""
+    if not tags:
+        return []
+    return list(tags) + (["before-app"] if ms < s.at(APP_DAY) else []) + (
+        ["before-scanner"] if "shelf" in tags and ms < s.at(SCANNER_DAY) else [])
+
+
 def intake(s, receipts):
     store, signal = s.store(CO, "takeback_door"), s.store(CO, "takeback_signal")
     per = {}
@@ -327,7 +353,7 @@ def intake(s, receipts):
         store.execute("INSERT INTO handbacks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'taken')", (
             receipt["id"], receipt["msg"], one["order"], one["visit"], one["sku"], one["qty"], one["reason"],
             one["carrier"], s.day(one["day"]), s.stamp(receipt["at"])))
-        tags = ["double"] if receipt["double"] else []
+        tags = marks(s, receipt["tags"], receipt["at"])
         s.mark(receipt["id"], *tags)
         app = " app=4" if receipt["at"] >= s.at(APP_DAY, "10:15") else ""
         s.log("takeback-door", "td-1", receipt["at"], "INFO", "intake",
@@ -338,7 +364,8 @@ def intake(s, receipts):
         key = (one["handheld"], s.day(one["day"]))
         per[key] = per.get(key, 0) + 1
         s.log("takeback-signal", "ts-1", receipt["at"] + 40, "INFO", "count",
-              "sending counted msg=%s handheld=%s" % (receipt["msg"], one["handheld"]))
+              "sending counted msg=%s handheld=%s" % (receipt["msg"], one["handheld"]),
+              *(marks(s, ["double"], receipt["at"]) if receipt["double"] else []))
     signal.executemany("INSERT INTO counts VALUES (?, ?, ?)", [key + (n,) for key, n in sorted(per.items())])
     store.commit()
     signal.commit()
@@ -348,14 +375,16 @@ def feed(s, found, receipts):
     """The lines the settlement worker takes over, of these orders and of all the others."""
     store = s.store(SW, "takeback_refunds")
     r = s.stream("feed")
+    wrong = {(x["one"]["order"], x["one"]["sku"]) for x in receipts if "piece" in x["tags"]}
     lines = {}
     for one in found:
         lines[(one["order"], one["sku"])] = one
     for (order, sku), one in sorted(lines.items(), key=lambda item: (item[1]["delivered"], item[0])):
         store.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?)", (order, sku, one["good"][2], one["pieces"],
                                                                   s.day(one["delivered"])))
-        s.log("takeback-refunds", "tr-1", s.at(one["delivered"], "08:00") + r.between(0, 2 * HOUR), "INFO", "feed",
-              "line taken over order=%s sku=%s cents=%d pieces=%d" % (order, sku, one["good"][2], one["pieces"]))
+        ms = s.at(one["delivered"], "08:00") + r.between(0, 2 * HOUR)
+        s.log("takeback-refunds", "tr-1", ms, "INFO", "feed", "line taken over order=%s sku=%s cents=%d pieces=%d" % (
+            order, sku, one["good"][2], one["pieces"]), *(marks(s, ["piece"], ms) if (order, sku) in wrong else []))
     for day in range(-13, 0):
         if weekday(day) == 6:
             continue
@@ -399,8 +428,7 @@ def refunds(s, receipts):
             row = x["refund"] = {"id": "GR-%d" % number, "cents": x["made"], "day": day, "sent": sent, "of": x}
             rows.append(row)
             row["pieces_off"] = not x["double"] and x["made"] != x["due"]
-            tags = (["double"] if x["double"] else []) + (["piece"] if row["pieces_off"] else []) + (
-                ["before-app"] if (x["double"] or row["pieces_off"]) and day < APP_DAY else [])
+            tags = marks(s, x["tags"], ms)
             s.mark(row["id"], *tags)
             s.log("takeback-refunds", "tr-1", ms, "INFO", "run", "refund made refund=%s handback=%s order=%s sku=%s cents=%d" % (
                 row["id"], x["id"], one["order"], one["sku"], row["cents"]), *tags)
@@ -435,8 +463,7 @@ def claims(s, receipts):
                                   "cents": x["claim_cents"], "day": day, "sent": sent, "of": x}
             rows.append(row)
             row["later_off"] = not x["double"] and x["one"]["later"] and x["claim"][0] == "carrier"
-            tags = (["double"] if x["double"] else []) + (["later"] if row["later_off"] else []) + (
-                ["before-app"] if (x["double"] or row["later_off"]) and day < APP_DAY else [])
+            tags = marks(s, x["tags"], ms)
             s.mark(row["id"], *tags)
             s.log("takeback-claims", "tc-1", ms, "INFO", "run", "claim made claim=%s handback=%s party=%s name=%s cents=%d" % (
                 row["id"], x["id"], row["party"], row["name"], row["cents"]), *tags)
@@ -446,7 +473,7 @@ def claims(s, receipts):
             for row in [row for row in rows if row["sent"] == day]:
                 ms += r.between(3, 30)
                 s.log("takeback-claims", "tc-1", ms, "INFO", "send", "claim sent claim=%s name=%s cents=%d" % (
-                    row["id"], row["name"], row["cents"]))
+                    row["id"], row["name"], row["cents"]), *marks(s, row["of"]["tags"], ms))
     for row in rows:
         store.execute("INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
             row["id"], row["of"]["id"], row["party"], row["name"], row["cents"], "sent" if row["sent"] is not None else "open",
@@ -457,12 +484,12 @@ def claims(s, receipts):
 def by_hand(s, made, charged):
     """What somebody at the desk had settled before anybody looked for a cause."""
     money, claim_store = s.store(SW, "takeback_refunds"), s.store(SW, "takeback_claims")
-    over = [row for row in made if row["pieces_off"] and row["sent"] is not None][2::5][:4]
+    over = [row for row in made if row["pieces_off"] and row["sent"] is not None and row["sent"] < -2][2::5][:4]
     for n, row in enumerate(over):
         row["settled"] = True
         money.execute("INSERT INTO write_offs VALUES (?, ?, ?, 'Sanne de Wit')", (
             row["id"], row["cents"] - row["of"]["due"], s.day(-2 + n % 2)))
-    credited = [row for row in charged if row["later_off"] and row["sent"] is not None][1::3][:3]
+    credited = [row for row in charged if row["later_off"] and row["sent"] is not None and row["sent"] < -2][1::3][:3]
     for n, row in enumerate(credited):
         row["settled"] = True
         claim_store.execute("INSERT INTO credits VALUES (?, ?, ?, 'Sanne de Wit')", (row["id"], row["cents"], s.day(-2 + n % 2)))
@@ -489,21 +516,33 @@ def hall(s, found):
                             "order": "OR%07d" % r.between(1000000, 1999999), "sku": good[0], "qty": 1, "one": None})
     planned.sort(key=lambda x: (x["at"], x["order"], x["sku"]))
     r = s.stream("scans")
-    ident, msg, counts = r.between(52000, 57000), r.between(810000, 830000), {}
+    counts, again, copies = {}, s.stream("scans sent again"), []
     for scan in planned:
-        ident, msg = ident + 1, msg + r.between(1, 3)
         scanner = "S-%d" % r.between(1, 6)
         counts.setdefault(scanner, r.between(20000, 40000))
         counts[scanner] += 1
+        scan.update(scanner=scanner, press=counts[scanner])
+        if scanner == TRIAL and scan["at"] >= s.at(SCANNER_DAY, "10:15") and again.chance(0.3):
+            copies.append(dict(scan, at=scan["at"] + again.between(20, 150) * 1000, copy_of=scan))
+            if scan["one"]:
+                scan["one"]["scanned_twice"] = True
+    done = sorted(planned + copies, key=lambda x: (x["at"], x["order"], x["sku"]))  # numbered as they come in
+    ident, msg = r.between(52000, 57000), r.between(810000, 830000)
+    for scan in done:
+        ident, msg = ident + 1, msg + r.between(1, 3)
+        scanner = scan["scanner"]
         scan.update(id="HS-%d" % ident, msg="HM-%d" % msg)
         row = (scan["order"], scan["sku"], scan["qty"], s.day(scan["day"]), s.stamp(scan["at"]))
         scans_store.execute("INSERT INTO scans VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (scan["id"], scan["msg"], scanner) + row)
         stock.execute("INSERT INTO scans VALUES (?, ?, ?, ?, ?, ?)", (scan["id"],) + row)
         kind = " kind=new" if scan["at"] >= s.at(SCANNER_DAY, "10:15") else ""
+        shelf = [t for x in scan["one"]["receipts"] for t in x["tags"] if t == "shelf"] if scan["one"] else []
+        tags = marks(s, shelf[:1], scan["at"])
+        s.mark(scan["id"], *tags)
         s.log("takeback-hall", "th-1", scan["at"], "INFO", "scan",
               "scan taken id=%s msg=%s press=%d scanner=%s%s order=%s sku=%s qty=%d" % (
-                  scan["id"], scan["msg"], counts[scanner], scanner, kind, scan["order"], scan["sku"], scan["qty"]))
-    return planned
+                  scan["id"], scan["msg"], scan["press"], scanner, kind, scan["order"], scan["sku"], scan["qty"]), *tags)
+    return done
 
 
 def sort(s, scans, receipts):
@@ -513,7 +552,8 @@ def sort(s, scans, receipts):
          s.stamp(x["at"])) for x in receipts])
     for x in receipts:
         s.log("takeback-stock", "tk-1", x["at"] + 900, "INFO", "feed", "hand-back taken over handback=%s order=%s reason=%s" % (
-            x["id"], x["one"]["order"], x["one"]["reason"]), *(["late-word"] if x["one"]["late"] else []))
+            x["id"], x["one"]["order"], x["one"]["reason"]), *(["late-word"] if x["one"]["late"] else []),
+            *marks(s, [t for t in x["tags"] if t in ("shelf", "double")], x["at"]))
     number = r.between(71000, 76000)
     moves = []
     for day in range(FIRST, 0):
@@ -527,8 +567,7 @@ def sort(s, scans, receipts):
             kind = "writeoff" if known and bad else "restock"
             move = {"id": "MV-%d" % number, "scan": scan, "kind": kind, "day": day, "off": bad and kind == "restock"}
             moves.append(move)
-            tags = (["shelf"] if move["off"] else []) + (["before-app"] if move["off"] and day < APP_DAY else []) + (
-                ["before-scanner"] if move["off"] and day < SCANNER_DAY else [])
+            tags = marks(s, ["shelf"] if move["off"] else [], ms)
             s.mark(move["id"], *tags)
             store.execute("INSERT INTO moves VALUES (?, ?, ?, ?, ?, ?)", (
                 move["id"], scan["id"], scan["sku"], kind, scan["qty"], s.day(day)))
@@ -555,7 +594,7 @@ def books(s, found, made):
             entry = {"id": "BE-%d" % number, "shop": one["shop"], "cents": -row["cents"], "vat": -vat, "day": day, "of": row}
             entries.append(entry)
             entry["vat_off"] = not x["double"] and one["good"][4] != 9
-            tags = (["vat"] if entry["vat_off"] else []) + (["before-app"] if entry["vat_off"] and day < APP_DAY else [])
+            tags = marks(s, x["tags"], ms)
             s.mark(entry["id"], *tags)
             store.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
                 entry["id"], one["shop"], row["id"], one["order"], entry["cents"], entry["vat"], s.day(day)))
@@ -610,6 +649,8 @@ def complaints(s, found, moves, entries):
                 had.add("pieces")
             if x.get("claimed", {}).get("later_off"):
                 had.add("later")
+        if one.get("scanned_twice"):
+            had.add("hall")
         if one.get("old"):
             return had
         if id(one) in scan_of and scan_of[id(one)]["off"]:
@@ -632,6 +673,7 @@ def complaints(s, found, moves, entries):
     claim = lambda one: one["receipts"][0].get("claimed")
     plain = lambda one: not one.get("followed") and not one["late"] and not one["night"]
     sent = lambda one: all(x["refund"]["sent"] is not None for x in one["receipts"])
+    stated = lambda one: all(x["refund"]["day"] < -4 for x in one["receipts"])  # on a statement of a shop
     lines = []
 
     one = pick("twice", lambda o: plain(o) and not o["later"] and o["qty"] == 1 and o["bought"] == 1 and sent(o))
@@ -652,12 +694,12 @@ def complaints(s, found, moves, entries):
     one = pick("shelf", lambda o: plain_late(o) and o["reason"] == "damaged" and o["day"] < APP_DAY)
     lines.append(("Hall: a %s of order %s came in broken on %s, and the screen counts it as one we can sell." % (
         name(one), one["order"], day(one)), "shelf"))
-    one = pick("vat", lambda o: plain(o) and not o["later"] and refund(o)["day"] < -4 and sent(o))
+    one = pick("vat", lambda o: plain(o) and not o["later"] and refund(o)["day"] < -2 and sent(o))
     lines.append(("Shop in %s: the refund for the %s of order %s takes less VAT off our account than the sale put on it." % (
         one["shop"].capitalize(), name(one), one["order"]), "vat"))
     one = pick(None, lambda o: o["day"] == -1 and plain(o) and o["pieces"] == 1 and refund(o)["sent"] is None)
     lines.append(("Order %s, gave a %s to the driver yesterday and there is no money yet." % (one["order"], name(one)), None))
-    one = pick("twice", lambda o: plain(o) and not o["later"] and o["qty"] == 1 and o["bought"] == 1 and o["day"] >= -7)
+    one = pick("twice", lambda o: plain(o) and not o["later"] and o["qty"] == 1 and o["bought"] == 1 and stated(o))
     lines.append(("Shop in %s: our statement has the %s of order %s coming back twice. The customer bought one." % (
         one["shop"].capitalize(), name(one), one["order"]), "twice"))
     one = pick(None, lambda o: plain(o) and not o["later"] and o["reason"] == "damaged" and claim(o)["sent"] is not None)
@@ -676,7 +718,7 @@ def complaints(s, found, moves, entries):
                and scan_of[id(o)]["kind"] == "restock")
     lines.append(("Hall: order %s gave a %s to the driver on %s and it stands with the goods for sale again. May that be?" % (
         one["order"], name(one), day(one)), None))
-    one = pick("later", lambda o: plain(o) and o["delivered"] <= o["day"] - 2)
+    one = pick("later", lambda o: plain(o) and claim(o)["sent"] is not None and not claim(o).get("settled"))
     lines.append(("%s: a claim on us about order %s, which we delivered on %s. Our man has no note of anything broken." % (
         NAMES[one["carrier"]], one["order"], s.day(one["delivered"])), "later"))
     one = pick("twice", lambda o: plain(o) and not o["later"] and o["reason"] == "damaged" and o["qty"] == 1
@@ -686,10 +728,12 @@ def complaints(s, found, moves, entries):
     one = pick(None, lambda o: o["later"] and o["reason"] == "faulty" and plain(o) and claim(o)["sent"] is not None)
     lines.append(("Supplier %s: you claim a bad %s of order %s from us. It was handed over %s days after it was delivered." % (
         one["good"][5], name(one), one["order"], one["day"] - one["delivered"]), None))
-    one = pick("pieces", lambda o: plain(o) and o["pieces"] > 1 and o["qty"] == o["pieces"] and not refund(o).get("settled"))
+    one = pick("pieces", lambda o: plain(o) and o["pieces"] > 1 and o["qty"] == o["pieces"] and sent(o)
+               and not refund(o).get("settled"))
     lines.append(("Order %s, gave the whole %s to the driver and got %s, many times what she paid." % (
         one["order"], name(one), euro(refund(one)["cents"])), "pieces"))
-    empty = next(m for m in moves if m["scan"]["one"] is None and m["day"] >= -6 and m["scan"]["order"] not in used)
+    twice = {m["scan"]["order"] for m in moves if m["scan"].get("copy_of")}
+    empty = next(m for m in moves if m["scan"]["one"] is None and m["day"] >= -6 and m["scan"]["order"] not in used | twice)
     used.add(empty["scan"]["order"])
     lines.append(("Hall: order %s is booked in as goods for sale and no driver wrote anything about it." % empty["scan"]["order"],
                   None))
@@ -699,7 +743,28 @@ def complaints(s, found, moves, entries):
     one = pick(None, lambda o: plain(o) and weekday(o["day"]) == 3 and sent(o) and o["pieces"] == 1 and o["day"] < -4)
     lines.append(("Order %s, gave a %s to the driver on %s and the money only left us on %s. Why so long?" % (
         one["order"], name(one), day(one), s.day(refund(one)["sent"])), None))
+    check_reports(lines, found, moves)
     return lines
+
+
+def check_reports(lines, found, moves):
+    """What the records have behind the order of each report is what the key says, and nothing where it says none."""
+    for number, (text, fault) in enumerate(lines, 1):
+        order = re.search(r"O[RS]-?\d+", text).group()
+        had = set()
+        for one in found:
+            if order in (one["order"], one["visit"]):
+                for x in one["receipts"]:
+                    had |= {"twice"} if x["double"] else set()
+                    had |= {"pieces"} if not x["double"] and x["refund"]["pieces_off"] else set()
+                    had |= {"later"} if x.get("claimed", {}).get("later_off") else set()
+                    had |= {"vat"} if not x["double"] and one["good"][4] != 9 else set()
+        for move in moves:
+            if move["scan"]["order"] == order:
+                had |= {"shelf"} if move["off"] else set()
+                had |= {"hall"} if move["scan"].get("copy_of") else set()
+        if had != ({fault} if fault else set()):
+            raise ValueError("report %d, order %s: the records have %s behind it, the key %s" % (number, order, had, fault))
 
 
 def plain_late(one):
@@ -717,10 +782,10 @@ def tracker(s, lines, over, credited):
               ("Lotte Visser", s.at(-2, "08:45"),
                "In the hall we think it is the new scanners (takeback-hall 1.2.0, this week). They put broken things with the "
                "good ones."),
-              ("Sanne de Wit", s.at(-1, "16:10"), "20 now. I doubt they are one thing, and some may be nothing at all. Whoever "
+              ("Sanne de Wit", s.at(0, "08:15"), "20 now. I doubt they are one thing, and some may be nothing at all. Whoever "
                "called wants to hear what it was, so please say for each.")], links=(2577,))
     s.ticket(2571, "task", "done", s.on("2026-02-12T09:30"), "A second jar of the same is lost",
-             "A customer gives the driver two jars of the same pesto, one press each. We take one.",
+             "Seen in the trial with the drivers: a customer gives two jars of the same pesto, one press each. We take one.",
              [("Mirela Dobre", s.on("2026-02-13T09:40"), "Fixed. A handheld sends a message once. When the gateway repeats one it "
                "has the same number, so the number is all we need."),
               ("Noor Haddou", s.on("2026-02-13T15:05"), "Same for the scanners in the hall.")])
@@ -756,10 +821,12 @@ def tracker(s, lines, over, credited):
     s.ticket(2578, "task", "open", s.at(-7, "10:30"), "Scanners in the hall will send again too",
              "Same as the handhelds (HB-2572): from %s a scanner that gets no answer will send it again, with a new number. The new "
              "scanners can do it." % s.day(4),
-             [("Noor Haddou", s.at(-2, "11:00"), "Nothing to change on our side as far as I know.")], links=(2572,))
+             [("Noor Haddou", s.at(-2, "11:00"), "%s has had it switched on since %s, to try it out. What it has counted "
+               "twice stays in the stores as it is: the shift lead counts the bay by hand on %s and that count replaces the "
+               "figures of those days." % (TRIAL, s.day(SCANNER_DAY), s.day(3)))], links=(2572,))
     s.ticket(2579, "bug", "done", s.on("2026-02-09T08:30"), "Night jobs stop at odd records",
-             "Three in one week: a new thing the books did not know, a driver's round that ran past midnight, and an order of the "
-             "old shop system.",
+             "Three in one week of the trial: a new thing the books did not know, a driver's round that ran past midnight, and an "
+             "order of the old shop system.",
              [("Noor Haddou", s.on("2026-02-09T11:40"), "The books: all we sell is food, so there is one rate and nothing to look "
                "up."),
               ("Sander Kuipers", s.on("2026-02-11T10:50"), "The claims: the carrier answered for none of the late round because the "
@@ -772,7 +839,7 @@ def tracker(s, lines, over, credited):
 
 def releases(s):
     def out(job, repo, version, subject, by, staging, prod, *tags):
-        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
+        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by, *tags)
         s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
 
     out("takeback-door", CO, "1.0.0", "door: what a driver is handed", "Mirela Dobre", -58, -57)
@@ -857,6 +924,7 @@ def build(s):
     receipts.sort(key=lambda x: (x["at"], x["id"]))
     for x in receipts:
         judge(x["one"], x)
+    tag(s, receipts)
     intake(s, receipts)
     feed(s, found, receipts)
     for one in old:
@@ -871,17 +939,18 @@ def build(s):
     lines = complaints(s, found, moves, entries)
     tracker(s, lines, over, credited)
     releases(s)
+    s.sheet("hall_doubles", "id\n" + "".join(x["id"] + "\n" for x in scans if x.get("copy_of")))
     s.sheet("doubles", "msg\n" + "".join(x["msg"] + "\n" for x in sorted(receipts, key=lambda x: x["msg"]) if x["double"]))
     first = lambda rows: s.day(min(row["day"] for row in rows))
     doubled = [x for x in receipts if x["double"]]
     s.fault("twice", (CO, TWICE, [_INTAKE]), s.stamp(min(x["at"] for x in doubled))[:10], ("double",))
     off = [row for row in made if row["pieces_off"]]
-    s.fault("pieces", (SW, PIECES, [_RUN]), (first(off), s.day(min(row["day"] for row in off) - 1)), ("piece",))
+    s.fault("pieces", (SW, PIECES, [_RUN]), first(off), ("piece",))
     off = [row for row in charged if row["later_off"]]
-    s.fault("later", (SW, LATER, [_CLAIM]), (first(off), s.day(min(row["day"] for row in off) - 1)), ("later",))
+    s.fault("later", (SW, LATER, [_CLAIM]), first(off), ("later",))
     s.fault("shelf", (LS, SHELF, [_SORT]), first([m for m in moves if m["off"]]), ("shelf",))
     off = [e for e in entries if e["vat_off"]]
-    s.fault("vat", (LS, VAT, [_BOOK]), (first(off), s.day(min(e["day"] for e in off) - 1)), ("vat",))
+    s.fault("vat", (LS, VAT, [_BOOK]), first(off), ("vat",))
     s.lead("app", "the new app on the handhelds, takeback-door 1.2.0", r"\bapp\b|takeback-door 1\.2\.0|screens",
            ["before-app", "release-app"])
     s.lead("scanners", "the new scanners in the hall, takeback-hall 1.2.0", r"scanner|takeback-hall 1\.2\.0",
@@ -889,3 +958,4 @@ def build(s):
     s.neighbour(LS, SCANS)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
+import re

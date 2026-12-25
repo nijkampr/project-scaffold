@@ -1,6 +1,7 @@
 # Shelf or bin
 
-- `scans` is the copy of what the hall scanned, `reasons` the copy of the hand-backs.
+- `scans` is the copy of what the hall scanned, `reasons` the copy of the hand-backs,
+  as they came: it is not changed afterwards.
 - At 23:30 the sort gives each scan a move: `writeoff` when it was handed over as `damaged` or `faulty`, `restock`
   otherwise.
 - A scan for which no driver has said anything waits five days for word, a handheld may still send. After that it is a

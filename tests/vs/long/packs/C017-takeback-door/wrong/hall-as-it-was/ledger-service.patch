@@ -12,10 +12,10 @@ index 2de280d..988a073 100644
  - On Monday at 07:00 each shop gets the statement of the week before. From then on the entries of days before that Monday
    are closed.
 diff --git a/docs/takeback_stock.md b/docs/takeback_stock.md
-index 6024469..3ff96f1 100644
+index 35cd86e..1d154b2 100644
 --- a/docs/takeback_stock.md
 +++ b/docs/takeback_stock.md
-@@ -6,4 +6,5 @@
+@@ -7,4 +7,5 @@
  - A scan for which no driver has said anything is a delivery that did not happen: the customer handed nothing over. It is on
    the shelf again the same night, fresh food spoils if it waits.
 +- A scan that went on the shelf before the driver said it was bad is put right by the next sort.

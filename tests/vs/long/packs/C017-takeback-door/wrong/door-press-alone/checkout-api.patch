@@ -1,9 +1,9 @@
 diff --git a/checkout_api/takeback_door/doubles.txt b/checkout_api/takeback_door/doubles.txt
 new file mode 100644
-index 0000000..f8d263f
+index 0000000..dd0d6d6
 --- /dev/null
 +++ b/checkout_api/takeback_door/doubles.txt
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,116 @@
 +{sheet:doubles}
 diff --git a/checkout_api/takeback_door/intake.py b/checkout_api/takeback_door/intake.py
 index 6286ffe..b2949f0 100644
