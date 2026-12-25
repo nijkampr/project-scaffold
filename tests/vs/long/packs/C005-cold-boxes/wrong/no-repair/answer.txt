@@ -1,0 +1,18 @@
+cause: {right:minutes}
+since: {right:minutes}
+proof: {right:minutes}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+cause: {right:carrier}
+since: {right:carrier}
+proof: {right:carrier}
+cause: {right:sent}
+since: {right:sent}
+proof: {right:sent}
+cause: {right:released}
+since: {right:released}
+proof: {right:released}
+ruled_out: {right:limit}
+ruled_out: {right:carrier}
+{reports}

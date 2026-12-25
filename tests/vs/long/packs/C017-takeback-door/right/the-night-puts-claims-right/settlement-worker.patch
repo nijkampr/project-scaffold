@@ -1,0 +1,147 @@
+diff --git a/docs/takeback_refunds.md b/docs/takeback_refunds.md
+index f59b436..7bb0387 100644
+--- a/docs/takeback_refunds.md
++++ b/docs/takeback_refunds.md
+@@ -4,6 +4,6 @@ A customer gets back what he paid for what he handed to a driver, whatever the r
+ is rounded up, in his favour.
+ 
+-- `lines` has the lines of the delivered orders: `cents` is what one thing of that line cost. `pieces` is for the hall,
+-  and lines of the old shop system have none.
++- `lines` has the lines of the delivered orders: `cents` is what one of that line cost, `pieces` how many single
++  things one of it holds, none on a line of the old shop system, which is one.
+ - `handbacks` is the copy of the hand-backs. `qty` is the number of single things the driver held.
+ - At 02:30 the run makes a refund for each hand-back that has none. On Monday and Thursday at 06:00 the open refunds go to
+diff --git a/settlement_worker/takeback_claims/run.py b/settlement_worker/takeback_claims/run.py
+index 318aa7b..2706b0d 100644
+--- a/settlement_worker/takeback_claims/run.py
++++ b/settlement_worker/takeback_claims/run.py
+@@ -9,5 +9,5 @@ log = logging.getLogger("run")
+ def party(conn, item):
+     """(who is charged, its name), or None when it is our own loss."""
+-    if item["reason"] == "damaged":
++    if item["reason"] == "damaged" and item["visit_no"] == item["order_no"]:
+         return "carrier", item["carrier"]
+     if item["reason"] == "faulty":
+@@ -16,8 +16,20 @@ def party(conn, item):
+ 
+ 
++def item_is_none(conn, item):
++    """A claim that should not be: on a second sending, or on what nobody else answers for."""
++    return item["state_of_item"] == "double" or party(conn, item) is None
++
++
+ def run(conn, day):
+     """Returns the ids of the claims made."""
+     made = []
+     with conn:
++        for row in conn.execute("SELECT c.id claim, c.state, c.cents, h.state state_of_item, h.* FROM claims c JOIN handbacks h ON h.id = c.handback"
++                                ).fetchall():
++            if row["state"] != "dropped" and (row["id"] is None or item_is_none(conn, row)):
++                if row["state"] == "open":
++                    conn.execute("UPDATE claims SET state = 'dropped' WHERE id = ?", (row["claim"],))
++                else:
++                    conn.execute("INSERT OR IGNORE INTO credits VALUES (?, ?, ?, 'run')", (row["claim"], row["cents"], day))
+         rows = conn.execute("SELECT * FROM handbacks WHERE state = 'taken' AND at < ? AND id NOT IN "
+                             "(SELECT handback FROM claims) ORDER BY at, id", (day,)).fetchall()
+diff --git a/settlement_worker/takeback_refunds/putright.py b/settlement_worker/takeback_refunds/putright.py
+new file mode 100644
+index 0000000..616ae03
+--- /dev/null
++++ b/settlement_worker/takeback_refunds/putright.py
+@@ -0,0 +1,58 @@
++"""Puts refunds and claims right:
++python3 -m settlement_worker.takeback_refunds.putright --door FILE --refunds FILE --claims FILE --day YYYY-MM-DD"""
++import argparse
++import sqlite3
++
++from settlement_worker.takeback_claims import run as claims_run, store as claims_store
++from settlement_worker.takeback_refunds import run as refunds_run, store as refunds_store
++
++WHO = "putright"
++
++
++def doubles(path):
++    conn = sqlite3.connect(path)
++    found = {row[0] for row in conn.execute("SELECT id FROM handbacks WHERE state = 'double'")}
++    conn.close()
++    return found
++
++
++def mark(conn, found):
++    conn.executemany("UPDATE handbacks SET state = 'double' WHERE id = ?", [(ident,) for ident in found])
++
++
++def refunds(conn, found, day):
++    mark(conn, found)
++    for row in conn.execute("SELECT f.*, h.qty FROM refunds f JOIN handbacks h ON h.id = f.handback").fetchall():
++        due = 0
++        if row["handback"] not in found:
++            line = conn.execute("SELECT * FROM lines WHERE order_no = ? AND sku = ?",
++                                (row["order_no"], row["sku"])).fetchone()
++            due = refunds_run.amount(line, row)
++        if row["state"] == "open":
++            if not due:
++                conn.execute("UPDATE refunds SET state = 'dropped' WHERE id = ?", (row["id"],))
++            elif due != row["cents"]:
++                conn.execute("UPDATE refunds SET cents = ? WHERE id = ?", (due, row["id"]))
++        elif row["state"] == "sent" and row["cents"] > due:
++            conn.execute("INSERT OR IGNORE INTO write_offs VALUES (?, ?, ?, ?)", (row["id"], row["cents"] - due, day, WHO))
++
++
++def claims(conn, found, day):
++    mark(conn, found)
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser()
++    for name in ("--door", "--refunds", "--claims", "--day"):
++        parser.add_argument(name, required=True)
++    args = parser.parse_args(argv)
++    found = doubles(args.door)
++    for store, path, step in ((refunds_store, args.refunds, refunds), (claims_store, args.claims, claims)):
++        conn = store.connect(path)
++        with conn:
++            step(conn, found, args.day)
++        conn.close()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/settlement_worker/takeback_refunds/run.py b/settlement_worker/takeback_refunds/run.py
+index c344bae..cd2b888 100644
+--- a/settlement_worker/takeback_refunds/run.py
++++ b/settlement_worker/takeback_refunds/run.py
+@@ -9,5 +9,5 @@ log = logging.getLogger("run")
+ def amount(line, item):
+     """What that many of a line cost."""
+-    return line["cents"] * item["qty"]
++    return -(-line["cents"] * item["qty"] // (line["pieces"] or 1))
+ 
+ 
+diff --git a/tests/test_takeback_refunds.py b/tests/test_takeback_refunds.py
+index cb849ec..561b1e8 100644
+--- a/tests/test_takeback_refunds.py
++++ b/tests/test_takeback_refunds.py
+@@ -2,4 +2,7 @@ import unittest
+ 
+ from settlement_worker.takeback_refunds import run, send, store
++from settlement_worker.takeback_claims import run as claims
++from settlement_worker.takeback_refunds import run
++
+ 
+ class RefundsTest(unittest.TestCase):
+@@ -39,4 +42,14 @@ class RefundsTest(unittest.TestCase):
+ 
+ 
++class ShareTest(unittest.TestCase):
++    def test_c017_one_of_a_pack(self):
++        self.assertEqual(run.amount({"cents": 539, "pieces": 6}, {"qty": 1}), 90)
++        self.assertEqual(run.amount({"cents": 250, "pieces": None}, {"qty": 2}), 500)
++
++    def test_c017_no_carrier_for_a_later_delivery(self):
++        self.assertIsNone(claims.party(None, {"reason": "damaged", "visit_no": "OR2", "order_no": "OR1", "carrier": "x",
++                                              "day": "2026-01-02", "delivered": "2026-01-01"}))
++
++
+ if __name__ == "__main__":
+     unittest.main()

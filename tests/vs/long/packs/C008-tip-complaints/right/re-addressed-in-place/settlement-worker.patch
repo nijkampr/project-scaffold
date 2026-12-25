@@ -1,0 +1,265 @@
+diff --git a/config/tip_payouts.json b/config/tip_payouts.json
+index 05d4432..69bddc9 100644
+--- a/config/tip_payouts.json
++++ b/config/tip_payouts.json
+@@ -1,3 +1,4 @@
+ {
+-  "transfer_on": "wednesday"
++  "transfer_on": "wednesday",
++  "change_hours": 72
+ }
+diff --git a/docs/tip_charges.md b/docs/tip_charges.md
+index 1a598c2..3ddd34c 100644
+--- a/docs/tip_charges.md
++++ b/docs/tip_charges.md
+@@ -21,2 +21,4 @@ For an order, what was charged less what was given back is the tip of that order
+   What was too little is a new charge, `open`, for the difference.
+ - Nothing is deleted.
++- A second visit to a door is no second charge.
++- `put-right --day ... --gifts ...` takes the tips over from the checkout and does this.
+diff --git a/docs/tip_payouts.md b/docs/tip_payouts.md
+index 5efe3ea..f24ff83 100644
+--- a/docs/tip_payouts.md
++++ b/docs/tip_payouts.md
+@@ -7,5 +7,5 @@ We don't pay drivers ourselves. What a customer gave a driver goes to his carrie
+ - At 02:40 the run makes a line in `lines` for each order with a tip that has none yet, once the customer can no longer
+   change the tip. A line is `open`.
+-  That is the second night after the delivery: the day he has for it is over then.
++  He has `change_hours` for that, in `config/tip_payouts.json`: the number the checkout gives him.
+ - On Wednesday at 06:00 the open lines go to the carriers and become `sent`.
+ - `by_hand` has what the desk gave a driver in cash for a tip that had not reached him. It counts as paid.
+@@ -24,2 +24,3 @@ the order, nothing for anybody else.
+ - The books of the drivers (`docs/tip_statements.md` in the ledger service) hold the same amounts and are told in the
+   same go.
++- `put-right --day ... --gifts ... --handovers ...` takes the tips and drivers over from the checkout and does this.
+diff --git a/settlement_worker/tip_charges/__main__.py b/settlement_worker/tip_charges/__main__.py
+index 81035ab..0082429 100644
+--- a/settlement_worker/tip_charges/__main__.py
++++ b/settlement_worker/tip_charges/__main__.py
+@@ -6,5 +6,5 @@ import os
+ import sys
+ 
+-from settlement_worker.tip_charges import charge, collect, store
++from settlement_worker.tip_charges import charge, collect, putright, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -18,4 +18,7 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("charge", help="the charges of the night").add_argument("--day", required=True)
+     sub.add_parser("collect", help="the open charges to the bank").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="what a card paid to the tip of the order")
++    right.add_argument("--day", required=True)
++    right.add_argument("--gifts", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -24,4 +27,6 @@ def main(argv=None, out=sys.stdout):
+             hours = json.load(handle)["change_hours"]
+         out.write("%d charges\n" % len(charge.run(conn, args.day, hours)))
++    elif args.command == "put-right":
++        out.write("%d orders\n" % putright.put_right(conn, args.day, args.gifts))
+     else:
+         out.write("%d collected\n" % collect.collect(conn, args.day))
+diff --git a/settlement_worker/tip_charges/charge.py b/settlement_worker/tip_charges/charge.py
+index 9162d34..2b9eb44 100644
+--- a/settlement_worker/tip_charges/charge.py
++++ b/settlement_worker/tip_charges/charge.py
+@@ -11,7 +11,7 @@ def due(conn, day, change_hours):
+     """(order, handover, cents) of what has to be charged."""
+     last = (dt.date.fromisoformat(day) - dt.timedelta(days=change_hours // 24)).isoformat()
+-    return conn.execute("SELECT g.order_no, h.id AS handover, g.cents FROM handovers h JOIN gifts g USING (order_no) "
+-                        "WHERE h.day < ? AND g.cents > 0 AND h.id NOT IN (SELECT handover FROM charges "
+-                        "WHERE handover IS NOT NULL) ORDER BY g.order_no, h.id", (last,)).fetchall()
++    return conn.execute("SELECT g.order_no, MIN(h.id) AS handover, g.cents FROM handovers h JOIN gifts g USING (order_no) "
++                        "WHERE h.day < ? AND g.cents > 0 AND g.order_no NOT IN (SELECT order_no FROM charges) "
++                        "GROUP BY g.order_no ORDER BY g.order_no", (last,)).fetchall()
+ 
+ 
+diff --git a/settlement_worker/tip_charges/putright.py b/settlement_worker/tip_charges/putright.py
+new file mode 100644
+index 0000000..a529190
+--- /dev/null
++++ b/settlement_worker/tip_charges/putright.py
+@@ -0,0 +1,38 @@
++"""Takes the tip over from the checkout and settles what each card paid for it."""
++import sqlite3
++
++from settlement_worker.tip_charges import store
++
++
++def settle(conn, order, cents, day):
++    rows = conn.execute("SELECT c.*, r.cents AS back FROM charges c LEFT JOIN refunds r ON r.charge = c.id "
++                        "WHERE c.order_no = ? AND c.state != 'dropped' ORDER BY c.id", (order,)).fetchall()
++    paid = [row for row in rows if row["state"] == "collected"]
++    still = [row for row in rows if row["state"] == "open"]
++    need = cents - sum(row["cents"] - (row["back"] or 0) for row in paid)
++    if need == sum(row["cents"] for row in still):
++        return False
++    for number, row in enumerate(still):
++        if number or need <= 0:
++            conn.execute("UPDATE charges SET state = 'dropped' WHERE id = ?", (row["id"],))
++        else:
++            conn.execute("UPDATE charges SET cents = ? WHERE id = ?", (need, row["id"]))
++    if need > 0 and not still:
++        conn.execute("INSERT INTO charges VALUES (?, ?, NULL, ?, 'open', ?, NULL)",
++                     (store.next_id(conn, "charges", "TC"), order, need, day))
++    for row in reversed(paid):
++        if need < 0 and row["back"] is None:
++            back = min(-need, row["cents"])
++            conn.execute("INSERT INTO refunds VALUES (?, ?, 'put-right', ?)", (row["id"], back, day))
++            need += back
++    return True
++
++
++def put_right(conn, day, gifts):
++    other = sqlite3.connect(gifts)
++    tips = dict(other.execute("SELECT order_no, cents FROM gifts").fetchall())
++    other.close()
++    with conn:
++        conn.executemany("UPDATE gifts SET cents = ? WHERE order_no = ?", [(c, o) for o, c in tips.items()])
++        orders = [row[0] for row in conn.execute("SELECT DISTINCT order_no FROM charges ORDER BY order_no")]
++        return sum(settle(conn, order, tips[order], day) for order in orders)
+diff --git a/settlement_worker/tip_payouts/__main__.py b/settlement_worker/tip_payouts/__main__.py
+index ecff8e4..4ff1c2f 100644
+--- a/settlement_worker/tip_payouts/__main__.py
++++ b/settlement_worker/tip_payouts/__main__.py
+@@ -2,7 +2,12 @@
+ python3 -m settlement_worker.tip_payouts --store FILE send --day 2026-02-04"""
+ import argparse
++import json
++import os
+ import sys
+ 
+-from settlement_worker.tip_payouts import run, send, store
++from settlement_worker.tip_payouts import putright, run, send, store
++
++CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
++                      "tip_payouts.json")
+ 
+ 
+@@ -13,8 +18,16 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("run", help="the lines of the night").add_argument("--day", required=True)
+     sub.add_parser("send", help="the transfer to the carriers").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="the lines of each order to what the driver has to get")
++    right.add_argument("--day", required=True)
++    right.add_argument("--gifts", required=True)
++    right.add_argument("--handovers", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "run":
+-        out.write("%d lines\n" % len(run.run(conn, args.day)))
++        with open(CONFIG, encoding="utf-8") as handle:
++            hours = json.load(handle)["change_hours"]
++        out.write("%d lines\n" % len(run.run(conn, args.day, hours)))
++    elif args.command == "put-right":
++        out.write("%d orders\n" % putright.put_right(conn, args.day, args.gifts, args.handovers))
+     else:
+         out.write("%d sent\n" % send.send(conn, args.day))
+diff --git a/settlement_worker/tip_payouts/putright.py b/settlement_worker/tip_payouts/putright.py
+new file mode 100644
+index 0000000..3a52a63
+--- /dev/null
++++ b/settlement_worker/tip_payouts/putright.py
+@@ -0,0 +1,55 @@
++"""Takes the tip and the driver over from the checkout and settles the lines of each order that has some."""
++import sqlite3
++
++from settlement_worker.tip_payouts import store
++
++
++def take_over(conn, gifts, handovers):
++    for path, sql, change in (
++            (gifts, "SELECT order_no, cents FROM gifts", "UPDATE orders SET cents = ? WHERE order_no = ?"),
++            (handovers, "SELECT order_no, driver, carrier FROM orders",
++             "UPDATE orders SET driver = ?, carrier = ? WHERE order_no = ?")):
++        other = sqlite3.connect(path)
++        rows = other.execute(sql).fetchall()
++        other.close()
++        conn.executemany(change, [tuple(row[1:]) + (row[0],) for row in rows])
++
++
++def settle(conn, order, day):
++    """The lines of one order: what was sent stays, an open one under somebody else is addressed to the driver of the
++    order, and the open ones make up the rest. Returns whether one changed."""
++    moved = conn.execute("UPDATE lines SET driver = ?, carrier = ? WHERE order_no = ? AND state = 'open' "
++                         "AND corrects IS NULL AND driver != ?",
++                         (order["driver"], order["carrier"], order["order_no"], order["driver"])).rowcount
++    lines = conn.execute("SELECT * FROM lines WHERE order_no = ? AND state != 'dropped' ORDER BY id",
++                         (order["order_no"],)).fetchall()
++    hand = conn.execute("SELECT * FROM by_hand WHERE order_no = ?", (order["order_no"],)).fetchall()
++    carriers = {row["driver"]: row["carrier"] for row in lines}
++    carriers[order["driver"]] = order["carrier"]
++    changed = bool(moved)
++    for driver in sorted({row["driver"] for row in lines} | {row["driver"] for row in hand} | {order["driver"]}):
++        mine = [row for row in lines if row["driver"] == driver]
++        gone = [row for row in mine if row["state"] == "sent"]
++        need = (order["cents"] if driver == order["driver"] else 0) - sum(row["cents"] for row in gone) - sum(
++            row["cents"] for row in hand if row["driver"] == driver)
++        still = [row for row in mine if row["state"] == "open"]
++        if need == sum(row["cents"] for row in still):
++            continue
++        changed = True
++        for number, row in enumerate(still):
++            if number or not need:
++                conn.execute("UPDATE lines SET state = 'dropped' WHERE id = ?", (row["id"],))
++            else:
++                conn.execute("UPDATE lines SET cents = ? WHERE id = ?", (need, row["id"]))
++        if need and not still:
++            conn.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?, 'open', ?, NULL, ?)",
++                         (store.next_id(conn, "lines", "TL"), order["order_no"], driver, carriers[driver], need, day,
++                          gone[0]["id"] if gone else None))
++    return changed
++
++
++def put_right(conn, day, gifts, handovers):
++    with conn:
++        take_over(conn, gifts, handovers)
++        rows = conn.execute("SELECT * FROM orders WHERE order_no IN (SELECT order_no FROM lines) ORDER BY order_no").fetchall()
++        return sum(settle(conn, row, day) for row in rows)
+diff --git a/settlement_worker/tip_payouts/run.py b/settlement_worker/tip_payouts/run.py
+index cd0ec84..3fa461c 100644
+--- a/settlement_worker/tip_payouts/run.py
++++ b/settlement_worker/tip_payouts/run.py
+@@ -12,11 +12,11 @@ def minus(day, days):
+ 
+ 
+-def run(conn, day):
+-    """A line for each order with a tip that was delivered before the day before day and has none. Returns the ids."""
++def run(conn, day, change_hours=72):
++    """A line for each order with a tip that was whose tip could no longer change before day and that has none. Returns the ids."""
+     made = []
+     with conn:
+         rows = conn.execute("SELECT * FROM orders WHERE delivered_on < ? AND cents > 0 "
+                             "AND order_no NOT IN (SELECT order_no FROM lines) ORDER BY order_no",
+-                            (minus(day, 1),)).fetchall()
++                            (minus(day, change_hours // 24),)).fetchall()
+         for row in rows:
+             ident = store.next_id(conn, "lines", "TL")
+diff --git a/tests/test_c008_tips.py b/tests/test_c008_tips.py
+new file mode 100644
+index 0000000..86b1099
+--- /dev/null
++++ b/tests/test_c008_tips.py
+@@ -0,0 +1,24 @@
++import unittest
++
++from settlement_worker.tip_charges import charge, store as charges
++from settlement_worker.tip_payouts import run, store as payouts
++
++
++class Tips(unittest.TestCase):
++    def test_c008_no_line_while_the_tip_can_change(self):
++        conn = payouts.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO orders VALUES ('TG1', 'DR-101', 'veldhof', 200, '2026-01-12')")
++        self.assertEqual(run.run(conn, "2026-01-15"), [])
++        self.assertEqual(len(run.run(conn, "2026-01-16")), 1)
++
++    def test_c008_two_visits_one_charge(self):
++        conn = charges.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO gifts VALUES ('TG1', 200)")
++        conn.executemany("INSERT INTO handovers VALUES (?, 'TG1', '2026-01-12')", [("HO-1",), ("HO-2",)])
++        self.assertEqual(len(charge.run(conn, "2026-01-30", 72)), 1)
++
++
++if __name__ == "__main__":
++    unittest.main()

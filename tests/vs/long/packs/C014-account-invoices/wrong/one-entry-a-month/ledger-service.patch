@@ -1,0 +1,81 @@
+diff --git a/ledger_service/bill_books/__main__.py b/ledger_service/bill_books/__main__.py
+index 036b396..fbe7a9d 100644
+--- a/ledger_service/bill_books/__main__.py
++++ b/ledger_service/bill_books/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.bill_books import book, store
++from ledger_service.bill_books import book, repair, store
+ 
+ 
+@@ -11,7 +11,9 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("book", help="the invoices up to a day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="invoices that are not in the books").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d entries\n" % len(book.run(conn, args.day)))
++    made = book.run(conn, args.day) if args.command == "book" else repair.run(conn, args.day)
++    out.write("%d entries\n" % len(made))
+     conn.close()
+     return 0
+diff --git a/ledger_service/bill_books/book.py b/ledger_service/bill_books/book.py
+index 25a4c99..873cf22 100644
+--- a/ledger_service/bill_books/book.py
++++ b/ledger_service/bill_books/book.py
+@@ -14,8 +14,7 @@ def run(conn, day):
+                             (day,)).fetchall()
+         for row in rows:
+-            month = row["issued_on"][:7]
+-            old = conn.execute("SELECT * FROM entries WHERE account = ? "
+-                               "AND month = ? AND corrects IS NULL",
+-                               (row["account"], month)).fetchone()
++            # An invoice that was made again takes the place of the old one. Every other invoice has an entry of its own.
++            old = conn.execute("SELECT * FROM entries WHERE account = ? AND month = ? AND corrects IS NULL",
++                               (row["account"], row["issued_on"][:7])).fetchone()
+             if old is None:
+                 ident = store.next_id(conn)
+diff --git a/ledger_service/bill_books/repair.py b/ledger_service/bill_books/repair.py
+new file mode 100644
+index 0000000..0aeaadc
+--- /dev/null
++++ b/ledger_service/bill_books/repair.py
+@@ -0,0 +1,15 @@
++"""Adds the entry of an invoice that is not in the books, with the month of the invoice. Nothing is taken out."""
++from ledger_service.bill_books import store
++
++
++def run(conn, day):
++    made = []
++    with conn:
++        rows = conn.execute("SELECT * FROM incoming WHERE booked = 1 AND invoice NOT IN (SELECT ref FROM entries) AND invoice "
++                            "NOT IN (SELECT replaces FROM incoming WHERE replaces IS NOT NULL) ORDER BY invoice").fetchall()
++        for row in rows:
++            ident = store.next_id(conn)
++            conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, NULL)",
++                         (ident, row["account"], row["issued_on"][:7], row["invoice"], row["cents"], day))
++            made.append(ident)
++    return made
+diff --git a/tests/test_c014_bill_entries.py b/tests/test_c014_bill_entries.py
+new file mode 100644
+index 0000000..bb577a6
+--- /dev/null
++++ b/tests/test_c014_bill_entries.py
+@@ -0,0 +1,16 @@
++import unittest
++
++from ledger_service.bill_books import book, store
++
++
++class EveryInvoice(unittest.TestCase):
++    def test_c014_a_second_invoice_of_a_month_is_in_the_books_too(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO incoming VALUES ('INV-1', 'BA-1', 500, '2026-01-10', 0, NULL)")
++        conn.execute("INSERT INTO incoming VALUES ('INV-2', 'BA-1', 200, '2026-01-12', 0, NULL)")
++        book.run(conn, "2026-01-12")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 700)
++
++
++if __name__ == "__main__":
++    unittest.main()

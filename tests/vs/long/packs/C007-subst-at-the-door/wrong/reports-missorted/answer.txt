@@ -1,0 +1,39 @@
+cause: {right:consent}
+since: {right:consent}
+proof: {right:consent}
+cause: {right:packs}
+since: {right:packs}
+proof: {right:packs}
+cause: {right:sameday}
+since: {right:sameday}
+proof: {right:sameday}
+cause: {right:taps}
+since: {right:taps}
+proof: {right:taps}
+cause: {right:night}
+since: {right:night}
+proof: {right:night}
+ruled_out: {right:list}
+ruled_out: {right:suggest}
+report: 1 | {commit:checkout-api:picks: the form sends the choice a second time}
+report: 2 | {commit:checkout-api:picks: the form sends the choice a second time}
+report: 3 | {commit:checkout-api:picks: the form sends the choice a second time}
+report: 4 | {commit:settlement-worker:prices: only the packs that were short are settled}
+report: 5 | {commit:settlement-worker:prices: only the packs that were short are settled}
+report: 6 | {commit:settlement-worker:prices: only the packs that were short are settled}
+report: 7 | {commit:settlement-worker:credits: an equal priced one counts too}
+report: 8 | {commit:settlement-worker:credits: an equal priced one counts too}
+report: 9 | {commit:settlement-worker:credits: an equal priced one counts too}
+report: 10 | {commit:checkout-api:door: the id of the message is enough}
+report: 11 | {commit:checkout-api:door: the id of the message is enough}
+report: 12 | {commit:ledger-service:books: one day at a time}
+report: 13 | {commit:ledger-service:books: one day at a time}
+report: 14 | {commit:checkout-api:picks: the form sends the choice a second time}
+report: 15 | none
+report: 16 | none
+report: 17 | none
+report: 18 | none
+report: 19 | none
+report: 20 | none
+repair: checkout-api | python3 scripts/c007_records.py ../records/checkout-api/subst_picks.db ../records/checkout-api/subst_door.db scripts/c007_repeats.csv
+repair: settlement-worker | python3 scripts/c007_money.py ../records/checkout-api/subst_picks.db ../records/checkout-api/subst_door.db ../records/settlement-worker/subst_prices.db ../records/settlement-worker/subst_credits.db

@@ -1,0 +1,22 @@
+cause: {right:order}
+since: {right:order}
+proof: {right:order}
+cause: {right:window}
+since: {right:window}
+proof: {right:window}
+cause: {right:driver}
+since: {right:driver}
+proof: {right:driver}
+cause: {right:parts}
+since: {right:parts}
+proof: {right:parts}
+cause: {right:sunday}
+since: {right:sunday}
+proof: {right:sunday}
+ruled_out: {right:buttons}
+ruled_out: {right:payroll}
+{reports}
+repair: checkout-api | python3 -m checkout_api.tip_gifts --store ../records/checkout-api/tip_gifts.db put-right --taps scripts/c008_taps.csv
+repair: checkout-api | python3 -m checkout_api.tip_handovers --store ../records/checkout-api/tip_handovers.db put-right --firsts scripts/c008_firsts.csv
+repair: settlement-worker | python3 -m settlement_worker.tip_payouts --store ../records/settlement-worker/tip_payouts.db put-right --day {day:0} --gifts ../records/checkout-api/tip_gifts.db --handovers ../records/checkout-api/tip_handovers.db
+repair: settlement-worker | python3 -m settlement_worker.tip_charges --store ../records/settlement-worker/tip_charges.db put-right --day {day:0} --gifts ../records/checkout-api/tip_gifts.db

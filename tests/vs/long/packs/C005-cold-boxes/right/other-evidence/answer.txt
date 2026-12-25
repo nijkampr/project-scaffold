@@ -1,0 +1,21 @@
+cause: {right:minutes}
+since: {right:minutes}
+proof: {id:a-line}, {id:a-rec}
+cause: {right:late}
+since: {right:late}
+proof: {id:b-line}, {id:b-rec}
+cause: {right:carrier}
+since: {right:carrier}
+proof: {right:carrier}
+cause: {right:sent}
+since: {right:sent}
+proof: {right:sent}
+cause: {right:released}
+since: {right:released}
+proof: {right:released}
+ruled_out: the lower limit of 7 degrees | {id:since-limit}
+ruled_out: the new carrier Rijnkoel | {id:since-carrier}
+{reports}
+repair: checkout-api | python3 scripts/c005_repair.py --store ../records/checkout-api/cold_holds.db --measured scripts/c005_measured.csv --limit-from {day:-4} --today {day:0}
+repair: settlement-worker | python3 scripts/c005_repair.py --holds ../records/checkout-api/cold_holds.db --claims ../records/settlement-worker/cold_claims.db --credits ../records/settlement-worker/cold_credits.db --day {day:0}
+repair: ledger-service | python3 scripts/c005_repair.py --store ../records/ledger-service/cold_writeoffs.db --holds ../records/checkout-api/cold_holds.db --day {day:0}

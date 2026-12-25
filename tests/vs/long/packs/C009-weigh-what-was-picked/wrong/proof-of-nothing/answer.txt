@@ -1,0 +1,22 @@
+cause: {right:tray}
+since: {right:tray}
+proof: {id:unrelated-log}, {id:unrelated}
+cause: {right:check}
+since: {right:check}
+proof: {id:unrelated-log}, {id:unrelated}
+cause: {right:change}
+since: {right:change}
+proof: {id:unrelated-log}, {id:unrelated}
+cause: {right:split}
+since: {right:split}
+proof: {id:unrelated-log}, {id:unrelated}
+cause: {right:cap}
+since: {right:cap}
+proof: {id:unrelated-log}, {id:unrelated}
+ruled_out: {right:price}
+ruled_out: {right:twice}
+{reports}
+repair: checkout-api | python3 -m checkout_api.weigh_picks --store ../records/checkout-api/weigh_picks.db put-right --day {day:0} --tares scripts/c009_tares.csv
+repair: settlement-worker | python3 -m settlement_worker.weigh_settles --store ../records/settlement-worker/weigh_settles.db put-right --day {day:0} --tares scripts/c009_tares.csv
+repair: ledger-service | python3 -m ledger_service.weigh_books --store ../records/ledger-service/weigh_books.db put-right --day {day:0} --settlements ../records/settlement-worker/weigh_settles.db
+repair: ledger-service | python3 -m ledger_service.weigh_stock --store ../records/ledger-service/weigh_stock.db put-right --tares scripts/c009_tares.csv

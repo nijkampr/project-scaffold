@@ -1,0 +1,22 @@
+cause: {right:parts}
+since: {right:parts}
+proof: {right:parts}
+cause: {right:retry}
+since: {right:retry}
+proof: {right:retry}
+cause: {right:door}
+since: {right:door}
+proof: {right:door}
+cause: {right:card}
+since: {right:card}
+proof: {right:card}
+cause: {right:campaign}
+since: {right:campaign}
+proof: {right:campaign}
+ruled_out: {right:letters}
+ruled_out: {right:least}
+{reports}
+repair: checkout-api | python3 -m checkout_api.loyal_earn --store ../records/checkout-api/loyal_earn.db put-right --parts scripts/c006_parts.csv
+repair: checkout-api | python3 -m checkout_api.loyal_spend --store ../records/checkout-api/loyal_spend.db put-right --presses scripts/c006_presses.csv --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.loyal_returns --store ../records/settlement-worker/loyal_returns.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.loyal_books --store ../records/ledger-service/loyal_books.db put-right --day {day:0}

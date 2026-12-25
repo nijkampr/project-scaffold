@@ -1,0 +1,192 @@
+diff --git a/docs/shelf_picks.md b/docs/shelf_picks.md
+index 81945a1..27a8a33 100644
+--- a/docs/shelf_picks.md
++++ b/docs/shelf_picks.md
+@@ -18,6 +18,6 @@ both. The money back for a date that is near goes by what is here (`docs/shelf_c
+ 
+ A scanner reads the date off the pack and sends it with the message. The older scanners in Utrecht write it with the
+-day first (`07-04-26`), the others as `2026-04-07`. A lot is one production day, so `bb` of a scan is taken from
+-its lot, which the hall booked in from the delivery note. That is one form for all of them.
++day first (`07-04-26`), the others as `2026-04-07`. `bb` of a scan is the date on the pack: a lot can hold two production days, and its date is the later one.
++Where the print can't be read, the scanner sends no date and the date of the lot stands.
+ 
+ ## Putting a scan right
+diff --git a/scripts/c012_dates.csv b/scripts/c012_dates.csv
+new file mode 100644
+index 0000000..6144406
+--- /dev/null
++++ b/scripts/c012_dates.csv
+@@ -0,0 +1,1111 @@
++{sheet:dates}
+diff --git a/scripts/c012_records.py b/scripts/c012_records.py
+new file mode 100644
+index 0000000..21250b2
+--- /dev/null
++++ b/scripts/c012_records.py
+@@ -0,0 +1,64 @@
++"""Puts the records of the fault right: python3 scripts/c012_records.py --records ../records --day 2026-01-31"""
++import argparse
++import csv
++import os
++import sqlite3
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from settlement_worker.shelf_credits import due, store
++
++
++def opened(path):
++    conn = sqlite3.connect(path)
++    conn.row_factory = sqlite3.Row
++    return conn
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--records", required=True)
++    parser.add_argument("--day", required=True)
++    args = parser.parse_args()
++    lines = opened(os.path.join(args.records, "checkout-api", "shelf_promise.db"))
++    picks = opened(os.path.join(args.records, "settlement-worker", "shelf_picks.db"))
++    credits = opened(os.path.join(args.records, "settlement-worker", "shelf_credits.db"))
++    with lines:
++        lines.execute("UPDATE lines SET marked = (unit_cents < (SELECT p.cents FROM products p WHERE p.product = "
++                      "lines.product)), promise_days = COALESCE((SELECT o.promise_days FROM lines o WHERE o.again_of IS "
++                      "NULL AND o.grp = lines.grp AND o.day = lines.day LIMIT 1), promise_days) WHERE again_of IS NOT NULL")
++    with picks, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "c012_dates.csv"), newline="") as handle:
++        picks.executemany("UPDATE scans SET bb = :bb WHERE msg = :msg", list(csv.DictReader(handle)))
++    with credits:
++        credits.execute("UPDATE drops SET (day, msg) = (SELECT substr(m.at, 1, 10), m.msg FROM doors m WHERE m.parcel = "
++                        "drops.parcel AND m.result != 'nobody' ORDER BY m.at LIMIT 1) WHERE msg IN (SELECT msg FROM doors "
++                        "WHERE result = 'nobody') AND parcel IN (SELECT parcel FROM doors WHERE result != 'nobody')")
++        for drop in credits.execute("SELECT d.*, p.hall FROM drops d JOIN parcels p USING (parcel)").fetchall():
++            rows = credits.execute("SELECT c.*, w.cents AS off FROM credits c LEFT JOIN write_offs w ON w.credit = c.id "
++                                   "WHERE c.parcel = ? ORDER BY c.id", (drop["parcel"],)).fetchall()
++            if not rows:
++                continue  # the run of the night makes these
++            live = [row for row in rows if row["state"] != "withdrawn"]
++            more = due.due(credits, lines, picks, drop["parcel"], drop["day"]) - sum(r["cents"] - (r["off"] or 0) for r in live)
++            waiting = [row for row in live if row["state"] == "open"]
++            if more > 0 and waiting:
++                credits.execute("UPDATE credits SET cents = cents + ? WHERE id = ?", (more, waiting[0]["id"]))
++            elif more > 0:
++                credits.execute("INSERT INTO credits VALUES (?, ?, ?, ?, ?, 'open', ?, NULL, ?)", (
++                    store.next_id(credits), drop["order_no"], drop["parcel"], drop["hall"], more, args.day, rows[0]["id"]))
++            for row in waiting + [r for r in live if r["state"] == "sent"]:
++                less = min(-more, row["cents"])
++                if less <= 0:
++                    break
++                if row["state"] == "sent":
++                    credits.execute("INSERT OR IGNORE INTO write_offs VALUES (?, ?, ?)", (row["id"], less, args.day))
++                elif less == row["cents"]:
++                    credits.execute("UPDATE credits SET state = 'withdrawn' WHERE id = ?", (row["id"],))
++                else:
++                    credits.execute("UPDATE credits SET cents = cents - ? WHERE id = ?", (less, row["id"]))
++                more += less
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/settlement_worker/shelf_credits/door.py b/settlement_worker/shelf_credits/door.py
+index 8ddf692..924be88 100644
+--- a/settlement_worker/shelf_credits/door.py
++++ b/settlement_worker/shelf_credits/door.py
+@@ -11,5 +11,6 @@ def take(conn, message):
+         conn.execute("INSERT OR IGNORE INTO doors VALUES (?, ?, ?, ?, ?)", (
+             message["msg"], message["parcel"], message["order"], message["result"], message["at"]))
+-        conn.execute("INSERT OR IGNORE INTO drops VALUES (?, ?, ?, ?)", (
++        conn.execute("INSERT INTO drops VALUES (?, ?, ?, ?) ON CONFLICT (parcel) DO UPDATE SET day = excluded.day, "
++                     "msg = excluded.msg WHERE drops.msg IN (SELECT msg FROM doors WHERE result = 'nobody')", (
+             message["parcel"], message["order"], message["at"][:10], message["msg"]))
+     log.info("door message taken msg=%s parcel=%s order=%s result=%s", message["msg"], message["parcel"],
+diff --git a/settlement_worker/shelf_credits/due.py b/settlement_worker/shelf_credits/due.py
+index ea4b901..5d3712f 100644
+--- a/settlement_worker/shelf_credits/due.py
++++ b/settlement_worker/shelf_credits/due.py
+@@ -19,8 +19,7 @@ def due(conn, lines, picks, parcel, day):
+         if conn.execute("SELECT 1 FROM by_hand WHERE line = ?", (line["id"],)).fetchone():
+             continue
+-        # a scanner that sends again must not be paid again: the first message says it
+-        pick = picks.execute("SELECT * FROM scans WHERE line = ? AND parcel = ? ORDER BY id LIMIT 1",
+-                             (line["id"], parcel)).fetchone()
+-        if days_left(pick["bb"], day) < line["promise_days"]:
+-            cents += line["cents"]
++        for pick in picks.execute("SELECT bb, packs, MIN(id) FROM scans WHERE line = ? AND parcel = ? GROUP BY msg",
++                                  (line["id"], parcel)).fetchall():
++            if days_left(pick["bb"], day) < line["promise_days"]:
++                cents += line["unit_cents"] * pick["packs"]
+     return cents
+diff --git a/settlement_worker/shelf_credits/run.py b/settlement_worker/shelf_credits/run.py
+index ea7f376..c06443e 100644
+--- a/settlement_worker/shelf_credits/run.py
++++ b/settlement_worker/shelf_credits/run.py
+@@ -11,5 +11,6 @@ def run(conn, day, lines, picks):
+     made = []
+     rows = conn.execute("SELECT d.parcel, d.order_no, d.day, p.hall FROM drops d JOIN parcels p USING (parcel) "
+-                        "WHERE d.day < ? AND d.parcel NOT IN (SELECT parcel FROM credits) ORDER BY d.parcel",
++                        "WHERE d.day < ? AND d.parcel NOT IN (SELECT parcel FROM credits) "
++                        "AND d.msg NOT IN (SELECT msg FROM doors WHERE result = 'nobody') ORDER BY d.parcel",
+                         (day,)).fetchall()
+     with conn:
+diff --git a/settlement_worker/shelf_picks/take.py b/settlement_worker/shelf_picks/take.py
+index 9325c4a..3744d5b 100644
+--- a/settlement_worker/shelf_picks/take.py
++++ b/settlement_worker/shelf_picks/take.py
+@@ -1,3 +1,4 @@
+ """A scan of the picking scanners: which packs of which lot went into which parcel."""
++import datetime as dt
+ import logging
+ 
+@@ -7,12 +8,23 @@ log = logging.getLogger("take")
+ 
+ 
++def date_of(text):
++    """The date a scanner sent, as 2026-04-07. The old scanners write the day first. None where there is none to read."""
++    for form in ("%Y-%m-%d", "%d-%m-%y"):
++        try:
++            return dt.datetime.strptime(text or "", form).date().isoformat()
++        except ValueError:
++            pass
++    return None
++
++
+ def take(conn, message):
+-    """Writes one scan. message: {msg, line, parcel, lot, packs, bb, at}, bb as the scanner writes it."""
++    """Writes one scan. message: {msg, line, parcel, lot, packs, bb, at}, bb as the scanner writes it.
++    The date of the pack is kept, in one form."""
+     with conn:
+         ident = store.next_id(conn)
+-        # the hall books a lot in with its date, in one form, whatever a scanner writes
++        # a lot can hold two production days: the date on the pack counts, and the lot's where none was read
+         lot = conn.execute("SELECT bb FROM lots WHERE lot = ?", (message["lot"],)).fetchone()
+         conn.execute("INSERT INTO scans VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
+-            ident, message["msg"], message["line"], message["parcel"], message["lot"], message["packs"], lot["bb"],
++            ident, message["msg"], message["line"], message["parcel"], message["lot"], message["packs"], date_of(message.get("bb")) or lot["bb"],
+             message["at"]))
+     log.info("scan taken msg=%s line=%s parcel=%s lot=%s packs=%d bb=%s", message["msg"], message["line"],
+diff --git a/tests/test_c012_shelf.py b/tests/test_c012_shelf.py
+new file mode 100644
+index 0000000..27fa874
+--- /dev/null
++++ b/tests/test_c012_shelf.py
+@@ -0,0 +1,19 @@
++import unittest
++
++from settlement_worker.shelf_credits import door
++from settlement_worker.shelf_credits import store as credits
++from settlement_worker.shelf_picks import take
++
++
++class ShelfDatesTest(unittest.TestCase):
++    def test_the_date_of_a_scanner_in_both_forms(self):
++        self.assertEqual(take.date_of("07-04-26"), "2026-04-07")
++        self.assertEqual(take.date_of("2026-04-07"), "2026-04-07")
++        self.assertIsNone(take.date_of(None))
++
++    def test_nobody_home_is_no_drop(self):
++        conn = credits.connect(":memory:")
++        self.addCleanup(conn.close)
++        door.take(conn, {"msg": "DM-1", "parcel": "PB-1", "order": "SO1", "result": "nobody", "at": "2026-02-02T11:00:00Z"})
++        door.take(conn, {"msg": "DM-2", "parcel": "PB-1", "order": "SO1", "result": "door", "at": "2026-02-03T08:00:00Z"})
++        self.assertEqual(conn.execute("SELECT day FROM drops").fetchone()[0], "2026-02-03")

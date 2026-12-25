@@ -1,0 +1,18 @@
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:code}
+since: {right:code}
+proof: {right:code}
+cause: {right:repay}
+since: {right:repay}
+proof: {right:repay}
+cause: {right:claim}
+since: {right:claim}
+proof: {right:claim}
+cause: {right:book}
+since: {right:book}
+proof: {right:book}
+ruled_out: {right:once}
+ruled_out: {right:minimum}
+{reports}

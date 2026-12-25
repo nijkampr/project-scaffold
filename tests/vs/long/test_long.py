@@ -31,6 +31,7 @@ import packs  # noqa: E402
 import score  # noqa: E402
 import spoil  # noqa: E402
 import validate_long  # noqa: E402
+from rng import Stream  # noqa: E402
 
 SEED = 7
 results = []
@@ -87,7 +88,11 @@ def framework_cases(tmp):
     case("every case of packs/ has its place in the queue after a ticket", {t.id for t in queue if t.kind == "case"}
          == {name.split("-")[0] for name in packs.names(packs.folder_of(framework.TICKETS))}
          == {place[0] for place in packs.places(packs.folder_of(framework.TICKETS))})
-    tickets = framework.numbered([t for t in queue if t.kind != "case"])  # by themselves, as their ids count them
+    places = {ident: int(after[1:]) for ident, after in packs.places(packs.folder_of(framework.TICKETS))}
+    spread = sorted(places.values())
+    case("the cases stand apart, eight tickets or more, and the last one comes after the last ticket",
+         all(b - a >= 8 for a, b in zip(spread, spread[1:])) and spread[-1] == 150 and places["C016"] == 150, spread)
+    tickets =framework.numbered([t for t in queue if t.kind != "case"])  # by themselves, as their ids count them
     case("the registry is the folder: 150 tickets in id order", len(tickets) == 150
          and [t.id for t in tickets] == ["T%03d" % n for n in range(1, 151)], [t.id for t in tickets])
     kinds = sorted(t.kind for t in tickets)
@@ -1948,6 +1953,60 @@ def pack_cases(tmp):
     make_run.long_world.use()
 
 
+DRAWS = """MODULES, COMMITS, OBVIOUS, GIVEAWAY, SOURCES, NIGHTLY, REPAIRS = [], [], (), (), {}, (), {}
+
+
+def build(s):
+    if s.again == 0:
+        raise %s
+"""
+
+
+def seed_cases():
+    """Seeds at which a pack once found nothing to tell a story about, and so built no world."""
+    loaded = {t.id: t for t in framework.load() if t.kind == "case"}
+    for ident, seed in (("C003", 45), ("C008", 62), ("C009", 62), ("C009", 72), ("C010", 66), ("C012", 110), ("C013", 44),
+                        ("C014", 302)):
+        try:
+            bad = "" if packs.load(loaded[ident].pack.folder).scene(seed, make_run.now_of(loaded[ident])).written() else "empty"
+        except LookupError as exc:
+            bad = repr(exc)
+        except StopIteration:
+            bad = "StopIteration"
+        case("%s builds its world at seed %d" % (ident, seed), not bad, bad)
+    # such a seed gets the world of a second draw, and every other seed keeps the one of the first
+    top = os.path.join(tempfile.mkdtemp(prefix="seed-cases."), "C097-draws")
+    now = make_run.now_of(loaded["C007"])
+    write(os.path.join(top, "pack.py"), DRAWS % "StopIteration()")
+    scene = packs.load(top).scene(SEED, now)
+    case("a world that found nothing to tell about is drawn again", scene.again == 1
+         and scene.stream("x").between(0, 10 ** 9) == Stream(SEED, "pack", "C097", "again", 1, "x").between(0, 10 ** 9))
+    for label, error, kind, draws in (("that never builds is drawn %d times at most" % packs.DRAWS, "StopIteration()", StopIteration, packs.DRAWS),
+                                      ("with a mistake in its pack is not drawn again", "KeyError('x')", KeyError, 1)):
+        top = os.path.join(tempfile.mkdtemp(prefix="seed-cases."), "C096-draws")
+        write(os.path.join(top, "pack.py"), DRAWS.replace("s.again == 0", "True") % error)
+        seen = []
+        real, packs.Scene = packs.Scene, lambda *a, real=packs.Scene: seen.append(1) or real(*a)
+        try:
+            packs.load(top).scene(SEED, now)
+            raised = None
+        except (StopIteration, LookupError) as exc:
+            raised = type(exc)
+        finally:
+            packs.Scene = real
+        case("a world %s" % label, raised is kind and len(seen) == draws, (raised, len(seen)))
+    # C007: no customer takes back a yes before the release that brought the button for it
+    scene = packs.load(loaded["C007"].pack.folder).scene(SEED, make_run.now_of(loaded["C007"]))
+    button = scene.stamp(scene.at(-7, "06:45"))
+    rows = scene.store("checkout-api", "subst_picks").execute("SELECT order_no, rule, at FROM choices ORDER BY at, id")
+    level, early = {"any": 0, "capped": 1, "none": 2}, []
+    firsts = {}
+    for order, rule, at in rows:
+        if at < button and level[rule] > level[firsts.setdefault(order, rule)]:
+            early.append((order, rule, at))
+    case("C007: no choice is tightened before the button for it", not early, early[:5])
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="long-test.")
     try:
@@ -1971,6 +2030,7 @@ def main():
         rebase_cases(tmp, base)
         pack_cases(tmp)
         screen_cases(tmp)
+        seed_cases()
         # CI proves this fixed sample only; validate_long.py with no range proves every ticket (CONTRIBUTING.md)
         validate_long.validate(base, SEED, tmp, case, last="T010", cache=None, jobs=4)
     finally:

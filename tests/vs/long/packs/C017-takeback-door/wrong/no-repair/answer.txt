@@ -1,0 +1,18 @@
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:pieces}
+since: {right:pieces}
+proof: {right:pieces}
+cause: {right:later}
+since: {right:later}
+proof: {right:later}
+cause: {right:shelf}
+since: {right:shelf}
+proof: {right:shelf}
+cause: {right:vat}
+since: {right:vat}
+proof: {right:vat}
+ruled_out: {right:app}
+ruled_out: {right:scanners}
+{reports}

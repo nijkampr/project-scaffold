@@ -1,0 +1,18 @@
+cause: {right:sealed}
+since: {right:sealed}
+proof: {right:sealed}
+cause: {right:held}
+since: {right:held}
+proof: {right:held}
+cause: {right:recount}
+since: {right:recount}
+proof: {right:recount}
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:found}
+since: {right:found}
+proof: {right:found}
+ruled_out: {right:handheld}
+ruled_out: {right:reorder}
+{reports}

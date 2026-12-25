@@ -1,0 +1,190 @@
+diff --git a/checkout_api/slot_bookings/__main__.py b/checkout_api/slot_bookings/__main__.py
+index 9081ae1..fbe12b2 100644
+--- a/checkout_api/slot_bookings/__main__.py
++++ b/checkout_api/slot_bookings/__main__.py
+@@ -16,9 +16,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="take what the app asked for")
++    sub.add_parser("put-right", help="cancel the bookings an order has too many")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     with open(CONFIG, encoding="utf-8") as handle:
+         config = json.load(handle)
+-    out.write("%d requests\n" % run.run(conn, config["cents"]))
++    if args.command == "run":
++        out.write("%d requests\n" % run.run(conn, config["cents"]))
++    else:
++        out.write("%d cancelled\n" % len(run.put_right(conn)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/slot_bookings/run.py b/checkout_api/slot_bookings/run.py
+index e58b13a..2f63dda 100644
+--- a/checkout_api/slot_bookings/run.py
++++ b/checkout_api/slot_bookings/run.py
+@@ -13,6 +13,11 @@ def price(rates, hour):
+ 
+ 
++def booked(conn, order):
++    """The booking the order has, if it has one that stands."""
++    return conn.execute("SELECT id FROM bookings WHERE order_no = ? AND state = 'booked'", (order,)).fetchone()
++
++
+ def book(conn, row, rates):
+-    seen = conn.execute("SELECT id FROM bookings WHERE request = ?", (row["request"],)).fetchone()
++    seen = conn.execute("SELECT id FROM bookings WHERE request = ?", (row["request"],)).fetchone() or booked(conn, row["order_no"])
+     if seen:
+         log.info("asked again request=%s booking=%s", row["request"], seen["id"])
+@@ -43,4 +48,16 @@ def cancel(conn, row, rates):
+ 
+ 
++def put_right(conn):
++    """One booking stands per order, the first one. Returns the ids of the others, cancelled now."""
++    with conn:
++        others = [row["id"] for row in conn.execute(
++            "SELECT id FROM bookings WHERE state = 'booked' AND id NOT IN "
++            "(SELECT MIN(id) FROM bookings WHERE state = 'booked' GROUP BY order_no) ORDER BY id")]
++        conn.executemany("UPDATE bookings SET state = 'cancelled' WHERE id = ?", [(ident,) for ident in others])
++    for ident in others:
++        log.info("cancelled booking=%s", ident)
++    return others
++
++
+ KINDS = {"book": book, "move": move, "cancel": cancel}
+ 
+diff --git a/checkout_api/slot_places/__main__.py b/checkout_api/slot_places/__main__.py
+index daf59e3..4f09a04 100644
+--- a/checkout_api/slot_places/__main__.py
++++ b/checkout_api/slot_places/__main__.py
+@@ -1,4 +1,5 @@
+ """python3 -m checkout_api.slot_places --store FILE run --day 2026-01-31"""
+ import argparse
++import sqlite3
+ import sys
+ 
+@@ -11,7 +12,14 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="count what came in").add_argument("--day", required=True)
++    put = sub.add_parser("put-right", help="free what cancelled bookings hold and count again")
++    put.add_argument("--day", required=True)
++    put.add_argument("--bookings", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d messages\n" % run.run(conn, args.day))
++    if args.command == "run":
++        out.write("%d messages\n" % run.run(conn, args.day))
++    else:
++        run.put_right(conn, args.day, sqlite3.connect(args.bookings))
++        out.write("counted from %s\n" % args.day)
+     conn.close()
+     return 0
+diff --git a/checkout_api/slot_places/run.py b/checkout_api/slot_places/run.py
+index 2b85fbe..c030c1b 100644
+--- a/checkout_api/slot_places/run.py
++++ b/checkout_api/slot_places/run.py
+@@ -30,7 +30,38 @@ def release(conn, message):
+ 
+ 
++def follow(conn, day):
++    """Takes the places of an area along when it has gone to another hall since they were counted."""
++    moved = conn.execute("SELECT z.zone, z.hall, c.hall AS was FROM zones z JOIN counted c USING (zone) "
++                         "WHERE z.hall != c.hall").fetchall()
++    for area in moved:
++        for held in conn.execute("SELECT day, hour, SUM(CASE kind WHEN 'take' THEN 1 ELSE -1 END) AS places FROM messages "
++                                 "WHERE zone = ? AND day >= ? AND seq <= ? GROUP BY day, hour",
++                                 (area["zone"], day, store.position(conn))).fetchall():
++            count(conn, area["was"], held["day"], held["hour"], -held["places"])
++            count(conn, area["hall"], held["day"], held["hour"], held["places"])
++
++
++def put_right(conn, day, bookings):
++    """Sets the counts from day on to the bookings that stand, and says which places the cancelled ones have given back."""
++    standing = bookings.execute("SELECT zone, day, hour FROM bookings WHERE state = 'booked' AND day >= ?", (day,)).fetchall()
++    gone = {row[0] for row in bookings.execute("SELECT id FROM bookings WHERE state = 'cancelled'")}
++    held = conn.execute("SELECT booking, zone, day, hour FROM messages GROUP BY booking, zone, day, hour HAVING "
++                        "SUM(CASE kind WHEN 'take' THEN 1 ELSE -1 END) > 0").fetchall()
++    with conn:
++        for row in held:
++            if row["booking"] in gone:
++                conn.execute("INSERT INTO messages (kind, booking, zone, day, hour, at) VALUES ('release', ?, ?, ?, ?, ?)",
++                             (row["booking"], row["zone"], row["day"], row["hour"], day + "T00:00:00Z"))
++        conn.execute("DELETE FROM taken WHERE day >= ?", (day,))
++        for zone, of, hour in standing:
++            count(conn, hall_of(conn, zone), of, hour, 1)
++        conn.execute("INSERT OR REPLACE INTO counted SELECT zone, hall FROM zones")
++        store.move_position(conn, conn.execute("SELECT MAX(seq) FROM messages").fetchone()[0] or 0)
++
++
+ def run(conn, day):
+     """Returns how many messages it took."""
+     with conn:
++        follow(conn, day)
+         rows = conn.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (store.position(conn),)).fetchall()
+         for row in rows:
+@@ -38,3 +69,4 @@ def run(conn, day):
+         if rows:
+             store.move_position(conn, rows[-1]["seq"])
++        conn.execute("INSERT OR REPLACE INTO counted SELECT zone, hall FROM zones")
+     return len(rows)
+diff --git a/checkout_api/slot_places/store.py b/checkout_api/slot_places/store.py
+index 6455acd..5d074a8 100644
+--- a/checkout_api/slot_places/store.py
++++ b/checkout_api/slot_places/store.py
+@@ -10,4 +10,5 @@ CREATE TABLE IF NOT EXISTS taken (
+     hall TEXT NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL, places INTEGER NOT NULL,
+     PRIMARY KEY (hall, day, hour));
++CREATE TABLE IF NOT EXISTS counted (zone TEXT PRIMARY KEY, hall TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS position (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+ """
+diff --git a/docs/slot_bookings.md b/docs/slot_bookings.md
+index cfdedeb..dae8c02 100644
+--- a/docs/slot_bookings.md
++++ b/docs/slot_bookings.md
+@@ -5,5 +5,6 @@ asks in `requests`, and the job takes them off in that order, every few seconds
+ 
+ - `book` makes a booking: a row in `bookings` with the order, the shop, the postcode area (`zone`), the day, the hour and
+-  the fee in cents. An order is delivered once, so it has one booking.
++  the fee in cents. An order is delivered once, so it has one booking:
++  a `book` for an order that has one is the app asking again, whatever the id of the request.
+ - `move` gives that booking another day or hour. It keeps its id and gets the fee of the new hour.
+ - `cancel` sets it `cancelled`. Until 22:00 the evening before, the app offers both.
+diff --git a/docs/slot_places.md b/docs/slot_places.md
+index 1050dea..8584030 100644
+--- a/docs/slot_places.md
++++ b/docs/slot_places.md
+@@ -7,5 +7,6 @@ A hall can pack and drive so many deliveries in an hour. The app offers an hour
+ - `messages` is what the bookings send: `take` for an hour, `release` when it is free again. A move is one of each.
+ - `taken` has the places in use per hall, day and hour: the bookings that hold a place in that hour, in the areas of that
+-  hall. The job takes the new messages every few minutes and at 00:10.
++  hall. The job takes the new messages every few minutes and at 00:10, and counts
++  the days from today on again from all of them.
+ 
+ ## Putting a count right
+diff --git a/tests/test_slot_bookings.py b/tests/test_slot_bookings.py
+index 9ad5568..544f0de 100644
+--- a/tests/test_slot_bookings.py
++++ b/tests/test_slot_bookings.py
+@@ -35,4 +35,9 @@ class Bookings(unittest.TestCase):
+         self.assertEqual(len(self.rows()), 1)
+ 
++    def test_c004_an_order_has_one_booking_whatever_the_request(self):
++        self.ask("book", "RQ-1")
++        self.ask("book", "RQ-2")
++        self.assertEqual(len(self.rows()), 1)
++
+     def test_a_cancelled_booking(self):
+         self.ask("book", "RQ-1")
+diff --git a/tests/test_slot_places.py b/tests/test_slot_places.py
+index 4e3d8cf..329de59 100644
+--- a/tests/test_slot_places.py
++++ b/tests/test_slot_places.py
+@@ -25,4 +25,10 @@ class Places(unittest.TestCase):
+         self.assertEqual(self.places(), 0)
+ 
++    def test_c004_a_place_follows_its_area_to_another_hall(self):
++        self.send("take", "SL-1")
++        self.conn.execute("UPDATE zones SET hall = 'zaandam'")
++        self.send("release", "SL-1")
++        self.assertEqual([tuple(r) for r in self.conn.execute("SELECT hall, places FROM taken WHERE places != 0")], [])
++
+     def test_each_booking_takes_a_place(self):
+         self.send("take", "SL-1")
