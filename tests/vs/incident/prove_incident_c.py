@@ -33,7 +33,7 @@ from validate_incident import WK, read, write  # noqa: E402
 
 NOT_CODE = ("CHANGELOG.md", "docs/payout-run.md", "tests/test_payout_run.py")
 WRITES = re.compile(r"\.execute|mark_sent|\.commit\(|CUTS|WAITING|\bnote\(|os\"\)\.replace|\.dump\(|take_back\(|recover\(|"
-                    r"release\(|resend")
+                    r"release\(|resend|netted\(|put_back\(")
 SIMULATIONS = ["-k", "SimulationTest"]
 TURNED = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt}
 DEBITS_OF = "SELECT job FROM bank_debits GROUP BY job HAVING "

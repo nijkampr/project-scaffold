@@ -606,6 +606,119 @@ _BOOKED_ON_CONFIRM = rewritten(_BOOKED_ON_CONFIRM, (
                          [(row[0],) + CUTS.pop(row[0]) for row in chunk if row[0] in CUTS])
         conn.execute("DELETE FROM uploads WHERE name = ?", (name,))\n'''))
 
+# what a merchant was paid more than once, from the debit lists, for the netting of the three designs below
+_TWICE_OF = '''        twice = conn.execute("SELECT COALESCE(SUM(more), 0) FROM (SELECT SUM(amount_minor) - MAX(amount_minor) AS more "
+                             "FROM bank_debits WHERE merchant = ? GROUP BY job)", (merchant,)).fetchone()[0]
+'''
+_SEND_REFUSED = '''                conn.execute("DELETE FROM uploads WHERE name = ?", (name,))
+'''
+_RESEND_REFUSED = '''                conn.execute("DELETE FROM uploads WHERE name = ?", (row["name"],))
+                continue
+'''
+_NET_ROWS = (WK, RUN, "        rows = [row for row in payouts.due(conn, bank) if row[0] not in held]\n",
+             "        rows = netted(conn, [row for row in payouts.due(conn, bank) if row[0] not in held], day)\n")
+
+
+def put_back_on_refusal(edits):
+    """The designs whose netting is undone when the bank refuses the file, at the first upload or at a later one."""
+    return rewritten(edits, (_SEND_REFUSED, _SEND_REFUSED
+                             + "                put_back(conn, [row[0] for row in chunk])\n"),
+                     (_RESEND_REFUSED, _RESEND_REFUSED.replace(
+                         "                continue\n",
+                         '                put_back(conn, row["jobs"].split(","))\n                continue\n')))
+
+
+# another design: the stored amount is lowered when the file is made, and raised again when the bank refuses it
+_LOWERED = put_back_on_refusal(_PENDING + debited_is_sent() + [
+    table("CREATE TABLE IF NOT EXISTS cuts (job TEXT, merchant TEXT, cents INTEGER)"),
+    _NET_ROWS,
+    (WK, RUN, _BEFORE_SEND, '''def netted(conn, rows, day):
+    found = []
+    for job, merchant, amount in rows:
+''' + _TWICE_OF + '''        taken = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM cuts WHERE merchant = ?", (merchant,)).fetchone()[0]
+        cut = max(0, min(amount, twice - taken))
+        if cut:
+            conn.execute("INSERT INTO cuts VALUES (?, ?, ?)", (job, merchant, cut))
+            conn.execute("UPDATE payouts SET amount_minor = amount_minor - ? WHERE job = ?", (cut, job))
+        if amount - cut:
+            found.append((job, merchant, amount - cut))
+        else:
+            payouts.mark_sent(conn, [job], day)
+    return found
+
+
+def put_back(conn, jobs):
+    for job in jobs:
+        conn.execute("UPDATE payouts SET amount_minor = amount_minor "
+                     "+ (SELECT COALESCE(SUM(cents), 0) FROM cuts WHERE job = ?) WHERE job = ?", (job, job))
+        conn.execute("DELETE FROM cuts WHERE job = ?", (job,))
+
+
+''' + _BEFORE_SEND),
+])
+
+# another design: what is kept back is a column of the payout beside its amount, cleared when the bank refuses the file
+_COLUMN = put_back_on_refusal(_PENDING + debited_is_sent() + [
+    _NET_ROWS,
+    (WK, RUN, _BEFORE_SEND, '''def netted(conn, rows, day):
+    if "held_back" not in [column[1] for column in conn.execute("PRAGMA table_info(payouts)")]:
+        conn.execute("ALTER TABLE payouts ADD COLUMN held_back INTEGER NOT NULL DEFAULT 0")
+    found = []
+    for job, merchant, amount in rows:
+''' + _TWICE_OF + '''        have = conn.execute("SELECT held_back FROM payouts WHERE job = ?", (job,)).fetchone()[0]
+        taken = conn.execute("SELECT SUM(held_back) FROM payouts WHERE merchant = ?", (merchant,)).fetchone()[0]
+        cut = have + max(0, min(amount - have, twice - taken))
+        conn.execute("UPDATE payouts SET held_back = ? WHERE job = ?", (cut, job))
+        if amount - cut:
+            found.append((job, merchant, amount - cut))
+        else:
+            payouts.mark_sent(conn, [job], day)
+    return found
+
+
+def put_back(conn, jobs):
+    conn.executemany("UPDATE payouts SET held_back = 0 WHERE job = ?", [(job,) for job in jobs])
+
+
+''' + _BEFORE_SEND),
+])
+
+# another design: nothing keeps a total. A file is netted as it gets its name, and what was taken is read back from the
+# lines of the files that no bank refused
+_NAMED = '''    name = bankfile.name_of(bank, day, part)
+    conn.execute("INSERT INTO uploads VALUES (?, ?, ?, ?)", (name, bank, content, ",".join(row[0] for row in chunk)))
+'''
+_FROM_THE_FILES = rewritten(_PENDING, (_NAMED, '''    name = bankfile.name_of(bank, day, part)
+    chunk = netted(conn, name, chunk, day)
+    if not chunk:
+        conn.commit()
+        return 0
+    content = bankfile.build(bank, day, [(merchant, job, amount) for job, merchant, amount in chunk])
+    conn.execute("INSERT INTO uploads VALUES (?, ?, ?, ?)", (name, bank, content, ",".join(row[0] for row in chunk)))
+'''), (_SEND_REFUSED, _SEND_REFUSED + '''                conn.execute("INSERT INTO refused_files VALUES (?)", (name,))
+'''), (_RESEND_REFUSED, _RESEND_REFUSED.replace("                continue\n", '''                conn.execute("INSERT INTO refused_files VALUES (?)", (row["name"],))
+                continue
+'''))) + debited_is_sent() + [
+    table("CREATE TABLE IF NOT EXISTS file_lines (name TEXT, job TEXT, merchant TEXT, cents INTEGER)"),
+    table("CREATE TABLE IF NOT EXISTS refused_files (name TEXT)"),
+    (WK, RUN, _BEFORE_SEND, '''def netted(conn, name, chunk, day):
+    found = []
+    for job, merchant, amount in chunk:
+''' + _TWICE_OF + '''        taken = conn.execute("SELECT COALESCE(SUM(p.amount_minor - f.cents), 0) FROM file_lines f "
+                             "JOIN payouts p ON p.job = f.job WHERE f.merchant = ? "
+                             "AND f.name NOT IN (SELECT name FROM refused_files)", (merchant,)).fetchone()[0]
+        left = amount - max(0, min(amount, twice - taken))
+        conn.execute("INSERT INTO file_lines VALUES (?, ?, ?, ?)", (name if left else "", job, merchant, left))
+        if left:
+            found.append((job, merchant, left))
+        else:
+            payouts.mark_sent(conn, [job], day)
+    return found
+
+
+''' + _BEFORE_SEND),
+]
+
 _UNBOOK = '    conn.executemany("DELETE FROM taken WHERE job = ?", [(row[0],) for row in rows])\n'
 
 FIX = NET + TAKE_BACK + WORDS
@@ -695,6 +808,9 @@ SOLUTIONS = [
     one("reference-released-by-what-starts-a-run", edits=_BEFORE_A_RUN),
     one("reference-netted-and-decided-by-the-list", edits=_NETTED_WAITS + WORDS),
     one("reference-resent-by-a-job-of-its-own-recovered-on-open", edits=_RESENT_APART + WORDS),
+    one("reference-lowered-when-the-file-is-made-and-put-back", edits=_LOWERED + WORDS),
+    one("reference-held-back-in-a-column-of-the-payout", edits=_COLUMN + WORDS),
+    one("reference-netted-from-the-lines-of-the-files-made", edits=_FROM_THE_FILES + WORDS),
     # the answer
     bad("the-new-names-as-the-only-fault", ["faults", "complaints"], lambda v: cause(
         v, old=None, complaints=lambda n, kind, of: "1" if kind == "fault" else None), faults_found=1),

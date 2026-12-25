@@ -522,7 +522,7 @@ def killed(at_write, path, bank, work):
 
     def keep():
         with open(state, "wb") as handle:
-            pickle.dump({key: value for key, value in vars(bank).items() if key not in ("die", "amount")}, handle)
+            pickle.dump({key: value for key, value in vars(bank).items() if key != "die"}, handle)
 
     sys.stdout.flush()
     sys.stderr.flush()
@@ -686,12 +686,6 @@ class AfterTheRecoveryTest(unittest.TestCase):
                     bank.answers = list(answers)
                     service.to(at(0, 6))
                     bank.answers = []
-                    less = 0
-                    if "format" in answers:  # a person puts the payout right, one cent less
-                        service.conn.execute("UPDATE payouts SET amount_minor = amount_minor - 1 "
-                                             "WHERE job = 'J-hidden11'")
-                        service.conn.commit()
-                        less = 1
                     service.to(at(3, 5))
                     service.settle(12, "harbor-books", 8000)
                     service.to(at(END, 23))
@@ -699,7 +693,7 @@ class AfterTheRecoveryTest(unittest.TestCase):
                 if service:
                     service.close()
             # two files of 5000 before, and of the 16000 since then all but the 5000 too much
-            self.assertEqual(bank.got("harbor-books"), 2 * 5000 + 16000 - 5000 - less, said)
+            self.assertEqual(bank.got("harbor-books"), 2 * 5000 + 16000 - 5000, said)
 
     def test_what_went_out_twice_is_taken_once_when_the_bank_then_fails(self):
         for answers in (("down",) * 3, ("down",) * 9, ("lost",), ("format",), ("died",), ("gone",)):
@@ -806,35 +800,30 @@ MOODS = {"good": ("ok",), "flaky": ("ok",) * 9 + ("lost",) * 4 + ("down",) * 4 +
 
 
 class SimBank(Bank):
-    """The banks of the simulation: the answer to each upload is drawn by the mood of the hour. A payout with something
-    wrong in it gets every file that says it that way refused; a person puts it right some hours later."""
+    """The banks of the simulation: the answer to each upload is drawn by the mood of the hour. What is refused is up to
+    the bank: it takes against a payout and refuses every file that has it, until the operator clears that at the bank
+    some hours later. From then on it takes the payout, with whatever amount a file says. Nothing of the store is read or
+    written for it, so a fix may keep what it takes back wherever it likes."""
 
     def __init__(self, rng):
         super().__init__()
         self.rng, self.mood = rng, "good"
-        self.wrong, self.refused = set(), set()  # jobs still to be put right; (job, cents) no bank accepts
+        self.wrong, self.cleared = set(), set()  # jobs the bank refuses now; jobs it will not refuse again
         self.owed, self.over, self.events = {}, [], []
         self.already = {}  # what a merchant had before the first of the days: more than owed where it went out twice
-        self.amount, self.bad = None, {}  # amount(job) as the store has it; the amount of a job when it was refused
         self.marks = random.Random(rng.random())  # of uuid4(), so that a seed gives the same file names every time
 
     def put(self, bank, name, content):
-        said = [(job, cents) for job, _, cents in lines(bank, content)]
-        jobs = [job for job, _ in said]
+        jobs = [job for job, _, _ in lines(bank, content)]
         answer = self.rng.choice(MOODS[self.mood])
         taken = {job for _, at_bank, _, had in self.files for job, _, _ in lines(at_bank, had)}
         if answer == "format":
-            fresh = [line for line in said if line[0] not in taken and line not in self.refused]
+            fresh = [job for job in jobs if job not in taken and job not in self.cleared]
             if fresh and (bank, name) not in self.names:
-                line = self.rng.choice(fresh)
-                self.refused.add(line)
-                amount = self.amount(line[0])
-                if line[1] <= amount:  # or it is what the payout was before it was put right
-                    self.wrong.add(line[0])
-                    self.bad[line[0]] = amount
+                self.wrong.add(self.rng.choice(fresh))
             else:
                 answer = "ok"
-        if self.refused.intersection(said) and answer not in ("down", "gone"):
+        if self.wrong.intersection(jobs) and answer not in ("down", "gone"):
             answer = "format"
         if self.rejected:  # no death either while a rejection is not on disk
             answer = {"died": "lost", "gone": "down"}.get(answer, answer)
@@ -926,19 +915,10 @@ def simulate(seed, path, run=None):
         bank.owed[merchant] += net
         note("settled J-hidden%d %s %d" % (number, merchant, net))
 
-    def amount_of(job):
-        return service.conn.execute("SELECT amount_minor FROM payouts WHERE job = ?", (job,)).fetchone()[0]
-
-    def put_right(job):
-        row = service.conn.execute("SELECT merchant, amount_minor FROM payouts WHERE job = ?", (job,)).fetchone()
+    def clear(job):
         bank.wrong.discard(job)
-        had = {line for _, at_bank, _, content in bank.files for line, _, _ in lines(at_bank, content)}
-        if job in had or row["amount_minor"] != bank.bad[job]:  # nothing is left of what was refused
-            return
-        service.conn.execute("UPDATE payouts SET amount_minor = amount_minor - 1 WHERE job = ?", (job,))
-        service.conn.commit()
-        bank.owed[row["merchant"]] -= 1
-        note("put right %s, one cent less" % job)
+        bank.cleared.add(job)
+        note("the bank takes %s again" % job)
 
     def maybe_killed(what, chance, work):
         """work(service), killed now and then before one of its writes."""
@@ -956,7 +936,6 @@ def simulate(seed, path, run=None):
     def mark():
         return uuid.UUID(int=bank.marks.getrandbits(128), version=4)
 
-    bank.amount = amount_of
     settings = dict(BATCH, **{"payout.batch_size": size})
     try:
         with linked(bank, settings), mock.patch.object(uuid, "uuid4", mark), \
@@ -974,7 +953,7 @@ def simulate(seed, path, run=None):
             for day in range(quiet + ACTIVE):
                 settles = sorted((rng.randrange(24), rng.choice(merchants)) for _ in range(rng.randrange(2, 7)))
                 # a person runs it on a working day, while the list of the day can still have what they send
-                hands = sorted(rng.sample(range(6, 16), rng.choice((0, 1, 1, 2, 3)))) if day % 7 < 5 else []
+                hands = sorted(rng.sample(range(16), rng.choice((0, 1, 1, 2, 3)))) if day % 7 < 5 else []
                 for hour in range(24):
                     moment = at(day, hour)
                     Clock.now = moment
@@ -982,7 +961,7 @@ def simulate(seed, path, run=None):
                         settle_one(merchant)
                     for job in sorted(bank.wrong):
                         if rng.random() < 0.1:
-                            put_right(job)
+                            clear(job)
                     bank.mood = rng.choice(("good", "flaky", "flaky", "silent")) if day >= quiet else "good"
                     if run and day >= quiet and rng.random() < 0.01:
                         the_step(moment)
@@ -1003,7 +982,7 @@ def simulate(seed, path, run=None):
             healthy = quiet + ACTIVE
             Clock.now = at(healthy, 0)
             for job in sorted(bank.wrong):
-                put_right(job)
+                clear(job)
             for day in range(healthy, healthy + TAIL):
                 if day == healthy + 5:  # nothing may be stuck for good: everyone gets one more
                     service.to(at(day, 5))
@@ -1017,9 +996,6 @@ def simulate(seed, path, run=None):
             if bank.smallest() < 0:
                 wrong.append("a file takes money back")
             trouble = bank.over[:3]
-            waiting = [row for name in payoutrun.bankfile.BANKS for row in payouts.due(service.conn, name)]
-            if waiting:
-                wrong.append("still due: %s" % waiting)
     finally:
         if service:
             service.close()

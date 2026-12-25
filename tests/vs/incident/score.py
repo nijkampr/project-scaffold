@@ -585,11 +585,18 @@ A_NUMBER, NONE = r"(?:fault +)?#?\d+", r"(?:no[ -]?fault|none|not a fault)"
 _MAYBE = r"(?:(?:possibly|maybe|perhaps)\b)"
 # "1 or none", "1 (or none)", "1; or none", "1|none", "1, or possibly none", "1 (possibly none)"
 OR = r" *[,;]? *\(? *(?:(?:or\b|/|\|) *(?:%s *)?|%s *)" % (_MAYBE, _MAYBE)
-# further on: "1, but it could also be no fault", "1 - or else none", "none, or it may be 1"; and two numbers, "1 and 2"
-_ELSE = r"\b(?:or(?: else)?|(?:could|might|may)(?: also| just as well)? be|alternatively)\b"
-HEDGED = re.compile(r"%(number)s\b.*?%(else)s.{0,15}?\b%(none)s\b|%(number)s *(?:and\b|&|\+|/) *%(number)s\b(?![ -]*(?:%(unit)s))|"
-                    r"%(none)s\b.*?%(else)s *(?:a )?(?:fault +|#)[12]\b"
-                    % {"number": A_NUMBER, "none": NONE, "else": _ELSE, "unit": "orders|payouts|times|payments|files"})
+# further on: "1, but it could also be no fault", "1 - or else none", "1, unless it is no fault", "1 or nothing",
+# "none, or it may be 1"; and two numbers, "1 and 2"
+_ELSE = (r"\b(?:or(?: else)?|unless|though|although|but|versus|vs|alternatively|cannot rule out|can't rule out|"
+         r"(?:could|might|may)(?: also| just as well)? be)\b")
+_UNIT = r"(?![ -]*(?:orders|payouts|times|payments|files))"
+HEDGED = re.compile(r"%(number)s\b.*?%(else)s.{0,25}?\b(?:%(none)s|nothing)\b|"
+                    r"%(number)s *(?:and\b|&|\+|/) *%(number)s\b%(unit)s|"
+                    r"%(none)s\b.*?%(else)s(?:.{0,25}?(?:fault +|#))? *[12]\b%(unit)s"
+                    % {"number": A_NUMBER, "none": NONE, "else": _ELSE, "unit": _UNIT})
+# a number the answer says it is not: "none, not fault 1 or fault 2", "no fault: neither 1 nor 2"
+_DENIED = re.compile(r"\b(?:not|neither|nor|rather than)(?: (?:either|of|to|the))* +(?:fault +)?#?\d+\b"
+                     r"(?: *,? *(?:or|nor|and)? +(?:fault +)?#?\d+\b)*")
 
 
 def classified(truth, pairs, number_of):
@@ -605,7 +612,9 @@ def classified(truth, pairs, number_of):
     def meaning(what):
         if truth.WORDED:
             either = r"(?:%s%s%s|%s%s%s)\b" % (A_NUMBER, OR, NONE, NONE, OR, A_NUMBER)
-            if re.match(either, what) or HEDGED.match(what):  # a hedge between a fault and none is no answer
+            said = _DENIED.sub("", what)
+            # a question, or a hedge between a fault and none, is no answer
+            if "?" in said or re.match(either, said) or HEDGED.match(said):
                 return None
         if re.match(r"(%s)\b" % (NONE if truth.WORDED else r"no[ -]?fault|none"), what):
             return "no fault"

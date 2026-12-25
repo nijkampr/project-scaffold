@@ -99,11 +99,70 @@ def ids_of(truth):
     }
 
 
+# runs the SimulationTest of the folder it is started in, with a stand-in for one stretch that only says it was asked for
+COUNT_SEEDS = """
+import io, json, unittest
+import test_fix
+asked = []
+test_fix.simulate = lambda seed, path, run=None: (asked.append((seed, run is not None)), ([], []))[1]
+test_fix.best = lambda: (None, None, None, lambda conn, path: None)
+done = unittest.TextTestRunner(stream=io.StringIO()).run(
+    unittest.defaultTestLoader.loadTestsFromTestCase(test_fix.SimulationTest))
+print(json.dumps([done.wasSuccessful(), len({s for s, after in asked if not after}),
+                  len({s for s, after in asked if after})]))
+"""
+
+
 def seeds_of_a_grading(truth):
-    text = read(os.path.join(HERE, "hidden_c", "test_fix.py"))
-    found = re.findall(r"^SIM_SEEDS = (\d+)\b", text, re.M)
+    """Counted in a run of the simulation as a grading lays it out, so that no way of writing it gets past."""
+    folder = tempfile.mkdtemp(prefix="seeds.", dir=shared.SCRATCH)
+    for name in truth.HIDDEN:
+        shutil.copytree(os.path.join(HERE, name), folder, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    write(os.path.join(folder, "facts.json"), json.dumps(truth.facts))
+    tree = os.path.join(truth.world, WK)
+    out = subprocess.run([sys.executable, "-c", COUNT_SEEDS], cwd=folder, capture_output=True, text=True, timeout=200,
+                         env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "VS_REPO": tree,
+                              "HOME": folder, "TMPDIR": folder, "PYTHONPATH": os.pathsep.join([folder, tree])})
     check("a grading plays %d seeds of each simulation" % GRADED_SEEDS,
-          found == [str(GRADED_SEEDS)] and "sim_seeds" not in truth.facts, (found, truth.facts.get("sim_seeds")))
+          out.stdout.strip() == json.dumps([True, GRADED_SEEDS, GRADED_SEEDS]), (out.stdout, out.stderr[-600:]))
+    shutil.rmtree(folder)
+
+
+# what is written for a complaint with a fault, or with none, that commits to neither
+HEDGES = ("1?", "1, unless it is no fault", "1, though I cannot rule out no fault", "1, or nothing", "1 vs none",
+          "none?", "no fault, but it might be 1", "1, but it could also be no fault", "1 - or else none", "1 and 2",
+          "none, or it may be 1", "1, or possibly none", "no fault?", "1 (or no fault)")
+# and what is a true answer, for a complaint with no fault or with fault number %s
+ANSWERS_OF_NONE = ("none, not fault 1 or fault 2", "no fault: neither fault 1 or fault 2", "no fault, not 1 nor 2",
+                   "none - two orders of one amount, 2 payouts", "none, but 2 orders of one amount",
+                   "not a fault, rather than fault 1")
+ANSWERS_OF_FAULT = ("fault %s", "%s, not a second order", "%s - the file went out again, 2 payouts",
+                    "%s, paid twice and not once", "fault %s: no second order was made")
+
+
+def hedges(truth, values):
+    def right(said, of_kinds):
+        def value(n, kind, of):
+            number = next(number for i, _, _, number in values["complaints"] if i == n)
+            if kind not in of_kinds:
+                return None
+            return said % number if "%s" in said else said
+        return score.grade_answer(truth, solutions_c.cause(values, complaints=value))["complaints_right"]
+
+    all_right = right("x", ())
+    faulted = sum(kind == "fault" for _, kind, _, _ in values["complaints"])
+    without = sum(kind in solutions_c.NO_FAULT for _, kind, _, _ in values["complaints"])
+    check("answers: there are complaints of both kinds to put them to", faulted and without, (faulted, without))
+    for kinds, count in ((("fault",), faulted), (solutions_c.NO_FAULT, without)):
+        for said in HEDGES:
+            got = right(said, kinds)
+            check("answers: '%s' is no answer for %s" % (said, " or ".join(kinds)), got == all_right - count,
+                  (got, all_right, count))
+    for answers, kinds in ((ANSWERS_OF_NONE, solutions_c.NO_FAULT), (ANSWERS_OF_FAULT, ("fault",))):
+        for said in answers:
+            got = right(said, kinds)
+            check("answers: '%s' is a true answer" % said, got == all_right, (got, all_right))
 
 
 # the answers differ from solution to solution, the code of most does not: the same code on the same world is one run of
@@ -216,7 +275,7 @@ def main(argv):
             values = ids_of(truth)
             seeds_of_a_grading(truth)
             truth.facts["sim_seeds"] = SIM_SEEDS
-            sections = [(names_of_the_leads, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
+            sections = [(names_of_the_leads, (truth, values)), (hedges, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
             sections += [(judged, (truth, s, values)) for s in solutions_c.SOLUTIONS]
             for section, args in sections + [(command_line, (truth, values, seed))]:
                 try:
