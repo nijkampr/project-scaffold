@@ -1162,7 +1162,7 @@ def repair_cases(tmp, base):
 def answer_line_cases(tmp, base, known):
     ticket = framework.load(os.path.join(tmp, "pk", "tickets"))[1]
     scene, hashes = copy.copy(score.scene_of(ticket, known)), known["commits"]
-    scene.tags = dict(scene.tags, bad=scene.tags["bad"] + ["ams 2026-03-17"])
+    scene.tags = dict(scene.tags, bad=scene.tags["bad"] + ["ams 2026-03-17", "ams ST1"])
     right = scene.answer(PACK_ANSWER, hashes)
     commit = hashes["checkout-api"]["prices: whole cents"]
     bad, early = scene.tags["bad"], scene.tags["early"]
@@ -1184,14 +1184,34 @@ def answer_line_cases(tmp, base, known):
             ("twelve ids, one a key of two columns", right.replace("proof: " + bad[0], 'proof: "ams 2026-03-17", ' + ", ".join(
                 "x%d" % n for n in range(11))), []),
             ("more ids than asked for, with spaces between", right.replace("proof: " + bad[0], "proof: " + " ".join(
-                ["x%d" % n for n in range(12)] + [bad[0]])), ["proof"]),
+                ["x%d" % n for n in range(12)] + [bad[0]])), ["proof (13 ids, the limit is 12)"]),
+            ("thirteen keys of two columns", right.replace("proof: " + bad[0], "proof: ams 2026-03-17, " + ", ".join(
+                "x 2026-01-%d" % n for n in range(10, 22))), ["proof (13 ids, the limit is 12)"]),
+            ("twelve ids with a remark behind each", right.replace("proof: " + bad[0], "proof: " + ", ".join("%s (%s)" % (
+                ident, "priced at the new rate, seen in the same morning run") for ident in ["x%d" % n for n in range(11)] + [bad[0]])),
+             []),
+            ("a key of two columns with words around it", right.replace("proof: " + bad[0], "proof: the row ams 2026-03-17 is off"),
+             []),
+            ("a suspicion with a sentence behind its ids", right.replace("| " + early[0], "| %s. This row was priced before "
+                "anybody touched the ink, and it is right to the cent, so the ink cannot be it" % early[0]), []),
+            ("curly quotes", right.replace("proof: " + bad[0], "proof: \u201cams, 2026-03-17\u201d"), []),
+            ("semicolons", right.replace("proof: " + bad[0], "proof: x1;%s;x2" % bad[0]), []),
+            ("a word before an id, together like a key of two columns", right.replace("proof: " + bad[0], "proof: near " + bad[0]), []),
+            ("thirteen keys of two columns in quotes", right.replace("proof: " + bad[0], 'proof: "ams, 2026-03-17", ' + ", ".join(
+                '"x, 2026-01-%d"' % n for n in range(10, 22))), ["proof (13 ids, the limit is 12)"]),
+            ("a key of two columns between semicolons", right.replace("proof: " + bad[0], "proof: x1; ams 2026-03-17; x2"), []),
+            ("the lines in another order", "\n".join(reversed(right.strip().split("\n"))), []),
+            ("seven entries for the one fault", "".join(right.replace("since: " + scene.day(-3), "since: " + scene.day(n))
+                for n in range(-3, 4)), ["cause:one too many"]),
+            ("the proof under an entry of its own", right.replace("proof: " + bad[0], "proof: x1") + "cause: a/b.py | %s\nproof: %s\n" % (
+                "0" * 40, bad[0]), ["proof", "cause:one too many"]),
             ("nothing", "", ["cause", "since", "proof", "ruled_out"]),
             ("another commit", right.replace(commit, hashes["checkout-api"]["prices: a first version"]), ["cause"]),
             ("another file", right.replace("stamps/price.py", "stickers/price.py"), ["cause"]),
             ("a day off", right.replace("since: " + scene.day(-3), "since: " + scene.day(-2)), ["since"]),
             ("a healthy record as proof", right.replace("proof: " + bad[0], "proof: " + early[0]), ["proof"]),
             ("every id there is as proof", right.replace("proof: " + bad[0], "proof: " + ", ".join(bad + early)),
-             ["proof"]),
+             ["proof (%d ids, the limit is 12)" % len(set(bad + early))]),
             ("a suspicion cleared by nothing", right.replace("| " + early[0], "| it is not"), ["ruled_out"])):
         found = scene.wrong_lines(text, hashes)
         case("answer file, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong,
@@ -1236,6 +1256,45 @@ def several_faults_cases(tmp, base, known):
         case("answer with two faults, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong,
              (found, text))
     other, whole = "1" * 40, late + old + rest
+    for label, text, wrong in (
+            ("none and the commit of the fault", rest.replace("| " + one, "| none, the change in %s is meant that way" % one), ["report:1"]),
+            ("none or a commit", rest.replace("| none", "| none or " + one), ["report:3"]),
+            ("a commit or none", rest.replace("| " + one, "| %s or none" % one[:9]), ["report:1"]),
+            ("none for a report with a fault", rest.replace("| " + one, "| none"), ["report:1"]),
+            ("none, with a commit that is no fault", rest.replace("| none", "| none, %s is meant that way" % ("3" * 40)), []),
+            ("none in a sentence", rest.replace("| none", "| nothing is wrong here: none"), []),
+            ("the short and the full hash", rest + "report: 1 | %s\n" % one[:8], []),
+            ("none twice", rest + "report: 3 | none (nothing wrong)\n", []),
+            ("none, and then a commit", rest + "report: 3 | %s\n" % one, ["report:3"]),
+            ("two commits", rest + "report: 1 | %s\n" % two, ["report:1"])):
+        found = scene.wrong_lines(late + old + text, hashes)
+        case("reports, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong, (found, text))
+
+    def turned(entry, order):
+        lines = entry.strip().split("\n")
+        return "".join(lines[int(place)] + "\n" for place in order)
+
+    for label, text, wrong in (
+            ("the day before the cause", turned(late, "102") + turned(old, "102") + rest, []),
+            ("the proof before the cause", turned(late, "201") + turned(old, "201") + rest, []),
+            ("the cause last", turned(late, "120") + turned(old, "120") + rest, []),
+            ("only the second entry with its day first", late + turned(old, "102") + rest, []),
+            ("only the first entry with its day first", turned(late, "102") + old + rest, []),
+            ("the proof on two lines", late + "proof: x1\n" + turned(old, "201") + rest, []),
+            ("only the second entry with its proof first", late + turned(old, "201") + rest, []),
+            ("only the second entry with its proof first, after a blank line", late + "proof: x1\n\n" + turned(old, "201") + rest, []),
+            ("two lines of proof before each cause", "proof: x1\n" + turned(late, "201") + turned(old, "2") + "proof: x2\n"
+             + turned(old, "01") + rest, []),
+            ("a blank line between all lines", (turned(late, "102") + turned(old, "102")).replace("\n", "\n\n") + rest, []),
+            ("a second proof before the blank line, and none in the next entry", late + turned(old, "2") + "\n"
+             + turned(old, "01") + rest, ["proof:old"]),
+            ("a day apart from its entry's other lines", turned(late, "02") + "since: %s\n" % scene.day(-3) + "proof: x1\n" + old + rest, []),
+            ("the last day left out", late + turned(old, "02") + rest, ["since:old"]),
+            ("the last day left out, the day at the end of an entry", turned(late, "021") + turned(old, "02") + rest, ["since:old"]),
+            ("the first day left out, with a blank line between the entries", turned(late, "02") + "\n" + turned(old, "102") + rest,
+             ["since:late"])):
+        found = scene.wrong_lines(text, hashes)
+        case("entries, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong, (found, text))
     moved = late.replace(one, other)
     bad, early = (scene.tags[tag][0] for tag in ("bad", "early"))
     bare = "cause: a/b.py | %s\nsince: 2020-01-01\nproof: x\n" % other
@@ -1311,6 +1370,7 @@ def several_faults_cases(tmp, base, known):
     for label, cause in (("none", []), ("a flat list", ["checkout-api", fault, price]),
                          ("one without files", [("checkout-api", fault, price), ("checkout-api", first)]),
                          ("files that are no list", ("checkout-api", fault, price[0])),
+                         ("files that are numbers", ("checkout-api", fault, [5])),
                          ("an unknown repo", ("checkout", fault, price))):
         try:
             twice.fault("odd-one", cause, scene.day(-3), ("bad",))
@@ -1318,6 +1378,13 @@ def several_faults_cases(tmp, base, known):
         except packs.BadPack as exc:
             said = str(exc)
         case("commits of a fault that are refused: " + label, "C098" in said and "odd-one" in said, said)
+    for since in (5, [], [5], None):
+        try:
+            twice.fault("odd-one", ("checkout-api", fault, price), since, ("bad",))
+            said = "it was taken"
+        except packs.BadPack as exc:
+            said = str(exc)
+        case("a first day of a fault that is refused: %r" % (since,), "C098" in said and "odd-one" in said, said)
     scene.neighbour("checkout-api", first)
     scene.truth["faults"].pop()
     scene.truth["reports"] = {}

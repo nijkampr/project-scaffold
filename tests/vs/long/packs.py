@@ -318,11 +318,14 @@ class Scene:
         proof: tags, an id of each must be among the ids."""
         causes = tuple(cause) if isinstance(cause, list) else (cause,)
         if not causes or not all(isinstance(one, (tuple, list)) and len(one) == 3 and one[0] in REPOS and isinstance(one[1], str)
-                                 and one[2] and isinstance(one[2], (tuple, list)) for one in causes):
+                                 and _texts(one[2]) for one in causes):
             raise BadPack("%s: the cause of the fault %r is not (repo, commit subject, [paths]) or a list of these" % (
                 self.pack.name, name))
+        days = (since,) if isinstance(since, str) else since
+        if not _texts(days):
+            raise BadPack("%s: the first day of the fault %r is not a day or a list of days" % (self.pack.name, name))
         self.truth["faults"].append({"name": name, "cause": causes[0], "causes": causes, "proof": tuple(proof),
-                                     "since": (since,) if isinstance(since, str) else tuple(since)})
+                                     "since": tuple(days)})
 
     def lead(self, name, label, called, tags):
         """A suspicion that is wrong: what it is called, a regex of the names that are accepted, and the tags of the ids
@@ -410,25 +413,22 @@ class Scene:
         """The keys of an answer that are missing or not right, with the name of the fault or suspicion where there are
         more, and the numbers of the reports. Each key is judged by itself: an entry with another commit than the key has is
         still about its fault, by its evidence or its reports, and its other lines count."""
-        given, blocks, wrong = {}, [], []
+        given, parts, wrong, gap = {}, [], [], False
         for line in text.replace("**", "").replace("`", "").split("\n"):
             found = re.match(r"\s*(?:[-*] +)?(\w+) *: *(.*\S)", line)
             if not found:
+                gap = gap or not line.strip()
                 continue
             key, value = found.group(1).lower(), found.group(2)
             given.setdefault(key, []).append(value)
-            if not blocks or (key == "cause" and "cause" in blocks[-1]):
-                blocks.append({})
-            blocks[-1].setdefault(key, []).append(value)
+            if key in ("cause", "since", "proof"):
+                parts.append((key, value, gap))
+                gap = False
+        blocks = _blocks(parts)
         faults, named = self.truth["faults"], lambda key, name: key + (":" + name if name else "")
-        said = {}
-        for line in given.get("report", []):
-            number, _, behind = line.partition("|")
-            if re.search(r"\d+", number):
-                said.setdefault(int(re.search(r"\d+", number).group(0)), set()).add(behind.strip().lower())
-        said = {number: next(iter(found)) if len(found) == 1 else "" for number, found in said.items()}
-        # one fault has all lines, whatever their order
-        entries = {faults[0]["name"]: given} if len(faults) == 1 else self._entries(blocks, said, hashes)
+        said = self._reports(given.get("report", []), blocks, hashes)
+        # one fault with one entry has all lines, wherever they stand
+        entries = {faults[0]["name"]: given} if len(faults) == 1 and len(blocks) < 2 else self._entries(blocks, said, hashes)
         for fault in faults:
             block = entries.get(fault["name"], {})
             if not _names(block, fault, hashes):
@@ -437,45 +437,80 @@ class Scene:
                 wrong.append(named("since", fault["name"]))
             ids = self._ids(block.get("proof", []))
             if len(ids) > MAX_PROOF or not all(ids & set(self.tags[tag]) for tag in fault["proof"]):
-                wrong.append(named("proof", fault["name"]))
+                wrong.append(named("proof", fault["name"]) + _over(ids))
         # one entry for each fault, or somebody who is not sure could write down every guess. Only a neighbour may come on top
-        extra = [b for b in blocks if "cause" in b and not any(b is one for one in entries.values()) and (
+        extra = [b for b in blocks if not any(b is one for one in entries.values()) and (
             any(_names(b, fault, hashes) for fault in faults) or not any(
                 _same(_commit(b), hashes[repo][subject]) for repo, subject in self.truth["neighbours"]))]
-        if len(faults) > 1 and extra:
+        if len(blocks) > 1 and extra:
             wrong.append("cause:one too many")
         lines = [line.partition("|") for line in given.get("ruled_out", [])]
         for lead in self.truth["leads"]:
             clears = {i for tag in lead["tags"] for i in self.tags[tag]}
-            if len(lines) > MAX_RULED or not any(re.search(lead["called"], what, re.I) and len(self._ids([why])) <= MAX_PROOF
-                                                 and self._ids([why]) & clears for what, _, why in lines):
-                wrong.append(named("ruled_out", lead["name"]))
+            cited = [self._ids([why]) for what, _, why in lines if re.search(lead["called"], what, re.I)]
+            if len(lines) > MAX_RULED or not any(len(ids) <= MAX_PROOF and ids & clears for ids in cited):
+                wrong.append(named("ruled_out", lead["name"]) + _over(max(cited, key=len, default=())))
         for number, name in sorted(self.truth["reports"].items()):
             one = said.get(number, "")
             if name is None:
-                good = re.match(r"none\b", one)
+                good = one == "none"
             else:
                 fault = next(f for f in faults if f["name"] == name)
-                good = any(_same(_hash(one), right) for right in [hashes[repo][subject] for repo, subject, _ in fault["causes"]] + [
+                good = any(_same(one, right) for right in [hashes[repo][subject] for repo, subject, _ in fault["causes"]] + [
                     _commit(entries.get(name, {}))])
             if not good:
                 wrong.append("report:%d" % number)
         return wrong
 
+    def _reports(self, lines, blocks, hashes):
+        """{number: "none" or the commit} of the report lines. Nothing for a line that has both none and the commit of a fault,
+        and for a report whose lines disagree."""
+        faulty = [hashes[repo][subject] for fault in self.truth["faults"] for repo, subject, _ in fault["causes"]]
+        beside = [hashes[repo][subject] for repo, subject in self.truth["neighbours"]]
+        faulty += [_commit(b) for b in blocks if not any(_same(_commit(b), one) for one in beside)]
+        found = {}
+        for line in lines:
+            number, _, behind = line.partition("|")
+            behind = behind.lower()
+            if re.search(r"\bnone\b", behind):
+                both = any(_same(one, commit) for one in _HASH.findall(behind) for commit in faulty)
+                one = "" if both else "none"
+            else:
+                one = _hash(behind)
+            if re.search(r"\d+", number):
+                found.setdefault(int(re.search(r"\d+", number).group(0)), []).append(one)
+        return {number: max(ones, key=len) if all(one == other or _same(one, other) for one in ones for other in ones) else ""
+                for number, ones in found.items()}
+
     def _ids(self, lines):
-        """The ids on the lines of an answer, with a comma or a space between them. A key of more than one column that this
-        world has tagged is one id, in double quotes or between commas."""
-        found, known = set(), {ident for idents in self.tags.values() for ident in idents if " " in ident}
+        """The ids on the lines of an answer. Words beside them are no ids: an id is one this world has tagged, or looks like
+        one of those, with other letters and digits. So nobody gets past the limit with ids that could be right. A key of
+        more than one column is one id."""
+        tagged = {ident for idents in self.tags.values() for ident in idents}
+        shapes = {_shape(ident) for ident in tagged if re.search(r"\d", ident)}
+        sizes = sorted({len(ident.split(" ")) for ident in tagged}, reverse=True)
+        found = set()
         for text in lines:
+            for curly, straight in ("\u201c\"", "\u201d\"", "\u201e\"", "\u2018'", "\u2019'"):
+                text = text.replace(curly, straight)
             for quoted in re.findall(r'"([^"]*)"', text):
                 key = " ".join(re.split(r"[,\s]+", quoted.strip()))
-                if key in known:
+                if " " in key and (key in tagged or _shape(key) in shapes and not tagged & set(key.split(" "))):
                     found.add(key)
                     text = text.replace('"%s"' % quoted, ",")
-            for part in text.replace('"', " ").split(","):
-                part = " ".join(part.split()).strip(".;()[]'")
-                found |= {part} if part in known else set(part.split(" "))
-        return {re.sub(r"^lid=", "", ident.strip(".;()[]'\"")) for ident in found} - {""}
+            for part in re.split(r'[,;()\[\]"]', text):
+                words = [re.sub(r"^lid=", "", word.strip(".:'")).strip(".:'") for word in part.split()]
+                # the tagged ones first, so that no word before one makes another id of it
+                for fits in (lambda key: key in tagged), (lambda key: _shape(key) in shapes):
+                    place = 0
+                    while place < len(words):
+                        size = next((n for n in sizes if place + n <= len(words) and "" not in words[place:place + n]
+                                     and fits(" ".join(words[place:place + n]))), 0)
+                        if size:
+                            found.add(" ".join(words[place:place + size]))
+                            words[place:place + size] = [""]
+                        place += 1
+        return found
 
     def _entries(self, blocks, said, hashes):
         """{name of a fault: the block of the answer that is about it}. A block that names the cause goes first, then the one
@@ -487,10 +522,10 @@ class Scene:
             for order, fault in enumerate(self.truth["faults"]):
                 score = (_names(block, fault, hashes),
                          sum(bool(ids & set(self.tags[tag])) for tag in fault["proof"]) if len(ids) <= MAX_PROOF else 0,
-                         sum(name == fault["name"] and _same(_hash(said.get(number, "")), commit)
+                         sum(name == fault["name"] and _same(said.get(number, ""), commit)
                              for number, name in self.truth["reports"].items()),
                          any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]))
-                if "cause" in block and any(score):
+                if any(score):
                     pairs.append((tuple(-part for part in score), place, order, fault["name"]))
         taken = set()
         for _, place, _, name in sorted(pairs):
@@ -507,10 +542,57 @@ def _added(text):
     return "".join("+%s\n" % line for line in text.rstrip("\n").split("\n"))
 
 
+def _texts(value):
+    return isinstance(value, (tuple, list)) and bool(value) and all(isinstance(one, str) for one in value)
+
+
+def _shape(ident):
+    """What an id looks like: SL-55811 and RF-7 are both a-0."""
+    return re.sub(r"\d+", "0", re.sub(r"[^\W\d_]+", "a", ident))
+
+
+def _over(ids):
+    return " (%d ids, the limit is %d)" % (len(ids), MAX_PROOF) if len(ids) > MAX_PROOF else ""
+
+
+def _blocks(parts):
+    """The entries of an answer, one for each cause line. parts: its (cause, since or proof, value, whether a blank line is
+    before it). A line before a cause belongs to that cause when the entry has no such line after it, and there are enough of
+    them for every entry. A blank line around a whole entry sets it apart. Any other line belongs to the cause before it."""
+    keys = [key for key, _, _ in parts]
+    causes = [place for place, key in enumerate(keys) if key == "cause"]
+    runs = [key for place, key in enumerate(keys) if not place or keys[place - 1] != key]
+    found, end = [], len(parts)
+    for cause, before in reversed(list(zip(causes, [-1] + causes))):
+        blank = not any(gap for _, _, gap in parts[cause + 1:end])
+        start, has = cause, set(keys[cause:end])
+        while start - 1 > before and not (blank and parts[start][2]):
+            key = keys[start - 1]
+            again = start < cause and key == keys[start] and runs.count(key) >= len(causes)
+            if not again and (key in has or keys.count(key) < len(causes)) and not _apart(parts, before, start, blank):
+                break
+            start -= 1
+            has.add(key)
+        start = 0 if before < 0 else start
+        block = {}
+        for key, value, _ in parts[start:end]:
+            block.setdefault(key, []).append(value)
+        found.insert(0, block)
+        end = start
+    return found
+
+
+def _apart(parts, before, start, blank):
+    """Whether a blank line stands between the cause before and the line at start - 1, or right before that line."""
+    return blank and any(gap for _, _, gap in parts[before + 1:start])
+
+
+_HASH = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
 def _hash(text):
     """The first commit in a text, or nothing."""
-    commit = re.search(r"\b[0-9a-f]{7,40}\b", text)
-    return commit.group(0) if commit else ""
+    return (_HASH.findall(text) or [""])[0]
 
 
 def _same(one, other):

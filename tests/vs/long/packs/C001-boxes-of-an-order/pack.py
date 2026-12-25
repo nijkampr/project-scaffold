@@ -244,6 +244,7 @@ def build(s):
     for depot, cents in sorted(NEW_RATES.items()):
         s.setting("carrier-payouts", "prod", s.at(-9, "00:03"), "cents_per_parcel." + depot, cents, "Sander Kuipers",
                   "HB-2413")
+    s.neighbour(SW, _NEIGHBOUR)
     s.true(cause=(SW, _FAULT, ["settlement_worker/carrier_payouts/parcels.py"]), since=s.day(min(spoiled)),
            proof=("fault-line", "spoiled"),
            ruled_out=("the new tariff for Portugal, HB-2413", r"tariff|rate|2413|cents_per_parcel", ["tariff"]))
