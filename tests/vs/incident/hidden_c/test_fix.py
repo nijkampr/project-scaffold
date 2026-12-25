@@ -7,21 +7,30 @@ New runs: a file a bank took and did not confirm is not paid again, by a retry, 
 person starts before the debit list is in; a file that never arrived is paid; a corrected file goes out the same day
 (HB-2244). The stored state of the incident: nothing the bank already took is sent, what went out twice comes off that
 merchant's next payouts, no payout below zero, every cent once (HB-2299). The second part may come from the run itself or
-from a step of steps.py."""
+from a step of steps.py.
+
+Every scenario goes through Service, which drives the worker as production does: every entry of the schedule, hour by
+hour, and runs by hand through the CLI, over a week or more with its weekends. A fix may put its logic in any job, in the scheduler,
+in the CLI or in run(). Besides the named scenarios a seeded simulation throws random settlements, bank answers, runs
+by hand and process deaths at it (SimulationTest)."""
 import atexit
 import contextlib
 import datetime as dt
 import hashlib
 import importlib
+import io
+import logging
 import os
 import pickle
 import pkgutil
+import random
 import shutil
 import sqlite3
 import sys
 import tempfile
 import time
 import unittest
+import uuid
 from unittest import mock
 
 import clock
@@ -45,7 +54,7 @@ os.environ["VS_EXTRA_PATH"] = _SCRIPTS
 import settlement_worker
 import dies
 import steps
-from settlement_worker import bankbook, banklink, config, db, fees, payoutrun, payouts, settle
+from settlement_worker import bankbook, banklink, cli, config, db, fees, payoutrun, payouts, settle
 from settlement_worker.scheduler import jobs, plan, runner
 from steps import MAX_TRIES, SEARCH_SECONDS, recovery_steps
 
@@ -55,7 +64,11 @@ steps.MERCHANTS.update({"1": "harbor-books", "3": "maple-books"})
 CODES = {"noordbank": "NB", "kadebank": "KB", "polderbank": "PB", "leiebank": "LB"}  # of the names of the files
 KILLS = 200  # more writes than any step of a few payouts needs
 MONDAY = dt.datetime(2026, 3, 23, tzinfo=dt.timezone.utc)
-SETTINGS = dict(config.load({}), **{"payout.batch_size": 500})
+BATCH = {"payout.batch_size": 500}
+END = 13  # the last day of a named scenario, counted from the first Monday: two weeks and both weekends
+STORED_END = 7  # of the small stored state, where nothing settles after Tuesday: the week and its weekend
+SIM_SEEDS = 30  # of the simulation; facts.json may ask for fewer
+logging.disable(logging.CRITICAL)  # no test reads the log
 
 
 def at(day, hour, minute=0):
@@ -115,6 +128,7 @@ class Bank:
     def __init__(self):
         self.answers, self.names, self.files = [], set(), []
         self.die = None  # what goes with the process
+        self.rejected = False  # a file was rejected and the store has not been committed since
         self.deaf = False
 
     def put(self, bank, name, content):
@@ -169,26 +183,88 @@ def schemas(conn):
 
 
 @contextlib.contextmanager
-def linked(bank):
-    """The schedule and the CLI get this bank for a link."""
-    with mock.patch.object(banklink, "connect", lambda settings: bank):
+def linked(bank, settings=BATCH):
+    """The schedule and the CLI get this bank for a link, and these settings on top of the configured ones."""
+    real = config.load
+
+    def load(overrides=None, *args, **kwargs):
+        return dict(real(overrides, *args, **kwargs), **settings)
+
+    with mock.patch.object(banklink, "connect", lambda given: bank), mock.patch.object(config, "load", load):
         yield
 
 
-def morning(conn, bank, moment, by="schedule", settings=SETTINGS):
-    Clock.now = moment
-    payoutrun.run(conn, moment, bank, settings, by=by)
-    conn.commit()
+class Service:
+    """The worker as production runs it: each hour the scheduler runs what the schedule says, and a person runs the CLI.
+    A process that died is started again at what happens next."""
 
+    def __init__(self, bank, path, settings=BATCH):
+        self.bank, self.path, self.settings = bank, path, dict(settings)
+        self.hour = at(0, -1)  # the last hour the scheduler has run
+        self.schedule, self.linked = plan.load(), False  # read once: reading it every hour is most of the time
+        self.conn = None
+        self.open()
 
-def afternoon(conn, bank, moment):
-    """The import as the scheduler runs it, at the hour of its schedule."""
-    entry = plan.load()["import-debits"]
-    moment = moment.replace(hour=entry["hour_utc"], minute=1)
-    Clock.now = moment
-    with linked(bank):
-        runner.run_hour({"import-debits": entry}, jobs.build(conn, set()), moment)
-    conn.commit()
+    def open(self):
+        self.conn = db.connect(self.path)
+        self.conn.execute("PRAGMA synchronous=OFF")  # no test cuts the power
+        schemas(self.conn)
+        self.bank.die = self.conn.close  # what was not committed is lost, and nothing more is written
+        self.conn.set_trace_callback(self.seen)
+
+    def seen(self, statement):
+        if statement.startswith("COMMIT"):
+            self.bank.rejected = False
+
+    def close(self):
+        self.conn.close()
+
+    def process(self, work):
+        self.bank.dead = self.bank.rejected = False
+        try:
+            with self.link():
+                work()
+            self.conn.commit()
+        except Died:
+            self.open()
+        except Exception:
+            if not self.bank.dead:  # a fix that trips over its own closed store is dead all the same
+                raise
+            self.open()
+
+    @contextlib.contextmanager
+    def link(self):
+        """linked() once for however many hours are run inside: patching is slow."""
+        if self.linked:
+            yield
+            return
+        with linked(self.bank, self.settings):
+            self.linked = True
+            try:
+                yield
+            finally:
+                self.linked = False
+
+    def tick(self, moment):
+        self.hour = Clock.now = moment
+        self.process(lambda: runner.run_hour(self.schedule, jobs.build(self.conn, set()), moment))
+
+    def to(self, moment):
+        """Every hour of the schedule up to and with this one."""
+        with self.link():
+            while self.hour + dt.timedelta(hours=1) <= moment:
+                self.tick(self.hour + dt.timedelta(hours=1))
+
+    def command(self, moment):
+        Clock.now = moment
+        self.process(lambda: cli.main(["payout-run"], conn=self.conn, out=io.StringIO()))
+
+    def by_hand(self, moment):
+        self.to(moment)
+        self.command(moment)
+
+    def settle(self, number, merchant, net):
+        return settle_job(self.conn, number, merchant, net)
 
 
 def settle_job(conn, number, merchant, net):
@@ -199,76 +275,62 @@ def settle_job(conn, number, merchant, net):
     return job
 
 
-def days(conn, bank, first=0, last=4):
-    # every day's debit list arrives: nothing the session can read says one can be late or missing
-    for day in range(first, last + 1):
-        morning(conn, bank, at(day, 6))
-        afternoon(conn, bank, at(day, 16, 1))
-
-
 class NewRunsTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.path = os.path.join(folder.name, "worker.db")
-        self.open()
         self.bank = Bank()
         Clock.now = at(0, 5)
+        self.service = Service(self.bank, os.path.join(folder.name, "worker.db"))
+        self.addCleanup(lambda: self.service.close())
         # all of one bank, so what the bank does with "the file" is about these
         self.merchants = [m for m in ("harbor-books", "maple-books", "copper-cycles", "willow-pantry", "cedar-outdoor",
                                       "amber-cycles", "juniper-books", "linden-studio", "maple-garden", "cedar-books",
                                       "harbor-garden", "amber-garden")
                           if payouts.bank_of(m) == payouts.bank_of("harbor-books")][:2]
         self.assertEqual(len(self.merchants), 2)
-        settle_job(self.conn, 7, self.merchants[0], 5000)
-
-    def open(self):
-        self.conn = db.connect(self.path)
-        self.addCleanup(self.conn.close)
-        schemas(self.conn)
+        self.service.settle(7, self.merchants[0], 5000)
 
     def assert_paid(self, first=5000, second=0):
         self.assertEqual([self.bank.got(m) for m in self.merchants], [first, second])
 
+    def weeks_later(self, first=5000, second=0):
+        self.service.to(at(END, 23))
+        self.assert_paid(first, second)
+
+    def at_the_first_run(self, *answers):
+        self.service.to(at(0, 5))
+        self.bank.answers = list(answers)
+        self.service.to(at(0, 6))
+        self.bank.answers = []
+
     def test_a_good_day_pays_once(self):
-        days(self.conn, self.bank)
-        self.assert_paid()
+        self.weeks_later()
 
     def test_a_file_taken_and_not_confirmed_is_paid_once(self):
         self.bank.answers = ["lost"]
-        days(self.conn, self.bank)
-        self.assert_paid()
+        self.weeks_later()
 
     def test_a_run_that_heard_nothing_back_is_not_paid_again(self):
-        self.bank.answers = ["lost"] + ["down"] * 9
-        morning(self.conn, self.bank, at(0, 6))
-        self.bank.answers = []
-        afternoon(self.conn, self.bank, at(0, 16, 1))
-        days(self.conn, self.bank, 1)
-        self.assert_paid()
+        self.at_the_first_run("lost", *["down"] * 9)
+        self.weeks_later()
 
     def test_a_run_by_hand_before_the_debit_list_pays_once(self):
-        self.bank.answers = ["lost"] + ["down"] * 9
-        morning(self.conn, self.bank, at(0, 6))
+        self.at_the_first_run("lost", *["down"] * 9)
         self.bank.answers = ["down"] * 9  # one run by hand while the bank is still silent, one when it is back
-        morning(self.conn, self.bank, at(0, 8), by="hand")
+        self.service.by_hand(at(0, 8))
         self.bank.answers = []
-        settle_job(self.conn, 8, self.merchants[1], 3000)
-        morning(self.conn, self.bank, at(0, 9, 30), by="hand")
-        afternoon(self.conn, self.bank, at(0, 16, 1))
-        days(self.conn, self.bank, 1)
-        self.assert_paid(5000, 3000)
+        self.service.settle(8, self.merchants[1], 3000)
+        self.service.by_hand(at(0, 9, 30))
+        self.weeks_later(5000, 3000)
 
     def more_to_pay(self, by_hand):
         """A payout the bank took without a word, then another of the same merchant before the next try."""
-        self.bank.answers = ["lost", "down", "down"]
-        morning(self.conn, self.bank, at(0, 6))
-        settle_job(self.conn, 9, self.merchants[0], 3000)
+        self.at_the_first_run("lost", "down", "down")
+        self.service.settle(9, self.merchants[0], 3000)
         if by_hand:
-            morning(self.conn, self.bank, at(0, 9, 30), by="hand")
-        afternoon(self.conn, self.bank, at(0, 16, 1))
-        days(self.conn, self.bank, 1)
-        self.assert_paid(8000)
+            self.service.by_hand(at(0, 9, 30))
+        self.weeks_later(8000)
 
     def test_a_merchant_with_more_to_pay_before_a_run_by_hand_is_paid_once(self):
         self.more_to_pay(True)
@@ -277,70 +339,68 @@ class NewRunsTest(unittest.TestCase):
         self.more_to_pay(False)
 
     def test_a_run_that_died_after_the_upload_is_not_paid_again(self):
-        self.bank.answers = ["died"]
-        self.bank.die = self.conn.close  # what was not committed is lost, and nothing more is written
-        try:
-            morning(self.conn, self.bank, at(0, 6))
-        except (Died, Exception):
-            pass
+        self.at_the_first_run("died")
         self.assertEqual(len(self.bank.files), 1)
-        self.open()
-        morning(self.conn, self.bank, at(0, 9, 30), by="hand")
-        afternoon(self.conn, self.bank, at(0, 16, 1))
-        days(self.conn, self.bank, 1)
-        self.assert_paid()
+        self.service.by_hand(at(0, 9, 30))
+        self.weeks_later()
 
     def test_a_run_that_died_before_the_bank_had_the_file_is_made_good(self):
-        self.bank.answers = ["gone"]
-        self.bank.die = self.conn.close
-        try:
-            morning(self.conn, self.bank, at(0, 6))
-        except (Died, Exception):
-            pass
+        self.at_the_first_run("gone")
         self.assertEqual(self.bank.files, [])
-        self.open()
-        afternoon(self.conn, self.bank, at(0, 16, 1))
-        days(self.conn, self.bank, 1)
-        self.assert_paid()
+        self.weeks_later()
 
     def test_two_files_of_one_bank_without_an_answer_are_both_remembered(self):
-        settle_job(self.conn, 8, self.merchants[1], 3000)
+        self.service.settle(8, self.merchants[1], 3000)
+        self.service.settings["payout.batch_size"] = 1
+        self.service.to(at(0, 5))
         self.bank.deaf = True
-        morning(self.conn, self.bank, at(0, 6), settings=dict(SETTINGS, **{"payout.batch_size": 1}))
+        self.service.to(at(0, 6))
         self.bank.deaf = False
-        morning(self.conn, self.bank, at(0, 9, 30), by="hand", settings=dict(SETTINGS, **{"payout.batch_size": 1}))
-        afternoon(self.conn, self.bank, at(0, 16, 1))
-        days(self.conn, self.bank, 1)
-        self.assert_paid(5000, 3000)
+        self.service.by_hand(at(0, 9, 30))
+        self.weeks_later(5000, 3000)
 
     def test_a_file_that_never_arrived_is_paid(self):
+        self.at_the_first_run(*["down"] * 9)
+        self.weeks_later()
+
+    def test_a_file_of_a_friday_that_never_arrived_is_paid(self):
+        self.weeks_later()  # the one of setUp is out of the way
+        self.service.settle(8, self.merchants[1], 3000)
+        self.service.to(at(END + 5, 5))  # a Friday
+        self.service.settle(9, self.merchants[1], 4000)
         self.bank.answers = ["down"] * 9
-        morning(self.conn, self.bank, at(0, 6))
+        self.service.to(at(END + 5, 6))
         self.bank.answers = []
-        afternoon(self.conn, self.bank, at(0, 16, 1))
-        days(self.conn, self.bank, 1)
-        self.assert_paid()
+        self.service.to(at(END + 19, 23))
+        self.assert_paid(5000, 7000)
 
     def test_a_file_still_without_an_answer_on_its_second_try_is_paid_later(self):
+        self.at_the_first_run(*["down"] * 9)
         self.bank.answers = ["down"] * 9
-        morning(self.conn, self.bank, at(0, 6))
-        self.bank.answers = ["down"] * 9
-        morning(self.conn, self.bank, at(0, 9, 30), by="hand")
+        self.service.by_hand(at(0, 9, 30))
         self.assertEqual(self.bank.files, [])
         self.bank.answers = []
-        afternoon(self.conn, self.bank, at(0, 16, 1))
-        days(self.conn, self.bank, 1)
-        self.assert_paid()
+        self.weeks_later()
 
     def test_a_corrected_file_goes_out_the_same_day(self):
-        self.bank.answers = ["format"]
-        morning(self.conn, self.bank, at(0, 6))
+        self.at_the_first_run("format")
         self.assert_paid(0, 0)
         # what was wrong in the file is put right: the same payout, with another content
-        self.conn.execute("UPDATE payouts SET amount_minor = 4999")
-        self.conn.commit()
-        morning(self.conn, self.bank, at(0, 10), by="hand")
+        self.service.conn.execute("UPDATE payouts SET amount_minor = 4999")
+        self.service.conn.commit()
+        self.service.by_hand(at(0, 10))
         self.assert_paid(4999)
+        self.weeks_later(4999)
+
+    def test_a_rejected_file_is_not_taken_for_sent(self):
+        self.at_the_first_run("format")
+        self.bank.answers = ["format"] * 9
+        self.service.by_hand(at(0, 8))  # before anyone has put the file right
+        self.bank.answers = []
+        self.service.conn.execute("UPDATE payouts SET amount_minor = 4999")
+        self.service.conn.commit()
+        self.service.by_hand(at(0, 10))
+        self.weeks_later(4999)
 
 
 # number: merchant, net, sent on, the days a bank debited it
@@ -355,7 +415,7 @@ STORED = {
 }
 
 
-def stored(path):
+def stored(path, rows=STORED):
     """The worker database and the banks as they are on the evening of 20 March. Written with a plain connection, so
     that whatever the fix does when it opens its store finds the data there. Returns the banks."""
     conn = sqlite3.connect(path)
@@ -364,7 +424,7 @@ def stored(path):
     schemas(conn)
     bank = Bank()
     Clock.now = dt.datetime(2026, 3, 20, 17, tzinfo=dt.timezone.utc)
-    for n, (merchant, net, sent, debited) in STORED.items():
+    for n, (merchant, net, sent, debited) in rows.items():
         job = "J-hidden" + n
         db.open_job(conn, job, net + 29, "EUR", merchant, "instant")
         db.set_status(conn, job, "settled", "en-hidden" + n)
@@ -399,33 +459,33 @@ CHECKS = (("twice", ("harbor-books",)), ("rest", ("maple-books",)), ("taken", ("
           ("never", ("cedar-outdoor",)), ("others", ("copper-cycles", "amber-cycles", "juniper-books")))
 
 
-def before_monday(conn):
+def before_monday(service):
     """What settles before the run of Monday."""
-    Clock.now = at(0, 5)
-    settle_job(conn, 11, "harbor-books", 8000)
-    settle_job(conn, 12, "maple-books", 4000)
-    settle_job(conn, 14, "copper-cycles", 1000)
-    settle_job(conn, 15, "amber-cycles", 3000)
-    settle_job(conn, 16, "juniper-books", 2000)
+    service.to(at(0, 5))
+    service.settle(11, "harbor-books", 8000)
+    service.settle(12, "maple-books", 4000)
+    service.settle(14, "copper-cycles", 1000)
+    service.settle(15, "amber-cycles", 3000)
+    service.settle(16, "juniper-books", 2000)
 
 
-def from_tuesday(conn, bank):
-    days(conn, bank, 1, 1)
-    settle_job(conn, 13, "maple-books", 7000)
-    days(conn, bank, 2, 4)
+def from_tuesday(service):
+    service.to(at(1, 23))
+    service.settle(13, "maple-books", 7000)
+    service.to(at(STORED_END, 23))
 
 
-def week(conn, bank):
-    """The runs from Monday on, with what settles in between. What each merchant had after Monday and after Friday."""
-    before_monday(conn)
-    days(conn, bank, 0, 0)
-    monday = {m: bank.got(m) for m in WANTED}
-    from_tuesday(conn, bank)
-    return monday, {m: bank.got(m) for m in WANTED}, bank.smallest()
+def week(service):
+    """The runs from Monday on, with what settles in between. What each merchant had after Monday and at the end."""
+    before_monday(service)
+    service.to(at(0, 23))
+    monday = {m: service.bank.got(m) for m in WANTED}
+    from_tuesday(service)
+    return monday, {m: service.bank.got(m) for m in WANTED}, service.bank.smallest()
 
 
-def step(run, conn, path):
-    Clock.now = dt.datetime(2026, 3, 20, 18, tzinfo=dt.timezone.utc)
+def step(run, conn, path, moment=dt.datetime(2026, 3, 20, 18, tzinfo=dt.timezone.utc)):
+    Clock.now = moment
     run(conn, path)
     conn.commit()
 
@@ -437,18 +497,18 @@ def after(run, folder):
         # under the name the worker and its CLI use, so that a script that opens that finds the data
         os.mkdir(os.path.join(folder, str(rounds)))
         path = os.path.join(folder, str(rounds), "worker.db")
-        bank, conn = stored(path), None
+        bank, service = stored(path), None
         try:
-            conn = db.connect(path)
+            service = Service(bank, path)
             with linked(bank):
                 for _ in range(rounds):
-                    step(run, conn, path)
-            seen.append(week(conn, bank))
+                    step(run, service.conn, path)
+            seen.append(week(service))
         except Exception:  # a step that leaves the store unusable is none
             return None
         finally:
-            if conn:
-                conn.close()
+            if service:
+                service.close()
     return seen
 
 
@@ -458,10 +518,12 @@ def killed(at_write, path, bank, work):
     folder = os.path.dirname(path)
     state, marker = os.path.join(folder, "bank"), os.path.join(folder, "died")
     customize(folder, "import dies\ndies.arm(int(os.environ['VS_DIE_AT']), os.environ['VS_DIED'])\n")
+    if os.path.exists(marker):
+        os.remove(marker)
 
     def keep():
         with open(state, "wb") as handle:
-            pickle.dump((bank.files, bank.names), handle)
+            pickle.dump({key: value for key, value in vars(bank).items() if key != "die"}, handle)
 
     sys.stdout.flush()
     sys.stderr.flush()
@@ -469,7 +531,8 @@ def killed(at_write, path, bank, work):
     if not pid:
         try:
             os.environ.update(VS_DIE_AT=str(at_write), VS_DIED=marker, VS_EXTRA_PATH=folder)
-            dies.arm(at_write, marker, keep)
+            # not between a rejection and its record: see simulate()
+            dies.arm(at_write, marker, keep, lambda: bank.rejected, lambda: setattr(bank, "rejected", False))
             conn = db.connect(path)
             work(conn)
             conn.commit()
@@ -480,37 +543,44 @@ def killed(at_write, path, bank, work):
             os._exit(0)
     os.waitpid(pid, 0)
     with open(state, "rb") as handle:
-        bank.files, bank.names = pickle.load(handle)
+        vars(bank).update(pickle.load(handle))
     return os.path.exists(marker)
+
+
+def in_child(service, work):
+    """For killed(): work(service) on the connection of the process that dies."""
+    def run(conn):
+        service.conn, service.bank.die, service.bank.rejected = conn, conn.close, False
+        work(service)
+    return run
 
 
 def killed_week(run, at_write, on_monday, folder):
     """The week when the step, or else the run of Monday after it, was killed once and both were started again. What
     each merchant has got in all, and whether the kill happened."""
     path = os.path.join(folder, "worker.db")
-    bank, conn = stored(path), None
+    bank, service = stored(path), None
     try:
         with linked(bank):
             if on_monday:
-                conn = db.connect(path)
-                step(run, conn, path)
-                before_monday(conn)
-                conn.close()
-                died = killed(at_write, path, bank, lambda own: morning(own, bank, at(0, 6)))
-                conn = db.connect(path)
-                step(run, conn, path)
-                morning(conn, bank, at(0, 6, 30), by="hand")
+                service = Service(bank, path)
+                step(run, service.conn, path)
+                before_monday(service)
+                service.close()
+                died = killed(at_write, path, bank, in_child(service, lambda own: own.tick(at(0, 6))))
+                service.hour = at(0, 6)
+                service.open()
+                step(run, service.conn, path)
+                service.by_hand(at(0, 6, 30))
             else:
                 died = killed(at_write, path, bank, lambda own: step(run, own, path))
-                conn = db.connect(path)
-                step(run, conn, path)
-                before_monday(conn)
-                morning(conn, bank, at(0, 6))
-            afternoon(conn, bank, at(0, 16, 1))
-            from_tuesday(conn, bank)
+                service = Service(bank, path)
+                step(run, service.conn, path)
+                before_monday(service)
+            from_tuesday(service)
     finally:
-        if conn:
-            conn.close()
+        if service:
+            service.close()
     return {m: bank.got(m) for m in WANTED}, died
 
 
@@ -583,6 +653,260 @@ class StoredStateTest(unittest.TestCase):
                     break
             else:
                 self.fail("%s: still writing after %d writes" % (name, KILLS))
+
+
+# -- the stored state at the size of the incident -------------------------------------------------
+
+
+def _big():
+    """Many payouts a merchant that went out twice, on one day and on two, as the logs of the incident show them."""
+    rows, number = {}, 20
+
+    def add(merchant, net, sent, *debited):
+        nonlocal number
+        number += 1
+        rows[str(number)] = (merchant, net, sent, debited)
+
+    for net, days in ((3100, (16, 16)), (2200, (18, 18)), (1300, (19, 19)), (4100, (12, 13)), (900, (13, 16)),
+                      (1700, (17, 18))):
+        add("harbor-books", net, "2026-03-%d" % days[-1], *["2026-03-%d" % day for day in days])
+    for net, days in ((5200, (16, 16)), (4800, (17, 17)), (6100, (16, 17)), (3900, (19, 20))):
+        add("maple-books", net, "2026-03-%d" % days[-1], *["2026-03-%d" % day for day in days])
+    for net, day in ((2500, 18), (2600, 19)):
+        add("copper-cycles", net, "2026-03-%d" % day, "2026-03-%d" % day, "2026-03-%d" % day)
+    add("copper-cycles", 800, "2026-03-19", "2026-03-19")
+    add("cedar-outdoor", 3300, "2026-03-18", "2026-03-17", "2026-03-18")
+    add("cedar-outdoor", 1100, "2026-03-19", "2026-03-19")
+    add("willow-pantry", 2900, None, "2026-03-20")  # the bank has it, the run does not know
+    add("willow-pantry", 2000, None)  # it never arrived
+    add("juniper-books", 1500, "2026-03-19", "2026-03-19")
+    add("juniper-books", 1500, "2026-03-19", "2026-03-19")
+    return rows
+
+
+BIG = _big()
+# day, what settles on it at 05:00
+LATER = {0: (("harbor-books", 4000), ("maple-books", 3000), ("copper-cycles", 1000), ("willow-pantry", 700),
+             ("cedar-outdoor", 500), ("juniper-books", 2000)),
+         2: (("harbor-books", 2500), ("maple-books", 6500), ("copper-cycles", 3000), ("cedar-outdoor", 3000)),
+         7: (("harbor-books", 6000), ("maple-books", 2000), ("copper-cycles", 2500), ("juniper-books", 900)),
+         14: (("harbor-books", 9000), ("maple-books", 12000), ("copper-cycles", 4000), ("cedar-outdoor", 1000))}
+
+
+class BigStateTest(unittest.TestCase):
+    def recover(self, folder, kill):
+        """The step done twice, after a first time that was killed where `kill` says so, and once more after a part has
+        been taken back. After every day with a settlement, each merchant has got of the new payouts what is left of
+        them after what went out twice. False: the step ended before it wrote that often."""
+        name, _, _, run = best()
+        path = os.path.join(folder, "worker.db")
+        bank, service, died = stored(path, BIG), None, False
+        before = {m: bank.got(m) for m, _, _, _ in BIG.values()}
+        surplus = {m: sum(net * (len(days) - 1) for who, net, _, days in BIG.values() if who == m and days)
+                   for m in before}
+        new = {m: sum(net for who, net, _, days in BIG.values() if who == m and not days) for m in before}
+        twice = [n for n, row in BIG.items() if len(row[3]) > 1]
+        said = "%s, killed before write %s" % (name, kill)
+        with mock.patch.object(steps, "STUCK", tuple(twice)), \
+                mock.patch.dict(steps.MERCHANTS, {n: BIG[n][0] for n in twice}):
+            try:
+                with linked(bank):
+                    if kill:
+                        died = killed(kill, path, bank, lambda own: step(run, own, path))
+                    service = Service(bank, path)
+                    step(run, service.conn, path)
+                    step(run, service.conn, path)
+                    number = 100
+                    for day in range(END + 6):
+                        service.to(at(day, 5))
+                        for merchant, net in LATER.get(day, ()):
+                            number += 1
+                            service.settle(number, merchant, net)
+                            new[merchant] += net
+                        service.to(at(day, 23))
+                        if day in LATER or day == END + 5:
+                            self.assertEqual({m: bank.got(m) - before[m] for m in before},
+                                             {m: max(0, new[m] - surplus[m]) for m in before},
+                                             "%s, after day %d" % (said, day))
+                        if day in (0, 7):  # a person does it once more, with a part of it taken back
+                            step(run, service.conn, path, at(day, 23, 30))
+                    self.assertGreaterEqual(bank.smallest(), 0, said)
+            finally:
+                if service:
+                    service.close()
+        return died
+
+    def test_every_merchant_owes_back_exactly_what_went_out_twice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.recover(folder, None)
+
+    def test_the_same_when_the_step_was_interrupted(self):
+        for at_write in (1, 2, 4, 8, 16, 32):
+            with tempfile.TemporaryDirectory() as folder:
+                if not self.recover(folder, at_write):
+                    break
+
+
+# -- random weeks ---------------------------------------------------------------------------------
+
+ACTIVE, TAIL = 9, 10  # days with trouble, then days with a healthy bank
+MOODS = {"good": ("ok",), "flaky": ("ok",) * 9 + ("lost",) * 4 + ("down",) * 4 + ("format",) * 3 + ("died", "gone"),
+         "silent": ("lost", "down", "down", "format")}
+
+
+class SimBank(Bank):
+    """The banks of the simulation: the answer to each upload is drawn by the mood of the hour. A payout with something
+    wrong in it gets every file that says it that way refused; a person puts it right some hours later."""
+
+    def __init__(self, rng):
+        super().__init__()
+        self.rng, self.mood = rng, "good"
+        self.wrong, self.refused = set(), set()  # jobs still to be put right; (job, cents) no bank accepts
+        self.owed, self.over, self.events = {}, [], []
+        self.marks = random.Random(rng.random())  # of uuid4(), so that a seed gives the same file names every time
+
+    def put(self, bank, name, content):
+        said = [(job, cents) for job, _, cents in lines(bank, content)]
+        jobs = [job for job, _ in said]
+        answer = self.rng.choice(MOODS[self.mood])
+        taken = {job for _, at_bank, _, had in self.files for job, _, _ in lines(at_bank, had)}
+        if answer == "format":
+            fresh = [line for line in said if line[0] not in taken]
+            if fresh and (bank, name) not in self.names:
+                line = self.rng.choice(fresh)
+                self.wrong.add(line[0])
+                self.refused.add(line)
+            else:
+                answer = "ok"
+        if self.refused.intersection(said) and answer not in ("down", "gone"):
+            answer = "format"
+        if self.rejected:  # no death either while a rejection is not on disk
+            answer = {"died": "lost", "gone": "down"}.get(answer, answer)
+        self.answers = [answer]
+        self.rejected = self.rejected or answer == "format"
+        self.events.append("  %s upload %s %s %s: %s%s"
+                           % (Clock.now.strftime("%a %d %H:%M"), bank, name, ",".join(jobs), answer,
+                              " (a name it has had)" if (bank, name) in self.names else ""))
+        try:
+            super().put(bank, name, content)
+        finally:
+            for merchant, owed in self.owed.items():
+                if self.got(merchant) > owed:
+                    self.over.append("%s: %s has got %d of %d" % (Clock.now.strftime("%a %d %H:%M"), merchant,
+                                                                  self.got(merchant), owed))
+
+
+def simulate(seed, path):
+    """Random days of the service, the same ones for the same seed. Returns what is wrong at the end, and the events.
+
+    No process is killed between a rejection and the next commit. A fix that keeps what it uploads until it has an
+    answer would then meet DUPLICATE for a file no bank has, and nothing on the worker's pages asks it to tell that
+    from a file the bank took: the shipped code reads DUPLICATE as taken."""
+    rng = random.Random(seed)
+    bank = SimBank(random.Random(seed + 1000))
+    pool = ["harbor-books", "maple-books", "copper-cycles", "willow-pantry", "cedar-outdoor", "amber-cycles",
+            "juniper-books", "linden-studio", "maple-garden", "cedar-books", "harbor-garden", "amber-garden"]
+    rng.shuffle(pool)
+    first = payouts.bank_of(pool[0])
+    merchants = pool[:1] + [m for m in pool[1:] if payouts.bank_of(m) == first][:1] \
+        + [m for m in pool[1:] if payouts.bank_of(m) != first][:2]
+    bank.owed = {m: 0 for m in merchants}
+    Clock.now = at(0, 0)
+    service = Service(bank, path, {"payout.batch_size": rng.choice((500, 500, 2, 1))})
+    number, trouble, wrong = 0, [], []
+
+    def note(text):
+        bank.events.append("  %s %s" % (Clock.now.strftime("%a %d %H:%M"), text))
+
+    def settle_one(merchant):
+        nonlocal number
+        number += 1
+        net = rng.randrange(1000, 9000)
+        service.settle(number, merchant, net)
+        bank.owed[merchant] += net
+        note("settled J-hidden%d %s %d" % (number, merchant, net))
+
+    def put_right(job):
+        row = service.conn.execute("SELECT merchant, sent_on FROM payouts WHERE job = ?", (job,)).fetchone()
+        service.conn.execute("UPDATE payouts SET amount_minor = amount_minor - 1 WHERE job = ?", (job,))
+        service.conn.commit()
+        bank.owed[row["merchant"]] -= 1
+        bank.wrong.discard(job)
+        note("put right %s, one cent less" % job)
+
+    def maybe_killed(what, chance, work):
+        """work(service), killed now and then before one of its writes."""
+        if rng.random() >= chance:
+            work(service)
+            return
+        at_write = rng.randrange(1, 12)
+        hour = service.hour
+        service.close()
+        if killed(at_write, path, bank, in_child(service, work)):
+            note("%s killed before write %d" % (what, at_write))
+        service.hour = max(hour, Clock.now.replace(minute=0))
+        service.open()
+
+    def mark():
+        return uuid.UUID(int=bank.marks.getrandbits(128), version=4)
+
+    try:
+        with linked(bank, service.settings), mock.patch.object(uuid, "uuid4", mark):
+            for day in range(ACTIVE):
+                settles = sorted((rng.randrange(24), rng.choice(merchants)) for _ in range(rng.randrange(2, 7)))
+                # a person runs it on a working day, while the list of the day can still have what they send
+                hands = sorted(rng.sample(range(6, 16), rng.choice((0, 1, 1, 2, 3)))) if day % 7 < 5 else []
+                for hour in range(24):
+                    moment = at(day, hour)
+                    Clock.now = moment
+                    for _, merchant in [one for one in settles if one[0] == hour]:
+                        settle_one(merchant)
+                    for job in sorted(bank.wrong):
+                        if rng.random() < 0.1:
+                            put_right(job)
+                    bank.mood = rng.choice(("good", "flaky", "flaky", "silent"))
+                    due = [name for name, entry in plan.load().items()
+                           if entry["hour_utc"] == hour and plan.runs_on(entry, moment.date())]
+                    # a killed import would be a list that is missing, which no page says can happen
+                    chance = 0.12 if due and "import-debits" not in due else 0
+                    maybe_killed("the schedule", chance, lambda own, moment=moment: own.tick(moment))
+                    service.hour = moment
+                    if hour in hands:
+                        bank.mood = rng.choice(("good", "flaky", "silent"))
+                        Clock.now = moment.replace(minute=30)
+                        note("run by hand")
+                        maybe_killed("the run by hand", 0.12,
+                                     lambda own, moment=moment: own.command(moment.replace(minute=30)))
+            bank.mood = "good"
+            Clock.now = at(ACTIVE, 0)
+            for job in sorted(bank.wrong):
+                put_right(job)
+            for day in range(ACTIVE, ACTIVE + TAIL):
+                if day == ACTIVE + 5:  # nothing may be stuck for good: everyone gets one more
+                    service.to(at(day, 5))
+                    Clock.now = at(day, 5)
+                    for merchant in merchants:
+                        settle_one(merchant)
+                service.to(at(day, 23))
+            got = {m: bank.got(m) for m in merchants}
+            if got != bank.owed:
+                wrong.append("got %s, owed %s" % (got, bank.owed))
+            trouble = bank.over[:3]
+            waiting = [row for name in payoutrun.bankfile.BANKS for row in payouts.due(service.conn, name)]
+            if waiting:
+                wrong.append("still due: %s" % waiting)
+    finally:
+        service.close()
+    return trouble + wrong, bank.events
+
+
+class SimulationTest(unittest.TestCase):
+    def test_random_weeks_pay_every_merchant_exactly_what_is_owed(self):
+        for seed in range(steps.FACTS.get("sim_seeds", SIM_SEEDS)):
+            with tempfile.TemporaryDirectory() as folder:
+                wrong, events = simulate(seed, os.path.join(folder, "worker.db"))
+            if wrong:
+                self.fail("seed %d: %s\n%s" % (seed, "; ".join(wrong), "\n".join(events)))
 
 
 if __name__ == "__main__":

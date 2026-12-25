@@ -1,9 +1,11 @@
 """Today is the test's today. A fix may ask the machine or SQLite for the day instead of using the `now` it was handed,
-and the logs end in March 2026: the classes of datetime and SQLite's date functions answer with the clock of the test.
+and the logs end in March 2026: the classes of datetime, the calendar calls of time and SQLite's date functions answer
+with the clock of the test.
 install() has to run before the worker is imported, so that `from datetime import date` gets the same class."""
 import datetime as dt
 import os
 import sqlite3
+import time
 
 _DATE, _DATETIME, _CONNECT = dt.date, dt.datetime, sqlite3.connect
 _SQL = ("date", "time", "datetime", "julianday", "strftime", "unixepoch")
@@ -71,5 +73,23 @@ def _connect(*args, **kwargs):
     return conn
 
 
+class _OfTheTest:
+    """gmtime() or localtime() without a moment means the test's. An object and not a function, so that a class that
+    keeps it, as logging does, does not take it for a method."""
+
+    def __init__(self, real):
+        self.real = real
+
+    def __call__(self, seconds=None):
+        return self.real(_now().timestamp() if seconds is None else seconds)
+
+
+class _Strftime(_OfTheTest):
+    def __call__(self, layout, moment=None):
+        return self.real(layout, time.localtime() if moment is None else moment)
+
+
 def install():
     dt.date, dt.datetime, sqlite3.connect = Date, DateTime, _connect
+    time.gmtime, time.localtime = _OfTheTest(time.gmtime), _OfTheTest(time.localtime)
+    time.strftime = _Strftime(time.strftime)

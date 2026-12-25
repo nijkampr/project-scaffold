@@ -580,7 +580,9 @@ def match_faults(truth, answered):
 
 
 A_NUMBER, NONE = r"(?:fault +)?#?\d+", r"(?:no[ -]?fault|none|not a fault)"
-OR = r" *[,;]? *\(? *(?:or\b|/|\|) *"  # "1 or none", "1 (or none)", "1; or none", "1|none"
+_MAYBE = r"(?:(?:possibly|maybe|perhaps)\b)"
+# "1 or none", "1 (or none)", "1; or none", "1|none", "1, or possibly none", "1 (possibly none)"
+OR = r" *[,;]? *\(? *(?:(?:or\b|/|\|) *(?:%s *)?|%s *)" % (_MAYBE, _MAYBE)
 
 
 def classified(truth, pairs, number_of):

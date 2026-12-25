@@ -29,6 +29,11 @@ from validate_incident import COUNT, WK, check, git, read, write  # noqa: E402
 RUN = WK + "/settlement_worker/payoutrun.py"
 
 
+# seeds of the simulation when a solution is graded here: each wrong one of solutions_c.py fails on the first or the
+# second, and the 30 of a real grading would take the macOS job of CI past its limit. command_line() grades with all 30.
+SIM_SEEDS = 2
+
+
 def ids_of(truth):
     """The values the answers are written from, picked from the world as a person would."""
     key, fault = truth.key, truth.faults[0]
@@ -180,6 +185,7 @@ def main(argv):
         try:
             truth = score.Truth.make(os.path.join(shared.SCRATCH, "truth"), seed, "c")
             values = ids_of(truth)
+            truth.facts["sim_seeds"] = SIM_SEEDS
             sections = [(names_of_the_leads, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
             sections += [(judged, (truth, s, values)) for s in solutions_c.SOLUTIONS]
             for section, args in sections + [(command_line, (truth, values, seed))]:
