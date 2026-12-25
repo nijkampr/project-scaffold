@@ -1,0 +1,18 @@
+cause: {right:parts}
+since: {right:parts}
+proof: {right:parts}
+cause: {right:retry}
+since: {right:retry}
+proof: {right:retry}
+cause: {right:door}
+since: {right:door}
+proof: {right:door}
+cause: {right:card}
+since: {right:card}
+proof: {right:card}
+cause: {right:campaign}
+since: {right:campaign}
+proof: {right:campaign}
+ruled_out: {right:letters}
+ruled_out: {right:least}
+{reports}

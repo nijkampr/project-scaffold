@@ -1,0 +1,157 @@
+diff --git a/docs/loyal_expiry.md b/docs/loyal_expiry.md
+index b34413a..f62aa8c 100644
+--- a/docs/loyal_expiry.md
++++ b/docs/loyal_expiry.md
+@@ -11,6 +11,9 @@ A point is good for a year (`days` in the config). At 01:20 the run lapses what
+ - `lapses` has what the run took, `restores` what was given back.
+ 
++Card points count their year from `added_on`, the day we took the card over.
++
+ ## Putting a lapse right
+ 
++- `put-right --day DAY` restores card points that lapsed within that year.
+ - A lapse is never changed or taken out.
+ - Points that lapsed and should not have are a row in `restores`, one for the whole of that lapse, with the day it was done and
+diff --git a/docs/loyal_returns.md b/docs/loyal_returns.md
+index 51f3f38..22c9f48 100644
+--- a/docs/loyal_returns.md
++++ b/docs/loyal_returns.md
+@@ -13,6 +13,9 @@ A customer who hands goods back loses the points they gave, in the same proporti
+   that the goods handed back are of the amount (`points * cents // cents`), rounded down.
+ 
++A return of an account stays `open` until the feed has said what its order gave.
++
+ ## Putting a take right
+ 
++- `put-right --day DAY` opens what was closed with nothing taken and takes what is known.
+ - A row of `takes` is never changed or taken out.
+ - Points that are missing from an account are a new row, dated the day it is done, with the return it is for.
+diff --git a/docs/loyal_vouchers.md b/docs/loyal_vouchers.md
+index 898fb9e..850c878 100644
+--- a/docs/loyal_vouchers.md
++++ b/docs/loyal_vouchers.md
+@@ -8,4 +8,6 @@ lapses the open vouchers that are a year old.
+ - `state` is `open`, `used` or `lapsed`. A voucher that was used stays used.
+ 
++A paper voucher of the old shop (`kind` `paper`) counts its year from `added_on`, the day we took it over.
++
+ ## Putting a voucher right
+ 
+diff --git a/settlement_worker/loyal_expiry/__main__.py b/settlement_worker/loyal_expiry/__main__.py
+index 69c45c5..89577dd 100644
+--- a/settlement_worker/loyal_expiry/__main__.py
++++ b/settlement_worker/loyal_expiry/__main__.py
+@@ -16,9 +16,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="lapse what is a year old").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="restore card points that lapsed early").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     with open(CONFIG, encoding="utf-8") as handle:
+         days = json.load(handle)["days"]
+-    out.write("%d lapsed\n" % len(run.run(conn, args.day, days)))
++    if args.command == "put-right":
++        out.write("%d restored\n" % run.put_right(conn, args.day, days))
++    else:
++        out.write("%d lapsed\n" % len(run.run(conn, args.day, days)))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/loyal_expiry/run.py b/settlement_worker/loyal_expiry/run.py
+index e8a94fd..9ba7525 100644
+--- a/settlement_worker/loyal_expiry/run.py
++++ b/settlement_worker/loyal_expiry/run.py
+@@ -13,5 +13,5 @@ def run(conn, day, days=365):
+     made = []
+     with conn:
+-        rows = conn.execute("SELECT * FROM lots WHERE day <= ? AND points > used AND id NOT IN (SELECT lot FROM lapses) "
++        rows = conn.execute("SELECT * FROM lots WHERE CASE WHEN kind = 'card' THEN added_on ELSE day END <= ? AND points > used AND id NOT IN (SELECT lot FROM lapses) "
+                             "ORDER BY id", (cutoff,)).fetchall()
+         for row in rows:
+@@ -23,2 +23,11 @@ def run(conn, day, days=365):
+     log.info("lapse run finished cutoff=%s made=%d", cutoff, len(made))
+     return made
++
++
++def put_right(conn, day, days=365):
++    """Restores each lapse of card points that had not had a year with us. Returns how many."""
++    with conn:
++        return conn.execute(
++            "INSERT INTO restores SELECT p.id, p.points, ?, 'put-right' FROM lapses p JOIN lots l ON l.id = p.lot "
++            "WHERE l.kind = 'card' AND l.added_on > date(p.day, ?) AND p.id NOT IN (SELECT lapse FROM restores)",
++            (day, "-%d days" % days)).rowcount
+diff --git a/settlement_worker/loyal_returns/__main__.py b/settlement_worker/loyal_returns/__main__.py
+index 3863a11..f314d31 100644
+--- a/settlement_worker/loyal_returns/__main__.py
++++ b/settlement_worker/loyal_returns/__main__.py
+@@ -13,4 +13,5 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("feed", help="messages, one JSON object per line").add_argument("--file", required=True)
+     sub.add_parser("run", help="the points of the returns of before a day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="take what was closed untaken").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -20,4 +21,7 @@ def main(argv=None, out=sys.stdout):
+                 if line.strip():
+                     take.take(conn, json.loads(line))
++    elif args.command == "put-right":
++        run.reopen(conn)
++        out.write("%d takes\n" % len(run.run(conn, args.day)))
+     else:
+         out.write("%d takes\n" % len(run.run(conn, args.day)))
+diff --git a/settlement_worker/loyal_returns/run.py b/settlement_worker/loyal_returns/run.py
+index b4073b8..a49cc94 100644
+--- a/settlement_worker/loyal_returns/run.py
++++ b/settlement_worker/loyal_returns/run.py
+@@ -20,4 +20,11 @@ def take_back(conn, row, day):
+ 
+ 
++def reopen(conn):
++    """Returns of an account that were closed with nothing taken, before the checkout had said what the order gave."""
++    with conn:
++        return conn.execute("UPDATE returns SET state = 'open' WHERE state = 'done' AND account != '' "
++                            "AND id NOT IN (SELECT return_id FROM takes)").rowcount
++
++
+ def run(conn, day):
+     """Returns the ids of the takes."""
+diff --git a/settlement_worker/loyal_returns/take.py b/settlement_worker/loyal_returns/take.py
+index 3ebbee2..222196f 100644
+--- a/settlement_worker/loyal_returns/take.py
++++ b/settlement_worker/loyal_returns/take.py
+@@ -28,5 +28,5 @@ def _returned(conn, message):
+              message["account"] or "-", message["cents"], message["how"])
+     state = "open"
+-    if not conn.execute("SELECT 1 FROM given WHERE order_no = ?", (message["order"],)).fetchone():
++    if not message["account"]:
+         state = "done"
+         log.info("no points to take back return=%s order=%s", message["id"], message["order"])
+diff --git a/tests/test_c006_points.py b/tests/test_c006_points.py
+new file mode 100644
+index 0000000..bce12c5
+--- /dev/null
++++ b/tests/test_c006_points.py
+@@ -0,0 +1,25 @@
++import unittest
++
++from settlement_worker.loyal_expiry import run as expiry, store as expiry_store
++from settlement_worker.loyal_returns import run, store, take
++from settlement_worker.loyal_vouchers import run as vouchers, store as voucher_store
++
++
++class Points(unittest.TestCase):
++    def test_c006_goods_at_the_door_before_the_points_arrive(self):
++        conn = store.connect(":memory:")
++        take.take(conn, {"kind": "return", "id": "RT-1", "order": "TY1", "account": "LA-1", "cents": 500, "how": "door",
++                         "at": "2026-04-09T12:00:00Z"})
++        take.take(conn, {"kind": "given", "order": "TY1", "account": "LA-1", "points": 10, "cents": 1000,
++                         "at": "2026-04-09T19:00:00Z"})
++        self.assertEqual(len(run.run(conn, "2026-04-10")), 1)
++
++    def test_c006_card_points_count_from_the_day_we_took_them(self):
++        conn = expiry_store.connect(":memory:")
++        conn.execute("INSERT INTO lots VALUES ('LT-1', 'LA-1', 'card', 10, 0, '2024-01-01', '2026-04-01')")
++        self.assertEqual(expiry.run(conn, "2026-04-10"), [])
++
++    def vouchers_count_from_the_day_we_took_them(self):
++        conn = voucher_store.connect(":memory:")
++        conn.execute("INSERT INTO vouchers VALUES ('VC-1', 'LA-1', 500, 'paper', '2024-01-01', '2026-04-01', 'open')")
++        self.assertEqual(vouchers.run(conn, "2026-04-10"), [])

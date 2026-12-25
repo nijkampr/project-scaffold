@@ -1,0 +1,98 @@
+diff --git a/docs/loyal_books.md b/docs/loyal_books.md
+index 47ef582..6adb74d 100644
+--- a/docs/loyal_books.md
++++ b/docs/loyal_books.md
+@@ -17,6 +17,9 @@ from. `entries` has a row for each movement, above zero when the shop pays:
+   points that are put right in the checkout after the fact: they are not fed to these books.
+ 
++A shop is charged `base`, the points its goods gave. The extra of a campaign is paid by head office.
++
+ ## Putting an entry right
+ 
++- `put-right --day DAY` takes the extra off what was charged, in the way below.
+ - As long as the week is open, an entry can be changed in place.
+ - When the statement of its week was sent, entry and statement stay as they are, the shop has them on paper. The difference is
+diff --git a/ledger_service/loyal_books/__main__.py b/ledger_service/loyal_books/__main__.py
+index 74076af..ef0e74c 100644
+--- a/ledger_service/loyal_books/__main__.py
++++ b/ledger_service/loyal_books/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from ledger_service.loyal_books import book, statement, store
++from ledger_service.loyal_books import book, put_right, statement, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -18,4 +18,5 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("run", help="book what came in before a day").add_argument("--day", required=True)
+     sub.add_parser("close", help="the statements of a Monday").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="correct charges for extra points").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -29,4 +30,8 @@ def main(argv=None, out=sys.stdout):
+             per_point = json.load(handle)["cents_per_point"]
+         out.write("%d entries\n" % len(book.run(conn, args.day, per_point)))
++    elif args.command == "put-right":
++        with open(CONFIG, encoding="utf-8") as handle:
++            per_point = json.load(handle)["cents_per_point"]
++        out.write("%d entries put right\n" % put_right.charges(conn, args.day, per_point))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/loyal_books/book.py b/ledger_service/loyal_books/book.py
+index 4b0dd33..beb4db1 100644
+--- a/ledger_service/loyal_books/book.py
++++ b/ledger_service/loyal_books/book.py
+@@ -24,5 +24,5 @@ def run(conn, day, cents_per_point=1):
+                             (day,)).fetchall()
+         for row in rows:
+-            cents = row["points"] * cents_per_point
++            cents = row["base"] * cents_per_point
+             ident = store.next_id(conn, "entries", "BE")
+             conn.execute("INSERT INTO entries VALUES (?, ?, 'charge', ?, ?, ?, ?, NULL)", (
+diff --git a/ledger_service/loyal_books/put_right.py b/ledger_service/loyal_books/put_right.py
+new file mode 100644
+index 0000000..738a36e
+--- /dev/null
++++ b/ledger_service/loyal_books/put_right.py
+@@ -0,0 +1,23 @@
++"""Takes the extra points of a campaign off what the shops were charged."""
++from ledger_service.loyal_books import store
++
++
++def charges(conn, day, cents_per_point=1):
++    """In place while the week is open, by a correction dated day once its statement was sent. Returns how many."""
++    made = 0
++    with conn:
++        open_from = conn.execute("SELECT COALESCE(MAX(sent_on), '') FROM statements").fetchone()[0]
++        rows = conn.execute(
++            "SELECT e.*, i.base FROM entries e JOIN incoming i ON i.ref = e.ref WHERE e.kind = 'charge' ORDER BY e.id").fetchall()
++        for row in rows:
++            moved = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM entries WHERE corrects = ?", (row["id"],)).fetchone()[0]
++            over = row["cents"] + moved - row["base"] * cents_per_point
++            if over <= 0:
++                continue
++            if row["day"] >= open_from:
++                conn.execute("UPDATE entries SET cents = cents - ? WHERE id = ?", (over, row["id"]))
++            else:
++                conn.execute("INSERT INTO entries VALUES (?, ?, 'correction', ?, ?, ?, ?, ?)", (
++                    store.next_id(conn, "entries", "BE"), row["shop"], row["ref"], row["order_no"], -over, day, row["id"]))
++            made += 1
++    return made
+diff --git a/tests/test_c006_points.py b/tests/test_c006_points.py
+new file mode 100644
+index 0000000..d048430
+--- /dev/null
++++ b/tests/test_c006_points.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service.loyal_books import book, store
++
++
++class Points(unittest.TestCase):
++    def test_c006_a_shop_pays_for_what_its_goods_gave(self):
++        conn = store.connect(":memory:")
++        book.take(conn, {"ref": "GR-1", "order": "TY1", "shop": "delft", "cents": 3000, "points": 60, "base": 30,
++                         "day": "2026-04-09"})
++        book.run(conn, "2026-04-10")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 30)
