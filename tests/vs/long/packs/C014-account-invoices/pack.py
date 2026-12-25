@@ -100,9 +100,10 @@ COMMITS = [
          '        self.assertEqual(len(take.run(self.conn, "2026-01-05")), 2)\n\n    def test_one_reminder'),
     ]),
     (SW, "2026-02-19T15:05", "Sander Kuipers", WORDS, [
-        (_MATCH, '"""Which invoice a transfer is for."""\n', '"""Which invoice a transfer is for."""\nimport re\n'),
-        (_MATCH, '    name = text.strip()\n    return name if name.startswith("INV-") else None\n',
-         '    found = re.search(r"INV-\\d+", text)\n    return found.group(0) if found else None\n'),
+        (_MATCH, '"""Which invoices a transfer is for."""\n', '"""Which invoices a transfer is for."""\nimport re\n'),
+        (_MATCH, '    words = text.replace(",", " ").split()\n'
+         '    return list(dict.fromkeys(word for word in words if word.startswith("INV-")))\n',
+         '    found = re.search(r"INV-\\d+", text)\n    return [found.group(0)] if found else []\n'),
         ("tests/test_bill_payments.py", "    def test_one_reminder",
          '    def test_the_number_among_other_words(self):\n        self.bank(1, text="factuur INV-1, dank")\n'
          '        take.run(self.conn, "2026-01-05")\n        self.assertEqual(self.paid(), [("INV-1", 500)])\n\n'
@@ -301,7 +302,7 @@ class World:
         self.today = dt.date.fromisoformat(s.day(0))
         self.accounts, self.agreements, self.lines = [], [], []
         self.invoices, self.adjustments, self.payments, self.allocations, self.fees, self.credits = [], [], [], [], [], []
-        self.entries, self.receipts, self.lines_of = [], [], {}
+        self.entries, self.receipts, self.lines_of, self.entered_log = [], [], {}, []
 
     def day(self, n):
         return self.s.day(n)
@@ -398,9 +399,7 @@ def the_prices(w):
         start = r.between(entered + 3, -2) if k % 3 == 2 else r.between(5, 22)
         account["entered"], account["start"] = entered, start
         agree(account, product, first["cents"] * r.between(108, 118) // 100, w.day(start), w.day(entered))
-        w.log("bill-orders", "bo-1", entered, "10:00", ("agree", "agreement entered agreement=AG-%d account=%s product=%s cents=%d "
-              "from=%s" % (number, account["id"], product.replace(" ", "-"), w.agreements[-1]["cents"], w.day(start))),
-              late=r.between(0, 6 * 3600000))
+        w.entered_log.append((w.agreements[-1], entered, r.between(0, 6 * 3600000)))
 
 
 def priced(w, account, product, day, entered_by, right):
@@ -514,14 +513,19 @@ def the_invoices(w):
             rows = [x for x in by_account.get(account["id"], []) if x["kind"] == "event" and x["day"] == n - 1]
             if rows:
                 make(account, "event", w.day(n - 1), rows, n)
-    account = next(a for a in w.accounts if a["role"] == "plain" and any(i["account"] is a and -9 <= i["n"] <= -3
-                                                                        for i in w.invoices))
+    w.adjustments_so_far = adjustment
+
+
+def goodwill(w):
+    """Support gave something back the other day, to an account with nothing wrong anywhere."""
+    spoiled = spoiled_ids(w)
+    account = next(a for a in w.accounts if a["role"] == "plain" and not spoiled & set(all_of(w, a)) and any(
+        i["account"] is a and -9 <= i["n"] <= -3 for i in w.invoices))
     account["goodwill"] = True
     number_of = next(i for i in w.invoices if i["account"] is account and -9 <= i["n"] <= -3)
     w.goodwill = {"account": account, "invoice": number_of}
-    adjustment += 1
-    w.adjustments.append({"id": "AD-%d" % adjustment, "account": account["id"], "line": None, "cents": -420, "n": -2,
-                          "who": "Sanne de Wit", "invoice": None})
+    w.adjustments.append({"id": "AD-%d" % (w.adjustments_so_far + 1), "account": account["id"], "line": None, "cents": -420,
+                          "n": -2, "who": "Sanne de Wit", "invoice": None})
 
 
 def by_hand(w, adjust):
@@ -623,7 +627,7 @@ def the_payments(w):
                 text = "payment %s %s" % (invoice["id"], account["name"])
             send(account, n + r.between(3, 11), morning, invoice["cents"], [invoice], text, again,
                  ref=not (role == "plain" and r.chance(0.03)))
-            if not (transfers and transfers[-1]["ref"]):
+            if transfers and not transfers[-1]["ref"]:
                 transfers[-1]["morning"] = transfers[-1]["again"] = False
     take(w, transfers)
     w.transfers = transfers
@@ -649,6 +653,7 @@ def take(w, transfers):
                 payment += 1
                 ms += 9
                 double = noon and k == 2 and t["morning"]
+                first = noon and k == 1 and t["again"]  # the line this transfer comes in the first time
                 ident = "BP-%d" % payment
                 row = {"id": ident, "file": name, "line": line, "account": t["account"]["id"], "cents": t["cents"], "text": t["text"],
                        "n": n, "ref": t["ref"], "transfer": t, "double": double, "allocations": []}
@@ -658,7 +663,8 @@ def take(w, transfers):
                 early = [x for x, limit in (("before-layout", LAYOUT_DAY), ("before-nightly", NIGHT_DAY)) if tags and n < limit]
                 s.mark(ident, *tags, *early)
                 s.log("bill-payments", "bp-1", ms, "INFO", "take", "entry taken payment=%s file=%s line=%d bankref=%s cents=%d" % (
-                    ident, name, line, t["ref"] or "-", t["cents"]), *(["dup-log"] + cleared(n) if double else []))
+                    ident, name, line, t["ref"] or "-", t["cents"]), *((["dup-log"] if double or first else []) +
+                    (["several-log", "clears-nightly"] if several else []) + (cleared(n) if double or first or several else [])))
                 named = [x for x in t["names"] if x["id"] in open_items]
                 if named:
                     allocation += 1
@@ -668,7 +674,12 @@ def take(w, transfers):
                     w.allocations.append(al)
                     row["allocations"].append(al)
                     s.log("bill-payments", "bp-1", ms + 3, "INFO", "take", "allocated allocation=%s payment=%s invoice=%s cents=%d" % (
-                        al["id"], ident, invoice["id"], t["cents"]), *(["several-log"] + cleared(n) if several else []))
+                        al["id"], ident, invoice["id"], t["cents"]), *((["dup-log"] if double else []) +
+                        (["several-log", "clears-nightly"] if several else []) + (cleared(n) if double or several else [])))
+                    if tags:
+                        s.mark(al["id"], *tags, *early, *(["clears-nightly"] if several else []))
+                if several:
+                    s.mark(ident, "clears-nightly")
 
 
 def paid_by(w, invoice, n, real):
@@ -711,8 +722,10 @@ def the_reminders(w):
             fee = {"id": "LF-%d" % number, "invoice": x, "n": n, "wrong": wrong, "state": "billed" if billed else "open"}
             w.fees.append(fee)
             s.mark(fee["id"], *(["fee-wrong"] if wrong else []))
+            if wrong:
+                s.mark(fee["id"], "several-rec", *cleared(n - 1))
             s.log("bill-payments", "bp-1", ms, "INFO", "remind", "reminder sent fee=%s invoice=%s account=%s cents=%d" % (
-                fee["id"], x["id"], x["account"]["id"], FEE))
+                fee["id"], x["id"], x["account"]["id"], FEE), *(["several-log"] + cleared(n - 1) if wrong else []))
     for fee in [f for f in w.fees if f["wrong"] and f["state"] == "billed"][:1]:
         w.credits.append((fee["id"], FEE, -1, "Sanne de Wit"))
 
@@ -732,14 +745,15 @@ def the_books(w):
                 old = found[key] = {"id": "BE-%d" % number, "account": x["account"]["id"], "month": w.month(n), "ref": x,
                                     "n": n, "lost": []}
                 w.entries.append(old)
+                again = sum(1 for y in w.invoices if y["account"] is x["account"] and w.month(y["n"]) == w.month(n)) > 1
                 s.log("bill-books", "bb-1", ms, "INFO", "book", "entry booked entry=%s account=%s ref=%s cents=%d" % (
-                    old["id"], key[0], x["id"], x["cents"]))
+                    old["id"], key[0], x["id"], x["cents"]), *(["books-log"] + cleared(n) if again else []))
             else:
                 was = old["ref"]
                 old["lost"].append(was)
                 old["ref"], old["n"] = x, n
-                s.mark(old["id"], "books-rec", *(["before-layout"] if n < LAYOUT_DAY else []),
-                       *(["before-nightly"] if n < NIGHT_DAY else []))
+                s.mark(old["id"], "books-rec", *cleared(n))
+                s.mark(was["id"], "books-rec", *cleared(n))  # the invoice that is in the books no more
                 s.log("bill-books", "bb-1", ms, "INFO", "book", "entry changed entry=%s account=%s ref=%s cents=%d was=%s" % (
                     old["id"], key[0], x["id"], x["cents"], was["id"]), "books-log", *cleared(n))
 
@@ -773,15 +787,26 @@ def the_cards(w):
 def day_lines(w):
     """The lines of the jobs: what was priced, delivered, invoiced, and that each is alive."""
     s = w.s
+    odd = lambda row: row["cents"] is not None and row["cents"] != row["right"]
+    missed = {line["id"] for x in w.invoices if x.get("period") for line in x["period"]["rows"]}
+    taken_soon = {row["agreement"] for row in w.lines if odd(row)}
+    for agreement, entered, late in w.entered_log:
+        s.log("bill-orders", "bo-1", s.at(entered, "10:00") + late, "INFO", "agree",
+              "agreement entered agreement=%s account=%s product=%s cents=%d from=%s" % (
+                  agreement["id"], agreement["account"], agreement["product"].replace(" ", "-"), agreement["cents"],
+                  agreement["from"]),
+              *(["price-log", "clears-ebill"] + cleared(entered) if agreement["id"] in taken_soon else []))
     for row in w.lines:
         day, account = row["day"], row["account"]["id"]
         r = s.stream("line log", row["id"])
+        if odd(row):
+            s.mark(row["id"], "clears-ebill")
         host = "bo-%d" % (1 + int(row["id"][3:]) % 2)
         s.log("bill-orders", host, s.at(day - r.between(2, 4), "08:00") + r.between(0, 36000000), "INFO", "order",
               "line ordered line=%s order=%s account=%s product=%s qty=%d for=%s" % (
                   row["id"], row["order"], account, row["product"].replace(" ", "-"), row["qty"], w.day(day)))
         if row["cents"] is not None:
-            tags = ["price-log"] + cleared(day - 1) if row["cents"] != row["right"] else []
+            tags = ["price-log", "clears-ebill"] + cleared(day - 1) if odd(row) else []
             s.log("bill-orders", host, s.at(day - 1, "22:30") + 800 + r.between(0, 60000), "INFO", "price",
                   "line priced line=%s account=%s product=%s qty=%d agreement=%s cents=%d" % (
                       row["id"], account, row["product"].replace(" ", "-"), row["qty"], row["agreement"], row["cents"]), *tags)
@@ -790,15 +815,22 @@ def day_lines(w):
                   if not row["before_priced"] else s.at(day - 2, "19:00"), "INFO", "order", "line cancelled line=%s" % row["id"])
         elif day < 0:
             s.log("bill-orders", host, s.at(day, "07:00") + r.between(0, 30000000), "INFO", "deliver",
-                  "line delivered line=%s account=%s" % (row["id"], account))
+                  "line delivered line=%s account=%s" % (row["id"], account), *(["period-log"] if row["id"] in missed else []))
             s.log("bill-invoices", "bi-1", s.at(day + 1, "00:20") + r.between(0, 900000), "INFO", "feed",
-                  "line taken over line=%s account=%s cents_each=%d" % (row["id"], account, row["cents"]))
+                  "line taken over line=%s account=%s cents_each=%d" % (row["id"], account, row["cents"]),
+                  *((["price-log", "clears-ebill"] + cleared(day - 1) if odd(row) else []) +
+                    (["period-log"] if row["id"] in missed else [])))
+    before = {x["period"]["before"]["id"] for x in w.invoices if x.get("period")}
     for x in w.invoices:
         ms = s.at(x["n"], "01:30") + 1000 + int(x["id"][4:]) % 977
         bad = x.get("period")
+        priced_wrong = any(odd(line) for line in x["rows"])
+        if priced_wrong:
+            s.mark(x["id"], "price-rec", *cleared(x["n"]))
         s.log("bill-invoices", "bi-1", ms, "INFO", "run", "invoice made invoice=%s account=%s kind=%s from=%s upto=%s lines=%d cents=%d"
               % (x["id"], x["account"]["id"], x["kind"], x["since"], x["upto"], len(x["rows"]), x["cents"]),
-              *(["period-log"] + cleared(x["n"]) if bad else []))
+              *((["period-log"] if bad or x["id"] in before else []) + (["price-log"] if priced_wrong else []) +
+                (cleared(x["n"]) if bad or priced_wrong else [])))
         if x["n"] >= LAYOUT_DAY:
             s.log("bill-invoices", "bi-1", ms + 3, "INFO", "run", "e-invoice queued invoice=%s" % x["id"])
     hosts = (("ac-1", "bill-accounts"), ("bo-1", "bill-orders"), ("bo-2", "bill-orders"), ("bi-1", "bill-invoices"),
@@ -816,12 +848,15 @@ def day_lines(w):
                   "bank is slow, asked again seconds=%d" % r.between(5, 60))
     for account in w.accounts:
         if account["moved"] is not None:
+            hit = any(x.get("period") and x["account"] is account for x in w.invoices)
             s.log("bill-accounts", "ac-1", s.at(account["moved"], "09:00") + 37000 * (account["n"] % 90), "INFO", "move",
-                  "invoice day moved account=%s from=%d to=%d" % (account["id"], account["old_day"], account["day"]))
+                  "invoice day moved account=%s from=%d to=%d" % (account["id"], account["old_day"], account["day"]),
+                  *(["period-log", "clears-ebill"] + cleared(account["moved"]) if hit else []))
         if account["role"] == "several" and account["story"]:
             s.log("bill-accounts", "ac-1", s.at(account["story"]["n"], "10:00") + 41000 * (account["n"] % 90), "INFO", "portal",
                   "pay all asked account=%s invoices=%d cents=%d" % (account["id"], len(account["story"]["names"]),
-                                                                    account["story"]["cents"]))
+                                                                    account["story"]["cents"]),
+                  "several-log", "clears-nightly", *cleared(account["story"]["n"]))
 
 
 def stores(w):
@@ -898,8 +933,38 @@ def period_faults(w):
             if hit:
                 after["period"] = {"low": low, "high": high, "rows": hit, "before": before,
                                    "double": before["upto"] > after["since"]}
-                w.s.mark(after["id"], "period-rec", *(["before-layout"] if after["n"] < LAYOUT_DAY else []),
-                         *(["before-nightly"] if after["n"] < NIGHT_DAY else []))
+                for ident in [after["id"]] + [x["id"] for x in hit]:
+                    w.s.mark(ident, "period-rec", *cleared(after["n"]))
+
+
+def spoiled_ids(w):
+    """The id of everything a fault has a hand in."""
+    found = {x["id"] for x in w.lines if x["cents"] is not None and x["cents"] != x["right"]}
+    found |= {i["id"] for x in w.lines if x["id"] in found for i in x["on"]}
+    for x in w.invoices:
+        if x.get("period"):
+            found |= {x["id"], x["period"]["before"]["id"]} | {line["id"] for line in x["period"]["rows"]}
+    for p in w.payments:
+        if p["double"] or len(p["transfer"]["names"]) > 1:
+            found |= {p["id"]} | {x["id"] for x in p["transfer"]["names"]}
+    for f in w.fees:
+        if f["wrong"]:
+            found |= {f["id"], f["invoice"]["id"]}
+    for e in w.entries:
+        if e["lost"]:
+            found |= {e["id"]} | {x["id"] for x in e["lost"]}
+    return found
+
+
+def billed(line):
+    return [line["id"]] + [x["id"] for x in line["on"]]
+
+
+def all_of(w, account):
+    """The id of everything an account has."""
+    return ([i for x in w.lines if x["account"] is account for i in billed(x)] +
+            [p["id"] for p in w.payments if p["account"] == account["id"]] +
+            [x["id"] for x in w.invoices if x["account"] is account])
 
 
 def reports(w):
@@ -920,8 +985,14 @@ def reports(w):
     hand = {line["account"]["id"] for line in w.by_hand}
     used.update(hand)
     used.add(w.goodwill["account"]["id"])
-    lines = []
-    add = lambda text, fault=None: lines.append((text, fault))
+    lines, spoiled = [], spoiled_ids(w)
+
+    def add(text, fault=None, about=()):
+        """about: the ids of all that a report with nothing behind it speaks of."""
+        if fault is None and (not about or spoiled & set(about)):
+            raise ValueError("C014: a report with nothing behind it names what is spoiled: %s" % text)
+        lines.append((text, fault))
+
     wrong = [x for x in w.lines if x["cents"] is not None and x["cents"] != x["right"] and x["state"] == "ordered"]
     start = lambda line: w.day(line["account"]["start"])
 
@@ -944,7 +1015,8 @@ def reports(w):
     row = pick(halves, lambda a: a)
     old = next(x for x in own[row["id"]] if x["n"] < -20)
     add("%s: two bookings of %s from them on one day for %s. Surely one was taken twice?" % (
-        name(row), euro(old["cents"] // 2), old["id"]))
+        name(row), euro(old["cents"] // 2), old["id"]),
+        about=[old["id"]] + [p["id"] for p in w.payments if old in p["transfer"]["names"]])
     lost = [(e, x) for e in w.entries for x in e["lost"]]
     row = pick((p for p in lost if p[1]["kind"] == "month"), lambda p: p[1]["account"])
     add("Finance: %s of %s is nowhere in the books." % (row[1]["id"], name(row[1]["account"])), "books")
@@ -954,7 +1026,8 @@ def reports(w):
         row["transfer"]["names"][0]["id"], name(row["transfer"]["account"])), "twice")
     row = pick((a for a in w.accounts if a.get("never") and any(f["invoice"] is a["never"] and not f["wrong"] for f in w.fees)),
                lambda a: a)
-    add("%s: a reminder for %s with 7.50 on top, they want it taken off." % (name(row), row["never"]["id"]))
+    add("%s: a reminder for %s with 7.50 on top, they want it taken off." % (name(row), row["never"]["id"]),
+        about=[row["never"]["id"]] + [f["id"] for f in w.fees if f["invoice"] is row["never"]])
     row = pick(x for x in wrong if x["account"]["start"] > 0 and not x["on"])
     add("%s: the portal shows %s of %s at %s each. That is the price of %s on." % (
         name(row["account"]), product(row), w.day(row["day"]), euro(row["cents"]), start(row)), "price")
@@ -967,9 +1040,12 @@ def reports(w):
     rose = [x for x in w.lines if x["account"]["role"] == "plain" and x["day"] >= -14 and x["on"] and any(
         g["account"] == x["account"]["id"] and g["product"] == x["product"] and -45 < w.rel(g["from"]) < -15
         and g["cents"] == x["cents"] for g in w.agreements)]
-    row = pick(rose)
+    alike = lambda row: [i for x in w.lines if x["account"] is row["account"] and x["product"] == row["product"] and
+                         x["day"] >= -14 for i in billed(x)]
+    row = pick(x for x in rose if not spoiled & set(alike(x)))
     add("%s: %s costs %s since a while, it used to be less. Is that right?" % (
-        name(row["account"]), row["product"], euro(row["cents"])))
+        name(row["account"]), row["product"], euro(row["cents"])),
+        about=alike(row))
     half = [a for a in w.accounts if a.get("half_only")]
     row = pick(half, lambda a: a)
     add("Finance: %s shows %s as paid in full. We only ever saw half of it come in." % (
@@ -980,7 +1056,9 @@ def reports(w):
     row = pick((a for a in w.accounts if a.get("late") and any(f["invoice"] is a["late"]["names"][0] and not f["wrong"]
                                                                 for f in w.fees)), lambda a: a)
     add("%s: paid %s on %s and were charged a late fee all the same." % (
-        name(row), row["late"]["names"][0]["id"], w.day(row["late"]["n"])))
+        name(row), row["late"]["names"][0]["id"], w.day(row["late"]["n"])),
+        about=[row["late"]["names"][0]["id"]] + [p["id"] for p in w.payments if p["transfer"] is row["late"]] +
+        [f["id"] for f in w.fees if f["invoice"] is row["late"]["names"][0]])
     row = pick(x for x in wrong if x["on"] and x["account"]["start"] <= 0)
     add("%s: the delivery of %s is charged at %s for %s, which holds from %s." % (
         name(row["account"]), w.day(row["day"]), euro(row["cents"]), row["product"], start(row)), "price")
@@ -989,7 +1067,8 @@ def reports(w):
         name(row[1]["account"]), euro(row[0]["ref"]["cents"]), row[0]["month"]), "books")
     row = pick((a for a in plain if a.get("nonumber")), lambda a: a)
     add("%s: paid %s for %s on %s and it still shows as open." % (
-        name(row), euro(row["nonumber"][0]["cents"]), row["nonumber"][1]["id"], w.day(row["nonumber"][0]["n"])))
+        name(row), euro(row["nonumber"][0]["cents"]), row["nonumber"][1]["id"], w.day(row["nonumber"][0]["n"])),
+        about=[row["nonumber"][1]["id"]] + [p["id"] for p in w.payments if p["transfer"] is row["nonumber"][0]])
     row = pick(doubled, by_invoice)
     add("%s: %s and %s overlap, they are asked to pay the same crates of food two times." % (
         name(row["account"]), row["period"]["before"]["id"], row["id"]), "period")
@@ -997,10 +1076,12 @@ def reports(w):
     add("%s: 7.50 late fee, but they say everything was paid on %s with the button for all." % (
         name(row), w.day(row["story"]["n"])), "several")
     row = w.goodwill
-    add("%s: there is 4.20 less on the account than the deliveries come to, what is that?" % name(row["account"]))
-    row = pick(x for x in w.lines if x["state"] == "cancelled" and x["cents"] is not None and -13 <= x["day"] < -3
-               and x["account"]["role"] == "plain")
-    add("%s: they cancelled %s for %s. Are they charged for it?" % (name(row["account"]), product(row), w.day(row["day"])))
+    add("%s: there is 4.20 less on the account than the deliveries come to, what is that?" % name(row["account"]),
+        about=all_of(w, row["account"]))
+    row = pick(x for x in w.lines if x["state"] == "cancelled" and x["cents"] is not None and -13 <= x["day"] < 0
+               and x["account"]["role"] == "plain" and x["id"] not in spoiled)
+    add("%s: they cancelled %s for %s. Are they charged for it?" % (name(row["account"]), product(row), w.day(row["day"])),
+        about=billed(row))
     return lines
 
 
@@ -1049,7 +1130,7 @@ def tracker(s, w, lines):
 
 def releases(s):
     def out(job, repo, version, subject, by, staging, prod, *tags):
-        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
+        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by, *tags)
         s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
 
     out("bill-accounts", CO, "1.0.0", "accounts: offices and restaurants order on account", "Mirela Dobre", -80, -79)
@@ -1090,6 +1171,7 @@ def build(s):
     the_payments(w)
     the_reminders(w)
     the_books(w)
+    goodwill(w)
     the_cards(w)
     day_lines(w)
     stores(w)
@@ -1104,15 +1186,16 @@ def build(s):
         return s.day(first)
 
     wrong = [x for x in w.lines if x["cents"] is not None and x["cents"] != x["right"]]
-    first = min(x["day"] for x in wrong)
-    s.fault("price", (CO, AGREED, [_PRICE]), (s.day(first), s.day(first - 1)), ("price-rec", "price-log"))
+    first = min(x["day"] for x in wrong)  # its price was written the evening before
+    s.fault("price", (CO, AGREED, [_PRICE]), s.day(first - 1), ("price-rec", "price-log"))
     s.fault("period", (SW, MONTH, [_RUN]), days([x["n"] for x in w.invoices if x.get("period")]), ("period-rec", "period-log"))
     s.fault("twice", (SW, CASH, [_TAKE]), days([p["n"] for p in w.payments if p["double"]]), ("dup-rec", "dup-log"))
     s.fault("several", (SW, WORDS, [_MATCH]), days([p["n"] for p in w.payments if len(p["transfer"]["names"]) > 1]),
             ("several-rec", "several-log"))
     s.fault("books", (LS, AGAIN, [_BOOK]), days([e["n"] for e in w.entries if e["lost"]]), ("books-rec", "books-log"))
-    s.lead("ebill", "the e-invoice release, bill-invoices 1.6.0", r"e-?invoice|1\.6\.0", ["before-layout"])
-    s.lead("nightly", "reminders every night, HB-2548", r"night|remind|2548", ["before-nightly"])
+    s.lead("ebill", "the e-invoice release, bill-invoices 1.6.0", r"e-?invoice|1\.6\.0",
+           ["before-layout", "clears-ebill", "release-ebill"])
+    s.lead("nightly", "reminders every night, HB-2548", r"night|remind|2548", ["before-nightly", "clears-nightly"])
     s.neighbour(SW, CARDS)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)

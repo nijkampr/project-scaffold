@@ -18,6 +18,20 @@ def allocate(conn, payment, invoice, cents, day):
     log.info("allocated allocation=%s payment=%s invoice=%s cents=%d", ident, payment, invoice, cents)
 
 
+def parts(conn, invoices, cents, payment=""):
+    """[(invoice, cents)] of a transfer. One invoice gets all of it. Of several each gets what is still open on it."""
+    if len(invoices) < 2:
+        return [(invoice, cents) for invoice in invoices]
+    made = []
+    for invoice in invoices:
+        row = conn.execute("SELECT cents - (SELECT COALESCE(SUM(cents), 0) FROM allocations a WHERE a.invoice = o.invoice "
+                           "AND a.payment != ?) FROM open_items o WHERE invoice = ?", (payment, invoice)).fetchone()
+        part = max(0, min(row[0], cents)) if row else 0
+        cents -= part
+        made.append((invoice, part))
+    return made
+
+
 def run(conn, day):
     """The lines that wait, of files up to day. Returns the ids of the payments."""
     made = []
@@ -29,9 +43,9 @@ def run(conn, day):
                              (ident, row["ref"], row["file"], row["line"], row["account"], row["cents"], row["text"], row["day"]))
                 log.info("entry taken payment=%s file=%s line=%d bankref=%s cents=%d", ident, row["file"], row["line"],
                          row["ref"], row["cents"])
-                invoice = match.invoice_of(row["text"])
-                if invoice:
-                    allocate(conn, ident, invoice, row["cents"], row["day"])
+                for invoice, cents in parts(conn, match.invoices_of(row["text"]), row["cents"]):
+                    if cents:
+                        allocate(conn, ident, invoice, cents, row["day"])
                 made.append(ident)
             conn.execute("DELETE FROM inbox WHERE file = ? AND line = ?", (row["file"], row["line"]))
     return made

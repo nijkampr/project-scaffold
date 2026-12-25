@@ -4,7 +4,9 @@
   the line, the reference of the bank, the account it came from, the amount and the text of the customer. Every transfer
   has a reference of its own at the bank.
 - `open_items` is what was invoiced, sent over by the invoice run. `account` of a payment is the business account.
-- A transfer pays the invoice it names. What it pays is in `allocations`. A transfer that names none waits for finance.
+- A transfer pays every invoice it names. One that names one invoice pays all of it on that one; of several, each gets what
+  is still open on it, in the order they are named. What it pays is in `allocations`. A transfer that names none waits
+  for finance.
 - At 23:00 `remind` sends a reminder for each invoice that went out 14 days ago or more and is not paid, with a late fee
   in `fees` (`fee_cents` in `config/bill_payments.json`). An invoice gets one reminder.
 - An `open` fee goes onto the next invoice of the account and is `billed` from then on.

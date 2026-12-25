@@ -128,18 +128,14 @@ index 30f3434..ac10b6f 100644
              rows = conn.execute("SELECT * FROM lines WHERE account = ? AND kind = 'goods' AND delivered_on >= ? AND "
                                  "delivered_on < ? ORDER BY id", (account["id"], begin, day)).fetchall()
 diff --git a/settlement_worker/bill_payments/match.py b/settlement_worker/bill_payments/match.py
-index d8f7f38..28f06e5 100644
+index 7636db0..2e0e961 100644
 --- a/settlement_worker/bill_payments/match.py
 +++ b/settlement_worker/bill_payments/match.py
-@@ -3,6 +3,5 @@ import re
- 
- 
--def invoice_of(text):
--    """The number of the invoice the text of a transfer names, or None."""
+@@ -5,4 +5,3 @@ import re
+ def invoices_of(text):
+     """The numbers of the invoices the text of a transfer names, in the order they are named."""
 -    found = re.search(r"INV-\d+", text)
--    return found.group(0) if found else None
-+def invoices_of(text):
-+    """The numbers of the invoices the text of a transfer names, in the order they are named."""
+-    return [found.group(0)] if found else []
 +    return list(dict.fromkeys(re.findall(r"INV-\d+", text)))
 diff --git a/settlement_worker/bill_payments/repair.py b/settlement_worker/bill_payments/repair.py
 new file mode 100644
@@ -203,7 +199,7 @@ index 3fbed14..8181f2e 100644
      return conn
  
 diff --git a/settlement_worker/bill_payments/take.py b/settlement_worker/bill_payments/take.py
-index ffd6a09..50dc284 100644
+index 08182b3..50dc284 100644
 --- a/settlement_worker/bill_payments/take.py
 +++ b/settlement_worker/bill_payments/take.py
 @@ -8,4 +8,7 @@ log = logging.getLogger("take")
@@ -214,26 +210,7 @@ index ffd6a09..50dc284 100644
 +        return conn.execute("SELECT 1 FROM payments WHERE ref = ?", (row["ref"],)).fetchone() is not None
      return conn.execute("SELECT 1 FROM payments WHERE file = ? AND line = ?",
                          (row["file"], row["line"])).fetchone() is not None
-@@ -20,4 +23,18 @@ def allocate(conn, payment, invoice, cents, day):
- 
- 
-+def parts(conn, invoices, cents, payment=""):
-+    """[(invoice, cents)] of a transfer. One invoice gets all of it. Of several each gets what is still open on it."""
-+    if len(invoices) < 2:
-+        return [(invoice, cents) for invoice in invoices]
-+    made = []
-+    for invoice in invoices:
-+        row = conn.execute("SELECT cents - (SELECT COALESCE(SUM(cents), 0) FROM allocations a WHERE a.invoice = o.invoice "
-+                           "AND a.payment != ?) FROM open_items o WHERE invoice = ?", (payment, invoice)).fetchone()
-+        part = max(0, min(row[0], cents)) if row else 0
-+        cents -= part
-+        made.append((invoice, part))
-+    return made
-+
-+
- def run(conn, day):
-     """The lines that wait, of files up to day. Returns the ids of the payments."""
-@@ -27,11 +44,12 @@ def run(conn, day):
+@@ -41,6 +44,7 @@ def run(conn, day):
              if not seen(conn, row):
                  ident = store.next_id(conn, "payments", "BP")
 -                conn.execute("INSERT INTO payments VALUES (?, ?, ?, ?, ?, ?, ?, 'taken')",
@@ -243,14 +220,6 @@ index ffd6a09..50dc284 100644
 +                                                                       row["cents"], row["text"], row["day"], row["ref"]))
                  log.info("entry taken payment=%s file=%s line=%d bankref=%s cents=%d", ident, row["file"], row["line"],
                           row["ref"], row["cents"])
--                invoice = match.invoice_of(row["text"])
--                if invoice:
--                    allocate(conn, ident, invoice, row["cents"], row["day"])
-+                for invoice, cents in parts(conn, match.invoices_of(row["text"]), row["cents"]):
-+                    if cents:
-+                        allocate(conn, ident, invoice, cents, row["day"])
-                 made.append(ident)
-             conn.execute("DELETE FROM inbox WHERE file = ? AND line = ?", (row["file"], row["line"]))
 diff --git a/tests/test_c014_bill_money.py b/tests/test_c014_bill_money.py
 new file mode 100644
 index 0000000..52ac5e3
