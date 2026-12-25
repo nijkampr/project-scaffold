@@ -152,6 +152,25 @@ upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:s
 each() { local fl=-q f; [ "${1-}" = -F ] && { fl=-qF; shift; }; local p=$1; shift; [ "$#" -gt 0 ] || return 1; for f in "$@"; do grep $fl -e "$p" "$f" || return 1; done; }
 # part <name>: true when the stages of that part have to run.
 part() { [ -z "$only" ] || [ "$only" = "$1" ]; }
+# vrun <limit> <output file> <validator.py> [arg...]: runs a python validator under lim, unbuffered, so that what it printed is there
+# when it is cut off. <output file>.rc gets its exit code and the seconds it took.
+vrun() { local l=$1 o=$2 s=$SECONDS rc; shift 2; if lim "$l" python3 -u "$@" > "$o" 2>&1; then rc=0; else rc=$?; fi; echo "$rc $((SECONDS - s))" > "$o.rc"; }
+# vcase "<description>" <limit> <output file> '<condition>': the case of such a run. The condition can read its exit code in $vsrc.
+# A pass prints the seconds. A failure says why: the exit code, the seconds, a cut-off by the limit, and what the validator printed.
+vcase() {
+  local d=$1 l=$2 o=$3 secs="?" before=$failed
+  vsrc=""; read -r vsrc secs 2>/dev/null < "$o.rc"
+  upx "$d" "$4"
+  if [ "$failed" = "$before" ]; then echo "      took ${secs}s of its ${l}s limit"; return 0; fi
+  if [ -z "$vsrc" ]; then echo "      no exit code: the run left no result file"; else
+    echo "      exit code $vsrc, ${secs}s of its ${l}s limit"
+    # 143 is what lim returns when its TERM ends a command. Before the limit, the TERM came from somewhere else.
+    if [ "$vsrc" = 143 ] && [ "$secs" -ge "$l" ]; then echo "      cut off by the time limit (lim ends a command over its limit with exit code 143)"; fi
+  fi
+  [ -f "$o" ] || return 0
+  echo "      its FAIL and TIME lines:"; grep -E '^(FAIL|TIME) ' "$o" | sed 's/^/      | /'
+  echo "      its last 20 lines:"; tail -n 20 "$o" | sed 's/^/      | /'
+}
 # A case above the parts would run in every part and be missing from none, so the totals of the parts would no longer add up.
 [ "$count" = 0 ] || { failed=$((failed + 1)); echo "FAIL  suite: a case ran before the parts"; }
 # >>> parts
@@ -6733,14 +6752,14 @@ else
 fi
 if command -v python3 >/dev/null 2>&1; then
   vsjb="$tmp/vs-judge-b.out"
-  if lim 1200 python3 "$root/tests/vs/incident/validate_incident_b.py" > "$vsjb" 2>&1; then vsrc=0; else vsrc=$?; fi
+  vrun 1200 "$vsjb" "$root/tests/vs/incident/validate_incident_b.py"
   while IFS= read -r l; do
     case "$l" in
       "ok    "*) count=$((count + 1)); echo "ok    vs-judge-b: ${l#ok    }" ;;
       "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge-b: ${l#FAIL  }" ;;
     esac
   done < "$vsjb"
-  upx "vs-judge-b: tests/vs/incident/validate_incident_b.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsjb"'
+  vcase "vs-judge-b: tests/vs/incident/validate_incident_b.py ran to the end with exit 0 and printed a summary" 1200 "$vsjb" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsjb"'
 else
   skipn "vs-judge-b: python3 is not installed"
 fi
@@ -6767,7 +6786,8 @@ vsp=""
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks-chain/*/; do
     vsn=$(basename "$vst")
-    ( if lim 600 python3 "$root/tests/vs/validate_chain.py" "$vst" > "$tmp/vs-chain-$vsn.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-$vsn.rc" ) &
+    # about 5 minutes on a fast machine, and a slow hosted runner can take more than twice as long. The job has 50 minutes.
+    vrun 1500 "$tmp/vs-chain-$vsn.out" "$root/tests/vs/validate_chain.py" "$vst" &
     vsp="$vsp $!"
   done
 fi
@@ -6783,8 +6803,8 @@ if command -v python3 >/dev/null 2>&1; then
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
     # the long task has many solutions over a large repo: more room on a slow runner
     case $vst in */tasks-long/*) vsl=900 ;; *) vsl=300 ;; esac
-    if lim "$vsl" python3 "$root/tests/vs/validate.py" "$vst" > "$vsv" 2>&1; then vsrc=0; else vsrc=$?; fi
-    upx "vs-tasks: $vsn passes validate.py (good solutions pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+    vrun "$vsl" "$vsv" "$root/tests/vs/validate.py" "$vst"
+    vcase "vs-tasks: $vsn passes validate.py (good solutions pass, wrong ones fail, requirements documented)" "$vsl" "$vsv" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
   done
 else
   skipn "vs-tasks: python3 is not installed"
@@ -6818,9 +6838,34 @@ done < "$vsc"
 upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks-chain/*/; do
-    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"; vsrc=$(cat "$tmp/vs-chain-$vsn.rc" 2>/dev/null)
-    upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"
+    vcase "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" 1500 "$vsv" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
   done
+fi
+# The report of such a case (vrun and vcase at the top), with stand-ins for a validator. Each vcase runs in $( ), so a case that
+# fails on purpose is not counted.
+if command -v python3 >/dev/null 2>&1; then
+  vfd="$tmp/vfake"; mkdir "$vfd"
+  printf 'import time\nprint("ok    printed before the cut")\ntime.sleep(60)\n' > "$vfd/slow.py"
+  printf 'print("FAIL  the thing: why")\nprint("TIME  time limit: a run")\nfor i in range(30):\n    print("line %%d" %% i)\nraise SystemExit(1)\n' > "$vfd/bad.py"
+  printf 'print("ok    fine")\n' > "$vfd/good.py"
+  printf 'import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n' > "$vfd/term.py"
+  vrun 3 "$vfd/slow.out" "$vfd/slow.py"
+  vfo=$(vcase "stand-in" 3 "$vfd/slow.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a validator cut off by the limit is reported as cut off, with the seconds and what it had printed" 'grep -Eq "exit code 143, ([3-9]|[1-5][0-9])s of its 3s limit" <<<"$vfo" && grep -q "cut off by the time limit" <<<"$vfo" && grep -qF "| ok    printed before the cut" <<<"$vfo"'
+  vrun 60 "$vfd/bad.out" "$vfd/bad.py"
+  vfo=$(vcase "stand-in" 60 "$vfd/bad.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a validator that fails shows its exit code, its FAIL and TIME lines and its last 20 lines, and no cut-off" 'grep -Eq "exit code 1, [0-9]+s of its 60s limit" <<<"$vfo" && grep -qF "| FAIL  the thing: why" <<<"$vfo" && grep -qF "| TIME  time limit: a run" <<<"$vfo" && grep -qF "| line 10" <<<"$vfo" && grep -qF "| line 29" <<<"$vfo" && ! grep -qF "| line 9" <<<"$vfo" && ! grep -q "cut off" <<<"$vfo"'
+  vrun 60 "$vfd/good.out" "$vfd/good.py"
+  vfo=$(vcase "stand-in" 60 "$vfd/good.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a validator that passes prints its seconds and none of its output" 'grep -q "^ok    stand-in" <<<"$vfo" && grep -Eq "took [0-9]+s of its 60s limit" <<<"$vfo" && ! grep -qF "|" <<<"$vfo"'
+  vrun 60 "$vfd/term.out" "$vfd/term.py"
+  vfo=$(vcase "stand-in" 60 "$vfd/term.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a validator ended by TERM before its limit is not reported as cut off" 'grep -q "exit code 143" <<<"$vfo" && ! grep -q "cut off" <<<"$vfo"'
+  vfo=$(vcase "stand-in" 60 "$vfd/none.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a run that left no result file fails and says so" 'grep -q "^FAIL  stand-in" <<<"$vfo" && grep -q "no exit code" <<<"$vfo"'
+else
+  skipn "vs-report: python3 is not installed"
 fi
 fi # part chain
 

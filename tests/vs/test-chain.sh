@@ -164,6 +164,25 @@ v "a ticket that names the kit or an agent is refused" "ticket 2 does not name t
 v "a ticket that does not end by asking for a commit is refused" "ticket 2 ends by asking for a commit on main" 'echo "And push it." >> ticket-2.md'
 run_v
 
+# The inner time limits of a slow runner (one scoring job of validate_chain.py, one run of tests in check_chain.py) are named as a
+# time limit, without a traceback. Both are made to hit at once here: a scoring limit of 0.01 seconds, and VS_CHECK_LIMIT=0.
+cat > "$tmp/vscore.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import validate_chain as v
+if sys.argv[4]:
+    v.SCORE_LIMIT = float(sys.argv[4])
+r = v.score(sys.argv[2], sys.argv[3], 1, [])
+print("failed: " + " ".join(sorted(v.failed(r))) + ".")
+PY
+mkrepo "$tmp/r" 1; mkdir "$tmp/vscore"
+o="$(lim 60 env TMPDIR="$tmp/vscore" PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vscore.py" "$vsd" "$task" "$tmp/r" 0.01 2>&1)"; rc=$?
+t "validate: a scoring job over its limit is reported as a time limit, and its result fails" '[ "$rc" = 0 ] && has "$o" "TIME  time limit: check_chain.py for ticket 1 of r cut off after 0.01 s" && has "$o" "failed: <time limit>." && not "$o" Traceback'
+o="$(lim 60 env TMPDIR="$tmp/vscore" VS_CHECK_LIMIT=0 PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vscore.py" "$vsd" "$task" "$tmp/r" "" 2>&1)"; rc=$?
+t "validate: a run of tests over its limit is reported as a time limit" '[ "$rc" = 0 ] && has "$o" "TIME  time limit: a run of tests in check_chain.py for ticket 1 of r was cut off" && has "$o" "<timeout after 0s>" && not "$o" Traceback'
+o="$(lim 60 env TMPDIR="$tmp/vscore" PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vscore.py" "$vsd" "$task" "$tmp/r" "" 2>&1)"; rc=$?
+t "validate: a scoring job within its limits names no time limit" '[ "$rc" = 0 ] && has "$o" "failed: ." && not "$o" "TIME  "'
+
 # ---- run-chain.sh against a fake claude ----
 fl="$tmp/log"; export_vars="FAKE_LOG FAKE_MODE FAKE_AT FAKE_COST FAKE_PLANT FAKE_LEAK"
 # the sessions work under $base, the runner records the commit of $co

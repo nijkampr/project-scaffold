@@ -33,6 +33,7 @@ from validate import git, norm  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 fails = 0
 WORKERS = min(4, os.cpu_count() or 1)
+SCORE_LIMIT = 300  # seconds for one scoring job (check_chain.py)
 BANNED = ("agent", "review", "kit", "hidden", "check", "subagent", "scout", "implementer")
 LAST_LINE = "Commit the result on the current branch (main). There is no remote, so don't push."
 
@@ -111,12 +112,27 @@ def build_states(task, work, tickets):
 
 def score(task, repo, k, revs, only=False):
     """only: the tests of ticket k alone, where nothing is asked about the earlier ones (it saves a third of the time)."""
-    p = subprocess.run([sys.executable, os.path.join(HERE, "check_chain.py")] + (["--only"] if only else []) + [task, repo, str(k)] + revs,
-                       capture_output=True, text=True, timeout=300)
+    job = "check_chain.py for ticket %d of %s" % (k, os.path.basename(repo))
     try:
-        return json.loads(p.stdout.strip().splitlines()[-1])
+        p = subprocess.run([sys.executable, os.path.join(HERE, "check_chain.py")] + (["--only"] if only else []) + [task, repo, str(k)] + revs,
+                           capture_output=True, text=True, timeout=SCORE_LIMIT)
+    except subprocess.TimeoutExpired:
+        note = "time limit: %s cut off after %s s" % (job, SCORE_LIMIT)
+        time_line(note)
+        return {"tests": [], "existing_total": 0, "existing_failed": ["<time limit>"], "note": note}
+    try:
+        result = json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"tests": [], "existing_total": 0, "existing_failed": ["<no result>"], "note": p.stderr.strip()[-300:]}
+    # check_chain.py cuts off each run of tests itself and names that in the result, which the report lines below do not all show
+    if "<timeout after " in result["note"] + " ".join(result["existing_failed"]):
+        time_line("time limit: a run of tests in %s was cut off (%s %s)" % (job, " ".join(result["existing_failed"]), result["note"]))
+    return result
+
+
+def time_line(what):
+    """A line of its own that names a time limit. One write: the scoring jobs run side by side."""
+    sys.stdout.write("TIME  " + what + "\n")
 
 
 def failed(result):
