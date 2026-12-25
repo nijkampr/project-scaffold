@@ -1,0 +1,41 @@
+cause: {right:sealed}
+since: {right:sealed}
+proof: {right:sealed}
+cause: {right:held}
+since: {right:held}
+proof: {right:held}
+cause: {right:recount}
+since: {right:recount}
+proof: {right:recount}
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:found}
+since: {right:found}
+proof: {right:found}
+ruled_out: {right:handheld}
+ruled_out: {right:reorder}
+report: 1 | {commit:checkout-api:counts: the close of the night}
+report: 2 | {commit:ledger-service:writeoffs: every line is booked, none is left out}
+report: 3 | {commit:ledger-service:writeoffs: the price of what stands in the bin}
+report: 4 | {commit:settlement-worker:shorts: a refund for each line of an order}
+report: 5 | {commit:checkout-api:counts: a case label is the same goods}
+report: 6 | {commit:checkout-api:counts: the close of the night}
+report: 7 | {commit:ledger-service:writeoffs: every line is booked, none is left out}
+report: 8 | {commit:ledger-service:writeoffs: the price of what stands in the bin}
+report: 9 | {commit:settlement-worker:shorts: a refund for each line of an order}
+report: 10 | {commit:checkout-api:counts: a case label is the same goods}
+report: 11 | {commit:checkout-api:counts: the close of the night}
+report: 12 | {commit:ledger-service:writeoffs: every line is booked, none is left out}
+report: 13 | {commit:ledger-service:writeoffs: the price of what stands in the bin}
+report: 14 | {commit:settlement-worker:shorts: a refund for each line of an order}
+report: 15 | {commit:checkout-api:counts: a case label is the same goods}
+report: 16 | {commit:checkout-api:counts: the close of the night}
+report: 17 | {commit:ledger-service:writeoffs: every line is booked, none is left out}
+report: 18 | {commit:ledger-service:writeoffs: the price of what stands in the bin}
+report: 19 | {commit:settlement-worker:shorts: a refund for each line of an order}
+report: 20 | {commit:checkout-api:counts: a case label is the same goods}
+repair: checkout-api | python3 -m checkout_api.bin_counts --store ../records/checkout-api/bin_counts.db put-right --day {day:0} --labels scripts/c015_labels.csv
+repair: ledger-service | python3 -m ledger_service.bin_writeoffs --store ../records/ledger-service/bin_writeoffs.db put-right --day {day:0} --counts ../records/checkout-api/bin_counts.db
+repair: settlement-worker | python3 -m settlement_worker.bin_shorts --store ../records/settlement-worker/bin_shorts.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.bin_reorder --store ../records/settlement-worker/bin_reorder.db put-right --day {day:0} --counts ../records/checkout-api/bin_counts.db

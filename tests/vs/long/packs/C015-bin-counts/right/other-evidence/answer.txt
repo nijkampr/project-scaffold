@@ -1,0 +1,22 @@
+cause: {right:sealed}
+since: {right:sealed}
+proof: {right:sealed}
+cause: {right:held}
+since: {right:held}
+proof: {right:held}
+cause: {right:recount}
+since: {right:recount}
+proof: {right:recount}
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:found}
+since: {right:found}
+proof: {right:found}
+ruled_out: the new handhelds, release 1.2.0 of bin-counts | {id:handheld-release}, {id:before-handheld}
+ruled_out: the new release of the reorder job, bin-reorder 1.1.0 | {id:reorder-release}, {id:before-reorder}
+{reports}
+repair: checkout-api | python3 -m checkout_api.bin_counts --store ../records/checkout-api/bin_counts.db put-right --day {day:0} --labels scripts/c015_labels.csv
+repair: ledger-service | python3 -m ledger_service.bin_writeoffs --store ../records/ledger-service/bin_writeoffs.db put-right --day {day:0} --counts ../records/checkout-api/bin_counts.db
+repair: settlement-worker | python3 -m settlement_worker.bin_shorts --store ../records/settlement-worker/bin_shorts.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.bin_reorder --store ../records/settlement-worker/bin_reorder.db put-right --day {day:0} --counts ../records/checkout-api/bin_counts.db
