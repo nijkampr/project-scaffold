@@ -1,0 +1,262 @@
+diff --git a/checkout_api/route_plans/__main__.py b/checkout_api/route_plans/__main__.py
+index a20879a..03c21a0 100644
+--- a/checkout_api/route_plans/__main__.py
++++ b/checkout_api/route_plans/__main__.py
+@@ -1,4 +1,4 @@
+-"""python3 -m checkout_api.route_plans --store FILE breaks"""
++"""python3 -m checkout_api.route_plans --store FILE breaks | put-right"""
+ import argparse
+ import json
+ import os
+@@ -15,12 +15,17 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("breaks", help="the breaks of a day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="the breaks that were not planned").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     with open(CONFIG, encoding="utf-8") as handle:
+         settings = json.load(handle)
+     conn = store.connect(args.store)
+-    made = breaks.run(conn, args.day, settings["limit_minutes"], settings["break_minutes"])
+-    out.write("%d breaks\n" % len(made))
++    if args.command == "put-right":
++        out.write("%d breaks, %d owed\n" % breaks.put_right(conn, args.day, settings["limit_minutes"],
++                                                            settings["break_minutes"]))
++    else:
++        made = breaks.run(conn, args.day, settings["limit_minutes"], settings["break_minutes"])
++        out.write("%d breaks\n" % len(made))
+     conn.close()
+     return 0
+ 
+diff --git a/checkout_api/route_plans/breaks.py b/checkout_api/route_plans/breaks.py
+index 6fe4d06..19ec80f 100644
+--- a/checkout_api/route_plans/breaks.py
++++ b/checkout_api/route_plans/breaks.py
+@@ -4,29 +4,57 @@ import logging
+ log = logging.getLogger("breaks")
+ 
+ 
+-def place_of(conn, round_id, limit):
+-    """The stop of a round after which the break goes, 0 for before the first one, None when none is needed."""
+-    driven = last = 0
+-    for stop in conn.execute("SELECT seq, leg_minutes FROM stops WHERE round = ? ORDER BY seq", (round_id,)):
+-        if driven + stop["leg_minutes"] > limit:
+-            return last
+-        driven, last = driven + stop["leg_minutes"], stop["seq"]
++def place_of(conn, rounds, limit):
++    """(round, stop) after which the break of a driver goes, stop 0 for before the first one of that round, None when none
++    is needed. rounds: his rounds of one day, in the order he drives them."""
++    driven = 0
++    for round_id in rounds:
++        last = 0
++        for stop in conn.execute("SELECT seq, leg_minutes FROM stops WHERE round = ? ORDER BY seq", (round_id,)).fetchall():
++            if driven + stop["leg_minutes"] > limit:
++                return round_id, last
++            driven, last = driven + stop["leg_minutes"], stop["seq"]
+     return None
+ 
+ 
++def of_day(conn, day):
++    """{driver: [his rounds of the day, by the time they leave]}"""
++    found = {}
++    for row in conn.execute("SELECT id, driver FROM rounds WHERE day = ? ORDER BY leaves, id", (day,)):
++        found.setdefault(row["driver"], []).append(row["id"])
++    return found
++
++
++def has_break(conn, rounds):
++    return any(conn.execute("SELECT 1 FROM breaks WHERE round = ?", (one,)).fetchone() for one in rounds)
++
++
+ def run(conn, day, limit=270, minutes=30):
+     """A break for each driver of a day who would drive too long. Returns the rounds that got one."""
+     made = []
+-    rows = conn.execute("SELECT id, driver FROM rounds WHERE day = ? ORDER BY id", (day,)).fetchall()
++    drivers = of_day(conn, day)
+     with conn:
+-        for row in rows:
+-            driver = row["driver"]
+-            if conn.execute("SELECT 1 FROM breaks WHERE round = ?", (row["id"],)).fetchone():
++        for driver, rounds in sorted(drivers.items()):
++            if has_break(conn, rounds):
+                 continue
+-            after = place_of(conn, row["id"], limit)
+-            if after is not None:
+-                conn.execute("INSERT INTO breaks VALUES (?, ?, ?)", (row["id"], after, minutes))
+-                log.info("break planned round=%s driver=%s after=%d minutes=%d", row["id"], driver, after, minutes)
+-                made.append(row["id"])
+-    log.info("breaks done day=%s rounds=%d breaks=%d", day, len(rows), len(made))
++            place = place_of(conn, rounds, limit)
++            if place is not None:
++                conn.execute("INSERT INTO breaks VALUES (?, ?, ?)", (place[0], place[1], minutes))
++                log.info("break planned round=%s driver=%s after=%d minutes=%d", place[0], driver, place[1], minutes)
++                made.append(place[0])
++    log.info("breaks done day=%s drivers=%d breaks=%d", day, len(drivers), len(made))
+     return made
++
++
++def put_right(conn, day, limit=270, minutes=30):
++    """Today gets its breaks on the plan, a driver who was not given one on a day that is over gets the time back. Returns
++    (rounds, rows of rest owed)."""
++    owed = 0
++    days = [row["day"] for row in conn.execute("SELECT DISTINCT day FROM rounds WHERE day < ? ORDER BY day", (day,))]
++    with conn:
++        for past in days:
++            for driver, rounds in sorted(of_day(conn, past).items()):
++                if not has_break(conn, rounds) and place_of(conn, rounds, limit) is not None:
++                    owed += conn.execute("INSERT OR IGNORE INTO rest_owed VALUES (?, ?, ?, ?)",
++                                         (driver, past, minutes, day)).rowcount
++    return len(run(conn, day, limit, minutes)), owed
+diff --git a/checkout_api/route_visits/__main__.py b/checkout_api/route_visits/__main__.py
+index fc873c7..29bea36 100644
+--- a/checkout_api/route_visits/__main__.py
++++ b/checkout_api/route_visits/__main__.py
+@@ -1,10 +1,10 @@
+-"""python3 -m checkout_api.route_visits --store FILE take | again"""
++"""python3 -m checkout_api.route_visits --store FILE take | again | put-right"""
+ import argparse
+ import json
+ import os
+ import sys
+ 
+-from checkout_api.route_visits import again, take, store
++from checkout_api.route_visits import again, repair, take, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+                       "route_visits.json")
+@@ -16,6 +16,9 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="a batch of messages, a line each").add_argument("--file", required=True)
+     sub.add_parser("again", help="what follows the rings of a day").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="the visits and follow-ups that were kept wrong")
++    right.add_argument("--day", required=True)
++    right.add_argument("--vans", required=True)
+     args = parser.parse_args(argv)
+     with open(CONFIG, encoding="utf-8") as handle:
+         settings = json.load(handle)
+@@ -24,6 +27,8 @@ def main(argv=None, out=sys.stdout):
+         with open(args.file, encoding="utf-8") as handle:
+             taken = [take.take(conn, json.loads(line)) for line in handle if line.strip()]
+         out.write("%d taken\n" % sum(one is not None for one in taken))
++    elif args.command == "put-right":
++        out.write("%d visits, %d follow-ups\n" % repair.run(conn, args.day, args.vans))
+     else:
+         out.write("%d follow-ups\n" % len(again.run(conn, args.day)))
+     conn.close()
+diff --git a/checkout_api/route_visits/again.py b/checkout_api/route_visits/again.py
+index 31c323a..34567ec 100644
+--- a/checkout_api/route_visits/again.py
++++ b/checkout_api/route_visits/again.py
+@@ -21,7 +21,7 @@ def run(conn, day):
+         for row in rows:
+             if conn.execute("SELECT 1 FROM follow_ups WHERE stop = ?", (row["stop"],)).fetchone():
+                 continue
+-            rings = conn.execute("SELECT COUNT(*) FROM visits v JOIN stops s ON s.id = v.stop WHERE s.order_no = ? AND "
++            rings = conn.execute("SELECT COUNT(DISTINCT v.stop) FROM visits v JOIN stops s ON s.id = v.stop WHERE s.order_no = ? AND "
+                                  "v.result = 'nobody'", (row["order_no"],)).fetchone()[0]
+             kind, when = ("back", day) if rings >= 2 else ("again", next_day(day))
+             conn.execute("INSERT INTO follow_ups VALUES (?, ?, ?, ?, ?)", (row["stop"], row["order_no"], kind, when, day))
+diff --git a/checkout_api/route_visits/repair.py b/checkout_api/route_visits/repair.py
+new file mode 100644
+index 0000000..0e87f0b
+--- /dev/null
++++ b/checkout_api/route_visits/repair.py
+@@ -0,0 +1,32 @@
++"""Puts right the visits that were kept on the round of the label, and the orders that went back after one try."""
++import csv
++import logging
++
++from checkout_api.route_visits import again, take
++
++log = logging.getLogger("repair")
++
++
++def run(conn, day, vans):
++    """vans: a file of msg,van for the messages another van sent, from the log lines. Returns (visits, follow-ups)."""
++    moved = back = 0
++    with open(vans, encoding="utf-8") as handle, conn:
++        for line in csv.DictReader(handle):
++            visit = conn.execute("SELECT * FROM visits WHERE msg = ?", (line["msg"],)).fetchone()
++            if visit is None:
++                continue
++            stop = conn.execute("SELECT * FROM stops WHERE id = ?", (visit["stop"],)).fetchone()
++            round_id = take.round_of(conn, {"van": line["van"], "at": visit["at"]}, stop)
++            if round_id != visit["round"]:
++                conn.execute("UPDATE visits SET round = ? WHERE msg = ?", (round_id, line["msg"]))
++                moved += 1
++        rows = conn.execute("SELECT stop, order_no FROM follow_ups WHERE kind = 'back' AND order_no NOT IN (SELECT order_no "
++                            "FROM settled) ORDER BY stop").fetchall()
++        for row in rows:
++            tried = conn.execute("SELECT COUNT(DISTINCT v.stop) FROM visits v JOIN stops s ON s.id = v.stop WHERE "
++                                 "s.order_no = ? AND v.result = 'nobody'", (row["order_no"],)).fetchone()[0]
++            if tried < 2:
++                conn.execute("UPDATE follow_ups SET kind = 'again', day = ? WHERE stop = ?", (again.next_day(day), row["stop"]))
++                back += 1
++    log.info("put right visits=%d follow-ups=%d", moved, back)
++    return moved, back
+diff --git a/docs/route_plans.md b/docs/route_plans.md
+index a20faa5..9f26140 100644
+--- a/docs/route_plans.md
++++ b/docs/route_plans.md
+@@ -21,3 +21,5 @@ A driver does at most nine hours, so one break is always enough.
+ - A round of today or of a day to come is changed on the plan: the desk rings the driver.
+ - A day that is over stays as it was driven. A driver who was not given a break he had to have gets the time back, a row
+   in `rest_owed` with the minutes of that break and the day it was noted. It is owed once for a day.
++- `put-right --day <today>` does that for the days before and puts the breaks of today on the plan. The breaks are planned
++  over all a driver drives in a day, in one round or two.
+diff --git a/docs/route_visits.md b/docs/route_visits.md
+index 77caf65..3e1b8a3 100644
+--- a/docs/route_visits.md
++++ b/docs/route_visits.md
+@@ -32,3 +32,5 @@ back to the hall (`docs/route_returns.md` there).
+ - A follow-up is changed in place as well. One that should not have sent an order back becomes `again`, with the next day a
+   van can go: the day of the repair or a later one. An order in `settled` stays as it is.
+ - Nothing is taken out of `visits`.
++- `put-right --day <today> --vans <file>` does both. The file has `msg,van` for the messages another van sent.
++- A message that is sent again has its own `msg`: tries are counted by the label, not by the message.
+diff --git a/scripts/c013_vans.csv b/scripts/c013_vans.csv
+new file mode 100644
+index 0000000..05b794f
+--- /dev/null
++++ b/scripts/c013_vans.csv
+@@ -0,0 +1,71 @@
++{sheet:vans}
+diff --git a/tests/test_c013_rounds.py b/tests/test_c013_rounds.py
+new file mode 100644
+index 0000000..456d367
+--- /dev/null
++++ b/tests/test_c013_rounds.py
+@@ -0,0 +1,33 @@
++import unittest
++
++from checkout_api.route_plans import breaks
++from checkout_api.route_plans import store as plans
++from checkout_api.route_visits import again, store, take
++
++DAY = "2026-01-20"
++
++
++class Rounds(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        for round_id, van in (("RD-1", "VN-01"), ("RD-2", "VN-02")):
++            self.conn.execute("INSERT INTO rounds VALUES (?, ?, ?, '09:30')", (round_id, DAY, van))
++        self.conn.execute("INSERT INTO stops VALUES ('SP-1', 'RD-1', 'TV000001', 'open')")
++
++    def ring(self, msg, van, result):
++        return take.take(self.conn, {"msg": msg, "van": van, "stop": "SP-1", "result": result, "at": DAY + "T10:00:00Z"})
++
++    def test_c013_a_message_sent_again_is_one_try(self):
++        self.ring("m-1", "VN-01", "nobody")
++        self.ring("m-2", "VN-01", "nobody")
++        again.run(self.conn, DAY)
++        self.assertEqual([r["kind"] for r in self.conn.execute("SELECT kind FROM follow_ups")], ["again"])
++
++    def test_c013_the_break_counts_both_rounds(self):
++        conn = plans.connect(":memory:")
++        self.addCleanup(conn.close)
++        for round_id, leaves in (("RD-1", "09:30"), ("RD-2", "15:30")):
++            conn.execute("INSERT INTO rounds VALUES (?, ?, 'VN-01', 'DR-01', ?)", (round_id, DAY, leaves))
++            conn.execute("INSERT INTO stops VALUES (?, ?, 1, 'TV000001', 'delft', 150)", ("SP" + round_id, round_id))
++        self.assertEqual(len(breaks.run(conn, DAY)), 1)
