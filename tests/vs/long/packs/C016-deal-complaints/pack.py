@@ -6,6 +6,8 @@ spent it. Since day -9 there are three-for-two deals, and what did not come is p
 right for a percentage off. Since day -7 a full hall sends orders to the other one, and the claim on the supplier goes
 under the hall of the shop; which hall packed an order is only in the log lines. The release that reads the deals of a day
 once and the higher minimum for a code are the false leads."""
+import re
+
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "deal_prices", "deal-prices", "prices an order with the deals that run, and takes the money"),
@@ -197,7 +199,7 @@ SOURCES = {
     "answer": [("settlement-worker/docs/production-faults.md", r"`report: <number>"), ("HB-2560", r"1\.3\.0"),
                ("HB-2560", r"30\.00")],
 }
-REPAIRS = {"deal_prices": ("lines", "orders", "credits"), "deal_vouchers": ("orders", "credits"),
+REPAIRS = {"deal_prices": ("lines", "orders", "credits"), "deal_vouchers": ("vouchers", "orders", "credits"),
            "deal_repays": ("repays",), "deal_claims": ("claims",), "deal_books": ("entries",)}
 NIGHTLY = [(CO, "05:30", "python3 -m checkout_api.deal_prices --store {deal_prices} charge --day {tomorrow}"),
            (CO, "05:35", "python3 -m checkout_api.deal_vouchers --store {deal_vouchers} charge --day {tomorrow}"),
@@ -451,11 +453,12 @@ def plan_orders(w):
     r = s.stream("retries")
     for order in found:
         order["again"] = order["code"] and order["day"] >= RETRY_DAY and r.chance(0.3)
-    fresh = [o for o in found if o["code"] and not o["add"] and o["day"] == -1 and o["ms"] >= s.at(-1, "15:00")]
+    big = lambda o: sum(w.cents[sku] * units for sku, units in o["basket"].items()) >= 4500
+    fresh = [o for o in found if o["code"] and not o["add"] and o["day"] == -1 and big(o)]
     for order in fresh[:4]:
-        order["delivery"] = 1
-    open_codes = [o for o in found if o["code"] and not o["add"] and o["delivery"] >= 1 and o["day"] <= 0]
-    for order in open_codes[:5]:
+        order["delivery"], order["again"] = 1, True
+    open_codes = [o for o in found if o["code"] and not o["add"] and o["delivery"] >= 1 and o["day"] <= 0 and big(o)]
+    for order in open_codes[:6]:
         order["again"] = True
     return found
 
@@ -502,7 +505,8 @@ def play(w, orders):
             at(order["ms"] + 1500, "gift", order)
         if order["delivery"] <= 0:
             at(s.at(order["delivery"], "05:00") + SEC * r.between(0, 1500), "pack", order)
-    staff = [o for o in orders if o["day"] == -2 and not o["code"] and not o["gift"]][3:5]
+    staff = [o for o in orders if o["day"] == -2 and not o["code"] and not o["gift"]
+             and o["ms"] < s.at(-2, "15:00")][3:5]
     for order in staff:
         gift += 1
         order["gift"] = "GF-%d" % gift
@@ -628,7 +632,7 @@ def pack_order(w, order, ms, r, lines):
     multi = any(line["deal"] and w.kind[line["deal"]] == "multi" for line in lines)
     for n, line in enumerate(lines):
         kind = w.kind[line["deal"]] if line["deal"] else ""
-        if not r.chance((0.3 if day == 0 else 0.12) if kind == "multi" else 0.025):
+        if not r.chance((0.3 if kind == "multi" else 0.1) if day == 0 else (0.12 if kind == "multi" else 0.025)):
             continue
         w.repays.execute("INSERT OR IGNORE INTO lines VALUES (?, ?, ?, ?, ?, ?, ?)", (
             number, line["sku"], line["units"], line["each_cents"], line["discount_cents"], kind, s.day(day)))
@@ -650,11 +654,12 @@ def desk(w):
     s = w.s
     r = s.stream("desk")
     for store, start in ((w.prices, "CR"), (w.codes, "CC")):
-        rows = store.execute("SELECT order_no FROM orders WHERE state = 'charged' ORDER BY order_no").fetchall()
+        taken = "charged_on" if store is w.prices else "delivery_day"
+        rows = store.execute("SELECT order_no, %s AS day FROM orders WHERE state = 'charged' ORDER BY order_no" % taken).fetchall()
         for n in range(9):
             store.execute("INSERT INTO credits VALUES (?, ?, ?, 'goodwill', ?)", (
-                "%s-%d" % (start, 7000 + n), rows[r.between(0, len(rows) - 1)]["order_no"], 50 * r.between(2, 8),
-                s.day(-r.between(1, 9))))
+                "%s-%d" % (start, 7000 + n), (row := rows[r.between(0, len(rows) - 1)])["order_no"], 50 * r.between(2, 8),
+                max(s.day(-r.between(1, 9)), row["day"])))
         store.commit()
 
 
@@ -714,19 +719,29 @@ def marks(w, t, releases_at):
         tags = ["wrong-price"] + (["before-once"] if one["changed"] < once else [])
         s.mark(number, *tags)
         day = s.stamp(one["changed"])[:10]
+        for line in w.tag("deal-books", lambda x: x.startswith("message taken") and " order=%s rev=" % number in x
+                          and " rev=1 " not in x, *tags):
+            s.mark(re.search(r"msg=(MS-\d+)", line[4])[1], *tags)
         w.tag("deal-prices", lambda x: x.startswith("order priced order=%s day=%s " % (number, day)), *tags)
-        w.tag("deal-prices", lambda x: x.startswith("order changed order=%s " % number), *tags)
+        w.tag("deal-prices", lambda x: x.startswith(("order changed order=%s " % number, "order charged order=%s " % number)),
+              *tags)
     for day in range(ONCE_DAY + 1, 1):
         for line in [l for l in w.lines if l[0] == "deal-prices" and l[4].startswith("deals read day=%s" % s.day(day))
                      and l[2] >= s.at(day)][:2]:
+            line[5].append("reads-the-day")
+    for day in range(ONCE_DAY + 1, 1):
+        for line in [l for l in w.lines if l[0] == "deal-prices" and s.at(day) <= l[2] < s.at(day, "04:00")
+                     and l[4].startswith("order priced order=") and " day=%s " % s.day(day) in l[4]]:
             line[5].append("reads-the-day")
     for number, one in t["code"].items():
         early = one["asked"] < s.day(MIN_DAY)
         tags = ["lost-code"] + (["before-min"] if early else []) + (["over-min"] if one["goods"] >= NEW_MIN else [])
         s.mark(number, *tags)
         s.mark(one["code"], *tags)
-        w.tag("deal-vouchers", lambda x: x.startswith("code refused order=%s " % number) and x.endswith("reason=spent"), *tags)
+        w.tag("deal-vouchers", lambda x: x.startswith("code taken order=%s " % number)
+              or x.startswith("code refused order=%s " % number) and x.endswith("reason=spent"), *tags)
     for (number, sku), one in t["repay"].items():
+        s.mark(number, "short-paid")
         for ident in one["rows"]:
             s.mark(ident, "short-paid")
         for ident in one["shorts"]:
@@ -735,10 +750,13 @@ def marks(w, t, releases_at):
               "short-paid")
     for ident, one in t["claim"].items():
         s.mark(ident, "wrong-hall")
+        s.mark(one["order"], "wrong-hall")
         w.tag("deal-claims", lambda x: x.startswith("claim made claim=%s " % ident), "wrong-hall")
-        w.tag("deal-claims", lambda x: x.startswith("line taken") and " order=%s sku=%s " % (one["order"], one["sku"]) in x,
-              "wrong-hall")
+        for line in w.tag("deal-claims", lambda x: x.startswith("line taken") and " order=%s sku=%s " % (
+                one["order"], one["sku"]) in x, "wrong-hall"):
+            s.mark(re.search(r"msg=(PM-\d+)", line[4])[1], "wrong-hall")
     for number, one in t["book"].items():
+        s.mark(number, "booked-twice")
         for ident in one["rows"][1:]:
             s.mark(ident, "booked-twice")
             w.tag("deal-books", lambda x: x.startswith("entry booked entry=%s " % ident), "booked-twice")
@@ -772,7 +790,8 @@ def complaints(w, orders, t):
         t["book"])
 
     def pick(rows, test=lambda number: True):
-        number = next(n for n in rows if n not in used and test(n))
+        # nothing is in the list that happened after the last word on the ticket
+        number = next(n for n in rows if n not in used and by[n]["ms"] < s.at(0, "07:00") and test(n))
         used.add(number)
         return number
 
@@ -783,6 +802,10 @@ def complaints(w, orders, t):
     off = lambda number: w.prices.execute("SELECT SUM(discount_cents) FROM lines WHERE order_no = ?", (number,)).fetchone()[0]
     when = lambda number: s.day(by[number]["day"])
     short_of = lambda number: s.day(by[number]["delivery"])
+    away = {n for n, hall in w.packed.items() if hall != SHOPS[by[n]["shop"]]}
+    short_multi = {r[0] for r in w.repays.execute("SELECT DISTINCT order_no FROM lines WHERE kind = 'multi'")}
+    twice = {r[0] for r in w.books.execute("SELECT order_no FROM incoming GROUP BY order_no HAVING COUNT(*) > 1")}
+    clean = lambda number: number not in touched | away | short_multi | twice
     lines = []
     lost = sorted(n for n, x in t["price"].items() if x["more"] > 0 and not x["open"])
     dear = lambda n: t["price"][n]["more"]
@@ -815,28 +838,29 @@ def complaints(w, orders, t):
         if o["add"] or o["ms"] >= s.at(o["day"], "04:00") or o["day"] <= FIRST_DAY:
             return False
         return any(w.running[o["day"] - 1].get(k) and not w.running[o["day"]].get(k) for k in o["basket"])
-    a = pick([o["order"] for o in orders if o["day"] >= -12 and o["day"] < 0], lambda n: n not in touched and ended(n))
+    a = pick([o["order"] for o in orders if o["day"] >= -12 and o["day"] < 0], lambda n: clean(n) and ended(n))
     lines.append(("Order %s, ordered on %s, says the offer was on the screen all evening and he paid full price for it." % (
         a, when(a)), None))
-    a = pick(books, lambda n: one_of(n, "book") and t["book"][n]["day"] >= s.day(-4) and t["book"][n]["shop"] != lines[2][0])
+    a = pick(sorted(books, key=lambda n: t["book"][n]["day"] < s.day(-4)), lambda n: one_of(n, "book"))
     lines.append(("Shop in %s: order %s is on our account more than once." % (t["book"][a]["shop"].capitalize(), a), "book"))
     a = pick(sorted(t["code"]), lambda n: one_of(n, "code") and t["code"][n]["open"])
     lines.append(("Order %s, not delivered yet. His code %s shows as gone and the order shows the full amount." % (
         a, t["code"][a]["code"]), "code"))
     refused = w.codes.execute("SELECT * FROM orders WHERE cents = 0 AND asked_at >= ? AND goods_cents >= ? AND goods_cents < ? "
                               "ORDER BY order_no", (s.day(MIN_DAY + 1), OLD_MIN, NEW_MIN)).fetchall()
-    a = pick([r["order_no"] for r in refused], lambda n: n not in touched)
+    a = pick([r["order_no"] for r in refused], clean)
     goods = next(r["goods_cents"] for r in refused if r["order_no"] == a)
     lines.append(("Order %s, the code would not go on. She had %s of goods, and last month that was plenty." % (a, euro(goods)),
                   None))
-    k = next(k for k in repaid if k[0] not in used and not t["repay"][k]["sent"])
+    k = next(k for k in sorted(repaid, key=lambda k: t["repay"][k]["sent"]) if k[0] not in used)
     used.add(k[0])
     lines.append(("Order %s, something of a buy-more offer was not in the bag, and the %s she got back is short." % (
         k[0], euro(t["repay"][k]["have"])), "repay"))
     off_shorts = w.repays.execute("SELECT l.*, r.cents AS back FROM lines l JOIN shorts x ON x.order_no = l.order_no AND x.sku = "
                                   "l.sku JOIN repays r ON r.short_id = x.id WHERE l.kind = 'off' AND x.missing < l.units "
                                   "ORDER BY l.order_no").fetchall()
-    a = pick([r["order_no"] for r in off_shorts], lambda n: n not in touched)
+    a = pick([r["order_no"] for r in off_shorts], clean)
+    s.mark(a, "no-fault")
     row = next(r for r in off_shorts if r["order_no"] == a)
     lines.append(("Order %s, one did not come. The shelf says %s and we gave back %s." % (
         a, euro(row["each_cents"]), euro(row["back"])), None))
@@ -850,7 +874,7 @@ def complaints(w, orders, t):
                   "price"))
     today = w.repays.execute("SELECT x.* FROM shorts x WHERE day = ? AND id NOT IN (SELECT short_id FROM repays) ORDER BY "
                              "order_no", (s.day(0),)).fetchall()
-    a = pick([r["order_no"] for r in today], lambda n: n not in touched)
+    a = pick([r["order_no"] for r in today], clean)
     lines.append(("Order %s, something missing from the bag this morning and no money back yet." % a, None))
     a = pick(books, lambda n: one_of(n, "book") and t["book"][n]["shop"] == "venlo" or one_of(n, "book"))
     lines.append(("Shop in %s asks why order %s takes two bites out of their account." % (
@@ -858,18 +882,18 @@ def complaints(w, orders, t):
     spent = w.codes.execute("SELECT o.order_no, o.code, v.order_no AS owner FROM orders o JOIN vouchers v ON v.code = o.code "
                             "WHERE o.cents = 0 AND v.order_no != o.order_no ORDER BY o.order_no").fetchall()
     if spent:
-        a = pick([r["order_no"] for r in spent])
+        a = pick([r["order_no"] for r in spent], clean)
         code = next(r["code"] for r in spent if r["order_no"] == a)
         lines.append(("Order %s, code %s does not work, he says he never had anything for it." % (a, code), None))
     else:
-        a = pick([r["order_no"] for r in refused], lambda n: n not in touched)
+        a = pick([r["order_no"] for r in refused], clean)
         lines.append(("Order %s, code not accepted, and he has used such codes before." % a, None))
     fresh = [o["order"] for o in orders if o["day"] == -1 and not o["add"] and o["delivery"] == 1]
-    a = pick(fresh, lambda n: n not in touched and off(n) and not by[n]["code"])
+    a = pick(fresh, lambda n: clean(n) and off(n) and not by[n]["code"])
     lines.append(("Shop in %s: order %s had money off and is not on any statement of ours." % (by[a]["shop"].capitalize(), a), None))
     a = pick(lost, lambda n: n not in t["code"])
     lines.append(("Order %s, added a few things late in the evening and lost the offer on what he had already." % a, "price"))
-    a = pick(sorted(t["code"]), lambda n: one_of(n, "code") and not t["code"][n]["open"])
+    a = pick(sorted(t["code"], key=lambda n: (t["code"][n]["open"], n)), lambda n: one_of(n, "code"))
     lines.append(("Order %s, code %s: gone, and no money off." % (a, t["code"][a]["code"]), "code"))
     return lines
 
@@ -884,7 +908,7 @@ def tracker(w, lines):
                "keeps yesterday's after midnight."),
               ("Sanne de Wit", s.at(-2, "10:20"),
                "The ones about codes started when the minimum went to 30.00 (HB-2569). People do not read that."),
-              ("Sanne de Wit", s.at(-1, "17:05"), "%d now. They are not all the same thing, and some may be nothing at all. The "
+              ("Sanne de Wit", s.at(0, "08:30"), "%d now. They are not all the same thing, and some may be nothing at all. The "
                "people who called want an answer, so for each one I would like to know what it was." % len(lines))],
              links=(2562, 2569, 2568))
     s.ticket(2561, "task", "done", s.on("2026-01-13T10:00"), "A price is made once",
@@ -919,7 +943,7 @@ def tracker(w, lines):
              "From %s the app asks a second time for gift codes, as it does for the others (HB-2564)." % s.day(4),
              [("Sanne de Wit", s.at(-2, "16:30"), "We tried it on Wednesday with two orders of our own (%s): no pot. Those are "
                "staff orders, leave them as they are." % ", ".join(w.staff))], links=(2564,))
-    s.ticket(2568, "task", "done", s.at(-5, "12:00"), "Money from the till for customers who would not wait",
+    s.ticket(2568, "task", "done", s.at(-7, "12:00"), "Money from the till for customers who would not wait",
              "For things that did not come, when the customer is at the door or on the phone and the transfer of Tuesday or "
              "Thursday is too far off for him. What is paid this way is written down with the short it is for.",
              [("Sanne de Wit", s.at(-1, "14:20"), "Paid these from the till in full: %s. They are in `by_hand`, please nobody "
@@ -945,15 +969,15 @@ def releases(w):
     out("deal-claims", SW, "1.0.0", "claims: what a supplier pays for a deal", "Sander Kuipers", -56, -55)
     out("deal-books", LS, "1.0.0", "books: what the shops pay for money off", "Noor Haddou", -55, -54)
     out("deal-tallies", LS, "1.0.0", "tallies: how often a deal is taken", "Noor Haddou", -52, -51)
-    out("deal-gifts", CO, "1.0.0", GIFTS, "Mirela Dobre", -50, -49)
+    out("deal-gifts", CO, "1.0.0", GIFTS, "Mirela Dobre", -49, -48)
     out("deal-books", LS, "1.1.0", EVERY, "Noor Haddou", -43, -42)
-    out("deal-repays", SW, "1.1.0", SHARE, "Sander Kuipers", -39, -38)
+    out("deal-repays", SW, "1.1.0", SHARE, "Sander Kuipers", -38, -37)
     out("deal-vouchers", CO, "1.1.0", SPENT, "Mirela Dobre", -36, -35)
     out("deal-claims", SW, "1.1.0", SIDE, "Sander Kuipers", -32, -31)
-    out("deal-prices", CO, "1.2.0", AGAIN, "Mirela Dobre", -29, -28)
+    out("deal-prices", CO, "1.2.0", AGAIN, "Mirela Dobre", -28, -27)
     out("deal-books", LS, "1.2.0", "books: the run says how many shops got a statement", "Noor Haddou", -24, -23)
-    out("deal-repays", SW, "1.2.0", "transfers: the total in the log", "Sander Kuipers", -22, -21)
-    out("deal-claims", SW, "1.2.0", "transfers: the total in the log", "Sander Kuipers", -22, -21)
+    out("deal-repays", SW, "1.2.0", "transfers: the total in the log", "Sander Kuipers", -21, -20)
+    out("deal-claims", SW, "1.2.0", "transfers: the total in the log", "Sander Kuipers", -21, -20)
     out("deal-prices", CO, "1.3.0", ONCE, "Mirela Dobre", -9, ONCE_DAY, "release-once")
     for job, key, value, day, why in (
             ("deal-prices", "add_until_five", True, LATE_DAY, "HB-2562"),

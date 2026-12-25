@@ -234,6 +234,9 @@ class Item(unittest.TestCase):
 
     def codes(self, old, new):
         """An order has the code that is its own."""
+        held = {code: (cents, order) for code, cents, order in old.execute("SELECT code, cents, order_no FROM vouchers")}
+        self.assertEqual({code: (cents, order if held.get(code, (0, None))[1] else None) for code, cents, order in new.execute(
+            "SELECT code, cents, order_no FROM vouchers")}, held, "no code comes, goes or changes hands")
         worth = dict(tuple(r) for r in old.execute("SELECT o.order_no, v.cents FROM orders o JOIN vouchers v ON v.code = o.code "
                                                    "AND v.order_no = o.order_no WHERE o.cents = 0"))
         was = self.table(old, "orders", "order_no")

@@ -26,6 +26,8 @@ RECORDS = [
      "UPDATE lines SET discount_cents = discount_cents + 1 WHERE " + one("lines", WAS_OPEN)),
     ("a paid order gets a credit for nothing", "deal_prices",
      "INSERT INTO credits VALUES ('CP-x', %s, 5, 'put-right', '2026-01-01')" % LONG_PAID),
+    ("a code changes hands", "deal_vouchers",
+     "UPDATE vouchers SET order_no = 'x' WHERE " + one("vouchers", "order_no IS NOT NULL")),
     ("an open order does not get its code back", "deal_vouchers",
      "UPDATE orders SET cents = cents + 1 WHERE " + one("orders", "delivery_day = (SELECT MAX(delivery_day) FROM orders)")),
     ("a code is credited to an order that lost none", "deal_vouchers",
