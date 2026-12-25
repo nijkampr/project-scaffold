@@ -5,6 +5,7 @@
 
 Prints one "ok" or "FAIL" line per case and ends with "N cases, M failed".
 """
+import concurrent.futures
 import copy
 import datetime as dt
 import hashlib
@@ -1745,12 +1746,25 @@ def trail_cases(tmp, base, known):
             size, "taken" if right else "refused"), good == right and (right or "'return' of the ticket" in " ".join(bad)), bad)
 
 
+def spoiled(ident):
+    """What the two proofs of one real case found, in a process of its own."""
+    ticket = next(t for t in framework.load() if t.id == ident)
+    bad = spoil.problems(ticket, SEED, make_run.now_of(ticket))
+    return [("%s: each assertion of the hidden tests stops something, and nothing spoiled passes" % ident, not bad, bad),
+            ("%s: every part has a wrong solution that fails it alone" % ident,) + validate_long.single_parts(ticket)]
+
+
+def real_spoils():
+    """The hidden tests of the real cases still catch what they caught. The cases run side by side."""
+    idents = [t.id for t in framework.load() if t.kind == "case"]
+    with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        for found in pool.map(spoiled, idents):
+            for proof in found:
+                case(*proof)
+
+
 def spoil_cases(tmp):
-    """The hidden tests of the real cases still catch what they caught, and a loosened one shows."""
-    for ticket in [t for t in framework.load() if t.kind == "case"]:
-        bad = spoil.problems(ticket, SEED, make_run.now_of(ticket))
-        case("%s: each assertion of the hidden tests stops something, and nothing spoiled passes" % ticket.id, not bad, bad)
-        case("%s: every part has a wrong solution that fails it alone" % ticket.id, *validate_long.single_parts(ticket))
+    """A hidden test that is loosened shows. The real cases are real_spoils, in a part of the suite of their own."""
     whole = "self.assertEqual(new, {ident: n * 2 for ident, n in old.items()})"
     for label, old, new, what in (
             ("as it is", "", "", None), ("an assertion taken out", whole, "pass", "passes: a row is off"),
@@ -2007,7 +2021,14 @@ def seed_cases():
     case("C007: no choice is tightened before the button for it", not early, early[:5])
 
 
-def main():
+def main(argv):
+    if argv not in ([], ["--spoils"]):
+        print("usage: test_long.py [--spoils]", file=sys.stderr)
+        return 2
+    if argv:
+        real_spoils()
+        print("%d cases, %d failed" % (len(results), results.count(False)))
+        return 1 if results.count(False) else 0
     tmp = tempfile.mkdtemp(prefix="long-test.")
     try:
         framework_cases(tmp)
@@ -2040,4 +2061,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
