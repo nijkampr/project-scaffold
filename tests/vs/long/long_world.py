@@ -14,6 +14,7 @@ The files are read in id order. The commits are part of the history from the sta
 asked for every environment ("prod", "staging") and every day that gets logs; service and host are keys of logs.HOSTS,
 ms is milliseconds since 1970 inside that day (logs.day_start(day) is midnight), context.seed seeds rng.Stream. A day
 before the start of the logs is never asked for, and a DEBUG line is dropped where the environment logs from INFO.
+The packs folder beside them adds the history of the cases and the pages every repo then has: see packs.py.
 A shift stamps every line its host has on the days from the first date to the last that many seconds later (earlier
 when negative), planted lines too. A line that would leave its day is stamped at the start or the end of it.
 """
@@ -25,6 +26,7 @@ import types
 
 import incidents
 import logs
+import packs
 import world
 from incidents import a
 
@@ -82,8 +84,10 @@ logs.Context.day_lines = _shifted_day_lines
 
 
 def use(folder=os.path.join(HERE, "evidence")):
-    """Gives the module the commits and lines of the files in folder, in place of what it had."""
+    """Gives the module the commits and lines of the files in folder, in place of what it had, and the commits of the
+    packs folder beside it."""
     commits, planted, shifts = list(a.COMMITS) + [_BASE], [], []
+    commits += packs.commits(packs.folder_of(folder))
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         if not name.endswith(".py"):
             continue

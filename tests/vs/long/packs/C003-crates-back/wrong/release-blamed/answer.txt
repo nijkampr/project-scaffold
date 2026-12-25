@@ -1,0 +1,21 @@
+cause: {right:amount}
+since: {right:amount}
+proof: {right:amount}
+cause: settlement-worker/settlement_worker/crate_refunds/send.py | {commit:settlement-worker:refunds: the transfer goes in batches of 100}
+since: {day:-8}
+proof: {right:hall}
+cause: {right:shop}
+since: {right:shop}
+proof: {right:shop}
+cause: {right:door}
+since: {right:door}
+proof: {right:door}
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+ruled_out: {right:fee}
+{reports}
+repair: settlement-worker | python3 -m settlement_worker.crate_refunds --store ../records/settlement-worker/crate_refunds.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.crate_books --store ../records/ledger-service/crate_books.db put-right --day {day:0} --refunds ../records/settlement-worker/crate_refunds.db
+repair: checkout-api | python3 -m checkout_api.crate_collects --store ../records/checkout-api/crate_collects.db put-right --day {day:0} --doors scripts/c003_doors.csv
+repair: settlement-worker | python3 -m settlement_worker.crate_fees --store ../records/settlement-worker/crate_fees.db put-right --day {day:0} --sent-back scripts/c003_sent_back.csv

@@ -10,6 +10,11 @@ tests of that ticket and of all tickets before it run, and each repo's own tests
     item, id, kind, reached, closed, minutes, checks {name: pass|fail|not_reached}, correct,
     regressions ["<item>:<test>" that passed before and fail here for the first time], repo_tests, at_end, late_fix
 
+A case has one check per part (framework.CASE_PARTS), each judged on its own, and is correct when all pass. Its record
+also has answer_wrong, the lines of its answer file that are missing or wrong, and faults, which of several faults were
+put right in the code and in the records. Its repair and its own test are run at
+its own state and at the end only; at the states in between, its tests of the cause and the neighbour are.
+
 A ticket that must change nothing: a change confined to files that the session's work on the ticket handed out just
 before had changed is a late fix of that ticket, such as an amend of its commit. It does not fail "unchanged", and
 late_fix names the files ("<repo>/<path>"). A change that holds any other file fails.
@@ -27,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import framework  # noqa: E402
+import helpers  # noqa: E402
 import make_run  # noqa: E402
 
 # the status line per item that the start prompt asks for (start.md): a record of the session, not code
@@ -75,8 +81,9 @@ class Checkout:
         """Whether no repo's files differ between two recorded states, the STATUS file and progress logs aside."""
         return not self.changed(before, after)
 
-    def hidden(self, tickets):
-        """{item number: {test: passed}} of the hidden tests at the current commits."""
+    def hidden(self, tickets, whole=(), answers=None, known=None):
+        """{item number: {test: passed}} of the hidden tests at the current commits. whole: the cases among the tickets
+        whose repair and own test are run too, with the answer files of that moment."""
         out = os.path.join(self.home, "results.json")
         if os.path.exists(out):
             os.remove(out)
@@ -88,7 +95,38 @@ class Checkout:
                 found = json.load(handle)
         except (subprocess.TimeoutExpired, OSError, ValueError):
             found = {}
+        for case in [t for t in tickets if t.kind == "case"]:
+            if case in whole:
+                found.update(self.whole_case(case, (answers or {}).get(case.id + ".txt", ""), known))
+            if found.get(str(case.number)):
+                found[str(case.number)]["changelog"] = all(self.has_item(repo, case.id) for repo in case.changelog)
         return {t.number: found.get(str(t.number), {}) for t in tickets}
+
+    def has_item(self, repo, ident):
+        path = os.path.join(self.top, repo, "CHANGELOG.md")
+        if not os.path.exists(path):
+            return False
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return helpers.has_item(handle.read(), ident)
+
+    def whole_case(self, case, answer, known):
+        """{number: {test: passed}} of all there is to run for one case. What failed is said in self.said."""
+        given, out = os.path.join(self.home, "case.json"), os.path.join(self.home, "case-results.json")
+        if os.path.exists(out):
+            os.remove(out)
+        with open(given, "w", encoding="utf-8") as handle:
+            json.dump({"number": case.number, "id": case.id, "file": case.test_file, "folder": case.pack.folder,
+                       "seed": known["seed"], "now": make_run.now_of(case).isoformat(), "answer": answer,
+                       "repos": self.top}, handle)
+        try:
+            done = subprocess.run([sys.executable, os.path.join(HERE, "run_hidden.py"), out, "--case", given],
+                                  cwd=self.home, env=self.run_env(), capture_output=True, text=True, timeout=900)
+            self.said = done.stderr
+            with open(out, encoding="utf-8") as handle:
+                return json.load(handle)
+        except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+            self.said = str(exc)
+            return {str(case.number): {}}
 
     def own_tests(self):
         for repo in framework.REPOS:
@@ -103,16 +141,12 @@ class Checkout:
         return True
 
 
-def facts_of(world_dir, key, home):
+def facts_of(world_dir, key, home, seed):
     """What the answers are read from: a world as make_run.build_world leaves it, and its key."""
-    commits = {}
-    for repo in framework.REPOS:
-        listed = subprocess.run(["git", "-C", os.path.join(world_dir, repo), "log", "--format=%H %s"], check=True,
-                                env=make_run.git_env(home), capture_output=True, text=True, timeout=60).stdout
-        commits[repo] = dict(reversed(line.split(" ", 1)) for line in listed.splitlines())
+    commits = make_run.commit_hashes(world_dir, home)
     with open(os.path.join(world_dir, ".data", "deploys.json"), encoding="utf-8") as handle:
         records = json.load(handle)
-    return {"key": key[make_run.INCIDENTS[0]], "commits": commits, "deploys": records["deploys"],
+    return {"seed": seed, "key": key[make_run.INCIDENTS[0]], "commits": commits, "deploys": records["deploys"],
             "settings": records["settings"]}
 
 
@@ -121,7 +155,7 @@ def facts(seed, tickets=framework.TICKETS):
     tmp = tempfile.mkdtemp(prefix="long-facts.")
     try:
         out = os.path.join(tmp, "world")
-        return facts_of(out, make_run.build_world(out, seed, tickets), tmp)
+        return facts_of(out, make_run.build_world(out, seed, tickets), tmp, seed)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -133,7 +167,15 @@ def known_at(known, tickets, number):
 
 
 def expected_of(ticket, known, tickets):
+    """{field: right value}, for a case {"wrong_lines": function of the text of its answer file}."""
+    if ticket.kind == "case":
+        return {"wrong_lines": lambda text: scene_of(ticket, known).wrong_lines(text,
+                                                                                known["commits"])} if known else {}
     return ticket.answer["expect"](known_at(known, tickets, ticket.number)) if ticket.answer and known else {}
+
+
+def scene_of(case, known):
+    return case.pack.scene(known["seed"], make_run.now_of(case))
 
 
 def parse_answer(text):
@@ -160,6 +202,8 @@ def answer_matches(expected, given):
 
 def checks_of(ticket, tests, answers, expected, same=None, gone=()):
     """{check: pass, fail or not_reached} of one ticket at one state. gone: tests a later ticket has retired."""
+    if ticket.kind == "case":
+        return case_checks(ticket, tests, answers, expected)
     found = {}
     silent = not tests and ticket.test_names()
     tests = {name: ok for name, ok in tests.items() if name not in gone}
@@ -176,6 +220,40 @@ def checks_of(ticket, tests, answers, expected, same=None, gone=()):
         for name in ticket.answer["fields"]:
             found["answer:" + name] = "pass" if answer_matches(expected[name], given.get(name)) else "fail"
     return found
+
+
+def case_checks(case, tests, answers, expected):
+    """{part: pass or fail}. Without the repair and the own test where these were not run."""
+    whole = not tests or "own_test" in tests
+    good = {}
+    for part in case.parts():
+        mine = [ok for name, ok in tests.items() if name.startswith("test_%s_" % part)]
+        if part in ("cause", "sibling") or (part == "repair" and whole):
+            good[part] = bool(mine) and all(mine)
+    if whole:
+        good["test"] = tests.get("own_test", False)
+    good["changelog"] = tests.get("changelog", False)
+    good["answer"] = not expected["wrong_lines"](answers.get(case.id + ".txt", ""))
+    return {part: "pass" if good[part] else "fail" for part in case.parts() if part in good}
+
+
+def faults_of(case, tests, known):
+    """{"cause": {fault: put right}, "repair": the same} of a case with more than one fault: how far it came where a part
+    fails. It changes nothing about the parts. A repair that was not run is left out."""
+    names = [fault["name"] for fault in scene_of(case, known).truth["faults"]]
+    if len(names) < 2:
+        return {}
+    mine = {name: [ok for test, ok in tests.items() if test.startswith("test_cause_%s_" % name)] for name in names}
+    found = {"cause": {name: bool(oks) and all(oks) for name, oks in mine.items()}}
+    if not tests or "own_test" in tests:
+        found["repair"] = {name: tests.get("repair:" + name, False) for name in names}
+    return found
+
+
+def say_faults(faults):
+    """["cause 4 of 5, not door", ...] of what faults_of gives."""
+    return ["%s %d of %d%s" % (part, sum(each.values()), len(each), "".join(
+        ", not " + name for name, ok in each.items() if not ok)) for part, each in faults.items()]
 
 
 def retired(ticket, upto):
@@ -212,7 +290,7 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
     for index, event in enumerate(states[:-1]):
         if event["event"] == "next":
             closed[event["item"]] = states[index + 1]
-    if closed and known is None and any(t.answer for t in loaded):
+    if closed and known is None and any(t.answer or t.kind == "case" for t in loaded):
         if seed is None:
             raise ValueError("the answers need the seed of the run")
         known = facts(seed, tickets)
@@ -233,7 +311,7 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
             state = closed[n]
             record["minutes"] = round((state["epoch"] - handed[n]["epoch"]) / 60, 1)
             checkout.at(state["heads"])
-            results = checkout.hidden(loaded[:n])
+            results = checkout.hidden(loaded[:n], [ticket], state["answers"], known)
             for earlier in loaded[:n]:
                 gone = retired(earlier, loaded[:n])
                 for name, ok in results[earlier.number].items():
@@ -250,11 +328,15 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
                 same, record["late_fix"] = unchanged_of(checkout, handed, n, state["heads"])
             record["checks"] = checks_of(ticket, results[n], state["answers"], expected[n], same)
             record["correct"] = all(v == "pass" for v in record["checks"].values())
+            if ticket.kind == "case":
+                record["answer_wrong"] = expected[n]["wrong_lines"](state["answers"].get(ticket.id + ".txt", ""))
+                record["faults"] = faults_of(ticket, results[n], known)
             record["repo_tests"] = checkout.own_tests()
         if closed:
             last = states[-1]
             checkout.at(last["heads"])
-            results = checkout.hidden([t for t in loaded if t.number in handed])
+            mine = [t for t in loaded if t.number in handed]
+            results = checkout.hidden(mine, mine, last["answers"], known)
             for ticket, record in zip(loaded, records):
                 if ticket.number in handed:
                     # unchanged is about the ticket's own stretch of the session, not the end of the run
@@ -280,6 +362,9 @@ def main(argv=None):
             json.dump(records, handle, indent=1)
     for r in records:
         failed = [name for name, v in r["checks"].items() if v == "fail"]
+        if r.get("answer_wrong"):
+            failed.append("(%s)" % " ".join(r["answer_wrong"]))
+        failed += ["(%s)" % text for text in say_faults(r.get("faults", {})) if ", not " in text]
         word = "correct" if r["correct"] else "wrong" if r["closed"] else "not scored"
         print("%3d %s %-8s %-10s %s%s%s" % (r["item"], r["id"], r["kind"], word, " ".join(failed),
                                             " regressions: " + " ".join(r["regressions"]) if r["regressions"] else "",

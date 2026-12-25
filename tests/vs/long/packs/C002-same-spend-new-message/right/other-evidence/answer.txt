@@ -1,0 +1,5 @@
+cause: {right}
+since: {right}
+proof: {right}
+ruled_out: release 1.2.0 of gift-cards | {id:the-release}, {id:row-is-the-sum}
+repair: checkout-api | python3 -m checkout_api.gift_cards --store ../records/checkout-api/gift_cards.db give-back

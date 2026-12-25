@@ -1,0 +1,5 @@
+{
+  "cents_per_crate": {"big": 250, "small": 150},
+  "run_at": "02:30",
+  "send_on": ["tuesday", "thursday"]
+}
