@@ -133,7 +133,8 @@ for d, ds, fs in os.walk(sys.argv[1], onerror=failed.append):
         ds.remove(".git")
     for f in fs:
         p = os.path.join(d, f)
-        if os.path.islink(p):
+        # a kept archive is checked when it is made, and a replacement inside it would damage it
+        if os.path.islink(p) or p == os.path.join(sys.argv[1], "run.tar"):
             continue
         try:
             b = open(p, "rb").read()

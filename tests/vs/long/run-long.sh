@@ -306,7 +306,8 @@ checkout="${VS_CHECKOUT:-$root}"
 commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
 [ -n "$commit" ] && [ -z "$(git -C "$checkout" status --porcelain 2>/dev/null | head -n 1)" ] \
   || { echo "error: a real run needs a clean git checkout of the kit ($checkout), so that the recorded commit says what ran. Nothing was started." >&2; exit 2; }
-mkdir -p "$out/rec" "$tmp_base" || exit 1
+# the records are for this user alone; a folder that is there already is left as it is
+( umask 077 && mkdir -p "$out/rec" ) && mkdir -p "$tmp_base" || exit 1
 case "$(phys "$tmp_base")/" in "$(phys "$root")"/*|"$(phys "$out")"/*) echo "error: the session folders ($tmp_base) must be outside this checkout and the run folder" >&2; exit 2 ;; esac
 take_lock
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version=unknown
@@ -355,7 +356,19 @@ redact_shapes() { python3 -B "$account" shapes "$1" || { echo "warning: could no
 redact_all() { local ok=0; redact_run "$1" || ok=1; redact_shapes "$1" || ok=1; return "$ok"; }
 # scrub <folder>: what has to pass before anything of a folder may go into the out folder. A session can leave files
 # read-only, so they are made writable first. On failure nothing of the folder is kept.
-scrub() { chmod -R u+rwX "$1" && python3 -B "$account" names "$1" && redact_all "$1"; }
+scrub() { chmod -R u+rwX "$1" && strip_attributes "$1" && python3 -B "$account" names "$1" && redact_all "$1"; }
+# A file attribute or an access list can hold a value that no pass over the content sees, and tar or mv would take it
+# along. macOS needs its own tools for that; on Linux it is part of the pass over the names (long_account.py).
+strip_attributes() {
+  [ "$(uname)" = Darwin ] || return 0
+  find "$1" ! -type l -exec chmod -N {} + && xattr -crs "$1" # chmod -N fails on a link that leads nowhere
+}
+# pack <stage> <archive>: an archive without attributes, access lists or resource forks, checked before it is used
+pack() {
+  local flags=(--no-xattrs --no-acls)
+  ! tar --version 2>/dev/null | grep -q bsdtar || flags+=(--no-mac-metadata --no-fflags)
+  COPYFILE_DISABLE=1 tar "${flags[@]}" -cf "$2" -C "$1" world queue history
+}
 # clear_folder <folder of this run>: removes it, also when the session left parts of it read-only
 clear_folder() { [ ! -d "$1" ] || chmod -R u+rwX "$1" 2>/dev/null; rm -rf "${1:?}"; }
 # leftout <item> <why>: books that an item did not get into the record folder; with an empty why that it is there now
@@ -415,6 +428,9 @@ on_signal() { # <exit code>
     python3 -B "$account" record "$rec" stopped "stopped by a signal"
     redact_all "$rec"
     echo >&3; echo "interrupted: claude and everything it started were stopped. Go on with: --resume-run ${rec##*/} --out $out" >&3
+  elif [ -n "$rec" ] && [ -f "$rec/state.json" ] && [ -n "$base" ]; then
+    # the session is over and its score or a kept item may still be missing: its folder stays
+    echo >&3; echo "interrupted. The session folder is kept. Finish what is missing with: --resume-run ${rec##*/} --out $out" >&3
   else
     # no session was started yet: nothing was spent
     [ -z "$rec" ] || [ -f "$rec/state.json" ] || [ ! -f "$rec/record.json" ] \
@@ -521,6 +537,8 @@ score_run() { # <run folder with world and queue>: none of the sign-in variables
 keep_run() {
   local stage="${base%/*}/stage" why="" failed="" repo # outside the out folder: nothing raw gets under it
   clear_folder "$stage"
+  # the session is over: what it made unreadable is opened up first, or it could not be copied
+  chmod -R u+rwX "$base/world" "$base/queue" 2>/dev/null
   mkdir -p "$stage" && cp -Rp "$base/world" "$base/queue" "$stage/" && chmod -R u+rwX "$stage" && rm -rf "${stage:?}/world/.data" \
     || why="the copy of the repos failed"
   # the history first, then every bit of git data goes: the redaction cannot look into git objects
@@ -530,9 +548,14 @@ keep_run() {
     python3 -B "$account" prune "$stage" || why="the git data could not be removed"
   fi
   [ -n "$why" ] || scrub "$stage" || why="the redaction failed"
+  local packed="${base%/*}/run.tar" # checked before it goes into the out folder
   if [ -z "$why" ]; then
-    tar -cf "$rec/run.tar.tmp" -C "$stage" world queue history && mv "$rec/run.tar.tmp" "$rec/run.tar" \
-      || { rm -f "$rec/run.tar.tmp"; why="it could not be packed"; }
+    rm -f "$packed"
+    if ! pack "$stage" "$packed"; then why="it could not be packed"
+    elif ! { tar -tf "$packed" >/dev/null && python3 -B "$account" verify "$packed"; }; then why="the check of the archive failed"
+    else mv "$packed" "$rec/run.tar.tmp" && mv "$rec/run.tar.tmp" "$rec/run.tar" || { rm -f "$rec/run.tar.tmp"; why="it could not be moved into the record folder"; }
+    fi
+    rm -f "$packed"
   fi
   clear_folder "$stage"
   leftout run.tar "$why"

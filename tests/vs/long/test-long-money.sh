@@ -411,6 +411,77 @@ if [ "$(id -u)" != 0 ]; then
   t "shared pass: one unwritable file does not leave the others raw, and the status says it failed" '[ "$rc" = 1 ] && grep -q redacted "$d/a" && grep -q redacted "$d/c" && has "$o" "could not remove the secrets"'
 fi
 
+# ---- run.tar carries no file attributes, and is checked before it goes into the out folder ----
+# neither the value nor its base64 form (which is how one of the two tar formats writes an attribute) in the bytes of run.tar
+tar_clean() {
+  local t="$out/rec/${1:-trial-plain}/run.tar"
+  tar -tf "$t" >/dev/null 2>&1 && ! grep -aq "$tail_" "$t" && ! grep -aq "$(printf '%s' "$key" | base64 | cut -c1-24)" "$t"
+}
+# xattr on macOS, the call of the system elsewhere; a file system without user attributes leaves nothing to find
+attr='set_attr() { if command -v xattr >/dev/null 2>&1; then xattr -w "$1" "$CLAUDE_CODE_OAUTH_TOKEN" "$2"; else python3 -c "import os,sys; os.setxattr(sys.argv[2], sys.argv[1], os.environ[\"CLAUDE_CODE_OAUTH_TOKEN\"].encode())" "$1" "$2" 2>/dev/null || :; fi; }
+'
+sh_run xattrs "$attr"'echo x > content.txt; set_attr user.note content.txt; set_attr com.apple.ResourceFork content.txt; mkdir noted; set_attr user.note noted; echo "$CLAUDE_CODE_OAUTH_TOKEN" > ._content.txt'
+unpack trial-plain; x=$?
+t "attributes: an AppleDouble file is not kept, so the archive unpacks without an error on macOS too" '[ "$x" = 0 ] && [ ! -e "$c/kept/world/settlement-worker/._content.txt" ]'
+t "attributes: a value in an extended attribute does not reach run.tar, and the archive lists cleanly" '[ "$rc" = 0 ] && tar_clean && no_key_kept && [ -f "$c/kept/world/settlement-worker/content.txt" ] && [ "$(rj ".left_out | length")" = 0 ]'
+# what is moved into the out folder keeps its attributes on macOS, so they are taken off before; tar is told to store none
+new_case attr-score; plan '{"calls": [{"take": 9}]}'
+{ cat "$lng/fake/task/score.py"; printf 'import subprocess, shutil\nif shutil.which("xattr"): subprocess.run(["xattr", "-w", "user.note", "%s", os.path.join(os.path.dirname(a.out), "score.log")])\nelif hasattr(os, "setxattr"):\n    try: os.setxattr(os.path.join(os.path.dirname(a.out), "score.log"), "user.note", b"%s")\n    except OSError: pass\n' "$key" "$key"; } > "$tk/score.py"
+printf '#!/bin/sh\necho "$COPYFILE_DISABLE $*" >> "%s/tar.args"\nexec %s "$@"\n' "$c" "$(command -v tar)" > "$bin/tar"; chmod +x "$bin/tar"
+run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+no_attr() { python3 -c 'import os, subprocess, sys
+f = sys.argv[1]
+left = os.listxattr(f) if hasattr(os, "listxattr") else subprocess.run(["xattr", f], capture_output=True, text=True, check=True).stdout.split()
+sys.exit("user.note" in left)' "$1"; }
+t "attributes: none of the score log that is moved into the out folder" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/score.log" ] && no_attr "$out/rec/trial-plain/score.log"'
+t "attributes: tar is told to store none, and no AppleDouble data" 'grep -q "^1 --no-xattrs --no-acls .*-cf " "$c/tar.args"'
+# a tar that puts something into what it wrote, or damages it: the check of the archive has to notice
+for how in value base64 damaged; do
+  new_case "tar-$how"; plan '{"calls": [{"take": 9}]}'
+  { printf '#!/bin/sh\n%s "$@" || exit\n' "$(command -v tar)"
+    printf 'out=""; prev=""; for a in "$@"; do [ "$prev" != -cf ] || out="$a"; prev="$a"; done; [ -n "$out" ] || exit 0\n'
+    case "$how" in
+      value) printf 'printf %%s "$CLAUDE_CODE_OAUTH_TOKEN" >> "$out"\n' ;;
+      base64) printf 'printf %%s "$CLAUDE_CODE_OAUTH_TOKEN" | base64 >> "$out"\n' ;;
+      damaged) printf 'printf damaged > "$out"\n' ;;
+    esac; } > "$bin/tar"; chmod +x "$bin/tar"
+  run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+  t "archive check ($how): run.tar is left out, named, and the run exits with an error" '[ "$rc" = 1 ] && [ ! -e "$out/rec/trial-plain/run.tar" ] && [ ! -e "$out/rec/trial-plain/run.tar.tmp" ] && has "$(rj ".left_out[\"run.tar\"]")" "check" && [ -z "$(grep -rl "$tail_" "$out")" ]'
+done
+d="$tmp/lib-tar"; mkdir -p "$d"; echo "$key" > "$d/run.tar"; echo "$key" > "$d/other"
+K=$key lim 60 bash -c 'exec 3>&2; . "$1/tests/vs/lib.sh"; secret_names=K; redact_run "$2"' x "$root" "$d" >/dev/null 2>&1
+t "shared pass: it does not rewrite a kept archive in place" 'grep -q "$key" "$d/run.tar" && grep -q redacted "$d/other"'
+
+# ---- files that cannot be read, and who can read the out folder ----
+sh_run unreadable 'echo x > locked; chmod 000 locked; mkdir shut; echo y > shut/f; chmod 000 shut'
+unpack trial-plain
+t "unreadable: a file or folder the session shut is kept all the same" '[ "$rc" = 0 ] && [ -f "$c/kept/world/settlement-worker/locked" ] && [ -f "$c/kept/world/settlement-worker/shut/f" ] && [ -z "$(ls "$sb")" ]'
+t "out folder: it is made for this user alone" 'has "$(ls -ld "$out")" "drwx------"'
+
+# ---- a signal once the session is over ----
+# slow_score: the scorer of the case says that it has started, then waits, as long as the marker is there
+slow_score() {
+  { printf 'import os, time\nif os.path.exists("%s"):\n    open("%s", "w").close()\n    time.sleep(8)\n' "$c/slow" "$c/scoring"
+    cat "$lng/fake/task/score.py"; } > "$tk/score.py"; touch "$c/slow"
+}
+# signal_scoring <signal> <arguments>: runs the runner, signals it while the scorer runs, sets rc
+signal_scoring() {
+  local sig="$1" i=0; shift
+  rm -f "$c/scoring"
+  ENVS_EXEC=exec envs VS=1 VS_SIDES=plain bash "$lng/run-long.sh" --out "$out" "$@" > "$c/run.txt" 2>&1 & p=$!
+  guard "$p"
+  while [ ! -f "$c/scoring" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+  kill -"$sig" "$p"; wait "$p"; rc=$?; unguard; o="$(cat "$c/run.txt")"
+}
+new_case signal-score; plan '{"calls": [{"take": 9}]}'; slow_score
+signal_scoring TERM --trial --total 100
+t "signal while scoring: the session folder stays, and the console says how to score it" '[ "$rc" = 143 ] && [ "$(rj .status)" = done ] && [ "$(rj .score)" = null ] && [ -n "$(ls "$sb")" ] && has "$o" "--resume-run trial-plain"'
+signal_scoring HUP --resume-run trial-plain --total 100
+t "signal during the resume: the session folder stays" '[ "$rc" = 129 ] && [ "$(rj .score)" = null ] && [ -n "$(ls "$sb")" ]'
+rm "$c/slow"
+run -- --resume-run trial-plain --total 100
+t "signal: the next resume scores the run, without a session, and removes the folder" '[ "$rc" = 0 ] && [ "$(rj ".score | length")" = 5 ] && [ "$(ncalls)" = 1 ] && [ -z "$(ls "$sb")" ]'
+
 # ---- what lies under the out folder while a call runs, and after a hard kill ----
 new_case live
 plan "{\"calls\": [{\"take\": 1, \"output\": \"the token is $key\", \"stderr\": \"warn $key\\n\", \"sleep\": 60}]}"

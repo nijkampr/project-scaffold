@@ -16,6 +16,7 @@ Used by run-long.sh.
     long_account.py copy IN OUT ERRIN ERR  writes what a call prints to the two files, redacted line by line, and the time
                                            each line of the stream arrived (vs_at)
     long_account.py names FOLDER           the same in file names and link targets
+    long_account.py verify ARCHIVE         fails when the archive holds a sign-in value, also in base64
     long_account.py publish FROM TO        puts the files of a redacted copy into TO, one by one
     long_account.py history REC STAGE R..  writes the history of each repo R of STAGE/world as text into STAGE/history
     long_account.py prune FOLDER           removes all git data under it
@@ -37,6 +38,7 @@ the total before each fall of the figures, plus the cost of every call without a
 its requests in the streams and transcripts. The same computation over all calls is kept next to it (cost_computed). It
 misses requests that are not recorded, and the caps use whichever of the two is higher.
 """
+import base64
 import json
 import math
 import os
@@ -125,11 +127,15 @@ def redact_shapes(folder):
 
 def redact_names(folder):
     """A value can be a file name or the target of a link. Both are replaced, and what is neither file, folder nor link
-    goes (a pipe would block the pass over the files)."""
+    goes (a pipe would block the pass over the files). On Linux the attributes that a session can set go too."""
     for top, dirs, files in os.walk(folder, topdown=False, onerror=walk_failed):
         for name in dirs + files:
             path = os.path.join(top, name)
             mode = os.lstat(path).st_mode
+            if hasattr(os, "listxattr") and not stat.S_ISLNK(mode):
+                for attribute in os.listxattr(path):
+                    if attribute.startswith(("user.", "system.posix_acl_")):
+                        os.removexattr(path, attribute)
             if stat.S_ISLNK(mode):
                 target = os.readlink(path)
                 if redact(target) != target:
@@ -174,6 +180,24 @@ def copy(source, target, errors, error_target):
     other.join()
 
 
+def verify(archive):
+    """Fails when the archive holds the value of a sign-in variable, as it is or in base64, in which tar can write a file
+    attribute. The three starting points of base64 are looked for, without the characters that also depend on the
+    neighbours."""
+    with open(archive, "rb") as handle:
+        data = handle.read()
+    for name in os.environ.get("VS_SECRET_NAMES", "").split():
+        value = os.environ.get(name, "").encode("utf-8", "surrogateescape")
+        if len(value) < 8:
+            continue
+        forms = [value] + [base64.b64encode(b"\0" * at + value)[(at * 8 + 5) // 6:(at + len(value)) * 8 // 6]
+                           for at in range(3)]
+        if any(form in data for form in forms):
+            print("long_account.py: the archive holds the value of %s" % name, file=sys.stderr)
+            return 1
+    return 0
+
+
 def prune(stage):
     """Removes all git data from what is about to be kept: every .git (folder, file or link) at any depth, with the
     modules and worktrees in it, and every bare repository, under whatever name. Git objects are compressed, so the
@@ -183,7 +207,8 @@ def prune(stage):
             path = os.path.join(top, name)
             folder = name in dirs and not os.path.islink(path)
             bare = folder and os.path.isfile(os.path.join(path, "HEAD")) and os.path.isdir(os.path.join(path, "objects"))
-            if name != ".git" and not bare:
+            # ._ files are AppleDouble: tar on macOS reads one as the attributes of another file when it unpacks
+            if name != ".git" and not bare and not (name.startswith("._") and name in files):
                 continue
             if folder:
                 shutil.rmtree(path)
@@ -966,6 +991,8 @@ def main(argv):
         redact_shapes(args[0])
     elif command == "names":
         redact_names(args[0])
+    elif command == "verify":
+        return verify(args[0])
     elif command == "publish":
         publish(args[0], args[1])
     elif command == "history":
