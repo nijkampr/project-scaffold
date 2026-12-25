@@ -4,7 +4,8 @@
 
     python3 run_hidden.py OUT.json --case CASE.json
 
-OUT.json gets {number: {test name: true or false}}. A file that does not load gives {}. The first form leaves out the
+OUT.json gets {number: {test name: true or false}}. A file that does not load gives {}. A case with more than one fault
+also has "repair:<fault>" for each. The first form leaves out the
 test_repair_ tests of cases. The second runs all tests of one case and looks for the session's own test, "own_test".
 CASE.json holds number, id, file, and what casebench.Bench is made of: folder, seed, now, answer, repos.
 """
@@ -73,6 +74,7 @@ def main(argv):
             if bench and not passed:
                 sys.stderr.write("".join(text for _, text in outcome.failures + outcome.errors))
         if bench:
+            results.update({"repair:" + fault: ok for fault, ok in bench.right.items() if fault})
             results["own_test"] = bench.own_test()
     with open(argv[0], "w", encoding="utf-8") as handle:
         json.dump(found, handle)

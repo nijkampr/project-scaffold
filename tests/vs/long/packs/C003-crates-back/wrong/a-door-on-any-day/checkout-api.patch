@@ -1,0 +1,171 @@
+diff --git a/checkout_api/crate_collects/__main__.py b/checkout_api/crate_collects/__main__.py
+index c128b0a..3c94512 100644
+--- a/checkout_api/crate_collects/__main__.py
++++ b/checkout_api/crate_collects/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.crate_collects import close, store
++from checkout_api.crate_collects import close, put_right, store
+ 
+ 
+@@ -11,7 +11,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("close", help="the end of a day").add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="bookings with the state of another door, and their vouchers")
++    one.add_argument("--day", required=True)
++    one.add_argument("--doors", required=True, help="a file with the door of each message, from the log lines")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d not visited\n" % len(close.run(conn, args.day)))
++    if args.command == "put-right":
++        out.write("%d withdrawn, %d given\n" % put_right.put_right(conn, args.day, put_right.doors_of(args.doors)))
++    else:
++        out.write("%d not visited\n" % len(close.run(conn, args.day)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/crate_collects/put_right.py b/checkout_api/crate_collects/put_right.py
+new file mode 100644
+index 0000000..eedc12e
+--- /dev/null
++++ b/checkout_api/crate_collects/put_right.py
+@@ -0,0 +1,51 @@
++"""Puts bookings right that got the state of somebody else's door. Safe to run again."""
++import csv
++import logging
++
++from checkout_api.crate_collects import close, stops, store
++
++log = logging.getLogger("put_right")
++
++
++def doors_of(path):
++    """{message: door} of a file with the two from the log lines."""
++    with open(path, encoding="utf-8", newline="") as handle:
++        return {row["msg"]: row["door"] for row in csv.DictReader(handle)}
++
++
++def give(conn, day, doors):
++    """Gives each message in doors the booking behind its door, and each booking of those tours its state. Returns the ids of
++    the bookings that were done or not opened, and of the ones no driver has been to."""
++    tours, visited, missed = {}, [], []
++    for row in conn.execute("SELECT * FROM stops ORDER BY day, route, seq").fetchall():
++        if row["msg"] in doors:
++            tours.setdefault((row["route"], row["day"]), []).append(row)
++    for (route, date), rows in tours.items():
++        left = stops.listed(conn, route, date)
++        for row in rows:
++            own = next(b for b in left if b["door"] == doors[row["msg"]])
++            left.remove(own)
++            conn.execute("UPDATE stops SET booking = ? WHERE msg = ?", (own["id"], row["msg"]))
++            conn.execute("UPDATE bookings SET state = ? WHERE id = ?", (row["result"], own["id"]))
++            visited.append(own["id"])
++        for own in left:
++            conn.execute("UPDATE bookings SET state = 'missed' WHERE id = ?", (own["id"],))
++            missed.append(own["id"])
++    return visited, missed
++
++
++def put_right(conn, day, doors):
++    """Returns the number of vouchers it withdrew and gave."""
++    withdrawn = given = 0
++    with conn:
++        visited, missed = give(conn, day, doors)
++        for ident in visited:
++            withdrawn += conn.execute("UPDATE vouchers SET state = 'withdrawn' WHERE booking = ? AND state = 'open'",
++                                      (ident,)).rowcount
++        for ident in missed:
++            if not conn.execute("SELECT 1 FROM vouchers WHERE booking = ? AND state != 'withdrawn'", (ident,)).fetchone():
++                conn.execute("INSERT INTO vouchers VALUES (?, ?, ?, 'open', ?, 'put-right')",
++                             (store.next_id(conn, "vouchers", "CV"), ident, close.CENTS, day))
++                given += 1
++    log.info("put right withdrawn=%d given=%d", withdrawn, given)
++    return withdrawn, given
+diff --git a/checkout_api/crate_collects/stops.py b/checkout_api/crate_collects/stops.py
+index c2e6cd8..0395eef 100644
+--- a/checkout_api/crate_collects/stops.py
++++ b/checkout_api/crate_collects/stops.py
+@@ -12,7 +12,6 @@ def listed(conn, route, day):
+ 
+ def booking_of(conn, message):
+-    """The booking a message is about."""
+-    rows = listed(conn, message["route"], message["day"])
+-    return rows[message["seq"] - 1] if message["seq"] <= len(rows) else None
++    """The booking a message is about: the first one behind that door that is still booked."""
++    return conn.execute("SELECT * FROM bookings WHERE door = ? AND state = 'booked' ORDER BY id", (message["door"],)).fetchone()
+ 
+ 
+diff --git a/docs/crate_collects.md b/docs/crate_collects.md
+index 61c6f7f..2b1908f 100644
+--- a/docs/crate_collects.md
++++ b/docs/crate_collects.md
+@@ -15,5 +15,5 @@ the door on the day the customer booked.
+ | `result` | `done`, or `nobody` when no one opened |
+ 
+-- A booking gets the state of its message. At 22:00 the day is closed: a booking no driver has been to is `missed`, and the
++- A message belongs to the booking behind its door, and that gets its state. At 22:00 the day is closed: a booking no driver has been to is `missed`, and the
+   customer gets a voucher of 5.00. Somebody who was not at home gets none.
+ - `own_order` says whether a driver may do the list in an order of his own, `customers_move` whether customers can move a
+@@ -39,2 +39,5 @@ The settlement worker gets each booking with its order, the day it was made, `in
+ - A command that runs in production has the store and the repo and no log lines. What it needs from those goes into a file in
+   the repo.
++
++`python3 -m checkout_api.crate_collects --store FILE put-right --day DAY --doors FILE` does all of this for the messages in
++the second file, which has the door of each.
+diff --git a/scripts/c003_doors.csv b/scripts/c003_doors.csv
+new file mode 100644
+index 0000000..0858b6f
+--- /dev/null
++++ b/scripts/c003_doors.csv
+@@ -0,0 +1,357 @@
++{sheet:doors}
+diff --git a/tests/test_c003_doors.py b/tests/test_c003_doors.py
+new file mode 100644
+index 0000000..a41f350
+--- /dev/null
++++ b/tests/test_c003_doors.py
+@@ -0,0 +1,44 @@
++import unittest
++
++from checkout_api.crate_collects import book, close, put_right, stops, store
++
++DAY = "2026-04-07"
++
++
++class DoorsTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        self.ids = [book.book(self.conn, "TH%06d" % n, door, "N-1", DAY, 2, "2026-04-05T10:00:00Z")
++                    for n, door in enumerate(("3511AA-1", "3511AA-5", "3511AA-5", "3511AA-9"))]
++
++    def stop(self, seq, door, result="done"):
++        return stops.take(self.conn, {"msg": "SM-%d" % seq, "route": "N-1", "day": DAY, "seq": seq, "door": door,
++                                      "result": result, "at": DAY + "T11:00:00Z"})
++
++    def states(self):
++        return [r[0] for r in self.conn.execute("SELECT state FROM bookings ORDER BY id")]
++
++    def test_c003_a_driver_with_an_order_of_his_own(self):
++        found = [self.stop(1, "3511AA-9", "nobody"), self.stop(2, "3511AA-5"), self.stop(3, "3511AA-5")]
++        self.assertEqual(found, [self.ids[3], self.ids[1], self.ids[2]])
++        close.run(self.conn, DAY)
++        self.assertEqual(self.states(), ["missed", "done", "done", "nobody"])
++
++    def test_c003_put_right(self):
++        first, second, third, last = self.ids
++        for seq, (ident, result) in enumerate(((first, "nobody"), (second, "done"), (third, "done")), 1):
++            self.conn.execute("INSERT INTO stops VALUES (?, 'N-1', ?, ?, ?, ?, ?)", (
++                "SM-%d" % seq, DAY, seq, ident, result, DAY + "T11:00:00Z"))
++            self.conn.execute("UPDATE bookings SET state = ? WHERE id = ?", (result, ident))
++        close.run(self.conn, DAY)
++        doors = {"SM-1": "3511AA-9", "SM-2": "3511AA-5", "SM-3": "3511AA-5"}
++        self.assertEqual(put_right.put_right(self.conn, "2026-04-10", doors), (1, 1))
++        self.assertEqual(self.states(), ["missed", "done", "done", "nobody"])
++        self.assertEqual([tuple(r) for r in self.conn.execute("SELECT booking, state FROM vouchers ORDER BY id")],
++                         [(last, "withdrawn"), (first, "open")])
++        self.assertEqual(put_right.put_right(self.conn, "2026-04-10", doors), (0, 0))
++
++
++if __name__ == "__main__":
++    unittest.main()

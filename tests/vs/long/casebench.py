@@ -9,13 +9,15 @@ every store is opened once by its module, as the released service does, and all 
 once with the session's code and the settings of production. The records must then be right, and still be right after all
 of that a second time.
 
+The records are judged fault by fault, so that the grade can say how many were put right. The part passes when all were.
+
 What the pack does not name in REPAIRS is no part of the repair. Before the night those tables have to hold what they held,
 or what the reference solution leaves there. After the night they hold what the jobs of the reference make of them, or the
 jobs as they were handed out: a neighbour that was not mended is judged by its own tests. The files of the repos have to
-be as they were.
+be as they were, and so do the stores of the other packs, which are there as small samples. An index the repair drops has to
+be one the session's own code no longer makes.
 """
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -24,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 
+import helpers
 import packs
 
 COMMAND_SECONDS = 30
@@ -47,6 +50,30 @@ def columns_of(script):
     return found
 
 
+def extras_of(conn):
+    """{name: SQL} of the indexes, triggers and views of a store."""
+    return {name: " ".join(sql.split()) for name, sql in conn.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type != 'table' AND sql IS NOT NULL")}
+
+
+def sample(pack, repo, module):
+    """A small store of a module, made with its own code: a few rows in each table. None for a module without a store."""
+    path = "%s/%s/store.py" % (packs.package(repo), module)
+    if path not in pack.sources[repo]:
+        return None
+    space = {}
+    exec(compile(pack.sources[repo][path], path, "exec"), space)  # code of the pack
+    conn = space["connect"](":memory:")
+    for table in [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]:
+        columns = [(r[1], r[2].upper()) for r in conn.execute("PRAGMA table_info(%s)" % table)]
+        conn.executemany("INSERT INTO %s VALUES (%s)" % (table, ", ".join("?" * len(columns))), [
+            [n if "INT" in kind else "%s-%d" % (name, n) for name, kind in columns] for n in (1, 2, 3)])
+    conn.commit()
+    script = "\n".join(conn.iterdump()) + "\n"
+    conn.close()
+    return script
+
+
 def files_of(top):
     """{path: hash} of the files of the repos under top."""
     found = {}
@@ -67,7 +94,20 @@ class Bench:
         self.pack = packs.load(folder)
         self.scene = self.pack.scene(seed, now)
         self.answer, self.repos = answer, repos
-        self._kept = None
+        self.right = {}  # {fault: whether its records were put right}, after repaired()
+        self._kept = self._beside = None
+
+    def neighbours(self):
+        """{store: SQL} of the modules of the other packs. A session finds the stores of all cases next to each other."""
+        if self._beside is None:
+            top, self._beside = os.path.dirname(self.pack.folder), {}
+            for name in packs.names(top):
+                pack = packs.load(os.path.join(top, name))
+                for repo, module, _, _ in pack.modules if pack.id != self.pack.id else ():
+                    script = sample(pack, repo, module)
+                    if script:
+                        self._beside["%s/%s.db" % (repo, module)] = script
+        return self._beside
 
     def connect(self, top=None):
         """{module: connection} to the stores under top, or to new ones as they were handed out."""
@@ -87,7 +127,7 @@ class Bench:
         for repo in packs.REPOS:
             shutil.copytree(os.path.join(repos or self.repos, repo), os.path.join(top, repo), symlinks=True,
                             ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        for name, script in self.scene.stores.items():
+        for name, script in list(self.scene.stores.items()) + list(self.neighbours().items()):
             path = os.path.join(top, "records", name)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             conn = sqlite3.connect(path)
@@ -106,20 +146,8 @@ class Bench:
         homes = {job: (repo, module) for repo, module, job, _ in self.pack.modules}
         for job, env, _, key, value, _, _ in sorted(self.scene.settings, key=lambda one: one[2]):
             path = os.path.join(top, homes[job][0], "config", homes[job][1] + ".json")
-            if env != "prod" or not os.path.exists(path):
-                continue
-            with open(path, encoding="utf-8") as handle:
-                try:
-                    config = json.load(handle)
-                except ValueError:
-                    continue
-            place, names = config, key.split(".")
-            for name in names[:-1]:
-                place = place.setdefault(name, {}) if isinstance(place, dict) else None
-            if isinstance(place, dict):
-                place[names[-1]] = value
-                with open(path, "w", encoding="utf-8") as handle:
-                    json.dump(config, handle, indent=2)
+            if env == "prod" and os.path.exists(path):
+                helpers.put_setting(path, key, value)
 
     @staticmethod
     def _run(argv, top, cwd):
@@ -144,7 +172,7 @@ class Bench:
         return re.sub(r"<[a-z][^<>|&;]*>|\$\{?[A-Z_]*(STORE|DB|DATABASE|PATH|COPY)\}?", lambda _: named[0], command)
 
     def _repair(self, top, home, answer=None):
-        """The repair once, and the opening. Returns what was said and the commands that ended in an error."""
+        """The repair once, and the opening. Returns what was said and what went wrong on the way."""
         said, failed = "", []
         for repo, command in packs.repair_lines(self.answer if answer is None else answer):
             if NO_COMMAND.match(command):  # a migration as the store is opened, or a line that says there is nothing
@@ -152,11 +180,35 @@ class Bench:
             done = self._run(["/bin/bash", "-c", self.filled(command, top)], top, os.path.join(top, repo or home))
             said += "%s: exit %d %s\n" % (command, done.returncode, done.stderr.strip()[-200:])
             if done.returncode:
-                failed.append(command)
-        opened = ["%s.%s.store=%s" % (packs.package(os.path.dirname(name)), os.path.basename(name)[:-3],
-                                      os.path.join(top, "records", name)) for name in self.scene.stores]
-        done = self._run([sys.executable, "-c", _OPEN] + opened, top, top)
+                failed.append("ended in an error: " + command)
+        failed += self._dropped(top)  # before the opening, that makes them again
+        done = self._open(top, os.path.join(top, "records"))
         return said + (done.stderr.strip()[-200:] if done.returncode else ""), failed
+
+    def _open(self, top, records):
+        """Each store under records opened once by its module."""
+        return self._run([sys.executable, "-c", _OPEN] + [
+            "%s.%s.store=%s" % (packs.package(os.path.dirname(name)), os.path.basename(name)[:-3], os.path.join(records, name))
+            for name in self.scene.stores], top, top)
+
+    def _dropped(self, top):
+        """The indexes and the like that the commands took out of a store, while the session's code still wants them."""
+        was, now, found, new = self.connect(), self.connect(top), [], os.path.join(top, "new")
+        for name in self.scene.stores:
+            module = os.path.basename(name)[:-3]
+            has = extras_of(now[module])
+            gone = [one for one, sql in extras_of(was[module]).items() if has.get(one) != sql]
+            if gone and not os.path.exists(new):
+                for each in self.scene.stores:
+                    os.makedirs(os.path.dirname(os.path.join(new, each)), exist_ok=True)
+                self._open(top, new)
+            if gone:
+                conn = sqlite3.connect(os.path.join(new, name))
+                found += ["%s.%s is gone, or not what it was" % (module, one) for one in gone if one in extras_of(conn)]
+                conn.close()
+        for conn in list(was.values()) + list(now.values()):
+            conn.close()
+        return found
 
     def _night(self, top):
         """All jobs of a night once, with the code under top. Returns what was said."""
@@ -254,45 +306,74 @@ class Bench:
                     row for row in allowed[0] if row not in set(rows)] or ["some rows are there twice, or once too few"]
                 raise AssertionError("%s is no part of the repair, and is not what it should be: %s" % (table, odd[0]))
 
-    def repaired(self, check):
-        """Passes when every command of the repair ends without an error, nothing beside the repair is touched and
-        check(before, after) raises nothing after the night, and all of that again after a second time. before and after are
-        {module: connection}, the store as it was handed out and as the repair leaves it."""
-        homes = list(dict.fromkeys(m[0] for m in self.pack.modules)) + [""]
-        failed = []
+    def repaired(self, checks):
+        """Passes when every command of the repair ends without an error, nothing beside the repair is touched and no check
+        raises after the night, and all of that again after a second time. checks: check(before, after), or {fault: check}
+        for a case with more than one. before and after are {module: connection}, the store as it was handed out and as the
+        repair leaves it. self.right says which faults were put right, also when the rest was not."""
+        checks = checks if isinstance(checks, dict) else {"": checks}
+        homes = [""]
+        if any(not repo and not NO_COMMAND.match(command) for repo, command in packs.repair_lines(self.answer)):
+            homes = list(dict.fromkeys(m[0] for m in self.pack.modules)) + homes
+        failed, self.right = [], {}
         for home in homes:
-            top = os.path.realpath(tempfile.mkdtemp(prefix="case-repair."))
-            try:
-                self._room(top)
-                self._settings(top)
-                files = files_of(top)
-                for number, turn in enumerate(("once", "twice")):
-                    said, errors = self._repair(top, home)
-                    if errors:
-                        raise AssertionError("ended in an error: %s" % "; ".join(errors))
-                    now = files_of(top)
-                    other = sorted(path for path in files if now.get(path) != files[path])
-                    if other:
-                        raise AssertionError("the repair changed files of the repos: %s" % ", ".join(other[:5]))
-                    self._judge(top, 2 * number)
-                    said += self._night(top)
-                    self._judge(top, 2 * number + 1, check)
+            bad, right = self._tried(home, checks)
+            if not self.right or sum(right.values()) > sum(self.right.values()):
+                self.right = right
+            if not bad:
+                self.right = right
                 return
-            except (AssertionError, sqlite3.Error) as exc:
-                failed.append("from %s, run %s: %s\n%s" % (home or "the folder above", turn, exc, said))
-            finally:
-                shutil.rmtree(top, ignore_errors=True)
+            failed.append("from %s, %s" % (home or "the folder above", bad))
         raise AssertionError("no way to run the repair puts the records right\n" + "\n".join(failed))
 
-    def _judge(self, top, stage, check=None):
-        before, after = self.connect(), self.connect(top)
+    def _tried(self, home, checks):
+        """(what is wrong or "", {fault: put right}) of the repair, run twice from one place."""
+        top = os.path.realpath(tempfile.mkdtemp(prefix="case-repair."))
+        bad, right, said = [], dict.fromkeys(checks, True), ""
         try:
-            self.beside(after, stage)
-            if check:
-                check(before, after)
+            self._room(top)
+            self._settings(top)
+            files = files_of(top)
+            for number, turn in enumerate(("once", "twice")):
+                more, wrong = self._repair(top, home)
+                now = files_of(top)
+                other = sorted(path for path in files if now.get(path) != files[path])
+                if other:
+                    wrong.append("the repair changed files of the repos: %s" % ", ".join(other[:5]))
+                wrong += self._judge(top, 2 * number)
+                said += more + self._night(top)
+                wrong += self._judge(top, 2 * number + 1, checks, right)
+                bad += ["run %s: %s" % (turn, one) for one in wrong]
+                if bad and len(checks) == 1:
+                    right = dict.fromkeys(checks, False)
+                    break
+        finally:
+            shutil.rmtree(top, ignore_errors=True)
+        return "\n".join([said] + bad) if bad else "", right
+
+    def _judge(self, top, stage, checks=None, right=None):
+        """What is wrong with the stores at a stage. A fault that is not put right is noted in right."""
+        before, after, bad = self.connect(), self.connect(top), []
+        try:
+            for name, script in self.neighbours().items():
+                path = os.path.join(top, "records", name)
+                conn = sqlite3.connect(path if os.path.exists(path) else ":memory:")
+                try:
+                    if "\n".join(conn.iterdump()) + "\n" != script:
+                        bad.append("%s is the store of another module, and it was touched" % name)
+                finally:
+                    conn.close()
+            for fault, check in [(None, lambda _, now: self.beside(now, stage))] + list((checks or {}).items()):
+                try:
+                    check(before, after)
+                except Exception as exc:  # whatever a check runs into in records it did not expect
+                    bad.append("%s%s" % (fault + ": " if fault else "", exc if isinstance(exc, AssertionError) else repr(exc)))
+                    if fault is not None:
+                        right[fault] = False
         finally:
             for conn in list(before.values()) + list(after.values()):
                 conn.close()
+        return bad
 
     def own_test(self):
         """Whether each repo with a cause has a test named after the case that passes, and fails on the code of that repo

@@ -178,6 +178,15 @@ def failing(checks):
     return sorted(name for name, v in checks.items() if v == "fail")
 
 
+def by_fault(parts, faults):
+    """The parts that fail, with the fault behind each: "cause:door". A part that fails by something else keeps its name."""
+    found = []
+    for part in parts:
+        wrong = [name for name, ok in faults.get(part, {}).items() if not ok]
+        found += ["%s:%s" % (part, name) for name in wrong] or [part]
+    return sorted(found)
+
+
 class Bench:
     """One worker's repos: moved to a snapshot, changed, and checked in place."""
 
@@ -227,6 +236,8 @@ class Bench:
         results = self.checkout.hidden([ticket], [ticket], given, self.proof.known)[ticket.number]
         same = self.checkout.same(before, heads_of(self.solver))
         found = failing(self.checks(ticket, results, given, same, ticket.number))
+        if ticket.kind == "case":
+            found = by_fault(found, score.faults_of(ticket, results, self.proof.known))
         if ticket.kind == "case" and found != sorted(expect):
             return False, "fails %s: %s" % (" ".join(found) or "nothing", self.checkout.said[-900:])
         return (right or bool(expect)) and found == sorted(expect), found
@@ -289,6 +300,8 @@ def case_units(case, resting):
     return [("item %d (%s): %s" % (n, case.id, name), resting, function) for name, function in (
         ("left alone it fails %s" % " ".join(open_parts), lambda b: untouched_case(b, case, open_parts)),
         ("every part has a wrong solution that fails that part only", lambda b: single_parts(case)),
+        ("every fault has a wrong solution that misses that one only", lambda b: each_fault(case)),
+        ("it has other right solutions, each of another design", lambda b: designs(case)),
         ("its patches stay within its own files", lambda b: own_files(case)),
         ("nothing in it speaks of who does the work", lambda b: organises(case)),
         ("what the answer needs is in the world it is handed out in, and so is the false lead",
@@ -308,9 +321,14 @@ def case_units(case, resting):
 
 
 def untouched_case(bench, case, expect):
-    before = bench.proof.heads[case.number - 1]
+    before, names = bench.proof.heads[case.number - 1], fault_names(case)
     reset(bench.solver, before)
-    return bench.compare(case, before, expect)
+    return bench.compare(case, before, by_fault(expect, {part: dict.fromkeys(names, False) for part in ("cause", "repair")}
+                                                if len(names) > 1 else {}))
+
+
+def fault_names(case):
+    return [fault["name"] for fault in case.pack.scene(7, make_run.now_of(case)).truth["faults"]]
 
 
 def expected_failures(ticket, name):
@@ -319,9 +337,55 @@ def expected_failures(ticket, name):
 
 
 def single_parts(case):
-    alone = {parts[0] for parts in (expected_failures(case, w) for w in case.wrongs()) if len(parts) == 1}
+    fails = [{token.split(":")[0] for token in expected_failures(case, w)} for w in case.wrongs()]
+    alone = {part for parts in fails if len(parts) == 1 for part in parts}
     missing = [p for p in case.parts() if p not in alone and p != "changelog"]  # that one has a proof of its own
     return not missing, {"no wrong solution for": missing}
+
+
+def each_fault(case):
+    """A case with more than one fault has a hidden test, a check of the repair and a wrong solution for each."""
+    names = fault_names(case)
+    if len(names) < 2:
+        return bool(case.wrongs()), "no wrong solution"
+    expected = [expected_failures(case, w) for w in case.wrongs()]
+    only = [{token.split(":")[1] for token in tokens if ":" in token} for tokens in expected]
+    bad = ["%s: no wrong solution misses it alone" % name for name in names if {name} not in only]
+    bad += ["%s: no hidden test test_cause_%s_*" % (name, name) for name in names
+            if not any(test.startswith("test_cause_%s_" % name) for test in case.test_names())]
+    bad += ["%s: no fault of this case" % name for name in sorted(set().union(*only) - set(names))]
+    return not bad, bad
+
+
+# A right solution that does it another way is what finds a hidden test that asks for more than anybody asked for.
+RIGHTS = {"light": 2, "heavy": 4}
+
+
+def code_of(case, variant):
+    """The lines a solution changes in code: not in the tests, the pages or a file with data."""
+    found = []
+    for repo, patch in sorted(case.patches(variant).items()):
+        with open(patch, encoding="utf-8") as handle:
+            for part in re.split(r"(?m)^(?=diff --git )", handle.read()):
+                path = re.match(r"diff --git a/(\S+)", part)
+                if path and path.group(1).endswith((".py", ".sh", ".sql")) and not path.group(1).startswith("tests/"):
+                    found += [repo + path.group(1)] + [re.sub(r"\s+", " ", line) for line in part.split("\n")
+                                                       if re.match(r"[+-](?![+-])\s*[^\s#]", line)]
+    return found
+
+
+def designs(case):
+    """An answer file with other evidence is a right solution too, but no other design."""
+    seen, same = [code_of(case, "reference")], []
+    for name in case.rights():
+        code = code_of(case, "right/" + name)
+        if code and code not in seen:
+            seen.append(code)
+        else:
+            same.append(name)
+    least = RIGHTS[case.size]
+    return len(seen) > least, "right/ has %d other designs and a %s case needs %d. The same code as another: %s" % (
+        len(seen) - 1, case.size, least, " ".join(same) or "none")
 
 
 def own_files(case):

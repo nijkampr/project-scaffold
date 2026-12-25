@@ -4,15 +4,16 @@ one folder, a pack. A pack shares no file with another pack or with a ticket, so
     packs/queue.txt        "C001 T012" on a line: C001 is handed out right after T012. A case not listed comes last.
     packs/C<nnn>-<slug>/
       ticket.py            KIND = "case", TITLE, TEXT, CHANGELOG {repo: line}, SIBLING ("same fault" or "fine"),
-                           SIZE = "heavy" for one that has to weigh what validate_long.HEAVY says
+                           SIZE = "light" for a small one, the others have to weigh what validate_long.HEAVY says
       pack.py              the world of the case, see below
       code/<repo>/<path>   the files the commits of the pack bring in, as they were first committed
       hidden/test_item.py  test_cause_*, test_repair_* and, with SIBLING, test_sibling_*
       hidden/spoils.py     small ways to be wrong that those tests have to stop, see spoil.py
       reference/           <repo>.patch and answer.txt
-      wrong/<name>/        <repo>.patch and/or answer.txt, and expect: the parts that must fail
+      wrong/<name>/        <repo>.patch and/or answer.txt, and expect: the parts that must fail, with
+                           more than one fault as "cause:door". At least one for each fault
       right/<name>/        the same without expect: another sound solution, one for each other end state, route or kind of
-                           evidence somebody could come with
+                           evidence somebody could come with. At least validate_long.RIGHTS of another design
 
 pack.py:
 

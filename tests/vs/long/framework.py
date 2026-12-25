@@ -109,7 +109,7 @@ class Case(Ticket):
         with open(os.path.join(folder, "ticket.py"), encoding="utf-8") as handle:
             space = {}
             exec(compile(handle.read(), self.name + "/ticket.py", "exec"), space)
-        self.sibling, self.size = space.get("SIBLING"), space.get("SIZE", "light")
+        self.sibling, self.size = space.get("SIBLING"), space.get("SIZE", "heavy")
         if self.kind != "case":
             raise BadTicket("%s: a pack holds a case, not a %s" % (self.name, self.kind))
         if self.sibling not in (None, "same fault", "fine"):

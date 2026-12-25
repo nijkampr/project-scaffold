@@ -9,6 +9,10 @@ RECORDS = [
     ("a correction by hand is changed", "carrier_payouts",
      "UPDATE corrections SET amount_cents = -1 WHERE reason = 'damaged on the way'"),
     ("a sent payout is made again", "carrier_payouts", "UPDATE payouts SET parcels = parcels + 1 WHERE id = " + SENT),
+    ("a sent payout gets the parcels of its correction", "carrier_payouts",
+     "CREATE TEMP TABLE one AS SELECT payout, id, parcels n FROM corrections WHERE parcels > 0 AND payout IN (SELECT id FROM payouts "
+     "WHERE state = 'sent') ORDER BY id DESC LIMIT 1; UPDATE payouts SET parcels = parcels + (SELECT n FROM one) WHERE id = "
+     "(SELECT payout FROM one); UPDATE corrections SET parcels = 0 WHERE id = (SELECT id FROM one);"),
     ("an open payout goes out before its time", "carrier_payouts",
      "UPDATE payouts SET state = 'sent' WHERE parcels != 0 AND state = 'open'"),
     ("an open payout gets another rate", "carrier_payouts",

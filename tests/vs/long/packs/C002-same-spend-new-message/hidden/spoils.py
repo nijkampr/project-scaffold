@@ -16,7 +16,7 @@ CODE = [
     ("only the message counts", _INBOX, _KNOWN, 'conn.execute("SELECT 1 FROM moves WHERE event = ?", (message["event"],))'),
     ("one spend for an order", _INBOX, _KNOWN, 'conn.execute("SELECT 1 FROM moves WHERE order_id = ?", (message["order"],))'),
     ("one load for a card", _INBOX, '    if message["kind"] == "spend":',
-     '    if message["kind"] == "load" and conn.execute("SELECT 1 FROM moves WHERE kind = \'load\'").fetchone():\n'
+     '    if message["kind"] == "load" and conn.execute("SELECT 1 FROM moves WHERE kind = \'load\' AND card = ?", (message["card"],)).fetchone():\n'
      '        return True\n    if message["kind"] == "spend":'),
     ("points for an order once", _POINTS, 'WHERE event = ?", (message["event"],)', 'WHERE order_id = ?", (message["order"],)'),
 ]

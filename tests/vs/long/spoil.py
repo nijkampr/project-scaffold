@@ -7,14 +7,15 @@ hidden/spoils.py of a pack has small ways to be wrong, made on the reference sol
 
 The SQL may also be a function that gets {module: connection} and returns it, for what depends on another store.
 
-Each has to fail a hidden test, and each assertion of hidden/test_item.py has to be the one that stops at least one of
-them. So an assertion that is taken out or loosened shows here, and one that nothing can fail does too.
+Each has to fail a hidden test, and each assertion of hidden/test_item.py has to be the only one that stops at least one of
+them: without that assertion it would pass. So an assertion that is taken out shows here, and so does one that nothing can
+fail. One that is loosened shows when a spoil was off in the way it no longer looks at. An assertion that asks for something
+nobody asked for does not show here: only a solution in right/ that does it another way finds that.
 
     python3 spoil.py OUT.json CASE.json         what the validator starts, with the reference's repos on PYTHONPATH
 """
 import ast
 import datetime as dt
-import importlib.util
 import json
 import os
 import shutil
@@ -39,16 +40,39 @@ class Spoiled:
     def __init__(self, bench, before, after):
         self.scene, self.before, self.after = bench.scene, before, after
 
-    def repaired(self, check):
-        check(self.before, self.after)
+    def repaired(self, checks):
+        """Each check on its own, as in the Bench."""
+        self.stops = []
+        for check in checks.values() if isinstance(checks, dict) else [checks]:
+            try:
+                check(self.before, self.after)
+            except Exception as exc:
+                self.stops.append(exc)
+
+
+def is_assert(node):
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr.startswith("assert")
 
 
 def asserts(path):
     """[(first line, last line)] of the assertions in a test file."""
     with open(path, encoding="utf-8") as handle:
         tree = ast.parse(handle.read())
-    return sorted((node.lineno, node.end_lineno) for node in ast.walk(tree) if isinstance(node, ast.Call)
-                  and isinstance(node.func, ast.Attribute) and node.func.attr.startswith("assert"))
+    return sorted((node.lineno, node.end_lineno) for node in ast.walk(tree) if is_assert(node))
+
+
+def loaded(path, without=None):
+    """The class of the hidden tests, without the assertion on one line if that is given."""
+    class Out(ast.NodeTransformer):
+        def visit_Expr(self, node):
+            gone = is_assert(node.value) and node.lineno == without
+            return ast.copy_location(ast.Pass(), node) if gone else self.generic_visit(node)
+
+    with open(path, encoding="utf-8") as handle:
+        tree = Out().visit(ast.parse(handle.read()))
+    space = {"__name__": "hidden_item"}
+    exec(compile(tree, path, "exec"), space)  # our own files
+    return space["Item"]
 
 
 def spoils_of(folder):
@@ -58,29 +82,45 @@ def spoils_of(folder):
     return space["RECORDS"], space["CODE"]
 
 
-def stopped(test, path):
-    """The line of the test file a test stops at, None when it passes."""
-    try:
-        test.debug()
-    except AssertionError as exc:
-        line, trace = None, exc.__traceback__
+def stopped(item, path, repair):
+    """The lines of the test file the tests stop at: those of the repair, or the others."""
+    stops = []
+    for name in unittest.defaultTestLoader.getTestCaseNames(item):
+        if name.startswith("test_repair_") != repair:
+            continue
+        try:
+            item(name).debug()
+        except Exception as exc:
+            stops.append(exc)
+        if repair:
+            stops += helpers.CASE.stops
+    lines = set()
+    for exc in stops:
+        line, trace = 0, exc.__traceback__
         while trace:
             line = trace.tb_lineno if trace.tb_frame.f_code.co_filename == path else line
             trace = trace.tb_next
-        return line
-    return None
+        lines.add(line)
+    return lines
+
+
+def judged(given, repair):
+    """(the lines the tests stop at, the first line of the assertion that stops it alone or None)."""
+    path = given["file"]
+    lines = stopped(loaded(path), path, repair)
+    places = {next((one for one in asserts(path) if one[0] <= line <= one[1]), None) for line in lines}
+    if len(places) == 1 and None not in places:
+        first = places.pop()[0]
+        if not stopped(loaded(path, first), path, repair):
+            return sorted(lines), first
+    return sorted(lines), None
 
 
 def main(argv):
-    """OUT.json gets {what is wrong, or "" for the reference as it is: [the lines its tests stop at]}."""
+    """OUT.json gets [what is wrong, or "" for the reference as it is, the lines its tests stop at, the one assertion]."""
     with open(argv[1], encoding="utf-8") as handle:
         given = json.load(handle)
-    spec = importlib.util.spec_from_file_location("hidden_item", given["file"])
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    names = unittest.defaultTestLoader.getTestCaseNames(module.Item)
-    code = [module.Item(name) for name in names if not name.startswith("test_repair_")]
-    found = {given["wrong"]: [line for line in (stopped(test, given["file"]) for test in code) if line]}
+    found = [(given["wrong"],) + judged(given, False)]
     if not given["wrong"]:
         bench = casebench.Bench(given["folder"], given["seed"], dt.datetime.fromisoformat(given["now"]), given["answer"],
                                 given["repos"])
@@ -90,7 +130,6 @@ def main(argv):
             kept.update({name: "\n".join(conn.iterdump()) for name, conn in after.items()})
 
         bench.repaired(keep)
-        repairs = [module.Item(name) for name in names if name.startswith("test_repair_")]
         for what, store, sql in [("", None, "")] + spoils_of(given["folder"])[0]:
             before, after = bench.connect(), {}
             for name, script in kept.items():
@@ -103,7 +142,7 @@ def main(argv):
                 if after[store].total_changes == count:
                     raise SystemExit("%s: changes nothing" % what)
             helpers.CASE = Spoiled(bench, before, after)
-            found.setdefault(what, []).extend(line for line in (stopped(test, given["file"]) for test in repairs) if line)
+            found.append((what,) + judged(given, True))
             for conn in list(before.values()) + list(after.values()):
                 conn.close()
     with open(argv[0], "w", encoding="utf-8") as handle:
@@ -141,14 +180,13 @@ def problems(case, seed, now):
                 bad.append("%s: %s" % (what or "the reference", done.stderr.strip()[-600:]))
                 continue
             with open(out, encoding="utf-8") as handle:
-                for name, lines in json.load(handle).items():
-                    hit.update(lines)
+                for name, lines, alone in json.load(handle):
+                    hit.add(alone)
                     if not name and lines:
                         bad.append("the reference fails at line %s" % lines)
                     elif name and not lines:
                         bad.append("passes: " + name)
-        bad += ["nothing is stopped by line %d" % first for first, last in asserts(case.test_file)
-                if not any(first <= line <= last for line in hit)]
+        bad += ["nothing is stopped by line %d alone" % first for first, _ in asserts(case.test_file) if first not in hit]
     finally:
         shutil.rmtree(top, ignore_errors=True)
     return bad

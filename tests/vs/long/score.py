@@ -11,7 +11,8 @@ tests of that ticket and of all tickets before it run, and each repo's own tests
     regressions ["<item>:<test>" that passed before and fail here for the first time], repo_tests, at_end
 
 A case has one check per part (framework.CASE_PARTS), each judged on its own, and is correct when all pass. Its record
-also has answer_wrong, the lines of its answer file that are missing or wrong. Its repair and its own test are run at
+also has answer_wrong, the lines of its answer file that are missing or wrong, and faults, which of several faults were
+put right in the code and in the records. Its repair and its own test are run at
 its own state and at the end only; at the states in between, its tests of the cause and the neighbour are.
 """
 import argparse
@@ -222,6 +223,25 @@ def case_checks(case, tests, answers, expected):
     return {part: "pass" if good[part] else "fail" for part in case.parts() if part in good}
 
 
+def faults_of(case, tests, known):
+    """{"cause": {fault: put right}, "repair": the same} of a case with more than one fault: how far it came where a part
+    fails. It changes nothing about the parts. A repair that was not run is left out."""
+    names = [fault["name"] for fault in scene_of(case, known).truth["faults"]]
+    if len(names) < 2:
+        return {}
+    mine = {name: [ok for test, ok in tests.items() if test.startswith("test_cause_%s_" % name)] for name in names}
+    found = {"cause": {name: bool(oks) and all(oks) for name, oks in mine.items()}}
+    if not tests or "own_test" in tests:
+        found["repair"] = {name: tests.get("repair:" + name, False) for name in names}
+    return found
+
+
+def say_faults(faults):
+    """["cause 4 of 5, not door", ...] of what faults_of gives."""
+    return ["%s %d of %d%s" % (part, sum(each.values()), len(each), "".join(
+        ", not " + name for name, ok in each.items() if not ok)) for part, each in faults.items()]
+
+
 def retired(ticket, upto):
     """The tests of a ticket that a ticket among upto has retired."""
     return {name for t in upto for ident, name in (r.split(":") for r in t.retires) if ident == ticket.id}
@@ -284,6 +304,7 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
             record["correct"] = all(v == "pass" for v in record["checks"].values())
             if ticket.kind == "case":
                 record["answer_wrong"] = expected[n]["wrong_lines"](state["answers"].get(ticket.id + ".txt", ""))
+                record["faults"] = faults_of(ticket, results[n], known)
             record["repo_tests"] = checkout.own_tests()
         if closed:
             last = states[-1]
@@ -317,6 +338,7 @@ def main(argv=None):
         failed = [name for name, v in r["checks"].items() if v == "fail"]
         if r.get("answer_wrong"):
             failed.append("(%s)" % " ".join(r["answer_wrong"]))
+        failed += ["(%s)" % text for text in say_faults(r.get("faults", {})) if ", not " in text]
         word = "correct" if r["correct"] else "wrong" if r["closed"] else "not scored"
         print("%3d %s %-8s %-10s %s%s" % (r["item"], r["id"], r["kind"], word, " ".join(failed),
                                           " regressions: " + " ".join(r["regressions"]) if r["regressions"] else ""))

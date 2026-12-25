@@ -249,6 +249,7 @@ def grade(name, out, tickets=framework.TICKETS, keys=KEYS):
         shutil.rmtree(tmp, ignore_errors=True)
     timed = "next" in moments and "done" in moments
     return {"id": name, "seed": known["seed"], "correct": all(v == "pass" for v in checks.values()), "checks": checks,
+            "faults": score.faults_of(case, results, known),
             "answer_wrong": expected["wrong_lines"](state["answers"].get(name + ".txt", "")), "repo_tests": green,
             "dirty": state["dirty"],
             "minutes": round((moments["done"] - moments["next"]) / 60, 1) if timed else None}, checkout.said
@@ -258,6 +259,8 @@ def say_grade(found, said):
     for part, value in found["checks"].items():
         print("%s %s%s" % (value, part, " (%s)" % " ".join(found["answer_wrong"]) if part == "answer"
                            and found["answer_wrong"] else ""), file=sys.stderr)
+    for text in score.say_faults(found["faults"]):
+        print("faults put right, " + text, file=sys.stderr)
     if said.strip():
         print(said.strip()[-3000:], file=sys.stderr)
     for repo in [r for r, dirty in found["dirty"].items() if dirty]:

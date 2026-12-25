@@ -8,7 +8,7 @@ index 4f60f6a..a9075c7 100644
    "run_at": "02:30",
    "send_on": ["tuesday", "thursday"]
 diff --git a/docs/crate_fees.md b/docs/crate_fees.md
-index 5777c4d..1d38f15 100644
+index e27d9bb..ce39682 100644
 --- a/docs/crate_fees.md
 +++ b/docs/crate_fees.md
 @@ -5,6 +5,6 @@ a booking and the ones that came instead of it (`instead_of`) are one collection
@@ -19,12 +19,15 @@ index 5777c4d..1d38f15 100644
 +- At 02:50 the run makes a charge for each collection of the days before that has none and is `booked`, or `closed`
 +  because it was done the same day.
  - On Wednesday at 06:00 the open charges are taken off the accounts of the customers.
- - A collection that is cancelled before its first night costs nothing. After that the 2.00 stay.
-@@ -16,2 +16,4 @@ a booking and the ones that came instead of it (`instead_of`) are one collection
+ - The bank sends a few of them back, mostly for want of money. It tells us within hours, and the job logs which one. The
+@@ -18,4 +18,7 @@ a booking and the ones that came instead of it (`instead_of`) are one collection
    a row in `repayments`, which goes out the same day.
  - Support pays back as well, and has its name in `who`. Nobody gets the same charge back twice.
 +
-+`python3 -m settlement_worker.crate_fees --store FILE put-right --day DAY` does this for the whole store.
++`python3 -m settlement_worker.crate_fees --store FILE put-right --day DAY --sent-back FILE` does this for the whole store. The
++second file has the charges the bank sent back.
+ - What the bank sent back was never paid, so there is nothing to give back for it. A command that runs in production has the
+   store and no log lines. What it needs from those goes with it in a file in this repo.
 diff --git a/docs/crate_refunds.md b/docs/crate_refunds.md
 index 6dfb54c..0db07da 100644
 --- a/docs/crate_refunds.md
@@ -61,8 +64,15 @@ index aa311ad..e37e500 100644
 +makes a credit for the arrivals of the days before that have none, whichever hall they came in at.
  The carriers are paid at the end of the month.
  
+diff --git a/scripts/c003_sent_back.csv b/scripts/c003_sent_back.csv
+new file mode 100644
+index 0000000..3b26c5e
+--- /dev/null
++++ b/scripts/c003_sent_back.csv
+@@ -0,0 +1,29 @@
++{sheet:sent_back}
 diff --git a/settlement_worker/crate_fees/__main__.py b/settlement_worker/crate_fees/__main__.py
-index 865985e..99221f7 100644
+index 865985e..b58d145 100644
 --- a/settlement_worker/crate_fees/__main__.py
 +++ b/settlement_worker/crate_fees/__main__.py
 @@ -3,5 +3,5 @@ import argparse
@@ -72,19 +82,23 @@ index 865985e..99221f7 100644
 +from settlement_worker.crate_fees import charge, collect, put_right, store
  
  
-@@ -10,5 +10,6 @@ def main(argv=None, out=sys.stdout):
+@@ -10,10 +10,16 @@ def main(argv=None, out=sys.stdout):
      parser.add_argument("--store", required=True)
      sub = parser.add_subparsers(dest="command", required=True)
 -    for name, text in (("charge", "the charges for the bookings of before a day"), ("collect", "the debit of a Wednesday")):
+-        sub.add_parser(name, help=text).add_argument("--day", required=True)
 +    for name, text in (("charge", "the charges for the bookings of before a day"), ("collect", "the debit of a Wednesday"),
 +                       ("put-right", "what was charged twice for a collection")):
-         sub.add_parser(name, help=text).add_argument("--day", required=True)
++        one = sub.add_parser(name, help=text)
++        one.add_argument("--day", required=True)
++    one.add_argument("--sent-back", required=True, help="a file with the charges the bank sent back, from the log lines")
      args = parser.parse_args(argv)
-@@ -16,4 +17,6 @@ def main(argv=None, out=sys.stdout):
+     conn = store.connect(args.store)
      if args.command == "charge":
          out.write("%d charges\n" % len(charge.run(conn, args.day)))
 +    elif args.command == "put-right":
-+        out.write("%d dropped, %d paid back\n" % put_right.put_right(conn, args.day))
++        out.write("%d dropped, %d paid back\n" % put_right.put_right(
++            conn, args.day, put_right.sent_back(args.sent_back)))
      else:
          out.write("%d collected\n" % collect.run(conn, args.day))
 diff --git a/settlement_worker/crate_fees/charge.py b/settlement_worker/crate_fees/charge.py
@@ -116,11 +130,12 @@ index 36dcc79..b1733da 100644
  
 diff --git a/settlement_worker/crate_fees/put_right.py b/settlement_worker/crate_fees/put_right.py
 new file mode 100644
-index 0000000..d891163
+index 0000000..78f8e73
 --- /dev/null
 +++ b/settlement_worker/crate_fees/put_right.py
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,43 @@
 +"""Puts right what was charged more than once for a collection. Safe to run again."""
++import csv
 +import logging
 +
 +from settlement_worker.crate_fees import charge
@@ -133,8 +148,15 @@ index 0000000..d891163
 +    return rows[0]["state"] == "cancelled" and rows[0]["id"] not in charged and rows[0]["made_on"] == rows[-1]["made_on"]
 +
 +
-+def put_right(conn, day):
-+    """Leaves one charge for each collection. Returns how many were dropped and how many paid back."""
++def sent_back(path):
++    """The charges in a file with those the bank sent back, from the log lines."""
++    with open(path, encoding="utf-8", newline="") as handle:
++        return {row["charge"] for row in csv.DictReader(handle)}
++
++
++def put_right(conn, day, unpaid=()):
++    """Leaves one charge for each collection. unpaid: the charges the bank sent back, for which there is nothing to pay back.
++    Returns how many were dropped and how many paid back."""
 +    dropped = repaid = 0
 +    kept = {row["booking"]: row for row in conn.execute(
 +        "SELECT * FROM charges WHERE state != 'dropped' AND id NOT IN (SELECT charge FROM repayments)")}
@@ -144,7 +166,8 @@ index 0000000..d891163
 +    with conn:
 +        for row in last:
 +            rows = charge.collection_of(conn, row)
-+            mine = sorted((kept[one["id"]] for one in rows if one["id"] in kept), key=lambda one: one["state"] == "open")
++            mine = [kept[one["id"]] for one in rows if one["id"] in kept and kept[one["id"]]["id"] not in unpaid]
++            mine.sort(key=lambda one: one["state"] == "open")
 +            for extra in mine[0 if free(rows, ever) else 1:]:
 +                if extra["state"] == "open":
 +                    conn.execute("UPDATE charges SET state = 'dropped' WHERE id = ?", (extra["id"],))
@@ -382,10 +405,10 @@ index 0000000..ecf07c2
 +    unittest.main()
 diff --git a/tests/test_c003_fees.py b/tests/test_c003_fees.py
 new file mode 100644
-index 0000000..d6b2c80
+index 0000000..d4bdced
 --- /dev/null
 +++ b/tests/test_c003_fees.py
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,42 @@
 +import unittest
 +
 +from settlement_worker.crate_fees import charge, put_right, store
@@ -416,6 +439,14 @@ index 0000000..d6b2c80
 +        self.assertEqual(put_right.put_right(self.conn, "2026-04-10"), (2, 1))
 +        self.assertEqual([r[0] for r in self.conn.execute("SELECT charge FROM repayments")], ["CF-1"])
 +        self.assertEqual(put_right.put_right(self.conn, "2026-04-10"), (0, 0))
++
++    def test_c003_what_the_bank_sent_back_was_not_paid(self):
++        self.booking("CB-1", "moved")
++        self.booking("CB-2", "closed", "CB-1")
++        for n in (1, 2):
++            self.conn.execute("INSERT INTO charges VALUES (?, ?, 'TH000001', 200, '2026-04-05', 'collected', '2026-04-08')",
++                              ("CF-%d" % n, "CB-%d" % n))
++        self.assertEqual(put_right.put_right(self.conn, "2026-04-10", {"CF-2"}), (0, 0))
 +
 +
 +if __name__ == "__main__":

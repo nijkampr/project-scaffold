@@ -1,5 +1,4 @@
 KIND = "case"
-SIZE = "heavy"
 TITLE = "Crate complaints"
 TEXT = """
 HB-2430 keeps growing, everybody has something to say about the crates. Can you get it sorted before the weekend?

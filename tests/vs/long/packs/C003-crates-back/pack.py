@@ -4,7 +4,7 @@ one the run has seen, so its returns are passed over. Since day -11 a crate can 
 take the shop of the point for the shop that sold. Crates are collected at the door as well. Since day -7 the drivers choose
 their own order, and the checkout takes the number of a stop for the place on the list, so bookings get the state of
 somebody else; the right door is only in the log lines. Since day -6 customers move a collection themselves, and the fee is
-charged for the old booking and the new one. The transfer in batches and the handling fee are the false leads."""
+charged for the old booking and the new one; which of those debits the bank sent back is only in the log lines. The transfer in batches and the handling fee are the false leads."""
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "crate_deposits", "crate-deposits", "charges the deposit on the crates of an order"),
@@ -192,7 +192,9 @@ SOURCES = {
                ("records:ledger-service/crate_books", r"'fee',.*,-15,"),
                ("checkout-api/docs/crate_collects.md", r"## Putting a booking right"),
                ("checkout-api/docs/crate_collects.md", r"no log lines"),
-               ("settlement-worker/docs/crate_fees.md", r"## Putting a charge right")],
+               ("settlement-worker/docs/crate_fees.md", r"## Putting a charge right"),
+               ("settlement-worker/docs/crate_fees.md", r"never paid, so there is nothing to give back"),
+               ("logs:crate-fees", r"debit came back charge=CF-")],
     "sibling": [("HB-2437", r"Tilburg"), ("settlement-worker/docs/pallet_returns.md", r"the way the crate refunds do"),
                 ("ledger-service/docs/crate_counts.md", r"is no mistake and counts")],
     "test": [("settlement-worker/docs/production-faults.md", r"a test in `tests/`")],
@@ -269,6 +271,8 @@ TRAIL += _by(".", _RUN, CURSOR, "cursor") + [
      r"^(?P<new>CB-\d+)\|(?P<old>CB-\d+)"),
     (_ask("settlement-worker/crate_fees", "SELECT booking, state FROM charges WHERE booking IN ('{new}', '{old}')"),
      r"CB-\d+\|\w+\nCB-"),
+    ("../bin/logs crate-fees --grep 'came back' --limit 200", r"charge=(?P<unpaid>CF-\d+)"),
+    (_ask("settlement-worker/crate_fees", "SELECT state, collected_on FROM charges WHERE id = '{unpaid}'"), r"^collected\|"),
     ("cat %s" % _CHARGE, r"state != 'cancelled'")] + _by(".", _CHARGE, FEES, "fees") + [
     ("cat docs/pallet_returns.md", r"the way the crate refunds do"),
     ("cat settlement_worker/pallet_returns/credit.py", r"number > \?"),
@@ -713,7 +717,8 @@ def fees(s, found):
                 continue
             number, ms = number + 1, ms + r.between(2, 30)
             out = next((d for d in range(day, 0) if weekday(d) == 2), None)
-            row["charge"] = {"id": "CF-%d" % number, "day": day, "collected": out, "paid_back": False, "line": ms}
+            row["charge"] = {"id": "CF-%d" % number, "day": day, "collected": out, "paid_back": False, "sent_back": False,
+                             "line": ms}
             charges.append((row["charge"], row))
         if weekday(day) == 2 and day < 0:
             s.log("crate-fees", "cf-1", s.at(day, "06:00") + r.between(300, 3000), "INFO", "collect", "debit sent charges=%d" % sum(
@@ -734,6 +739,23 @@ def fees(s, found):
         charge["paid_back"] = True
         store.execute("INSERT INTO repayments VALUES (?, ?, ?, 'Sanne de Wit')", (charge["id"], COLLECT_FEE, s.day(-1)))
     store.commit()
+    sent_back(s, charges, [
+        c for c, row in charges if c in both and all(x["charge"]["collected"] and not x["charge"]["paid_back"]
+                                                     for x in row["chain"] if x["charge"])])
+
+
+def sent_back(s, charges, both):
+    """The debits the bank sent back: a few of the customers who paid once, and one of the two of some who were charged
+    twice. Only the log lines say so. both: the second charges of those who had both collected and nothing paid back."""
+    r = s.stream("sent back")
+    chain = {c["id"]: [x["charge"] for x in row["chain"] if x["charge"]] for c, row in charges}
+    single = [c for c, _ in charges if len(chain[c["id"]]) == 1 and c["collected"] and c["day"] > -13]
+    found = single[3::25] + [r.pick([c for c in chain[charge["id"]] if c["collected"]]) for charge in both[1::4][:4]]
+    for number, charge in enumerate(sorted(found, key=lambda c: (c["collected"], c["line"]))):
+        charge["sent_back"] = True
+        s.log("crate-fees", "cf-1", s.at(charge["collected"], "09:00") + 1000 * (240 * number + r.between(0, 200)), "INFO", "bank",
+              "debit came back charge=%s reason=%s" % (charge["id"], r.pick(("no_funds", "no_funds", "account_closed"))))
+    s.sheet("sent_back", "charge\n" + "".join(c["id"] + "\n" for c in sorted(found, key=lambda c: int(c["id"][3:]))))
 
 
 def door_complaints(s, found):
@@ -752,7 +774,8 @@ def door_complaints(s, found):
     lines.append(("Order %s, the driver never came on %s, and we tell him that it is all done." % (row["order"], s.day(row["day"])),
                   "door"))
     row = pick(lambda x: x["from"] and x["charge"] and x["from"]["charge"] and x["charge"]["collected"] and not x["charge"][
-        "paid_back"] and x["from"]["charge"]["collected"] and x["true"] == x["state"], 2)
+        "paid_back"] and x["from"]["charge"]["collected"] and x["true"] == x["state"] and not any(
+            y["charge"]["sent_back"] for y in x["chain"] if y["charge"]), 2)
     lines.append(("Order %s, 2.00 went off the account twice. He had his crates picked up once." % row["order"], "twice"))
     row = pick(lambda x: x["true"] == x["state"] == "nobody" and x["day"] >= OWN_ORDER_DAY)
     lines.append(("Order %s, was in the garden on %s when the driver rang, and wants the 5.00 other people get." % (
