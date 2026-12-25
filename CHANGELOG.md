@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The investigation task has a third incident, `VS_INCIDENT=c`, in which merchants were paid twice. It was built without reading the text the kit gives its agents, and no session has run on it. (#121)
 - The docs publish two more measurements of the kit against plain Claude Code. On an investigation of one incident no run on either side was fully correct and the kit cost 27% more per run. On eight tickets with a new session each, one chain per side and exploratory, both sides failed the same checks on EUR figures a few cents apart and the kit cost 8.4% more (#117)
 - The investigation task has its second incident: `VS_INCIDENT=b` runs another kind of cause in the same company, with its own prompts, false leads and hidden tests of the fix, and is there to confirm what is found on the first. It is proven on two seeds without a model. The world and the results of incident `a` are unchanged (#116)
 - A fix of a fault is done only when what it already damaged is repaired in the same change, safe to run twice, or what is left and why is said, and the code that shares the fault is checked. The template `CLAUDE.md` says so, the `implementer` does it and the `reviewer` blocks a fix that neither repairs nor reports the damaged data (#115)
