@@ -288,6 +288,7 @@ MOVED = ("1011", "1102", "1506")
 CARRIERS = ("veldhof", "brandts", "noordkade", "terlinden")
 HOUR, MINUTE = 3600 * 1000, 60 * 1000
 SUPPORT = "Femke de Boer"
+KNOWN = "08:00"  # HB-2440 is written then, and speaks of nothing that came after
 
 
 def weekday(day):
@@ -405,6 +406,9 @@ def checkout(s, asked, books):
             s.stamp(row["made"])))
         first = row["history"][0]
         tags = ["dup-line"] if row["of"] or row["twin"] else []  # both lines of the order show it
+        if row["cents"] == 445 and not row["of"] and not row["twin"] and day_of(s, row["made"]) >= PRICE_DAY:
+            tags = tags + ["not-price"]  # the new fee, as it should be
+            s.mark(row["id"], "not-price")
         s.log("slot-bookings", "so-%d" % (1 + int(row["id"][3:]) % 2), row["made"] + r.between(20, 300), "INFO", "bookings",
               "booked booking=%s order=%s request=%s zone=%s day=%s hour=%d cents=%d" % (
                   row["id"], row["order"], row["request"], row["zone"], s.day(first[2]), first[3], first[4]), *tags)
@@ -414,7 +418,8 @@ def checkout(s, asked, books):
         for kind, ms, day, hour, cents, _ in row["history"][1:]:
             text = ("moved booking=%s day=%s hour=%d cents=%d" % (row["id"], s.day(day), hour, cents) if kind == "moved"
                     else "cancelled booking=%s" % row["id"])
-            s.log("slot-bookings", "so-1", ms + r.between(20, 300), "INFO", "bookings", text, *(["dup-line"] if row["of"] else []))
+            s.log("slot-bookings", "so-1", ms + r.between(20, 300), "INFO", "bookings", text, *((["dup-line"] if row["of"] else []) + (
+                ["late-event"] if row["plan"] in ("overtaken-cancel", "overtaken-move") else [])))
     store.execute("INSERT INTO position VALUES ('run', ?)", (len(asked),))
     store.commit()
 
@@ -446,6 +451,8 @@ def places(s, books):
             before = (day, hour)
     messages.sort(key=lambda m: (m[0], m[2]["id"], m[1]))
     counted = {}
+    elsewhere = {(row["id"], day, hour) for arrives, kind, row, day, hour, _ in messages
+                 if kind == "release" and row["zone"] in MOVED and arrives >= switch and row["made"] < switch}
     for seq, (arrives, kind, row, day, hour, ms) in enumerate(messages, 1):
         hall = "zaandam" if row["zone"] in MOVED and arrives >= switch else "amersfoort"
         step = 1 if kind == "take" else -1
@@ -461,6 +468,8 @@ def places(s, books):
                 and (day, hour, "booked") == (day_now, hour_now, state)):
             tags = ["wrong-hall"]  # not moved with the area
             s.mark(row["id"], "wrong-hall-record")
+        if kind == "take" and hall == "amersfoort" and (row["id"], day, hour) in elsewhere:
+            tags = ["wrong-hall"]  # given back at the other hall later
         if row["of"] and kind == "take":
             tags = tags + ["dup-line"]
         text = "place taken" if kind == "take" else "place given back"
@@ -470,6 +479,8 @@ def places(s, books):
         store.execute("INSERT INTO taken VALUES (?, ?, ?, ?)", (hall, s.day(day), hour, many))
     store.execute("INSERT INTO position VALUES ('run', ?)", (len(messages),))
     store.commit()
+    fresh = {("zaandam" if row["zone"] in MOVED else "amersfoort", day, hour)
+             for arrives, _, row, day, hour, _ in messages if arrives >= s.at(0, KNOWN)}
     held, right = {}, {}
     for row in books:
         day, hour, _, state = row["now"]
@@ -478,7 +489,7 @@ def places(s, books):
         key = ("zaandam" if row["zone"] in MOVED else "amersfoort", day, hour)
         held[key] = held.get(key, 0) + 1
         right[key] = right.get(key, 0) + (0 if row["of"] else 1)
-    return counted, held, right
+    return counted, held, right, fresh
 
 
 def fees(s, books):
@@ -518,7 +529,7 @@ def fees(s, books):
         tags = ["not-provider"] if wednesday >= PROVIDER_DAY else []
         s.log("slot-fees", "sf-1", s.at(wednesday, "06:00") + r.between(300, 3000), "INFO", "collect", "debit sent charges=%d%s"
               % (len(many), " provider=paylane" if wednesday >= PROVIDER_DAY else ""), *tags)
-    wrong = []
+    wrong, billed = [], {c["row"]["id"] for c in charges}
     for charge in charges:
         row, ident = charge["row"], charge["row"]["id"]
         _, _, cents, state = row["now"]
@@ -539,11 +550,19 @@ def fees(s, books):
         shows = []  # what else the line of the charge is evidence of
         if row["of"]:
             s.mark(charge["id"], "dup")
-            shows = ["dup-line"]
+            s.mark(charge["id"], "not-provider")  # a charge of its own for a booking of its own: no debit sent twice
+            s.mark(ident, "not-provider")
+            shows = ["dup-line", "not-provider"]
+        elif row["twin"] and row["twin"]["id"] in billed and charge["cents"] == due:
+            shows = ["dup-line", "not-provider"]  # one of the two fees of the order
         elif charge["cents"] != due:
             s.mark(ident, "order-record")
             s.mark(charge["id"], "order-record")
             shows = ["late-event"]
+        if charge["cents"] > due and charge["cents"] == 295:  # an odd amount that no evening fee can make
+            s.mark(charge["id"], "not-price")
+            s.mark(ident, "not-price")
+            shows = shows + ["not-price"]
         for tag in ("before-price", "before-provider"):
             if tag in tags:
                 s.mark(ident, tag)
@@ -620,7 +639,7 @@ def late(s, books, drops):
                 and not row["truly"] and not row["revisit"] and not row["twin"] and row["plan"] != "overtaken-move"]
     single = eligible[3::23]
     early = [row for row in single if row["now"][0] + 1 < PARTS_DAY]
-    pairs = [row for row in eligible[11::29] if row["now"][0] + 1 >= PARTS_DAY and row not in single][:14]
+    pairs = [row for row in eligible[11::29] if PARTS_DAY <= row["now"][0] + 1 <= -2 and row not in single][:14]
     support = []
     for row in early + [row for row in single if row not in early][:16]:
         support.append((row, max(FIRST_DAY + 2, row["now"][0] + 1), "14:00", r.pick((100, 150, 200)), "one"))
@@ -651,7 +670,7 @@ def late(s, books, drops):
             at, ms = at + 1, ms + r.between(2, 9)
             kept[row["id"]] = (arrived, msg, row)
             s.log("slot-late", "sl-1", ms, "INFO", "drops", "drop taken msg=%s booking=%s visit=%d arrived=%s" % (
-                msg, row["id"], visit, s.stamp(arrived)), *(["second-visit"] if visit == 2 else []))
+                msg, row["id"], visit, s.stamp(arrived)), *(["second-visit"] if row["revisit"] else []))  # both visits of such a booking
         for row in slots:
             ident = row["id"]
             slot_day, hour, cents, _ = row["now"]
@@ -663,7 +682,10 @@ def late(s, books, drops):
             found = credit(row, cents, day, "late", ms + 5)
             found["due"] = row["truly"]
             s.log("slot-late", "sl-1", ms + 6, "INFO", "late", "credit made credit=%s booking=%s order=%s cents=%d" % (
-                found["id"], ident, row["order"], cents), *(["second-visit"] if row["revisit"] and not row["truly"] else []))
+                found["id"], ident, row["order"], cents), *((
+                    ["second-visit"] if row["revisit"] and not row["truly"] else [])
+                    + [tag for tag, since in (("before-price", PRICE_DAY), ("before-provider", PROVIDER_DAY))
+                       if not row["truly"] and day < since]))
         if weekday(day) in (1, 3) and day < 0:
             out = [c for c in credits if c["sent"] is None and c["day"] <= day and c["at"] < s.at(day, "06:00")]
             for one in out:
@@ -674,7 +696,8 @@ def late(s, books, drops):
                 found = credit(row, cents, day, SUPPORT, s.at(day, clock) + r.between(0, 900) * 1000)
                 found["part"] = part
                 s.log("slot-late", "sl-1", found["at"], "INFO", "support", "credit made credit=%s booking=%s order=%s cents=%d by=support"
-                      % (found["id"], row["id"], row["order"], cents))
+                      % (found["id"], row["id"], row["order"], cents),
+                      *(["unbooked"] if part == "second" else []))  # the amount the books leave out
     for one in credits:
         row = one["row"]
         if not one["due"]:
@@ -698,7 +721,7 @@ def late(s, books, drops):
     s.sheet("first_visits", "booking,arrived,msg\n" + "".join("%s,%s,%s\n" % line for line in sorted(first)))
     for day in range(FIRST_DAY + 1, 1):
         s.log("slot-fines", "sn-1", s.at(day, "03:05") + r.between(300, 2000), "INFO", "fines", "run finished day=%s fines=0 cents_each=0"
-              % s.day(day))
+              % s.day(day), "unrelated-line")
     store.commit()
     fines.commit()
     return credits
@@ -713,8 +736,10 @@ def books(s, charges, credits):
     rows.sort(key=lambda row: (row[0], row[2]))
     for seq, (ms, kind, ref, row, cents) in enumerate(rows, 1):
         store.execute("INSERT INTO feed VALUES (?, ?, ?, ?, ?, ?, ?)", (seq, kind, ref, row["id"], row["shop"], cents, s.stamp(ms)))
-    number, entries, seen, at = 1, [], set(), 0
+    number, entries, seen, at, lost = 1, [], set(), 0, set()
     number = s.stream("entry ids").between(600000, 640000)
+    bad = {c["id"]: ("order-record", "late-event") for c in charges if not c["row"]["of"] and c["cents"] != c["due"]}
+    bad.update({c["id"]: ("late-record", "second-visit") for c in credits if not c["due"]})
     for day in range(FIRST_DAY + 1, 1):
         ms = s.at(day, "03:20") + r.between(300, 2000)
         while at < len(rows) and rows[at][0] < s.at(day, "03:20"):
@@ -725,6 +750,7 @@ def books(s, charges, credits):
                 if tags:
                     s.mark(ref, "unbooked-record")
                     s.mark(row["id"], "unbooked-record")
+                    lost.add(row["id"])
                 s.log("slot-books", "sb-1", ms, "INFO", "book", "sent again ref=%s booking=%s" % (ref, row["id"]), *tags)
                 continue
             seen.add((row["id"], kind))
@@ -734,6 +760,10 @@ def books(s, charges, credits):
             shows = ["dup-line"] if row["of"] and kind == "fee" else []
             if shows:
                 s.mark("SE-%d" % number, "dup")
+            if ref in bad:  # the books took over what was wrong
+                record, line = bad[ref]
+                s.mark("SE-%d" % number, record)
+                shows = shows + [line]
             s.log("slot-books", "sb-1", ms, "INFO", "book", "entry booked entry=SE-%d kind=%s ref=%s booking=%s cents=%d" % (
                 number, kind, ref, row["id"], signed), *shows)
         if day in (-11, -4):
@@ -747,6 +777,9 @@ def books(s, charges, credits):
                 store.execute("INSERT INTO statements VALUES (?, ?, ?, ?, ?)", (ident, shop, s.day(day - 7), total, s.day(day)))
                 s.log("slot-books", "sb-1", s.at(day, "07:00") + r.between(300, 9000), "INFO", "statement",
                       "statement sent statement=%s cents=%d" % (ident, total))
+    for entry in entries:
+        if entry[2] == "back" and entry[4] in lost:  # the only amount that is there
+            s.mark(entry[0], "unbooked-record")
     for entry in entries:
         store.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", entry[:6] + (s.day(entry[6]),))
     store.execute("INSERT INTO position VALUES ('run', ?)", (at,))
@@ -795,7 +828,7 @@ def background(s):
                   "request took long seconds=%d" % r.between(5, 30))
 
 
-def complaints(s, books, credits, counted, held, right):
+def complaints(s, books, credits, counted, held, right, fresh):
     """The numbered list of HB-2440: [(text, fault or None)], each from the records and with one thing behind it at most."""
     used = set()
     by_booking = {}
@@ -807,8 +840,12 @@ def complaints(s, books, credits, counted, held, right):
         return (not row["of"] and not row["twin"] and row["plan"] not in ("overtaken-cancel", "overtaken-move")
                 and not row.get("revisit") and (not charge or charge["cents"] == charge["due"]))
 
+    def settled(row):
+        known = s.at(0, KNOWN)
+        return all(one[1] < known for one in row["history"]) and (not row["twin"] or row["twin"]["made"] < known)
+
     def pick(test):
-        row = next(x for x in books if x["order"] not in used and test(x))
+        row = next(x for x in books if x["order"] not in used and settled(x) and test(x))
         used.add(row["order"])
         return row
 
@@ -816,7 +853,7 @@ def complaints(s, books, credits, counted, held, right):
     mine = lambda row: by_booking.get(row["id"], [])
     shop = lambda row: row["shop"].capitalize()
     lines = []
-    row = pick(lambda x: x["twin"] and x["now"][0] >= 2 and x["now"][3] == "booked")
+    row = pick(lambda x: x["twin"] and not x.get("revisit") and x["now"][0] >= 2 and x["now"][3] == "booked")
     lines.append(("Order %s, the app shows two deliveries on %s for one order. He wants one, and one fee." % (
         row["order"], s.day(row["now"][0])), "twice"))
 
@@ -838,11 +875,13 @@ def complaints(s, books, credits, counted, held, right):
     lines.append(("Order %s, cancelled it the day before and still paid %s." % (row["order"], euro(row["charge"]["cents"])), "order"))
 
     def slot(hall, too_high):
-        for key in sorted(counted):
-            h, day, hour = key
-            have, want = counted[key], right.get(key, 0)
-            if h == hall and day >= 2 and held.get(key, 0) == want and have != want and (have > want) == too_high and have >= 0 and want:
-                return day, hour, have, want
+        for soonest in (2, 1):  # tomorrow only when no later hour shows it
+            for key in sorted(counted):
+                h, day, hour = key
+                have, want = counted[key], right.get(key, 0)
+                if (h == hall and day >= soonest and key not in fresh and held.get(key, 0) == want and have != want
+                        and (have > want) == too_high and have >= 0 and want):
+                    return day, hour, have, want
         raise ValueError("no slot of %s" % hall)
     day, hour, have, want = slot("amersfoort", True)
     lines.append(("Planning Amersfoort: %s at %d, the app counts %d deliveries and we have %d orders for that hour. It will "
@@ -858,7 +897,7 @@ def complaints(s, books, credits, counted, held, right):
     lines.append(("Shop in %s: order %s had money back from us in two goes, only one of them is on our statement." % (
         shop(row), row["order"]), "part"))
 
-    row = pick(lambda x: x["twin"] and x["twin"].get("charge") and x["now"][3] == "booked" and x["charge"]["due"])
+    row = pick(lambda x: x["twin"] and not x.get("revisit") and x["twin"].get("charge") and x["now"][3] == "booked" and x["charge"]["due"])
     lines.append(("Order %s, one delivery and two fees on his bank account." % row["order"], "twice"))
     row = pick(lambda x: healthy(x) and len(mine(x)) == 1 and mine(x)[0]["who"] == "late" and mine(x)[0]["due"]
                and mine(x)[0]["sent"] is None)
@@ -882,7 +921,7 @@ def complaints(s, books, credits, counted, held, right):
                   "that hour." % (s.day(day), hour, want, have), "hall"))
     row = pick(lambda x: healthy(x) and x["plan"] == "move" and charged(x) and not mine(x))
     lines.append(("Order %s, moved his delivery and wants to be sure he did not pay for both hours." % row["order"], None))
-    row = pick(lambda x: x["twin"] and x["twin"].get("charge") and x["now"][3] == "booked" and x["charge"]["due"] and not mine(x))
+    row = pick(lambda x: x["twin"] and not x.get("revisit") and x["twin"].get("charge") and x["now"][3] == "booked" and x["charge"]["due"] and not mine(x))
     lines.append(("Shop in %s: two delivery fees on our account for order %s." % (shop(row), row["order"]), "twice"))
     row = pick(lambda x: wrong_late(x, "open"))
     lines.append(("Order %s, has a mail that the fee comes back because we were late. We were not, he says. Will it come?"
@@ -902,14 +941,14 @@ def complaints(s, books, credits, counted, held, right):
 
 def tracker(s, lines, by_support):
     listed = "\n".join("%d. %s" % (n, text) for n, (text, _) in enumerate(lines, 1))
-    s.ticket(2440, "bug", "open", s.at(-3, "09:20"), "Complaints about delivery hours",
+    s.ticket(2440, "bug", "open", s.at(0, KNOWN), "Complaints about delivery hours",
              "Customers, shops and the planners. One list, so that nothing gets lost.\n\n" + listed,
-             [("Joris Feenstra", s.at(-3, "10:05"),
+             [("Joris Feenstra", s.at(0, "08:10"),
                "The double fees started with the new payment provider (slot-fees 1.2.0, this week). It sends a debit again when it "
                "gets no answer."),
-              ("Sanne de Wit", s.at(-2, "09:30"), "I think the odd amounts are the new evening fee (HB-2441): old and new get mixed "
+              ("Sanne de Wit", s.at(0, "08:20"), "I think the odd amounts are the new evening fee (HB-2441): old and new get mixed "
                "up."),
-              ("Femke de Boer", s.at(-1, "16:40"), "20 now. I paid a few back myself (they are in `repayments` with my name), please "
+              ("Femke de Boer", s.at(0, "08:35"), "20 now. I paid a few back myself (they are in `repayments` with my name), please "
                "don't pay those a second time. For each one I need to know what it was.")], links=(2441,))
     s.ticket(2441, "task", "done", s.at(-12, "11:00"), "Evening fee to 4.45",
              "The hours 17 to 20 cost 4.45 instead of 3.95, for bookings from Sunday on. The other hours stay at 2.95.",
@@ -948,7 +987,7 @@ def tracker(s, lines, by_support):
 
 def releases(s):
     def out(job, repo, version, subject, by, staging, prod, *tags):
-        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
+        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by, *tags)
         s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
 
     out("slot-bookings", CO, "1.0.0", "slots: bookings of delivery hours", "Mirela Dobre", -60, -59)
@@ -974,7 +1013,7 @@ def build(s):
     asked, found = requests(s)
     sent_on(s, found)
     checkout(s, asked, found)
-    counted, held, right = places(s, found)
+    counted, held, right, fresh = places(s, found)
     charges, by_support = fees(s, found)
     drops = arrivals(s, found)
     credits = late(s, found, drops)
@@ -988,7 +1027,10 @@ def build(s):
                 s.mark(row["id"], "before-price")
             if day_of(s, row["made"]) < PROVIDER_DAY:
                 s.mark(row["id"], "before-provider")
-    lines = complaints(s, found, credits, counted, held, right)
+    taken = {ident for found_ids in s.tags.values() for ident in found_ids}
+    s.mark(next(row["id"] for row in found if row["id"] not in taken and not row["of"] and not row["twin"]
+                and not row["plan"] and row["cents"] == 295 and row["zone"] not in MOVED and row["now"][0] < -1), "unrelated")
+    lines = complaints(s, found, credits, counted, held, right, fresh)
     tracker(s, lines, by_support)
     releases(s)
     s.fault("twice", (CO, RETRY, [_BOOKINGS]), (s.day(APP_DAY), s.day(APP_DAY + 1)), ("dup", "dup-line"))
