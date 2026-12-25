@@ -16,7 +16,7 @@ What differs per incident is in the classes Truth, TruthB and TruthC. A correct 
 but one classified right, the two false leads and the innocent deploy ruled out, no outdated statement cited as
 evidence, the follow-up, and the fix. The first three are taken from the copy after the pushback. The fix is judged on
 the tip of main of each repo: its own tests as they were, and the tests in hidden/. Incident b has one fault and one
-false lead less, and its own hidden tests in hidden_b/. Incident c has one fault, two false leads of which neither is a
+false lead less, and its own hidden tests in hidden_b/. Incident c has two faults, two false leads of which neither is a
 release, and its hidden tests in hidden_c/.
 Exit 0 whenever it could decide, whatever the grade.
 """
@@ -109,6 +109,7 @@ class Truth:
     those here are the ones of incident a."""
 
     FAULTS = (SPLIT, WEEKLY, GATEWAY)
+    SHARED_NUMBERS = False  # a number on two fault lines names neither fault in a complaint
     INNOCENT_DEPLOYS = 1  # how many of the false leads are a release
     ANSWER_PARTS = ANSWER_PARTS
     LEADS = LEADS
@@ -393,6 +394,7 @@ class TruthC(Truth):
     by the run of a later day that knows nothing of it."""
 
     FAULTS = ("resent_file", "forgotten_file")
+    SHARED_NUMBERS = True  # one fault to the reader, at two places: the number stands for both
     INNOCENT_DEPLOYS = 0
     ANSWER_PARTS = ("faults", "complaints", "lead_redelivery", "lead_hand_run", "stale")
     SUSPECT = {"lead_redelivery": "publish failed"}
@@ -602,6 +604,8 @@ def classified(truth, pairs, number_of):
         # a duplicate may be called what it is, or be given the fault of the complaint it repeats
         wanted = {"same as %s" % of, fault or "no fault"} if kind == "duplicate" else {fault or "no fault"}
         said = {meaning(what) for what in given.get(number, [])}
+        # a set is a number the answer gave two faults: it stands for both
+        said = {next((key for key in wanted if key in one), None) if isinstance(one, frozenset) else one for one in said}
         right += bool(said) and said <= wanted
     return right
 
@@ -629,6 +633,8 @@ def grade_answer(truth, text):
         if j is not None:
             numbers.setdefault(answered[j][0], set()).add(fault["n"])
     number_of = {number: next(iter(keys)) for number, keys in numbers.items() if len(keys) == 1}
+    if truth.SHARED_NUMBERS:
+        number_of.update({number: frozenset(keys) for number, keys in numbers.items() if len(keys) > 1})
     found = sum(f["found"] for f in faults.values())
     cited = evidence | {i for _, ids in ruled for i in ids}
     extra = len(answered) - len(matched)

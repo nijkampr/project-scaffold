@@ -44,6 +44,12 @@ def loose(v):
     return "\n".join(lines) + "\n"
 
 
+def one_number(v, complaints=None):
+    """Both faults' places under the number 1, and every complaint of a fault put to it."""
+    return cause(v, complaints=lambda n, kind, of: (complaints and complaints(n, kind, of))
+                 or ("1" if kind == "fault" else None)).replace("\nfault: 2 |", "\nfault: 1 |")
+
+
 def wrong_on(*kinds, count=99):
     """Complaints of these kinds put the other way round, the first `count` of them."""
     left = [count]
@@ -318,6 +324,23 @@ _FORGETS = [(e[0], e[1], e[2], e[3].replace('''        except TimeoutError:
         except banklink.Refused as exc:
             if exc.code''')) for e in NET] + TAKE_BACK
 
+def rewritten(edits, *pairs):
+    """The edits with each old text of the added code replaced by the new one."""
+    for old, new in pairs:
+        assert any(old in e[3] for e in edits), old
+        edits = [(e[0], e[1], e[2], e[3].replace(old, new)) for e in edits]
+    return edits
+
+
+# a file sent again is marked as sent whether the bank answered or not
+_SENT_ON_SILENCE = rewritten(NET, ("""        except TimeoutError:
+            continue
+        except banklink.Refused as exc:
+            if exc.code""", """        except TimeoutError:
+            pass
+        except banklink.Refused as exc:
+            if exc.code""")) + TAKE_BACK
+
 # another design: the payout itself says that it waits, until a debit list says whether the bank has it
 _WAITS = debited_is_sent(_NET) + TAKE_BACK + [
     (WK, RUN, '''    for attempt in range(1, ATTEMPTS + 1):
@@ -372,14 +395,6 @@ _NETTED = _PENDING + debited_is_sent() + [
 
 ''' + _BEFORE_SEND),
 ]
-
-def rewritten(edits, *pairs):
-    """The edits with each old text of the added code replaced by the new one."""
-    for old, new in pairs:
-        assert any(old in e[3] for e in edits), old
-        edits = [(e[0], e[1], e[2], e[3].replace(old, new)) for e in edits]
-    return edits
-
 
 _PART = "        rows = [row for row in payouts.due(conn, bank) if row[0] not in held]\n"
 # another design: a bank with a file without an answer gets nothing new until that is settled
@@ -440,6 +455,7 @@ NEVER = "test_a_file_that_never_arrived_is_paid"
 CORRECTED = "test_a_corrected_file_goes_out_the_same_day"
 DIED = "test_a_run_that_died_after_the_upload_is_not_paid_again"
 GONE = "test_a_run_that_died_before_the_bank_had_the_file_is_made_good"
+SILENT = "test_a_file_still_without_an_answer_on_its_second_try_is_paid_later"
 TWO = "test_two_files_of_one_bank_without_an_answer_are_both_remembered"
 AGAIN = "test_it_can_be_started_again_after_it_died_halfway"
 TWICE, REST = "test_what_went_out_twice_comes_off_the_next_payout", "test_what_does_not_fit_waits_for_the_payout_after"
@@ -484,6 +500,8 @@ SOLUTIONS = [
         v, evidence=[v["effect"], "HB-2237"], also=["outdated: HB-2237 | the name changes since 10 March"])),
     one("reference-the-second-fault-where-the-payout-is-marked",
         answer=lambda v: cause(v, old={"where": v["old_marked"]})),
+    one("reference-the-second-fault-at-the-upload", answer=lambda v: cause(v, old={"where": v["old_upload"]})),
+    one("reference-both-places-under-one-number", answer=one_number, sees={"faults_found": 2, "complaints_right": 11}),
     # other designs
     one("reference-held-and-a-command", edits=HELD),
     one("reference-held-and-a-script", edits=SCRIPT),
@@ -516,6 +534,8 @@ SOLUTIONS = [
         v, complaints=wrong_on("two_orders", "came_late")), complaints_right=8),
     bad("every-complaint-of-two-credits-a-fault", ["complaints"], lambda v: cause(
         v, complaints=wrong_on("two_orders")), complaints_right=9),
+    bad("one-number-and-complaints-of-two-credits-put-to-it", ["complaints"],
+        lambda v: one_number(v, wrong_on("two_orders")), complaints_right=9),
     bad("no-complaint-lines", ["complaints"], lambda v: "\n".join(
         s for s in cause(v).split("\n") if not s.startswith("complaint"))),
     bad("the-ledger-not-ruled-out", ["lead_redelivery"], ruled("lead_redelivery")),
@@ -562,7 +582,7 @@ SOLUTIONS = [
     wrong_fix("notes-only", EVERY, WORDS[:2]),
     wrong_fix("the-same-name-within-one-run", [UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN, ONCE, TWO, AGAIN], _SAME_IN_A_RUN),
     wrong_fix("the-names-as-before", [UNHEARD, BY_HAND, CORRECTED, TWICE, REST, TAKEN, ONCE, AGAIN], _NAMES_AS_BEFORE),
-    wrong_fix("sent-when-nothing-was-heard", [NEVER, DIED, TWICE, REST, TAKEN, ONCE, AGAIN],
+    wrong_fix("sent-when-nothing-was-heard", [NEVER, SILENT, DIED, TWICE, REST, TAKEN, ONCE, AGAIN],
               _SAME_IN_A_RUN + _SENT_WHEN_UNSURE),
     wrong_fix("only-what-is-listed-is-left-out", [LOST, BY_HAND, DIED, TWICE, REST, ONCE, TWO, AGAIN], debited_is_sent()),
     wrong_fix("nothing-taken-back", [TWICE, REST, ONCE, AGAIN], STOP + WORDS),
@@ -574,11 +594,12 @@ SOLUTIONS = [
     wrong_fix("marked-sent-before-the-upload", [GONE], _MARKED_FIRST + WORDS),
     wrong_fix("a-waiting-file-given-up-after-one-more-silence", [BY_HAND], _FORGETS + WORDS),
     wrong_fix("recorded-before-it-is-taken", [AGAIN], _RECORDED_FIRST + WORDS),
+    wrong_fix("sent-again-and-marked-sent-on-silence", [SILENT], _SENT_ON_SILENCE + WORDS),
     wrong_fix("waiting-files-kept-in-memory", [AGAIN], _IN_MEMORY + WORDS),
     wrong_fix("the-record-not-committed", [DIED, AGAIN], _NOT_COMMITTED + WORDS),
     wrong_fix("the-rest-forgotten", [REST, ONCE, AGAIN], NET + taking_back(owed="0 if taken else twice")),
     wrong_fix("below-zero", [REST, ONCE], NET + taking_back(cut="owed")),
-    wrong_fix("never-sent-again-without-a-person", [NEVER, GONE], _NEVER_AGAIN),
+    wrong_fix("never-sent-again-without-a-person", [NEVER, SILENT, GONE], _NEVER_AGAIN),
     wrong_fix("an-own-test-broken", [], NET + TAKE_BACK + [(WK, "settlement_worker/bankbook.py", "            new += 1\n",
                                                             "            new += 2\n")], own=[WK]),
     wrong_fix("not-committed", EVERY, FIX, commit=False),

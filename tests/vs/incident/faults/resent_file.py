@@ -584,6 +584,6 @@ def forgotten_key(context, found):
     out = common.entry(context, found, W, _RUN, "rows = payouts.due(conn, bank)", FIRST_RELEASE, _SENDS, also=(
         (_RUN, "payouts.mark_sent(conn, [job for job, _, _ in chunk], day)"),
         (_RUN, 'log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))'),
-        (_RUN, "name = bankfile.name_of(bank, day, part)"), (_FILE, KEY_LINE.strip()),
+        (_RUN, "name = bankfile.name_of(bank, day, part)"), (_RUN, "link.put(bank, name, content)"), (_FILE, KEY_LINE.strip()),
         (_PAYOUTS, "sent_on IS NULL")))
     return _one_fault(context, out, False)

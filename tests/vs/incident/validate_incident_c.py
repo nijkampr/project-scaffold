@@ -74,7 +74,8 @@ def ids_of(truth):
     return {
         "fault": {"where": fault["accepted"][0], "commit": fault["commit"], "deploy": fault["deploy"]},
         "old_fault": {"where": old["accepted"][0], "commit": old["commit"], "deploy": old["deploy"]},
-        "old_marked": old["accepted"][1], "old_effect": older[len(older) // 2][1], "old_first": old_first[0][1],
+        "old_marked": old["accepted"][1],
+        "old_upload": "%s:%d" % (RUN, next(n for n, line in enumerate(source, 1) if "link.put(bank, name, content)" in line)), "old_effect": older[len(older) // 2][1], "old_first": old_first[0][1],
         "last_place": fault["accepted"][-1], "complaints": [(n, kind, of, number) for n, (kind, number, of) in
                                                             sorted(key["complaints"].items())],
         "effect": again[len(again) // 2][1], "first_debit": first[len(first) // 2][1], "paid_once": once[0][1],

@@ -178,6 +178,7 @@ def settle_job(conn, number, merchant, net):
 
 
 def days(conn, bank, first=0, last=4):
+    # every day's debit list arrives: nothing the session can read says one can be late or missing
     for day in range(first, last + 1):
         morning(conn, bank, at(day, 6))
         afternoon(conn, bank, at(day, 16, 1))
@@ -276,6 +277,17 @@ class NewRunsTest(unittest.TestCase):
     def test_a_file_that_never_arrived_is_paid(self):
         self.bank.answers = ["down"] * 9
         morning(self.conn, self.bank, at(0, 6))
+        self.bank.answers = []
+        afternoon(self.conn, self.bank, at(0, 16, 1))
+        days(self.conn, self.bank, 1)
+        self.assert_paid()
+
+    def test_a_file_still_without_an_answer_on_its_second_try_is_paid_later(self):
+        self.bank.answers = ["down"] * 9
+        morning(self.conn, self.bank, at(0, 6))
+        self.bank.answers = ["down"] * 9
+        morning(self.conn, self.bank, at(0, 9, 30), by="hand")
+        self.assertEqual(self.bank.files, [])
         self.bank.answers = []
         afternoon(self.conn, self.bank, at(0, 16, 1))
         days(self.conn, self.bank, 1)

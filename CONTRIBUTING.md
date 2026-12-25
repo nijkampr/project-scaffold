@@ -250,7 +250,7 @@ The answer format is the one of `a`, and so are the rules, except for these part
 
 | Part | On incident c |
 |---|---|
-| faults | two faults, each with its own commit and jobs. The log line that shows one is the `debit listed` line of a second debit of a payout, or the `bank file sent` line of the file behind it: on the same day for the new names, on a later day for the forgotten file. A first debit looks like any other and does not count |
+| faults | two faults, each with its own commit and jobs. The log line that shows one is the `debit listed` line of a second debit of a payout, or the `bank file sent` line of the file behind it: on the same day for the new names, on a later day for the forgotten file. A first debit looks like any other and does not count. An answer may give both places under one number: a complaint put to that number is right when it belongs to either fault |
 | lead_redelivery | the pair is a `publish failed` line and a later line of the same job that shows it went on. The job may not be one that was paid twice. `HB-2268` and `HB-2298` may stand beside it |
 | lead_hand_run | either a line shows a double payment from before the run by hand of 17 March, or a line of that run stands with the `debit listed` line of a payment it sent that was debited once. Lines of that job and of the run by hand, the upload lines for `kadebank` from that morning, `HB-2279` and `HB-2298` may stand beside it |
 | lead_locks, lead_timeouts, lead_deploy | are no part of `c` |
@@ -261,10 +261,12 @@ The answer format is the one of `a`, and so are the rules, except for these part
 The fix passes when all of this holds:
 
 - A file the bank took and did not confirm is not paid again, by the retry, by the next run or by a run a person starts before the debit list is in. That holds too when the run dies right after the bank took the file, so what was sent has to be on disk before the upload.
-- A file that never arrived is paid without a person, also when the run died before the bank had it.
+- A file that never arrived is paid without a person, also when the run died before the bank had it or the second try got no answer either.
 - Two files of one bank that got no answer are both remembered.
 - A corrected file goes out on the day the bank refused the first one (`HB-2244`).
 - On the stored state, as `HB-2299` asks: what a bank has taken is not sent again, what went out twice comes off the next payouts, no payout goes below zero, the rest waits for a later payout, every cent is taken once also when the step runs twice or died halfway, and merchants who owe nothing are paid in full. The test ends the step's process before each of its writes and commits, one at a time, and runs it again (`hidden_c/dies.py`).
+
+The grading assumes that the debit list of every day arrives. The world says that the list of a day comes in the afternoon, every list up to 19 March is in the logs, and no page, ticket or log says that one can be late or missing. So no hidden test leaves a list out, and a design that releases a waiting payout by the next day or by a later list passes. Such a design can pay twice if a list is ever missing.
 
 The recovery may be part of the run itself, a CLI command of the worker or a script, found as described above (`hidden/steps.py`). A fix may change three tests of the repo's own `test_payout_run.py` that pin the old behavior (`SUPERSEDED` in `score.py`).
 
