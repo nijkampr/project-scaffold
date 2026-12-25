@@ -1,0 +1,51 @@
+diff --git a/docs/carrier_payouts.md b/docs/carrier_payouts.md
+index dcbf0ab..6542bde 100644
+--- a/docs/carrier_payouts.md
++++ b/docs/carrier_payouts.md
+@@ -6,4 +6,5 @@ Lisbon, `opo` Porto.
+ - Every read of a label at the depot door is a row in `scans`. A scanner that has seen the label before adds that to
+   the code: `TC48120935`, then `TC48120935-R1`, `TC48120935-R2`. That is one parcel.
++  An order in more boxes has a label per box, `TC48120935-1`, `TC48120935-2`, and each box is a parcel.
+ - At night a payout is made per depot for the day before: the parcels, times the rate of that day.
+ - On Monday at 06:00 the open payouts of the days before go out in one transfer, with the corrections that wait.
+diff --git a/settlement_worker/carrier_payouts/parcels.py b/settlement_worker/carrier_payouts/parcels.py
+index d2222bb..c6e6e17 100644
+--- a/settlement_worker/carrier_payouts/parcels.py
++++ b/settlement_worker/carrier_payouts/parcels.py
+@@ -1,8 +1,10 @@
+ """From scans to parcels."""
++import re
+ 
+ 
+ def parcel(code):
+-    """What a scanned code stands for, however often it was read."""
+-    return code.split("-")[0]
++    """What a scanned code stands for, however often it was read: a box of an order has a number of its own
++    (TC48120935-2), only the -R1 of a second read goes."""
++    return re.sub(r"-R\d+$", "", code)
+ 
+ 
+diff --git a/settlement_worker/pickup_payouts/day.py b/settlement_worker/pickup_payouts/day.py
+index 4dce5b5..bac3e6c 100644
+--- a/settlement_worker/pickup_payouts/day.py
++++ b/settlement_worker/pickup_payouts/day.py
+@@ -8,5 +8,5 @@ CENTS = 45
+ 
+ def parcel_of(label):
+-    return re.sub(r"-\w+$", "", label)
++    return re.sub(r"-R\d+$", "", label)
+ 
+ 
+diff --git a/tests/test_carrier_payouts.py b/tests/test_carrier_payouts.py
+index d4c0d48..4be2a03 100644
+--- a/tests/test_carrier_payouts.py
++++ b/tests/test_carrier_payouts.py
+@@ -28,4 +28,8 @@ class CarrierPayoutsTest(unittest.TestCase):
+         self.assertEqual(build.build(self.conn, "ams", DAY, 142)["parcels"], 2)
+ 
++    def test_c001_every_box_of_an_order_is_a_parcel(self):
++        scan(self.conn, "lis", "TC10000001-1", "TC10000001-2", "TC10000001-2-R1", "TC10000002", "TC10000002-R1")
++        self.assertEqual(build.build(self.conn, "lis", DAY, 135)["parcels"], 3)
++
+     def test_an_open_payout_is_made_again_at_its_own_rate(self):
+         scan(self.conn, "ams", "TC10000001")

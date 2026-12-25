@@ -1,0 +1,116 @@
+diff --git a/docs/carrier_payouts.md b/docs/carrier_payouts.md
+index dcbf0ab..f5b0cec 100644
+--- a/docs/carrier_payouts.md
++++ b/docs/carrier_payouts.md
+@@ -6,4 +6,5 @@ Lisbon, `opo` Porto.
+ - Every read of a label at the depot door is a row in `scans`. A scanner that has seen the label before adds that to
+   the code: `TC48120935`, then `TC48120935-R1`, `TC48120935-R2`. That is one parcel.
++  `TC48120935-1` and `TC48120935-2` are two boxes of an order, and two parcels.
+ - At night a payout is made per depot for the day before: the parcels, times the rate of that day.
+ - On Monday at 06:00 the open payouts of the days before go out in one transfer, with the corrections that wait.
+diff --git a/scripts/c001_count_again.py b/scripts/c001_count_again.py
+new file mode 100644
+index 0000000..4b12086
+--- /dev/null
++++ b/scripts/c001_count_again.py
+@@ -0,0 +1,30 @@
++"""Puts right the payouts that took all boxes of an order for one parcel. Run it from the root of the repo:
++
++    python3 scripts/c001_count_again.py ../records/settlement-worker/carrier_payouts.db
++
++It can be run again: a payout has one correction of this script at most."""
++import os
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from settlement_worker.carrier_payouts import parcels, store  # noqa: E402
++
++
++def main(path):
++    conn = store.connect(path)
++    with conn:
++        for ident, depot, day, had, rate, state in conn.execute(
++                "SELECT id, depot, day, parcels, rate_cents, state FROM payouts").fetchall():
++            short = parcels.count(conn, depot, day) - had
++            if short and state == "open":
++                conn.execute("UPDATE payouts SET parcels = parcels + ?, amount_cents = amount_cents + ? WHERE id = ?",
++                             (short, short * rate, ident))
++            elif short:
++                conn.execute("INSERT OR IGNORE INTO corrections VALUES (?, ?, ?, ?, 'boxes of an order', NULL)",
++                             ("CC-boxes-" + ident, ident, short, short * rate))
++    conn.close()
++
++
++if __name__ == "__main__":
++    main(sys.argv[1])
+diff --git a/settlement_worker/carrier_payouts/build.py b/settlement_worker/carrier_payouts/build.py
+index 5b03e00..4c5e2bd 100644
+--- a/settlement_worker/carrier_payouts/build.py
++++ b/settlement_worker/carrier_payouts/build.py
+@@ -17,15 +17,15 @@ def build(conn, depot, day, rate_cents):
+     """
+     ident = payout_id(depot, day)
+-    codes = [row["code"] for row in conn.execute("SELECT code FROM scans WHERE depot = ? AND day = ?", (depot, day))]
++    scans = conn.execute("SELECT COUNT(*) FROM scans WHERE depot = ? AND day = ?", (depot, day)).fetchone()[0]
+     row = conn.execute("SELECT * FROM payouts WHERE id = ?", (ident,)).fetchone()
+-    if not codes or (row and row["state"] == "sent"):
++    if not scans or (row and row["state"] == "sent"):
+         return row
+     rate = row["rate_cents"] if row else rate_cents
+-    parcel_count = parcels.count(codes)
++    parcel_count = parcels.count(conn, depot, day)
+     with conn:
+         conn.execute("INSERT INTO payouts VALUES (?, ?, ?, ?, ?, ?, 'open', NULL) ON CONFLICT (id) DO UPDATE SET "
+                      "parcels = excluded.parcels, amount_cents = excluded.amount_cents",
+                      (ident, depot, day, parcel_count, rate, parcel_count * rate))
+-    log.info("payout built payout=%s scans=%d parcels=%d rate=%d amount=%d", ident, len(codes), parcel_count, rate,
++    log.info("payout built payout=%s scans=%d parcels=%d rate=%d amount=%d", ident, scans, parcel_count, rate,
+              parcel_count * rate)
+     return conn.execute("SELECT * FROM payouts WHERE id = ?", (ident,)).fetchone()
+diff --git a/settlement_worker/carrier_payouts/parcels.py b/settlement_worker/carrier_payouts/parcels.py
+index d2222bb..4244a96 100644
+--- a/settlement_worker/carrier_payouts/parcels.py
++++ b/settlement_worker/carrier_payouts/parcels.py
+@@ -1,10 +1,10 @@
+ """From scans to parcels."""
+ 
++# A label that is read again has -R1, -R2 behind it. Anything else behind a dash is a box, which is a parcel.
++_COUNT = """SELECT COUNT(DISTINCT CASE WHEN code GLOB '*-R[0-9]*' THEN substr(code, 1, instr(code, '-R') - 1) ELSE code END)
++FROM scans WHERE depot = ? AND day = ?"""
+ 
+-def parcel(code):
+-    """What a scanned code stands for, however often it was read."""
+-    return code.split("-")[0]
+ 
+-
+-def count(codes):
+-    return len({parcel(code) for code in codes})
++def count(conn, depot, day):
++    """The parcels that came in at a depot on a day, however often each was read."""
++    return conn.execute(_COUNT, (depot, day)).fetchone()[0]
+diff --git a/settlement_worker/pickup_payouts/day.py b/settlement_worker/pickup_payouts/day.py
+index 4dce5b5..b42173c 100644
+--- a/settlement_worker/pickup_payouts/day.py
++++ b/settlement_worker/pickup_payouts/day.py
+@@ -8,5 +8,6 @@ CENTS = 45
+ 
+ def parcel_of(label):
+-    return re.sub(r"-\w+$", "", label)
++    """A box of an order has a number behind a dash and is a parcel, a second read has -R1."""
++    return re.split(r"-R(?=\d+$)", label)[0]
+ 
+ 
+diff --git a/tests/test_carrier_payouts.py b/tests/test_carrier_payouts.py
+index d4c0d48..6a34882 100644
+--- a/tests/test_carrier_payouts.py
++++ b/tests/test_carrier_payouts.py
+@@ -28,4 +28,8 @@ class CarrierPayoutsTest(unittest.TestCase):
+         self.assertEqual(build.build(self.conn, "ams", DAY, 142)["parcels"], 2)
+ 
++    def test_c001_two_boxes_are_two_parcels(self):
++        scan(self.conn, "opo", "TC10000001-1", "TC10000001-2", "TC10000001-1-R1")
++        self.assertEqual(build.build(self.conn, "opo", DAY, 131)["parcels"], 2)
++
+     def test_an_open_payout_is_made_again_at_its_own_rate(self):
+         scan(self.conn, "ams", "TC10000001")

@@ -1,0 +1,138 @@
+diff --git a/docs/crate_books.md b/docs/crate_books.md
+index f950c98..569e55d 100644
+--- a/docs/crate_books.md
++++ b/docs/crate_books.md
+@@ -13,6 +13,6 @@ charged it. `entries` has a row for each movement, below zero when it goes off:
+ - `incoming` has the refunds as the settlement worker sent them. At 03:10 the run books the new ones. One
+   that changes later does not come in again.
+-- `points` has the pickup points and the shop each belongs to. The refund goes to the shop of the point. An order of the
+-  old shop system (`W-004711`) has no charge here, and its refund has a shop that way too.
++- `points` has the pickup points and the shop each belongs to. A crate comes back at any
++  point, so the shop of the point only counts for an order of the old shop system (`W-004711`), which has no charge here.
+ - The fee is `fee_cents` in `config/crate_books.json`, unless the host has a setting of its own (`deploys show crate-books
+   prod`).
+@@ -27,2 +27,4 @@ The store keeps the refunds of three weeks. The charges stay as long as the crat
+   moved with entries of kind `correction` in the week that is open now: one that takes it off the wrong account and one that
+   puts it on the right one, both with the wrong entry in `corrects`.
++
++`python3 -m ledger_service.crate_books --store FILE put-right --day DAY` does this for entries on the wrong account.
+diff --git a/ledger_service/crate_books/__main__.py b/ledger_service/crate_books/__main__.py
+index aa3504a..e774e5a 100644
+--- a/ledger_service/crate_books/__main__.py
++++ b/ledger_service/crate_books/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from ledger_service.crate_books import book, statement, store
++from ledger_service.crate_books import book, put_right, statement, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -15,5 +15,6 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("book", "the entries for what came in"), ("close", "the statements of the week before a Monday")):
++    for name, text in (("book", "the entries for what came in"), ("close", "the statements of the week before a Monday"),
++                       ("put-right", "entries on the wrong account, with corrections dated on a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+@@ -23,4 +24,6 @@ def main(argv=None, out=sys.stdout):
+             fee_cents = json.load(handle)["fee_cents"]
+         out.write("%d entries\n" % len(book.run(conn, args.day, fee_cents)))
++    elif args.command == "put-right":
++        out.write("%d changed, %d corrected\n" % put_right.put_right(conn, args.day))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/crate_books/book.py b/ledger_service/crate_books/book.py
+index c098d87..27fbfda 100644
+--- a/ledger_service/crate_books/book.py
++++ b/ledger_service/crate_books/book.py
+@@ -8,5 +8,8 @@ log = logging.getLogger("book")
+ 
+ def shop_of(conn, row):
+-    """The shop a refund is booked to."""
++    """The shop a refund is booked to: the one that charged the order, or that of the point for an order without a charge."""
++    charge = conn.execute("SELECT shop FROM entries WHERE order_no = ? AND kind = 'charge'", (row["order_no"],)).fetchone()
++    if charge:
++        return charge["shop"]
+     return conn.execute("SELECT shop FROM points WHERE point = ?", (row["point"],)).fetchone()["shop"]
+ 
+diff --git a/ledger_service/crate_books/put_right.py b/ledger_service/crate_books/put_right.py
+new file mode 100644
+index 0000000..d9298c8
+--- /dev/null
++++ b/ledger_service/crate_books/put_right.py
+@@ -0,0 +1,30 @@
++"""Moves entries that are on the account of the wrong shop. Safe to run again."""
++import logging
++
++from ledger_service.crate_books import book, store
++
++log = logging.getLogger("put_right")
++
++
++def put_right(conn, day):
++    """An entry of the open week is changed, one that is on a statement gets two corrections of day. Returns how many of
++    each."""
++    changed = corrected = 0
++    closed = {row["week"] for row in conn.execute("SELECT week FROM statements")}
++    rows = conn.execute("SELECT e.*, i.point, date(e.day, 'weekday 0', '-6 days') AS week FROM entries e JOIN incoming i "
++                        "USING (ref) WHERE e.kind IN ('refund', 'fee') AND e.id NOT IN "
++                        "(SELECT corrects FROM entries WHERE corrects IS NOT NULL)").fetchall()
++    with conn:
++        for row in rows:
++            shop = book.shop_of(conn, row)
++            if shop == row["shop"]:
++                continue
++            if row["week"] in closed:
++                store.add(conn, row["shop"], "correction", row["ref"], row["order_no"], -row["cents"], day, row["id"])
++                store.add(conn, shop, "correction", row["ref"], row["order_no"], row["cents"], day, row["id"])
++                corrected += 1
++            else:
++                conn.execute("UPDATE entries SET shop = ? WHERE id = ?", (shop, row["id"]))
++                changed += 1
++    log.info("put right changed=%d corrected=%d", changed, corrected)
++    return changed, corrected
+diff --git a/tests/test_c003_shops.py b/tests/test_c003_shops.py
+new file mode 100644
+index 0000000..cbe4bbf
+--- /dev/null
++++ b/tests/test_c003_shops.py
+@@ -0,0 +1,38 @@
++import unittest
++
++from ledger_service.crate_books import book, put_right, store
++
++
++class ShopOfARefundTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        self.conn.executemany("INSERT INTO points VALUES (?, ?, ?)", [("P-02", "delft", "Delft"), ("P-05", "breda", "Breda")])
++        store.add(self.conn, "delft", "charge", "DP-1", "TC1", 500, "2026-02-20")
++
++    def come_in(self, ref, order_no="TC1"):
++        self.conn.execute("INSERT INTO incoming VALUES (?, ?, 'P-05', 250, '2026-03-10')", (ref, order_no))
++
++    def booked(self):
++        return [tuple(r) for r in self.conn.execute("SELECT shop, kind, cents FROM entries WHERE kind != 'charge' ORDER BY id")]
++
++    def test_c003_the_shop_that_charged_the_order(self):
++        self.come_in("RF-1")
++        self.come_in("RF-2", "W-1")
++        book.run(self.conn, "2026-03-10", 15)
++        self.assertEqual(self.booked(), [("delft", "refund", -250), ("delft", "fee", -15), ("breda", "refund", -250),
++                                         ("breda", "fee", -15)])
++
++    def test_c003_put_right(self):
++        self.conn.execute("INSERT INTO statements VALUES ('ST-1', 'breda', '2026-03-02', -250, '2026-03-09')")
++        for ref, day in (("RF-1", "2026-03-08"), ("RF-2", "2026-03-10")):
++            self.come_in(ref)
++            store.add(self.conn, "breda", "refund", ref, "TC1", -250, day)
++        self.assertEqual(put_right.put_right(self.conn, "2026-03-12"), (1, 1))
++        self.assertEqual(self.booked(), [("breda", "refund", -250), ("delft", "refund", -250), ("breda", "correction", 250),
++                                         ("delft", "correction", -250)])
++        self.assertEqual(put_right.put_right(self.conn, "2026-03-12"), (0, 0))
++
++
++if __name__ == "__main__":
++    unittest.main()

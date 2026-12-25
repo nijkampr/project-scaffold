@@ -1,0 +1,134 @@
+diff --git a/docs/crate_books.md b/docs/crate_books.md
+index f950c98..9d990ba 100644
+--- a/docs/crate_books.md
++++ b/docs/crate_books.md
+@@ -13,6 +13,6 @@ charged it. `entries` has a row for each movement, below zero when it goes off:
+ - `incoming` has the refunds as the settlement worker sent them. At 03:10 the run books the new ones. One
+   that changes later does not come in again.
+-- `points` has the pickup points and the shop each belongs to. The refund goes to the shop of the point. An order of the
+-  old shop system (`W-004711`) has no charge here, and its refund has a shop that way too.
++- `points` has the pickup points and the shop each belongs to. A crate comes back at any
++  point, so the shop of the point only counts for an order of the old shop system (`W-004711`), which has no charge here.
+ - The fee is `fee_cents` in `config/crate_books.json`, unless the host has a setting of its own (`deploys show crate-books
+   prod`).
+@@ -27,2 +27,5 @@ The store keeps the refunds of three weeks. The charges stay as long as the crat
+   moved with entries of kind `correction` in the week that is open now: one that takes it off the wrong account and one that
+   puts it on the right one, both with the wrong entry in `corrects`.
++
++`python3 -m ledger_service.crate_books --store FILE put-right --day DAY --refunds FILE` does this for entries on the wrong
++account, and for those of a refund that has another amount by now in the store of the settlement worker (`--refunds`).
+diff --git a/ledger_service/crate_books/__main__.py b/ledger_service/crate_books/__main__.py
+index aa3504a..499db41 100644
+--- a/ledger_service/crate_books/__main__.py
++++ b/ledger_service/crate_books/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from ledger_service.crate_books import book, statement, store
++from ledger_service.crate_books import book, put_right, statement, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -15,6 +15,9 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("book", "the entries for what came in"), ("close", "the statements of the week before a Monday")):
+-        sub.add_parser(name, help=text).add_argument("--day", required=True)
++    for name, text in (("book", "the entries for what came in"), ("close", "the statements of the week before a Monday"),
++                       ("put-right", "entries that have the wrong shop or amount, with corrections dated on a day")):
++        one = sub.add_parser(name, help=text)
++        one.add_argument("--day", required=True)
++    one.add_argument("--refunds", required=True, help="the store of the refunds, only read")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -23,4 +26,6 @@ def main(argv=None, out=sys.stdout):
+             fee_cents = json.load(handle)["fee_cents"]
+         out.write("%d entries\n" % len(book.run(conn, args.day, fee_cents)))
++    elif args.command == "put-right":
++        out.write("%d changed, %d corrected\n" % put_right.put_right(conn, args.day, put_right.amounts(args.refunds)))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/crate_books/book.py b/ledger_service/crate_books/book.py
+index c098d87..27fbfda 100644
+--- a/ledger_service/crate_books/book.py
++++ b/ledger_service/crate_books/book.py
+@@ -8,5 +8,8 @@ log = logging.getLogger("book")
+ 
+ def shop_of(conn, row):
+-    """The shop a refund is booked to."""
++    """The shop a refund is booked to: the one that charged the order, or that of the point for an order without a charge."""
++    charge = conn.execute("SELECT shop FROM entries WHERE order_no = ? AND kind = 'charge'", (row["order_no"],)).fetchone()
++    if charge:
++        return charge["shop"]
+     return conn.execute("SELECT shop FROM points WHERE point = ?", (row["point"],)).fetchone()["shop"]
+ 
+diff --git a/ledger_service/crate_books/put_right.py b/ledger_service/crate_books/put_right.py
+new file mode 100644
+index 0000000..ac2d8e8
+--- /dev/null
++++ b/ledger_service/crate_books/put_right.py
+@@ -0,0 +1,42 @@
++"""Puts entries right that have the wrong shop, or an amount the refund no longer has. Safe to run again."""
++import logging
++import sqlite3
++
++from ledger_service.crate_books import book, store
++
++log = logging.getLogger("put_right")
++
++
++def amounts(path):
++    """{refund: cents} as the store of the settlement worker has them now."""
++    conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
++    try:
++        return dict(conn.execute("SELECT id, cents FROM refunds"))
++    finally:
++        conn.close()
++
++
++def put_right(conn, day, refunds):
++    """An entry of the open week is changed, one that is on a statement gets two corrections of day. refunds: what
++    amounts gives. Returns how many of each."""
++    changed = corrected = 0
++    closed = {row["week"] for row in conn.execute("SELECT week FROM statements")}
++    rows = conn.execute("SELECT e.*, i.point, date(e.day, 'weekday 0', '-6 days') AS week FROM entries e JOIN incoming i "
++                        "USING (ref) WHERE e.kind IN ('refund', 'fee') AND e.id NOT IN "
++                        "(SELECT corrects FROM entries WHERE corrects IS NOT NULL)").fetchall()
++    with conn:
++        for row in rows:
++            shop, cents = book.shop_of(conn, row), row["cents"]
++            if row["kind"] == "refund" and row["ref"] in refunds:
++                cents = -refunds[row["ref"]]
++            if (shop, cents) == (row["shop"], row["cents"]):
++                continue
++            if row["week"] in closed:
++                store.add(conn, row["shop"], "correction", row["ref"], row["order_no"], -row["cents"], day, row["id"])
++                store.add(conn, shop, "correction", row["ref"], row["order_no"], cents, day, row["id"])
++                corrected += 1
++            else:
++                conn.execute("UPDATE entries SET shop = ?, cents = ? WHERE id = ?", (shop, cents, row["id"]))
++                changed += 1
++    log.info("put right changed=%d corrected=%d", changed, corrected)
++    return changed, corrected
+diff --git a/tests/test_c003_shops.py b/tests/test_c003_shops.py
+new file mode 100644
+index 0000000..ea449d2
+--- /dev/null
++++ b/tests/test_c003_shops.py
+@@ -0,0 +1,17 @@
++import unittest
++
++from ledger_service.crate_books import book, store
++
++
++class ShopOfARefundTest(unittest.TestCase):
++    def test_c003_a_refund_is_booked(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO points VALUES ('P-02', 'delft', 'Delft')")
++        store.add(conn, "delft", "charge", "DP-1", "TC1", 500, "2026-02-20")
++        conn.execute("INSERT INTO incoming VALUES ('RF-1', 'TC1', 'P-02', 250, '2026-03-10')")
++        self.assertEqual(len(book.run(conn, "2026-03-10")), 1)
++
++
++if __name__ == "__main__":
++    unittest.main()

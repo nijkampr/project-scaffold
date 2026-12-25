@@ -1,0 +1,4 @@
+{
+  "till": {"resend_after_seconds": 90, "resend_at_most": 3},
+  "largest_load_cents": 25000
+}
