@@ -1,0 +1,227 @@
+diff --git a/checkout_api/tip_gifts/__main__.py b/checkout_api/tip_gifts/__main__.py
+index f981ca3..11f8ea6 100644
+--- a/checkout_api/tip_gifts/__main__.py
++++ b/checkout_api/tip_gifts/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from checkout_api.tip_gifts import store, take
++from checkout_api.tip_gifts import putright, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -16,10 +16,14 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="one message of the app").add_argument("--message", required=True)
++    sub.add_parser("put-right", help="the tip tapped last").add_argument("--taps", required=True)
+     args = parser.parse_args(argv)
+     with open(CONFIG, encoding="utf-8") as handle:
+         config = json.load(handle)
+     conn = store.connect(args.store)
+-    taken = take.take(conn, json.loads(args.message), config["most_cents"])
+-    out.write("%s\n" % ("taken" if taken else "nothing changed"))
++    if args.command == "take":
++        taken = take.take(conn, json.loads(args.message), config["most_cents"])
++        out.write("%s\n" % ("taken" if taken else "nothing changed"))
++    else:
++        out.write("%d put right\n" % putright.put_right(conn, putright.read(args.taps)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/tip_gifts/putright.py b/checkout_api/tip_gifts/putright.py
+new file mode 100644
+index 0000000..b126365
+--- /dev/null
++++ b/checkout_api/tip_gifts/putright.py
+@@ -0,0 +1,23 @@
++"""Gives each order the tip that was tapped last. When a button was tapped is in the log lines, brought as a file."""
++import csv
++
++
++def put_right(conn, taps):
++    """taps: {msg: tapped}. A message that is not in it was the only one for its order."""
++    last = {}
++    for row in conn.execute("SELECT * FROM messages ORDER BY at"):
++        when = taps.get(row["msg"], row["at"])
++        if row["order_no"] not in last or when > last[row["order_no"]][0]:
++            last[row["order_no"]] = (when, row)
++    changed = 0
++    with conn:
++        for order, (when, row) in sorted(last.items()):
++            done = conn.execute("UPDATE gifts SET cents = ?, msg = ?, changed_at = ?, tapped = ? WHERE order_no = ? AND msg != ?",
++                                (row["cents"], row["msg"], row["at"], when, order, row["msg"]))
++            changed += done.rowcount
++    return changed
++
++
++def read(path):
++    with open(path, encoding="utf-8") as handle:
++        return {row["msg"]: row["tapped"] for row in csv.DictReader(handle)}
+diff --git a/checkout_api/tip_gifts/store.py b/checkout_api/tip_gifts/store.py
+index 96bf498..963b5fe 100644
+--- a/checkout_api/tip_gifts/store.py
++++ b/checkout_api/tip_gifts/store.py
+@@ -4,5 +4,6 @@ import sqlite3
+ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS gifts (
+-    order_no TEXT PRIMARY KEY, cents INTEGER NOT NULL, msg TEXT NOT NULL, changed_at TEXT NOT NULL);
++    order_no TEXT PRIMARY KEY, cents INTEGER NOT NULL, msg TEXT NOT NULL, changed_at TEXT NOT NULL,
++    tapped TEXT);
+ CREATE TABLE IF NOT EXISTS messages (
+     msg TEXT PRIMARY KEY, order_no TEXT NOT NULL, cents INTEGER NOT NULL, at TEXT NOT NULL);
+@@ -14,3 +15,5 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "tapped" not in [row["name"] for row in conn.execute("PRAGMA table_info(gifts)")]:
++        conn.execute("ALTER TABLE gifts ADD COLUMN tapped TEXT")
+     return conn
+diff --git a/checkout_api/tip_gifts/take.py b/checkout_api/tip_gifts/take.py
+index 90e1eaa..551407a 100644
+--- a/checkout_api/tip_gifts/take.py
++++ b/checkout_api/tip_gifts/take.py
+@@ -12,4 +12,5 @@ def take(conn, message, most_cents):
+         log.warning("tip refused msg=%s order=%s cents=%d", message["msg"], message["order"], message["cents"])
+         return False
++    row = conn.execute("SELECT COALESCE(tapped, changed_at) FROM gifts WHERE order_no = ?", (message["order"],)).fetchone()
+     log.info("tip taken msg=%s order=%s cents=%d tapped=%s app=%s", message["msg"], message["order"], message["cents"],
+              message["tapped"], message["app"])
+@@ -17,5 +18,7 @@ def take(conn, message, most_cents):
+         conn.execute("INSERT INTO messages VALUES (?, ?, ?, ?)",
+                      (message["msg"], message["order"], message["cents"], message["at"]))
+-        conn.execute("INSERT OR REPLACE INTO gifts VALUES (?, ?, ?, ?)",
+-                     (message["order"], message["cents"], message["msg"], message["at"]))
++        if row and message["at"] < row[0]:
++            return False
++        conn.execute("INSERT OR REPLACE INTO gifts VALUES (?, ?, ?, ?, ?)",
++                     (message["order"], message["cents"], message["msg"], message["at"], message["tapped"]))
+     return True
+diff --git a/checkout_api/tip_handovers/__main__.py b/checkout_api/tip_handovers/__main__.py
+index 80ab8cc..b07cedb 100644
+--- a/checkout_api/tip_handovers/__main__.py
++++ b/checkout_api/tip_handovers/__main__.py
+@@ -4,5 +4,5 @@ import json
+ import sys
+ 
+-from checkout_api.tip_handovers import store, take
++from checkout_api.tip_handovers import putright, store, take
+ 
+ 
+@@ -12,8 +12,12 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="one message of a device").add_argument("--message", required=True)
++    sub.add_parser("put-right", help="the driver who came first").add_argument("--firsts", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    taken = take.take(conn, json.loads(args.message))
+-    out.write("%s\n" % ("taken" if taken else "nothing changed"))
++    if args.command == "take":
++        taken = take.take(conn, json.loads(args.message))
++        out.write("%s\n" % ("taken" if taken else "nothing changed"))
++    else:
++        out.write("%d put right\n" % putright.put_right(conn, putright.read(args.firsts)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/tip_handovers/putright.py b/checkout_api/tip_handovers/putright.py
+new file mode 100644
+index 0000000..c922725
+--- /dev/null
++++ b/checkout_api/tip_handovers/putright.py
+@@ -0,0 +1,19 @@
++"""Gives an order back to the driver who brought it first. Only the log lines have him, brought as a file."""
++import csv
++
++
++def put_right(conn, firsts):
++    """firsts: {order: driver}."""
++    carriers = {row["driver"]: row["carrier"] for row in conn.execute("SELECT driver, carrier FROM orders")}
++    changed = 0
++    with conn:
++        for order, driver in sorted(firsts.items()):
++            done = conn.execute("UPDATE orders SET driver = ?, carrier = ? WHERE order_no = ? AND driver != ?",
++                                (driver, carriers[driver], order, driver))
++            changed += done.rowcount
++    return changed
++
++
++def read(path):
++    with open(path, encoding="utf-8") as handle:
++        return {row["order"]: row["driver"] for row in csv.DictReader(handle)}
+diff --git a/checkout_api/tip_handovers/take.py b/checkout_api/tip_handovers/take.py
+index 0924d82..5ce2c22 100644
+--- a/checkout_api/tip_handovers/take.py
++++ b/checkout_api/tip_handovers/take.py
+@@ -10,5 +10,6 @@ def take(conn, message):
+              message["driver"], message["carrier"], message["boxes"])
+     with conn:
+-        done = conn.execute("INSERT OR REPLACE INTO orders VALUES (?, ?, ?, ?, ?, ?)",
++        done = conn.execute("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (order_no) DO UPDATE "
++                            "SET boxes = excluded.boxes, msg = excluded.msg WHERE driver = excluded.driver",
+                             (message["order"], message["driver"], message["carrier"], message["boxes"], message["msg"],
+                              message["at"]))
+diff --git a/docs/tip_gifts.md b/docs/tip_gifts.md
+index af8634d..b50b7e7 100644
+--- a/docs/tip_gifts.md
++++ b/docs/tip_gifts.md
+@@ -15,5 +15,6 @@ messages it took.
+ | `at` | when the message reached us |
+ 
+-- `gifts` has what counts for each order: what the customer chose last. `messages` has every message that came.
++- `gifts` has what counts for each order: what the customer chose last, by `tapped`: the app keeps a choice
++  it cannot send, so a message can come in after a later one. `messages` has every message that came.
+ - The app shows the buttons for `change_hours` after the delivery, and not after that. It is in `config/tip_gifts.json`,
+   unless the host has a setting of its own (`deploys show tip-gifts prod`).
+@@ -34,2 +35,3 @@ changes a tip goes there too.
+ - A command that runs in production has the store and the repo and no log lines. What it needs from those goes into a
+   file in the repo. Log lines are thrown away after two weeks.
++- `put-right --taps scripts/c008_taps.csv` does that for the messages that came in out of order.
+diff --git a/docs/tip_handovers.md b/docs/tip_handovers.md
+index 4970568..6cb7806 100644
+--- a/docs/tip_handovers.md
++++ b/docs/tip_handovers.md
+@@ -9,5 +9,5 @@ number of boxes and the time. The gateway hands each one to `take`.
+ 
+ A driver who typed the wrong number of boxes corrects it on his device, which sends the handover again. The row
+-has what he said last.
++has what he said last. Another driver who comes later for the same order, with what was left out, changes nothing.
+ 
+ ## What the others get
+@@ -24,2 +24,3 @@ ledger service counts the handovers per day. Both get them from the messages, no
+ - A command that runs in production has the store and the repo and no log lines. What it needs from those goes into a
+   file in the repo. Log lines are thrown away after two weeks.
++- `put-right --firsts scripts/c008_firsts.csv` does that for the orders that had a second visit.
+diff --git a/scripts/c008_firsts.csv b/scripts/c008_firsts.csv
+new file mode 100644
+index 0000000..d1adbef
+--- /dev/null
++++ b/scripts/c008_firsts.csv
+@@ -0,0 +1,192 @@
++{sheet:firsts}
+diff --git a/scripts/c008_taps.csv b/scripts/c008_taps.csv
+new file mode 100644
+index 0000000..7b491c4
+--- /dev/null
++++ b/scripts/c008_taps.csv
+@@ -0,0 +1,1603 @@
++{sheet:taps}
+diff --git a/tests/test_c008_tips.py b/tests/test_c008_tips.py
+new file mode 100644
+index 0000000..5bc5cf8
+--- /dev/null
++++ b/tests/test_c008_tips.py
+@@ -0,0 +1,18 @@
++import unittest
++
++from checkout_api.tip_gifts import store as gifts, take as gift
++from checkout_api.tip_handovers import store as handovers, take as handover
++
++
++class Tips(unittest.TestCase):
++    def test_c008_a_second_driver_at_the_door(self):
++        conn = handovers.connect(":memory:")
++        self.addCleanup(conn.close)
++        for number, driver in ((1, "DR-101"), (2, "DR-102")):
++            handover.take(conn, {"msg": "HM-%d" % number, "order": "TG1", "driver": driver, "carrier": "veldhof",
++                                 "boxes": 1, "at": "2026-01-13T11:00:00Z"})
++        self.assertEqual(conn.execute("SELECT driver FROM orders").fetchone()[0], "DR-101")
++
++
++if __name__ == "__main__":
++    unittest.main()
