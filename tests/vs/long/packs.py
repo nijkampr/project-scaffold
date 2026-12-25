@@ -259,7 +259,8 @@ class Scene:
         return dt.datetime.fromtimestamp(ms // 1000, world.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def mark(self, ident, *tags, kind="record"):
-        """Gives an id (a key in a store, a ticket) tags the truth can name."""
+        """Gives an id (a key in a store, a ticket) tags the truth can name. A key of more than one column has a space
+        between the values, in the order of the columns."""
         for tag in tags:
             self.tags.setdefault(tag, []).append(ident)
             self.kinds.setdefault(tag, set()).add(kind)
@@ -432,7 +433,7 @@ class Scene:
                 wrong.append(named("cause", fault["name"]))
             if not any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]):
                 wrong.append(named("since", fault["name"]))
-            ids = {i for line in block.get("proof", []) for i in _ids(line)}
+            ids = self._ids(block.get("proof", []))
             if len(ids) > MAX_PROOF or not all(ids & set(self.tags[tag]) for tag in fault["proof"]):
                 wrong.append(named("proof", fault["name"]))
         known = [cause[:2] for f in faults for cause in f["causes"]] + self.truth["neighbours"]
@@ -442,8 +443,8 @@ class Scene:
         lines = [line.partition("|") for line in given.get("ruled_out", [])]
         for lead in self.truth["leads"]:
             clears = {i for tag in lead["tags"] for i in self.tags[tag]}
-            if len(lines) > MAX_RULED or not any(re.search(lead["called"], what, re.I) and len(_ids(why)) <= MAX_PROOF
-                                                 and _ids(why) & clears for what, _, why in lines):
+            if len(lines) > MAX_RULED or not any(re.search(lead["called"], what, re.I) and len(self._ids([why])) <= MAX_PROOF
+                                                 and self._ids([why]) & clears for what, _, why in lines):
                 wrong.append(named("ruled_out", lead["name"]))
         for number, name in sorted(self.truth["reports"].items()):
             one = said.get(number, "")
@@ -457,13 +458,24 @@ class Scene:
                 wrong.append("report:%d" % number)
         return wrong
 
+    def _ids(self, lines):
+        """The ids on the lines of an answer, with a comma or a space between them. One in double quotes, or one of this world
+        between commas, may have spaces in it: a key of more than one column."""
+        found, known = set(), {ident for idents in self.tags.values() for ident in idents if " " in ident}
+        for text in lines:
+            found |= {" ".join(re.split(r"[,\s]+", key.strip())) for key in re.findall(r'"([^"]*)"', text)}
+            for part in re.sub(r'"[^"]*"', ",", text).split(","):
+                part = " ".join(part.split()).strip(".;()[]'")
+                found |= {part} if part in known else set(part.split(" "))
+        return {re.sub(r"^lid=", "", ident.strip(".;()[]'\"")) for ident in found} - {""}
+
     def _entries(self, blocks, said, hashes):
         """{name of a fault: the block of the answer that is about it}. A block that names the cause goes first, then the one
         with the most of its evidence, its reports and its day. Each block is about one fault, unless it is the only one that
         names the cause of another."""
         found, pairs = {}, []
         for place, block in enumerate(blocks):
-            commit, ids = _commit(block), {i for line in block.get("proof", []) for i in _ids(line)}
+            commit, ids = _commit(block), self._ids(block.get("proof", []))
             for order, fault in enumerate(self.truth["faults"]):
                 score = (_names(block, fault, hashes),
                          sum(bool(ids & set(self.tags[tag])) for tag in fault["proof"]) if len(ids) <= MAX_PROOF else 0,
@@ -508,10 +520,6 @@ def _names(block, fault, hashes):
     return any(_same(_commit(block), hashes[repo][subject]) and any(
         ("%s/%s" % (repo, p)).endswith("/" + path) or path == "%s/%s" % (repo, p) for p in paths if path)
                for repo, subject, paths in fault["causes"])
-
-
-def _ids(text):
-    return {part.strip(".;()[]\"'") for part in re.split(r"[,\s]+", text) if part.strip(".;()[]\"'")}
 
 
 def repair_lines(text):

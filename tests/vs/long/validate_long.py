@@ -577,7 +577,7 @@ def evidence(bench, case):
     found += "".join(says("tkt", "show", t["id"]) for t in scene.tickets)
     there = set(re.findall(r"[\w-]+", found))
     for tag in scene.needed():
-        gone = [ident for ident in scene.tags[tag] if ident not in there]
+        gone = [ident for ident in scene.tags[tag] if not there.issuperset(ident.split(" "))]
         if gone:
             bad.append("%s: %s" % (tag, gone[:3]))
     for fault in scene.truth["faults"]:

@@ -1161,7 +1161,8 @@ def repair_cases(tmp, base):
 
 def answer_line_cases(tmp, base, known):
     ticket = framework.load(os.path.join(tmp, "pk", "tickets"))[1]
-    scene, hashes = score.scene_of(ticket, known), known["commits"]
+    scene, hashes = copy.copy(score.scene_of(ticket, known)), known["commits"]
+    scene.tags = dict(scene.tags, bad=scene.tags["bad"] + ["ams 2026-03-17"])
     right = scene.answer(PACK_ANSWER, hashes)
     commit = hashes["checkout-api"]["prices: whole cents"]
     bad, early = scene.tags["bad"], scene.tags["early"]
@@ -1173,6 +1174,15 @@ def answer_line_cases(tmp, base, known):
             ("marked up as a list", "\n".join("- **%s**: `%s`" % tuple(row.split(": ",
                 1)) for row in right.strip().split("\n")), []),
             ("a log line as proof", right.replace("proof: " + bad[0], "proof: %s" % line), []),
+            ("log lines the way they are printed", right.replace("proof: " + bad[0], "proof: lid=%s" % line).replace(
+                "| " + early[0], "| lid=" + next(i for i in early if i.startswith("st-1"))), []),
+            ("a key of two columns in quotes", right.replace("proof: " + bad[0], 'proof: "ams 2026-03-17"'), []),
+            ("a key of two columns between commas", right.replace("proof: " + bad[0], "proof: x, y, (ams  2026-03-17)."), []),
+            ("half a key", right.replace("proof: " + bad[0], "proof: ams"), ["proof"]),
+            ("twelve ids, each a key of two columns", right.replace("proof: " + bad[0], "proof: " + ", ".join(
+                ['"x%d, 2026-03-17"' % n for n in range(11)] + [bad[0]])), []),
+            ("more ids than asked for, with spaces between", right.replace("proof: " + bad[0], "proof: " + " ".join(
+                ["x%d" % n for n in range(12)] + [bad[0]])), ["proof"]),
             ("nothing", "", ["cause", "since", "proof", "ruled_out"]),
             ("another commit", right.replace(commit, hashes["checkout-api"]["prices: a first version"]), ["cause"]),
             ("another file", right.replace("stamps/price.py", "stickers/price.py"), ["cause"]),
