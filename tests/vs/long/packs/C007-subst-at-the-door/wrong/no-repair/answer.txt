@@ -1,0 +1,18 @@
+cause: {right:consent}
+since: {right:consent}
+proof: {right:consent}
+cause: {right:packs}
+since: {right:packs}
+proof: {right:packs}
+cause: {right:sameday}
+since: {right:sameday}
+proof: {right:sameday}
+cause: {right:taps}
+since: {right:taps}
+proof: {right:taps}
+cause: {right:night}
+since: {right:night}
+proof: {right:night}
+ruled_out: {right:list}
+ruled_out: {right:suggest}
+{reports}
