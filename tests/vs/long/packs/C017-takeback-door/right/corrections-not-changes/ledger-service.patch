@@ -1,0 +1,210 @@
+diff --git a/docs/takeback_books.md b/docs/takeback_books.md
+index 2de280d..988a073 100644
+--- a/docs/takeback_books.md
++++ b/docs/takeback_books.md
+@@ -5,6 +5,6 @@ The shop that sold an order pays for what its customer handed to a driver.
+ - `incoming` has each refund as the settlement worker made it. `entries` has what was booked: `cents` and, inside it,
+   `vat`, both below zero for a refund.
+-- At 03:10 the refunds that have no entry are booked. The VAT is the part of the amount at the rate for food,
+-  9 %, to the cent, half a cent up.
++- At 03:10 the refunds that have no entry are booked. The VAT is the part of the amount at the rate of the thing
++  (`products`), at the rate for food for one the catalogue does not have, to the cent, half a cent up.
+ - On Monday at 07:00 each shop gets the statement of the week before. From then on the entries of days before that Monday
+   are closed.
+diff --git a/docs/takeback_hall.md b/docs/takeback_hall.md
+index dbf25ee..22853fc 100644
+--- a/docs/takeback_hall.md
++++ b/docs/takeback_hall.md
+@@ -11,5 +11,6 @@ When a van is back, the hall scans what it brings: what customers handed to the
+ 
+ - The gateway hands the messages to `take` in a file. `scans` has a row for each thing that was scanned. A message that
+-  comes a second time, by its number, is taken once: two alike things are two scans.
++  is taken once for each pull of the trigger, also when the scanner sends it under another
++  number. Two pulls are two scans.
+ 
+ ## What the others get
+diff --git a/docs/takeback_stock.md b/docs/takeback_stock.md
+index 6024469..3ff96f1 100644
+--- a/docs/takeback_stock.md
++++ b/docs/takeback_stock.md
+@@ -6,4 +6,5 @@
+ - A scan for which no driver has said anything is a delivery that did not happen: the customer handed nothing over. It is on
+   the shelf again the same night, fresh food spoils if it waits.
++- A scan that went on the shelf before the driver said it was bad is put right by the next sort.
+ - A move is never changed or removed. What turns out wrong is put right with more moves: one of kind `restock` with the
+   number below zero takes it off the shelf again, one of kind `writeoff` puts it in the bin.
+diff --git a/ledger_service/takeback_books/book.py b/ledger_service/takeback_books/book.py
+index 0ab6cbc..e98aa58 100644
+--- a/ledger_service/takeback_books/book.py
++++ b/ledger_service/takeback_books/book.py
+@@ -13,4 +13,10 @@ def vat_of(cents, percent):
+ 
+ 
++def rate(conn, sku):
++    """The VAT rate of a thing, the rate of food for one the catalogue does not have."""
++    found = conn.execute("SELECT vat FROM products WHERE sku = ?", (sku,)).fetchone()
++    return found["vat"] if found else FOOD
++
++
+ def run(conn, day):
+     """Books what came in and has no entry yet. Returns the ids of the entries."""
+@@ -21,5 +27,5 @@ def run(conn, day):
+         for row in rows:
+             shop = conn.execute("SELECT shop FROM orders WHERE order_no = ?", (row["order_no"],)).fetchone()["shop"]
+-            percent = FOOD
++            percent = rate(conn, row["sku"])
+             ident = store.next_id(conn, "entries", "BE")
+             conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
+diff --git a/ledger_service/takeback_books/putright.py b/ledger_service/takeback_books/putright.py
+new file mode 100644
+index 0000000..9aa8cde
+--- /dev/null
++++ b/ledger_service/takeback_books/putright.py
+@@ -0,0 +1,49 @@
++"""Brings the books to what each customer should have had:
++python3 -m ledger_service.takeback_books.putright --store FILE --refunds FILE --day YYYY-MM-DD"""
++import argparse
++import sqlite3
++
++from ledger_service.takeback_books import book, store
++
++
++def due_by_ref(path):
++    conn = sqlite3.connect(path)
++    found = {ref: 0 if state == "dropped" else cents - off for ref, state, cents, off in conn.execute(
++        "SELECT f.id, f.state, f.cents, COALESCE(w.cents, 0) FROM refunds f LEFT JOIN write_offs w ON w.refund = f.id")}
++    conn.close()
++    return found
++
++
++def put_right(conn, due, day):
++    open_from = conn.execute("SELECT COALESCE(MAX(sent_on), '') FROM statements").fetchone()[0]
++    for row in conn.execute("SELECT * FROM incoming").fetchall():
++        if row["ref"] not in due:
++            continue
++        cents = due[row["ref"]]
++        vat = book.vat_of(cents, book.rate(conn, row["sku"]))
++        entries = conn.execute("SELECT * FROM entries WHERE ref = ? ORDER BY day, id", (row["ref"],)).fetchall()
++        if not entries:
++            conn.execute("UPDATE incoming SET cents = ? WHERE ref = ?", (cents, row["ref"]))
++            continue
++        more = -cents - sum(e["cents"] for e in entries)
++        more_vat = -vat - sum(e["vat"] for e in entries)
++        if not more and not more_vat:
++            continue
++        last = entries[-1]
++        conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
++                store.next_id(conn, "entries", "BE"), last["shop"], row["ref"], row["order_no"], more, more_vat, day, last["id"]))
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser()
++    for name in ("--store", "--refunds", "--day"):
++        parser.add_argument(name, required=True)
++    args = parser.parse_args(argv)
++    conn = store.connect(args.store)
++    with conn:
++        put_right(conn, due_by_ref(args.refunds), args.day)
++    conn.close()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/ledger_service/takeback_hall/scan.py b/ledger_service/takeback_hall/scan.py
+index e8c8cbc..5c38b53 100644
+--- a/ledger_service/takeback_hall/scan.py
++++ b/ledger_service/takeback_hall/scan.py
+@@ -10,5 +10,6 @@ def take(conn, message):
+     """message: {msg, scanner, press, order, sku, qty, day, at}. Returns the id of the scan, or None for one that is there
+     already."""
+-    if conn.execute("SELECT 1 FROM scans WHERE msg = ?", (message["msg"],)).fetchone():
++    if conn.execute("SELECT 1 FROM scans WHERE msg = ? UNION ALL SELECT 1 FROM presses WHERE device = ? AND press = ?",
++                    (message["msg"], message["scanner"], message["press"])).fetchone():
+         log.info("message seen before msg=%s", message["msg"])
+         return None
+@@ -17,4 +18,5 @@ def take(conn, message):
+         ident, message["msg"], message["scanner"], message["order"], message["sku"], message["qty"], message["day"],
+         message["at"]))
++    conn.execute("INSERT INTO presses VALUES (?, ?, ?)", (message["scanner"], message["press"], ident))
+     log.info("scan taken id=%s msg=%s press=%s scanner=%s kind=%s order=%s sku=%s qty=%d", ident, message["msg"],
+              message["press"], message["scanner"], message.get("kind", "old"), message["order"], message["sku"],
+diff --git a/ledger_service/takeback_hall/store.py b/ledger_service/takeback_hall/store.py
+index 0f84bba..b975661 100644
+--- a/ledger_service/takeback_hall/store.py
++++ b/ledger_service/takeback_hall/store.py
+@@ -7,4 +7,6 @@ CREATE TABLE IF NOT EXISTS scans (
+     id TEXT PRIMARY KEY, msg TEXT NOT NULL UNIQUE, scanner TEXT NOT NULL, order_no TEXT NOT NULL, sku TEXT NOT NULL,
+     qty INTEGER NOT NULL, day TEXT NOT NULL, at TEXT NOT NULL);
++CREATE TABLE IF NOT EXISTS presses (
++    device TEXT NOT NULL, press INTEGER NOT NULL, scan TEXT NOT NULL, PRIMARY KEY (device, press));
+ """
+ 
+diff --git a/ledger_service/takeback_stock/sort.py b/ledger_service/takeback_stock/sort.py
+index ba1a326..284119d 100644
+--- a/ledger_service/takeback_stock/sort.py
++++ b/ledger_service/takeback_stock/sort.py
+@@ -20,4 +20,17 @@ def move(conn, scan, kind, qty, day):
+ 
+ 
++def late_word(conn, day):
++    """Goes by what drivers have said as bad: what of its scans is still on the shelf goes to the bin."""
++    made = []
++    for said in conn.execute("SELECT DISTINCT order_no, sku FROM reasons WHERE reason IN (?, ?) ORDER BY 1, 2", BAD).fetchall():
++        for scan in conn.execute("SELECT * FROM scans WHERE order_no = ? AND sku = ? ORDER BY id", tuple(said)).fetchall():
++            shelf = conn.execute("SELECT COALESCE(SUM(qty), 0) FROM moves WHERE scan = ? AND kind = 'restock'",
++                                 (scan["id"],)).fetchone()[0]
++            if shelf > 0:
++                made.append(move(conn, scan, "restock", -shelf, day))
++                made.append(move(conn, scan, "writeoff", shelf, day))
++    return made
++
++
+ def run(conn, day):
+     """For each scan up to that day that has no move. Returns the ids of the moves."""
+@@ -30,4 +43,5 @@ def run(conn, day):
+             kind = "writeoff" if any(reason in BAD for reason in said) else "restock"
+             made.append(move(conn, scan, kind, scan["qty"], day))
++        made += late_word(conn, day)
+     log.info("sort finished made=%d", len(made))
+     return made
+diff --git a/tests/test_takeback_stock.py b/tests/test_takeback_stock.py
+index 1c65bb8..b785bf6 100644
+--- a/tests/test_takeback_stock.py
++++ b/tests/test_takeback_stock.py
+@@ -2,4 +2,7 @@ import unittest
+ 
+ from ledger_service.takeback_stock import sort, store
++from ledger_service.takeback_books import book, store as books
++from ledger_service.takeback_hall import scan, store as hall
++
+ 
+ class StockTest(unittest.TestCase):
+@@ -32,4 +35,28 @@ class StockTest(unittest.TestCase):
+ 
+ 
++class LaterTest(unittest.TestCase):
++    def test_c017_word_after_the_sort(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO scans VALUES ('HS-1', 'OR1', 'A-101', 1, '2026-01-01', '2026-01-01T20:00:00Z')")
++        sort.run(conn, "2026-01-01")
++        conn.execute("INSERT INTO reasons VALUES ('GB-1', 'OR1', 'A-101', 1, 'damaged', '2026-01-01', 'x')")
++        sort.run(conn, "2026-01-02")
++        sort.run(conn, "2026-01-03")
++        self.assertEqual([tuple(r) for r in conn.execute("SELECT kind, qty FROM moves ORDER BY id")],
++                         [("restock", 1), ("restock", -1), ("writeoff", 1)])
++
++    def test_c017_the_rate_of_the_thing(self):
++        conn = books.connect(":memory:")
++        conn.execute("INSERT INTO products VALUES ('H-1', 'x', 21)")
++        self.assertEqual(book.rate(conn, "H-1"), 21)
++
++    def test_c017_two_pulls_are_two_scans(self):
++        conn = hall.connect(":memory:")
++        message = {"msg": "HM-1", "scanner": "S-1", "press": 1, "order": "OR1", "sku": "A-101", "qty": 1,
++                   "day": "2026-01-01", "at": "2026-01-01T20:00:00Z"}
++        taken = [scan.take(conn, dict(message, **more)) for more in ({}, {"msg": "HM-2"}, {"msg": "HM-3", "press": 2})]
++        self.assertEqual(taken, ["HS-1", None, "HS-2"])
++
++
+ if __name__ == "__main__":
+     unittest.main()

@@ -1,0 +1,107 @@
+diff --git a/checkout_api/takeback_door/doubles.txt b/checkout_api/takeback_door/doubles.txt
+new file mode 100644
+index 0000000..f8d263f
+--- /dev/null
++++ b/checkout_api/takeback_door/doubles.txt
+@@ -0,0 +1,88 @@
++{sheet:doubles}
+diff --git a/checkout_api/takeback_door/intake.py b/checkout_api/takeback_door/intake.py
+index 6286ffe..d3fd35f 100644
+--- a/checkout_api/takeback_door/intake.py
++++ b/checkout_api/takeback_door/intake.py
+@@ -10,11 +10,15 @@ def take(conn, message):
+     """message: {msg, handheld, press, order, visit, sku, qty, reason, carrier, day, at}. Returns the id of the
+     hand-back, or None for one that is there already."""
+-    if conn.execute("SELECT 1 FROM handbacks WHERE msg = ?", (message["msg"],)).fetchone():
++    if conn.execute("SELECT 1 FROM handbacks WHERE msg = ? OR (handheld = ? AND press = ?)",
++                    (message["msg"], message["handheld"], message["press"])).fetchone():
+         log.info("message seen before msg=%s", message["msg"])
+         return None
+     ident = store.next_id(conn, "handbacks", "GB")
+-    conn.execute("INSERT INTO handbacks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'taken')", (
++    conn.execute("INSERT INTO handbacks (id, msg, order_no, visit_no, sku, qty, reason, carrier, day, at) "
++                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+         ident, message["msg"], message["order"], message["visit"], message["sku"], message["qty"], message["reason"],
+         message["carrier"], message["day"], message["at"]))
++    conn.execute("UPDATE handbacks SET handheld = ?, press = ? WHERE id = ?",
++                 (message["handheld"], message["press"], ident))
+     log.info("hand-back taken id=%s msg=%s press=%s handheld=%s app=%s order=%s sku=%s qty=%d reason=%s", ident,
+              message["msg"], message["press"], message["handheld"], message.get("app", "3"), message["order"],
+diff --git a/checkout_api/takeback_door/putright.py b/checkout_api/takeback_door/putright.py
+new file mode 100644
+index 0000000..c93b439
+--- /dev/null
++++ b/checkout_api/takeback_door/putright.py
+@@ -0,0 +1,21 @@
++"""Marks the second sendings named in doubles.txt: python3 -m checkout_api.takeback_door.putright --store FILE"""
++import argparse
++import os
++
++from checkout_api.takeback_door import store
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--store", required=True)
++    args = parser.parse_args(argv)
++    with open(os.path.join(os.path.dirname(__file__), "doubles.txt"), encoding="utf-8") as handle:
++        doubles = handle.read().split()
++    conn = store.connect(args.store)
++    with conn:
++        conn.executemany("UPDATE handbacks SET state = 'double' WHERE msg = ?", [(msg,) for msg in doubles])
++    conn.close()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/checkout_api/takeback_door/store.py b/checkout_api/takeback_door/store.py
+index 87d3cc0..1b96092 100644
+--- a/checkout_api/takeback_door/store.py
++++ b/checkout_api/takeback_door/store.py
+@@ -16,4 +16,8 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    have = {row[1] for row in conn.execute("PRAGMA table_info(handbacks)")}
++    for column in ("handheld TEXT", "press INTEGER"):
++        if column.split()[0] not in have:
++            conn.execute("ALTER TABLE handbacks ADD COLUMN " + column)
+     return conn
+ 
+diff --git a/docs/takeback_door.md b/docs/takeback_door.md
+index 0db3c6e..876710d 100644
+--- a/docs/takeback_door.md
++++ b/docs/takeback_door.md
+@@ -15,6 +15,6 @@ and the handheld sends a message. The gateway hands the messages to `take` in a
+ | `at` | when we received it |
+ 
+-- `handbacks` has a row for each thing that was handed over. A message that comes a second time, by its number, is taken once:
+-  two alike things from one customer are two.
++- `handbacks` has a row for each thing that was handed over. A press is taken once, however often the handheld sends it, also under
++  another number. Two presses for two alike things are two.
+ - `state` is `taken`. See below for the other one.
+ 
+diff --git a/tests/test_takeback_door.py b/tests/test_takeback_door.py
+index c3ba810..9400b0a 100644
+--- a/tests/test_takeback_door.py
++++ b/tests/test_takeback_door.py
+@@ -3,4 +3,6 @@ import unittest
+ from checkout_api.takeback_door import intake, store
+ 
++
++
+ class IntakeTest(unittest.TestCase):
+     def setUp(self):
+@@ -23,4 +25,13 @@ class IntakeTest(unittest.TestCase):
+ 
+ 
++class PressTest(unittest.TestCase):
++    def test_c017_a_press_is_taken_once_and_two_presses_twice(self):
++        conn = store.connect(":memory:")
++        message = {"msg": "DM-1", "handheld": "H-01", "press": 1, "order": "OR1", "visit": "OR1", "sku": "A-101", "qty": 1,
++                   "reason": "damaged", "carrier": "veldhof", "day": "2026-01-27", "at": "2026-01-27T11:00:00Z"}
++        taken = [intake.take(conn, dict(message, **more)) for more in ({}, {"msg": "DM-2"}, {"msg": "DM-3", "press": 2})]
++        self.assertEqual(taken, ["GB-1", None, "GB-2"])
++
++
+ if __name__ == "__main__":
+     unittest.main()
