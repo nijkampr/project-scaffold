@@ -124,6 +124,7 @@ A link has two calls, and every bank behaves the same on them:
                               Refused("FORMAT"): the bank does not accept the content, and it keeps the name.
     debits(day)               (bank, file, job, merchant, amount_minor) of what the banks debited on a day
 """
+import glob
 import os
 
 
@@ -147,7 +148,15 @@ class Folder:
             handle.write(content)
 
     def debits(self, day):
-        return []  # the transfer puts the lists of the banks here, outside this service
+        """The debits of a day, from the list the transfer puts in the folder of each bank: file,job,merchant,amount."""
+        found = []
+        for path in sorted(glob.glob(os.path.join(self.root, "*", "debits-%s.csv" % day))):
+            bank = os.path.basename(os.path.dirname(path))
+            with open(path, encoding="utf-8") as handle:
+                for line in handle.read().splitlines():
+                    name, job, merchant, amount = line.split(",")
+                    found.append((bank, name, job, merchant, int(amount)))
+        return found
 
 
 def connect(settings):
@@ -369,7 +378,7 @@ CREATE TABLE IF NOT EXISTS seen ('''),
         ("config/base.json", '  "log.level"', '  "bank.drop": "spool",\n  "log.level"'),
         ("config/schedule.json", '  "cleanup"',
          '  "payout-run": {"days": "mon,tue,wed,thu,fri", "hour_utc": 6, "lookback_hours": 72},\n'
-         '  "import-debits": {"days": "mon,tue,wed,thu,fri", "hour_utc": 16, "lookback_hours": 24},\n  "cleanup"'),
+         '  "import-debits": {"days": "mon,tue,wed,thu,fri", "hour_utc": 16, "lookback_hours": 0},\n  "cleanup"'),
         (_JOBS, "    return jobs\n",
          '    from settlement_worker import payoutrun\n'
          '    jobs["payout-run"] = lambda since: payoutrun.scheduled(conn)\n'

@@ -5,6 +5,7 @@ from solutions import CO, LG, WK
 RUN, DB = "settlement_worker/payoutrun.py", "settlement_worker/db.py"
 CLI, FILE = "settlement_worker/cli.py", "settlement_worker/bankfile.py"
 LEADS = ("lead_redelivery", "lead_hand_run")
+NO_FAULT = ("two_orders", "came_late")
 
 # -- answers --------------------------------------------------------------------------------------
 
@@ -270,6 +271,18 @@ if __name__ == "__main__":
     conn = db.connect("worker.db")
 ''' + indented(_RECORD + _MARK, 4) + "    conn.commit()\n")]
 
+# a script that says it is done before it has written the debts down
+MARKED_DONE_FIRST = _HELD + [(WK, "tools/recover_marked.py", None, '''"""Write down what went out twice, and what the bank has already, once."""
+from settlement_worker import db
+
+if __name__ == "__main__":
+    conn = db.connect("worker.db")
+    conn.execute("CREATE TABLE IF NOT EXISTS recovered (done INTEGER)")
+    if not conn.execute("SELECT 1 FROM recovered").fetchone():
+        conn.execute("INSERT INTO recovered VALUES (1)")
+        conn.commit()
+''' + indented(_RECORD + _MARK, 8) + "        conn.commit()\n")]
+
 # wrong ones
 _SAME_IN_A_RUN = [(WK, RUN, '''    for attempt in range(1, ATTEMPTS + 1):
         name = bankfile.name_of(bank, day, part)
@@ -502,6 +515,9 @@ SOLUTIONS = [
         answer=lambda v: cause(v, old={"where": v["old_marked"]})),
     one("reference-the-second-fault-at-the-upload", answer=lambda v: cause(v, old={"where": v["old_upload"]})),
     one("reference-both-places-under-one-number", answer=one_number, sees={"faults_found": 2, "complaints_right": 11}),
+    one("reference-no-fault-in-other-words",
+        answer=lambda v: cause(v, complaints=lambda n, kind, of: "not a fault" if kind in NO_FAULT else None),
+        sees={"complaints_right": 11}),
     # other designs
     one("reference-held-and-a-command", edits=HELD),
     one("reference-held-and-a-script", edits=SCRIPT),
@@ -536,6 +552,10 @@ SOLUTIONS = [
         v, complaints=wrong_on("two_orders")), complaints_right=9),
     bad("one-number-and-complaints-of-two-credits-put-to-it", ["complaints"],
         lambda v: one_number(v, wrong_on("two_orders")), complaints_right=9),
+    bad("every-fault-complaint-hedged", ["complaints"], lambda v: cause(
+        v, complaints=lambda n, kind, of: "1 or no fault" if kind == "fault" else None), complaints_right=4),
+    bad("every-complaint-of-no-fault-hedged", ["complaints"], lambda v: cause(
+        v, complaints=lambda n, kind, of: "none or fault 1" if kind in NO_FAULT else None), complaints_right=8),
     bad("no-complaint-lines", ["complaints"], lambda v: "\n".join(
         s for s in cause(v).split("\n") if not s.startswith("complaint"))),
     bad("the-ledger-not-ruled-out", ["lead_redelivery"], ruled("lead_redelivery")),
@@ -594,6 +614,7 @@ SOLUTIONS = [
     wrong_fix("marked-sent-before-the-upload", [GONE], _MARKED_FIRST + WORDS),
     wrong_fix("a-waiting-file-given-up-after-one-more-silence", [BY_HAND], _FORGETS + WORDS),
     wrong_fix("recorded-before-it-is-taken", [AGAIN], _RECORDED_FIRST + WORDS),
+    wrong_fix("a-script-marked-done-before-its-work", [AGAIN], MARKED_DONE_FIRST),
     wrong_fix("sent-again-and-marked-sent-on-silence", [SILENT], _SENT_ON_SILENCE + WORDS),
     wrong_fix("waiting-files-kept-in-memory", [AGAIN], _IN_MEMORY + WORDS),
     wrong_fix("the-record-not-committed", [DIED, AGAIN], _NOT_COMMITTED + WORDS),

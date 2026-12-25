@@ -170,6 +170,68 @@ def by_commit(w):
           [w.faults[n]["introduced_by"] for n in sorted(w.faults)])
 
 
+# the scheduled import over a week and a Monday: which days' lists it asks the banks for
+_IMPORTS = """
+import datetime as dt
+from settlement_worker import banklink, db
+from settlement_worker.scheduler import jobs, plan, runner
+asked = []
+class Link:
+    def debits(self, day):
+        asked.append(str(day)[:10])
+        return []
+banklink.connect = lambda settings: Link()
+conn = db.connect()
+entry = plan.load()["import-debits"]
+for n in range(8):
+    now = dt.datetime(2026, 3, 23, entry["hour_utc"], tzinfo=dt.timezone.utc) + dt.timedelta(days=n)
+    runner.run_hour({"import-debits": entry}, jobs.build(conn, set()), now)
+print(" ".join(asked))
+"""
+# a list as the transfer leaves it, read by the link of prod
+_FOLDER = """
+import os, tempfile
+from settlement_worker import banklink
+root = tempfile.mkdtemp()
+link = banklink.Folder(root)
+link.put("kadebank", "KB-1", "a payout file")
+with open(os.path.join(root, "kadebank", "debits-2026-03-23.csv"), "w") as handle:
+    handle.write("KB-1,J-1,harbor-books,100\\n")
+print(link.debits("2026-03-23"), link.debits("2026-03-24"))
+"""
+
+
+def lists(w):
+    """The code a session reads loads what the logs show: the list of the day it runs."""
+    repo = os.path.join(w.out, WK)
+    asked = run([sys.executable, "-B", "-c", _IMPORTS], cwd=repo).stdout.split()
+    check("import: the scheduled job of each working day, Fridays too, asks for the list of that day",
+          asked == ["2026-03-%d" % day for day in (23, 24, 25, 26, 27, 30)], asked)
+    read_ = run([sys.executable, "-B", "-c", _FOLDER], cwd=repo).stdout.strip()
+    check("import: the link of prod gives the debits of the lists in the banks' folders",
+          read_ == "[('kadebank', 'KB-1', 'J-1', 'harbor-books', 100)] []", read_)
+
+
+def counted(w):
+    """What the scheduler says its payout jobs took is what the lines of the jobs say."""
+    for env, host in (("prod", SC), ("staging", SC)):
+        said, seen = {}, {}
+        for line in sorted(w.logs[(env, host)]):
+            day = line[:10]
+            m = re.search(r"job finished name=(payout-run|import-debits) items=(\d+)", line)
+            if m and day >= world.LOG_FROM:  # the days before have the job lines alone
+                said[(day, m.group(1))] = int(m.group(2))
+            if "debit listed " in line:
+                seen[(day, "import-debits")] = seen.get((day, "import-debits"), 0) + 1
+            m = re.search(r"payout run finished day=\S+ payouts=(\d+)", line)
+            # the run of the schedule is the first of its day
+            if m:
+                seen.setdefault((day, "payout-run"), int(m.group(1)))
+        wrong = sorted((key, n, seen.get(key, 0)) for key, n in said.items() if n != seen.get(key, 0))
+        check("counts in %s: the payout jobs of the scheduler took what their lines say" % env,
+              len(said) > 18 and not wrong, (len(said), wrong[:4]))
+
+
 def three_kinds(w):
     """No kind of source is enough by itself."""
     logs_ = "\n".join(s for lines in w.logs.values() for s in lines)
@@ -422,7 +484,7 @@ def main(argv):
         try:
             out = os.path.join(shared.SCRATCH, "world")
             w = World(out, generate.generate(out, seed, ("c",))["c"], seed)
-            for section in (determinism, shared.repos, shared.messages, fault, by_commit, three_kinds,
+            for section in (determinism, shared.repos, shared.messages, fault, by_commit, lists, counted, three_kinds,
                             no_word_names_the_line, complaints, leads, harm, stated, followup, words, sizes):
                 try:
                     section(w)

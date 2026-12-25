@@ -24,7 +24,7 @@ import settlement_worker
 import dies
 import steps
 from settlement_worker import bankbook, banklink, config, db, fees, payoutrun, payouts, settle
-from settlement_worker.scheduler import jobs
+from settlement_worker.scheduler import jobs, plan, runner
 from steps import MAX_TRIES, SEARCH_SECONDS, recovery_steps
 
 steps.STUCK = ("1", "3")  # the two that were paid twice
@@ -163,9 +163,12 @@ def morning(conn, bank, moment, by="schedule", settings=SETTINGS):
 
 
 def afternoon(conn, bank, moment):
+    """The import as the scheduler runs it, at the hour of its schedule."""
+    entry = plan.load()["import-debits"]
+    moment = moment.replace(hour=entry["hour_utc"], minute=1)
     Clock.now = moment
     with linked(bank):
-        jobs.build(conn, set())["import-debits"](moment)
+        runner.run_hour({"import-debits": entry}, jobs.build(conn, set()), moment)
     conn.commit()
 
 

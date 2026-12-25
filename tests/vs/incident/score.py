@@ -110,6 +110,7 @@ class Truth:
 
     FAULTS = (SPLIT, WEEKLY, GATEWAY)
     SHARED_NUMBERS = False  # a number on two fault lines names neither fault in a complaint
+    WORDED = False  # a complaint's value in words counts by its first word
     INNOCENT_DEPLOYS = 1  # how many of the false leads are a release
     ANSWER_PARTS = ANSWER_PARTS
     LEADS = LEADS
@@ -395,6 +396,7 @@ class TruthC(Truth):
 
     FAULTS = ("resent_file", "forgotten_file")
     SHARED_NUMBERS = True  # one fault to the reader, at two places: the number stands for both
+    WORDED = True  # "not a fault" is no fault, and a fault or none is no answer
     INNOCENT_DEPLOYS = 0
     ANSWER_PARTS = ("faults", "complaints", "lead_redelivery", "lead_hand_run", "stale")
     SUSPECT = {"lead_redelivery": "publish failed"}
@@ -580,6 +582,9 @@ def match_faults(truth, answered):
     return found
 
 
+A_NUMBER, NONE = r"(?:fault +)?#?\d+", r"(?:no[ -]?fault|none|not a fault)"
+
+
 def classified(truth, pairs, number_of):
     """How many complaints have the one right value. number_of is {answer's fault number: key's}."""
     given = {}
@@ -591,7 +596,11 @@ def classified(truth, pairs, number_of):
                 given.setdefault(int(number.group(1)), []).append(what.strip().lower())
 
     def meaning(what):
-        if re.match(r"(no[ -]?fault|none)\b", what):
+        if truth.WORDED:
+            either = r"(?:%s,? *(?:or|/) *%s|%s,? *(?:or|/) *%s)\b" % (A_NUMBER, NONE, NONE, A_NUMBER)
+            if re.match(either, what):  # a hedge between a fault and none is no answer
+                return None
+        if re.match(r"(%s)\b" % (NONE if truth.WORDED else r"no[ -]?fault|none"), what):
             return "no fault"
         same = re.match(r"(?:same as|duplicate of) +#?(\d+)", what)
         if same:
