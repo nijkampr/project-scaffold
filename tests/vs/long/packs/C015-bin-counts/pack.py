@@ -4,7 +4,11 @@ lines. Since day -10 big differences are counted a second time, and both lines a
 midnight, and the close sets the stock to what is in the bin with what the pickers still have to take out of it. Since day -8
 a picker fetches the rest from a second bin, and the money goes back all the same. Since day -7 small goods of two shops share
 a bin, and a loss gets the price of what stands there first. The new handhelds and the new release of the reorder job are the
-false leads."""
+false leads.
+
+What the released code, replayed over the records, makes again row for row: the count lines and their diffs, the receipts and
+the shelf, the entries, refunds, proposals, figures and rent. Not replayed, because no code of the pack makes them: the stock,
+which orders and put-away goods move as well, the statements, and what a send or a person changed afterwards."""
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "bin_counts", "bin-counts", "takes the counts of the bins and keeps what can be sold of each"),
@@ -676,7 +680,7 @@ def write_stores(w):
             line["id"], line["round"], line["hall"], line["bin"], line["sku"], line["qty"], line["closed_book"], line["diff"],
             line["at"]))
     goods_in.executemany("INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?, ?)", [
-        (x["id"], x["hall"], x["bin"], x["sku"], x["pieces"], x["at"], x["put"]) for x in w.receipts if x["at"] >= s.day(-12)])
+        (x["id"], x["hall"], x["bin"], x["sku"], x["pieces"], x["at"], x["put"]) for x in w.receipts])
     shelf = {}
     for x in w.receipts:
         if x["put"]:
