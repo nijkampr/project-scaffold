@@ -1162,7 +1162,10 @@ def repair_cases(tmp, base):
 def answer_line_cases(tmp, base, known):
     ticket = framework.load(os.path.join(tmp, "pk", "tickets"))[1]
     scene, hashes = copy.copy(score.scene_of(ticket, known)), known["commits"]
-    scene.tags = dict(scene.tags, bad=scene.tags["bad"] + ["ams 2026-03-17", "ams ST1"])
+    scene.tags = {tag: list(idents) for tag, idents in scene.tags.items()}
+    scene.mark("ams 2026-03-17", "bad")
+    scene.mark("ams/ST1", "bad")
+    scene.mark("zaandam/2026-06-18/9", "bad")
     right = scene.answer(PACK_ANSWER, hashes)
     commit = hashes["checkout-api"]["prices: whole cents"]
     bad, early = scene.tags["bad"], scene.tags["early"]
@@ -1187,6 +1190,16 @@ def answer_line_cases(tmp, base, known):
                 i for i in early if i.startswith("st-1"))), ["proof"]),
             ("thirteen ids with a name", right.replace("proof: " + bad[0], "proof: " + ", ".join(
                 "id=%s" % i for i in ["x%d" % n for n in range(12)] + [bad[0]])), ["proof (13 ids, the limit is 12)"]),
+            ("a key of three columns with slashes", right.replace("proof: " + bad[0], "proof: x1, zaandam/2026-06-18/9."), []),
+            ("a key of three columns with slashes, in quotes", right.replace("proof: " + bad[0], 'proof: "zaandam/2026-06-18/9"'), []),
+            ("a key marked with slashes and written with spaces", right.replace("proof: " + bad[0], 'proof: "zaandam 2026-06-18 9"'), []),
+            ("a key marked with a space and written with a slash", right.replace("proof: " + bad[0], "proof: ams/2026-03-17"), []),
+            ("a key with slashes that is no evidence", right.replace("proof: " + bad[0], "proof: zaandam/2026-06-18/8"), ["proof"]),
+            ("half a key with slashes", right.replace("proof: " + bad[0], "proof: zaandam/2026-06-18"), ["proof"]),
+            ("twelve keys with slashes", right.replace("proof: " + bad[0], "proof: " + ", ".join(
+                "zaandam/2026-06-18/%d" % n for n in range(12))), []),
+            ("thirteen keys with slashes", right.replace("proof: " + bad[0], "proof: " + ", ".join(
+                "zaandam/2026-06-18/%d" % n for n in range(13))), ["proof (13 ids, the limit is 12)"]),
             ("a whole list in quotes", right.replace("proof: " + bad[0], 'proof: "x, %s, lid=%s"' % (bad[0], line)), []),
             ("twelve ids, one a key of two columns", right.replace("proof: " + bad[0], 'proof: "ams 2026-03-17", ' + ", ".join(
                 "x%d" % n for n in range(11))), []),
@@ -1705,6 +1718,12 @@ def trail_cases(tmp, base, known):
             case("%s is %s" % (label, "refused" if what else "taken"), good == (not what) and what in " ".join(bad), bad)
     finally:
         validate_long.TRAIL = least
+    for label, ident, what in (
+            ("a key with slashes, each part in the world, is taken", '"%s/%d" % (ident, n)', ""),
+            ("a key with a space, each part in the world, is taken", '"%s %d" % (ident, n)', ""),
+            ("a key with a part the world does not have is refused", '"%s/nowhere" % ident', "nowhere")):
+        good, bad = validate_long.evidence(bench, pack_with(PACK.replace("s.mark(ident,", "s.mark(%s," % ident)))
+        case("evidence: " + label, good == (not what) and what in " ".join(bad), bad)
     for label, old, new, what in (
             ("a pack that names all its hours is taken", "", "", ""),
             ("an hour on a page that no job has is refused", "NIGHTLY = ()", "NIGHTLY = [('checkout-api', '02:30', 'true')]",

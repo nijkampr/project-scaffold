@@ -273,7 +273,8 @@ class Scene:
 
     def mark(self, ident, *tags, kind="record"):
         """Gives an id (a key in a store, a ticket) tags the truth can name. A key of more than one column has a space
-        between the values, in the order of the columns."""
+        or a slash between the values, in the order of the columns."""
+        ident = ident.replace("/", " ")
         for tag in tags:
             self.tags.setdefault(tag, []).append(ident)
             self.kinds.setdefault(tag, set()).add(kind)
@@ -502,9 +503,15 @@ class Scene:
         tagged = {ident for idents in self.tags.values() for ident in idents}
         shapes = {_shape(ident) for ident in tagged if re.search(r"\d", ident)}
         sizes = sorted({len(ident.split(" ")) for ident in tagged}, reverse=True)
+
+        def slashed(match):
+            """A key with slashes becomes the same key with spaces, between commas."""
+            key = match.group(0).strip(".:").replace("/", " ")
+            return ",%s," % key if key in tagged or _shape(key) in shapes else match.group(0)
+
         named, found = re.compile(r"(?<![\w=])(?:%s)=(?=\S)" % "|".join(sorted(map(re.escape, self.fields)))), set()
         for text in lines:
-            text = named.sub("", text)
+            text = re.sub(r"[^\s,;()\[\]\"']+(?:/[^\s,;()\[\]\"']+)+", slashed, named.sub("", text))
             for curly, straight in ("\u201c\"", "\u201d\"", "\u201e\"", "\u2018'", "\u2019'"):
                 text = text.replace(curly, straight)
             for quoted in re.findall(r'"([^"]*)"', text):
