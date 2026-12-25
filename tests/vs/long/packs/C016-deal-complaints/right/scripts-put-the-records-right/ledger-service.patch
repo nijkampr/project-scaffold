@@ -1,0 +1,79 @@
+diff --git a/ledger_service/deal_books/book.py b/ledger_service/deal_books/book.py
+index 8a0c9e1..32d32b3 100644
+--- a/ledger_service/deal_books/book.py
++++ b/ledger_service/deal_books/book.py
+@@ -5,16 +5,25 @@ log = logging.getLogger("book")
+ 
+ 
++def settle(conn, day, ident, order_no, before):
++    """Puts what the account has of an order at what its last message of before a day says. Returns the entry or None."""
++    row = conn.execute("SELECT * FROM incoming WHERE order_no = ? AND day < ? ORDER BY rev DESC", (order_no, before)).fetchone()
++    had = conn.execute("SELECT * FROM entries WHERE order_no = ? ORDER BY id", (order_no,)).fetchall()
++    cents = -row["cents"] - sum(entry["cents"] for entry in had)
++    if not cents:
++        return None
++    made = ident(conn)
++    conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)",
++                 (made, row["msg"], row["shop"], order_no, cents, day, had[0]["id"] if had else None))
++    log.info("entry booked entry=%s msg=%s order=%s shop=%s cents=%d", made, row["msg"], order_no, row["shop"], cents)
++    return made
++
++
+ def run(conn, day, ident):
+     """Books the messages of before day. ident: gives the next id. Returns the ids of the entries."""
+-    rows = conn.execute("SELECT * FROM incoming WHERE day < ? AND msg NOT IN (SELECT msg FROM entries) "
+-                        "ORDER BY day, msg", (day,)).fetchall()
+-    made = []
++    rows = conn.execute("SELECT DISTINCT order_no FROM incoming WHERE day < ? AND msg NOT IN (SELECT msg FROM entries WHERE "
++                        "msg IS NOT NULL) ORDER BY order_no", (day,)).fetchall()
+     with conn:
+-        for row in rows:
+-            made.append(ident(conn))
+-            conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, NULL)",
+-                         (made[-1], row["msg"], row["shop"], row["order_no"], -row["cents"], day))
+-            log.info("entry booked entry=%s msg=%s order=%s shop=%s cents=%d", made[-1], row["msg"], row["order_no"],
+-                     row["shop"], -row["cents"])
++        made = [settle(conn, day, ident, row["order_no"], day) for row in rows]
++    made = [one for one in made if one]
+     log.info("run finished entries=%d", len(made))
+     return made
+diff --git a/scripts/c016_book.py b/scripts/c016_book.py
+new file mode 100644
+index 0000000..c172390
+--- /dev/null
++++ b/scripts/c016_book.py
+@@ -0,0 +1,18 @@
++"""Puts the book of HB-2560 right. Run from the root of the repo: the folder of its stores, then the day."""
++import csv
++import os
++import sys
++
++sys.path.insert(0, os.getcwd())
++from ledger_service.deal_books import store
++from ledger_service.deal_books.book import settle
++
++def put_right(conn, day, ident):
++    """The orders whose account is not what their last message says."""
++    with conn:
++        for row in conn.execute("SELECT DISTINCT order_no FROM entries ORDER BY order_no").fetchall():
++            if conn.execute("SELECT 1 FROM incoming WHERE order_no = ?", (row["order_no"],)).fetchone():
++                settle(conn, day, ident, row["order_no"], "9999")
++
++folder, day = sys.argv[1], sys.argv[2]
++put_right(store.connect(os.path.join(folder, 'deal_books.db')), day, store.next_id)
+diff --git a/tests/test_deal_books.py b/tests/test_deal_books.py
+index 87de188..70975f0 100644
+--- a/tests/test_deal_books.py
++++ b/tests/test_deal_books.py
+@@ -21,4 +21,11 @@ class DealBooksTest(unittest.TestCase):
+         self.assertEqual(len(book.run(self.conn, "2026-01-22", store.next_id)), 1)
+ 
++    def test_c016_the_account_has_what_the_last_message_says(self):
++        self.message("MS-2", 2, 500)
++        book.run(self.conn, "2026-01-21", store.next_id)
++        self.message("MS-1", 1, 300, "2026-01-21")
++        book.run(self.conn, "2026-01-22", store.next_id)
++        self.assertEqual(self.booked(), -500)
++
+     def test_once_and_on_the_statement(self):
+         self.message("MS-1", 1, 300)

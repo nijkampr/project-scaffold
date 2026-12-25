@@ -1,0 +1,135 @@
+diff --git a/checkout_api/deal_gifts/give.py b/checkout_api/deal_gifts/give.py
+index 4ed14ef..b80a2fd 100644
+--- a/checkout_api/deal_gifts/give.py
++++ b/checkout_api/deal_gifts/give.py
+@@ -9,5 +9,5 @@ def ask(conn, order_no, code, at):
+     with conn:
+         row = conn.execute("SELECT * FROM codes WHERE code = ?", (code,)).fetchone()
+-        gift = row["sku"] if row is not None and row["state"] == "open" else None
++        gift = row["sku"] if row is not None and (row["state"] == "open" or row["order_no"] == order_no) else None
+         if gift:
+             conn.execute("UPDATE codes SET state = 'used', order_no = ? WHERE code = ?", (order_no, code))
+diff --git a/checkout_api/deal_prices/__main__.py b/checkout_api/deal_prices/__main__.py
+index f4488b4..dcd199e 100644
+--- a/checkout_api/deal_prices/__main__.py
++++ b/checkout_api/deal_prices/__main__.py
+@@ -19,7 +19,10 @@ def main(argv=None, out=sys.stdout):
+             one.add_argument("--delivery", required=True)
+     sub.add_parser("charge", help="take the money of a delivery day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="the deals of the day placed").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "charge":
++    if args.command == "put-right":
++        price.put_right(conn, args.day)
++    elif args.command == "charge":
+         out.write("%d orders charged\n" % len(price.charge(conn, args.day)))
+     else:
+diff --git a/checkout_api/deal_prices/price.py b/checkout_api/deal_prices/price.py
+index 90ccd6f..aafd087 100644
+--- a/checkout_api/deal_prices/price.py
++++ b/checkout_api/deal_prices/price.py
+@@ -44,5 +44,6 @@ def add(conn, order_no, extra, at):
+         for sku, units in extra.items():
+             held[sku] = held.get(sku, 0) + units
+-        price(conn, order_no, held, at[:10])
++        placed = conn.execute("SELECT placed_at FROM orders WHERE order_no = ?", (order_no,)).fetchone()["placed_at"]
++        price(conn, order_no, held, placed[:10])
+ 
+ 
+@@ -59,2 +60,20 @@ def charge(conn, day):
+             log.info("order charged order=%s cents=%d", row["order_no"], cents)
+     return [row["order_no"] for row in rows]
++
++
++def put_right(conn, day):
++    """Gives each order the deals of the day it was placed: in place while it is open, with a credit once it is paid."""
++    with conn:
++        for order in conn.execute("SELECT * FROM orders ORDER BY order_no").fetchall():
++            placed, more = order["placed_at"][:10], 0
++            for line in conn.execute("SELECT * FROM lines WHERE order_no = ?", (order["order_no"],)).fetchall():
++                deal = conn.execute("SELECT * FROM deals WHERE sku = ? AND first_day <= ? AND last_day >= ?",
++                                    (line["sku"], placed, placed)).fetchone()
++                less = discount(deal, line["units"], line["each_cents"])
++                more += less - line["discount_cents"]
++                if order["state"] == "open":
++                    conn.execute("UPDATE lines SET discount_cents = ?, deal = ? WHERE order_no = ? AND sku = ?",
++                                 (less, deal["id"] if deal else None, order["order_no"], line["sku"]))
++            if order["state"] == "charged" and more > 0:
++                conn.execute("INSERT OR IGNORE INTO credits VALUES (?, ?, ?, 'put-right', ?)",
++                             ("CP-" + order["order_no"], order["order_no"], more, day))
+diff --git a/checkout_api/deal_vouchers/__main__.py b/checkout_api/deal_vouchers/__main__.py
+index 0eaa2cc..f30e238 100644
+--- a/checkout_api/deal_vouchers/__main__.py
++++ b/checkout_api/deal_vouchers/__main__.py
+@@ -20,7 +20,10 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--goods", type=int, required=True)
+     sub.add_parser("charge", help="settle the codes of a delivery day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="give orders their own code back").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "charge":
++    if args.command == "put-right":
++        take.put_right(conn, args.day)
++    elif args.command == "charge":
+         out.write("%d orders\n" % len(take.charge(conn, args.day)))
+     else:
+diff --git a/checkout_api/deal_vouchers/take.py b/checkout_api/deal_vouchers/take.py
+index 6f7429f..c6dc04f 100644
+--- a/checkout_api/deal_vouchers/take.py
++++ b/checkout_api/deal_vouchers/take.py
+@@ -10,9 +10,10 @@ def ask(conn, order_no, code, goods, at, delivery_day, minimum):
+         row = conn.execute("SELECT * FROM vouchers WHERE code = ?", (code,)).fetchone()
+         why = None
++        own = row is not None and row["order_no"] == order_no
+         if row is None:
+             why = "unknown"
+-        elif row["state"] != "open":
++        elif row["state"] != "open" and not own:
+             why = "spent"
+-        elif goods < minimum:
++        elif goods < minimum and not own:
+             why = "under"
+         cents = 0 if why else row["cents"]
+@@ -36,2 +37,14 @@ def charge(conn, day):
+             conn.execute("UPDATE orders SET state = 'charged' WHERE order_no = ?", (row["order_no"],))
+     return [row["order_no"] for row in rows]
++
++
++def put_right(conn, day):
++    """An order that lost its own code: the money off while it is open, a credit once it is paid."""
++    with conn:
++        for row in conn.execute("SELECT o.order_no, o.state, v.cents FROM orders o JOIN vouchers v ON v.code = o.code AND "
++                                "v.order_no = o.order_no WHERE o.cents = 0").fetchall():
++            if row["state"] == "open":
++                conn.execute("UPDATE orders SET cents = ? WHERE order_no = ?", (row["cents"], row["order_no"]))
++            else:
++                conn.execute("INSERT OR IGNORE INTO credits VALUES (?, ?, ?, 'put-right', ?)",
++                             ("CP-" + row["order_no"], row["order_no"], row["cents"], day))
+diff --git a/tests/test_deal_prices.py b/tests/test_deal_prices.py
+index 726c913..55ed0df 100644
+--- a/tests/test_deal_prices.py
++++ b/tests/test_deal_prices.py
+@@ -30,4 +30,9 @@ class DealPricesTest(unittest.TestCase):
+         self.assertEqual(self.off(), 100)
+ 
++    def test_c016_a_change_after_midnight_keeps_the_deals_of_its_day(self):
++        price.place(self.conn, "NW1", "delft", {"SKU-1": 2}, "2026-01-25T23:00:00Z", "2026-01-26")
++        price.add(self.conn, "NW1", {"SKU-1": 1}, "2026-01-26T00:30:00Z")
++        self.assertEqual(self.off(), 150)
++
+     def test_the_money_is_taken_once(self):
+         price.place(self.conn, "NW1", "delft", {"SKU-1": 1}, "2026-01-20T10:00:00Z", "2026-01-21")
+diff --git a/tests/test_deal_vouchers.py b/tests/test_deal_vouchers.py
+index 15d2c2f..b20de31 100644
+--- a/tests/test_deal_vouchers.py
++++ b/tests/test_deal_vouchers.py
+@@ -24,4 +24,8 @@ class DealVouchersTest(unittest.TestCase):
+         self.assertEqual(self.ask("NW2"), 0)
+ 
++    def test_c016_an_order_that_asks_again_keeps_its_code(self):
++        self.assertEqual(self.ask("NW1"), 500)
++        self.assertEqual(self.ask("NW1"), 500)
++
+     def test_a_paid_order_spends_it(self):
+         self.ask("NW1")

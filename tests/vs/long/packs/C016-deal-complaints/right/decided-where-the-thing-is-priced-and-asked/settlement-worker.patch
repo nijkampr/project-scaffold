@@ -1,0 +1,177 @@
+diff --git a/scripts/c016_packed.csv b/scripts/c016_packed.csv
+new file mode 100644
+index 0000000..28e9b04
+--- /dev/null
++++ b/scripts/c016_packed.csv
+@@ -0,0 +1,276 @@
++{sheet:packed}
+diff --git a/settlement_worker/deal_claims/__main__.py b/settlement_worker/deal_claims/__main__.py
+index cefea1e..0bff8d5 100644
+--- a/settlement_worker/deal_claims/__main__.py
++++ b/settlement_worker/deal_claims/__main__.py
+@@ -1,4 +1,5 @@
+ """python3 -m settlement_worker.deal_claims --store FILE take|run|send"""
+ import argparse
++import csv
+ import sys
+ 
+@@ -16,7 +17,13 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "the claims of the lines of before a day"), ("send", "the claims to the suppliers")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="claim under the hall that packed")
++    one.add_argument("--day", required=True)
++    one.add_argument("--packed", required=True, help="CSV of order,hall")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "take":
++    if args.command == "put-right":
++        with open(args.packed, encoding="utf-8", newline="") as handle:
++            run.put_right(conn, args.day, store.next_id, {row["order"]: row["hall"] for row in csv.DictReader(handle)})
++    elif args.command == "take":
+         intake.take(conn, vars(args))
+     elif args.command == "run":
+diff --git a/settlement_worker/deal_claims/intake.py b/settlement_worker/deal_claims/intake.py
+index a1cceed..61f7615 100644
+--- a/settlement_worker/deal_claims/intake.py
++++ b/settlement_worker/deal_claims/intake.py
+@@ -10,4 +10,5 @@ def take(conn, message):
+         conn.execute("INSERT OR IGNORE INTO lines VALUES (?, ?, ?, ?, ?, ?)", (
+             message["order"], message["sku"], message["deal"], message["units"], message["shop"], message["day"]))
++        conn.execute("INSERT OR IGNORE INTO packed VALUES (?, ?)", (message["order"], message["hall"]))
+     log.info("line taken msg=%s order=%s sku=%s units=%d hall=%s", message["msg"], message["order"], message["sku"],
+              message["units"], message["hall"])
+diff --git a/settlement_worker/deal_claims/run.py b/settlement_worker/deal_claims/run.py
+index 33758f2..cdbd9c0 100644
+--- a/settlement_worker/deal_claims/run.py
++++ b/settlement_worker/deal_claims/run.py
+@@ -10,8 +10,9 @@ def run(conn, day, ident):
+                         "l.order_no AND c.sku = l.sku) ORDER BY order_no, sku", (day,)).fetchall()
+     halls = dict(conn.execute("SELECT shop, hall FROM shops").fetchall())
++    packed = dict(conn.execute("SELECT order_no, hall FROM packed").fetchall())
+     made = []
+     with conn:
+         for row in rows:
+-            hall = halls[row["shop"]]
++            hall = packed.get(row["order_no"], halls[row["shop"]])
+             share = conn.execute("SELECT cents FROM shares WHERE deal = ? AND hall = ?", (row["deal"], hall)).fetchone()
+             made.append(ident(conn))
+@@ -22,2 +23,25 @@ def run(conn, day, ident):
+     log.info("run finished made=%d", len(made))
+     return made
++
++
++def put_right(conn, day, ident, packed):
++    """Records the halls that packed (packed: {order: hall}) and puts the claims under them: in place while open, with a
++    further claim for the difference once sent."""
++    with conn:
++        conn.executemany("INSERT OR IGNORE INTO packed VALUES (?, ?)", sorted(packed.items()))
++        rows = conn.execute("SELECT c.*, l.units, COALESCE(p.hall, s.hall) AS right_hall, sh.cents AS share FROM claims c "
++                            "JOIN lines l ON l.order_no = c.order_no AND l.sku = c.sku JOIN shops s ON s.shop = l.shop "
++                            "LEFT JOIN packed p ON p.order_no = c.order_no JOIN shares sh ON sh.deal = c.deal AND sh.hall = "
++                            "COALESCE(p.hall, s.hall) WHERE c.corrects IS NULL ORDER BY c.id").fetchall()
++        for row in rows:
++            due = row["units"] * row["share"]
++            have = conn.execute("SELECT SUM(cents) FROM claims WHERE order_no = ? AND sku = ?",
++                                (row["order_no"], row["sku"])).fetchone()[0]
++            if have == due:
++                continue
++            if row["state"] == "open":
++                conn.execute("UPDATE claims SET cents = ?, hall = ? WHERE id = ?", (due, row["right_hall"], row["id"]))
++            else:
++                conn.execute("INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?)",
++                             (ident(conn), row["order_no"], row["sku"], row["deal"], row["right_hall"], due - have, day,
++                              row["id"]))
+diff --git a/settlement_worker/deal_claims/store.py b/settlement_worker/deal_claims/store.py
+index 44d54ff..6803b85 100644
+--- a/settlement_worker/deal_claims/store.py
++++ b/settlement_worker/deal_claims/store.py
+@@ -8,4 +8,5 @@ CREATE TABLE IF NOT EXISTS lines (
+     order_no TEXT NOT NULL, sku TEXT NOT NULL, deal TEXT NOT NULL, units INTEGER NOT NULL, shop TEXT NOT NULL,
+     day TEXT NOT NULL, PRIMARY KEY (order_no, sku));
++CREATE TABLE IF NOT EXISTS packed (order_no TEXT PRIMARY KEY, hall TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS claims (
+     id TEXT PRIMARY KEY, order_no TEXT NOT NULL, sku TEXT NOT NULL, deal TEXT NOT NULL, hall TEXT NOT NULL,
+diff --git a/settlement_worker/deal_repays/__main__.py b/settlement_worker/deal_repays/__main__.py
+index 19f4b67..c59ff40 100644
+--- a/settlement_worker/deal_repays/__main__.py
++++ b/settlement_worker/deal_repays/__main__.py
+@@ -12,7 +12,10 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "the repays of what was short before a day"), ("send", "the transfer of a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("put-right", help="what multi deals got back too little").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "run":
++    if args.command == "put-right":
++        run.put_right(conn, args.day, store.next_id)
++    elif args.command == "run":
+         out.write("%d repays\n" % len(run.run(conn, args.day, store.next_id)))
+     else:
+diff --git a/settlement_worker/deal_repays/run.py b/settlement_worker/deal_repays/run.py
+index 9def783..6bd5185 100644
+--- a/settlement_worker/deal_repays/run.py
++++ b/settlement_worker/deal_repays/run.py
+@@ -15,6 +15,12 @@ def run(conn, day, ident):
+                                 (row["order_no"], row["sku"])).fetchone()
+             cost = line["units"] * line["each_cents"] - line["discount_cents"]
+-            short = row["missing"]
+-            cents = cost * short // line["units"]
++            gone, back = conn.execute(
++                "SELECT SUM(s.missing), COALESCE(SUM(r.cents), 0) FROM shorts s LEFT JOIN repays r ON r.short_id = s.id WHERE "
++                "s.order_no = ? AND s.sku = ? AND (r.id IS NOT NULL OR s.id = ?)",
++                (row["order_no"], row["sku"], row["id"])).fetchone()
++            if line["kind"] == "multi":
++                cents = min(gone * line["each_cents"], cost) - back
++            else:
++                cents = cost * row["missing"] // line["units"]
+             if cents <= 0:
+                 continue
+@@ -26,2 +32,24 @@ def run(conn, day, ident):
+     log.info("run finished made=%d", len(made))
+     return made
++
++
++def put_right(conn, day, ident):
++    """The lines of a multi deal that got back too little: an open repay is raised, a sent one gets a further one."""
++    with conn:
++        for line in conn.execute("SELECT * FROM lines WHERE kind = 'multi' ORDER BY order_no, sku").fetchall():
++            rows = conn.execute("SELECT r.*, s.missing FROM repays r JOIN shorts s ON s.id = r.short_id WHERE s.order_no = ? "
++                                "AND s.sku = ? ORDER BY r.corrects IS NOT NULL, r.id",
++                                (line["order_no"], line["sku"])).fetchall()
++            if not rows:
++                continue
++            missing = sum(row["missing"] for row in rows if row["corrects"] is None)
++            paid = line["units"] * line["each_cents"] - line["discount_cents"]
++            less = min(missing * line["each_cents"], paid) - sum(row["cents"] for row in rows)
++            if less <= 0:
++                continue
++            first = rows[0]
++            if first["state"] == "open":
++                conn.execute("UPDATE repays SET cents = cents + ? WHERE id = ?", (less, first["id"]))
++            else:
++                conn.execute("INSERT INTO repays VALUES (?, ?, ?, ?, 'open', ?, NULL, ?)",
++                             (ident(conn), first["short_id"], line["order_no"], less, day, first["id"]))
+diff --git a/tests/test_deal_claims.py b/tests/test_deal_claims.py
+index 36648b9..079727c 100644
+--- a/tests/test_deal_claims.py
++++ b/tests/test_deal_claims.py
+@@ -29,2 +29,9 @@ class DealClaimsTest(unittest.TestCase):
+         self.assertEqual(run.run(self.conn, "2026-01-22", store.next_id), [])
+         self.assertEqual(send.send(self.conn, "2026-01-26"), (1, 60))
++
++    def test_c016_a_claim_under_the_hall_that_packed(self):
++        self.conn.execute("INSERT INTO shares VALUES ('DL-1', 'tilburg', 30)")
++        intake.take(self.conn, {"msg": "PM-9", "order": "NW9", "sku": "SKU-1", "deal": "DL-1", "units": 1, "shop": "delft",
++                                "hall": "tilburg", "day": "2026-01-20"})
++        run.run(self.conn, "2026-01-21", store.next_id)
++        self.assertEqual(tuple(self.conn.execute("SELECT hall, cents FROM claims").fetchone()), ("tilburg", 30))
+diff --git a/tests/test_deal_repays.py b/tests/test_deal_repays.py
+index e9bde8b..9901cd4 100644
+--- a/tests/test_deal_repays.py
++++ b/tests/test_deal_repays.py
+@@ -25,2 +25,5 @@ class DealRepaysTest(unittest.TestCase):
+         self.assertEqual(send.send(self.conn, "2026-01-22"), (1, 200))
+         self.assertEqual(send.send(self.conn, "2026-01-22"), (0, 0))
++
++    def test_c016_what_a_multi_deal_is_short_of_goes_back_at_the_shelf_price(self):
++        self.assertEqual(self.short("multi", 200, 1), [(200, "open")])

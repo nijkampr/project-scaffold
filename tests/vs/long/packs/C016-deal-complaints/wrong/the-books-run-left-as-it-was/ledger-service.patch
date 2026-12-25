@@ -1,0 +1,69 @@
+diff --git a/ledger_service/deal_books/__main__.py b/ledger_service/deal_books/__main__.py
+index 2f18a9e..6d3da53 100644
+--- a/ledger_service/deal_books/__main__.py
++++ b/ledger_service/deal_books/__main__.py
+@@ -12,7 +12,10 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("book", "the messages of before a day"), ("statement", "the statements of a week")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("put-right", help="the accounts at what the last message says").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "book":
++    if args.command == "put-right":
++        book.put_right(conn, args.day, store.next_id)
++    elif args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, args.day, store.next_id)))
+     else:
+diff --git a/ledger_service/deal_books/book.py b/ledger_service/deal_books/book.py
+index 8a0c9e1..5d210f8 100644
+--- a/ledger_service/deal_books/book.py
++++ b/ledger_service/deal_books/book.py
+@@ -5,4 +5,18 @@ log = logging.getLogger("book")
+ 
+ 
++def settle(conn, day, ident, order_no, before):
++    """Puts what the account has of an order at what its last message of before a day says. Returns the entry or None."""
++    row = conn.execute("SELECT * FROM incoming WHERE order_no = ? AND day < ? ORDER BY rev DESC", (order_no, before)).fetchone()
++    had = conn.execute("SELECT * FROM entries WHERE order_no = ? ORDER BY id", (order_no,)).fetchall()
++    cents = -row["cents"] - sum(entry["cents"] for entry in had)
++    if not cents:
++        return None
++    made = ident(conn)
++    conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)",
++                 (made, row["msg"], row["shop"], order_no, cents, day, had[0]["id"] if had else None))
++    log.info("entry booked entry=%s msg=%s order=%s shop=%s cents=%d", made, row["msg"], order_no, row["shop"], cents)
++    return made
++
++
+ def run(conn, day, ident):
+     """Books the messages of before day. ident: gives the next id. Returns the ids of the entries."""
+@@ -19,2 +33,10 @@ def run(conn, day, ident):
+     log.info("run finished entries=%d", len(made))
+     return made
++
++
++def put_right(conn, day, ident):
++    """The orders whose account is not what their last message says."""
++    with conn:
++        for row in conn.execute("SELECT DISTINCT order_no FROM entries ORDER BY order_no").fetchall():
++            if conn.execute("SELECT 1 FROM incoming WHERE order_no = ?", (row["order_no"],)).fetchone():
++                settle(conn, day, ident, row["order_no"], "9999")
+diff --git a/tests/test_c016_put_right.py b/tests/test_c016_put_right.py
+new file mode 100644
+index 0000000..d87ff78
+--- /dev/null
++++ b/tests/test_c016_put_right.py
+@@ -0,0 +1,13 @@
++import unittest
++
++from ledger_service.deal_books import book, store
++
++
++class PutRightTest(unittest.TestCase):
++    def test_c016_an_account_that_has_too_much(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO incoming VALUES ('MS-1', 'NW1', 1, 'delft', 300, '2026-01-20')")
++        conn.execute("INSERT INTO entries VALUES ('DE-1', 'MS-1', 'delft', 'NW1', -600, '2026-01-21', NULL)")
++        book.put_right(conn, "2026-01-22", store.next_id)
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], -300)
