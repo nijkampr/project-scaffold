@@ -20,5 +20,5 @@ def due(conn, lines, picks, parcel, day):
             continue
         for pick in picks.execute("SELECT * FROM scans WHERE line = ? AND parcel = ? ORDER BY id", (line["id"], parcel)):
             if days_left(pick["bb"], day) < line["promise_days"]:
-                cents += line["cents"]
+                cents += line["unit_cents"] * pick["packs"]
     return cents

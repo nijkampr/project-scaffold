@@ -6,6 +6,7 @@ harms since the button of day -12 and the longer dairy promise of day -8. Since 
 parcel, and the books take one credit for each order. Since day -7 the older packs go first, so a line can come from two
 lots, and the first one is taken for the whole line. The markdown run and the new scanners are the false leads."""
 import datetime as dt
+import re
 
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
@@ -114,7 +115,7 @@ COMMITS = [
         (_DUE, "        for pick in picks.execute(\"SELECT * FROM scans WHERE line = ? AND parcel = ? ORDER BY id\", "
          "(line[\"id\"], parcel)):\n"
          "            if days_left(pick[\"bb\"], day) < line[\"promise_days\"]:\n"
-         "                cents += line[\"cents\"]\n",
+         "                cents += line[\"unit_cents\"] * pick[\"packs\"]\n",
          "        # a scanner that sends again must not be paid again: the first message says it\n"
          "        pick = picks.execute(\"SELECT * FROM scans WHERE line = ? AND parcel = ? ORDER BY id LIMIT 1\",\n"
          "                             (line[\"id\"], parcel)).fetchone()\n"
@@ -395,6 +396,23 @@ class World:
     def due(self, parcel, broken=()):
         return sum(self.owed(line, broken) for line in parcel["lines"])
 
+    def behind(self, order, lost=()):
+        """The faults that have spoiled any record of an order, whether or not money changed by it."""
+        found, order = set(), self.orders[order]
+        for line in order["lines"]:
+            if line["rel_marked"] != line["marked"] or line["rel_promise"] != line["promise"]:
+                found.add("again")
+            if any(pick["true"] != pick["lot"]["bb"] for pick in line["picks"]):
+                found.add("lot")
+        for parcel in order["parcels"]:
+            if parcel["visits"] and parcel["visits"][0][1] == "nobody":
+                found.add("door")
+            if self.day_of(parcel) is not None and self.due(parcel, ("split",)) != self.due(parcel):
+                found.add("split")
+            if parcel.get("credit") and parcel["credit"]["id"] in lost:
+                found.add("once")
+        return found
+
 
 def credits_of(w):
     """What the released run made, a night at a time, and what the Mondays sent."""
@@ -432,14 +450,17 @@ def released_books(w, made):
 def support(w):
     """Lines that support paid by hand, for customers who called: the night had made nothing for them."""
     s, r, taken = w.s, w.s.stream("by hand"), []
+    lines = []
     for parcel in w.parcels:
         day = w.day_of(parcel)
         if day is None or day > -3 or day < -9 or parcel.get("credit") or len(parcel["order"]["parcels"]) > 1:
             continue
-        for line in parcel["lines"]:
-            cents = w.owed(line)
-            if cents and len(line["picks"]) == 1 and not line["again"] and r.chance(0.3) and len(taken) < 8:
-                taken.append((line, cents, -2 + len(taken) % 2))
+        lines += [x for x in parcel["lines"] if w.owed(x) and len(x["picks"]) == 1 and not x["again"]]
+    # one of them is in the list of the ticket, so nothing but the second visit may be behind its order
+    first = next(x for x in lines if w.behind(x["order"]) == {"door"} and not w.owed(x, ("door",)))
+    others = [x for x in lines if x["order"] != first["order"] and r.chance(0.3)][:7]
+    for line in [first] + others:
+        taken.append((line, w.owed(line), -2 + len(taken) % 2))
     w.hand = {line["id"] for line, _, _ in taken}
     return taken
 
@@ -494,12 +515,16 @@ def write(w, made, booked, lost, hand, found):
                   line["id"], line["order"], line["product"], line["hall"], line["packs"], line["cents"], line["again"] or "-"),
               *mine)
     # the lots, and what the scanners sent
+    wrong_lots = {pick["lot"]["lot"] for parcel in w.parcels if "lot" in parcel["by"] for line in parcel["lines"]
+                  for pick in line["picks"] if pick["true"] != pick["lot"]["bb"]}
     for lot in sorted(w.lots.values(), key=lambda x: x["lot"]):
         picks.execute("INSERT INTO lots VALUES (?, ?, ?, ?, ?, ?)", (
             lot["lot"], lot["product"], lot["hall"], s.day(lot["bb"]), lot["packs"], s.day(lot["intake"])))
+        mine = ["lot"] if lot["lot"] in wrong_lots else []
+        s.mark(lot["lot"], *mine)
         s.log("shelf-picks", "pk-%s" % lot["hall"][:3], s.at(lot["intake"], "03:30") + r.between(0, HOUR), "INFO", "intake",
               "lot booked lot=%s product=%s hall=%s bb=%s packs=%d" % (lot["lot"], lot["product"], lot["hall"], s.day(lot["bb"]),
-                                                                     lot["packs"]))
+                                                                     lot["packs"]), *mine)
     said = []
     for parcel in w.parcels:
         ms = parcel["packed"]
@@ -525,6 +550,12 @@ def write(w, made, booked, lost, hand, found):
             mine = tags(parcel, "lot") if "lot" in parcel["by"] and pick["true"] != pick["lot"]["bb"] else []
             if "split" in parcel["by"] and len(line["picks"]) > 1:
                 mine += tags(parcel, "split")
+            if mine and not line["marked"] and not line["rel_marked"]:
+                mine.append("not-markdowns")
+            s.mark(ident, *mine)
+            if parcel["order"]["hall"] == "tilburg":
+                mine = mine + ["tilburg-scans"]
+                s.mark(ident, "tilburg-scans")
             rows.append((ms + 3000 * turn, ident, line, parcel, pick, sent, mine))
     for ms, ident, line, parcel, pick, sent, mine in sorted(rows, key=lambda x: (x[0], x[1])):
         scan += 1
@@ -552,8 +583,10 @@ def write(w, made, booked, lost, hand, found):
                                 (parcel["id"], order, s.stamp(ms)[:10], ident)).rowcount
         mine = []
         if result == "nobody" and first:
+            s.mark(parcel["id"], *tags(parcel, "door"))
+        if parcel["visits"][0][1] == "nobody":  # both visits show it
             mine = tags(parcel, "door")
-            s.mark(parcel["id"], *mine)
+            s.mark(ident, *mine)
         for turn in range(2 if r.chance(0.015) else 1):
             s.log("shelf-credits", "sc-1", ms + turn * 18 * HOUR, "INFO", "door",
                   "door message taken msg=%s parcel=%s order=%s result=%s" % (ident, parcel["id"], order, result), *mine)
@@ -587,6 +620,7 @@ def write(w, made, booked, lost, hand, found):
 def books(w, made, booked):
     s, r = w.s, w.s.stream("books")
     store, number, entries = s.store(LS, "shelf_books"), s.stream("entry ids").between(520000, 540000), []
+    short = {c["parcel"]["order"]["order"] for c in made if c not in booked}  # orders with a credit that is not booked
     for day in range(FIRST + 1, 1):
         ms = s.at(day, "03:10") + r.between(300, 2000)
         mine = [c for c in booked if c["day"] == day]
@@ -596,8 +630,10 @@ def books(w, made, booked):
             store.execute("INSERT INTO entries VALUES (?, ?, 'credit', ?, ?, ?, ?, NULL)", (
                 ident, hall, credit["id"], credit["parcel"]["order"]["order"], -credit["cents"], s.day(day)))
             entries.append((hall, -credit["cents"], day))
+            shown = ["once"] if credit["parcel"]["order"]["order"] in short else []
+            s.mark(ident, *shown)
             s.log("shelf-books", "sb-1", ms, "INFO", "book", "entry booked entry=%s kind=credit ref=%s hall=%s cents=%d" % (
-                ident, credit["id"], hall, -credit["cents"]))
+                ident, credit["id"], hall, -credit["cents"]), *shown)
         s.log("shelf-books", "sb-1", ms + 50, "INFO", "book", "run finished entries=%d" % len(mine))
         if weekday(day) == 0 and s.at(day, "07:00") <= s.end:
             for hall in HALLS:
@@ -689,7 +725,8 @@ def background(s):
 
 def complaints(w, lost, hand):
     """The numbered list of HB-2520: [(text, fault or None)], each from the records and with one thing behind it at most."""
-    s, used = w.s, set()
+    s, used = w.s, {hand[0][0]["order"]}
+    lost_ids = {c["id"] for c in lost}
 
     def pick(parcels, test, single=True):
         for parcel in parcels:
@@ -704,9 +741,12 @@ def complaints(w, lost, hand):
 
     def only(name):
         return [p for p in w.parcels if p["by"] == [name] and p["got"] != p["right"] and p["got"] == w.due(p, (name,))
-                and p["day"] >= -12]
+                and p["day"] >= -12 and not (p.get("credit") and p["credit"]["id"] in lost_ids)]
 
-    sound = [p for p in w.parcels if not p["by"] and p["got"] == p["right"] and w.day_of(p) is not None and p["day"] >= -12]
+    # nothing may be spoiled anywhere on the order of a report that is nothing
+    sound = [p for p in w.parcels if not p["by"] and p["got"] == p["right"] and w.day_of(p) is not None and p["day"] >= -12
+             and not w.behind(p["order"]["order"], lost_ids)
+             and all(q["got"] == q["right"] and w.day_of(q) is not None for q in p["order"]["parcels"])]
     day = lambda parcel: s.day(w.day_of(parcel))
     what = lambda line: NAME[line["product"]]
     left = lambda parcel, line, n=0: w.left(line["picks"][n], parcel)
@@ -740,8 +780,6 @@ def complaints(w, lost, hand):
                 and 0 < short(p, x) < x["packs"])
     say("Hall %s: order %s, %d of the %d packs of %s were near their date. All %d were paid back." % (
         hall(p), name(p), short(p, x), x["packs"], what(x), x["packs"]), "split")
-    lost_ids = {c["id"] for c in lost}
-
     def twice(p):
         all_ = [q.get("credit") for q in p["order"]["parcels"]]
         return (len(all_) == 2 and all(all_) and all(q["got"] == q["right"] and not q["by"] for q in p["order"]["parcels"])
@@ -769,10 +807,9 @@ def complaints(w, lost, hand):
                 and x["picks"][0]["true"] == x["picks"][0]["lot"]["bb"])
     say("Order %s, got the %s a day later than planned because nobody opened. %s left on it, no refund." % (
         name(p), what(x), plural(left(p, x), "day").capitalize()), "door")
-    handed = next(line for line, _, _ in hand if line["order"] not in used)
-    used.add(handed["order"])
+    handed = hand[0][0]  # support paid it, and the second visit is why the night had not
     say("Order %s, nothing on the account for the %s that came near its date on %s." % (
-        handed["order"], what(handed), day(handed["parcel"])))
+        handed["order"], what(handed), day(handed["parcel"])), "door")
     p, x = pick(only("again"), lambda p, x: clean(p, x) and x["rel_promise"] < x["promise"] and not x["rel_marked"])
     say("Order %s, ordered the %s again, it came with %s. The site says %d. No money back." % (
         name(p), what(x), plural(left(p, x), "day"), x["promise"]), "again")
@@ -797,6 +834,10 @@ def complaints(w, lost, hand):
                 and 0 < short(p, x) < x["packs"])
     say("Hall %s: order %s, %s given back for the %s, and near the date: %d of %d packs." % (
         hall(p), name(p), euro(p["got"]), what(x), short(p, x), x["packs"]), "split")
+    for text, fault in lines:
+        found = w.behind(re.search(r"SO\d+", text).group(0), lost_ids)
+        if (fault is None and found) or (fault is not None and fault not in found):
+            raise LookupError("a report says %s and its order has %s: %s" % (fault, sorted(found), text))
     return lines
 
 
@@ -864,11 +905,11 @@ def releases(s):
     out("shelf-markdowns", SW, "1.0.0", "markdowns: cheaper near the date", "Sander Kuipers", -52, -50)
     out("shelf-claims", LS, "1.0.0", "claims: what suppliers owe us", "Noor Haddou", -42, -41)
     out("shelf-waste", LS, "1.0.0", "waste: what is thrown out", "Noor Haddou", -38, -36)
-    out("shelf-books", LS, "1.1.0", TWICE, "Noor Haddou", -34, -33)
-    out("shelf-picks", SW, "1.1.0", LOT, "Sander Kuipers", -27, -26)
-    out("shelf-credits", SW, "1.1.0", RESENT, "Sander Kuipers", -25, -24)
-    out("shelf-credits", SW, "1.2.0", ONE_PICK, "Sander Kuipers", -20, -19)
-    out("shelf-promise", CO, "1.1.0", AGAIN, "Mirela Dobre", -14, BUTTON_DAY)
+    out("shelf-books", LS, "1.1.0", TWICE, "Noor Haddou", -34, -33, "once")
+    out("shelf-picks", SW, "1.1.0", LOT, "Sander Kuipers", -27, -26, "release-picks", "lot")
+    out("shelf-credits", SW, "1.1.0", RESENT, "Sander Kuipers", -25, -24, "door")
+    out("shelf-credits", SW, "1.2.0", ONE_PICK, "Sander Kuipers", -20, -19, "split")
+    out("shelf-promise", CO, "1.1.0", AGAIN, "Mirela Dobre", -14, BUTTON_DAY, "again")
     out("shelf-markdowns", SW, "1.1.0", MARKS, "Sander Kuipers", -8, MARKS_DAY, "release-markdowns")
     for env, day in (("staging", -10), ("prod", PROMISE_DAY)):
         s.setting("shelf-promise", env, s.at(day, "00:05"), "days.dairy", 7, "Mirela Dobre", "HB-2524")
@@ -905,13 +946,17 @@ def _truth(s, w, found, lost):
         first = min(days)
         return s.day(first), s.day(first + 1)
 
-    s.fault("lot", (SW, LOT, [_TAKE_SW]), since([p["day"] for p in found["lot"]] + [MIXED_DAY]), ("lot",))
-    s.fault("door", (SW, RESENT, [_DOOR]), since([BACK_DAY]), ("door",))
+    # the first day with a spoiled record, read off what was written
+    mixed = [parcel["day"] for parcel in w.parcels for line in parcel["lines"] for pick in line["picks"]
+             if "msg" in pick and pick["true"] != pick["lot"]["bb"]]
+    second = [parcel["day"] for parcel in w.parcels if parcel["visits"] and parcel["visits"][0][1] == "nobody"]
+    s.fault("lot", (SW, LOT, [_TAKE_SW]), since(mixed), ("lot",))
+    s.fault("door", (SW, RESENT, [_DOOR]), since(second), ("door",))
     s.fault("again", (CO, AGAIN, [_TAKE_CO]), since([x["placed"] for x in w.lines if x["rel_marked"] != x["marked"]
                                                      or x["rel_promise"] != x["promise"]]), ("again",))
     s.fault("once", (LS, TWICE, [_BOOK]), since([c["day"] - 1 for c in lost]), ("once",))
-    s.fault("split", (SW, ONE_PICK, [_DUE]), since([OLDER_DAY]), ("split",))
+    s.fault("split", (SW, ONE_PICK, [_DUE]), since([p["day"] for p in found["split"]]), ("split",))
     s.lead("markdowns", "the markdown run that marks a day sooner, release 1.1.0 of shelf-markdowns",
            r"mark[- ]?down|marks?\b|1\.1\.0", ["before-markdowns", "not-markdowns", "release-markdowns"])
-    s.lead("scanners", "the new scanners in Tilburg and how they write a date", r"scanner", ["utrecht"])
+    s.lead("scanners", "the new scanners in Tilburg and how they write a date", r"scanner", ["utrecht", "tilburg-scans", "release-picks"])
     s.neighbour(LS, "claims: what suppliers owe us")
