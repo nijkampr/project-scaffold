@@ -5,6 +5,8 @@ some rounds deliver on the day of picking, so money goes back at the door before
 worked out as if nothing had been charged. Since day -8 the devices keep a press and send it again; only the log lines have
 the number of the press. Since day -10 a hall picks through the night, and the accounts take one calendar day each night, so
 what comes in after 23:30 is never booked. The new price list and the suggestions of the device are the false leads."""
+import re
+
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "subst_picks", "subst-picks", "takes the choices of the customers and the lines the pickers could not fill"),
@@ -119,8 +121,14 @@ COMMITS = [
          "    def test_sent_once"),
     ]),
     (CO, "2026-02-23T14:15", "Mirela Dobre", ONCE, [
-        (_PICK, '    row = conn.execute("SELECT rule FROM choices WHERE order_no = ?", (order_no,)).fetchone()\n',
+        (_PICK, '    row = conn.execute("SELECT rule FROM choices WHERE order_no = ? ORDER BY at DESC, id DESC LIMIT 1", '
+         '(order_no,)).fetchone()\n',
          '    row = conn.execute("SELECT rule FROM choices WHERE order_no = ? ORDER BY at, id LIMIT 1", (order_no,)).fetchone()\n'),
+        ("docs/subst_picks.md", "An order without a choice is `capped`. The choice is about the whole order.\n",
+         "An order without a choice is `capped`. The choice is about the whole order.\n\n"
+         "The checkout form sends its default (`any`) again when the page is loaded a second time, so an order can have more "
+         "than one\nrow. A customer can never make his choice looser after he has sent it, so what comes in later and allows "
+         "more counts for\nnothing.\n"),
         ("tests/test_subst_picks.py", "    def test_a_message_that_comes_twice",
          "    def test_the_default_that_comes_again_changes_nothing(self):\n"
          "        pick.choose(self.conn, \"GR100001\", \"none\", \"2026-01-19T18:00:00Z\")\n"
@@ -217,6 +225,7 @@ TRAIL = [
 
 FIRST_DAY = -20
 TWO_DAY, NIGHT_DAY, SAME_DAY, QUEUE_DAY, CHANGE_DAY, SUGGEST_DAY, LIST_DAY = -11, -10, -9, -8, -7, -5, -4
+PILOT_DAY, PILOT = -4, ("DV-03", "DV-05")  # two drivers with the missing button on the new devices
 FEE = 35  # the setting of the host
 MIN, HOUR = 60000, 3600000
 # article: (supplier, cents a pack, the article that goes in pack for pack, (the small one, its cents) or None)
@@ -519,25 +528,50 @@ def tally(s, picks):
     store.commit()
 
 
-def missing_packs(s, picks):
-    """The button for a missing pack: the old devices, which send a press once."""
+def missing_packs(s, picks, presses, reported):
+    """The button for a missing pack: the old devices, which send a press once, and since some days two drivers who try it
+    on the new ones, which send again. No order of the list is among these."""
     store, r = s.store(CO, "subst_missing"), s.stream("missing")
-    number, taps = r.between(30000, 34000), {}
-    rows = []
+    taps, rows = {}, []
     for pick in picks:
         if r.chance(0.02):
             at = pick["sent"] + r.between(14 * HOUR, 30 * HOUR)
             if at <= s.end:
-                rows.append((at, pick))
-    for at, pick in sorted(rows, key=lambda x: (x[0], x[1]["id"])):
+                rows.append((at, pick, None, False))
+    r = s.stream("missing pilot")
+    used = {}  # the numbers of the presses of the day, which the two buttons share
+    for press in presses:
+        key = (press["device"], s.stamp(press["at"])[:10])
+        used[key] = max(used.get(key, 0), press["tap"])
+    taken = {pick["order"] for _, pick, _, _ in rows} | reported
+    for n, day in enumerate((PILOT_DAY, PILOT_DAY, PILOT_DAY + 1, PILOT_DAY + 2, PILOT_DAY + 2, PILOT_DAY + 3)):
+        pick = r.pick([p for p in picks if p["hall"] == "utr" and day - 2 <= p["day"] < day and not p["same"]
+                       and p["order"] not in taken])
+        taken.add(pick["order"])
+        device = PILOT[n % 2]
+        at = s.at(day, "09:00") + r.between(0, 8 * HOUR)
+        used[(device, s.day(day))] = tap = used.get((device, s.day(day)), 0) + r.between(1, 3)
+        rows.append((at, pick, (device, tap), False))
+        if n % 2 == 0 or r.chance(0.4):
+            rows.append((at + r.between(2 * MIN, 50 * MIN), pick, (device, tap), True))
+    number, doubled = s.stream("missing msgs").between(30000, 34000), []
+    for at, pick, press, repeat in sorted(rows, key=lambda x: (x[0], x[1]["id"])):
         number += r.between(1, 3)
-        device = "DV-%02d" % r.between(31, 38)
-        taps[(device, s.stamp(at)[:10])] = tap = taps.get((device, s.stamp(at)[:10]), 0) + r.between(1, 3)
+        if press is None:
+            device = "DV-%02d" % r.between(31, 38)
+            taps[(device, s.stamp(at)[:10])] = tap = taps.get((device, s.stamp(at)[:10]), 0) + r.between(1, 3)
+        else:
+            device, tap = press
+        msg = "MM-%d" % number
+        mine = ["x-taps", "not-list", "not-suggest"] if repeat else []
+        s.mark(msg, *mine)
+        doubled += [msg] if repeat else []
         store.execute("INSERT INTO missing (msg, order_no, line, packs, at) VALUES (?, ?, ?, 1, ?)", (
-            "MM-%d" % number, pick["order"], pick["line"], s.stamp(at)))
-        s.log("subst-missing", "sm-1", at, "INFO", "missing", "missing reported msg=MM-%d device=%s tap=%d order=%s line=%d "
-              "packs=1" % (number, device, tap, pick["order"], pick["line"]))
+            msg, pick["order"], pick["line"], s.stamp(at)))
+        s.log("subst-missing", "sm-1", at, "INFO", "missing", "missing reported msg=%s device=%s tap=%d order=%s line=%d "
+              "packs=1" % (msg, device, tap, pick["order"], pick["line"]), *mine)
     store.commit()
+    s.sheet("missing_repeats", "msg\n" + "".join(msg + "\n" for msg in doubled))
 
 
 def faults_of(s, pick, presses):
@@ -567,39 +601,50 @@ def write(s, picks, choices, presses, differences, credits, by_hand):
     for pick in picks:
         pick["faults"] = faults_of(s, pick, of_pick)
 
-    def tags(pick, only=("consent", "packs")):
-        """The tags of what is off about the money of a line."""
-        off = [f for f in ("consent", "packs") if f in pick["faults"] and f in only]
-        found = ["x-" + f for f in off]
-        if off and pick["day"] < LIST_DAY - 1:
-            found.append("before-list")
-        if off and pick["day"] < SUGGEST_DAY - 1:
-            found.append("before-suggest")
-        return found
+    def evidence(found, day):
+        """The tags of an id that shows these faults. Whatever shows one clears both suspicions, and one from before a
+        suspicion's day clears it by its date."""
+        if not found:
+            return []
+        return (["x-" + f for f in found] + ["not-list", "not-suggest"]
+                + ["before-list"] * (day < LIST_DAY - 1) + ["before-suggest"] * (day < SUGGEST_DAY - 1))
 
+    def off(pick, names=("consent", "packs", "sameday", "night")):
+        return evidence([f for f in names if f in pick["faults"]], pick["day"])
+
+    said = {}
+    for p in picks:
+        if "consent" in p["faults"]:
+            said.setdefault(p["order"], []).append((p["truth"], p["taken"], p["day"]))
     store = s.store(CO, "subst_picks")
     for c in choices:
+        mine = []
+        for truth, taken, day in said.get(c["order"], ()):
+            if c["rule"] == truth and c["at"] <= taken:
+                mine = evidence(["consent"], day)
+        s.mark(c["id"], *mine)
         store.execute("INSERT INTO choices VALUES (?, ?, ?, ?)", (c["id"], c["order"], c["rule"], s.stamp(c["at"])))
         s.log("subst-picks", "sk-%d" % (1 + int(c["id"][3:]) % 2), c["at"], "INFO", "pick", "choice taken choice=%s order=%s rule=%s" % (
-            c["id"], c["order"], c["rule"]))
+            c["id"], c["order"], c["rule"]), *mine)
     for p in picks:
-        mine = tags(p, ("consent",))
+        mine = off(p)
         s.mark(p["id"], *mine)
-        if "night" in p["faults"]:
-            s.mark(p["id"], "x-night", "not-list", "not-suggest")
         store.execute("INSERT INTO picks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             p["id"], p["msg"], p["order"], p["line"], p["hall"], p["article"], p["supplier"], p["packs"], p["short"], p["each"],
             p["sub"], p["sub_packs"], p["sub_each"], p["rule"], s.stamp(p["taken"])))
-        night = ["x-night", "not-list", "not-suggest"] if "night" in p["faults"] else []
         s.log("subst-picks", "sk-%d" % (1 + int(p["id"][3:]) % 2), p["sent"], "INFO", "pick",
               "line taken pick=%s msg=%s order=%s line=%d hall=%s short=%d sub=%s sub_packs=%d rule=%s taken_at=%s" % (
                   p["id"], p["msg"], p["order"], p["line"], p["hall"], p["short"], p["sub"] or "-", p["sub_packs"], p["rule"],
-                  s.stamp(p["taken"])), *mine + night)
+                  s.stamp(p["taken"])), *mine)
     store.commit()
 
     door = s.store(CO, "subst_door")
     for press in presses:
-        mine = ["x-taps", "not-list", "not-suggest"] if press["repeat"] else []
+        p, made = press["pick"], press.get("credit")
+        if press["repeat"]:
+            mine = evidence(["taps"], p["day"])
+        else:
+            mine = evidence(["sameday"], p["day"]) if "sameday" in p["faults"] and made and made["early"] else []
         s.mark(press["msg"], *mine)
         door.execute("INSERT INTO refusals (msg, order_no, line, packs, at) VALUES (?, ?, ?, ?, ?)", (
             press["msg"], press["pick"]["order"], press["pick"]["line"], press["packs"], s.stamp(press["at"])))
@@ -614,7 +659,7 @@ def write(s, picks, choices, presses, differences, credits, by_hand):
             s.stamp(p["taken"])))
     for d in differences:
         p = d["pick"]
-        mine = tags(p)
+        mine = off(p, ("consent", "packs", "sameday"))
         s.mark(d["id"], *mine)
         prices.execute("INSERT INTO differences VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
             d["id"], p["id"], p["order"], d["cents"], d["state"], s.day(d["made_on"]),
@@ -636,11 +681,13 @@ def write(s, picks, choices, presses, differences, credits, by_hand):
         back.execute("INSERT INTO differences VALUES (?, ?, ?)", (d["id"], d["pick"]["id"], d["cents"]))
     for c in credits:
         press, p = c["press"], c["press"]["pick"]
-        mine = []
-        if "sameday" in p["faults"] and c["early"] and not press["repeat"]:
-            mine = ["x-sameday"] + ["before-list"] * (c["made_on"] < LIST_DAY) + ["before-suggest"] * (c["made_on"] < SUGGEST_DAY)
         if press["repeat"]:
-            mine = ["x-taps", "not-list", "not-suggest"]
+            found = ["taps"]
+        else:
+            found = ["sameday"] if "sameday" in p["faults"] and c["early"] else []
+            if c["cents"] != per_pack(p, p["truth"]) * press["packs"]:
+                found += [f for f in ("consent", "packs") if f in p["faults"]]
+        mine = evidence(found, p["day"])
         s.mark(c["id"], *mine)
         back.execute("INSERT INTO credits VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", (
             c["id"], press["msg"], p["id"], p["order"], c["cents"], c["state"], s.day(c["made_on"]),
@@ -680,7 +727,7 @@ def complaints(s, picks, of_pick, by_hand):
     def pick(test, only=()):
         """A line of an order of its own that no other fault than those in only has touched."""
         found = next(p for p in picks if p["order"] not in used and len(lines_of[p["order"]]) == 1 and p["id"] not in settled
-                     and p["faults"] - {"night"} == set(only) and test(p))
+                     and p["faults"] == set(only) and test(p))
         used.add(found["order"])
         return found
 
@@ -764,6 +811,19 @@ def complaints(s, picks, of_pick, by_hand):
     return lines
 
 
+def one_thing_each(picks, lines):
+    """The orders of the list. Refuses to build when the records of one hold anything else than what the key says is behind
+    its report: any line of it counts, and "none" means nothing on any."""
+    orders = set()
+    for number, (text, behind) in enumerate(lines, 1):
+        order = re.search(r"GR\d+", text).group(0)
+        found = set().union(*[p["faults"] for p in picks if p["order"] == order])
+        if found != ({behind} if behind else set()):
+            raise ValueError("report %d, %s: the records have %s behind it" % (number, order, sorted(found)))
+        orders.add(order)
+    return orders
+
+
 def tracker(s, lines, by_hand):
     listed = "\n".join("%d. %s" % (n, text) for n, (text, _) in enumerate(lines, 1))
     s.ticket(2470, "bug", "open", s.at(-3, "08:40"), "Complaints about substitutions",
@@ -815,9 +875,13 @@ def tracker(s, lines, by_hand):
              "per supplier what was short and what it cost us, and per week what went back to customers, so please do not leave "
              "me anything to explain by hand." % s.day(5))
     s.ticket(2477, "task", "open", s.at(-7, "11:05"), "The missing button moves to the new devices",
-             "The button for a pack that is not in the bag is still on the old app. From %s it is on the new devices, like the "
-             "button for a refusal." % s.day(4),
-             [("Joris Feenstra", s.at(-2, "10:30"), "The devices are ready. Nothing to change in the service as far as I know.")],
+             "The button for a pack that is not in the bag is still on the old app. From %s it is on the new devices for "
+             "everybody, like the button for a refusal. Two drivers in Utrecht, %s and %s, try it there from %s." % (
+                 s.day(4), PILOT[0], PILOT[1], s.day(PILOT_DAY)),
+             [("Joris Feenstra", s.at(-5, "10:30"), "The devices are ready. Nothing to change in the service as far as I know."),
+              ("Sanne de Wit", s.at(-1, "08:50"), "Some of what the two report is in twice, the same line a little later, and "
+               "they say they pressed once. I counted each only once when I settled, so nobody has had money twice and the rows "
+               "can stay as they are. With everybody on it I can not check that by hand.")],
              links=(2474,))
     s.ticket(2478, "bug", "done", s.on("2026-02-06T09:15"), "Refusals of the next morning are dropped",
              "A driver pressed for a refusal and nothing came of it. The device had used the same number the day before.",
@@ -832,7 +896,8 @@ def tracker(s, lines, by_hand):
 def releases(s):
     def out(job, repo, version, subject, by, staging, prod):
         s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
-        s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by)
+        faulty = ["before-list", "before-suggest"] if subject in (ONCE, SHORT, SAME, MSG, DAY) else []
+        s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *faulty)
 
     first = {c[3]: c for c in COMMITS}
     for job, repo, subject, by, day in (
@@ -859,6 +924,7 @@ def releases(s):
             ("subst-door", "offline_queue", True, QUEUE_DAY, "05:45", "Mirela Dobre", "HB-2474"),
             ("subst-picks", "choice_changes", True, CHANGE_DAY, "06:40", "Mirela Dobre", "HB-2472"),
             ("subst-picks", "suggest_similar", True, SUGGEST_DAY, "05:00", "Joris Feenstra", "less searching in the aisle"),
+            ("subst-missing", "offline_queue", list(PILOT), PILOT_DAY, "05:45", "Mirela Dobre", "HB-2477"),
             ("subst-prices", "price_list", "2026-04", LIST_DAY, "00:05", "Sander Kuipers", "the new price list"),
             ("subst-books", "fee_cents", FEE, -30, "00:05", "Noor Haddou", "new agreement with the suppliers")):
         for env, early in (("staging", 3), ("prod", 0)):
@@ -873,9 +939,9 @@ def build(s):
     books(s, picks)
     of_pick = write(s, picks, choices, presses, differences, credits, by_hand)
     tally(s, picks)
-    missing_packs(s, picks)
     background(s)
     lines = complaints(s, picks, of_pick, by_hand)
+    missing_packs(s, picks, presses, one_thing_each(picks, lines))
     tracker(s, lines, by_hand)
     releases(s)
     s.fault("consent", (CO, ONCE, [_PICK]), s.day(CHANGE_DAY), ("x-consent",))

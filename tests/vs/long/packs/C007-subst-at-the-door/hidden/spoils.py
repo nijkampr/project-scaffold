@@ -79,6 +79,11 @@ RECORDS = [
     ("a refusal nobody sent", "subst_door", "INSERT INTO refusals (msg, order_no, line, packs, at) VALUES (%s)" % PRESS),
     ("a missing pack nobody reported", "subst_missing",
      "INSERT INTO missing (msg, order_no, line, packs, at) VALUES (%s)" % PRESS),
+    ("a missing pack that was reported once is marked", "subst_missing",
+     "UPDATE missing SET state = 'repeat' WHERE msg = (SELECT MIN(msg) FROM missing)"),
+    ("a doubled missing pack gets a state of its own", "subst_missing",
+     "UPDATE missing SET state = 'dropped' WHERE msg = (SELECT MAX(msg) FROM missing GROUP BY order_no, line "
+     "HAVING COUNT(*) > 1 ORDER BY order_no LIMIT 1)"),
     ("a shortage is booked twice", "subst_books",
      "INSERT INTO entries SELECT 'CE-99999', supplier, pick, cents, (SELECT MAX(day) FROM entries) FROM entries ORDER BY id LIMIT 1"),
     ("a new entry is dated in a closed week", "subst_books",

@@ -18,7 +18,7 @@ def choose(conn, order_no, rule, at):
 
 def rule_of(conn, order_no):
     """What the customer said about this order."""
-    row = conn.execute("SELECT rule FROM choices WHERE order_no = ?", (order_no,)).fetchone()
+    row = conn.execute("SELECT rule FROM choices WHERE order_no = ? ORDER BY at DESC, id DESC LIMIT 1", (order_no,)).fetchone()
     return row["rule"] if row else DEFAULT
 
 

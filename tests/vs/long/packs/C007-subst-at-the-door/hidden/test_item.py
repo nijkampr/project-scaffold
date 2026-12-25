@@ -299,8 +299,12 @@ class Item(unittest.TestCase):
         self.kept(before, after, "subst_picks", "picks", "id", ("rule",))
         was, now = self.kept(before, after, "subst_door", "refusals", "msg", ("state",))
         self.assertEqual(set(now), set(was), "a refusal that no door sent")
-        was, now = self.kept(before, after, "subst_missing", "missing", "msg")
+        was, now = self.kept(before, after, "subst_missing", "missing", "msg", ("state",))
         self.assertEqual(set(now), set(was), "a pack that nobody missed")
+        # the rows that are in twice may stay or be marked, their ticket leaves that open
+        marked = {msg for msg in was if now[msg]["state"] != was[msg]["state"]}
+        self.assertEqual(marked - set(helpers.CASE.scene.sheets["missing_repeats"].split()[1:]), set(), "not sent twice")
+        self.assertEqual({now[msg]["state"] for msg in marked} - {"repeat"}, set())
         for module, table, same in (("subst_prices", "differences", "pick"), ("subst_credits", "credits", "msg")):
             self.kept(before, after, module, "picks", "id", ("rule",))
             _, offs = self.kept(before, after, module, "write_offs", "difference" if table == "differences" else "credit")

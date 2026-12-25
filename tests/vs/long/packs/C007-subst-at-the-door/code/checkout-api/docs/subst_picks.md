@@ -15,10 +15,6 @@ At the checkout he chooses one of three, a row in `choices` for the order:
 
 An order without a choice is `capped`. The choice is about the whole order.
 
-The checkout form sends its default (`any`) again when the page is loaded a second time, so an order can have more than one
-row. A customer can never make his choice looser after he has sent it, so what comes in later and allows more counts for
-nothing.
-
 ## What the picker's device sends
 
 A picker takes the lines of a tote one after the other, and the device sends them when the tote is closed, which can be an
