@@ -3,7 +3,7 @@ second visit since day -8: the checkout keeps the last driver as the driver of t
 for every visit. Since day -10 a customer has three days to change his tip and the payouts still wait one. Since day -9
 the app keeps what is tapped without signal and sends it later, and the checkout takes the message that comes in last for
 the choice made last. Since day -12 there are deliveries on Sundays, booked on a Tuesday, and a statement only takes what
-is dated in the week it is about. When a button was tapped is only in the log lines, and so is the driver who came first.
+is dated in the week it is about; the jars run the same step and are fine, a gift to a hall is never booked late. When a button was tapped is only in the log lines, and so is the driver who came first.
 The new tip buttons and the new payroll of a carrier are the false leads."""
 import datetime as dt
 
@@ -170,7 +170,7 @@ SOURCES = {
                ("settlement-worker/docs/tip_charges.md", r"## Putting a charge right"),
                ("ledger-service/docs/tip_statements.md", r"goes on a\s+supplement"), ("HB-2485", r"by_hand"),
                ("ledger-service/docs/tip_statements.md", r"## Putting an entry right")],
-    "sibling": [("HB-2488", r"Sunday"), ("ledger-service/docs/tip_jars.md", r"the way\s+the statements of the drivers do"),
+    "sibling": [("HB-2488", r"Sunday"), ("ledger-service/docs/tip_jars.md", r"Nothing of a jar comes in late"),
                 ("ledger-service/docs/tip_figures.md", r"counts twice")],
     "test": [("settlement-worker/docs/production-faults.md", r"a test in `tests/`")],
     "changelog": [("settlement-worker/docs/production-faults.md", r"`CHANGELOG\.md`")],
@@ -364,7 +364,7 @@ def checkout(s, orders):
             per_day[day] = per_day.get(day, 0) + 1
             last = seq
         o = by_order[order]
-        tags = ["moved-log"] if len(o["visits"]) > 1 and o["msgs"] and chosen(o) > 0 else []
+        tags = ["moved-log"] if moved(o) else []
         s.log("tip-handovers", "th-1", ms + r.between(200, 3000), "INFO", "take",
               "handed over msg=HM-%d order=%s driver=%s carrier=%s boxes=%d" % (number, order, driver, DRIVERS[driver], boxes), *tags)
     for day in sorted(per_day):
@@ -580,10 +580,11 @@ def judge(s, orders, lines):
         if o["doubled"]:
             second = o["charged"][1]
             tag(o, [second["id"], o["order"]], second["made"], ["double-rec"])
-            first["parts"].append((o["visits"][1][0] - s.at(0)) // (24 * HOUR))
-        if o["gone"]:
+            first["parts"].append(second["made"])
+        if moved(o):  # the row of the handover is wrong from the second visit on, with a tip or without
             day = (o["visits"][1][0] - s.at(0)) // (24 * HOUR)
-            tag(o, [o["order"]], day, ["moved-rec"])
+            wrong = "line" in o and o["line"]["driver"] != o["visits"][0][1]
+            tag(o, [o["order"]] + ([o["line"]["id"]] if wrong else []), day, ["moved-rec"])
             first["driver"].append(day)
         if o["missed"]:
             tag(o, [o["entry"]["id"], o["order"]], o["day"], ["missed-rec"], DRIVERS[o["entry"]["driver"]])

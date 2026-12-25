@@ -33,6 +33,8 @@ RECORDS = [
     ("a line counts as sent before it goes out", "tip_payouts",
      "INSERT INTO lines (id, order_no, driver, carrier, cents, state, made_on) SELECT 'TL-999999', order_no, driver, "
      "carrier, 0, 'sent', made_on FROM lines ORDER BY id LIMIT 1"),
+    ("an open line goes to another carrier", "tip_payouts",
+     "UPDATE lines SET carrier = 'nobody' WHERE id = " + FIRST_OPEN),
     ("a line that was sent is open again", "tip_payouts", "UPDATE lines SET state = 'open' WHERE id = " + FIRST_SENT),
     ("an open line counts as sent", "tip_payouts", "UPDATE lines SET state = 'sent' WHERE id = " + FIRST_OPEN),
     ("money is given back that was never taken", "tip_charges",
@@ -52,6 +54,7 @@ RUN = "settlement-worker/settlement_worker/tip_payouts/run.py"
 CHARGE = "settlement-worker/settlement_worker/tip_charges/charge.py"
 CLOSE = "ledger-service/ledger_service/tip_statements/close.py"
 COUNT = "ledger-service/ledger_service/tip_figures/count.py"
+JARS = "ledger-service/ledger_service/tip_jars/close.py"
 
 
 def after_close(*sql):
@@ -70,6 +73,7 @@ CODE = [
         "UPDATE statements SET cents = cents + CASE driver WHEN 'a' THEN 1 WHEN 'b' THEN -1 ELSE 0 END")),
     ("every amount is doubled", CLOSE, "    return made",
      after_close("UPDATE entries SET cents = cents * 2", "UPDATE statements SET cents = cents * 2")),
+    ("the jars send the Monday itself with the week before", JARS, 'AND day < ? ORDER', 'AND day <= ? ORDER'),
     ("the figures count each order once", COUNT, "    for one in rows:\n",
      '    for one in {(r["order_no"], r["at"][:10]): r for r in rows}.values():\n'),
 ]

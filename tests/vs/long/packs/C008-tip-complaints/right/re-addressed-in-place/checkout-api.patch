@@ -189,17 +189,17 @@ index 4970568..6cb7806 100644
 +- `put-right --firsts scripts/c008_firsts.csv` does that for the orders that had a second visit.
 diff --git a/scripts/c008_firsts.csv b/scripts/c008_firsts.csv
 new file mode 100644
-index 0000000..d1adbef
+index 0000000..f2acbad
 --- /dev/null
 +++ b/scripts/c008_firsts.csv
-@@ -0,0 +1,192 @@
+@@ -0,0 +1 @@
 +{sheet:firsts}
 diff --git a/scripts/c008_taps.csv b/scripts/c008_taps.csv
 new file mode 100644
-index 0000000..7b491c4
+index 0000000..acc7fc3
 --- /dev/null
 +++ b/scripts/c008_taps.csv
-@@ -0,0 +1,1603 @@
+@@ -0,0 +1 @@
 +{sheet:taps}
 diff --git a/tests/test_c008_tips.py b/tests/test_c008_tips.py
 new file mode 100644

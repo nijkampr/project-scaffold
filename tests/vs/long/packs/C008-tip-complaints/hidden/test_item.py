@@ -117,8 +117,19 @@ class Item(unittest.TestCase):
     def test_cause_sunday_what_was_booked_late_is_on_the_next_statement(self):
         self.books(statement_store, "tip_statements", "driver")
 
-    def test_sibling_the_jars(self):
-        self.books(jar_store, "tip_jars", "hall")
+    def test_sibling_the_jars_get_their_own_week(self):
+        """A gift to a hall is booked the night after the packing, so a week of the jars is whole when it goes out."""
+        path = self.store(jar_store)
+        came = lambda *rows: [("INSERT INTO incoming (ref, hall, order_no, cents, day) VALUES (?, ?, 'TG1', ?, ?)", row)
+                              for row in rows]
+        run = lambda *command: ["ledger_service.tip_jars", "--store", path] + list(command)
+        helpers.play("ledger-service", path, [
+            came(("JG-1", "a", 200, "2026-04-07"), ("JG-2", "b", 300, "2026-04-11"), ("JG-3", "a", 100, "2026-04-12")),
+            run("book"), came(("JG-4", "a", 250, "2026-04-13")), run("book"), run("close", "--day", "2026-04-13"),
+            came(("JG-5", "b", 50, "2026-04-14")), run("book"), run("close", "--day", "2026-04-20")])
+        self.assertEqual(self.rows(path, "SELECT hall, week, cents FROM statements ORDER BY week, hall"),
+                         [("a", "2026-04-06", 300), ("b", "2026-04-06", 300), ("a", "2026-04-13", 250),
+                          ("b", "2026-04-13", 50)])
 
     def test_sibling_the_figures_count_visits(self):
         path = self.store(figure_store)
@@ -197,6 +208,9 @@ class Item(unittest.TestCase):
             return {order: {who: c for who, c in mine.items() if c} for order, mine in found.items()}
 
         lines = per(after["tip_payouts"], "SELECT order_no, driver, cents FROM lines WHERE state != 'dropped'")
+        astray = [r[0] for r in after["tip_payouts"].execute("SELECT order_no, driver, carrier FROM lines WHERE state = 'open'")
+                  if r[0] in chosen and r[2] != carriers.get(r[1])]
+        self.assertEqual(sorted(astray), [], "an open line goes to the carrier of its driver")
         net = per(after["tip_payouts"], "SELECT order_no, driver, cents FROM lines WHERE state != 'dropped' UNION ALL "
                                         "SELECT order_no, driver, cents FROM by_hand")
         books = per(after["tip_statements"], "SELECT order_no, driver, cents FROM entries")
@@ -226,16 +240,18 @@ class Item(unittest.TestCase):
         return was, now
 
     def untouched(self, before, after):
-        """What was sent, collected or on a statement stays. What is new has not gone anywhere yet."""
+        """What was sent, collected or on a statement stays. What is new has not gone anywhere yet. An open line or charge
+        may be changed in any way: what it adds up to is judged in right()."""
         both = lambda module, *more: self.kept(before[module], after[module], *more)
         both("tip_gifts", "gifts", "order_no", ("cents", "msg", "changed_at", "tapped"))
         both("tip_handovers", "orders", "order_no", ("driver", "carrier", "msg", "boxes", "delivered_at"))
         both("tip_charges", "gifts", "order_no", ("cents",))
         both("tip_payouts", "orders", "order_no", ("driver", "carrier", "cents"))
-        both("tip_statements", "incoming", "ref")
+        both("tip_statements", "incoming", "ref", ("driver", "cents"))  # may follow a line that was changed
         both("tip_statements", "statements", "id")
-        for module, table, done in (("tip_payouts", "lines", "sent"), ("tip_charges", "charges", "collected")):
-            was, now = both(module, table, "id", ("cents", "state"))
+        for module, table, done, free in (("tip_payouts", "lines", "sent", ("driver", "carrier", "made_on", "corrects")),
+                                          ("tip_charges", "charges", "collected", ("handover", "made_on"))):
+            was, now = both(module, table, "id", ("cents", "state") + free)
             for ident, row in now.items():
                 if ident not in was:
                     self.assertEqual(row["state"], "open", "a new one has not gone out: " + ident)
