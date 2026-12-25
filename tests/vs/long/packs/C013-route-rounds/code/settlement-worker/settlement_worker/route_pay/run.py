@@ -6,7 +6,8 @@ log = logging.getLogger("run")
 
 def km_of(conn, round_id):
     """What the van drove on a round, by its reading. None while there is none."""
-    row = conn.execute("SELECT km FROM readings WHERE round = ?", (round_id,)).fetchone()
+    row = conn.execute("SELECT km FROM readings WHERE round = ? "
+                       "ORDER BY at DESC, id DESC LIMIT 1", (round_id,)).fetchone()
     return row["km"] if row else None
 
 

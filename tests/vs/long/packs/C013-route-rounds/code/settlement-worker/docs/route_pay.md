@@ -4,8 +4,7 @@ A carrier is paid for each round one of its vans drove: an amount for each stop 
 kilometre. A ring where nobody opened is a stop like any other, and so is the second try on another day.
 
 - `rounds` and `visits` are taken over from the plans and the checkout each hour. `vans` says whose van is which.
-- At the end of a round the device sends the kilometres, a row in `readings` with `source` `van`. When the van is moved at
-  the yard it sends once more, a little higher. The first reading is the round.
+- At the end of a round the device sends the kilometres, a row in `readings` with `source` `van`. The last reading is the round.
 - At 02:30 the run makes a line in `lines` for each round of the days before that has a reading and no line. The stops of
   a line are the labels the round rang at, each once.
 - On Tuesday at 06:00 the open lines go to the bank, one transfer a carrier.

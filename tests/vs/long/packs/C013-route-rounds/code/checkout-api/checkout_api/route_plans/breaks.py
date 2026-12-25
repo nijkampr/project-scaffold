@@ -21,13 +21,19 @@ def run(conn, day, limit=270, minutes=30):
                                                      (day,))]
     with conn:
         for driver in drivers:
-            row = conn.execute("SELECT id FROM rounds WHERE driver = ? AND day = ?", (driver, day)).fetchone()
-            if conn.execute("SELECT 1 FROM breaks WHERE round = ?", (row["id"],)).fetchone():
-                continue
-            after = place_of(conn, row["id"], limit)
-            if after is not None:
+            left = limit
+            for row in conn.execute("SELECT id FROM rounds WHERE driver = ? AND day = ? ORDER BY leaves, id",
+                                    (driver, day)).fetchall():
+                if conn.execute("SELECT 1 FROM breaks WHERE round = ?", (row["id"],)).fetchone():
+                    break
+                after = place_of(conn, row["id"], left)
+                if after is None:
+                    left -= conn.execute("SELECT COALESCE(SUM(leg_minutes), 0) FROM stops WHERE round = ?",
+                                         (row["id"],)).fetchone()[0]
+                    continue
                 conn.execute("INSERT INTO breaks VALUES (?, ?, ?)", (row["id"], after, minutes))
                 log.info("break planned round=%s driver=%s after=%d minutes=%d", row["id"], driver, after, minutes)
                 made.append(row["id"])
+                break
     log.info("breaks done day=%s drivers=%d breaks=%d", day, len(drivers), len(made))
     return made
