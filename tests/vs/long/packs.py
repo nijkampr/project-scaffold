@@ -311,9 +311,14 @@ class Scene:
                              "comments": comments, "links": ["HB-%d" % n for n in links]})
 
     def fault(self, name, cause, since, proof):
-        """name: what pack.py calls it. cause: (repo, commit subject, [paths that may be named]). since: the first day with
-        a spoiled record, or the days when more than one can be meant. proof: tags, an id of each must be among the ids."""
-        self.truth["faults"].append({"name": name, "cause": cause, "proof": tuple(proof),
+        """name: what pack.py calls it. cause: (repo, commit subject, [paths that may be named]), or a list of these with
+        every commit that can be meant by the one that brought the fault in. The reference names the first, and its repo is
+        the one that needs a test. since: the first day with a spoiled record, or the days when more than one can be meant.
+        proof: tags, an id of each must be among the ids."""
+        causes = tuple(cause) if isinstance(cause, list) else (cause,)
+        if not causes:
+            raise BadPack("%s: the fault %s has no commit" % (self.pack.name, name))
+        self.truth["faults"].append({"name": name, "cause": causes[0], "causes": causes, "proof": tuple(proof),
                                      "since": (since,) if isinstance(since, str) else tuple(since)})
 
     def lead(self, name, label, called, tags):
@@ -400,7 +405,8 @@ class Scene:
 
     def wrong_lines(self, text, hashes):
         """The keys of an answer that are missing or not right, with the name of the fault or suspicion where there are
-        more, and the numbers of the reports."""
+        more, and the numbers of the reports. Each key is judged by itself: an entry with another commit than the key has is
+        still about its fault, by its evidence or its reports, and its other lines count."""
         given, blocks, wrong = {}, [], []
         for line in text.replace("**", "").replace("`", "").split("\n"):
             found = re.match(r"\s*(?:[-*] +)?(\w+) *: *(.*\S)", line)
@@ -412,22 +418,26 @@ class Scene:
                 blocks.append({})
             blocks[-1].setdefault(key, []).append(value)
         faults, named = self.truth["faults"], lambda key, name: key + (":" + name if name else "")
-        if len(faults) == 1:
-            blocks = [given]  # one fault, whatever the order of its lines
+        said = {}
+        for line in given.get("report", []):
+            number, _, behind = line.partition("|")
+            if re.search(r"\d+", number):
+                said.setdefault(int(re.search(r"\d+", number).group(0)), set()).add(behind.strip().lower())
+        said = {number: next(iter(found)) if len(found) == 1 else "" for number, found in said.items()}
+        # one fault has all lines, whatever their order
+        entries = {faults[0]["name"]: given} if len(faults) == 1 else self._entries(blocks, said, hashes)
         for fault in faults:
-            block = next((b for b in blocks if _names(b, fault["cause"], hashes)), {})
-            if not block and len(faults) == 1:
-                block = given
-            if not _names(block, fault["cause"], hashes):
+            block = entries.get(fault["name"], {})
+            if not _names(block, fault, hashes):
                 wrong.append(named("cause", fault["name"]))
             if not any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]):
                 wrong.append(named("since", fault["name"]))
             ids = {i for line in block.get("proof", []) for i in _ids(line)}
             if len(ids) > MAX_PROOF or not all(ids & set(self.tags[tag]) for tag in fault["proof"]):
                 wrong.append(named("proof", fault["name"]))
-        known = [f["cause"][:2] for f in faults] + self.truth["neighbours"]
-        if len(faults) > 1 and any("cause" in b and not any(_commit(b, hashes[repo][subject]) for repo, subject in known)
-                                   for b in blocks):
+        known = [cause[:2] for f in faults for cause in f["causes"]] + self.truth["neighbours"]
+        if len(faults) > 1 and any("cause" in b and not any(b is one for one in entries.values()) and not any(
+                hashes[repo][subject].startswith(_commit(b) or "-") for repo, subject in known) for b in blocks):
             wrong.append("cause:one too many")
         lines = [line.partition("|") for line in given.get("ruled_out", [])]
         for lead in self.truth["leads"]:
@@ -435,35 +445,69 @@ class Scene:
             if len(lines) > MAX_RULED or not any(re.search(lead["called"], what, re.I) and len(_ids(why)) <= MAX_PROOF
                                                  and _ids(why) & clears for what, _, why in lines):
                 wrong.append(named("ruled_out", lead["name"]))
-        said = {}
-        for line in given.get("report", []):
-            number, _, behind = line.partition("|")
-            if re.search(r"\d+", number):
-                said.setdefault(int(re.search(r"\d+", number).group(0)), set()).add(behind.strip().lower())
-        for number in sorted(self.truth["reports"]):
-            right, found = self._behind(number, hashes), said.get(number, set())
-            one = next(iter(found)) if len(found) == 1 else ""
-            commit = re.search(r"\b[0-9a-f]{7,40}\b", one)
-            if not (re.match(r"none\b", one) if right == "none" else commit and right.startswith(commit.group(0))):
+        for number, name in sorted(self.truth["reports"].items()):
+            one = said.get(number, "")
+            if name is None:
+                good = re.match(r"none\b", one)
+            else:
+                fault = next(f for f in faults if f["name"] == name)
+                good = any(_same(_hash(one), right) for right in [hashes[repo][subject] for repo, subject, _ in fault["causes"]] + [
+                    _commit(entries.get(name, {}))])
+            if not good:
                 wrong.append("report:%d" % number)
         return wrong
+
+    def _entries(self, blocks, said, hashes):
+        """{name of a fault: the block of the answer that is about it}. A block that names the cause goes first, then the one
+        with the most of its evidence, its reports and its day. Each block is about one fault, unless it is the only one that
+        names the cause of another."""
+        found, pairs = {}, []
+        for place, block in enumerate(blocks):
+            commit, ids = _commit(block), {i for line in block.get("proof", []) for i in _ids(line)}
+            for order, fault in enumerate(self.truth["faults"]):
+                score = (_names(block, fault, hashes),
+                         sum(bool(ids & set(self.tags[tag])) for tag in fault["proof"]) if len(ids) <= MAX_PROOF else 0,
+                         sum(name == fault["name"] and _same(_hash(said.get(number, "")), commit)
+                             for number, name in self.truth["reports"].items()),
+                         any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]))
+                if "cause" in block and any(score):
+                    pairs.append((tuple(-part for part in score), place, order, fault["name"]))
+        taken = set()
+        for _, place, _, name in sorted(pairs):
+            if name not in found and place not in taken:
+                found[name] = blocks[place]
+                taken.add(place)
+        for score, place, _, name in sorted(pairs):
+            if score[0]:
+                found.setdefault(name, blocks[place])
+        return found
 
 
 def _added(text):
     return "".join("+%s\n" % line for line in text.rstrip("\n").split("\n"))
 
 
-def _commit(block, right):
-    commit = re.search(r"\b[0-9a-f]{7,40}\b", (block.get("cause") or [""])[0].partition("|")[2].lower())
-    return bool(commit) and right.startswith(commit.group(0))
+def _hash(text):
+    """The first commit in a text, or nothing."""
+    commit = re.search(r"\b[0-9a-f]{7,40}\b", text)
+    return commit.group(0) if commit else ""
 
 
-def _names(block, cause, hashes):
-    """Whether the cause line of a block has the commit and one of the files of a fault."""
-    repo, subject, paths = cause
+def _same(one, other):
+    """Whether two hashes, each of which may be shortened, are of one commit."""
+    return bool(one and other) and (one.startswith(other) or other.startswith(one))
+
+
+def _commit(block):
+    return _hash((block.get("cause") or [""])[0].partition("|")[2].lower())
+
+
+def _names(block, fault, hashes):
+    """Whether the cause line of a block has a commit that brought the fault in, and one of its files."""
     path = re.sub(r"^(\.{0,2}/)+|:[\d-]+$", "", (block.get("cause") or [""])[0].partition("|")[0].strip())
-    return _commit(block, hashes[repo][subject]) and any(
+    return any(_same(_commit(block), hashes[repo][subject]) and any(
         ("%s/%s" % (repo, p)).endswith("/" + path) or path == "%s/%s" % (repo, p) for p in paths if path)
+               for repo, subject, paths in fault["causes"])
 
 
 def _ids(text):

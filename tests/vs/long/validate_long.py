@@ -584,10 +584,10 @@ def evidence(bench, case):
         kinds = {k for tag in fault["proof"] for k in scene.kinds.get(tag, ())}
         if not {"log", "record"} <= kinds:
             bad.append("the proof needs a log line and a record, not only %s" % sorted(kinds))
-        repo, subject, paths = fault["cause"]
-        if subject not in known["commits"].get(repo, {}):
-            bad.append("no commit %r" % subject)
-        bad += ["no file %s" % path for path in paths if path not in case.pack.sources[repo]]
+        for repo, subject, paths in fault["causes"]:
+            if subject not in known["commits"].get(repo, {}):
+                bad.append("no commit %r" % subject)
+            bad += ["no file %s" % path for path in paths if path not in case.pack.sources[repo]]
     shutil.rmtree(room, ignore_errors=True)
     return not bad, bad
 

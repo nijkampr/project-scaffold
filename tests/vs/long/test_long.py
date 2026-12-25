@@ -1223,6 +1223,66 @@ def several_faults_cases(tmp, base, known):
         found = scene.wrong_lines(text, hashes)
         case("answer with two faults, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong,
              (found, text))
+    other, whole = "1" * 40, late + old + rest
+    moved = late.replace(one, other)
+    bad, early = (scene.tags[tag][0] for tag in ("bad", "early"))
+    bare = "cause: a/b.py | %s\nsince: 2020-01-01\nproof: x\n" % other
+    for label, text, wrong in (
+            ("another commit for a fault, also in its report", whole.replace(one, other), ["cause:late"]),
+            ("another commit, which only the evidence ties to the fault", moved + old + rest, ["cause:late"]),
+            ("another commit and a wrong day, which only the proof ties to the fault",
+             moved.replace(scene.day(-3), scene.day(-1)) + old + rest, ["cause:late", "since:late"]),
+            ("another commit and no proof, which only the day ties to the fault", moved.replace(bad, "x") + old + rest,
+             ["cause:late", "proof:late"]),
+            ("another commit, which only the report ties to the fault", bare + old + rest.replace(one, other),
+             ["cause:late", "since:late", "proof:late"]),
+            ("another commit for both", whole.replace(one, other).replace(two, "2" * 40), ["cause:late", "cause:old"]),
+            ("another commit, and a wrong day", whole.replace(one, other).replace(scene.day(-3), scene.day(-1)),
+             ["cause:late", "since:late"]),
+            ("the right commit with another file", whole.replace("stamps/price.py", "stamps/x.py"), ["cause:late"]),
+            ("an entry that is about nothing instead of a fault", bare + old + rest,
+             ["cause:late", "since:late", "proof:late", "cause:one too many"]),
+            ("a second guess at a fault that has its entry", late + moved + old + rest, ["cause:one too many"]),
+            ("one entry with the evidence of both", moved.replace(bad, bad + ", " + early) + rest,
+             ["cause:late", "cause:old", "since:old", "proof:old"]),
+            ("a report on a commit that no entry has", late + old + rest.replace("report: 1 | " + one, "report: 1 | " + other),
+             ["report:1"])):
+        found = scene.wrong_lines(text, hashes)
+        case("answer with two faults, %s: %s" % (label, "wrong " + " ".join(wrong)), found == wrong, (found, text))
+    twice = copy.copy(scene)
+    twice.truth = dict(scene.truth, faults=[])
+    price, store = (["checkout_api/stamps/%s.py" % name] for name in ("price", "store"))
+    twice.fault("late", [("checkout-api", fault, price), ("checkout-api", first, price)], (scene.day(-3), scene.day(-2)), ("bad",))
+    twice.fault("old", ("checkout-api", first, store), scene.day(-6), ("early",))
+    case("the reference names the first commit of a fault that has two", twice.answer(block % (("late",) * 3), hashes) == late)
+    for label, text, wrong in (
+            ("the first", whole, []),
+            ("the second, also in the report", whole.replace(one, two), []),
+            ("the second, and the first in the report", late.replace(one, two) + old + rest, []),
+            ("the first, and the second in the report", late + old + rest.replace("report: 1 | " + one, "report: 1 | " + two), []),
+            ("one entry for each", late + late.replace(one, two) + old + rest, []),
+            ("neither", whole.replace(one, other), ["cause:late"])):
+        found = twice.wrong_lines(text, hashes)
+        case("a fault with two commits that hold, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"),
+             found == wrong, (found, text))
+    twice.truth["faults"] = []
+    for name, since, tag in (("late", -3, "bad"), ("old", -6, "early")):
+        twice.fault(name, ("checkout-api", fault, price), scene.day(since), (tag,))
+    text = (old + late + rest).replace("stamps/store.py", "stamps/price.py").replace(two, one)
+    case("two faults of one commit and one file are told apart by their evidence", twice.wrong_lines(text, hashes) == [],
+         (twice.wrong_lines(text, hashes), text))
+    found = twice.wrong_lines(late + rest.replace(two, one), hashes)
+    case("one entry for two faults of one commit and one file has the cause of both", found == ["since:old", "proof:old"], found)
+    single = copy.copy(scene)
+    single.truth = {"faults": [], "leads": [], "reports": {}, "neighbours": []}
+    single.fault("", [("checkout-api", fault, price), ("checkout-api", first, price)], scene.day(-3), ("bad",))
+    case("a case with one fault takes the second commit as well", single.wrong_lines(late.replace(one, two), hashes) == [])
+    try:
+        twice.fault("none", [], scene.day(-3), ("bad",))
+        said = "it was taken"
+    except packs.BadPack as exc:
+        said = str(exc)
+    case("a fault without a commit is refused", "no commit" in said, said)
     scene.neighbour("checkout-api", first)
     scene.truth["faults"].pop()
     scene.truth["reports"] = {}
