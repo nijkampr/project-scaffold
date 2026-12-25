@@ -449,8 +449,10 @@ for how in value base64 damaged; do
   t "archive check ($how): run.tar is left out, named, and the run exits with an error" '[ "$rc" = 1 ] && [ ! -e "$out/rec/trial-plain/run.tar" ] && [ ! -e "$out/rec/trial-plain/run.tar.tmp" ] && has "$(rj ".left_out[\"run.tar\"]")" "check" && [ -z "$(grep -rl "$tail_" "$out")" ]'
 done
 d="$tmp/lib-tar"; mkdir -p "$d"; echo "$key" > "$d/run.tar"; echo "$key" > "$d/other"
-K=$key lim 60 bash -c 'exec 3>&2; . "$1/tests/vs/lib.sh"; secret_names=K; redact_run "$2"' x "$root" "$d" >/dev/null 2>&1
+K=$key lim 60 bash -c 'exec 3>&2; . "$1/tests/vs/lib.sh"; secret_names=K; VS_KEPT_ARCHIVE="$2/run.tar" redact_run "$2"' x "$root" "$d" >/dev/null 2>&1
 t "shared pass: it does not rewrite a kept archive in place" 'grep -q "$key" "$d/run.tar" && grep -q redacted "$d/other"'
+K=$key lim 60 bash -c 'exec 3>&2; . "$1/tests/vs/lib.sh"; secret_names=K; redact_run "$2"' x "$root" "$d" >/dev/null 2>&1
+t "shared pass: a run.tar nobody named as the kept one is redacted like any file" '! grep -q "$key" "$d/run.tar" && grep -q redacted "$d/run.tar"'
 
 # ---- files that cannot be read, and who can read the out folder ----
 sh_run unreadable 'echo x > locked; chmod 000 locked; mkdir shut; echo y > shut/f; chmod 000 shut'
