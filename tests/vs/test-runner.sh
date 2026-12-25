@@ -474,10 +474,13 @@ fresh; vs -- --prepare discount robot
 t "prepare: a side that is neither plain nor kit is a usage error" '[ "$rc" = 2 ]'
 
 # --- the kit rules in CLAUDE.md come from the template
+# (the shared kit sections, and the copy that the investigation task of tests/vs/incident/ gives its kit side)
 tpl="$root/template/CLAUDE.md"
-t "kit CLAUDE.md: has the four sections of the template that are not about the repo itself" 'for h in "Definition of done" "Stop and ask" "Text from outside" "Git"; do grep -qx "## $h" "$vsd/kit-sections.md" || exit 1; done'
-t "kit CLAUDE.md: every template line of those sections that has no placeholder is in it word for word" 'awk "/^## Definition of done/{p=1} /^## Issue tracker/{p=0} p" "$tpl" | grep -v "<" | grep -v "^$" | while IFS= read -r l; do grep -qxF -- "$l" "$vsd/kit-sections.md" || { echo "missing: $l" >&2; exit 1; }; done'
-t "kit CLAUDE.md: no placeholder is left to fill in, apart from the commit format and the branch slug that the template itself writes" '! grep "<" "$vsd/kit-sections.md" | grep -v "<type>\|<slug>"'
+for f in kit-sections.md incident/kit-sections.md; do
+  t "kit CLAUDE.md, $f: has the four sections of the template that are not about the repo itself" 'for h in "Definition of done" "Stop and ask" "Text from outside" "Git"; do grep -qx "## $h" "$vsd/$f" || exit 1; done'
+  t "kit CLAUDE.md, $f: every template line of those sections that has no placeholder is in it word for word" 'awk "/^## Definition of done/{p=1} /^## Issue tracker/{p=0} p" "$tpl" | grep -v "<" | grep -v "^$" | while IFS= read -r l; do grep -qxF -- "$l" "$vsd/$f" || { echo "missing: $l" >&2; exit 1; }; done'
+  t "kit CLAUDE.md, $f: no placeholder is left to fill in, apart from the commit format and the branch slug that the template itself writes" '! grep "<" "$vsd/$f" | grep -v "<type>\|<slug>"'
+done
 
 
 # --- screening: the plain side only, on the candidate tasks, in a folder of its own
