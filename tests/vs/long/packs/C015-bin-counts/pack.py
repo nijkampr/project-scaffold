@@ -231,6 +231,12 @@ RENT = 35
 SECOND_MS = 1000
 
 
+def early(s, ms, tags):
+    """The tags of an id that shows a fault: made before the release a suspicion names, it clears that suspicion too."""
+    return list(tags) + [name for name, day in (("before-handheld", HANDHELD_DAY), ("before-reorder", REORDER_DAY))
+                         if tags and ms < s.at(day, "10:15")]
+
+
 def weekday(day):
     return (day + 4) % 7  # the hand-out is a Friday: 0 is a Monday
 
@@ -410,6 +416,7 @@ def pick(w, day, holds, r, start):
             tags = []
             if line["ms"] < s.at(-1, "12:30"):  # a run has seen it
                 tags = ["held-line"] if line["oversold"] else ["found-refund"] if line["found"] else []
+            tags = early(s, line["ms"], tags)
             s.mark(line["id"], *tags)
             s.log("bin-shorts", "bs-1", line["ms"], "INFO", "picks",
                   "pick taken line=%s order=%s sku=%s bin=%s wanted=%d picked=%d%s" % (
@@ -481,9 +488,10 @@ def close_round(w, day, lines):
         last[key] = line
         ms += r_step(w, line)
         s.log("bin-counts", "bc-1", ms, "INFO", "close", "line closed line=%s book=%d counted=%d" % (
-            line["id"], book, line["qty"]), *(["sealed-line"] if line["sealed"] and line["diff"] != line["right"] else
-                                             ["held-line"] if line["held"] and not line["sealed"] else []),
-              *(["twice-booked"] if line["of"] or line["id"] in again else []))
+            line["id"], book, line["qty"]), *early(s, ms, (
+                ["sealed-line"] if line["sealed"] and line["diff"] != line["right"] else
+                ["held-line"] if line["held"] and not line["sealed"] else []) + (
+                ["twice-booked"] if line["of"] or line["id"] in again else [])))
     for line in lines:
         line["last"] = last[(line["hall"], line["bin"], line["sku"])]
         w.counts.append(line)
@@ -518,10 +526,10 @@ def book_entries(w, day):
         ms += 7
         entry["ms"] = ms
         s.log("bin-writeoffs", "bw-1", ms, "INFO", "book", "entry booked entry=%s line=%s sku=%s shop=%s pieces=%d cents=%d" % (
-            entry["id"], line["id"], line["sku"], entry["shop"], entry["pieces"], entry["cents"]), *entry_tags(w, line, entry))
+            entry["id"], line["id"], line["sku"], entry["shop"], entry["pieces"], entry["cents"]), *entry_tags(w, line, entry, ms))
 
 
-def entry_tags(w, line, entry):
+def entry_tags(w, line, entry, ms):
     tags = []
     if line["recount"] or line["of"] is None and line["last"] is not line:
         tags.append("twice-booked")
@@ -535,8 +543,7 @@ def entry_tags(w, line, entry):
         tags.append("held-entry")
         if not line["sealed"]:
             tags.append("held-line")
-    if tags and entry["day"] < HANDHELD_DAY:
-        tags.append("before-handheld")
+    tags = early(w.s, ms, tags)
     for tag in tags:
         w.s.mark(entry["id"], tag)
     return tags
@@ -554,10 +561,10 @@ def propose(w, day):
         ms += 9
         tags = []
         if line["sealed"] and row["pieces"] != row["right"]:
-            tags = ["sealed-proposal", "sealed-line"] + (["before-reorder"] if day < REORDER_DAY else []) + (
-                ["before-handheld"] if day < HANDHELD_DAY else [])
+            tags = ["sealed-proposal", "sealed-line"]
         elif line["held"] and not line["sealed"] and row["pieces"] != row["right"]:
             tags = ["held-line"]
+        tags = early(s, ms, tags)
         s.mark(row["id"], *tags)
         s.log("bin-reorder", "bo-1", ms, "INFO", "propose", "proposal made proposal=%s hall=%s bin=%s sku=%s free=%d pieces=%d" % (
             row["id"], line["hall"], line["bin"], line["sku"], line["free"], row["pieces"]), *tags)
@@ -579,8 +586,7 @@ def short_run(w, day):
         tags = ["found-refund"] if line["found"] or line["after"] else []
         if line["oversold"]:
             tags = ["oversold", "held-line"]
-        if tags == ["found-refund"] and day < HANDHELD_DAY:
-            tags.append("before-handheld-found")
+        tags = early(s, ms, tags)
         s.mark(row["id"], *tags)
         s.log("bin-shorts", "bs-1", ms, "INFO", "run", "refund made refund=%s pick=%s order=%s sku=%s cents=%d" % (
             row["id"], line["id"], line["order_no"], line["sku"], cents), *tags)
@@ -644,7 +650,7 @@ def run_days(w):
                 s.log("bin-counts", "bc-1", line["ms"] + 400, "INFO", "take",
                       "count line taken line=%s hall=%s bin=%s label=%s qty=%d%s" % (
                           line["id"], line["hall"], line["bin"], line["label"], line["qty"],
-                          " device=" + line["device"] if day >= HANDHELD_DAY else ""), *tags)
+                          " device=" + line["device"] if day >= HANDHELD_DAY else ""), *early(s, line["ms"], tags))
     w.evening = evening
 
 
@@ -686,6 +692,23 @@ def late_receipts(w):
         s.mark(ident, "case-receipt")
         s.log("bin-receipts", "br-1", ms, "INFO", "goods", "goods taken receipt=%s hall=til bin=%s label=%s qty=%d" % (
             ident, b["bin"], g["case"], cases), "case-receipt")
+
+
+def morning_receipts(w):
+    """The other trucks of this morning in Tilburg, scanned piece by piece; the run of 05:00 was before them."""
+    s, r = w.s, w.s.stream("goods of this morning")
+    bins = [b for b in w.bins if b["hall"] == "til" and b["kind"] in ("plain", "dear")]
+    w.morning_goods = []
+    for n in range(12):
+        b = bins[(n * 29 + 11) % len(bins)]
+        g = b["goods"][0]
+        ms = s.at(0, "06:30") + r.between(0, 2 * 3600) * SECOND_MS
+        row = {"id": "GI-%d" % w.number("goods", 3), "hall": "til", "bin": b["bin"], "sku": g["sku"], "pieces": 24,
+               "at": s.stamp(ms), "put": 0}
+        w.receipts.append(row)
+        w.morning_goods.append(row)
+        s.log("bin-receipts", "br-1", ms, "INFO", "goods", "goods taken receipt=%s hall=til bin=%s label=%s qty=24" % (
+            row["id"], b["bin"], g["code"]))
 
 
 def write_stores(w):
@@ -768,14 +791,12 @@ def tags_of_records(w):
     for line in w.counts:
         tags = []
         if line["sealed"] and line["diff"] != line["right"]:
-            tags = ["sealed-line"] + (["before-handheld"] if line["day"] < HANDHELD_DAY - 1 else []) + (
-                ["before-reorder"] if line["day"] < REORDER_DAY - 1 else [])
+            tags = ["sealed-line"]
         elif line["held"]:
-            tags = ["held-line"] + (["before-handheld"] if line["day"] < HANDHELD_DAY - 1 else []) + (
-                ["before-reorder"] if line["day"] < REORDER_DAY - 1 else [])
+            tags = ["held-line"]
         if line["of"] or line["id"] in again:
             tags.append("twice-booked")
-        s.mark(line["id"], *tags)
+        s.mark(line["id"], *early(s, line["ms"], tags))
 
 
 def complaints(w):
@@ -866,26 +887,35 @@ def complaints(w):
     x = chain(lambda x, y: y["picked"] == y["wanted"] and x["wanted"] - x["picked"] >= 1)
     lines.append(("Shop in %s asks why order %s was refunded %s for %s when the bag went out complete." % (
         shop(w.goods[x["sku"]]["shop"]), x["order_no"], euro(refund_of[x["id"]]["cents"]), x["sku"]), "found"))
-    # 14 to 20 nothing
-    clean_short = lambda f: not f["pick"]["oversold"] and not f["pick"]["found"] and not f["pick"]["after"]
-    f = one(w.refunds, lambda f: f["pick"]["sku"], lambda f: clean_short(f) and f["state"] == "open")
-    lines.append(("Order %s did not get %s on %s and has not seen a cent." % (
-        f["pick"]["order_no"], f["pick"]["sku"], s.day(f["day"])), None))
+    # 14 to 20 nothing, each about goods that no fault has touched in either hall
+    touched = ({x["sku"] for x in w.counts if x["sealed"] or x["held"] or x["of"]}
+               | {e["line"]["sku"] for e in w.entries if e["line"]["priced_wrong"]}
+               | {x["sku"] for x in w.picks if x["oversold"] or x["found"] or x["after"]}
+               | {x["sku"] for x in w.spoiled_goods})
+    # an order line is its own matter: short by itself, from a bin that no hold had oversold
+    oversold = {(x["hall"], x["bin"], x["sku"]) for x in w.picks if x["oversold"]}
+    clean_short = lambda f: (not f["pick"]["found"] and not f["pick"]["after"]
+                             and (f["pick"]["hall"], f["pick"]["bin"], f["pick"]["sku"]) not in oversold)
+    waiting = any(clean_short(f) and f["state"] == "open" and f["pick"]["sku"] not in used for f in w.refunds)
+    f = one(w.refunds, lambda f: f["pick"]["sku"], lambda f: clean_short(f) and f["state"] == ("open" if waiting else "sent"))
+    lines.append((("Order %s did not get %s on %s and has not seen a cent." if waiting else
+                   "Order %s did not get %s on %s. Was that ever paid back?") % (
+        f["pick"]["order_no"], f["pick"]["sku"], f["pick"]["at"][:10]), None))
     f = one(w.refunds, lambda f: f["pick"]["sku"], lambda f: clean_short(f) and f["pick"]["picked"] > 0 and f["state"] == "sent")
     lines.append(("Order %s asked for %d of %s and only got money for %d." % (
         f["pick"]["order_no"], f["pick"]["wanted"], f["pick"]["sku"], f["pick"]["wanted"] - f["pick"]["picked"]), None))
-    quiet = lambda e: (plain_loss(e) and not e["line"]["priced_wrong"] and not e["line"]["held"] and not e["line"]["sealed"]
-                       and e["line"]["row"]["kind"] == "plain")
+    quiet = lambda e: (plain_loss(e) and e["line"]["sku"] not in touched and e["line"]["row"]["kind"] == "plain")
     e = one(w.entries, lambda e: e["line"]["sku"], lambda e: quiet(e) and e["pieces"] <= -2)
     lines.append(("Shop in %s: %d of %s gone on %s. How can that be?" % (
         shop(e["shop"]), -e["pieces"], e["line"]["sku"], s.day(e["day"])), None))
-    x = one(w.counts, sku_of_line, lambda x: x["recount"] and not x["of"]["held"])
-    lines.append(("%s: the figures of the counting have bin %s twice for %s, we counted it for one round." % (
-        name(x), x["bin"], s.day(x["day"])), None))
-    b = one(w.bins, lambda b: b["goods"][0]["sku"], lambda b: b["kind"] == "shared" and b["goods"][0]["shop"] != b["goods"][1]["shop"])
+    e = one(w.entries, lambda e: e["line"]["sku"], lambda e: quiet(e) and e["day"] >= -3)
+    lines.append(("Shop in %s: %d of %s were counted short on %s, and the statement of Monday has nothing of it." % (
+        shop(e["shop"]), -e["pieces"], e["line"]["sku"], s.day(e["line"]["day"])), None))
+    b = one(w.bins, lambda b: b["goods"][0]["sku"], lambda b: b["kind"] == "shared"
+            and b["goods"][0]["shop"] != b["goods"][1]["shop"] and not touched & {g["sku"] for g in b["goods"]})
     lines.append(("Shop in %s: we pay all the rent of bin %s in %s, and somebody else's goods are in it too." % (
         shop(b["goods"][0]["shop"]), b["bin"], NAMES[b["hall"]]), None))
-    x = one(w.spoiled_goods, lambda x: x["sku"], lambda x: x["put"] == 0)
+    x = one(w.morning_goods, lambda x: x["sku"], lambda x: x["sku"] not in touched)
     lines.append(("Tilburg: the truck of this morning brought %s for %s, the bin shows what it had yesterday." % (
         x["sku"], x["bin"]), None))
     e = one(w.entries, lambda e: e["line"]["sku"], lambda e: quiet(e) and e["pieces"] == -1)
@@ -897,15 +927,15 @@ def complaints(w):
 
 def tracker(s, lines):
     listed = "\n".join("%d. %s" % (n, text) for n, (text, _) in enumerate(lines, 1))
-    s.ticket(2550, "bug", "open", s.at(-3, "09:10"), "Complaints about what is in the halls",
+    s.ticket(2550, "bug", "open", s.at(0, "08:40"), "Complaints about what is in the halls",
              "Shops, customers, buying and the halls themselves. One list, so that nothing gets lost.\n\n" + listed,
-             [("Joris Feenstra", s.at(-3, "11:20"),
+             [("Joris Feenstra", s.at(0, "08:45"),
                "It is the new handhelds. Since Monday the counters have other ones (bin-counts 1.2.0), they scan twice or not at "
                "all."),
-              ("Sanne de Wit", s.at(-2, "10:05"),
+              ("Sanne de Wit", s.at(0, "08:50"),
                "Buying thinks it is the new release of the reorder job (bin-reorder 1.1.0), it has been ordering what we have "
                "since then."),
-              ("Sanne de Wit", s.at(-1, "17:15"), "20 now. They are not one thing, and some may be nothing. Everybody "
+              ("Sanne de Wit", s.at(0, "08:55"), "20 now. They are not one thing, and some may be nothing. Everybody "
                "on the list is owed an answer, so say for all of them what it was.")], links=(2556, 2559))
     s.ticket(2551, "task", "done", s.at(-19, "10:00"), "Sealed cases stay sealed at the count",
              "Opening a case to count it damages the goods, and it takes the round twice as long.",
@@ -956,7 +986,7 @@ def tracker(s, lines):
                'Same on my side for refunds that went to the bank and for orders a supplier already has. Those are history. What is still open can be changed, and should be, before it goes out wrong.')])
     s.ticket(2557, "task", "open", s.at(-7, "11:45"), "Goods in scans the sealed cases too",
              "Same as the counters (HB-2551): goods in stops opening the sealed cases.",
-             [("Mirela Dobre", s.at(-3, "07:05"), "Tilburg has begun, they key how many cases. Utrecht follows on %s. Nothing "
+             [("Mirela Dobre", s.at(-2, "09:05"), "Tilburg has begun, they key how many cases. Utrecht follows on %s. Nothing "
                "to change on our side as far as I know." % s.day(4))], links=(2551,))
     s.ticket(2558, "task", "done", s.on("2026-02-05T09:00"), "Counting during the evening, nothing is on the move",
              "Can the close simply take what was counted as the stock?",
@@ -979,17 +1009,17 @@ def releases(s):
         s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
         s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
 
-    out("bin-counts", CO, "1.0.0", CLOSE, "Mirela Dobre", -60, -59)
+    out("bin-counts", CO, "1.0.0", CLOSE, "Mirela Dobre", -60, -59, "before-handheld", "before-reorder")
     out("bin-receipts", CO, "1.0.0", "goods in: what a truck brings goes to its bin", "Mirela Dobre", -56, -55)
-    out("bin-shorts", SW, "1.0.0", SHORTS, "Sander Kuipers", -52, -51)
+    out("bin-shorts", SW, "1.0.0", SHORTS, "Sander Kuipers", -52, -51, "before-handheld", "before-reorder")
     out("bin-reorder", SW, "1.0.0", "reorder: proposals for low bins", "Sander Kuipers", -49, -48)
     out("bin-writeoffs", LS, "1.0.0", "writeoffs: losses and finds on the account of the shop", "Noor Haddou", -44, -43)
     out("bin-rent", SW, "1.0.0", "rent: a bin is one rent, whoever stands in it", "Sander Kuipers", -40, -39)
     out("bin-accuracy", LS, "1.0.0", "accuracy: the lines of each hall", "Noor Haddou", -37, -36)
-    out("bin-counts", CO, "1.1.0", CASES, "Mirela Dobre", -33, -32)
-    out("bin-writeoffs", LS, "1.1.0", PRICE, "Noor Haddou", -28, -27)
+    out("bin-counts", CO, "1.1.0", CASES, "Mirela Dobre", -33, -32, "before-handheld", "before-reorder")
+    out("bin-writeoffs", LS, "1.1.0", PRICE, "Noor Haddou", -28, -27, "before-handheld", "before-reorder")
     out("bin-receipts", CO, "1.1.0", IN, "Mirela Dobre", -26, -25)
-    out("bin-writeoffs", LS, "1.2.0", EVERY, "Noor Haddou", -23, -22)
+    out("bin-writeoffs", LS, "1.2.0", EVERY, "Noor Haddou", -23, -22, "before-handheld", "before-reorder")
     out("bin-reorder", SW, "1.1.0", HALLS, "Sander Kuipers", -13, REORDER_DAY, "reorder-release")
     out("bin-counts", CO, "1.2.0", HANDHELD, "Mirela Dobre", -11, HANDHELD_DAY, "handheld-release")
 
@@ -1016,6 +1046,7 @@ def build(s):
     run_days(w)
     hand_work(w)
     late_receipts(w)
+    morning_receipts(w)
     tags_of_records(w)
     write_stores(w)
     background(s)
@@ -1037,7 +1068,7 @@ def build(s):
     s.fault("held", (CO, CLOSE, [_CLOSE]), first(held, lambda x: x["day"], 1), ("held-line",))
     s.fault("recount", (LS, EVERY, [_BOOK]), first(again, lambda e: e["day"], -1), ("twice-booked",))
     s.fault("price", (LS, PRICE, [_BOOK]), first(price, lambda e: e["day"], -1), ("priced",))
-    s.fault("found", (SW, SHORTS, [_SHORTS]), first(found, lambda f: f["day"]), ("found-refund",))
+    s.fault("found", (SW, SHORTS, [_SHORTS]), first(found, lambda f: f["day"], 1), ("found-refund",))
     s.lead("handheld", "the new handhelds, release 1.2.0 of bin-counts", r"handheld|1\.2\.0|scanner",
            ["before-handheld", "handheld-release"])
     s.lead("reorder", "the new release of the reorder job, bin-reorder 1.1.0", r"reorder|1\.1\.0|supplier",
