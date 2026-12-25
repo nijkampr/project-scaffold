@@ -24,8 +24,9 @@
 # list and also prices models that are newer than its built-in list (with that list alone such a model counts as $0). Without
 # a network it falls back to the built-in prices. DO_NOT_TRACK=1 is set on every call, so ccusage sends no usage ping.
 # The status line never waits for ccusage. With no cache yet this prints nothing and starts a refresh in the background;
-# the next render has the numbers. Each ccusage call has a time limit (20 seconds, CC_CCUSAGE_TIMEOUT to change it): timeout(1)
+# the next render has the numbers. Each ccusage call has a time limit (45 seconds, CC_CCUSAGE_TIMEOUT to change it): timeout(1)
 # where there is one, perl's alarm on a stock macOS. Only one refresh runs at a time (see lock below).
+# Old figures are not shown as current: a cache older than an hour, or from an earlier day, prints nothing until a refresh succeeds.
 # A refresh that fails (no answer for the days, a timeout, or output jq cannot read) is remembered for 60 seconds in
 # ~/.claude/.cache/.refresh-failed. While that file is younger than that, no new refresh is started. A good refresh removes it.
 #
@@ -50,13 +51,15 @@
 cache_dir="$HOME/.claude/.cache"
 cache_file="$cache_dir/statusline-cost.json"
 ttl=30                                   # seconds before the cache is refreshed in the background
+max_age=3600                             # seconds after which the cached figures are too old to show
 fail_marker="$cache_dir/.refresh-failed" # touched when a refresh fails; see failed_lately
 fail_wait=60                             # seconds during which a failed refresh is not tried again
 lock="$cache_dir/.lock"                  # a folder; lock/pid holds the process id of the refresh that owns it
 lock_dead=300                            # seconds after which a refresh that is still alive counts as hung
 top_models="${CC_TOP_MODELS:-opus|fable|mythos}"
-limit="${CC_CCUSAGE_TIMEOUT:-20}"; case "$limit" in ''|*[!0-9]*|0) limit=20 ;; esac
-[ "${#limit}" -le 4 ] || limit=20
+# ccusage needs about 20 seconds to fall back to its built-in prices on a network that drops requests, so the limit is well above that.
+limit="${CC_CCUSAGE_TIMEOUT:-45}"; case "$limit" in ''|*[!0-9]*|0) limit=45 ;; esac
+[ "${#limit}" -le 4 ] || limit=45
 
 command -v ccusage >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -94,6 +97,9 @@ limited() {
   else "$@"; fi
 }
 
+# True for the status of a call that was stopped: 124 from timeout(1), 137 from the perl limit, or any other signal.
+cut_off() { [ "$1" -eq 124 ] || [ "$1" -ge 128 ]; }
+
 # ccusage with the Claude Code only subcommand (ccusage 19 and later); old_form is set when ccusage has no such command.
 old_form=""
 ccu() { # <subcommand and options>
@@ -101,7 +107,7 @@ ccu() { # <subcommand and options>
 }
 
 # The lock is a folder with the process id of the refresh inside. It is dead when that process is gone (a closed terminal,
-# kill -9), or when it has run for lock_dead seconds, which is longer than any ccusage call may take. A folder without a pid
+# kill -9), or when it has run for lock_dead seconds, which is longer than the five calls a refresh can make at the default limit. A folder without a pid
 # is a refresh that has not written it yet: left alone for 10 seconds, then dead.
 lock_is_dead() {
   [ -d "$lock" ] || return 1
@@ -136,20 +142,24 @@ refresh() {
   days=$(ccu daily --since "$since" --json)
   if [ -z "$days" ]; then
     # No answer. When the claude subcommand does not exist (ccusage 18 and older) the plain command is Claude Code alone.
-    # A timeout (124 from timeout(1), 137 from the perl limit) or any signal is a failure, not a missing command.
+    # A call that was stopped is a failure, not a missing command.
     DO_NOT_TRACK=1 limited ccusage claude --help >/dev/null 2>&1; _rc=$?
-    if [ "$_rc" -ne 0 ] && [ "$_rc" -ne 124 ] && [ "$_rc" -lt 128 ]; then old_form=1; days=$(ccu daily --since "$since" --json); fi
+    if [ "$_rc" -ne 0 ] && ! cut_off "$_rc"; then old_form=1; days=$(ccu daily --since "$since" --json); fi
   fi
   # Still no answer for the days: remember the failure and stop, so blocks and monthly are not asked for nothing either.
   if [ -z "$days" ]; then
     touch "$fail_marker" 2>/dev/null
     return 1
   fi
+  # A blocks or monthly call that was stopped has no answer, which is not the same as an empty one: the refresh fails and the
+  # cache stays as it was, until it is too old to show.
   # blocks --active prints nothing when no 5-hour block is running. An empty answer would drop out of the
   # jq input below and shift the month into the block's place, so each answer is replaced by {} when empty.
-  block=$(ccu blocks --active --json); [ -n "$block" ] || block='{}'
+  block=$(ccu blocks --active --json); if cut_off "$?"; then touch "$fail_marker" 2>/dev/null; return 1; fi
+  [ -n "$block" ] || block='{}'
   # monthly: the current month for the budget gauge. Match on the month ("YYYY-MM").
-  month=$(ccu monthly --json); [ -n "$month" ] || month='{}'
+  month=$(ccu monthly --json); if cut_off "$?"; then touch "$fail_marker" 2>/dev/null; return 1; fi
+  [ -n "$month" ] || month='{}'
   printf '%s\n%s\n%s\n' "$days" "$block" "$month" | jq -s --arg today "$today" --arg mon "$(date +%Y-%m)" --arg top "$top_models" '
     def day: .date // .period;
     (.[0] | if type == "object" and (.daily | type) == "array"
@@ -160,6 +170,7 @@ refresh() {
     | ($t.totalCost // 0) as $td
     | (.[1] | if type == "object" and (.blocks | type) == "array" then .blocks[0] else null end) as $b
     | {
+        day:      $today,
         today:    $td,
         top_pct:  (if $td == 0 then null
                    else (($t.modelBreakdowns // [] | map(select((.modelName | type) == "string" and (.modelName | test($top; "i")))) | map(.cost) | add // 0) / $td * 100 | round)
@@ -192,12 +203,16 @@ if [ "$(jq -r 'if type == "object" then "ok" else empty end' "$cache_file" 2>/de
   failed_lately || start_refresh
   exit 0
 else
-  # A stale cache is shown as it is. The refresh runs in the background, so the status line never waits for ccusage.
+  # A cache older than ttl is shown as it is while it is refreshed, unless it is too old (see below). The refresh runs in the background, so the status line never waits for ccusage.
   # The redirections sit on the background job itself, so it never holds the caller's stdout: statusline-command.sh
   # reads this script's output through a pipe, and under dash (sh on Debian and Ubuntu) a job that was redirected
   # only inside kept that pipe open until the refresh ended.
   age=$(( $(date +%s) - $(mtime "$cache_file") ))
-  if [ "$age" -ge "$ttl" ] && ! failed_lately; then start_refresh; fi
+  current=1
+  [ "$age" -lt "$max_age" ] && [ "$(jq -r '.day' "$cache_file" 2>/dev/null)" = "$(date +%Y-%m-%d)" ] || current=""
+  if { [ "$age" -ge "$ttl" ] || [ -z "$current" ]; } && ! failed_lately; then start_refresh; fi
+  # Figures of an hour ago or of another day would read as today's: print nothing, so the status line leaves them out.
+  [ -n "$current" ] || exit 0
 fi
 
 jq -r '

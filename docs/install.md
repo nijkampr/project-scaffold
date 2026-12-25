@@ -13,7 +13,7 @@ Back to the [README](../README.md). Next: [daily use](daily-use.md).
 | jq 1.6 or later | The hooks and the status line read JSON | `jq --version` |
 | bash | All scripts (macOS ships bash 3.2, that is fine) | `bash --version` |
 | gh (GitHub CLI), logged in | Only for the run kit (`ci-green.sh`, `gate.sh`) | `gh auth status` |
-| [ccusage](glossary.md#ccusage) | Optional, a third-party tool, only if you pay per use: cost per day and month in the status line. It fetches the public price list over the network and the status line lets it send no usage data | `ccusage --version` (`npm i -g ccusage`). Checked with 20.1.3 (current), 20.0.1, 20.0.51, 19.0.3 and 18.0.11, see [the status line](reference.md#the-status-line) |
+| [ccusage](glossary.md#ccusage) | Optional, a third-party tool, only if you pay per use: cost per day and month in the status line. It fetches the public price list over the network and the status line has it send no usage data | `ccusage --version` (`npm i -g ccusage`). Checked with 20.1.3 (current), 20.0.1, 20.0.51, 19.0.3 and 18.0.11, see [the status line](reference.md#the-status-line) |
 
 Install what is missing: macOS `brew install jq gh`, Debian or Ubuntu `sudo apt-get install jq git` (gh: https://cli.github.com). Both scripts check this themselves and tell you what is missing before they change anything. Tested on macOS and on Ubuntu with jq 1.6 and 1.7. On Windows, use WSL. Not tested: WSL itself, jq 1.5 and a home folder on a network drive.
 
