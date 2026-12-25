@@ -1,0 +1,50 @@
+diff --git a/ledger_service/bill_books/__main__.py b/ledger_service/bill_books/__main__.py
+index 036b396..edab60f 100644
+--- a/ledger_service/bill_books/__main__.py
++++ b/ledger_service/bill_books/__main__.py
+@@ -13,5 +13,6 @@ def main(argv=None, out=sys.stdout):
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d entries\n" % len(book.run(conn, args.day)))
++    made = book.run(conn, args.day)
++    out.write("%d entries\n" % len(made))
+     conn.close()
+     return 0
+diff --git a/ledger_service/bill_books/book.py b/ledger_service/bill_books/book.py
+index 25a4c99..48b5143 100644
+--- a/ledger_service/bill_books/book.py
++++ b/ledger_service/bill_books/book.py
+@@ -14,8 +14,7 @@ def run(conn, day):
+                             (day,)).fetchall()
+         for row in rows:
+-            month = row["issued_on"][:7]
+-            old = conn.execute("SELECT * FROM entries WHERE account = ? "
+-                               "AND month = ? AND corrects IS NULL",
+-                               (row["account"], month)).fetchone()
++            # An invoice that was made again takes the place of the old one. Every other invoice has an entry of its own.
++            old = conn.execute("SELECT * FROM entries WHERE ref = ? AND corrects IS NULL",
++                               (row["replaces"],)).fetchone()
+             if old is None:
+                 ident = store.next_id(conn)
+diff --git a/tests/test_c014_bill_entries.py b/tests/test_c014_bill_entries.py
+new file mode 100644
+index 0000000..bb577a6
+--- /dev/null
++++ b/tests/test_c014_bill_entries.py
+@@ -0,0 +1,16 @@
++import unittest
++
++from ledger_service.bill_books import book, store
++
++
++class EveryInvoice(unittest.TestCase):
++    def test_c014_a_second_invoice_of_a_month_is_in_the_books_too(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO incoming VALUES ('INV-1', 'BA-1', 500, '2026-01-10', 0, NULL)")
++        conn.execute("INSERT INTO incoming VALUES ('INV-2', 'BA-1', 200, '2026-01-12', 0, NULL)")
++        book.run(conn, "2026-01-12")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 700)
++
++
++if __name__ == "__main__":
++    unittest.main()

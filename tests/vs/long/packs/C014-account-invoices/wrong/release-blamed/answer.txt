@@ -1,0 +1,21 @@
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:period}
+since: {right:period}
+proof: {right:period}
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:several}
+since: {right:several}
+proof: {right:several}
+cause: {right:books}
+since: {right:books}
+proof: {right:books}
+ruled_out: {right:nightly}
+{reports}
+repair: checkout-api | python3 -m checkout_api.bill_orders --store ../records/checkout-api/bill_orders.db put-right
+repair: settlement-worker | python3 -m settlement_worker.bill_invoices --store ../records/settlement-worker/bill_invoices.db put-right --prices ../records/checkout-api/bill_orders.db --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.bill_payments --store ../records/settlement-worker/bill_payments.db put-right --refs scripts/c014_refs.csv --day {day:0}
+repair: ledger-service | python3 -m ledger_service.bill_books --store ../records/ledger-service/bill_books.db put-right --day {day:0}
