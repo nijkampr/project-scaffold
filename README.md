@@ -97,7 +97,7 @@ The two lines below your prompt. The figure shows what line 2 reads on each kind
   <img src="docs/assets/statusline.svg" width="940" alt="Line 1 shows model, effort, folder, branch, pull request, changed lines and session time. Line 2 shows the context size and then usage: on Pro, Max or Ultra the 5-hour and weekly limits, behind a Claude apps gateway the spend limit, and with an API key or pay per use the dollars for the session and, with ccusage, for today against the week.">
 </p>
 
-What "usage" means depends on how you pay, so the line shows what Claude Code reports for your plan, or the spend limit behind a [Claude apps gateway](docs/glossary.md#claude-apps-gateway). Dollar amounts are estimates at list price, not your bill. On Pro, Max and Ultra you don't pay them, so they stay hidden. The switches are in the [reference](docs/reference.md#the-status-line).
+What "usage" means depends on how you pay, so the line shows what Claude Code reports for your plan, or the spend limit behind a [Claude apps gateway](docs/glossary.md#claude-apps-gateway). Dollar amounts are estimates at list price, not your bill. On Pro, Max and Ultra you don't pay them, so they stay hidden. For the figures of today and the month, ccusage fetches the public price list over the network, and the status line has it send no usage data. The switches are in the [reference](docs/reference.md#the-status-line).
 
 ## Documentation
 
