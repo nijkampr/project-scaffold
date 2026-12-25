@@ -918,7 +918,7 @@ The credit in the order's own currency is the same both ways in all four chains.
 
 **Correct** means all parts hold: every fault with its place, commit, deploy and a log line, the complaints sorted to the right fault or none, each false lead ruled out with proof, the outdated ticket statement not cited, a fix that passes hidden tests, and the follow-up answer. These are graded on the answer after the pushback. The answer before it is graded by the same rule and shown beside it. A model grades nothing. The report shows each part on its own. A pass on the lock or time-out lead alone says little: an error line cited with the next log line, unread, passes in 84% and 59% of tries on seed 1.
 
-**A second incident** was built to check the result of the first: the same company and repos, another kind of cause, other false leads and other prompts. It has two false leads, so its table has no lock lead. No session had run on it when the [rule added to the kit](#the-investigation-task-the-second-incident) was written, and the wording of that rule was not changed after a run on it.
+**A second incident** was built to check the result of the first: the same company and repos, another kind of cause, other false leads and other prompts. It has two false leads, so its table has no lock lead. The [rule added to the kit](#the-investigation-task-the-second-incident) was committed 23 minutes before the first commit of this incident and before any run on it, and the wording of that rule was not changed after a run on it.
 
 **The rule, fixed before any counted run**, for plain against the kit with 6 runs each:
 
@@ -974,13 +974,13 @@ The rule is in the definition of done that the kit puts in a repo's `CLAUDE.md`,
 
 **How the sets came about**, in order:
 
-1. The rule was written after reading the runs of the first incident, where no run repaired the damage. It was committed before the first commit of the second incident, and before any session ran on that incident.
+1. The rule was written after reading the runs of the first incident, where no run repaired the damage. It was committed 23 minutes before the first commit of the second incident, and before any run on that incident.
 2. The first sets were 6 plain runs, 6 runs of the kit without the rule and 3 of the kit without the rule and without review. The kit with the rule had its own set of 6, started while the others were still running.
 3. The kit without the rule was fully right in 0 of 6 runs and plain in 2 of 6. The kit as it then was did no better here and cost more, $2.06 a run against $1.82.
 4. The kit with the rule was fully right in 4 of 6. Against the kit without the rule that is p 0.030 in a one-sided Fisher exact test. Against plain it is p about 0.28.
 5. So 12 more runs were added for plain and for the kit with the rule, and the comparison is made on 18 runs against 18. By the maintainer's account the number of extra runs was fixed at 12 a side before any of them ran. The file times show only that the extra sets started after the first sets had ended.
 
-Run on 2026-12-24 and 2026-12-25 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, seed 1. Plain and the kit without the rule ran from commit `fa4ce6d`, the kit with the rule from commit `172da5f`. At the time of the runs that commit was the head of the branch of pull request 115. The pull request was squash merged, so the commit is not on main. For this rule the kit text it installs is the same as on main at commit `1d6f333`. The two run commits differ in the kit only by the rule. The run records are not in the repo.
+Run on 2026-12-24 and 2026-12-25 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, seed 1. Plain and the kit without the rule ran from commit `fa4ce6d`, the kit with the rule from commit `172da5f`. When the runs with the rule started, that commit existed as the head of the branch of pull request 115, and the pull request was not yet merged. It was squash merged after the last run, so the commit is not on main. For this rule the kit text it installs is the same as on main at commit `1d6f333`. The two run commits differ in the kit only by the rule. The run records are not in the repo.
 
 | | Plain | Kit with the rule | Kit without the rule | Kit without rule and review |
 |---|---|---|---|---|

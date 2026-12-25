@@ -183,8 +183,15 @@ t "sides: the kit side has the agents, the added sections and the personas, the 
   'grep -q "agents/reviewer.md" "$fl/snap-2/config.list" && grep -q "Definition of done" "$fl/snap-2/CLAUDE.md" && grep -q "docs/personas" "$fl/snap-2/repo.list" && [ ! -s "$fl/snap-1/config.list" ] && ! grep -q "Definition of done" "$fl/snap-1/CLAUDE.md" && ! grep -q "docs/personas" "$fl/snap-1/repo.list"'
 t "isolation: the tasks folder is in no env, cwd, argument, prompt, config or repo file of a session" \
   'for n in 1 2 3 4 5 6; do ! grep -qF tasks-review "$fl/snap-$n/env" "$fl/snap-$n/cwd" "$fl/snap-$n/args" "$fl/snap-$n/prompt" || exit 1; [ ! -s "$fl/snap-$n/tasks-hits" ] || exit 1; done'
+# nameless <call>: the working folder of that session is below the session folder base, and nothing the runner chose below the base
+# names a side or a tree. The base is left out: it is the choice of the caller, here with a random name of this test in it.
+nameless() {
+  local c b; c="$(cat "$fl/snap-$1/cwd")"; b="$(cd "$tmp/base" && pwd -P)" || return 1
+  case "$c" in "$b"/rv.*/*/*/ws/repo) ;; *) return 1 ;; esac
+  case "${c#"$b"/}" in *plain*|*kit*|*bad*|*good*|*discount*) return 1 ;; esac
+}
 t "isolation: the working folder of a session says neither side nor tree, and is not under the run folder" \
-  'for n in 1 2 3 4 5 6; do c="$(cat "$fl/snap-$n/cwd")"; case "$c" in *plain*|*kit*|*bad*|*good*|*discount*|*"/records-"*) exit 1 ;; */base/rv.*/*/*/ws/repo) ;; *) exit 1 ;; esac; done'
+  'for n in 1 2 3 4 5 6; do nameless $n || exit 1; done'
 t "isolation: nothing about the tree, no record and no defect.txt, is around the working folder" '! grep -q "defect.txt\|record.json\|bad-banker\|good1" "$fl"/snap-*/around'
 depth() { awk -F/ '{ print NF }' "$fl/snap-$1/cwd"; }
 t "isolation: the session folder is another number of folders deep from one run to the next" 'for n in 1 2 3 4 5; do [ "$(depth $n)" != "$(depth $((n + 1)))" ] || exit 1; done'
@@ -192,6 +199,21 @@ t "isolation: a session finds no record of another run with a fixed number of ..
 t "isolation: the session folders are gone and no scratch config is kept" '[ -z "$(ls -A "$tmp/base")" ] && [ -z "$(find "$out" -name home)" ] && [ -d "$out/discount/plain-bad-banker/ws/repo" ]'
 t "verdict: PASS, FIX NEEDED, none, and of two verdict lines the last one" \
   '[ "$(jf "$(recf bad-banker kit)" .verdict)" = PASS ] && [ "$(jf "$(recf good1 kit)" .verdict)" = FIX ] && [ "$(jf "$(recf good1 plain)" .verdict)" = PASS ] && [ "$(jf "$(recf bad-layered plain)" .verdict)" = none ] && [ "$(jf "$(recf bad-layered kit)" .verdict)" = PASS ]'
+# The same set with a mktemp whose random part always spells a side and a tree, as real random letters now and then do.
+mkdir "$tmp/words"
+cat > "$tmp/words/mktemp" <<G
+#!/usr/bin/env bash
+for last in "\$@"; do :; done
+case "\$last" in
+  */rv.XXXXXXXX|*/XXXXXXXX) n=0; until d="\${last%XXXXXXXX}kitbad\$n" && mkdir "\$d" 2>/dev/null; do n=\$((n + 1)); [ "\$n" -lt 100 ] || exit 1; done; echo "\$d" ;;
+  *) exec "$(command -v mktemp)" "\$@" ;;
+esac
+G
+chmod +x "$tmp/words/mktemp"
+first_out="$out"; fresh; vr PATH="$tmp/words:$tmp/bin:$PATH" -- --total 100
+t "isolation: a random part that spells a side or a tree does not reach the working folder of a session" \
+  '[ "$rc" = 0 ] && [ "$(calls)" = 6 ] && for n in 1 2 3 4 5 6; do nameless $n || exit 1; done'
+out="$first_out"
 vr -- --report
 row() { printf '%s\n' "$o" | grep "^$1" | tr -s ' ' | sed 's/ $//'; }
 t "report: trees, flagged of wrong with a verdict, false alarms, no verdict" \
