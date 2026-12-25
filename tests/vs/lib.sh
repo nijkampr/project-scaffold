@@ -145,6 +145,7 @@ for d, ds, fs in os.walk(sys.argv[1]):
 # a key that the model committed is in the objects of the kept repo, and one can sit in the other files of .git (config,
 # COMMIT_EDITMSG, logs): look in both, and say which variable (and which file), never the value. When the objects cannot be read
 # (git fails, or runs past VS_SCAN_TIMEOUT seconds, 60 by default), say that the repo could not be checked.
+# VS_LEAK_LIST names a file: every repo with a key in its git data, or one that could not be checked, is listed there
 def check(repo):
     gitdir = os.path.join(repo, ".git")
     if not (vals and os.path.isdir(gitdir)):
@@ -176,8 +177,10 @@ def check(repo):
                 files[os.path.relpath(fp, repo)] = open(fp, "rb").read()
             except OSError:
                 ok = False
+    found = False
     for n in sorted({r for _, r in vals}):
         mine = [v for v, r in vals if r == n]
+        found = found or any(v in objs for v in mine) or any(v in b for v in mine for b in files.values())
         if any(v in objs for v in mine):
             sys.stderr.write("warning: the value of %s is in a git object of %s. Look there before you share this run folder\n" % (n, repo))
         for fn in sorted(files):
@@ -185,10 +188,14 @@ def check(repo):
                 sys.stderr.write("warning: the value of %s is in %s of %s. Look there before you share this run folder\n" % (n, fn, repo))
     if not ok:
         sys.stderr.write("warning: could not check the git data of %s for a leaked key (git failed, ran out of time, or a file could not be read). Look there before you share this run folder\n" % repo)
-# every repo of the workspace: most runners have ws/repo, one has several under other names
-ws = os.path.join(sys.argv[1], "ws")
-for name in sorted(os.listdir(ws)) if os.path.isdir(ws) else []:
-    check(os.path.join(ws, name))
+    if (found or not ok) and os.environ.get("VS_LEAK_LIST"):
+        with open(os.environ["VS_LEAK_LIST"], "a") as handle:
+            handle.write(repo + "\n")
+# every repo of the workspace: most runners have ws/repo, one has several under other names, the long session has world/
+for top in ("ws", "world"):
+    ws = os.path.join(sys.argv[1], top)
+    for name in sorted(os.listdir(ws)) if os.path.isdir(ws) else []:
+        check(os.path.join(ws, name))
 ' "$1" $secret_names 2>&3 || echo "warning: could not remove the secrets from $1" >&3
 }
 

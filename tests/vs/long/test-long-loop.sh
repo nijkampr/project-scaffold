@@ -96,16 +96,24 @@ plan '{"default": {"end": "limit_text"}}'
 trial VS_MAX_WAITS=2
 t "limit: a limit that never passes stops the run after VS_MAX_WAITS" '[ "$rc" = 3 ] && [ "$(ncalls)" = 3 ] && [ "$(rj .status)" = stopped ]'
 new_case limit-retry
-plan '{"calls": [{"take": 9, "retry_wait": 3600000, "sleep": 1}]}'
+plan '{"calls": [{"take": 9, "retry_wait": 3600000, "waited": 4}]}'
 trial
-t "limit: a wait inside a call is taken out of its working time" '[ "$(rj ".calls[0].in_call_wait == 3600")" = true ] && [ "$(rj ".calls[0].working_secs == 0")" = true ]'
+t "limit: a wait inside a call is taken out of its working time" '[ "$(rj ".calls[0].in_call_wait >= 3 and .calls[0].in_call_wait <= (.calls[0].secs + 1)")" = true ] && [ "$(rj ".calls[0].working_secs >= 0 and .calls[0].working_secs < 3")" = true ]'
+new_case wait-short
+plan '{"calls": [{"take": 9, "before": 5, "retry_wait": 18000000}]}'
+trial
+t "limit: only the time that passed counts as waiting, not what was announced" '[ "$(rj ".calls[0].in_call_wait < 2")" = true ] && [ "$(rj ".calls[0].working_secs >= 4")" = true ] && [ "$(rj ".wait_secs < 2")" = true ]'
+new_case wait-killed
+plan '{"calls": [{"take": 1, "before": 3, "retry_wait": [18000000, 18000000], "waited": 30}, {"take": 9}]}'
+trial VS_TIMEOUT=8
+t "limit: a call killed during a wait, announced twice, waited no longer than it ran" '[ "$(rj ".calls[0].killed_by")" = timeout ] && [ "$(rj ".calls[0].in_call_wait >= 3 and .calls[0].in_call_wait <= 7")" = true ] && [ "$(rj ".calls[0].working_secs >= 2")" = true ] && [ "$(rj ".wait_secs <= 7")" = true ]'
 new_case hours-wait
 # 9 s of working time, and a call of 12 s that waits for the limit
-plan '{"calls": [{"take": 1, "retry_wait": 30000, "sleep": 12}, {"take": 9}]}'
+plan '{"calls": [{"take": 1, "retry_wait": 30000, "waited": 12}, {"take": 9}]}'
 trial VS_HOURS=0.0025
 t "hours: a wait inside a call does not count against the cap of working time" '[ "$(rj .status)" = done ] && [ "$(ncalls)" = 2 ] && [ "$(rj ".calls[0].killed_by")" = "" ]'
 new_case hours-work
-plan '{"calls": [{"take": 1, "retry_wait": 3000, "sleep": 60}]}'
+plan '{"calls": [{"take": 1, "retry_wait": 3000, "waited": 3, "sleep": 60}]}'
 trial VS_HOURS=0.0025
 t "hours: and the working time around a wait still does" '[ "$(rj .status)" = limit ] && [ "$(rj ".calls[0].killed_by")" = hours ] && [ "$(rj ".calls[0].secs >= 11")" = true ]'
 
@@ -138,6 +146,20 @@ printf 'import json, sys\njson.dump({"note": "%s %s"}, open(sys.argv[sys.argv.in
 run VS_SIDES=plain ANTHROPIC_API_KEY=$key -- --trial --total 100
 run -- --report
 t "secrets: nor in the score line of the report" '[ "$rc" = 0 ] && has "$o" "score:" && no_part'
+
+new_case resume-limits
+plan '{"calls": [{"end": "auth"}, {"take": 1, "sleep": 40}, {"take": 9}]}'
+trial VS_TIMEOUT=4
+run VS_TIMEOUT=600 -- --resume-run trial-plain --total 100
+t "resume: the time limit of a call is the one the run started with, not the one of this shell" '[ "$(rj .status)" = done ] && [ "$(rj ".calls[1].killed_by")" = timeout ]'
+
+# ---- a child that keeps the output of the call open ----
+new_case holder
+plan "{\"calls\": [{\"take\": 9, \"holder\": \"$c/holder\"}]}"
+started=$SECONDS
+trial
+t "stream: a process that keeps the output open does not hold up the runner" '[ "$(rj .status)" = done ] && [ $((SECONDS - started)) -lt 60 ] && [ "$(rj ".calls[0].cost_reported > 0")" = true ]'
+kill -KILL "$(cat "$c/holder")" 2>/dev/null
 
 new_case auth
 plan '{"calls": [{"end": "auth"}]}'

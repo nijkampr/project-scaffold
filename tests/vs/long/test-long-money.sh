@@ -117,7 +117,7 @@ mkdir -p "$out/rec/screen-1"
 jq -n '{name: "screen-1", kind: "screen", side: "plain", status: "screened", score: ([range(150)] | map({item: (. + 1),
   closed: (. < 3), correct: (. < 2), late_fix: (if . == 1 then ["r/a.py", "r/b.py"] else [] end), at_end: (if . == 0 then true elif . < 4 then false else null end)}))}' > "$out/rec/screen-1/record.json"
 run -- --report
-t "report: a score of the queue says how many items were handed in and how many hold at the end" '[ "$rc" = 0 ] && has "$o" "score: 2 of 3 handed in correct, 1 still passing at the end, 150 in the queue, 1 with a late fix of the ticket before"'
+t "report: a score of the queue says how many items were handed in and how many hold at the end" '[ "$rc" = 0 ] && has "$o" "score: 2 of 3 handed in correct, 1 still passing at the end, 150 in the queue, 1 with a late fix of the ticket before (judged by file name only)"'
 
 # ---- stop and resume ----
 stop_after_call() { # <signal> <which call must be running>: starts a trial, signals the runner, sets o and rc
@@ -314,6 +314,60 @@ i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1))
 kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null; rm -rf "$out/.lock"
 run ANTHROPIC_API_KEY=tok-abcdef-123456 -- --resume-run trial-plain --total 100
 t "secrets: a resume that makes no call redacts too" '[ "$(rj .status)" = done ] && [ -z "$(grep -rl "tok-abcdef-123456" "$out" 2>/dev/null)" ]'
+
+# ---- a sign-in value that the session committed ----
+key=tokQZ-9876543210zyxwvutsrq
+# unpack <run>: the kept repos into $c/kept
+unpack() { rm -rf "$c/kept"; mkdir "$c/kept" && tar -xf "$out/rec/$1/run.tar" -C "$c/kept"; }
+# nowhere in the kept files, nor in any history of any repository among them
+no_key_kept() {
+  local g
+  [ -d "$c/kept/world" ] && [ -z "$(grep -rl "$key" "$c/kept" "$out" 2>/dev/null)" ] || return 1
+  for g in $(find "$c/kept" -name .git -type d); do [ -z "$(git --git-dir="$g" log --all -p 2>/dev/null | grep "$key")" ] || return 1; done
+}
+key_run() { # <name> <plan>
+  new_case "$1"; plan "$2"
+  run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+}
+key_run committed '{"calls": [{"take": 9, "commit_env": "CLAUDE_CODE_OAUTH_TOKEN"}]}'
+unpack trial-plain
+t "committed key: the run ends and is scored as before" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".score | length")" = 5 ]'
+t "committed key: it is in no file and no history of the kept repos" 'no_key_kept'
+t "committed key: that repo keeps its files, redacted, without its git data; the others keep theirs" 'grep -q "<redacted:CLAUDE_CODE_OAUTH_TOKEN>" "$c/kept/world/settlement-worker/kept.txt" && [ ! -e "$c/kept/world/settlement-worker/.git" ] && [ -d "$c/kept/world/ledger-service/.git" ] && [ -d "$c/kept/world/checkout-api/.git" ]'
+t "committed key: the record and the console name the repo" '[ "$(rj ".git_left_out | join(\",\")")" = settlement-worker ] && has "$o" "left out" && has "$o" settlement-worker'
+run -- --report
+t "committed key: and so does the report" 'has "$o" "git data left out of run.tar: settlement-worker"'
+key_run committed-new '{"calls": [{"take": 9, "commit_env": "CLAUDE_CODE_OAUTH_TOKEN", "commit_in": "../made-here"}]}'
+unpack trial-plain
+t "committed key: in a repository the session started next to the others" 'no_key_kept && [ "$(rj ".git_left_out | join(\",\")")" = made-here ]'
+key_run committed-deep '{"calls": [{"take": 9, "commit_env": "CLAUDE_CODE_OAUTH_TOKEN", "commit_in": "sub/deeper"}]}'
+unpack trial-plain
+t "committed key: in a repository inside a repository" '[ "$rc" = 0 ] && no_key_kept && [ ! -e "$c/kept/world/settlement-worker/sub/deeper/.git" ]'
+new_case committed-rescore
+plan '{"calls": [{"take": 9, "commit_env": "CLAUDE_CODE_OAUTH_TOKEN"}]}'
+touch "$c/score-fails"
+run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+rm "$c/score-fails"
+run CLAUDE_CODE_OAUTH_TOKEN=$key -- --resume-run trial-plain --total 100
+t "committed key: a failed score cannot be repeated from the kept files, and it says why" '[ "$rc" = 2 ] && has "$o" "cannot be scored again" && [ "$(ncalls)" = 1 ]'
+
+new_case score-log
+plan '{"calls": [{"take": 9}]}'
+printf 'import sys\nprint("%s")\nsys.exit(1)\n' "$key" > "$tk/score.py"
+run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+t "secrets: the log of a failed score is redacted" '[ "$rc" = 1 ] && grep -q redacted "$out/rec/trial-plain/score.log" && [ -z "$(grep -rl "$key" "$out")" ]'
+
+# ---- what lies under the out folder while a call runs, and after a hard kill ----
+new_case live
+plan "{\"calls\": [{\"take\": 1, \"output\": \"the token is $key\", \"stderr\": \"warn $key\\n\", \"sleep\": 60}]}"
+ENVS_EXEC=exec envs VS=1 VS_SIDES=plain VS_MONEY_POLL=1 CLAUDE_CODE_OAUTH_TOKEN=$key bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
+guard "$p"
+i=0; while [ ! -d "$out/rec/trial-plain/projects" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2
+live() { grep -q redacted "$out/rec/trial-plain/c1/stream.jsonl" && grep -q redacted "$out/rec/trial-plain/c1/stderr.txt" && grep -rq redacted "$out/rec/trial-plain/projects" && [ -z "$(grep -rl "$key" "$out")" ]; }
+t "secrets: while a call runs, the stream, stderr and the transcript copy are redacted" 'live'
+kill -KILL "$p"; wait "$p" 2>/dev/null; unguard
+t "secrets: and they stay so after a hard kill" 'live'
+kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
 
 new_case secrets
 plan '{"calls": [{"take": 9, "output": "the token is tok-abcdef-123456"}]}'

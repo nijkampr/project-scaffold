@@ -25,6 +25,11 @@
 #     --resume-run goes on with it. Its record and its cost stay.
 #   - A session that read the queue store, the checkout or the answers makes its run invalid.
 #   - More than VS_MAX_CRASHES crashed calls in a row stop the run. It can be resumed, and counts again from 0.
+#   - Under --out everything is redacted as it is written: output of a call, copies of transcripts, score logs and
+#     run.tar. The session folder (VS_TMP_BASE/lw.*) holds it raw until the run ends. A repo with a sign-in value in its git
+#     data is kept in run.tar without that git data, and such a run cannot be scored a second time.
+#   - A resume takes the limits of the run (VS_CAP, VS_HOURS, VS_TIMEOUT and the others) from its record, not from the
+#     shell. VS_SCORE_LIMIT and VS_BUDGET_FLAG are read from the shell.
 #   - The model runs as your user and can read any path on the machine. The sign-in and isolation are those of tests/vs/lib.sh.
 #
 # Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
@@ -342,13 +347,26 @@ fi
 
 # ---- one run ----
 exec 3>&2
-cur_claude=""; cur_sleep=""; rec=""; base=""; cur_call=""; call_start=0
+cur_claude=""; cur_copy=""; cur_sleep=""; rec=""; base=""; cur_call=""; call_start=0
 st() { python3 -B "$account" get "$rec" "$1"; }
 redact_shapes() { python3 -B "$account" shapes "$1" || echo "warning: could not look for keys in $1" >&2; }
 redact_all() { redact_run "$1"; redact_shapes "$1"; }
 keep_transcripts() {
   [ -n "$base" ] && [ -d "$base/home/.claude/projects" ] || return 0
-  rm -rf "${rec:?}/projects"; cp -R "$base/home/.claude/projects" "$rec/projects"
+  local copy="${base%/*}/transcripts" # outside the out folder until it is redacted
+  rm -rf "${copy:?}"; cp -R "$base/home/.claude/projects" "$copy" || return 1
+  redact_shapes "$copy"
+  rm -rf "${rec:?}/projects"; mv "$copy" "$rec/projects"
+}
+# drain_copy: waits for the output of the last call to be written out. A process that left the group of the call can hold
+# the output open for ever, so the wait is bounded.
+drain_copy() {
+  local i=0
+  [ -n "$cur_copy" ] || return 0
+  while kill -0 "$cur_copy" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+  kill -KILL "$cur_copy" 2>/dev/null
+  { wait "$cur_copy"; } 2>/dev/null
+  cur_copy=""
 }
 drop_base() { # <base folder>: removes it with its random parent
   [ -n "$1" ] || return 0
@@ -374,6 +392,7 @@ EOT
 on_signal() { # <exit code>
   trap '' INT TERM HUP QUIT
   [ -z "$cur_claude" ] || killtree "$cur_claude"
+  drain_copy
   [ -z "$cur_sleep" ] || kill "$cur_sleep" 2>/dev/null
   if [ -n "$rec" ] && [ -f "$rec/state.json" ] && [ "$(status_of "${rec##*/}")" = running -o "$(status_of "${rec##*/}")" = stopped ]; then
     [ -z "$cur_call" ] || [ ! -f "$cur_call/call.json" ] || end_call null signal
@@ -417,8 +436,13 @@ EOT
   hours_secs="$(awk -v h="$(st meta.hours)" 'BEGIN { printf "%d", h * 3600 }')"
   session_env "$base"
   call_start=$SECONDS; killed_by=""; next_money=$((SECONDS + money_poll))
+  # what claude prints goes through pipes and is redacted before it reaches the out folder
+  local pipes="${base%/*}"
+  rm -f "$pipes/stdout" "$pipes/stderr"; mkfifo "$pipes/stdout" "$pipes/stderr" || stop_run "no pipe for the output of a call"
+  python3 -B "$account" copy "$pipes/stdout" "$cur_call/stream.jsonl" "$pipes/stderr" "$cur_call/stderr.txt" 3>&- &
+  cur_copy=$!
   set -m
-  ( cd "$base/world/$MAIN_REPO" && exec env -i "${envargs[@]}" "${args[@]}" ) < /dev/null > "$cur_call/stream.jsonl" 2> "$cur_call/stderr.txt" 3>&- &
+  ( cd "$base/world/$MAIN_REPO" && exec env -i "${envargs[@]}" "${args[@]}" ) < /dev/null > "$pipes/stdout" 2> "$pipes/stderr" 3>&- &
   cur_claude=$!
   set +m
   python3 -B "$account" set "$rec" "pid=$cur_claude" "pid_start=$(started "$cur_claude")"
@@ -454,28 +478,41 @@ EOT
   { wait "$cur_claude"; call_rc=$?; } 2>/dev/null
   killtree "$cur_claude" # what the call left running in its group
   cur_claude=""
+  drain_copy
   end_call "$call_rc" "$killed_by"
   keep_transcripts
 }
 
 score_run() { # <run folder with world and queue>: none of the sign-in variables, it runs code that the session wrote
-  local tmpd="$rec/score-tmp" code
-  mkdir -p "$tmpd" || return 1
-  task_cmd "$score_cmd" "$1" "$rec/score.tmp"
-  ( cd "$task" && exec env -i "PATH=$PATH" "HOME=$tmpd" "TMPDIR=$tmpd" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
-      perl -e 'alarm shift; exec @ARGV' "$score_limit" "${words[@]}" ) > "$rec/score.log" 2>&1
+  local d="${1%/*}/score" code # outside the out folder until what it wrote is redacted
+  rm -rf "${d:?}"; mkdir -p "$d/tmp" || return 1
+  task_cmd "$score_cmd" "$1" "$d/score.tmp"
+  ( cd "$task" && exec env -i "PATH=$PATH" "HOME=$d/tmp" "TMPDIR=$d/tmp" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
+      perl -e 'alarm shift; exec @ARGV' "$score_limit" "${words[@]}" ) > "$d/score.log" 2>&1
   code=$?
-  rm -rf "${tmpd:?}"
-  [ "$code" = 0 ] && python3 -B "$account" score "$rec" "$rec/score.tmp" || { rm -f "$rec/score.tmp"; return 1; }
-  mv "$rec/score.tmp" "$rec/score.json"
+  rm -rf "${d:?}/tmp"
+  redact_shapes "$d"
+  mv "$d/score.log" "$rec/score.log"
+  [ "$code" = 0 ] && python3 -B "$account" score "$rec" "$d/score.tmp" && mv "$d/score.tmp" "$rec/score.json"
+  code=$?
+  rm -rf "${d:?}"
+  return "$code"
 }
 keep_run() { # the repos and the queue, without the generated data
-  local stage="$rec/stage"
-  rm -rf "${stage:?}"; mkdir -p "$stage" && cp -Rp "$base/world" "$base/queue" "$stage/" || return 1
+  local stage="${base%/*}/stage" leaky="${base%/*}/leaky" repo left="" # nothing raw under the out folder
+  rm -rf "${stage:?}" "$leaky"; mkdir -p "$stage" && cp -Rp "$base/world" "$base/queue" "$stage/" || return 1
   rm -rf "${stage:?}/world/.data"
-  redact_all "$stage"
+  python3 -B "$account" prune "$stage" || return 1
+  VS_LEAK_LIST="$leaky" redact_all "$stage"
+  # redaction does not reach into git objects: a repo with a key there is kept without its git data, its files redacted
+  if [ -s "$leaky" ]; then
+    while IFS= read -r repo; do rm -rf "${repo:?}/.git" || return 1; done < "$leaky"
+    left="$(sed 's|.*/||' "$leaky" | tr '\n' ' ')"
+    echo "  ${rec##*/}: the git data of ${left% } held a sign-in value or could not be checked: it is left out of run.tar" >&2
+  fi
+  python3 -B "$account" set "$rec" "git_left_out=$(sed 's|.*/||' "$leaky" 2>/dev/null | jq -R . | jq -cs .)"
   tar -cf "$rec/run.tar.tmp" -C "$stage" world queue && mv "$rec/run.tar.tmp" "$rec/run.tar" || return 1
-  rm -rf "${stage:?}"
+  rm -rf "${stage:?}" "$leaky"
 }
 # finish <status> <reason>: the session is over. The record, then the score.
 finish() {
@@ -500,7 +537,11 @@ EOT
   if [ "$status" != invalid ]; then
     if score_run "$base"; then redact_all "$rec"; echo "  ${rec##*/}: scored"
     else
-      echo "error: ${rec##*/} could not be scored (see $rec/score.log). --resume-run ${rec##*/} scores it again, without a new session." >&2
+      if [ "$(jq -r '.git_left_out | length' "$rec/record.json")" = 0 ]; then
+        echo "error: ${rec##*/} could not be scored (see $rec/score.log). --resume-run ${rec##*/} scores it again, without a new session." >&2
+      else
+        echo "error: ${rec##*/} could not be scored (see $rec/score.log), and it cannot be scored again: run.tar is without the git data that scoring needs." >&2
+      fi
       drop_base "$base"; base=""; return 1
     fi
   fi
@@ -524,7 +565,8 @@ setup_change() {
 # drive: calls until the run is over. rec and base are set.
 drive() {
   local k counted spent left own_left budget working hours_secs prompt kind flag probe_item screen decision action reason until_ changed
-  local handed done_ pause
+  local handed done_ pause call_limit
+  call_limit="$(st meta.call_limit)" # as the run was started, not as this shell has it
   screen="$(st meta.screen)"; : "${screen:=0}"
   while :; do
     read -r handed done_ _ <<EOT
@@ -656,6 +698,8 @@ if [ -n "$resume" ]; then
     running|stopped) ;;
     done|gave_up|limit|screened)
       [ ! -f "$rec/score.json" ] && [ -f "$rec/run.tar" ] || { echo "error: $resume is finished, there is nothing to go on with" >&2; rec=""; exit 2; }
+      [ "$(jq -r '.git_left_out | length' "$rec/record.json")" = 0 ] \
+        || { echo "error: $resume cannot be scored again: run.tar is without the git data of a repo (a sign-in value was in it)" >&2; rec=""; exit 2; }
       base="$(new_base)" && tar -xf "$rec/run.tar" -C "$base" || exit 1
       score_run "$base" || { echo "error: $resume could not be scored (see $rec/score.log)" >&2; drop_base "$base"; exit 1; }
       redact_all "$rec"; drop_base "$base"

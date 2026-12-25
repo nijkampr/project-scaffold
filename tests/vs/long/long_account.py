@@ -11,8 +11,11 @@ Used by run-long.sh.
     long_account.py after REC K            what follows call K, as one line of JSON
     long_account.py close REC              books the calls whose end the runner did not see, before the next call, and prints
                                            why the run is invalid when the session read outside its workspace
-    long_account.py waited LOG             seconds one call has spent waiting for a usage limit, from its stream
-    long_account.py shapes FOLDER          replaces strings with the form of a key in every file under it
+    long_account.py waited LOG             seconds one call has spent waiting for a usage limit so far, from its stream
+    long_account.py shapes FOLDER          replaces sign-in values and strings with the form of a key in every file under it
+    long_account.py copy IN OUT ERRIN ERR  writes what a call prints to the two files, redacted line by line, and the time
+                                           each line of the stream arrived (vs_at)
+    long_account.py prune FOLDER           removes all git data under it apart from that of world/<repo>
     long_account.py record REC STATUS WHY  writes REC/record.json
     long_account.py score REC FILE         puts the scorer's output into the record
     long_account.py report OUT             the runs under OUT
@@ -34,7 +37,10 @@ import json
 import math
 import os
 import re
+import shutil
+import signal
 import sys
+import threading
 import time
 
 sys.dont_write_bytecode = True
@@ -86,11 +92,46 @@ def redact_shapes(folder):
                     data = handle.read()
             except OSError:
                 continue
-            # latin-1 keeps every byte as it is, and a key is ASCII
-            new = KEY_SHAPES.sub("<redacted:key>", data.decode("latin-1")).encode("latin-1")
+            new = redact(data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
             if new != data:
                 with open(path, "wb") as handle:
                     handle.write(new)
+
+
+def copy(source, target, errors, error_target):
+    """Copies the output of a call from two pipes into two files. It runs beside the call and takes no signal: it ends
+    when the last writer is gone, so nothing that was printed before a kill is lost."""
+    for number_ in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        signal.signal(number_, signal.SIG_IGN)
+
+    def pump(read_from, write_to, stamp):
+        with open(read_from, "rb") as pipe, open(write_to, "wb") as out:
+            for raw in iter(pipe.readline, b""):
+                line = redact(raw.decode("utf-8", "surrogateescape"))
+                if stamp and line.startswith('{"'):
+                    line = '{"vs_at": %.3f, %s' % (time.time(), line[1:])
+                out.write(line.encode("utf-8", "surrogateescape"))
+                out.flush()
+
+    other = threading.Thread(target=pump, args=(errors, error_target, False))
+    other.start()
+    pump(source, target, True)
+    other.join()
+
+
+def prune(stage):
+    """What is kept of a run holds the git data of the repositories of the world only, which redact_run looks into. Any
+    other, one inside a repository or a bare one, goes: its objects would be kept unread."""
+    for top, dirs, _ in os.walk(stage):
+        parts = os.path.relpath(top, stage).split(os.sep)
+        if len(parts) == 2 and parts[0] == "world" and ".git" in dirs:
+            dirs.remove(".git")
+        for name in list(dirs):
+            path = os.path.join(top, name)
+            bare = os.path.isfile(os.path.join(path, "HEAD")) and os.path.isdir(os.path.join(path, "objects"))
+            if not os.path.islink(path) and (name == ".git" or bare):
+                shutil.rmtree(path)
+                dirs.remove(name)
 
 
 def jsonl(path):
@@ -353,10 +394,28 @@ def limit_of(lines, result, stderr):
     return ("wait", (redact(said).strip() or "the usage limit was reached")[:200], resets)
 
 
-def retry_waits(lines):
-    """Seconds a call spent waiting for a usage limit to reset, by its own retry lines."""
-    return sum(number(e.get("retry_delay_ms")) / 1000.0 for e in lines
-               if e.get("type") == "system" and e.get("subtype") == "api_retry" and e.get("resets_at"))
+def retry_waits(lines, end):
+    """Seconds a call spent waiting for a usage limit to reset. A retry line announces a wait; what passed of it is at most
+    the time until the next line arrived, or until end (when the call ended, or now)."""
+    total = 0.0
+    for i, e in enumerate(lines):
+        if e.get("type") != "system" or e.get("subtype") != "api_retry" or not e.get("resets_at"):
+            continue
+        waited, began = number(e.get("retry_delay_ms")) / 1000.0, number(e.get("vs_at"))
+        if began:
+            after_ = next((number(x.get("vs_at")) for x in lines[i + 1:] if number(x.get("vs_at"))), end)
+            waited = min(waited, max(0, after_ - began))
+        total += waited
+    return total
+
+
+def waits_of(call, lines):
+    """(seconds waited inside the call, its working seconds), or (0, None) for a call of unknown length."""
+    if call.get("secs") is None:
+        return 0.0, None
+    secs = number(call["secs"])
+    waited = min(retry_waits(lines, number(call.get("end"))), secs)
+    return round(waited, 1), round(secs - waited, 1)
 
 
 def has_transcript(rec, uuid):
@@ -431,9 +490,7 @@ def after(rec, k):
     diff = money_now["diffs"].get(k)
     limit = None if clean or sub in ("error_max_budget_usd", "error_max_turns") else limit_of(lines, result, stderr)
 
-    waited = retry_waits(lines)
-    call["in_call_wait"] = round(waited, 1)
-    call["working_secs"] = max(0, round(call.get("secs", 0) - waited, 1))
+    call["in_call_wait"], call["working_secs"] = waits_of(dict(call, secs=call.get("secs", 0)), lines)
     bad, outside = leaks(run, meta)
     until, nxt, pause = None, "continue", 0
     in_a_row, state["crashes_in_a_row"] = state.get("crashes_in_a_row", 0), 0
@@ -526,8 +583,7 @@ def close(rec):
             if secs is None:
                 call["secs_unknown"] = True
         run = Run(rec)
-        call["working_secs"] = None if call["secs"] is None else max(
-            0, round(number(call["secs"]) - retry_waits(run.lines.get(k, [])), 1))
+        call["in_call_wait"], call["working_secs"] = waits_of(call, run.lines.get(k, []))
         write_json(path, call)
         write_json(seen, run.ids_of(k))
     bad = leaks(Run(rec), meta)[0]
@@ -619,7 +675,7 @@ def record(rec, status, why):
         "agents": agents_of(run), "tool_calls": tools,
         "tool_result_chars": {"main": sum(r["chars"] for r in run.results.values() if r["agent"] == "main"),
                               "all": sum(r["chars"] for r in run.results.values())},
-        "outside_reads": outside, "own_transcript_reads": transcript_reads(run, meta["uuid"]),
+        "outside_reads": outside, "git_left_out": state.get("git_left_out", []), "own_transcript_reads": transcript_reads(run, meta["uuid"]),
         "cost_reading": figures["reading"],
         "cost_computed": figures["computed"], "cost": figures["cost"], "cost_by_model": models_of(run),
         # a run that may still go on holds its whole cap, so no other run is started on money that it may need
@@ -641,7 +697,7 @@ def score_line(score):
         if not any("closed" in r for r in items):
             return "%d of %d correct" % (right, len(score))
         # a run is judged on what it handed in: the queue is longer than most runs get
-        return "%d of %d handed in correct, %d still passing at the end, %d in the queue, %d with a late fix of the ticket before" % (
+        return "%d of %d handed in correct, %d still passing at the end, %d in the queue, %d with a late fix of the ticket before (judged by file name only)" % (
             right, sum(1 for r in items if r.get("closed")), sum(1 for r in items if r.get("at_end")), len(score),
             sum(1 for r in items if r.get("late_fix")))
     return "no score" if score is None else redact(json.dumps(score))[:120]
@@ -698,7 +754,7 @@ def report(out):
         counted = eligible and isinstance(r.get("score"), list)
         note = "" if counted else ", not counted"
         if eligible and not counted:
-            note += " (no score, --resume-run %s scores it again)" % r.get("name")
+            note += " (no score%s)" % ("" if r.get("git_left_out") else ", --resume-run %s scores it again" % r.get("name"))
         print("%s: %s%s%s" % (r.get("name"), status, " (%s)" % r["reason"] if r.get("reason") else "", note))
         probe = r.get("probe") or {}
         print("  cost $%.2f (%s figures), working %.2f h, waiting %.2f h, calls %d, stalls %d, probe %s" % (
@@ -712,6 +768,9 @@ def report(out):
         print("  items handed %s, compactions %d, tool result characters %s (main), helper agents: %s" % (
             r.get("items_handed"), len(r.get("compactions") or []), (r.get("tool_result_chars") or {}).get("main"),
             ", ".join("%d %s $%.2f" % (n, k, c) for k, (n, c) in sorted(kinds.items())) or "none"))
+        if r.get("git_left_out"):
+            print("  git data left out of run.tar: %s (it held a sign-in value or could not be checked)"
+                  % ", ".join(r["git_left_out"]))
         if r.get("calls_of_unknown_length"):
             print("  %d call(s) of unknown length, not in the working time" % r["calls_of_unknown_length"])
         for model, got in sorted((r.get("cost_by_model") or {}).items()):
@@ -786,9 +845,13 @@ def main(argv):
     elif command == "close":
         print(close(args[0]))
     elif command == "waited":
-        print(int(retry_waits(jsonl(args[0]))))
+        print(int(retry_waits(list(jsonl(args[0])), time.time())))
     elif command == "shapes":
         redact_shapes(args[0])
+    elif command == "copy":
+        copy(*args)
+    elif command == "prune":
+        prune(args[0])
     elif command == "record":
         record(args[0], args[1], args[2])
     elif command == "score":

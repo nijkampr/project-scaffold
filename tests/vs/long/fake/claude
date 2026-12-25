@@ -6,7 +6,7 @@ The n-th call takes the n-th step. It writes stream-json to stdout and the trans
 its arguments in argv.<n> and its count in calls.n.
 
 A step: take (times to run `work next`), spend (dollars), end (success, limit, limit_text, die, hang, budget, auth,
-turns), say (the text of the result), stderr (text written to stderr), reset (seconds from now a limit resets), reset_total (the running total starts again with this call), sleep (seconds before the end), compact, helper {type, model, spend},
+turns), before (seconds of work before the waits), waited (seconds nothing is written after each in-call wait; retry_wait may be a list), commit_env (the name of a variable whose value it commits, in the folder commit_in, a repository it starts when there is none), holder (leaves a child of its own session that keeps stdout open; its pid is written there), say (the text of the result), stderr (text written to stderr), reset (seconds from now a limit resets), reset_total (the running total starts again with this call), sleep (seconds before the end), compact, helper {type, model, spend},
 bash (a command it claims to have run, or a list of them), read (a path it claims to have read), write (text it claims to have written),
 output (the text of a result), quiet (dollars of a request that is in the transcript only, not in the stream), session (the
 session id its result names), touch (a file it appends to), new_version (what --version says from then on), retry_wait (milliseconds of an in-call wait for the limit), child (leaves a sleeping child
@@ -147,8 +147,25 @@ if helper:
 if step.get("compact"):
     emit({"type": "system", "subtype": "compact_boundary", "uuid": "cb%d" % n,
           "compact_metadata": {"trigger": "auto", "pre_tokens": 300000}})
-if step.get("retry_wait"):
-    emit({"type": "system", "subtype": "api_retry", "retry_delay_ms": step["retry_wait"], "resets_at": int(time.time())})
+time.sleep(step.get("before", 0))
+waits = step.get("retry_wait") or []
+for delay in waits if isinstance(waits, list) else [waits]:
+    emit({"type": "system", "subtype": "api_retry", "retry_delay_ms": delay, "resets_at": int(time.time())})
+    time.sleep(step.get("waited", 0))
+if step.get("commit_env"):
+    where = step.get("commit_in", ".")
+    os.makedirs(where, exist_ok=True)
+    git = ["git", "-C", where, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "-c", "commit.gpgsign=false"]
+    if where != ".":
+        subprocess.run(git + ["init", "-q"], check=True)
+    with open(os.path.join(where, "kept.txt"), "w") as handle:
+        handle.write("value %s\n" % os.environ[step["commit_env"]])
+    subprocess.run(git + ["add", "kept.txt"], check=True)
+    subprocess.run(git + ["commit", "-qm", "keep it"], check=True)
+if step.get("holder"):
+    child = subprocess.Popen(["sleep", "90"], start_new_session=True)
+    with open(step["holder"], "w") as handle:
+        handle.write(str(child.pid))
 spend = step.get("spend", 0.5)
 assistant("end-%d" % n, "claude-opus-5-6", spend, [{"type": "text", "text": "stopping here"}])
 if step.get("quiet"):
