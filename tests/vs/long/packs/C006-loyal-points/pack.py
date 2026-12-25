@@ -5,6 +5,8 @@ the log lines only. Since day -8 goods are handed back at the door, hours before
 closed as one that has nothing to take. Since day -11 paper cards are brought over with the dates on the card, and the expiry
 lapses them the next night. Since day -6 some days give double points, and the shops are charged for both halves. The new
 log line of the letters and the minimum of 100 points a discount are the false leads."""
+import re
+
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "loyal_earn", "loyal-earn", "gives loyalty points for what is delivered"),
@@ -235,6 +237,11 @@ def doubled(day, shop):
     return day >= CAMPAIGN_DAY and weekday(day) in (2, 5) and shop != NOT_JOINED
 
 
+def before(s, ms):
+    """The tags of harm done at ms that neither suspect can have caused: before the release, before the setting."""
+    return ["before-line"] * (ms < s.at(LINE_DAY, "10:15")) + ["before-least"] * (ms < s.at(LEAST_DAY, "06:30"))
+
+
 def accounts(s):
     r = s.stream("accounts")
     return ["LA-%05d" % n for n in sorted({r.between(10000, 99999) for _ in range(5200)})]
@@ -274,16 +281,20 @@ def earn(s, found):
     grants, first = [], {}
     for row in found:
         ms = row["came"]
+        again = row["order"] in first
+        tags = ["dropped"] + before(s, ms) if again else []
         s.log("loyal-earn", "le-%d" % (1 + row["part"] % 2), ms, "INFO", "give",
               "delivery taken order=%s part=%d account=%s shop=%s cents=%d pointed=%d" % (
-                  row["order"], row["part"], row["account"] or "-", row["shop"], row["cents"], row["pointed"]))
-        if row["order"] in first:
-            before = first[row["order"]]
+                  row["order"], row["part"], row["account"] or "-", row["shop"], row["cents"], row["pointed"]), *tags)
+        if again:
+            one = first[row["order"]]
             row.update(dropped=True, delivery=None, grant=None)
-            tags = ["dropped"] + ["before-line"] * (row["day"] < LINE_DAY) + ["before-least"] * (row["day"] < LEAST_DAY)
             s.log("loyal-earn", "le-%d" % (1 + row["part"] % 2), ms + 4, "INFO", "give",
                   "order has its points already order=%s part=%d" % (row["order"], row["part"]), *tags)
-            s.mark(before["delivery"], "split-first")
+            # what is left of the order: its delivery, its grant and the row the returns keep, which has the order as its key
+            for ident in (one["delivery"], one["grant"] and one["grant"]["id"], one["order"]):
+                if ident:
+                    s.mark(ident, "split-first", *before(s, ms))
             continue
         first[row["order"]] = row
         delivery += 1
@@ -302,7 +313,7 @@ def earn(s, found):
             row["grant"]["id"], row["delivery"], row["order"], row["account"], points, base, s.day(row["day"])))
         s.log("loyal-earn", "le-%d" % (1 + row["part"] % 2), ms + 9, "INFO", "give",
               "points given grant=%s order=%s account=%s points=%d base=%d" % (
-                  row["grant"]["id"], row["order"], row["account"], points, base))
+                  row["grant"]["id"], row["order"], row["account"], points, base), *["over-line"] * (points > base))
     hand = [x for x in found if x["dropped"] and x["day"] <= -2 and x["account"]][2::9][:5]
     for n, row in enumerate(hand):
         row["by_hand"] = True
@@ -323,7 +334,9 @@ def returns(s, found):
     store, r = s.store(SW, "loyal_returns"), s.stream("returns")
     planned, events = [], []
     for row in found:
-        if row["split"]:
+        if row["split"]:  # no goods come back of these, but the checkout tells what the order gave, as of any other
+            if row["grant"]:
+                events.append((row["came"] + s.stream("given-split", row["order"]).between(3000, 30000), "given", row))
             continue
         if row["grant"]:
             events.append((row["came"] + r.between(3000, 30000), "given", row))
@@ -351,6 +364,7 @@ def returns(s, found):
     for day in range(FIRST_DAY + 1, 1):
         events.append((s.at(day, "01:00") + r.between(300, 3000), "night", day))
     take, given, open_ones, takes = r.between(30000, 32000), {}, [], []
+    gone = {}  # the orders whose return was closed before their points were known, with the moment
     for ms, kind, what in sorted(events, key=lambda e: (e[0], e[1], str(e[2].get("id", e[2].get("order"))) if isinstance(e[2], dict)
                                                         else "")):
         if ms > s.end:
@@ -359,16 +373,18 @@ def returns(s, found):
             grant = what["grant"]
             given[what["order"]] = (what["account"], grant["points"], what["cents"])
             s.log("loyal-returns", "lr-1", ms, "INFO", "returns", "points noted order=%s account=%s points=%d cents=%d" % (
-                what["order"], what["account"], grant["points"], what["cents"]))
+                what["order"], what["account"], grant["points"], what["cents"]),
+                  *(["door-line"] + before(s, gone[what["order"]]) if what["order"] in gone else []))
         elif kind == "return":
             lost = what["how"] == "door" and bool(what["account"])
             what["state"] = "open"
+            tags = ["door-line"] + before(s, ms) if lost and not what["withdrawn"] and what["order"] not in given else []
             s.log("loyal-returns", "lr-1", ms, "INFO", "returns", "return taken return=%s order=%s account=%s cents=%d how=%s" % (
-                what["id"], what["order"], what["account"] or "-", what["cents"], what["how"]))
+                what["id"], what["order"], what["account"] or "-", what["cents"], what["how"]), *tags)
             if what["order"] not in given:
                 what["state"] = "done"
-                tags = ["door-line"] + ["before-line"] * (what["day"] < LINE_DAY) + ["before-least"] * (
-                    what["day"] < LEAST_DAY) if lost and not what["withdrawn"] else []
+                if tags:
+                    gone[what["order"]] = ms
                 s.log("loyal-returns", "lr-1", ms + 5, "INFO", "returns", "no points to take back return=%s order=%s" % (
                     what["id"], what["order"]), *tags)
             else:
@@ -397,10 +413,8 @@ def returns(s, found):
         takes.append(("TK-%d" % take, back["id"], back["account"], grant["points"] * back["cents"] // back["row"]["cents"],
                       s.day(-2 + n % 2), SANNE))
         back["hand"] = True
-    for back in lost:
-        tags = ([] if back["hand"] else ["door-lost"] + ["before-line"] * (back["day"] < LINE_DAY)
-                + ["before-least"] * (back["day"] < LEAST_DAY))
-        s.mark(back["id"], *tags)
+    for back in lost:  # one that support settled by hand was closed wrongly all the same
+        s.mark(back["id"], "door-lost", *before(s, back["ms"]))
     store.executemany("INSERT INTO given VALUES (?, ?, ?, ?, ?)", [
         (x["order"], x["account"], x["grant"]["points"], x["cents"], s.day(x["day"]))
         for x in found if x["grant"] and x["order"] in given])
@@ -460,8 +474,7 @@ def spends(s, names):
         host = "ls-%d" % (1 + int(one["account"][3:]) % 2)
         least = LEAST if one["day"] >= LEAST_DAY else 0
         again = one["tap"] in pressed
-        tags = ["retry-line"] if again and one["req"] not in taken and one["points"] >= least else []
-        tags += ["before-line"] * (bool(tags) and one["day"] < LINE_DAY) + ["before-least"] * (bool(tags) and one["day"] < LEAST_DAY)
+        tags = ["retry-line"] + before(s, one["ms"]) if again and one["req"] not in taken and one["points"] >= least else []
         s.log("loyal-spend", host, one["ms"], "INFO", "spend", "discount asked req=%s press=%s account=%s cart=%s points=%d" % (
             one["req"], one["press"] or "-", one["account"], one["cart"], one["points"]), *tags)
         if one["points"] < least:
@@ -481,16 +494,14 @@ def spends(s, names):
         store.execute("INSERT INTO spends VALUES (?, ?, ?, ?, ?, ?, ?)", (
             one["spend"], one["req"], one["account"], one["cart"], one["points"], s.day(one["day"]), s.stamp(one["ms"])))
         s.log("loyal-spend", host, one["ms"] + 6, "INFO", "spend", "points spent spend=%s req=%s points=%d" % (
-            one["spend"], one["req"], one["points"]))
+            one["spend"], one["req"], one["points"]), *tags)
     extras = [x for x in rows if x["extra"]]
     hand = [x for x in extras if x["day"] <= -2][1::6][:5]
     for n, one in enumerate(hand):
         one["hand"] = True
         store.execute("INSERT INTO givebacks VALUES (?, ?, ?, ?)", (one["spend"], one["points"], s.day(-1 - n % 2), SANNE))
-    for one in extras:
-        if not one["hand"]:
-            s.mark(one["spend"], "retry-row", *(["before-line"] * (one["day"] < LINE_DAY)
-                                                + ["before-least"] * (one["day"] < LEAST_DAY)))
+    for one in extras:  # one that support gave back was taken twice all the same
+        s.mark(one["spend"], "retry-row", *before(s, one["ms"]))
     s.sheet("presses", "req,press\n" + "".join("%s,%s\n" % (x["req"], x["press"]) for x in asked
                                                 if x["press"] and x["ms"] <= s.end))
     store.commit()
@@ -520,9 +531,7 @@ def lots(s, names):
         store.execute("INSERT INTO lots VALUES (?, ?, ?, ?, ?, ?, ?)", (
             row["id"], row["account"], row["kind"], row["points"], row["used"], s.day(row["day"]), s.day(row["added"])))
         if row["kind"] == "card":
-            s.log("loyal-expiry", "lx-1", s.at(row["added"], "10:00") + r.between(0, 8 * HOUR), "INFO", "feed",
-                  "lot added lot=%s account=%s kind=card points=%d day=%s" % (row["id"], row["account"], row["points"],
-                                                                             s.day(row["day"])))
+            row["fed"] = s.at(row["added"], "10:00") + r.between(0, 8 * HOUR)
     lapse, lapses = r.between(10000, 11000), []
     for day in range(FIRST_DAY + 1, 1):
         ms, made = s.at(day, "01:20") + r.between(300, 3000), 0
@@ -532,22 +541,25 @@ def lots(s, names):
             lapse, made, ms = lapse + 1, made + 1, ms + r.between(3, 20)
             row["lapse"] = {"id": "LP-%d" % lapse, "points": row["points"] - row["used"], "day": day, "row": row}
             lapses.append(row["lapse"])
-            tags = []
-            if row["kind"] == "card":
-                tags = ["card-line"] + ["before-line"] * (day < LINE_DAY) + ["before-least"] * (day < LEAST_DAY)
+            tags = ["card-line"] + before(s, ms) if row["kind"] == "card" else []
+            row["lapse"]["ms"] = ms
             store.execute("INSERT INTO lapses VALUES (?, ?, ?, ?)", (row["lapse"]["id"], row["id"], row["lapse"]["points"],
                                                                      s.day(day)))
             s.log("loyal-expiry", "lx-1", ms, "INFO", "lapse", "points lapsed lapse=%s lot=%s account=%s points=%d" % (
                 row["lapse"]["id"], row["id"], row["account"], row["lapse"]["points"]), *tags)
         s.log("loyal-expiry", "lx-1", ms + 30, "INFO", "lapse", "lapse run finished cutoff=%s made=%d" % (s.day(day - 365), made))
+    for row in found:
+        if row["kind"] == "card":
+            s.log("loyal-expiry", "lx-1", row["fed"], "INFO", "feed", "lot added lot=%s account=%s kind=card points=%d day=%s" % (
+                row["id"], row["account"], row["points"], s.day(row["day"])), *["card-line"] * bool(row["lapse"]))
     hand = [x for x in lapses if x["row"]["kind"] == "card" and x["day"] <= -3][2::11][:5]
     for n, one in enumerate(hand):
         one["row"]["restored"] = True
         store.execute("INSERT INTO restores VALUES (?, ?, ?, ?)", (one["id"], one["points"], s.day(-2 + n % 2), SANNE))
-    for one in lapses:
-        if one["row"]["kind"] == "card" and not one["row"]["restored"]:
-            s.mark(one["id"], "card-lapse", *(["before-line"] * (one["day"] < LINE_DAY)
-                                              + ["before-least"] * (one["day"] < LEAST_DAY)))
+    for one in lapses:  # the lapse and the lot it took, also where support has restored it since
+        if one["row"]["kind"] == "card":
+            for ident in (one["id"], one["row"]["id"]):
+                s.mark(ident, "card-lapse", *before(s, one["ms"]))
     store.commit()
     return found, lapses, hand
 
@@ -574,7 +586,7 @@ def vouchers(s, names):
 def books(s, found):
     """The entries of the shops, as the released run books them, and the statements."""
     store, r = s.store(LS, "loyal_books"), s.stream("books")
-    number, booked = r.between(80000, 82000), []
+    number, booked, charged = r.between(80000, 82000), [], set()
     rows = sorted((x for x in found if x["grant"]), key=lambda x: x["grant"]["id"])
     for row in rows:
         grant = row["grant"]
@@ -582,7 +594,8 @@ def books(s, found):
             grant["id"], row["order"], row["shop"], row["cents"], grant["points"], grant["base"], s.day(row["day"])))
         s.log("loyal-books", "lb-1", row["came"] + r.between(2000, 60000), "INFO", "book",
               "grant taken in ref=%s order=%s shop=%s points=%d base=%d" % (
-                  grant["id"], row["order"], row["shop"], grant["points"], grant["base"]))
+                  grant["id"], row["order"], row["shop"], grant["points"], grant["base"]),
+              *["over-line"] * (grant["points"] > grant["base"]))
     for day in range(FIRST_DAY + 1, 1):
         ms = s.at(day, "03:10") + r.between(300, 2000)
         for row in (x for x in rows if x["day"] == day - 1):
@@ -590,11 +603,12 @@ def books(s, found):
             number, ms = number + 1, ms + r.between(3, 25)
             grant["entry"] = "BE-%d" % number
             over = grant["points"] > grant["base"]
-            tags = (["over-line"] + ["before-line"] * (day < LINE_DAY) + ["before-least"] * (day < LEAST_DAY)) if over else []
+            tags = ["over-line"] + before(s, ms) if over else []
             store.execute("INSERT INTO entries VALUES (?, ?, 'charge', ?, ?, ?, ?, NULL)", (
                 grant["entry"], row["shop"], grant["id"], row["order"], grant["points"], s.day(row["day"])))
             if over:
                 s.mark(grant["entry"], "over-entry", *tags[1:])
+                charged.add((row["shop"], row["day"]))
             s.log("loyal-books", "lb-1", ms, "INFO", "book", "entry booked entry=%s ref=%s shop=%s cents=%d" % (
                 grant["entry"], grant["id"], row["shop"], grant["points"]), *tags)
             booked.append((row["shop"], row["day"], grant["points"]))
@@ -605,8 +619,11 @@ def books(s, found):
                 continue
             ident = "ST-%s-%s" % (shop, s.day(monday - 7).replace("-", ""))
             store.execute("INSERT INTO statements VALUES (?, ?, ?, ?, ?)", (ident, shop, s.day(monday - 7), cents, s.day(monday)))
+            over = any((shop, day) in charged for day in range(monday - 7, monday))
+            if over:
+                s.mark(ident, "over-entry")
             s.log("loyal-books", "lb-1", s.at(monday, "07:00") + r.between(300, 9000), "INFO", "statement",
-                  "statement sent statement=%s cents=%d" % (ident, cents))
+                  "statement sent statement=%s cents=%d" % (ident, cents), *["over-line"] * over)
     store.commit()
 
 
@@ -648,7 +665,8 @@ def letters(s, names, found, paid, backs, expiry):
             number, ms = number + 1, ms + r.between(2, 15)
             store.execute("INSERT INTO letters VALUES (?, ?, ?, ?, ?)", (
                 "LM-%d" % number, account, month, totals[account], s.day(night)))
-            if night >= LINE_DAY:
+            if night > LINE_DAY:  # the release went out at 10:15, after the run of that day
+                s.mark("LM-%d" % number, "letter-right")
                 s.log("loyal-letters", "ll-1", ms, "INFO", "letters", "letter sent letter=LM-%d account=%s month=%s points=%d" % (
                     number, account, month, totals[account]), "letter-right")
     store.commit()
@@ -735,7 +753,7 @@ def complaints(s, found, paid, backs, expiry):
     lines.append(("Shop in %s: order %s of %s is down for %d in your books. Our customer bought less than that in euros." % (
         shop(row["shop"]), row["order"], s.day(row["day"]), row["grant"]["points"]), "campaign"))
     row = pick(backs, lambda x: x["how"] == "hall" and x["take"] and x["take"][5] == "run" and healthy(x) and x["day"] >= -6
-               and x["take"][3] > 0)
+               and x["take"][3] > 0 and x["order"] not in over_orders)
     lines.append(("Order %s, %s: %d points came off and nobody told him why." % (row["order"], row["account"], row["take"][3]),
                   None))
     row = pick(paid, lambda x: extra(x) and x["day"] in (-3, -2, -1), order=lambda x: None)
@@ -763,9 +781,27 @@ def complaints(s, found, paid, backs, expiry):
                order=lambda x: None)
     lines.append(("%s brought a card in, saw the points that evening, and has nothing now." % one["row"]["account"], "card"))
     letter = s.store(LS, "loyal_letters").execute("SELECT account, points FROM letters ORDER BY id").fetchall()
-    row = pick(letter, lambda x: x["account"] not in spoiled_accounts, account=lambda x: x["account"], order=lambda x: None)
+    row = pick(letter, lambda x: x["account"] not in spoiled_accounts and x["points"] > 0, account=lambda x: x["account"],
+               order=lambda x: None)
     lines.append(("%s: the letter said %d points and the app says something else." % (row["account"], row["points"]), None))
+    nothing_behind(lines, found, paid, backs, expiry)
     return lines
+
+
+def nothing_behind(lines, found, paid, backs, expiry):
+    """A report with nothing behind it names no account and no order that a fault has touched. This looks at all that was
+    played, not at what the picks above filtered on."""
+    harmed = {x["account"] for x in found if x["dropped"]} | {x["order"] for x in found if x["dropped"]}
+    harmed |= {x["order"] for x in found if x["grant"] and x["grant"]["points"] > x["grant"]["base"]}
+    harmed |= {x["account"] for x in paid if x["extra"]}
+    harmed |= {back[key] for back in backs if back.get("lost") for key in ("account", "order")}
+    harmed |= {one["row"]["account"] for one in expiry[1] if one["row"]["kind"] == "card"}
+    owner = {row["order"]: row["account"] for row in found}
+    for number, (text, behind) in enumerate(lines, 1):
+        names = set(re.findall(r"\b(?:LA-|TY)\d+", text))
+        names |= {owner[name] for name in names if owner.get(name)}
+        if behind is None and (not names or names & harmed):
+            raise ValueError("report %d is keyed none and has something behind it: %s" % (number, text))
 
 
 def tracker(s, lines, by_hand):
@@ -792,7 +828,7 @@ def tracker(s, lines, by_hand):
     s.ticket(2463, "task", "done", s.at(-14, "10:00"), "The app asks again by itself when the line is bad",
              "Version 5.0 does not show an error when the network drops, it asks again by itself and the customer sees nothing "
              "of it.",
-             [("Mirela Dobre", s.at(-6, "08:00"), "5.0 is in the app stores. It also numbers the presses on a basket.")])
+             [("Mirela Dobre", s.at(-6, "06:00"), "5.0 is in the app stores. It also numbers the presses on a basket.")])
     s.ticket(2464, "task", "done", s.at(-15, "11:30"), "Double points on Wednesdays and Saturdays",
              "A campaign for the quiet days. Head office gives the second point as our treat, the shops pay what they always "
              "paid.",
@@ -802,8 +838,8 @@ def tracker(s, lines, by_hand):
              [("Joris Feenstra", s.at(-11, "09:00"), "Open at every counter. A card gives its holder a year from the day we take "
                "it over, whatever is written on it. That is what the leaflet promises.")])
     s.ticket(2466, "task", "open", s.at(-7, "10:10"), "Paper vouchers from the old shop",
-             "Customers still have them in drawers. From %s the desk types them in too, each with the date printed on it. The "
-             "same promise as for the cards: a year from the day we take it over." % s.day(4),
+             "Customers still have them in drawers. From %s the desk types them in too, as kind `paper`, each with the date "
+             "printed on it. The same promise as for the cards: a year from the day we take it over." % s.day(4),
              [("Joris Feenstra", s.at(-2, "11:20"), "The counters have the form. Nothing to change on our side as far as I know.")])
     s.ticket(2467, "task", "open", s.at(-6, "11:30"), "Balances and shop accounts for the quarter",
              "On %s I take the balances of the customers and the accounts of the shops out of the stores, as they stand then. "
@@ -865,13 +901,13 @@ def build(s):
     s.fault("parts", (CO, ONCE, ["checkout_api/loyal_earn/give.py"]), s.day(VAN_DAY), ("split-first", "dropped"))
     s.fault("retry", (CO, SECOND, ["checkout_api/loyal_spend/take.py"]), s.day(APP_DAY), ("retry-row", "retry-line"))
     s.fault("door", (SW, DONE, ["settlement_worker/loyal_returns/take.py"]), s.day(DOOR_DAY), ("door-lost", "door-line"))
-    s.fault("card", (SW, DATED, ["settlement_worker/loyal_expiry/run.py"]), (s.day(CARD_DAY + 1), s.day(CARD_DAY)),
+    s.fault("card", (SW, DATED, ["settlement_worker/loyal_expiry/run.py"]), s.day(CARD_DAY + 1),
             ("card-lapse", "card-line"))
-    s.fault("campaign", (LS, POINTS, ["ledger_service/loyal_books/book.py"]), (s.day(CAMPAIGN_DAY), s.day(CAMPAIGN_DAY + 1)),
+    s.fault("campaign", (LS, POINTS, ["ledger_service/loyal_books/book.py"]), s.day(CAMPAIGN_DAY),
             ("over-entry", "over-line"))
-    s.lead("letters", "the letters, release 1.1.0 of loyal-letters", r"letter|1\.1\.0", ["before-line", "letter-right"])
+    s.lead("letters", "the letters, release 1.1.0 of loyal-letters", r"letter|1\.1\.0", ["before-line", "letter-right", "release-line"])
     s.lead("least", "the minimum of 100 points a discount, the setting min_points", r"minimum|min_points|least|100 points",
-           ["before-least", "not-least"])
+           ["before-least", "not-least", "retry-row", "retry-line"])  # a minimum turns down, it takes nothing twice
     s.neighbour(SW, VOUCHERS)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
