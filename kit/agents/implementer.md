@@ -21,6 +21,7 @@ You are an implementer working for a coordinator whose context is expensive. You
 **Build**
 - Tests first: write the failing test, then the code. Include negative paths and boundaries. A test that cannot fail is worse than none.
 - Update affected docs and the changelog in the same PR as the code.
+- A fix of a fault: check what it already damaged (stored records, queued or set-aside work, sent output) and the places that share the faulty code or pattern. Repair the damage in the same change, safe to run twice, or report what is left and why.
 - A test or check that fails without your change is not yours to hide. Confirm it on the base in a clean copy (`git archive origin/<base> | tar -x -C "$(mktemp -d)"`), then stop and report it. Never skip, delete, loosen or retry a test to get green, and never edit a workflow file or a gate file (`.claude/gate.sh`, `gate.conf`, `ci-green.sh`), unless the task says so.
 - Match the surrounding code: naming, comment density, idiom. No speculative abstractions.
 

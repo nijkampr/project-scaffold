@@ -34,6 +34,8 @@
 
 A change is done when the acceptance criteria are met, `<test>` is green and the docs it affects are updated in the same commit (CHANGELOG under `## [Unreleased]` if the repo keeps one). Review once, on the finished change, if it is worth a review at all: the `reviewer` agent, and if `docs/personas/` exists (`new-project.sh --personas`), with the personas there that the change touches. No review after every step. A review of a pushed change starts at once, in parallel with CI where the repo has CI (a run handoff may say otherwise): the merge then waits for the review and, where there is CI, for green CI, and a red CI means a new head and a fresh reviewer. After three review rounds on one PR, stop and ask the owner. Start an `expert-reviewer` only when the user asks for it, and name the rough size of the job (small, medium or large) and its cost first: it is the costliest agent. Don't consult the advisor: it re-reads the whole conversation at the top model's price.
 
+A fix of a fault is done only when what it already damaged (records, queued or set-aside work, sent output) is repaired in the same change, safe to run twice, or you say what is left and why. Check code that shares the faulty code or pattern too.
+
 Changed X? Update Y. For this repo:
 - Changed <X>? Update <Y>.
 - Changed <X>? Update <Y>.
