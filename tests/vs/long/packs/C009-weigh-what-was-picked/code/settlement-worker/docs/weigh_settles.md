@@ -21,4 +21,5 @@ line, and this module charges or gives back the difference.
   little we do not ask him again: the difference is a row in `write_offs`.
 - A line that was never settled gets its settlement now, whichever way it goes. The run does that by itself.
 - A line in `by_hand` was paid back by support from the till. It is closed and gets no settlement.
-- The `readings` here are a copy. Putting one right in the picking does not change this one.
+- The `readings` here are a copy. Putting one right in the picking does not change this one: what was put right there is
+  put right here as well, in the same way.

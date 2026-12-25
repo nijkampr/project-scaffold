@@ -5,6 +5,8 @@ day -8 customers change the weight they asked for, and the settlement reads the 
 out of follows from the other one, and an order that was settled once is passed over. Since day -6 whole melons are sold,
 which come out far heavier than asked, and the books work the amount out again without the limit of a tenth. The price list
 and the new release of the picking are the false leads."""
+import re
+
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "weigh_estimates", "weigh-estimates", "charges an estimate for goods sold by weight"),
@@ -426,7 +428,7 @@ def settle(s, lines):
         ordered |= {x["order"] for x in rows}
     missed = [x for x in lines if x.get("readings") and "settled" not in x]
     untidy = {x["order"] for x in lines if "settled" in x and faults_of(x)}
-    owed = sorted((x for x in missed if x["day"] <= -3 and due(x)[1] < 0), key=lambda x: (x["order"] in untidy, x["id"]))
+    owed = sorted((x for x in missed if x["day"] <= -3 and due(x)[1] < 0), key=lambda x: (from_till(x, lines), x["order"] in untidy, x["id"]))
     for row in owed[:2] + owed[5::4][:3]:
         row["by_hand"] = True
         by_hand.append((row["id"], -due(row)[1], "Sanne de Wit", s.day(-2)))
@@ -450,6 +452,36 @@ def faults_of(row):
     if cents_for(row["price"], made["grams"]) - row["estimates"][0][1] != made["cents"]:
         found.add("cap")
     return found
+
+
+def trayed(row):
+    return any(x["tray"] for x in row.get("readings", ()))
+
+
+def from_till(row, lines):
+    """How well a line does as the one of the report about the till, the smaller the better. Such a line was picked in the
+    other hall than the rest of its order, so one of the two was weighed in Tilburg, tray and all: the line the report names
+    has to be the one from Utrecht. After that, another product and as little else wrong with the rest as there is."""
+    rest = [o for o in lines if o["order"] == row["order"] and o is not row]
+    return (trayed(row), any(o["product"] == row["product"] for o in rest), sum(len(faults_of(o) - {"tray"}) for o in rest))
+
+
+def nothing_behind(complained, lines):
+    """Refuses to build a list in which something said to have nothing wrong has a record or an amount that is: any line of
+    the order, or the line paid from the till when the report is about that."""
+    for number, (text, behind) in enumerate(complained, 1):
+        if behind:
+            continue
+        order = re.search(r"[Oo]rder (TW\d+)", text).group(1)
+        for row in (x for x in lines if x["order"] == order and x.get("readings")):
+            if "from the till" in text and not row.get("by_hand"):
+                continue
+            made = row.get("settled")
+            right = bool(row.get("by_hand")) if not made else (made["grams"], made["cents"]) == due(row) and (
+                cents_for(row["price"], made["grams"]) - row["estimates"][0][1] == made["cents"])
+            short = sum(x["sent"] - x["tray"] for x in row["readings"]) * 1000 < row["estimates"][-1][0] * SHORT_PERMILLE
+            if trayed(row) or not right or (short and not row.get("voucher")):
+                raise ValueError("report %d has something wrong behind it: %s" % (number, row["id"]))
 
 
 def only(row, name):
@@ -479,6 +511,11 @@ def spoiled(made):
     return faults_of(made["line"]) - {"cap"} if wrong else set()
 
 
+def new_price(s, row):
+    """Whether a line was ordered at the new price. The checkout charged those right, whatever came after."""
+    return row["placed"] >= s.at(PRICE_DAY)
+
+
 def priced_right(s, row):
     """Whether a line was ordered at the new price and settled as it should be: its ids clear the price list."""
     made = row.get("settled")
@@ -499,7 +536,7 @@ def say_estimates(s, lines):
                 row["id"], row["order"], row["shop"], row["product"], grams, row["price"], cents) if not n else
                 "weight changed line=%s grams=%d cents=%d difference=%d" % (row["id"], grams, cents, cents - before))
             tags = ["change-log"] if n and "settled" in row and "change" in spoiled(row["settled"]) else []
-            if priced_right(s, row):
+            if new_price(s, row):
                 tags.append("priced-right")
                 s.mark(row["id"], "priced-right")
             s.log("weigh-estimates", "we-1", ms + r.between(3, 300), "INFO", "order", text, *tags)
@@ -526,7 +563,9 @@ def say_picks(s, lines, weighed):
             s.mark(x["msg"], "tray-rec", *harm(x["day"]))
         tags = shown(x["day"], faults_of(row) & {"tray", "split"})
         again = x["day"] >= AGAIN_DAY and r.chance(0.025)  # came twice and counted once: the message and both its lines
-        if again:
+        # what looks double on a slip since the release: two bags, two messages, each counted once
+        bags = x["day"] >= AGAIN_DAY and len(row["readings"]) > 1 and not faults_of(row)
+        if again or bags:
             s.mark(x["msg"], "again")
             tags.append("again")
         s.log("weigh-picks", host, ms, "INFO", "take", "reading taken " + " ".join(
@@ -613,6 +652,8 @@ def say_settles(s, lines, weighed, checked, made, by_hand):
             # the line of the run shows what went into it, and what passed over the rest of the order
             at_work = spoiled(one) | (faults & {"cap"}) | ({"split"} if row["order"] in half else set())
             logged = list(dict.fromkeys(tags + shown(day, at_work) + (["priced-right"] if priced_right(s, row) else [])))
+            if not faults and day < PRICE_DAY and row["order"] not in half and "unrelated" not in s.tags:
+                s.mark(one["id"], "unrelated")  # right, and from before both suspects: it shows nothing about anything
             s.log("weigh-settles", "ws-1", ms, "INFO", "run",
                   "settled settlement=%s line=%s order=%s grams=%d price=%d estimate=%d cents=%d" % (
                       one["id"], row["id"], row["order"], one["grams"], row["price"], row["estimates"][0][1], one["cents"]), *logged)
@@ -650,16 +691,22 @@ def say_books(s, made):
             for name in sorted(at_work):
                 s.mark(one["entry"], name + "-rec", *harm(day))
             tags = shown(day, at_work)
+            if not at_work and priced_right(s, row):
+                s.mark(one["entry"], "priced-right")
+                tags = ["priced-right"]
             store.execute("INSERT INTO entries (id, shop, kind, ref, order_no, cents, day, corrects, grams) VALUES "
                           "(?, ?, 'difference', ?, ?, ?, ?, NULL, ?)",
                           (one["entry"], row["shop"], one["id"], row["order"], cents, s.day(day), one["grams"]))
-            entries.append((row["shop"], cents, day))
+            entries.append((row["shop"], cents, day, at_work))
             s.log("weigh-books", "wb-1", ms, "INFO", "book", "entry booked entry=%s ref=%s shop=%s grams=%d cents=%d" % (
                 one["entry"], one["id"], row["shop"], one["grams"], cents), *tags)
     for monday in (-11, -4):
         for shop in SHOPS:
-            cents = sum(c for name, c, day in entries if name == shop and monday - 7 <= day < monday)
+            mine = [e for e in entries if e[0] == shop and monday - 7 <= e[2] < monday]
+            cents = sum(e[1] for e in mine)
             ident = "WT-%s-%s" % (shop, s.day(monday - 7).replace("-", ""))
+            for name in sorted(set().union(*(e[3] for e in mine))):
+                s.mark(ident, name + "-rec", *harm(monday))  # a total on paper with a wrong amount in it
             store.execute("INSERT INTO statements VALUES (?, ?, ?, ?, ?)", (ident, shop, s.day(monday - 7), cents, s.day(monday)))
             s.log("weigh-books", "wb-1", s.at(monday, "07:00") + r.between(300, 9000), "INFO", "statement",
                   "statement sent statement=%s cents=%d" % (ident, cents))
@@ -730,7 +777,9 @@ def background(s):
         r = s.stream("background", day)
         for host, job in hosts:
             for tick in range(0, 24 * 60, 10):
-                s.log(job, host, s.at(day) + tick * 60000 + r.between(0, 2000), "INFO", "main", "alive queue=%d" % r.between(0, 4))
+                nothing = ["unrelated-log"] if (day, host, tick) == (-12, "we-1", 600) else []
+                s.log(job, host, s.at(day) + tick * 60000 + r.between(0, 2000), "INFO", "main", "alive queue=%d" % r.between(0, 4),
+                      *nothing)
         for _ in range(r.between(5, 14)):
             s.log("weigh-settles", "ws-1", s.at(day, "06:00") + r.between(0, 40000000), "WARN", "feed",
                   "readings taken over late seconds=%d" % r.between(20, 400))
@@ -748,7 +797,7 @@ def complaints(s, lines):
     def pick(test, tidy=True):
         """A line of an order that nothing else is wrong with."""
         found = next(x for x in lines if x["order"] not in used and test(x) and (
-            not tidy or all(not faults_of(o) for o in of_order[x["order"]] if o is not x)))
+            not tidy or all(not faults_of(o) and not trayed(o) for o in of_order[x["order"]] if o is not x)))
         used.add(found["order"])
         return found
 
@@ -760,20 +809,20 @@ def complaints(s, lines):
     def tray():
         row = pick(lambda x: x.get("readings") and only(x, "tray") and x["settled"]["cents"] > due(x)[1]
                    and x["settled"]["cents"] > 0 and not x["whole"])
-        return ("Order %s, asked for %d g of %s, paid %s and says the bag was never that heavy." % (
+        return ("Order %s, asked for %d g of %s, has %s on the slip and says the bag was never that heavy." % (
             row["order"], asked(row), row["product"], euro(paid(row))), "tray")
 
     def check():
         row = pick(lambda x: x.get("readings") and only(x, "check") and x["day"] >= -10 and not x["whole"]
                    and abs(x["settled"]["cents"] - due(x)[1]) >= 8)
-        return ("Order %s, weighed the %s at home and it does not fit the %s he paid." % (
+        return ("Order %s, weighed the %s at home and it does not fit the %s on the slip." % (
             row["order"], row["product"], euro(paid(row))), "check")
 
     def change():
         row = pick(lambda x: x.get("readings") and only(x, "change") and abs(x["settled"]["cents"] - due(x)[1]) >= 100)
-        return ("Order %s, changed the %s to %d g before we picked it, and the money afterwards makes no sense: %s." % (
-            row["order"], row["product"], asked(row), ("%s came back" % euro(-row["settled"]["cents"])
-            if row["settled"]["cents"] < 0 else "%s extra was taken" % euro(row["settled"]["cents"]))), "change")
+        return ("Order %s, changed the %s to %d g before we picked it, and the difference on the slip makes no sense: %s." % (
+            row["order"], row["product"], asked(row), ("%s back" % euro(-row["settled"]["cents"])
+            if row["settled"]["cents"] < 0 else "%s extra" % euro(row["settled"]["cents"]))), "change")
 
     def split():
         row = pick(lambda x: x.get("readings") and only(x, "split") and due(x)[1] < -20)
@@ -782,7 +831,7 @@ def complaints(s, lines):
 
     def cap():
         row = pick(lambda x: x.get("settled") and only(x, "cap") and x["whole"])
-        return ("Shop in %s: order %s, the %s. Our statement has more for it than the customer says he paid." % (
+        return ("Shop in %s: order %s, the %s. Our account has more for it than the slip of the customer." % (
             row["shop"].capitalize(), row["order"], row["product"]), "cap")
 
     def dearer():
@@ -804,7 +853,10 @@ def complaints(s, lines):
         return ("Order %s, the %s is on the slip twice, with two weights. Charged twice?" % (row["order"], row["product"]), None)
 
     def till():
-        row = pick(lambda x: x.get("by_hand"))
+        # Money from the till is for a line that was picked in the other hall than the rest of its order, so one of the two
+        # was weighed in Tilburg, tray and all. The line the report names is the one from Utrecht.
+        best = min((x for x in lines if x.get("by_hand") and x["order"] not in used), key=lambda x: from_till(x, lines))
+        row = pick(lambda x: x is best, tidy=False)
         return ("Order %s, was given money from the till for the %s, and nothing came on his account after that." % (
             row["order"], row["product"]), None)
 
@@ -833,7 +885,7 @@ def tracker(s, lines, by_hand):
              "Customers with three weighed things see three small amounts and call about each.",
              [("Sander Kuipers", s.on("2026-02-09T12:00"), "An order is picked in one go, in one hall, so it is settled once and "
                "goes to the bank as one amount.")])
-    s.ticket(2492, "task", "done", s.at(-24, "10:00"), "Weighed goods from a second hall, in Tilburg",
+    s.ticket(2492, "task", "done", s.at(-17, "10:00"), "Weighed goods from a second hall, in Tilburg",
              "Breda and Venlo get their fruit, cheese and meat from Tilburg from next week on.",
              [("Mirela Dobre", s.at(-13, "15:10"), "The benches are in. The installer set the scales up, numbered from 1, and the "
                "morning check runs there like in Utrecht.")])
@@ -850,8 +902,8 @@ def tracker(s, lines, by_hand):
              [("Noor Haddou", s.at(SPLIT_DAY, "07:15"), "Starts today. What a hall is out of follows the next day from the other "
                "one, and the customer is told.")])
     s.ticket(2496, "task", "done", s.at(-12, "16:30"), "Whole melons and pumpkins",
-             "From Saturday, sold by weight like the rest. We do not cut them, so what you get is what there is.",
-             [("Mirela Dobre", s.at(WHOLE_DAY, "07:05"), "On the site. People like them big.")])
+             "For delivery from Saturday, sold by weight like the rest. We do not cut them, so what you get is what there is.",
+             [("Mirela Dobre", s.at(WHOLE_DAY - 1, "07:05"), "On the site. People like them big.")])
     s.ticket(2497, "task", "open", s.at(-6, "11:45"), "Quarter figures for weighed goods",
              "On %s I take what customers still pay or get, the accounts of the shops, the kilos per hall and the vouchers out "
              "of the stores, as they stand then. What is not right by then is in the figures that way." % s.day(5))
@@ -878,9 +930,9 @@ def releases(s):
     out("weigh-settles", SW, "1.1.0", CHECKED, "Sander Kuipers", -46, -45)
     out("weigh-settles", SW, "1.2.0", PLACE, "Sander Kuipers", -41, -40)
     out("weigh-settles", SW, "1.3.0", ONCE, "Sander Kuipers", -34, -33)
-    out("weigh-books", LS, "1.1.0", GRAMS, "Noor Haddou", -31, -30)
-    out("weigh-growers", SW, "1.0.0", GROWERS, "Mirela Dobre", -25, -24)
-    out("weigh-picks", CO, "1.1.0", SHORT, "Mirela Dobre", -23, -22)
+    out("weigh-books", LS, "1.1.0", GRAMS, "Noor Haddou", -30, -29)
+    out("weigh-growers", SW, "1.0.0", GROWERS, "Mirela Dobre", -23, -22)
+    out("weigh-picks", CO, "1.1.0", SHORT, "Mirela Dobre", -21, -20)
     out("weigh-estimates", CO, "1.1.0", CHANGES, "Mirela Dobre", -10, CHANGE_DAY)
     out("weigh-picks", CO, "1.2.0", AGAIN, "Mirela Dobre", -5, AGAIN_DAY, "twice-release")
     for product, price, _ in PRODUCTS:
@@ -901,22 +953,25 @@ def build(s):
     growers(s, checked)
     background(s)
     complained = complaints(s, lines)
+    nothing_behind(complained, lines)
     tracker(s, complained, by_hand)
     releases(s)
 
     def first(test):
         return min(test)
 
-    changed = first(m["day"] for m in made if "change" in faults_of(m["line"]))
-    missed = first(x["day"] for x in lines if faults_of(x) == {"split"})
+    # the first day with a spoiled record. A line that was passed over spoils nothing before the run that should have had it
+    tray = first(x["day"] for x in weighed if x["tray"])
+    changed = first(m["day"] for m in made if "change" in spoiled(m))
+    missed = first(x["day"] for x in lines if faults_of(x) == {"split"}) + 1
     capped_on = first(m["day"] for m in made if cents_for(m["line"]["price"], m["grams"]) - m["line"]["estimates"][0][1]
                       != m["cents"])
-    seen = first(x["day"] for x in weighed if x["seen"] != x["off"])
-    s.fault("tray", (CO, TAKEN, [_TAKE]), (s.day(TRAY_DAY), s.day(TRAY_DAY + 1)), ("tray-log", "tray-rec"))
-    s.fault("check", (SW, CHECKED, [_WEIGHED]), (s.day(seen), s.day(seen + 1)), ("check-log", "check-rec"))
-    s.fault("change", (SW, PLACE, [_ESTIMATES, _RUN]), (s.day(changed), s.day(changed - 1)), ("change-log", "change-rec"))
-    s.fault("split", (SW, ONCE, [_RUN]), (s.day(missed), s.day(missed + 1)), ("split-log", "split-rec"))
-    s.fault("cap", (LS, GRAMS, [_BOOK]), (s.day(capped_on), s.day(capped_on - 1)), ("cap-log", "cap-rec"))
+    seen = first(m["day"] for m in made if "check" in spoiled(m))
+    s.fault("tray", (CO, TAKEN, [_TAKE]), s.day(tray), ("tray-log", "tray-rec"))
+    s.fault("check", (SW, CHECKED, [_WEIGHED]), s.day(seen), ("check-log", "check-rec"))
+    s.fault("change", (SW, PLACE, [_ESTIMATES, _RUN]), s.day(changed), ("change-log", "change-rec"))
+    s.fault("split", (SW, ONCE, [_RUN]), s.day(missed), ("split-log", "split-rec"))
+    s.fault("cap", (LS, GRAMS, [_BOOK]), s.day(capped_on), ("cap-log", "cap-rec"))
     s.lead("price", "the new price list, HB-2499", r"price|2499", ["before-price", "not-price", "priced-right"])
     s.lead("twice", "readings counted twice since release 1.2.0 of weigh-picks", r"1\.2\.0|twice|double|weigh-picks",
            ["again", "before-again", "twice-release", "not-price"])
