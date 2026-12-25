@@ -183,6 +183,27 @@ t "validate: a run of tests over its limit is reported as a time limit" '[ "$rc"
 o="$(lim 60 env TMPDIR="$tmp/vscore" PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vscore.py" "$vsd" "$task" "$tmp/r" "" 2>&1)"; rc=$?
 t "validate: a scoring job within its limits names no time limit" '[ "$rc" = 0 ] && has "$o" "failed: ." && not "$o" "TIME  "'
 
+# The scoring jobs print TIME lines while the report prints: each line goes out in one write, or one line lands inside another.
+cat > "$tmp/vwrite.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import validate_chain as v
+class Out:
+    writes = []
+    def write(self, text):
+        self.writes.append(text)
+    def flush(self):
+        pass
+out, sys.stdout = sys.stdout, Out()
+v.report(True, "one")
+v.report(False, "two", "why")
+v.time_line("three")
+writes, sys.stdout = sys.stdout.writes, out
+print(repr(writes))
+PY
+o="$(lim 60 env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/vwrite.py" "$vsd" 2>&1)"; rc=$?
+t "validate: every report line is one write, its newline included" '[ "$rc" = 0 ] && has "$o" "ok    one\\n" && has "$o" "FAIL  two: why\\n" && has "$o" "TIME  three\\n" && [ "$(printf "%s" "$o" | grep -o ", " | wc -l | tr -d " ")" = 2 ]'
+
 # ---- run-chain.sh against a fake claude ----
 fl="$tmp/log"; export_vars="FAKE_LOG FAKE_MODE FAKE_AT FAKE_COST FAKE_PLANT FAKE_LEAK"
 # the sessions work under $base, the runner records the commit of $co

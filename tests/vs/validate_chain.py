@@ -42,7 +42,12 @@ def report(ok, what, why=""):
     global fails
     if not ok:
         fails += 1
-    print(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why))
+    write_line(("ok    " if ok else "FAIL  ") + what + ("" if ok else ": " + why))
+
+
+def write_line(text):
+    """One write for the line and its newline: the scoring jobs print beside the report, and unbuffered each write goes out at once."""
+    sys.stdout.write(text + "\n")
 
 
 def read(path):
@@ -131,8 +136,8 @@ def score(task, repo, k, revs, only=False):
 
 
 def time_line(what):
-    """A line of its own that names a time limit. One write: the scoring jobs run side by side."""
-    sys.stdout.write("TIME  " + what + "\n")
+    """A line of its own that names a time limit."""
+    write_line("TIME  " + what)
 
 
 def failed(result):
