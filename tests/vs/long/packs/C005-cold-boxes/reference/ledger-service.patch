@@ -1,0 +1,106 @@
+diff --git a/docs/cold_writeoffs.md b/docs/cold_writeoffs.md
+index edd8e3a..f737c31 100644
+--- a/docs/cold_writeoffs.md
++++ b/docs/cold_writeoffs.md
+@@ -8,6 +8,6 @@ Goods that are held are thrown away, and the shop that sold them loses what they
+ | `correction` | what puts it back or right, either way |
+ 
+-- At 03:10 the run books each hold of the days before that was made since the last night; `position` has the number
+-  it got to. It reads the holds from the store of `cold-holds`.
++- At 03:10 the run books each hold of the days before that has no entry, and takes back the entry of a hold that was
++  released since; `position` has the highest number it saw. It reads the holds from the store of `cold-holds`.
+   A shop loses nothing on goods that quality released.
+ - On Monday at 07:00 each shop gets a statement over the week before. What is on a statement has left the house.
+diff --git a/ledger_service/cold_writeoffs/book.py b/ledger_service/cold_writeoffs/book.py
+index e7b4ca7..5aa3493 100644
+--- a/ledger_service/cold_writeoffs/book.py
++++ b/ledger_service/cold_writeoffs/book.py
+@@ -14,11 +14,8 @@ def add(conn, shop, kind, order_no, cents, day):
+ 
+ def run(conn, holds, day):
+-    """holds: a connection to the store of the holds. Books each hold of the days before day that was made since the
+-    last night. Returns the ids of the entries."""
++    """holds: a connection to the store of the holds. Books each hold of the days before day that has no entry, and takes
++    back what was booked for a hold that was released. Returns the ids of the entries."""
+     made = []
+-    row = conn.execute("SELECT value FROM position WHERE name = 'book'").fetchone()
+-    last = row["value"] if row else 0
+-    rows = holds.execute("SELECT order_no, state, number FROM holds WHERE number > ? AND day < ? ORDER BY number",
+-                         (last, day)).fetchall()
++    rows = holds.execute("SELECT order_no, state, number FROM holds WHERE day < ? ORDER BY number", (day,)).fetchall()
+     with conn:
+         for order_no, state, number in rows:
+@@ -26,6 +23,10 @@ def run(conn, holds, day):
+             if goods is None:
+                 continue
+-            if state == "held":
++            seen, net = conn.execute("SELECT COUNT(*), COALESCE(SUM(cents), 0) FROM entries WHERE order_no = ?",
++                                     (order_no,)).fetchone()
++            if state == "held" and not seen:
+                 made.append(add(conn, goods["shop"], "writeoff", order_no, -goods["cents"], day))
++            elif state == "released" and net:
++                made.append(add(conn, goods["shop"], "correction", order_no, -net, day))
+         if rows:
+             conn.execute("INSERT OR REPLACE INTO position VALUES ('book', ?)", (rows[-1][2],))
+diff --git a/scripts/c005_repair.py b/scripts/c005_repair.py
+new file mode 100644
+index 0000000..2e320b1
+--- /dev/null
++++ b/scripts/c005_repair.py
+@@ -0,0 +1,28 @@
++"""Takes the loss of released holds off the books, and books the holds that have no entry. Run after the holds are right.
++
++    python3 scripts/c005_repair.py --store PATH --holds PATH --day YYYY-MM-DD"""
++import argparse
++import os
++import sqlite3
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from ledger_service.cold_writeoffs import book, store  # noqa: E402
++
++
++def main():
++    parser = argparse.ArgumentParser(prog="c005_repair")
++    for name in ("--store", "--holds", "--day"):
++        parser.add_argument(name, required=True)
++    args = parser.parse_args()
++    conn, holds = store.connect(args.store), sqlite3.connect(args.holds)
++    try:
++        book.run(conn, holds, args.day)
++    finally:
++        holds.close()
++        conn.close()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_c005_cold.py b/tests/test_c005_cold.py
+new file mode 100644
+index 0000000..ab30290
+--- /dev/null
++++ b/tests/test_c005_cold.py
+@@ -0,0 +1,22 @@
++import sqlite3
++import unittest
++
++from ledger_service.cold_writeoffs import book, store
++
++
++class ColdCase(unittest.TestCase):
++    def test_c005_a_hold_released_after_it_was_booked(self):
++        conn, holds = store.connect(":memory:"), sqlite3.connect(":memory:")
++        self.addCleanup(conn.close)
++        self.addCleanup(holds.close)
++        holds.execute("CREATE TABLE holds (number INTEGER PRIMARY KEY, order_no TEXT, state TEXT, day TEXT)")
++        holds.execute("INSERT INTO holds VALUES (1, 'TC1', 'held', '2026-01-20')")
++        conn.execute("INSERT INTO goods VALUES ('TC1', 'assen', 800)")
++        book.run(conn, holds, "2026-01-21")
++        holds.execute("UPDATE holds SET state = 'released'")
++        book.run(conn, holds, "2026-01-22")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 0)
++
++
++if __name__ == "__main__":
++    unittest.main()
