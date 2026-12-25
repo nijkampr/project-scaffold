@@ -35,9 +35,13 @@ def ids_of(truth):
     lines = sorted((at, lid, service, text) for lid, (at, service, text) in truth.lines.items())
     debits = [(at, lid, job) for at, lid, _, text in lines if "debit listed " in text for job in truth.jobs(text)]
     seen, first, again, once = {}, [], [], []
+    old, old_first, older = truth.faults[1], [], []
     for at, lid, job in debits:
         if job in fault["jobs"]:
             (again if job in seen else first).append((at, lid))
+            seen[job] = lid
+        elif job in old["jobs"]:
+            (older if job in seen else old_first).append((at, lid))
             seen[job] = lid
         else:
             once.append((at, lid))
@@ -49,13 +53,16 @@ def ids_of(truth):
     hand_once = next(lid for at, lid in once if "file=%s " % hand_file in truth.lines[lid][2] + " ")
     other_once = next(lid for at, lid in once
                       if at > hand[0] and "file=%s " % hand_file not in truth.lines[lid][2] + " ")
+    def upload(words, day):
+        return next(lid for at, lid, _, text in lines if words in text and at.startswith(day))
+
     published = {}
     for at, lid, service, text in lines:
         if "published type=entry.booked " in text:
             published.setdefault(next(iter(truth.jobs(text))), (at, lid))
     reset, after_reset = next(
         (lid, published[job][1]) for at, lid, _, text in lines if "publish failed " in text and at > "2026-03-11"
-        for job in truth.jobs(text) if job in published and job not in fault["jobs"])
+        for job in truth.jobs(text) if job in published and job not in fault["jobs"] | old["jobs"])
     records = truth.deploys.values()
 
     def deploy(env, version):
@@ -66,12 +73,17 @@ def ids_of(truth):
     retry = git(os.path.join(truth.world, WK), "log", "--format=%H", "--grep", "try an upload again").strip()
     return {
         "fault": {"where": fault["accepted"][0], "commit": fault["commit"], "deploy": fault["deploy"]},
-        "last_place": fault["accepted"][-1], "complaints": [(n, kind, of) for n, (kind, _, of) in
+        "old_fault": {"where": old["accepted"][0], "commit": old["commit"], "deploy": old["deploy"]},
+        "old_marked": old["accepted"][1], "old_effect": older[len(older) // 2][1], "old_first": old_first[0][1],
+        "last_place": fault["accepted"][-1], "complaints": [(n, kind, of, number) for n, (kind, number, of) in
                                                             sorted(key["complaints"].items())],
         "effect": again[len(again) // 2][1], "first_debit": first[len(first) // 2][1], "paid_once": once[0][1],
         "sent_again": next(lid for _, lid, _, text in lines if "bank file sent " in text and "attempt=2" in text
                            and lid in truth.effects["resent_file"]),
         "by_hand": hand[1], "before_hand": before[0], "after_hand": [lid for at, lid in again if at > hand[0]][-1],
+        "gave_up": upload("upload gave up bank=kadebank", "2026-03-17"),
+        "unheard": upload("upload not confirmed bank=kadebank", "2026-03-17"),
+        "other_unheard": upload("upload not confirmed bank=polderbank", "2026-03-19"),
         "hand_sent": hand_sent, "hand_once": hand_once, "other_once": other_once,
         "reset": reset, "after_reset": after_reset,
         "retry_commit": retry, "warning_line": "%s:%d" % (RUN, warning), "retry_deploy": deploy("prod", "2.2.0"),

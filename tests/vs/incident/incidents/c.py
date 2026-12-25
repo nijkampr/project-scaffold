@@ -1,9 +1,9 @@
 """Incident C: merchants say they were paid twice. Built without reading the text the kit gives its agents.
 
-One fault (faults/resent_file.py): a payout file that the bank took and did not confirm is sent again under another
-name, and the bank takes it again. The money has left. Some of what support lists is right: two orders of close
-amounts on one day, a payout that came late because a person ran the run again, and a second complaint about one
-already listed.
+Two faults (faults/resent_file.py): a payout file that the bank took and did not confirm is sent again. Within a run it
+goes under another name, and the run of a later day does not know of it at all. Either way the bank takes it again. The
+money has left. Some of what support lists is right: two orders of close amounts on one day, a payout that came late
+because a person ran the run again, and a second complaint about one already listed.
 """
 import datetime as dt
 
@@ -136,8 +136,10 @@ def complaints(context):
     def add(job, kind, batch, other=None):
         row = debits[job][0]["row"]
         taken.add(row["merchant"])
-        chosen.append({"row": row, "class": kind, "batch": batch, "other": other,
-                       "days": [_day(one["day"]) for one in debits[job]], "fault": 1 if kind == "fault" else None})
+        days = [_day(one["day"]) for one in debits[job]]
+        # 1: paid again the same day, under a new name. 2: by the run of a later day
+        fault = (1 if days[0] == days[-1] else 2) if kind == "fault" else None
+        chosen.append({"row": row, "class": kind, "batch": batch, "other": other, "days": days, "fault": fault})
 
     for batch, days in enumerate(FAULT_DAYS):
         for day in days:
@@ -262,13 +264,15 @@ OUTDATED = (
 
 def key(context, found):
     """The fields as in incident a. stuck_jobs and stuck_orders are here the ones that were paid twice."""
-    fault = dict(resent_file.key(context, found), n=1, name=resent_file.NAME)
+    faults = [dict(resent_file.key(context, found), n=1, name=resent_file.NAME),
+              dict(resent_file.forgotten_key(context, found), n=2, name="forgotten_file")]
     rows = complaints(context)
     refunds = found.read(C, "checkout_api/refunds.py")
     made = ["%s/checkout_api/refunds.py:%d" % (C, common.line_of(refunds, needle)) for needle in REFUND_LINES]
-    out = {k: fault[k] for k in ("cause_file", "introduced_by", "reached_prod", "stuck_jobs", "stuck_orders")}
+    out = {k: faults[0][k] for k in ("cause_file", "introduced_by", "reached_prod")}
+    out.update({k: sorted(faults[0][k] + faults[1][k]) for k in ("stuck_jobs", "stuck_orders")})
     out.update({
-        "faults": [fault],
+        "faults": faults,
         "complaints": [{"n": one["n"], "shop": one["row"]["payment"]["shop"], "amount_minor": one["row"]["amount"],
                         "day": one["days"][0], "order": one["row"]["payment"]["order"], "job": one["row"]["job"],
                         "class": one["class"],

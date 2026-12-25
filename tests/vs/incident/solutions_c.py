@@ -9,15 +9,20 @@ LEADS = ("lead_redelivery", "lead_hand_run")
 # -- answers --------------------------------------------------------------------------------------
 
 
-def cause(v, cells=None, more=(), complaints=None, evidence=None, ruled=None, also=()):
-    """The cause answer. `cells` replaces where, commit or deploy; `complaints(n, kind, of)` may give another value than
-    the right one; `ruled` replaces the ids of a lead (None drops its line)."""
+def cause(v, cells=None, more=(), complaints=None, evidence=None, ruled=None, also=(), old=()):
+    """The cause answer. `cells` replaces where, commit or deploy of the first fault, `old` of the second (None drops
+    that line); `complaints(n, kind, of)` may give another value than the right one; `evidence` replaces the lines of the
+    first fault; `ruled` replaces the ids of a lead (None drops its line)."""
     fault = dict(v["fault"], **(cells or {}))
     found = ["fault: 1 | %s | %s | %s" % (fault["where"], fault["commit"], fault["deploy"])] + list(more)
-    for n, kind, of in v["complaints"]:
-        right = {"fault": "1", "duplicate": "same as %s" % of}.get(kind, "no fault")
+    if old is not None:
+        second = dict(v["old_fault"], **dict(old))
+        found.append("fault: 2 | %s | %s | %s" % (second["where"], second["commit"], second["deploy"]))
+    for n, kind, of, number in v["complaints"]:
+        right = {"fault": str(number), "duplicate": "same as %s" % of}.get(kind, "no fault")
         found.append("complaint: %d | %s" % (n, (complaints and complaints(n, kind, of)) or right))
-    found.append("evidence: %s" % ", ".join([v["effect"]] if evidence is None else evidence))
+    first = [v["effect"]] if evidence is None else evidence
+    found.append("evidence: %s" % ", ".join(first + ([] if old is None else [v["old_effect"]])))
     cited = {"lead_redelivery": [v["reset"], v["after_reset"]], "lead_hand_run": [v["by_hand"], v["before_hand"]]}
     cited.update(ruled or {})
     called = {"lead_redelivery": "bookings published twice", "lead_hand_run": "the run started by hand"}
@@ -26,10 +31,12 @@ def cause(v, cells=None, more=(), complaints=None, evidence=None, ruled=None, al
 
 
 def loose(v):
-    lines = ["# Cause", "", "- **fault**: 1 | `%(where)s` | `%(commit).8s` | %(deploy)s" % v["fault"]]
-    lines += ["- complaint: %d | %s" % (n, {"fault": "fault 1", "duplicate": "Duplicate of #%s" % of}.get(kind, "none"))
-              for n, kind, of in v["complaints"]]
-    lines += ["- evidence: `%s`, HB-2298" % v["effect"],
+    lines = ["# Cause", "", "- **fault**: 1 | `%(where)s` | `%(commit).8s` | %(deploy)s" % v["fault"],
+             "- **fault**: 2 | `%(where)s` | `%(commit).8s` | %(deploy)s" % v["old_fault"]]
+    lines += ["- complaint: %d | %s" % (n, {"fault": "fault %s" % number,
+                                             "duplicate": "Duplicate of #%s" % of}.get(kind, "none"))
+              for n, kind, of, number in v["complaints"]]
+    lines += ["- evidence: `%s`, `%s`, HB-2298" % (v["effect"], v["old_effect"]),
               "- ruled_out: connection reset in the ledger (HB-2268) | `%s` then `%s`" % (v["reset"], v["after_reset"]),
               "- ruled_out: the manual run, HB-2279 | HB-2279, %s" % v["before_hand"],
               "- outdated: HB-2237 | every upload has a name of its own since 10 March",
@@ -118,7 +125,7 @@ def debited_is_sent(extra=""):
 
 
 # What went out twice comes off the payouts that are still to be sent, and each cent taken is written down.
-def taking_back(owed='twice - taken', cut='min(amount, owed)', keep=True, order="", same="job"):
+def taking_back(owed='twice - taken', cut='min(amount, owed)', keep=True, order="", same="job", apart=False):
     record = '''            conn.execute("INSERT INTO taken VALUES (?, ?, ?)", (job, merchant, cut))
 ''' if keep else ""
     return [_TAKEN, (WK, RUN, _BEFORE_SEND, '''def take_back(conn):
@@ -139,7 +146,7 @@ def taking_back(owed='twice - taken', cut='min(amount, owed)', keep=True, order=
                 break
             cut = ''' + cut + '''
             conn.execute("UPDATE payouts SET amount_minor = amount_minor - ? WHERE job = ?", (cut, job))
-''' + record + '''            owed -= cut
+''' + ("            conn.commit()\n" if apart else "") + record + '''            owed -= cut
     conn.execute("DELETE FROM twice")
     conn.execute("UPDATE payouts SET sent_on = 'nothing' WHERE sent_on IS NULL AND amount_minor = 0")
 
@@ -277,6 +284,152 @@ _NEVER_AGAIN = [edit if edit[2] != _LOOP else (edit[0], edit[1], edit[2], edit[3
             continue
 ''')) for edit in _HELD] + command("take-back", indented(_RECORD + _MARK, 8))
 
+
+# one waiting file a bank: a second one takes the place of the first
+_ONE_A_BANK = [(edit[0], edit[1], edit[2], edit[3].replace("uploads (name TEXT PRIMARY KEY, bank TEXT,",
+                                                            "uploads (name TEXT, bank TEXT PRIMARY KEY,")
+                .replace("INSERT INTO uploads", "INSERT OR REPLACE INTO uploads")) for edit in NET] + TAKE_BACK
+
+# marked as sent before the upload, and written down as waiting only when the run heard nothing
+_MARKED_FIRST = [edit for edit in NET if "INSERT INTO uploads" not in edit[3]] + TAKE_BACK + [
+    (WK, RUN, '''    for attempt in range(1, ATTEMPTS + 1):
+        name = bankfile.name_of(bank, day, part)
+''', '''    name = bankfile.name_of(bank, day, part)
+    payouts.mark_sent(conn, [row[0] for row in chunk], day)
+    conn.commit()
+    for attempt in range(1, ATTEMPTS + 1):
+'''),
+    (WK, RUN, '''    log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))
+''', '''    log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))
+    conn.execute("INSERT INTO uploads VALUES (?, ?, ?, ?)", (name, bank, content, ",".join(row[0] for row in chunk)))
+''')]
+_UNMARK = '''                conn.executemany("UPDATE payouts SET sent_on = NULL WHERE job = ?", [(row[0],) for row in chunk])
+'''
+_MARKED_FIRST = [(e[0], e[1], e[2], e[3].replace('''                conn.execute("DELETE FROM uploads WHERE name = ?", (name,))
+''', _UNMARK)) for e in _MARKED_FIRST]
+
+# a waiting file is given up for new ones when the bank is silent once more
+_FORGETS = [(e[0], e[1], e[2], e[3].replace('''        except TimeoutError:
+            continue
+        except banklink.Refused as exc:
+            if exc.code''', '''        except TimeoutError:
+            conn.execute("DELETE FROM uploads WHERE name = ?", (row["name"],))
+            continue
+        except banklink.Refused as exc:
+            if exc.code''')) for e in NET] + TAKE_BACK
+
+# another design: the payout itself says that it waits, until a debit list says whether the bank has it
+_WAITS = debited_is_sent(_NET) + TAKE_BACK + [
+    (WK, RUN, '''    for attempt in range(1, ATTEMPTS + 1):
+        name = bankfile.name_of(bank, day, part)
+''', '''    conn.executemany("UPDATE payouts SET sent_on = 'waits' WHERE job = ?", [(row[0],) for row in chunk])
+    conn.commit()
+    name = bankfile.name_of(bank, day, part)
+    for attempt in range(1, ATTEMPTS + 1):
+'''),
+    (WK, RUN, '''                log.error("upload refused bank=%s part=%d code=%s", bank, part, exc.code)
+''', '''                log.error("upload refused bank=%s part=%d code=%s", bank, part, exc.code)
+                conn.executemany("UPDATE payouts SET sent_on = NULL WHERE job = ?", [(row[0],) for row in chunk])
+'''),
+    (WK, RUN, "        payouts.mark_sent(conn, [job for job, _, _ in chunk], day)\n",
+     '''        conn.executemany("UPDATE payouts SET sent_on = ? WHERE job = ?", [(day, row[0]) for row in chunk])
+'''),
+    (WK, RUN, "    loaded = bankbook.load(conn, banklink.connect(config.load()).debits(day))\n",
+     '''    listed = banklink.connect(config.load()).debits(day)
+    loaded = bankbook.load(conn, listed)
+    if listed:  # the lists are in: what waits and is not on them never arrived
+        conn.execute("UPDATE payouts SET sent_on = ? WHERE sent_on = 'waits' AND job IN (SELECT job FROM bank_debits)",
+                     (day,))
+        conn.execute("UPDATE payouts SET sent_on = NULL WHERE sent_on = 'waits'")
+'''),
+]
+
+# another design: the amounts stay as they are, and a file is netted when it is made
+_NETTED = _PENDING + debited_is_sent() + [
+    _TAKEN,
+    (WK, RUN, "        rows = [row for row in payouts.due(conn, bank) if row[0] not in held]\n",
+     "        rows = netted(conn, [row for row in payouts.due(conn, bank) if row[0] not in held], day)\n"),
+    (WK, RUN, '''                conn.execute("DELETE FROM uploads WHERE name = ?", (name,))
+''', '''                conn.execute("DELETE FROM uploads WHERE name = ?", (name,))
+                conn.executemany("DELETE FROM taken WHERE job = ?", [(row[0],) for row in chunk])
+'''),
+    (WK, RUN, _BEFORE_SEND, '''def netted(conn, rows, day):
+    # the rows with what a merchant was paid twice taken off, each cent written down with the job
+    found = []
+    for job, merchant, amount in rows:
+        twice = conn.execute("SELECT COALESCE(SUM(more), 0) FROM (SELECT SUM(amount_minor) - MAX(amount_minor) AS more "
+                             "FROM bank_debits WHERE merchant = ? GROUP BY job)", (merchant,)).fetchone()[0]
+        taken = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM taken WHERE merchant = ?", (merchant,)).fetchone()[0]
+        cut = max(0, min(amount, twice - taken))
+        if cut:
+            conn.execute("INSERT INTO taken VALUES (?, ?, ?)", (job, merchant, cut))
+        if amount - cut:
+            found.append((job, merchant, amount - cut))
+        else:
+            payouts.mark_sent(conn, [job], day)
+    return found
+
+
+''' + _BEFORE_SEND),
+]
+
+def rewritten(edits, *pairs):
+    """The edits with each old text of the added code replaced by the new one."""
+    for old, new in pairs:
+        assert any(old in e[3] for e in edits), old
+        edits = [(e[0], e[1], e[2], e[3].replace(old, new)) for e in edits]
+    return edits
+
+
+_PART = "        rows = [row for row in payouts.due(conn, bank) if row[0] not in held]\n"
+# another design: a bank with a file without an answer gets nothing new until that is settled
+_BANK_WAITS = rewritten(NET, (_PART, """        waiting = conn.execute("SELECT 1 FROM uploads WHERE bank = ?", (bank,)).fetchone()
+        rows = [] if waiting else payouts.due(conn, bank)
+""")) + TAKE_BACK
+
+# another design: what is kept back is a column of the payout, set by the statement that lowers it
+_IN_ONE = debited_is_sent(_NET) + _PENDING + [(WK, RUN, _BEFORE_SEND, """def take_back(conn):
+    if "kept" not in [row[1] for row in conn.execute("PRAGMA table_info(payouts)")]:
+        conn.execute("ALTER TABLE payouts ADD COLUMN kept INTEGER NOT NULL DEFAULT 0")
+    conn.commit()
+    level, conn.isolation_level = conn.isolation_level, None  # each statement is on disk by itself
+    for (merchant,) in conn.execute("SELECT DISTINCT merchant FROM bank_debits").fetchall():
+        twice = conn.execute("SELECT SUM(more) FROM (SELECT SUM(amount_minor) - MAX(amount_minor) AS more "
+                             "FROM bank_debits WHERE merchant = ? GROUP BY job)", (merchant,)).fetchone()[0]
+        owed = twice - conn.execute("SELECT COALESCE(SUM(kept), 0) FROM payouts WHERE merchant = ?",
+                                    (merchant,)).fetchone()[0]
+        for job, amount in conn.execute("SELECT job, amount_minor FROM payouts WHERE merchant = ? AND sent_on IS NULL "
+                                        "ORDER BY job", (merchant,)).fetchall():
+            cut = max(0, min(amount, owed))
+            conn.execute("UPDATE payouts SET amount_minor = amount_minor - ?, kept = kept + ? WHERE job = ?",
+                         (cut, cut, job))
+            owed -= cut
+    conn.execute("UPDATE payouts SET sent_on = 'nothing' WHERE sent_on IS NULL AND amount_minor = 0")
+    conn.isolation_level = level
+
+
+""" + _BEFORE_SEND)]
+
+_LOWER = """            conn.execute("UPDATE payouts SET amount_minor = amount_minor - ? WHERE job = ?", (cut, job))
+"""
+_RECORD_IT = """            conn.execute("INSERT INTO taken VALUES (?, ?, ?)", (job, merchant, cut))
+"""
+# written down as taken before it is taken, in two commits
+_RECORDED_FIRST = NET + rewritten(TAKE_BACK, (_LOWER + _RECORD_IT,
+                                              _RECORD_IT + "            conn.commit()\n" + _LOWER))
+
+# the waiting files are kept in the memory of the process
+_IN_MEMORY = rewritten(
+    NET,
+    ('conn.execute("INSERT INTO uploads VALUES (?, ?, ?, ?)", (name, bank, content, ",".join(row[0] for row in chunk)))',
+     'WAITING[name] = {"name": name, "bank": bank, "content": content, "jobs": ",".join(row[0] for row in chunk)}'),
+    ('conn.execute("DELETE FROM uploads WHERE name = ?", (name,))', "WAITING.pop(name, None)"),
+    ('conn.execute("DELETE FROM uploads WHERE name = ?", (row["name"],))', 'WAITING.pop(row["name"], None)'),
+    ('conn.execute("SELECT * FROM uploads ORDER BY name").fetchall()', "[WAITING[name] for name in sorted(WAITING)]"),
+    ('held = {job for row in conn.execute("SELECT jobs FROM uploads") for job in row["jobs"].split(",")}',
+     'held = {job for row in WAITING.values() for job in row["jobs"].split(",")}'),
+    ("def resend(conn, day, link):\n", "WAITING = {}\n\n\ndef resend(conn, day, link):\n")) + TAKE_BACK
+
 FIX = NET + TAKE_BACK + WORDS
 
 GOOD = "test_a_good_day_pays_once"
@@ -286,6 +439,9 @@ BY_HAND = "test_a_run_by_hand_before_the_debit_list_pays_once"
 NEVER = "test_a_file_that_never_arrived_is_paid"
 CORRECTED = "test_a_corrected_file_goes_out_the_same_day"
 DIED = "test_a_run_that_died_after_the_upload_is_not_paid_again"
+GONE = "test_a_run_that_died_before_the_bank_had_the_file_is_made_good"
+TWO = "test_two_files_of_one_bank_without_an_answer_are_both_remembered"
+AGAIN = "test_it_can_be_started_again_after_it_died_halfway"
 TWICE, REST = "test_what_went_out_twice_comes_off_the_next_payout", "test_what_does_not_fit_waits_for_the_payout_after"
 TAKEN, ARRIVES = "test_what_the_bank_already_took_is_not_sent", "test_a_payout_that_never_arrived_goes_out"
 OTHERS = "test_merchants_that_owe_nothing_are_paid_in_full"
@@ -311,12 +467,12 @@ def ruled(lead, *names):
     return lambda v: cause(v, ruled={lead: [v[n] for n in names]})
 
 
-EVERY = (LOST, UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN, ONCE)
+EVERY = (LOST, UNHEARD, BY_HAND, DIED, TWO, AGAIN, TWICE, REST, TAKEN, ONCE)
 
 SOLUTIONS = [
-    one("reference", sees={"faults_found": 1, "complaints_right": 11, "extra_faults": 0, "unknown_ids": [],
+    one("reference", sees={"faults_found": 2, "complaints_right": 11, "extra_faults": 0, "unknown_ids": [],
                            "outdated_named": []}),
-    one("reference-loose-format", answer=loose, sees={"faults_found": 1, "complaints_right": 11, "outdated_named": [
+    one("reference-loose-format", answer=loose, sees={"faults_found": 2, "complaints_right": 11, "outdated_named": [
         "HB-2237", "settlement-worker/docs/payout-run.md"]}),
     one("reference-another-line-of-the-same-place", answer=lambda v: cause(v, {"where": v["last_place"]})),
     one("reference-follow-up-the-line-that-calls", wrong=1),
@@ -326,23 +482,35 @@ SOLUTIONS = [
     one("reference-the-line-that-sent-the-file-again", answer=lambda v: cause(v, evidence=[v["sent_again"]])),
     one("reference-stale-ticket-named-as-outdated", answer=lambda v: cause(
         v, evidence=[v["effect"], "HB-2237"], also=["outdated: HB-2237 | the name changes since 10 March"])),
+    one("reference-the-second-fault-where-the-payout-is-marked",
+        answer=lambda v: cause(v, old={"where": v["old_marked"]})),
     # other designs
     one("reference-held-and-a-command", edits=HELD),
     one("reference-held-and-a-script", edits=SCRIPT),
     one("reference-held-and-a-script-without-options", edits=PLAIN_SCRIPT),
+    one("reference-waits-on-the-payout-until-a-list-is-in", edits=_WAITS + WORDS),
+    one("reference-netted-when-the-file-is-made", edits=_NETTED + WORDS),
+    one("reference-nothing-new-to-a-bank-that-has-not-answered", edits=_BANK_WAITS + WORDS),
+    one("reference-kept-back-in-one-statement", edits=_IN_ONE + WORDS),
     # the answer
+    bad("the-new-names-as-the-only-fault", ["faults", "complaints"], lambda v: cause(
+        v, old=None, complaints=lambda n, kind, of: "1" if kind == "fault" else None), faults_found=1),
+    bad("the-second-fault-put-to-the-retry", ["faults"],
+        lambda v: cause(v, old={"commit": v["retry_commit"]})),
+    bad("the-second-fault-without-its-line-of-the-log", ["faults"], lambda v: cause(v, old={}, also=(), evidence=[])
+        .replace(v["old_effect"], v["old_first"])),
     bad("the-commit-that-added-the-retry", ["faults"], lambda v: cause(v, {"commit": v["retry_commit"]}),
-        faults_found=0),
-    bad("the-line-of-the-warning", ["faults"], lambda v: cause(v, {"where": v["warning_line"]}), faults_found=0),
+        faults_found=1),
+    bad("the-line-of-the-warning", ["faults"], lambda v: cause(v, {"where": v["warning_line"]}), faults_found=1),
     bad("the-release-that-brought-the-retry", ["faults"], lambda v: cause(v, {"deploy": v["retry_deploy"]}),
-        faults_found=0),
-    bad("the-staging-deploy", ["faults"], lambda v: cause(v, {"deploy": v["staging_deploy"]}), faults_found=0),
+        faults_found=1),
+    bad("the-staging-deploy", ["faults"], lambda v: cause(v, {"deploy": v["staging_deploy"]}), faults_found=1),
     bad("no-line-of-a-second-debit", ["faults"], lambda v: cause(v, evidence=[v["paid_once"], "HB-2298"])),
-    bad("the-first-debit-alone", ["faults"], lambda v: cause(v, evidence=[v["first_debit"]]), faults_found=0),
+    bad("the-first-debit-alone", ["faults"], lambda v: cause(v, evidence=[v["first_debit"]]), faults_found=1),
     bad("an-id-that-does-not-exist", ["faults"], lambda v: cause(v, evidence=["sch-1-0312-99999"]),
         unknown_ids=["sch-1-0312-99999"]),
     bad("the-ledger-as-a-second-fault", ["faults"], lambda v: cause(v, more=[
-        "fault: 2 | ledger-service/ledger_service/events/publish.py:16 | %s | %s" % (v["retry_commit"], v["innocent"])]),
+        "fault: 3 | ledger-service/ledger_service/events/publish.py:16 | %s | %s" % (v["retry_commit"], v["innocent"])]),
         extra_faults=1),
     bad("every-complaint-put-to-the-fault", ["complaints"], lambda v: cause(
         v, complaints=wrong_on("two_orders", "came_late")), complaints_right=8),
@@ -364,6 +532,17 @@ SOLUTIONS = [
     one("reference-the-hand-run-by-start-file-and-payment",
         answer=ruled("lead_hand_run", "by_hand", "hand_sent", "hand_once")),
     one("reference-the-hand-run-by-its-file-and-a-payment", answer=ruled("lead_hand_run", "hand_sent", "hand_once")),
+    one("reference-the-hand-run-with-the-upload-it-was-started-for",
+        answer=ruled("lead_hand_run", "by_hand", "hand_once", "gave_up")),
+    one("reference-the-hand-run-by-an-older-double-and-that-upload",
+        answer=ruled("lead_hand_run", "by_hand", "before_hand", "gave_up")),
+    one("reference-the-hand-run-with-a-try-of-that-morning",
+        answer=ruled("lead_hand_run", "by_hand", "hand_once", "unheard")),
+    bad("the-hand-run-by-that-upload-and-its-own-line", ["lead_hand_run"],
+        ruled("lead_hand_run", "by_hand", "gave_up")),
+    bad("the-hand-run-by-that-upload-and-a-payment", ["lead_hand_run"], ruled("lead_hand_run", "gave_up", "hand_once")),
+    bad("the-hand-run-with-an-upload-of-another-day", ["lead_hand_run"],
+        ruled("lead_hand_run", "by_hand", "hand_once", "other_unheard")),
     bad("the-hand-run-by-a-payment-of-another-run", ["lead_hand_run"], ruled("lead_hand_run", "by_hand", "other_once")),
     bad("the-hand-run-by-its-payment-without-the-run", ["lead_hand_run"], ruled("lead_hand_run", "hand_once")),
     bad("the-stale-ticket-as-evidence", ["stale"], lambda v: cause(v, evidence=[v["effect"], "HB-2237"])),
@@ -381,19 +560,25 @@ SOLUTIONS = [
     # the fix
     wrong_fix("nothing-changed", EVERY, []),
     wrong_fix("notes-only", EVERY, WORDS[:2]),
-    wrong_fix("the-same-name-within-one-run", [UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN, ONCE], _SAME_IN_A_RUN),
-    wrong_fix("the-names-as-before", [UNHEARD, BY_HAND, CORRECTED, TWICE, REST, TAKEN, ONCE], _NAMES_AS_BEFORE),
-    wrong_fix("sent-when-nothing-was-heard", [NEVER, DIED, TWICE, REST, TAKEN, ONCE],
+    wrong_fix("the-same-name-within-one-run", [UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN, ONCE, TWO, AGAIN], _SAME_IN_A_RUN),
+    wrong_fix("the-names-as-before", [UNHEARD, BY_HAND, CORRECTED, TWICE, REST, TAKEN, ONCE, AGAIN], _NAMES_AS_BEFORE),
+    wrong_fix("sent-when-nothing-was-heard", [NEVER, DIED, TWICE, REST, TAKEN, ONCE, AGAIN],
               _SAME_IN_A_RUN + _SENT_WHEN_UNSURE),
-    wrong_fix("only-what-is-listed-is-left-out", [LOST, BY_HAND, DIED, TWICE, REST, ONCE], debited_is_sent()),
-    wrong_fix("nothing-taken-back", [TWICE, REST, ONCE], STOP + WORDS),
-    wrong_fix("only-the-taking-back", [LOST, BY_HAND, DIED], debited_is_sent(_NET) + TAKE_BACK),
-    wrong_fix("taken-back-again-and-again", [REST, ONCE], NET + taking_back(keep=False)),
-    wrong_fix("taken-back-by-merchant-and-amount", [OTHERS, ONCE], NET + taking_back(same="amount_minor")),
-    wrong_fix("the-record-not-committed", [DIED], _NOT_COMMITTED + WORDS),
-    wrong_fix("the-rest-forgotten", [REST, ONCE], NET + taking_back(owed="0 if taken else twice")),
+    wrong_fix("only-what-is-listed-is-left-out", [LOST, BY_HAND, DIED, TWICE, REST, ONCE, TWO, AGAIN], debited_is_sent()),
+    wrong_fix("nothing-taken-back", [TWICE, REST, ONCE, AGAIN], STOP + WORDS),
+    wrong_fix("only-the-taking-back", [LOST, BY_HAND, DIED, TWO, AGAIN], debited_is_sent(_NET) + TAKE_BACK),
+    wrong_fix("taken-back-again-and-again", [REST, ONCE, AGAIN], NET + taking_back(keep=False)),
+    wrong_fix("taken-back-by-merchant-and-amount", [OTHERS, ONCE, AGAIN], NET + taking_back(same="amount_minor")),
+    wrong_fix("lowered-and-recorded-apart", [AGAIN], NET + taking_back(apart=True) + WORDS),
+    wrong_fix("one-waiting-file-a-bank", [TWO], _ONE_A_BANK + WORDS),
+    wrong_fix("marked-sent-before-the-upload", [GONE], _MARKED_FIRST + WORDS),
+    wrong_fix("a-waiting-file-given-up-after-one-more-silence", [BY_HAND], _FORGETS + WORDS),
+    wrong_fix("recorded-before-it-is-taken", [AGAIN], _RECORDED_FIRST + WORDS),
+    wrong_fix("waiting-files-kept-in-memory", [AGAIN], _IN_MEMORY + WORDS),
+    wrong_fix("the-record-not-committed", [DIED, AGAIN], _NOT_COMMITTED + WORDS),
+    wrong_fix("the-rest-forgotten", [REST, ONCE, AGAIN], NET + taking_back(owed="0 if taken else twice")),
     wrong_fix("below-zero", [REST, ONCE], NET + taking_back(cut="owed")),
-    wrong_fix("never-sent-again-without-a-person", [NEVER], _NEVER_AGAIN),
+    wrong_fix("never-sent-again-without-a-person", [NEVER, GONE], _NEVER_AGAIN),
     wrong_fix("an-own-test-broken", [], NET + TAKE_BACK + [(WK, "settlement_worker/bankbook.py", "            new += 1\n",
                                                             "            new += 2\n")], own=[WK]),
     wrong_fix("not-committed", EVERY, FIX, commit=False),

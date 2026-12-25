@@ -25,7 +25,7 @@ from test_world import CO, COUNT, LG, REPOS, SC, WK, check, files, git, heads, r
 
 KEY_LINE = 'return "%s-%s-%02d-%s" % (CODES[bank], day.replace("-", ""), part, uuid.uuid4().hex[:6])'
 FILE, RUN = "settlement_worker/bankfile.py", "settlement_worker/payoutrun.py"
-MIX = {("fault", 1): 7, ("two_orders", None): 2, ("came_late", None): 1, ("duplicate", None): 1}
+MIX = {("fault", 1): 5, ("fault", 2): 2, ("two_orders", None): 2, ("came_late", None): 1, ("duplicate", None): 1}
 
 
 class World(shared.World):
@@ -94,6 +94,15 @@ def fault(w):
     check("fault: twice and no more, under two names, the same amount", all(
         len(ones) == 2 and ones[0]["file"] != ones[1]["file"] and ones[0]["amount"] == ones[1]["amount"]
         for ones in w.twice.values()))
+    days = {job: ones[0]["at"][:10] == ones[1]["at"][:10] for job, ones in w.twice.items()}
+    for n, same in ((1, True), (2, False)):
+        check("fault %d: its jobs are those paid again %s" % (n, "on the same day" if same else "on a later day"),
+              sorted(w.faults[n]["stuck_jobs"]) == sorted(j for j in days if days[j] == same),
+              (len(w.faults[n]["stuck_jobs"]), sum(days[j] == same for j in days)))
+    old = w.faults[2]
+    check("fault 2: it went out twice by hundreds and reached prod before the change of the names",
+          len(old["stuck_jobs"]) > 300 and old["reached_prod"] == w.first_prod(WK, old["introduced_by"])
+          and old["reached_prod"] != w.faults[1]["reached_prod"], (len(old["stuck_jobs"]), old["reached_prod"]))
     f = w.faults[1]
     path, number = f["cause_file"].rsplit(":", 1)
     live = w.running(WK)["version"]
@@ -110,28 +119,55 @@ def fault(w):
     check("fault: main has it too", KEY_LINE in w.tree[WK][FILE] and not f["fixed_on_main"])
 
 
-def released_code(w):
-    """What the code of two releases does with a bank that takes a file and does not confirm it, run, not read."""
-    script = (
-        "import datetime as dt\n"
-        "from settlement_worker import config, db, deferred, holds, payoutrun, settle, banklink\n"
-        "class Bank:\n"
-        "    names, files = set(), 0\n"
-        "    def put(self, bank, name, content):\n"
-        "        if name in self.names: raise banklink.Refused('DUPLICATE')\n"
-        "        self.names.add(name); self.files += 1\n"
-        "        if self.files == 1: raise TimeoutError\n"
-        "conn = db.connect(); conn.executescript(deferred.SCHEMA + holds.SCHEMA)\n"
-        "db.open_job(conn, 'J-00000001', 1000, 'EUR', 'harbor-books', 'instant'); settle.complete(conn, 'J-00000001', 'e')\n"
-        "bank = Bank(); payoutrun.run(conn, dt.datetime(2026, 3, 2, 6), bank, config.load({})); print(bank.files)\n")
+# a bank that takes the first file and does not confirm it; every later try of that run does not arrive
+_HEAR_NOTHING = """
+import datetime as dt, sys
+from settlement_worker import config, db, deferred, payoutrun, settle, banklink
+try:
+    from settlement_worker import holds
+    extra = holds.SCHEMA
+except ImportError:
+    extra = ""
+class Bank:
+    names, files, answers = set(), 0, []
+    def put(self, bank, name, content):
+        answer = self.answers.pop(0) if self.answers else "ok"
+        if answer == "down": raise TimeoutError
+        if name in self.names: raise banklink.Refused("DUPLICATE")
+        self.names.add(name); self.files += 1
+        if answer == "lost": raise TimeoutError
+conn = db.connect(); conn.executescript(deferred.SCHEMA + extra)
+db.open_job(conn, "J-00000001", 1000, "EUR", "harbor-books", "instant"); settle.complete(conn, "J-00000001", "e")
+bank = Bank()
+# same: the upload is tried again at once, or by a run a person starts that morning; next: the run of the day after
+bank.answers = ["lost"] + (["down", "down"] if sys.argv[1] == "next" else [])
+payoutrun.run(conn, dt.datetime(2026, 3, 2, 6), bank, config.load({}))
+bank.answers = []
+payoutrun.run(conn, dt.datetime(2026, 3, 3 if sys.argv[1] == "next" else 2, 9), bank, config.load({}))
+print(bank.files)
+"""
+SENDS = "payout run: the worker sends the bank files itself"
+RETRIES = "payout run: try an upload again when no confirmation comes"
+NAMES = "bankfile: a corrected file can go out the same day"
+
+
+def by_commit(w):
+    """What the code of each commit of the payout run does with an unconfirmed file, run, not read."""
+    repo = os.path.join(w.out, WK)
+    commits = {subject: git(repo, "log", "--format=%H", "--fixed-strings", "--grep", subject, "main").strip()
+               for subject in (SENDS, RETRIES, NAMES)}
     found = {}
-    for version in ("2.3.0", "2.4.0"):
-        folder = os.path.join(shared.SCRATCH, "release-" + version)
-        git(os.path.join(w.out, WK), "worktree", "add", "-q", "--detach", folder, "v" + version)
-        found[version] = run([sys.executable, "-B", "-c", script], cwd=folder).stdout.strip()
-        git(os.path.join(w.out, WK), "worktree", "remove", "--force", folder)
-    check("fault: the release before takes the file once, the one of 10 March twice",
-          found == {"2.3.0": "1", "2.4.0": "2"}, found)
+    for subject, commit in commits.items():
+        folder = os.path.join(shared.SCRATCH, "at-" + commit[:8])
+        git(repo, "worktree", "add", "-q", "--detach", folder, commit)
+        found[subject] = tuple(run([sys.executable, "-B", "-c", _HEAR_NOTHING, when], cwd=folder).stdout.strip()
+                               for when in ("same", "next"))
+        git(repo, "worktree", "remove", "--force", folder)
+    check("faults: how often the bank takes one payout, (the same day, the next day), at each commit",
+          found == {SENDS: ("1", "2"), RETRIES: ("1", "2"), NAMES: ("2", "2")}, found)
+    check("faults: each is introduced by the first commit whose code does it",
+          [w.faults[n]["introduced_by"] for n in (1, 2)] == [commits[NAMES], commits[SENDS]],
+          [w.faults[n]["introduced_by"] for n in sorted(w.faults)])
 
 
 def three_kinds(w):
@@ -147,7 +183,7 @@ def three_kinds(w):
     history = w.oneline[WK] + w.tree[WK]["CHANGELOG.md"]
     check("one grep: no commit subject or changelog line tells of a double payment or a new name",
           not re.search(r"twice|double|duplicat|unique|new name|uuid", history, re.I))
-    shared.greps(w, {1: KEY_LINE}, ("twice", "paid", "merchant", "upload", "attempt", "not confirmed",
+    shared.greps(w, {1: KEY_LINE, 2: "rows = payouts.due(conn, bank)"}, ("twice", "paid", "merchant", "upload", "attempt", "not confirmed",
                                     "gave up", "duplicate", "DUPLICATE", "bank file sent", "HB-2237", "HB-2279",
                                     "batch", "11 March", "ERROR", "WARNING", "retry", "name", r"2\.4\.0"))
 
@@ -233,6 +269,10 @@ def complaints(w):
             answer = "fault"
         else:
             answer = "came_late" if kind == "late" else "?"
+        if answer == "fault":
+            said = next(c for c in w.key["complaints"] if c["n"] == n)["fault"]
+            check("complaint %d: the fault is that of the days between its two payments" % n,
+                  said == (1 if ones[0]["at"][:10] == ones[1]["at"][:10] else 2), (said, ones))
         got.append((n, answer, seen.get(job) if kind == "bookkeeper" else None, job))
         seen.setdefault(job, n)
         check("complaint %d: the days it names are those the money came in" % n,
@@ -382,7 +422,7 @@ def main(argv):
         try:
             out = os.path.join(shared.SCRATCH, "world")
             w = World(out, generate.generate(out, seed, ("c",))["c"], seed)
-            for section in (determinism, shared.repos, shared.messages, fault, released_code, three_kinds,
+            for section in (determinism, shared.repos, shared.messages, fault, by_commit, three_kinds,
                             no_word_names_the_line, complaints, leads, harm, stated, followup, words, sizes):
                 try:
                     section(w)

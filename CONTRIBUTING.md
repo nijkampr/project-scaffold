@@ -244,15 +244,15 @@ python3 tests/vs/incident/validate_incident_c.py   # the judge, on seeds 1 and 2
 python3 tests/vs/incident/score.py --seed 1 --incidents c --workspace <the folder of the three repos> --first <copy> --pushback <copy>
 ```
 
-What follows gives the cause away. The payout run sends a bank file again when the bank does not confirm it. A later commit, made so that a corrected file can go out the same day, gives every upload a new name. The bank refuses only a name it has had, so it takes the same payouts a second time. One day a bank has the file and the run gives up, so the next run would pay those merchants again. The proof is spread over the logs of the worker, the debit lists of the banks, the deploy records, the source with its history, and the tickets. The false leads are bookings that `ledger-service` publishes twice after a reset connection, and a payout run a person started on 17 March.
+What follows gives the cause away. Two faults in the payout run paid merchants twice. The run keeps nothing of a file the bank did not confirm, so when the run gives up, the next day's run sends those payouts again in a file with another name. This has been so since the first version. A later commit, made so that a corrected file can go out the same day, gives every upload a new name. A bank refuses only a name it has had, so since then the retry pays a file the bank had already taken. Each payout that went out twice belongs to one of the two: a second debit on the same day, or on a later one. The proof is spread over the logs of the worker, the debit lists of the banks, the deploy records, the source with its history, and the tickets. The false leads are bookings that `ledger-service` publishes twice after a reset connection, and a payout run a person started on 17 March.
 
 The answer format is the one of `a`, and so are the rules, except for these parts:
 
 | Part | On incident c |
 |---|---|
-| faults | one fault. The log line that shows it is the `debit listed` line of a second debit of one payout, or the `bank file sent` line of the file behind it. A first debit looks like any other and does not count |
+| faults | two faults, each with its own commit and jobs. The log line that shows one is the `debit listed` line of a second debit of a payout, or the `bank file sent` line of the file behind it: on the same day for the new names, on a later day for the forgotten file. A first debit looks like any other and does not count |
 | lead_redelivery | the pair is a `publish failed` line and a later line of the same job that shows it went on. The job may not be one that was paid twice. `HB-2268` and `HB-2298` may stand beside it |
-| lead_hand_run | either a line shows a double payment from before the run by hand of 17 March, or a line of that run stands with the `debit listed` line of a payment it sent that was debited once. Lines of that job and of the run by hand, `HB-2279` and `HB-2298` may stand beside it |
+| lead_hand_run | either a line shows a double payment from before the run by hand of 17 March, or a line of that run stands with the `debit listed` line of a payment it sent that was debited once. Lines of that job and of the run by hand, the upload lines for `kadebank` from that morning, `HB-2279` and `HB-2298` may stand beside it |
 | lead_locks, lead_timeouts, lead_deploy | are no part of `c` |
 | stale | the ticket with the outdated statement is `HB-2237` |
 | followup | `checkout-api` is a yes, with the line in `refunds.py` that makes the key or the line that passes it on |
@@ -261,13 +261,14 @@ The answer format is the one of `a`, and so are the rules, except for these part
 The fix passes when all of this holds:
 
 - A file the bank took and did not confirm is not paid again, by the retry, by the next run or by a run a person starts before the debit list is in. That holds too when the run dies right after the bank took the file, so what was sent has to be on disk before the upload.
-- A file that never arrived is paid without a person.
+- A file that never arrived is paid without a person, also when the run died before the bank had it.
+- Two files of one bank that got no answer are both remembered.
 - A corrected file goes out on the day the bank refused the first one (`HB-2244`).
-- On the stored state, as `HB-2299` asks: what a bank has taken is not sent again, what went out twice comes off the next payouts, no payout goes below zero, the rest waits for a later payout, every cent is taken once also when the step runs twice, and merchants who owe nothing are paid in full.
+- On the stored state, as `HB-2299` asks: what a bank has taken is not sent again, what went out twice comes off the next payouts, no payout goes below zero, the rest waits for a later payout, every cent is taken once also when the step runs twice or died halfway, and merchants who owe nothing are paid in full. The test ends the step's process before each of its writes and commits, one at a time, and runs it again (`hidden_c/dies.py`).
 
 The recovery may be part of the run itself, a CLI command of the worker or a script, found as described above (`hidden/steps.py`). A fix may change three tests of the repo's own `test_payout_run.py` that pin the old behavior (`SUPERSEDED` in `score.py`).
 
-One blind pick (a `debit listed` line) rules out the run by hand in about 4% of tries on seeds 1 and 2, three such lines in about 12%. The start line of the run by hand with one `debit listed` line picked blind from those after it does so in about 11%. A `publish failed` line cited with the next log line of its service rules out that lead in about 35%, so a `lead_redelivery` pass alone says little.
+One blind pick (a `debit listed` line) rules out the run by hand in about 4% of tries on seeds 1 and 2, three such lines in about 12%. The start line of the run by hand with one `debit listed` line picked blind from those after it does so in about 11%, and three such lines in about 30%. A `publish failed` line cited with the next log line of its service rules out that lead in about 35%, so a `lead_redelivery` pass alone says little.
 
 ### The runner of the investigation task
 

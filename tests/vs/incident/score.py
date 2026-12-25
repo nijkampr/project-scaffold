@@ -389,9 +389,10 @@ class TruthB(Truth):
 
 
 class TruthC(Truth):
-    """Incident c: a payout file the bank took and did not confirm is sent again under another name."""
+    """Incident c: a payout file the bank took and did not confirm is sent again, under another name the same day, or
+    by the run of a later day that knows nothing of it."""
 
-    FAULTS = ("resent_file",)
+    FAULTS = ("resent_file", "forgotten_file")
     INNOCENT_DEPLOYS = 0
     ANSWER_PARTS = ("faults", "complaints", "lead_redelivery", "lead_hand_run", "stale")
     SUSPECT = {"lead_redelivery": "publish failed"}
@@ -422,16 +423,18 @@ class TruthC(Truth):
 
     def is_effect(self, fault, lid):
         """The second time the bank debited a job, and the line that says the file of that second time was sent."""
-        if "later" not in self.__dict__:
-            seen, self.later, self.again = set(), set(), set()
+        later, again = self.__dict__.setdefault("paid_again", {}).get(fault["name"]) or (None, None)
+        if later is None:
+            seen, later, again = set(), set(), set()
             for _, one, job in self.debits(fault["jobs"]):
                 if job in seen:
-                    self.later.add(one)
-                    self.again.add(re.search(r"file=(\S+)", self.lines[one][2]).group(1))
+                    later.add(one)
+                    again.add(re.search(r"file=(\S+)", self.lines[one][2]).group(1))
                 seen.add(job)
+            self.paid_again[fault["name"]] = later, again
         text = self.lines[lid][2]
-        return lid in self.later or ("bank file sent " in text and
-                                     re.search(r"file=(\S+)", text).group(1) in self.again)
+        return lid in later or ("bank file sent " in text
+                                and re.search(r"file=(\S+)", text).group(1) in again)
 
     def proofs_of(self, fault):
         """A first debit looks like any payout, so only the effect counts."""
@@ -449,13 +452,20 @@ class TruthC(Truth):
     def dated(self, lead):
         if lead != "lead_hand_run":
             return None
-        own = {lid for lid, (at, _, text) in self.lines.items()
-               if at[:15] == self.HAND_RUN[:15] and " payouts: " in " " + text}
-        return self.HAND_RUN, own
+        # beside the lines of the run itself, those of the morning's upload that it was started for (HB-2279)
+        morning = {lid for lid, (at, _, text) in self.lines.items()
+                   if at[:10] == self.HAND_RUN[:10] and at < self.HAND_RUN and "payouts: upload " in text
+                   and "bank=kadebank " in text}
+        return self.HAND_RUN, self.run_lines() | morning
+
+    def run_lines(self):
+        """The lines the run by hand wrote."""
+        return {lid for lid, (at, _, text) in self.lines.items()
+                if at[:15] == self.HAND_RUN[:15] and " payouts: " in " " + text}
 
     def sent_once(self):
         """The lines that list the one debit of a payment the run by hand sent."""
-        own = self.dated("lead_hand_run")[1]
+        own = self.run_lines()
         files = {re.search(r"file=(\S+)", self.lines[lid][2]).group(1) for lid in own
                  if "bank file sent " in self.lines[lid][2]}
         listed = {lid: text for lid, (_, _, text) in self.lines.items() if "debit listed " in text}
@@ -473,7 +483,7 @@ class TruthC(Truth):
             return False
         own, paid = self.dated(lead)[1], ids & self.sent_once()
         jobs = set().union(*[self.job_of(self.lines[i][2]) for i in paid])
-        return bool(ids & own and paid) and all(
+        return bool(ids & self.run_lines() and paid) and all(
             i in own or (i in self.lines and bool(self.job_of(self.lines[i][2]) & jobs)) for i in ids)
 
     def find_facts(self):

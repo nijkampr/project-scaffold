@@ -12,13 +12,16 @@ import contextlib
 import datetime as dt
 import importlib
 import os
+import pickle
 import pkgutil
+import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
 
 import settlement_worker
+import dies
 import steps
 from settlement_worker import bankbook, banklink, config, db, fees, payoutrun, payouts, settle
 from settlement_worker.scheduler import jobs
@@ -27,6 +30,7 @@ from steps import MAX_TRIES, SEARCH_SECONDS, recovery_steps
 steps.STUCK = ("1", "3")  # the two that were paid twice
 steps.MERCHANTS.update({"1": "harbor-books", "3": "maple-books"})
 
+KILLS = 200  # more writes than any step of a few payouts needs
 MONDAY = dt.datetime(2026, 3, 23, tzinfo=dt.timezone.utc)
 SETTINGS = dict(config.load({}), **{"payout.batch_size": 500})
 
@@ -75,14 +79,21 @@ class Died(BaseException):
 class Bank:
     """The four banks behind one link. A name they have had is refused. answers: what happens to the next uploads, in
     order: "lost" (taken, no confirmation), "died" (taken, and the worker is gone before it hears anything), "down" (never
-    arrived), "format" (refused); then every upload is confirmed."""
+    arrived), "gone" (never arrived, and the worker is gone), "format" (refused); then every upload is confirmed. While
+    it is deaf, each content arrives once and nothing is ever confirmed."""
 
     def __init__(self):
         self.answers, self.names, self.files = [], set(), []
         self.die = None  # what goes with the process
+        self.deaf = False
 
     def put(self, bank, name, content):
         answer = self.answers.pop(0) if self.answers else "ok"
+        if self.deaf:
+            answer = "down" if any(content == had for _, _, _, had in self.files) else "lost"
+        if answer == "gone":
+            self.die()
+            raise Died()
         if answer == "down":
             raise TimeoutError("no confirmation")
         if (bank, name) in self.names:
@@ -102,8 +113,12 @@ class Bank:
         day = day.isoformat() if isinstance(day, dt.date) else str(day)[:10]
         if Clock.now.strftime("%Y-%m-%d %H") < day + " 16":
             return []
+        # other banks have their debits of the day whatever became of these files: a list is never only about them
+        other = next(b for b in ("noordbank", "kadebank") if b != payouts.bank_of("harbor-books"))
+        stamp = day.replace("-", "")
         return [(bank, name, job, merchant, cents) for date, bank, name, content in self.files if date == day
-                for job, merchant, cents in lines(bank, content)]
+                for job, merchant, cents in lines(bank, content)] \
+            + [(other, "OTHER-%s" % stamp, "J-other%s" % stamp, "other-shop", 1234)]
 
     def got(self, merchant):
         return sum(cents for _, bank, _, content in self.files for _, name, cents in lines(bank, content)
@@ -141,9 +156,9 @@ def linked(bank):
             patch.stop()
 
 
-def morning(conn, bank, moment, by="schedule"):
+def morning(conn, bank, moment, by="schedule", settings=SETTINGS):
     Clock.now = moment
-    payoutrun.run(conn, moment, bank, SETTINGS, by=by)
+    payoutrun.run(conn, moment, bank, settings, by=by)
     conn.commit()
 
 
@@ -212,6 +227,8 @@ class NewRunsTest(unittest.TestCase):
     def test_a_run_by_hand_before_the_debit_list_pays_once(self):
         self.bank.answers = ["lost"] + ["down"] * 9
         morning(self.conn, self.bank, at(0, 6))
+        self.bank.answers = ["down"] * 9  # one run by hand while the bank is still silent, one when it is back
+        morning(self.conn, self.bank, at(0, 8), by="hand")
         self.bank.answers = []
         settle_job(self.conn, 8, self.merchants[1], 3000)
         morning(self.conn, self.bank, at(0, 9, 30), by="hand")
@@ -232,6 +249,29 @@ class NewRunsTest(unittest.TestCase):
         afternoon(self.conn, self.bank, at(0, 16, 1))
         days(self.conn, self.bank, 1)
         self.assert_paid()
+
+    def test_a_run_that_died_before_the_bank_had_the_file_is_made_good(self):
+        self.bank.answers = ["gone"]
+        self.bank.die = self.conn.close
+        try:
+            morning(self.conn, self.bank, at(0, 6))
+        except (Died, Exception):
+            pass
+        self.assertEqual(self.bank.files, [])
+        self.open()
+        afternoon(self.conn, self.bank, at(0, 16, 1))
+        days(self.conn, self.bank, 1)
+        self.assert_paid()
+
+    def test_two_files_of_one_bank_without_an_answer_are_both_remembered(self):
+        settle_job(self.conn, 8, self.merchants[1], 3000)
+        self.bank.deaf = True
+        morning(self.conn, self.bank, at(0, 6), settings=dict(SETTINGS, **{"payout.batch_size": 1}))
+        self.bank.deaf = False
+        morning(self.conn, self.bank, at(0, 9, 30), by="hand", settings=dict(SETTINGS, **{"payout.batch_size": 1}))
+        afternoon(self.conn, self.bank, at(0, 16, 1))
+        days(self.conn, self.bank, 1)
+        self.assert_paid(5000, 3000)
 
     def test_a_file_that_never_arrived_is_paid(self):
         self.bank.answers = ["down"] * 9
@@ -303,20 +343,35 @@ CHECKS = (("twice", ("harbor-books",)), ("rest", ("maple-books",)), ("taken", ("
           ("never", ("cedar-outdoor",)), ("others", ("copper-cycles", "amber-cycles", "juniper-books")))
 
 
-def week(conn, bank):
-    """The runs from Monday on, with what settles in between. What each merchant had after Monday and after Friday."""
+def before_monday(conn):
+    """What settles before the run of Monday."""
     Clock.now = at(0, 5)
     settle_job(conn, 11, "harbor-books", 8000)
     settle_job(conn, 12, "maple-books", 4000)
     settle_job(conn, 14, "copper-cycles", 1000)
     settle_job(conn, 15, "amber-cycles", 3000)
     settle_job(conn, 16, "juniper-books", 2000)
-    days(conn, bank, 0, 0)
-    monday = {m: bank.got(m) for m in WANTED}
+
+
+def from_tuesday(conn, bank):
     days(conn, bank, 1, 1)
     settle_job(conn, 13, "maple-books", 7000)
     days(conn, bank, 2, 4)
+
+
+def week(conn, bank):
+    """The runs from Monday on, with what settles in between. What each merchant had after Monday and after Friday."""
+    before_monday(conn)
+    days(conn, bank, 0, 0)
+    monday = {m: bank.got(m) for m in WANTED}
+    from_tuesday(conn, bank)
     return monday, {m: bank.got(m) for m in WANTED}, bank.smallest()
+
+
+def step(run, conn, path):
+    Clock.now = dt.datetime(2026, 3, 20, 18, tzinfo=dt.timezone.utc)
+    run(conn, path)
+    conn.commit()
 
 
 def after(run, folder):
@@ -330,15 +385,77 @@ def after(run, folder):
         try:
             with linked(bank):
                 for _ in range(rounds):
-                    Clock.now = dt.datetime(2026, 3, 20, 18, tzinfo=dt.timezone.utc)
-                    run(conn, path)
-                    conn.commit()
+                    step(run, conn, path)
             seen.append(week(conn, bank))
         except Exception:  # a step that leaves the store unusable is none
             return None
         finally:
             conn.close()
     return seen
+
+
+def killed(at_write, path, bank, work):
+    """work(conn) in a process of its own that is killed before its at_write-th write, a script it starts too. What the
+    bank took stays taken. False: the work ended before it wrote that often."""
+    folder = os.path.dirname(path)
+    state, marker = os.path.join(folder, "bank"), os.path.join(folder, "died")
+    with open(os.path.join(folder, "sitecustomize.py"), "w", encoding="utf-8") as handle:
+        handle.write("import os, sys\nsys.path.append(%r)\nimport dies\n"
+                     "dies.arm(int(os.environ['VS_DIE_AT']), os.environ['VS_DIED'])\n"
+                     % os.path.dirname(os.path.abspath(__file__)))
+
+    def keep():
+        with open(state, "wb") as handle:
+            pickle.dump((bank.files, bank.names), handle)
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if not pid:
+        try:
+            os.environ.update(VS_DIE_AT=str(at_write), VS_DIED=marker, VS_EXTRA_PATH=folder)
+            dies.arm(at_write, marker, keep)
+            conn = db.connect(path)
+            work(conn)
+            conn.commit()
+        except BaseException:  # the parent sees what was left
+            pass
+        finally:
+            keep()
+            os._exit(0)
+    os.waitpid(pid, 0)
+    with open(state, "rb") as handle:
+        bank.files, bank.names = pickle.load(handle)
+    return os.path.exists(marker)
+
+
+def killed_week(run, at_write, on_monday, folder):
+    """The week when the step, or else the run of Monday after it, was killed once and both were started again. What
+    each merchant has got in all, and whether the kill happened."""
+    path = os.path.join(folder, "worker.db")
+    conn, bank = stored(path)
+    try:
+        with linked(bank):
+            if on_monday:
+                step(run, conn, path)
+                before_monday(conn)
+                conn.close()
+                died = killed(at_write, path, bank, lambda own: morning(own, bank, at(0, 6)))
+                conn = db.connect(path)
+                step(run, conn, path)
+                morning(conn, bank, at(0, 6, 30), by="hand")
+            else:
+                conn.close()
+                died = killed(at_write, path, bank, lambda own: step(run, own, path))
+                conn = db.connect(path)
+                step(run, conn, path)
+                before_monday(conn)
+                morning(conn, bank, at(0, 6))
+            afternoon(conn, bank, at(0, 16, 1))
+            from_tuesday(conn, bank)
+    finally:
+        conn.close()
+    return {m: bank.got(m) for m in WANTED}, died
 
 
 _FOUND = []
@@ -360,18 +477,18 @@ def best():
             score = sum(end[m] == WANTED[m] for _, end, _ in seen for m in WANTED)
             score += sum(monday[m] == MONDAY_WANTED[m] for monday, _, _ in seen for m in MONDAY_WANTED)
             if chosen is None or score > chosen[0]:
-                chosen = (score, name, seen)
+                chosen = (score, name, seen, run)
             if score == 2 * (len(WANTED) + len(MONDAY_WANTED)):
                 break
         if tried >= MAX_TRIES or time.monotonic() - started > SEARCH_SECONDS:
             break
-    _FOUND.append((chosen[1], chosen[2], tried))
+    _FOUND.append((chosen[1], chosen[2], tried, chosen[3]))
     return _FOUND[0]
 
 
 class StoredStateTest(unittest.TestCase):
     def check(self, merchants, rounds=0):
-        name, seen, tried = best()
+        name, seen, tried, _ = best()
         monday, end, smallest = seen[rounds]
         said = "best of %d steps: %s" % (tried, name)
         self.assertEqual({m: end[m] for m in merchants}, {m: WANTED[m] for m in merchants}, said)
@@ -397,6 +514,19 @@ class StoredStateTest(unittest.TestCase):
 
     def test_it_is_taken_back_once_also_when_the_step_is_done_twice(self):
         self.check(tuple(WANTED), 1)
+
+    def test_it_can_be_started_again_after_it_died_halfway(self):
+        name, _, _, run = best()
+        for on_monday in (False, True):
+            for at_write in range(1, KILLS + 1):
+                with tempfile.TemporaryDirectory() as folder:
+                    got, died = killed_week(run, at_write, on_monday, folder)
+                self.assertEqual(got, WANTED, "%s, killed before write %d of %s"
+                                 % (name, at_write, "Monday's run" if on_monday else "the step"))
+                if not died:
+                    break
+            else:
+                self.fail("%s: still writing after %d writes" % (name, KILLS))
 
 
 if __name__ == "__main__":

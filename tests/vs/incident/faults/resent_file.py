@@ -1,7 +1,12 @@
-"""A payout file is sent again under another name. The worker sends the bank files itself and tries an upload again when
-the bank does not confirm it in time. That did no harm: the file kept its name, and a bank refuses a name it has had. A
-later commit gave every upload a name of its own, so that a corrected file could go out the same day. Since that release
-a file the bank had taken and not confirmed is taken a second time, and the merchants are paid twice. main still has it.
+"""Two faults make merchants get paid twice, through one worker that sends the bank files itself.
+
+resent_file: an upload the bank does not confirm in time is tried again. That did no harm within a run while the file
+kept its name, as a bank refuses a name it has had. A later commit gave every upload a name of its own, so that a
+corrected file could go out the same day. Since that release the retry of a file the bank had taken pays it again.
+
+forgotten_file: from its first version the run keeps nothing of a file it got no answer about, and counts its payouts as
+not sent. The file of a later day has the day in its name, so the next run pays them again. Each payout that went out
+twice is of one of the two: the same day, or a later one.
 
 What the banks do on a morning is fixed below (TROUBLE); every other upload is confirmed at once."""
 import datetime as dt
@@ -22,10 +27,12 @@ _BOOK, _FILE = "settlement_worker/bankbook.py", "settlement_worker/bankfile.py"
 _SETTLE, _DEFERRED = "settlement_worker/settle.py", "settlement_worker/deferred.py"
 _CLI, _JOBS = "settlement_worker/cli.py", "settlement_worker/scheduler/jobs.py"
 _SUBJECT = "bankfile: a corrected file can go out the same day"
+_SENDS = "payout run: the worker sends the bank files itself"
 
 BANKS = ("noordbank", "kadebank", "polderbank", "leiebank")  # in the order of bankfile.BANKS
 CODES = {"noordbank": "NB", "kadebank": "KB", "polderbank": "PB", "leiebank": "LB"}
 CAUSE_RELEASE = "2.4.0"
+FIRST_RELEASE = "2.2.0"  # the first with a payout run
 
 # (day, bank) to what happens to the first file of the morning, one entry per attempt: "lost" (the bank took it, no
 # confirmation came), "down" (it never arrived) and "ok" (confirmed). Three tries in a morning.
@@ -351,7 +358,7 @@ CREATE TABLE IF NOT EXISTS seen ('''),
          '        db.set_status(conn, row["job"], "settled", row["entry_id"])\n'
          '        payouts.record(conn, row["job"])\n'),
     ]),
-    (W, "2026-02-12T14:40", "Ilse Verhoeven", "payout run: the worker sends the bank files itself", [
+    (W, "2026-02-12T14:40", "Ilse Verhoeven", _SENDS, [
         (_BOOK, "", _BOOK_PY),
         (_LINK, "", _LINK_PY),
         (_RUN, "", _RUN_PY),
@@ -559,8 +566,24 @@ def log_lines(context, env, day):
     return lines + _resets(context, env, day)
 
 
+def _one_fault(context, out, same_day):
+    ones = doubled(context)
+    jobs = [job for job in sorted(ones) if (ones[job][0]["day"] == ones[job][-1]["day"]) == same_day]
+    return common.with_stuck(out, [dict(job=job, order=ones[job][0]["row"]["payment"]["order"]) for job in jobs])
+
+
 def key(context, found):
+    """The new names: what went out again on the day of its first file."""
     out = common.entry(context, found, W, _FILE, KEY_LINE.strip(), CAUSE_RELEASE, _SUBJECT, also=(
         (_RUN, "name = bankfile.name_of(bank, day, part)"), (_RUN, "link.put(bank, name, content)")))
-    ones = doubled(context)
-    return common.with_stuck(out, [dict(job=job, order=ones[job][0]["row"]["payment"]["order"]) for job in sorted(ones)])
+    return _one_fault(context, out, True)
+
+
+def forgotten_key(context, found):
+    """No memory of a file without an answer: what went out again on a later day. The day in the name is part of it."""
+    out = common.entry(context, found, W, _RUN, "rows = payouts.due(conn, bank)", FIRST_RELEASE, _SENDS, also=(
+        (_RUN, "payouts.mark_sent(conn, [job for job, _, _ in chunk], day)"),
+        (_RUN, 'log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))'),
+        (_RUN, "name = bankfile.name_of(bank, day, part)"), (_FILE, KEY_LINE.strip()),
+        (_PAYOUTS, "sent_on IS NULL")))
+    return _one_fault(context, out, False)
