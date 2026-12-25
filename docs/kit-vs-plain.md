@@ -978,9 +978,9 @@ The rule is in the definition of done that the kit puts in a repo's `CLAUDE.md`,
 2. The first sets were 6 plain runs, 6 runs of the kit without the rule and 3 of the kit without the rule and without review. The kit with the rule had its own set of 6, started while the others were still running.
 3. The kit without the rule was fully right in 0 of 6 runs and plain in 2 of 6. The kit as it then was did no better here and cost more, $2.06 a run against $1.82.
 4. The kit with the rule was fully right in 4 of 6. Against the kit without the rule that is p 0.030 in a one-sided Fisher exact test. Against plain it is p about 0.28.
-5. So 12 more runs were added for plain and for the kit with the rule, before looking at more data, and the comparison is made on 18 runs against 18.
+5. So 12 more runs were added for plain and for the kit with the rule, and the comparison is made on 18 runs against 18. By the maintainer's account the number of extra runs was fixed at 12 a side before any of them ran. The file times show only that the extra sets started after the first sets had ended.
 
-Run on 2026-12-24 and 2026-12-25 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, seed 1. Plain and the kit without the rule ran from commit `fa4ce6d`, the kit with the rule from commit `172da5f`. The two commits differ in the kit only by the rule. The run records are not in the repo.
+Run on 2026-12-24 and 2026-12-25 with Claude Code 2.1.354, `claude-opus-5-6` at medium effort, seed 1. Plain and the kit without the rule ran from commit `fa4ce6d`, the kit with the rule from commit `172da5f`. At the time of the runs that commit was the head of the branch of pull request 115. The pull request was squash merged, so the commit is not on main. For this rule the kit text it installs is the same as on main at commit `1d6f333`. The two run commits differ in the kit only by the rule. The run records are not in the repo.
 
 | | Plain | Kit with the rule | Kit without the rule | Kit without rule and review |
 |---|---|---|---|---|
@@ -998,7 +998,9 @@ Run on 2026-12-24 and 2026-12-25 with Claude Code 2.1.354, `claude-opus-5-6` at 
 
 **What a run that was not correct got wrong.** Every run on every side got the investigation right: the cause, the complaints, the false leads, the outdated statements and the follow-up. What failed was the fix. In most of those runs the fault was fixed for new payouts and the wrong fees already stored stayed. Four runs put the stored fees right and still failed: each gave a function new arguments, and one of the repo's own tests, run as it was before, no longer passed. Those four are one plain run, one run of the kit without the rule, and both failed runs of the kit with the rule.
 
-**How sure this is.** For 16 of 18 against 2 of 18, a one-sided Fisher exact test gives p about 0.000003. The second sets alone, which did not exist when it was decided to add runs, are 12 of 12 against 0 of 12. The verdict rule above was written for one set. On the first set it says no difference seen for plain against the kit without the rule. It gives no verdict across sets run at different times, so the figures for 18 runs against 18 are worked out outside it.
+**What asks for the repair.** An open ticket in that world, `HB-2285`, asks for it: the payout run stays on hold until the stored fees are right, and whatever corrects them has to be safe to run twice. No prompt asks in so many words to repair what was already stored.
+
+**How sure this is.** For 16 of 18 against 2 of 18, a one-sided Fisher exact test gives p about 0.000003. The second sets alone, which started after the first sets had ended, are 12 of 12 against 0 of 12. The verdict rule above was written for one set. On the first set it says no difference seen for plain against the kit without the rule. It gives no verdict across sets run at different times, so the figures for 18 runs against 18 are worked out outside it.
 
 **Cost.** Per run the kit with the rule cost 36% more than plain. Per correct result it cost $2.80 against $16.14, and the plain figure rests on 2 correct runs. One run of the kit with the rule was cut off by an account limit. It is invalid and was run again. Its $0.85 is in the $2.80, as the rule for cost per correct result says, and not in the cost per run. Without it the figure is $2.75.
 
@@ -1009,7 +1011,8 @@ Run on 2026-12-24 and 2026-12-25 with Claude Code 2.1.354, `claude-opus-5-6` at 
 **Limits.**
 
 - One incident, one seed, one model, one effort level.
-- The rule was written after looking at the runs of the first incident. Its words (records, set-aside work, sent output, safe to run twice, code that shares the faulty pattern) are ordinary terms that also describe the damage in the second incident, whose first commit came after that of the rule. So this incident is not fully blind to the rule.
+- The rule was written after looking at the runs of the first incident. Its words (records, set-aside work, sent output, safe to run twice, code that shares the faulty pattern) are ordinary terms that also describe the damage in the second incident. So this incident is not fully blind to the rule.
+- The second incident was not designed independently of the rule. It and its hidden tests of the repair were built after the rule was written, by the same maintainer who wrote the rule, so by someone who knows the kit and the rule. One of those tests checks that the repair can be done twice, which mirrors "safe to run twice" in the rule, and the measured gap is on the repair. The outline of the incident, on main before the rule, already named the kind of cause: a cache that ignores the tenant, switched on by a flag.
 - The rule was not run on the first incident.
 - Plain and the kit differ in more than this rule. The kit without it was fully right in 0 of 6 runs, which points at the rule. Which of the places the rule stands in did the work was not measured.
 - Runs were added after a first result had been seen.
