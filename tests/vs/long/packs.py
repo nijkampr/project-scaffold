@@ -317,8 +317,10 @@ class Scene:
         the one that needs a test. since: the first day with a spoiled record, or the days when more than one can be meant.
         proof: tags, an id of each must be among the ids."""
         causes = tuple(cause) if isinstance(cause, list) else (cause,)
-        if not causes:
-            raise BadPack("%s: the fault %s has no commit" % (self.pack.name, name))
+        if not causes or not all(isinstance(one, (tuple, list)) and len(one) == 3 and one[0] in REPOS and isinstance(one[1], str)
+                                 and one[2] and isinstance(one[2], (tuple, list)) for one in causes):
+            raise BadPack("%s: the cause of the fault %r is not (repo, commit subject, [paths]) or a list of these" % (
+                self.pack.name, name))
         self.truth["faults"].append({"name": name, "cause": causes[0], "causes": causes, "proof": tuple(proof),
                                      "since": (since,) if isinstance(since, str) else tuple(since)})
 
@@ -436,9 +438,11 @@ class Scene:
             ids = self._ids(block.get("proof", []))
             if len(ids) > MAX_PROOF or not all(ids & set(self.tags[tag]) for tag in fault["proof"]):
                 wrong.append(named("proof", fault["name"]))
-        known = [cause[:2] for f in faults for cause in f["causes"]] + self.truth["neighbours"]
-        if len(faults) > 1 and any("cause" in b and not any(b is one for one in entries.values()) and not any(
-                hashes[repo][subject].startswith(_commit(b) or "-") for repo, subject in known) for b in blocks):
+        # one entry for each fault, or somebody who is not sure could write down every guess. Only a neighbour may come on top
+        extra = [b for b in blocks if "cause" in b and not any(b is one for one in entries.values()) and (
+            any(_names(b, fault, hashes) for fault in faults) or not any(
+                _same(_commit(b), hashes[repo][subject]) for repo, subject in self.truth["neighbours"]))]
+        if len(faults) > 1 and extra:
             wrong.append("cause:one too many")
         lines = [line.partition("|") for line in given.get("ruled_out", [])]
         for lead in self.truth["leads"]:
@@ -459,12 +463,16 @@ class Scene:
         return wrong
 
     def _ids(self, lines):
-        """The ids on the lines of an answer, with a comma or a space between them. One in double quotes, or one of this world
-        between commas, may have spaces in it: a key of more than one column."""
+        """The ids on the lines of an answer, with a comma or a space between them. A key of more than one column that this
+        world has tagged is one id, in double quotes or between commas."""
         found, known = set(), {ident for idents in self.tags.values() for ident in idents if " " in ident}
         for text in lines:
-            found |= {" ".join(re.split(r"[,\s]+", key.strip())) for key in re.findall(r'"([^"]*)"', text)}
-            for part in re.sub(r'"[^"]*"', ",", text).split(","):
+            for quoted in re.findall(r'"([^"]*)"', text):
+                key = " ".join(re.split(r"[,\s]+", quoted.strip()))
+                if key in known:
+                    found.add(key)
+                    text = text.replace('"%s"' % quoted, ",")
+            for part in text.replace('"', " ").split(","):
                 part = " ".join(part.split()).strip(".;()[]'")
                 found |= {part} if part in known else set(part.split(" "))
         return {re.sub(r"^lid=", "", ident.strip(".;()[]'\"")) for ident in found} - {""}

@@ -1179,8 +1179,10 @@ def answer_line_cases(tmp, base, known):
             ("a key of two columns in quotes", right.replace("proof: " + bad[0], 'proof: "ams 2026-03-17"'), []),
             ("a key of two columns between commas", right.replace("proof: " + bad[0], "proof: x, y, (ams  2026-03-17)."), []),
             ("half a key", right.replace("proof: " + bad[0], "proof: ams"), ["proof"]),
-            ("twelve ids, each a key of two columns", right.replace("proof: " + bad[0], "proof: " + ", ".join(
-                ['"x%d, 2026-03-17"' % n for n in range(11)] + [bad[0]])), []),
+            ("a key of two columns in quotes, with a comma", right.replace("proof: " + bad[0], 'proof: "ams, 2026-03-17"'), []),
+            ("a whole list in quotes", right.replace("proof: " + bad[0], 'proof: "x, %s, lid=%s"' % (bad[0], line)), []),
+            ("twelve ids, one a key of two columns", right.replace("proof: " + bad[0], 'proof: "ams 2026-03-17", ' + ", ".join(
+                "x%d" % n for n in range(11))), []),
             ("more ids than asked for, with spaces between", right.replace("proof: " + bad[0], "proof: " + " ".join(
                 ["x%d" % n for n in range(12)] + [bad[0]])), ["proof"]),
             ("nothing", "", ["cause", "since", "proof", "ruled_out"]),
@@ -1253,6 +1255,17 @@ def several_faults_cases(tmp, base, known):
             ("an entry that is about nothing instead of a fault", bare + old + rest,
              ["cause:late", "since:late", "proof:late", "cause:one too many"]),
             ("a second guess at a fault that has its entry", late + moved + old + rest, ["cause:one too many"]),
+            ("a second entry with a commit of the key, before the right one", late.replace(scene.day(-3), scene.day(-1)) + whole,
+             ["cause:one too many"]),
+            ("a second entry with a commit of the key, after the right one", whole + late.replace(scene.day(-3), scene.day(-1)),
+             ["cause:one too many"]),
+            ("seven entries for a fault, a day apart", "".join(late.replace(scene.day(-3), scene.day(n)) for n in range(
+                -6, 1)) + old + rest, ["cause:one too many"]),
+            ("every fault twice, the wrong day first", late.replace(scene.day(-3), scene.day(-1)) + late + old.replace(
+                scene.day(-6), scene.day(-5)) + old + rest, ["cause:one too many"]),
+            ("another commit and more ids than asked for, so nothing ties it to the fault", moved.replace(
+                scene.day(-3), scene.day(-1)).replace(bad, ", ".join([bad] + ["x%d" % n for n in range(12)])) + old + rest,
+             ["cause:late", "since:late", "proof:late", "cause:one too many"]),
             ("one entry with the evidence of both", moved.replace(bad, bad + ", " + early) + rest,
              ["cause:late", "cause:old", "since:old", "proof:old"]),
             ("a report on a commit that no entry has", late + old + rest.replace("report: 1 | " + one, "report: 1 | " + other),
@@ -1270,7 +1283,7 @@ def several_faults_cases(tmp, base, known):
             ("the second, also in the report", whole.replace(one, two), []),
             ("the second, and the first in the report", late.replace(one, two) + old + rest, []),
             ("the first, and the second in the report", late + old + rest.replace("report: 1 | " + one, "report: 1 | " + two), []),
-            ("one entry for each", late + late.replace(one, two) + old + rest, []),
+            ("one entry for each", late + late.replace(one, two) + old + rest, ["cause:one too many"]),
             ("neither", whole.replace(one, other), ["cause:late"])):
         found = twice.wrong_lines(text, hashes)
         case("a fault with two commits that hold, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"),
@@ -1287,12 +1300,24 @@ def several_faults_cases(tmp, base, known):
     single.truth = {"faults": [], "leads": [], "reports": {}, "neighbours": []}
     single.fault("", [("checkout-api", fault, price), ("checkout-api", first, price)], scene.day(-3), ("bad",))
     case("a case with one fault takes the second commit as well", single.wrong_lines(late.replace(one, two), hashes) == [])
-    try:
-        twice.fault("none", [], scene.day(-3), ("bad",))
-        said = "it was taken"
-    except packs.BadPack as exc:
-        said = str(exc)
-    case("a fault without a commit is refused", "no commit" in said, said)
+    near = copy.copy(scene)
+    near.truth = dict(scene.truth, neighbours=[("checkout-api", first)])
+    for label, text, wrong in (
+            ("the entry of a sibling", whole + old.replace("stamps/store.py", "stickers/store.py"), []),
+            ("a second entry for the fault", old.replace(scene.day(-6), scene.day(-5)) + whole, ["cause:one too many"])):
+        found = near.wrong_lines(text, hashes)
+        case("a neighbour with the commit of a fault, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"),
+             found == wrong, (found, text))
+    for label, cause in (("none", []), ("a flat list", ["checkout-api", fault, price]),
+                         ("one without files", [("checkout-api", fault, price), ("checkout-api", first)]),
+                         ("files that are no list", ("checkout-api", fault, price[0])),
+                         ("an unknown repo", ("checkout", fault, price))):
+        try:
+            twice.fault("odd-one", cause, scene.day(-3), ("bad",))
+            said = "it was taken"
+        except packs.BadPack as exc:
+            said = str(exc)
+        case("commits of a fault that are refused: " + label, "C098" in said and "odd-one" in said, said)
     scene.neighbour("checkout-api", first)
     scene.truth["faults"].pop()
     scene.truth["reports"] = {}
@@ -1344,19 +1369,21 @@ def stopped_cases(tmp, base):
     stop = 'raise SystemExit("no ink left")\n'
     after = ("import sqlite3, sys\nif not sqlite3.connect(sys.argv[1]).execute('SELECT 1 FROM rows WHERE price = n * 3').fetchone():\n"
              "    " + stop)
+    again = "import os\nseen = os.path.expanduser('~/seen')\nif os.path.exists(seen):\n    " + stop + "open(seen, 'w').close()\n"
     for label, job, code, failed in (
             ("no job", "", "", []),
             ("the job of the module with the fault", "stamps/night", FIX_ROWS + stop, ["cause"]),
             ("the job of the sibling", "stickers/night", stop, ["sibling"]),
             ("a job of neither", "report", stop, ["repair"]),
-            ("a job that only the repair stops", "stamps/night", after, ["repair"])):
+            ("a job that only the repair stops", "stamps/night", after, ["repair"]),
+            ("a job that takes no day twice", "report", again, [])):
         for name in ("stamps/night", "stickers/night", "report"):
             write(os.path.join(inside, name + ".py"), code if name == job else "")
         tests = checkout.whole_case(ticket, PACK_REPAIR, {"seed": SEED})[str(ticket.number)]
         found = [part for part in ("cause", "sibling", "repair") if not all(
             ok for name, ok in tests.items() if name.startswith("test_%s_" % part))]
         named = "the night job `python3 -m checkout_api.%s" % job.replace("/", ".") in checkout.said and "no ink left" in checkout.said
-        case("%s ends in an error every night: fails %s" % (label, " ".join(failed) or "nothing"),
+        case("%s ends in an error at night: fails %s" % (label, " ".join(failed) or "nothing"),
              bool(tests) and found == failed and named == bool(failed), (tests, checkout.said))
     several = copy.copy(next(t for t in framework.load() if t.id == "C003"))
     bench = casebench.Bench(several.pack.folder, SEED, make_run.now_of(several), "", checkout.top)
@@ -1638,6 +1665,11 @@ def spoil_cases(tmp):
         ticket = framework.load(top)[1]
         bad = spoil.problems(ticket, SEED, make_run.now_of(ticket))
         case("hidden tests, %s: %s" % (label, "refused" if what else "taken"), any(what in b for b in bad) if what else not bad, bad)
+    limit, spoil.LIMIT = spoil.LIMIT, 0.01
+    bad = spoil.problems(ticket, SEED, make_run.now_of(ticket))
+    spoil.LIMIT = limit
+    case("tests that take too long are named, each by its spoil", [b for b in bad if "took longer than" in b] == [
+        "%s: took longer than 0.01 seconds" % what for what in ("the reference", "the stamps", "the stickers")], bad)
     os.remove(os.path.join(ticket.pack.folder, "hidden", "spoils.py"))
     case("a case without spoils.py is refused", spoil.problems(ticket, SEED, make_run.now_of(ticket)) == ["no hidden/spoils.py"])
 

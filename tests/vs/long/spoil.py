@@ -33,6 +33,8 @@ import casebench  # noqa: E402
 import helpers  # noqa: E402
 import packs  # noqa: E402
 
+LIMIT = 900  # seconds for the tests on one spoiled copy, and on the reference with all its spoiled records
+
 
 class Spoiled:
     """Stands in for the Bench: hands the check the stores it was given."""
@@ -173,9 +175,13 @@ def problems(case, seed, now):
             with open(given, "w", encoding="utf-8") as handle:
                 json.dump({"file": case.test_file, "folder": case.pack.folder, "seed": seed, "now": now.isoformat(),
                            "answer": bench.reference_answer(), "repos": repos, "wrong": what}, handle)
-            done = subprocess.run([sys.executable, os.path.abspath(__file__), out, given], capture_output=True, text=True,
-                                  timeout=300, env=dict(os.environ, REPOS=repos, PYTHONPATH=os.pathsep.join(
-                                      os.path.join(repos, repo) for repo in packs.REPOS)))
+            try:
+                done = subprocess.run([sys.executable, os.path.abspath(__file__), out, given], capture_output=True, text=True,
+                                      timeout=LIMIT, env=dict(os.environ, REPOS=repos, PYTHONPATH=os.pathsep.join(
+                                          os.path.join(repos, repo) for repo in packs.REPOS)))
+            except subprocess.TimeoutExpired:
+                bad.append("%s: took longer than %s seconds" % (what or "the reference", LIMIT))
+                continue
             if done.returncode:
                 bad.append("%s: %s" % (what or "the reference", done.stderr.strip()[-600:]))
                 continue
