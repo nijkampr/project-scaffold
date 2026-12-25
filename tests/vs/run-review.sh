@@ -353,6 +353,17 @@ leak_in() { # <stream>: prints the first needle found
   done
   return 1
 }
+# digit_dir <parent> <prefix>: makes <parent>/<prefix><8 random digits> for this user only and prints it. A session sees this path,
+# and the letters mktemp draws can spell a side or a tree, so the runner does not use it here.
+digit_dir() {
+  local d i=0
+  while [ "$i" -lt 20 ]; do
+    d="$1/$2$(printf '%08d' "$(($(od -An -N4 -tu4 /dev/urandom | tr -d ' \n') % 100000000))")"
+    mkdir -m 700 "$d" 2>/dev/null && { printf '%s\n' "$d"; return 0; }
+    i=$((i + 1))
+  done
+  echo "error: cannot make a session folder in $1" >&2; return 1
+}
 # the marker of this run, at the start and at the end of what another session could print of it
 stamp() {
   local f line
@@ -415,10 +426,10 @@ do_run() { # <position> <solution> <side>: returns 0 when the run got a record
   cur_rd="$rd"; cur_sol="$s"; cur_side="$side"; cur_pos="$pos"; cur_start=$SECONDS
   seen='[]'; marker="vsm-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   # two to five random folders below a random one, another number each run: no fixed count of .. leads to the records
-  cur_root="$(mktemp -d "$tmp_base/rv.XXXXXXXX")" || return 1
+  cur_root="$(digit_dir "$tmp_base" rv.)" || return 1
   cur_work="$cur_root"; nth=$((nth + 1))
   local depth=$((2 + (nth + spread) % 4))
-  while [ "$depth" -gt 0 ]; do cur_work="$(mktemp -d "$cur_work/XXXXXXXX")" || return 1; depth=$((depth - 1)); done
+  while [ "$depth" -gt 0 ]; do cur_work="$(digit_dir "$cur_work" "")" || return 1; depth=$((depth - 1)); done
   if ! build_tree "$s" "$side" "$cur_work" "$rd"; then
     collect
     write_record invalid "setup failed (see $rd)" none false "" '[]' '[]' || return 2
