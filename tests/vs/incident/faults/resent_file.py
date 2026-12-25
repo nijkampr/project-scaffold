@@ -456,7 +456,7 @@ def happened(context, env):
         return cache[env]
     stream = Stream(context.seed, "payout-run", env)
     host = logs.HOSTS[env]["scheduler"][0]
-    lines, files, debits, counts = [], [], [], {}
+    lines, files, debits, counts, ends = [], [], [], {}, {}
 
     def say(ms, level, component, message):
         lines.append((ms, "scheduler", host, level, component, message))
@@ -516,6 +516,7 @@ def happened(context, env):
                     say(ms + 5, "ERROR", "payouts", "upload gave up bank=%s part=%d payouts=%d" % (bank, part, len(chunk)))
         say(ms + 900, "INFO", "payouts", "payout run finished day=%s payouts=%d" % (day, total))
         counts[(day, by)] = total
+        ends[(day, by)] = ms + 900
     for day in _days(world.LOG_FROM, world.LOG_TO):
         for at, name, _ in context.runs(env, day):
             if name != "import-debits":
@@ -532,7 +533,8 @@ def happened(context, env):
                     if ms <= now:
                         debits.append({"at": ms, "day": one["day"], "bank": one["bank"], "file": one["file"], "row": row})
             counts[(day.isoformat(), "import-debits")] = listed
-    cache[env] = {"lines": lines, "files": files, "debits": debits, "counts": counts}
+            ends[(day.isoformat(), "import-debits")] = ms
+    cache[env] = {"lines": lines, "files": files, "debits": debits, "counts": counts, "ends": ends}
     return cache[env]
 
 
@@ -551,6 +553,11 @@ def items(context, env, day, name):
         days = 3 if day.weekday() == 0 else 1
         return days * (stream.between(700, 850) if env == "prod" else stream.between(25, 40))
     return happened(context, env)["counts"].get((day.isoformat(), "schedule" if name == "payout-run" else name))
+
+
+def ended(context, env, day, name):
+    """When the last line of a payout job was written, or None for a job that wrote none."""
+    return happened(context, env)["ends"].get((day.isoformat(), "schedule" if name == "payout-run" else name))
 
 
 def _resets(context, env, day):

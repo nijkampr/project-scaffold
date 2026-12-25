@@ -19,6 +19,7 @@ RATES = {}
 SETTINGS = list(resent_file.SETTINGS)
 log_lines = resent_file.log_lines
 items = resent_file.items
+ended = resent_file.ended
 
 W, C, L = "settlement-worker", "checkout-api", "ledger-service"
 

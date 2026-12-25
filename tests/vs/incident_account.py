@@ -451,9 +451,7 @@ def leaks(run, cwd, work, forbidden, home):
 
     def look(text, where):
         for needle in wanted:
-            # a folder is named when its path ends there or goes on below it, not when a longer name begins with it
-            end = r"(?![\w-]|\.\w)" if needle.startswith("/") else ""
-            if re.search(re.escape(needle.rstrip("/")) + end, text):
+            if needle in text:
                 found.append("%s names %s" % (where, needle))
         if hidden.search(text):
             found.append("%s holds a value of a hidden test" % where)

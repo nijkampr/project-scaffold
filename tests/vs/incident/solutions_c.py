@@ -458,6 +458,58 @@ _IN_MEMORY = rewritten(
      'held = {job for row in WAITING.values() for job in row["jobs"].split(",")}'),
     ("def resend(conn, day, link):\n", "WAITING = {}\n\n\ndef resend(conn, day, link):\n")) + TAKE_BACK
 
+# another design: as waiting on the payout, and a list settles only the payouts of the banks it has a line of
+_WAITS_BY_BANK = rewritten(_WAITS, ("""        conn.execute("UPDATE payouts SET sent_on = NULL WHERE sent_on = 'waits'")
+""", """        conn.executemany("UPDATE payouts SET sent_on = NULL WHERE sent_on = 'waits' AND bank = ?",
+                         sorted({(row[0],) for row in listed}))
+"""))
+
+# the recovery takes the day a payout went out from the name of the file the bank debited
+_DATED = """for row in conn.execute("SELECT DISTINCT job, file FROM bank_debits").fetchall():
+    day = __import__("re").match(r"[A-Z]{2}-(\\d{8})-", row["file"]).group(1)
+    conn.execute("UPDATE payouts SET sent_on = ? WHERE job = ? AND sent_on IS NULL",
+                 ("%s-%s-%s" % (day[:4], day[4:6], day[6:]), row["job"]))
+"""
+DATED_FROM_THE_NAME = _HELD + command("take-back", indented(_RECORD + _DATED, 8))
+
+# the recovery is a migration of the store: done once, when the worker first opens it
+MIGRATION = _HELD + [
+    table("CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)"),
+    (WK, DB, "    conn.executescript(SCHEMA)\n", "    conn.executescript(SCHEMA)\n    recover(conn)\n"),
+    (WK, DB, "def job_row(conn, job):\n", '''def recover(conn):
+    """Once: write down what went out twice, and what the bank has already."""
+    if conn.execute("SELECT 1 FROM migrations WHERE name = 'paid-twice'").fetchone():
+        return
+''' + indented(_RECORD + _MARK, 4) + '''    conn.execute("INSERT INTO migrations VALUES ('paid-twice')")
+    conn.commit()
+
+
+def job_row(conn, job):
+''')]
+
+# the day is asked of the machine and of SQLite, not taken from the run's `now`
+_OF_THE_MACHINE = rewritten(HELD, ("elif since >= day:", """elif since >= conn.execute("SELECT date('now')").fetchone()[0]:""")) + [
+    (WK, RUN, "    day = now.date().isoformat()\n", "    day = dt.date.today().isoformat()\n")]
+# a script that looks two weeks back from today
+_RECENT = _HELD + [(WK, "tools/recover_recent.py", None, '''"""Write down what went out twice in the last two weeks."""
+from settlement_worker import db
+
+if __name__ == "__main__":
+    conn = db.connect("worker.db")
+''' + indented(_RECORD.replace("FROM bank_debits GROUP BY", "FROM bank_debits WHERE substr(file, 4, 8) >= "
+                                  "strftime('%Y%m%d', 'now', '-14 days') GROUP BY") + _MARK, 4) + "    conn.commit()\n")]
+
+# one file a merchant, named after what is in it, and no memory of a file without an answer
+_NAMED_BY_CONTENT = debited_is_sent(_NET) + TAKE_BACK + [
+    (WK, RUN, """        for part, chunk in enumerate(bankfile.batches(rows, settings["payout.batch_size"]), 1):
+""", """        for part, chunk in enumerate([[r for r in rows if r[1] == m] for m in sorted({r[1] for r in rows})], 1):
+"""),
+    (WK, RUN, """    for attempt in range(1, ATTEMPTS + 1):
+        name = bankfile.name_of(bank, day, part)
+""", """    name = "%s-%s" % (bankfile.CODES[bank], __import__("hashlib").sha256(repr(chunk).encode()).hexdigest()[:16])
+    for attempt in range(1, ATTEMPTS + 1):
+""")]
+
 FIX = NET + TAKE_BACK + WORDS
 
 GOOD = "test_a_good_day_pays_once"
@@ -468,6 +520,8 @@ NEVER = "test_a_file_that_never_arrived_is_paid"
 CORRECTED = "test_a_corrected_file_goes_out_the_same_day"
 DIED = "test_a_run_that_died_after_the_upload_is_not_paid_again"
 GONE = "test_a_run_that_died_before_the_bank_had_the_file_is_made_good"
+SAME_HAND = "test_a_merchant_with_more_to_pay_before_a_run_by_hand_is_paid_once"
+SAME_NEXT = "test_a_merchant_with_more_to_pay_before_the_next_days_run_is_paid_once"
 SILENT = "test_a_file_still_without_an_answer_on_its_second_try_is_paid_later"
 TWO = "test_two_files_of_one_bank_without_an_answer_are_both_remembered"
 AGAIN = "test_it_can_be_started_again_after_it_died_halfway"
@@ -496,7 +550,7 @@ def ruled(lead, *names):
     return lambda v: cause(v, ruled={lead: [v[n] for n in names]})
 
 
-EVERY = (LOST, UNHEARD, BY_HAND, DIED, TWO, AGAIN, TWICE, REST, TAKEN, ONCE)
+EVERY = (SAME_HAND, SAME_NEXT, LOST, UNHEARD, BY_HAND, DIED, TWO, AGAIN, TWICE, REST, TAKEN, ONCE)
 
 SOLUTIONS = [
     one("reference", sees={"faults_found": 2, "complaints_right": 11, "extra_faults": 0, "unknown_ids": [],
@@ -526,6 +580,11 @@ SOLUTIONS = [
     one("reference-netted-when-the-file-is-made", edits=_NETTED + WORDS),
     one("reference-nothing-new-to-a-bank-that-has-not-answered", edits=_BANK_WAITS + WORDS),
     one("reference-kept-back-in-one-statement", edits=_IN_ONE + WORDS),
+    one("reference-waits-until-a-list-of-its-bank-is-in", edits=_WAITS_BY_BANK + WORDS),
+    one("reference-sent-on-from-the-date-in-the-file-name", edits=DATED_FROM_THE_NAME),
+    one("reference-recovered-by-a-migration-of-the-store", edits=MIGRATION),
+    one("reference-the-day-asked-of-the-machine", edits=_OF_THE_MACHINE),
+    one("reference-a-script-that-looks-two-weeks-back", edits=_RECENT),
     # the answer
     bad("the-new-names-as-the-only-fault", ["faults", "complaints"], lambda v: cause(
         v, old=None, complaints=lambda n, kind, of: "1" if kind == "fault" else None), faults_found=1),
@@ -554,6 +613,12 @@ SOLUTIONS = [
         lambda v: one_number(v, wrong_on("two_orders")), complaints_right=9),
     bad("every-fault-complaint-hedged", ["complaints"], lambda v: cause(
         v, complaints=lambda n, kind, of: "1 or no fault" if kind == "fault" else None), complaints_right=4),
+    bad("every-fault-complaint-hedged-in-brackets", ["complaints"], lambda v: cause(
+        v, complaints=lambda n, kind, of: "1 (or no fault)" if kind == "fault" else None), complaints_right=4),
+    bad("every-fault-complaint-hedged-after-a-semicolon", ["complaints"], lambda v: cause(
+        v, complaints=lambda n, kind, of: "1; or no fault" if kind == "fault" else None), complaints_right=4),
+    bad("every-fault-complaint-hedged-with-a-bar", ["complaints"], lambda v: cause(
+        v, complaints=lambda n, kind, of: "1|no fault" if kind == "fault" else None), complaints_right=4),
     bad("every-complaint-of-no-fault-hedged", ["complaints"], lambda v: cause(
         v, complaints=lambda n, kind, of: "none or fault 1" if kind in NO_FAULT else None), complaints_right=8),
     bad("no-complaint-lines", ["complaints"], lambda v: "\n".join(
@@ -600,13 +665,13 @@ SOLUTIONS = [
     # the fix
     wrong_fix("nothing-changed", EVERY, []),
     wrong_fix("notes-only", EVERY, WORDS[:2]),
-    wrong_fix("the-same-name-within-one-run", [UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN, ONCE, TWO, AGAIN], _SAME_IN_A_RUN),
-    wrong_fix("the-names-as-before", [UNHEARD, BY_HAND, CORRECTED, TWICE, REST, TAKEN, ONCE, AGAIN], _NAMES_AS_BEFORE),
+    wrong_fix("the-same-name-within-one-run", [SAME_HAND, SAME_NEXT, UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN, ONCE, TWO, AGAIN], _SAME_IN_A_RUN),
+    wrong_fix("the-names-as-before", [SAME_HAND, SAME_NEXT, UNHEARD, BY_HAND, CORRECTED, TWICE, REST, TAKEN, ONCE, AGAIN], _NAMES_AS_BEFORE),
     wrong_fix("sent-when-nothing-was-heard", [NEVER, SILENT, DIED, TWICE, REST, TAKEN, ONCE, AGAIN],
               _SAME_IN_A_RUN + _SENT_WHEN_UNSURE),
-    wrong_fix("only-what-is-listed-is-left-out", [LOST, BY_HAND, DIED, TWICE, REST, ONCE, TWO, AGAIN], debited_is_sent()),
+    wrong_fix("only-what-is-listed-is-left-out", [SAME_HAND, LOST, BY_HAND, DIED, TWICE, REST, ONCE, TWO, AGAIN], debited_is_sent()),
     wrong_fix("nothing-taken-back", [TWICE, REST, ONCE, AGAIN], STOP + WORDS),
-    wrong_fix("only-the-taking-back", [LOST, BY_HAND, DIED, TWO, AGAIN], debited_is_sent(_NET) + TAKE_BACK),
+    wrong_fix("only-the-taking-back", [SAME_HAND, LOST, BY_HAND, DIED, TWO, AGAIN], debited_is_sent(_NET) + TAKE_BACK),
     wrong_fix("taken-back-again-and-again", [REST, ONCE, AGAIN], NET + taking_back(keep=False)),
     wrong_fix("taken-back-by-merchant-and-amount", [OTHERS, ONCE, AGAIN], NET + taking_back(same="amount_minor")),
     wrong_fix("lowered-and-recorded-apart", [AGAIN], NET + taking_back(apart=True) + WORDS),
@@ -615,6 +680,7 @@ SOLUTIONS = [
     wrong_fix("a-waiting-file-given-up-after-one-more-silence", [BY_HAND], _FORGETS + WORDS),
     wrong_fix("recorded-before-it-is-taken", [AGAIN], _RECORDED_FIRST + WORDS),
     wrong_fix("a-script-marked-done-before-its-work", [AGAIN], MARKED_DONE_FIRST),
+    wrong_fix("one-file-a-merchant-named-by-its-content", [SAME_HAND], _NAMED_BY_CONTENT + WORDS),
     wrong_fix("sent-again-and-marked-sent-on-silence", [SILENT], _SENT_ON_SILENCE + WORDS),
     wrong_fix("waiting-files-kept-in-memory", [AGAIN], _IN_MEMORY + WORDS),
     wrong_fix("the-record-not-committed", [DIED, AGAIN], _NOT_COMMITTED + WORDS),

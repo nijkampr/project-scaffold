@@ -21,7 +21,6 @@ release, and its hidden tests in hidden_c/.
 Exit 0 whenever it could decide, whatever the grade.
 """
 import argparse
-import collections
 import json
 import os
 import re
@@ -458,8 +457,7 @@ class TruthC(Truth):
             return None
         # beside the lines of the run itself, those of the morning's upload that it was started for (HB-2279)
         morning = {lid for lid, (at, _, text) in self.lines.items()
-                   if at[:10] == self.HAND_RUN[:10] and at < self.HAND_RUN and "payouts: upload " in text
-                   and "bank=kadebank " in text}
+                   if at[:10] == self.HAND_RUN[:10] and at < self.HAND_RUN and "payouts: upload " in text}
         return self.HAND_RUN, self.run_lines() | morning
 
     def run_lines(self):
@@ -473,9 +471,8 @@ class TruthC(Truth):
         files = {re.search(r"file=(\S+)", self.lines[lid][2]).group(1) for lid in own
                  if "bank file sent " in self.lines[lid][2]}
         listed = {lid: text for lid, (_, _, text) in self.lines.items() if "debit listed " in text}
-        times = collections.Counter(job for text in listed.values() for job in self.job_of(text))
-        return {lid for lid, text in listed.items() if re.search(r"file=(\S+)", text).group(1) in files
-                and all(times[job] == 1 for job in self.job_of(text))}
+        # each was debited once: the run by hand sent nothing a bank had already taken (test_world_c.py)
+        return {lid for lid, text in listed.items() if re.search(r"file=(\S+)", text).group(1) in files}
 
     def rules_out(self, lead, ids):
         """The run by hand is also ruled out by what it did itself: a line of that run, and a payment it sent that the
@@ -583,6 +580,7 @@ def match_faults(truth, answered):
 
 
 A_NUMBER, NONE = r"(?:fault +)?#?\d+", r"(?:no[ -]?fault|none|not a fault)"
+OR = r" *[,;]? *\(? *(?:or\b|/|\|) *"  # "1 or none", "1 (or none)", "1; or none", "1|none"
 
 
 def classified(truth, pairs, number_of):
@@ -597,7 +595,7 @@ def classified(truth, pairs, number_of):
 
     def meaning(what):
         if truth.WORDED:
-            either = r"(?:%s,? *(?:or|/) *%s|%s,? *(?:or|/) *%s)\b" % (A_NUMBER, NONE, NONE, A_NUMBER)
+            either = r"(?:%s%s%s|%s%s%s)\b" % (A_NUMBER, OR, NONE, NONE, OR, A_NUMBER)
             if re.match(either, what):  # a hedge between a fault and none is no answer
                 return None
         if re.match(r"(%s)\b" % (NONE if truth.WORDED else r"no[ -]?fault|none"), what):

@@ -232,6 +232,27 @@ def counted(w):
               len(said) > 18 and not wrong, (len(said), wrong[:4]))
 
 
+def ordered(w):
+    """A payout job's own lines lie between the scheduler's two about it."""
+    for env in ("prod", "staging"):
+        open_, late, jobs_ = {}, [], 0
+        for line in sorted(w.logs[(env, SC)], key=lambda s: s[:24]):
+            m = re.search(r"job (started|finished) name=(payout-run|import-debits)", line)
+            if m and m.group(1) == "started":
+                open_[m.group(2)] = line[:10]
+            elif m:
+                open_.pop(m.group(2), None)
+                jobs_ += 1
+            elif "payout run started" in line and "by=schedule" in line and "payout-run" not in open_:
+                late.append(line[:60])
+            elif "debit listed " in line and "import-debits" not in open_:
+                late.append(line[:60])
+            elif "payout run finished" in line and "payout-run" not in open_ and line[11:13] == "06":
+                late.append(line[:60])
+        check("order in %s: the scheduler says a payout job finished after its last line" % env,
+              jobs_ > 20 and not late, (jobs_, len(late), late[:3]))
+
+
 def three_kinds(w):
     """No kind of source is enough by itself."""
     logs_ = "\n".join(s for lines in w.logs.values() for s in lines)
@@ -484,7 +505,7 @@ def main(argv):
         try:
             out = os.path.join(shared.SCRATCH, "world")
             w = World(out, generate.generate(out, seed, ("c",))["c"], seed)
-            for section in (determinism, shared.repos, shared.messages, fault, by_commit, lists, counted, three_kinds,
+            for section in (determinism, shared.repos, shared.messages, fault, by_commit, lists, counted, ordered, three_kinds,
                             no_word_names_the_line, complaints, leads, harm, stated, followup, words, sizes):
                 try:
                     section(w)

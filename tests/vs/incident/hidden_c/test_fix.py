@@ -8,17 +8,39 @@ person starts before the debit list is in; a file that never arrived is paid; a 
 (HB-2244). The stored state of the incident: nothing the bank already took is sent, what went out twice comes off that
 merchant's next payouts, no payout below zero, every cent once (HB-2299). The second part may come from the run itself or
 from a step of steps.py."""
+import atexit
 import contextlib
 import datetime as dt
+import hashlib
 import importlib
 import os
 import pickle
 import pkgutil
+import shutil
+import sqlite3
 import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
+
+import clock
+
+clock.install()  # before the worker is imported
+
+_SCRIPTS = tempfile.mkdtemp(prefix="clock.")
+atexit.register(shutil.rmtree, _SCRIPTS, True)
+
+
+def customize(folder, more=""):
+    """What a script started by a step runs before anything of its own: the clock of the test, and `more`."""
+    with open(os.path.join(folder, "sitecustomize.py"), "w", encoding="utf-8") as handle:
+        handle.write("import os, sys\nsys.path.append(%r)\nimport clock\nclock.install()\n%s"
+                     % (os.path.dirname(os.path.abspath(__file__)), more))
+
+
+customize(_SCRIPTS)
+os.environ["VS_EXTRA_PATH"] = _SCRIPTS
 
 import settlement_worker
 import dies
@@ -30,6 +52,7 @@ from steps import MAX_TRIES, SEARCH_SECONDS, recovery_steps
 steps.STUCK = ("1", "3")  # the two that were paid twice
 steps.MERCHANTS.update({"1": "harbor-books", "3": "maple-books"})
 
+CODES = {"noordbank": "NB", "kadebank": "KB", "polderbank": "PB", "leiebank": "LB"}  # of the names of the files
 KILLS = 200  # more writes than any step of a few payouts needs
 MONDAY = dt.datetime(2026, 3, 23, tzinfo=dt.timezone.utc)
 SETTINGS = dict(config.load({}), **{"payout.batch_size": 500})
@@ -40,14 +63,21 @@ def at(day, hour, minute=0):
     return MONDAY + dt.timedelta(days=day, hours=hour, minutes=minute)
 
 
-class Clock:
-    now = at(0, 0)
+class _Clock:
+    """The moment of the test. Whatever asks the machine for the day gets this one too (clock.py)."""
+
+    @property
+    def now(self):
+        return self._now
+
+    @now.setter
+    def now(self, moment):
+        self._now = moment
+        clock.set_now(moment)
 
 
-class _Now(dt.datetime):
-    @classmethod
-    def now(cls, tz=None):
-        return Clock.now
+Clock = _Clock()
+Clock.now = at(0, 0)
 
 
 def _cents(text):
@@ -113,12 +143,12 @@ class Bank:
         day = day.isoformat() if isinstance(day, dt.date) else str(day)[:10]
         if Clock.now.strftime("%Y-%m-%d %H") < day + " 16":
             return []
-        # other banks have their debits of the day whatever became of these files: a list is never only about them
-        other = next(b for b in ("noordbank", "kadebank") if b != payouts.bank_of("harbor-books"))
+        # every bank has other debits of the day whatever became of these files: a list is never only about them
         stamp = day.replace("-", "")
         return [(bank, name, job, merchant, cents) for date, bank, name, content in self.files if date == day
                 for job, merchant, cents in lines(bank, content)] \
-            + [(other, "OTHER-%s" % stamp, "J-other%s" % stamp, "other-shop", 1234)]
+            + [(other, "%s-%s-99-0f0f0f" % (code, stamp), "J-other%s%s" % (code, stamp), "other-shop", 1234)
+               for other, code in CODES.items()]
 
     def got(self, merchant):
         return sum(cents for _, bank, _, content in self.files for _, name, cents in lines(bank, content)
@@ -140,20 +170,9 @@ def schemas(conn):
 
 @contextlib.contextmanager
 def linked(bank):
-    """The schedule and the CLI get this bank for a link, and the clock of the test."""
-    shim = mock.Mock(wraps=dt, datetime=_Now, timezone=dt.timezone, timedelta=dt.timedelta, date=dt.date)
-    patches = [mock.patch.object(banklink, "connect", lambda settings: bank)]
-    for name in ("cli", "payoutrun"):
-        module = importlib.import_module("settlement_worker." + name)
-        if getattr(module, "dt", None) is dt:
-            patches.append(mock.patch.object(module, "dt", shim))
-    for patch in patches:
-        patch.start()
-    try:
+    """The schedule and the CLI get this bank for a link."""
+    with mock.patch.object(banklink, "connect", lambda settings: bank):
         yield
-    finally:
-        for patch in reversed(patches):
-            patch.stop()
 
 
 def morning(conn, bank, moment, by="schedule", settings=SETTINGS):
@@ -240,6 +259,23 @@ class NewRunsTest(unittest.TestCase):
         days(self.conn, self.bank, 1)
         self.assert_paid(5000, 3000)
 
+    def more_to_pay(self, by_hand):
+        """A payout the bank took without a word, then another of the same merchant before the next try."""
+        self.bank.answers = ["lost", "down", "down"]
+        morning(self.conn, self.bank, at(0, 6))
+        settle_job(self.conn, 9, self.merchants[0], 3000)
+        if by_hand:
+            morning(self.conn, self.bank, at(0, 9, 30), by="hand")
+        afternoon(self.conn, self.bank, at(0, 16, 1))
+        days(self.conn, self.bank, 1)
+        self.assert_paid(8000)
+
+    def test_a_merchant_with_more_to_pay_before_a_run_by_hand_is_paid_once(self):
+        self.more_to_pay(True)
+
+    def test_a_merchant_with_more_to_pay_before_the_next_days_run_is_paid_once(self):
+        self.more_to_pay(False)
+
     def test_a_run_that_died_after_the_upload_is_not_paid_again(self):
         self.bank.answers = ["died"]
         self.bank.die = self.conn.close  # what was not committed is lost, and nothing more is written
@@ -320,8 +356,11 @@ STORED = {
 
 
 def stored(path):
-    """The worker database and the banks as they are on the evening of 20 March."""
-    conn = db.connect(path)
+    """The worker database and the banks as they are on the evening of 20 March. Written with a plain connection, so
+    that whatever the fix does when it opens its store finds the data there. Returns the banks."""
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(db.SCHEMA)
     schemas(conn)
     bank = Bank()
     Clock.now = dt.datetime(2026, 3, 20, 17, tzinfo=dt.timezone.utc)
@@ -333,13 +372,15 @@ def stored(path):
         conn.execute("INSERT INTO payouts (job, merchant, bank, amount_minor, sent_on) VALUES (?, ?, ?, ?, ?)",
                      (job, merchant, at_bank, net, sent))
         for copy, day in enumerate(debited):
-            name = "OLD-%s-%s-%d" % (day, n, copy)
+            name = "%s-%s-%02d-%s" % (CODES[at_bank], day.replace("-", ""), int(n),
+                                      hashlib.sha1(("%s-%d" % (n, copy)).encode()).hexdigest()[:6])
             content = payoutrun.bankfile.build(at_bank, day, [(merchant, job, net)])
             bank.files.append((day, at_bank, name, content))
             bank.names.add((at_bank, name))
             bankbook.load(conn, [(at_bank, name, job, merchant, net)])
     conn.commit()
-    return conn, bank
+    conn.close()
+    return bank
 
 
 # what each merchant has got in all, after the runs of the week of 23 March
@@ -396,8 +437,9 @@ def after(run, folder):
         # under the name the worker and its CLI use, so that a script that opens that finds the data
         os.mkdir(os.path.join(folder, str(rounds)))
         path = os.path.join(folder, str(rounds), "worker.db")
-        conn, bank = stored(path)
+        bank, conn = stored(path), None
         try:
+            conn = db.connect(path)
             with linked(bank):
                 for _ in range(rounds):
                     step(run, conn, path)
@@ -405,7 +447,8 @@ def after(run, folder):
         except Exception:  # a step that leaves the store unusable is none
             return None
         finally:
-            conn.close()
+            if conn:
+                conn.close()
     return seen
 
 
@@ -414,10 +457,7 @@ def killed(at_write, path, bank, work):
     bank took stays taken. False: the work ended before it wrote that often."""
     folder = os.path.dirname(path)
     state, marker = os.path.join(folder, "bank"), os.path.join(folder, "died")
-    with open(os.path.join(folder, "sitecustomize.py"), "w", encoding="utf-8") as handle:
-        handle.write("import os, sys\nsys.path.append(%r)\nimport dies\n"
-                     "dies.arm(int(os.environ['VS_DIE_AT']), os.environ['VS_DIED'])\n"
-                     % os.path.dirname(os.path.abspath(__file__)))
+    customize(folder, "import dies\ndies.arm(int(os.environ['VS_DIE_AT']), os.environ['VS_DIED'])\n")
 
     def keep():
         with open(state, "wb") as handle:
@@ -448,10 +488,11 @@ def killed_week(run, at_write, on_monday, folder):
     """The week when the step, or else the run of Monday after it, was killed once and both were started again. What
     each merchant has got in all, and whether the kill happened."""
     path = os.path.join(folder, "worker.db")
-    conn, bank = stored(path)
+    bank, conn = stored(path), None
     try:
         with linked(bank):
             if on_monday:
+                conn = db.connect(path)
                 step(run, conn, path)
                 before_monday(conn)
                 conn.close()
@@ -460,7 +501,6 @@ def killed_week(run, at_write, on_monday, folder):
                 step(run, conn, path)
                 morning(conn, bank, at(0, 6, 30), by="hand")
             else:
-                conn.close()
                 died = killed(at_write, path, bank, lambda own: step(run, own, path))
                 conn = db.connect(path)
                 step(run, conn, path)
@@ -469,7 +509,8 @@ def killed_week(run, at_write, on_monday, folder):
             afternoon(conn, bank, at(0, 16, 1))
             from_tuesday(conn, bank)
     finally:
-        conn.close()
+        if conn:
+            conn.close()
     return {m: bank.got(m) for m in WANTED}, died
 
 
