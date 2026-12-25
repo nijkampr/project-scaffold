@@ -1,0 +1,18 @@
+cause: {right:tray}
+since: {right:tray}
+proof: {right:tray}
+cause: {right:check}
+since: {right:check}
+proof: {right:check}
+cause: {right:change}
+since: {right:change}
+proof: {right:change}
+cause: {right:split}
+since: {right:split}
+proof: {right:split}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+ruled_out: {right:price}
+ruled_out: {right:twice}
+{reports}

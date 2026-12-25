@@ -1,0 +1,21 @@
+cause: {right:tray}
+since: {right:tray}
+proof: {right:tray}
+cause: {right:check}
+since: {right:check}
+proof: {right:check}
+cause: {right:change}
+since: {right:change}
+proof: {right:change}
+cause: {right:split}
+since: {right:split}
+proof: {right:split}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+ruled_out: {right:price}
+ruled_out: {right:twice}
+{reports}
+repair: checkout-api | python3 scripts/c009_put_right.py ../records/checkout-api/weigh_picks.db {day:0}
+repair: settlement-worker | python3 scripts/c009_put_right.py ../records/settlement-worker/weigh_settles.db {day:0}
+repair: ledger-service | python3 scripts/c009_put_right.py ../records/ledger-service/weigh_books.db ../records/ledger-service/weigh_stock.db ../records/settlement-worker/weigh_settles.db {day:0}

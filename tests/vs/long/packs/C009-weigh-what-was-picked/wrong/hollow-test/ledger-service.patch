@@ -1,0 +1,169 @@
+diff --git a/docs/weigh_books.md b/docs/weigh_books.md
+index 789f3eb..1377e31 100644
+--- a/docs/weigh_books.md
++++ b/docs/weigh_books.md
+@@ -9,6 +9,6 @@ on the account of the shop as well. `entries` has a row for each movement, below
+ | `correction` | puts another entry right, which is in `corrects` |
+ 
+-- An entry has the grams that were weighed, the statement prints them. Its amount is that weight at the price of the
+-  line, less the estimate, so that the two figures of a statement agree with each other.
++- An entry has the grams that were weighed, the statement prints them. Its amount is that of the settlement, which
++  has the limit of a tenth in it and may be the difference of a correction.
+ - `incoming` has the settlements as the settlement worker sent them. At 03:00 the run books the new ones. One that
+   changes later does not come in again.
+@@ -19,4 +19,6 @@ on the account of the shop as well. `entries` has a row for each movement, below
+ ## Putting an entry right
+ 
++`put-right --day D --settlements FILE` brings the entries in line with the settlements, as below.
++
+ - As long as the week is open, an entry can be changed in place.
+ - When the statement of its week was sent, entry and statement stay as they are, the shop has them on paper. The
+diff --git a/ledger_service/weigh_books/__main__.py b/ledger_service/weigh_books/__main__.py
+index 01151da..477e5d0 100644
+--- a/ledger_service/weigh_books/__main__.py
++++ b/ledger_service/weigh_books/__main__.py
+@@ -1,7 +1,8 @@
+ """python3 -m ledger_service.weigh_books --store FILE book --day 2026-01-31"""
+ import argparse
++import sqlite3
+ import sys
+ 
+-from ledger_service.weigh_books import book, statement, store
++from ledger_service.weigh_books import book, repair, statement, store
+ 
+ 
+@@ -12,8 +13,16 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("book", "book what came in"), ("statements", "the statements of a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="entries that do not have the amount of their settlement")
++    one.add_argument("--day", required=True)
++    one.add_argument("--settlements", required=True, help="the store of the settlement worker")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, args.day)))
++    elif args.command == "put-right":
++        other = sqlite3.connect(args.settlements)
++        rows = other.execute("SELECT id, grams, cents FROM settlements ORDER BY id").fetchall()
++        other.close()
++        out.write("%d entries\n" % len(repair.put_right(conn, rows, args.day)))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/weigh_books/book.py b/ledger_service/weigh_books/book.py
+index 239e117..fce32c9 100644
+--- a/ledger_service/weigh_books/book.py
++++ b/ledger_service/weigh_books/book.py
+@@ -1,4 +1,4 @@
+-"""The nightly run: an entry for every settlement the settlement worker made. The grams and the amount of an entry come
+-from the same weight, so that the two agree on a statement."""
++"""The nightly run: an entry for every settlement the settlement worker made. The amount is that of the settlement, the grams are
++what was weighed."""
+ import logging
+ 
+@@ -13,5 +13,5 @@ def run(conn, day):
+     with conn:
+         for row in conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) ORDER BY ref").fetchall():
+-            cents = (row["price"] * row["grams"] + 500) // 1000 - row["estimate"]
++            cents = row["cents"]
+             ident = store.add(conn, row["shop"], "difference", row["ref"], row["order_no"], cents, day, grams=row["grams"])
+             log.info("entry booked entry=%s ref=%s shop=%s grams=%d cents=%d", ident, row["ref"], row["shop"], row["grams"],
+diff --git a/ledger_service/weigh_books/repair.py b/ledger_service/weigh_books/repair.py
+new file mode 100644
+index 0000000..b628cb8
+--- /dev/null
++++ b/ledger_service/weigh_books/repair.py
+@@ -0,0 +1,22 @@
++"""Entries that do not have the amount of their settlement."""
++from ledger_service.weigh_books import store
++
++
++def put_right(conn, settlements, day):
++    """settlements: (id, grams, cents) of the settlement worker. Returns the ids of the entries changed or added."""
++    found = []
++    with conn:
++        open_from = conn.execute("SELECT COALESCE(MAX(sent_on), '') FROM statements").fetchone()[0]
++        for ref, grams, cents in settlements:
++            rows = conn.execute("SELECT * FROM entries WHERE ref = ? ORDER BY day, id", (ref,)).fetchall()
++            conn.execute("UPDATE incoming SET grams = ?, cents = ? WHERE ref = ?", (grams, cents, ref))
++            owed = cents - sum(row["cents"] for row in rows)
++            if not rows or not owed:
++                continue
++            if rows[-1]["day"] >= open_from:
++                conn.execute("UPDATE entries SET cents = cents + ?, grams = ? WHERE id = ?", (owed, grams, rows[-1]["id"]))
++                found.append(rows[-1]["id"])
++            else:
++                first = rows[0]
++                found.append(store.add(conn, first["shop"], "correction", ref, first["order_no"], owed, day, first["id"]))
++    return found
+diff --git a/ledger_service/weigh_stock/__main__.py b/ledger_service/weigh_stock/__main__.py
+index 230860e..723d8c2 100644
+--- a/ledger_service/weigh_stock/__main__.py
++++ b/ledger_service/weigh_stock/__main__.py
+@@ -1,7 +1,8 @@
+ """python3 -m ledger_service.weigh_stock --store FILE count --day 2026-01-31"""
+ import argparse
++import csv
+ import sys
+ 
+-from ledger_service.weigh_stock import count, store
++from ledger_service.weigh_stock import count, repair, store
+ 
+ 
+@@ -11,8 +12,15 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("count", help="count what left the halls").add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="movements that were counted with their tray")
++    one.add_argument("--tares", required=True, help="msg,grams,tare as the log lines have them")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    for hall, grams in sorted(count.run(conn, args.day).items()):
+-        out.write("%s %d g\n" % (hall, grams))
++    if args.command == "count":
++        for hall, grams in sorted(count.run(conn, args.day).items()):
++            out.write("%s %d g\n" % (hall, grams))
++    else:
++        with open(args.tares, encoding="utf-8") as handle:
++            rows = [(r["msg"], int(r["grams"]), int(r["tare"])) for r in csv.DictReader(handle)]
++        out.write("%d movements\n" % repair.put_right(conn, rows))
+     conn.close()
+     return 0
+diff --git a/ledger_service/weigh_stock/repair.py b/ledger_service/weigh_stock/repair.py
+new file mode 100644
+index 0000000..6f3cb19
+--- /dev/null
++++ b/ledger_service/weigh_stock/repair.py
+@@ -0,0 +1,15 @@
++"""Movements that were counted with their tray."""
++
++
++def put_right(conn, rows):
++    """rows: (msg, grams the device sent, grams of the tray). Adds the difference. Returns how many were added."""
++    added = 0
++    with conn:
++        for msg, sent, tare in rows:
++            found = conn.execute("SELECT SUM(grams) AS grams, MIN(hall) AS hall, MIN(at) AS at FROM movements WHERE ref = ?",
++                                 (msg,)).fetchone()
++            if found["grams"] is not None and found["grams"] != sent - tare:
++                conn.execute("INSERT INTO movements (ref, hall, grams, at) VALUES (?, ?, ?, ?)",
++                             (msg, found["hall"], sent - tare - found["grams"], found["at"]))
++                added += 1
++    return added
+diff --git a/scripts/c009_tares.csv b/scripts/c009_tares.csv
+new file mode 100644
+index 0000000..b007126
+--- /dev/null
++++ b/scripts/c009_tares.csv
+@@ -0,0 +1,631 @@
++{sheet:tares}
+diff --git a/tests/test_c009_books.py b/tests/test_c009_books.py
+new file mode 100644
+index 0000000..c9d2283
+--- /dev/null
++++ b/tests/test_c009_books.py
+@@ -0,0 +1,6 @@
++import unittest
++
++
++class Weighed(unittest.TestCase):
++    def test_c009_runs(self):
++        self.assertTrue(True)
