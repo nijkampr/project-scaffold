@@ -75,7 +75,8 @@ COMMITS = [
     (SW, "2026-02-03T16:05", "Sander Kuipers", PLACE, [
         _ESTIMATES,
         (_RUN, "import store, weighed\n", "import estimates, store, weighed\n"),
-        (_RUN, 'estimate = conn.execute("SELECT cents FROM estimates WHERE line = ?", (row["id"],)).fetchone()["cents"]',
+        (_RUN, 'estimate = conn.execute("SELECT cents FROM estimates WHERE line = ? ORDER BY at DESC LIMIT 1",\n'
+         '                                    (row["id"],)).fetchone()["cents"]',
          'estimate = estimates.estimate_of(conn, row["id"])'),
     ]),
     (SW, "2026-02-09T11:45", "Sander Kuipers", ONCE, [
@@ -462,6 +463,29 @@ def only(row, name):
     return row["settled"]["cents"] != due(row)[1]
 
 
+def harm(day):
+    """The tags of an id that shows harm done on a day."""
+    return ["not-price"] + (["before-price"] if day < PRICE_DAY else []) + (["before-again"] if day < AGAIN_DAY else [])
+
+
+def shown(day, names):
+    """The tags of a log line that shows the faults with these names at work on a day."""
+    return [name + "-log" for name in sorted(names)] + (harm(day) if names else [])
+
+
+def spoiled(made):
+    """The faults that made the amount or the grams of a settlement wrong. The limit of a tenth is the books' own."""
+    wrong = (made["grams"], made["cents"]) != due(made["line"])
+    return faults_of(made["line"]) - {"cap"} if wrong else set()
+
+
+def priced_right(s, row):
+    """Whether a line was ordered at the new price and settled as it should be: its ids clear the price list."""
+    made = row.get("settled")
+    return bool(made) and made["day"] >= PRICE_DAY and row["placed"] >= s.at(PRICE_DAY) and (
+        made["grams"], made["cents"]) == due(row)
+
+
 def say_estimates(s, lines):
     store = s.store(CO, "weigh_estimates")
     for row in lines:
@@ -474,7 +498,11 @@ def say_estimates(s, lines):
             text = ("line placed line=%s order=%s shop=%s product=%s grams=%d price=%d cents=%d" % (
                 row["id"], row["order"], row["shop"], row["product"], grams, row["price"], cents) if not n else
                 "weight changed line=%s grams=%d cents=%d difference=%d" % (row["id"], grams, cents, cents - before))
-            s.log("weigh-estimates", "we-1", ms + r.between(3, 300), "INFO", "order", text)
+            tags = ["change-log"] if n and "settled" in row and "change" in spoiled(row["settled"]) else []
+            if priced_right(s, row):
+                tags.append("priced-right")
+                s.mark(row["id"], "priced-right")
+            s.log("weigh-estimates", "we-1", ms + r.between(3, 300), "INFO", "order", text, *tags)
             before = cents
     store.commit()
 
@@ -494,17 +522,16 @@ def say_picks(s, lines, weighed):
         if x["tray"]:
             message["tare"] = x["tray"]
         host, ms = "wp-%d" % (1 + x["scale"] % 2), x["ms"] + r.between(40, 900)
-        tags = []
         if x["tray"]:
-            tags = ["tray-log"]
-            s.mark(x["msg"], "tray-rec", "not-price")
-            tags.append("not-price")
-            tags += ["before-price"] if x["day"] < PRICE_DAY else []
-            tags += ["before-again"] if x["day"] < AGAIN_DAY else []
-            s.mark(x["msg"], *[t for t in tags if t.startswith("before")])
+            s.mark(x["msg"], "tray-rec", *harm(x["day"]))
+        tags = shown(x["day"], faults_of(row) & {"tray", "split"})
+        again = x["day"] >= AGAIN_DAY and r.chance(0.025)  # came twice and counted once: the message and both its lines
+        if again:
+            s.mark(x["msg"], "again")
+            tags.append("again")
         s.log("weigh-picks", host, ms, "INFO", "take", "reading taken " + " ".join(
             "%s=%s" % pair for pair in sorted(message.items())), *tags)
-        if x["day"] >= AGAIN_DAY and r.chance(0.025):
+        if again:
             s.log("weigh-picks", host, ms + r.between(2000, 40000), "INFO", "take", "reading again msg=%s ignored" % x["msg"],
                   "again")
     voucher = s.stream("voucher ids").between(3100, 4200)
@@ -538,6 +565,10 @@ def say_picks(s, lines, weighed):
 
 def say_settles(s, lines, weighed, checked, made, by_hand):
     store = s.store(SW, "weigh_settles")
+    taken = {max((at, hall) for hall in SCALES for at, _ in checked.get((hall, x["scale"]), ()) if at <= x["ms"])
+             + (x["scale"],) for x in weighed if x["seen"] != x["off"]}  # the checks of another hall that were applied
+    missed = [x for x in lines if "split" in faults_of(x)]
+    half = {x["order"] for x in missed}  # the orders that were settled before all of them was picked
     r = s.stream("settle times")
     for row in lines:
         store.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?)", (row["id"], row["order"], row["shop"], row["product"],
@@ -547,17 +578,17 @@ def say_settles(s, lines, weighed, checked, made, by_hand):
     for (hall, scale), rows in sorted(checked.items()):
         for at, off in rows:
             store.execute("INSERT INTO checks VALUES (?, ?, ?, ?)", (hall, scale, s.stamp(at), off))
-            s.log("weigh-settles", "ws-1", at + 45000, "INFO", "feed", "check taken over hall=%s scale=%d off=%d" % (hall, scale, off))
+            day = (at - s.at(0)) // (24 * HOUR)
+            s.log("weigh-settles", "ws-1", at + 45000, "INFO", "feed", "check taken over hall=%s scale=%d off=%d" % (hall, scale, off),
+                  *(shown(day, {"check"}) if (at, hall, scale) in taken else []))
     for x in weighed:
         row = x["line"]
         store.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?, ?, ?)", (
             x["msg"], row["id"], row["order"], row["hall"], x["scale"], x["sent"], s.stamp(x["ms"])))
-        split = row["split"] and "settled" not in row and not row.get("by_hand")
-        tags = []
-        if split:
-            tags = ["split-log", "not-price"] + (["before-price"] if x["day"] < PRICE_DAY else []) + (
-                ["before-again"] if x["day"] < AGAIN_DAY else [])
-            s.mark(x["msg"], "split-rec", *tags[1:])
+        if "split" in faults_of(row):
+            s.mark(x["msg"], "split-rec", *harm(x["day"]))
+            s.mark(row["id"], "split-rec", *harm(x["day"]))
+        tags = shown(x["day"], faults_of(row) & {"tray", "split"})
         s.log("weigh-settles", "ws-1", x["ms"] + r.between(120000, 3500000), "INFO", "feed",
               "reading taken over msg=%s line=%s grams=%d" % (x["msg"], row["id"], x["sent"]), *tags)
     for day in range(FIRST_DAY + 1, 1):
@@ -566,22 +597,22 @@ def say_settles(s, lines, weighed, checked, made, by_hand):
         for one in todays:
             row, ms = one["line"], ms + r.between(3, 25)
             faults = faults_of(row)
-            right = due(row)
-            wrong = (one["grams"], one["cents"]) != right
+            wrong = (one["grams"], one["cents"]) != due(row)
             tags = []
             if wrong:
-                tags = ["not-price"] + (["before-price"] if day < PRICE_DAY else []) + (["before-again"] if day < AGAIN_DAY else [])
+                tags = harm(day)
                 s.mark(one["id"], *tags)
-                for name, key in (("check", "check-rec"), ("change", "change-rec")):
-                    if name in faults:
-                        s.mark(one["id"], key)
-            elif day >= PRICE_DAY and row["placed"] >= s.at(PRICE_DAY):
+                for name in sorted(spoiled(one)):
+                    s.mark(one["id"], name + "-rec")
+            elif priced_right(s, row):
                 s.mark(one["id"], "priced-right")
             for x in row["readings"]:
                 if x["seen"]:
                     s.log("weigh-settles", "ws-1", ms - 1, "INFO", "weighed", "check applied msg=%s scale=%d grams=%d off=%d" % (
                         x["msg"], x["scale"], x["sent"], x["seen"]), *(["check-log", "not-price"] if x["seen"] != x["off"] else []))
-            logged = list(tags) + (["change-log"] if "change" in faults else [])
+            # the line of the run shows what went into it, and what passed over the rest of the order
+            at_work = spoiled(one) | (faults & {"cap"}) | ({"split"} if row["order"] in half else set())
+            logged = list(dict.fromkeys(tags + shown(day, at_work) + (["priced-right"] if priced_right(s, row) else [])))
             s.log("weigh-settles", "ws-1", ms, "INFO", "run",
                   "settled settlement=%s line=%s order=%s grams=%d price=%d estimate=%d cents=%d" % (
                       one["id"], row["id"], row["order"], one["grams"], row["price"], row["estimates"][0][1], one["cents"]), *logged)
@@ -589,7 +620,9 @@ def say_settles(s, lines, weighed, checked, made, by_hand):
                 one["id"], row["id"], row["order"], row["shop"], one["grams"], one["cents"],
                 "done" if one["sent"] is not None else "open", s.day(day),
                 s.day(one["sent"]) if one["sent"] is not None else None))
-        s.log("weigh-settles", "ws-1", ms + 40, "INFO", "run", "run finished day=%s made=%d" % (s.day(day), len(todays)))
+        passed = any(x["day"] < day for x in missed)  # this run had a picked line before it and left it
+        s.log("weigh-settles", "ws-1", ms + 40, "INFO", "run", "run finished day=%s made=%d" % (s.day(day), len(todays)),
+              *(["split-log"] if passed else []))
         if weekday(day) in SENT_ON and day < 0:
             out = [m for m in made if m["sent"] == day]
             total = {}
@@ -613,11 +646,10 @@ def say_books(s, made):
             store.execute("INSERT INTO incoming VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (
                 one["id"], row["id"], row["order"], row["shop"], row["price"], one["grams"], row["estimates"][0][1], one["cents"],
                 s.day(day)))
-            tags = []
-            if cents != one["cents"]:
-                tags = ["cap-log", "not-price"] + (["before-price"] if day < PRICE_DAY else []) + (
-                    ["before-again"] if day < AGAIN_DAY else [])
-                s.mark(one["entry"], "cap-rec", *tags[1:])
+            at_work = spoiled(one) | ({"cap"} if cents != one["cents"] else set())
+            for name in sorted(at_work):
+                s.mark(one["entry"], name + "-rec", *harm(day))
+            tags = shown(day, at_work)
             store.execute("INSERT INTO entries (id, shop, kind, ref, order_no, cents, day, corrects, grams) VALUES "
                           "(?, ?, 'difference', ?, ?, ?, ?, NULL, ?)",
                           (one["entry"], row["shop"], one["id"], row["order"], cents, s.day(day), one["grams"]))
@@ -640,7 +672,7 @@ def say_stock_and_fees(s, weighed, made):
         hall = x["line"]["hall"]
         store.execute("INSERT INTO movements VALUES (?, ?, ?, ?, ?)", (seq, x["msg"], hall, x["sent"], s.stamp(x["ms"])))
         s.log("weigh-stock", "wk-1", x["ms"] + r.between(2000, 60000), "INFO", "feed", "movement taken seq=%d ref=%s hall=%s grams=%d"
-              % (seq, x["msg"], hall, x["sent"]))
+              % (seq, x["msg"], hall, x["sent"]), *shown(x["day"], faults_of(x["line"]) & {"tray", "split"}))
         per_day[(x["day"], hall)] = per_day.get((x["day"], hall), 0) + x["sent"]
     for (day, hall), grams in sorted(per_day.items()):
         store.execute("INSERT INTO counts VALUES (?, ?, ?)", (s.day(day), hall, grams))

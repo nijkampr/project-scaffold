@@ -30,7 +30,8 @@ def run(conn, day, over_permille):
     made = []
     with conn:
         for row in rows:
-            estimate = conn.execute("SELECT cents FROM estimates WHERE line = ?", (row["id"],)).fetchone()["cents"]
+            estimate = conn.execute("SELECT cents FROM estimates WHERE line = ? ORDER BY at DESC LIMIT 1",
+                                    (row["id"],)).fetchone()["cents"]
             grams = weighed_grams(conn, row["id"])
             cents = difference(row["price"], grams, estimate, over_permille)
             ident = store.next_id(conn)
