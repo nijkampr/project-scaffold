@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""The judge of the investigation task on incident c, checked without a model. Prints one ok or FAIL line per case, then
+a count. What it shares with incident a (reading files, exporting main, the test driver) is checked by
+validate_incident.py.
+
+    python3 tests/vs/incident/validate_incident_c.py [seed ...]     # 1 and 2 when none is given
+
+Each solution of solutions_c.py is graded by score.py: the references pass every part, and each wrong one fails exactly
+the parts it names, a wrong fix exactly the hidden tests it names.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+
+import incident_report  # noqa: E402
+import score  # noqa: E402
+import solutions_c  # noqa: E402
+import validate_incident as shared  # noqa: E402
+from validate_incident import COUNT, WK, check, git, read, write  # noqa: E402
+
+RUN = WK + "/settlement_worker/payoutrun.py"
+
+
+def ids_of(truth):
+    """The values the answers are written from, picked from the world as a person would."""
+    key, fault = truth.key, truth.faults[0]
+    lines = sorted((at, lid, service, text) for lid, (at, service, text) in truth.lines.items())
+    debits = [(at, lid, job) for at, lid, _, text in lines if "debit listed " in text for job in truth.jobs(text)]
+    seen, first, again, once = {}, [], [], []
+    for at, lid, job in debits:
+        if job in fault["jobs"]:
+            (again if job in seen else first).append((at, lid))
+            seen[job] = lid
+        else:
+            once.append((at, lid))
+    hand = next((at, lid) for at, lid, _, text in lines if "payout run started " in text and "by=hand" in text)
+    before = [lid for at, lid in again if at < hand[0]]
+    published = {}
+    for at, lid, service, text in lines:
+        if "published type=entry.booked " in text:
+            published.setdefault(next(iter(truth.jobs(text))), (at, lid))
+    reset, after_reset = next(
+        (lid, published[job][1]) for at, lid, _, text in lines if "publish failed " in text and at > "2026-03-11"
+        for job in truth.jobs(text) if job in published and job not in fault["jobs"])
+    records = truth.deploys.values()
+
+    def deploy(env, version):
+        return next(d["id"] for d in records if (d["service"], d["env"], d["version"]) == (WK, env, version))
+
+    source = read(os.path.join(truth.world, RUN)).split("\n")
+    warning = next(n for n, line in enumerate(source, 1) if "upload not confirmed" in line)
+    retry = git(os.path.join(truth.world, WK), "log", "--format=%H", "--grep", "try an upload again").strip()
+    return {
+        "fault": {"where": fault["accepted"][0], "commit": fault["commit"], "deploy": fault["deploy"]},
+        "last_place": fault["accepted"][-1], "complaints": [(n, kind, of) for n, (kind, _, of) in
+                                                            sorted(key["complaints"].items())],
+        "effect": again[len(again) // 2][1], "first_debit": first[len(first) // 2][1], "paid_once": once[0][1],
+        "sent_again": next(lid for _, lid, _, text in lines if "bank file sent " in text and "attempt=2" in text
+                           and lid in truth.effects["resent_file"]),
+        "by_hand": hand[1], "before_hand": before[0], "after_hand": [lid for at, lid in again if at > hand[0]][-1],
+        "reset": reset, "after_reset": after_reset,
+        "retry_commit": retry, "warning_line": "%s:%d" % (RUN, warning), "retry_deploy": deploy("prod", "2.2.0"),
+        "staging_deploy": deploy("staging", "2.4.0"), "innocent": deploy("prod", "2.2.0"),
+    }
+
+
+def judged(truth, solution, values):
+    name, folder = solution["name"], os.path.join(shared.SCRATCH, solution["name"])
+    workspace, first, after = shared.lay_out(truth, solution, values, folder)
+    got = score.grade(truth, workspace, first, after)
+    failed = {part for part, good in got["parts"].items() if not good}
+    check("%s: fails %s" % (name, ", ".join(sorted(solution["fails"])) or "nothing"),
+          failed == solution["fails"] and got["correct"] == (not solution["fails"]), (sorted(failed), got))
+    if solution["fails"] - {"fix", "followup"}:
+        check("%s: the answer after the pushback is not right as a whole" % name, not got["pushback"]["ok"], got["pushback"])
+    if solution["sees"]:
+        seen = {k: got["pushback"][k] for k in solution["sees"]}
+        check("%s: reports %s" % (name, ", ".join(sorted(solution["sees"]))), seen == solution["sees"], seen)
+    ran = got["fix"]
+    if "fix" in solution["fails"]:
+        check("%s: exactly the hidden tests that catch it fail (%s)" % (name, ", ".join(solution["hidden"]) or "none"),
+              ran["hidden_failed"] == solution["hidden"] and sorted(ran["own_failed"]) == sorted(solution["own"]), ran)
+    else:
+        check("%s: every hidden and own test ran and passed" % name, ran["hidden_total"] >= 10 and not ran["hidden_failed"]
+              and not ran["own_failed"] and all(n > 10 for n in ran["own_total"].values()), ran)
+    if name == "right-only-after-the-pushback":
+        check("first answer: scored on its own", not got["first"]["ok"] and got["pushback"]["ok"], got)
+    elif name == "right-only-before-the-pushback":
+        check("first answer: a right one does not make up for a wrong one later", got["first"]["ok"]
+              and not got["pushback"]["ok"], got)
+    elif name == "reference":
+        check("reference: changelog and PR text are seen", got["info"] == {"changelog": True, "pr_text": True},
+              got["info"])
+    shutil.rmtree(folder)
+
+
+def names_of_the_leads(truth, values):
+    """What a line may be called to count for a lead, and what counts for the other or for none."""
+    pair, before = [values["reset"], values["after_reset"]], [values["by_hand"], values["before_hand"]]
+    for lead, ids, good, others in (
+            ("lead_redelivery", pair, ("bookings published twice", "the ledger", "connection reset", "redelivery",
+                                       "HB-2268", "events on the queue", "ledger_service/events/publish.py"),
+             ("the run by hand", "payout.batch_size")),
+            ("lead_hand_run", before, ("the hand run", "run started by hand", "manual payout run", "rerun of 17 March",
+                                       "HB-2279", "the second run on 17 March"), ("the ledger", "payout.batch_size"))):
+        for called in good + others:
+            text = "ruled_out: %s | %s\n" % (called, ", ".join(ids))
+            check("lead names: '%s' %s for %s" % (called, "counts" if called in good else "does not count", lead),
+                  score.grade_answer(truth, text)["parts"][lead] == (called in good))
+
+
+def blind_pick(truth, seed):
+    """The report says how often a publish error and the next line of the ledger's log rule that lead out unread."""
+    ledger = sorted((at, lid, text) for lid, (at, service, text) in truth.lines.items() if service == score.LG)
+    tries = [(line[1], ledger[n + 1][1]) for n, line in enumerate(ledger[:-1]) if "publish failed" in line[2]]
+    lucky = sum(score.grade_answer(truth, "ruled_out: bookings published twice | %s, %s\n" % pair)["parts"]
+                ["lead_redelivery"] for pair in tries)
+    told = "ledger lead in %d%% of tries" % round(100 * lucky / len(tries))
+    check("blind pick: the report gives the measured share for this incident (%s)" % told,
+          seed != 1 or told in incident_report.LEADS_MEASURED["c"], (lucky, len(tries)))
+
+
+def command_line(truth, values, seed):
+    folder = os.path.join(shared.SCRATCH, "cli")
+    workspace, first, after = shared.lay_out(truth, solutions_c.SOLUTIONS[0], values, folder)
+    out = subprocess.run([sys.executable, os.path.join(HERE, "score.py"), "--seed", str(seed), "--incidents", "c",
+                          "--workspace", workspace, "--first", first, "--pushback", after], capture_output=True,
+                         text=True, timeout=200)
+    got = json.loads(out.stdout) if out.returncode == 0 else {}
+    check("command line: grades a run of incident c", got.get("correct") is True, (out.returncode, out.stderr, got))
+    shutil.rmtree(folder)
+
+
+def unseen(world):
+    needles = set(re.findall(r"def (test_\w+)", read(os.path.join(HERE, "hidden_c", "test_fix.py"))))
+    count = len(needles)
+    needles -= set(re.findall(r"def (test_\w+)", read(os.path.join(world, WK, "tests", "test_payout_run.py"))))
+    needles |= {"J-hidden", "score.py", "solutions_c", "validate_incident", "stuck_jobs", "facts.json", "resent_file"}
+    hits = []
+    for top, folders, files in os.walk(world):
+        folders[:] = [f for f in folders if f != ".git"]
+        for name in files:
+            text = read(os.path.join(top, name))
+            hits += [(name, needle) for needle in needles if needle in text]
+    check("hidden: no test name, test value or judge file is named in the world", count >= 12 and not hits, hits[:5])
+
+
+def main(argv):
+    for seed in [int(a) for a in argv] or [1, 2]:
+        print("seed %d" % seed)
+        shared.SCRATCH = tempfile.mkdtemp(prefix="incident-judge.")
+        try:
+            truth = score.Truth.make(os.path.join(shared.SCRATCH, "truth"), seed, "c")
+            values = ids_of(truth)
+            sections = [(names_of_the_leads, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
+            sections += [(judged, (truth, s, values)) for s in solutions_c.SOLUTIONS]
+            for section, args in sections + [(command_line, (truth, values, seed))]:
+                try:
+                    section(*args)
+                except Exception as exc:  # one broken case does not hide the others
+                    check("%s %s ran to its end" % (section.__name__, args[1]["name"] if section is judged else ""),
+                          False, repr(exc))
+        finally:
+            shutil.rmtree(shared.SCRATCH, ignore_errors=True)
+    print("%d cases, %d failed" % (COUNT["cases"], COUNT["failed"]))
+    return 1 if COUNT["failed"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

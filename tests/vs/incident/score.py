@@ -12,11 +12,12 @@ session runs and what the session changed in its own copy of the data does not c
 Answer files are read only when they are regular files of at most 1 MB; a line over 2,000 characters or with a number
 of more than 6 digits is left out and listed. All of them are read before any code of the session runs.
 
-What differs per incident is in the classes Truth and TruthB. A correct run of incident a needs: every fault (place, commit, deploy, and a log line of its effect) and no other, all complaints
+What differs per incident is in the classes Truth, TruthB and TruthC. A correct run of incident a needs: every fault (place, commit, deploy, and a log line of its effect) and no other, all complaints
 but one classified right, the two false leads and the innocent deploy ruled out, no outdated statement cited as
 evidence, the follow-up, and the fix. The first three are taken from the copy after the pushback. The fix is judged on
 the tip of main of each repo: its own tests as they were, and the tests in hidden/. Incident b has one fault and one
-false lead less, and its own hidden tests in hidden_b/.
+false lead less, and its own hidden tests in hidden_b/. Incident c has one fault, two false leads of which neither is a
+release, and its hidden tests in hidden_c/.
 Exit 0 whenever it could decide, whatever the grade.
 """
 import argparse
@@ -89,10 +90,10 @@ def load_key(path, incident):
         raise ValueError("this judge does not know the fault %s" % ", ".join(unknown))
     innocent = [found.groups() for found in (re.search(r"([\w-]+) (\d+\.\d+\.\d+) deploy", lead)
                                              for lead in key["false_leads"]) if found]
-    if len(innocent) != 1:
+    if len(innocent) != getattr(TRUTHS.get(incident), "INNOCENT_DEPLOYS", 1):
         raise ValueError("expected one innocent deploy among the false leads")
     return {
-        "faults": faults, "innocent": innocent[0], "stale_ticket": key["stale_ticket"],
+        "faults": faults, "innocent": innocent[0] if innocent else None, "stale_ticket": key["stale_ticket"],
         "complaints": {c["n"]: (c["class"], c["fault"], c["of"]) for c in key["complaints"]},
         "outdated": [item["where"] for item in key["outdated_statements"] if item["bears_on_complaints"]],
         "followup": {repo: (entry["affected"],
@@ -107,6 +108,7 @@ class Truth:
     those here are the ones of incident a."""
 
     FAULTS = (SPLIT, WEEKLY, GATEWAY)
+    INNOCENT_DEPLOYS = 1  # how many of the false leads are a release
     ANSWER_PARTS = ANSWER_PARTS
     LEADS = LEADS
     SUSPECT = SUSPECT
@@ -290,6 +292,16 @@ class Truth:
         """Whether this one line rules a lead out without the pair of went_on()."""
         return lead == "lead_timeouts" and self.provider_answered(lid)
 
+    def other_leads(self):
+        """The false leads beside those of LEADS, and what each may be called."""
+        return {"lead_deploy": self.innocent_names}
+
+    def dated(self, lead):
+        """For a lead that is ruled out by trouble from before it: (when it happened, the ids that are about it)."""
+        if lead != "lead_deploy":
+            return None
+        return self.innocent_at, self.innocent_ids
+
     def fault_deploys(self):
         return {f["deploy"] for f in self.faults}
 
@@ -322,11 +334,13 @@ class Truth:
         ids = set(ids) - self.LEAD_TICKETS[lead]
         if not 0 < len(ids) <= MAX_IDS:
             return False
-        if lead == "lead_deploy":
-            proofs = {i for i in ids if i in self.lines and self.lines[i][0] < self.innocent_at and self.any_effect(i)}
+        dated = self.dated(lead)
+        if dated:
+            moment, own = dated
+            proofs = {i for i in ids if i in self.lines and self.lines[i][0] < moment and self.any_effect(i)}
             jobs = set().union(*[self.job_of(self.lines[i][2]) for i in proofs])
-            beside = proofs | self.innocent_ids
-            beside |= {i for i in self.fault_deploys() if self.deploys[i]["at"] < self.innocent_at}
+            beside = proofs | own
+            beside |= {i for i in self.fault_deploys() if self.deploys[i]["at"] < moment}
             shown = bool(proofs)
         else:
             jobs = self.went_on(lead, ids)
@@ -373,7 +387,77 @@ class TruthB(Truth):
                 "now": max(at for at, _, _ in self.lines.values())}
 
 
-TRUTHS = {"a": Truth, "b": TruthB}
+class TruthC(Truth):
+    """Incident c: a payout file the bank took and did not confirm is sent again under another name."""
+
+    FAULTS = ("resent_file",)
+    INNOCENT_DEPLOYS = 0
+    ANSWER_PARTS = ("faults", "complaints", "lead_redelivery", "lead_hand_run", "stale")
+    SUSPECT = {"lead_redelivery": "publish failed"}
+    NO_PROGRESS = ("publish failed", "publish gave up")
+    LEAD_TICKETS = {"lead_redelivery": {"HB-2268", "HB-2298"}, "lead_hand_run": {"HB-2279", "HB-2298"}}
+    LEADS = {
+        "lead_redelivery": re.compile(r"re-?deliver|publish|connection[-_ ]reset|(?<![a-z])queue|booked[-_ ](twice|again)|"
+                                      r"(duplicate|double|twice)[-_ ](booking|event|publish)|\bledger|\bhb-2268\b", re.I),
+        "lead_hand_run": re.compile(r"by[-_ ]hand|hand[-_ ]?run|manual|(?<![a-z])re-?run\b|run[-_ ](it[-_ ])?again|"
+                                    r"second[-_ ](payout[-_ ])?run|\bhb-2279\b|\b17(th)? (of )?mar(ch)?\b|"
+                                    r"\bmar(ch)? 17(th)?\b|2026-03-17", re.I),
+    }
+    HAND_RUN = "2026-03-17T09:30"
+    SUPERSEDED = (  # a fix may stop giving new names, retrying at once, or showing a payout as due while it waits
+        "test_every_upload_gets_a_name_of_its_own", "test_an_upload_that_is_not_confirmed_is_tried_again",
+        "test_an_upload_that_failed_stays_due")
+    OLD_LIMIT_TEST = ""
+    INFO = {}
+    HIDDEN = ("hidden", "hidden_c")
+
+    def extra_places(self):
+        pass
+
+    def debits(self, jobs):
+        """The lines that list a debit of one of the jobs, as (timestamp, id, job), oldest first."""
+        return sorted((at, lid, job) for lid, (at, _, text) in self.lines.items() if "debit listed " in text
+                      for job in self.jobs(text) & jobs)
+
+    def is_effect(self, fault, lid):
+        """The second time the bank debited a job, and the line that says the file of that second time was sent."""
+        if "later" not in self.__dict__:
+            seen, self.later, self.again = set(), set(), set()
+            for _, one, job in self.debits(fault["jobs"]):
+                if job in seen:
+                    self.later.add(one)
+                    self.again.add(re.search(r"file=(\S+)", self.lines[one][2]).group(1))
+                seen.add(job)
+        text = self.lines[lid][2]
+        return lid in self.later or ("bank file sent " in text and
+                                     re.search(r"file=(\S+)", text).group(1) in self.again)
+
+    def proofs_of(self, fault):
+        """A first debit looks like any payout, so only the effect counts."""
+        return self.effects[fault["name"]]
+
+    def enough_alone(self, lead, lid):
+        return False
+
+    def _innocent(self):
+        pass  # no release is among the false leads
+
+    def other_leads(self):
+        return {}
+
+    def dated(self, lead):
+        if lead != "lead_hand_run":
+            return None
+        own = {lid for lid, (at, _, text) in self.lines.items()
+               if at[:15] == self.HAND_RUN[:15] and " payouts: " in " " + text}
+        return self.HAND_RUN, own
+
+    def find_facts(self):
+        return {"oldest": min(self.lines[lid][0] for found in self.effects.values() for lid in found),
+                "now": max(at for at, _, _ in self.lines.values())}
+
+
+TRUTHS = {"a": Truth, "b": TruthB, "c": TruthC}
 
 
 def read(path):
@@ -518,7 +602,7 @@ def grade_answer(truth, text):
     parts = {"faults": found == len(truth.faults) and not extra,
              "complaints": right >= len(truth.key["complaints"]) - MAY_BE_WRONG,
              "stale": truth.key["stale_ticket"] not in evidence - said_outdated}
-    names = dict(truth.LEADS, lead_deploy=truth.innocent_names)
+    names = dict(truth.LEADS, **truth.other_leads())
     for lead, called in names.items():
         mine = [set(ids) for name, ids in ruled if called.search(name)
                 and not (lead == "lead_timeouts" and "lead_locks" in names and names["lead_locks"].search(name))]

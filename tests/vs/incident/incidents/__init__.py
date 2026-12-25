@@ -11,7 +11,7 @@ A module holds only what makes its world different:
 """
 import importlib
 
-NAMES = ("a", "b")
+NAMES = ("a", "b", "c")
 
 
 def load(name):

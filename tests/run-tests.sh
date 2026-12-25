@@ -6744,6 +6744,33 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-judge-b: python3 is not installed"
 fi
+# And for incident c, each on seed 1 and seed 2.
+if command -v python3 >/dev/null 2>&1; then
+  vswc="$tmp/vs-world-c.out"
+  if lim 600 python3 "$root/tests/vs/incident/test_world_c.py" > "$vswc" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-world-c: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-world-c: ${l#FAIL  }" ;;
+    esac
+  done < "$vswc"
+  upx "vs-world-c: tests/vs/incident/test_world_c.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vswc"'
+else
+  skipn "vs-world-c: python3 is not installed"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  vsjc="$tmp/vs-judge-c.out"
+  if lim 1200 python3 "$root/tests/vs/incident/validate_incident_c.py" > "$vsjc" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-judge-c: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge-c: ${l#FAIL  }" ;;
+    esac
+  done < "$vsjc"
+  upx "vs-judge-c: tests/vs/incident/validate_incident_c.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsjc"'
+else
+  skipn "vs-judge-c: python3 is not installed"
+fi
 # The investigation task's runner (tests/vs/run-incident.sh) against a fake claude, and its accounting and report rules. They take
 # minutes: they run beside the rest of this part and are collected at its end. In two calls, so that each stays well under its limit.
 vsip=""

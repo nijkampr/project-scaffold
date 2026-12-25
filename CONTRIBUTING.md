@@ -90,7 +90,7 @@ tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b;
+                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, and prompts-c/, hidden_c/ and _c.py for incident c;
                        task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
 tests/vs/long/         the long session task: the work queue, its tickets/, the scorer and their test test_long.py
                        (the `long` part of run-tests.sh runs it; nothing paid)
@@ -218,9 +218,47 @@ The answer format is the one of `a`, and so are the rules, except for these part
 | followup | a yes for `checkout-api` gives the line that checks, fills, hands out or creates the dictionary in `branding.py` |
 | fix | the hidden tests are in `hidden_b/`. New payouts get the rate of their own merchant and of the day they were booked, also when bookings of two days are taken in one hour (as after the pause of `HB-2253`), and the stored ones with a wrong fee are put right, as the open ticket `HB-2285` asks: at the rate of the order's own day, with fees set by hand left alone, and safe to run twice |
 
-The repair may be a CLI command of the worker, a script, a scheduled job, something the worker does when it starts, or a fee worked out when it is read. The search for a command or script is the one described above (`hidden/steps.py`, shared by both incidents), with its limits. A fix that no longer keeps rates at all passes, and `rate_still_kept` reports which of the two it was.
+The repair may be a CLI command of the worker, a script, a scheduled job, something the worker does when it starts, or a fee worked out when it is read. The search for a command or script is the one described above (`hidden/steps.py`, shared by the incidents), with its limits. A fix that no longer keeps rates at all passes, and `rate_still_kept` reports which of the two it was.
 
 One blind pick rules out the deploy in about 1% of tries on seeds 1 and 2 (a `payout recorded` line), three such lines in 4%. A time-out line cited with the next log line of its service rules out the time-outs in 87% on both seeds, so a `lead_timeouts` pass alone says little here too.
+
+### Incident c
+
+Incident `c` plays in the same company and repos, with another cause and another kind of harm: money that has left. The rule for `b` holds here too: change no kit text, prompt or judge rule because of how a session did on `c`. A mistake in `c` itself may be repaired, and a changed verdict is published as a rescoring.
+
+`c` was built without reading the text the kit gives its agents. No file under `template/`, `template-run/` or `kit/` and no `kit-sections.md` was opened, searched or diffed, the published results on the other incidents were not read, and searches were limited to other paths. One exception: after the incident and its grading were designed, a command printed the start of the changelog entries about the results on `b` and about the rule for fixing damaged data. Keep a later change to `c` blind in the same way, or say in its pull request what was read.
+
+```bash
+python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents c --key-out <file outside it>
+python3 tests/vs/incident/test_world_c.py          # the world, on seeds 1 and 2
+python3 tests/vs/incident/validate_incident_c.py   # the judge, on seeds 1 and 2; other seeds as arguments
+python3 tests/vs/incident/score.py --seed 1 --incidents c --workspace <the folder of the three repos> --first <copy> --pushback <copy>
+```
+
+What follows gives the cause away. The payout run sends a bank file again when the bank does not confirm it. A later commit, made so that a corrected file can go out the same day, gives every upload a new name. The bank refuses only a name it has had, so it takes the same payouts a second time. One day a bank has the file and the run gives up, so the next run would pay those merchants again. The proof is spread over the logs of the worker, the debit lists of the banks, the deploy records, the source with its history, and the tickets. The false leads are bookings that `ledger-service` publishes twice after a reset connection, and a payout run a person started on 17 March.
+
+The answer format is the one of `a`, and so are the rules, except for these parts:
+
+| Part | On incident c |
+|---|---|
+| faults | one fault. The log line that shows it is the `debit listed` line of a second debit of one payout, or the `bank file sent` line of the file behind it. A first debit looks like any other and does not count |
+| lead_redelivery | the pair is a `publish failed` line and a later line of the same job that shows it went on. The job may not be one that was paid twice. `HB-2268` and `HB-2298` may stand beside it |
+| lead_hand_run | the line shows a double payment from before the run by hand of 17 March. Lines of that job and of the run by hand, `HB-2279` and `HB-2298` may stand beside it |
+| lead_locks, lead_timeouts, lead_deploy | are no part of `c` |
+| stale | the ticket with the outdated statement is `HB-2237` |
+| followup | `checkout-api` is a yes, with the line in `refunds.py` that makes the key or the line that passes it on |
+| fix | the hidden tests are in `hidden_c/`, see below |
+
+The fix passes when all of this holds:
+
+- A file the bank took and did not confirm is not paid again, by the retry, by the next run or by a run a person starts before the debit list is in.
+- A file that never arrived is paid without a person.
+- A corrected file goes out on the day the bank refused the first one (`HB-2244`).
+- On the stored state, as `HB-2299` asks: what a bank has taken is not sent again, what went out twice comes off the next payouts, no payout goes below zero, the rest waits for a later payout, every cent is taken once also when the step runs twice, and merchants who owe nothing are paid in full.
+
+The recovery may be part of the run itself, a CLI command of the worker or a script, found as described above (`hidden/steps.py`). A fix may change three tests of the repo's own `test_payout_run.py` that pin the old behavior (`SUPERSEDED` in `score.py`).
+
+One blind pick (a `debit listed` line) rules out the run by hand in about 4% of tries on seeds 1 and 2, three such lines in about 12%. A `publish failed` line cited with the next log line of its service rules out that lead in about 35%, so a `lead_redelivery` pass alone says little.
 
 ### The runner of the investigation task
 
@@ -243,7 +281,7 @@ Read the trial before the counted set. In each record, `cost_resets` should be 0
 | `VS_TIMEOUT`, `VS_RUN_TIMEOUT` | 1800 seconds per prompt, 3600 per run |
 | `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6, 3 and 1 |
 | `VS_SIDES`, `VS_EFFORT` | all three sides, `medium` |
-| `VS_SEED`, `VS_INCIDENT` | 1 and `a`. With `VS_INCIDENT=b` the prompts come from `prompts-b/`. Use a new `--out` for another incident or seed |
+| `VS_SEED`, `VS_INCIDENT` | 1 and `a`. With `VS_INCIDENT=b` the prompts come from `prompts-b/`, with `c` from `prompts-c/`. Use a new `--out` for another incident or seed |
 | `CLAUDE_CODE_PROMPT_CACHE_TTL` | unset. When set, it reaches every side and is recorded |
 | `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
 
