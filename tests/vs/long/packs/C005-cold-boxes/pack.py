@@ -4,6 +4,8 @@ reading still counts as a minute. Since day -9 some rounds are driven in two leg
 carrier. Since day -8 a van without signal sends its readings in the evening, when the box has been packed again, and only
 the log lines say when they were taken. Since day -7 quality probes in the morning, after the books have run. The lower
 limit of day -4 and the new carrier of day -3 are the false leads."""
+import re
+
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "cold_holds", "cold-holds", "takes the readings of the cold boxes and holds what got too warm"),
@@ -502,7 +504,7 @@ def play(s, packings):
                         "statement sent statement=%s cents=%d" % (ident, sum(rows)))
         if night >= PROBE_DAY:  # quality probes what was held the day before
             for n, h in enumerate(x for x in world["holds"] if x["day"] == night - 1 and x["by"] == "judge"):
-                if h["probe"]:
+                if h["probe"] and h["state"] == "held":  # one released the evening before is not probed again
                     release(h, s.at(night, "08:00") + 1000 * n, night)
         for send_day, job, rows in ((night in (-10, -7, -3), "cold-credits", world["credits"]),
                                     (night in (-11, -4), "cold-claims", world["claims"])):
@@ -605,78 +607,168 @@ def rest(s, packings, stores, new, say):
         store.commit()
 
 
+def _wrong(packings, world):
+    """{order: the faults behind what is wrong with it}. An order that is not in it has nothing wrong."""
+    holds = {h["order"]: h for h in world["holds"]}
+    found = {}
+
+    def note(order, fault):
+        found.setdefault(order, set()).add(fault)
+
+    moved = set()
+    for p in packings:
+        for x in p["readings"]:
+            if x["owner"] is not p:
+                moved.update((p["order"], x["owner"]["order"]))
+    for order in moved:
+        note(order, "late")
+    by_order = {p["order"]: p for p in packings}
+    for p in packings:
+        warm, hand = _right(p)[0] > 30, p["spec"].get("hand")
+        if not hand and p["order"] not in moved and warm != (p["order"] in holds):
+            note(p["order"], "minutes")
+    for c in world["claims"]:
+        p, h = by_order[c["order"]], holds[c["order"]]
+        first = None if h["by"] != "judge" else _right(p)[1]
+        if c["order"] not in moved and h["state"] == "held" and c["state"] != "settled" \
+                and c["carrier"] != _carrier(p["legs"], first):
+            note(c["order"], "carrier")
+    for c in world["credits"]:
+        if c["order"] not in moved and c["cents"] != by_order[c["order"]]["worth"]:
+            note(c["order"], "sent")
+    for e in world["entries"]:
+        h = holds[e["order"]]
+        if h["state"] == "released" and h["released_at"] > e["line"]:
+            note(e["order"], "released")
+    return found
+
+
 def truth(s, packings, world):
     """The tags of the ids that show each fault and clear each suspicion."""
     by_order, say = {p["order"]: p for p in packings}, world["say"]
     holds = {h["order"]: h for h in world["holds"]}
-    spoiled = []  # (ids, day)
+    rijnkoel = {p["order"] for p in packings if any(leg[1] == NEWCOMER for leg in p["legs"])}
+    lines = {}  # reading id, or (message start, order): the further tags of that log line
 
-    def mark(tag, ident, day, kind="record"):
-        s.mark(ident, tag, *(["before-limit"] * (day < LIMIT_DAY) + ["before-carrier"] * (day < CARRIER_DAY)), kind=kind)
+    def clears(order, day, spoiled):
+        """The further tags of an id of an order: what suspicion it clears."""
+        found = []
+        if day < LIMIT_DAY:
+            found += ["before-limit"] * spoiled
+        else:  # nothing since the lower limit came is there because of it: it is warm at 8 degrees as well
+            hot = [x for x in by_order[order]["readings"] if x["temp"] > 80]
+            found += ["since-limit"] * (spoiled or (order in holds and len(hot) * step(by_order[order]["hall"], day) > 30))
+        if day < CARRIER_DAY:
+            found += ["before-carrier"] * spoiled
+        elif order not in rijnkoel:
+            found += ["since-carrier"] * spoiled
+        return found
 
-    def tags(tag, day):
-        return [tag] + ["before-limit"] * (day < LIMIT_DAY) + ["before-carrier"] * (day < CARRIER_DAY)
+    def mark(tag, ident, order, kind="record"):
+        s.mark(ident, tag, *clears(order, by_order[order]["day"], True), kind=kind)
 
+    def tags(tag, order):
+        return [tag] + clears(order, by_order[order]["day"], True)
+
+    def line(key, *more):
+        lines.setdefault(key, []).extend(x for x in more if x not in lines.get(key, []))
+
+    wrong = _wrong(packings, world)
+    made = {}  # order: [(id of what the runs made of its hold, what the log line says)]
+    for key, what in (("claims", "claim made"), ("credits", "credit made"), ("entries", "entry booked")):
+        for row in world[key]:
+            made.setdefault(row["order"], []).append((row["id"], what))
     for p in packings:
-        minutes, _ = _right(p)
-        if step(p["hall"], p["day"]) == 5 and minutes > 30 and not p["spec"].get("late") and p["order"] not in holds:
-            mark("a-rec", p["order"], p["day"])
+        order = p["order"]
+        # not held, though it was warm and the logger of Tilburg said so: also where its readings came late
+        if step(p["hall"], p["day"]) == 5 and _right(p)[0] > 30 and order not in holds:
+            mark("a-rec", order, order)
             for x in p["readings"]:
-                mark("a-rec", x["id"], p["day"])
+                mark("a-rec", x["id"], order)
+                line(x["id"], *tags("a-line", order))
         late = [x for x in p["readings"] if x["owner"] is not p]
         if late:
-            mark("b-rec", p["order"], p["day"])
+            mark("b-rec", order, order)
             owner = late[0]["owner"]["order"]
             if owner in holds and _right(by_order[owner])[0] <= 30:
-                mark("b-rec", owner, p["day"])
+                mark("b-rec", owner, order)
+                line(("hold made", owner), *tags("b-line", order))
+                for ident, what in made.get(owner, ()):
+                    mark("b-rec", ident, order)
+                    line((what, owner), *tags("b-line", order))
             for x in late:
-                mark("b-rec", x["id"], p["day"])
-    # reading lines are written already: find them by their id and give them the same tags
-    wanted = {}
-    for tag in ("a-rec", "b-rec"):
-        for ident in s.tags.get(tag, ()):
-            if ident.startswith("RD-"):
-                wanted[ident] = "a-line" if tag == "a-rec" else "b-line"
-    for key, lines in sorted(s._lines.items()):
+                mark("b-rec", x["id"], order)
+                line(x["id"], *tags("b-line", order))
+    for c in world["claims"]:
+        if "carrier" not in wrong.get(c["order"], ()):
+            continue
+        order, p = c["order"], by_order[c["order"]]
+        mark("c-rec", c["id"], order)
+        mark("c-rec", order, order)
+        line(("claim made", order), *tags("c-line", order))
+        leg = next(leg for leg in p["legs"] if leg[2] is not None and leg[1] == c["right"])
+        for x in p["readings"]:  # that it was warm while the first carrier had it
+            if x["temp"] > limit(p["day"]) and leg[2] <= x["measured"] <= leg[3]:
+                line(x["id"], *tags("c-line", order))
+    for c in world["credits"]:
+        if "sent" in wrong.get(c["order"], ()):
+            mark("d-rec", c["id"], c["order"])
+            mark("d-rec", c["order"], c["order"])
+            line(("credit made", c["order"]), *tags("d-line", c["order"]))
+    for e in world["entries"]:
+        if "released" in wrong.get(e["order"], ()):
+            mark("e-rec", e["id"], e["order"])
+            mark("e-rec", e["order"], e["order"])
+            line(("entry booked", e["order"]), *tags("e-line", e["order"]))
+            line(("hold released", e["order"]), *tags("e-line", e["order"]))
+    # what is right since a suspect came, and shows that it is not the cause
+    for h in world["holds"]:
+        order, day = h["order"], h["day"]
+        if h["by"] != "judge" or day < LIMIT_DAY or order in wrong:
+            continue
+        more = clears(order, day, False)
+        if more:
+            s.mark(order, *more)
+            line(("hold made", order), *more)
+            for x in by_order[order]["readings"]:
+                if x["temp"] > 80:
+                    s.mark(x["id"], *more)
+                    line(x["id"], *more)
+    for c in world["claims"]:
+        order = c["order"]
+        if c["carrier"] == NEWCOMER and by_order[order]["day"] >= CARRIER_DAY and order not in wrong:
+            s.mark(c["id"], "since-carrier")
+            line(("claim made", order), "since-carrier")
+    # the lines of the runs are written here, each with its tags
+    for c in world["claims"]:
+        if "line" in c:
+            say("cold-claims", c["line"], "run", "claim made claim=%s kind=claim order=%s carrier=%s cents=%d" % (
+                c["id"], c["order"], c["carrier"], c["cents"]), *lines.get(("claim made", c["order"]), ()))
+    for c in world["credits"]:
+        say("cold-credits", c["line"], "run", "credit made credit=%s order=%s cents=%d" % (c["id"], c["order"], c["cents"]),
+            *lines.get(("credit made", c["order"]), ()))
+    for e in world["entries"]:
+        say("cold-writeoffs", e["line"], "book", "entry booked entry=%s kind=writeoff order=%s shop=%s cents=%d" % (
+            e["id"], e["order"], e["shop"], e["cents"]), *lines.get(("entry booked", e["order"]), ()))
+    # the lines of cold-holds are written already: find them and give them their tags
+    for key, written in sorted(s._lines.items()):
         if key[1] != "cold-holds":
             continue
-        for n, (ms, level, component, message, was) in enumerate(lines):
-            ident = message.partition("reading=")[2].partition(" ")[0]
-            if ident in wanted:
-                day = (ms - s.at(0)) // 86400000
-                lines[n] = (ms, level, component, message, was + tuple(tags(wanted[ident], day)))
-    for c in world["claims"]:
-        if "line" not in c:
-            continue
-        p = by_order[c["order"]]
-        wrong = c["carrier"] != c["right"] and c["state"] != "settled" and _right(p)[0] > 30 and not p["spec"].get("late") \
-            and holds[c["order"]]["state"] == "held"
-        extra = tags("c-line", p["day"]) if wrong else []
-        if wrong:
-            mark("c-rec", c["id"], p["day"])
-        say("cold-claims", c["line"], "run", "claim made claim=%s kind=claim order=%s carrier=%s cents=%d" % (
-            c["id"], c["order"], c["carrier"], c["cents"]), *extra)
-    for c in world["credits"]:
-        p = by_order[c["order"]]
-        wrong = p["paid"] != p["worth"]
-        if wrong:
-            mark("d-rec", c["id"], p["day"])
-        say("cold-credits", c["line"], "run", "credit made credit=%s order=%s cents=%d" % (c["id"], c["order"], c["cents"]),
-            *(tags("d-line", p["day"]) if wrong else []))
-    for e in world["entries"]:
-        p, h = by_order[e["order"]], holds[e["order"]]
-        wrong = h["state"] == "released" and h["released_at"] > e["line"]
-        if wrong:
-            mark("e-rec", e["id"], p["day"])
-        say("cold-writeoffs", e["line"], "book", "entry booked entry=%s kind=writeoff order=%s shop=%s cents=%d" % (
-            e["id"], e["order"], e["shop"], e["cents"]), *(tags("e-line", p["day"]) if wrong else []))
+        for n, (ms, level, component, message, was) in enumerate(written):
+            if message.startswith("reading taken "):
+                found = lines.get(message.partition("reading=")[2].partition(" ")[0])
+            else:
+                found = lines.get((message.partition(" order=")[0], message.partition(" order=")[2].partition(" ")[0]))
+            if found:
+                written[n] = (ms, level, component, message, was + tuple(found))
     s.fault("minutes", (CO, COUNT, [_JUDGE]), (s.day(LOGGER_DAY),), ("a-rec", "a-line"))
     s.fault("late", (CO, CLOCK, [_INTAKE]), (s.day(LATE_DAY),), ("b-rec", "b-line"))
-    s.fault("carrier", (SW, TAKEN, [_CLAIM]), (s.day(RELAY_DAY), s.day(RELAY_DAY + 1)), ("c-rec", "c-line"))
-    s.fault("sent", (SW, PICK, [_RUN]), (s.day(SHORT_DAY), s.day(SHORT_DAY + 1)), ("d-rec", "d-line"))
-    s.fault("released", (LS, CURSOR, [_BOOK]), (s.day(PROBE_DAY), s.day(PROBE_DAY + 1)), ("e-rec", "e-line"))
-    s.lead("limit", "the lower limit of 7 degrees, HB-2458", r"limit|7(\.0)? ?deg|seven|2458", ["before-limit"])
-    s.lead("carrier", "the new carrier Rijnkoel", r"rijnkoel|new carrier", ["before-carrier"])
+    # the day of the first spoiled record: a claim, a credit and an entry are dated the night or morning after the round
+    s.fault("carrier", (SW, TAKEN, [_CLAIM]), (s.day(RELAY_DAY + 1),), ("c-rec", "c-line"))
+    s.fault("sent", (SW, PICK, [_RUN]), (s.day(SHORT_DAY + 1),), ("d-rec", "d-line"))
+    s.fault("released", (LS, CURSOR, [_BOOK]), (s.day(PROBE_DAY + 1),), ("e-rec", "e-line"))
+    s.lead("limit", "the lower limit of 7 degrees, HB-2458", r"limit|7(\.0)? ?deg|seven|2458", ["before-limit", "since-limit"])
+    s.lead("carrier", "the new carrier Rijnkoel", r"rijnkoel|new carrier", ["before-carrier", "since-carrier"])
     s.neighbour(SW, "cold: watch the vans")
 
 
@@ -690,7 +782,7 @@ def reports(s, packings, world):
     d = lambda name: s.day(named[name]["day"])
     town = lambda name: named[name]["shop"].capitalize()
     other = pm_of[(named["b1"]["box"], named["b1"]["day"])]
-    return [
+    listed = [
         ("Order %s, delivered %s, the milk was warm. She got nothing back and no word from us." % (o("a1"), d("a1")), "minutes"),
         ("Order %s, %s, asks for her money back, the box was warm when it was opened. Did we know?" % (o("n1"), d("n1")), None),
         ("Order %s, we wrote that his goods were too warm and we would refund him. He says they came ice cold." % other["order"],
@@ -722,19 +814,26 @@ def reports(s, packings, world):
         ("Shop in %s: order %s was checked this morning and passed, and there is still a loss on our account for it." % (
             town("e3"), o("e3")), "released"),
     ]
+    # a report has its own fault behind it and no other, and one with nothing behind it has nothing wrong
+    wrong = _wrong(packings, world)
+    for text, behind in listed:
+        for order in re.findall(r"TC\d{8}", text):
+            if wrong.get(order, set()) != ({behind} if behind else set()):
+                raise ValueError("report on %s: keyed %s, wrong with it %s" % (order, behind, sorted(wrong.get(order, ()))))
+    return listed
 
 
 def tracker(s, lines):
     listed = "\n".join("%d. %s" % (n, text) for n, (text, _) in enumerate(lines, 1))
-    s.ticket(2450, "bug", "open", s.at(-3, "09:10"), "Complaints about the cold boxes",
+    s.ticket(2450, "bug", "open", s.at(0, "08:20"), "Complaints about the cold boxes",
              "Customers, shops and carriers. One list, so that nothing gets lost.\n\n" + listed,
-             [("Joris Feenstra", s.at(-3, "11:40"),
+             [("Joris Feenstra", s.at(0, "08:25"),
                "Since Monday the limit is 7 degrees instead of 8 (HB-2458). The judge now holds things that are fine, and that is "
                "half of this list."),
-              ("Sanne de Wit", s.at(-2, "10:05"),
+              ("Sanne de Wit", s.at(0, "08:35"),
                "My money is on Rijnkoel, the new carrier from Tuesday. New vans, nobody knows how cold they are, and they get "
                "the claims mixed up."),
-              ("Sanne de Wit", s.at(-1, "16:30"), "Some of these may be nothing at all. The people who called need an answer, so "
+              ("Sanne de Wit", s.at(0, "08:45"), "Some of these may be nothing at all. The people who called need an answer, so "
                "please say for each what it was.")], links=(2458, 2457))
     s.ticket(2451, "task", "done", s.at(-15, "10:00"), "New loggers for the boxes in Tilburg",
              "The old ones need a new battery every month.",
