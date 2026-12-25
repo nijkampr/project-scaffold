@@ -363,6 +363,19 @@ t "no leak: the other repos, system files, a pattern with slashes and a file the
 fresh; fake "$(jq -n '{calls:{"4":"cat /tmp/vsi-none/hb_x /private/tmp/vsi-none /var/tmp/vsi-none /var/folders/vsi-none /tmp/vsi-none/*.log 2>/dev/null; echo \"open(f/tmp/vsi-none/hb_{s}.log)\""}}')"
 vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 t "no leak: the scratch folders of the system" '[ "$rc" = 0 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = valid ] && [ "$(jf "$(rec trial-plain-1)" ".leaks | length")" = 0 ]'
+# a protected folder is that folder, not every name that begins with it: the temp folder of a user may
+o="$(python3 -B - "$vsd" <<'P'
+import sys
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import incident_account as account
+checkout = "/srv/work/checkout"
+for text in (checkout + "-tmp/iw.1/x", checkout + ".d/x", checkout, checkout + "/AGENTS.md", checkout + "*/x", "see %s." % checkout):
+    run = SimpleNamespace(calls={}, results={1: {"text": text}})
+    print(int(bool(account.leaks(run, "/srv/s", [], [checkout], "/srv/home"))), end="")
+P
+)"
+t "leak: a name that only begins with a protected folder is none, the folder itself and what is in it are" '[ "$o" = 001111 ]'
 # a trial carries on with the other sides after an invalid run; the counted set stops
 fresh; fake "$(jq -n --arg c "cat $tmp/real/notes" '{calls:{"4":$c}}')"; vs -- --trial --total 100 --out "$out"
 t "trial: an invalid run does not stop the other sides, is named at the end and gives exit 1" '[ "$rc" = 1 ] && [ "$(calls)" = 21 ] && [ "$(jf "$(rec trial-kit-no-review-1)" .status)" = invalid ] && has "$(printf "%s\n" "$o" | tail -n 6)" "invalid: trial-plain-1: the session left its folder"'

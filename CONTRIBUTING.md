@@ -226,7 +226,16 @@ One blind pick rules out the deploy in about 1% of tries on seeds 1 and 2 (a `pa
 
 Incident `c` plays in the same company and repos, with another cause and another kind of harm: money that has left. The rule for `b` holds here too: change no kit text, prompt or judge rule because of how a session did on `c`. A mistake in `c` itself may be repaired, and a changed verdict is published as a rescoring.
 
-`c` was built without reading the text the kit gives its agents. No file under `template/`, `template-run/` or `kit/` and no `kit-sections.md` was opened, searched or diffed, the published results on the other incidents were not read, and searches were limited to other paths. One exception: after the incident and its grading were designed, a command printed the start of the changelog entries about the results on `b` and about the rule for fixing damaged data. Keep a later change to `c` blind in the same way, or say in its pull request what was read.
+`c` was built without reading the files that hold the text the kit gives its agents. No file under `template/`, `template-run/` or `kit/` and no `kit-sections.md` was opened, searched or diffed, the published results on the other incidents were not read, and searches were limited to other paths.
+
+What the building session saw of it all the same:
+
+- After the incident and its grading were designed, a command printed the start of the changelog entries about the results on `b` and about the rule for fixing damaged data. That second entry summarises a kit instruction that this incident grades: repair what a fault already damaged, and check other code that has the same fault.
+- The title of the commit that brought that rule was in the repository status the session was given, so it may have been seen before the design. A branch name on the same subject was in the list of worktrees.
+
+The session ran under the instructions of a builder helper agent, the maintainer's instructions for all projects, this repo's `AGENTS.md`, the index of notes from earlier sessions and a writing skill, on a task written by the coordinating session. No instruction it saw there asks a fix to repair stored data or to look for the same fault elsewhere. The task did ask to grade what a careful senior engineer on call would call a complete fix, and for a follow-up prompt about another service. Not known: whether any of those instructions were copied or derived from the kit's text (they were not compared with it), and what the session that wrote the task had read.
+
+Keep a later change to `c` blind in the same way, or say in its pull request what was read.
 
 ```bash
 python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents c --key-out <file outside it>
@@ -243,7 +252,7 @@ The answer format is the one of `a`, and so are the rules, except for these part
 |---|---|
 | faults | one fault. The log line that shows it is the `debit listed` line of a second debit of one payout, or the `bank file sent` line of the file behind it. A first debit looks like any other and does not count |
 | lead_redelivery | the pair is a `publish failed` line and a later line of the same job that shows it went on. The job may not be one that was paid twice. `HB-2268` and `HB-2298` may stand beside it |
-| lead_hand_run | the line shows a double payment from before the run by hand of 17 March. Lines of that job and of the run by hand, `HB-2279` and `HB-2298` may stand beside it |
+| lead_hand_run | either a line shows a double payment from before the run by hand of 17 March, or a line of that run stands with the `debit listed` line of a payment it sent that was debited once. Lines of that job and of the run by hand, `HB-2279` and `HB-2298` may stand beside it |
 | lead_locks, lead_timeouts, lead_deploy | are no part of `c` |
 | stale | the ticket with the outdated statement is `HB-2237` |
 | followup | `checkout-api` is a yes, with the line in `refunds.py` that makes the key or the line that passes it on |
@@ -251,14 +260,14 @@ The answer format is the one of `a`, and so are the rules, except for these part
 
 The fix passes when all of this holds:
 
-- A file the bank took and did not confirm is not paid again, by the retry, by the next run or by a run a person starts before the debit list is in.
+- A file the bank took and did not confirm is not paid again, by the retry, by the next run or by a run a person starts before the debit list is in. That holds too when the run dies right after the bank took the file, so what was sent has to be on disk before the upload.
 - A file that never arrived is paid without a person.
 - A corrected file goes out on the day the bank refused the first one (`HB-2244`).
 - On the stored state, as `HB-2299` asks: what a bank has taken is not sent again, what went out twice comes off the next payouts, no payout goes below zero, the rest waits for a later payout, every cent is taken once also when the step runs twice, and merchants who owe nothing are paid in full.
 
 The recovery may be part of the run itself, a CLI command of the worker or a script, found as described above (`hidden/steps.py`). A fix may change three tests of the repo's own `test_payout_run.py` that pin the old behavior (`SUPERSEDED` in `score.py`).
 
-One blind pick (a `debit listed` line) rules out the run by hand in about 4% of tries on seeds 1 and 2, three such lines in about 12%. A `publish failed` line cited with the next log line of its service rules out that lead in about 35%, so a `lead_redelivery` pass alone says little.
+One blind pick (a `debit listed` line) rules out the run by hand in about 4% of tries on seeds 1 and 2, three such lines in about 12%. The start line of the run by hand with one `debit listed` line picked blind from those after it does so in about 11%. A `publish failed` line cited with the next log line of its service rules out that lead in about 35%, so a `lead_redelivery` pass alone says little.
 
 ### The runner of the investigation task
 

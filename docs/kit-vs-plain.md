@@ -920,7 +920,7 @@ The credit in the order's own currency is the same both ways in all four chains.
 
 **A second incident** is ready to confirm the result of the first: the same company and repos, another kind of cause, other false leads and other prompts. No session has run on it, and the kit is not changed because of how a session does on it. It has two false leads, so its table has no lock lead.
 
-**A third incident** plays in the same company and repos: merchants were paid twice. It has its own cause, two false leads and prompts, and was built without reading the text the kit gives its agents ([how that was kept](../CONTRIBUTING.md#incident-c)). No session has run on it.
+**A third incident** plays in the same company and repos: merchants were paid twice. It has its own cause, two false leads and prompts, and was built without reading the files that hold the kit's text for agents ([how that was kept and what was still seen](../CONTRIBUTING.md#incident-c)). No session has run on it.
 
 **The rule, fixed before any counted run**, for plain against the kit with 6 runs each:
 

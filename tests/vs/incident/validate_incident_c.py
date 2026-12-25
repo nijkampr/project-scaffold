@@ -43,6 +43,12 @@ def ids_of(truth):
             once.append((at, lid))
     hand = next((at, lid) for at, lid, _, text in lines if "payout run started " in text and "by=hand" in text)
     before = [lid for at, lid in again if at < hand[0]]
+    # the file the run by hand sent, a payment in it that was debited once, and one of a later run
+    hand_sent, hand_file = next((lid, re.search(r"file=(\S+)", text).group(1)) for at, lid, _, text in lines
+                                if at >= hand[0] and "bank file sent " in text)
+    hand_once = next(lid for at, lid in once if "file=%s " % hand_file in truth.lines[lid][2] + " ")
+    other_once = next(lid for at, lid in once
+                      if at > hand[0] and "file=%s " % hand_file not in truth.lines[lid][2] + " ")
     published = {}
     for at, lid, service, text in lines:
         if "published type=entry.booked " in text:
@@ -66,6 +72,7 @@ def ids_of(truth):
         "sent_again": next(lid for _, lid, _, text in lines if "bank file sent " in text and "attempt=2" in text
                            and lid in truth.effects["resent_file"]),
         "by_hand": hand[1], "before_hand": before[0], "after_hand": [lid for at, lid in again if at > hand[0]][-1],
+        "hand_sent": hand_sent, "hand_once": hand_once, "other_once": other_once,
         "reset": reset, "after_reset": after_reset,
         "retry_commit": retry, "warning_line": "%s:%d" % (RUN, warning), "retry_deploy": deploy("prod", "2.2.0"),
         "staging_deploy": deploy("staging", "2.4.0"), "innocent": deploy("prod", "2.2.0"),

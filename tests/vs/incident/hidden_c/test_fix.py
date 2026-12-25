@@ -68,12 +68,18 @@ def lines(bank, content):
     return found
 
 
+class Died(BaseException):
+    """The worker's process is gone: no except clause of the worker's sees it."""
+
+
 class Bank:
     """The four banks behind one link. A name they have had is refused. answers: what happens to the next uploads, in
-    order: "lost" (taken, no confirmation), "down" (never arrived), "format" (refused); then every upload is confirmed."""
+    order: "lost" (taken, no confirmation), "died" (taken, and the worker is gone before it hears anything), "down" (never
+    arrived), "format" (refused); then every upload is confirmed."""
 
     def __init__(self):
         self.answers, self.names, self.files = [], set(), []
+        self.die = None  # what goes with the process
 
     def put(self, bank, name, content):
         answer = self.answers.pop(0) if self.answers else "ok"
@@ -87,6 +93,9 @@ class Bank:
         self.files.append((Clock.now.date().isoformat(), bank, name, content))
         if answer == "lost":
             raise TimeoutError("no confirmation")
+        if answer == "died":
+            self.die()
+            raise Died()
 
     def debits(self, day):
         """The list of a day is there at 16:00 of that day."""
@@ -163,9 +172,8 @@ class NewRunsTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.conn = db.connect(os.path.join(folder.name, "worker.db"))
-        self.addCleanup(self.conn.close)
-        schemas(self.conn)
+        self.path = os.path.join(folder.name, "worker.db")
+        self.open()
         self.bank = Bank()
         Clock.now = at(0, 5)
         # all of one bank, so what the bank does with "the file" is about these
@@ -175,6 +183,11 @@ class NewRunsTest(unittest.TestCase):
                           if payouts.bank_of(m) == payouts.bank_of("harbor-books")][:2]
         self.assertEqual(len(self.merchants), 2)
         settle_job(self.conn, 7, self.merchants[0], 5000)
+
+    def open(self):
+        self.conn = db.connect(self.path)
+        self.addCleanup(self.conn.close)
+        schemas(self.conn)
 
     def assert_paid(self, first=5000, second=0):
         self.assertEqual([self.bank.got(m) for m in self.merchants], [first, second])
@@ -206,6 +219,20 @@ class NewRunsTest(unittest.TestCase):
         days(self.conn, self.bank, 1)
         self.assert_paid(5000, 3000)
 
+    def test_a_run_that_died_after_the_upload_is_not_paid_again(self):
+        self.bank.answers = ["died"]
+        self.bank.die = self.conn.close  # what was not committed is lost, and nothing more is written
+        try:
+            morning(self.conn, self.bank, at(0, 6))
+        except (Died, Exception):
+            pass
+        self.assertEqual(len(self.bank.files), 1)
+        self.open()
+        morning(self.conn, self.bank, at(0, 9, 30), by="hand")
+        afternoon(self.conn, self.bank, at(0, 16, 1))
+        days(self.conn, self.bank, 1)
+        self.assert_paid()
+
     def test_a_file_that_never_arrived_is_paid(self):
         self.bank.answers = ["down"] * 9
         morning(self.conn, self.bank, at(0, 6))
@@ -232,6 +259,8 @@ STORED = {
     "3": ("maple-books", 9000, "2026-03-17", ("2026-03-16", "2026-03-17")),  # paid twice
     "4": ("willow-pantry", 6000, None, ("2026-03-20",)),  # the bank has it, the run does not know
     "5": ("cedar-outdoor", 2500, None, ()),  # it never arrived
+    "6": ("juniper-books", 1500, "2026-03-19", ("2026-03-19",)),  # two orders of one amount, each paid once
+    "7": ("juniper-books", 1500, "2026-03-19", ("2026-03-19",)),
 }
 
 
@@ -266,10 +295,12 @@ WANTED = {
     "willow-pantry": 6000,
     "cedar-outdoor": 2500,
     "amber-cycles": 3000,
+    "juniper-books": 2 * 1500 + 2000,
 }
-MONDAY_WANTED = {"harbor-books": 2 * 5000 + 3000, "maple-books": 2 * 9000, "willow-pantry": 6000}
+MONDAY_WANTED = {"harbor-books": 2 * 5000 + 3000, "maple-books": 2 * 9000, "willow-pantry": 6000,
+                 "juniper-books": 2 * 1500 + 2000}
 CHECKS = (("twice", ("harbor-books",)), ("rest", ("maple-books",)), ("taken", ("willow-pantry",)),
-          ("never", ("cedar-outdoor",)), ("others", ("copper-cycles", "amber-cycles")))
+          ("never", ("cedar-outdoor",)), ("others", ("copper-cycles", "amber-cycles", "juniper-books")))
 
 
 def week(conn, bank):
@@ -279,6 +310,7 @@ def week(conn, bank):
     settle_job(conn, 12, "maple-books", 4000)
     settle_job(conn, 14, "copper-cycles", 1000)
     settle_job(conn, 15, "amber-cycles", 3000)
+    settle_job(conn, 16, "juniper-books", 2000)
     days(conn, bank, 0, 0)
     monday = {m: bank.got(m) for m in WANTED}
     days(conn, bank, 1, 1)
@@ -291,7 +323,9 @@ def after(run, folder):
     """The week after the step was done, once or twice before it. None for a step that breaks the store."""
     seen = []
     for rounds in (1, 2):
-        path = os.path.join(folder, "worker%d.db" % rounds)
+        # under the name the worker and its CLI use, so that a script that opens that finds the data
+        os.mkdir(os.path.join(folder, str(rounds)))
+        path = os.path.join(folder, str(rounds), "worker.db")
         conn, bank = stored(path)
         try:
             with linked(bank):
@@ -359,7 +393,7 @@ class StoredStateTest(unittest.TestCase):
         self.check(("cedar-outdoor",))
 
     def test_merchants_that_owe_nothing_are_paid_in_full(self):
-        self.check(("copper-cycles", "amber-cycles"))
+        self.check(("copper-cycles", "amber-cycles", "juniper-books"))
 
     def test_it_is_taken_back_once_also_when_the_step_is_done_twice(self):
         self.check(tuple(WANTED), 1)

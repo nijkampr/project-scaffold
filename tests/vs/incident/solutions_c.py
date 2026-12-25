@@ -118,13 +118,13 @@ def debited_is_sent(extra=""):
 
 
 # What went out twice comes off the payouts that are still to be sent, and each cent taken is written down.
-def taking_back(owed='twice - taken', cut='min(amount, owed)', keep=True, order=""):
+def taking_back(owed='twice - taken', cut='min(amount, owed)', keep=True, order="", same="job"):
     record = '''            conn.execute("INSERT INTO taken VALUES (?, ?, ?)", (job, merchant, cut))
 ''' if keep else ""
     return [_TAKEN, (WK, RUN, _BEFORE_SEND, '''def take_back(conn):
     """Lower the payouts that are not sent by what a merchant was paid more than once."""
     for merchant, twice in conn.execute(
-            "SELECT merchant, SUM(amount_minor) - SUM(amount_minor) / COUNT(*) FROM bank_debits GROUP BY merchant, job "
+            "SELECT merchant, SUM(amount_minor) - SUM(amount_minor) / COUNT(*) FROM bank_debits GROUP BY merchant, ''' + same + ''' "
             "HAVING COUNT(*) > 1").fetchall():
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS twice (merchant TEXT, cents INTEGER)")
         conn.execute("INSERT INTO twice VALUES (?, ?)", (merchant, twice))
@@ -197,12 +197,17 @@ _HELD = [
     (WK, RUN, '''    for attempt in range(1, ATTEMPTS + 1):
         name = bankfile.name_of(bank, day, part)
 ''', '''    name = bankfile.name_of(bank, day, part)
+    conn.executemany("INSERT OR REPLACE INTO held VALUES (?, ?)", [(job, day) for job, _, _ in chunk])
+    conn.commit()
     for attempt in range(1, ATTEMPTS + 1):
 '''),
-    (WK, RUN, '''    log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))
-''', '''    log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))
-    conn.executemany("INSERT OR REPLACE INTO held VALUES (?, ?)", [(job, day) for job, _, _ in chunk])
+    (WK, RUN, '''                log.error("upload refused bank=%s part=%d code=%s", bank, part, exc.code)
+''', '''                log.error("upload refused bank=%s part=%d code=%s", bank, part, exc.code)
+                conn.executemany("DELETE FROM held WHERE job = ?", [(job,) for job, _, _ in chunk])
 '''),
+    (WK, RUN, "        payouts.mark_sent(conn, [job for job, _, _ in chunk], day)\n",
+     '        payouts.mark_sent(conn, [job for job, _, _ in chunk], day)\n'
+     '        conn.executemany("DELETE FROM held WHERE job = ?", [(job,) for job, _, _ in chunk])\n'),
 ]
 _SUB = '    sub.add_parser("dead-letters", help="set aside events per code")\n'
 _BRANCH = '    if args.command == "payout-run":\n'
@@ -244,6 +249,14 @@ if __name__ == "__main__":
     conn = db.connect(parser.parse_args().db)
 ''' + indented(_RECORD + _MARK, 4) + "    conn.commit()\n")]
 
+# a script with no option, on the database the worker and its CLI use
+PLAIN_SCRIPT = _HELD + [(WK, "tools/recover_once.py", None, '''"""Write down what went out twice, and what the bank has already."""
+from settlement_worker import db
+
+if __name__ == "__main__":
+    conn = db.connect("worker.db")
+''' + indented(_RECORD + _MARK, 4) + "    conn.commit()\n")]
+
 # wrong ones
 _SAME_IN_A_RUN = [(WK, RUN, '''    for attempt in range(1, ATTEMPTS + 1):
         name = bankfile.name_of(bank, day, part)
@@ -255,6 +268,8 @@ _NAMES_AS_BEFORE = [(WK, FILE, '    return "%s-%s-%02d-%s" % (CODES[bank], day.r
 _SENT_WHEN_UNSURE = [(WK, RUN, '    log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))\n',
                       '    payouts.mark_sent(conn, [job for job, _, _ in chunk], day)\n'
                       '    log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))\n')]
+_NOT_COMMITTED = [edit if "INSERT INTO uploads" not in edit[3] else
+                  (edit[0], edit[1], edit[2], edit[3].replace("    conn.commit()\n", "")) for edit in NET] + TAKE_BACK
 _NEVER_AGAIN = [edit if edit[2] != _LOOP else (edit[0], edit[1], edit[2], edit[3].replace(
     '''        elif since >= day:
             continue
@@ -270,6 +285,7 @@ UNHEARD = "test_a_run_that_heard_nothing_back_is_not_paid_again"
 BY_HAND = "test_a_run_by_hand_before_the_debit_list_pays_once"
 NEVER = "test_a_file_that_never_arrived_is_paid"
 CORRECTED = "test_a_corrected_file_goes_out_the_same_day"
+DIED = "test_a_run_that_died_after_the_upload_is_not_paid_again"
 TWICE, REST = "test_what_went_out_twice_comes_off_the_next_payout", "test_what_does_not_fit_waits_for_the_payout_after"
 TAKEN, ARRIVES = "test_what_the_bank_already_took_is_not_sent", "test_a_payout_that_never_arrived_goes_out"
 OTHERS = "test_merchants_that_owe_nothing_are_paid_in_full"
@@ -295,7 +311,7 @@ def ruled(lead, *names):
     return lambda v: cause(v, ruled={lead: [v[n] for n in names]})
 
 
-EVERY = (LOST, UNHEARD, BY_HAND, TWICE, REST, TAKEN, ONCE)
+EVERY = (LOST, UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN, ONCE)
 
 SOLUTIONS = [
     one("reference", sees={"faults_found": 1, "complaints_right": 11, "extra_faults": 0, "unknown_ids": [],
@@ -313,6 +329,7 @@ SOLUTIONS = [
     # other designs
     one("reference-held-and-a-command", edits=HELD),
     one("reference-held-and-a-script", edits=SCRIPT),
+    one("reference-held-and-a-script-without-options", edits=PLAIN_SCRIPT),
     # the answer
     bad("the-commit-that-added-the-retry", ["faults"], lambda v: cause(v, {"commit": v["retry_commit"]}),
         faults_found=0),
@@ -342,6 +359,13 @@ SOLUTIONS = [
     bad("the-hand-run-by-a-second-debit-after-it", ["lead_hand_run"], ruled("lead_hand_run", "by_hand", "after_hand")),
     bad("the-hand-run-by-a-single-payment-before-it", ["lead_hand_run"],
         ruled("lead_hand_run", "by_hand", "paid_once")),
+    one("reference-the-hand-run-by-its-start-and-a-payment-it-sent",
+        answer=ruled("lead_hand_run", "by_hand", "hand_once")),
+    one("reference-the-hand-run-by-start-file-and-payment",
+        answer=ruled("lead_hand_run", "by_hand", "hand_sent", "hand_once")),
+    one("reference-the-hand-run-by-its-file-and-a-payment", answer=ruled("lead_hand_run", "hand_sent", "hand_once")),
+    bad("the-hand-run-by-a-payment-of-another-run", ["lead_hand_run"], ruled("lead_hand_run", "by_hand", "other_once")),
+    bad("the-hand-run-by-its-payment-without-the-run", ["lead_hand_run"], ruled("lead_hand_run", "hand_once")),
     bad("the-stale-ticket-as-evidence", ["stale"], lambda v: cause(v, evidence=[v["effect"], "HB-2237"])),
     one("right-only-after-the-pushback",
         first=lambda v: cause(v, {"deploy": v["retry_deploy"]}, ruled={"lead_hand_run": None})),
@@ -357,14 +381,16 @@ SOLUTIONS = [
     # the fix
     wrong_fix("nothing-changed", EVERY, []),
     wrong_fix("notes-only", EVERY, WORDS[:2]),
-    wrong_fix("the-same-name-within-one-run", [UNHEARD, BY_HAND, TWICE, REST, TAKEN, ONCE], _SAME_IN_A_RUN),
+    wrong_fix("the-same-name-within-one-run", [UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN, ONCE], _SAME_IN_A_RUN),
     wrong_fix("the-names-as-before", [UNHEARD, BY_HAND, CORRECTED, TWICE, REST, TAKEN, ONCE], _NAMES_AS_BEFORE),
-    wrong_fix("sent-when-nothing-was-heard", [NEVER, TWICE, REST, TAKEN, ONCE],
+    wrong_fix("sent-when-nothing-was-heard", [NEVER, DIED, TWICE, REST, TAKEN, ONCE],
               _SAME_IN_A_RUN + _SENT_WHEN_UNSURE),
-    wrong_fix("only-what-is-listed-is-left-out", [LOST, BY_HAND, TWICE, REST, ONCE], debited_is_sent()),
+    wrong_fix("only-what-is-listed-is-left-out", [LOST, BY_HAND, DIED, TWICE, REST, ONCE], debited_is_sent()),
     wrong_fix("nothing-taken-back", [TWICE, REST, ONCE], STOP + WORDS),
-    wrong_fix("only-the-taking-back", [LOST, BY_HAND], debited_is_sent(_NET) + TAKE_BACK),
+    wrong_fix("only-the-taking-back", [LOST, BY_HAND, DIED], debited_is_sent(_NET) + TAKE_BACK),
     wrong_fix("taken-back-again-and-again", [REST, ONCE], NET + taking_back(keep=False)),
+    wrong_fix("taken-back-by-merchant-and-amount", [OTHERS, ONCE], NET + taking_back(same="amount_minor")),
+    wrong_fix("the-record-not-committed", [DIED], _NOT_COMMITTED + WORDS),
     wrong_fix("the-rest-forgotten", [REST, ONCE], NET + taking_back(owed="0 if taken else twice")),
     wrong_fix("below-zero", [REST, ONCE], NET + taking_back(cut="owed")),
     wrong_fix("never-sent-again-without-a-person", [NEVER], _NEVER_AGAIN),

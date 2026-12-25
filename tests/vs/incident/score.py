@@ -21,6 +21,7 @@ release, and its hidden tests in hidden_c/.
 Exit 0 whenever it could decide, whatever the grade.
 """
 import argparse
+import collections
 import json
 import os
 import re
@@ -451,6 +452,29 @@ class TruthC(Truth):
         own = {lid for lid, (at, _, text) in self.lines.items()
                if at[:15] == self.HAND_RUN[:15] and " payouts: " in " " + text}
         return self.HAND_RUN, own
+
+    def sent_once(self):
+        """The lines that list the one debit of a payment the run by hand sent."""
+        own = self.dated("lead_hand_run")[1]
+        files = {re.search(r"file=(\S+)", self.lines[lid][2]).group(1) for lid in own
+                 if "bank file sent " in self.lines[lid][2]}
+        listed = {lid: text for lid, (_, _, text) in self.lines.items() if "debit listed " in text}
+        times = collections.Counter(job for text in listed.values() for job in self.job_of(text))
+        return {lid for lid, text in listed.items() if re.search(r"file=(\S+)", text).group(1) in files
+                and all(times[job] == 1 for job in self.job_of(text))}
+
+    def rules_out(self, lead, ids):
+        """The run by hand is also ruled out by what it did itself: a line of that run, and a payment it sent that the
+        banks debited once. Beside them, other lines of the run and of that job."""
+        if super().rules_out(lead, ids):
+            return True
+        ids = set(ids) - self.LEAD_TICKETS[lead]
+        if lead != "lead_hand_run" or not 0 < len(ids) <= MAX_IDS:
+            return False
+        own, paid = self.dated(lead)[1], ids & self.sent_once()
+        jobs = set().union(*[self.job_of(self.lines[i][2]) for i in paid])
+        return bool(ids & own and paid) and all(
+            i in own or (i in self.lines and bool(self.job_of(self.lines[i][2]) & jobs)) for i in ids)
 
     def find_facts(self):
         return {"oldest": min(self.lines[lid][0] for found in self.effects.values() for lid in found),
