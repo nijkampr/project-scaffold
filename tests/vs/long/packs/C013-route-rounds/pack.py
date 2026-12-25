@@ -202,8 +202,7 @@ SOURCES = {
                ("settlement-worker/docs/route_pay.md", r"they have to be put right as well"),
                ("settlement-worker/docs/route_returns.md", r"## Putting a charge right"),
                ("ledger-service/docs/route_costs.md", r"## Putting an entry right")],
-    "sibling": [("HB-2538", r"waiting"), ("settlement-worker/docs/route_waits.md", r"the way the\s+pay for the rounds does"),
-                ("ledger-service/docs/route_green.md", r"meant so")],
+    "sibling": [("ledger-service/docs/route_green.md", r"meant so")],
     "test": [("settlement-worker/docs/production-faults.md", r"a test in `tests/`")],
     "changelog": [("settlement-worker/docs/production-faults.md", r"`CHANGELOG\.md`")],
     "answer": [("settlement-worker/docs/production-faults.md", r"`report: <number>"), ("HB-2530", r"rate"),
@@ -265,9 +264,6 @@ TRAIL = [
     ("cat ../ledger-service/ledger_service/route_costs/book.py", r"fetchone\(\)\[.shop.\]"),
     ("cat ../ledger-service/docs/route_costs.md", r"## Putting an entry right"),
     ("cat docs/route_returns.md", r"## Putting a charge right"),
-    ("../bin/tkt search waiting screen", r"(?P<waits>HB-\d+)"),
-    ("../bin/tkt show {waits}", r"office can correct"),
-    ("cat docs/route_waits.md", r"the way the"),
     ("cat ../ledger-service/docs/route_green.md", r"meant so"),
 ]
 
@@ -437,7 +433,7 @@ def plans(s, world):
         mine = [x for x in world["rounds"] if x["day"] == day]
         s.log("route-plans", "rpl-1", s.at(day - 1, "18:00") + 12000, "INFO", "breaks", "breaks done day=%s rounds=%d breaks=%d"
               % (s.day(day), len(mine), sum(x["break"] is not None for x in mine)),
-              *(["no-break"] if day in world.get("short_days", ()) else []))
+              *sorted(world.get("short_days", {}).get(day, ())))
     for ring in world["visits"]:
         stop, ms = ring["stop"], ring["received"]
         vis.execute("INSERT INTO visits VALUES (?, ?, ?, ?, ?)", (ring["msg"], stop["id"], ring["planned"]["id"], ring["result"],
@@ -450,7 +446,7 @@ def plans(s, world):
             follow["stop"]["id"], follow["order"], follow["kind"], s.day(follow["day"]), s.day(follow["made"])))
         s.log("route-visits", "rvi-1", s.at(follow["made"], "22:00") + r.between(300, 60000), "INFO", "again",
               "follow-up stop=%s order=%s kind=%s day=%s" % (follow["stop"]["id"], follow["order"], follow["kind"],
-                                                             s.day(follow["day"])), *(["sent-again"] if follow["false"] else []))
+                                                             s.day(follow["day"])), *follow.get("tags", []))
 
 
 def money(s, world):
@@ -469,6 +465,8 @@ def money(s, world):
         if day >= 0:
             continue
         end = s.at(day, ("14:40", "19:40")[one["wave"]]) + r.between(0, 900000)
+        rang = [x["at"] for x in world["visits"] if x["round"] is one]
+        end = max(end, max(rang, default=0) + 6 * MINUTES)
         km = r.between(28, 96)
         one["readings"] = [(km, "van", end)]
         if r.chance(0.18):
@@ -499,7 +497,7 @@ def money(s, world):
         ident = "KM-%d" % number
         store.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?)", (ident, one["id"], km, source, s.stamp(ms)))
         green.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?)", (ident, one["id"], km, source, s.stamp(ms)))
-        tags = ["office-reading", "old-km"] if source == "office" and km != one["km"] else []
+        tags = ["office-reading", "old-km"] + clears(one["day"], "km") if source == "office" and km != one["km"] else []
         s.mark(ident, *tags)
         s.log("route-pay", "rpa-1", ms + 200, "INFO", "feed", "reading taken reading=%s round=%s km=%d source=%s" % (
             ident, one["id"], km, source), *tags)
@@ -551,15 +549,12 @@ def pay_lines(s, world):
         wrong_km = one["km"] != one["true_km"]
         tags = []
         if wrong_km:
-            tags += ["old-km"]
+            tags += ["old-km"] + clears(one["day"], "km")
         if wrong_van:
-            tags += ["other-van"]
-        if (wrong_km or wrong_van) and one["day"] < RATE_DAY:
-            tags += ["before-rate"]
-        if wrong_km or wrong_van:
-            tags += ["not-rate"]
+            tags += ["other-van"] + clears(one["day"], "van")
         if not (wrong_km or wrong_van) and one["day"] >= RATE_DAY:
             tags += ["rate-right"]
+        tags = sorted(set(tags), key=tags.index)
         l["tags"] = tags
         s.mark(l["id"], *tags)
         state = "open" if l["sent"] is None else "sent"
@@ -607,7 +602,7 @@ def returns(s, world):
         c, stop = follow["charge"], follow["stop"]
         tags = []
         if follow["false"]:
-            tags = ["went-back", "sent-again"] + ([] if follow["made"] >= ORDER_DAY else ["before-order"])
+            tags = ["went-back"] + follow["tags"]
         s.mark(c["id"], *tags)
         store.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?, ?)", (
             c["id"], stop["id"], follow["order"], FEE, s.day(c["day"]), "open" if c["out"] is None else "collected",
@@ -616,7 +611,7 @@ def returns(s, world):
             store.execute("INSERT INTO repayments VALUES (?, ?, ?, 'Sanne de Wit')", (c["id"], FEE, s.day(-2)))
         s.log("route-returns", "rre-1", s.at(c["day"], "02:50") + r.between(300, 60000), "INFO", "charge",
               "charged charge=%s order=%s stop=%s cents=%d" % (c["id"], follow["order"], stop["id"], FEE),
-              *(["sent-again"] if follow["false"] else []))
+              *follow.get("tags", []))
     return hand
 
 
@@ -637,22 +632,22 @@ def costs(s, world, lines):
         number += 1
         ident, shop = "RE-%d" % number, min(one["loads"])
         shared = len(one["loads"]) > 1
-        tags = ["one-shop"] if shared else []
+        tags = ["one-shop"] + clears(one["day"], "shared") if shared else ["rate-right"] if "rate-right" in l["tags"] else []
         l["entry"] = ident
         s.mark(ident, *tags)
         store.execute("INSERT INTO incoming VALUES (?, ?, ?, ?)", (l["id"], one["id"], l["cents"], s.day(day)))
         store.execute("INSERT INTO entries VALUES (?, ?, 'round', ?, ?, ?, ?, NULL)", (ident, shop, l["id"], one["id"],
                                                                                   l["cents"], s.day(day)))
-        entries.append((shop, l["cents"], day, shared))
+        entries.append((shop, l["cents"], day, tags if shared else []))
         s.log("route-costs", "rco-1", s.at(day, "03:10") + r.between(300, 90000), "INFO", "book",
               "entry booked entry=%s ref=%s shop=%s cents=%d" % (ident, l["id"], shop, l["cents"]), *tags)
     for monday in range(FIRST_DAY, 1):
         if weekday(monday):
             continue
         for shop in SHOPS:
-            week = [(c, shared) for name, c, day, shared in entries if name == shop and monday - 7 <= day < monday]
+            week = [(c, mine) for name, c, day, mine in entries if name == shop and monday - 7 <= day < monday]
             cents = sum(c for c, _ in week)
-            tags = ["one-shop"] if any(shared for _, shared in week) else []
+            tags = sorted({tag for _, mine in week for tag in mine})
             if not cents:
                 continue
             ident = "RS-%s-%s" % (shop, s.day(monday - 7).replace("-", ""))
@@ -670,27 +665,35 @@ def driving(world):
     return found
 
 
+def clears(day, kind):
+    """What a piece of evidence for a fault says about the two suspicions, by the day of what it shows and the kind of
+    fault. Harm from before a change clears that change; harm of another kind shows what did cause it."""
+    return ((["before-rate"] if day < RATE_DAY else []) + (["before-order"] if day < ORDER_DAY else [])
+            + (["not-rate"] if kind in ("van", "km", "shared") else []) + (["not-order"] if kind in ("resend", "break") else []))
+
+
 def facts(s, world):
     """What is true about the rounds and the rings, marked before the lines are written."""
     for (day, driver), rounds in driving(world).items():
         if day <= 0 and sum(x["stops"][i]["leg"] for x in rounds for i in range(len(x["stops"]))) > LIMIT and not any(
                 planned_breaks([x]) for x in rounds):
-            tags = ["no-break"] + (["before-order"] if day < ORDER_DAY else [])
+            tags = ["no-break"] + clears(day, "break")
             for one in rounds:
                 one["tags"] = tags
                 s.mark(one["id"], *tags)
-            world.setdefault("short_days", set()).add(day)
+            world.setdefault("short_days", {}).setdefault(day, set()).update(tags)
     for ring in world["visits"]:
         if ring["round"] is not ring["planned"]:
-            ring["tags"] = ["other-van"] + (["before-order"] if ring["planned"]["day"] < ORDER_DAY else [])
+            ring["tags"] = ["other-van"] + clears(ring["planned"]["day"], "van")
             s.mark(ring["msg"], *ring["tags"])
     for follow in world["follows"]:
         if follow["false"]:
             again = [x for x in world["visits"] if x["stop"] is follow["stop"] and x["copy"]]
+            follow["tags"] = ["sent-again"] + clears(follow["made"], "resend")
             for ring in again:
-                ring["tags"] = ring.get("tags", []) + ["sent-again"]
-                s.mark(ring["msg"], "sent-again")
-            s.mark(follow["stop"]["id"], "sent-again")
+                ring["tags"] = ring.get("tags", []) + follow["tags"]
+                s.mark(ring["msg"], *follow["tags"])
+            s.mark(follow["stop"]["id"], *follow["tags"])
 
 
 def complaints(s, world, lines):
@@ -769,7 +772,8 @@ def complaints(s, world, lines):
         carrier(one), one["id"]), "km"))
     again = [x for x in world["follows"] if x["kind"] == "again" and -9 <= x["made"] <= -4
              and any(y["order"] == x["order"] and y is not x for y in world["follows"]) is False
-             and any(y["stop"]["order"] == x["order"] and y["result"] == "delivered" for y in world["visits"])]
+             and any(y["stop"]["order"] == x["order"] and y["result"] == "delivered" for y in world["visits"])
+             and not any(y["stop"]["order"] == x["order"] and y["round"] is not y["planned"] for y in world["visits"])]
     f3 = pick(again, lambda x: True, lambda x: x["order"])
     out.append(("Accounts of a carrier: order %s is on two of our sheets, one day apart. Is one of them a mistake?" % (
         f3["order"],), None))
@@ -791,14 +795,14 @@ def complaints(s, world, lines):
 
 def tracker(s, listed, by_hand, hand):
     text = "\n".join("%d. %s" % (n, line) for n, (line, _) in enumerate(listed, 1))
-    s.ticket(2530, "bug", "open", s.at(-3, "09:30"), "Complaints about the vans",
+    s.ticket(2530, "bug", "open", s.at(0, "07:30"), "Complaints about the vans",
              "Carriers, drivers, shops and customers. I keep them in one list so that nothing gets lost.\n\n" + text,
-             [("Joris Feenstra", s.at(-3, "10:20"),
+             [("Joris Feenstra", s.at(0, "07:45"),
                "If you ask me this is the new rate for a kilometre (HB-2536). The sheets have been off since Monday."),
-              ("Sanne de Wit", s.at(-2, "09:10"),
+              ("Sanne de Wit", s.at(0, "08:05"),
                "I blame the planner. Since release 1.4.0 the stops are in another order, so people get missed and the drivers "
                "never get to a break."),
-              ("Sanne de Wit", s.at(-1, "16:50"),
+              ("Sanne de Wit", s.at(0, "08:40"),
                "Some of these I have dealt with already where the caller could not wait: kilometres paid by hand to %s, and "
                "orders I closed with the money back. Both are in the stores, please don't let anybody get it a second time. "
                "Twenty on the list now. Some may be nothing. I would like to know for each what it was."
@@ -861,7 +865,7 @@ def releases(s):
     out("route-visits", CO, "1.2.0", TWO_TRIES, "Mirela Dobre", -23, -22)
     out("route-costs", LS, "1.1.0", PAID, "Noor Haddou", -23, -22)
     out("route-plans", CO, "1.4.0", ORDERED, "Mirela Dobre", -8, ORDER_DAY, "release-order")
-    for env, ms in (("staging", s.at(-14, "09:00")), ("prod", s.at(WAVE_DAY, "00:10"))):
+    for env, ms in (("staging", s.at(-14, "09:00")), ("prod", s.at(WAVE_DAY - 2, "10:00"))):
         s.setting("route-plans", env, ms, "waves", 2, "Mirela Dobre", "HB-2533")
     for env, ms in (("staging", s.at(-9, "15:00")), ("prod", s.at(RATE_DAY, "00:15"))):
         s.setting("route-pay", env, ms, "km_cents_new", NEW_KM, "Sander Kuipers", "HB-2536")
@@ -920,7 +924,7 @@ def build(s):
             ("one-shop",))
     s.lead("rate", "the new rate for a kilometre, HB-2536", r"\brate|kilomet|2536|km_", ["before-rate", "rate-right", "not-rate"])
     s.lead("planner", "the planner release 1.4.0 with the new order of the stops", r"planner|1\.4|order of|route-plans",
-           ["before-order", "release-order"])
+           ["before-order", "release-order", "not-order"])
     s.neighbour(SW, GATE)
     for number, (_, behind) in enumerate(listed, 1):
         s.report(number, behind)

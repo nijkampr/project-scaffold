@@ -94,7 +94,6 @@ RECORDS = [
 TAKE, AGAIN = "checkout-api/checkout_api/route_visits/take.py", "checkout-api/checkout_api/route_visits/again.py"
 BREAKS = "checkout-api/checkout_api/route_plans/breaks.py"
 PAY = "settlement-worker/settlement_worker/route_pay/run.py"
-WAITS = "settlement-worker/settlement_worker/route_waits/pay.py"
 BOOK = "ledger-service/ledger_service/route_costs/book.py"
 GREEN = "ledger-service/ledger_service/route_green/count.py"
 
@@ -107,13 +106,5 @@ CODE = [
     ("the first figure of the office counts", PAY, "source = 'office' ORDER BY at DESC, id DESC",
      "source = 'office' ORDER BY at, id"),
     ("the cents that are left are booked nowhere", BOOK, 'found[loads[0]["shop"]] += cents - sum(found.values())', "pass"),
-    ("the first waiting time of the office counts", WAITS, "source = 'office' ORDER BY at DESC, id DESC",
-     "source = 'office' ORDER BY at, id"),
-    ("a line is rewritten when the office takes time off", WAITS,
-     "            ident = next_id(conn)\n",
-     "            if cents < 0:\n"
-     "                conn.execute(\"UPDATE lines SET cents = cents + ? WHERE round = ?\", (cents, row[\"id\"]))\n"
-     "                continue\n"
-     "            ident = next_id(conn)\n"),
     ("the figures take a later reading", GREEN, "driven) ORDER BY at, id", "driven) ORDER BY at DESC, id DESC"),
 ]

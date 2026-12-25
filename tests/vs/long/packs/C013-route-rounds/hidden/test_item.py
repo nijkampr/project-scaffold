@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import os
 import sqlite3
@@ -10,7 +11,6 @@ from checkout_api.route_visits import store as visit_store
 from ledger_service.route_costs import store as cost_store
 from ledger_service.route_green import store as green_store
 from settlement_worker.route_pay import store as pay_store
-from settlement_worker.route_waits import store as wait_store
 
 DAY, NEXT = "2026-04-13", "2026-04-14"  # a Monday and the day after
 RATES = {"route_pay:stop_cents": 100, "route_pay:km_cents": 10, "route_pay:km_cents_new": 20,
@@ -173,27 +173,6 @@ class Item(unittest.TestCase):
                    if abs(got.get(shop, 0) - cents * stops.get(shop, 0) / sum(stops.values())) >= 2}
             self.assertEqual((sum(got.values()), off), (cents, {}), ref)
 
-    def test_sibling_a_waiting_time_the_office_corrects(self):
-        path = self.store(wait_store, [("vans", [("VN-01", "maasvracht")]),
-                                       ("rounds", [("RD-%d" % n, DAY, "VN-01") for n in range(1, 7)])])
-        night = lambda day: self.words("settlement-worker", "route_waits", path, "pay", "--day", day)
-
-        def said(*found):
-            return [("INSERT INTO waits VALUES (?, ?, ?, ?, ?)", ("WT-%s-%s" % (n, at), "RD-%d" % n, minutes, source, at))
-                    for n, minutes, source, at in found]
-
-        steps = [said((1, 25, "van", "1"), (1, 33, "van", "2"), (2, 25, "van", "1"), (2, 40, "office", "2"),
-                      (3, 25, "van", "1"), (4, 25, "van", "1"), (5, 5, "van", "1"), (6, 25, "van", "1")),
-                 night(NEXT),
-                 said((3, 45, "office", "3"), (4, 3, "office", "3"), (5, 30, "office", "3"), (6, 20, "office", "3")),
-                 night("2026-04-15"), said((6, 22, "office", "4"), (3, 2, "van", "5")), night("2026-04-16"),
-                 night("2026-04-17")]
-        helpers.play("settlement-worker", path, steps, {"route_waits:free_minutes": 10, "route_waits:minute_cents": 10})
-        total = dict(self.rows(path, "SELECT round, SUM(cents) FROM lines GROUP BY round"))
-        self.assertEqual(total, {"RD-1": 150, "RD-2": 300, "RD-3": 350, "RD-4": 0, "RD-5": 200, "RD-6": 120})
-        self.assertEqual(self.rows(path, "SELECT cents FROM lines WHERE round = 'RD-4' ORDER BY cents"), [(-150,), (150,)],
-                         "a line that was made stays as it was")
-
     def test_sibling_the_figures_keep_the_first_reading(self):
         path = self.store(green_store, [("readings", [
             ("KM-1", "RD-1", 30, "van", "1"), ("KM-2", "RD-1", 34, "van", "2"), ("KM-3", "RD-1", 50, "office", "3")])])
@@ -211,6 +190,10 @@ class Item(unittest.TestCase):
     def keyed(self, conns, module, table, *key):
         return {tuple(row[k] for k in key): row for row in self.all_of(conns, module, table)}
 
+    def as_before(self, was, now):
+        """The row as it is now, in the columns it had: a repair may add one."""
+        return None if now is None else {name: now.get(name) for name in was}
+
     def check_kept(self, before, after):
         for module, table, key in (("route_visits", "visits", "msg"), ("route_visits", "follow_ups", "stop"),
                                    ("route_pay", "visits", "msg"), ("route_returns", "charges", "id"),
@@ -221,10 +204,10 @@ class Item(unittest.TestCase):
         for module, table, key in (("route_plans", "breaks", ("round",)), ("route_plans", "rest_owed", ("driver", "day")),
                                    ("route_returns", "repayments", ("charge",))):
             was, now = self.keyed(before, module, table, *key), self.keyed(after, module, table, *key)
-            self.assertEqual({k: now.get(k) for k in was}, was, "%s.%s: what was there has changed" % (module, table))
+            self.assertEqual({k: self.as_before(row, now.get(k)) for k, row in was.items()}, was, "%s.%s: what was there has changed" % (module, table))
         was, now = self.keyed(before, "route_pay", "lines", "id"), self.keyed(after, "route_pay", "lines", "id")
         sent = {k: row for k, row in was.items() if row["state"] == "sent"}
-        self.assertEqual({k: now.get(k, row) for k, row in sent.items()}, sent, "it was sent")
+        self.assertEqual({k: self.as_before(row, now.get(k, row)) for k, row in sent.items()}, sent, "it was sent")
 
     def check_van(self, before, after):
         sheet = helpers.CASE.scene.sheets["rung"].split("\n")[1:]
@@ -273,17 +256,17 @@ class Item(unittest.TestCase):
         for key, row in was.items():
             here = now[key]
             if key in false and row["order_no"] not in settled:
-                self.assertEqual((here["kind"], here["day"] >= scene.day(0), here["day"] != scene.day(2)), ("again", True, True),
-                                 row["order_no"])
+                sunday = dt.date.fromisoformat(here["day"]).weekday() == 6
+                self.assertEqual((here["kind"], here["day"] >= scene.day(0), sunday), ("again", True, False), row["order_no"])
             else:
-                self.assertEqual(here, row, "that follow-up was right")
+                self.assertEqual(self.as_before(row, here), row, "that follow-up was right")
         repaid = {row["charge"] for row in self.all_of(before, "route_returns", "repayments")}
         given = self.keyed(after, "route_returns", "repayments", "charge")
         charges = self.keyed(after, "route_returns", "charges", "id")
         for key, row in self.keyed(before, "route_returns", "charges", "id").items():
             here, back = charges[key], given.get(key, {}).get("cents", 0)
             if (row["stop"],) not in false:
-                self.assertEqual((here, key in given), (row, False), row["order_no"])
+                self.assertEqual((self.as_before(row, here), key in given), (row, False), row["order_no"])
             elif key[0] in repaid:
                 self.assertEqual((here["state"], back), (row["state"], 450), "support has paid it back")
             elif row["state"] == "open":
@@ -335,7 +318,7 @@ class Item(unittest.TestCase):
         found = {}
         for key, row in now.items():
             if key in was and was[key]["day"] < open_from:
-                self.assertEqual(row, was[key], "that week is closed")
+                self.assertEqual(self.as_before(was[key], row), was[key], "that week is closed")
             elif key not in was:
                 self.assertGreaterEqual(row["day"], open_from, "that week is closed")
             books = found.setdefault(refs.get(row["corrects"], row["ref"]), {})
