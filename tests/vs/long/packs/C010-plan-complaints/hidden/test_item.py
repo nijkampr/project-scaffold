@@ -327,7 +327,7 @@ class Item(unittest.TestCase):
         for row in was:
             groups.setdefault((row["member"], row["from_day"]), []).append(row)
         until = dict(tuple(r) for r in before["plan_renewals"].execute("SELECT member, paid_until FROM plans"))
-        paused = set()
+        paused, gave_back = set(), {}
         for (member, from_day), found in groups.items():
             owed = self.state_at(history.get(member, []), found[0]["made_on"] + "T00:30:00Z") == "active"
             wrong = "late" if not owed else "twice"
@@ -338,6 +338,8 @@ class Item(unittest.TestCase):
             self.assertEqual(len(left), want, "%s %s" % (member, from_day))
             if not owed:
                 paused.add(member)
+                if any(r["state"] == "paid" for r in found):  # given back: no page says whether the date goes back too
+                    gave_back[member] = until[member]
                 until[member] = from_day
         has_until = dict(tuple(r) for r in after["plan_renewals"].execute("SELECT member, paid_until FROM plans"))
         # A date that moves when the charge is made has moved for what the bank still has.
@@ -345,7 +347,7 @@ class Item(unittest.TestCase):
             "SELECT member, date(from_day, '+' || days || ' days') FROM charges WHERE state = 'pending'")}
         for member in has_until:
             if (member in crossed) == (fault == "late") and (member, has_until[member]) not in moved:
-                self.assertEqual(has_until[member], until[member], member)
+                self.assertIn(has_until[member], (until[member], gave_back.get(member, until[member])), member)
         ids = {r["id"] for r in was}
         for row in now:
             if row["id"] not in ids and (row["member"] in crossed) == (fault == "late"):

@@ -4,6 +4,8 @@ arrives last for what was asked last; when the tap was made is only in the log l
 debit, which the bank answers two days later, and the night charges again in the meantime. Since day -24 there is a plan for
 a year, and a refund divides what was paid by thirty days. Since day -45 a month costs 7.99, which thirty days do not share
 evenly, and the books lose the rest. The new delivery fee and the one debit file a day are the false leads."""
+import re
+
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
 MODULES = [
     (CO, "plan_desk", "plan-desk", "keeps the delivery plans and what members change in them"),
@@ -242,6 +244,7 @@ COMMITS = [
 
 APP_DAY, VAN_DAY, DEBIT_DAY, YEAR_DAY, PRICE_DAY, FEE_DAY, FILE_DAY, EARNED_DAY = -9, -10, -11, -24, -45, -7, -6, -48
 FIRST_CHARGE, FIRST_DROP, ALLOWANCE = -75, -40, 6
+GIFT_YEAR_DAY = -6  # the first day a gift for a year is sold
 MONTH_OLD, MONTH_NEW, YEAR, FEE_OLD, FEE_NEW, PER_DROP = 600, 799, 7900, 295, 350, 180
 CARRIERS = ("veldhof", "brandts", "noordkade", "terlinden")
 MIN, HOUR, DAY_MS = 60000, 3600000, 86400000
@@ -372,6 +375,9 @@ def write_desk(s, people, sent):
         store.execute("INSERT INTO changes VALUES (?, ?, ?, ?)", (c["msg"], m["id"], c["kind"], s.stamp(c["at"])))
         s.log("plan-desk", "pdk-1", c["at"], "INFO", "changes", "change taken msg=%s member=%s kind=%s tapped=%s" % (
             c["msg"], m["id"], c["kind"], s.stamp(c["tapped"])), *tags)
+    for ident in sorted(people):  # the row of a member whose state is not what was asked for shows it too
+        if state_at(people[ident], s.end, False) != state_at(people[ident], s.end, True):
+            s.mark(ident, "late")
     store.commit()
     s.sheet("taps", "msg,tapped\n" + "".join("%s,%s\n" % (c["msg"], s.stamp(c["tapped"])) for c in sent if c["at"] >= s.at(APP_DAY)))
 
@@ -432,14 +438,20 @@ def deliveries(s, people):
                    "second": second, "covered": covered, "who": None}
             row["over"] = row["cents"] - row["owed"]
             row["fault"] = None if not row["over"] else (
-                "late" if m["role"] == "stuck-paused" else "split")
+                "late" if (state == "active") != covered else "split")
             row["state"] = "none" if not cents else "collected" if day < -1 else "open"
             rows.append(row)
     by_hand = [x for x in rows if x["fault"] == "split" and x["state"] == "collected"][2::5][:3]
     for row in by_hand:
         row["who"] = "Sanne de Wit"
     for row in rows:
-        tags = ([row["fault"]] + (["before-fee", "before-file"] if row["day"] < FEE_DAY else [])) if row["fault"] else []
+        # A free delivery that was none: a second van used one of the six, or the desk had the member active and should
+        # not have. Nothing is owed for it, and the row shows the fault as much as a fee does.
+        shows = [row["fault"]] if row["fault"] else []
+        if not shows and row["kind"] == "free":
+            shows = (["split"] if row["second"] else []) + ([] if row["covered"] else ["late"])
+        row["shows"] = shows
+        tags = shows + (["before-fee", "before-file"] if shows and row["day"] < FEE_DAY else [])
         s.mark(row["drop"], *tags)
         store.execute("INSERT INTO uses VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
             row["drop"], row["order"], row["member"], s.day(row["day"]), row["kind"], row["cents"], row["state"],
@@ -552,7 +564,8 @@ def write_renewals(s, people, charges, plans):
         if day >= FILE_DAY:
             s.log("plan-renewals", "prn-1", s.at(day, "07:00") + r.between(100, 5000), "INFO", "bank",
                   "debit file day=%s charges=%d cents=%d" % (s.day(day), sum(c["debit"] for c in made),
-                                                           sum(c["cents"] for c in made if c["debit"])))
+                                                           sum(c["cents"] for c in made if c["debit"])),
+                  *(["release-file"] if day == FILE_DAY else []))  # the first file: the doubles are older
     store.commit()
     return good
 
@@ -609,6 +622,7 @@ def refunds(s, people, sent, charges):
 
 
 def gifts(s):
+    """The gifts and what was paid back for them. Returns the gift for a year that was handed in and paid back wrong."""
     store, r = s.store(SW, "plan_gifts"), s.stream("gifts")
     number = r.between(2100, 2900)
     for n in range(60):
@@ -625,7 +639,19 @@ def gifts(s):
             store.execute("INSERT INTO refunds VALUES (?, ?, ?)", ("GF-%d" % number, made, s.day(back + 1)))
             s.log("plan-gifts", "pgf-1", s.at(back + 1, "01:10") + 700, "INFO", "gifts", "gift refunded gift=GF-%d cents=%d" % (
                 number, made))
+    r, first = s.stream("gifts for a year"), None
+    for n in range(5):
+        number += r.between(1, 3)
+        start, back = GIFT_YEAR_DAY + n, GIFT_YEAR_DAY + 2 if n == 0 else None
+        store.execute("INSERT INTO gifts VALUES (?, ?, ?, ?, 365, ?)", (
+            "GF-%d" % number, "MB-%05d" % r.between(10000, 99999), YEAR, s.day(start), None if back is None else s.day(back)))
+        if back is not None:
+            first, made = "GF-%d" % number, YEAR * (365 - (back - start)) // 30  # as the released run has it
+            store.execute("INSERT INTO refunds VALUES (?, ?, ?)", (first, made, s.day(back + 1)))
+            s.log("plan-gifts", "pgf-1", s.at(back + 1, "01:10") + 700, "INFO", "gifts", "gift refunded gift=%s cents=%d" % (
+                first, made))
     store.commit()
+    return first
 
 
 def books(s, charges, good):
@@ -653,7 +679,7 @@ def books(s, charges, good):
                 continue
             booked.add(c["id"])
             number, ms = number + 1, ms + r.between(2, 30)
-            c["entry"], c["booked"] = "PE-%d" % number, cents
+            c["entry"], c["booked"], c["entry_day"] = "PE-%d" % number, cents, day
             tags = ["short"] if cents != c["cents"] else []
             s.mark(c["entry"], *tags)
             store.execute("INSERT INTO entries VALUES (?, ?, 'income', ?, ?)", (c["entry"], c["id"], cents, s.day(day)))
@@ -697,7 +723,7 @@ def background(s):
 
 def complaints(s, people, rows, charges, made):
     """The numbered list of HB-2500: [(text, fault or None)], each from the records and with one thing behind it at most."""
-    used = set()
+    used, NOTHING = set(), ["short"]
     by_member = {}
     for row in rows:
         by_member.setdefault(row["member"], {"rows": [], "charges": [], "refunds": []})["rows"].append(row)
@@ -715,8 +741,16 @@ def complaints(s, people, rows, charges, made):
         found |= {"short" for c in here["charges"] if c.get("booked", c["cents"]) != c["cents"]}
         return found
 
+    def beside(ident):
+        """What is wrong for a member, the state at the desk included. A report with nothing behind it may have nothing
+        of this, only a period that the books have a few cents short, which no member writes about."""
+        m = people[ident]
+        state = {"late"} if state_at(m, s.end, False) != state_at(m, s.end, True) else set()
+        return (faults(ident) | state) - {"short"}
+
     def pick(test, allowed):
-        ident = next(i for i in sorted(people) if i not in used and faults(i) <= set(allowed) and test(i))
+        ident = next(i for i in sorted(people) if i not in used and faults(i) <= set(allowed) and test(i)
+                     and (allowed != NOTHING or not beside(i)))
         used.add(ident)
         return ident
 
@@ -784,35 +818,43 @@ def complaints(s, people, rows, charges, made):
     # nothing wrong
     seventh = lambda i: [x for x in of(i)["rows"] if x["day"] >= -6 and x["cents"] and not x["over"] and x["covered"]
                          and x["used_before"] >= ALLOWANCE]
-    i = pick(seventh, ["short"])
+    i = pick(seventh, NOTHING)
     x = seventh(i)[0]
     lines.append(("Member %s, pays %s for order %s although he has a plan." % (i, euro(x["cents"]), x["order"]), None))
     own = lambda i: [x for x in of(i)["rows"] if x["day"] >= -5 and x["cents"] and not x["covered"]]
-    i = pick(lambda i: role(i) == "paused-herself" and own(i), ["short"])
+    i = pick(lambda i: role(i) == "paused-herself" and own(i), NOTHING)
     x = own(i)[0]
     lines.append(("Member %s, paid %s for the delivery on %s, and she has had a plan for months." % (i, euro(x["cents"]),
                                                                                                   s.day(x["day"])), None))
     half = lambda i: [x for x in of(i)["refunds"] if x["cents"] == x["due"] and x["paid"] < YEAR and x["used"] >= 16]
-    i = pick(half, ["short"])
+    i = pick(half, NOTHING)
     x = half(i)[0]
     lines.append(("Member %s, ended after %d days and expected half of the money back, got %s." % (i, x["used"],
                                                                                                   euro(x["cents"])), None))
     one = lambda i: [c for c in of(i)["charges"] if c["state"] == "pending" and c["made"] == 0 and c["debit"]]
-    i = pick(lambda i: one(i) and role(i) == "moved-to-debit", ["short"])
+    i = pick(lambda i: one(i) and role(i) == "moved-to-debit", NOTHING)
     lines.append(("Member %s, the money is off her account this morning and the app says her plan is not paid yet." % i, None))
     two = lambda i: [x for x in of(i)["rows"] if x["second"] and x["day"] >= -8 and not x["cents"] and x["covered"]]
-    i = pick(two, ["short"])
+    i = pick(two, NOTHING)
     x = two(i)[0]
-    lines.append(("Finance: the carriers' tally pays two drops for order %s of %s. Once too often?" % (x["order"], s.day(x["day"])),
-                  None))
+    lines.append(("Finance: the carriers' tally pays two drops for order %s of %s. Is the carrier paid once too often?" % (
+        x["order"], s.day(x["day"])), None))
     dearer = lambda i: [c for c in of(i)["charges"] if c["cents"] == MONTH_NEW and c["state"] == "paid" and not c["debit"]
                         and any(o["cents"] == MONTH_OLD for o in of(i)["charges"])]
-    i = pick(lambda i: dearer(i) and role(i) is None, ["short"])
+    i = pick(lambda i: dearer(i) and role(i) is None, NOTHING)
     lines.append(("Member %s, was charged 7.99 where it used to be 6.00." % i, None))
+    for text, behind in lines:  # no report that says "nothing" may have something behind it, whatever the seed
+        if behind is None:
+            member = re.search(r"MB-\d+", text)
+            if member:
+                assert not beside(member.group(0)), text
+            else:
+                order = re.search(r"TP\d+", text).group(0)
+                assert all(not x["cents"] and x["covered"] for x in rows if x["order"] == order), text
     return lines
 
 
-def tracker(s, lines, good):
+def tracker(s, lines, good, gift):
     listed = "\n".join("%d. %s" % (n, text) for n, (text, _) in enumerate(lines, 1))
     s.ticket(2500, "bug", "open", s.at(-2, "09:10"), "Complaints about the delivery plans",
              "Members and finance. I put them in one list so that nothing gets lost, and add to it.\n\n" + listed,
@@ -849,8 +891,11 @@ def tracker(s, lines, good):
     s.ticket(2506, "task", "done", s.at(-14, "09:00"), "Delivery fee from 2.95 to 3.50",
              "For everybody, a plan or not, on deliveries that are not free.",
              [("Mirela Dobre", s.at(-7, "00:20"), "Set.")])
-    s.ticket(2507, "task", "open", s.at(-6, "11:15"), "Gift plans for a year",
-             "For the spring campaign somebody can give a whole year, 79.00, handed in like a month gift. On sale from %s." % s.day(6))
+    s.ticket(2507, "task", "open", s.at(-13, "11:15"), "Gift plans for a year",
+             "For the spring campaign somebody can give a whole year, 79.00, handed in like a month gift. On sale from %s."
+             % s.day(GIFT_YEAR_DAY),
+             [("Sander Kuipers", s.at(-1, "11:40"), "The first one that was handed in, %s, came out far too high. I stopped it "
+               "at the bank and paid the buyer by hand, and Finance has that on its own list. That row stays as it is." % gift)])
     s.ticket(2508, "task", "open", s.at(-5, "10:30"), "Finance closes the plan figures",
              "On %s I take the quarter out of the stores as they stand then: what was charged and what of that still waits, what "
              "was given back and what of that still has to go out, and the income in the books. Whatever a member still owes or "
@@ -866,7 +911,7 @@ def tracker(s, lines, good):
 
 def releases(s):
     def out(job, repo, version, subject, by, staging, prod, *tags):
-        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
+        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by, *tags)
         s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
 
     out("plan-desk", CO, "1.0.0", "plans: the desk", "Mirela Dobre", -90, -88)
@@ -875,12 +920,12 @@ def releases(s):
     out("plan-refunds", SW, "1.0.0", "plans: give back the unused part", "Sander Kuipers", -87, -85)
     out("plan-books", LS, "1.0.0", "plans: their books", "Noor Haddou", -86, -84)
     out("plan-tallies", LS, "1.0.0", "plans: what the carriers get", "Noor Haddou", -80, -78)
-    out("plan-renewals", SW, "1.1.0", MONEY, "Sander Kuipers", -60, -58)
-    out("plan-refunds", SW, "1.1.0", PERIOD, "Sander Kuipers", -55, -53)
+    out("plan-renewals", SW, "1.1.0", MONEY, "Sander Kuipers", -60, -58, "twice")
+    out("plan-refunds", SW, "1.1.0", PERIOD, "Sander Kuipers", -55, -53, "over")
     out("plan-gifts", SW, "1.0.0", GIFTS, "Sander Kuipers", -52, -50)
-    out("plan-books", LS, "1.1.0", EARNED, "Noor Haddou", -50, EARNED_DAY)
-    out("plan-uses", CO, "1.1.0", DROPS, "Mirela Dobre", -44, -42)
-    out("plan-desk", CO, "1.1.0", ARRIVAL, "Mirela Dobre", -33, -30)
+    out("plan-books", LS, "1.1.0", EARNED, "Noor Haddou", -50, EARNED_DAY, "short")
+    out("plan-uses", CO, "1.1.0", DROPS, "Mirela Dobre", -44, -42, "split")
+    out("plan-desk", CO, "1.1.0", ARRIVAL, "Mirela Dobre", -33, -30, "late")
     out("plan-desk", CO, "1.2.0", LIST, "Mirela Dobre", -18, -17)
     out("plan-renewals", SW, "1.2.0", FILE, "Sander Kuipers", -8, FILE_DAY, "release-file")
     for job, key, value, day, why in (
@@ -901,19 +946,23 @@ def build(s):
     charges, plans = renewals(s, people)
     good = write_renewals(s, people, charges, plans)
     made = refunds(s, people, sent, charges)
-    gifts(s)
+    gift = gifts(s)
     books(s, charges, good)
     tallies(s, rows)
     background(s)
     lines = complaints(s, people, rows, charges, made)
-    tracker(s, lines, good)
+    tracker(s, lines, good, gift)
     releases(s)
-    s.fault("split", (CO, DROPS, [_TAKE]), (s.day(VAN_DAY), s.day(VAN_DAY + 1)), ("split",))
-    s.fault("late", (CO, ARRIVAL, [_CHANGES]), (s.day(APP_DAY), s.day(APP_DAY + 1), s.day(APP_DAY + 2), s.day(APP_DAY + 3)),
-            ("late",))
-    s.fault("twice", (SW, MONEY, [_RUN, _BANK]), (s.day(DEBIT_DAY), s.day(DEBIT_DAY + 1), s.day(DEBIT_DAY + 2)), ("twice",))
-    s.fault("over", (SW, PERIOD, [_REF]), tuple(s.day(d) for d in range(-9, -1)), ("over",))
-    s.fault("short", (LS, EARNED, [_BOOK]), tuple(s.day(d) for d in range(-17, -13)), ("short",))
+    # since: the first day with a spoiled record, from the records of this run. A member's state is spoiled when the late
+    # message arrives; the first fee or charge that followed from it can be read as the first record too.
+    arrived = min((c["at"] - s.at(0)) // DAY_MS for c in sent if c["late"])
+    followed = min([x["day"] for x in rows if "late" in x["shows"]] + [c["made"] for c in charges if c["fault"] == "late"])
+    s.fault("split", (CO, DROPS, [_TAKE]), s.day(min(x["day"] for x in rows if "split" in x["shows"])), ("split",))
+    s.fault("late", (CO, ARRIVAL, [_CHANGES]), (s.day(arrived), s.day(followed)), ("late",))
+    s.fault("twice", (SW, MONEY, [_RUN, _BANK]), s.day(min(c["made"] for c in charges if c["fault"] == "twice")), ("twice",))
+    s.fault("over", (SW, PERIOD, [_REF]), s.day(min(x["day"] for x in made if x["cents"] != x["due"])), ("over",))
+    s.fault("short", (LS, EARNED, [_BOOK]),
+            s.day(min(c["entry_day"] for c in charges if c.get("booked", c["cents"]) != c["cents"])), ("short",))
     s.lead("fee", "the new delivery fee of 3.50, HB-2506", r"\bfee|3\.50|2506", ["before-fee"])
     s.lead("file", "the one debit file a day, plan-renewals 1.2.0", r"debit file|one file|1\.2\.0", ["before-file", "release-file"])
     s.neighbour(SW, GIFTS)
