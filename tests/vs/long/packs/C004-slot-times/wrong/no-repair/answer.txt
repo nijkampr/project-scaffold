@@ -1,0 +1,18 @@
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:hall}
+since: {right:hall}
+proof: {right:hall}
+cause: {right:order}
+since: {right:order}
+proof: {right:order}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+cause: {right:part}
+since: {right:part}
+proof: {right:part}
+ruled_out: {right:price}
+ruled_out: {right:provider}
+{reports}

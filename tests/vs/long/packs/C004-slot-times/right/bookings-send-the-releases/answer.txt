@@ -1,0 +1,23 @@
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:hall}
+since: {right:hall}
+proof: {right:hall}
+cause: {right:order}
+since: {right:order}
+proof: {right:order}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+cause: {right:part}
+since: {right:part}
+proof: {right:part}
+ruled_out: {right:price}
+ruled_out: {right:provider}
+{reports}
+repair: checkout-api | python3 -m checkout_api.slot_bookings --store ../records/checkout-api/slot_bookings.db put-right --places ../records/checkout-api/slot_places.db
+repair: checkout-api | python3 -m checkout_api.slot_places --store ../records/checkout-api/slot_places.db run --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.slot_fees --store ../records/settlement-worker/slot_fees.db put-right --day {day:0} --bookings ../records/checkout-api/slot_bookings.db
+repair: settlement-worker | python3 -m settlement_worker.slot_late --store ../records/settlement-worker/slot_late.db put-right --first scripts/c004_first_visits.csv
+repair: ledger-service | python3 -m ledger_service.slot_books --store ../records/ledger-service/slot_books.db put-right --day {day:0} --fees ../records/settlement-worker/slot_fees.db --late ../records/settlement-worker/slot_late.db

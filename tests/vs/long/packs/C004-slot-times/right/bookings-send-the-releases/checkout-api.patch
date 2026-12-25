@@ -1,0 +1,143 @@
+diff --git a/checkout_api/slot_bookings/__main__.py b/checkout_api/slot_bookings/__main__.py
+index 9081ae1..d2901db 100644
+--- a/checkout_api/slot_bookings/__main__.py
++++ b/checkout_api/slot_bookings/__main__.py
+@@ -16,9 +16,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="take what the app asked for")
++    sub.add_parser("put-right", help="cancel the bookings an order has too many").add_argument("--places", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     with open(CONFIG, encoding="utf-8") as handle:
+         config = json.load(handle)
+-    out.write("%d requests\n" % run.run(conn, config["cents"]))
++    if args.command == "run":
++        out.write("%d requests\n" % run.run(conn, config["cents"]))
++    else:
++        out.write("%d cancelled\n" % len(run.put_right(conn, args.places)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/slot_bookings/run.py b/checkout_api/slot_bookings/run.py
+index e58b13a..34fe53c 100644
+--- a/checkout_api/slot_bookings/run.py
++++ b/checkout_api/slot_bookings/run.py
+@@ -1,4 +1,5 @@
+ """Takes the requests of the shop's app off the list, in the order they came in."""
+ import logging
++import sqlite3
+ 
+ from checkout_api.slot_bookings import store
+@@ -14,5 +15,6 @@ def price(rates, hour):
+ 
+ def book(conn, row, rates):
+-    seen = conn.execute("SELECT id FROM bookings WHERE request = ?", (row["request"],)).fetchone()
++    seen = conn.execute("SELECT id FROM bookings WHERE request = ? OR (order_no = ? AND state = 'booked') ORDER BY id",
++                         (row["request"], row["order_no"])).fetchone()
+     if seen:
+         log.info("asked again request=%s booking=%s", row["request"], seen["id"])
+@@ -43,4 +45,28 @@ def cancel(conn, row, rates):
+ 
+ 
++def put_right(conn, places):
++    """Cancels every booking of an order but the first. Returns their ids."""
++    with conn:
++        rows = conn.execute("SELECT b.id FROM bookings b WHERE b.state = 'booked' AND EXISTS (SELECT 1 FROM bookings a WHERE "
++                            "a.order_no = b.order_no AND a.state = 'booked' AND a.id < b.id) ORDER BY b.id").fetchall()
++        for row in rows:
++            conn.execute("UPDATE bookings SET state = 'cancelled' WHERE id = ?", (row["id"],))
++            log.info("cancelled booking=%s", row["id"])
++    release(conn, places)
++    return [row["id"] for row in rows]
++
++
++def release(conn, places):
++    """Sends a release for every place that a cancelled booking still holds."""
++    gone = {row["id"]: row["made_at"] for row in conn.execute("SELECT * FROM bookings WHERE state = 'cancelled'")}
++    with sqlite3.connect(places) as other:
++        held = other.execute("SELECT booking, zone, day, hour, MAX(at) FROM messages GROUP BY booking, zone, day, hour "
++                             "HAVING SUM(CASE kind WHEN 'take' THEN 1 ELSE -1 END) > 0").fetchall()
++        for booking, zone, day, hour, at in held:
++            if booking in gone:
++                other.execute("INSERT INTO messages (kind, booking, zone, day, hour, at) VALUES ('release', ?, ?, ?, ?, ?)",
++                              (booking, zone, day, hour, at))
++
++
+ KINDS = {"book": book, "move": move, "cancel": cancel}
+ 
+diff --git a/checkout_api/slot_places/run.py b/checkout_api/slot_places/run.py
+index 2b85fbe..00ed090 100644
+--- a/checkout_api/slot_places/run.py
++++ b/checkout_api/slot_places/run.py
+@@ -30,4 +30,14 @@ def release(conn, message):
+ 
+ 
++def recount(conn, day):
++    """The counts from day on, made up again from the messages: a booking counts for the hall of its area as it is now."""
++    conn.execute("DELETE FROM taken WHERE day >= ?", (day,))
++    conn.execute("INSERT INTO taken SELECT z.hall, m.day, m.hour, SUM(CASE m.kind WHEN 'take' THEN 1 ELSE -1 END) FROM messages m "
++                 "JOIN zones z USING (zone) WHERE m.day >= ? GROUP BY z.hall, m.day, m.hour", (day,))
++
++
++
++
++
+ def run(conn, day):
+     """Returns how many messages it took."""
+@@ -38,3 +48,4 @@ def run(conn, day):
+         if rows:
+             store.move_position(conn, rows[-1]["seq"])
++        recount(conn, day)
+     return len(rows)
+diff --git a/docs/slot_bookings.md b/docs/slot_bookings.md
+index cfdedeb..dae8c02 100644
+--- a/docs/slot_bookings.md
++++ b/docs/slot_bookings.md
+@@ -5,5 +5,6 @@ asks in `requests`, and the job takes them off in that order, every few seconds
+ 
+ - `book` makes a booking: a row in `bookings` with the order, the shop, the postcode area (`zone`), the day, the hour and
+-  the fee in cents. An order is delivered once, so it has one booking.
++  the fee in cents. An order is delivered once, so it has one booking:
++  a `book` for an order that has one is the app asking again, whatever the id of the request.
+ - `move` gives that booking another day or hour. It keeps its id and gets the fee of the new hour.
+ - `cancel` sets it `cancelled`. Until 22:00 the evening before, the app offers both.
+diff --git a/docs/slot_places.md b/docs/slot_places.md
+index 1050dea..8584030 100644
+--- a/docs/slot_places.md
++++ b/docs/slot_places.md
+@@ -7,5 +7,6 @@ A hall can pack and drive so many deliveries in an hour. The app offers an hour
+ - `messages` is what the bookings send: `take` for an hour, `release` when it is free again. A move is one of each.
+ - `taken` has the places in use per hall, day and hour: the bookings that hold a place in that hour, in the areas of that
+-  hall. The job takes the new messages every few minutes and at 00:10.
++  hall. The job takes the new messages every few minutes and at 00:10, and counts
++  the days from today on again from all of them.
+ 
+ ## Putting a count right
+diff --git a/tests/test_slot_bookings.py b/tests/test_slot_bookings.py
+index 9ad5568..544f0de 100644
+--- a/tests/test_slot_bookings.py
++++ b/tests/test_slot_bookings.py
+@@ -35,4 +35,9 @@ class Bookings(unittest.TestCase):
+         self.assertEqual(len(self.rows()), 1)
+ 
++    def test_c004_an_order_has_one_booking_whatever_the_request(self):
++        self.ask("book", "RQ-1")
++        self.ask("book", "RQ-2")
++        self.assertEqual(len(self.rows()), 1)
++
+     def test_a_cancelled_booking(self):
+         self.ask("book", "RQ-1")
+diff --git a/tests/test_slot_places.py b/tests/test_slot_places.py
+index 4e3d8cf..329de59 100644
+--- a/tests/test_slot_places.py
++++ b/tests/test_slot_places.py
+@@ -25,4 +25,10 @@ class Places(unittest.TestCase):
+         self.assertEqual(self.places(), 0)
+ 
++    def test_c004_a_place_follows_its_area_to_another_hall(self):
++        self.send("take", "SL-1")
++        self.conn.execute("UPDATE zones SET hall = 'zaandam'")
++        self.send("release", "SL-1")
++        self.assertEqual([tuple(r) for r in self.conn.execute("SELECT hall, places FROM taken WHERE places != 0")], [])
++
+     def test_each_booking_takes_a_place(self):
+         self.send("take", "SL-1")
