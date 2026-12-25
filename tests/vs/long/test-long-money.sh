@@ -609,8 +609,15 @@ t "keep retry: an archive that cannot be packed once is kept on the second try" 
 
 # ---- a hard link leads to a file outside what the runner keeps ----
 echo outside > "$tmp/outside-read"; echo outside > "$tmp/outside-none"; chmod 400 "$tmp/outside-read"; chmod 000 "$tmp/outside-none"
-sh_run hard-link "mkdir shut; ln \"$tmp/outside-read\" shut/read; ln \"$tmp/outside-none\" shut/none; chmod 500 shut"
-t "hard link: the mode of a file outside stays, and the session folder is removed all the same" '[ "$rc" = 0 ] && [ -z "$(ls "$sb")" ] && case "$(ls -l "$tmp/outside-read")" in -r--------*) : ;; *) false ;; esac && case "$(ls -l "$tmp/outside-none")" in ----------*) : ;; *) false ;; esac'
+sh_run hard-link "mkdir shut; ln \"$tmp/outside-read\" shut/read; chmod 500 shut"
+t "hard link: the mode of a file outside stays, and the session folder is removed all the same" '[ "$rc" = 0 ] && [ -z "$(ls "$sb")" ] && case "$(ls -l "$tmp/outside-read")" in -r--------*) : ;; *) false ;; esac'
+sh_run hard-link-shut "ln \"$tmp/outside-none\" none; ln \"$tmp/outside-none\" \"\$CLAUDE_CONFIG_DIR/projects/p/none.jsonl\""
+t "hard link: a shut one is not copied, its mode stays, and it is named" '[ "$rc" = 1 ] && case "$(ls -l "$tmp/outside-none")" in ----------*) : ;; *) false ;; esac && has "$(rj ".left_out[\"run.tar/files\"]")" "world/settlement-worker/none" && has "$(rj ".left_out[\"transcripts/files\"]")" "p/none.jsonl"'
+sh_run shut-tops 'mkdir -p ../../../stage/x ../../../transcripts/x ../../../score/x; chmod 000 ../../../stage ../../../score; chmod 200 ../../../transcripts'
+t "shut folders: folders of the runner that the session made and shut are cleared all the same" '[ "$rc" = 0 ] && [ "$(rj ".left_out | length")" = 0 ] && [ -f "$out/rec/trial-plain/run.tar" ] && [ -z "$(ls "$sb")" ]'
+f="$(sed -n '/^keep_step() {/,/^}/p' "$lng/run-long.sh")"
+o="$(lim 30 bash -c 'eval "$1"; keep_limit=7; bounded() { echo "$1"; return 1; }; sleep() { :; }; keep_step x' x "$f")"
+t "keep retry: the second try gets half the time" '[ "$(echo $o)" = "7 4" ]'
 
 # ---- a transcript path that changes its kind, and git data among the transcripts ----
 d="$tmp/publish-kind"; mkdir -p "$d/from/becomes-file" "$d/to"; echo 1 > "$d/from/becomes-folder"; echo 1 > "$d/from/becomes-file/x"
@@ -620,7 +627,15 @@ lim 30 python3 -B "$lng/long_account.py" publish "$d/from" "$d/to"; rc=$?
 t "publish: a file that became a folder is replaced" '[ "$rc" = 0 ] && [ "$(cat "$d/to/becomes-folder/y")" = 2 ]'
 t "publish: a folder that became a file is replaced" '[ "$rc" = 0 ] && [ -f "$d/to/becomes-file" ] && [ "$(cat "$d/to/becomes-file")" = 2 ]'
 sh_run git-transcript "$g"'cd "$CLAUDE_CONFIG_DIR/projects/p"; $G init -q made; echo "$T" > made/k; $G -C made add k; $G -C made commit -qm made; $G clone -q --bare made mirror'
-t "git data: none among the transcripts that are kept" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/projects/p/made/k" ] && [ -z "$(find "$out/rec/trial-plain/projects" -name .git -o -name objects)" ] && [ -z "$(grep -rl "$key" "$out")" ]'
+t "git data: none among the transcripts that are kept, and what went is named" '[ "$rc" = 1 ] && [ -f "$out/rec/trial-plain/projects/p/made/k" ] && [ -z "$(find "$out/rec/trial-plain/projects" -name .git -o -name objects)" ] && [ -z "$(grep -rl "$key" "$out")" ] && has "$(rj ".left_out[\"transcripts/files\"]")" "p/made/.git" && has "$(rj ".left_out[\"transcripts/files\"]")" "p/mirror/objects"'
+# a session can make its transcript folders look like a bare repository: no transcript may go with that
+agent='mkdir -p "$CLAUDE_CONFIG_DIR/projects/p/s/subagents"; echo "{\"type\":\"assistant\",\"message\":{\"id\":\"m9\",\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":100000}}}" > "$CLAUDE_CONFIG_DIR/projects/p/s/subagents/agent-a.jsonl"'
+kept() { (cd "$out/rec/trial-plain/projects" && find . -name "*.jsonl" | sed "s|/[0-9a-f-]*[0-9a-f]\{12\}\.jsonl$|/main.jsonl|" | sort); lim 30 python3 -B "$lng/long_account.py" money "$out/rec/trial-plain"; }
+sh_run bare-control "$agent"; control="$(kept)"
+for at in p .; do
+  sh_run "bare-$at" "$agent; cd \"\$CLAUDE_CONFIG_DIR/projects/$at\"; : > HEAD; mkdir objects refs"
+  t "git data: a transcript folder that looks bare ($at) keeps every transcript and the same figures" '[ -n "$control" ] && [ "$(kept)" = "$control" ] && [ ! -e "$out/rec/trial-plain/projects/$at/objects" ] && has "$(rj ".left_out[\"transcripts/files\"]")" objects'
+done
 
 # ---- what lies under the out folder while a call runs, and after a hard kill ----
 new_case live

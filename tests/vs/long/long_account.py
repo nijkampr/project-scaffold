@@ -121,14 +121,15 @@ def open_up(path, mode, bits):
 
 def take(root, sub, target, skip=None):
     """Copies ROOT/SUB to TARGET: regular files, folders and links as links. Pipes, sockets and devices are not taken,
-    no link is followed (also not one of the folders down to SUB), and there is a limit to depth and size."""
+    no link is followed (also not one of the folders down to SUB), and there is a limit to depth and size. Returns the
+    files it did not take: shut hard links."""
     most = int(os.environ.get("VS_KEEP_MAX_MB") or 1024) * 1024 * 1024
     source = root
     for part in sub.split("/"):
         source = os.path.join(source, part)
         if not stat.S_ISDIR(os.lstat(source).st_mode):
             raise OSError("%s is not a folder" % sub)
-    stack, taken = [(source, target, 0)], 0
+    stack, taken, skipped = [(source, target, 0)], 0, []
     while stack:
         folder, to, depth = stack.pop()
         if depth > MAX_DEPTH:
@@ -150,6 +151,7 @@ def take(root, sub, target, skip=None):
                 elif stat.S_ISREG(info.st_mode):
                     # opening a shut hard link would change the mode of a file that may lie outside, so it is not taken
                     if info.st_nlink > 1 and not info.st_mode & stat.S_IRUSR:
+                        skipped.append(os.path.relpath(entry.path, source))
                         continue
                     open_up(entry.path, info.st_mode, stat.S_IRUSR)
                     with open_regular(entry.path, os.O_NOFOLLOW) as read_from, open(out, "xb") as write_to:
@@ -162,6 +164,7 @@ def take(root, sub, target, skip=None):
                     os.utime(out, ns=(info.st_atime_ns, info.st_mtime_ns))
             except FileNotFoundError:
                 pass  # it was removed while the folder was copied
+    return skipped
 
 
 def publish(source, target):
@@ -294,6 +297,47 @@ def prune(stage):
                 os.remove(path)
             if name in dirs:
                 dirs.remove(name)
+
+
+TRANSCRIPTS = (".jsonl", ".meta.json")
+BARE_GIT = ("objects", "refs", "logs", "hooks", "info", "HEAD", "config", "packed-refs", "index", "description")
+
+
+def strip_git(path):
+    """Removes PATH, but no transcript in it and no folder on the way to one. True when anything went."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        went = False
+        for name in os.listdir(path):
+            went = strip_git(os.path.join(path, name)) or went
+        if os.listdir(path):
+            return went
+        os.rmdir(path)
+    elif path.endswith(TRANSCRIPTS):
+        return False
+    else:
+        os.remove(path)
+    return True
+
+
+def prune_transcripts(folder):
+    """prune() for a copy of the transcripts, where the session chooses what looks like a repository: only git data
+    goes, never a transcript. Returns what was removed."""
+    gone = []
+    for top, dirs, files in os.walk(folder, onerror=walk_failed):
+        bare = os.path.isfile(os.path.join(top, "HEAD")) and os.path.isdir(os.path.join(top, "objects"))
+        for name in dirs + files:
+            if name == ".git" or (bare and name in BARE_GIT):
+                if strip_git(os.path.join(top, name)):
+                    gone.append(os.path.relpath(os.path.join(top, name), folder))
+                if name in dirs:
+                    dirs.remove(name)
+    return sorted(gone)
+
+
+def listed(paths):
+    """One line per path, whatever is in the name."""
+    for path in paths:
+        print(path.replace("\n", "\\n").encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
 def history(rec, stage, repos):
@@ -1099,7 +1143,7 @@ def main(argv):
         return verify(args[0])
     elif command == "take":
         try:
-            take(*args)
+            listed(os.path.join(args[1], name) for name in take(*args))
         except OSError as error:
             print("long_account.py: not copied: %s" % redact(str(error))[-300:], file=sys.stderr)
             return 1
@@ -1111,6 +1155,8 @@ def main(argv):
         left_out(args[0], args[1], args[2])
     elif command == "copy":
         copy(*args)
+    elif command == "prune-transcripts":
+        listed(prune_transcripts(args[0]))
     elif command == "prune":
         prune(args[0])
     elif command == "record":

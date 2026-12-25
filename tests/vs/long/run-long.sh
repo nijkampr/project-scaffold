@@ -383,7 +383,7 @@ bounded() {
 keep_step() {
   bounded "$keep_limit" "$1" && return 0
   sleep 2 & cur_sleep=$!; wait "$cur_sleep" 2>/dev/null; cur_sleep=""
-  bounded "$keep_limit" "$1"
+  bounded $(((keep_limit + 1) / 2)) "$1" # half, so that the time and money checks wait no more than half as long again
 }
 # scrub <folder>: what has to pass before anything of a folder may go into the out folder. A session can leave files
 # read-only, so they are made writable first. On failure nothing of the folder is kept.
@@ -403,16 +403,30 @@ pack() {
 }
 # clear_folder <folder of this run>: removes it, also when the session left parts of it read-only
 # Only folders are opened up, which is all that a removal needs: the mode of a file is shared with its hard links.
-clear_folder() { [ -L "$1" ] || [ ! -d "$1" ] || find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null; rm -rf "${1:?}"; } # never through a link
+clear_folder() { # never through a link
+  # the folder itself first: find cannot start in one that is shut
+  [ -L "$1" ] || [ ! -d "$1" ] || { chmod u+rwx "$1"; find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; ; } 2>/dev/null
+  rm -rf "${1:?}"
+}
 # leftout <item> <why>: books that an item did not get into the record folder; with an empty why that it is there now
 leftout() {
   python3 -B "$account" leftout "$rec" "$1" "$2"
   [ -z "$2" ] || echo "  ${rec##*/}: $1 is left out of the out folder: $2" >&2
 }
+# name_missing <item> <list>: names in left_out the files of a list that did not get into the item, at most 20 of them
+name_missing() {
+  local names=""
+  [ ! -s "$2" ] || names="$(redact_text < "$2" | awk 'NR <= 20 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 20) printf " and %d more", NR - 20 }')"
+  [ ! -s "$2" ] || names="git data or shut hard links: ${names:-their names could not be redacted}"
+  leftout "$1" "$names"
+}
 copy_transcripts() {
-  local copy="${base%/*}/transcripts" # outside the out folder until it is redacted
-  clear_folder "$copy"
-  python3 -B "$account" take "$base" home/.claude/projects "$copy" && python3 -B "$account" prune "$copy" && scrub "$copy" && python3 -B "$account" publish "$copy" "$rec/projects"
+  local copy="${base%/*}/transcripts" gone="${base%/*}/gone" # outside the out folder until it is redacted
+  clear_folder "$copy"; rm -rf "${gone:?}"
+  # git data goes after the pass over the names, so that the list of it holds no value
+  python3 -B "$account" take "$base" home/.claude/projects "$copy" > "$gone" && scrub "$copy" \
+    && python3 -B "$account" prune-transcripts "$copy" >> "$gone" && python3 -B "$account" publish "$copy" "$rec/projects" \
+    && name_missing transcripts/files "$gone"
 }
 keep_transcripts() {
   [ -n "$base" ] && { [ -e "$base/home/.claude/projects" ] || [ -L "$base/home/.claude/projects" ]; } || return 0
@@ -584,7 +598,10 @@ keep_run() {
 pack_run() {
   local stage="${base%/*}/stage" why="" failed="" repo # outside the out folder: nothing raw gets under it
   clear_folder "$stage"
-  mkdir -p "$stage" && python3 -B "$account" take "$base" world "$stage/world" .data && python3 -B "$account" take "$base" queue "$stage/queue" \
+  local gone="${base%/*}/gone"
+  rm -rf "${gone:?}"
+  mkdir -p "$stage" && python3 -B "$account" take "$base" world "$stage/world" .data > "$gone" \
+    && python3 -B "$account" take "$base" queue "$stage/queue" >> "$gone" \
     || why="the copy of the repos failed"
   # the history first, then every bit of git data goes: the redaction cannot look into git objects
   [ -n "$why" ] || failed="$(python3 -B "$account" history "$rec" "$stage" $REPOS)" || why="the history could not be written"
@@ -603,6 +620,7 @@ pack_run() {
     rm -f "$packed"
   fi
   clear_folder "$stage"
+  [ -n "$why" ] || name_missing run.tar/files "$gone"
   leftout run.tar "$why"
   [ -z "$why" ]
 }
