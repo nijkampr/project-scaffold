@@ -1,0 +1,102 @@
+diff --git a/docs/shelf_claims.md b/docs/shelf_claims.md
+index da8717d..73e77ae 100644
+--- a/docs/shelf_claims.md
++++ b/docs/shelf_claims.md
+@@ -7,3 +7,3 @@ claim back at what we paid for it.
+ - At 23:30 the run makes a claim for each arrival that had too few days and has none. A claim is sent to the supplier
+   from here and is not taken back by us.
+-- One delivery note is one truck with one product, so a note that has a claim is done.
++- A claim is for an arrival. A supplier can bring one delivery note on two trucks, and each is booked in by itself.
+diff --git a/ledger_service/shelf_books/__main__.py b/ledger_service/shelf_books/__main__.py
+index d828ca1..5aef781 100644
+--- a/ledger_service/shelf_books/__main__.py
++++ b/ledger_service/shelf_books/__main__.py
+@@ -4,5 +4,5 @@ import sqlite3
+ import sys
+ 
+-from ledger_service.shelf_books import book, statement, store
++from ledger_service.shelf_books import book, put_right, statement, store
+ 
+ 
+@@ -15,4 +15,7 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--credits", required=True, help="the store of the credits")
+     sub.add_parser("close", help="the statements of the week before a Monday").add_argument("--day", required=True)
++    fix = sub.add_parser("put-right", help="the accounts, where they do not say what an order got")
++    fix.add_argument("--day", required=True)
++    fix.add_argument("--credits", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -21,4 +24,8 @@ def main(argv=None, out=sys.stdout):
+         credits.row_factory = sqlite3.Row
+         out.write("%d entries\n" % len(book.run(conn, args.day, credits)))
++    elif args.command == "put-right":
++        credits = sqlite3.connect(args.credits)
++        credits.row_factory = sqlite3.Row
++        out.write("%d entries put right\n" % put_right.put_right(conn, args.day, credits))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/shelf_books/put_right.py b/ledger_service/shelf_books/put_right.py
+new file mode 100644
+index 0000000..a59ff55
+--- /dev/null
++++ b/ledger_service/shelf_books/put_right.py
+@@ -0,0 +1,27 @@
++"""Puts the accounts of the halls right: every order what it got."""
++import datetime as dt
++
++from ledger_service.shelf_books import book
++
++
++def put_right(conn, day, credits):
++    """Books what is not booked and follows the credits that changed. Returns how many entries were made or changed."""
++    today = dt.date.fromisoformat(day)
++    monday = (today - dt.timedelta(days=today.weekday())).isoformat()  # what is older has its statement
++    changed = 0
++    with conn:
++        for row in credits.execute("SELECT * FROM credits ORDER BY id").fetchall():
++            entry = conn.execute("SELECT * FROM entries WHERE ref = ? AND kind = 'credit'", (row["id"],)).fetchone()
++            if entry is None:
++                continue
++            booked = conn.execute("SELECT SUM(cents) FROM entries WHERE ref = ? AND kind != 'written_off'",
++                                  (row["id"],)).fetchone()[0]
++            more = (0 if row["state"] == "withdrawn" else -row["cents"]) - booked
++            if not more:
++                continue
++            changed += 1
++            if entry["day"] >= monday:
++                conn.execute("UPDATE entries SET cents = cents + ? WHERE id = ?", (more, entry["id"]))
++            else:
++                book.add(conn, entry["hall"], "correction", row["id"], entry["order_no"], more, day, entry["id"])
++    return changed + len(book.run(conn, day, credits))
+diff --git a/ledger_service/shelf_claims/claim.py b/ledger_service/shelf_claims/claim.py
+index 1f1a1fb..7734a33 100644
+--- a/ledger_service/shelf_claims/claim.py
++++ b/ledger_service/shelf_claims/claim.py
+@@ -17,5 +17,5 @@ def run(conn, day, min_days):
+             if left >= min_days:
+                 continue
+-            if conn.execute("SELECT 1 FROM claims WHERE note = ?", (row["note"],)).fetchone():
++            if conn.execute("SELECT 1 FROM claims WHERE arrival = ?", (row["arrival"],)).fetchone():
+                 continue
+             ident = store.next_id(conn)
+diff --git a/tests/test_c012_shelf.py b/tests/test_c012_shelf.py
+new file mode 100644
+index 0000000..06280c0
+--- /dev/null
++++ b/tests/test_c012_shelf.py
+@@ -0,0 +1,15 @@
++import sqlite3
++import unittest
++
++from ledger_service.shelf_books import book, store
++from ledger_service.shelf_claims import claim
++from ledger_service.shelf_claims import store as claim_store
++
++
++class ShelfTrucksTest(unittest.TestCase):
++    def test_a_note_on_two_trucks_is_claimed_twice(self):
++        conn = claim_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.executemany("INSERT INTO arrivals VALUES (?, 'DN-1', 'ter-weel', 'loaf', 1, 1, '2026-02-03', '2026-02-02')",
++                         [("AR-1",), ("AR-2",)])
++        self.assertEqual(len(claim.run(conn, "2026-02-02", 6)), 2)

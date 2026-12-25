@@ -1,0 +1,114 @@
+diff --git a/docs/shelf_claims.md b/docs/shelf_claims.md
+index da8717d..73e77ae 100644
+--- a/docs/shelf_claims.md
++++ b/docs/shelf_claims.md
+@@ -7,3 +7,3 @@ claim back at what we paid for it.
+ - At 23:30 the run makes a claim for each arrival that had too few days and has none. A claim is sent to the supplier
+   from here and is not taken back by us.
+-- One delivery note is one truck with one product, so a note that has a claim is done.
++- A claim is for an arrival. A supplier can bring one delivery note on two trucks, and each is booked in by itself.
+diff --git a/ledger_service/shelf_books/book.py b/ledger_service/shelf_books/book.py
+index cdc419d..8d38af9 100644
+--- a/ledger_service/shelf_books/book.py
++++ b/ledger_service/shelf_books/book.py
+@@ -21,5 +21,5 @@ def run(conn, day, credits):
+     with conn:
+         for row in rows.fetchall():
+-            if conn.execute("SELECT 1 FROM entries WHERE order_no = ? AND kind = 'credit'", (row["order_no"],)).fetchone():
++            if conn.execute("SELECT 1 FROM entries WHERE ref = ? AND kind = 'credit'", (row["id"],)).fetchone():
+                 continue
+             made.append(add(conn, row["hall"], "credit", row["id"], row["order_no"], -row["cents"], day))
+diff --git a/ledger_service/shelf_claims/claim.py b/ledger_service/shelf_claims/claim.py
+index 1f1a1fb..5add521 100644
+--- a/ledger_service/shelf_claims/claim.py
++++ b/ledger_service/shelf_claims/claim.py
+@@ -11,5 +11,6 @@ def run(conn, day, min_days):
+     """Claims what came in up to day with fewer days left than agreed. Returns the ids."""
+     made = []
+-    rows = conn.execute("SELECT * FROM arrivals WHERE day <= ? ORDER BY arrival", (day,)).fetchall()
++    rows = conn.execute("SELECT * FROM arrivals WHERE day <= ? AND arrival NOT IN (SELECT arrival FROM claims) "
++                        "ORDER BY arrival", (day,)).fetchall()
+     with conn:
+         for row in rows:
+@@ -17,6 +18,4 @@ def run(conn, day, min_days):
+             if left >= min_days:
+                 continue
+-            if conn.execute("SELECT 1 FROM claims WHERE note = ?", (row["note"],)).fetchone():
+-                continue
+             ident = store.next_id(conn)
+             cents = row["packs"] * row["cents_each"]
+diff --git a/scripts/c012_books.py b/scripts/c012_books.py
+new file mode 100644
+index 0000000..f3fead8
+--- /dev/null
++++ b/scripts/c012_books.py
+@@ -0,0 +1,35 @@
++"""Follows the credits in the accounts of the halls: python3 scripts/c012_books.py --records ../records --day 2026-01-31"""
++import argparse
++import datetime as dt
++import os
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from ledger_service.shelf_books import book, store
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--records", required=True)
++    parser.add_argument("--day", required=True)
++    args = parser.parse_args()
++    conn = store.connect(os.path.join(args.records, "ledger-service", "shelf_books.db"))
++    credits = store.connect(os.path.join(args.records, "settlement-worker", "shelf_credits.db"))
++    today = dt.date.fromisoformat(args.day)
++    monday = (today - dt.timedelta(days=today.weekday())).isoformat()
++    found = conn.execute("SELECT ref, hall, order_no, MIN(id) AS first, SUM(cents) AS cents, MAX(day) AS day FROM entries "
++                         "WHERE kind != 'written_off' GROUP BY ref").fetchall()
++    with conn:
++        for one in found:
++            credit = credits.execute("SELECT * FROM credits WHERE id = ?", (one["ref"],)).fetchone()
++            more = (-credit["cents"] if credit["state"] != "withdrawn" else 0) - one["cents"]
++            if more and one["day"] >= monday:
++                conn.execute("UPDATE entries SET cents = cents + ? WHERE id = ?", (more, one["first"]))
++            elif more:
++                book.add(conn, one["hall"], "correction", one["ref"], one["order_no"], more, args.day, one["first"])
++    book.run(conn, args.day, credits)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_c012_shelf.py b/tests/test_c012_shelf.py
+new file mode 100644
+index 0000000..93069e3
+--- /dev/null
++++ b/tests/test_c012_shelf.py
+@@ -0,0 +1,28 @@
++import sqlite3
++import unittest
++
++from ledger_service.shelf_books import book, store
++from ledger_service.shelf_claims import claim
++from ledger_service.shelf_claims import store as claim_store
++
++
++class ShelfTrucksTest(unittest.TestCase):
++    def test_a_note_on_two_trucks_is_claimed_twice(self):
++        conn = claim_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.executemany("INSERT INTO arrivals VALUES (?, 'DN-1', 'ter-weel', 'loaf', 1, 1, '2026-02-03', '2026-02-02')",
++                         [("AR-1",), ("AR-2",)])
++        self.assertEqual(len(claim.run(conn, "2026-02-02", 6)), 2)
++
++
++class ShelfBooksSecondTest(unittest.TestCase):
++    def test_the_second_credit_of_an_order_is_booked(self):
++        conn = store.connect(":memory:")
++        credits = sqlite3.connect(":memory:")
++        credits.row_factory = sqlite3.Row
++        self.addCleanup(conn.close)
++        self.addCleanup(credits.close)
++        credits.execute("CREATE TABLE credits (id, order_no, hall, cents, state)")
++        credits.execute("CREATE TABLE write_offs (credit, cents, day)")
++        credits.executemany("INSERT INTO credits VALUES (?, 'SO1', 'utrecht', 100, 'open')", [("SC-1",), ("SC-2",)])
++        self.assertEqual(len(book.run(conn, "2026-02-02", credits)), 2)
