@@ -1180,6 +1180,13 @@ def answer_line_cases(tmp, base, known):
             ("a key of two columns between commas", right.replace("proof: " + bad[0], "proof: x, y, (ams  2026-03-17)."), []),
             ("half a key", right.replace("proof: " + bad[0], "proof: ams"), ["proof"]),
             ("a key of two columns in quotes, with a comma", right.replace("proof: " + bad[0], 'proof: "ams, 2026-03-17"'), []),
+            ("a record with the name of its key", right.replace("proof: " + bad[0], "proof: id=" + bad[0]), []),
+            ("a record with the name it has in a log line", right.replace("proof: " + bad[0], "proof: row=" + bad[0]), []),
+            ("a name that is no field of an id", right.replace("proof: " + bad[0], "proof: note=" + bad[0]), ["proof"]),
+            ("a log line that shows something else", right.replace("proof: " + bad[0], "proof: lid=" + next(
+                i for i in early if i.startswith("st-1"))), ["proof"]),
+            ("thirteen ids with a name", right.replace("proof: " + bad[0], "proof: " + ", ".join(
+                "id=%s" % i for i in ["x%d" % n for n in range(12)] + [bad[0]])), ["proof (13 ids, the limit is 12)"]),
             ("a whole list in quotes", right.replace("proof: " + bad[0], 'proof: "x, %s, lid=%s"' % (bad[0], line)), []),
             ("twelve ids, one a key of two columns", right.replace("proof: " + bad[0], 'proof: "ams 2026-03-17", ' + ", ".join(
                 "x%d" % n for n in range(11))), []),

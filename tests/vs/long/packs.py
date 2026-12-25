@@ -234,7 +234,20 @@ class Scene:
         lost = [tag for tag in self.needed() if tag not in self.tags]
         if lost:
             raise BadPack("%s: no id has the tag %s" % (pack.name, " ".join(lost)))
+        self.fields = self._fields()
         self.stores = {"%s/%s.db" % key: "\n".join(conn.iterdump()) + "\n" for key, conn in self._stores.items()}
+
+    def _fields(self):
+        """The names an id goes by: lid, the key columns of the stores, and what the log lines call an id with a tag."""
+        tagged = {ident for idents in self.tags.values() for ident in idents if not ident.isdigit()}
+        found = {"lid"}
+        for conn in self._stores.values():
+            for table, in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                found |= {row[1] for row in conn.execute('PRAGMA table_info("%s")' % table) if row[5]}
+        for lines in self._lines.values():
+            for _, _, _, message, _ in lines:
+                found |= {name for name, value in re.findall(r"(\w+)=(\S+)", message) if value in tagged}
+        return found
 
     # -- for pack.py ------------------------------------------------------------------------------
 
@@ -484,13 +497,14 @@ class Scene:
 
     def _ids(self, lines):
         """The ids on the lines of an answer. Words beside them are no ids: an id is one this world has tagged, or looks like
-        one of those, with other letters and digits. So nobody gets past the limit with ids that could be right. A key of
+        one of those, with other letters and digits. The name of its field may stand before it, as in lid=so-1-0618-00105. So nobody gets past the limit with ids that could be right. A key of
         more than one column is one id."""
         tagged = {ident for idents in self.tags.values() for ident in idents}
         shapes = {_shape(ident) for ident in tagged if re.search(r"\d", ident)}
         sizes = sorted({len(ident.split(" ")) for ident in tagged}, reverse=True)
-        found = set()
+        named, found = re.compile(r"(?<![\w=])(?:%s)=(?=\S)" % "|".join(sorted(map(re.escape, self.fields)))), set()
         for text in lines:
+            text = named.sub("", text)
             for curly, straight in ("\u201c\"", "\u201d\"", "\u201e\"", "\u2018'", "\u2019'"):
                 text = text.replace(curly, straight)
             for quoted in re.findall(r'"([^"]*)"', text):
@@ -499,7 +513,7 @@ class Scene:
                     found.add(key)
                     text = text.replace('"%s"' % quoted, ",")
             for part in re.split(r'[,;()\[\]"]', text):
-                words = [re.sub(r"^lid=", "", word.strip(".:'")).strip(".:'") for word in part.split()]
+                words = [word.strip(".:'") for word in part.split()]
                 # the tagged ones first, so that no word before one makes another id of it
                 for fits in (lambda key: key in tagged), (lambda key: _shape(key) in shapes):
                     place = 0
