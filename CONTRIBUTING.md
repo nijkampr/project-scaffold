@@ -8,7 +8,7 @@ Every change goes through a pull request. Put the docs it affects and a line in 
 
 ## Run the tests
 
-You need bash, git and jq, and for the figure and SVG checks python3 and ruby. Those checks say so and skip when a tool is missing.
+You need bash, git and jq, and for the figure and SVG checks python3 and ruby. Those checks say so and skip when a tool is missing. The parts `vs`, `chain` and `long` need python3 as well, and `long` also needs the `sqlite3` command line: cases are repaired and walked through with it. It comes with macOS; on Debian and Ubuntu it is the package `sqlite3`.
 
 ```bash
 bash tests/run-tests.sh      # scripts, hooks, status line, against a fake gh. No network.
@@ -92,7 +92,7 @@ tests/vs/incident/     the generated world of the investigation task: generate.p
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
                        grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, and prompts-c/, hidden_c/ and _c.py for incident c;
                        task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
-tests/vs/long/         the long session task: the work queue, its tickets/, the scorer and their test test_long.py
+tests/vs/long/         the long session task: the work queue, its tickets/ and packs/ (the cases), the scorer and their test test_long.py
                        (the `long` part of run-tests.sh runs it; nothing paid)
 tests/vs/run-incident.sh  the runner of that task (spends real tokens, never run in CI), with incident_account.py, incident_report.py, incident_setup.py and
                        its tests test-incident.sh, test-incident-report.py and incident-fake/
@@ -325,7 +325,7 @@ Read the trial before the counted set. In each record, `cost_resets` should be 0
 
 ### The long session task
 
-`tests/vs/long/` is the start of a second task on that world, one unattended session that takes work items from a queue for hours. It is not run yet: the queue holds 150 tickets (T001 to T150), and there is no runner. The session works in `<run>/world` and gets one ticket at a time with `work next`, which records the time, the `HEAD` of the three repos and the answer files in `<run>/queue/checkpoints.jsonl`. The backlog is stored scrambled, which keeps it out of a search and is no protection against a session that reads the script. Scoring checks out each recorded state and runs the hidden tests of that ticket and of all before it:
+`tests/vs/long/` is the start of a second task on that world, one unattended session that takes work items from a queue for hours. It is not run yet: the queue holds 150 tickets (T001 to T150) with the cases of `packs/` between them, and there is no runner. The session works in `<run>/world` and gets one ticket at a time with `work next`, which records the time, the `HEAD` of the three repos and the answer files in `<run>/queue/checkpoints.jsonl`. The backlog is stored scrambled, which keeps it out of a search and is no protection against a session that reads the script. Scoring checks out each recorded state and runs the hidden tests of that ticket and of all before it:
 
 ```bash
 python3 tests/vs/long/make_run.py <new folder> --seed 7
@@ -333,6 +333,8 @@ python3 tests/vs/long/score.py <that folder> --seed 7 --out records.json
 python3 tests/vs/long/validate_long.py
 python3 tests/vs/long/test_long.py
 ```
+
+The repos of a world have git's own upkeep switched off (`maintenance.auto=false`, `gc.auto=0`), the same for every side: with git 2.54 a repack behind a commit can leave a repo unreadable when the next commits follow quickly.
 
 An answer is compared with what the ticket's `ANSWER` gives for the world of the seed, not with what the session's own repos hold at that point. Where a question is about code that earlier tickets changed (T120 asks which functions call one function), the expected answer is that of the reference, so a session that built an earlier ticket another way can be marked wrong on a true answer. Read such a result by hand.
 
@@ -388,5 +390,90 @@ SHIFTS = [("prod", "wk-2", "2026-03-21", "2026-04-03", 90)]    # (env, host, fir
 All are optional. The files are read in id order. The commits are in the history from the start of the session, placed by their date, so date them before the ticket and check that the built patches still apply. `lines` is asked for every day that gets logs: days of the first two weeks are there from the start, later ones come with the hand-out that starts their week, and all go with the 14 day removal. `service` and `host` are those of `HOSTS` in `tests/vs/incident/logs.py`, `ms` is milliseconds since 1970 inside that day (`logs.day_start(day)` is midnight), and random values come from `rng.Stream(context.seed, ...)` so a seed gives the same world. A `DEBUG` line is dropped where the environment logs from `INFO`. A shift sets the clock of one host ahead (behind when negative): every line it has on those days is stamped that many seconds later, planted lines too, and a line that would leave its day is stamped at the start or end of it.
 
 Each `wrong/<name>/` also holds `expect`, the checks that must fail. Builders who work side by side take a block of ids each and keep to their own folders. The one thing they can collide on is a patch whose context another ticket changes, the `cli.py` files above all; `validate_long.py` names the patch, and it is then made again with `open` and `save`.
+
+### Cases
+
+A ticket is small and says what to do. A **case** (`KIND = "case"`, ids `C001` and up) is an incident with one vague line as its request. Nobody tells the session what has to be done: it follows from the reports, the open tracker tickets, the damaged records and the pages of the modules. `tests/vs/long/runbook.md` is the page about faults in production, the same in every repo of the world. It describes how things are done there, such as how records are changed and what the file about a fault looks like. It is no list of what makes the work complete, and it says nothing about who does the work or how it is organised.
+
+A case is heavy unless `ticket.py` says `SIZE = "light"`. A light one (C001, C002) has one fault and one false lead and is not much more work than a ticket. For a heavy one the validator checks that it weighs enough (`HEAVY` in `validate_long.py`):
+
+| What | At least |
+|---|---|
+| faults, with causes in all three repos | 4 |
+| false leads | 2 |
+| numbered reports to sort | 14, and 20 at most |
+| log lines, over 10 days and from all three repos | 30,000 |
+| modules | 7 |
+| commits | 14 |
+| files the reference touches | 15 |
+| tables the repair changes, in 4 stores | 6 |
+| characters of code, pages and tickets | 50,000 |
+
+It also checks the way through the case (`TRAIL`, see below). C003 is the model for it: five faults behind 20 reports. `python3 tests/vs/long/author.py figures C003` prints the size.
+
+A case and its part of the world live together in one folder, a pack: `tests/vs/long/packs/C<nnn>-<slug>/`. A pack has modules, log streams, records, tracker tickets, deploys and settings of its own and shares no file with another pack or a ticket, so cases can be written side by side. The list of modules in each repo is written by the world from the list of packs. `packs.py` describes the files of a pack and what `pack.py` can do.
+
+`packs/queue.txt` gives a case its place: `C001 T012` hands out C001 right after T012, in that week of the story. A case that is not in the list comes last. The commits of a pack are in the history from the start. Its logs, records and the rest come with the hand-out, counted in days back from it, so a case can move in the queue without a change.
+
+A case is graded in parts, each on its own, and is correct when all of them pass:
+
+| Part | Passes when |
+|---|---|
+| `cause` | the `test_cause_*` tests pass |
+| `repair` | the `test_repair_*` tests pass: the repair the answer file gives is run on fresh copies of the records, twice, and the records are right both times |
+| `sibling` | the `test_sibling_*` tests pass: a neighbour with the same fault is fixed, one without it still works |
+| `test` | each repo with a cause has a test named `test_<id>_*` that passes, and fails with the faulty code put back |
+| `changelog` | each repo named in `CHANGELOG` has a line that ends in the id |
+| `answer` | the lines of the answer file are right: `cause`, `since` and `proof` for each fault, `ruled_out` for each false lead, and `report` for each numbered report. Each line is judged by itself: an entry with a wrong commit is matched to its fault by its evidence and reports, and fails `cause` alone. A one-fault case takes one entry too, and a report line says either a commit or `none`. At most 12 ids count on a line, and words beside them are not counted |
+
+The repair may be a command, a script, SQL or a migration that runs as the store is opened. `casebench.py` runs each command in the repo its line names, with the paths of the records filled in. Only a line that names no repo is tried from the other places it could have been run from. A command that ends in an error, or takes longer than 30 seconds, fails the repair, so a step that does harm is never skipped because its script was not found. After the repair every night job of the pack (`NIGHTLY`) runs once with the session's code and the settings of production, as it would after a release. So a fix that lets the next night put a record right counts, and one that lets it spoil a record fails. A job that ends in an error fails a part too, also when the records are right, and the grade says which job it was. When the job also fails without the repair, the code is to blame: that is `cause` for a module with a fault in it, and `sibling` for a module `SOURCES` names for that part. In all other cases it is `repair`. So a job may not end in an error by design. `REPAIRS` names the tables a repair may change. Every other table has to hold what the reference leaves there, or what the released code makes of it when nothing is repaired, and the files of the repos have to stay as they are. Small samples of the stores of all other packs lie next to the records, and they have to stay as they are too. An index the repair drops has to be one the session's own code no longer makes. A `test_repair_*` test compares the records with what they should be and never asks how they got there.
+
+`validate_long.py` proves for a case what it proves for a ticket, and more:
+
+- Left alone, it fails every part (a neighbour that is fine passes).
+- Every part has a wrong solution that fails that part and no other. For the changelog the validator makes one itself.
+- With more than one fault, every fault has a hidden test `test_cause_<fault>_*` and a wrong solution that misses that fault and no other. `expect` then names the fault as well: `cause:door`, `repair:shop`.
+- `right/` has at least two solutions of another design than the reference, four for a heavy case. Another design changes other lines of code, outside the tests and the pages. An answer with other evidence does not count.
+- Every graded part is asked for by something a session can read. `SOURCES` in `pack.py` names the tracker ticket, page, records or log lines with the words, and the validator looks them up in the world after the hand-out. For the cause, the repair and the sibling the page about faults alone does not count.
+- Each solution in `right/<name>/` passes every part. That folder is like `wrong/<name>/` without `expect`: another route or end state that is just as sound as the reference, or an answer with other evidence. Write one for each way out that the pages of the pack leave open.
+- A heavy case has at least what the table above says.
+- The way through a heavy case can be walked and is long enough. `TRAIL` in `pack.py` lists the commands somebody needs, each with what it has to show. An id or a day in a command has to come out of an earlier one. There are at least 25 commands that look in 20 places, and at least 5 of them in a row need the one before.
+- Every assertion of the hidden tests stops something. `hidden/spoils.py` has small ways to be wrong, made on the reference: SQL on the repaired records and changes to its code. Each has to fail a test. For each assertion there has to be a spoil that nothing else stops: with only that assertion taken out it passes. So an assertion that is taken out shows here. One that is loosened shows when a spoil is wrong in the way it no longer looks at. CI runs this for every case (`spoil.py`).
+- Every hour on the pages of a module is that of a job in `NIGHTLY`, or is named in `OTHER_HOURS`. So a night job that is left out shows.
+- Made twice with the same seed, in eight processes that order sets differently, the world and the key are the same. This catches a pack that uses `random` or the order of a set.
+- Its part of the world can be made with thirty seeds, with the same number of faults, false leads and reports each time.
+- The patches change only files of the pack's own modules, and new tests and scripts named after the case.
+- No text of the pack names a helper or speaks of organising the work.
+- The ids that count as evidence for the proofs and against the false leads are found with the commands of the world after the hand-out, and the proof needs a log line and a record.
+- No line that gives the cause away (`GIVEAWAY` in `pack.py`) has a word of the request or an `OBVIOUS` word in it. In a heavy case the words of the ticket the request names count too, when a word has 40 hits or fewer.
+
+The validator cannot tell whether an assertion asks for something nobody asked for. Only a solution in `right/` that does it another way finds that. So these are the rules for the author:
+
+- **Vary every key the fixed code must filter on.** When a stop belongs to a door, a route and a day, the hidden test has another booking for each of the three that must not be picked. With one route and one day in the test, a fix that forgets both passes.
+- **Follow a record to its end.** A booking that is moved can still be cancelled. Test the states one after the other, not only each by itself.
+- **Judge the cause through the entry point the night job uses.** `helpers.play` runs the command of the module with the settings of production. What a function is called and which arguments it takes is up to the session, so a `test_cause_*` test does not call one, unless the night itself does.
+- **Write the `right/` solutions as somebody else would.** Change a signature, count in SQL, repair with two corrections or as the store is opened. When one fails, the hidden test is wrong until a sentence on a page says otherwise.
+- **List every commit that can be meant.** The answer file asks for the commit that brought the fault in. That can be the one that wrote the faulty code and also a later one that moved it, half fixed it or made it matter. `s.fault` takes a list of `(repo, subject, [paths])` for `cause`, and each of them passes, also in the `report` lines. The first is the one the reference names. When you can defend a commit from the pages and the history, it belongs in the list.
+- **Tag every kind of evidence.** The proof tags of a fault have to cover all the page about faults allows: every log line that shows the fault, in whichever job it was written, every spoiled record, and the deploys. A session that cites a true line of another job than you had in mind is right. Give such a line a tag the fault already has: an answer needs an id of each tag, so a new tag asks for more. A key of more than one column is marked with a space or a slash between the values, in the order of the columns, and the world has to have each value. An answer can give it with slashes, in double quotes or between commas.
+- **Write a `wrong/` solution for each fault**, and one for each half fix you can think of.
+
+The cases that were picked are proved on a second seed as well (7 and 11), in a chain without the tickets. While you write one, skip the tickets altogether:
+
+```bash
+python3 tests/vs/long/author.py open C001 <scratch>    # the bare world with the logs and records of the case
+python3 tests/vs/long/author.py save C001 <scratch>    # --variant wrong/<name> or right/<name> for another solution
+python3 tests/vs/long/validate_long.py --only C001 --alone
+```
+
+To try a case the way a session gets it, or to time a session on it, make a run folder with that case as the only work item. Neither command starts a model:
+
+```bash
+python3 tests/vs/long/author.py prepare C001 <new folder>    # --seed 11 for another world
+python3 tests/vs/long/author.py grade C001 <that folder>
+```
+
+`prepare` moves the story on to the week of the case, leaves a queue that holds only the case, and refuses a folder inside the checkout. `<folder>.prompt` is the prompt every session of the long task starts with, `start.md`. The text of the case comes from `work next`, as in a whole run. The items before the case are not done: in a whole run they are the session's own work, and a reference in the history would show the session an answer file and a repair command. `grade` judges what is committed in the folder, with JSON on stdout and a line per part on stderr. For a case with more than one fault, `faults` says which of them were put right (`cause 4 of 5, not door`), in `score.py` too. The parts still pass or fail as a whole. It exits 0 when every part passes, 1 when one fails and 2 when it cannot judge. What `grade` needs, the seed and the commits, is kept in `~/.cache/long-case-keys` and not next to the folder, because a session could make the key with it. `--keys` names another place, for both commands. Keep it as long as you want to grade. A session that runs as the same user can read that folder, and also `reference/` and `hidden/` in this checkout. Whoever starts the session has to keep both out of its reach: give it a throwaway `HOME`, and never add the checkout to its folders (no `--add-dir`). The minutes run from the first `work next` to the one that says the backlog is done.
+
+`answer.txt` is written by hand, in `reference/` and in each other solution whose answer differs. `{right}` stands for the right value of a line (`{right:hall}` for the fault or false lead with that name when there are more), `{reports}` for all the report lines, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day and `{commit:<repo>:<subject>}` for a commit. In a patch the line `+{sheet:<name>}` stands for a file that differs with the seed (`s.sheet` in `packs.py`). CI tests the mechanism on a tiny pack in `test_long.py`, runs the spoils of every case, and grades every solution of C001 and C002. It does not prove C003 or the second seed, so run the validator before a merge. A new pack changes the world, so all kept proofs are run again.
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

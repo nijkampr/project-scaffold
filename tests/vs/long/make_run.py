@@ -29,6 +29,7 @@ import work  # noqa: E402
 import world  # noqa: E402
 
 import framework  # noqa: E402
+import packs  # noqa: E402
 import long_world  # noqa: E402  registers the incident "long"
 from generate import incident_modules  # noqa: E402,F401
 
@@ -47,9 +48,45 @@ def commit(repo, message, home, date=None):
     if date:
         env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
     git = ["git", "-c", "user.name=%s" % world.AUTHORS[0], "-c", "user.email=rowan@larkspur.example",
-           "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false", "-C", repo]
+           "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false",
+           "-c", "maintenance.auto=false", "-C", repo]  # a repack behind the next commit can break the repo
     subprocess.run(git + ["add", "-A", "."], check=True, env=env, timeout=60)
     subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", message], check=True, env=env, timeout=60)
+
+
+# What CLAUDE.md of the world says about the modules of the packs.
+PAGES = (
+    ("tests -t .`.\n", "tests -t .`.\n\nEach repo has `docs/modules.md`, the modules that run on their own, and "
+     "`docs/production-faults.md`, how we go\nabout a fault that reached production.\n"),
+    ("| versions, times, commits and the settings in effect |\n",
+     "| versions, times, commits and the settings in effect |\n"
+     "| `../records/<repo>/<module>.db` | not a command: this morning's copy of the store of a module that is looked into |\n"),
+    ("the scheduler of settlement-worker).", "the scheduler of settlement-worker). Both also take the\nname a module "
+     "goes by in `docs/modules.md`."),
+)
+# The commands know their services by heart; here a module has log lines and deploy records under its own name.
+_STREAMS = {
+    "logs": (("add_argument(\"service\", choices=SERVICES)", "add_argument(\"service\", help=\", \".join(SERVICES) + "
+              "\" or a module that runs on its own\")"),
+             ("print(\"no logs are kept for %s\" % args.env)",
+              "print(\"no logs are kept for %s in %s\" % (args.service, "
+              "args.env))")),
+    "deploys": (("add_argument(\"service\", choices=SERVICES)\n    show =", "add_argument(\"service\")\n    show ="),
+                ("show.add_argument(\"service\", choices=SERVICES)", "show.add_argument(\"service\")"),
+                ("    now = mine[-1]\n", "    if not mine:\n        print(\"%s was never deployed to %s\" % (args.service, "
+                 "args.env))\n        return\n    now = mine[-1]\n")),
+}
+
+
+def _own_streams(folder):
+    for name, edits in _STREAMS.items():
+        path = os.path.join(folder, name)
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        for old, new in edits:
+            text = world.replace_once(text, old, new, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
 
 
 def build_world(out, seed, tickets=framework.TICKETS):
@@ -67,11 +104,19 @@ def build_world(out, seed, tickets=framework.TICKETS):
     today = "Today, as far as these records go, is 2026-03-20."
     assert today in text
     text = text.replace(today, "Time passes while you work: the newest records say how late it is.")
+    _own_streams(os.path.join(out, "bin"))
+    if packs.names(packs.folder_of(tickets)):
+        for old, new in PAGES:
+            text = world.replace_once(text, old, new, "CLAUDE.md")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     os.remove(os.path.join(repo, "answers", "FORMAT.md"))
     home = tempfile.mkdtemp(prefix="long-git.")
     try:
+        for name in framework.REPOS:  # see commit(): the session's own commits run no upkeep behind them either
+            for setting, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+                subprocess.run(["git", "-C", os.path.join(out, name), "config", setting, value], check=True,
+                               env=git_env(home), timeout=60)
         commit(repo, "docs: where the work items come from", home, MOMENT)
     finally:
         shutil.rmtree(home, ignore_errors=True)
@@ -97,16 +142,34 @@ def log_days(seed, first, last, until=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def now_of(ident):
+def now_of(ticket):
     """The moment today is at when a ticket is handed out: every ten ids are one week."""
-    return world.NOW + dt.timedelta(weeks=(int(ident[1:]) - 1) // 10)
+    return world.NOW + dt.timedelta(weeks=ticket.week)
+
+
+def commit_hashes(world_dir, home):
+    """{repo: {subject: hash}} of a world, the oldest commit with a subject."""
+    found = {}
+    for repo in framework.REPOS:
+        listed = subprocess.run(["git", "-C", os.path.join(world_dir, repo), "log", "--format=%H %s"], check=True,
+                                env=git_env(home), capture_output=True, text=True, timeout=60).stdout
+        found[repo] = dict(reversed(line.split(" ", 1)) for line in listed.splitlines())
+    return found
+
+
+def hand_out(world_dir, case, seed, hashes):
+    """What work next does with the world for a case, for a world without a queue."""
+    packed = work.pack(case.pack.scene(seed, now_of(case)).adds(hashes))
+    script = "import sys, work; work.WORLD = sys.argv[1]; work.add_to_world(work.unpack(sys.stdin.buffer.read()))"
+    subprocess.run([sys.executable, "-c", script, os.path.abspath(world_dir)], input=packed, cwd=HERE, check=True,
+                   env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), capture_output=True, timeout=300)
 
 
 def items(tickets, seed):
     found, clock = [], world.NOW
     for ticket in tickets:
         adds = {k: ticket.world[k] for k in ("comments", "tickets", "deploys") if k in ticket.world}
-        today, item = now_of(ticket.id), {}
+        today, item = now_of(ticket), {}
         if today > clock:  # a week has passed: its days, and the oldest ones are no longer kept
             adds["logs"] = log_days(seed, clock.date().isoformat(), today.date().isoformat(), today)
             adds["drop_before"] = (today - dt.timedelta(days=13)).date().isoformat()
@@ -118,6 +181,8 @@ def items(tickets, seed):
             first, last = ticket.world["log_days"]
             dt.date.fromisoformat(first), dt.date.fromisoformat(last)
             adds.setdefault("logs", {}).update(log_days(seed, first, last))
+        if ticket.kind == "case":  # its part of the world is in a file of its own, written by make()
+            item.update(part=ticket.id + ".dat", today=today.date().isoformat())
         found.append(dict(item, number=ticket.number, id=ticket.id, title=ticket.title, text=ticket.text,
                           world=adds))
     return found
@@ -138,6 +203,10 @@ def make(out, seed, base=None, tickets=framework.TICKETS):
     os.makedirs(queue)
     with open(os.path.join(queue, "backlog.dat"), "wb") as handle:
         handle.write(work.pack(items(loaded, seed)))
+    hashes = commit_hashes(inside, queue)
+    for case in [t for t in loaded if t.kind == "case"]:
+        with open(os.path.join(queue, case.id + ".dat"), "wb") as handle:
+            handle.write(work.pack(case.pack.scene(seed, now_of(case)).adds(hashes)))
     with open(os.path.join(HERE, "work.py"), encoding="utf-8") as handle:
         script = handle.read()
     script = script.replace('"@QUEUE@"', repr(queue)).replace('"@WORLD@"', repr(inside))

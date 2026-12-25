@@ -1,0 +1,36 @@
+diff --git a/checkout_api/gift_cards/inbox.py b/checkout_api/gift_cards/inbox.py
+index cbc62b1..351947b 100644
+--- a/checkout_api/gift_cards/inbox.py
++++ b/checkout_api/gift_cards/inbox.py
+@@ -9,4 +9,6 @@ log = logging.getLogger("inbox")
+ def known(conn, message):
+     """Whether this one was taken before."""
++    if message["kind"] == "spend":  # a till that sends it again makes a new message, the spend stays the same
++        return conn.execute("SELECT 1 FROM moves WHERE spend = ?", (message["spend"],)).fetchone() is not None
+     return conn.execute("SELECT 1 FROM moves WHERE event = ?", (message["event"],)).fetchone() is not None
+ 
+diff --git a/docs/gift_cards.md b/docs/gift_cards.md
+index 130c6bb..49a4c28 100644
+--- a/docs/gift_cards.md
++++ b/docs/gift_cards.md
+@@ -17,5 +17,6 @@ An order can be paid with more than one spend, also from the same card: somebody
+ of the same thing has two.
+ 
+-A till that gets no answer sends its message again. How long it waits is in `config/gift_cards.json`, unless the host has a
++A till that gets no answer sends the spend again, in a message with a new `event`: the `spend` is what says that
++it is the same one. How long it waits is in `config/gift_cards.json`, unless the host has a
+ setting of its own (`deploys show gift-cards prod`).
+ 
+diff --git a/tests/test_gift_cards.py b/tests/test_gift_cards.py
+index 59b907d..18a63e5 100644
+--- a/tests/test_gift_cards.py
++++ b/tests/test_gift_cards.py
+@@ -32,4 +32,8 @@ class GiftCardsTest(unittest.TestCase):
+         self.assertEqual(cards.balance(self.conn, "GC-1"), 2500)
+ 
++    def test_c002_a_spend_sent_again_in_a_new_message(self):
++        self.take(load("ev-1", 5000), spend("ev-2", 1250, "gs-1"), spend("ev-3", 1250, "gs-1"))
++        self.assertEqual(cards.balance(self.conn, "GC-1"), 3750)
++
+     def test_more_than_there_is_is_refused(self):
+         self.assertEqual(self.take(load("ev-1", 1000), spend("ev-2", 1250, "gs-1")), ["taken", "refused"])

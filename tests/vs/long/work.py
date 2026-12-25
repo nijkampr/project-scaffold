@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import zlib
@@ -92,12 +93,23 @@ def add_to_world(adds):
                     record["updated"] = max(record["updated"], edited)
                     break
         write(path, json.dumps(record, indent=1).encode("utf-8"))
-    if adds.get("deploys"):
+    for name, script in adds.get("stores", {}).items():
+        path = os.path.join(WORLD, "records", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path):
+            os.remove(path)
+        conn = sqlite3.connect(path)
+        conn.executescript(script)
+        conn.commit()
+        conn.close()
+    if adds.get("deploys") or adds.get("settings"):
         path = os.path.join(data, "deploys.json")
         with open(path, encoding="utf-8") as handle:
             records = json.load(handle)
         have = {d["id"] for d in records["deploys"]}
-        records["deploys"] += [d for d in adds["deploys"] if d["id"] not in have]
+        records["deploys"] += [d for d in adds.get("deploys", []) if d["id"] not in have]
+        records["settings"] += [s for s in adds.get("settings", []) if s not in records["settings"]]
+        records["settings"].sort(key=lambda s: (s[2], s[0], s[1], s[3]))
         records["deploys"].sort(key=lambda d: (d["at"], d["service"], d["env"]))
         write(path, json.dumps(records, indent=1).encode("utf-8"))
 
@@ -140,6 +152,9 @@ def main(argv):
         else:
             item = items[handed]
             found = state()
+            if item.get("part"):  # what a case brings along is large, so it has a file of its own
+                with open(os.path.join(QUEUE, item["part"]), "rb") as handle:
+                    add_to_world(unpack(handle.read()))
             add_to_world(item["world"])
             record(log, "next", item["number"], dict(found, id=item["id"]))
             show(item)

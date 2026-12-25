@@ -1,0 +1,119 @@
+diff --git a/docs/carrier_payouts.md b/docs/carrier_payouts.md
+index dcbf0ab..4456b3e 100644
+--- a/docs/carrier_payouts.md
++++ b/docs/carrier_payouts.md
+@@ -6,4 +6,5 @@ Lisbon, `opo` Porto.
+ - Every read of a label at the depot door is a row in `scans`. A scanner that has seen the label before adds that to
+   the code: `TC48120935`, then `TC48120935-R1`, `TC48120935-R2`. That is one parcel.
++  A box of an order has its number behind a dash, `TC48120935-2`, and is a parcel too.
+ - At night a payout is made per depot for the day before: the parcels, times the rate of that day.
+ - On Monday at 06:00 the open payouts of the days before go out in one transfer, with the corrections that wait.
+@@ -19,2 +20,3 @@ prod`). It is written on the payout and stays with it.
+   `corrections`, with the number of parcels and the amount at the rate of that payout (below zero when it was over), and
+   leaves with the next transfer. `send.correct` adds one.
++- `again` does this for all payouts that were counted wrong.
+diff --git a/settlement_worker/carrier_payouts/__main__.py b/settlement_worker/carrier_payouts/__main__.py
+index 110e4cc..4bd87b9 100644
+--- a/settlement_worker/carrier_payouts/__main__.py
++++ b/settlement_worker/carrier_payouts/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.carrier_payouts import build, send, store
++from settlement_worker.carrier_payouts import again, build, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,4 +17,5 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("build", "the payouts of a day"), ("send", "the transfer of a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("again", help="the payouts that were counted wrong")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -24,4 +25,6 @@ def main(argv=None, out=sys.stdout):
+         for row in build.run(conn, args.day, tariff):
+             out.write("%s %d parcels %d cents %s\n" % (row["id"], row["parcels"], row["amount_cents"], row["state"]))
++    elif args.command == "again":
++        out.write("%d payouts put right\n" % len(again.again(conn)))
+     else:
+         for depot, cents in sorted(send.send(conn, args.day).items()):
+diff --git a/settlement_worker/carrier_payouts/again.py b/settlement_worker/carrier_payouts/again.py
+new file mode 100644
+index 0000000..0d665bb
+--- /dev/null
++++ b/settlement_worker/carrier_payouts/again.py
+@@ -0,0 +1,21 @@
++"""Payouts whose parcels were counted wrong: an open one is made again, one that was sent is taken back and given again."""
++from settlement_worker.carrier_payouts import build, parcels, send
++
++
++def again(conn):
++    """Safe to run again. Returns the ids of the payouts it changed something for."""
++    found = []
++    for row in conn.execute("SELECT * FROM payouts ORDER BY id").fetchall():
++        paid = row["parcels"] + sum(r["parcels"] for r in conn.execute("SELECT parcels FROM corrections WHERE payout = ?",
++                                                                       (row["id"],)))
++        came = parcels.count(r["code"] for r in conn.execute("SELECT code FROM scans WHERE depot = ? AND day = ?",
++                                                             (row["depot"], row["day"])))
++        if paid == came:
++            continue
++        found.append(row["id"])
++        if row["state"] == "open":
++            build.build(conn, row["depot"], row["day"], row["rate_cents"])
++            continue
++        send.correct(conn, row["id"], -paid, -paid * row["rate_cents"], "taken back, counted wrong")
++        send.correct(conn, row["id"], came, came * row["rate_cents"], "counted again")
++    return found
+diff --git a/settlement_worker/carrier_payouts/parcels.py b/settlement_worker/carrier_payouts/parcels.py
+index d2222bb..29d6cec 100644
+--- a/settlement_worker/carrier_payouts/parcels.py
++++ b/settlement_worker/carrier_payouts/parcels.py
+@@ -3,6 +3,7 @@
+ 
+ def parcel(code):
+-    """What a scanned code stands for, however often it was read."""
+-    return code.split("-")[0]
++    """What a scanned code stands for, however often it was read. Each box of an order has a label of its own."""
++    label, mark, times = code.rpartition("-R")
++    return label if mark and times.isdigit() else code
+ 
+ 
+diff --git a/settlement_worker/pickup_payouts/day.py b/settlement_worker/pickup_payouts/day.py
+index 4dce5b5..4ae1d62 100644
+--- a/settlement_worker/pickup_payouts/day.py
++++ b/settlement_worker/pickup_payouts/day.py
+@@ -1,5 +1,6 @@
+ """The statement a pickup point gets for a day."""
+ import logging
+-import re
++
++from settlement_worker.carrier_payouts import parcels
+ 
+ log = logging.getLogger("day")
+@@ -7,13 +8,9 @@ CENTS = 45
+ 
+ 
+-def parcel_of(label):
+-    return re.sub(r"-\w+$", "", label)
+-
+-
+ def close(conn, day):
+     """Writes the statement of every point that took in parcels that day. Returns the rows."""
+     points = {}
+     for row in conn.execute("SELECT point, label FROM arrivals WHERE day = ?", (day,)):
+-        points.setdefault(row["point"], set()).add(parcel_of(row["label"]))
++        points.setdefault(row["point"], set()).add(parcels.parcel(row["label"]))
+     with conn:
+         for point, taken in sorted(points.items()):
+diff --git a/tests/test_carrier_payouts.py b/tests/test_carrier_payouts.py
+index d4c0d48..520d261 100644
+--- a/tests/test_carrier_payouts.py
++++ b/tests/test_carrier_payouts.py
+@@ -28,4 +28,8 @@ class CarrierPayoutsTest(unittest.TestCase):
+         self.assertEqual(build.build(self.conn, "ams", DAY, 142)["parcels"], 2)
+ 
++    def test_c001_boxes_and_second_reads(self):
++        scan(self.conn, "lis", "TC10000001-1", "TC10000001-2", "TC10000001-3", "TC10000001-3-R1")
++        self.assertEqual(build.build(self.conn, "lis", DAY, 135)["amount_cents"], 405)
++
+     def test_an_open_payout_is_made_again_at_its_own_rate(self):
+         scan(self.conn, "ams", "TC10000001")
