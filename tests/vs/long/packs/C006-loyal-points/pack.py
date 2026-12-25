@@ -168,7 +168,7 @@ def _ask(store, sql):
 TRAIL = [
     ("../bin/tkt show HB-2460", r"(?s)linked: (?P<quarter>HB-\d+), (?P<hand>HB-\d+).*^1\. Order (?P<vans>\w+) came.*^2\. Order "
      r"(?P<atdoor>\w+):.*^4\. .*order (?P<shop>\w+) of.*^5\. (?P<card>LA-\d+) handed.*^8\. (?P<two>LA-\d+) says the \d+ points were taken two times on (?P<twoday>[\d-]+)"),
-    ("../bin/tkt show {quarter}", r"(?P<when>\d{4}-\d\d-01)"),
+    ("../bin/tkt show {quarter}", r"On (?P<when>\d{4}-\d\d-\d\d) I take"),
     ("../bin/tkt show {hand}", r"orders (?P<made>TY\d+).*discounts (?P<spent>SP-\d+)"),
     ("../bin/tkt search split rounds", r"^(?P<split>HB-(?!2460)\d+)"),
     ("../bin/tkt show {split}", r"part number"),
