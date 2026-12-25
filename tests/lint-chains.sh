@@ -6,6 +6,8 @@
 # file that count a case (count=$((count + 1)) in any spacing, ((count++)), ((count += 1))), plus the functions that call one.
 # Leading VAR=value words (SHA=abc check ...) are skipped before the helper is recognised.
 # Prints "<line>: <text>" per offender and exits 1; exits 0 when there is none. Quoted text and $( ) are skipped.
+# It also fails when a function name is defined twice: the second definition replaces the first for every later caller. The same
+# one-line definition written again changes nothing and passes (a block of the suite that runs on its own carries one).
 [ -f "${1:-}" ] || { echo "usage: lint-chains.sh <file>" >&2; exit 2; }
 awk '
 function skipparen(s, j,   d, c) { # s[j] is an opening parenthesis: the index of its partner
@@ -29,6 +31,21 @@ function skipdq(s, j,   c) { # s[j] is a double quote: the index of the closing 
   }
   return length(s)
 }
+# The word that ends a here-document opened on this line, "" when none is. A << inside quotes, a comment or <<< opens none.
+function heredoc(s,   j, k, c, t) {
+  for (j = 1; j <= length(s); j++) {
+    c = substr(s, j, 1)
+    if (c == "\\") j++
+    else if (c == "$" && substr(s, j + 1, 1) == "\047") { for (j += 2; j <= length(s) && substr(s, j, 1) != "\047"; j++) if (substr(s, j, 1) == "\\") j++ }
+    else if (c == "\047") { k = index(substr(s, j + 1), "\047"); if (k) j += k }
+    # a double quote that is not closed on the line is read on as code: "$(cat <<E opens a here-document
+    else if (c == "\"") { k = skipdq(s, j); if (k > j && substr(s, k, 1) == "\"") j = k }
+    else if (c == "#" && (j == 1 || substr(s, j - 1, 1) ~ /[ \t]/)) return ""
+    else if (substr(s, j, 3) == "<<<") j += 2
+    else if (match(substr(s, j), /^<<-?[ ]*["\047]?[A-Za-z_][A-Za-z_0-9]*["\047]?/)) { t = substr(s, j, RLENGTH); gsub(/^<<-?[ ]*["\047]?|["\047]$/, "", t); return t }
+  }
+  return ""
+}
 function word(s, j,   w) { w = ""; while (substr(s, j, 1) ~ /[A-Za-z_0-9]/) { w = w substr(s, j, 1); j++ } return w }
 # Logical lines: a backslash at the end joins the next line.
 # Here-document bodies are data, not calls: skipped.
@@ -37,7 +54,7 @@ function word(s, j,   w) { w = ""; while (substr(s, j, 1) ~ /[A-Za-z_0-9]/) { w 
   if (cur ~ /\\$/) { pending = substr(cur, 1, length(cur) - 1); pstart = startnr; next }
   pending = ""
   n++; lines[n] = cur; nr[n] = startnr
-  if (match(cur, /<<-?[ ]*["\047]?[A-Za-z_][A-Za-z_0-9]*["\047]?/)) { term = substr(cur, RSTART, RLENGTH); gsub(/^<<-?[ ]*["\047]?|["\047]$/, "", term) } }
+  term = heredoc(cur) }
 END {
   # Function bodies: a one-line function ends on its own line, a longer one at a line that starts with a brace.
   for (i = 1; i <= n; i++) if (match(lines[i], /^[A-Za-z_][A-Za-z_0-9]*\(\) *\{/)) {
@@ -52,6 +69,17 @@ END {
     b = fbody[f]; sub(/^[^{]*\{/, "", b)
     for (h in helper) if (match(b, "(^|[^A-Za-z_0-9])" h "([^A-Za-z_0-9]|$)")) { helper[f] = 1; break } }
   bad = 0
+  for (i = 1; i <= n; i++) {
+    s = lines[i]; if (s ~ /^[ \t]*#/) continue
+    whole = s; sub(/^[ \t]+/, "", whole)
+    while (match(s, /(^|;|&&|[|][|]|[{]|(^|[ \t])(then|do|else))[ \t]*[A-Za-z_][A-Za-z_0-9]*[(][)][ \t]*[{]/)) {
+      name = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+      sub(/[(][)][ \t]*[{]$/, "", name); sub(/^.*[^A-Za-z_0-9]/, "", name)
+      one = (index(whole, name "()") == 1 && whole ~ /[}]$/) ? whole : ""
+      if (!(name in seen)) { seen[name] = nr[i]; was[name] = one }
+      else if (one == "" || one != was[name]) { print nr[i] ": function " name " is defined twice, first at line " seen[name]; bad = 1 }
+    }
+  }
   for (i = 1; i <= n; i++) {
     s = lines[i]
     if (s ~ /^[ \t]*#/ || s ~ /^[A-Za-z_][A-Za-z_0-9]*\(\)/) continue
