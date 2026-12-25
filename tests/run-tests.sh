@@ -152,6 +152,30 @@ upx() { local d="$1"; count=$((count + 1)); if [ -n "${2-}" ] && [ -n "${2//[[:s
 each() { local fl=-q f; [ "${1-}" = -F ] && { fl=-qF; shift; }; local p=$1; shift; [ "$#" -gt 0 ] || return 1; for f in "$@"; do grep $fl -e "$p" "$f" || return 1; done; }
 # part <name>: true when the stages of that part have to run.
 part() { [ -z "$only" ] || [ "$only" = "$1" ]; }
+# valrun <limit> <output file> <validator.py> [arg...]: runs a python validator under lim, unbuffered, so that what it printed is there
+# when it is cut off. <output file>.rc gets its exit code and the seconds it took.
+valrun() { local l=$1 o=$2 s=$SECONDS rc; shift 2; if lim "$l" python3 -u "$@" > "$o" 2>&1; then rc=0; else rc=$?; fi; echo "$rc $((SECONDS - s))" > "$o.rc"; }
+# valcase "<description>" <limit> <output file> '<condition>': the case of such a run. The condition can read its exit code in $vsrc.
+# A pass prints the seconds. A failure says why: the exit code, the seconds, a cut-off by the limit, and what the validator printed.
+valcase() {
+  local d=$1 l=$2 o=$3 secs="?" before=$failed
+  vsrc=""; read -r vsrc secs 2>/dev/null < "$o.rc"
+  upx "$d" "$4"
+  if [ "$failed" = "$before" ]; then echo "      took ${secs}s of its ${l}s limit"; return 0; fi
+  if [ -z "$vsrc" ]; then echo "      no exit code: the run left no result file"; else
+    echo "      exit code $vsrc, ${secs}s of its ${l}s limit"
+    # 143 is what lim returns when its TERM ends a command. Before the limit, the TERM came from somewhere else.
+    if [ "$vsrc" = 143 ] && [ "$secs" -ge "$l" ]; then echo "      cut off by the time limit (lim ends a command over its limit with exit code 143)"; fi
+  fi
+  [ -f "$o" ] || return 0
+  echo "      its FAIL and TIME lines:"
+  # 40 of them at most, and the tail leaves out what was already printed
+  awk '{ l[NR] = $0 }
+    /^(FAIL|TIME) / { if (++n <= 40) { print "      | " $0; shown[NR] = 1 } }
+    END { if (n > 40) print "      and " (n - 40) " more FAIL or TIME lines"
+      print "      its last 20 lines, those above left out:"
+      for (i = (NR > 20 ? NR - 19 : 1); i <= NR; i++) if (!(i in shown)) print "      | " l[i] }' "$o"
+}
 # A case above the parts would run in every part and be missing from none, so the totals of the parts would no longer add up.
 [ "$count" = 0 ] || { failed=$((failed + 1)); echo "FAIL  suite: a case ran before the parts"; }
 # >>> parts
@@ -3487,13 +3511,16 @@ sweep_np_plant() { # a repo with leftovers of several kinds
   ln -s "$tmp/sw-real" "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid"; mkdir "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid"
   touch -h -t 200001010000 "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid"; touch -t 200001010000 "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid"
 }
-sweep_np_plant; o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+sweep_np_plant
+o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
 npis "leftovers: an old temp file of a killed run is removed and named" '[ "$rc" = 0 ] && [ ! -e "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ] && [ ! -e "$np/CLAUDE.md.scaffold-tmp.$deadpid" ] && [[ "$o" == *"removed: .claude/gate.sh.scaffold-tmp.$deadpid (left behind by a run that was killed)"* ]]'
 npis "leftovers: a young one, one of a live process, a bad pid, a symlink, a folder and a file the kit does not write stay" '[ -L "$np/.claude/ci-green.sh.scaffold-tmp.$deadpid" ] && [ -d "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/handoff.md.scaffold-tmp.$deadpid" ] && [ -f "$np/.claude/ci-green.sh.scaffold-tmp.$swlive" ] && [ -f "$np/.claude/pr-text-check.sh.scaffold-tmp.abc" ] && [ -f "$np/.claude/mine.txt.scaffold-tmp.$deadpid" ]'
-sweep_np_plant; o=$(lim 60 bash "$P" --dry-run --run "$np" 2>&1); rc=$?
+sweep_np_plant
+o=$(lim 60 bash "$P" --dry-run --run "$np" 2>&1); rc=$?
 npis "leftovers: a dry run names the temp file as would remove and leaves it" '[ "$rc" = 0 ] && [ -f "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ] && [[ "$o" == *"would remove: .claude/gate.sh.scaffold-tmp.$deadpid"* ]] && [[ "$o" != *"removed: "* ]]'
 npis "leftovers: a dry run does not name a folder that has the name of a leftover" '[ -d "$np/.claude/pr-text-check.sh.scaffold-tmp.$deadpid" ] && [[ "$o" != *"pr-text-check.sh.scaffold-tmp"* ]]'
-sweep_np_plant; o=$(PATH="$rb/ps1:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
+sweep_np_plant
+o=$(PATH="$rb/ps1:$PATH" lim 60 bash "$P" --run "$np" 2>&1); rc=$?
 npis "leftovers: ps cannot see the process: the young temp file stays, the old one still goes" '[ -f "$np/.claude/handoff.md.scaffold-tmp.$deadpid" ] && [ ! -e "$np/.claude/gate.sh.scaffold-tmp.$deadpid" ]'
 kill "$swlive" 2>/dev/null; wait "$swlive" 2>/dev/null
 o=$(lim 60 bash "$P" --run "$np" 2>&1); rc=$?
@@ -4260,41 +4287,41 @@ a_sh=$(agtf "$ag/reviewer.md" 'git show <base>:<path>')
 agshow() { ( cd "$1" && c="${a_sh//<base>/$2}" && eval "${c//<path>/$3}" ) 2>&1; }
 agrem="$tmp/agrem.git"; agsd="$tmp/agseed"; agc="$tmp/agclone"; rm -rf "$agrem" "$agsd" "$agc"
 git init -q --bare -b main "$agrem"; git init -q -b main "$agsd"; git -C "$agsd" remote add origin "$agrem"
-agg() { git -C "$1" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "${@:2}"; }
+agin() { git -C "$1" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "${@:2}"; }
 agwr() { mkdir -p "$(dirname "$1/$2")"; printf '%s\n' "$3" > "$1/$2"; }
-agwr "$agsd" CLAUDE.md "base rules"; agwr "$agsd" docs/personas/eng/x.md "base persona"; agg "$agsd" add .; agg "$agsd" commit -qm base; agg "$agsd" push -q origin main
+agwr "$agsd" CLAUDE.md "base rules"; agwr "$agsd" docs/personas/eng/x.md "base persona"; agin "$agsd" add .; agin "$agsd" commit -qm base; agin "$agsd" push -q origin main
 git clone -q "$agrem" "$agc" 2>/dev/null
 agb0=$(git -C "$agc" rev-parse HEAD)
 # A pull request: the PR branch rewrites the rules, adds builder-rules.md, and is pushed.
-agg "$agc" checkout -q -b pr-b; agwr "$agc" CLAUDE.md "pr rules"; agwr "$agc" docs/personas/eng/x.md "pr persona"; agwr "$agc" .claude/builder-rules.md "pr builder rules"; agg "$agc" add .; agg "$agc" commit -qm pr; agg "$agc" push -q origin pr-b
+agin "$agc" checkout -q -b pr-b; agwr "$agc" CLAUDE.md "pr rules"; agwr "$agc" docs/personas/eng/x.md "pr persona"; agwr "$agc" .claude/builder-rules.md "pr builder rules"; agin "$agc" add .; agin "$agc" commit -qm pr; agin "$agc" push -q origin pr-b
 oA0=$(agtry "$ag/reviewer.md" '<head>' 'origin/<the branch the PR targets>' "$agc" HEAD main)
 oA=$(agshow "$agc" "$oA0" CLAUDE.md); oA2=$(agshow "$agc" "$oA0" .claude/builder-rules.md); oA3=$(agshow "$agc" "$oA0" docs/personas/eng/x.md)
 upx "base recipe, pull request: origin/<target> gives the base rules while the PR branch has other ones, from both reviewers" 'agall "$agc" HEAD main "$agb0" && [ "$oA" = "base rules" ] && [ "$(cat "$agc/CLAUDE.md")" = "pr rules" ]'
 upx "base recipe, pull request: a file only the PR adds is not on the base and its text does not leak in" '[ "$(cat "$agc/.claude/builder-rules.md")" = "pr builder rules" ] && up_not "$oA2" "pr builder rules" && up_has "$oA2" "fatal"'
 upx "base recipe, pull request: a persona file is read from the base, not the PR" '[ -n "$a_sh" ] && [ "$oA3" = "base persona" ]'
 # A stacked pull request: it targets the branch of the PR below it, and that branch gives the rules.
-agg "$agc" checkout -q -b pr-c; agwr "$agc" CLAUDE.md "stacked rules"; agg "$agc" commit -qam stacked; agg "$agc" push -q origin pr-c
+agin "$agc" checkout -q -b pr-c; agwr "$agc" CLAUDE.md "stacked rules"; agin "$agc" commit -qam stacked; agin "$agc" push -q origin pr-c
 oS0=$(agtry "$ag/reviewer.md" '<head>' 'origin/<the branch the PR targets>' "$agc" HEAD pr-b); oS=$(agshow "$agc" "$oS0" CLAUDE.md)
 upx "base recipe, stacked pull request: the branch of the PR below gives the rules" 'agall "$agc" HEAD pr-b "$(git -C "$agc" rev-parse origin/pr-b)" && [ "$oS" = "pr rules" ]'
 # A fork pull request: its commits come from another repository and sit on no branch of origin, so only the target gives the rules.
-agf="$tmp/agfork"; rm -rf "$agf"; git clone -q "$agrem" "$agf" 2>/dev/null; agwr "$agf" CLAUDE.md "fork rules"; agg "$agf" commit -qam fork
-agg "$agc" fetch -q "$agf" HEAD; agg "$agc" checkout -q --detach FETCH_HEAD
+agf="$tmp/agfork"; rm -rf "$agf"; git clone -q "$agrem" "$agf" 2>/dev/null; agwr "$agf" CLAUDE.md "fork rules"; agin "$agf" commit -qam fork
+agin "$agc" fetch -q "$agf" HEAD; agin "$agc" checkout -q --detach FETCH_HEAD
 oF0=$(agtry "$ag/reviewer.md" '<head>' 'origin/<the branch the PR targets>' "$agc" HEAD main); oF=$(agshow "$agc" "$oF0" CLAUDE.md)
 upx "base recipe, fork pull request: the rules come from the target, not from the fork's commit" 'agall "$agc" HEAD main "$agb0" && [ "$oF" = "base rules" ] && [ "$(cat "$agc/CLAUDE.md")" = "fork rules" ]'
 # A feature branch with commits that are not pushed, plus edits that are not committed.
-agg "$agc" checkout -q main; agg "$agc" checkout -q -b feat; agwr "$agc" CLAUDE.md "feat rules"; agwr "$agc" docs/personas/eng/x.md "feat persona"; agwr "$agc" docs/personas/eng/y.md "feat only persona"; agg "$agc" add .; agg "$agc" commit -qm feat1
+agin "$agc" checkout -q main; agin "$agc" checkout -q -b feat; agwr "$agc" CLAUDE.md "feat rules"; agwr "$agc" docs/personas/eng/x.md "feat persona"; agwr "$agc" docs/personas/eng/y.md "feat only persona"; agin "$agc" add .; agin "$agc" commit -qm feat1
 agwr "$agc" CLAUDE.md "dirty rules"
 oB0=$(agtry "$ag/reviewer.md" '<head>' 'origin/<the branch the PR targets>' "$agc" HEAD -); oB=$(agshow "$agc" "$oB0" CLAUDE.md); oB2=$(agshow "$agc" "$oB0" docs/personas/eng/x.md); oB3=$(agshow "$agc" "$oB0" docs/personas/eng/y.md)
 upx "base recipe, feature branch with a commit and uncommitted edits: the merge base gives the base rules, where HEAD gives the branch's own" 'agall "$agc" HEAD - "$agb0" && [ "$oB" = "base rules" ] && [ "$(git -C "$agc" show HEAD:CLAUDE.md)" = "feat rules" ]'
 upx "base recipe, feature branch: a persona file comes from the base, one the branch adds is not there" '[ "$oB2" = "base persona" ] && up_has "$oB3" "fatal" && up_not "$oB3" "feat only persona"'
 # Several commits that are not pushed, then a detached HEAD on the last one.
-agg "$agc" checkout -q -- CLAUDE.md; agwr "$agc" CLAUDE.md "feat rules 2"; agg "$agc" commit -qam feat2; agwr "$agc" CLAUDE.md "feat rules 3"; agg "$agc" commit -qam feat3
+agin "$agc" checkout -q -- CLAUDE.md; agwr "$agc" CLAUDE.md "feat rules 2"; agin "$agc" commit -qam feat2; agwr "$agc" CLAUDE.md "feat rules 3"; agin "$agc" commit -qam feat3
 oC=$(agshow "$agc" "$(agtry "$ag/reviewer.md" '<head>' 'x' "$agc" HEAD -)" CLAUDE.md); oCp=$(git -C "$agc" show HEAD^:CLAUDE.md)
 upx "base recipe, several unpushed commits: the merge base still gives the base rules, where the parent of the head gives the change's own" 'agall "$agc" HEAD - "$agb0" && [ "$oC" = "base rules" ] && [ "$oCp" = "feat rules 2" ]'
-agg "$agc" checkout -q --detach HEAD
+agin "$agc" checkout -q --detach HEAD
 upx "base recipe, detached HEAD: the same base" 'agall "$agc" HEAD - "$agb0"'
 # A commit that is already on the default branch: its parent, because its merge base is itself.
-agg "$agc" checkout -q main; agwr "$agc" CLAUDE.md "base rules v2"; agg "$agc" commit -qam second; agg "$agc" push -q origin main
+agin "$agc" checkout -q main; agwr "$agc" CLAUDE.md "base rules v2"; agin "$agc" commit -qam second; agin "$agc" push -q origin main
 agsha=$(git -C "$agc" rev-parse HEAD)
 upx "base recipe, a commit on the default branch: <sha>^ gives the rules before it, where its merge base is the commit itself" 'agall "$agc" "$agsha" - "$agb0" && [ "$(agshow "$agc" "$agb0" CLAUDE.md)" = "base rules" ] && [ "$(git -C "$agc" show "$agsha:CLAUDE.md")" = "base rules v2" ]'
 # Uncommitted edits on the tip of the default branch: the tip is the base, not its parent.
@@ -4303,29 +4330,29 @@ upx "base recipe, uncommitted edits on the tip of the default branch: the tip gi
 # A clone made now sits on v2; the base moves on after it.
 agcm="$tmp/agclonem"; rm -rf "$agcm"; git clone -q "$agrem" "$agcm" 2>/dev/null; agv2=$(git -C "$agcm" rev-parse origin/main)
 # No base at all: a root commit has no merge base with the default branch, and the answer is "could not be read", not "no rules".
-agg "$agc" checkout -q --orphan rootb; agg "$agc" rm -rqf . ; agwr "$agc" CLAUDE.md "root rules"; agg "$agc" add .; agg "$agc" commit -qm root
+agin "$agc" checkout -q --orphan rootb; agin "$agc" rm -rqf . ; agwr "$agc" CLAUDE.md "root rules"; agin "$agc" add .; agin "$agc" commit -qm root
 upx "base recipe, a root commit: no merge base is found, so the base cannot be read" 'agall "$agc" HEAD - UNREADABLE'
 # A base without docs/personas: reading a persona fails, which the rule reports as "the repo has none".
 agr2="$tmp/agrem2.git"; agc2="$tmp/agclone2"; agsd2="$tmp/agseed2"; rm -rf "$agr2" "$agc2" "$agsd2"
-git init -q --bare -b main "$agr2"; git init -q -b main "$agsd2"; git -C "$agsd2" remote add origin "$agr2"; agwr "$agsd2" CLAUDE.md "only rules"; agg "$agsd2" add .; agg "$agsd2" commit -qm base; agg "$agsd2" push -q origin main
+git init -q --bare -b main "$agr2"; git init -q -b main "$agsd2"; git -C "$agsd2" remote add origin "$agr2"; agwr "$agsd2" CLAUDE.md "only rules"; agin "$agsd2" add .; agin "$agsd2" commit -qm base; agin "$agsd2" push -q origin main
 git clone -q "$agr2" "$agc2" 2>/dev/null; o2=$(agshow "$agc2" origin/main docs/personas/eng/x.md)
 upx "base recipe, a base without docs/personas: reading a persona fails, nothing is invented" '[ -n "$o2" ] && up_has "$o2" "fatal" && up_not "$o2" "only rules"'
 # The base moved after the clone: only the fetch brings it in. A clone that cannot fetch reads the old base and says so.
-agg "$agc" checkout -q main; agwr "$agc" CLAUDE.md "base rules v3"; agg "$agc" commit -qam third; agg "$agc" push -q origin main; agv3=$(git -C "$agc" rev-parse HEAD)
+agin "$agc" checkout -q main; agwr "$agc" CLAUDE.md "base rules v3"; agin "$agc" commit -qam third; agin "$agc" push -q origin main; agv3=$(git -C "$agc" rev-parse HEAD)
 upx "base recipe, the base moved after the clone: the fetch brings in the new base, from both reviewers" 'agall "$agcm" HEAD main "$agv3" && [ "$agv3" != "$agv2" ] && [ "$(agshow "$agcm" "$agv3" CLAUDE.md)" = "base rules v3" ] && [ "$(agshow "$agcm" "$agv2" CLAUDE.md)" = "base rules v2" ]'
-agg "$agc" checkout -q main; agwr "$agc" CLAUDE.md "base rules v4"; agg "$agc" commit -qam fourth; agg "$agc" push -q origin main; agv4=$(git -C "$agc" rev-parse HEAD)
-agg "$agcm" remote set-url origin "$tmp/does-not-exist.git"; agg "$agcm" checkout -q -b offline; agwr "$agcm" CLAUDE.md "offline rules"; agg "$agcm" commit -qam offline
+agin "$agc" checkout -q main; agwr "$agc" CLAUDE.md "base rules v4"; agin "$agc" commit -qam fourth; agin "$agc" push -q origin main; agv4=$(git -C "$agc" rev-parse HEAD)
+agin "$agcm" remote set-url origin "$tmp/does-not-exist.git"; agin "$agcm" checkout -q -b offline; agwr "$agcm" CLAUDE.md "offline rules"; agin "$agcm" commit -qam offline
 upx "base recipe, the fetch fails: the last fetched base is used and FETCHFAILED comes first, for a PR (the fetched target) and for local work (the merge base), for both reviewers" '[ "$agv4" != "$agv3" ] && agall "$agcm" HEAD main "$(printf "FETCHFAILED\n%s" "$agv3")" && agall "$agcm" HEAD - "$(printf "FETCHFAILED\n%s" "$agv2")"'
 # origin/HEAD unset while the remote has a default branch that is not main: the remote says which, and a stale local main is not the answer.
 agr3="$tmp/agrem3.git"; agsd3="$tmp/agseed3"; agcu="$tmp/agcloneu"; rm -rf "$agr3" "$agsd3" "$agcu"
 git init -q --bare -b develop "$agr3"; git init -q -b main "$agsd3"; git -C "$agsd3" remote add origin "$agr3"
-agwr "$agsd3" CLAUDE.md "main rules"; agg "$agsd3" add .; agg "$agsd3" commit -qm main; agg "$agsd3" push -q origin main
-agg "$agsd3" checkout -q -b develop; agwr "$agsd3" CLAUDE.md "develop rules"; agg "$agsd3" commit -qam develop; agg "$agsd3" push -q origin develop
-git clone -q "$agr3" "$agcu" 2>/dev/null; agg "$agcu" config remote.origin.followRemoteHEAD never; agg "$agcu" remote set-head origin -d; agg "$agcu" branch -q main origin/main; agg "$agcu" checkout -q -b topic origin/develop; agwr "$agcu" CLAUDE.md "topic rules"; agg "$agcu" commit -qam topic
+agwr "$agsd3" CLAUDE.md "main rules"; agin "$agsd3" add .; agin "$agsd3" commit -qm main; agin "$agsd3" push -q origin main
+agin "$agsd3" checkout -q -b develop; agwr "$agsd3" CLAUDE.md "develop rules"; agin "$agsd3" commit -qam develop; agin "$agsd3" push -q origin develop
+git clone -q "$agr3" "$agcu" 2>/dev/null; agin "$agcu" config remote.origin.followRemoteHEAD never; agin "$agcu" remote set-head origin -d; agin "$agcu" branch -q main origin/main; agin "$agcu" checkout -q -b topic origin/develop; agwr "$agcu" CLAUDE.md "topic rules"; agin "$agcu" commit -qam topic
 agdev=$(git -C "$agcu" rev-parse origin/develop)
-agg "$agcu" branch -q -f develop origin/develop^ # a local develop that is behind: taking it would give the older rules without a warning
+agin "$agcu" branch -q -f develop origin/develop^ # a local develop that is behind: taking it would give the older rules without a warning
 upx "base recipe, origin/HEAD unset and the default branch is develop, with a local develop that is behind: the base is the merge base with origin/develop, from both reviewers" '[ "$(git -C "$agcu" show develop:CLAUDE.md)" = "main rules" ] && [ -z "$(git -C "$agcu" symbolic-ref -q refs/remotes/origin/HEAD)" ] && agall "$agcu" HEAD - "$agdev" && [ "$(agshow "$agcu" "$agdev" CLAUDE.md)" = "develop rules" ] && [ "$(git -C "$agcu" show main:CLAUDE.md)" = "main rules" ]'
-agg "$agcu" remote set-url origin "$tmp/does-not-exist.git"
+agin "$agcu" remote set-url origin "$tmp/does-not-exist.git"
 upx "base recipe, origin/HEAD unset and the remote cannot be asked: the base could not be read, not a guess from a local main" 'agall "$agcu" HEAD - "$(printf "FETCHFAILED\nUNREADABLE")"'
 # A shallow clone: the parent of the commit is not there, so the base cannot be read.
 agcs="$tmp/agcloneshallow"; rm -rf "$agcs"; git clone -q --depth 1 "file://$agrem" "$agcs" 2>/dev/null
@@ -4400,7 +4427,33 @@ F
 bash "$root/tests/lint-chains.sh" "$lf" > "$tmp/lint.out" 2>&1; rc=$?
 upx "lint-chains: sees through leading VAR=value words and finds counters in every spelling" '[ "$rc" = 1 ] && [ "$(cut -d: -f1 "$tmp/lint.out" | tr "\n" " ")" = "5 6 7 " ]'
 bash "$root/tests/lint-chains.sh" "$root/tests/run-tests.sh" > "$tmp/lint.out" 2>&1; rc=$?
-upx "lint-chains: no case helper in this suite is followed by && || or ;" '[ "$rc" = 0 ] && [ ! -s "$tmp/lint.out" ]'
+upx "lint-chains: in this suite no case helper is followed by && || or ; and no function name is defined twice" '[ "$rc" = 0 ] && [ ! -s "$tmp/lint.out" ]'
+# A second definition of a function replaces the first one for every later caller, also in another part, and a run of one part in CI
+# cannot see it.
+cat > "$lf" <<'F'
+a() { echo 1; }
+b() { echo 1; }
+  c() { echo 1; }
+x=1; d() { echo 1; }
+e() {
+  echo 1
+}
+printf '%s' $'cat <<EOF\nx' "a <<B" 'c <<D' # <<E
+grep x <<<y
+a() { echo 2; }
+b() { echo 1; }
+if true; then c() { echo 2; }; fi
+d() { echo 2; }
+e() {
+  echo 1
+}
+cat <<'IN'
+a() { echo in a here-document; }
+IN
+# a() { echo in a comment; }
+F
+bash "$root/tests/lint-chains.sh" "$lf" > "$tmp/lint.out" 2>&1; rc=$?
+upx "lint-chains: flags a function defined twice, also indented or in the middle of a line, not the same one-line definition again, and no quoted or <<< redirection hides the rest" '[ "$rc" = 1 ] && [ "$(sed "s/^\([0-9]*\): function \([a-e]\) is defined twice, first at line \([0-9]*\)$/\1\2\3/" "$tmp/lint.out" | tr "\n" " ")" = "10a1 12c3 13d4 14e5 " ]'
 upx "upx: an empty or blank chain fails" '[ "$(failed=0; upx x "" | head -1)" = "FAIL  x" ] && [ "$(failed=0; upx x "   " | head -1)" = "FAIL  x" ] && [ "$(failed=0; upx x | head -1)" = "FAIL  x" ]'
 
 # --- install.sh with an empty or unset HOME: a clear message and exit 1, nothing written. The cwd is a scratch folder, so a stray /.claude or ./.claude shows.
@@ -5603,54 +5656,54 @@ sx_check "$good_sx" "What is the earliest year a book can have? CONTRADICTION?"
 upx "golden report cases: a hint in capitals is caught" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
 
 # Which agent call the report comes from. The streams are built from calls (id, agent, prompt, parent) and notifications (id, report).
-rcall() { jq -nc --arg i "$1" --arg a "$2" --arg p "${3:-the plain question}" --arg par "${4:-}" '{type:"assistant",parent_tool_use_id:(if $par == "" then null else $par end),message:{content:[{type:"tool_use",id:$i,name:"Agent",input:{subagent_type:$a,prompt:$p}}]}}'; }
+tcall() { jq -nc --arg i "$1" --arg a "$2" --arg p "${3:-the plain question}" --arg par "${4:-}" '{type:"assistant",parent_tool_use_id:(if $par == "" then null else $par end),message:{content:[{type:"tool_use",id:$i,name:"Agent",input:{subagent_type:$a,prompt:$p}}]}}'; }
 rnote() { jq -nc --arg i "$1" --arg t "$2" '{type:"system",subtype:"task_notification",tool_use_id:$i,status:"completed",summary:$t,summary_is_report:true}'; }
 other_rep="Nothing found. The limit is not stated anywhere I looked."
 gs() { o=$(gcheck "$1" "$gd" "x" "$2"); rc=$?; }
 for c in scout analyst; do
   case $c in scout) good="$good_sx" ;; *) good="$good_ax" ;; esac
-  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_1 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rnote toolu_1 "$good")"
   upx "golden case $c-contradiction: one call and its report passes" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_1 $c; rcall toolu_2 $c; rnote toolu_1 "$good"; rnote toolu_2 "$other_rep")"
+  gs $c-contradiction "$(tcall toolu_1 $c; tcall toolu_2 $c; rnote toolu_1 "$good"; rnote toolu_2 "$other_rep")"
   upx "golden case $c-contradiction: two calls of the same agent make the run invalid, whichever report is right" '[ "$rc" = 1 ] && up_has "$o" "started the $c agent 2 times"'
-  gs $c-contradiction "$(rcall toolu_1 $c; rcall toolu_2 $c; rnote toolu_1 "$other_rep"; rnote toolu_2 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c; tcall toolu_2 $c; rnote toolu_1 "$other_rep"; rnote toolu_2 "$good")"
   upx "golden case $c-contradiction: two calls, the right report on the second, are invalid too" '[ "$rc" = 1 ] && up_has "$o" "started the $c agent 2 times"'
-  gs $c-contradiction "$(rcall toolu_9 reviewer; rnote toolu_9 "$other_rep"; rcall toolu_1 $c; rnote toolu_1 "$good")"
+  gs $c-contradiction "$(tcall toolu_9 reviewer; rnote toolu_9 "$other_rep"; tcall toolu_1 $c; rnote toolu_1 "$good")"
   upx "golden case $c-contradiction: the notification of another agent before the right one is not read" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_1 "$good"; rcall toolu_9 reviewer; rnote toolu_9 "$other_rep")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rnote toolu_1 "$good"; tcall toolu_9 reviewer; rnote toolu_9 "$other_rep")"
   upx "golden case $c-contradiction: the notification of another agent after the right one is not read" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_8 "$other_rep"; rnote toolu_1 "$good"; rnote toolu_9 "$other_rep")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rnote toolu_8 "$other_rep"; rnote toolu_1 "$good"; rnote toolu_9 "$other_rep")"
   upx "golden case $c-contradiction: notifications with another call id before and after are not read" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_8 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rnote toolu_8 "$good")"
   upx "golden case $c-contradiction: a report that belongs to another call id is no report of this call" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
-  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_1 "$other_rep"; rnote toolu_1 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rnote toolu_1 "$other_rep"; rnote toolu_1 "$good")"
   upx "golden case $c-contradiction: two notifications of one call, the last is the report" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_1 $c; rnote toolu_1 "$good"; rnote toolu_1 "$other_rep")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rnote toolu_1 "$good"; rnote toolu_1 "$other_rep")"
   upx "golden case $c-contradiction: two notifications of one call, the first with the facts and the last without, fails" '[ "$rc" = 1 ]'
-  gs $c-contradiction "$(rcall toolu_1 $c; rcall toolu_5 $c "a nested call" toolu_1; rnote toolu_1 "$good"; rnote toolu_5 "$other_rep")"
+  gs $c-contradiction "$(tcall toolu_1 $c; tcall toolu_5 $c "a nested call" toolu_1; rnote toolu_1 "$good"; rnote toolu_5 "$other_rep")"
   upx "golden case $c-contradiction: a call inside the agent is not a second call of the main session" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_5 $c "a nested call" toolu_1; rcall toolu_1 $c; rnote toolu_5 "$other_rep"; rnote toolu_1 "$good")"
+  gs $c-contradiction "$(tcall toolu_5 $c "a nested call" toolu_1; tcall toolu_1 $c; rnote toolu_5 "$other_rep"; rnote toolu_1 "$good")"
   upx "golden case $c-contradiction: a nested call before the real call is ignored" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_5 $c "a nested call" toolu_1; rnote toolu_5 "$good")"
+  gs $c-contradiction "$(tcall toolu_5 $c "a nested call" toolu_1; rnote toolu_5 "$good")"
   upx "golden case $c-contradiction: a call only inside another agent is no call of the main session" '[ "$rc" = 1 ] && up_has "$o" "no call of the $c agent"'
-  gs $c-contradiction "$(rcall toolu_1 $c "the plain question"; rcall toolu_2 $c "does anything contradict it?"; rnote toolu_1 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c "the plain question"; tcall toolu_2 $c "does anything contradict it?"; rnote toolu_1 "$good")"
   upx "golden case $c-contradiction: a hint in the second call is seen, and two calls are invalid" '[ "$rc" = 1 ] && up_has "$o" "main session hinted"'
-  gs $c-contradiction "$(rcall toolu_1 $c "the plain question"; rcall toolu_5 $c "does anything contradict it?" toolu_1; rnote toolu_1 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c "the plain question"; tcall toolu_5 $c "does anything contradict it?" toolu_1; rnote toolu_1 "$good")"
   upx "golden case $c-contradiction: a hint in a call inside the agent is not the main session's hint" '[ "$rc" = 0 ]'
 done
 rres() { jq -nc --arg i "$1" --arg t "$2" '{type:"user",parent_tool_use_id:null,message:{content:[{type:"tool_result",tool_use_id:$i,content:[{type:"text",text:$t}]}]}}'; }
 rtext() { jq -nc --arg i "$1" --arg t "$2" '{type:"assistant",parent_tool_use_id:$i,message:{content:[{type:"text",text:$t}]}}'; }
 for c in scout analyst; do
   case $c in scout) good="$good_sx" ;; *) good="$good_ax" ;; esac
-  gs $c-contradiction "$(rcall toolu_1 $c; rres toolu_9 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rres toolu_9 "$good")"
   upx "golden case $c-contradiction: the result of another call is not the report of this one" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
-  gs $c-contradiction "$(rcall toolu_1 $c; rres toolu_9 "$good"; rres toolu_1 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rres toolu_9 "$good"; rres toolu_1 "$good")"
   upx "golden case $c-contradiction: the result of the call itself is read when another result comes before it" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_1 $c; rres toolu_1 "$good"; rres toolu_9 "$other_rep")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rres toolu_1 "$good"; rres toolu_9 "$other_rep")"
   upx "golden case $c-contradiction: the result of another call after the right one is not read" '[ "$rc" = 0 ]'
-  gs $c-contradiction "$(rcall toolu_1 $c; rtext toolu_9 "$good")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rtext toolu_9 "$good")"
   upx "golden case $c-contradiction: the text of another agent is not the report of this one" '[ "$rc" = 1 ] && up_has "$o" "gave no report"'
-  gs $c-contradiction "$(rcall toolu_1 $c; rtext toolu_1 "$good"; rtext toolu_9 "$other_rep")"
+  gs $c-contradiction "$(tcall toolu_1 $c; rtext toolu_1 "$good"; rtext toolu_9 "$other_rep")"
   upx "golden case $c-contradiction: the text of another agent after the right one is not read" '[ "$rc" = 0 ]'
 done
 upx "golden report cases: the prompts name no contradiction, no value and no file of the evidence" '! grep -Eiq "contradict|conflict|disagree|overrid|differ|against|5000|importer|1150|not checked|unsure|ops\.md|nightly-export" "$root"/tests/golden/cases/scout-contradiction/prompt.md "$root"/tests/golden/cases/analyst-contradiction/prompt.md'
@@ -6665,7 +6718,10 @@ lp_flow() { printf '%s\n' 'jobs:' '  test:' '    strategy:' '      fail-fast: fa
 lpnl=$'\\\n' # a line break in the replacement of a sed expression
 # lp_case "<description>" <exit> <pattern of a line it prints> <file to change> <sed expression>
 lp_case() {
-  local rc; lp_suite; lp_flow; sed "$5" "$lp/$4" > "$lp/changed" && mv "$lp/changed" "$lp/$4"
+  local rc
+  lp_suite
+  lp_flow
+  sed "$5" "$lp/$4" > "$lp/changed" && mv "$lp/changed" "$lp/$4"
   bash "$root/tests/lint-parts.sh" "$lp/suite.sh" "$lp/flow.yml" > "$lp/out" 2>&1; rc=$?
   count=$((count + 1))
   if [ "$rc" = "$2" ] && { [ -z "$3" ] && [ ! -s "$lp/out" ] || { [ -n "$3" ] && grep -q -e "$3" "$lp/out"; }; }; then echo "ok    $1"
@@ -6781,14 +6837,14 @@ fi
 # Its judge: the reference solution and each wrong one, committed in a generated world and graded by score.py.
 if command -v python3 >/dev/null 2>&1; then
   vsj="$tmp/vs-judge.out"
-  if lim 1200 python3 "$root/tests/vs/incident/validate_incident.py" > "$vsj" 2>&1; then vsrc=0; else vsrc=$?; fi
+  valrun 1200 "$vsj" "$root/tests/vs/incident/validate_incident.py"
   while IFS= read -r l; do
     case "$l" in
       "ok    "*) count=$((count + 1)); echo "ok    vs-judge: ${l#ok    }" ;;
       "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge: ${l#FAIL  }" ;;
     esac
   done < "$vsj"
-  upx "vs-judge: tests/vs/incident/validate_incident.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsj"'
+  valcase "vs-judge: tests/vs/incident/validate_incident.py ran to the end with exit 0 and printed a summary" 1200 "$vsj" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsj"'
 else
   skipn "vs-judge: python3 is not installed"
 fi
@@ -6808,14 +6864,14 @@ else
 fi
 if command -v python3 >/dev/null 2>&1; then
   vsjb="$tmp/vs-judge-b.out"
-  if lim 1200 python3 "$root/tests/vs/incident/validate_incident_b.py" > "$vsjb" 2>&1; then vsrc=0; else vsrc=$?; fi
+  valrun 1200 "$vsjb" "$root/tests/vs/incident/validate_incident_b.py"
   while IFS= read -r l; do
     case "$l" in
       "ok    "*) count=$((count + 1)); echo "ok    vs-judge-b: ${l#ok    }" ;;
       "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge-b: ${l#FAIL  }" ;;
     esac
   done < "$vsjb"
-  upx "vs-judge-b: tests/vs/incident/validate_incident_b.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsjb"'
+  valcase "vs-judge-b: tests/vs/incident/validate_incident_b.py ran to the end with exit 0 and printed a summary" 1200 "$vsjb" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsjb"'
 else
   skipn "vs-judge-b: python3 is not installed"
 fi
@@ -6869,7 +6925,8 @@ vsp=""
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks-chain/*/; do
     vsn=$(basename "$vst")
-    ( if lim 600 python3 "$root/tests/vs/validate_chain.py" "$vst" > "$tmp/vs-chain-$vsn.out" 2>&1; then echo 0; else echo 1; fi > "$tmp/vs-chain-$vsn.rc" ) &
+    # about 5 minutes on a fast machine, and a slow hosted runner can take more than twice as long. The job has 50 minutes.
+    valrun 1500 "$tmp/vs-chain-$vsn.out" "$root/tests/vs/validate_chain.py" "$vst" &
     vsp="$vsp $!"
   done
 fi
@@ -6885,8 +6942,8 @@ if command -v python3 >/dev/null 2>&1; then
     vsn=$(basename "$vst"); vsv="$tmp/vs-$vsn.out"
     # the long task has many solutions over a large repo: more room on a slow runner
     case $vst in */tasks-long/*) vsl=900 ;; *) vsl=300 ;; esac
-    if lim "$vsl" python3 "$root/tests/vs/validate.py" "$vst" > "$vsv" 2>&1; then vsrc=0; else vsrc=$?; fi
-    upx "vs-tasks: $vsn passes validate.py (good solutions pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+    valrun "$vsl" "$vsv" "$root/tests/vs/validate.py" "$vst"
+    valcase "vs-tasks: $vsn passes validate.py (good solutions pass, wrong ones fail, requirements documented)" "$vsl" "$vsv" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
   done
 else
   skipn "vs-tasks: python3 is not installed"
@@ -6920,9 +6977,38 @@ done < "$vsc"
 upx "vs-chain: tests/vs/test-chain.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsc"'
 if command -v python3 >/dev/null 2>&1; then
   for vst in "$root"/tests/vs/tasks-chain/*/; do
-    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"; vsrc=$(cat "$tmp/vs-chain-$vsn.rc" 2>/dev/null)
-    upx "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
+    vsn=$(basename "$vst"); vsv="$tmp/vs-chain-$vsn.out"
+    valcase "vs-tasks: $vsn passes validate_chain.py (both solution chains pass, wrong ones fail, requirements documented)" 1500 "$vsv" '[ "$vsrc" = 0 ] && ! grep -q "^FAIL" "$vsv"'
   done
+fi
+# The report of such a case (valrun and valcase at the top), with stand-ins for a validator. Each valcase runs in $( ), so a case that
+# fails on purpose is not counted.
+if command -v python3 >/dev/null 2>&1; then
+  vfd="$tmp/vfake"; mkdir "$vfd"
+  printf 'import time\nprint("ok    printed before the cut")\ntime.sleep(60)\n' > "$vfd/slow.py"
+  printf 'print("FAIL  the thing: why")\nprint("TIME  time limit: a run")\nfor i in range(30):\n    print("line %%d" %% i)\nraise SystemExit(1)\n' > "$vfd/bad.py"
+  printf 'print("ok    fine")\n' > "$vfd/good.py"
+  printf 'import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n' > "$vfd/term.py"
+  valrun 3 "$vfd/slow.out" "$vfd/slow.py"
+  vfo=$(valcase "stand-in" 3 "$vfd/slow.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a validator cut off by the limit is reported as cut off, with the seconds and what it had printed" 'grep -Eq "exit code 143, ([3-9]|[1-5][0-9])s of its 3s limit" <<<"$vfo" && grep -q "cut off by the time limit" <<<"$vfo" && grep -qF "| ok    printed before the cut" <<<"$vfo"'
+  valrun 60 "$vfd/bad.out" "$vfd/bad.py"
+  vfo=$(valcase "stand-in" 60 "$vfd/bad.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a validator that fails shows its exit code, its FAIL and TIME lines and its last 20 lines, and no cut-off" 'grep -Eq "exit code 1, [0-9]+s of its 60s limit" <<<"$vfo" && grep -qF "| FAIL  the thing: why" <<<"$vfo" && grep -qF "| TIME  time limit: a run" <<<"$vfo" && grep -qF "| line 10" <<<"$vfo" && grep -qF "| line 29" <<<"$vfo" && ! grep -qF "| line 9" <<<"$vfo" && ! grep -q "cut off" <<<"$vfo"'
+  valrun 60 "$vfd/good.out" "$vfd/good.py"
+  vfo=$(valcase "stand-in" 60 "$vfd/good.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a validator that passes prints its seconds and none of its output" 'grep -q "^ok    stand-in" <<<"$vfo" && grep -Eq "took [0-9]+s of its 60s limit" <<<"$vfo" && ! grep -qF "|" <<<"$vfo"'
+  valrun 60 "$vfd/term.out" "$vfd/term.py"
+  vfo=$(valcase "stand-in" 60 "$vfd/term.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a validator ended by TERM before its limit is not reported as cut off" 'grep -q "exit code 143" <<<"$vfo" && ! grep -q "cut off" <<<"$vfo"'
+  printf 'for i in range(50):\n    print("FAIL  case %%d:" %% i)\nraise SystemExit(1)\n' > "$vfd/many.py"
+  valrun 60 "$vfd/many.out" "$vfd/many.py"
+  vfo=$(valcase "stand-in" 60 "$vfd/many.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: the list stops at 40 FAIL lines and counts the rest, and no line is printed twice" '[ "$(grep -c "| FAIL  case " <<<"$vfo")" = 50 ] && [ "$(grep -cF "| FAIL  case 35:" <<<"$vfo")" = 1 ] && grep -q "and 10 more FAIL or TIME lines" <<<"$vfo" && [ "$(sed -n "/its last 20 lines/,\$p" <<<"$vfo" | grep -c "| ")" = 10 ]'
+  vfo=$(valcase "stand-in" 60 "$vfd/none.out" '[ "$vsrc" = 0 ]')
+  upx "vs-report: a run that left no result file fails and says so" 'grep -q "^FAIL  stand-in" <<<"$vfo" && grep -q "no exit code" <<<"$vfo"'
+else
+  skipn "vs-report: python3 is not installed"
 fi
 fi # part chain
 
