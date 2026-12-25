@@ -35,7 +35,7 @@
 #   - The model runs as your user and can read any path on the machine. The sign-in and isolation are those of tests/vs/lib.sh.
 #
 #   - A step that keeps something (a transcript copy, run.tar) is ended after VS_KEEP_LIMIT seconds, so that nothing in
-#     the folders of the session can switch off the time and money checks.
+#     the folders of the session can switch off the time and money checks. A step that fails is tried once more.
 #
 # Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
 # and kit), VS_RUNS_NOREVIEW (2), VS_BUDGET_FLAG (call, the default: --max-budget-usd gets what is left, as measured on
@@ -378,6 +378,13 @@ bounded() {
   { wait "$cur_keep"; rc=$?; } 2>/dev/null
   cur_keep=""; return "$rc"
 }
+# keep_step <function>: bounded, and once more after a short pause when that failed: a folder can vanish while it is
+# copied, and one such moment must not stop an unattended run
+keep_step() {
+  bounded "$keep_limit" "$1" && return 0
+  sleep 2 & cur_sleep=$!; wait "$cur_sleep" 2>/dev/null; cur_sleep=""
+  bounded "$keep_limit" "$1"
+}
 # scrub <folder>: what has to pass before anything of a folder may go into the out folder. A session can leave files
 # read-only, so they are made writable first. On failure nothing of the folder is kept.
 # The pass over the names comes first: it removes pipes, on which the tool for the attributes would wait for ever.
@@ -395,7 +402,8 @@ pack() {
   COPYFILE_DISABLE=1 tar "${flags[@]}" -cf "$2" -C "$1" world queue history
 }
 # clear_folder <folder of this run>: removes it, also when the session left parts of it read-only
-clear_folder() { [ -L "$1" ] || [ ! -d "$1" ] || chmod -R u+rwX "$1" 2>/dev/null; rm -rf "${1:?}"; } # never through a link
+# Only folders are opened up, which is all that a removal needs: the mode of a file is shared with its hard links.
+clear_folder() { [ -L "$1" ] || [ ! -d "$1" ] || find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null; rm -rf "${1:?}"; } # never through a link
 # leftout <item> <why>: books that an item did not get into the record folder; with an empty why that it is there now
 leftout() {
   python3 -B "$account" leftout "$rec" "$1" "$2"
@@ -404,12 +412,12 @@ leftout() {
 copy_transcripts() {
   local copy="${base%/*}/transcripts" # outside the out folder until it is redacted
   clear_folder "$copy"
-  python3 -B "$account" take "$base" home/.claude/projects "$copy" && scrub "$copy" && python3 -B "$account" publish "$copy" "$rec/projects"
+  python3 -B "$account" take "$base" home/.claude/projects "$copy" && python3 -B "$account" prune "$copy" && scrub "$copy" && python3 -B "$account" publish "$copy" "$rec/projects"
 }
 keep_transcripts() {
   [ -n "$base" ] && { [ -e "$base/home/.claude/projects" ] || [ -L "$base/home/.claude/projects" ]; } || return 0
   local rc=0 why="the last copy or its redaction failed"
-  bounded "$keep_limit" copy_transcripts || rc=$?
+  keep_step copy_transcripts || rc=$?
   clear_folder "${base%/*}/transcripts"
   [ "$rc" != 124 ] || why="the last copy took more than ${keep_limit}s"
   if [ "$rc" = 0 ]; then leftout transcripts ""; else leftout transcripts "$why"; return 1; fi
@@ -566,7 +574,7 @@ score_run() { # <run folder with world and queue>: none of the sign-in variables
 # keep_run: the files of the repos and the queue without the generated data, and the history of the repos as text.
 keep_run() {
   local rc=0
-  bounded "$keep_limit" pack_run || rc=$?
+  keep_step pack_run || rc=$?
   if [ "$rc" = 124 ]; then
     clear_folder "${base%/*}/stage"; rm -rf "${base%/*}/run.tar" "${rec:?}/run.tar.tmp"
     leftout run.tar "packing it took more than ${keep_limit}s"

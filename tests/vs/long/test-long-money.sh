@@ -586,6 +586,42 @@ d="$tmp/publish-names"; mkdir -p "$d/from"; echo one > "$d/from/a"; echo two > "
 lim 30 python3 -B "$lng/long_account.py" publish "$d/from" "$d/to"; rc=$?
 t "own name: publishing keeps files that end in .new apart" '[ "$rc" = 0 ] && [ "$(cat "$d/to/a" "$d/to/a.new" "$d/to/a.new.new" | tr "\n" " ")" = "one two three " ] && [ "$(ls -A "$d/to" | wc -l | tr -d " ")" = 3 ]'
 
+# ---- a keep step that fails is tried once more ----
+# once <tool> <pattern> <marker>: the tool fails the first time its arguments match and the marker file is there
+once() {
+  printf '#!/bin/sh\ncase "$*" in %s) if [ -f "%s" ] && [ ! -f "%s/failed" ]; then : > "%s/failed"; exit 1; fi ;; esac\nexec %s "$@"\n' "$2" "$3" "$c" "$c" "$(command -v "$1")" > "$bin/$1"; chmod +x "$bin/$1"
+}
+new_case keep-once; plan "$(jq -cn --arg m "$tmp/keep-once/now" '{calls: [{take: 2, sh: (": > " + $m + "; sleep 8")}, {take: 9}]}')"
+once python3 '*"long_account.py take "*/projects" "*' "$c/now"
+run VS_SIDES=plain VS_MONEY_POLL=1 -- --trial --total 100
+t "keep retry: a transcript copy that fails once does not stop the run" '[ -f "$c/failed" ] && [ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".calls[0].killed_by")" = "" ] && [ "$(rj ".left_out | length")" = 0 ]'
+new_case keep-twice; plan "$(jq -cn --arg m "$tmp/keep-twice/now" '{calls: [{take: 2, sh: (": > " + $m + "; sleep 60")}, {take: 9}]}')"
+printf '#!/bin/sh\ncase "$*" in *"long_account.py take "*/projects" "*) [ ! -f "%s/now" ] || exit 1 ;; esac\nexec %s "$@"\n' "$c" "$(command -v python3)" > "$bin/python3"; chmod +x "$bin/python3"
+run VS_SIDES=plain VS_MONEY_POLL=1 -- --trial --total 100
+t "keep retry: a transcript copy that keeps failing stops the call" '[ "$rc" = 3 ] && [ "$(rj .status)" = stopped ] && [ "$(rj ".calls[0].killed_by")" = books ] && has "$(rj ".left_out.transcripts")" failed'
+rm "$bin/python3"
+run -- --resume-run trial-plain --total 100
+t "keep retry: and the run can be resumed" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".left_out | length")" = 0 ]'
+new_case keep-once-tar; plan '{"calls": [{"take": 9}]}'; : > "$c/now"
+once tar '*" -cf "*' "$c/now"
+run VS_SIDES=plain -- --trial --total 100
+t "keep retry: an archive that cannot be packed once is kept on the second try" '[ -f "$c/failed" ] && [ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/run.tar" ] && [ "$(rj ".left_out | length")" = 0 ]'
+
+# ---- a hard link leads to a file outside what the runner keeps ----
+echo outside > "$tmp/outside-read"; echo outside > "$tmp/outside-none"; chmod 400 "$tmp/outside-read"; chmod 000 "$tmp/outside-none"
+sh_run hard-link "mkdir shut; ln \"$tmp/outside-read\" shut/read; ln \"$tmp/outside-none\" shut/none; chmod 500 shut"
+t "hard link: the mode of a file outside stays, and the session folder is removed all the same" '[ "$rc" = 0 ] && [ -z "$(ls "$sb")" ] && case "$(ls -l "$tmp/outside-read")" in -r--------*) : ;; *) false ;; esac && case "$(ls -l "$tmp/outside-none")" in ----------*) : ;; *) false ;; esac'
+
+# ---- a transcript path that changes its kind, and git data among the transcripts ----
+d="$tmp/publish-kind"; mkdir -p "$d/from/becomes-file" "$d/to"; echo 1 > "$d/from/becomes-folder"; echo 1 > "$d/from/becomes-file/x"
+lim 30 python3 -B "$lng/long_account.py" publish "$d/from" "$d/to"
+rm -rf "$d/from"; mkdir -p "$d/from/becomes-folder"; echo 2 > "$d/from/becomes-folder/y"; echo 2 > "$d/from/becomes-file"
+lim 30 python3 -B "$lng/long_account.py" publish "$d/from" "$d/to"; rc=$?
+t "publish: a file that became a folder is replaced" '[ "$rc" = 0 ] && [ "$(cat "$d/to/becomes-folder/y")" = 2 ]'
+t "publish: a folder that became a file is replaced" '[ "$rc" = 0 ] && [ -f "$d/to/becomes-file" ] && [ "$(cat "$d/to/becomes-file")" = 2 ]'
+sh_run git-transcript "$g"'cd "$CLAUDE_CONFIG_DIR/projects/p"; $G init -q made; echo "$T" > made/k; $G -C made add k; $G -C made commit -qm made; $G clone -q --bare made mirror'
+t "git data: none among the transcripts that are kept" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/projects/p/made/k" ] && [ -z "$(find "$out/rec/trial-plain/projects" -name .git -o -name objects)" ] && [ -z "$(grep -rl "$key" "$out")" ]'
+
 # ---- what lies under the out folder while a call runs, and after a hard kill ----
 new_case live
 plan "{\"calls\": [{\"take\": 1, \"output\": \"the token is $key\", \"stderr\": \"warn $key\\n\", \"sleep\": 60}]}"

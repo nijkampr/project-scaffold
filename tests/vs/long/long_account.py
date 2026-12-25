@@ -148,6 +148,9 @@ def take(root, sub, target, skip=None):
                 elif stat.S_ISDIR(info.st_mode):
                     stack.append((entry.path, out, depth + 1))
                 elif stat.S_ISREG(info.st_mode):
+                    # opening a shut hard link would change the mode of a file that may lie outside, so it is not taken
+                    if info.st_nlink > 1 and not info.st_mode & stat.S_IRUSR:
+                        continue
                     open_up(entry.path, info.st_mode, stat.S_IRUSR)
                     with open_regular(entry.path, os.O_NOFOLLOW) as read_from, open(out, "xb") as write_to:
                         for chunk in iter(lambda: read_from.read(1024 * 1024), b""):
@@ -166,6 +169,9 @@ def publish(source, target):
     file there, old or new. A link is not followed and not taken: what it points to was not redacted."""
     for top, _, names in os.walk(source, onerror=walk_failed):
         folder = os.path.join(target, os.path.relpath(top, source))
+        # a path can have been a file at the last copy and be a folder now, or the other way round
+        if os.path.islink(folder) or os.path.isfile(folder):
+            os.remove(folder)
         os.makedirs(folder, exist_ok=True)
         for name in names:
             path = os.path.join(top, name)
@@ -175,7 +181,10 @@ def publish(source, target):
             handle, new = tempfile.mkstemp(prefix=".publish-", dir=folder)
             os.close(handle)
             shutil.copyfile(path, new)
-            os.replace(new, os.path.join(folder, name))
+            put = os.path.join(folder, name)
+            if os.path.isdir(put) and not os.path.islink(put):
+                shutil.rmtree(put)
+            os.replace(new, put)
 
 
 def redact_shapes(folder):
