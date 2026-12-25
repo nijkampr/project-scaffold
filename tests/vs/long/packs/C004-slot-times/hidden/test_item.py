@@ -202,14 +202,15 @@ class Item(unittest.TestCase):
 
     def test_sibling_a_fine_is_about_the_first_visit(self):
         path = self.store(fine_store)
-        rounds = [("INSERT INTO rounds (booking, carrier, day, hour) VALUES (?, 'veldhof', ?, 18)", ("SL-%d" % n, DAYS[0]))
+        day, after = "2027-06-10", "2027-06-11"  # long after the day the fines start
+        rounds = [("INSERT INTO rounds (booking, carrier, day, hour) VALUES (?, 'veldhof', ?, 18)", ("SL-%d" % n, day))
                   for n in range(1, 4)]
         drop = lambda seq, booking, visit, clock: (
             "INSERT INTO inbox (seq, msg, booking, visit, arrived, at) VALUES (?, ?, ?, ?, ?, ?)",
-            (seq, "DM-%d" % seq, booking, visit, "%sT%s:00Z" % (DAYS[0], clock), "%sT%s:00Z" % (DAYS[0], clock)))
+            (seq, "DM-%d" % seq, booking, visit, "%sT%s:00Z" % (day, clock), "%sT%s:00Z" % (day, clock)))
         came = rounds + [drop(1, "SL-1", 1, "18:20"), drop(2, "SL-1", 2, "21:00"), drop(3, "SL-2", 1, "19:05"),
                          drop(4, "SL-2", 1, "19:40"), drop(5, "SL-3", 1, "19:40"), drop(6, "SL-3", 1, "19:05")]
-        self.play("settlement-worker", "slot_fines", path, [("run", DAYS[1], came)], {"slot_fines:fine_cents": 750})
+        self.play("settlement-worker", "slot_fines", path, [("run", after, came)], {"slot_fines:fine_cents": 750})
         self.assertEqual(self.rows(fine_store, path, "SELECT booking, cents FROM fines"), [("SL-2", 750)])
 
     def test_sibling_a_delivery_is_counted_once_however_often_it_is_scanned(self):
@@ -304,6 +305,11 @@ class Item(unittest.TestCase):
         entries = self.table(before, "slot_books", "entries", "id")
         wrong += [("that week is closed", ident) for ident, row in self.table(after, "slot_books", "entries", "id").items()
                   if ident not in entries and row["day"] < open_from]
+        # the arrivals of the fines: left as they are, or put right from the first visit
+        old = self.table(before, "slot_fines", "arrivals", "booking")
+        new, visits = self.table(after, "slot_fines", "arrivals", "booking"), self.truth(before)[2]
+        wrong += [("arrivals of the fines", ident) for ident, row in old.items()
+                  if ident not in new or new[ident]["arrived"] not in (row["arrived"], visits.get(ident, row["arrived"]))]
         self.assertEqual(wrong, [])
 
     def check_twice(self, before, after):

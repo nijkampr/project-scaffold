@@ -19,6 +19,11 @@ class Places(unittest.TestCase):
         row = self.conn.execute("SELECT places FROM taken WHERE hour = ?", (hour,)).fetchone()
         return row[0] if row else 0
 
+    def test_a_place_that_is_free_again(self):
+        self.send("take", "SL-1")
+        self.send("release", "SL-1")
+        self.assertEqual(self.places(), 0)
+
     def test_each_booking_takes_a_place(self):
         self.send("take", "SL-1")
         self.send("take", "SL-2")

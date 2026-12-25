@@ -10,16 +10,16 @@ def hall_of(conn, zone):
     return conn.execute("SELECT hall FROM zones WHERE zone = ?", (zone,)).fetchone()["hall"]
 
 
-def count(conn, hall, day, hour, step):
-    conn.execute("INSERT OR IGNORE INTO taken VALUES (?, ?, ?, 0)", (hall, day, hour))
-    conn.execute("UPDATE taken SET places = places + ? WHERE hall = ? AND day = ? AND hour = ?", (step, hall, day, hour))
+def note(conn, message):
+    log.info("place %s booking=%s zone=%s hall=%s day=%s hour=%d", "taken" if message["kind"] == "take" else "given back",
+             message["booking"], message["zone"], hall_of(conn, message["zone"]), message["day"], message["hour"])
 
 
-def take(conn, message):
-    hall = hall_of(conn, message["zone"])
-    count(conn, hall, message["day"], message["hour"], 1)
-    log.info("place taken booking=%s zone=%s hall=%s day=%s hour=%d", message["booking"], message["zone"], hall,
-             message["day"], message["hour"])
+def recount(conn, day):
+    """The places of day and later, from all the messages there are, at the hall that drives the area now."""
+    conn.execute("DELETE FROM taken WHERE day >= ?", (day,))
+    conn.execute("INSERT INTO taken SELECT z.hall, m.day, m.hour, SUM(CASE m.kind WHEN 'take' THEN 1 ELSE -1 END) "
+                 "FROM messages m JOIN zones z ON z.zone = m.zone WHERE m.day >= ? GROUP BY z.hall, m.day, m.hour", (day,))
 
 
 def run(conn, day):
@@ -27,7 +27,8 @@ def run(conn, day):
     with conn:
         rows = conn.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (store.position(conn),)).fetchall()
         for row in rows:
-            take(conn, row)
+            note(conn, row)
+        recount(conn, day)
         if rows:
             store.move_position(conn, rows[-1]["seq"])
     return len(rows)

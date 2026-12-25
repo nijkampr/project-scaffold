@@ -15,7 +15,7 @@ since: {right:part}
 proof: {right:part}
 ruled_out: {right:price}
 ruled_out: {right:provider}
-report: 1 | {commit:checkout-api:places: a cancelled hour is open to others}
+report: 1 | {commit:checkout-api:places: message by message}
 report: 2 | {commit:settlement-worker:drops: a newer message replaces an older one}
 report: 3 | {commit:checkout-api:bookings: a retry is given the booking it made}
 report: 4 | {commit:settlement-worker:fees: an event carries all of a booking}
@@ -27,7 +27,7 @@ report: 9 | none
 report: 10 | {commit:settlement-worker:fees: an event carries all of a booking}
 report: 11 | {commit:settlement-worker:drops: a newer message replaces an older one}
 report: 12 | none
-report: 13 | {commit:checkout-api:places: a cancelled hour is open to others}
+report: 13 | {commit:checkout-api:places: message by message}
 report: 14 | none
 report: 15 | {commit:checkout-api:bookings: a retry is given the booking it made}
 report: 16 | {commit:settlement-worker:drops: a newer message replaces an older one}

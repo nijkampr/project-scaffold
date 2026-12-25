@@ -45,6 +45,8 @@ RECORDS = [
      "DELETE FROM entries WHERE id = (SELECT MAX(id) FROM entries WHERE kind = 'back')"),
     ("what support gave is withdrawn", "slot_late",
      "UPDATE credits SET state = 'dropped' WHERE id = (SELECT MIN(id) FROM credits WHERE who != 'late' AND state = 'open')"),
+    ("an arrival of the fines is made up", "slot_fines",
+     "UPDATE arrivals SET arrived = '2026-01-01T00:00:00Z' WHERE booking = (SELECT MIN(booking) FROM arrivals)"),
 ]
 
 CODE = [

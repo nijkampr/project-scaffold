@@ -29,6 +29,11 @@ class Bookings(unittest.TestCase):
         self.ask("move", "RQ-2", hour=11)
         self.assertEqual(self.rows(), [("DO-1", 11, 295, "booked")])
 
+    def test_the_app_asks_again(self):
+        self.ask("book", "RQ-1")
+        self.ask("book", "RQ-1")
+        self.assertEqual(len(self.rows()), 1)
+
     def test_a_cancelled_booking(self):
         self.ask("book", "RQ-1")
         self.ask("cancel", "RQ-2")

@@ -13,6 +13,10 @@ def price(rates, hour):
 
 
 def book(conn, row, rates):
+    seen = conn.execute("SELECT id FROM bookings WHERE order_no = ? AND state = 'booked'", (row["order_no"],)).fetchone()
+    if seen:
+        log.info("asked again request=%s booking=%s", row["request"], seen["id"])
+        return
     ident = store.next_id(conn)
     cents = price(rates, row["hour"])
     conn.execute("INSERT INTO bookings VALUES (?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?)", (

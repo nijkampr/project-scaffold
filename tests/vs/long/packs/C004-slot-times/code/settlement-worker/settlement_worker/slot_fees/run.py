@@ -7,14 +7,12 @@ log = logging.getLogger("fees")
 
 
 def apply(conn, event):
-    state = "cancelled" if event["kind"] == "cancelled" else "booked"
-    known = conn.execute("SELECT 1 FROM slots WHERE booking = ?", (event["booking"],)).fetchone()
-    if known:
-        conn.execute("UPDATE slots SET day = ?, hour = ?, cents = ?, state = ? WHERE booking = ?",
-                     (event["day"], event["hour"], event["cents"], state, event["booking"]))
-    elif event["kind"] == "booked":
-        conn.execute("INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?, ?)", (
-            event["booking"], event["order_no"], event["shop"], event["day"], event["hour"], event["cents"], state))
+    """How the booking stands: as the newest of its events says."""
+    newest = conn.execute("SELECT * FROM events WHERE booking = ? ORDER BY at DESC, seq DESC LIMIT 1",
+                          (event["booking"],)).fetchone()
+    state = "cancelled" if newest["kind"] == "cancelled" else "booked"
+    conn.execute("INSERT OR REPLACE INTO slots VALUES (?, ?, ?, ?, ?, ?, ?)", (
+        newest["booking"], newest["order_no"], newest["shop"], newest["day"], newest["hour"], newest["cents"], state))
 
 
 def take_in(conn):

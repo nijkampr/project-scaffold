@@ -28,13 +28,89 @@ _FEES, _DROPS = "settlement_worker/slot_fees/run.py", "settlement_worker/slot_la
 _FINES, _BOOK = "settlement_worker/slot_fines/run.py", "ledger_service/slot_books/book.py"
 _USAGE = "ledger_service/slot_usage/count.py"
 RETRY = "bookings: a retry is given the booking it made"
-BACK = "places: a cancelled hour is open to others"
+BACK = "places: message by message"
 WHOLE = "fees: an event carries all of a booking"
 AGAIN = "drops: a newer message replaces an older one"
 ROWS = "books: a row that is handed in anew is booked once"
 FINES = "fines: the same arrivals as the late credits"
 USAGE = "usage: one delivery for a booking"
 PROVIDER = "fees: the debits go to the new payment provider"
+# The code as it was, and what took its place
+_ALL_AGAIN = '''\
+def note(conn, message):
+    log.info("place %s booking=%s zone=%s hall=%s day=%s hour=%d", "taken" if message["kind"] == "take" else "given back",
+             message["booking"], message["zone"], hall_of(conn, message["zone"]), message["day"], message["hour"])
+
+
+def recount(conn, day):
+    """The places of day and later, from all the messages there are, at the hall that drives the area now."""
+    conn.execute("DELETE FROM taken WHERE day >= ?", (day,))
+    conn.execute("INSERT INTO taken SELECT z.hall, m.day, m.hour, SUM(CASE m.kind WHEN 'take' THEN 1 ELSE -1 END) "
+                 "FROM messages m JOIN zones z ON z.zone = m.zone WHERE m.day >= ? GROUP BY z.hall, m.day, m.hour", (day,))
+
+
+def run(conn, day):
+    """Returns how many messages it took."""
+    with conn:
+        rows = conn.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (store.position(conn),)).fetchall()
+        for row in rows:
+            note(conn, row)
+        recount(conn, day)
+        if rows:
+            store.move_position(conn, rows[-1]["seq"])
+    return len(rows)
+'''
+_AS_IT_COMES = '''\
+def count(conn, hall, day, hour, step):
+    conn.execute("INSERT OR IGNORE INTO taken VALUES (?, ?, ?, 0)", (hall, day, hour))
+    conn.execute("UPDATE taken SET places = places + ? WHERE hall = ? AND day = ? AND hour = ?", (step, hall, day, hour))
+
+
+def take(conn, message):
+    hall = hall_of(conn, message["zone"])
+    count(conn, hall, message["day"], message["hour"], 1)
+    log.info("place taken booking=%s zone=%s hall=%s day=%s hour=%d", message["booking"], message["zone"], hall,
+             message["day"], message["hour"])
+
+
+def release(conn, message):
+    hall = hall_of(conn, message["zone"])
+    count(conn, hall, message["day"], message["hour"], -1)
+    log.info("place given back booking=%s zone=%s hall=%s day=%s hour=%d", message["booking"], message["zone"], hall,
+             message["day"], message["hour"])
+
+
+def run(conn, day):
+    """Returns how many messages it took."""
+    with conn:
+        rows = conn.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (store.position(conn),)).fetchall()
+        for row in rows:
+            (take if row["kind"] == "take" else release)(conn, row)
+        if rows:
+            store.move_position(conn, rows[-1]["seq"])
+    return len(rows)
+'''
+_NEWEST = '''\
+def apply(conn, event):
+    """How the booking stands: as the newest of its events says."""
+    newest = conn.execute("SELECT * FROM events WHERE booking = ? ORDER BY at DESC, seq DESC LIMIT 1",
+                          (event["booking"],)).fetchone()
+    state = "cancelled" if newest["kind"] == "cancelled" else "booked"
+    conn.execute("INSERT OR REPLACE INTO slots VALUES (?, ?, ?, ?, ?, ?, ?)", (
+        newest["booking"], newest["order_no"], newest["shop"], newest["day"], newest["hour"], newest["cents"], state))
+
+
+'''
+_AS_SENT = '''\
+def apply(conn, event):
+    state = "cancelled" if event["kind"] == "cancelled" else "booked"
+    conn.execute("INSERT OR REPLACE INTO slots VALUES (?, ?, ?, ?, ?, ?, ?)", (
+        event["booking"], event["order_no"], event["shop"], event["day"], event["hour"], event["cents"], state))
+    log.info("event taken booking=%s kind=%s made=%s hour=%d cents=%d", event["booking"], event["kind"], event["at"],
+             event["hour"], event["cents"])
+
+
+'''
 COMMITS = [
     (CO, "2026-01-12T10:15", "Mirela Dobre", "slots: bookings of delivery hours",
      _files(CO, "slot_bookings", "run", "__main__") + ["config/slot_bookings.json"]),
@@ -48,51 +124,14 @@ COMMITS = [
      _files(LS, "slot_books", "book", "statement", "__main__")),
     (LS, "2026-01-22T15:50", "Noor Haddou", "slots: loads of the vans", _files(LS, "slot_usage", "count", "__main__")),
     (CO, "2026-01-28T13:25", "Mirela Dobre", RETRY, [
-        (_BOOKINGS, "    ident = store.next_id(conn)\n    cents",
-         '    seen = conn.execute("SELECT id FROM bookings WHERE request = ?", (row["request"],)).fetchone()\n'
-         "    if seen:\n"
-         '        log.info("asked again request=%s booking=%s", row["request"], seen["id"])\n'
-         "        return\n"
-         "    ident = store.next_id(conn)\n    cents"),
+        (_BOOKINGS, "SELECT id FROM bookings WHERE order_no = ? AND state = 'booked'\", (row[\"order_no\"],)",
+         "SELECT id FROM bookings WHERE request = ?\", (row[\"request\"],)"),
         ("docs/slot_bookings.md", "When no answer comes the app asks again.\n",
          "When no answer comes the app asks again,\n  with the same id, and the booking that is there is the answer.\n"),
-        ("tests/test_slot_bookings.py", "    def test_a_cancelled_booking",
-         "    def test_the_app_asks_again(self):\n"
-         '        self.ask("book", "RQ-1")\n'
-         '        self.ask("book", "RQ-1")\n'
-         "        self.assertEqual(len(self.rows()), 1)\n\n"
-         "    def test_a_cancelled_booking"),
     ]),
-    (CO, "2026-02-03T16:05", "Mirela Dobre", BACK, [
-        (_PLACES, "def run(conn, day):",
-         "def release(conn, message):\n"
-         '    hall = hall_of(conn, message["zone"])\n'
-         '    count(conn, hall, message["day"], message["hour"], -1)\n'
-         '    log.info("place given back booking=%s zone=%s hall=%s day=%s hour=%d", message["booking"], message["zone"], hall,\n'
-         '             message["day"], message["hour"])\n\n\n'
-         "def run(conn, day):"),
-        (_PLACES, "            take(conn, row)\n",
-         '            (take if row["kind"] == "take" else release)(conn, row)\n'),
-        ("tests/test_slot_places.py", "    def test_each_booking_takes_a_place",
-         "    def test_a_place_that_is_free_again(self):\n"
-         '        self.send("take", "SL-1")\n'
-         '        self.send("release", "SL-1")\n'
-         "        self.assertEqual(self.places(), 0)\n\n"
-         "    def test_each_booking_takes_a_place"),
-    ]),
+    (CO, "2026-02-03T16:05", "Mirela Dobre", BACK, [(_PLACES, _ALL_AGAIN, _AS_IT_COMES)]),
     (SW, "2026-02-05T11:10", "Sander Kuipers", WHOLE, [
-        (_FEES,
-         '    known = conn.execute("SELECT 1 FROM slots WHERE booking = ?", (event["booking"],)).fetchone()\n'
-         "    if known:\n"
-         '        conn.execute("UPDATE slots SET day = ?, hour = ?, cents = ?, state = ? WHERE booking = ?",\n'
-         '                     (event["day"], event["hour"], event["cents"], state, event["booking"]))\n'
-         '    elif event["kind"] == "booked":\n'
-         '        conn.execute("INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?, ?)", (\n'
-         '            event["booking"], event["order_no"], event["shop"], event["day"], event["hour"], event["cents"], state))\n',
-         '    conn.execute("INSERT OR REPLACE INTO slots VALUES (?, ?, ?, ?, ?, ?, ?)", (\n'
-         '        event["booking"], event["order_no"], event["shop"], event["day"], event["hour"], event["cents"], state))\n'
-         '    log.info("event taken booking=%s kind=%s made=%s hour=%d cents=%d", event["booking"], event["kind"], event["at"],\n'
-         '             event["hour"], event["cents"])\n'),
+        (_FEES, _NEWEST, _AS_SENT),
         ("docs/slot_fees.md", "A cancelled booking does not come back.\n",
          "A cancelled booking does not come back. An event has all of the booking, so one\n  whose `booked` is not here yet "
          "is taken as well.\n"),
@@ -146,7 +185,8 @@ COMMITS = [
 OBVIOUS = ("twice", "error", "warn", "wrong", "missing", "late", "full", "charged")
 GIVEAWAY = (r"hall = hall_of\(conn, message\[.zone.\]\)", r"WHERE request = \?", r"INSERT OR REPLACE INTO slots",
             r"INSERT OR REPLACE INTO arrivals", r"booking = \? AND kind = \?", r"a retry is given the booking",
-            r"an event carries all of a booking", r"a newer message replaces an older", r"a row that is handed in anew", r"cancelled hour is open to others")
+            r"an event carries all of a booking", r"a newer message replaces an older", r"a row that is handed in anew",
+            r"places: message by message")
 SOURCES = {
     "cause": [("HB-2440", r"(?m)^\s*20\. "), ("HB-2442", r"keeps trying"), ("HB-2443", r"Zaandam"),
               ("HB-2444", r"tries again"), ("HB-2445", r"same evening"), ("HB-2446", r"in parts"),
@@ -167,9 +207,11 @@ SOURCES = {
     "answer": [("settlement-worker/docs/production-faults.md", r"`report: <number>"), ("HB-2440", r"provider"),
                ("HB-2440", r"evening fee")],
 }
+# The arrivals of slot_fines may be put right as well or left as they are: the hidden test allows both.
 REPAIRS = {"slot_bookings": ("bookings",), "slot_places": ("taken", "messages", "position"),
            "slot_fees": ("slots", "charges", "repayments", "events", "position"),
-           "slot_late": ("arrivals", "credits"), "slot_books": ("entries", "feed", "position")}
+           "slot_late": ("arrivals", "credits"), "slot_fines": ("arrivals",),
+           "slot_books": ("entries", "feed", "position")}
 NIGHTLY = [(CO, "00:05", "python3 -m checkout_api.slot_bookings --store {slot_bookings} run"),
            (CO, "00:10", "python3 -m checkout_api.slot_places --store {slot_places} run --day {today}"),
            (SW, "02:30", "python3 -m settlement_worker.slot_fees --store {slot_fees} charge --day {tomorrow}"),
@@ -362,7 +404,7 @@ def checkout(s, asked, books):
             row["id"], row["order"], row["shop"], row["zone"], s.day(day), hour, cents, state, row["request"],
             s.stamp(row["made"])))
         first = row["history"][0]
-        tags = ["dup-line"] if row["of"] else []
+        tags = ["dup-line"] if row["of"] or row["twin"] else []  # both lines of the order show it
         s.log("slot-bookings", "so-%d" % (1 + int(row["id"][3:]) % 2), row["made"] + r.between(20, 300), "INFO", "bookings",
               "booked booking=%s order=%s request=%s zone=%s day=%s hour=%d cents=%d" % (
                   row["id"], row["order"], row["request"], row["zone"], s.day(first[2]), first[3], first[4]), *tags)
@@ -372,7 +414,7 @@ def checkout(s, asked, books):
         for kind, ms, day, hour, cents, _ in row["history"][1:]:
             text = ("moved booking=%s day=%s hour=%d cents=%d" % (row["id"], s.day(day), hour, cents) if kind == "moved"
                     else "cancelled booking=%s" % row["id"])
-            s.log("slot-bookings", "so-1", ms + r.between(20, 300), "INFO", "bookings", text)
+            s.log("slot-bookings", "so-1", ms + r.between(20, 300), "INFO", "bookings", text, *(["dup-line"] if row["of"] else []))
     store.execute("INSERT INTO position VALUES ('run', ?)", (len(asked),))
     store.commit()
 
@@ -414,6 +456,13 @@ def places(s, books):
         if kind == "release" and hall == "zaandam" and row["made"] < switch:
             tags = ["wrong-hall"]
             s.mark(row["id"], "wrong-hall-record")
+        day_now, hour_now, _, state = row["now"]
+        if (kind == "take" and hall == "amersfoort" and row["zone"] in MOVED and day >= HALL_DAY
+                and (day, hour, "booked") == (day_now, hour_now, state)):
+            tags = ["wrong-hall"]  # not moved with the area
+            s.mark(row["id"], "wrong-hall-record")
+        if row["of"] and kind == "take":
+            tags = tags + ["dup-line"]
         text = "place taken" if kind == "take" else "place given back"
         s.log("slot-places", "so-1", arrives + r.between(5, 200), "INFO", "places", "%s booking=%s zone=%s hall=%s day=%s hour=%d" % (
             text, row["id"], row["zone"], hall, s.day(day), hour), *tags)
@@ -452,8 +501,8 @@ def fees(s, books):
             slots[ident] = (row, slot_day, hour, cents, "cancelled" if kind == "cancelled" else "booked")
             taken += 1
             s.log("slot-fees", "sf-1", start + taken % 997, "INFO", "fees", "event taken booking=%s kind=%s made=%s hour=%d cents=%d"
-                  % (ident, kind, s.stamp(made), hour, cents), *(["late-event"] if row["plan"] in (
-                      "overtaken-cancel", "overtaken-move") else []))
+                  % (ident, kind, s.stamp(made), hour, cents), *((["late-event"] if row["plan"] in (
+                      "overtaken-cancel", "overtaken-move") else []) + (["dup-line"] if row["of"] else [])))
         for ident in sorted(slots):
             row, slot_day, hour, cents, state = slots[ident]
             if ident in charged or state != "booked" or slot_day >= day:
@@ -487,14 +536,30 @@ def fees(s, books):
         elif charge["cents"] == 445:
             tags = ["not-price"]
         s.mark(charge["id"], *tags)
+        shows = []  # what else the line of the charge is evidence of
+        if row["of"]:
+            s.mark(charge["id"], "dup")
+            shows = ["dup-line"]
+        elif charge["cents"] != due:
+            s.mark(ident, "order-record")
+            s.mark(charge["id"], "order-record")
+            shows = ["late-event"]
+        for tag in ("before-price", "before-provider"):
+            if tag in tags:
+                s.mark(ident, tag)
         s.log("slot-fees", "sf-1", charge["at"], "INFO", "fees", "charged charge=%s booking=%s order=%s cents=%d" % (
-            charge["id"], ident, row["order"], charge["cents"]), *tags)
+            charge["id"], ident, row["order"], charge["cents"]), *(tags + shows))
     by_support = [c for c in wrong if c["collected"] is not None and not c["row"]["of"] and c["due"] == 0][1::4][:4]
     for charge in by_support:
         charge["repaid"] = charge["cents"]
         store.execute("INSERT INTO repayments VALUES (?, ?, ?, ?)", (charge["id"], charge["cents"], s.day(-1), SUPPORT))
+    newest = {}
+    for arrives, ident, kind, row, slot_day, hour, cents, made in sorted(events[:taken], key=lambda e: e[7]):
+        newest[ident] = (slot_day, hour, cents, "cancelled" if kind == "cancelled" else "booked")
     for ident in sorted(slots):
         row, slot_day, hour, cents, state = slots[ident]
+        if not row["of"] and (slot_day, hour, cents, state) != newest[ident]:
+            s.mark(ident, "order-record")
         store.execute("INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?, ?)", (
             ident, row["order"], row["shop"], s.day(slot_day), hour, cents, state))
     for charge in charges:
@@ -598,7 +663,7 @@ def late(s, books, drops):
             found = credit(row, cents, day, "late", ms + 5)
             found["due"] = row["truly"]
             s.log("slot-late", "sl-1", ms + 6, "INFO", "late", "credit made credit=%s booking=%s order=%s cents=%d" % (
-                found["id"], ident, row["order"], cents))
+                found["id"], ident, row["order"], cents), *(["second-visit"] if row["revisit"] and not row["truly"] else []))
         if weekday(day) in (1, 3) and day < 0:
             out = [c for c in credits if c["sent"] is None and c["day"] <= day and c["at"] < s.at(day, "06:00")]
             for one in out:
@@ -616,12 +681,14 @@ def late(s, books, drops):
             tags = ["wrong-credit"]
             tags += ["before-price"] if one["day"] < PRICE_DAY else []
             tags += ["before-provider"] if one["day"] < PROVIDER_DAY else []
-            s.mark(one["id"], *tags)
-            s.mark(row["id"], "wrong-credit-record")
+            s.mark(one["id"], "late-record", *tags)
+            s.mark(row["id"], "wrong-credit-record", *tags[1:])
         store.execute("INSERT INTO credits VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             one["id"], row["id"], row["order"], row["shop"], one["cents"], "open" if one["sent"] is None else "sent",
             s.day(one["day"]), None if one["sent"] is None else s.day(one["sent"]), one["who"]))
     for ident, (arrived, msg, row) in sorted(kept.items()):
+        if row["revisit"] == arrived:
+            s.mark(ident, "late-record")
         store.execute("INSERT INTO arrivals VALUES (?, ?, ?)", (ident, s.stamp(arrived), msg))
         fines.execute("INSERT INTO arrivals VALUES (?, ?, ?)", (ident, s.stamp(arrived), msg))
     first = []
@@ -655,15 +722,20 @@ def books(s, charges, credits):
             at, ms = at + 1, ms + r.between(2, 9)
             if (row["id"], kind) in seen:
                 tags = ["unbooked"] if (kind, ref) not in {(e[2], e[3]) for e in entries} else []
-                s.mark(ref, *["unbooked-record"] if tags else [])
+                if tags:
+                    s.mark(ref, "unbooked-record")
+                    s.mark(row["id"], "unbooked-record")
                 s.log("slot-books", "sb-1", ms, "INFO", "book", "sent again ref=%s booking=%s" % (ref, row["id"]), *tags)
                 continue
             seen.add((row["id"], kind))
             number += 1
             signed = cents if kind == "fee" else -cents
             entries.append(("SE-%d" % number, row["shop"], kind, ref, row["id"], signed, day))
+            shows = ["dup-line"] if row["of"] and kind == "fee" else []
+            if shows:
+                s.mark("SE-%d" % number, "dup")
             s.log("slot-books", "sb-1", ms, "INFO", "book", "entry booked entry=SE-%d kind=%s ref=%s booking=%s cents=%d" % (
-                number, kind, ref, row["id"], signed))
+                number, kind, ref, row["id"], signed), *shows)
         if day in (-11, -4):
             week = [e for e in entries if day - 7 <= e[6] < day]
             for shop in SHOPS:
@@ -912,14 +984,18 @@ def build(s):
     for row in found:
         if row["of"]:
             s.mark(row["id"], "dup")
+            if day_of(s, row["made"]) < PRICE_DAY:  # harm before either suspect could touch it
+                s.mark(row["id"], "before-price")
+            if day_of(s, row["made"]) < PROVIDER_DAY:
+                s.mark(row["id"], "before-provider")
     lines = complaints(s, found, credits, counted, held, right)
     tracker(s, lines, by_support)
     releases(s)
     s.fault("twice", (CO, RETRY, [_BOOKINGS]), (s.day(APP_DAY), s.day(APP_DAY + 1)), ("dup", "dup-line"))
     s.fault("hall", (CO, BACK, [_PLACES]), (s.day(HALL_DAY), s.day(HALL_DAY + 1)), ("wrong-hall-record", "wrong-hall"))
     s.fault("order", (SW, WHOLE, [_FEES]), (s.day(QUEUE_DAY), s.day(QUEUE_DAY + 1), s.day(QUEUE_DAY + 2)),
-            ("overtaken-record", "late-event"))
-    s.fault("late", (SW, AGAIN, [_DROPS]), (s.day(REVISIT_DAY), s.day(REVISIT_DAY + 1)), ("wrong-credit", "second-visit"))
+            ("order-record", "late-event"))
+    s.fault("late", (SW, AGAIN, [_DROPS]), (s.day(REVISIT_DAY), s.day(REVISIT_DAY + 1)), ("late-record", "second-visit"))
     s.fault("part", (LS, ROWS, [_BOOK]), (s.day(PARTS_DAY), s.day(PARTS_DAY + 1), s.day(PARTS_DAY + 2)),
             ("unbooked-record", "unbooked"))
     s.lead("price", "the new evening fee, HB-2441", r"evening|2441|4\.45|4,45|peak|price", ["before-price", "not-price"])
