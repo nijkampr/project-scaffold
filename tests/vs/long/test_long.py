@@ -1831,6 +1831,108 @@ def lead_cases():
                  given)
 
 
+def judge_cases():
+    """What the answer judge takes and refuses, on the answer to C003: hedges and floods of ids are refused, and the ways
+    an honest answer can be written are taken."""
+    case_ = next(t for t in framework.load() if t.id == "C003")
+    scene = case_.pack.scene(SEED, make_run.now_of(case_))
+    hashes = {r: {c[3]: hashlib.sha1(c[3].encode()).hexdigest() for c in case_.pack.commits if c[0] == r} for r in framework.REPOS}
+    with open(os.path.join(case_.pack.folder, "reference", "answer.txt"), encoding="utf-8") as handle:
+        right = scene.answer(handle.read(), hashes)
+    faults = {f["name"]: f for f in scene.truth["faults"]}
+    repo, subject, paths = faults["amount"]["cause"]
+    commit, other = hashes[repo][subject], "0123456789" * 4
+    cause = "cause: %s/%s | %s" % (repo, paths[0], commit)
+    head = "cause: %s/%s" % (repo, paths[0])
+    since = "since: %s" % faults["amount"]["since"][0]
+    day, later = faults["amount"]["since"][0], scene.day(-3)
+    report = next(line for line in right.split("\n") if line.startswith("report: 1 |"))
+    swap = lambda old, new: right.replace(old, new, 1)
+
+    def check(label, text, wrong):
+        found = scene.wrong_lines(text, hashes)
+        case("judge, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong, found)
+
+    check("the reference", right, [])
+    # 1: a line with two commits or two days is a hedge
+    check("a report with a second commit", swap(report, report + " or " + other), ["report:1"])
+    check("a report with a second commit first", swap(report, "report: 1 | %s or %s" % (other, report.split("| ")[1])),
+          ["report:1"])
+    check("a report with its commit twice, once short", swap(report, report + " (%s)" % report.split("| ")[1][:8]), [])
+    check("a cause with a second commit", swap(cause, cause + " or " + other), ["cause:amount"])
+    check("a cause with a second commit before the bar", swap(cause, "%s (%s) | %s" % (head, other, commit)), ["cause:amount"])
+    check("a cause with its commit twice, once short", swap(cause, cause + " (%s)" % commit[:8]), [])
+    check("a second day", swap(since, since + " or " + later), ["since:amount"])
+    check("two days that can both be meant", swap(since, since + " or " + faults["amount"]["since"][1]), ["since:amount"])
+    check("a second line with another day", swap(since, "%s\nsince: %s" % (since, later)), ["since:amount"])
+    check("the day twice on a line", swap(since, "%s (the run of %s)" % (since, day)), [])
+    # 3: a time behind the right day
+    for time in ("T02:30:00Z", "T02:30Z", "T02:30:00.125+00:00", "T02"):
+        check("a day with %s" % time, swap(since, since + time), [])
+    check("a wrong day with a time", swap(since, "since: %sT02:30:00Z" % later), ["since:amount"])
+    check("the day run into a word", swap(since, since + "Tonight"), ["since:amount"])
+    check("the day with more digits", swap(since, since + "1"), ["since:amount"])
+    # 2: the limit on ruled_out holds for all lines of a suspicion
+    lead = next(one for one in scene.truth["leads"] if one["name"] == "fee")
+    clears = scene.tags[lead["tags"][0]][0]
+    line = "ruled_out: %s" % scene.right("ruled_out", "fee", hashes)
+    junk = lambda n, size: "".join("ruled_out: %s | %s\n" % (lead["label"], ", ".join(
+        "CE-%d" % (900000 + 100 * i + k) for k in range(size))) for i in range(n))
+    check("seven lines of twelve ids that clear nothing beside the right one", swap(line, junk(6, 12) + line),
+          ["ruled_out:fee (73 ids, the limit is 12)"])
+    check("twelve ids over two lines", swap(line, junk(1, 11) + line), [])
+    check("thirteen ids over two lines", swap(line, junk(1, 12) + line), ["ruled_out:fee (13 ids, the limit is 12)"])
+    check("the same id on two lines", swap(line, "%s\n%s" % (line, line)), [])
+    # 4: paths of a cause
+    run = faults["hall"]["cause"][2][0]
+    both = "%s/%s" % (repo, paths[1])
+    for label, named, wrong in (
+            ("a remark in brackets", "%s/%s (round)" % (repo, paths[0]), []),
+            ("a remark with brackets and a comma", "%s/%s (round(), then added up)" % (repo, paths[0]), []),
+            ("a remark with a call and words", "%s/%s (see round() there)" % (repo, paths[0]), []),
+            ("a line number and a remark", "%s/%s:12 (round)" % (repo, paths[0]), []),
+            ("two files of the fault", "%s/%s, %s" % (repo, paths[0], both), []),
+            ("two files of the fault with and", "%s/%s and %s (the run)" % (repo, paths[0], both), []),
+            ("a second file that is not of the fault", "%s/%s, %s/settlement_worker/crate_refunds/send.py" % (
+                repo, paths[0], repo), ["cause:amount"]),
+            ("the unrelated file first", "%s/settlement_worker/crate_refunds/send.py + %s/%s" % (repo, repo, paths[0]),
+             ["cause:amount"]),
+            ("an unrelated file in the remark", "%s/%s (or send.py)" % (repo, paths[0]), ["cause:amount"]),
+            ("only a remark", "(%s/%s)" % (repo, paths[0]), ["cause:amount"]),
+            ("a word behind the path", "%s/%s round" % (repo, paths[0]), ["cause:amount"])):
+        check("cause, " + label, swap(cause, "cause: %s | %s" % (named, commit)), wrong)
+    # 5: blank lines do not decide the grouping when they are everywhere
+    lines = right.strip().split("\n")
+    entries, rest = [lines[i:i + 3] for i in range(0, 15, 3)], lines[15:]
+    for order in ((1, 2, 0), (2, 1, 0), (1, 0, 2), (2, 0, 1), (0, 1, 2)):
+        turned = [entry[i] for entry in entries for i in order]
+        check("a blank line between all lines, order %s" % "".join(map(str, order)), "\n\n".join(turned + rest), [])
+    turned = [entry[i] for entry in entries for i in (1, 2, 0)]
+    check("blank lines everywhere and a wrong day", "\n\n".join(turned + rest).replace(since, "since: %s" % later, 1),
+          ["since:amount"])
+    last = entries[0] + entries[2] + entries[3] + entries[4][:2] + ["proof: CE-900000", entries[4][2], entries[1][0]]
+    check("blank lines everywhere, a cause first, and a bare cause behind two proof lines", "\n\n".join(last + rest),
+          ["since:hall", "proof:hall"])
+    # 6: ids joined by + or /, or in angle brackets
+    proof = next(line for line in lines if line.startswith("proof: "))
+    ids = ["RF-900099"] + proof[len("proof: "):].split(", ")
+    for label, given in (("angle brackets", ", ".join("<%s>" % i for i in ids)), ("plus", "+".join(ids)),
+                         ("slashes", "/".join(ids)), ("lid= and slashes", "/".join("lid=" + i if "-" in i else i for i in ids))):
+        check("proof with " + label, swap(proof, "proof: " + given), [])
+    refunds = ["RF-%d" % (900000 + n) for n in range(13)]
+    for label, given in (("angle brackets", " ".join("<%s>" % i for i in refunds)), ("plus", "+".join(refunds)),
+                         ("slashes", "/".join(refunds))):
+        read = scene._ids([given])
+        case("judge, ids in %s are each read" % label, read == set(refunds), read)
+        check("too many ids with " + label, swap(proof, proof + ", " + given),
+              ["proof:amount (%d ids, the limit is 12)" % (13 + len(ids) - 1)])
+    scene.tags = dict(scene.tags, composite=["RF-900001 2026-03-01", "RF-900005 RF-900009"], single=["RF-900001", "RF-900002"])
+    for given, read in (("RF-900001/2026-03-01", {"RF-900001 2026-03-01"}), ("RF-900001/RF-900002", {"RF-900001", "RF-900002"}),
+                        ("RF-900001/2026-03-01/RF-900003", {"RF-900001", "RF-900003"})):
+        found = scene._ids([given])
+        case("judge, %s is read as %d" % (given, len(read)), found == read, found)
+
+
 def two_repos_cases(tmp, base):
     """Every repo with a cause needs a test of its own that fails without the change."""
     loaded = framework.load()
@@ -1944,6 +2046,7 @@ def pack_cases(tmp):
     trail_cases(tmp, base, known)
     spoil_cases(tmp)
     lead_cases()
+    judge_cases()
     pack_proof_cases(tmp, base, known)
     make_run.long_world.use()
 

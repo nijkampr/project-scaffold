@@ -447,7 +447,7 @@ class Scene:
             block = entries.get(fault["name"], {})
             if not _names(block, fault, hashes):
                 wrong.append(named("cause", fault["name"]))
-            if not any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]):
+            if not _since(block, fault) or len(set(_DAY.findall(" ".join(block.get("since", []))))) > 1:
                 wrong.append(named("since", fault["name"]))
             ids = self._ids(block.get("proof", []))
             if len(ids) > MAX_PROOF or not all(ids & set(self.tags[tag]) for tag in fault["proof"]):
@@ -461,9 +461,9 @@ class Scene:
         lines = [line.partition("|") for line in given.get("ruled_out", [])]
         for lead in self.truth["leads"]:
             clears = {i for tag in lead["tags"] for i in self.tags[tag]}
-            cited = [self._ids([why]) for what, _, why in lines if re.search(lead["called"], what, re.I)]
-            if len(lines) > MAX_RULED or not any(len(ids) <= MAX_PROOF and ids & clears for ids in cited):
-                wrong.append(named("ruled_out", lead["name"]) + _over(max(cited, key=len, default=())))
+            ids = self._ids([why for what, _, why in lines if re.search(lead["called"], what, re.I)])
+            if len(lines) > MAX_RULED or len(ids) > MAX_PROOF or not ids & clears:
+                wrong.append(named("ruled_out", lead["name"]) + _over(ids))
         for number, name in sorted(self.truth["reports"].items()):
             one = said.get(number, "")
             if name is None:
@@ -499,19 +499,21 @@ class Scene:
     def _ids(self, lines):
         """The ids on the lines of an answer. Words beside them are no ids: an id is one this world has tagged, or looks like
         one of those, with other letters and digits. The name of its field may stand before it, as in lid=so-1-0618-00105. So nobody gets past the limit with ids that could be right. A key of
-        more than one column is one id."""
+        more than one column is one id. Ids can stand in angle brackets and be joined by + or /. What is joined by / is one key
+        when all of it together names one, and else each part is read by itself."""
         tagged = {ident for idents in self.tags.values() for ident in idents}
         shapes = {_shape(ident) for ident in tagged if re.search(r"\d", ident)}
         sizes = sorted({len(ident.split(" ")) for ident in tagged}, reverse=True)
 
         def slashed(match):
-            """A key with slashes becomes the same key with spaces, between commas."""
-            key = match.group(0).strip(".:").replace("/", " ")
-            return ",%s," % key if key in tagged or _shape(key) in shapes else match.group(0)
+            """A key with slashes becomes the same key with spaces, and else its parts become ids of their own."""
+            parts = match.group(0).strip(".:").split("/")
+            key = " ".join(parts)
+            return ",%s," % (key if key in tagged or _shape(key) in shapes else ",".join(parts))
 
         named, found = re.compile(r"(?<![\w=])(?:%s)=(?=\S)" % "|".join(sorted(map(re.escape, self.fields)))), set()
         for text in lines:
-            text = re.sub(r"[^\s,;()\[\]\"']+(?:/[^\s,;()\[\]\"']+)+", slashed, named.sub("", text))
+            text = re.sub(r"[^\s,;()\[\]<>+\"']+(?:/[^\s,;()\[\]<>+\"']+)+", slashed, named.sub("", text))
             for curly, straight in ("\u201c\"", "\u201d\"", "\u201e\"", "\u2018'", "\u2019'"):
                 text = text.replace(curly, straight)
             for quoted in re.findall(r'"([^"]*)"', text):
@@ -519,7 +521,7 @@ class Scene:
                 if " " in key and (key in tagged or _shape(key) in shapes and not tagged & set(key.split(" "))):
                     found.add(key)
                     text = text.replace('"%s"' % quoted, ",")
-            for part in re.split(r'[,;()\[\]"]', text):
+            for part in re.split(r'[,;()\[\]<>+"]', text):
                 words = [word.strip(".:'") for word in part.split()]
                 # the tagged ones first, so that no word before one makes another id of it
                 for fits in (lambda key: key in tagged), (lambda key: _shape(key) in shapes):
@@ -545,7 +547,7 @@ class Scene:
                          sum(bool(ids & set(self.tags[tag])) for tag in fault["proof"]) if len(ids) <= MAX_PROOF else 0,
                          sum(name == fault["name"] and _same(said.get(number, ""), commit)
                              for number, name in self.truth["reports"].items()),
-                         any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]))
+                         _since(block, fault))
                 if any(score):
                     pairs.append((tuple(-part for part in score), place, order, fault["name"]))
         taken = set()
@@ -579,7 +581,12 @@ def _over(ids):
 def _blocks(parts):
     """The entries of an answer, one for each cause line. parts: its (cause, since or proof, value, whether a blank line is
     before it). A line before a cause belongs to that cause when the entry has no such line after it, and there are enough of
-    them for every entry. A blank line around a whole entry sets it apart. Any other line belongs to the cause before it."""
+    them for every entry. A blank line around a whole entry sets it apart. Any other line belongs to the cause before it.
+
+    An answer that does not open with a cause and has a blank line before every line is read as one without blank lines:
+    those set nothing apart."""
+    if parts and parts[0][0] != "cause" and all(gap for _, _, gap in parts[1:]):
+        parts = [(key, value, False) for key, value, _ in parts]
     keys = [key for key, _, _ in parts]
     causes = [place for place, key in enumerate(keys) if key == "cause"]
     runs = [key for place, key in enumerate(keys) if not place or keys[place - 1] != key]
@@ -612,8 +619,20 @@ _HASH = re.compile(r"\b[0-9a-f]{7,40}\b")
 
 
 def _hash(text):
-    """The first commit in a text, or nothing."""
-    return (_HASH.findall(text) or [""])[0]
+    """The commit a text names, or nothing when it names none or more than one: that is a hedge."""
+    found = _HASH.findall(text)
+    one = max(found, key=len, default="")
+    return one if all(_same(one, other) for other in found) else ""
+
+
+_DAY = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+_TIME = r"(?:T\d\d(?::\d\d){0,2}(?:\.\d+)?Z?)?"  # a time may stand behind a day
+
+
+def _since(block, fault):
+    """Whether the first since line of a block starts with a day the fault can have begun on."""
+    line = (block.get("since") or [""])[0]
+    return any(re.match(r"%s%s(?!\w)" % (day, _TIME), line) for day in fault["since"])
 
 
 def _same(one, other):
@@ -622,15 +641,35 @@ def _same(one, other):
 
 
 def _commit(block):
-    return _hash((block.get("cause") or [""])[0].partition("|")[2].lower())
+    """The commit behind the bar of the cause line. A second one anywhere on the line is a hedge."""
+    line = (block.get("cause") or [""])[0].lower()
+    return _hash(line) if _HASH.search(line.partition("|")[2]) else ""
 
 
 def _names(block, fault, hashes):
-    """Whether the cause line of a block has a commit that brought the fault in, and one of its files."""
-    path = re.sub(r"^(\.{0,2}/)+|:[\d-]+$", "", (block.get("cause") or [""])[0].partition("|")[0].strip())
-    return any(_same(_commit(block), hashes[repo][subject]) and any(
-        ("%s/%s" % (repo, p)).endswith("/" + path) or path == "%s/%s" % (repo, p) for p in paths if path)
-               for repo, subject, paths in fault["causes"])
+    """Whether the cause line of a block has a commit that brought the fault in, and one of its files. It may name more
+    files, when each is one of the fault, and say something in brackets behind a file. A file named there counts too."""
+    text, remarks = (block.get("cause") or [""])[0].partition("|")[0].strip(), []
+    while True:
+        text, found = _REMARK.subn(lambda m: remarks.append(m.group(1)) or "", text)
+        if not found:
+            break
+    named = [one for one in _AND.split(text) if one]
+    more = [one for remark in remarks for one in _FILE.findall(remark)] if named else []
+    named = [re.sub(r"^(\.{0,2}/)+|:[\d-]+$", "", one) for one in named + more]
+
+    def among(path, repo, paths):
+        return any(("%s/%s" % (repo, p)).endswith("/" + path) or path == "%s/%s" % (repo, p) for p in paths if path)
+
+    of_fault = all(any(among(one, repo, paths) for repo, _, paths in fault["causes"]) for one in named)
+    return of_fault and any(_same(_commit(block), hashes[repo][subject]) and any(among(one, repo, paths) for one in named)
+                            for repo, subject, paths in fault["causes"])
+
+
+# in brackets behind a file, with at most one pair of brackets inside
+_REMARK = re.compile(r"\s*\(((?:[^()]|\([^()]*\))*)\)(?=\s*(?:$|[,;+&]|(?:and|or)\s))")
+_AND = re.compile(r"\s*[,;]\s*|\s+(?:and|or|\+|&)\s+")
+_FILE = re.compile(r"[\w./-]+\.(?:py|json|md|sql|sh|csv)\b")
 
 
 def repair_lines(text):
