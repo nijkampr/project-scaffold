@@ -1098,7 +1098,7 @@ cat > "$tmp/cbin/ccusage" <<'C'
 #!/bin/sh
 # Fake ccusage. CCALL: every call with all its arguments. CCLOG: the daily calls only. CC_OLD=1: no "claude" subcommand
 # (ccusage 18 and older). HANG=1: the daily call never ends (its pid goes to HANGPIDS). CCENV: every call with the value of DO_NOT_TRACK.
-# HANGBLOCKS=1, HANGMONTHLY=1: that call never ends.
+# HANGBLOCKS=1, HANGMONTHLY=1: that call never ends. HANGAFTER=1: the daily call prints its whole answer and then never ends.
 all="$*"
 [ -n "${CCALL:-}" ] && echo "$all" >> "$CCALL"
 [ -n "${CCENV:-}" ] && echo "DNT=${DO_NOT_TRACK-unset} $all" >> "$CCENV"
@@ -1113,7 +1113,8 @@ case "$1" in
     [ -n "${HANGWRAP:-}" ] && { sleep 60 & echo $! >> "${HANGPIDS:-/dev/null}"; wait; }
     [ -n "${DAILY_EMPTY:-}" ] && exit 0
     if [ -n "${DAILY_JSON:-}" ]; then printf '%s' "$DAILY_JSON"
-    else printf '{"daily":[{"period":"%s","totalCost":%s,"modelBreakdowns":[{"modelName":"claude-opus-9","cost":6},{"modelName":"claude-haiku-9","cost":4}]}]}' "$(date +%Y-%m-%d)" "${DAILY_COST:-10}"; fi ;;
+    else printf '{"daily":[{"period":"%s","totalCost":%s,"modelBreakdowns":[{"modelName":"claude-opus-9","cost":6},{"modelName":"claude-haiku-9","cost":4}]}]}' "$(date +%Y-%m-%d)" "${DAILY_COST:-10}"; fi
+    [ -n "${HANGAFTER:-}" ] && { echo $$ >> "${HANGPIDS:-/dev/null}"; exec sleep 60; } ;;
   blocks) [ -n "${HANGBLOCKS:-}" ] && { echo $$ >> "${HANGPIDS:-/dev/null}"; exec sleep 60; }
     [ -n "${BLOCKS:-}" ] && printf '%s' "$BLOCKS" ;;
   monthly) [ -n "${HANGMONTHLY:-}" ] && { echo $$ >> "${HANGPIDS:-/dev/null}"; exec sleep 60; }
@@ -1413,16 +1414,18 @@ limitis "cost: a time limit that is set is used" 7 7
 
 # Figures that are old are not shown as current: a cache older than an hour, or from an earlier day, prints nothing.
 ohome="$tmp/ohome"; ocache="$ohome/.claude/.cache"
-oldcache() { # <day, "" for none> <age in seconds>
+oldcache() { # <day: "today" (taken now), another date, or "" for none> <age in seconds, negative for a time ahead>
+  local d=$1; [ "$d" != today ] || d=$(date +%Y-%m-%d)
   rm -rf "$ohome"; mkdir -p "$ocache"
-  jq -nc --arg d "$1" '{today: 77, month: 88} + (if $d == "" then {} else {day: $d} end)' > "$ocache/statusline-cost.json"
-  touch -t "$(ago "$2")" "$ocache/statusline-cost.json"
+  jq -nc --arg d "$d" '{today: 77, month: 88} + (if $d == "" then {} else {day: $d} end)' > "$ocache/statusline-cost.json"
+  if [ "$2" -ge 0 ]; then touch -t "$(ago "$2")" "$ocache/statusline-cost.json"; else touch -t "$(ahead "${2#-}")" "$ocache/statusline-cost.json"; fi
 }
 ocost() { HOME="$ohome" PATH="$tmp/cbin:$PATH" BLOCKS= sh "$root/kit/lib/statusline-cost.sh" 2>/dev/null; }
 oover() { waitfor '[ -f "$ocache/.refresh-failed" ] && [ ! -d "$ocache/.lock" ]'; }
-tdy=$(date +%Y-%m-%d); shown="0 77 - - - - - 88"
+ahead() { date -v+"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "$1 seconds" +%Y%m%d%H%M.%S; }
+shown="0 77 - - - - - 88"
 for a in "3500 yes" "3700 no" "432000 no"; do
-  oldcache "$tdy" "${a% *}"; touch "$ocache/.refresh-failed"; o=$(ocost)
+  oldcache today "${a% *}"; touch "$ocache/.refresh-failed"; o=$(ocost)
   if [ "${a#* }" = yes ]; then upx "cost: a cache of ${a% *} seconds is still shown" '[ "$o" = "$shown" ]'
   else upx "cost: a cache of ${a% *} seconds is not shown" '[ -z "$o" ]'; fi
 done
@@ -1430,24 +1433,31 @@ oldcache 2000-01-01 5; touch "$ocache/.refresh-failed"; o=$(ocost)
 upx "cost: a cache from an earlier day is not shown, however new the file is" '[ -z "$o" ]'
 oldcache "" 5; touch "$ocache/.refresh-failed"; o=$(ocost)
 upx "cost: a cache that names no day is not shown" '[ -z "$o" ]'
-oldcache 2000-01-01 5; o=$(ocost); waitfor '[ "$(jq -r .day "$ocache/statusline-cost.json" 2>/dev/null)" = "$tdy" ] && [ ! -d "$ocache/.lock" ]'; o2=$(ocost)
+oldcache 2000-01-01 5; o=$(ocost); waitfor '[ "$(jq -r .day "$ocache/statusline-cost.json" 2>/dev/null)" = "$(date +%Y-%m-%d)" ] && [ ! -d "$ocache/.lock" ]'; o2=$(ocost)
 upx "cost: a cache from an earlier day is refreshed at once, and the new figures are shown" '[ -z "$o" ] && [ "$o2" = "0 10 - - - 60 - 123.4" ]'
 # A ccusage slower than the limit with an old cache: nothing is shown, before and after the refresh fails.
-for c in "$tdy 432000" "2000-01-01 120"; do
+# A file time in the future (the clock went back) says nothing about the age: not shown, and refreshed.
+oldcache today -10800; o=$(ocost); waitfor '[ "$(jq -r .today "$ocache/statusline-cost.json" 2>/dev/null)" = 10 ] && [ ! -d "$ocache/.lock" ]'; o2=$(ocost)
+upx "cost: a cache with a file time ahead of the clock is not shown, and is refreshed" '[ -z "$o" ] && [ "$o2" = "0 10 - - - 60 - 123.4" ]'
+for c in "today 432000" "2000-01-01 120"; do
   oldcache "${c% *}" "${c#* }"; rm -f "$HANGPIDS"
   o=$(HANG=1 CC_CCUSAGE_TIMEOUT=1 ocost); oover; o2=$(HANG=1 CC_CCUSAGE_TIMEOUT=1 ocost)
   upx "cost: ccusage past the limit and a cache of ${c% *}, ${c#* } seconds old, shows nothing" '[ -z "$o$o2" ] && [ -f "$ocache/.refresh-failed" ]'
 done
 # blocks or monthly cut off by the limit: the answer is missing, not empty, so the refresh fails and the old figures stay.
 partcase() { # <description> <HANGBLOCKS> <HANGMONTHLY> <PATH for the script>
-  oldcache "$tdy" 120; rm -f "$HANGPIDS"
-  HOME="$ohome" PATH="$4" BLOCKS= HANGBLOCKS="$2" HANGMONTHLY="$3" CC_CCUSAGE_TIMEOUT=1 sh "$root/kit/lib/statusline-cost.sh" --refresh >/dev/null 2>&1
+  oldcache today 120; rm -f "$HANGPIDS"
+  HOME="$ohome" PATH="$4" BLOCKS= HANGBLOCKS="$2" HANGMONTHLY="$3" HANGAFTER="${5:-}" CC_OLD="${6:-}" CC_CCUSAGE_TIMEOUT=1 sh "$root/kit/lib/statusline-cost.sh" --refresh >/dev/null 2>&1
   upx "$1" '[ -s "$HANGPIDS" ] && [ -f "$ocache/.refresh-failed" ] && [ "$(ocost)" = "$shown" ]'
 }
 partcase "cost: blocks past the limit keeps the old figures" 1 "" "$tmp/cbin:$PATH"
 partcase "cost: monthly past the limit keeps the old figures" "" 1 "$tmp/cbin:$PATH"
 partcase "cost: blocks past the limit of perl keeps the old figures" 1 "" "$tmp/notimeout"
 partcase "cost: monthly past the limit of perl keeps the old figures" "" 1 "$tmp/notimeout"
+# A daily call that printed its whole answer and was then cut off is not a good answer either.
+partcase "cost: daily cut off after its answer keeps the old figures" "" "" "$tmp/cbin:$PATH" 1
+partcase "cost: daily cut off by the limit of perl after its answer keeps the old figures" "" "" "$tmp/notimeout" 1
+partcase "cost: the plain daily cut off after its answer keeps the old figures" "" "" "$tmp/cbin:$PATH" 1 1
 # Without ccusage, or without jq, nothing is printed and nothing is created.
 mkdir -p "$tmp/nojq" "$tmp/nogh"; for t in bash cat mkdir; do ln -sf "$(command -v $t)" "$tmp/nojq/$t"; done; for t in bash cat jq mkdir; do ln -sf "$(command -v $t)" "$tmp/nogh/$t"; done
 mkdir -p "$tmp/cbin2"; ln -sf "$tmp/cbin/ccusage" "$tmp/cbin2/ccusage"; ln -sf "$(command -v mkdir)" "$tmp/cbin2/mkdir"

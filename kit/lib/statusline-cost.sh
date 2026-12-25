@@ -139,15 +139,16 @@ refresh() {
   case "$since" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) touch "$fail_marker" 2>/dev/null; return 1 ;; esac
 
   # daily, last 7 days: per-day totals and the model mix, for f2, f6 and f7.
-  days=$(ccu daily --since "$since" --json)
+  days=$(ccu daily --since "$since" --json); _d=$?
   if [ -z "$days" ]; then
     # No answer. When the claude subcommand does not exist (ccusage 18 and older) the plain command is Claude Code alone.
     # A call that was stopped is a failure, not a missing command.
     DO_NOT_TRACK=1 limited ccusage claude --help >/dev/null 2>&1; _rc=$?
-    if [ "$_rc" -ne 0 ] && ! cut_off "$_rc"; then old_form=1; days=$(ccu daily --since "$since" --json); fi
+    if [ "$_rc" -ne 0 ] && ! cut_off "$_rc"; then old_form=1; days=$(ccu daily --since "$since" --json); _d=$?; fi
   fi
-  # Still no answer for the days: remember the failure and stop, so blocks and monthly are not asked for nothing either.
-  if [ -z "$days" ]; then
+  # No answer for the days, or a call that was stopped after it printed one: remember the failure and stop, so blocks and
+  # monthly are not asked for nothing either.
+  if [ -z "$days" ] || cut_off "$_d"; then
     touch "$fail_marker" 2>/dev/null
     return 1
   fi
@@ -209,7 +210,8 @@ else
   # only inside kept that pipe open until the refresh ended.
   age=$(( $(date +%s) - $(mtime "$cache_file") ))
   current=1
-  [ "$age" -lt "$max_age" ] && [ "$(jq -r '.day' "$cache_file" 2>/dev/null)" = "$(date +%Y-%m-%d)" ] || current=""
+  # A negative age (the clock went back, the file time is ahead of it) says nothing about how old the figures are.
+  [ "$age" -ge 0 ] && [ "$age" -lt "$max_age" ] && [ "$(jq -r '.day' "$cache_file" 2>/dev/null)" = "$(date +%Y-%m-%d)" ] || current=""
   if { [ "$age" -ge "$ttl" ] || [ -z "$current" ]; } && ! failed_lately; then start_refresh; fi
   # Figures of an hour ago or of another day would read as today's: print nothing, so the status line leaves them out.
   [ -n "$current" ] || exit 0
