@@ -8,6 +8,7 @@ validate_incident.py.
 Each solution of solutions_c.py is graded by score.py: the references pass every part, and each wrong one fails exactly
 the parts it names, a wrong fix exactly the hidden tests it names.
 """
+import copy
 import json
 import os
 import re
@@ -29,9 +30,10 @@ from validate_incident import COUNT, WK, check, git, read, write  # noqa: E402
 RUN = WK + "/settlement_worker/payoutrun.py"
 
 
-# seeds of the simulation when a solution is graded here: each wrong one of solutions_c.py fails on the first or the
-# second, and the 30 of a real grading would take the macOS job of CI past its limit. command_line() grades with all 30.
+# seeds of the simulation when a solution is graded here: the 30 of a real grading would take the macOS job of CI past
+# its limit. command_line() grades with all 30, and prove_incident_c.py runs the right solutions over 300.
 SIM_SEEDS = 2
+GRADED_SEEDS = 30
 
 
 def ids_of(truth):
@@ -97,9 +99,36 @@ def ids_of(truth):
     }
 
 
+def seeds_of_a_grading(truth):
+    text = read(os.path.join(HERE, "hidden_c", "test_fix.py"))
+    found = re.findall(r"^SIM_SEEDS = (\d+)\b", text, re.M)
+    check("a grading plays %d seeds of each simulation" % GRADED_SEEDS,
+          found == [str(GRADED_SEEDS)] and "sim_seeds" not in truth.facts, (found, truth.facts.get("sim_seeds")))
+
+
+# the answers differ from solution to solution, the code of most does not: the same code on the same world is one run of
+# the tests. Nearly all of the time of the judge is those runs.
+RUNS, SAME_CODE = {}, []
+
+
+def one_run_of_the_same_code(real):
+    def grade_fix(truth, workspace, work):
+        if not SAME_CODE:
+            return real(truth, workspace, work)
+        if SAME_CODE[0] not in RUNS:
+            RUNS[SAME_CODE[0]] = real(truth, workspace, work)
+        return copy.deepcopy(RUNS[SAME_CODE[0]])
+    return grade_fix
+
+
+score.grade_fix = one_run_of_the_same_code(score.grade_fix)
+
+
 def judged(truth, solution, values):
     name, folder = solution["name"], os.path.join(shared.SCRATCH, solution["name"])
     workspace, first, after = shared.lay_out(truth, solution, values, folder)
+    # a fix that is not committed, or left on a branch, has the same edits and another main
+    SAME_CODE[:] = [truth.world] if solution["edits"] is solutions_c.FIX and "fix" not in solution["fails"] else []
     got = score.grade(truth, workspace, first, after)
     failed = {part for part, good in got["parts"].items() if not good}
     check("%s: fails %s" % (name, ", ".join(sorted(solution["fails"])) or "nothing"),
@@ -185,6 +214,7 @@ def main(argv):
         try:
             truth = score.Truth.make(os.path.join(shared.SCRATCH, "truth"), seed, "c")
             values = ids_of(truth)
+            seeds_of_a_grading(truth)
             truth.facts["sim_seeds"] = SIM_SEEDS
             sections = [(names_of_the_leads, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
             sections += [(judged, (truth, s, values)) for s in solutions_c.SOLUTIONS]

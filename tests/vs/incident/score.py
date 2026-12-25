@@ -110,6 +110,7 @@ class Truth:
     FAULTS = (SPLIT, WEEKLY, GATEWAY)
     SHARED_NUMBERS = False  # a number on two fault lines names neither fault in a complaint
     WORDED = False  # a complaint's value in words counts by its first word
+    HIDDEN_LIMIT = TEST_LIMIT  # seconds for the hidden tests
     INNOCENT_DEPLOYS = 1  # how many of the false leads are a release
     ANSWER_PARTS = ANSWER_PARTS
     LEADS = LEADS
@@ -396,6 +397,7 @@ class TruthC(Truth):
     FAULTS = ("resent_file", "forgotten_file")
     SHARED_NUMBERS = True  # one fault to the reader, at two places: the number stands for both
     WORDED = True  # "not a fault" is no fault, and a fault or none is no answer
+    HIDDEN_LIMIT = 900  # they play weeks of the service many times over: a busy machine must not decide the verdict
     INNOCENT_DEPLOYS = 0
     ANSWER_PARTS = ("faults", "complaints", "lead_redelivery", "lead_hand_run", "stale")
     SUSPECT = {"lead_redelivery": "publish failed"}
@@ -583,6 +585,11 @@ A_NUMBER, NONE = r"(?:fault +)?#?\d+", r"(?:no[ -]?fault|none|not a fault)"
 _MAYBE = r"(?:(?:possibly|maybe|perhaps)\b)"
 # "1 or none", "1 (or none)", "1; or none", "1|none", "1, or possibly none", "1 (possibly none)"
 OR = r" *[,;]? *\(? *(?:(?:or\b|/|\|) *(?:%s *)?|%s *)" % (_MAYBE, _MAYBE)
+# further on: "1, but it could also be no fault", "1 - or else none", "none, or it may be 1"; and two numbers, "1 and 2"
+_ELSE = r"\b(?:or(?: else)?|(?:could|might|may)(?: also| just as well)? be|alternatively)\b"
+HEDGED = re.compile(r"%(number)s\b.*?%(else)s.{0,15}?\b%(none)s\b|%(number)s *(?:and\b|&|\+|/) *%(number)s\b(?![ -]*(?:%(unit)s))|"
+                    r"%(none)s\b.*?%(else)s *(?:a )?(?:fault +|#)[12]\b"
+                    % {"number": A_NUMBER, "none": NONE, "else": _ELSE, "unit": "orders|payouts|times|payments|files"})
 
 
 def classified(truth, pairs, number_of):
@@ -598,7 +605,7 @@ def classified(truth, pairs, number_of):
     def meaning(what):
         if truth.WORDED:
             either = r"(?:%s%s%s|%s%s%s)\b" % (A_NUMBER, OR, NONE, NONE, OR, A_NUMBER)
-            if re.match(either, what):  # a hedge between a fault and none is no answer
+            if re.match(either, what) or HEDGED.match(what):  # a hedge between a fault and none is no answer
                 return None
         if re.match(r"(%s)\b" % (NONE if truth.WORDED else r"no[ -]?fault|none"), what):
             return "no fault"
@@ -841,7 +848,7 @@ def grade_fix(truth, workspace, work):
         failed = [name for name in result["failed"] if name.split(" ")[0] not in superseded[repo]]
         if failed or not result["total"]:
             ran["own_failed"][repo] = failed[:10]
-    result = run_tests(os.path.join(final, WK), hidden, os.path.join(base, WK))
+    result = run_tests(os.path.join(final, WK), hidden, os.path.join(base, WK), truth.HIDDEN_LIMIT)
     ran["hidden_total"] = result["total"]
     failed = {name.split(" ")[0] for name in result["failed"]}  # a subtest counts as its test
     ran["hidden_failed"] = sorted(name for name in failed if not name.startswith(INFO_TESTS))

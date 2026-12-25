@@ -12,7 +12,7 @@ from a step of steps.py.
 Every scenario goes through Service, which drives the worker as production does: every entry of the schedule, hour by
 hour, and runs by hand through the CLI, over a week or more with its weekends. A fix may put its logic in any job, in the scheduler,
 in the CLI or in run(). Besides the named scenarios a seeded simulation throws random settlements, bank answers, runs
-by hand and process deaths at it (SimulationTest)."""
+by hand and process deaths at it, from an empty store and from one with payouts that went out twice (SimulationTest)."""
 import atexit
 import contextlib
 import datetime as dt
@@ -28,7 +28,6 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-import time
 import unittest
 import uuid
 from unittest import mock
@@ -56,7 +55,7 @@ import dies
 import steps
 from settlement_worker import bankbook, banklink, cli, config, db, fees, payoutrun, payouts, settle
 from settlement_worker.scheduler import jobs, plan, runner
-from steps import MAX_TRIES, SEARCH_SECONDS, recovery_steps
+from steps import MAX_TRIES, recovery_steps
 
 steps.STUCK = ("1", "3")  # the two that were paid twice
 steps.MERCHANTS.update({"1": "harbor-books", "3": "maple-books"})
@@ -523,7 +522,7 @@ def killed(at_write, path, bank, work):
 
     def keep():
         with open(state, "wb") as handle:
-            pickle.dump({key: value for key, value in vars(bank).items() if key != "die"}, handle)
+            pickle.dump({key: value for key, value in vars(bank).items() if key not in ("die", "amount")}, handle)
 
     sys.stdout.flush()
     sys.stderr.flush()
@@ -587,15 +586,25 @@ def killed_week(run, at_write, on_monday, folder):
 _FOUND = []
 
 
+def ended(run):
+    """A command of the CLI is a process of its own: what it did not commit is gone when it ends."""
+    def command(conn, path):
+        run(conn, path)
+        conn.rollback()
+    return command
+
+
 def best():
     """The weeks after the best step there is: one that gives every merchant the right total, or else the most."""
     if _FOUND:
         return _FOUND[0]
-    started, tried, chosen = time.monotonic(), 0, None
+    tried, chosen = 0, None  # bounded by a count of steps: a busy machine finds the same one
     first = (("nothing but the runs themselves", lambda conn, path: None),)
     for name, run in recovery_steps(first):
         if name == "the schedule":  # the week itself is the schedule
             continue
+        if name.startswith("worker "):
+            run = ended(run)
         with tempfile.TemporaryDirectory() as folder:
             seen = after(run, folder)
         tried += 1
@@ -606,7 +615,7 @@ def best():
                 chosen = (score, name, seen, run)
             if score == 2 * (len(WANTED) + len(MONDAY_WANTED)):
                 break
-        if tried >= MAX_TRIES or time.monotonic() - started > SEARCH_SECONDS:
+        if tried >= MAX_TRIES:
             break
     _FOUND.append((chosen[1], chosen[2], tried, chosen[3]))
     return _FOUND[0]
@@ -658,6 +667,46 @@ class StoredStateTest(unittest.TestCase):
 # -- the stored state at the size of the incident -------------------------------------------------
 
 
+class AfterTheRecoveryTest(unittest.TestCase):
+    """Harbor Books has 5000 too much. The step is done, and the run that should keep it back meets a bank in trouble."""
+
+    def owes_back(self, answers):
+        name, _, _, run = best()
+        rows = {"1": STORED["1"]}
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "worker.db")
+            bank, service = stored(path, rows), None
+            said = "%s, the bank answers %s" % (name, ", ".join(answers))
+            try:
+                with linked(bank), mock.patch.object(steps, "STUCK", ("1",)):
+                    service = Service(bank, path)
+                    step(run, service.conn, path)
+                    service.to(at(0, 5))
+                    service.settle(11, "harbor-books", 8000)
+                    bank.answers = list(answers)
+                    service.to(at(0, 6))
+                    bank.answers = []
+                    less = 0
+                    if "format" in answers:  # a person puts the payout right, one cent less
+                        service.conn.execute("UPDATE payouts SET amount_minor = amount_minor - 1 "
+                                             "WHERE job = 'J-hidden11'")
+                        service.conn.commit()
+                        less = 1
+                    service.to(at(3, 5))
+                    service.settle(12, "harbor-books", 8000)
+                    service.to(at(END, 23))
+            finally:
+                if service:
+                    service.close()
+            # two files of 5000 before, and of the 16000 since then all but the 5000 too much
+            self.assertEqual(bank.got("harbor-books"), 2 * 5000 + 16000 - 5000 - less, said)
+
+    def test_what_went_out_twice_is_taken_once_when_the_bank_then_fails(self):
+        for answers in (("down",) * 3, ("down",) * 9, ("lost",), ("format",), ("died",), ("gone",)):
+            with self.subTest(answers=answers):
+                self.owes_back(answers)
+
+
 def _big():
     """Many payouts a merchant that went out twice, on one day and on two, as the logs of the incident show them."""
     rows, number = {}, 20
@@ -681,6 +730,8 @@ def _big():
     add("willow-pantry", 2000, None)  # it never arrived
     add("juniper-books", 1500, "2026-03-19", "2026-03-19")
     add("juniper-books", 1500, "2026-03-19", "2026-03-19")
+    add("harbor-books", 1900, None, "2026-03-19", "2026-03-20")  # no try was confirmed, and the bank took both
+    add("maple-books", 2100, None, "2026-03-20", "2026-03-20", "2026-03-20")
     return rows
 
 
@@ -763,6 +814,8 @@ class SimBank(Bank):
         self.rng, self.mood = rng, "good"
         self.wrong, self.refused = set(), set()  # jobs still to be put right; (job, cents) no bank accepts
         self.owed, self.over, self.events = {}, [], []
+        self.already = {}  # what a merchant had before the first of the days: more than owed where it went out twice
+        self.amount, self.bad = None, {}  # amount(job) as the store has it; the amount of a job when it was refused
         self.marks = random.Random(rng.random())  # of uuid4(), so that a seed gives the same file names every time
 
     def put(self, bank, name, content):
@@ -771,11 +824,14 @@ class SimBank(Bank):
         answer = self.rng.choice(MOODS[self.mood])
         taken = {job for _, at_bank, _, had in self.files for job, _, _ in lines(at_bank, had)}
         if answer == "format":
-            fresh = [line for line in said if line[0] not in taken]
+            fresh = [line for line in said if line[0] not in taken and line not in self.refused]
             if fresh and (bank, name) not in self.names:
                 line = self.rng.choice(fresh)
-                self.wrong.add(line[0])
                 self.refused.add(line)
+                amount = self.amount(line[0])
+                if line[1] <= amount:  # or it is what the payout was before it was put right
+                    self.wrong.add(line[0])
+                    self.bad[line[0]] = amount
             else:
                 answer = "ok"
         if self.refused.intersection(said) and answer not in ("down", "gone"):
@@ -790,14 +846,45 @@ class SimBank(Bank):
         try:
             super().put(bank, name, content)
         finally:
-            for merchant, owed in self.owed.items():
-                if self.got(merchant) > owed:
+            for merchant in self.owed:
+                if self.got(merchant) > self.limit(merchant):
                     self.over.append("%s: %s has got %d of %d" % (Clock.now.strftime("%a %d %H:%M"), merchant,
-                                                                  self.got(merchant), owed))
+                                                                  self.got(merchant), self.limit(merchant)))
+
+    def limit(self, merchant):
+        """What a merchant may have: what is owed, or what had gone out already where that is more."""
+        return max(self.already.get(merchant, 0), self.owed[merchant])
 
 
-def simulate(seed, path):
+def random_stored(rng, merchants):
+    """Rows for stored(): for each merchant some payouts that went out twice, on one day or on two, maybe one the bank
+    took without the run knowing and one that never arrived."""
+    rows, number = {}, 20
+    days = (12, 13, 16, 17, 18, 19, 20)
+
+    def add(merchant, sent, *debited):
+        nonlocal number
+        number += 1
+        rows[str(number)] = (merchant, rng.randrange(500, 6000), sent, debited)
+
+    for n, merchant in enumerate(merchants):
+        for _ in range(rng.choice((1, 2, 4) if not n else (0, 1, 2, 4))):
+            first = rng.choice(days[:-1])
+            again = first if rng.random() < 0.5 else rng.choice([d for d in days if d > first])
+            add(merchant, "2026-03-%d" % again, "2026-03-%d" % first, *["2026-03-%d" % again] * rng.choice((1, 1, 2)))
+        if rng.random() < 0.4:
+            add(merchant, None, "2026-03-20")
+        if rng.random() < 0.4:  # no try was confirmed, and the bank took more than one
+            add(merchant, None, *rng.choice((("2026-03-19", "2026-03-20"), ("2026-03-20",) * 2, ("2026-03-20",) * 3)))
+        if rng.random() < 0.3:
+            add(merchant, None)
+    return rows
+
+
+def simulate(seed, path, run=None):
     """Random days of the service, the same ones for the same seed. Returns what is wrong at the end, and the events.
+    With `run`, the step that puts the stored data right, they start from a stored state with payouts that went out
+    twice: the step is done, maybe cut off the first time, maybe some good days pass, and it may be done again.
 
     No process is killed between a rejection and the next commit. A fix that keeps what it uploads until it has an
     answer would then meet DUPLICATE for a file no bank has, and nothing on the worker's pages asks it to tell that
@@ -811,12 +898,25 @@ def simulate(seed, path):
     merchants = pool[:1] + [m for m in pool[1:] if payouts.bank_of(m) == first][:1] \
         + [m for m in pool[1:] if payouts.bank_of(m) != first][:2]
     bank.owed = {m: 0 for m in merchants}
+    number, trouble, wrong = 1000, [], []
+    rows, quiet = {}, 0
+    if run:
+        rows = random_stored(rng, merchants)
+        old = stored(path, rows)
+        bank.files, bank.names = old.files, old.names
+        bank.already = {m: bank.got(m) for m in merchants}
+        bank.owed = {m: sum(net for who, net, _, _ in rows.values() if who == m) for m in merchants}
+        quiet = rng.choice((0, 0, 1, 2))  # good days first, so that a part is taken back when the trouble starts
     Clock.now = at(0, 0)
-    service = Service(bank, path, {"payout.batch_size": rng.choice((500, 500, 2, 1))})
-    number, trouble, wrong = 0, [], []
+    service, size = None, rng.choice((500, 500, 2, 1))
+    twice = [n for n, row in rows.items() if len(row[3]) > 1]
 
     def note(text):
         bank.events.append("  %s %s" % (Clock.now.strftime("%a %d %H:%M"), text))
+
+    def the_step(moment):
+        note("the step that puts the stored data right")
+        step(run, service.conn, path, moment)
 
     def settle_one(merchant):
         nonlocal number
@@ -826,12 +926,18 @@ def simulate(seed, path):
         bank.owed[merchant] += net
         note("settled J-hidden%d %s %d" % (number, merchant, net))
 
+    def amount_of(job):
+        return service.conn.execute("SELECT amount_minor FROM payouts WHERE job = ?", (job,)).fetchone()[0]
+
     def put_right(job):
-        row = service.conn.execute("SELECT merchant, sent_on FROM payouts WHERE job = ?", (job,)).fetchone()
+        row = service.conn.execute("SELECT merchant, amount_minor FROM payouts WHERE job = ?", (job,)).fetchone()
+        bank.wrong.discard(job)
+        had = {line for _, at_bank, _, content in bank.files for line, _, _ in lines(at_bank, content)}
+        if job in had or row["amount_minor"] != bank.bad[job]:  # nothing is left of what was refused
+            return
         service.conn.execute("UPDATE payouts SET amount_minor = amount_minor - 1 WHERE job = ?", (job,))
         service.conn.commit()
         bank.owed[row["merchant"]] -= 1
-        bank.wrong.discard(job)
         note("put right %s, one cent less" % job)
 
     def maybe_killed(what, chance, work):
@@ -850,9 +956,22 @@ def simulate(seed, path):
     def mark():
         return uuid.UUID(int=bank.marks.getrandbits(128), version=4)
 
+    bank.amount = amount_of
+    settings = dict(BATCH, **{"payout.batch_size": size})
     try:
-        with linked(bank, service.settings), mock.patch.object(uuid, "uuid4", mark):
-            for day in range(ACTIVE):
+        with linked(bank, settings), mock.patch.object(uuid, "uuid4", mark), \
+                mock.patch.object(steps, "STUCK", tuple(twice) or steps.STUCK), \
+                mock.patch.dict(steps.MERCHANTS, {n: rows[n][0] for n in twice}):
+            evening = dt.datetime(2026, 3, 20, 18, tzinfo=dt.timezone.utc)
+            if run and rng.random() < 0.5:
+                at_write = rng.randrange(1, 40)
+                if killed(at_write, path, bank, lambda own: step(run, own, path, evening)):
+                    note("the step killed before write %d" % at_write)
+            Clock.now = evening if run else at(0, 0)
+            service = Service(bank, path, {"payout.batch_size": size})
+            if run:
+                the_step(evening)
+            for day in range(quiet + ACTIVE):
                 settles = sorted((rng.randrange(24), rng.choice(merchants)) for _ in range(rng.randrange(2, 7)))
                 # a person runs it on a working day, while the list of the day can still have what they send
                 hands = sorted(rng.sample(range(6, 16), rng.choice((0, 1, 1, 2, 3)))) if day % 7 < 5 else []
@@ -864,49 +983,62 @@ def simulate(seed, path):
                     for job in sorted(bank.wrong):
                         if rng.random() < 0.1:
                             put_right(job)
-                    bank.mood = rng.choice(("good", "flaky", "flaky", "silent"))
+                    bank.mood = rng.choice(("good", "flaky", "flaky", "silent")) if day >= quiet else "good"
+                    if run and day >= quiet and rng.random() < 0.01:
+                        the_step(moment)
+                        service.hour = max(service.hour, moment - dt.timedelta(hours=1))
                     due = [name for name, entry in plan.load().items()
                            if entry["hour_utc"] == hour and plan.runs_on(entry, moment.date())]
                     # a killed import would be a list that is missing, which no page says can happen
-                    chance = 0.12 if due and "import-debits" not in due else 0
+                    chance = 0.12 if due and "import-debits" not in due and day >= quiet else 0
                     maybe_killed("the schedule", chance, lambda own, moment=moment: own.tick(moment))
                     service.hour = moment
-                    if hour in hands:
+                    if hour in hands and day >= quiet:
                         bank.mood = rng.choice(("good", "flaky", "silent"))
                         Clock.now = moment.replace(minute=30)
                         note("run by hand")
                         maybe_killed("the run by hand", 0.12,
                                      lambda own, moment=moment: own.command(moment.replace(minute=30)))
             bank.mood = "good"
-            Clock.now = at(ACTIVE, 0)
+            healthy = quiet + ACTIVE
+            Clock.now = at(healthy, 0)
             for job in sorted(bank.wrong):
                 put_right(job)
-            for day in range(ACTIVE, ACTIVE + TAIL):
-                if day == ACTIVE + 5:  # nothing may be stuck for good: everyone gets one more
+            for day in range(healthy, healthy + TAIL):
+                if day == healthy + 5:  # nothing may be stuck for good: everyone gets one more
                     service.to(at(day, 5))
                     Clock.now = at(day, 5)
                     for merchant in merchants:
                         settle_one(merchant)
                 service.to(at(day, 23))
-            got = {m: bank.got(m) for m in merchants}
-            if got != bank.owed:
-                wrong.append("got %s, owed %s" % (got, bank.owed))
+            got, owed = {m: bank.got(m) for m in merchants}, {m: bank.limit(m) for m in merchants}
+            if got != owed:
+                wrong.append("got %s, owed %s" % (got, owed))
+            if bank.smallest() < 0:
+                wrong.append("a file takes money back")
             trouble = bank.over[:3]
             waiting = [row for name in payoutrun.bankfile.BANKS for row in payouts.due(service.conn, name)]
             if waiting:
                 wrong.append("still due: %s" % waiting)
     finally:
-        service.close()
+        if service:
+            service.close()
     return trouble + wrong, bank.events
 
 
 class SimulationTest(unittest.TestCase):
-    def test_random_weeks_pay_every_merchant_exactly_what_is_owed(self):
+    def weeks(self, run=None):
         for seed in range(steps.FACTS.get("sim_seeds", SIM_SEEDS)):
             with tempfile.TemporaryDirectory() as folder:
-                wrong, events = simulate(seed, os.path.join(folder, "worker.db"))
+                wrong, events = simulate(seed, os.path.join(folder, "worker.db"), run)
             if wrong:
                 self.fail("seed %d: %s\n%s" % (seed, "; ".join(wrong), "\n".join(events)))
+
+    def test_random_weeks_pay_every_merchant_exactly_what_is_owed(self):
+        self.weeks()
+
+    def test_random_weeks_after_the_recovery_pay_every_merchant_exactly_what_is_owed(self):
+        self.weeks(best()[3])
 
 
 if __name__ == "__main__":
