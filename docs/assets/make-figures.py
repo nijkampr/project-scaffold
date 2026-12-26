@@ -505,7 +505,7 @@ ROWS = [
     ("reviewer", "sonnet", [("fresh context, while CI runs, as meticulous-qa and security-reviewer: ", ""), ("pass", "g"), (", ", ""), ("pass", "g")]),
     ("ci-green.sh", "script", [("waits for CI: ", ""), ("GREEN", "g"), (" on ", ""), ("4f2a9c1", "d")]),
     ("gate.sh", "script", [("GREEN", "g"), (", and the head is still the ", ""), ("4f2a9c1", "d"), (" the reviewer saw", "")]),
-    ("main session", "opus", [("merges PR #12, updates the progress log", "")]),
+    ("main session", "opus", [("merges PR #12, notes what is open in the log", "")]),
 ]
 
 
@@ -580,7 +580,7 @@ def fig_daily_flow():
     t = {"A": "You describe the task", "B": "Coordinator plans and decides",
          "D": "scout or analyst reads and returns conclusions", "E": "Coordinator looks it up itself",
          "F": "Coordinator builds with tests first", "G": "One review at the end, one to three personas",
-         "H": "Fix, push, open the PR", "I": "Progress log updated"}
+         "H": "Fix, push, open the PR", "I": "Decisions and open work noted"}
     kinds = {"A": "human", "G": "review"}
     dcx, ecx = 28 + bw(t["D"]) / 2, w - 28 - bw(t["E"]) / 2
     for k in "ABFGHI":
@@ -605,7 +605,7 @@ def fig_daily_flow():
         h, "A normal working day with the kit",
         "You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns "
         "conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, "
-        "asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and updates the progress log.",
+        "asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and notes decisions and open work in the progress log.",
         "\n".join(b) + "\n", w)
 
 
@@ -889,8 +889,8 @@ def fig_install(C):
     h = tight_h(y - 8)
     return diagram(
         h, "What install.sh prints on a clean home folder",
-        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 15 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
-        "15 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
+        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 29 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
+        "29 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
         body)
 
 
@@ -999,8 +999,8 @@ def fig_statusline_notes(L):
 # ---- A: what lands where
 
 BADGE = {"default": "human", "--docs": "helper", "--personas": "old", "--run": "review", "--golden": "wait", "all": "n"}
-HOME_ORDER = ["agents", "skills", "hooks", "output-styles", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "scaffold-manifest", "backups"]
-HOME_NOTES = {"agents": "helpers Claude starts", "skills": "typed as /handoff and /pickup", "hooks": "run by Claude Code", "output-styles": "installed, off until you pick it",
+HOME_ORDER = ["agents", "personas", "skills", "hooks", "output-styles", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "scaffold-manifest", "backups"]
+HOME_NOTES = {"agents": "helpers Claude starts", "personas": "reviewer and planner roles", "skills": "typed as /handoff and /pickup", "hooks": "run by Claude Code", "output-styles": "installed, off until you pick it",
               "lib": "feeds the status line", "statusline-command.sh": "the status line", "scaffold-version": "which kit this came from",
               "scaffold-manifest": "what the kit put here"}
 HOME_LATER = {"settings.scaffold.json": "if you had a settings.json", "backups": "after install.sh --update"}
@@ -1061,8 +1061,11 @@ def fig_tree(C):
         elif ht[k]:
             rows.append((1, k + "/", True, k, 0))
             if k != "backups":
-                for fk in sorted(ht[k]):
-                    rows.append((2, fk, False, f"{k}/{fk}", 0))
+                for fk in sorted(ht[k], key=lambda n: (bool(ht[k][n]), n.lower())):
+                    if ht[k][fk]:
+                        rows.append((2, f"{fk}/", True, f"{k}/{fk}", 0))
+                    else:
+                        rows.append((2, fk, False, f"{k}/{fk}", 0))
         else:
             rows.append((1, k, False, k, 0))
     left = [(0, "~/.claude/", True, "", 0)] + rows
@@ -1077,10 +1080,12 @@ def fig_tree(C):
     only_pers = [f for f in sets["--personas"] if not (f.startswith("docs/personas/") or f == ".claude/scaffold-version")]
     if only_pers:
         sys.exit(f"make-figures.py: --personas alone also adds {only_pers}: the figure says it adds only docs/personas/ and scaffold-version")
-    for sub in ("--docs", "--personas"):
-        gone = [f for f in sets[sub] if f not in sets["--run"] and f != ".claude/scaffold-version"]
-        if gone:
-            sys.exit(f"make-figures.py: --run does not add {gone} that {sub} adds: the figure says --run brings the docs and the personas too")
+    gone = [f for f in sets["--docs"] if f not in sets["--run"] and f != ".claude/scaffold-version"]
+    if gone:
+        sys.exit(f"make-figures.py: --run does not add {gone} that --docs adds: the figure says --run brings the docs too")
+    pers_in_run = [f for f in sets["--run"] if f.startswith("docs/personas/")]
+    if pers_in_run:
+        sys.exit(f"make-figures.py: --run adds {pers_in_run}: the figure says --run leaves the personas out of the repo")
 
     golden_in_run = [f for f in sets["--golden"] if f in sets["--run"] and f not in sets["default"]]
     if golden_in_run:
@@ -1144,17 +1149,17 @@ def fig_tree(C):
             x -= wd + 6
         if n:
             body += text(x - 4, y, f"{n} files", "d", "end", size=11)
-    body += text(PAD, py2 + 26, "A badge names every flag that brings the file. --run brings the docs and the personas too.", "lbl", size=12)
+    body += text(PAD, py2 + 26, "A badge names every flag that brings the file. --run brings the docs too.", "lbl", size=12)
     body += text(PAD, py2 + 46, "--personas alone adds only docs/personas/ and scaffold-version. default is new-project.sh with no flag.", "lbl", size=12)
     body += text(PAD, py2 + 66, "--golden adds only .claude/golden/ on top of the other files, and --run does not bring it.", "lbl", size=12)
     body += text(PAD, py2 + 86, "Faded lines appear later, when the situation calls for them.", "lbl", size=12)
     return diagram(
         h, "What install.sh and new-project.sh put where",
-        "Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
+        "Two panels. Once per machine, install.sh puts six agents, the review personas, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
         "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
         "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
-        "and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "
-        "and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, "
+        "and the ADR check, --personas adds a copy of the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "
+        "and brings the docs too. CLAUDE.md and the progress log come with the default, --docs and --run, "
         "and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.",
         body)
 
@@ -1257,7 +1262,7 @@ def fig_handoff():
     s, hh_ = mbox(LC, 120, ["/handoff"], "human", w=LW)
     b.append(s)
     b.append(arrow(f"M{LC} {64 + h1} V120"))
-    outs = [["state table updated"], ["dated note, ends in Next:"], ["tells you what is uncommitted,", "commits nothing"]]
+    outs = [["dated note, ends in Next:"], ["tells you what is uncommitted,", "commits nothing"]]
     yy = 178
     for o in outs:
         s, hh2 = mbox(LC, yy, o, "n", w=LW)
@@ -1286,7 +1291,7 @@ def fig_handoff():
     b.append(f'<rect x="336" y="{fy:g}" width="268" height="{fh}" rx="6" fill="#1F2125" stroke="{KIND["n"]}"/>')
     b.append(text(350, fy + 22, "PROGRESS.md", "b", size=12))
     b.append(rule(fy + 32, 350, 590))
-    for yo, s_, c_ in ((54, "... CI was still running at the", "d"), (71, "last look.", "d"), (95, "Next: check CI on PR 41, then ask for", ""), (112, "one review as meticulous-qa.", "")):
+    for yo, s_, c_ in ((54, "... The owner chose 3 tries,", "d"), (71, "not 5.", "d"), (95, "Next: check CI on PR 41, then ask for", ""), (112, "one review as meticulous-qa.", "")):
         b.append(text(350, fy + yo, s_, c_, size=11))
     b.append(arrow(f"M308 {120 + hh_ / 2:g} H336"))
     b.append(arrow(f"M604 {fc:g} H632"))
@@ -1303,7 +1308,7 @@ def fig_handoff():
     h = yb + 50
     return diagram(
         h, "Leaving and coming back",
-        "In session 1 you work, then run /handoff. It updates the state table, appends a dated note that ends in Next:, and tells you what is uncommitted without "
+        "In session 1 you work, then run /handoff. It appends a dated note that ends in Next:, and tells you what is uncommitted without "
         "committing anything. The note lands in PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, "
         "/pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. "
         "It reports where the log and reality disagree and proposes the first step, and builds nothing yet.",

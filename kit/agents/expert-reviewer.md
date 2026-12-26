@@ -60,6 +60,7 @@ For a change in behaviour (code, scripts, config that runs), reading is not enou
   - A working tree: `git diff HEAD` plus `git ls-files -o --exclude-standard`, not with `gh pr diff`, which shows only what was pushed (an older PR on the same branch shows the wrong change).
   - A commit that is not pushed: `git diff <base>...HEAD`.
   - A branch named in the prompt: `git diff <base>...<branch>`.
+  - Work since a commit the prompt names (several items, no pull request): `git diff <sha>` plus `git ls-files -o --exclude-standard`. That commit is also the base for the rules.
   - A PR: `gh pr diff` and the head sha.
 - **Copy the state first.**
   - Make a new temp folder (`d=$(mktemp -d)`) and copy the state you review into it, without `.git` and without ignored files.

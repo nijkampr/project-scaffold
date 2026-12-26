@@ -57,10 +57,11 @@ build_env() { # sets envargs: only these reach claude
     case " $secret_names " in *" $v "*) ;; *) [ -z "${!v:-}" ] || secret_names="$secret_names $v" ;; esac
   done
 }
-# The kit side of a run: a full install in the scratch HOME, then the repo files of the default size plus the personas.
+# The kit side of a run is what a user gets by default: a full install in the scratch HOME (the personas land in its .claude) and
+# new-project.sh with no options, so no personas in the repo.
 install_kit() { # <home> <repo> <folder for the install logs>
   ( HOME="$1" bash "$root/install.sh" ) > "$3/install.txt" 2>&1 || return 1
-  ( HOME="$1" bash "$root/new-project.sh" "$2" && HOME="$1" bash "$root/new-project.sh" --personas "$2" ) > "$3/new-project.txt" 2>&1 || return 1
+  ( HOME="$1" bash "$root/new-project.sh" "$2" ) > "$3/new-project.txt" 2>&1 || return 1
 }
 # A task with a repo of its own has its own copy, with the "For this repo" list filled in for that repo, as a user would.
 add_sections() { # <task folder> <repo>

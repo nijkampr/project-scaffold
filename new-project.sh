@@ -2,9 +2,9 @@
 # Usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--personas] [--golden] <path-to-repo>
 #   default:     CLAUDE.md + progress log. Enough to just build.
 #   --docs:      also an ADR folder (docs/adr/ with index and template), a brief template and .claude/check-adrs.sh.
-#   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, pr-text-check.sh, the review personas and the --docs files (long multi-PR runs).
+#   --run:       also handoff, builder rules, ci-green.sh, gate.sh, gate.conf, pr-text-check.sh and the --docs files (long multi-PR runs).
 #   --no-docs:   with --run, leave the --docs files out. Without --run it changes nothing. With --docs it is an error (exit 2).
-#   --personas:  only add the review personas to docs/personas/ (with --docs: those and the --docs files).
+#   --personas:  only add a copy of the review personas to docs/personas/, for a team that edits and shares them (with --docs or --run: on top of those).
 #   --golden:    also .claude/golden/: a runner and one example case for checking, with real claude -p calls, that Claude still
 #                behaves as the repo needs. Opt-in on its own, --run does not add it. It composes with every other flag.
 #   --dry-run:   print what would be added or skipped and write nothing. Exit 0.
@@ -30,7 +30,7 @@ usage="usage: new-project.sh [--dry-run] [--run] [--docs | --no-docs] [--persona
 personas=0; run=0; pers_only=0; golden=0; docs=0; docs_flag=0; nodocs=0; dry=0; dst=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --run) personas=1; run=1 ;;
+    --run) run=1 ;;
     --docs) docs_flag=1 ;;
     --no-docs) nodocs=1 ;;
     --dry-run) dry=1 ;;
@@ -44,7 +44,7 @@ done
 if [ "$docs_flag" = 1 ] && [ "$nodocs" = 1 ]; then echo "error: --docs and --no-docs contradict each other. Use one of them." >&2; echo "$usage" >&2; exit 2; fi
 # --run brings the --docs files unless --no-docs says otherwise.
 if [ "$docs_flag" = 1 ] || { [ "$run" = 1 ] && [ "$nodocs" = 0 ]; }; then docs=1; fi
-# --personas alone adds only the personas; --run (with or without --personas) adds the full run kit.
+# --personas alone adds only the personas; --run adds the full run kit, and the personas only with --personas.
 if [ "$run" = 1 ]; then sets="template template-run"; elif [ "$pers_only" = 1 ]; then sets=""; else sets="template"; fi
 if [ "$docs" = 1 ]; then sets="$sets template-docs"; sets="${sets# }"; fi
 if [ "$golden" = 1 ]; then sets="$sets template-golden"; sets="${sets# }"; fi
@@ -308,6 +308,7 @@ if [ "$docs" = 1 ]; then echo "  Decisions and docs: copy docs/brief-template.md
 if [ "$golden" = 1 ]; then echo "  Golden cases: read .claude/golden/README.md, replace the example case with your own, then GOLDEN=1 .claude/golden/run.sh. It spends real tokens and refuses to run without GOLDEN=1 (or --yes). Commit the folder."; fi
 if [ "$pers" -gt 0 ]; then echo "  docs/personas/ ($pers review personas, plus a README and a figure) is part of your repo now: commit it so reviewers share it."; fi
 if [ "$run" = 1 ]; then
+  [ "$pers" -gt 0 ] || echo "  Review personas: the reviewer reads docs/personas/ when this repo has it, else the installed ones in ~/.claude/personas/ (install.sh puts them there). For a copy this repo shares and edits: bash $here/new-project.sh --personas <repo>"
   echo "  Run kit: .claude/ci-green.sh and .claude/gate.sh need the gh CLI logged in (gh auth login)."
   echo "  Set the per-repo defaults of the gate in .claude/gate.conf (CI_CHECK, CI_APPROVAL_LABEL), and run the gate from a detached worktree of the default branch ($here/docs/run-kit.md, The gate worktree)."
   echo "  CI_CHECK ships commented out. Without it the gate counts every check, so a PR that deletes the failing job gets GREEN. Set it to your summary check before agents open PRs."

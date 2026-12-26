@@ -51,7 +51,7 @@ The folder has to exist. Without a git repository in it the script warns and car
 | Size | Command | Adds | Use it for |
 |---|---|---|---|
 | **Just build** | `new-project.sh <repo>` | `CLAUDE.md`, `PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
-| **Reviewers** | `new-project.sh --personas <repo>` | `docs/personas/` | Structured reviews at the end. |
+| **Own personas** | `new-project.sh --personas <repo>` | `docs/personas/` | A team that edits the review personas and shares them in the repo. |
 | **Decisions** | `new-project.sh --docs <repo>` | `docs/adr/`, `docs/brief-template.md`, `.claude/check-adrs.sh`, on top of the default | Repos where decisions must bind and stay written down. |
 | **Golden cases** | `new-project.sh --golden <repo>` | `.claude/golden/` with a runner and one example case, on top of the default | Checking after a change to `CLAUDE.md` or an agent, or a new Claude Code version, that Claude still does what the repo needs. Spends real tokens, so it asks first. `--run` does not add it. |
 | **Run kit** | `new-project.sh --run <repo>` | All of the above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf` and `pr-text-check.sh` | Long builds with many PRs and several agents building in parallel. |
@@ -76,7 +76,7 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 > Review this change with the reviewer agent.
 
-With the personas in the repo (`new-project.sh --personas`), name the ones the change touches: "as meticulous-qa and security-reviewer".
+The reviewer finds the installed personas by name, so name the ones the change touches: "as meticulous-qa and security-reviewer".
 
 One review at the end is enough. A review after every step costs a full extra pass and finds little that the last one doesn't. More in [daily use](docs/daily-use.md).
 
@@ -87,7 +87,7 @@ One review at the end is enough. A review after every step costs a full extra pa
 3. One fresh `reviewer` looks at the finished PR, by default while CI runs.
 4. `gate.sh` checks that CI is green on the commit the reviewer saw. Then the main session merges, or hands the merge to you.
 
-The main session keeps the progress log up to date by itself, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it. `gate.sh` is a check, not a lock: the rules on the default branch are set in GitHub, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).
+The main session writes decisions and open work into the progress log by itself, and git and GitHub hold the rest, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it. `gate.sh` is a check, not a lock: the rules on the default branch are set in GitHub, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).
 
 ## The status line
 

@@ -75,7 +75,7 @@ AGENTS.md, CLAUDE.md   the rules for an agent working on this repo (CLAUDE.md on
 VERSION                the kit version, one line
 kit/                   agents, skills, hooks, output-styles, lib (status line), settings.example.json:
                        install.sh copies these to ~/.claude
-                       personas/: new-project.sh --personas copies it into a repo
+                       personas/: install.sh installs it, new-project.sh --personas copies it into a repo
 template/              CLAUDE.md and PROGRESS.md, added by the default size,
                        --docs and --run
 template-docs/         docs/adr/, docs/brief-template.md and .claude/check-adrs.sh (--docs)
@@ -225,7 +225,7 @@ One blind pick rules out the deploy in about 1% of tries on seeds 1 and 2 (a `pa
 
 ### The runner of the investigation task
 
-`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `kit`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the personas folder and in `implementer.md`).
+`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `kit`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the installed personas and in `implementer.md`). The kit side of every comparison is a default install plus `new-project.sh` with no options: the personas are in its scratch home folder, none in the repos, and nothing names a persona to it.
 
 ```bash
 bash tests/vs/run-incident.sh --list

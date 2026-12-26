@@ -32,7 +32,7 @@
 #   - A run is stopped with everything it started after VS_TIMEOUT seconds (default 1200) and counts as wrong, marked limit.
 #     Ctrl-C or kill stops the running claude and its children, writes an invalid record, keeps every folder and lists them: exit 130/143.
 #   - Both sides get the same prompt, repo, model (VS_MODEL, default opus), effort (VS_EFFORT, default medium), tools, permission mode,
-#     cap (VS_CAP, default 2.00) and time limit. The kit side has a full install (install.sh, new-project.sh and new-project.sh --personas) in a scratch
+#     cap (VS_CAP, default 2.00) and time limit. The kit side has a full install (install.sh and new-project.sh) in a scratch
 #     HOME, the plain side an empty config folder. Neither sees the HOME of this machine: claude runs in `env -i` with HOME and
 #     CLAUDE_CONFIG_DIR in the run folder, so their ~/.claude is not loaded. Sign-in does not carry over (see the docs): ANTHROPIC_API_KEY or
 #     CLAUDE_CODE_OAUTH_TOKEN has to be set, and is passed on, together with the proxy and certificate variables and the names in VS_PASS_ENV.

@@ -25,6 +25,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 |---|---|---|
 | Six helper agents | `~/.claude/agents/` | [below](#the-six-agents) |
 | Two skills | `~/.claude/skills/<name>/SKILL.md` | [below](#the-two-skills) |
+| Review and planning personas, with their README and figure | `~/.claude/personas/` | [the personas](../kit/personas/README.md) |
 | Two warning hooks | `~/.claude/hooks/` | [below](#the-two-hooks) |
 | One guard hook | `~/.claude/hooks/` | [below](#the-agent-guard) |
 | One output style (off until you switch it on) | `~/.claude/output-styles/direct.md` | [below](#the-output-style) |
@@ -102,7 +103,7 @@ A skill is a folder with a `SKILL.md`: a few lines of [front matter](glossary.md
 
 | Skill | Use it | What it does |
 |---|---|---|
-| `handoff` | Before you clear, quit or leave, or when the context is large | Updates the progress log (state table, a dated note ending in "Next"), says what is uncommitted or unpushed and asks, checks a run handoff file against reality, and tells you what to type in the next session. |
+| `handoff` | Before you clear, quit or leave, or when the context is large | Adds a short dated note ending in "Next" to the progress log, says what is uncommitted or unpushed and asks, checks a run handoff file against reality, and tells you what to type in the next session. |
 | `pickup` | At the start of a session | Reads the log, takes the newest "Next", checks git and open pull requests, reports where they disagree and proposes the first step before anything is built. |
 
 The source is in [kit/skills/](../kit/skills/). Edit your copy in `~/.claude/skills/` like an agent file. Claude Code watches `~/.claude/skills/` and normally picks up a new skill in the open session. If `/handoff` is not found, run `/reload-skills` or start a new session.
@@ -397,6 +398,7 @@ With `CC_STATUS_USAGE` set to `limits` or `off` the status line does not run ccu
 | `hooks.PreToolUse`, matcher `*` | Runs `delegation-nudge.sh` before every tool call. Timeout 5 seconds. `*` is the documented form of "match everything". |
 | `hooks.PreToolUse`, matcher `Bash` | Runs `agent-guard.sh` before every Bash call. Timeout 5 seconds. |
 | `statusLine` | Runs `statusline-command.sh` for the status line. |
+| `permissions.allow` = `Read(~/.claude/personas/**)` | Lets the `reviewer` read the installed personas, which lie outside your repo. Without it Claude Code asks first, and refuses in `dontAsk` mode. It allows reading only, and only in that folder. |
 | `attribution` | See below. |
 | `model` = `opus` | Default model. |
 | `effortLevel` = `medium` | Default effort. |

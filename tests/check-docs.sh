@@ -236,7 +236,7 @@ if [ -f docs/install.md ] && [ -f README.md ]; then
     case "$f" in docs/install.md|docs/reference.md) [ "$c" = 1 ] && [ "$w" = 1 ] || say "$f" 1 "needs exactly one > [!WARNING] alert and no other (found $c alerts, $w warnings)" ;; *) [ "$c" = 0 ] || say "$f" 1 "has a GitHub alert: only docs/install.md and docs/reference.md get one" ;; esac
   done
   # --- how many files install.sh copies
-  inst=$(( $(ls kit/agents/*.md | wc -l) + $(ls kit/skills/*/SKILL.md | wc -l) + $(ls kit/hooks/*.sh | wc -l) + $(ls kit/lib/*.sh | wc -l) + $(ls kit/output-styles/*.md | wc -l) + 1 ))
+  inst=$(( $(ls kit/agents/*.md | wc -l) + $(ls kit/skills/*/SKILL.md | wc -l) + $(ls kit/hooks/*.sh | wc -l) + $(ls kit/lib/*.sh | wc -l) + $(ls kit/output-styles/*.md | wc -l) + $(find kit/personas -type f | wc -l) + 1 ))
   prose docs/install.md | grep -noiE "copies $num files" | while IFS=: read -r n m; do
     v="$(val "$(printf '%s' "${m#* }" | cut -d' ' -f1 | tr 'A-Z' 'a-z')")"; [ "$v" = "$inst" ] || say docs/install.md "$n" "says it copies $v files, install.sh installs $inst"
   done
