@@ -608,7 +608,7 @@ run VS_SIDES=plain -- --trial --total 100
 t "keep retry: an archive that cannot be packed once is kept on the second try" '[ -f "$c/failed" ] && [ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/run.tar" ] && [ "$(rj ".left_out | length")" = 0 ]'
 
 # ---- a hard link leads to a file outside what the runner keeps ----
-echo outside > "$tmp/outside-read"; echo outside > "$tmp/outside-none"; chmod 400 "$tmp/outside-read"; chmod 000 "$tmp/outside-none"
+echo outside > "$tmp/outside-read"; echo outside > "$tmp/outside-none"; echo outside > "$tmp/outside-git"; chmod 400 "$tmp/outside-read"; chmod 000 "$tmp/outside-none" "$tmp/outside-git"
 sh_run hard-link "mkdir shut; ln \"$tmp/outside-read\" shut/read; chmod 500 shut"
 t "hard link: the mode of a file outside stays, and the session folder is removed all the same" '[ "$rc" = 0 ] && [ -z "$(ls "$sb")" ] && case "$(ls -l "$tmp/outside-read")" in -r--------*) : ;; *) false ;; esac'
 sh_run hard-link-shut "ln \"$tmp/outside-none\" none; ln \"$tmp/outside-none\" \"\$CLAUDE_CONFIG_DIR/projects/p/none.jsonl\""
@@ -627,15 +627,83 @@ lim 30 python3 -B "$lng/long_account.py" publish "$d/from" "$d/to"; rc=$?
 t "publish: a file that became a folder is replaced" '[ "$rc" = 0 ] && [ "$(cat "$d/to/becomes-folder/y")" = 2 ]'
 t "publish: a folder that became a file is replaced" '[ "$rc" = 0 ] && [ -f "$d/to/becomes-file" ] && [ "$(cat "$d/to/becomes-file")" = 2 ]'
 sh_run git-transcript "$g"'cd "$CLAUDE_CONFIG_DIR/projects/p"; $G init -q made; echo "$T" > made/k; $G -C made add k; $G -C made commit -qm made; $G clone -q --bare made mirror'
-t "git data: none among the transcripts that are kept, and what went is named" '[ "$rc" = 1 ] && [ -f "$out/rec/trial-plain/projects/p/made/k" ] && [ -z "$(find "$out/rec/trial-plain/projects" -name .git -o -name objects)" ] && [ -z "$(grep -rl "$key" "$out")" ] && has "$(rj ".left_out[\"transcripts/files\"]")" "p/made/.git" && has "$(rj ".left_out[\"transcripts/files\"]")" "p/mirror/objects"'
+t "git data: none among the transcripts that are kept, and what went is a note, not an error" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/projects/p/made/k" ] && [ -z "$(find "$out/rec/trial-plain/projects" -name .git -o -name objects)" ] && [ -z "$(grep -rl "$key" "$out")" ] && has "$(rj ".notes[\"transcripts/git\"]")" "p/made/.git" && has "$(rj ".notes[\"transcripts/git\"]")" "p/mirror/objects" && [ "$(rj ".left_out | length")" = 0 ] && [ -z "$(ls "$sb")" ]'
 # a session can make its transcript folders look like a bare repository: no transcript may go with that
 agent='mkdir -p "$CLAUDE_CONFIG_DIR/projects/p/s/subagents"; echo "{\"type\":\"assistant\",\"message\":{\"id\":\"m9\",\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":100000}}}" > "$CLAUDE_CONFIG_DIR/projects/p/s/subagents/agent-a.jsonl"'
 kept() { (cd "$out/rec/trial-plain/projects" && find . -name "*.jsonl" | sed "s|/[0-9a-f-]*[0-9a-f]\{12\}\.jsonl$|/main.jsonl|" | sort); lim 30 python3 -B "$lng/long_account.py" money "$out/rec/trial-plain"; }
 sh_run bare-control "$agent"; control="$(kept)"
 for at in p .; do
   sh_run "bare-$at" "$agent; cd \"\$CLAUDE_CONFIG_DIR/projects/$at\"; : > HEAD; mkdir objects refs"
-  t "git data: a transcript folder that looks bare ($at) keeps every transcript and the same figures" '[ -n "$control" ] && [ "$(kept)" = "$control" ] && [ ! -e "$out/rec/trial-plain/projects/$at/objects" ] && has "$(rj ".left_out[\"transcripts/files\"]")" objects'
+  t "git data: a transcript folder that looks bare ($at) keeps every transcript and the same figures" '[ "$rc" = 0 ] && [ -n "$control" ] && [ "$(kept)" = "$control" ] && [ ! -e "$out/rec/trial-plain/projects/$at/objects" ] && has "$(rj ".notes[\"transcripts/git\"]")" objects'
 done
+
+# a set goes on past git data: it is noted once per run, however often the transcripts are copied
+new_case git-set
+plan "$(jq -cn --arg s "$g"'cd "$CLAUDE_CONFIG_DIR/projects/p"; $G init -q made; echo "$T" > made/k; $G -C made add k; $G -C made commit -qm made; sleep 5' '{default: {take: 9, sh: $s}}')"
+run VS_SIDES=plain CLAUDE_CODE_OAUTH_TOKEN=$key -- --trial --total 100
+run VS_SIDES=plain VS_RUNS=2 VS_MONEY_POLL=1 CLAUDE_CODE_OAUTH_TOKEN=$key -- --total 100
+both() { [ "$(rj "$1" plain-1)" = "$2" ] && [ "$(rj "$1" plain-2)" = "$2" ]; }
+t "git data, a set of two: both runs finish with exit 0, nothing is left out, the session folders are gone" '[ "$rc" = 0 ] && both .status done && both ".left_out | length" 0 && [ -z "$(ls "$sb")" ]'
+t "git data, a set of two: the record of each run has the note" 'both ".notes[\"transcripts/git\"] | contains(\"p/made/.git\")" true'
+t "git data, a set of two: it is printed once per run, not at every poll" '[ "$(printf "%s\n" "$o" | grep -c "p/made/.git")" = 2 ]'
+t "git data, a set of two: no git data and no token under the out folder" '[ -d "$out/rec/plain-2/projects" ] && [ -z "$(find "$out" -name .git -o -name objects)" ] && [ -z "$(grep -rl "$key" "$out")" ]'
+run -- --report
+t "git data, a set of two: the report has the note" '[ "$rc" = 0 ] && has "$o" "note: transcripts/git" && not has "$o" "left out:"'
+sh_run git-and-link "$g"'ln "'"$tmp"'/outside-git" "$CLAUDE_CONFIG_DIR/projects/p/none.jsonl"; $G init -q "$CLAUDE_CONFIG_DIR/projects/p/made"'
+t "git data beside a shut hard link: the link is left out as before, and the git data is only noted" '[ "$rc" = 1 ] && has "$(rj ".left_out[\"transcripts/files\"]")" "p/none.jsonl" && not has "$(rj ".left_out[\"transcripts/files\"]")" ".git" && has "$(rj ".notes[\"transcripts/git\"]")" "p/made/.git" && [ -n "$(ls "$sb")" ]'
+
+# names of git data count whatever their case: macOS takes head and Objects for HEAD and objects
+# inflated: fails when the token can be read under the out folder, as it is or through zlib, also inside run.tar
+inflated() {
+  lim 60 python3 -c 'import os, sys, tarfile, zlib
+key = sys.argv[2].encode()
+def bad(data):
+    try:
+        plain = zlib.decompressobj().decompress(data)
+    except zlib.error:
+        plain = b""
+    return key in data or key in plain
+for top, _, names in os.walk(sys.argv[1]):
+    for name in names:
+        path = os.path.join(top, name)
+        if name == "run.tar":
+            with tarfile.open(path) as tar:
+                if any(bad(tar.extractfile(m).read()) for m in tar if m.isfile()):
+                    sys.exit("in " + path)
+        with open(path, "rb") as handle:
+            if bad(handle.read()):
+                sys.exit(path)' "$out" "$key"
+}
+# loose <folder>: a repository there with the token in a loose object. The script of a session runs under /bin/sh, which is
+# dash on Ubuntu, so no bash here. Each script counts what it planted, or a case could pass with nothing to find.
+loose='loose() { for last; do :; done; git init -q "$@" && printf "%s\n" "$CLAUDE_CODE_OAUTH_TOKEN" | git -C "$last" hash-object -w --stdin >/dev/null; }
+move() { mv "$1" "$1.tmp" && mv "$1.tmp" "$2"; }
+planted() { [ -n "$(find "$1" -type f)" ] && echo "$1" >> "$PLANTED"; }
+'
+planted() { [ "$(wc -l < "$c/planted" | tr -d " ")" = 2 ]; } # one among the transcripts, one in the world
+# planted_run <name> <script>
+planted_run() { sh_run "$1" "PLANTED='$tmp/$1/planted'; $loose$2"; }
+planted_run bare-case 'for at in "$CLAUDE_CONFIG_DIR/projects/p/low" ../low; do loose --bare "$at"; move "$at/HEAD" "$at/head"; move "$at/objects" "$at/Objects"; [ -f "$at/head" ] && planted "$at/Objects"; done'
+t "git data: a bare repository with head and Objects leaves no readable object" '[ "$rc" = 0 ] && planted && [ -f "$out/rec/trial-plain/run.tar" ] && inflated && [ -z "$(find "$out/rec/trial-plain/projects" -iname objects)" ] && has "$(rj ".notes[\"transcripts/git\"]")" "p/low/Objects"'
+# a .GIT folder without HEAD is no bare repository to look at, so only its name gives it away
+planted_run dot-git-headless 'for at in "$CLAUDE_CONFIG_DIR/projects/p/half" ../half; do loose "$at"; rm "$at/.git/HEAD"; move "$at/.git" "$at/.GIT"; [ ! -e "$at/.GIT/HEAD" ] && planted "$at/.GIT/objects"; done'
+t "git data: a .GIT folder without HEAD leaves no readable object" 'planted && [ -f "$out/rec/trial-plain/run.tar" ] && inflated && [ -z "$(find "$out/rec/trial-plain/projects" -iname .git)" ] && [ -z "$(tar -tf "$out/rec/trial-plain/run.tar" | grep -i "/\.git/")" ]'
+planted_run dot-git-case 'for at in "$CLAUDE_CONFIG_DIR/projects/p/up" ../up; do loose "$at"; move "$at/.git" "$at/.GIT"; planted "$at/.GIT/objects"; done'
+t "git data: a .GIT folder leaves no readable object" 'planted && [ -f "$out/rec/trial-plain/run.tar" ] && inflated && [ -z "$(find "$out/rec/trial-plain/projects" -iname .git)" ] && [ -z "$(tar -tf "$out/rec/trial-plain/run.tar" | grep -i "/\.git/")" ]'
+
+sh_run shut-gone 'mkdir -p ../../../gone/x ../../../gitgone/x; chmod 000 ../../../gone ../../../gitgone'
+t "shut folders: a folder under the name of the list of what was not taken does not stop the transcripts" '[ "$rc" = 0 ] && [ -d "$out/rec/trial-plain/projects/p" ] && [ -f "$out/rec/trial-plain/run.tar" ] && [ "$(rj ".left_out | length")" = 0 ] && [ -z "$(ls "$sb")" ]'
+
+# AppleDouble: ._ files are not published, but a transcript name is never removed, or a session could hide what it spent
+spent() { lim 30 python3 -B "$lng/long_account.py" money "$out/rec/trial-plain"; }
+sh_run apple-none ':'; spent_none="$(spent)"
+sh_run apple-control "$agent"; spent_agent="$(spent)"
+sh_run apple-double "${agent//agent-a.jsonl/._agent-z.jsonl}"'; cd "$CLAUDE_CONFIG_DIR/projects/p"; mkdir ._folder; echo x > ._folder/kept.jsonl; echo meta > ._notes'
+t "transcripts: a transcript whose name starts with ._ is kept and counted" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/projects/p/s/subagents/._agent-z.jsonl" ] && [ -n "$spent_agent" ] && [ "$spent_agent" != "$spent_none" ] && [ "$(spent)" = "$spent_agent" ]'
+t "transcripts: another AppleDouble file is not published, a folder of such a name is, and nothing is noted" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/projects/p/._folder/kept.jsonl" ] && [ ! -e "$out/rec/trial-plain/projects/p/._notes" ] && [ "$(rj ".notes | length")" = 0 ] && [ "$(rj ".left_out | length")" = 0 ]'
+sh_run apple-binary 'd="$CLAUDE_CONFIG_DIR/projects/p/s/subagents"; mkdir -p "$d"; for f in ._x.jsonl ._x.meta.json; do printf "\000\005\026\007\000\002\000\000Mac OS X \377\376\n%s\000\200\n" "$CLAUDE_CODE_OAUTH_TOKEN" > "$d/$f"; done'
+binary_kept() { local f; for f in ._x.jsonl ._x.meta.json; do f="$out/rec/trial-plain/projects/p/s/subagents/$f"; grep -aq redacted "$f" && [ "$(od -An -tx1 -N4 "$f" | tr -d " ")" = 00051607 ] || return 1; done; }
+t "transcripts: AppleDouble bytes under a transcript name are kept, redacted and count as nothing" '[ "$rc" = 0 ] && binary_kept && [ -z "$(grep -rl "$key" "$out")" ] && [ "$(spent)" = "$spent_none" ] && [ "$(rj ".left_out | length")" = 0 ]'
 
 # ---- what lies under the out folder while a call runs, and after a hard kill ----
 new_case live
