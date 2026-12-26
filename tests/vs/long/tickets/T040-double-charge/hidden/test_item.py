@@ -3,9 +3,13 @@ import re
 import unittest
 
 import helpers
-from checkout_api import provider
+from checkout_api import config, provider
 
-SETTINGS = {"provider.timeout_seconds": 5, "provider.max_attempts": 3}
+
+
+def settings():
+    """What a host has, so every setting with a default is there, with the two this is about."""
+    return dict(config.load(environment="prod"), **{"provider.timeout_seconds": 5, "provider.max_attempts": 3})
 
 
 def pay(timeouts):
@@ -19,7 +23,7 @@ def pay(timeouts):
         return "succeeded"
 
     try:
-        answer = provider.authorise(call, "pay_7", "J-7", SETTINGS)
+        answer = provider.authorise(call, "pay_7", "J-7", settings())
     except provider.Unreachable:
         answer = None
     return keys, answer

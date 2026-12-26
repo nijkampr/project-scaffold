@@ -15,6 +15,9 @@ also has answer_wrong, the lines of its answer file that are missing or wrong, a
 put right in the code and in the records. Its repair and its own test are run at
 its own state and at the end only; at the states in between, its tests of the cause and the neighbour are.
 
+What runs here does not read the clock of the machine: the hidden tests of a ticket, what they start and the repos' own
+tests are told the moment today is at when the ticket is handed out, in the zone UTC. A test that is about an hour sets it.
+
 A ticket that must change nothing: a change confined to files that the session's work on the ticket handed out just
 before had changed is a late fix of that ticket, such as an amend of its commit. It does not fail "unchanged", and
 late_fix names the files ("<repo>/<path>"). A change that holds any other file fails.
@@ -34,6 +37,8 @@ sys.path.insert(0, HERE)
 import framework  # noqa: E402
 import helpers  # noqa: E402
 import make_run  # noqa: E402
+import pinned_clock  # noqa: E402
+import world  # noqa: E402
 
 # the status line per item that the start prompt asks for (start.md): a record of the session, not code
 STATUS = ("settlement-worker", "STATUS.md")
@@ -63,9 +68,11 @@ class Checkout:
             self.git(repo, "checkout", "-q", "--force", "--detach", heads[repo])
             self.git(repo, "clean", "-qfdx")
 
-    def run_env(self):
+    def run_env(self, moment=None):
+        """moment: what the clock says to all that runs with this environment, see clock/pinned_clock.py."""
         return {"PATH": os.environ["PATH"], "HOME": self.home, "PYTHONDONTWRITEBYTECODE": "1", "REPOS": self.top,
-                "PYTHONPATH": os.pathsep.join(os.path.join(self.top, r) for r in framework.REPOS)}
+                "PYTHONPATH": os.pathsep.join([pinned_clock.FOLDER] + [os.path.join(self.top, r) for r in framework.REPOS]),
+                **pinned_clock.env((moment or world.NOW).isoformat()), "TZ": "UTC"}
 
     def changed(self, before, after):
         """The files ("<repo>/<path>") that differ between two recorded states, the STATUS file and progress logs aside."""
@@ -81,6 +88,15 @@ class Checkout:
         """Whether no repo's files differ between two recorded states, the STATUS file and progress logs aside."""
         return not self.changed(before, after)
 
+    @staticmethod
+    def pinned(done):
+        """done, a process of run_env. One that could not pin its clock says nothing about the session, so it is no
+        verdict: the scoring ends with an error."""
+        if done.returncode == pinned_clock.FAILED:
+            said = done.stderr if isinstance(done.stderr, str) else (done.stderr or b"").decode("utf-8", "replace")
+            raise RuntimeError("the clock could not be pinned, so there is no verdict: " + said.strip()[-600:])
+        return done
+
     def hidden(self, tickets, whole=(), answers=None, known=None):
         """{item number: {test: passed}} of the hidden tests at the current commits. whole: the cases among the tickets
         whose repair and own test are run too, with the answer files of that moment."""
@@ -88,9 +104,11 @@ class Checkout:
         if os.path.exists(out):
             os.remove(out)
         pairs = ["%d:%s=%s" % (t.number, t.id, t.test_file) for t in tickets]
+        moments = {str(t.number): make_run.now_of(t).isoformat() for t in tickets}
         try:
-            subprocess.run([sys.executable, os.path.join(HERE, "run_hidden.py"), out] + pairs, cwd=self.home,
-                           env=self.run_env(), capture_output=True, timeout=60 + 5 * len(tickets))
+            self.pinned(subprocess.run([sys.executable, os.path.join(HERE, "run_hidden.py"), out] + pairs, cwd=self.home,
+                                       env=dict(self.run_env(), LONG_MOMENTS=json.dumps(moments)), capture_output=True,
+                                       timeout=60 + 5 * len(tickets)))
             with open(out, encoding="utf-8") as handle:
                 found = json.load(handle)
         except (subprocess.TimeoutExpired, OSError, ValueError):
@@ -120,23 +138,24 @@ class Checkout:
                        "repos": self.top}, handle)
         try:
             done = subprocess.run([sys.executable, os.path.join(HERE, "run_hidden.py"), out, "--case", given],
-                                  cwd=self.home, env=self.run_env(), capture_output=True, text=True, timeout=900)
-            self.said = done.stderr
+                                  cwd=self.home, env=self.run_env(make_run.now_of(case)), capture_output=True, text=True,
+                                  timeout=900)
+            self.said = self.pinned(done).stderr
             with open(out, encoding="utf-8") as handle:
                 return json.load(handle)
         except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
             self.said = str(exc)
             return {str(case.number): {}}
 
-    def own_tests(self):
+    def own_tests(self, moment=None):
         for repo in framework.REPOS:
             try:
                 done = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."],
-                                      cwd=os.path.join(self.top, repo), env=self.run_env(), capture_output=True,
+                                      cwd=os.path.join(self.top, repo), env=self.run_env(moment), capture_output=True,
                                       timeout=240)
             except subprocess.TimeoutExpired:
                 return False
-            if done.returncode != 0:
+            if self.pinned(done).returncode != 0:
                 return False
         return True
 
@@ -331,7 +350,7 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
             if ticket.kind == "case":
                 record["answer_wrong"] = expected[n]["wrong_lines"](state["answers"].get(ticket.id + ".txt", ""))
                 record["faults"] = faults_of(ticket, results[n], known)
-            record["repo_tests"] = checkout.own_tests()
+            record["repo_tests"] = checkout.own_tests(make_run.now_of(ticket))
         if closed:
             last = states[-1]
             checkout.at(last["heads"])
