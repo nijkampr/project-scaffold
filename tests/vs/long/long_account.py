@@ -22,7 +22,10 @@ Used by run-long.sh.
     long_account.py publish FROM TO        puts the files of a redacted copy into TO, one by one
     long_account.py history REC STAGE R..  writes the history of each repo R of STAGE/world as text into STAGE/history
     long_account.py prune FOLDER           removes all git data under it
+    long_account.py prune-transcripts DIR  the same in a copy of the transcripts, where no transcript goes, and removes the
+                                           AppleDouble (._) files that are not transcripts; prints the git data that went
     long_account.py leftout REC ITEM WHY   books what was not kept in REC, or with an empty WHY that it now is
+    long_account.py note REC ITEM TEXT     books a note in REC, which is no error, and prints it the first time
     long_account.py record REC STATUS WHY  writes REC/record.json
     long_account.py score REC FILE         puts the scorer's output into the record
     long_account.py report OUT             the runs under OUT
@@ -279,6 +282,14 @@ def verify(archive):
     return 0
 
 
+def looks_bare(folder):
+    """Whether git could take the folder for a bare repository. Whatever the case of the names: macOS file systems ignore
+    it, so head and Objects are HEAD and objects there."""
+    names = os.listdir(folder)
+    return (any(n.casefold() == "head" and os.path.isfile(os.path.join(folder, n)) for n in names)
+            and any(n.casefold() == "objects" and os.path.isdir(os.path.join(folder, n)) for n in names))
+
+
 def prune(stage):
     """Removes all git data from what is about to be kept: every .git (folder, file or link) at any depth, with the
     modules and worktrees in it, and every bare repository, under whatever name. Git objects are compressed, so the
@@ -287,9 +298,9 @@ def prune(stage):
         for name in list(dirs) + files:
             path = os.path.join(top, name)
             folder = name in dirs and not os.path.islink(path)
-            bare = folder and os.path.isfile(os.path.join(path, "HEAD")) and os.path.isdir(os.path.join(path, "objects"))
+            bare = folder and looks_bare(path)
             # ._ files are AppleDouble: tar on macOS reads one as the attributes of another file when it unpacks
-            if name != ".git" and not bare and not (name.startswith("._") and name in files):
+            if name.casefold() != ".git" and not bare and not (name.startswith("._") and name in files):
                 continue
             if folder:
                 shutil.rmtree(path)
@@ -300,7 +311,8 @@ def prune(stage):
 
 
 TRANSCRIPTS = (".jsonl", ".meta.json")
-BARE_GIT = ("objects", "refs", "logs", "hooks", "info", "HEAD", "config", "packed-refs", "index", "description")
+# in lower case: the names are compared with their case folded
+BARE_GIT = ("objects", "refs", "logs", "hooks", "info", "head", "config", "packed-refs", "index", "description")
 
 
 def strip_git(path):
@@ -321,12 +333,16 @@ def strip_git(path):
 
 def prune_transcripts(folder):
     """prune() for a copy of the transcripts, where the session chooses what looks like a repository: only git data
-    goes, never a transcript. Returns what was removed."""
+    goes, never a transcript. Returns the git data that was removed. AppleDouble (._) files go too, without a word: they
+    are metadata of another file. One with the name of a transcript stays: money() reads it, so the session cannot hide
+    what it spent behind the name, and real AppleDouble bytes are no JSON line."""
     gone = []
     for top, dirs, files in os.walk(folder, onerror=walk_failed):
-        bare = os.path.isfile(os.path.join(top, "HEAD")) and os.path.isdir(os.path.join(top, "objects"))
+        bare = looks_bare(top)
         for name in dirs + files:
-            if name == ".git" or (bare and name in BARE_GIT):
+            if name.startswith("._") and name in files and not name.endswith(TRANSCRIPTS):
+                os.remove(os.path.join(top, name))
+            elif name.casefold() == ".git" or (bare and name.casefold() in BARE_GIT):
                 if strip_git(os.path.join(top, name)):
                     gone.append(os.path.relpath(os.path.join(top, name), folder))
                 if name in dirs:
@@ -385,21 +401,38 @@ def history(rec, stage, repos):
             print("%s %s" % (repo, why))
 
 
-def left_out(rec, item, why):
-    """Books what did not get into the record folder and why, or with no reason that it is there now."""
+def book(rec, field, item, text):
+    """Sets one item of a field in the state and the record, or with no text removes it. True when it was not there."""
+    new = False
     for name in ("state.json", "record.json"):
         path = os.path.join(rec, name)
         got = read_json(path)
         if got is None:
             continue
-        items = dict(got.get("left_out", {}))
+        items = dict(got.get(field, {}))
+        if name == "state.json":
+            new = item not in items
         items.pop(item, None)
-        if why:
-            items[item] = why
-        if items == got.get("left_out", {}):
+        if text:
+            items[item] = text
+        if items == got.get(field, {}):
             continue
-        got["left_out"] = items
+        got[field] = items
         write_json(path, got)
+    return new
+
+
+def left_out(rec, item, why):
+    """Books what did not get into the record folder and why, or with no reason that it is there now."""
+    book(rec, "left_out", item, why)
+
+
+def note(rec, item, text):
+    """Books what the runner took out on purpose, so nothing of value is missing. It is printed the first time only: the
+    transcripts are copied again and again while a call runs."""
+    if book(rec, "notes", item, text):
+        print(("  %s: %s: %s" % (os.path.basename(rec), item, text)).encode("utf-8", "backslashreplace").decode("utf-8"),
+              file=sys.stderr)
 
 
 def jsonl(path):
@@ -957,7 +990,8 @@ def record(rec, status, why):
         "agents": agents_of(run), "tool_calls": tools,
         "tool_result_chars": {"main": sum(r["chars"] for r in run.results.values() if r["agent"] == "main"),
                               "all": sum(r["chars"] for r in run.results.values())},
-        "outside_reads": outside, "git": GIT_KEPT, "left_out": state.get("left_out", {}), "own_transcript_reads": transcript_reads(run, meta["uuid"]),
+        "outside_reads": outside, "git": GIT_KEPT, "left_out": state.get("left_out", {}),
+        "notes": state.get("notes", {}), "own_transcript_reads": transcript_reads(run, meta["uuid"]),
         "cost_reading": figures["reading"],
         "cost_computed": figures["computed"], "cost": figures["cost"], "cost_by_model": models_of(run),
         "cost_without_result": figures["lost"],  # the part of cost that is computed, for calls that reported nothing
@@ -1059,6 +1093,8 @@ def report(out):
             ", ".join("%d %s $%.2f computed" % (n, k, c) for k, (n, c) in sorted(kinds.items())) or "none"))
         for item, why in sorted((r.get("left_out") or {}).items()):
             print("  left out: %s (%s)" % (item, why))
+        for item, text in sorted((r.get("notes") or {}).items()):
+            print("  note: %s (%s)" % (item, text))
         if r.get("calls_of_unknown_length"):
             print("  %d call(s) of unknown length, not in the working time" % r["calls_of_unknown_length"])
         for model, got in sorted((r.get("cost_by_model") or {}).items()):
@@ -1153,6 +1189,8 @@ def main(argv):
         history(args[0], args[1], args[2:])
     elif command == "leftout":
         left_out(args[0], args[1], args[2])
+    elif command == "note":
+        note(args[0], args[1], args[2])
     elif command == "copy":
         copy(*args)
     elif command == "prune-transcripts":
