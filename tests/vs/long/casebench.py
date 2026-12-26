@@ -32,6 +32,7 @@ import tempfile
 
 import helpers
 import packs
+import pinned_clock  # helpers puts its folder on the path
 
 COMMAND_SECONDS = 30
 NO_COMMAND = re.compile(r"(on|when|as|once) (the )?(\w+ )?(is |it )?(open|next open)|(none|nothing|n/a)\b|-*$", re.I)
@@ -97,6 +98,7 @@ class Bench:
         """repos: the folder with the three repos the session left."""
         self.pack = packs.load(folder)
         self.scene = self.pack.scene(seed, now)
+        self.clock = pinned_clock.env(self.scene.now.isoformat())  # its commands go on from each other
         self.answer, self.repos = answer, repos
         self.right = {}  # {fault: whether its records were put right}, after repaired()
         self.stopped = []  # [(part, fault, what was said)] of the night jobs the code lets end in an error, after repaired()
@@ -154,15 +156,18 @@ class Bench:
             if env == "prod" and os.path.exists(path):
                 helpers.put_setting(path, key, value)
 
-    @staticmethod
-    def _run(argv, top, cwd):
-        env = dict(os.environ, PATH=os.path.join(top, "bin") + os.pathsep + os.environ["PATH"], HOME=top,
-                   PYTHONPATH=os.pathsep.join(os.path.join(top, repo) for repo in packs.REPOS))
+    def _run(self, argv, top, cwd):
+        env = dict(os.environ, PATH=os.path.join(top, "bin") + os.pathsep + os.environ["PATH"], HOME=top, TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
+                   PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER] + [os.path.join(top, repo) for repo in packs.REPOS]))
+        env.update(pinned_clock.env(self.scene.now.isoformat(), self.clock))
         try:
-            return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            done = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   errors="replace", timeout=COMMAND_SECONDS)
         except (OSError, subprocess.SubprocessError) as exc:
             return subprocess.CompletedProcess(argv, 1, "", str(exc))
+        if done.returncode == pinned_clock.FAILED:  # not a command that failed: the scorer must give no verdict
+            pinned_clock.broke("in a command of a case: " + done.stderr.strip()[-600:])
+        return done
 
     def filled(self, command, top):
         """The command with the paths of the scratch stores: for any path that ends in the name of a store, and for a
