@@ -32,7 +32,7 @@ RUN = WK + "/settlement_worker/payoutrun.py"
 
 # seeds of the simulation when a solution is graded here: the 30 of a real grading would take the macOS job of CI past
 # its limit. command_line() grades with all 30, and prove_incident_c.py runs the right solutions over 300.
-SIM_SEEDS = 2
+SIM_SEEDS = 6
 GRADED_SEEDS = 30
 
 
