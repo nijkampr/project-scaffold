@@ -413,20 +413,30 @@ leftout() {
   python3 -B "$account" leftout "$rec" "$1" "$2"
   [ -z "$2" ] || echo "  ${rec##*/}: $1 is left out of the out folder: $2" >&2
 }
-# name_missing <item> <list>: names in left_out the files of a list that did not get into the item, at most 20 of them
+# some_names <list>: at most 20 names of a list, redacted, on one line
+some_names() {
+  local names
+  names="$(redact_text < "$1" | awk 'NR <= 20 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 20) printf " and %d more", NR - 20 }')"
+  printf '%s' "${names:-their names could not be redacted}"
+}
+# name_missing <item> <list>: names in left_out the files of a list that did not get into the item
 name_missing() {
-  local names=""
-  [ ! -s "$2" ] || names="$(redact_text < "$2" | awk 'NR <= 20 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 20) printf " and %d more", NR - 20 }')"
-  [ ! -s "$2" ] || names="git data or shut hard links: ${names:-their names could not be redacted}"
-  leftout "$1" "$names"
+  local why=""
+  [ ! -s "$2" ] || why="shut hard links: $(some_names "$2")"
+  leftout "$1" "$why"
+}
+# note_git <list>: git data that was taken out of the transcript copy. Nothing of value goes with it, so it is a note in
+# the record and no error.
+note_git() {
+  [ ! -s "$1" ] || python3 -B "$account" note "$rec" transcripts/git "git data removed: $(some_names "$1")"
 }
 copy_transcripts() {
-  local copy="${base%/*}/transcripts" gone="${base%/*}/gone" # outside the out folder until it is redacted
-  clear_folder "$copy"; rm -rf "${gone:?}"
+  local copy="${base%/*}/transcripts" gone="${base%/*}/gone" git="${base%/*}/gitgone" # outside the out folder until it is redacted
+  clear_folder "$copy"; clear_folder "$gone"; clear_folder "$git"
   # git data goes after the pass over the names, so that the list of it holds no value
   python3 -B "$account" take "$base" home/.claude/projects "$copy" > "$gone" && scrub "$copy" \
-    && python3 -B "$account" prune-transcripts "$copy" >> "$gone" && python3 -B "$account" publish "$copy" "$rec/projects" \
-    && name_missing transcripts/files "$gone"
+    && python3 -B "$account" prune-transcripts "$copy" > "$git" && python3 -B "$account" publish "$copy" "$rec/projects" \
+    && name_missing transcripts/files "$gone" && note_git "$git"
 }
 keep_transcripts() {
   [ -n "$base" ] && { [ -e "$base/home/.claude/projects" ] || [ -L "$base/home/.claude/projects" ]; } || return 0
@@ -599,7 +609,7 @@ pack_run() {
   local stage="${base%/*}/stage" why="" failed="" repo # outside the out folder: nothing raw gets under it
   clear_folder "$stage"
   local gone="${base%/*}/gone"
-  rm -rf "${gone:?}"
+  clear_folder "$gone"
   mkdir -p "$stage" && python3 -B "$account" take "$base" world "$stage/world" .data > "$gone" \
     && python3 -B "$account" take "$base" queue "$stage/queue" >> "$gone" \
     || why="the copy of the repos failed"
