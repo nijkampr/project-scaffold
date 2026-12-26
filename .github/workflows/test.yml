@@ -3,12 +3,15 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The full matrix on a branch by hand, without inputs. See "Continuous integration" in CONTRIBUTING.md.
+  workflow_dispatch:
 permissions:
   contents: read
-# A new push to a pull request cancels the run of the commit it replaces. A run on main is never cancelled: every merge keeps its own full
-# result. A cancelled `ci-ok` on a superseded commit is expected, the run of the newest commit is the one that counts.
+# A new push to a pull request cancels the run of the commit it replaces. A run on main that has started is not cancelled. One that still
+# waits for its turn is replaced by a newer push to main, whose run holds both commits. A run by hand has a group of its own, so it
+# never replaces a push run. A cancelled `ci-ok` on a superseded commit is expected, the run of the newest commit is the one that counts.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # A pull request can change its own CI. On a pull_request event this workflow file comes from the PR, and so do .github/ci-logic.sh and
 # the tests that the jobs run: a PR can edit the check that judges it, and the `changes` and `ci-ok` jobs below run the PR's copy of
@@ -18,41 +21,38 @@ concurrency:
 # in CONTRIBUTING.md and "Protect the default branch in GitHub" in docs/run-kit.md.
 jobs:
   changes:
-    # macOS minutes cost ten times the Linux rate. On a pull request the macOS job runs unless only files that no test looks at changed (LICENSE).
+    # Builds the matrix of the test job (.github/ci-logic.sh). On a pull request macOS runs only the core part, and nothing when only
+    # files that no test looks at changed (LICENSE). On a push to main and by hand, every part runs on every system.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      os: ${{ steps.os.outputs.os }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - id: os
+      - id: matrix
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          os='["ubuntu-22.04","ubuntu-latest","macos-latest"]'
+          : > "$RUNNER_TEMP/changed"
           if [ "$EVENT" = pull_request ]; then
             # NUL-separated, unquoted, renames listed with both paths. A failing git stops the job.
             bash .github/ci-logic.sh diff "$BASE_SHA" HEAD > "$RUNNER_TEMP/changed"
-            if [ "$(bash .github/ci-logic.sh macos < "$RUNNER_TEMP/changed")" = false ]; then
-              os='["ubuntu-22.04","ubuntu-latest"]'
-            fi
           fi
-          echo "os=$os" >> "$GITHUB_OUTPUT"
+          matrix="$(bash .github/ci-logic.sh matrix "$EVENT" tests/run-tests.sh < "$RUNNER_TEMP/changed")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
   test:
     needs: changes
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        # ubuntu-22.04 ships jq 1.6, ubuntu-latest (24.04) ships jq 1.7, macOS has the newest from Homebrew.
-        os: ${{ fromJSON(needs.changes.outputs.os) }}
-        # The suite in parts that run side by side, each on every system. The list has to match PARTS in tests/run-tests.sh
-        # (tests/lint-parts.sh checks it). The steps that are not the suite run once per system, in the core part.
-        part: [core, vs, incident, chain, long, tickets, spoils]
+      # One job per system and part, the suite in parts that run side by side. ubuntu-22.04 ships jq 1.6, ubuntu-latest (24.04) ships
+      # jq 1.7, macOS has the newest from Homebrew. The parts come from PARTS in tests/run-tests.sh. The steps that are not the suite
+      # run once per system, in the core part.
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     # The core part took 16 minutes on macOS in the first run with parts. The limit was 90 for a short time, while one job ran the whole suite.
     timeout-minutes: 50
     steps:
@@ -131,8 +131,12 @@ jobs:
           bash new-project.sh --docs "$HOME/p"
           cd "$HOME/p" && .claude/check-adrs.sh
   ci-ok:
-    # The one check to require. It fails when a job it needs failed or was cancelled, and passes when macOS was left out on purpose.
-    # `test` is a matrix: its result is success only when every part on every system succeeded.
+    # The one check to require. It fails when a job it needs failed or was cancelled, and passes when macOS jobs were left out on purpose.
+    # `test` is a matrix: its result is success only when every job in it succeeded. A job that was never in the matrix does not
+    # show there, so this job works out the matrix of the event again and compares it with the one the test job was handed.
+    # A run by hand reports under another name. This check does not exist before the jobs it needs have finished, so a `ci-ok` from a
+    # run by hand could stand in for the one of a pull request run that is still testing.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ci-ok-manual' || 'ci-ok' }}
     needs: [changes, test]
     if: always()
     runs-on: ubuntu-latest
@@ -141,10 +145,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       # Outside the matrix on purpose: the suite checks this in its core part, and a matrix without that part would not run it.
       - name: Every part of the suite is run
         run: bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml
       - env:
           CHANGES: ${{ needs.changes.result }}
           TEST: ${{ needs.test.result }}
-        run: bash .github/ci-logic.sh ok "$CHANGES" "$TEST"
+          MATRIX: ${{ needs.changes.outputs.matrix }}
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          : > "$RUNNER_TEMP/changed"
+          if [ "$EVENT" = pull_request ]; then
+            bash .github/ci-logic.sh diff "$BASE_SHA" HEAD > "$RUNNER_TEMP/changed"
+          fi
+          bash .github/ci-logic.sh ok "$CHANGES" "$TEST" "$MATRIX" "$EVENT" tests/run-tests.sh < "$RUNNER_TEMP/changed"
