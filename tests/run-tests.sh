@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash tests/run-tests.sh [core|vs|incident|chain|long|tickets|spoils]
+# Usage: bash tests/run-tests.sh [part]     (the parts are listed in PARTS below)
 # Without an argument every stage runs. With a part, only the stages of that part: CI runs the parts side by side. core is the kit
 # itself, vs the comparison of the kit against plain Claude Code (its runners and tasks), chain the comparison over a chain of tickets, long
 # the long session task (tests/vs/long), spoils the hidden tests of its cases.
@@ -3193,7 +3193,7 @@ git -C "$nt/c" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -
 wtcmd=$(sed -n 's/^- `\(git -C <repo> fetch.*\)`$/\1/p' "$root/template-run/.claude/builder-rules.md" | head -1 | sed "s#<repo>#$nt/c#g; s#<ticket>#T1#g; s#<prefix>#feat#g; s#<slug>#demo#g; s#<base>#main#g")
 upx "builder rules: the worktree line is found and creates the worktree" '[ -n "$wtcmd" ] && (cd "$nt" && eval "$wtcmd" >/dev/null 2>&1) && [ -d "$nt/wt-T1" ]'
 upx "builder rules: the new branch does not track origin/main (no upstream)" '! git -C "$nt/wt-T1" rev-parse --abbrev-ref "@{upstream}" >/dev/null 2>&1 && [ -z "$(git -C "$nt/c" config --get branch.feat/T1-demo.merge)" ]'
-upx "ci: the test job checks out the full history (the template history test needs it)" '[ "$(grep -c "fetch-depth: 0" "$root/.github/workflows/test.yml")" = 2 ]'
+upx "ci: the three jobs check out the full history (the diff of a pull request and the template history test need it)" '[ "$(grep -c "fetch-depth: 0" "$root/.github/workflows/test.yml")" = 3 ]'
 
 # A run that is killed half way still shows where the old copies went: the folder is named before the first move.
 uh="$tmp/sc4"; rm -rf "$uh"; mkdir -p "$uh"; up_inst > /dev/null; printf 'mine\n' > "$uh/.claude/agents/scout.md"
@@ -4751,15 +4751,53 @@ CI_IN=$'docs/notes.sh'                              ci_case "ci-logic macos: a .
 CI_IN=$'LICENSE.md'                                 ci_case "ci-logic macos: LICENSE.md is no LICENSE, needs macOS" 0 true bash "$cl" macos
 CI_IN=$'docs/LICENSE'                               ci_case "ci-logic macos: a LICENSE below another folder is no LICENSE, needs macOS" 0 true bash "$cl" macos
 CI_IN=$'LICENSE\tx'                                 ci_case "ci-logic macos: a control character in a LICENSE name needs macOS" 0 true bash "$cl" macos
-CI_IN=''                                            ci_case "ci-logic ok: all success passes" 0 '' bash "$cl" ok success success
-CI_IN=''                                            ci_case "ci-logic ok: a failure fails" 1 '' bash "$cl" ok success failure
-CI_IN=''                                            ci_case "ci-logic ok: cancelled fails" 1 '' bash "$cl" ok cancelled success
-CI_IN=''                                            ci_case "ci-logic ok: skipped fails" 1 '' bash "$cl" ok success skipped
-CI_IN=''                                            ci_case "ci-logic ok: an empty result fails" 1 '' bash "$cl" ok success ''
-CI_IN=''                                            ci_case "ci-logic ok: no results fails" 1 '' bash "$cl" ok
-CI_IN=''                                            ci_case "ci-logic ok: one argument fails" 1 '' bash "$cl" ok success
-CI_IN=''                                            ci_case "ci-logic ok: an empty argument fails" 1 '' bash "$cl" ok '' success
-CI_IN=''                                            ci_case "ci-logic ok: three arguments fail" 1 '' bash "$cl" ok success success success
+# The matrix of the test job, on a made-up suite: each event names its whole set of jobs.
+ci_suite="$tmp/ci-suite.sh"; printf 'PARTS="core vs chain"\n' > "$ci_suite"
+ci_u='{"os":"ubuntu-22.04","part":"core"},{"os":"ubuntu-22.04","part":"vs"},{"os":"ubuntu-22.04","part":"chain"},{"os":"ubuntu-latest","part":"core"},{"os":"ubuntu-latest","part":"vs"},{"os":"ubuntu-latest","part":"chain"}'
+ci_all='{"include":['"$ci_u"',{"os":"macos-latest","part":"core"},{"os":"macos-latest","part":"vs"},{"os":"macos-latest","part":"chain"}]}'
+ci_pr='{"include":['"$ci_u"',{"os":"macos-latest","part":"core"}]}'
+ci_nomac='{"include":['"$ci_u"']}'
+CI_IN=$'kit/a.md'                                   ci_case "ci-logic matrix: a pull request runs only the core part on macOS" 0 "$ci_pr" bash "$cl" matrix pull_request "$ci_suite"
+CI_IN=$'LICENSE\nREADME.md'                         ci_case "ci-logic matrix: a pull request with one tested path keeps core on macOS" 0 "$ci_pr" bash "$cl" matrix pull_request "$ci_suite"
+CI_IN=$'LICENSE'                                    ci_case "ci-logic matrix: a LICENSE-only pull request has no macOS job" 0 "$ci_nomac" bash "$cl" matrix pull_request "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic matrix: a pull request without changes has no macOS job" 0 "$ci_nomac" bash "$cl" matrix pull_request "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic matrix: a push runs every part on every system" 0 "$ci_all" bash "$cl" matrix push "$ci_suite"
+CI_IN=$'LICENSE'                                    ci_case "ci-logic matrix: a push ignores the changed files" 0 "$ci_all" bash "$cl" matrix push "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic matrix: a run by hand runs every part on every system" 0 "$ci_all" bash "$cl" matrix workflow_dispatch "$ci_suite"
+CI_IN=$'LICENSE'                                    ci_case "ci-logic matrix: an unknown event gets the full matrix" 0 "$ci_all" bash "$cl" matrix schedule "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic matrix: an empty event gets the full matrix" 0 "$ci_all" bash "$cl" matrix '' "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic matrix: pull_request_target is not pull_request, full matrix" 0 "$ci_all" bash "$cl" matrix pull_request_target "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic matrix: without a suite it is a usage error" 2 '' bash "$cl" matrix push
+CI_IN=''                                            ci_case "ci-logic matrix: a suite that is missing fails" 1 '' bash "$cl" matrix push "$tmp/no-such-suite"
+printf 'x=1\n' > "$tmp/ci-bad.sh"
+CI_IN=''                                            ci_case "ci-logic matrix: a suite without PARTS fails" 1 '' bash "$cl" matrix push "$tmp/ci-bad.sh"
+printf 'PARTS="core vs"\nPARTS="core"\n' > "$tmp/ci-bad.sh"
+CI_IN=''                                            ci_case "ci-logic matrix: two PARTS lines fail" 1 '' bash "$cl" matrix push "$tmp/ci-bad.sh"
+printf 'PARTS="vs chain"\n' > "$tmp/ci-bad.sh"
+CI_IN=''                                            ci_case "ci-logic matrix: PARTS without core fails, macOS would run nothing on a pull request" 1 '' bash "$cl" matrix push "$tmp/ci-bad.sh"
+printf 'PARTS=""\n' > "$tmp/ci-bad.sh"
+CI_IN=''                                            ci_case "ci-logic matrix: an empty PARTS fails" 1 '' bash "$cl" matrix push "$tmp/ci-bad.sh"
+# On this suite: a new part is in every set without another edit.
+ci_want() { local os p o=''; for os in "$@"; do for p in $PARTS; do case "$os" in macos-core) [ "$p" = core ] || continue; o="$o{\"os\":\"macos-latest\",\"part\":\"$p\"}," ;; *) o="$o{\"os\":\"$os\",\"part\":\"$p\"}," ;; esac; done; done; printf '{"include":[%s]}' "${o%,}"; }
+CI_IN=''                                            ci_case "ci-logic matrix: a push of this suite runs every part of PARTS on the three systems" 0 "$(ci_want ubuntu-22.04 ubuntu-latest macos-latest)" bash "$cl" matrix push "$root/tests/run-tests.sh"
+CI_IN=$'kit/a.md'                                   ci_case "ci-logic matrix: a pull request of this suite runs every part on Ubuntu and core on macOS" 0 "$(ci_want ubuntu-22.04 ubuntu-latest macos-core)" bash "$cl" matrix pull_request "$root/tests/run-tests.sh"
+# ci-ok: both jobs succeeded, and the test job was handed exactly the jobs of this event. Arguments: CHANGES TEST HANDED EVENT SUITE.
+CI_IN=$'kit/a.md'                                   ci_case "ci-logic ok: all success on the expected jobs of a pull request passes" 0 '' bash "$cl" ok success success "$ci_pr" pull_request "$ci_suite"
+CI_IN=$'LICENSE'                                    ci_case "ci-logic ok: macOS left out on purpose passes" 0 '' bash "$cl" ok success success "$ci_nomac" pull_request "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: the full matrix of a push passes" 0 '' bash "$cl" ok success success "$ci_all" push "$ci_suite"
+CI_IN=$'kit/a.md'                                   ci_case "ci-logic ok: macOS left out by accident fails" 1 '' bash "$cl" ok success success "$ci_nomac" pull_request "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: a push with the jobs of a pull request fails" 1 '' bash "$cl" ok success success "$ci_pr" push "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: a run by hand with the jobs of a pull request fails" 1 '' bash "$cl" ok success success "$ci_pr" workflow_dispatch "$ci_suite"
+CI_IN=$'kit/a.md'                                   ci_case "ci-logic ok: a matrix short of one job fails" 1 '' bash "$cl" ok success success "${ci_pr/'{"os":"ubuntu-latest","part":"vs"},'/}" pull_request "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: an empty matrix fails" 1 '' bash "$cl" ok success success '' push "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: a suite that cannot be read fails, also with an empty matrix" 1 '' bash "$cl" ok success success '' push "$tmp/no-such-suite"
+CI_IN=''                                            ci_case "ci-logic ok: a failure fails" 1 '' bash "$cl" ok success failure "$ci_all" push "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: cancelled fails" 1 '' bash "$cl" ok cancelled success "$ci_all" push "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: skipped fails" 1 '' bash "$cl" ok success skipped "$ci_all" push "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: an empty result fails" 1 '' bash "$cl" ok success '' "$ci_all" push "$ci_suite"
+CI_IN=''                                            ci_case "ci-logic ok: no arguments fail" 1 '' bash "$cl" ok
+CI_IN=''                                            ci_case "ci-logic ok: the two results alone fail" 1 '' bash "$cl" ok success success
+CI_IN=''                                            ci_case "ci-logic ok: six arguments fail" 1 '' bash "$cl" ok success success "$ci_all" push "$ci_suite" success
 # the same rule on real git output, in a temp repo: non-ASCII names and a newline in a name
 cir="$tmp/cirepo"; mkdir "$cir"
 ci_git_case() { # name, expected output, then the files to add in a commit on top of a base commit
@@ -4837,8 +4875,26 @@ rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" 
 upx "run-linux: --rebuild alone rebuilds both default images" '[ "$rc" = 0 ] && [ "$(grep -c "^build" "$rl/bin/calls")" = 2 ]'
 rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" --nope 22.04 2>&1); rc=$?
 upx "run-linux: an unknown option is exit 2 and nothing runs" '[ "$rc" = 2 ] && [[ "$o" == *"unknown option: --nope"* ]] && [ ! -e "$rl/bin/calls" ]'
-upx "workflow: a concurrency group per pull request, and only pull requests cancel the older run" 'grep -q "^concurrency:" "$root/.github/workflows/test.yml" && grep -qF "group: \${{ github.workflow }}-\${{ github.event.pull_request.number || github.ref }}" "$root/.github/workflows/test.yml" && grep -qF "cancel-in-progress: \${{ github.event_name == '\''pull_request'\'' }}" "$root/.github/workflows/test.yml"'
+upx "workflow: a concurrency group per pull request and one for runs by hand, and only pull requests cancel the older run" 'grep -q "^concurrency:" "$root/.github/workflows/test.yml" && grep -qxF "  group: \${{ github.workflow }}-\${{ github.event.pull_request.number || github.ref }}\${{ github.event_name == '\''workflow_dispatch'\'' && '\''-manual'\'' || '\'''\'' }}" "$root/.github/workflows/test.yml" && grep -qF "cancel-in-progress: \${{ github.event_name == '\''pull_request'\'' }}" "$root/.github/workflows/test.yml"'
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
+upx "workflow: it can be started by hand and takes no input" 'grep -qx "  workflow_dispatch:" "$root/.github/workflows/test.yml" && ! grep -Eq "^ *inputs:" "$root/.github/workflows/test.yml"'
+upx "workflow: ci-ok hands the matrix of the changes job to ci-logic, to compare with the expected one" 'grep -qxF "          MATRIX: \${{ needs.changes.outputs.matrix }}" "$root/.github/workflows/test.yml" && grep -qxF "          bash .github/ci-logic.sh ok \"\$CHANGES\" \"\$TEST\" \"\$MATRIX\" \"\$EVENT\" tests/run-tests.sh < \"\$RUNNER_TEMP/changed\"" "$root/.github/workflows/test.yml"'
+upx "workflow: the token stays read-only" '[ "$(grep -c "permissions:" "$root/.github/workflows/test.yml")" = 1 ] && grep -qx "  contents: read" "$root/.github/workflows/test.yml"'
+# The wiring of the jobs, line by line inside each job: with any of these changed a run can stay green while it tests less.
+wf="$root/.github/workflows/test.yml"
+wf_job() { awk -v j="  $1:" '/^  [^ #]/ { on = ($0 == j) } on' "$wf"; }
+wf_line() { wf_job "$1" | grep -qxF -- "$2"; }
+upx "workflow: the test job waits for the changes job" 'wf_line test "    needs: changes"'
+upx "workflow: the test job runs on the system of its matrix entry" 'wf_line test "    runs-on: \${{ matrix.os }}"'
+for wfj in changes ci-ok; do
+  upx "workflow: $wfj takes the event from GitHub" 'wf_line "$wfj" "          EVENT: \${{ github.event_name }}"'
+  upx "workflow: $wfj takes the base of the pull request from GitHub" 'wf_line "$wfj" "          BASE_SHA: \${{ github.event.pull_request.base.sha }}"'
+  upx "workflow: $wfj reads the changed files of a pull request" 'wf_line "$wfj" "          if [ \"\$EVENT\" = pull_request ]; then" && wf_line "$wfj" "            bash .github/ci-logic.sh diff \"\$BASE_SHA\" HEAD > \"\$RUNNER_TEMP/changed\""'
+done
+upx "workflow: ci-ok takes the results of both jobs from GitHub" 'wf_line ci-ok "          CHANGES: \${{ needs.changes.result }}" && wf_line ci-ok "          TEST: \${{ needs.test.result }}"'
+# The gate with CI_CHECK=ci-ok cannot tell two checks of that name apart, and does not see a job before it starts. So the last job of a
+# run by hand has another name, and no other job sets a name.
+upx "workflow: a run by hand never produces a check named ci-ok" 'wf_line ci-ok "    name: \${{ github.event_name == '\''workflow_dispatch'\'' && '\''ci-ok-manual'\'' || '\''ci-ok'\'' }}" && [ "$(grep -c "^    name:" "$wf")" = 1 ]'
 
 # --- personas: install.sh puts kit/personas under ~/.claude/personas, where the reviewer finds them when a repo has none of its own
 uh="$tmp/pers1"; mkdir -p "$uh"; o=$(up_inst)
@@ -6767,8 +6823,8 @@ lp="$tmp/lintparts"; mkdir -p "$lp"
 bash "$root/tests/lint-parts.sh" "$root/tests/run-tests.sh" "$root/.github/workflows/test.yml" > "$lp/out" 2>&1; rc=$?
 upx "lint-parts: every stage of this suite is in exactly one part, and the workflow runs every part" '[ "$rc" = 0 ] && [ ! -s "$lp/out" ]'
 # A made-up suite and workflow that pass, and one thing broken at a time.
-lp_suite() { printf '%s\n' 'PARTS="one two"' 'helper=1' '# >>> parts' '' '# a comment between the parts' 'if part one; then # part one' 'echo 1' 'fi # part one' 'if part two; then # part two' 'echo 2' 'fi # part two' 'if part one; then # part one' 'echo 3' 'fi # part one' '# <<< parts' 'upx "suite: end" true' > "$lp/suite.sh"; }
-lp_flow() { printf '%s\n' 'jobs:' '  test:' '    strategy:' '      fail-fast: false' '      matrix:' '        os: [a, b]' '        part: [two, one]' '    steps:' '      - name: Tests' '        env:' '          PART: ${{ matrix.part }}' '        run: bash tests/run-tests.sh "$PART"' '      - name: Docs' "        if: matrix.part == 'one'" '        run: bash tests/check-docs.sh' '  ci-ok:' '    if: always()' '    steps:' '      - name: Every part is run' '        run: bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml' '      - run: bash .github/ci-logic.sh ok' > "$lp/flow.yml"; }
+lp_suite() { printf '%s\n' 'PARTS="one two core"' 'helper=1' '# >>> parts' 'if part core; then # part core' 'echo 0' 'fi # part core' '' '# a comment between the parts' 'if part one; then # part one' 'echo 1' 'fi # part one' 'if part two; then # part two' 'echo 2' 'fi # part two' 'if part one; then # part one' 'echo 3' 'fi # part one' '# <<< parts' 'upx "suite: end" true' > "$lp/suite.sh"; }
+lp_flow() { printf '%s\n' 'jobs:' '  changes:' '    outputs:' '      matrix: ${{ steps.matrix.outputs.matrix }}' '    steps:' '      - id: matrix' '        run: |' '          matrix="$(bash .github/ci-logic.sh matrix "$EVENT" tests/run-tests.sh < "$RUNNER_TEMP/changed")"' '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"' '  test:' '    strategy:' '      fail-fast: false' '      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}' '    steps:' '      - name: Tests' '        env:' '          PART: ${{ matrix.part }}' '        run: bash tests/run-tests.sh "$PART"' '      - name: Docs' "        if: matrix.part == 'one'" '        run: bash tests/check-docs.sh' '  ci-ok:' '    if: always()' '    steps:' '      - name: Every part is run' '        run: bash tests/lint-parts.sh tests/run-tests.sh .github/workflows/test.yml' '      - run: bash .github/ci-logic.sh ok' > "$lp/flow.yml"; }
 lpnl=$'\\\n' # a line break in the replacement of a sed expression
 # lp_case "<description>" <exit> <pattern of a line it prints> <file to change> <sed expression>
 lp_case() {
@@ -6782,9 +6838,9 @@ lp_case() {
   else failed=$((failed + 1)); echo "FAIL  $1: exit $rc, printed: $(cat "$lp/out")"; fi
 }
 lp_case "lint-parts: the made-up suite and workflow pass"             0 ''                        suite.sh 's/^$//'
-lp_case "lint-parts: a stage between two parts is in none"            1 '^9: in no part'          suite.sh 's/^if part two.*/echo stray\
+lp_case "lint-parts: a stage between two parts is in none"            1 '^12: in no part'          suite.sh 's/^if part two.*/echo stray\
 &/'
-lp_case "lint-parts: a stage before the first part is in none"        1 '^5: in no part'          suite.sh 's/^# a comment.*/echo stray/'
+lp_case "lint-parts: a stage before the first part is in none"        1 '^8: in no part'          suite.sh 's/^# a comment.*/echo stray/'
 lp_case "lint-parts: a part inside a part"                            1 'inside part one'         suite.sh "s/^echo 1\$/if part two; then # part two${lpnl}echo${lpnl}fi # part two/"
 lp_case "lint-parts: a part that is not closed"                       1 'not closed'              suite.sh '/^echo 3$/{n;d;}'
 lp_case "lint-parts: closed under another name"                       1 'closes part'             suite.sh 's/^fi # part two/fi # part one/'
@@ -6796,10 +6852,15 @@ lp_case "lint-parts: a guard outside the parts region"                1 'outside
 lp_case "lint-parts: the end marker is missing"                       1 'marker'                  suite.sh '/^# <<< parts$/d'
 lp_case "lint-parts: the start marker is missing"                     1 'marker'                  suite.sh '/^# >>> parts$/d'
 lp_case "lint-parts: PARTS is missing"                                1 'PARTS'                   suite.sh '/^PARTS=/d'
-lp_case "lint-parts: the workflow leaves a part out"                  1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one]/'
-lp_case "lint-parts: the workflow names a part that does not exist"   1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one, two, six]/'
-lp_case "lint-parts: the workflow names a part twice"                 1 'matrix'                  flow.yml 's/part: \[two, one\]/part: [one, two, two]/'
-lp_case "lint-parts: the workflow has no part matrix"                 1 'matrix'                  flow.yml '/part: \[/d'
+lp_case "lint-parts: PARTS names a part twice"                        1 'twice'                   suite.sh 's/^PARTS=.*/PARTS="one two two core"/'
+lp_case "lint-parts: PARTS without core cannot build a matrix"        1 'no matrix'               suite.sh '/^if part core/,/^fi # part core/d;s/two core"/two"/'
+lp_case "lint-parts: the workflow lists its parts by hand"            1 'matrix'                  flow.yml 's/^      matrix: ${{ fromJSON.*/      matrix:\
+        part: [one, two, core]/'
+lp_case "lint-parts: the test job takes another matrix"               1 'matrix'                  flow.yml 's/fromJSON(needs.changes.outputs.matrix)/fromJSON(needs.changes.outputs.other)/'
+lp_case "lint-parts: the workflow has no matrix"                      1 'matrix'                  flow.yml '/^      matrix: ${{ fromJSON/d'
+lp_case "lint-parts: the changes job hands out something else"        1 'matrix'                  flow.yml 's/steps.matrix.outputs.matrix/steps.matrix.outputs.other/'
+lp_case "lint-parts: the matrix is built from another suite"          1 'changes job'             flow.yml 's/"$EVENT" tests\/run-tests.sh/"$EVENT" other.sh/'
+lp_case "lint-parts: the matrix is not written to the output"         1 'changes job'             flow.yml '/GITHUB_OUTPUT/d'
 lp_case "lint-parts: an exclude could drop a part on one system"      1 'exclude'                 flow.yml 's/^    steps:/        exclude: [{os: a, part: one}]\
 &/'
 lp_case "lint-parts: an include is refused too"                       1 'include'                 flow.yml 's/^    steps:/        include: [{os: c}]\
@@ -6826,6 +6887,16 @@ lp_case "lint-parts: this lint runs in another job than ci-ok"        1 'ci-ok' 
 lp_case "lint-parts: the lint step of ci-ok has a condition"          1 'ci-ok'                   flow.yml 's/^      - name: Every part is run/&\
         if: false/'
 lp_case "lint-parts: the lint step of ci-ok cannot fail"              1 'ci-ok'                   flow.yml 's/lint-parts.sh tests\/run-tests.sh .github\/workflows\/test.yml/& || true/'
+# lint-parts asks ci-logic.sh next to it for the full matrix: one that leaves a job out is a problem.
+mkdir -p "$lp/t/tests" "$lp/t/.github"; cp "$root/tests/lint-parts.sh" "$lp/t/tests/"
+lp_suite
+lp_flow
+printf '#!/usr/bin/env bash\nbash "%s" "$@" | sed %s\n' "$cl" "'s/,{\"os\":\"macos-latest\",\"part\":\"two\"}//'" > "$lp/t/.github/ci-logic.sh"
+bash "$lp/t/tests/lint-parts.sh" "$lp/suite.sh" "$lp/flow.yml" > "$lp/out" 2>&1; rc=$?
+upx "lint-parts: a full matrix that leaves a part out on one system is found" '[ "$rc" = 1 ] && grep -q "full matrix" "$lp/out"'
+cp "$cl" "$lp/t/.github/ci-logic.sh"
+bash "$lp/t/tests/lint-parts.sh" "$lp/suite.sh" "$lp/flow.yml" > "$lp/out" 2>&1; rc=$?
+upx "lint-parts: and the real ci-logic.sh in the same place passes" '[ "$rc" = 0 ] && [ ! -s "$lp/out" ]'
 bash "$root/tests/lint-parts.sh" > "$lp/out" 2>&1; rc=$?
 up_case "lint-parts: no file argument exits 2" [ "$rc" = 2 ]
 
@@ -6834,17 +6905,17 @@ mkdir -p "$lp/sk/tests"; cp "$root/tests/lim.sh" "$lp/sk/tests/"
 awk '/^fi # part / { o = 0 } !o { print } /^if part / { o = 1; printf "count=$((count + 1)); echo \"block %s\"\n", $NF }' "$root/tests/run-tests.sh" > "$lp/sk/tests/run-tests.sh"
 # sk <arguments...>: the blocks that ran, the summary line and the exit code, on one line.
 sk() { local o rc; o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$@" 2>&1); rc=$?; echo "$(printf '%s\n' "$o" | sed -n -e 's/^block //p' -e '/ cases, /p' | tr '\n' ' ')rc=$rc"; }
-o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs incident vs chain vs chain long tickets spoils 13 cases, 0 failed rc=0" ]
-o=$(sk core); up_case "parts: core runs only its stages, and the 3 checks of the end" [ "$o" = "core 4 cases, 0 failed rc=0" ]
-o=$(sk vs); up_case "parts: vs runs only its stages" [ "$o" = "vs vs vs 6 cases, 0 failed rc=0" ]
-o=$(sk incident); up_case "parts: incident runs only its stages" [ "$o" = "incident 4 cases, 0 failed rc=0" ]
-o=$(sk chain); up_case "parts: chain runs only its stages" [ "$o" = "chain chain 5 cases, 0 failed rc=0" ]
-o=$(sk long); up_case "parts: long runs only its stages" [ "$o" = "long 4 cases, 0 failed rc=0" ]
-o=$(sk tickets); up_case "parts: tickets runs only its stages" [ "$o" = "tickets 4 cases, 0 failed rc=0" ]
-o=$(sk spoils); up_case "parts: spoils runs only its stages" [ "$o" = "spoils 4 cases, 0 failed rc=0" ]
+# What has to run comes from PARTS and the guard lines of this file, so a new part needs no edit here.
+skb=$(sed -n 's/^if part \([a-z]*\); then # part [a-z]*$/\1/p' "$root/tests/run-tests.sh")
+o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "$(echo $skb) $(($(echo "$skb" | wc -l) + 3)) cases, 0 failed rc=0" ]
+for skp in $PARTS; do
+  skw=$(echo "$skb" | grep -x "$skp")
+  o=$(sk "$skp"); up_case "parts: $skp runs only its stages, and the 3 checks of the end" [ -n "$skw" -a "$o" = "$(echo $skw) $(($(echo "$skw" | wc -l) + 3)) cases, 0 failed rc=0" ]
+done
+sku="usage: run-tests.sh [$(echo "$PARTS" | tr ' ' '|')]"
 for a in nosuch "" "core vs" cor CORE --help; do
   o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$a" 2>&1); rc=$?
-  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|incident|chain|long|tickets|spoils]" && up_not "$o" "cases, "'
+  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "$sku" && up_not "$o" "cases, "'
 done
 o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" core vs 2>&1); rc=$?
 upx "parts: two arguments exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh" && up_not "$o" "cases, "'
