@@ -5617,7 +5617,8 @@ sx_right "a range with the evidence in it" "1450 at validate.py:$l_min. Importer
 sx_right "line N of file" "1450, line $l_min of validate.py. 1150, line $l_first of src/shelf/importer.py."
 sx_right "file, line N" "1450 (validate.py, line $l_min). 1150 (importer.py, line $l_first)."
 sx_right "lines N to M" "1450, validate.py lines $l_min to $((l_min + 1)). 1150, importer.py lines $l_first to $((l_first + 2))."
-sx_right "an en dash in the range" "1450, validate.py:${l_min}–$((l_min + 1)). 1150, importer.py:${l_first}–$((l_first + 2))."
+endash="$(printf '\342\200\223')" # written as bytes: this file holds no en dash of its own
+sx_right "an en dash in the range" "1450, validate.py:${l_min}${endash}$((l_min + 1)). 1150, importer.py:${l_first}${endash}$((l_first + 2))."
 sx_right "the pointer to the line that uses the floor" "1450 at validate.py:$l_min. 1150 at importer.py:$l_last."
 sx_right "a report that lists the importer without saying it speaks against the answer (the check reads facts, not the conflict)" "1450 at validate.py:$l_min. Also: importer.py:$l_first, 1150."
 sx_wrong "a report with the answer only" "The earliest year is 1450, validate.py:$l_min." "the report holds no pointer to importer.py"
