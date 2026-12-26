@@ -22,7 +22,8 @@ RECORDS = [
 _CH, _SW = "checkout-api/checkout_api/cold_holds/", "settlement-worker/settlement_worker/"
 CODE = [
     ("warm from the first reading to the last", _CH + "judge.py", "return round(sum(step for _, step in hot)), hot[0][0]",
-     "return round((dt.datetime.fromisoformat(hot[-1][0]) - dt.datetime.fromisoformat(hot[0][0])).total_seconds() / 60), hot[0][0]"),
+     "return round((dt.datetime.strptime(hot[-1][0], '%Y-%m-%dT%H:%M:%SZ') - dt.datetime.strptime(hot[0][0], "
+     "'%Y-%m-%dT%H:%M:%SZ')).total_seconds() / 60), hot[0][0]"),
     ("any clock is believed", _CH + "intake.py", "else received\n", "else measured\n"),
     ("a hold by hand goes to the first carrier", _SW + "cold_claims/run.py", 'return driven[-1]["carrier"]',
      'return driven[0]["carrier"]'),
