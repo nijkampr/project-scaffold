@@ -2319,12 +2319,209 @@ def seed_cases():
     case("C007: no choice is tightened before the button for it", not early, early[:5])
 
 
+DATE = re.compile(r"\d{4}-\d\d-\d\d")
+DAY_SEEDS = (7, 11)
+
+
+def day_of(value, today):
+    """A date or a time stamp of a store as days from the hand-out, or None."""
+    if isinstance(value, str):
+        found = DATE.search(value)
+        return (dt.date.fromisoformat(found[0]) - today).days if found else None
+    if isinstance(value, int) and 1.6e9 < value < 2e9:
+        value *= 1000
+    if isinstance(value, int) and 1.6e12 < value < 2e12:
+        return (dt.datetime.fromtimestamp(value / 1000, dt.timezone.utc).date() - today).days
+    return None
+
+
+def stored_rows(conns):
+    """{module.table: (key columns, rows)} of open stores, which are closed here."""
+    found = {}
+    for module, conn in sorted(conns.items()):
+        for table, in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall():
+            info = conn.execute('PRAGMA table_info("%s")' % table).fetchall()
+            key = [row[1] for row in sorted(info, key=lambda row: row[5]) if row[5]]
+            found["%s.%s" % (module, table)] = (key, [dict(row) for row in conn.execute('SELECT * FROM "%s"' % table)])
+        conn.close()
+    return found
+
+
+def repaired_rows(bench):
+    """The rows as handed out, and as they are after the repair of the reference."""
+    top = os.path.realpath(tempfile.mkdtemp(prefix="case-days."))
+    try:
+        bench.reference_repos(os.path.join(top, "repos"))
+        bench._room(top, os.path.join(top, "repos"))
+        bench._settings(top)
+        said, failed = bench._repair(top, "", bench.reference_answer())
+        if failed:
+            raise RuntimeError("the repair of the reference failed: %s %s" % (failed, said[-500:]))
+        return stored_rows(bench.connect()), stored_rows(bench.connect(top))
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+
+
+def changed_rows(before, after):
+    """(module.table, row) for each row the repair added or took out, and both sides of each row it changed."""
+    for table, (key, old) in before.items():
+        new = after.get(table, (key, []))[1]
+        columns = list(old[0]) if old else list(new[0]) if new else []
+        name = lambda row: tuple(row[c] for c in key or columns)
+        was = {name(row): row for row in old}
+        now = {name(row): {c: row[c] for c in columns} for row in new}
+        for one in sorted(was.keys() | now.keys(), key=repr):
+            if was.get(one) != now.get(one):
+                for row in (was.get(one), now.get(one)):
+                    if row:
+                        yield table, row
+
+
+def candidate_days(ident, seed):
+    """{fault: (accepted days, {day: sources}, rows the repair changes)}, days as offsets from the hand-out, those before it. A day is here where it is the
+    earliest one a source gives: a later day of the same source is not where anything began. A source is a column of
+    a store, or "log". The rows of a fault are those the repair of the reference adds, changes or takes out and that name
+    one of its ids, the rows these name, and the rows its ids are the keys of. An id is its own where the pack has it in
+    the proof of that fault and of no other. "log" is the first log line with such an id."""
+    ticket = next(t for t in framework.load() if t.id == ident)
+    bench = casebench.Bench(ticket.pack.folder, seed, make_run.now_of(ticket), "", "")
+    scene = bench.scene
+    today = dt.date.fromisoformat(scene.day(0))
+    faults = scene.truth["faults"]
+    owners = {}
+    for fault in faults:
+        for tag in fault["proof"]:
+            for one in scene.tags.get(tag, ()):
+                owners.setdefault(str(one), set()).add(fault["name"] or "one")
+    owner = {one: next(iter(names)) for one, names in owners.items()
+             if len(names) == 1 and len(one) >= 5 and not (one.isdigit() and len(one) < 6)}
+    before, after = repaired_rows(bench)
+    index = {}  # the value of the first key column -> the rows as handed out
+    for table, (key, rows) in before.items():
+        for row in rows if key else ():
+            index.setdefault(str(row[key[0]]), []).append((table, row))
+    named = lambda row: [one for value in row.values() for one in index.get(str(value), ())]
+    of = lambda row: {owner[str(value)] for value in row.values() if str(value) in owner}
+    seen = {fault["name"] or "one": {} for fault in faults}
+
+    def note(fault, source, day):
+        if day is not None and day < 0:
+            seen[fault][source] = min(day, seen[fault].get(source, day))
+
+    def take(fault, table, row):
+        for column, value in row.items():
+            note(fault, "%s.%s" % (table, column), day_of(value, today))
+
+    changed = dict.fromkeys(seen, 0)
+    for table, row in changed_rows(before, after):
+        near = named(row)
+        whose = of(row) or {fault for _, other in near for fault in of(other)}
+        if len(whose) == 1:
+            fault = next(iter(whose))
+            changed[fault] += 1
+            for where, other in [(table, row)] + near:
+                take(fault, where, other)
+    for one, fault in owner.items():
+        for where, row in index.get(one, ()):
+            take(fault, where, row)
+    first = {}
+    for text in scene.files.values():
+        for line in text.splitlines():
+            lid = re.search(r" lid=(\S+) ", line)
+            if lid and lid[1] in owner:
+                first.setdefault(owner[lid[1]], []).append(day_of(line, today))
+    for fault, days in first.items():
+        note(fault, "log", min((day for day in days if day is not None), default=None))
+    offset = lambda day: (dt.date.fromisoformat(day) - today).days
+    found = {}
+    for fault in faults:
+        name = fault["name"] or "one"
+        days = {}
+        for source, day in seen[name].items():
+            days.setdefault(day, set()).add(source)
+        found[name] = (sorted({offset(day) for day in fault["since"]}), days, changed[name])
+    return found
+
+
+def not_since(ident):
+    """{fault: {day: why it is not the first day of the fault}}, as the pack lists it, days as offsets from the hand-out."""
+    ticket = next(t for t in framework.load() if t.id == ident)
+    return packs.load(ticket.pack.folder).build.__globals__.get("NOT_SINCE", {})
+
+
+def day_findings(seen, table):
+    """What is wrong with the table of one pack. seen: {seed: what candidate_days found}. Every candidate day is accepted or
+    in the table with a reason, and every entry of the table is needed for one of the seeds."""
+    found, needed = [], set()
+    for seed, faults in sorted(seen.items()):
+        for fault, (accepted, days, _) in sorted(faults.items()):
+            for day in sorted(set(days) - set(accepted)):
+                needed.add((fault, day))
+                if day not in table.get(fault, {}):
+                    found.append("%s at seed %d: day %d (%s) is neither accepted nor in NOT_SINCE"
+                                 % (fault, seed, day, ", ".join(sorted(days[day]))))
+    for fault, listed in sorted(table.items()):
+        if not any(fault in faults for faults in seen.values()):
+            found.append("NOT_SINCE names a fault the pack does not have: %s" % fault)
+        for day, why in sorted(listed.items()):
+            if not why.strip():
+                found.append("%s: day %d is in NOT_SINCE without a reason" % (fault, day))
+            if (fault, day) not in needed:
+                found.append("%s: day %d is in NOT_SINCE and no seed needs it there" % (fault, day))
+    return found
+
+
+def real_days(table=False, idents=None):
+    """The accepted days of every fault of every case, held against every day the records give for it."""
+    idents = idents or [t.id for t in framework.load() if t.kind == "case"]
+    with concurrent.futures.ProcessPoolExecutor(4) as pool:
+        runs = [(ident, seed) for ident in idents for seed in DAY_SEEDS]
+        found = dict(zip(runs, pool.map(candidate_days, *zip(*runs))))
+    if table:
+        print("| case | fault | accepted days, seed %d; seed %d | days of its records that are not accepted, and why |" % DAY_SEEDS)
+        print("|---|---|---|---|")
+    for ident in idents:
+        seen = {seed: found[ident, seed] for seed in DAY_SEEDS}
+        listed = not_since(ident)
+        for fault in seen[DAY_SEEDS[0]] if table else ():
+            days = [", ".join(map(str, seen[seed][fault][0])) for seed in DAY_SEEDS]
+            why = {}
+            for day, reason in sorted(listed.get(fault, {}).items()):
+                why.setdefault(reason, []).append(str(day))
+            print("| %s | %s | %s | %s |" % (ident, fault, days[0] if days[0] == days[1] else "; ".join(days),
+                                             ". ".join("%s: %s" % (", ".join(d), r) for r, d in why.items()) or "none"))
+        if not table:
+            for seed in DAY_SEEDS:
+                for fault, (_, _, rows) in seen[seed].items():
+                    if not rows:
+                        print("note: %s %s at seed %d: the repair changes no row, so its days come from the fault record "
+                              "(the rows its proof ids name, and the log)" % (ident, fault, seed))
+            wrong = day_findings(seen, listed)
+            case("%s: every day of a fault's records is accepted or ruled out with a reason" % ident, not wrong)
+            for line in wrong:
+                print("      " + line)
+
+
+def day_case_rules():
+    seen = {7: {"a": ([-6], {-6: {"log"}, -4: {"t.day"}}, 3)}, 11: {"a": ([-7], {-7: {"log"}}, 0)}}
+    says = lambda table: " ".join(day_findings(seen, table))
+    case("days: a candidate that is neither accepted nor exempt is found", "-4" in says({}) and "t.day" in says({}), says({}))
+    case("days: an exempt candidate passes", not says({"a": {-4: "sent later"}}), says({"a": {-4: "sent later"}}))
+    case("days: an exemption without a reason is found", says({"a": {-4: " "}}))
+    case("days: an exemption of a day that no seed needs is found", "-9" in says({"a": {-4: "later", -9: "stale"}}))
+    case("days: an exemption of an accepted day is found", "-6" in says({"a": {-4: "later", -6: "accepted"}}))
+    case("days: an exemption for a fault the pack does not have is found", "b" in says({"a": {-4: "later"}, "b": {}}))
+    case("days: a day accepted at one seed and exempt at the other passes",
+         not day_findings({7: {"a": ([-6], {-5: {"log"}}, 1)}, 11: {"a": ([-5], {-5: {"log"}}, 1)}}, {"a": {-5: "r"}}))
+
+
 def day_cases():
     """A fault that leaves a record missing means two first days: the day the record is about, and the day of the run that
     should have written it. Offsets from the hand-out, at seeds where the two differ."""
     loaded = {t.id: t for t in framework.load() if t.kind == "case"}
     for ident, seed, fault, days in (("C005", 7, "released", [-6, -5]), ("C006", 7, "door", [-8, -7]),
-                                     ("C007", 7, "night", [-10, -9]), ("C010", 11, "late", [-8, -7]),
+                                     ("C007", 7, "night", [-10, -9]), ("C008", 7, "sunday", [-12, -11, -10]),
+                                     ("C010", 11, "late", [-8, -7]),
                                      ("C011", 7, "ahead", [-6, -5]), ("C014", 7, "period", [-39, -8]),
                                      ("C014", 11, "period", [-39, -8]), ("C014", 7, "books", [-20, -10]),
                                      ("C014", 11, "books", [-20, -9])):
@@ -2335,11 +2532,15 @@ def day_cases():
 
 
 def main(argv):
-    if argv not in ([], ["--spoils"], ["--redraws"]):
-        print("usage: test_long.py [--spoils | --redraws]", file=sys.stderr)
+    modes = {"--spoils": real_spoils, "--redraws": real_redraws, "--days": real_days,
+             "--days --table": lambda: real_days(table=True)}
+    if argv and " ".join(argv) not in modes:
+        print("usage: test_long.py [--spoils | --redraws | --days [--table]]", file=sys.stderr)
         return 2
     if argv:
-        real_spoils() if argv == ["--spoils"] else real_redraws()
+        modes[" ".join(argv)]()
+        if "--table" in argv:
+            return 0
         print("%d cases, %d failed" % (len(results), results.count(False)))
         return 1 if results.count(False) else 0
     tmp = tempfile.mkdtemp(prefix="long-test.")
@@ -2370,6 +2571,7 @@ def main(argv):
         pack_cases(tmp)
         screen_cases(tmp)
         seed_cases()
+        day_case_rules()
         day_cases()
         redraw_cases()
         # CI proves this fixed sample only; validate_long.py with no range proves every ticket (CONTRIBUTING.md)

@@ -957,3 +957,24 @@ def build(s):
     s.neighbour(CO, MISSING)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "consent": {
+        -20: "stock moved before the release with the fault, counted rightly",
+        **dict.fromkeys((-6, -4, -2, -1), "written or sent after the first wrong record"),
+    },
+    "packs": {
+        -20: "stock moved before the release with the fault, counted rightly",
+        **dict.fromkeys((-9, -7, -2), "written or sent after the first wrong record"),
+    },
+    "sameday": {
+        -20: "stock moved before the release with the fault, counted rightly",
+        **dict.fromkeys((-4, -2), "written or sent after the first wrong record"),
+    },
+    "taps": {
+        -20: "stock moved before the release with the fault, counted rightly",
+        **dict.fromkeys((-4, -3, -2), "written or sent after the first wrong record"),
+    },
+}

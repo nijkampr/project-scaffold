@@ -1024,3 +1024,34 @@ def build(s):
     s.neighbour(CO, GIFTS)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "book": {
+        -18: "a count of a deal from before the release with the fault",
+        -11: "the order was placed, rightly",
+        -10: "the first message of an order, booked rightly; the booking of the second is the wrong one",
+    },
+    "claim": {
+        -18: "a count of a deal from before the release with the fault",
+        **dict.fromkeys((-11, -9, -8), "the first and last day of a deal and an order as placed, all right"),
+        -7: "the line as the claims intake took it over, before a claim was made on it",
+        -4: "a claim sent after it was written",
+    },
+    "code": {
+        **dict.fromkeys((-18, -16), "a count of a deal from before the release with the fault"),
+        -10: "the first take of the code, which is right",
+        **dict.fromkeys((-9, -8, -7, -6), "written after the first wrong record"),
+    },
+    "price": {
+        -18: "a count of a deal from before the release with the fault",
+        **dict.fromkeys((-9, -5, -1), "written after the first wrong record"),
+    },
+    "repay": {
+        -18: "a count of a deal from before the release with the fault",
+        -9: "the order was placed and priced, rightly",
+        -8: "what was short as the door took it, which is right; the run paid the wrong sum the day after",
+        -3: "a repayment sent after it was written",
+    },
+}

@@ -7035,6 +7035,18 @@ if command -v python3 >/dev/null 2>&1; then
   done < "$vsp"
   upx "vs-spoils: test_long.py --spoils ran to the end with exit 0 and printed a summary" '[ "$vprc" = 0 ] && grep -q " cases, 0 failed" "$vsp"'
   upx "vs-spoils: the hidden tests of every pack were spoiled" '[ "$(grep -c "^ok .*: each assertion of the hidden tests" "$vsp")" = "$(ls -d "$root"/tests/vs/long/packs/C[0-9]*/ | wc -l | tr -d " ")" ]'
+  # The first day of each fault: every date the repair of the reference and the log give for it is accepted, or the pack
+  # says in NOT_SINCE why it is not that day.
+  vdd="$tmp/vs-days.out"
+  if lim 1200 python3 "$root/tests/vs/long/test_long.py" --days > "$vdd" 2>&1; then vprc=0; else vprc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-spoils: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-spoils: ${l#FAIL  }" ;;
+      "      "*|"note: "*) echo "$l" ;;
+    esac
+  done < "$vdd"
+  upx "vs-spoils: test_long.py --days ran to the end with exit 0 and printed a summary" '[ "$vprc" = 0 ] && grep -q " cases, 0 failed" "$vdd"'
 else
   skipn "vs-spoils: python3 is not installed"
 fi

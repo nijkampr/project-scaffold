@@ -960,3 +960,29 @@ def _truth(s, w, found, lost):
            r"mark[- ]?down|marks?\b|1\.1\.0", ["before-markdowns", "not-markdowns", "release-markdowns"])
     s.lead("scanners", "the new scanners in Tilburg and how they write a date", r"scanner", ["utrecht", "tilburg-scans", "release-picks"])
     s.neighbour(LS, "claims: what suppliers owe us")
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "again": {
+        -18: "the first order of what was ordered again, rightly recorded",
+        -9: "a best-before date printed on the goods, not a day a record was written",
+        **dict.fromkeys((-10, -8, -7, -6, -1), "written after the first wrong record, or a best-before date"),
+    },
+    "door": {
+        -10: "the order was placed and the goods came in, both rightly recorded (one is a best-before date)",
+        **dict.fromkeys((-7, -6, -4, -3, -2, -1), "written after the first wrong record, or a best-before date"),
+    },
+    "lot": {
+        -11: "the order was placed, rightly, before anything was picked",
+        **dict.fromkeys((-8, -7, -6, -2), "written after the first wrong record, or a best-before date"),
+    },
+    "once": {
+        **dict.fromkeys((-4, -2), "written or sent after the first wrong record"),
+    },
+    "split": {
+        -9: "the order was placed and the lot came in, both rightly recorded",
+        -8: "a best-before date printed on the goods, not a day a record was written",
+        **dict.fromkeys((-5, -4, -3), "written after the first wrong record, or a best-before date"),
+    },
+}

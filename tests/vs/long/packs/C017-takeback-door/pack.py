@@ -959,3 +959,29 @@ def build(s):
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
 import re
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "later": {
+        -13: "the day of the earlier delivery the thing belongs to",
+        -7: "the handover at the door, taken down rightly; the wrong record was written after it",
+        **dict.fromkeys((-4, -2), "written or sent after the first wrong record"),
+    },
+    "pieces": {
+        -10: "the handover at the door, taken down rightly; the wrong record was written after it",
+        **dict.fromkeys((-8, -4, -2), "written or sent after the first wrong record"),
+    },
+    "shelf": {
+        -13: "the day of the earlier delivery the thing belongs to",
+        **dict.fromkeys((-7, -6, -4), "written or sent after the first wrong move"),
+    },
+    "twice": {
+        -13: "the day of the earlier delivery the thing belongs to",
+        **dict.fromkeys((-8, -4), "written or sent after the first wrong record"),
+    },
+    "vat": {
+        -6: "the handover at the door, taken down rightly; the wrong record was written after it",
+        -4: "written or sent after the first wrong record",
+    },
+}

@@ -1203,3 +1203,31 @@ def build(s):
     s.neighbour(SW, CARDS)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "books": {
+        **dict.fromkeys((-681, -665), "the day an account was opened"),
+        -51: "the start of the period an old invoice covers",
+        -11: "an invoice booked rightly; a later run wrote over that entry",
+    },
+    "period": {
+        **dict.fromkeys((-688, -675), "the day an account was opened"),
+        -10: "the change of an invoice day as the customer asked, rightly recorded",
+    },
+    "price": {
+        **dict.fromkeys((-697, -668), "the day an account was opened"),
+        -35: "the start of the period an invoice covers",
+        -4: "an invoice made after the first wrong price",
+    },
+    "several": {
+        **dict.fromkeys((-667, -659), "the day an account was opened"),
+        **dict.fromkeys((-81, -51), "an old invoice and the period it covers, right when issued, paid later"),
+        **dict.fromkeys((-6, -1), "a fee written after the first wrong matching"),
+    },
+    "twice": {
+        **dict.fromkeys((-679, -698), "the day an account was opened"),
+        **dict.fromkeys((-48, -17), "the invoice and its period, rightly issued; a payment of it was booked twice later"),
+    },
+}

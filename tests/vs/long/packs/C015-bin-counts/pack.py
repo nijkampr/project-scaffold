@@ -1076,3 +1076,18 @@ def build(s):
     s.neighbour(CO, IN)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "found": {
+        -8: "the pick as the hall took it down, which is right; the refund was written after it",
+        -1: "a figure from after the first wrong record",
+    },
+    "held": {
+        **dict.fromkeys((-7, -6, -5), "written or sent after the first wrong record"),
+    },
+    "sealed": {
+        -3: "written after the first wrong record",
+    },
+}

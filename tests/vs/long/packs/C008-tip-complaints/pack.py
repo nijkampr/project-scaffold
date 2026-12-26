@@ -569,7 +569,7 @@ def judge(s, orders, lines, made, entries):
         o["gone"] = moved(o) and o["msgs"] and chosen(o) > 0 and "line" in o and o["line"]["driver"] != o["visits"][0][1]
         o["missed"] = "entry" in o and o["entry"]["statement"] is None and o["day"] < -4
     by_order = {o["order"]: o for o in orders}
-    first = {"order": [], "window": [], "driver": [], "parts": [], "sunday": []}
+    first = {"order": [], "window": [], "driver": [], "parts": [], "sunday": [], "left": []}
 
     def tag(o, ids, day, kind):
         """The ids of records that show a fault of an order, wrong since that day."""
@@ -628,6 +628,7 @@ def judge(s, orders, lines, made, entries):
         if o["missed"]:
             tag(o, [o["order"]], o["entry"]["booked"], "missed-rec")
             first["sunday"].append(o["entry"]["booked"])
+            first["left"].append(o["entry"]["day"])
     for record in lines + made + entries:
         o = by_order[record["order"]]
         for fault, day in shows(o, record):
@@ -860,9 +861,45 @@ def build(s):
     s.fault("window", (SW, SOONER, [_RUN]), s.day(since["window"]), ("early-log", "early-rec"))
     s.fault("driver", (CO, AGAIN, [_HAND]), s.day(since["driver"]), ("moved-log", "moved-rec"))
     s.fault("parts", (SW, VISITS, [_CHARGE]), s.day(since["parts"]), ("double-log", "double-rec"))
-    s.fault("sunday", (LS, WEEK, [_CLOSE]), s.day(since["sunday"]), ("missed-log", "missed-rec"))
+    # an entry on no statement is a record that is missing: the day it was booked too late for, the day on the entry, or
+    # the Monday run that left it out
+    s.fault("sunday", (LS, WEEK, [_CLOSE]), (s.day(since["sunday"]), s.day(since["left"]), s.day(since["left"] + 1)),
+            ("missed-log", "missed-rec"))
     s.lead("buttons", "the new tip buttons, tip-gifts 1.2.0", r"button|1\.2\.0|screen", ["before-buttons", "not-a-button"])
     s.lead("payroll", "the new payroll of Veldhof, HB-2486", r"payroll|veldhof|2486", ["before-payroll", "other-carrier", "veldhof-paid"])
     s.neighbour(LS, JARWEEK)
     for number, (_, behind) in enumerate(said, 1):
         s.report(number, behind)
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "driver": {
+        -20: "arrivals counted before the release with the fault, rightly",
+        **dict.fromkeys((-10, -9), "the tip was set, rightly, before the second visit"),
+        -8:
+            "the day of the delivery; the row of the handover is wrong from the second visit on (HB-2487: not the day of the delivery)",
+        **dict.fromkeys((-6, -2), "written or sent after the first wrong record"),
+    },
+    "order": {
+        -20: "arrivals counted before the release with the fault, rightly",
+        -10: "the day of the delivery, written rightly before the late message arrived (HB-2487: not the day of the delivery)",
+        **dict.fromkeys((-8, -7, -6, -5, -2), "written or sent after the first wrong record"),
+    },
+    "parts": {
+        -20: "arrivals counted before the release with the fault, rightly",
+        **dict.fromkeys((-8, -7, -5),
+            "the tip was set and the order delivered and handed over, rightly, before anything was charged twice"),
+        -4: "the first charge of an order, which was right",
+        **dict.fromkeys((-2, -1), "written after the first second charge"),
+    },
+    "sunday": {
+        -20: "arrivals counted before the release with the fault, rightly",
+        -14: "the tip was set, rightly, before the delivery",
+        -9: "a payout line sent after the statement had left the entry out",
+    },
+    "window": {
+        -20: "arrivals counted before the release with the fault, rightly",
+        -11: "the day of the delivery; the payout line was written too early two days later (HB-2487: not the day of the delivery)",
+    },
+}

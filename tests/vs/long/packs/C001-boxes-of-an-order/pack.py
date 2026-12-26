@@ -249,3 +249,11 @@ def build(s):
     s.true(cause=(SW, _FAULT, ["settlement_worker/carrier_payouts/parcels.py"]), since=(s.day(min(spoiled)), s.day(min(spoiled) + 1)),
            proof=("fault-line", "spoiled"),
            ruled_out=("the new tariff for Portugal, HB-2413", r"tariff|rate|2413|cents_per_parcel", ["tariff"]))
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "one": {
+        -4: "the payout was sent, days after the first wrong one was written",
+    },
+}

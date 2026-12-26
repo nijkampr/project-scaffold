@@ -1085,3 +1085,31 @@ def releases(s):
             ("recall-notices", "mail", "mailhub", MAIL_DAY, "Mirela Dobre", "the old mail server goes")):
         for env, before in (("staging", 2), ("prod", 0)):
             s.setting(job, env, s.at(day - before, "05:30"), key, value, who, why)
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "ahead": {
+        **dict.fromkeys((-18, -14, -13), "money, a recall or an order from before the first wrong notice, rightly recorded"),
+        **dict.fromkeys((-10, -9), "a delivery from before the recall was known, right as it went"),
+        -3: "a refund sent after the first wrong record",
+    },
+    "amend": {
+        **dict.fromkeys((-13, -11, -7, -6), "the order, its delivery and the first message of the recall, all rightly recorded"),
+        -2: "a refund by hand after the first wrong record",
+    },
+    "cases": {
+        **dict.fromkeys((-18, -16, -13), "money and holds from before the first wrong write-off, rightly recorded"),
+        -6: "the count as the hall entered it, which is right; the night after booked it wrong",
+    },
+    "moved": {
+        -13: "the order was placed, rightly, before the recall",
+        -8: "the lorry left before the recall was known",
+        -2: "a refund by hand after the first wrong record",
+    },
+    "part": {
+        -18: "money from before the fault, rightly recorded",
+        -7: "the recall came in and the order went out, both rightly recorded; the run after paid wrong",
+        -3: "a refund sent after the first wrong one was written",
+    },
+}

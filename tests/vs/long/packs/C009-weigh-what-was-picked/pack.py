@@ -979,3 +979,33 @@ def build(s):
     s.neighbour(SW, GROWERS)
     for number, (_, behind) in enumerate(complained, 1):
         s.report(number, behind)
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "cap": {
+        -16: "stock moved before the release with the fault, counted rightly",
+        -5: "a later record; the settlement of the accepted day was the first one capped",
+        **dict.fromkeys((-4, -3), "written after the first capped settlement"),
+    },
+    "change": {
+        -16: "stock moved before the release with the fault, counted rightly",
+        -8: "the first estimate of an order, right when written",
+        **dict.fromkeys((-4, -3), "written after the first wrong record"),
+    },
+    "check": {
+        -16: "stock moved before the release with the fault, counted rightly",
+        -11: "the scale check itself, right for its own hall; the run after it applied it to another",
+        **dict.fromkeys((-9, -3, -1), "written after the first wrong record"),
+    },
+    "split": {
+        -16: "stock moved before the release with the fault, counted rightly",
+        **dict.fromkeys((-11, -8), "a scale check and an estimate, both rightly recorded before anything was passed over"),
+        -1: "written after the first record went missing",
+    },
+    "tray": {
+        -16: "stock moved before the release with the fault, counted rightly",
+        **dict.fromkeys((-11, -10), "a scale check and an estimate, both rightly recorded before the tray was weighed"),
+        **dict.fromkeys((-8, -4, -3, -2), "written after the first wrong reading"),
+    },
+}

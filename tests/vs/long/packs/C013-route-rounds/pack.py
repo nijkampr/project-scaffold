@@ -937,3 +937,21 @@ def truth(s, world):
                                             if x["round"] is not x["planned"]))
     s.sheet("vans", "msg,van\n" + "".join("%s,%s\n" % (x["msg"], x["van"]) for x in world["visits"]
                                           if x["round"] is not x["planned"]))
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "break": {
+        **dict.fromkeys((-9, -8, -7, -3, -1), "written or sent after the first wrong record"),
+    },
+    "resend": {
+        **dict.fromkeys((-7, -2), "written after the first wrong record"),
+    },
+    "shared": {
+        -11: "the Monday that names the week of a statement, not a day a record was written",
+        **dict.fromkeys((-4, -3), "sent after the first wrong record"),
+    },
+    "van": {
+        **dict.fromkeys((-8, -4, -3), "written or sent after the first wrong record"),
+    },
+}

@@ -1064,3 +1064,29 @@ TRAIL += (_by(_CO, "checkout_api/plan_uses/take.py", DROPS, "uses")
           + _by(".", "settlement_worker/plan_renewals/run.py", MONEY, "renewals")
           + _by(".", "settlement_worker/plan_refunds/run.py", PERIOD, "ends")
           + _by(_LS, "ledger_service/plan_books/book.py", EARNED, "books"))
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "late": {
+        -150: "the day a member signed up, which is right",
+        **dict.fromkeys((-45, -32), "a charge or the start of a paid period from long before, right when made"),
+        **dict.fromkeys((-4, -2, -1), "written or paid for after the first wrong record"),
+    },
+    "over": {
+        -1: "a takeback after the first wrong refund",
+    },
+    "short": {
+        -13: "the first log line with these ids is of a later booking than the first short one",
+    },
+    "split": {
+        **dict.fromkeys((-150, -149), "the day a member signed up, which is right"),
+        **dict.fromkeys((-16, -7), "the end of a paid period held on the plan, not a day a record was written"),
+        -1: "written after the first wrong record",
+    },
+    "twice": {
+        -124: "the day a member signed up, which is right",
+        -11: "the start of the period that was charged for; the second charge was made the day after",
+        **dict.fromkeys((-8, -2, -1), "written after the first second charge"),
+    },
+}

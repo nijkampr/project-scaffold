@@ -912,3 +912,24 @@ def build(s):
     late = sorted((x["id"], s.stamp(x["measured"])) for p in packings for x in p["readings"]
                   if x["received"] - x["measured"] > 600000)
     s.sheet("measured", "reading,measured\n" + "".join("%s,%s\n" % row for row in late))
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "carrier": {
+        -9: "the delivery was packed and handed over, rightly, before the first wrong record",
+        **dict.fromkeys((-4, -2, -1), "written or sent after the first wrong record"),
+    },
+    "late": {
+        -7: "written after the first wrong record",
+        -4: "the claim was sent after it was written",
+    },
+    "released": {
+        -7: "the delivery was packed and handed over, rightly, before its hold was released",
+        -1: "a hold from after the first wrong record",
+    },
+    "sent": {
+        -11: "the delivery was packed and handed over, rightly, before the first wrong record",
+        -1: "a score from after the first wrong record",
+    },
+}

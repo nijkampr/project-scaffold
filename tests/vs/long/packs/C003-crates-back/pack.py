@@ -995,3 +995,32 @@ def build(s):
     s.neighbour(SW, PALLETS)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
+
+# Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
+# test_long.py --days holds this against the records at its seeds.
+NOT_SINCE = {
+    "amount": {
+        -130: "the day of an old deposit, paid and recorded rightly",
+        -20: "stock moved before the release with the fault, counted rightly",
+        -8: "the wrong refund was sent, after it was written",
+    },
+    "door": {
+        -20: "stock moved before the release with the fault, counted rightly",
+        -15: "the booking was made, rightly, before a stop was written wrong",
+    },
+    "hall": {
+        -129: "the day of an old deposit, paid and recorded rightly",
+        -20: "stock moved before the release with the fault, counted rightly",
+        -3: "a refund settled by hand, after the first wrong record",
+    },
+    "shop": {
+        **dict.fromkeys((-39, -38), "the day of an old deposit, paid and recorded rightly"),
+        -20: "stock moved before the release with the fault, counted rightly",
+        -3: "a crate count taken after the first wrong record",
+    },
+    "twice": {
+        **dict.fromkeys((-20, -18), "stock moved before the release with the fault, counted rightly"),
+        -9: "the first charge of a booking, for the day it had then, which was right",
+        **dict.fromkeys((-2, -1), "bookings and records from after the first double charge"),
+    },
+}
