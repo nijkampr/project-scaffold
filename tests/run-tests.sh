@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash tests/run-tests.sh [core|vs|incident|chain|long|tickets|spoils]
+# Usage: bash tests/run-tests.sh [part]     (the parts are listed in PARTS below)
 # Without an argument every stage runs. With a part, only the stages of that part: CI runs the parts side by side. core is the kit
 # itself, vs the comparison of the kit against plain Claude Code (its runners and tasks), chain the comparison over a chain of tickets, long
 # the long session task (tests/vs/long), spoils the hidden tests of its cases.
@@ -4875,11 +4875,26 @@ rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" 
 upx "run-linux: --rebuild alone rebuilds both default images" '[ "$rc" = 0 ] && [ "$(grep -c "^build" "$rl/bin/calls")" = 2 ]'
 rm -f "$rl/bin/calls"; o=$(PATH="$rl/bin:$PATH" bash "$root/tests/run-linux.sh" --nope 22.04 2>&1); rc=$?
 upx "run-linux: an unknown option is exit 2 and nothing runs" '[ "$rc" = 2 ] && [[ "$o" == *"unknown option: --nope"* ]] && [ ! -e "$rl/bin/calls" ]'
-upx "workflow: a concurrency group per pull request, and only pull requests cancel the older run" 'grep -q "^concurrency:" "$root/.github/workflows/test.yml" && grep -qF "group: \${{ github.workflow }}-\${{ github.event.pull_request.number || github.ref }}" "$root/.github/workflows/test.yml" && grep -qF "cancel-in-progress: \${{ github.event_name == '\''pull_request'\'' }}" "$root/.github/workflows/test.yml"'
+upx "workflow: a concurrency group per pull request and one for runs by hand, and only pull requests cancel the older run" 'grep -q "^concurrency:" "$root/.github/workflows/test.yml" && grep -qxF "  group: \${{ github.workflow }}-\${{ github.event.pull_request.number || github.ref }}\${{ github.event_name == '\''workflow_dispatch'\'' && '\''-manual'\'' || '\'''\'' }}" "$root/.github/workflows/test.yml" && grep -qF "cancel-in-progress: \${{ github.event_name == '\''pull_request'\'' }}" "$root/.github/workflows/test.yml"'
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 upx "workflow: it can be started by hand and takes no input" 'grep -qx "  workflow_dispatch:" "$root/.github/workflows/test.yml" && ! grep -Eq "^ *inputs:" "$root/.github/workflows/test.yml"'
 upx "workflow: ci-ok hands the matrix of the changes job to ci-logic, to compare with the expected one" 'grep -qxF "          MATRIX: \${{ needs.changes.outputs.matrix }}" "$root/.github/workflows/test.yml" && grep -qxF "          bash .github/ci-logic.sh ok \"\$CHANGES\" \"\$TEST\" \"\$MATRIX\" \"\$EVENT\" tests/run-tests.sh < \"\$RUNNER_TEMP/changed\"" "$root/.github/workflows/test.yml"'
 upx "workflow: the token stays read-only" '[ "$(grep -c "permissions:" "$root/.github/workflows/test.yml")" = 1 ] && grep -qx "  contents: read" "$root/.github/workflows/test.yml"'
+# The wiring of the jobs, line by line inside each job: with any of these changed a run can stay green while it tests less.
+wf="$root/.github/workflows/test.yml"
+wf_job() { awk -v j="  $1:" '/^  [^ #]/ { on = ($0 == j) } on' "$wf"; }
+wf_line() { wf_job "$1" | grep -qxF -- "$2"; }
+upx "workflow: the test job waits for the changes job" 'wf_line test "    needs: changes"'
+upx "workflow: the test job runs on the system of its matrix entry" 'wf_line test "    runs-on: \${{ matrix.os }}"'
+for wfj in changes ci-ok; do
+  upx "workflow: $wfj takes the event from GitHub" 'wf_line "$wfj" "          EVENT: \${{ github.event_name }}"'
+  upx "workflow: $wfj takes the base of the pull request from GitHub" 'wf_line "$wfj" "          BASE_SHA: \${{ github.event.pull_request.base.sha }}"'
+  upx "workflow: $wfj reads the changed files of a pull request" 'wf_line "$wfj" "          if [ \"\$EVENT\" = pull_request ]; then" && wf_line "$wfj" "            bash .github/ci-logic.sh diff \"\$BASE_SHA\" HEAD > \"\$RUNNER_TEMP/changed\""'
+done
+upx "workflow: ci-ok takes the results of both jobs from GitHub" 'wf_line ci-ok "          CHANGES: \${{ needs.changes.result }}" && wf_line ci-ok "          TEST: \${{ needs.test.result }}"'
+# The gate with CI_CHECK=ci-ok cannot tell two checks of that name apart, and does not see a job before it starts. So the last job of a
+# run by hand has another name, and no other job sets a name.
+upx "workflow: a run by hand never produces a check named ci-ok" 'wf_line ci-ok "    name: \${{ github.event_name == '\''workflow_dispatch'\'' && '\''ci-ok-manual'\'' || '\''ci-ok'\'' }}" && [ "$(grep -c "^    name:" "$wf")" = 1 ]'
 
 # --- personas: install.sh puts kit/personas under ~/.claude/personas, where the reviewer finds them when a repo has none of its own
 uh="$tmp/pers1"; mkdir -p "$uh"; o=$(up_inst)
@@ -6890,17 +6905,17 @@ mkdir -p "$lp/sk/tests"; cp "$root/tests/lim.sh" "$lp/sk/tests/"
 awk '/^fi # part / { o = 0 } !o { print } /^if part / { o = 1; printf "count=$((count + 1)); echo \"block %s\"\n", $NF }' "$root/tests/run-tests.sh" > "$lp/sk/tests/run-tests.sh"
 # sk <arguments...>: the blocks that ran, the summary line and the exit code, on one line.
 sk() { local o rc; o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$@" 2>&1); rc=$?; echo "$(printf '%s\n' "$o" | sed -n -e 's/^block //p' -e '/ cases, /p' | tr '\n' ' ')rc=$rc"; }
-o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs incident vs chain vs chain long tickets spoils 13 cases, 0 failed rc=0" ]
-o=$(sk core); up_case "parts: core runs only its stages, and the 3 checks of the end" [ "$o" = "core 4 cases, 0 failed rc=0" ]
-o=$(sk vs); up_case "parts: vs runs only its stages" [ "$o" = "vs vs vs 6 cases, 0 failed rc=0" ]
-o=$(sk incident); up_case "parts: incident runs only its stages" [ "$o" = "incident 4 cases, 0 failed rc=0" ]
-o=$(sk chain); up_case "parts: chain runs only its stages" [ "$o" = "chain chain 5 cases, 0 failed rc=0" ]
-o=$(sk long); up_case "parts: long runs only its stages" [ "$o" = "long 4 cases, 0 failed rc=0" ]
-o=$(sk tickets); up_case "parts: tickets runs only its stages" [ "$o" = "tickets 4 cases, 0 failed rc=0" ]
-o=$(sk spoils); up_case "parts: spoils runs only its stages" [ "$o" = "spoils 4 cases, 0 failed rc=0" ]
+# What has to run comes from PARTS and the guard lines of this file, so a new part needs no edit here.
+skb=$(sed -n 's/^if part \([a-z]*\); then # part [a-z]*$/\1/p' "$root/tests/run-tests.sh")
+o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "$(echo $skb) $(($(echo "$skb" | wc -l) + 3)) cases, 0 failed rc=0" ]
+for skp in $PARTS; do
+  skw=$(echo "$skb" | grep -x "$skp")
+  o=$(sk "$skp"); up_case "parts: $skp runs only its stages, and the 3 checks of the end" [ -n "$skw" -a "$o" = "$(echo $skw) $(($(echo "$skw" | wc -l) + 3)) cases, 0 failed rc=0" ]
+done
+sku="usage: run-tests.sh [$(echo "$PARTS" | tr ' ' '|')]"
 for a in nosuch "" "core vs" cor CORE --help; do
   o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$a" 2>&1); rc=$?
-  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|incident|chain|long|tickets|spoils]" && up_not "$o" "cases, "'
+  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "$sku" && up_not "$o" "cases, "'
 done
 o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" core vs 2>&1); rc=$?
 upx "parts: two arguments exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh" && up_not "$o" "cases, "'

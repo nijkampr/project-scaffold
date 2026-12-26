@@ -7,10 +7,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# A new push to a pull request cancels the run of the commit it replaces. A run on main is never cancelled: every merge keeps its own full
-# result. A cancelled `ci-ok` on a superseded commit is expected, the run of the newest commit is the one that counts.
+# A new push to a pull request cancels the run of the commit it replaces. A run on main that has started is not cancelled. One that still
+# waits for its turn is replaced by a newer push to main, whose run holds both commits. A run by hand has a group of its own, so it
+# never replaces a push run. A cancelled `ci-ok` on a superseded commit is expected, the run of the newest commit is the one that counts.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # A pull request can change its own CI. On a pull_request event this workflow file comes from the PR, and so do .github/ci-logic.sh and
 # the tests that the jobs run: a PR can edit the check that judges it, and the `changes` and `ci-ok` jobs below run the PR's copy of
@@ -133,6 +134,9 @@ jobs:
     # The one check to require. It fails when a job it needs failed or was cancelled, and passes when macOS jobs were left out on purpose.
     # `test` is a matrix: its result is success only when every job in it succeeded. A job that was never in the matrix does not
     # show there, so this job works out the matrix of the event again and compares it with the one the test job was handed.
+    # A run by hand reports under another name. This check does not exist before the jobs it needs have finished, so a `ci-ok` from a
+    # run by hand could stand in for the one of a pull request run that is still testing.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ci-ok-manual' || 'ci-ok' }}
     needs: [changes, test]
     if: always()
     runs-on: ubuntu-latest
