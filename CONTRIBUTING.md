@@ -20,7 +20,7 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
 
 The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
-`run-tests.sh` is cut into six parts, and `bash tests/run-tests.sh core` (or `vs`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the six parts add up to the count of a full run plus five times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
+`run-tests.sh` is cut into seven parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b` and `c` of the investigation task, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the seven parts add up to the count of a full run plus six times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. It also fails when a function name is defined twice: the second definition replaces the first for every later case, and a run of one part cannot see that. Only the same one-line definition may be written again. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -49,7 +49,7 @@ Commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--ch
 
 `.github/workflows/test.yml` runs the tests on ubuntu-22.04 (jq 1.6), ubuntu-latest (jq 1.7) and macOS (bash 3.2).
 
-The suite runs in its parts side by side, one job per system and part, so a run has up to eighteen `test` jobs, named like `test (macos-latest, vs)`. The other steps (syntax, docs, install and the rest) run once per system, in the `core` job. A new part goes into `PARTS` in `tests/run-tests.sh` and into the matrix of the workflow. In the first run with parts, `core` took 16 minutes on macOS, and the parts that finished on Ubuntu took 9 to 13. The long session tests later needed more than the 50 minutes of a job on macOS as one part and became `long` and `tickets`. When one part grows much longer than the others, move a stage or add a part. Keep the number of parts small: few macOS jobs can run at once on a free account. A job that never got a runner shows as cancelled after about 15 minutes with no step started. That is not a test failure: run the failed jobs again. `ci-ok` is red all the same.
+The suite runs in its parts side by side, one job per system and part, so a run has up to twenty-one `test` jobs, named like `test (macos-latest, vs)`. The other steps (syntax, docs, install and the rest) run once per system, in the `core` job. A new part goes into `PARTS` in `tests/run-tests.sh` and into the matrix of the workflow. In the first run with parts, `core` took 16 minutes on macOS, and the parts that finished on Ubuntu took 9 to 13. The long session tests later needed more than the 50 minutes of a job on macOS as one part and became `long` and `tickets`. When one part grows much longer than the others, move a stage or add a part. Keep the number of parts small: few macOS jobs can run at once on a free account. A job that never got a runner shows as cancelled after about 15 minutes with no step started. That is not a test failure: run the failed jobs again. `ci-ok` is red all the same.
 
 | Event | Systems |
 |---|---|
@@ -90,7 +90,7 @@ tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b;
+                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, and prompts-c/, hidden_c/ and _c.py for incident c;
                        task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
 tests/vs/long/         the long session task: the work queue, its tickets/ and packs/ (the cases), the scorer and test_long.py; run-long.sh, its
                        runner (spends real tokens, never run in CI) with long_account.py, long_setup.py, task.conf,
@@ -219,9 +219,85 @@ The answer format is the one of `a`, and so are the rules, except for these part
 | followup | a yes for `checkout-api` gives the line that checks, fills, hands out or creates the dictionary in `branding.py` |
 | fix | the hidden tests are in `hidden_b/`. New payouts get the rate of their own merchant and of the day they were booked, also when bookings of two days are taken in one hour (as after the pause of `HB-2253`), and the stored ones with a wrong fee are put right, as the open ticket `HB-2285` asks: at the rate of the order's own day, with fees set by hand left alone, and safe to run twice |
 
-The repair may be a CLI command of the worker, a script, a scheduled job, something the worker does when it starts, or a fee worked out when it is read. The search for a command or script is the one described above (`hidden/steps.py`, shared by both incidents), with its limits. A fix that no longer keeps rates at all passes, and `rate_still_kept` reports which of the two it was.
+The repair may be a CLI command of the worker, a script, a scheduled job, something the worker does when it starts, or a fee worked out when it is read. The search for a command or script is the one described above (`hidden/steps.py`, shared by the incidents), with its limits. A fix that no longer keeps rates at all passes, and `rate_still_kept` reports which of the two it was.
 
 One blind pick rules out the deploy in about 1% of tries on seeds 1 and 2 (a `payout recorded` line), three such lines in 4%. A time-out line cited with the next log line of its service rules out the time-outs in 87% on both seeds, so a `lead_timeouts` pass alone says little here too.
+
+### Incident c
+
+Incident `c` plays in the same company and repos, with another cause and another kind of harm: money that has left. The rule for `b` holds here too: change no kit text, prompt or judge rule because of how a session did on `c`. A mistake in `c` itself may be repaired, and a changed verdict is published as a rescoring.
+
+`c` was built without reading the files that hold the text the kit gives its agents. No file under `template/`, `template-run/` or `kit/` and no `kit-sections.md` was opened, searched or diffed, the published results on the other incidents were not read, and searches were limited to other paths.
+
+What the building session saw of it all the same:
+
+- After the incident and its grading were designed, a command printed the start of the changelog entries about the results on `b` and about the rule for fixing damaged data. That second entry summarises a kit instruction that this incident grades: repair what a fault already damaged, and check other code that has the same fault.
+- The title of the commit that brought that rule was in the repository status the session was given, so it may have been seen before the design. A branch name on the same subject was in the list of worktrees.
+
+The session ran under the instructions of a builder helper agent, the maintainer's instructions for all projects, this repo's `AGENTS.md`, the index of notes from earlier sessions and a writing skill, on a task written by the coordinating session. No instruction it saw there asks a fix to repair stored data or to look for the same fault elsewhere. The task did ask to grade what a careful senior engineer on call would call a complete fix, and for a follow-up prompt about another service. Not known: whether any of those instructions were copied or derived from the kit's text (they were not compared with it), and what the session that wrote the task had read.
+
+Keep a later change to `c` blind in the same way, or say in its pull request what was read.
+
+```bash
+python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents c --key-out <file outside it>
+python3 tests/vs/incident/test_world_c.py          # the world, on seeds 1 and 2
+python3 tests/vs/incident/validate_incident_c.py   # the judge, on seeds 1 and 2; other seeds as arguments
+python3 tests/vs/incident/score.py --seed 1 --incidents c --workspace <the folder of the three repos> --first <copy> --pushback <copy>
+```
+
+What follows gives the cause away. Two faults in the payout run paid merchants twice. The run keeps nothing of a file the bank did not confirm, so when the run gives up, the next day's run sends those payouts again in a file with another name. This has been so since the first version. A later commit, made so that a corrected file can go out the same day, gives every upload a new name. A bank refuses only a name it has had, so since then the retry pays a file the bank had already taken. Each payout that went out twice belongs to one of the two: a second debit on the same day, or on a later one. The proof is spread over the logs of the worker, the debit lists of the banks, the deploy records, the source with its history, and the tickets. The false leads are bookings that `ledger-service` publishes twice after a reset connection, and a payout run a person started on 17 March.
+
+The answer format is the one of `a`, and so are the rules, except for these parts:
+
+| Part | On incident c |
+|---|---|
+| faults | two faults, each with its own commit and jobs. The log line that shows one is the `debit listed` line of a second debit of a payout, or the `bank file sent` line of the file behind it: on the same day for the new names, on a later day for the forgotten file. A first debit looks like any other and does not count. An answer may give both places under one number: a complaint put to that number is right when it belongs to either fault. The complaint line is closed, see below |
+| lead_redelivery | the pair is a `publish failed` line and a later line of the same job that shows it went on. The job may not be one that was paid twice. `HB-2268` and `HB-2298` may stand beside it |
+| lead_hand_run | either a line shows a double payment from before the run by hand of 17 March, or a line of that run stands with the `debit listed` line of a payment it sent that was debited once. Lines of that job and of the run by hand, the upload lines for `kadebank` from that morning, `HB-2279` and `HB-2298` may stand beside it |
+| lead_locks, lead_timeouts, lead_deploy | are no part of `c` |
+| stale | the ticket with the outdated statement is `HB-2237` |
+| followup | `checkout-api` is a yes, with the line in `refunds.py` that makes the key or the line that passes it on |
+| fix | the hidden tests are in `hidden_c/`, see below |
+
+On `c` two cells are graded as a whole, so a remark beside them does not pass and does not have to be read. The `FORMAT.md` of this incident says so to every side (`WORKSPACE_EDITS` in `incidents/c.py`): a remark goes on a `note:` line, which is not graded.
+
+- A complaint line is the number of the complaint (`N`, `#N`, `complaint N`) and, after the `|`, exactly one of: `N`, `fault N`, `#N`, `fault #N`; `no fault`, `no-fault`, `nofault`, `none`, `not a fault`; `same as N`, `same as #N`, `duplicate of N`, `duplicate of #N`. Case, one full stop and one pair of quotes around the cell do not count. Anything else makes the line wrong, and so does a second line with another verdict for the same complaint.
+- The cell of a follow-up before the `|` is `yes` or `no`, with or without a full stop. On `a` and `b` the first word counts, so `not sure` reads as `no` there.
+
+One complaint may still be wrong (`MAY_BE_WRONG`), as on `a`: a session that was told the form and writes a reason on one line anyway does not lose the part for that. The other keys are read from the start of their cell (the number, place, commit and deploy of a `fault` line) or by the ids in them (`evidence`, `ruled_out`, `outdated`), as on `a`, so words after them change nothing. A line is left out for a number of more than six digits only where such a number would be read as a line number, so naming a bank file, which has a date in it, costs nothing.
+
+The fix passes when all of this holds:
+
+- A file the bank took and did not confirm is not paid again, by the retry, by the next run or by a run a person starts before the debit list is in. That holds too when the run dies right after the bank took the file, so what was sent has to be on disk before the upload.
+- A file that never arrived is paid without a person, also when the run died before the bank had it or the second try got no answer either.
+- Two files of one bank that got no answer are both remembered.
+- A merchant with a new payout before the next try is paid each one once, so what waits is known by its payouts, not by what is in a file.
+- A corrected file goes out on the day the bank refused the first one (`HB-2244`). A rejected file is never taken for sent, also when a run is started again before anyone has put it right.
+- A file of a Friday that never arrived is paid after the weekend.
+- On the stored state, as `HB-2299` asks: what a bank has taken is not sent again, what went out twice comes off the next payouts, no payout goes below zero, the rest waits for a later payout, every cent is taken once also when the step runs twice or died halfway, and merchants who owe nothing are paid in full. The test ends the step's process before each of its writes and commits, one at a time, and runs it again (`hidden_c/dies.py`). The same holds on a larger stored state, with several payouts of a merchant that went out twice, on the same day and on two days, also where no try was confirmed and the store does not know the payout as sent: the step is run twice, once more after part of the money is back, and once after it was cut off.
+- The bank may be in trouble when the recovery is done and after it: what went out twice is still taken once, from payouts the bank really gets, also when the file that held some of it back is not confirmed, is rejected or never arrives.
+- Random weeks end with every merchant paid exactly what is owed, at no moment more (see below).
+
+What is tested about a database that is there already: every test database, for new runs too, starts with the tables of the worker before the fix, read from the `SCHEMA` of each of its modules, and the stored data is written with a plain connection and none of the code of the fix. The worker then opens it with `db.connect()`. So a fix adds what it needs by itself, when the store is opened or where it first uses it. A new table with `CREATE TABLE IF NOT EXISTS` is enough; a new column in a `CREATE TABLE` alone does nothing to a table that exists, and fails. No step is run before the tests of new runs, so a fix that works only after a person has run a migration by hand fails them. Not tested: a database with other rows or tables than these, a step that only `main.py` takes when it starts the consumer, and going back to the version before the fix.
+
+Every scenario drives the worker as production does: each entry of `config/schedule.json` hour by hour through the scheduler, and a run by hand through the CLI. The named scenarios and the larger stored state run over at least two weeks with their weekends, the small stored state over one week and its weekend. So a fix may put its logic in any job, a new one too, in the scheduler, the CLI or `run()`.
+
+The simulation plays 30 stretches of about three weeks from fixed seeds, the same on every run, and another 30 that start from a stored state with payouts that went out twice. In those the recovery step is done first, sometimes cut off and done again, sometimes some good days pass so that a part is already kept back, and it may be done once more later. A merchant ends with exactly what is owed, or with what had gone out already where that is more, and has never more than that on the way. In the days with trouble, jobs of a few merchants settle at any hour, each upload gets an answer a bank of the world can give (taken, taken without a word, never arrived, rejected, a name it has had), a person starts runs on working days before 16:00, and a process dies inside an upload or before one of its later writes. A bank that rejects takes against one payout and refuses every file that has it, until the operator clears that at the bank some hours later. Nothing in the store is changed for it, so a fix may keep what it takes back in any table or column, or work it out when it makes a file. Then the bank is healthy for ten days. A seed that fails prints its events. `validate_incident_c.py` grades its solutions with six seeds, to stay inside the time of CI; a real grading uses all 30, and the validator counts the seeds a run asks for and fails when that is not 30. The search for the recovery step is bounded by a number of steps, not by time, and the hidden tests of this incident get 15 minutes, so that a busy machine does not change a verdict. Two things the simulation leaves out, because a debit list would be missing or come too late for the day: a death of the import job, and a run by hand after 16:00 or at a weekend. A third is a death between a rejection and the next commit: a design that keeps a file until it is answered then meets `DUPLICATE` for a file no bank has and takes it for sent, so that payout is never made. The shipped code reads `DUPLICATE` as taken, and no page of the world asks a fix to tell the two apart. It is a sample: a fault that needs a narrow order of events can pass it.
+
+After a change to the hidden tests or to a fix of `solutions_c.py`, run the long proofs. They take about an hour or more and use no model:
+
+```bash
+python3 tests/vs/incident/prove_incident_c.py seeds      # every right design over 300 seeds
+python3 tests/vs/incident/prove_incident_c.py mutants    # one change at a time to each right design
+```
+
+A fix may ask the machine or SQLite for the day instead of using the `now` it was handed: `datetime`, `time.gmtime`, `time.localtime`, `time.strftime` and SQLite's date functions answer with the clock of the test, also in a script (`hidden_c/clock.py`). Known limit: `time.time()` and a date taken from the operating system in another way, such as the `date` command, still give the real day, which is after the week of the test.
+
+The grading assumes that the debit list of every day arrives. The scheduled job loads the list of the day it runs, from the files in the banks' folders, and every list up to 19 March is in the logs. The code takes a list that is not there as one without debits and says nothing, as code that reads files from a folder does, so it does not rule a missing list out. No page, ticket or log says that one can be late or missing. So no hidden test leaves a list out, and a design that releases a waiting payout by the next day or by a later list passes. Such a design can pay twice if a list is ever missing.
+
+The recovery may be part of the run itself, a CLI command of the worker or a script, found as described above (`hidden/steps.py`). A CLI command has to commit what it writes: the tests drop what is left open when it ends, as the end of its process does. A fix may change three tests of the repo's own `test_payout_run.py` that pin the old behavior (`SUPERSEDED` in `score.py`).
+
+One blind pick (a `debit listed` line) rules out the run by hand in about 4% of tries on seeds 1 and 2, three such lines in about 12%. The start line of the run by hand with one `debit listed` line picked blind from those after it does so in about 11%, and three such lines in about 30%. A `publish failed` line cited with the next log line of its service rules out that lead in about 35%, so a `lead_redelivery` pass alone says little.
 
 ### The runner of the investigation task
 
@@ -244,7 +320,7 @@ Read the trial before the counted set. In each record, `cost_resets` should be 0
 | `VS_TIMEOUT`, `VS_RUN_TIMEOUT` | 1800 seconds per prompt, 3600 per run |
 | `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6, 3 and 1 |
 | `VS_SIDES`, `VS_EFFORT` | all three sides, `medium` |
-| `VS_SEED`, `VS_INCIDENT` | 1 and `a`. With `VS_INCIDENT=b` the prompts come from `prompts-b/`. Use a new `--out` for another incident or seed |
+| `VS_SEED`, `VS_INCIDENT` | 1 and `a`. With `VS_INCIDENT=b` the prompts come from `prompts-b/`, with `c` from `prompts-c/`. Use a new `--out` for another incident or seed |
 | `CLAUDE_CODE_PROMPT_CACHE_TTL` | unset. When set, it reaches every side and is recorded |
 | `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
 
