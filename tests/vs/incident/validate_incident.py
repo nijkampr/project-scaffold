@@ -799,6 +799,17 @@ def key_and_world(truth):
           for name in score.SUPERSEDED), score.SUPERSEDED)
     check("world: each fault has a line of its effect", len(truth.effects) == 3 and all(truth.effects.values()),
           {name: len(found) for name, found in truth.effects.items()})
+    # the worker's side of the renamed key is a place of that fault, on a line that is older than the fault: the commit
+    # git blame shows there counts with that line, and with no other
+    split = next(f for f in truth.faults if f["name"] == score.SPLIT)
+    path, number = truth.places[score.SPLIT][-1]
+    older = git(os.path.join(truth.world, WK), "log", "--format=%H", "-L", "%d,%d:%s" %
+                (number, number, path.split("/", 1)[1])).split()[0]
+    for what, where, want in (("its own line", "%s:%d" % (path, number), True), ("another line", split["accepted"][0], False)):
+        line = "fault: 1 | %s | %s | %s\n" % (where, older[:8], split["deploy"])
+        got = score.grade_answer(truth, line)["faults"][score.SPLIT]
+        check("keys: blame's commit of the worker's line on %s %s" % (what, "counts" if want else "does not count"),
+              older != split["commit"] and got["place"] and got["commit"] == want, (where, older, got))
 
 
 def unseen(world):

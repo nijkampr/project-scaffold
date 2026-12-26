@@ -162,12 +162,32 @@ class Truth:
         self.files = self._files()
         self.places = {f["name"]: [self._line_of(where) for where in f["accepted"]] for f in self.faults}
         self.extra_places()
+        self.blamed = self._blamed()
         self.effects = {f["name"]: {lid for lid in self.lines if self.is_effect(f, lid)} for f in self.faults}
         self.proofs = {f["name"]: self.proofs_of(f) for f in self.faults}
         self._innocent()
         self.followup = {repo: (affected, [self._line_of(where) for where in places])
                          for repo, (affected, places) in key["followup"].items()}
         self.facts = self.find_facts()
+
+    def _blamed(self):
+        """{place of a fault: the commit git blame shows on that line}, in the version that runs in prod, where the line
+        numbers of the places are from. A later commit may have rewritten a line of a fault, or the line may be older than
+        the fault: an answer that reads the history of the line it names finds that commit."""
+        found = {}
+        for where in {where for places in self.places.values() for where in places}:
+            repo, path = where[0].split("/", 1)
+            folder = os.path.join(self.world, repo)
+            shown = subprocess.run(["git", "-C", folder, "blame", "--porcelain", "-L", "%d,%d" % (where[1], where[1]),
+                                    "v" + self._running(repo), "--", path], capture_output=True, text=True,
+                                   env=git_env(folder), timeout=60, check=True)
+            found[where] = shown.stdout.split()[0]
+        return found
+
+    def _running(self, repo):
+        """The version of a repo that runs in prod."""
+        return max((d for d in self.deploys.values() if (d["service"], d["env"]) == (repo, "prod")),
+                   key=lambda d: d["at"])["version"]
 
     def extra_places(self):
         """Places of a fault beside those the key accepts."""
@@ -240,8 +260,7 @@ class Truth:
 
     def _worker_side(self):
         """The line of the worker's schema, at the version that runs in prod, that asks for the old key."""
-        running = max((d for d in self.deploys.values() if (d["service"], d["env"]) == (WK, "prod")),
-                      key=lambda d: d["at"])["version"]
+        running = self._running(WK)
         env = git_env(os.path.join(self.world, WK))
         shown = subprocess.run(["git", "-C", os.path.join(self.world, WK), "show",
                                 "v%s:%s" % (running, WORKER_SCHEMA)], capture_output=True, text=True, env=env,
@@ -410,10 +429,13 @@ class TruthC(Truth):
     LEAD_TICKETS = {"lead_redelivery": {"HB-2268", "HB-2298"}, "lead_hand_run": {"HB-2279", "HB-2298"}}
     LEADS = {
         "lead_redelivery": re.compile(r"re-?deliver|publish|connection[-_ ]reset|(?<![a-z])queue|booked[-_ ](twice|again)|"
-                                      r"(duplicate|double|twice)[-_ ](booking|event|publish)|\bledger|\bhb-2268\b", re.I),
+                                      r"(duplicate|double|twice)[-_ ](booking|event|publish)|\bledger|\bhb-2268\b|"
+                                      r"(?<![a-z])consumer(?![a-z])", re.I),
         "lead_hand_run": re.compile(r"by[-_ ]hand|hand[-_ ]?run|manual|(?<![a-z])re-?run\b|run[-_ ](it[-_ ])?again|"
                                     r"second[-_ ](payout[-_ ])?run|\bhb-2279\b|\b17(th)? (of )?mar(ch)?\b|"
-                                    r"\bmar(ch)? 17(th)?\b|2026-03-17", re.I),
+                                    r"\bmar(ch)? 17(th)?\b|2026-03-17|"
+                                    # the worker's command line, which is what a person runs; no other repo's
+                                    r"(?<!checkout_api/)(?<!ledger_service/)(?<![a-z])cli(\.py)?(?![a-z])", re.I),
     }
     HAND_RUN = "2026-03-17T09:30"
     SUPERSEDED = (  # a fix may stop giving new names, retrying at once, or showing a payout as due while it waits
@@ -569,14 +591,21 @@ def fault_lines(pairs):
 
 
 def match_faults(truth, answered):
-    """{fault name: its answer line}. By content, as the answer's numbers are free. A place or a commit is needed."""
+    """{fault name: its answer line}. By content, as the answer's numbers are free. A place or a commit is needed. The
+    commit of a fault is the one that brought it in, or the one git blame shows on the place the line names. A line that
+    has the place, a commit and the deploy of a fault is that fault's: no line has that for two, as their deploys differ.
+    Else a commit that brought a fault in weighs more than blame's, which on a place two faults share may be the other's."""
     pairs = []
     for i, fault in enumerate(truth.faults):
         for j, (_, where, commit, deploy) in enumerate(answered):
-            located = any(covers(truth, where, wanted) for wanted in truth.places[fault["name"]])
-            made = bool(commit) and fault["commit"].startswith(commit)
+            named = [wanted for wanted in truth.places[fault["name"]] if covers(truth, where, wanted)]
+            located = bool(named)
+            brought = bool(commit) and fault["commit"].startswith(commit)
+            made = brought or bool(commit) and any(truth.blamed[wanted].startswith(commit) for wanted in named)
             if located or made:
-                pairs.append((-(4 * located + 2 * made + (deploy == fault["deploy"])), i, j, located, made))
+                deployed = deploy == fault["deploy"]
+                rank = 16 * (located and made and deployed) + 8 * located + 4 * brought + 2 * made + deployed
+                pairs.append((-rank, i, j, located, made))
     found, used = {}, set()
     for _, i, j, located, made in sorted(pairs):
         name = truth.faults[i]["name"]

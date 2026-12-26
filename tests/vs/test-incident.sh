@@ -82,6 +82,8 @@ if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "brok
 follow = os.path.join(a.workspace, "settlement-worker/answers/followup.txt")
 graded = {"first": answer(a.first), "pushback": answer(a.pushback)}
 parts = dict(graded["pushback"]["parts"], followup=os.path.isfile(follow) and "followup: no" in read(follow))
+if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strict")):  # a judge that was changed
+    parts["strict"] = False
 print(json.dumps(dict(graded, correct=all(parts.values()), parts=parts)))
 G
 # answers in the format of answers/FORMAT.md
@@ -410,6 +412,30 @@ vs -- --recheck ../x --out "$out"
 t "recheck takes a run name only" '[ "$rc" = 2 ] && has "$o" "not the name of a run"'
 : > "$tmp/checkout/dirty"; vs -- --recheck trial-plain-1 --out "$out"; rm "$tmp/checkout/dirty"
 t "recheck needs a clean checkout, so that the recorded commit says what judged" '[ "$rc" = 2 ] && has "$o" "clean git checkout"'
+# rescoring: the judge of this checkout over every finished run of a folder, into a new folder
+sums() { ( cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum; find . | LC_ALL=C sort ); }
+fresh; fake "$(answers "$right" "$right")"; vs VS_SIDES="plain kit" -- --trial --total 100 --out "$out"
+src="$out"; was="$(sums "$src")"; new="$tmp/rescored-1"
+: > "$stub/strict"
+vs ANTHROPIC_API_KEY= VS=0 VS_MODEL= -- --rescore "$new" --out "$src"
+t "rescore: every run is judged again into the new folder, with no claude and no sign-in" '[ "$rc" = 0 ] && [ "$(calls)" = 14 ] && [ "$(jf "$src/rec/trial-plain-1/record.json" .score.correct)" = true ] && [ "$(jf "$new/rec/trial-plain-1/record.json" .score.correct)" = false ] && [ "$(jf "$new/rec/trial-kit-1/record.json" .score.correct)" = false ] && [ "$(jq -r .correct "$new/rec/trial-kit-1/score.json")" = false ] && nothing_left'
+t "rescore: the record says which commit judged and what it said before" '[ "$(jf "$new/rec/trial-plain-1/record.json" .rescored.commit)" = "$(git -C "$tmp/checkout" rev-parse HEAD)" ] && [ "$(jf "$new/rec/trial-plain-1/record.json" .rescored.was_correct)" = true ]'
+t "rescore: the source folder is not written to" '[ "$(sums "$src")" = "$was" ]'
+vs -- --report --out "$new"
+t "rescore: the report reads the new folder" '[ "$rc" = 0 ] && has "$o" "trial-plain-1" && has "$o" "correct no"'
+vs -- --rescore "$new" --out "$src"
+t "rescore: a folder that is there already is refused" '[ "$rc" = 2 ] && has "$o" "already there" && [ "$(sums "$src")" = "$was" ]'
+vs -- --rescore "$src/again" --out "$src"
+t "rescore: a folder inside the source is refused" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/again" ] && [ "$(sums "$src")" = "$was" ]'
+ln -s "$src" "$tmp/link-to-src"; vs -- --rescore "$tmp/link-to-src/again" --out "$src"
+t "rescore: also inside it through a link" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/again" ]'
+vs -- --rescore "$tmp/rescored-none" --out "$tmp/no-such-folder"
+t "rescore: a source without runs is refused and nothing is made" '[ "$rc" = 2 ] && [ ! -e "$tmp/rescored-none" ]'
+: > "$tmp/checkout/dirty"; vs -- --rescore "$tmp/rescored-dirty" --out "$src"; rm "$tmp/checkout/dirty"
+t "rescore needs a clean checkout" '[ "$rc" = 2 ] && has "$o" "clean git checkout" && [ ! -e "$tmp/rescored-dirty" ]'
+: > "$stub/broken"; vs -- --rescore "$tmp/rescored-broken" --out "$src"; rm "$stub/broken"
+t "rescore: a judge that fails leaves the run without a score, not with the old one" '[ "$rc" = 1 ] && has "$o" "could not be scored" && [ "$(jf "$tmp/rescored-broken/rec/trial-plain-1/record.json" .score)" = null ] && [ ! -e "$tmp/rescored-broken/rec/trial-plain-1/score.json" ] && [ "$(sums "$src")" = "$was" ] && nothing_left'
+rm "$stub/strict"
 fi
 
 if grp guards; then
