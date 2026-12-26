@@ -425,8 +425,8 @@ name_missing() {
   [ ! -s "$2" ] || why="shut hard links: $(some_names "$2")"
   leftout "$1" "$why"
 }
-# note_git <list>: git data that was taken out of the transcript copy. Nothing of value goes with it, so it is a note in
-# the record and no error.
+# note_git <list>: git data that was taken out of the transcript copy. That is on purpose and takes no transcript, so it
+# is a note in the record and no error.
 note_git() {
   [ ! -s "$1" ] || python3 -B "$account" note "$rec" transcripts/git "git data removed: $(some_names "$1")"
 }

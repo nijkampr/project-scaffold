@@ -23,7 +23,7 @@ Used by run-long.sh.
     long_account.py history REC STAGE R..  writes the history of each repo R of STAGE/world as text into STAGE/history
     long_account.py prune FOLDER           removes all git data under it
     long_account.py prune-transcripts DIR  the same in a copy of the transcripts, where no transcript goes, and removes the
-                                           AppleDouble (._) files; prints the git data that went
+                                           AppleDouble (._) files that are not transcripts; prints the git data that went
     long_account.py leftout REC ITEM WHY   books what was not kept in REC, or with an empty WHY that it now is
     long_account.py note REC ITEM TEXT     books a note in REC, which is no error, and prints it the first time
     long_account.py record REC STATUS WHY  writes REC/record.json
@@ -334,12 +334,13 @@ def strip_git(path):
 def prune_transcripts(folder):
     """prune() for a copy of the transcripts, where the session chooses what looks like a repository: only git data
     goes, never a transcript. Returns the git data that was removed. AppleDouble (._) files go too, without a word: they
-    are metadata of another file, and Claude Code names no transcript like that."""
+    are metadata of another file. One with the name of a transcript stays: money() reads it, so the session cannot hide
+    what it spent behind the name, and real AppleDouble bytes are no JSON line."""
     gone = []
     for top, dirs, files in os.walk(folder, onerror=walk_failed):
         bare = looks_bare(top)
         for name in dirs + files:
-            if name.startswith("._") and name in files:
+            if name.startswith("._") and name in files and not name.endswith(TRANSCRIPTS):
                 os.remove(os.path.join(top, name))
             elif name.casefold() == ".git" or (bare and name.casefold() in BARE_GIT):
                 if strip_git(os.path.join(top, name)):

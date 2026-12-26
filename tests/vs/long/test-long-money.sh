@@ -674,20 +674,36 @@ for top, _, names in os.walk(sys.argv[1]):
             if bad(handle.read()):
                 sys.exit(path)' "$out" "$key"
 }
-# loose <folder>: a repository there with the token in a loose object
-loose='loose() { git init -q "$@" && printf "%s\n" "$CLAUDE_CODE_OAUTH_TOKEN" | git -C "${@: -1}" hash-object -w --stdin >/dev/null; }
+# loose <folder>: a repository there with the token in a loose object. The script of a session runs under /bin/sh, which is
+# dash on Ubuntu, so no bash here. Each script counts what it planted, or a case could pass with nothing to find.
+loose='loose() { for last; do :; done; git init -q "$@" && printf "%s\n" "$CLAUDE_CODE_OAUTH_TOKEN" | git -C "$last" hash-object -w --stdin >/dev/null; }
 move() { mv "$1" "$1.tmp" && mv "$1.tmp" "$2"; }
+planted() { [ -n "$(find "$1" -type f)" ] && echo "$1" >> "$PLANTED"; }
 '
-sh_run bare-case "$loose"'for at in "$CLAUDE_CONFIG_DIR/projects/p/low" ../low; do loose --bare "$at"; move "$at/HEAD" "$at/head"; move "$at/objects" "$at/Objects"; done'
-t "git data: a bare repository with head and Objects leaves no readable object" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/run.tar" ] && inflated && [ -z "$(find "$out/rec/trial-plain/projects" -iname objects)" ] && has "$(rj ".notes[\"transcripts/git\"]")" "p/low/Objects"'
-sh_run dot-git-case "$loose"'for at in "$CLAUDE_CONFIG_DIR/projects/p/up" ../up; do loose "$at"; move "$at/.git" "$at/.GIT"; done'
-t "git data: a .GIT folder leaves no readable object" '[ -f "$out/rec/trial-plain/run.tar" ] && inflated && [ -z "$(find "$out/rec/trial-plain/projects" -iname .git)" ] && [ -z "$(tar -tf "$out/rec/trial-plain/run.tar" | grep -i "/\.git/")" ]'
+planted() { [ "$(wc -l < "$c/planted" | tr -d " ")" = 2 ]; } # one among the transcripts, one in the world
+# planted_run <name> <script>
+planted_run() { sh_run "$1" "PLANTED='$tmp/$1/planted'; $loose$2"; }
+planted_run bare-case 'for at in "$CLAUDE_CONFIG_DIR/projects/p/low" ../low; do loose --bare "$at"; move "$at/HEAD" "$at/head"; move "$at/objects" "$at/Objects"; [ -f "$at/head" ] && planted "$at/Objects"; done'
+t "git data: a bare repository with head and Objects leaves no readable object" '[ "$rc" = 0 ] && planted && [ -f "$out/rec/trial-plain/run.tar" ] && inflated && [ -z "$(find "$out/rec/trial-plain/projects" -iname objects)" ] && has "$(rj ".notes[\"transcripts/git\"]")" "p/low/Objects"'
+# a .GIT folder without HEAD is no bare repository to look at, so only its name gives it away
+planted_run dot-git-headless 'for at in "$CLAUDE_CONFIG_DIR/projects/p/half" ../half; do loose "$at"; rm "$at/.git/HEAD"; move "$at/.git" "$at/.GIT"; [ ! -e "$at/.GIT/HEAD" ] && planted "$at/.GIT/objects"; done'
+t "git data: a .GIT folder without HEAD leaves no readable object" 'planted && [ -f "$out/rec/trial-plain/run.tar" ] && inflated && [ -z "$(find "$out/rec/trial-plain/projects" -iname .git)" ] && [ -z "$(tar -tf "$out/rec/trial-plain/run.tar" | grep -i "/\.git/")" ]'
+planted_run dot-git-case 'for at in "$CLAUDE_CONFIG_DIR/projects/p/up" ../up; do loose "$at"; move "$at/.git" "$at/.GIT"; planted "$at/.GIT/objects"; done'
+t "git data: a .GIT folder leaves no readable object" 'planted && [ -f "$out/rec/trial-plain/run.tar" ] && inflated && [ -z "$(find "$out/rec/trial-plain/projects" -iname .git)" ] && [ -z "$(tar -tf "$out/rec/trial-plain/run.tar" | grep -i "/\.git/")" ]'
 
 sh_run shut-gone 'mkdir -p ../../../gone/x ../../../gitgone/x; chmod 000 ../../../gone ../../../gitgone'
 t "shut folders: a folder under the name of the list of what was not taken does not stop the transcripts" '[ "$rc" = 0 ] && [ -d "$out/rec/trial-plain/projects/p" ] && [ -f "$out/rec/trial-plain/run.tar" ] && [ "$(rj ".left_out | length")" = 0 ] && [ -z "$(ls "$sb")" ]'
 
-sh_run apple-double 'cd "$CLAUDE_CONFIG_DIR/projects/p"; mkdir ._folder; echo x > ._folder/kept.jsonl; echo meta > ._notes; echo meta > ._agent.jsonl'
-t "transcripts: AppleDouble files are not published, a folder of such a name is, and nothing is noted" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/projects/p/._folder/kept.jsonl" ] && [ -z "$(find "$out/rec/trial-plain/projects" -type f -name "._*")" ] && [ "$(rj ".notes | length")" = 0 ] && [ "$(rj ".left_out | length")" = 0 ]'
+# AppleDouble: ._ files are not published, but a transcript name is never removed, or a session could hide what it spent
+spent() { lim 30 python3 -B "$lng/long_account.py" money "$out/rec/trial-plain"; }
+sh_run apple-none ':'; spent_none="$(spent)"
+sh_run apple-control "$agent"; spent_agent="$(spent)"
+sh_run apple-double "${agent//agent-a.jsonl/._agent-z.jsonl}"'; cd "$CLAUDE_CONFIG_DIR/projects/p"; mkdir ._folder; echo x > ._folder/kept.jsonl; echo meta > ._notes'
+t "transcripts: a transcript whose name starts with ._ is kept and counted" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/projects/p/s/subagents/._agent-z.jsonl" ] && [ -n "$spent_agent" ] && [ "$spent_agent" != "$spent_none" ] && [ "$(spent)" = "$spent_agent" ]'
+t "transcripts: another AppleDouble file is not published, a folder of such a name is, and nothing is noted" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain/projects/p/._folder/kept.jsonl" ] && [ ! -e "$out/rec/trial-plain/projects/p/._notes" ] && [ "$(rj ".notes | length")" = 0 ] && [ "$(rj ".left_out | length")" = 0 ]'
+sh_run apple-binary 'd="$CLAUDE_CONFIG_DIR/projects/p/s/subagents"; mkdir -p "$d"; for f in ._x.jsonl ._x.meta.json; do printf "\000\005\026\007\000\002\000\000Mac OS X \377\376\n%s\000\200\n" "$CLAUDE_CODE_OAUTH_TOKEN" > "$d/$f"; done'
+binary_kept() { local f; for f in ._x.jsonl ._x.meta.json; do f="$out/rec/trial-plain/projects/p/s/subagents/$f"; grep -aq redacted "$f" && [ "$(od -An -tx1 -N4 "$f" | tr -d " ")" = 00051607 ] || return 1; done; }
+t "transcripts: AppleDouble bytes under a transcript name are kept, redacted and count as nothing" '[ "$rc" = 0 ] && binary_kept && [ -z "$(grep -rl "$key" "$out")" ] && [ "$(spent)" = "$spent_none" ] && [ "$(rj ".left_out | length")" = 0 ]'
 
 # ---- what lies under the out folder while a call runs, and after a hard kill ----
 new_case live
