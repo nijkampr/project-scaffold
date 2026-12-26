@@ -52,7 +52,7 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.os) }}
         # The suite in parts that run side by side, each on every system. The list has to match PARTS in tests/run-tests.sh
         # (tests/lint-parts.sh checks it). The steps that are not the suite run once per system, in the core part.
-        part: [core, vs, chain, long, spoils]
+        part: [core, vs, chain, long, tickets, spoils]
     # The core part took 16 minutes on macOS in the first run with parts. The limit was 90 for a short time, while one job ran the whole suite.
     timeout-minutes: 50
     steps:
