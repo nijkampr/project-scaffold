@@ -449,7 +449,7 @@ for given in (dict(env, PYTHONPATH="."), without):
     found.append(subprocess.run([sys.executable, "-c", child], env=given, capture_output=True, text=True, timeout=60).stdout.strip())
 found.append(subprocess.run(["/bin/bash", "-c", 'PYTHONPATH=. "$0" -c "$1"', sys.executable, child], env=env,
                             capture_output=True, text=True, timeout=60).stdout.strip())
-found.append(subprocess.run([sys.executable, "-E", "-c", child], env=env, capture_output=True, text=True, timeout=60).stdout.strip())
+found.append(subprocess.run([sys.executable, "-E", "-B", "-c", child], env=env, capture_output=True, text=True, timeout=60).stdout.strip())
 print(found)
 """
 # the pin and what it says of a module of the repo that has a name the pin needs
