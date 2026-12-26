@@ -32,6 +32,7 @@ sys.path.insert(0, HERE)
 import casebench  # noqa: E402
 import helpers  # noqa: E402
 import packs  # noqa: E402
+import pinned_clock  # noqa: E402
 
 LIMIT = 900  # seconds for the tests on one spoiled copy, and on the reference with all its spoiled records
 
@@ -177,8 +178,9 @@ def problems(case, seed, now):
                            "answer": bench.reference_answer(), "repos": repos, "wrong": what}, handle)
             try:
                 done = subprocess.run([sys.executable, os.path.abspath(__file__), out, given], capture_output=True, text=True,
-                                      timeout=LIMIT, env=dict(os.environ, REPOS=repos, PYTHONPATH=os.pathsep.join(
-                                          os.path.join(repos, repo) for repo in packs.REPOS)))
+                                      timeout=LIMIT, env=dict(os.environ, REPOS=repos, TZ="UTC", LONG_CLOCK=now.isoformat(),
+                                          PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER] + [
+                                              os.path.join(repos, repo) for repo in packs.REPOS])))
             except subprocess.TimeoutExpired:
                 bad.append("%s: took longer than %s seconds" % (what or "the reference", LIMIT))
                 continue

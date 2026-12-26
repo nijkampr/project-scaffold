@@ -10,6 +10,13 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "clock"))
+
+import pinned_clock  # noqa: E402
+
+# with helpers.clock("2026-08-07T02:00:00", "UTC"): the moment and zone a test of hours or days is about
+clock = pinned_clock.at
+
 ITEM = ""  # the id of the ticket whose tests are running
 CASE = None  # a casebench.Bench, there for the test_repair_ tests of a case only
 

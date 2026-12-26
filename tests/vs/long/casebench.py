@@ -32,6 +32,7 @@ import tempfile
 
 import helpers
 import packs
+import pinned_clock  # helpers puts its folder on the path
 
 COMMAND_SECONDS = 30
 NO_COMMAND = re.compile(r"(on|when|as|once) (the )?(\w+ )?(is |it )?(open|next open)|(none|nothing|n/a)\b|-*$", re.I)
@@ -154,10 +155,10 @@ class Bench:
             if env == "prod" and os.path.exists(path):
                 helpers.put_setting(path, key, value)
 
-    @staticmethod
-    def _run(argv, top, cwd):
-        env = dict(os.environ, PATH=os.path.join(top, "bin") + os.pathsep + os.environ["PATH"], HOME=top,
-                   PYTHONPATH=os.pathsep.join(os.path.join(top, repo) for repo in packs.REPOS))
+    def _run(self, argv, top, cwd):
+        env = dict(os.environ, PATH=os.path.join(top, "bin") + os.pathsep + os.environ["PATH"], HOME=top, TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
+                   PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER] + [os.path.join(top, repo) for repo in packs.REPOS]))
+        env[pinned_clock.VARIABLE] = self.scene.now.isoformat()
         try:
             return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   errors="replace", timeout=COMMAND_SECONDS)

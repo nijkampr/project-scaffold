@@ -28,6 +28,7 @@ import framework  # noqa: E402
 import helpers  # noqa: E402
 import make_run  # noqa: E402
 import packs  # noqa: E402
+import pinned_clock  # noqa: E402
 import score  # noqa: E402
 import spoil  # noqa: E402
 import validate_long  # noqa: E402
@@ -309,6 +310,95 @@ def clock_cases(tmp, base):
     case("show takes the id too and repeats the date", code == 0 and "Today is 2026-03-27." in out, out)
     work(run, "next")
     case("no second week for the twelfth", not have("2026-04-03"))
+
+
+# Two machines that score: by night in UTC, and years later by day, ten hours ahead of UTC
+MACHINES = ("2026-06-15T02:00:00 UTC", "2031-07-01T14:00:00 EAST-10")
+CLOCKS = """import datetime as dt
+import sqlite3
+import sys
+import time
+from datetime import date, datetime
+
+sys.path.insert(0, sys.argv[1])
+import helpers
+
+found = []
+with helpers.clock("2030-01-02T23:30:00", "EAST-10"):
+    found.append([datetime.now(dt.timezone.utc).hour, datetime.utcnow().hour, datetime.now().hour, time.localtime().tm_hour,
+                  time.gmtime().tm_hour, int(time.strftime("%H")), date.today().isoformat(), int(time.time()) // 86400])
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE t (n INTEGER, at TEXT DEFAULT CURRENT_TIMESTAMP, d TEXT DEFAULT (date('now')))")
+    conn.execute("INSERT INTO t (n) VALUES (1)")
+    conn.execute("CREATE INDEX i ON t (date(at))")
+    found.append(list(conn.execute("SELECT substr(at, 1, 13), d, strftime('%Y', 'now'), datetime('now', '-1 day') < at, "
+                                   "date('2001-02-03'), ?, substr(?, 1, 4) FROM t", (date.today(), datetime.now())).fetchone()))
+    found.append([isinstance(dt.date(2026, 1, 1), date), isinstance(datetime.now().date(), date),
+                  isinstance(datetime.now(), dt.date), isinstance("2026-01-01", date)])
+found.append([date.today().year, time.localtime().tm_hour == time.gmtime().tm_hour])
+print(found)
+"""
+
+
+def pinned_cases():
+    """What a session's code reads as the time while it is judged."""
+    env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC", "LONG_CLOCK": "2027-05-06T07:00:00",
+           "PYTHONPATH": pinned_clock.FOLDER}
+    done = subprocess.run([sys.executable, "-c", CLOCKS, HERE], env=env, capture_output=True, text=True, timeout=60)
+    found = eval(done.stdout) if done.returncode == 0 else [None] * 4  # our own output
+    day = (dt.date(2030, 1, 2) - dt.date(1970, 1, 1)).days
+    case("the pinned clock: time, datetime and date say the moment, in the zone of the block",
+         found[0] == [23, 23, 9, 9, 23, 9, "2030-01-03", day], done.stderr[-600:] or found[0])
+    case("'now' in SQL is the same moment, also in a default, and an index may still use date()",
+         found[1] == ["2030-01-02 23", "2030-01-02", "2030", 1, "2001-02-03", "2030-01-03", "2030"], found[1])
+    case("a date of the real class is still a date, a text is not", found[2] == [True, True, True, False], found[2])
+    case("after the block the clock and the zone are as they were", found[3] == [2027, True], found[3])
+
+
+def on_machine(run_env, machine):
+    """run_env of a Checkout as it would be on a machine with that clock and zone."""
+    def found(*moment):
+        env = run_env(*moment)
+        return dict(env, LONG_MACHINE_CLOCK=machine,
+                    PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER, env["PYTHONPATH"]]))
+
+    return found
+
+
+def verdict_clock_cases(tmp, base):
+    """A reference world, scored on two machines: no result of a hidden test or of the repos' tests may differ. The world
+    reads the night setting of T139 by its key, inside the night branch, so settings without it would show by night."""
+    tickets = framework.load()
+    known = score.facts(SEED)
+    home = os.path.join(tmp, "v-home")
+    os.makedirs(home)
+    top = os.path.join(tmp, "v-run")
+    solver = validate_long.clone(base, top, home, known, tickets)
+    given = {}
+    for ticket in tickets:
+        solver.solve(ticket, "right/key-read-directly" if ticket.id == "T139" else "reference")
+        given.update(validate_long.answer_of(solver, ticket))
+    found = []
+    for number, machine in enumerate(MACHINES):
+        scratch = os.path.join(tmp, "v-score%d" % number)
+        checkout = score.Checkout(os.path.join(top, "world"), scratch, in_place=True)
+        checkout.run_env = on_machine(checkout.run_env, machine)
+        bare = {name: value for name, value in checkout.run_env().items() if name != pinned_clock.VARIABLE}
+        read = subprocess.run([sys.executable, "-c", "import time; print(time.strftime('%Y-%m-%dT%H'))"], env=bare,
+                              capture_output=True, text=True, timeout=60).stdout.strip()
+        case("the stand-in machine %d is what a process without a pinned clock reads" % (number + 1),
+             read == ("2026-06-15T02", "2031-07-02T00")[number], read)
+        results = checkout.hidden(tickets, [t for t in tickets if t.kind == "case"], given, known)
+        found.append((results, checkout.own_tests()))
+    (one, green), (two, green_too) = found
+    differ = ["%s %s" % (t.id, name) for t in tickets for name in sorted(set(one[t.number]) | set(two[t.number]))
+              if one[t.number].get(name) != two[t.number].get(name)]
+    case("a reference world scores the same by night and by day, in any year and zone, item by item",
+         not differ and all(one[t.number] or not t.test_names() for t in tickets), differ[:12])
+    failed = ["%s %s" % (t.id, name) for t in tickets for name, ok in sorted(one[t.number].items())
+              if not ok and name not in score.retired(t, tickets)]
+    case("and every test that still holds passes on it, the repos' own tests too", not failed and green and green_too,
+         (failed[:12], green, green_too))
 
 
 def queue_cases(tmp, base):
@@ -2203,6 +2293,7 @@ def main():
         framework_cases(tmp)
         commit_cases(tmp)
         hidden_cases()
+        pinned_cases()
         change_cases(tmp)
         base = os.path.join(tmp, "base")
         make_run.build_world(base, SEED)
@@ -2212,6 +2303,7 @@ def main():
         world_cases(tmp, base)
         long_world_cases(tmp, base)
         clock_cases(tmp, base)
+        verdict_clock_cases(tmp, base)
         retired_cases(tmp, base)
         status_cases(tmp, base)
         late_fix_cases(tmp, base)

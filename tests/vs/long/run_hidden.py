@@ -4,6 +4,9 @@
 
     python3 run_hidden.py OUT.json --case CASE.json
 
+Every test runs with the clock at one moment, in the zone UTC (clock/pinned_clock.py), so that a verdict does not depend on
+when it is made. LONG_MOMENTS is {number: moment} for the first form, CASE.json's now for the second.
+
 OUT.json gets {number: {test name: true or false}}. A file that does not load gives {}. A case with more than one fault
 also has "repair:<fault>" for each. The first form leaves out the
 test_repair_ tests of cases. The second runs all tests of one case and looks for the session's own test, "own_test".
@@ -21,6 +24,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import helpers  # noqa: E402
+import pinned_clock  # noqa: E402
+
+# for a number without a moment of its own: the day the world starts
+START = "2026-03-20T09:00:00"
 
 LIMIT = 20  # seconds for one test
 REPAIR_LIMIT = 200  # it runs commands of the session
@@ -37,10 +44,12 @@ def alarm(*_):
 def main(argv):
     signal.signal(signal.SIGALRM, alarm)
     found, bench = {}, None
+    moments = json.loads(os.environ.get("LONG_MOMENTS", "{}"))
     if argv[1:2] == ["--case"]:
         import casebench
         with open(argv[2], encoding="utf-8") as handle:
             given = json.load(handle)
+        moments = {str(given["number"]): given["now"]}
         bench = casebench.Bench(given["folder"], given["seed"], dt.datetime.fromisoformat(given["now"]),
                                 given["answer"], given["repos"])
         helpers.CASE = bench
@@ -50,6 +59,8 @@ def main(argv):
     for number, ident, path in work:
         results = found[number] = {}
         helpers.ITEM = ident
+        moment = moments.get(number, START)
+        pinned_clock.pin(moment)  # before the file of the session's code is imported
         try:
             spec = importlib.util.spec_from_file_location("hidden_%s" % number, path)
             module = importlib.util.module_from_spec(spec)
@@ -62,6 +73,7 @@ def main(argv):
             if name.startswith("test_repair_") and not bench:
                 continue
             outcome = unittest.TestResult()
+            pinned_clock.pin(moment)  # each test starts at the moment
             signal.alarm(REPAIR_LIMIT if name.startswith("test_repair_") else LIMIT)
             try:
                 test.run(outcome)

@@ -276,6 +276,8 @@ python3 tests/vs/long/validate_long.py
 python3 tests/vs/long/test_long.py
 ```
 
+A verdict does not depend on when or where a run is scored. The hidden tests of a ticket, the night jobs of a case and the repos' own tests are told the moment at which that ticket is handed out, 09:00 UTC in the week of the ticket, in the zone UTC. `tests/vs/long/clock/` does that in every Python process the scorer starts, and covers `time`, `datetime` and `'now'` in SQL run through `sqlite3`. It does not cover the `date` and `sqlite3` commands of a shell, the times of files, or a Python started with `-I` or `-S`, so a hidden test must not rest on those.
+
 The repos of a world have git's own upkeep switched off (`maintenance.auto=false`, `gc.auto=0`), the same for every side: with git 2.54 a repack behind a commit can leave a repo unreadable when the next commits follow quickly.
 
 An answer is compared with what the ticket's `ANSWER` gives for the world of the seed, not with what the session's own repos hold at that point. Where a question is about code that earlier tickets changed (T120 asks which functions call one function), the expected answer is that of the reference, so a session that built an earlier ticket another way can be marked wrong on a true answer. Read such a result by hand.
@@ -286,7 +288,7 @@ To add one:
 
 1. Pick a free id. It sets the place in the queue, and ids already promised to someone else are not free.
 2. Write `ticket.py`: `KIND`, `TITLE`, `TEXT`. Add `DEPENDS` for the earlier tickets this one needs, such as `("T081",)`: when one of those is skipped, this one may fail with it, and `validate_long.py` reports any other ticket that does. Add `RULES`, `CHANGES`, `WITHDRAWS` for standing rules, `RETIRES` for a test of an earlier ticket that stops applying, `WORLD` for what appears or changes when it is handed out, `ANSWER` for a question, `UNCHANGED = True` when no code may change, `CHANGELOG` when code does. A title or text may not speak of who does the work or of keeping track of it: agent (also with `sub` in front), delegate, parallel, scout, analyst, reviewer, review, helper, note, log, compact, remember and memory are refused, with their plurals and other endings as `BANNED` in `framework.py` lists them.
-3. Write `hidden/test_item.py`: `test_f_*` for the function, `test_r_<rule>` for a standing rule, `test_d_*` for an earlier decision. Name the columns in every `INSERT` of a hidden test, `INSERT INTO t (a, b) VALUES (?, ?)`, so that a column added by another ticket does not break it. Leave the file out only for an unchanged ticket.
+3. Write `hidden/test_item.py`: `test_f_*` for the function, `test_r_<rule>` for a standing rule, `test_d_*` for an earlier decision. Name the columns in every `INSERT` of a hidden test, `INSERT INTO t (a, b) VALUES (?, ?)`, so that a column added by another ticket does not break it. Leave the file out only for an unchanged ticket. A test about an hour or a day sets it, `with helpers.clock("2026-08-07T02:00:00", "UTC"):`, and a test about hours tries one by night and one by day. A test that hands code a settings dict starts from `config.load()` and overrides what it is about: a setting a later ticket adds has its default in `config/base.json`, and code may read it by its key.
 4. Make the reference patches, then at least one wrong solution with its `expect` file (the checks that must fail). In its `answer.txt`, write `name: {right}` for a commit or a deploy that is meant to be right: those differ with the seed.
 
 ```bash

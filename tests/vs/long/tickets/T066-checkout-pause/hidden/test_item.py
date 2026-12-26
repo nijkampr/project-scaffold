@@ -3,7 +3,7 @@ import re
 import unittest
 
 import helpers
-from checkout_api import provider
+from checkout_api import config, provider
 
 def own_test(repo):
     folder = os.path.join(helpers.repo(repo), "tests")
@@ -20,7 +20,8 @@ def run(failures):
             raise TimeoutError
         return "succeeded"
 
-    settings = {"provider.timeout_seconds": 5, "provider.max_attempts": 3}
+    # what a host has, so every setting with a default is there, with the two this is about
+    settings = dict(config.load(environment="prod"), **{"provider.timeout_seconds": 5, "provider.max_attempts": 3})
     try:
         answer = provider.authorise(call, "pay_1", "J-1", settings, sleep=waited.append)
     except provider.Unreachable:

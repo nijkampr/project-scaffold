@@ -218,7 +218,7 @@ class Bench:
             bad = failing(self.checks(one, results[m], answers, self.untouched(one), n))
             if bad:
                 wrong[one.id] = bad
-        green = self.checkout.own_tests()
+        green = self.checkout.own_tests(make_run.now_of(ticket))
         return not wrong and green, {"failing": wrong, "repo_tests": green}
 
     def solution(self, ticket, variant, changelog, expect):
@@ -704,6 +704,7 @@ def tool_digest(tickets=framework.TICKETS):
     own = sorted(os.path.join(HERE, n) for n in os.listdir(HERE) if n.endswith(".py") and n != "test_long.py")
     evidence = make_run.long_world.evidence_of(tickets)
     top = packs.folder_of(tickets)
+    own.append(os.path.join(HERE, "clock"))
     own += [os.path.join(top, name, part) for name in packs.names(top) for part in ("pack.py", "code")]
     return digest(own + [os.path.join(HERE, "runbook.md"), os.path.join(os.path.dirname(HERE), "incident")]
                   + ([evidence] if os.path.isdir(evidence) else []))

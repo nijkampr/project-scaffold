@@ -244,7 +244,7 @@ def grade(name, out, tickets=framework.TICKETS, keys=KEYS):
         results = checkout.hidden([case], [case], state["answers"], known)[case.number]
         expected = score.expected_of(case, known, [])
         checks = score.checks_of(case, results, state["answers"], expected)
-        green = checkout.own_tests()
+        green = checkout.own_tests(make_run.now_of(case))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     timed = "next" in moments and "done" in moments
