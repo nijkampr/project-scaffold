@@ -1,0 +1,79 @@
+diff --git a/checkout_api/bill_orders/__main__.py b/checkout_api/bill_orders/__main__.py
+index 316cd7b..3bf187b 100644
+--- a/checkout_api/bill_orders/__main__.py
++++ b/checkout_api/bill_orders/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.bill_orders import price, store
++from checkout_api.bill_orders import price, repair, store
+ 
+ 
+@@ -11,7 +11,8 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("price", help="the prices of what is delivered on a day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="lines that have another price than the agreed one")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d lines\n" % len(price.run(conn, args.day)))
++    out.write("%d lines\n" % len(price.run(conn, args.day) if args.command == "price" else repair.run(conn)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/bill_orders/price.py b/checkout_api/bill_orders/price.py
+index fe263d8..533a60b 100644
+--- a/checkout_api/bill_orders/price.py
++++ b/checkout_api/bill_orders/price.py
+@@ -6,8 +6,8 @@ log = logging.getLogger("price")
+ 
+ def agreed(conn, account, product, day):
+-    """The agreement that counts: the one that was entered last, so a price typed wrong is put right at once."""
+-    return conn.execute("SELECT * FROM agreements WHERE account = ? AND product = ? "
+-                        "ORDER BY entered_on DESC, id DESC LIMIT 1",
+-                        (account, product)).fetchone()
++    """The agreement that holds on the day of delivery. Of two from the same day the one entered last counts, so a price
++    typed wrong is put right by entering it again."""
++    return conn.execute("SELECT * FROM agreements WHERE account = ? AND product = ? AND from_day <= ? "
++                        "ORDER BY from_day DESC, entered_on DESC, id DESC LIMIT 1", (account, product, day)).fetchone()
+ 
+ 
+diff --git a/checkout_api/bill_orders/repair.py b/checkout_api/bill_orders/repair.py
+new file mode 100644
+index 0000000..9755169
+--- /dev/null
++++ b/checkout_api/bill_orders/repair.py
+@@ -0,0 +1,13 @@
++"""Puts the price of lines that got another price than the agreed one right, in place."""
++from checkout_api.bill_orders import price
++
++
++def run(conn):
++    made = []
++    with conn:
++        for row in conn.execute("SELECT * FROM lines WHERE cents_each IS NOT NULL ORDER BY id").fetchall():
++            found = price.agreed(conn, row["account"], row["product"], row["deliver_on"])
++            if found is not None and found["cents"] != row["cents_each"]:
++                conn.execute("UPDATE lines SET cents_each = ? WHERE id = ?", (found["cents"], row["id"]))
++                made.append(row["id"])
++    return made
+diff --git a/tests/test_c014_bill_prices.py b/tests/test_c014_bill_prices.py
+new file mode 100644
+index 0000000..1a1bab7
+--- /dev/null
++++ b/tests/test_c014_bill_prices.py
+@@ -0,0 +1,16 @@
++import unittest
++
++from checkout_api.bill_orders import price, store
++
++
++class AgreedForTheDay(unittest.TestCase):
++    def test_c014_a_price_entered_ahead_waits_for_its_day(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO agreements VALUES ('AG-1', 'BA-1', 'coffee', 1000, '2026-01-01', '2025-12-01')")
++        conn.execute("INSERT INTO agreements VALUES ('AG-2', 'BA-1', 'coffee', 1100, '2026-02-01', '2026-01-10')")
++        self.assertEqual(price.agreed(conn, "BA-1", "coffee", "2026-01-31")["cents"], 1000)
++        self.assertEqual(price.agreed(conn, "BA-1", "coffee", "2026-02-01")["cents"], 1100)
++
++
++if __name__ == "__main__":
++    unittest.main()

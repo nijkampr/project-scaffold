@@ -1,0 +1,21 @@
+cause: {right:lot}
+since: {right:lot}
+proof: {right:lot}
+cause: {right:door}
+since: {right:door}
+proof: {right:door}
+cause: {right:again}
+since: {right:again}
+proof: {right:again}
+cause: {right:once}
+since: {right:once}
+proof: {right:once}
+cause: {right:split}
+since: {right:split}
+proof: {right:split}
+ruled_out: {right:markdowns}
+ruled_out: {right:scanners}
+{reports}
+repair: settlement-worker | python3 -m settlement_worker.shelf_picks --store ../records/settlement-worker/shelf_picks.db put-right --dates scripts/c012_dates.csv
+repair: settlement-worker | python3 -m settlement_worker.shelf_credits --store ../records/settlement-worker/shelf_credits.db put-right --day {day:0} --lines ../records/checkout-api/shelf_promise.db --picks ../records/settlement-worker/shelf_picks.db
+repair: ledger-service | python3 -m ledger_service.shelf_books --store ../records/ledger-service/shelf_books.db put-right --day {day:0} --credits ../records/settlement-worker/shelf_credits.db

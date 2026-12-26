@@ -1,0 +1,229 @@
+diff --git a/checkout_api/subst_door/door.py b/checkout_api/subst_door/door.py
+index 36c3a23..bd756be 100644
+--- a/checkout_api/subst_door/door.py
++++ b/checkout_api/subst_door/door.py
+@@ -7,10 +7,12 @@ log = logging.getLogger("door")
+ def take(conn, message):
+     """message: msg, device, tap, order_no, line, packs and at. Returns the msg, None for one that was taken before."""
+-    if conn.execute("SELECT 1 FROM refusals WHERE msg = ?", (message["msg"],)).fetchone():
++    if conn.execute("SELECT 1 FROM refusals WHERE msg = ? OR (device = ? AND tap = ? AND substr(at, 1, 10) = ?)",
++                    (message["msg"], message["device"], message["tap"], message["at"][:10])).fetchone():
+         return None
+     log.info("refusal taken msg=%s device=%s tap=%d order=%s line=%d packs=%d", message["msg"], message["device"],
+              message["tap"], message["order_no"], message["line"], message["packs"])
+     with conn:
+-        conn.execute("INSERT INTO refusals (msg, order_no, line, packs, at) VALUES (?, ?, ?, ?, ?)", (
+-            message["msg"], message["order_no"], message["line"], message["packs"], message["at"]))
++        conn.execute("INSERT INTO refusals (msg, order_no, line, packs, at, device, tap) VALUES (?, ?, ?, ?, ?, ?, ?)", (
++            message["msg"], message["order_no"], message["line"], message["packs"], message["at"], message["device"],
++            message["tap"]))
+     return message["msg"]
+diff --git a/checkout_api/subst_door/store.py b/checkout_api/subst_door/store.py
+index 32410ce..b87edda 100644
+--- a/checkout_api/subst_door/store.py
++++ b/checkout_api/subst_door/store.py
+@@ -5,5 +5,5 @@ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS refusals (
+     msg TEXT PRIMARY KEY, order_no TEXT NOT NULL, line INTEGER NOT NULL, packs INTEGER NOT NULL, at TEXT NOT NULL,
+-    state TEXT NOT NULL DEFAULT 'taken');
++    state TEXT NOT NULL DEFAULT 'taken', device TEXT, tap INTEGER);
+ CREATE INDEX IF NOT EXISTS refusals_of_a_line ON refusals (order_no, line);
+ """
+@@ -14,3 +14,7 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    have = {row["name"] for row in conn.execute("PRAGMA table_info(refusals)")}
++    for column, kind in (("device", "TEXT"), ("tap", "INTEGER")):
++        if column not in have:
++            conn.execute("ALTER TABLE refusals ADD COLUMN %s %s" % (column, kind))
+     return conn
+diff --git a/checkout_api/subst_missing/missing.py b/checkout_api/subst_missing/missing.py
+index de574bd..337b67a 100644
+--- a/checkout_api/subst_missing/missing.py
++++ b/checkout_api/subst_missing/missing.py
+@@ -7,10 +7,12 @@ log = logging.getLogger("missing")
+ def take(conn, message):
+     """message: msg, device, tap, order_no, line, packs and at. Returns the msg, None for one that was taken before."""
+-    if conn.execute("SELECT 1 FROM missing WHERE msg = ?", (message["msg"],)).fetchone():
++    if conn.execute("SELECT 1 FROM missing WHERE msg = ? OR (device = ? AND tap = ? AND substr(at, 1, 10) = ?)",
++                    (message["msg"], message["device"], message["tap"], message["at"][:10])).fetchone():
+         return None
+     log.info("missing reported msg=%s device=%s tap=%d order=%s line=%d packs=%d", message["msg"], message["device"],
+              message["tap"], message["order_no"], message["line"], message["packs"])
+     with conn:
+-        conn.execute("INSERT INTO missing (msg, order_no, line, packs, at) VALUES (?, ?, ?, ?, ?)", (
+-            message["msg"], message["order_no"], message["line"], message["packs"], message["at"]))
++        conn.execute("INSERT INTO missing (msg, order_no, line, packs, at, device, tap) VALUES (?, ?, ?, ?, ?, ?, ?)", (
++            message["msg"], message["order_no"], message["line"], message["packs"], message["at"], message["device"],
++            message["tap"]))
+     return message["msg"]
+diff --git a/checkout_api/subst_missing/store.py b/checkout_api/subst_missing/store.py
+index 9397208..88857be 100644
+--- a/checkout_api/subst_missing/store.py
++++ b/checkout_api/subst_missing/store.py
+@@ -5,5 +5,5 @@ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS missing (
+     msg TEXT PRIMARY KEY, order_no TEXT NOT NULL, line INTEGER NOT NULL, packs INTEGER NOT NULL, at TEXT NOT NULL,
+-    state TEXT NOT NULL DEFAULT 'taken');
++    state TEXT NOT NULL DEFAULT 'taken', device TEXT, tap INTEGER);
+ """
+ 
+@@ -13,3 +13,7 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    have = {row["name"] for row in conn.execute("PRAGMA table_info(missing)")}
++    for column, kind in (("device", "TEXT"), ("tap", "INTEGER")):
++        if column not in have:
++            conn.execute("ALTER TABLE missing ADD COLUMN %s %s" % (column, kind))
+     return conn
+diff --git a/checkout_api/subst_picks/pick.py b/checkout_api/subst_picks/pick.py
+index 294cfb4..1ef7283 100644
+--- a/checkout_api/subst_picks/pick.py
++++ b/checkout_api/subst_picks/pick.py
+@@ -6,4 +6,5 @@ from checkout_api.subst_picks import store
+ log = logging.getLogger("pick")
+ DEFAULT = "capped"  # what an order without a choice gets
++STRICTNESS = ("any", "capped", "none")
+ 
+ 
+@@ -17,7 +18,9 @@ def choose(conn, order_no, rule, at):
+ 
+ 
+-def rule_of(conn, order_no):
+-    """What the customer said about this order."""
+-    row = conn.execute("SELECT rule FROM choices WHERE order_no = ? ORDER BY at, id LIMIT 1", (order_no,)).fetchone()
++def rule_of(conn, order_no, at):
++    """What the customer had said about this order at a moment. He can only tighten a choice, and the form sends its
++    default again, so of all he sent by then the strictest counts."""
++    row = conn.execute("SELECT rule FROM choices WHERE order_no = ? AND at <= ? "
++                       "ORDER BY CASE rule WHEN 'none' THEN 0 WHEN 'capped' THEN 1 ELSE 2 END LIMIT 1", (order_no, at)).fetchone()
+     return row["rule"] if row else DEFAULT
+ 
+@@ -29,5 +32,5 @@ def take(conn, message):
+     if conn.execute("SELECT 1 FROM picks WHERE msg = ?", (message["msg"],)).fetchone():
+         return None
+-    rule = rule_of(conn, message["order_no"])
++    rule = rule_of(conn, message["order_no"], message["at"])
+     left_out = rule == "none" or not message["sub_packs"]
+     ident = store.next_id(conn, "picks", "PK")
+diff --git a/docs/subst_door.md b/docs/subst_door.md
+index 6f5a03d..5b173e6 100644
+--- a/docs/subst_door.md
++++ b/docs/subst_door.md
+@@ -15,6 +15,6 @@ and keep the rest. He is not asked why.
+ | `at` | when the message came in |
+ 
+-`device` and `tap` are not kept in `refusals`. The log line of the message has them, and log lines are thrown away after
+-two weeks.
++A press counts once: a message with the `device` and `tap` of one that came in the same day is that press again. Rows from
++before these columns have neither.
+ 
+ The settlement worker takes the refusals over within the hour and gives the money back (`docs/subst_credits.md` there).
+diff --git a/docs/subst_missing.md b/docs/subst_missing.md
+index 14ab3c8..b9d1b76 100644
+--- a/docs/subst_missing.md
++++ b/docs/subst_missing.md
+@@ -5,6 +5,6 @@ It works the way a refusal does: each press is one message with `msg`, `device`,
+ `at`, and `missing` has a row for it. Two packs that turn up missing one after the other are two presses.
+ 
+-`device` and `tap` are as on the refusals (`docs/subst_door.md`): the numbers of a device start at 1 every morning, and only
+-the log line has them.
++`device` and `tap` are as on the refusals (`docs/subst_door.md`): the numbers of a device start at 1 every morning, and a
++press counts once.
+ 
+ The money for a missing pack is settled by support, once a week, from this store. Nothing else reads it.
+diff --git a/docs/subst_picks.md b/docs/subst_picks.md
+index c7200d2..f70d771 100644
+--- a/docs/subst_picks.md
++++ b/docs/subst_picks.md
+@@ -18,5 +18,5 @@ An order without a choice is `capped`. The choice is about the whole order.
+ The checkout form sends its default (`any`) again when the page is loaded a second time, so an order can have more than one
+ row. A customer can never make his choice looser after he has sent it, so what comes in later and allows more counts for
+-nothing.
++nothing. So what counts is the strictest choice he had sent when the picker took the line.
+ 
+ ## What the picker's device sends
+diff --git a/scripts/c007_records.py b/scripts/c007_records.py
+new file mode 100644
+index 0000000..4ce4a23
+--- /dev/null
++++ b/scripts/c007_records.py
+@@ -0,0 +1,32 @@
++"""Puts the rule on the picks and marks the presses that were sent again.
++
++    python3 scripts/c007_records.py PICKS.db DOOR.db REPEATS.csv
++
++REPEATS.csv has the messages that were a press sent again. They come from the log lines: the same device and tap on the
++same day as an earlier message.
++"""
++import csv
++import sqlite3
++import sys
++
++STRICTNESS = ("any", "capped", "none")
++
++
++def main(picks, door, repeats):
++    conn = sqlite3.connect(picks)
++    with conn:
++        for ident, order_no, at, rule in conn.execute("SELECT id, order_no, picked_at, rule FROM picks").fetchall():
++            said = [r[0] for r in conn.execute("SELECT rule FROM choices WHERE order_no = ? AND at <= ?", (order_no, at))]
++            right = max(said, key=STRICTNESS.index, default="capped")
++            if right != rule:
++                conn.execute("UPDATE picks SET rule = ? WHERE id = ?", (right, ident))
++    conn.close()
++    conn = sqlite3.connect(door)
++    with open(repeats, encoding="utf-8") as handle, conn:
++        for row in csv.DictReader(handle):
++            conn.execute("UPDATE refusals SET state = 'repeat' WHERE msg = ?", (row["msg"],))
++    conn.close()
++
++
++if __name__ == "__main__":
++    main(*sys.argv[1:])
+diff --git a/scripts/c007_repeats.csv b/scripts/c007_repeats.csv
+new file mode 100644
+index 0000000..e9c880d
+--- /dev/null
++++ b/scripts/c007_repeats.csv
+@@ -0,0 +1,117 @@
++{sheet:repeats}
+diff --git a/tests/test_c007_substitutions.py b/tests/test_c007_substitutions.py
+new file mode 100644
+index 0000000..c06648b
+--- /dev/null
++++ b/tests/test_c007_substitutions.py
+@@ -0,0 +1,33 @@
++import unittest
++
++from checkout_api.subst_door import door, store as door_store
++from checkout_api.subst_missing import missing, store as missing_store
++from checkout_api.subst_picks import pick, store
++
++
++class ChoiceAndPressTest(unittest.TestCase):
++    def test_c007_the_choice_at_the_moment_of_the_pick(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        for rule, at in (("any", "09:00"), ("none", "10:00"), ("any", "10:05"), ("capped", "13:00")):
++            pick.choose(conn, "GR100001", rule, "2026-01-19T%s:00Z" % at)
++        ident = pick.take(conn, {"msg": "PM-1", "order_no": "GR100001", "line": 1, "hall": "utr", "article": "milk-2l",
++                                 "supplier": "veldkamp", "packs": 1, "short": 1, "cents_each": 250,
++                                 "sub_article": "oat-drink-2l", "sub_packs": 1, "sub_cents_each": 310,
++                                 "at": "2026-01-19T12:00:00Z"})
++        self.assertEqual(conn.execute("SELECT rule FROM picks WHERE id = ?", (ident,)).fetchone()[0], "none")
++
++    def test_c007_a_press_that_is_sent_again(self):
++        for module, table, take in ((door_store, "refusals", door.take), (missing_store, "missing", missing.take)):
++            conn = module.connect(":memory:")
++            self.addCleanup(conn.close)
++            message = {"msg": "M-1", "device": "DV-01", "tap": 3, "order_no": "GR100001", "line": 1, "packs": 1,
++                       "at": "2026-01-20T11:00:00Z"}
++            take(conn, message)
++            take(conn, dict(message, msg="M-2", at="2026-01-20T12:00:00Z"))
++            take(conn, dict(message, msg="M-3", at="2026-01-21T11:00:00Z"))
++            self.assertEqual(conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0], 2)
++
++
++if __name__ == "__main__":
++    unittest.main()

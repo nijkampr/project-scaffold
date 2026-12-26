@@ -1,0 +1,23 @@
+cause: {right:van}
+since: {since:van:1}
+proof: {right:van}
+cause: {right:resend}
+since: {since:resend:1}
+proof: {right:resend}
+cause: {right:break}
+since: {since:break:1}
+proof: {right:break}
+cause: {right:km}
+since: {since:km:1}
+proof: {right:km}
+cause: {right:shared}
+since: {since:shared:1}
+proof: {right:shared}
+ruled_out: {right:rate}
+ruled_out: {right:planner}
+{reports}
+repair: checkout-api | python3 -m checkout_api.route_visits --store ../records/checkout-api/route_visits.db put-right --day {day:0} --vans scripts/c013_vans.csv
+repair: settlement-worker | python3 -m settlement_worker.route_pay --store ../records/settlement-worker/route_pay.db put-right --day {day:0} --visits ../records/checkout-api/route_visits.db
+repair: settlement-worker | python3 -m settlement_worker.route_returns --store ../records/settlement-worker/route_returns.db put-right --day {day:0} --visits ../records/checkout-api/route_visits.db
+repair: checkout-api | python3 -m checkout_api.route_plans --store ../records/checkout-api/route_plans.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.route_costs --store ../records/ledger-service/route_costs.db put-right --day {day:0}

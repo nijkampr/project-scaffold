@@ -1,0 +1,132 @@
+diff --git a/checkout_api/weigh_picks/__main__.py b/checkout_api/weigh_picks/__main__.py
+index a5ba5fc..873f27b 100644
+--- a/checkout_api/weigh_picks/__main__.py
++++ b/checkout_api/weigh_picks/__main__.py
+@@ -1,9 +1,10 @@
+ """python3 -m checkout_api.weigh_picks --store FILE close --day 2026-01-31"""
+ import argparse
++import csv
+ import json
+ import os
+ import sys
+ 
+-from checkout_api.weigh_picks import close, store
++from checkout_api.weigh_picks import close, repair, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -16,10 +17,19 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("close", help="the vouchers for the short lines of a day").add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="readings that have their tray in them, and the vouchers")
++    one.add_argument("--day", required=True)
++    one.add_argument("--tares", required=True, help="msg,grams,tare as the log lines have them")
+     args = parser.parse_args(argv)
+     with open(CONFIG, encoding="utf-8") as handle:
+         config = json.load(handle)
+     conn = store.connect(args.store)
+-    for ident in close.run(conn, args.day, config["short_permille"], config["short_cents"]):
+-        out.write("%s\n" % ident)
++    if args.command == "close":
++        for ident in close.run(conn, args.day, config["short_permille"], config["short_cents"]):
++            out.write("%s\n" % ident)
++    else:
++        with open(args.tares, encoding="utf-8") as handle:
++            rows = [(r["msg"], int(r["grams"]), int(r["tare"])) for r in csv.DictReader(handle)]
++        out.write("%d readings, %d vouchers\n" % repair.put_right(conn, rows, args.day, config["short_permille"],
++                                                                config["short_cents"]))
+     conn.close()
+     return 0
+diff --git a/checkout_api/weigh_picks/repair.py b/checkout_api/weigh_picks/repair.py
+new file mode 100644
+index 0000000..b1cc6cc
+--- /dev/null
++++ b/checkout_api/weigh_picks/repair.py
+@@ -0,0 +1,19 @@
++"""The readings that were taken with their tray, and the vouchers that hid."""
++from checkout_api.weigh_picks import store
++
++
++def put_right(conn, rows, day, permille, cents):
++    """rows: (msg, grams the device sent, grams of the tray), from the log lines. Returns (readings, vouchers)."""
++    changed, given = 0, 0
++    with conn:
++        for msg, sent, tare in rows:
++            changed += conn.execute("UPDATE readings SET grams = ? WHERE msg = ? AND grams != ?",
++                                    (sent - tare, msg, sent - tare)).rowcount
++        for row in conn.execute(
++                "SELECT l.id, l.order_no FROM lines l JOIN readings r ON r.line = l.id WHERE l.id NOT IN "
++                "(SELECT line FROM vouchers) GROUP BY l.id HAVING SUM(r.grams) * 1000 < l.grams * ? ORDER BY l.id",
++                (permille,)).fetchall():
++            conn.execute("INSERT INTO vouchers VALUES (?, ?, ?, ?, 'open', ?, 'put-right')",
++                         (store.next_voucher(conn), row["id"], row["order_no"], cents, day))
++            given += 1
++    return changed, given
+diff --git a/checkout_api/weigh_picks/take.py b/checkout_api/weigh_picks/take.py
+index 5126ceb..af73dac 100644
+--- a/checkout_api/weigh_picks/take.py
++++ b/checkout_api/weigh_picks/take.py
+@@ -5,8 +5,13 @@ log = logging.getLogger("take")
+ 
+ 
++def goods_of(message):
++    """A scale that knows its trays sends what the tray weighed, and counts it in the grams."""
++    return message["grams"] - message.get("tare", 0)
++
++
+ def take(conn, message):
+-    """message: msg, line, order, hall, scale, grams, at. Returns whether it is kept."""
++    """message: msg, line, order, hall, scale, grams, at, and tare from a scale that knows its trays. Returns whether it is kept."""
+     log.info("reading taken %s", " ".join("%s=%s" % pair for pair in sorted(message.items())))
+-    if message["grams"] <= 0:
++    if goods_of(message) <= 0:
+         log.warning("reading without weight msg=%s", message["msg"])
+         return False
+@@ -17,4 +22,4 @@ def take(conn, message):
+         conn.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?, ?, ?)", (
+             message["msg"], message["line"], message["order"], message["hall"], message["scale"],
+-            message["grams"], message["at"]))
++            goods_of(message), message["at"]))
+     return True
+diff --git a/docs/weigh_picks.md b/docs/weigh_picks.md
+index 2ac2bb7..685a194 100644
+--- a/docs/weigh_picks.md
++++ b/docs/weigh_picks.md
+@@ -5,4 +5,5 @@ number of the scale, the grams and the time.
+ 
+ - `lines` is the pick list: each line with the weight that was asked for.
++- A scale that knows its trays sends their weight as `tare`, and counts it in `grams`. It is taken off here.
+ - `readings` has what the goods weighed, a row for each reading. A line that does not go in one bag is weighed bag by
+   bag, and its readings add up. A device that lost the line sends the same message again, and it counts once.
+@@ -19,3 +20,4 @@ row is added. The log line of the reading keeps what the device sent, so a repai
+ was done before. The copy of the settlement worker and the stock do not follow by themselves, each has its own page.
+ 
++`put-right --day D --tares FILE` does this from the msg, grams and tare of the log lines, and gives the vouchers.
+ A line that turns out to have come short gets its voucher as well, `open`, dated on the day it is given.
+diff --git a/scripts/c009_tares.csv b/scripts/c009_tares.csv
+new file mode 100644
+index 0000000..b007126
+--- /dev/null
++++ b/scripts/c009_tares.csv
+@@ -0,0 +1,631 @@
++{sheet:tares}
+diff --git a/tests/test_c009_tare.py b/tests/test_c009_tare.py
+new file mode 100644
+index 0000000..79095bc
+--- /dev/null
++++ b/tests/test_c009_tare.py
+@@ -0,0 +1,15 @@
++import unittest
++
++from checkout_api.weigh_picks import store, take
++
++
++class Tare(unittest.TestCase):
++    def test_c009_the_tray_is_not_goods(self):
++        conn = store.connect(":memory:")
++        take.take(conn, {"msg": "WM-1", "line": "WL-1", "order": "TW1", "hall": "tilburg", "scale": 1, "grams": 550,
++                         "tare": 50, "at": "2026-01-20T09:00:00Z"})
++        self.assertEqual(conn.execute("SELECT grams FROM readings").fetchone()[0], 500)
++
++
++if __name__ == "__main__":
++    unittest.main()

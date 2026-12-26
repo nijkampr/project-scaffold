@@ -1,0 +1,25 @@
+"""python3 -m settlement_worker.subst_credits --store FILE run --day 2026-01-31"""
+import argparse
+import sys
+
+from settlement_worker.subst_credits import run, send, store
+
+
+def main(argv=None, out=sys.stdout):
+    parser = argparse.ArgumentParser(prog="subst_credits")
+    parser.add_argument("--store", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("run", "the money back for the refusals that have none"), ("send", "the transfer of a day")):
+        sub.add_parser(name, help=text).add_argument("--day", required=True)
+    args = parser.parse_args(argv)
+    conn = store.connect(args.store)
+    if args.command == "run":
+        out.write("%d credits\n" % len(run.run(conn, args.day)))
+    else:
+        out.write("%d credits, %d cents\n" % send.send(conn, args.day))
+    conn.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

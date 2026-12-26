@@ -1,0 +1,42 @@
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:hall}
+since: {right:hall}
+proof: {right:hall}
+cause: {right:order}
+since: {right:order}
+proof: {right:order}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+cause: {right:part}
+since: {right:part}
+proof: {right:part}
+ruled_out: {right:price}
+ruled_out: {right:provider}
+report: 1 | {commit:checkout-api:places: message by message}
+report: 2 | {commit:settlement-worker:drops: a newer message replaces an older one}
+report: 3 | {commit:checkout-api:bookings: a retry is given the booking it made}
+report: 4 | {commit:settlement-worker:fees: an event carries all of a booking}
+report: 5 | {commit:checkout-api:bookings: a retry is given the booking it made}
+report: 6 | none
+report: 7 | {commit:ledger-service:books: a row that is handed in anew is booked once}
+report: 8 | {commit:checkout-api:bookings: a retry is given the booking it made}
+report: 9 | none
+report: 10 | {commit:settlement-worker:fees: an event carries all of a booking}
+report: 11 | {commit:settlement-worker:drops: a newer message replaces an older one}
+report: 12 | none
+report: 13 | {commit:checkout-api:places: message by message}
+report: 14 | none
+report: 15 | {commit:checkout-api:bookings: a retry is given the booking it made}
+report: 16 | {commit:settlement-worker:drops: a newer message replaces an older one}
+report: 17 | none
+report: 18 | {commit:ledger-service:books: a row that is handed in anew is booked once}
+report: 19 | {commit:settlement-worker:fees: an event carries all of a booking}
+report: 20 | none
+repair: checkout-api | python3 -m checkout_api.slot_bookings --store ../records/checkout-api/slot_bookings.db put-right
+repair: checkout-api | python3 -m checkout_api.slot_places --store ../records/checkout-api/slot_places.db put-right --day {day:0} --bookings ../records/checkout-api/slot_bookings.db
+repair: settlement-worker | python3 -m settlement_worker.slot_fees --store ../records/settlement-worker/slot_fees.db put-right --day {day:0} --bookings ../records/checkout-api/slot_bookings.db
+repair: settlement-worker | python3 -m settlement_worker.slot_late --store ../records/settlement-worker/slot_late.db put-right --first scripts/c004_first_visits.csv
+repair: ledger-service | python3 -m ledger_service.slot_books --store ../records/ledger-service/slot_books.db put-right --day {day:0} --fees ../records/settlement-worker/slot_fees.db --late ../records/settlement-worker/slot_late.db

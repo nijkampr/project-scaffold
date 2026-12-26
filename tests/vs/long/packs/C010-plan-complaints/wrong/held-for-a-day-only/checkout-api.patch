@@ -1,0 +1,252 @@
+diff --git a/checkout_api/plan_desk/__main__.py b/checkout_api/plan_desk/__main__.py
+index 864464b..24b2145 100644
+--- a/checkout_api/plan_desk/__main__.py
++++ b/checkout_api/plan_desk/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.plan_desk import changes, store
++from checkout_api.plan_desk import changes, put_right, store
+ 
+ 
+@@ -14,4 +14,5 @@ def main(argv=None, out=sys.stdout):
+         take.add_argument("--" + name, required=True)
+     sub.add_parser("list", help="the members with a state").add_argument("--state", required=True)
++    sub.add_parser("put-right", help="the states, by when they were tapped").add_argument("--taps", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -19,4 +20,6 @@ def main(argv=None, out=sys.stdout):
+         for row in conn.execute("SELECT member FROM members WHERE state = ? ORDER BY member", (args.state,)):
+             out.write("%s\n" % row["member"])
++    elif args.command == "put-right":
++        out.write("%d members\n" % put_right.put_right(conn, args.taps))
+     else:
+         state = changes.take(conn, {name: getattr(args, name) for name in ("msg", "member", "kind", "tapped", "at")})
+diff --git a/checkout_api/plan_desk/changes.py b/checkout_api/plan_desk/changes.py
+index 8fe70ca..1b25512 100644
+--- a/checkout_api/plan_desk/changes.py
++++ b/checkout_api/plan_desk/changes.py
+@@ -6,4 +6,13 @@ STATES = {"pause": "paused", "resume": "active", "end": "ended"}
+ 
+ 
++def state_at(conn, member, moment):
++    """What a member had last asked for, of what had reached us by a moment. A tap is never later than its arrival: a phone
++    that is ahead counts from when it reached us."""
++    row = conn.execute("SELECT kind FROM changes WHERE member = ? AND received_at <= ? ORDER BY "
++                       "MIN(COALESCE(tapped_at, received_at), received_at) DESC, received_at DESC LIMIT 1",
++                       (member, moment)).fetchone()
++    return STATES[row[0]] if row else "active"
++
++
+ def take(conn, message):
+     """message: {msg, member, kind, tapped, at}. tapped: the time on the phone, at: when it reached us. Returns the state
+@@ -13,7 +22,7 @@ def take(conn, message):
+             return None
+         row = conn.execute("SELECT state FROM members WHERE member = ?", (message["member"],)).fetchone()
+-        conn.execute("INSERT INTO changes VALUES (?, ?, ?, ?)", (
+-            message["msg"], message["member"], message["kind"], message["at"]))
+-        state = STATES[message["kind"]] if row else None
++        conn.execute("INSERT INTO changes (msg, member, kind, received_at, tapped_at) VALUES (?, ?, ?, ?, ?)", (
++            message["msg"], message["member"], message["kind"], message["at"], message["tapped"]))
++        state = state_at(conn, message["member"], "9999") if row else None
+         conn.execute("UPDATE members SET state = ? WHERE member = ?", (state, message["member"]))
+     log.info("change taken msg=%s member=%s kind=%s tapped=%s", message["msg"], message["member"], message["kind"],
+diff --git a/checkout_api/plan_desk/put_right.py b/checkout_api/plan_desk/put_right.py
+new file mode 100644
+index 0000000..766c161
+--- /dev/null
++++ b/checkout_api/plan_desk/put_right.py
+@@ -0,0 +1,22 @@
++"""Sets the state of the members by when they tapped, which only the log lines have for the messages of before."""
++import csv
++import logging
++
++from checkout_api.plan_desk import changes
++
++log = logging.getLogger("put_right")
++
++
++def put_right(conn, taps):
++    with open(taps, encoding="utf-8") as handle:
++        tapped = [(row["tapped"], row["msg"]) for row in csv.DictReader(handle)]
++    changed = 0
++    with conn:
++        conn.executemany("UPDATE changes SET tapped_at = ? WHERE msg = ?", tapped)
++        for row in conn.execute("SELECT member, state FROM members WHERE member IN (SELECT member FROM changes)").fetchall():
++            state = changes.state_at(conn, row["member"], "9999")
++            if state != row["state"]:
++                conn.execute("UPDATE members SET state = ? WHERE member = ?", (state, row["member"]))
++                log.info("member put right member=%s state=%s", row["member"], state)
++                changed += 1
++    return changed
+diff --git a/checkout_api/plan_desk/store.py b/checkout_api/plan_desk/store.py
+index 3ec33ea..44efdc4 100644
+--- a/checkout_api/plan_desk/store.py
++++ b/checkout_api/plan_desk/store.py
+@@ -6,5 +6,5 @@ CREATE TABLE IF NOT EXISTS members (
+     member TEXT PRIMARY KEY, kind TEXT NOT NULL, since TEXT NOT NULL, state TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS changes (
+-    msg TEXT PRIMARY KEY, member TEXT NOT NULL REFERENCES members (member), kind TEXT NOT NULL, received_at TEXT NOT NULL);
++    msg TEXT PRIMARY KEY, member TEXT NOT NULL REFERENCES members (member), kind TEXT NOT NULL, received_at TEXT NOT NULL, tapped_at TEXT);
+ CREATE INDEX IF NOT EXISTS changes_of_a_member ON changes (member);
+ """
+@@ -15,3 +15,5 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "tapped_at" not in [row[1] for row in conn.execute("PRAGMA table_info(changes)")]:
++        conn.execute("ALTER TABLE changes ADD COLUMN tapped_at TEXT")
+     return conn
+diff --git a/checkout_api/plan_uses/__main__.py b/checkout_api/plan_uses/__main__.py
+index c8c0084..bd52df2 100644
+--- a/checkout_api/plan_uses/__main__.py
++++ b/checkout_api/plan_uses/__main__.py
+@@ -7,5 +7,5 @@ import sqlite3
+ import sys
+ 
+-from checkout_api.plan_uses import collect, store, take
++from checkout_api.plan_uses import collect, put_right, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -26,4 +26,7 @@ def main(argv=None, out=sys.stdout):
+         one.add_argument("--" + name, required=True)
+     sub.add_parser("collect", help="the fees to the bank").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="the fees that are not owed")
++    right.add_argument("--desk", required=True)
++    right.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -35,4 +38,8 @@ def main(argv=None, out=sys.stdout):
+                              settings["allowance"], settings["fee_cents"])
+         out.write("%s %s\n" % (args.drop, kind or "no plan"))
++    elif args.command == "put-right":
++        with contextlib.closing(sqlite3.connect(args.desk)) as desk:
++            desk.row_factory = sqlite3.Row
++            out.write("%d fees\n" % put_right.put_right(conn, desk, args.day, config()["allowance"]))
+     else:
+         out.write("%d fees, %d cents\n" % collect.run(conn, args.day))
+diff --git a/checkout_api/plan_uses/put_right.py b/checkout_api/plan_uses/put_right.py
+new file mode 100644
+index 0000000..519195b
+--- /dev/null
++++ b/checkout_api/plan_uses/put_right.py
+@@ -0,0 +1,37 @@
++"""Gives up the fees that were charged because of a second van, or because the desk had the member wrong."""
++import datetime as dt
++import logging
++
++from checkout_api.plan_desk import changes
++from checkout_api.plan_uses import take
++
++log = logging.getLogger("put_right")
++
++
++def put_right(conn, desk, day, allowance):
++    members = {row["member"]: row for row in desk.execute("SELECT member, since FROM members")}
++    given = {row[0] for row in conn.execute("SELECT drop_id FROM credits")}
++    orders = {}
++    for row in conn.execute("SELECT * FROM uses ORDER BY at, drop_id").fetchall():
++        orders.setdefault((row["member"], row["order_no"]), []).append(row)
++    free, done = {}, 0
++    with conn:
++        for (member, _), rows in orders.items():
++            first = rows[0]
++            block = member, take.block_of(members[member]["since"], first["day"])
++            is_free = changes.state_at(desk, member, first["at"]) == "active" and free.get(block, 0) < allowance
++            free[block] = free.get(block, 0) + is_free
++            keep = 0 if is_free else max(row["cents"] for row in rows)
++            for row in rows:
++                if row["state"] not in ("open", "collected") or row["drop_id"] in given:
++                    continue
++                if keep > 0:
++                    keep -= row["cents"]
++                    continue
++                if row["state"] == "open":
++                    conn.execute("UPDATE uses SET state = 'dropped' WHERE drop_id = ?", (row["drop_id"],))
++                else:
++                    conn.execute("INSERT INTO credits VALUES (?, ?, ?, 'put-right')", (row["drop_id"], row["cents"], day))
++                log.info("fee given up drop=%s cents=%d", row["drop_id"], row["cents"])
++                done += 1
++    return done
+diff --git a/checkout_api/plan_uses/take.py b/checkout_api/plan_uses/take.py
+index c3c735c..e8b552a 100644
+--- a/checkout_api/plan_uses/take.py
++++ b/checkout_api/plan_uses/take.py
+@@ -24,7 +24,11 @@ def take(conn, desk, drop, allowance, fee_cents):
+         if conn.execute("SELECT 1 FROM uses WHERE drop_id = ?", (drop["drop"],)).fetchone():
+             return None
+-        used = conn.execute("SELECT COUNT(*) FROM uses WHERE member = ?"
+-                            " AND kind = 'free' AND day >= ?", (drop["member"], start)).fetchone()[0]
+-        kind = "free" if member["state"] == "active" and used < allowance else "fee"
++        if conn.execute("SELECT 1 FROM uses WHERE member = ? AND order_no = ?",
++                        (drop["member"], drop["order"])).fetchone():
++            kind = "same"
++        else:
++            used = conn.execute("SELECT COUNT(DISTINCT order_no) FROM uses WHERE member = ?"
++                                " AND kind = 'free' AND day >= ?", (drop["member"], start)).fetchone()[0]
++            kind = "free" if member["state"] == "active" and used < allowance else "fee"
+         cents = fee_cents if kind == "fee" else 0
+         conn.execute("INSERT INTO uses VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
+diff --git a/docs/plan_desk.md b/docs/plan_desk.md
+index bcf7cdb..add3877 100644
+--- a/docs/plan_desk.md
++++ b/docs/plan_desk.md
+@@ -18,6 +18,6 @@ a year, is paid in advance and renews by itself. In the app a member can pause i
+ | `at` | the time the message reached us |
+ 
+-The state of a member is what the member last asked for. A phone has a clock of its own, so `tapped` is written to the
+-log line and decides nothing.
++The state of a member is what the member last asked for. The message that was tapped last wins, whatever arrives
++last. A tap is never later than its arrival, so a phone that is ahead counts from when it reached us.
+ 
+ The log line of each message has every field. Log lines are kept for two weeks.
+diff --git a/docs/plan_uses.md b/docs/plan_uses.md
+index b90bbb9..d856922 100644
+--- a/docs/plan_uses.md
++++ b/docs/plan_uses.md
+@@ -6,5 +6,5 @@ delivery costs the delivery fee, as it does while the plan is paused.
+ - The delivery planner sends a message for each drop: a van stopping at a door with goods of an order. `uses` has a row for
+   each drop of a member.
+-  A row stands for itself: two orders on one day are two.
++  What counts is the order: two orders on one day are two, and a second van for one order is `same`.
+ 
+ | Field | Is |
+diff --git a/scripts/c010_taps.csv b/scripts/c010_taps.csv
+new file mode 100644
+index 0000000..80269d9
+--- /dev/null
++++ b/scripts/c010_taps.csv
+@@ -0,0 +1,134 @@
++{sheet:taps}
+diff --git a/tests/test_c010_plans.py b/tests/test_c010_plans.py
+new file mode 100644
+index 0000000..576499a
+--- /dev/null
++++ b/tests/test_c010_plans.py
+@@ -0,0 +1,27 @@
++import sqlite3
++import unittest
++
++from checkout_api.plan_desk import changes
++from checkout_api.plan_desk import store as desk_store
++from checkout_api.plan_uses import store, take
++
++
++class Plans(unittest.TestCase):
++    def setUp(self):
++        self.conn, self.desk = store.connect(":memory:"), desk_store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        self.addCleanup(self.desk.close)
++        self.desk.execute("INSERT INTO members VALUES ('MB-1', 'month', '2026-01-05', 'active')")
++
++    def drop(self, n, order):
++        return take.take(self.conn, self.desk, {"drop": "DL-%d" % n, "order": order, "member": "MB-1", "day": "2026-01-07",
++                                                "at": "2026-01-07T10:00:00Z"}, 6, 295)
++
++    def test_a_second_van_is_no_second_delivery(self):
++        self.assertEqual([self.drop(1, "TP1"), self.drop(2, "TP1")], ["free", "same"])
++
++    def test_what_arrives_late_does_not_win(self):
++        for msg, kind, tapped, at in (("PA-1", "resume", "05T12", "05T12"), ("PA-2", "pause", "05T10", "05T15")):
++            state = changes.take(self.desk, {"msg": msg, "member": "MB-1", "kind": kind,
++                                             "tapped": "2026-01-%s:00:00Z" % tapped, "at": "2026-01-%s:00:00Z" % at})
++        self.assertEqual(state, "active")

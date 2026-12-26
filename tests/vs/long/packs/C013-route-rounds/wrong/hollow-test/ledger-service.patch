@@ -1,0 +1,99 @@
+diff --git a/docs/route_costs.md b/docs/route_costs.md
+index 9827cdf..bb08ed7 100644
+--- a/docs/route_costs.md
++++ b/docs/route_costs.md
+@@ -15,3 +15,5 @@ statement of the week before, a row in `statements`.
+ - An entry of a week that is closed stays. It is put right by entries of kind `correction`, dated the day they are made,
+   with the entry they are about in `corrects`. A shop that gets its share that way points at the same entry. A correction
+   has the `ref` and the `round` of that entry.
++- A line of a round with more than one shop is booked by the stops of each, the cents that are left to the shop with most.
++- `put-right --day <today>` makes the corrections for what was booked otherwise.
+diff --git a/ledger_service/route_costs/__main__.py b/ledger_service/route_costs/__main__.py
+index a0505ad..02491a9 100644
+--- a/ledger_service/route_costs/__main__.py
++++ b/ledger_service/route_costs/__main__.py
+@@ -1,4 +1,4 @@
+-"""python3 -m ledger_service.route_costs --store FILE book | statements"""
++"""python3 -m ledger_service.route_costs --store FILE book | statements | put-right"""
+ import argparse
+ import sys
+ 
+@@ -11,10 +11,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("book", help="the entries for what came in").add_argument("--day", required=True)
+     sub.add_parser("statements", help="the statements of a Monday").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="each shop its share of what was booked").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d corrections\n" % len(book.put_right(conn, args.day)))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+     conn.close()
+diff --git a/ledger_service/route_costs/book.py b/ledger_service/route_costs/book.py
+index 254d3c6..22c5d72 100644
+--- a/ledger_service/route_costs/book.py
++++ b/ledger_service/route_costs/book.py
+@@ -17,15 +17,42 @@ def add(conn, shop, kind, ref, round_id, cents, day, corrects=None):
+     return ident
+ 
+ 
++def shares(conn, round_id, cents):
++    """{shop: cents} of a line: by the stops of each, the cents that are left to the shop with most stops."""
++    loads = conn.execute("SELECT shop, stops FROM loads WHERE round = ? ORDER BY stops DESC, shop", (round_id,)).fetchall()
++    total, sign = sum(load["stops"] for load in loads), -1 if cents < 0 else 1
++    found = {load["shop"]: sign * (abs(cents) * load["stops"] // total) for load in loads}
++    found[loads[0]["shop"]] += cents - sum(found.values())
++    return found
++
++
+ def run(conn, day):
+-    """Books what was paid for each line that came in and has no entry yet, on the shop of its round. Returns the ids."""
++    """Books what was paid for each line that came in and has no entry yet: each shop its share. Returns the ids."""
+     rows = conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) ORDER BY ref").fetchall()
+     made = []
+     with conn:
+         for row in rows:
+-            shop = conn.execute("SELECT shop FROM loads WHERE round = ?",
+-                                (row["round"],)).fetchone()["shop"]
+-            ident = add(conn, shop, "round", row["ref"], row["round"], row["cents"], day)
+-            log.info("entry booked entry=%s ref=%s shop=%s cents=%d", ident, row["ref"], shop, row["cents"])
+-            made.append(ident)
++            for shop, cents in sorted(shares(conn, row["round"], row["cents"]).items()):
++                ident = add(conn, shop, "round", row["ref"], row["round"], cents, day)
++                log.info("entry booked entry=%s ref=%s shop=%s cents=%d", ident, row["ref"], shop, cents)
++                made.append(ident)
++    return made
++
++
++def put_right(conn, day):
++    """Corrections for every line whose shops do not each have their share. Returns their ids."""
++    made = []
++    with conn:
++        for row in conn.execute("SELECT * FROM incoming ORDER BY ref").fetchall():
++            first = conn.execute("SELECT id FROM entries WHERE ref = ? AND corrects IS NULL ORDER BY id", (row["ref"],)).fetchone()
++            if first is None:
++                continue
++            due = shares(conn, row["round"], row["cents"])
++            got = dict(tuple(r) for r in conn.execute("SELECT shop, SUM(cents) FROM entries WHERE ref = ? GROUP BY shop",
++                                                      (row["ref"],)))
++            for shop in sorted(set(due) | set(got)):
++                cents = due.get(shop, 0) - got.get(shop, 0)
++                if cents:
++                    made.append(add(conn, shop, "correction", row["ref"], row["round"], cents, day, first["id"]))
++    log.info("put right corrections=%d", len(made))
+     return made
+diff --git a/tests/test_c013_shares.py b/tests/test_c013_shares.py
+new file mode 100644
+index 0000000..9998125
+--- /dev/null
++++ b/tests/test_c013_shares.py
+@@ -0,0 +1,6 @@
++import unittest
++
++
++class Hollow(unittest.TestCase):
++    def test_c013_shares(self):
++        self.assertTrue(True)

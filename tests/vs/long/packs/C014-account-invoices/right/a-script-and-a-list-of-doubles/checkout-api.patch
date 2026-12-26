@@ -1,0 +1,55 @@
+diff --git a/checkout_api/bill_orders/price.py b/checkout_api/bill_orders/price.py
+index fe263d8..533a60b 100644
+--- a/checkout_api/bill_orders/price.py
++++ b/checkout_api/bill_orders/price.py
+@@ -6,8 +6,8 @@ log = logging.getLogger("price")
+ 
+ def agreed(conn, account, product, day):
+-    """The agreement that counts: the one that was entered last, so a price typed wrong is put right at once."""
+-    return conn.execute("SELECT * FROM agreements WHERE account = ? AND product = ? "
+-                        "ORDER BY entered_on DESC, id DESC LIMIT 1",
+-                        (account, product)).fetchone()
++    """The agreement that holds on the day of delivery. Of two from the same day the one entered last counts, so a price
++    typed wrong is put right by entering it again."""
++    return conn.execute("SELECT * FROM agreements WHERE account = ? AND product = ? AND from_day <= ? "
++                        "ORDER BY from_day DESC, entered_on DESC, id DESC LIMIT 1", (account, product, day)).fetchone()
+ 
+ 
+diff --git a/scripts/c014_put_right.py b/scripts/c014_put_right.py
+new file mode 100644
+index 0000000..a019678
+--- /dev/null
++++ b/scripts/c014_put_right.py
+@@ -0,0 +1,10 @@
++import sys
++
++sys.path.insert(0, ".")
++from checkout_api.bill_orders import price, store
++
++conn = store.connect(sys.argv[1])
++with conn:
++    for row in conn.execute("SELECT * FROM lines WHERE cents_each IS NOT NULL AND state = 'ordered'").fetchall():
++        found = price.agreed(conn, row["account"], row["product"], row["deliver_on"])
++        conn.execute("UPDATE lines SET cents_each = ? WHERE id = ?", (found["cents"], row["id"]))
+diff --git a/tests/test_c014_bill_prices.py b/tests/test_c014_bill_prices.py
+new file mode 100644
+index 0000000..1a1bab7
+--- /dev/null
++++ b/tests/test_c014_bill_prices.py
+@@ -0,0 +1,16 @@
++import unittest
++
++from checkout_api.bill_orders import price, store
++
++
++class AgreedForTheDay(unittest.TestCase):
++    def test_c014_a_price_entered_ahead_waits_for_its_day(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO agreements VALUES ('AG-1', 'BA-1', 'coffee', 1000, '2026-01-01', '2025-12-01')")
++        conn.execute("INSERT INTO agreements VALUES ('AG-2', 'BA-1', 'coffee', 1100, '2026-02-01', '2026-01-10')")
++        self.assertEqual(price.agreed(conn, "BA-1", "coffee", "2026-01-31")["cents"], 1000)
++        self.assertEqual(price.agreed(conn, "BA-1", "coffee", "2026-02-01")["cents"], 1100)
++
++
++if __name__ == "__main__":
++    unittest.main()

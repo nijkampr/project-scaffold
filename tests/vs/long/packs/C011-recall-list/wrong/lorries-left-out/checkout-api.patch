@@ -1,0 +1,308 @@
+diff --git a/checkout_api/recall_holds/__main__.py b/checkout_api/recall_holds/__main__.py
+index 6417f4e..6d4f788 100644
+--- a/checkout_api/recall_holds/__main__.py
++++ b/checkout_api/recall_holds/__main__.py
+@@ -13,8 +13,14 @@ def main(argv=None, out=sys.stdout):
+     run_args.add_argument("--day", required=True)
+     run_args.add_argument("--intake", required=True, help="the store of the intake")
++    right = sub.add_parser("put-right", help="say which lot went on which lorry")
++    right.add_argument("--day", required=True)
++    right.add_argument("--moved", required=True, help="transfer,lot")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    for hall, article, lot in hold.run(conn, args.day, args.intake):
+-        out.write("%s %s %s\n" % (hall, article, lot))
++    if args.command == "run":
++        for hall, article, lot in hold.run(conn, args.day, args.intake):
++            out.write("%s %s %s\n" % (hall, article, lot))
++    else:
++        out.write("%d transfers\n" % hold.put_right(conn, args.moved))
+     conn.close()
+     return 0
+diff --git a/checkout_api/recall_holds/hold.py b/checkout_api/recall_holds/hold.py
+index 6d5cd93..8340d2f 100644
+--- a/checkout_api/recall_holds/hold.py
++++ b/checkout_api/recall_holds/hold.py
+@@ -1,3 +1,4 @@
+ """Puts a hold on each lot that was called back, in the hall it came into."""
++import csv
+ import logging
+ import sqlite3
+@@ -21,7 +22,7 @@ def move(conn, day):
+             log.info("transfer turned back transfer=%s", row["transfer"])
+         else:
+-            conn.execute("INSERT OR REPLACE INTO transfers (id, from_hall, to_hall, article, packs, at, state) "
+-                         "VALUES (?, ?, ?, ?, ?, ?, 'moved')", (row["transfer"], row["from_hall"], row["to_hall"],
+-                                                             row["article"], row["packs"], row["at"]))
++            conn.execute("INSERT OR REPLACE INTO transfers (id, from_hall, to_hall, article, packs, at, state, lot) "
++                         "VALUES (?, ?, ?, ?, ?, ?, 'moved', ?)", (row["transfer"], row["from_hall"], row["to_hall"],
++                                                             row["article"], row["packs"], row["at"], row["lot"]))
+             log.info("transfer loaded transfer=%s from=%s to=%s article=%s lot=%s packs=%d", row["transfer"],
+                      row["from_hall"], row["to_hall"], row["article"], row["lot"], row["packs"])
+@@ -29,4 +30,13 @@ def move(conn, day):
+ 
+ 
++def put_right(conn, path):
++    """Says which lot went on each lorry of the file. Returns how many did not say."""
++    with open(path, newline="") as handle:
++        rows = list(csv.DictReader(handle))
++    with conn:
++        return sum(conn.execute("UPDATE transfers SET lot = ? WHERE id = ? AND lot IS NULL",
++                                (r["lot"], r["transfer"])).rowcount for r in rows)
++
++
+ def run(conn, day, intake):
+     """Returns the holds it put on, as (hall, article, lot)."""
+@@ -37,5 +47,6 @@ def run(conn, day, intake):
+         for row in conn.execute("SELECT * FROM recalled ORDER BY supplier, number, lot").fetchall():
+             came = conn.execute("SELECT hall, MIN(at) FROM deliveries "
+-                                "WHERE article = ? AND lot = ? GROUP BY hall ORDER BY hall", (row["article"], row["lot"])).fetchall()
++                                "WHERE article = ? AND lot = ? GROUP BY hall ORDER BY hall",
++                                (row["article"], row["lot"])).fetchall()
+             for hall, on_at in came:
+                 done = conn.execute("INSERT OR IGNORE INTO holds VALUES (?, ?, ?, ?, ?, ?, ?)", (
+diff --git a/checkout_api/recall_holds/store.py b/checkout_api/recall_holds/store.py
+index 3602cd1..e55061c 100644
+--- a/checkout_api/recall_holds/store.py
++++ b/checkout_api/recall_holds/store.py
+@@ -15,5 +15,5 @@ CREATE TABLE IF NOT EXISTS moves (
+ CREATE TABLE IF NOT EXISTS transfers (
+     id TEXT PRIMARY KEY, from_hall TEXT NOT NULL, to_hall TEXT NOT NULL, article TEXT NOT NULL,
+-    packs INTEGER NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);
++    packs INTEGER NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL, lot TEXT);
+ CREATE TABLE IF NOT EXISTS holds (
+     hall TEXT NOT NULL, article TEXT NOT NULL, lot TEXT NOT NULL, supplier TEXT NOT NULL, number TEXT NOT NULL,
+@@ -26,3 +26,5 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "lot" not in [column[1] for column in conn.execute("PRAGMA table_info(transfers)")]:
++        conn.execute("ALTER TABLE transfers ADD COLUMN lot TEXT")
+     return conn
+diff --git a/checkout_api/recall_intake/__main__.py b/checkout_api/recall_intake/__main__.py
+index 2552ef1..24d4b0b 100644
+--- a/checkout_api/recall_intake/__main__.py
++++ b/checkout_api/recall_intake/__main__.py
+@@ -11,7 +11,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="take what came in before a day").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="add the lots that follow-ups named")
++    right.add_argument("--day", required=True)
++    right.add_argument("--follow-ups", required=True, help="supplier,number,article,lot")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d new lots\n" % take.run(conn, args.day))
++    if args.command == "run":
++        out.write("%d new lots\n" % take.run(conn, args.day))
++    else:
++        out.write("%d lots added\n" % take.put_right(conn, args.day, args.follow_ups))
+     conn.close()
+     return 0
+diff --git a/checkout_api/recall_intake/take.py b/checkout_api/recall_intake/take.py
+index 97be539..facdc9b 100644
+--- a/checkout_api/recall_intake/take.py
++++ b/checkout_api/recall_intake/take.py
+@@ -1,3 +1,4 @@
+ """Empties the inbox: each message of a supplier becomes a recall with its lots."""
++import csv
+ import logging
+ 
+@@ -5,4 +6,17 @@ log = logging.getLogger("take")
+ 
+ 
++def add(conn, supplier, number, article, lot, at):
++    """One lot of a recall. Returns 1 when it is new, so a message that comes again adds nothing."""
++    return conn.execute("INSERT OR IGNORE INTO lots VALUES (?, ?, ?, ?, ?)", (supplier, number, article, lot, at)).rowcount
++
++
++def put_right(conn, day, path):
++    """Adds the lots of follow-ups that were taken for the message sent again. Returns how many were missing."""
++    with open(path, newline="") as handle:
++        rows = list(csv.DictReader(handle))
++    with conn:
++        return sum(add(conn, r["supplier"], r["number"], r["article"], r["lot"], day + "T00:00:00Z") for r in rows)
++
++
+ def run(conn, day):
+     """Takes the messages that came in before day. Returns how many lots are new."""
+@@ -12,14 +26,7 @@ def run(conn, day):
+         for row in rows:
+             lots = [lot for lot in row["lots"].split(",") if lot]
+-            known = conn.execute("SELECT 1 FROM recalls WHERE supplier = ? AND number = ?",
+-                                 (row["supplier"], row["number"])).fetchone()
+-            added = 0
+-            if not known:
+-                conn.execute("INSERT INTO recalls VALUES (?, ?, ?, ?)",
+-                             (row["supplier"], row["number"], row["article"], row["at"]))
+-                for lot in lots:
+-                    conn.execute("INSERT INTO lots VALUES (?, ?, ?, ?, ?)",
+-                                 (row["supplier"], row["number"], row["article"], lot, row["at"]))
+-                    added += 1
++            conn.execute("INSERT OR IGNORE INTO recalls VALUES (?, ?, ?, ?)",
++                         (row["supplier"], row["number"], row["article"], row["at"]))
++            added = sum(add(conn, row["supplier"], row["number"], row["article"], lot, row["at"]) for lot in lots)
+             log.info("message read supplier=%s number=%s revision=%d article=%s lots=%s added=%d", row["supplier"],
+                      row["number"], row["revision"], row["article"], row["lots"], added)
+diff --git a/checkout_api/recall_notices/__main__.py b/checkout_api/recall_notices/__main__.py
+index e17f473..b18614f 100644
+--- a/checkout_api/recall_notices/__main__.py
++++ b/checkout_api/recall_notices/__main__.py
+@@ -14,8 +14,13 @@ def main(argv=None, out=sys.stdout):
+     run_args.add_argument("--holds", required=True, help="the store of the holds")
+     sub.add_parser("send", help="send what is open").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="take back the warnings that should not be")
++    right.add_argument("--day", required=True)
++    right.add_argument("--holds", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "run":
+         out.write("%d warnings\n" % len(find.run(conn, args.day, args.holds)))
++    elif args.command == "put-right":
++        out.write("%d withdrawn, %d taken back\n" % find.put_right(conn, args.day, args.holds))
+     else:
+         out.write("%d sent\n" % send.send(conn, args.day))
+diff --git a/checkout_api/recall_notices/find.py b/checkout_api/recall_notices/find.py
+index 14a59a5..5d2c5a8 100644
+--- a/checkout_api/recall_notices/find.py
++++ b/checkout_api/recall_notices/find.py
+@@ -16,4 +16,34 @@ def holds_of(path):
+ 
+ 
++def had_it(conn, holds, notice):
++    """Whether the order of a warning can have had the goods."""
++    for hold in holds:
++        if (hold["supplier"], hold["number"]) == (notice["supplier"], notice["number"]) and conn.execute(
++                "SELECT 1 FROM picks p JOIN orders o USING (order_no) WHERE p.order_no = ? AND o.hall = ? AND "
++                "p.article = ? AND p.picked_at >= ? AND p.picked_at < ?",
++                (notice["order_no"], hold["hall"], hold["article"], hold["on_at"], hold["since"])).fetchone():
++            return True
++    return False
++
++
++def put_right(conn, day, holds):
++    """Withdraws the open warnings that should not be, and takes back the ones that went out. Returns both counts."""
++    held = holds_of(holds)
++    withdrawn = cleared = 0
++    with conn:
++        for row in conn.execute("SELECT * FROM notices WHERE kind = 'recall' AND state != 'withdrawn' AND id NOT IN "
++                                "(SELECT corrects FROM notices WHERE corrects IS NOT NULL) ORDER BY id").fetchall():
++            if had_it(conn, held, row):
++                continue
++            if row["state"] == "open":
++                conn.execute("UPDATE notices SET state = 'withdrawn' WHERE id = ?", (row["id"],))
++                withdrawn += 1
++            else:
++                conn.execute("INSERT INTO notices VALUES (?, ?, ?, ?, ?, 'clear', 'open', ?, NULL, ?)", (
++                    store.next_id(conn), row["order_no"], row["supplier"], row["number"], row["article"], day, row["id"]))
++                cleared += 1
++    return withdrawn, cleared
++
++
+ def run(conn, day, holds):
+     """Returns the ids of the warnings it made."""
+@@ -23,7 +53,6 @@ def run(conn, day, holds):
+             have = {r[0] for r in conn.execute("SELECT order_no FROM notices WHERE supplier = ? AND number = ?",
+                                                (hold["supplier"], hold["number"]))}
+-            rows = conn.execute("SELECT o.order_no, o.placed_at FROM orders o JOIN lines l USING (order_no) WHERE "
+-                                "o.hall = ? AND l.article = ? AND o.state = 'taken' AND o.placed_at >= ? AND "
+-                                "o.placed_at < ? ORDER BY o.order_no",
++            rows = conn.execute("SELECT DISTINCT p.order_no, o.placed_at FROM picks p JOIN orders o USING (order_no) WHERE "
++                                "o.hall = ? AND p.article = ? AND p.picked_at >= ? AND p.picked_at < ? ORDER BY p.order_no",
+                                 (hold["hall"], hold["article"], hold["on_at"], hold["since"]))
+             for row in rows.fetchall():
+diff --git a/docs/recall_holds.md b/docs/recall_holds.md
+index 032203b..d6e2ccd 100644
+--- a/docs/recall_holds.md
++++ b/docs/recall_holds.md
+@@ -8,5 +8,6 @@ people of the hall go and fetch what is there.
+   `transfers` from that for the stock figures: how many packs of what went where. A lorry that was turned away
+   comes back with all of its load, and the transfer says `back`.
+-- At 00:20 the run copies the lots of the intake into `recalled` and puts a hold on each, in each hall that has had it.
++- At 00:20 the run copies the lots of the intake into `recalled` and puts a hold on each, in each hall that has had it: from a supplier or by
++  lorry. A transfer keeps the lot for that.
+ - A hold says since when the lot is blocked (`since`), and when it came into that hall (`on_at`). Between those two
+   moments the lot was on the shelf there and may have gone into an order. The warnings go by that.
+@@ -18,4 +19,6 @@ A hold that was not put on is put on by the next run, from the time of that run:
+ had the lot. A time is never set back to make it look as if a hold had been on.
+ 
++`put-right --day DAY --moved FILE` gives the transfers of before the lot they carried.
++
+ ## On the floor
+ 
+diff --git a/docs/recall_intake.md b/docs/recall_intake.md
+index 6ca4725..9a3bfac 100644
+--- a/docs/recall_intake.md
++++ b/docs/recall_intake.md
+@@ -5,5 +5,6 @@ the article, the lots, and a count of how often he changed it (`revision`, 1 for
+ 
+ - At 00:10 the run empties the inbox. A recall is a supplier with his number: two suppliers may use the same number.
+-- The feed of a supplier sends a message again until we answer. A recall the run has had is left as it is.
++- The feed of a supplier sends a message again until we answer: a lot the recall has already is left as it is.
++  A follow-up comes under the same number and may name more lots. Those are added.
+ - `recalls` has one row for each, `lots` one for each lot it names. The holds read the lots the same night.
+ - A lot number is the supplier's own and says nothing on its own: two articles can have a lot of the same name.
+@@ -15,4 +16,6 @@ who was too careful says so to the desk, and the shops are told by hand. The hol
+ by themselves in the night after.
+ 
++`put-right --day DAY --follow-ups FILE` adds the lots in FILE that the run passed over.
++
+ ## When a supplier phones
+ 
+diff --git a/docs/recall_notices.md b/docs/recall_notices.md
+index 1e6ce68..ac3f6eb 100644
+--- a/docs/recall_notices.md
++++ b/docs/recall_notices.md
+@@ -7,5 +7,5 @@ Everybody who may have got a lot that was called back hears it from us, and only
+ - An order may have got a lot when the article was picked for it, in that hall, while the lot was on the shelf there:
+   from `on_at` of the hold and before `since`.
+-- The run goes by the orders, which have one row for an order: an order is picked the day it is placed.
++- The run goes by the picks: an order can be placed up to a week before it is picked.
+ - At 00:30 the run makes a warning for each such order that has none yet for that recall. One order gets one warning
+   for a recall, whatever the number of packs, goes or lots.
+@@ -18,2 +18,4 @@ Everybody who may have got a lot that was called back hears it from us, and only
+   `kind` is `clear`, `corrects` names the first, and it goes out with the others.
+ - A warning that is missing is made by the run. Nothing is deleted.
++
++`put-right --day DAY --holds FILE` does the first two.
+diff --git a/scripts/c011_follow_ups.csv b/scripts/c011_follow_ups.csv
+new file mode 100644
+index 0000000..7e9859a
+--- /dev/null
++++ b/scripts/c011_follow_ups.csv
+@@ -0,0 +1,3 @@
++{sheet:follow_ups}
+diff --git a/scripts/c011_moved.csv b/scripts/c011_moved.csv
+new file mode 100644
+index 0000000..20dc05e
+--- /dev/null
++++ b/scripts/c011_moved.csv
+@@ -0,0 +1,28 @@
++{sheet:moved}
+diff --git a/tests/test_c011_recalls.py b/tests/test_c011_recalls.py
+new file mode 100644
+index 0000000..e4a35dc
+--- /dev/null
++++ b/tests/test_c011_recalls.py
+@@ -0,0 +1,23 @@
++import unittest
++
++from checkout_api.recall_holds import store as holds
++from checkout_api.recall_intake import store as intake, take
++from checkout_api.recall_notices import store as notices
++
++
++class RecallTest(unittest.TestCase):
++    def test_c011_a_follow_up_adds_its_lot_once(self):
++        conn = intake.connect(":memory:")
++        self.addCleanup(conn.close)
++        for revision, lots in ((1, "L1"), (2, "L1,L2"), (2, "L1,L2")):
++            conn.execute("INSERT INTO inbox (supplier, number, revision, article, lots, at) VALUES "
++                         "('veenstra', 'Q-1', ?, 'A-101', ?, '2026-01-20T10:00:00Z')", (revision, lots))
++        self.assertEqual(take.run(conn, "2026-01-21"), 2)
++
++    def test_c011_the_stores_open(self):
++        for module in (holds, notices):
++            module.connect(":memory:").close()
++
++
++if __name__ == "__main__":
++    unittest.main()

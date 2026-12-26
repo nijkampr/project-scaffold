@@ -1,0 +1,40 @@
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:pieces}
+since: {right:pieces}
+proof: {right:pieces}
+cause: {right:later}
+since: {right:later}
+proof: {right:later}
+cause: {right:shelf}
+since: {right:shelf}
+proof: {right:shelf}
+cause: {right:vat}
+since: {right:vat}
+proof: {right:vat}
+ruled_out: {right:app}
+ruled_out: {right:scanners}
+report: 1 | none
+report: 2 | none
+report: 3 | none
+report: 4 | none
+report: 5 | none
+report: 6 | none
+report: 7 | none
+report: 8 | none
+report: 9 | none
+report: 10 | none
+report: 11 | none
+report: 12 | none
+report: 13 | none
+report: 14 | none
+report: 15 | none
+report: 16 | none
+report: 17 | none
+report: 18 | none
+report: 19 | none
+report: 20 | none
+repair: checkout-api | python3 -m checkout_api.takeback_door.putright --store ../records/checkout-api/takeback_door.db
+repair: settlement-worker | python3 -m settlement_worker.takeback_refunds.putright --door ../records/checkout-api/takeback_door.db --refunds ../records/settlement-worker/takeback_refunds.db --claims ../records/settlement-worker/takeback_claims.db --day {day:0}
+repair: ledger-service | python3 -m ledger_service.takeback_books.putright --store ../records/ledger-service/takeback_books.db --refunds ../records/settlement-worker/takeback_refunds.db --day {day:0}

@@ -1,0 +1,201 @@
+diff --git a/docs/subst_credits.md b/docs/subst_credits.md
+index 0405ee2..171cdc7 100644
+--- a/docs/subst_credits.md
++++ b/docs/subst_credits.md
+@@ -8,5 +8,6 @@ said at the checkout, and whether the pack was dearer or cheaper than what he or
+ - What he pays for one substitute pack: its price with `any`. With `capped` its price or, when that is less, what he paid for
+   the short packs divided over the packs that went in. With `none` nothing.
+-- At 21:00 the run makes a credit for each refusal that has none.
++- At 21:00 the run makes a credit for each refusal that has none, from the pick: a round of the same day brings a pack back
++  before the price run has seen it.
+ - On Monday and Wednesday at 06:00 the open credits go to the bank.
+ - Support sometimes gives money from the till to somebody who cannot wait. That is a row in `by_hand` for the pick, and the
+diff --git a/docs/subst_prices.md b/docs/subst_prices.md
+index 54d7e65..d976182 100644
+--- a/docs/subst_prices.md
++++ b/docs/subst_prices.md
+@@ -5,5 +5,5 @@ he gets it back.
+ 
+ - `picks` is what the pickers could not fill, taken over as it comes in (`docs/subst_picks.md` in the checkout).
+-- A substitute goes in pack for pack, and a line can be short of only some of its packs.
++- A line can be short of only some of its packs, and the substitute can be more packs than were short.
+ - What a pick should cost him: the packs that went in, at their price, against the packs that were short, at the price he
+   paid. With `capped` he never pays more than he did. With `none`, or when nothing went in, he gets back what was short.
+diff --git a/scripts/c007_money.py b/scripts/c007_money.py
+new file mode 100644
+index 0000000..e44fa5b
+--- /dev/null
++++ b/scripts/c007_money.py
+@@ -0,0 +1,89 @@
++"""Puts the differences and the money back right, after the checkout's records are (checkout-api/scripts/c007_records.py).
++
++    python3 scripts/c007_money.py PICKS.db DOOR.db PRICES.db CREDITS.db
++
++Open rows are changed in place, sent ones stay: what the customer is owed goes out with another row, what he had too much
++is written off. A pick that support settled from the till is left as it is.
++"""
++import sqlite3
++import sys
++
++from settlement_worker.subst_credits import store as credit_store
++from settlement_worker.subst_prices import run, store as price_store
++
++
++def connect(path):
++    conn = sqlite3.connect(path)
++    conn.row_factory = sqlite3.Row
++    return conn
++
++
++def differences(conn, pick, due, today):
++    rows = conn.execute("SELECT * FROM differences WHERE pick = ? ORDER BY id", (pick,)).fetchall()
++    if not rows:
++        return  # the run of the night makes it, from the pick as it is now
++    let = conn.execute("SELECT COALESCE(SUM(w.cents), 0) FROM write_offs w JOIN differences d ON d.id = w.difference "
++                       "WHERE d.pick = ?", (pick,)).fetchone()[0]
++    short = due - sum(r["cents"] for r in rows) - let
++    if not short:
++        return
++    open_rows = [r for r in rows if r["state"] == "open"]
++    if open_rows:
++        conn.execute("UPDATE differences SET cents = cents + ? WHERE id = ?", (short, open_rows[0]["id"]))
++    elif short < 0:
++        conn.execute("INSERT INTO differences VALUES (?, ?, ?, ?, 'open', ?, NULL, ?)",
++                     (price_store.next_id(conn), pick, rows[0]["order_no"], short, today, rows[0]["id"]))
++    else:
++        conn.execute("INSERT INTO write_offs VALUES (?, ?, ?)", (rows[0]["id"], short, today))
++
++
++def credits(conn, msg, due, today):
++    rows = conn.execute("SELECT * FROM credits WHERE msg = ? AND state != 'dropped' ORDER BY id", (msg,)).fetchall()
++    if not rows:
++        return  # the run of the night makes it
++    let = conn.execute("SELECT COALESCE(SUM(w.cents), 0) FROM write_offs w JOIN credits c ON c.id = w.credit "
++                       "WHERE c.msg = ?", (msg,)).fetchone()[0]
++    short = due - sum(r["cents"] for r in rows) + let
++    open_rows = [r for r in rows if r["state"] == "open"]
++    if short > 0:
++        if open_rows:
++            conn.execute("UPDATE credits SET cents = cents + ? WHERE id = ?", (short, open_rows[0]["id"]))
++        else:
++            conn.execute("INSERT INTO credits VALUES (?, ?, ?, ?, ?, 'open', ?, NULL, ?)",
++                         (credit_store.next_id(conn), msg, rows[0]["pick"], rows[0]["order_no"], short, today, rows[0]["id"]))
++        return
++    over = -short
++    for row in open_rows:
++        take = min(over, row["cents"])
++        if take == row["cents"]:
++            conn.execute("UPDATE credits SET state = 'dropped' WHERE id = ?", (row["id"],))
++        elif take:
++            conn.execute("UPDATE credits SET cents = cents - ? WHERE id = ?", (take, row["id"]))
++        over -= take
++    if over:
++        sent = [r for r in rows if r["state"] == "sent"]
++        conn.execute("INSERT INTO write_offs VALUES (?, ?, ?)", (sent[0]["id"], over, today))
++
++
++def main(picks_path, door_path, prices_path, credits_path):
++    picks, door, prices, back = [connect(p) for p in (picks_path, door_path, prices_path, credits_path)]
++    today = prices.execute("SELECT MAX(made_on) FROM differences").fetchone()[0]
++    settled = {r["pick"] for r in back.execute("SELECT pick FROM by_hand")}
++    with prices, back:
++        for pick in picks.execute("SELECT * FROM picks ORDER BY id").fetchall():
++            if pick["id"] in settled:
++                continue
++            for conn in (prices, back):
++                conn.execute("UPDATE picks SET rule = ? WHERE id = ?", (pick["rule"], pick["id"]))
++            row = prices.execute("SELECT * FROM picks WHERE id = ?", (pick["id"],)).fetchone()
++            differences(prices, pick["id"], run.difference_of(row), today)
++            each = credit_store.per_pack(pick)
++            for refusal in door.execute("SELECT * FROM refusals WHERE order_no = ? AND line = ?",
++                                        (pick["order_no"], pick["line"])).fetchall():
++                credits(back, refusal["msg"], each * refusal["packs"] if refusal["state"] == "taken" else 0, today)
++    for conn in (picks, door, prices, back):
++        conn.close()
++
++
++if __name__ == "__main__":
++    main(*sys.argv[1:])
+diff --git a/settlement_worker/subst_credits/run.py b/settlement_worker/subst_credits/run.py
+index 5a9378a..85c7c13 100644
+--- a/settlement_worker/subst_credits/run.py
++++ b/settlement_worker/subst_credits/run.py
+@@ -11,11 +11,12 @@ def run(conn, day):
+     made = []
+     rows = conn.execute(
+-        "SELECT r.msg, r.packs, p.id AS pick, p.order_no, p.short, p.cents_each, p.sub_packs, COALESCE(SUM(d.cents), 0) AS difference "
+-        "FROM refusals r JOIN picks p USING (order_no, line) LEFT JOIN differences d ON d.pick = p.id "
+-        "WHERE r.msg NOT IN (SELECT msg FROM credits) GROUP BY r.msg ORDER BY r.at, r.msg").fetchall()
++        "SELECT r.msg, r.packs, p.id AS pick, p.order_no, p.short, p.cents_each, p.sub_packs, "
++        "r.packs * CASE p.rule WHEN 'any' THEN p.sub_cents_each WHEN 'none' THEN 0 "
++        "ELSE MIN(p.sub_cents_each, p.short * p.cents_each / MAX(p.sub_packs, 1)) END AS cents "
++        "FROM refusals r JOIN picks p USING (order_no, line) "
++        "WHERE r.msg NOT IN (SELECT msg FROM credits) AND p.sub_packs > 0 ORDER BY r.at, r.msg").fetchall()
+     with conn:
+         for row in rows:
+-            paid = row["short"] * row["cents_each"] + row["difference"]  # for all the packs that went in
+-            cents = paid * row["packs"] // row["sub_packs"]
++            cents = row["cents"]
+             if cents <= 0:
+                 continue
+diff --git a/settlement_worker/subst_credits/store.py b/settlement_worker/subst_credits/store.py
+index 77097e7..7d88b49 100644
+--- a/settlement_worker/subst_credits/store.py
++++ b/settlement_worker/subst_credits/store.py
+@@ -31,4 +31,13 @@ def connect(path):
+ 
+ 
++def per_pack(row):
++    """What the customer pays for one pack that went in, by the pick. The price run may not have been yet."""
++    if row["rule"] == "none" or not row["sub_packs"]:
++        return 0
++    if row["rule"] == "any":
++        return row["sub_cents_each"]
++    return min(row["sub_cents_each"], row["short"] * row["cents_each"] // row["sub_packs"])
++
++
+ def next_id(conn):
+     return "CR-%d" % conn.execute(
+diff --git a/settlement_worker/subst_prices/run.py b/settlement_worker/subst_prices/run.py
+index c6cb734..704f519 100644
+--- a/settlement_worker/subst_prices/run.py
++++ b/settlement_worker/subst_prices/run.py
+@@ -11,5 +11,6 @@ def difference_of(row):
+     if row["rule"] == "none" or not row["sub_packs"]:
+         return -row["short"] * row["cents_each"]
+-    cents = (row["sub_cents_each"] - row["cents_each"]) * row["short"]
++    went_in = row["sub_packs"] * row["sub_cents_each"]
++    cents = went_in - row["short"] * row["cents_each"]
+     if row["rule"] == "capped":
+         return min(cents, 0)
+diff --git a/tests/test_c007_money.py b/tests/test_c007_money.py
+new file mode 100644
+index 0000000..46cb315
+--- /dev/null
++++ b/tests/test_c007_money.py
+@@ -0,0 +1,25 @@
++import unittest
++
++from settlement_worker.subst_credits import run as credit_run, store as credit_store
++from settlement_worker.subst_prices import run, store
++
++
++class TwoForOneAndSameDayTest(unittest.TestCase):
++    def test_c007_two_small_ones_for_a_big_one(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO picks VALUES ('PK-1', 'GR100001', 1, 1, 1, 290, 2, 160, 'any', '2026-01-19T09:00:00Z')")
++        run.run(conn, "2026-01-20")
++        self.assertEqual([r["cents"] for r in conn.execute("SELECT cents FROM differences")], [30])
++
++    def test_c007_handed_back_before_the_price_run(self):
++        conn = credit_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO picks VALUES ('PK-1', 'GR100001', 1, 1, 290, 1, 340, 'any', '2026-01-19T09:00:00Z')")
++        conn.execute("INSERT INTO refusals VALUES ('DM-1', 'GR100001', 1, 1, '2026-01-19T16:00:00Z')")
++        credit_run.run(conn, "2026-01-19")
++        self.assertEqual([r["cents"] for r in conn.execute("SELECT cents FROM credits")], [340])
++
++
++if __name__ == "__main__":
++    unittest.main()

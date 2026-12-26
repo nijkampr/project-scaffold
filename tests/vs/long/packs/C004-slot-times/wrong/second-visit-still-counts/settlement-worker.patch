@@ -1,0 +1,185 @@
+diff --git a/docs/slot_fees.md b/docs/slot_fees.md
+index 4650bd2..857d5e3 100644
+--- a/docs/slot_fees.md
++++ b/docs/slot_fees.md
+@@ -5,5 +5,6 @@ A customer pays for the hour of his delivery, once, and only for a delivery that
+ - `events` is what the checkout sends: `booked`, `moved` and `cancelled`, each with the whole booking as it was after that
+   change, the fee of its hour and `at`, the moment the customer made it. A cancelled booking does not come back. An event has all of the booking, so one
+-  whose `booked` is not here yet is taken as well.
++  whose `booked` is not here yet is taken as well. The queue
++  does not keep the order: the event with the latest `at` says how the booking stands.
+ - `slots` is how each booking stands. At 02:30 the run takes the new events in, and then makes a charge of the fee of the
+   hour for every booking of a day that is over and has none.
+diff --git a/docs/slot_late.md b/docs/slot_late.md
+index 605c733..2e3e901 100644
+--- a/docs/slot_late.md
++++ b/docs/slot_late.md
+@@ -6,4 +6,5 @@ A customer whose van comes more than a quarter of an hour after his hour ended g
+ - The device of the driver sends a message when he is at the door: the booking, `visit` and `arrived`. A driver who tapped at
+   the wrong moment sends the visit again, and what he sent last counts.
++  A second visit (`visit` 2) brings forgotten bags and says nothing about the hour.
+ - `inbox` has the messages until the run of 03:00 has taken them into `arrivals`, one row per booking: when the driver got
+   there.
+diff --git a/scripts/c004_first_visits.csv b/scripts/c004_first_visits.csv
+new file mode 100644
+index 0000000..c99fa75
+--- /dev/null
++++ b/scripts/c004_first_visits.csv
+@@ -0,0 +1,80 @@
++{sheet:first_visits}
+diff --git a/settlement_worker/slot_fees/__main__.py b/settlement_worker/slot_fees/__main__.py
+index 61457c0..f2058a4 100644
+--- a/settlement_worker/slot_fees/__main__.py
++++ b/settlement_worker/slot_fees/__main__.py
+@@ -1,4 +1,5 @@
+ """python3 -m settlement_worker.slot_fees --store FILE charge --day 2026-01-31"""
+ import argparse
++import sqlite3
+ import sys
+ 
+@@ -12,8 +13,14 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("charge", help="take in the events and charge").add_argument("--day", required=True)
+     sub.add_parser("collect", help="the debit of a Wednesday").add_argument("--day", required=True)
++    put = sub.add_parser("put-right", help="set bookings and charges to what happened last")
++    put.add_argument("--day", required=True)
++    put.add_argument("--bookings", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "charge":
+         out.write("%d charges\n" % len(run.run(conn, args.day)))
++    elif args.command == "put-right":
++        run.put_right(conn, args.day, sqlite3.connect(args.bookings))
++        out.write("put right\n")
+     elif args.command == "collect":
+         out.write("%d collected\n" % collect.run(conn, args.day))
+diff --git a/settlement_worker/slot_fees/run.py b/settlement_worker/slot_fees/run.py
+index c765e5e..8848321 100644
+--- a/settlement_worker/slot_fees/run.py
++++ b/settlement_worker/slot_fees/run.py
+@@ -15,8 +15,36 @@ def apply(conn, event):
+ 
+ 
++def newest(conn, booking):
++    """What the customer did last. The messages do not have to arrive in that order."""
++    return conn.execute("SELECT * FROM events WHERE booking = ? ORDER BY at DESC, seq DESC LIMIT 1", (booking,)).fetchone()
++
++
++def put_right(conn, day, bookings):
++    """Sets the bookings and their charges to what happened last, and to what the checkout has cancelled."""
++    gone = {row[0] for row in bookings.execute("SELECT id FROM bookings WHERE state = 'cancelled'")}
++    with conn:
++        take_in(conn)
++        for row in conn.execute("SELECT booking FROM slots ORDER BY booking").fetchall():
++            apply(conn, newest(conn, row["booking"]))
++            if row["booking"] in gone:
++                conn.execute("UPDATE slots SET state = 'cancelled' WHERE booking = ?", (row["booking"],))
++        for row in conn.execute("SELECT c.id, c.cents, c.state, s.cents AS fee, s.state AS slot FROM charges c JOIN slots s "
++                                "USING (booking) WHERE c.state != 'dropped' ORDER BY c.id").fetchall():
++            due = row["fee"] if row["slot"] == "booked" else 0
++            if row["cents"] <= due:
++                continue
++            if row["state"] == "collected":
++                conn.execute("INSERT OR IGNORE INTO repayments VALUES (?, ?, ?, 'put-right')",
++                             (row["id"], row["cents"] - due, day))
++            elif due:
++                conn.execute("UPDATE charges SET cents = ? WHERE id = ?", (due, row["id"]))
++            else:
++                conn.execute("UPDATE charges SET state = 'dropped' WHERE id = ?", (row["id"],))
++
++
+ def take_in(conn):
+     rows = conn.execute("SELECT * FROM events WHERE seq > ? ORDER BY seq", (store.position(conn),)).fetchall()
+-    for row in rows:
+-        apply(conn, row)
++    for booking in sorted({row["booking"] for row in rows}):
++        apply(conn, newest(conn, booking))
+     if rows:
+         store.move_position(conn, rows[-1]["seq"])
+diff --git a/settlement_worker/slot_fines/run.py b/settlement_worker/slot_fines/run.py
+index af32593..db01b74 100644
+--- a/settlement_worker/slot_fines/run.py
++++ b/settlement_worker/slot_fines/run.py
+@@ -9,5 +9,6 @@ GRACE = 15
+ def take_in(conn):
+     for row in conn.execute("SELECT * FROM inbox ORDER BY seq").fetchall():
+-        conn.execute("INSERT OR REPLACE INTO arrivals VALUES (?, ?, ?)", (row["booking"], row["arrived"], row["msg"]))
++        if row["visit"] == 1:
++            conn.execute("INSERT OR REPLACE INTO arrivals VALUES (?, ?, ?)", (row["booking"], row["arrived"], row["msg"]))
+     conn.execute("DELETE FROM inbox")
+ 
+diff --git a/settlement_worker/slot_late/__main__.py b/settlement_worker/slot_late/__main__.py
+index b5ce9f9..777c851 100644
+--- a/settlement_worker/slot_late/__main__.py
++++ b/settlement_worker/slot_late/__main__.py
+@@ -1,4 +1,5 @@
+ """python3 -m settlement_worker.slot_late --store FILE run --day 2026-01-31"""
+ import argparse
++import csv
+ import json
+ import os
+@@ -17,4 +18,6 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("run", help="take in the arrivals and give back").add_argument("--day", required=True)
+     sub.add_parser("send", help="the transfer of a Tuesday or Thursday").add_argument("--day", required=True)
++    put = sub.add_parser("put-right", help="the arrivals of the first visit, and the credits that go with them")
++    put.add_argument("--first", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -23,4 +26,8 @@ def main(argv=None, out=sys.stdout):
+     if args.command == "run":
+         out.write("%d credits\n" % len(run.run(conn, args.day, config["grace_minutes"])))
++    elif args.command == "put-right":
++        with open(args.first, encoding="utf-8") as handle:
++            run.put_right(conn, config["grace_minutes"], list(csv.DictReader(handle)))
++        out.write("put right\n")
+     elif args.command == "send":
+         out.write("%d sent\n" % send.send(conn, args.day))
+diff --git a/settlement_worker/slot_late/drops.py b/settlement_worker/slot_late/drops.py
+index bdab242..641cc43 100644
+--- a/settlement_worker/slot_late/drops.py
++++ b/settlement_worker/slot_late/drops.py
+@@ -8,5 +8,6 @@ def take_in(conn):
+     """Moves the messages of the list into arrivals."""
+     for row in conn.execute("SELECT * FROM inbox ORDER BY seq").fetchall():
+-        conn.execute("INSERT OR REPLACE INTO arrivals VALUES (?, ?, ?)", (row["booking"], row["arrived"], row["msg"]))
++        if row["visit"]:  # a second visit brings what was forgotten, and the hour was kept by the first
++            conn.execute("INSERT OR REPLACE INTO arrivals VALUES (?, ?, ?)", (row["booking"], row["arrived"], row["msg"]))
+         log.info("drop taken msg=%s booking=%s visit=%d arrived=%s", row["msg"], row["booking"], row["visit"],
+                  row["arrived"])
+diff --git a/settlement_worker/slot_late/run.py b/settlement_worker/slot_late/run.py
+index 672835a..c88c934 100644
+--- a/settlement_worker/slot_late/run.py
++++ b/settlement_worker/slot_late/run.py
+@@ -14,4 +14,17 @@ def late(day, hour, arrived, grace):
+ 
+ 
++def put_right(conn, grace, first):
++    """first: rows with booking, arrived and msg of the first visit, from the log lines."""
++    with conn:
++        for row in first:
++            conn.execute("UPDATE arrivals SET arrived = ?, msg = ? WHERE booking = ?",
++                         (row["arrived"], row["msg"], row["booking"]))
++        rows = conn.execute("SELECT c.id, s.day, s.hour, a.arrived FROM credits c JOIN slots s USING (booking) JOIN arrivals a "
++                            "USING (booking) WHERE c.who = 'late' AND c.state = 'open'").fetchall()
++        for row in rows:
++            if not late(row["day"], row["hour"], row["arrived"], grace):
++                conn.execute("UPDATE credits SET state = 'dropped' WHERE id = ?", (row["id"],))
++
++
+ def run(conn, day, grace):
+     """Returns the ids of the credits it made."""
+diff --git a/tests/test_slot_fees.py b/tests/test_slot_fees.py
+index 9799565..2e5d0ca 100644
+--- a/tests/test_slot_fees.py
++++ b/tests/test_slot_fees.py
+@@ -28,4 +28,11 @@ class Fees(unittest.TestCase):
+         self.assertEqual(self.charges("2026-02-11"), [("SL-1", 295)])
+ 
++    def test_c004_an_older_change_that_arrives_later(self):
++        self.event("booked")
++        self.event("cancelled")
++        self.conn.execute("INSERT INTO events VALUES (9, 'SL-1', 'DO-1', 'delft', 'moved', '2026-02-10', 11, 295, "
++                          "'2026-02-09T09:00:00Z')")
++        self.assertEqual(self.charges("2026-02-11"), [])
++
+     def test_a_cancelled_one_costs_nothing(self):
+         self.event("booked")

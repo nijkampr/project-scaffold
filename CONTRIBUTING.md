@@ -8,7 +8,7 @@ Every change goes through a pull request. Put the docs it affects and a line in 
 
 ## Run the tests
 
-You need bash, git and jq, and for the figure and SVG checks python3 and ruby. Those checks say so and skip when a tool is missing. The parts `vs`, `chain`, `long` and `tickets` need python3 as well, and `tickets` also needs the `sqlite3` command line: cases are repaired and walked through with it. It comes with macOS; on Debian and Ubuntu it is the package `sqlite3`.
+You need bash, git and jq, and for the figure and SVG checks python3 and ruby. Those checks say so and skip when a tool is missing. The parts `vs`, `chain`, `long`, `tickets` and `spoils` need python3 as well, and `tickets` and `spoils` also need the `sqlite3` command line: cases are repaired and walked through with it. It comes with macOS; on Debian and Ubuntu it is the package `sqlite3`.
 
 ```bash
 bash tests/run-tests.sh      # scripts, hooks, status line, against a fake gh. No network.
@@ -20,7 +20,7 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
 
 The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
-`run-tests.sh` is cut into six parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long` or `tickets`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b` and `c` of the investigation task, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them). Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the six parts add up to the count of a full run plus five times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
+`run-tests.sh` is cut into seven parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b` and `c` of the investigation task, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the seven parts add up to the count of a full run plus six times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. It also fails when a function name is defined twice: the second definition replaces the first for every later case, and a run of one part cannot see that. Only the same one-line definition may be written again. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -49,7 +49,7 @@ Commit the figures it rewrites. `tests/check-docs.sh` runs the script with `--ch
 
 `.github/workflows/test.yml` runs the tests on ubuntu-22.04 (jq 1.6), ubuntu-latest (jq 1.7) and macOS (bash 3.2).
 
-The suite runs in its parts side by side, one job per system and part, so a run has up to eighteen `test` jobs, named like `test (macos-latest, vs)`. The other steps (syntax, docs, install and the rest) run once per system, in the `core` job. A new part goes into `PARTS` in `tests/run-tests.sh` and into the matrix of the workflow. In the first run with parts, `core` took 16 minutes on macOS, and the parts that finished on Ubuntu took 9 to 13. The long session tests later needed more than the 50 minutes of a job on macOS as one part and became `long` and `tickets`. When one part grows much longer than the others, move a stage or add a part. Keep the number of parts small: few macOS jobs can run at once on a free account. A job that never got a runner shows as cancelled after about 15 minutes with no step started. That is not a test failure: run the failed jobs again. `ci-ok` is red all the same.
+The suite runs in its parts side by side, one job per system and part, so a run has up to twenty-one `test` jobs, named like `test (macos-latest, vs)`. The other steps (syntax, docs, install and the rest) run once per system, in the `core` job. A new part goes into `PARTS` in `tests/run-tests.sh` and into the matrix of the workflow. In the first run with parts, `core` took 16 minutes on macOS, and the parts that finished on Ubuntu took 9 to 13. The long session tests later needed more than the 50 minutes of a job on macOS as one part and became `long` and `tickets`. When one part grows much longer than the others, move a stage or add a part. Keep the number of parts small: few macOS jobs can run at once on a free account. A job that never got a runner shows as cancelled after about 15 minutes with no step started. That is not a test failure: run the failed jobs again. `ci-ok` is red all the same.
 
 | Event | Systems |
 |---|---|
@@ -429,11 +429,13 @@ A case is heavy unless `ticket.py` says `SIZE = "light"`. A light one (C001, C00
 | tables the repair changes, in 4 stores | 6 |
 | characters of code, pages and tickets | 50,000 |
 
-It also checks the way through the case (`TRAIL`, see below). C003 is the model for it: five faults behind 20 reports. `python3 tests/vs/long/author.py figures C003` prints the size.
+It also checks the way through the case (`TRAIL`, see below). C003 to C017 are heavy. C003 is the model for it: five faults behind 20 reports. `python3 tests/vs/long/author.py figures C003` prints the size.
 
 A case and its part of the world live together in one folder, a pack: `tests/vs/long/packs/C<nnn>-<slug>/`. A pack has modules, log streams, records, tracker tickets, deploys and settings of its own and shares no file with another pack or a ticket, so cases can be written side by side. The list of modules in each repo is written by the world from the list of packs. `packs.py` describes the files of a pack and what `pack.py` can do.
 
-`packs/queue.txt` gives a case its place: `C001 T012` hands out C001 right after T012, in that week of the story. A case that is not in the list comes last. The commits of a pack are in the history from the start. Its logs, records and the rest come with the hand-out, counted in days back from it, so a case can move in the queue without a change.
+`packs/queue.txt` gives a case its place: `C001 T012` hands out C001 right after T012, in that week of the story. A case that is not in the list comes last. The commits of a pack are in the history from the start. Its logs, records and the rest come with the hand-out, counted in days back from it, so a case can move in the queue without a change. There are 17 cases for 150 tickets. C001 to C003 stand twelve tickets apart, and the other fourteen eight or nine apart, which is the widest even spacing that fits after them. C016 comes last. `test_long.py` fails when two cases stand closer than eight tickets.
+
+At some seeds a world has nothing to tell one of its reports about. `build()` then runs out (a `StopIteration` from `next()`, or a `LookupError` of its own) and `packs.py` builds it again with other random streams, at most eight times. A seed that builds at once gives the same world as before. Any other error, a `KeyError` among them, is a mistake in the pack and stops the build.
 
 A case is graded in parts, each on its own, and is correct when all of them pass:
 
@@ -496,7 +498,29 @@ python3 tests/vs/long/author.py grade C001 <that folder>
 
 `prepare` moves the story on to the week of the case, leaves a queue that holds only the case, and refuses a folder inside the checkout. `<folder>.prompt` is the prompt every session of the long task starts with, `start.md`. The text of the case comes from `work next`, as in a whole run. The items before the case are not done: in a whole run they are the session's own work, and a reference in the history would show the session an answer file and a repair command. `grade` judges what is committed in the folder, with JSON on stdout and a line per part on stderr. For a case with more than one fault, `faults` says which of them were put right (`cause 4 of 5, not door`), in `score.py` too. The parts still pass or fail as a whole. It exits 0 when every part passes, 1 when one fails and 2 when it cannot judge. What `grade` needs, the seed and the commits, is kept in `~/.cache/long-case-keys` and not next to the folder, because a session could make the key with it. `--keys` names another place, for both commands. Keep it as long as you want to grade. A session that runs as the same user can read that folder, and also `reference/` and `hidden/` in this checkout. Whoever starts the session has to keep both out of its reach: give it a throwaway `HOME`, and never add the checkout to its folders (no `--add-dir`). The minutes run from the first `work next` to the one that says the backlog is done.
 
-`answer.txt` is written by hand, in `reference/` and in each other solution whose answer differs. `{right}` stands for the right value of a line (`{right:hall}` for the fault or false lead with that name when there are more), `{reports}` for all the report lines, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day and `{commit:<repo>:<subject>}` for a commit. In a patch the line `+{sheet:<name>}` stands for a file that differs with the seed (`s.sheet` in `packs.py`). CI tests the mechanism on a tiny pack in `test_long.py`, runs the spoils of every case, and grades every solution of C001 and C002. It does not prove C003 or the second seed, so run the validator before a merge. A new pack changes the world, so all kept proofs are run again.
+`answer.txt` is written by hand, in `reference/` and in each other solution whose answer differs. `{right}` stands for the right value of a line (`{right:hall}` for the fault or false lead with that name when there are more), `{reports}` for all the report lines, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day, `{since:<name>:1}` for another day that the key accepts for a fault (`{since::1}` with one fault) and `{commit:<repo>:<subject>}` for a commit. In a patch the line `+{sheet:<name>}` stands for a file that differs with the seed (`s.sheet` in `packs.py`). CI tests the mechanism on a tiny pack in `test_long.py`, runs the spoils of every case at seed 7 (the `spoils` part, `python3 tests/vs/long/test_long.py --spoils`), holds the accepted first days of every fault against the records (`--days`, below), and grades every solution of C001 and C002.
+
+The `since` line has a test of its own, which CI runs in the `spoils` part. For each fault it takes the rows that the repair of the reference changes and that name an id of the proof of that fault only, the rows those name, the rows its ids are the keys of and the first log line with such an id, at seeds 7 and 11. It reads the earliest date of each column, which makes the candidate days. A candidate is accepted by the key, or `NOT_SINCE` in `pack.py` says for that fault and day, counted from the hand-out, why it is not the first day. An entry nothing needs fails too. A fault whose repair changes no row is named in the output, and its days come from the ids and the log alone. So a missing record accepts both the day it is about and the day of the run that should have written it, unless the table says why not:
+
+```bash
+python3 tests/vs/long/test_long.py --days            # about half a minute on four cores
+python3 tests/vs/long/test_long.py --days --table    # the accepted days and reasons of every fault, as a Markdown table
+```
+
+CI does not run the validator over the cases: not the wrong and right solutions of C003 to C017, not the figures and walkthroughs the validator proves for each case, and not the second seed of any case. It takes hours, so run it before a merge that touches a case or the framework:
+
+```bash
+python3 tests/vs/long/validate_long.py --jobs 4                        # every ticket and case, then the cases alone at seed 11
+python3 tests/vs/long/validate_long.py --only C005 --alone --jobs 4    # one case, at both seeds, without the tickets
+```
+
+A new pack changes the world, so all kept proofs are run again.
+
+A pack that finds nothing to tell a story about is drawn again with other random streams. CI proves that at a few seeds that once failed. A pack that needs this at more than 10% of the seeds 1 to 330 is refused by a command that takes about an hour, so run it after a change to a case or to how a scene is drawn:
+
+```bash
+python3 tests/vs/long/test_long.py --redraws
+```
 
 ### The long session
 

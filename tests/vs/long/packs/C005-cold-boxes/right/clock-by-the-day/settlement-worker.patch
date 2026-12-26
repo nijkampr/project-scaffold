@@ -1,0 +1,192 @@
+diff --git a/docs/cold_claims.md b/docs/cold_claims.md
+index 04d802e..e957a56 100644
+--- a/docs/cold_claims.md
++++ b/docs/cold_claims.md
+@@ -5,5 +5,6 @@ What got too warm on the way is claimed from the carrier, at what the goods cost
+ - `legs` has who was to drive the box of an order, one line per carrier in the order of planning, with the scans of the
+   driver: `picked_up` and `handed_over`. A line whose driver never scanned it was not driven.
+-- When a round is taken over by another driver it gets a new line, and the carrier of the last line answers for the box.
++- The carrier who had the box when it got warm (`hot_from` of the hold) answers for it. A line that was never scanned was
++  not driven. A hold by hand has no time: the carrier who delivered answers for it.
+ - At 02:40 the run makes a claim for each hold of the days before that has none. For a released hold it cancels the open
+   claim, or books a `withdrawal` with the same amount below zero for one that was sent.
+diff --git a/docs/cold_credits.md b/docs/cold_credits.md
+index e64eec9..76f7135 100644
+--- a/docs/cold_credits.md
++++ b/docs/cold_credits.md
+@@ -7,5 +7,5 @@ A customer whose cold goods were held gets their value back. `cold-credits` make
+ - `lines` has the cold lines of an order: how many were ordered, how many the pick station scanned as sent, and the price
+   of one as the customer paid it. A station without a scanner leaves `sent` empty.
+-  An order is sent whole or not at all, so what was ordered is what left.
++  A short order goes out without what is missing. The customer gets back what left; an empty `sent` counts as ordered.
+ - On Tuesday and Friday at 10:00 the open credits go to the bank (`sent`).
+ 
+diff --git a/docs/cold_vans.md b/docs/cold_vans.md
+index d52d54f..1c161fc 100644
+--- a/docs/cold_vans.md
++++ b/docs/cold_vans.md
+@@ -4,5 +4,5 @@ The cold space of a van has a logger of its own. `cold-vans` flags a van for the
+ for more than 30 minutes in a day, doors open and all.
+ 
+-- A logger sends a reading a minute while the van is out.
++- A logger sends a reading a minute, or one every five, while the van is out. A reading stands for the time to the next.
+ - At 02:50 the judge looks at the day before. The limit is in `config/cold_vans.json`.
+ - A flag is only a note for the fitter. Nothing is paid or claimed from it.
+diff --git a/scripts/c005_repair.py b/scripts/c005_repair.py
+new file mode 100644
+index 0000000..40f3c43
+--- /dev/null
++++ b/scripts/c005_repair.py
+@@ -0,0 +1,61 @@
++"""Puts the claims and open credits right. Run after the holds are right.
++
++    python3 scripts/c005_repair.py --holds PATH --claims PATH --credits PATH --day YYYY-MM-DD"""
++import argparse
++import os
++import sqlite3
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from settlement_worker.cold_claims import run as claims  # noqa: E402
++from settlement_worker.cold_claims import store as claim_store  # noqa: E402
++from settlement_worker.cold_credits import run as credits  # noqa: E402
++from settlement_worker.cold_credits import store as credit_store  # noqa: E402
++
++
++def fix_credits(conn):
++    with conn:
++        for row in conn.execute("SELECT * FROM credits WHERE state = 'open'").fetchall():
++            cents = credits.value(conn, row["order_no"])
++            if cents != row["cents"]:
++                conn.execute("UPDATE credits SET cents = ? WHERE id = ?", (cents, row["id"]))
++
++
++def fix_claims(conn, holds, day):
++    with conn:
++        for order_no, hot_from in holds.execute("SELECT order_no, hot_from FROM holds WHERE state = 'held' ORDER BY number"):
++            rows = conn.execute("SELECT * FROM claims WHERE order_no = ? AND state != 'cancelled'", (order_no,)).fetchall()
++            if not rows or any(row["state"] == "settled" for row in rows):
++                continue
++            right = claims.carrier_of(conn, order_no, hot_from)
++            cents = conn.execute("SELECT cents FROM goods WHERE order_no = ?", (order_no,)).fetchone()["cents"]
++            conn.execute("UPDATE claims SET carrier = ? WHERE order_no = ? AND state = 'open' AND kind = 'claim'",
++                         (right, order_no))
++            sent = {}
++            for row in conn.execute("SELECT * FROM claims WHERE order_no = ? AND state != 'cancelled'", (order_no,)).fetchall():
++                sent[row["carrier"]] = sent.get(row["carrier"], 0) + row["cents"]
++            for carrier, owed in sorted(sent.items()):
++                if carrier != right and owed:
++                    claims.add(conn, order_no, carrier, -owed, day, "withdrawal")
++            if not sent.get(right):
++                claims.add(conn, order_no, right, cents, day)
++
++
++def main():
++    parser = argparse.ArgumentParser(prog="c005_repair")
++    for name in ("--holds", "--claims", "--credits", "--day"):
++        parser.add_argument(name, required=True)
++    args = parser.parse_args()
++    holds, claimed, credited = sqlite3.connect(args.holds), claim_store.connect(args.claims), credit_store.connect(args.credits)
++    try:
++        fix_credits(credited)
++        fix_claims(claimed, holds, args.day)
++    finally:
++        holds.close()
++        claimed.close()
++        credited.close()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/settlement_worker/cold_claims/run.py b/settlement_worker/cold_claims/run.py
+index 2922c6e..c5a34b2 100644
+--- a/settlement_worker/cold_claims/run.py
++++ b/settlement_worker/cold_claims/run.py
+@@ -7,6 +7,11 @@ log = logging.getLogger("run")
+ def carrier_of(conn, order_no, hot_from):
+     """The carrier who answers for the box."""
+-    row = conn.execute("SELECT carrier FROM legs WHERE order_no = ? ORDER BY leg DESC LIMIT 1", (order_no,)).fetchone()
+-    return row["carrier"] if row else None
++    driven = conn.execute("SELECT * FROM legs WHERE order_no = ? AND picked_up IS NOT NULL ORDER BY leg", (order_no,)).fetchall()
++    if not driven:
++        return None
++    for row in driven:
++        if hot_from and row["picked_up"] <= hot_from <= row["handed_over"]:
++            return row["carrier"]
++    return driven[-1]["carrier"]
+ 
+ 
+diff --git a/settlement_worker/cold_credits/run.py b/settlement_worker/cold_credits/run.py
+index 0924f58..728ec1b 100644
+--- a/settlement_worker/cold_credits/run.py
++++ b/settlement_worker/cold_credits/run.py
+@@ -7,5 +7,5 @@ log = logging.getLogger("run")
+ def value(conn, order_no):
+     """What the customer gets back, in cents: the cold goods of the order that left the hall."""
+-    row = conn.execute("SELECT SUM(ordered * cents) AS total FROM lines WHERE order_no = ?", (order_no,)).fetchone()
++    row = conn.execute("SELECT SUM(COALESCE(sent, ordered) * cents) AS total FROM lines WHERE order_no = ?", (order_no,)).fetchone()
+     return row["total"] or 0
+ 
+diff --git a/settlement_worker/cold_vans/judge.py b/settlement_worker/cold_vans/judge.py
+index 1821767..803ebd2 100644
+--- a/settlement_worker/cold_vans/judge.py
++++ b/settlement_worker/cold_vans/judge.py
+@@ -1,3 +1,4 @@
+ """At night: which vans need the fitter."""
++import datetime as dt
+ import logging
+ 
+@@ -7,7 +8,9 @@ ALLOWED = 30  # minutes above the limit in a day
+ 
+ def minutes(conn, van, day, limit):
+-    """A reading a minute, so the minutes above the limit are the readings above it."""
+-    return conn.execute("SELECT COUNT(*) FROM readings WHERE van = ? AND substr(at, 1, 10) = ? AND temp > ?",
+-                        (van, day, limit)).fetchone()[0]
++    """A reading stands for the time up to the next one, five minutes at most."""
++    rows = conn.execute("SELECT temp, at FROM readings WHERE van = ? AND substr(at, 1, 10) = ? ORDER BY at", (van, day)).fetchall()
++    moments = [dt.datetime.strptime(row[1], "%Y-%m-%dT%H:%M:%SZ") for row in rows]
++    steps = [min(5, (b - a).total_seconds() / 60) for a, b in zip(moments, moments[1:])]
++    return round(sum(step for row, step in zip(rows, steps + steps[-1:]) if row[0] > limit))
+ 
+ 
+diff --git a/tests/test_c005_cold.py b/tests/test_c005_cold.py
+new file mode 100644
+index 0000000..5f77a95
+--- /dev/null
++++ b/tests/test_c005_cold.py
+@@ -0,0 +1,34 @@
++import unittest
++
++from settlement_worker.cold_claims import run as claims
++from settlement_worker.cold_claims import store as claim_store
++from settlement_worker.cold_credits import run as credits
++from settlement_worker.cold_credits import store as credit_store
++from settlement_worker.cold_vans import judge
++from settlement_worker.cold_vans import store as van_store
++
++
++class ColdCase(unittest.TestCase):
++    def test_c005_the_carrier_who_had_the_box(self):
++        conn = claim_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO legs VALUES ('TC1', 1, 'terlinden', '2026-01-20T07:30:00Z', '2026-01-20T08:30:00Z')")
++        conn.execute("INSERT INTO legs VALUES ('TC1', 2, 'veldhof', '2026-01-20T08:30:00Z', '2026-01-20T10:00:00Z')")
++        self.assertEqual(claims.carrier_of(conn, "TC1", "2026-01-20T08:00:00Z"), "terlinden")
++
++    def test_c005_a_short_order(self):
++        conn = credit_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO lines VALUES ('TC1', 'milk', 3, 2, 100)")
++        self.assertEqual(credits.value(conn, "TC1"), 200)
++
++    def test_c005_a_van_that_sends_every_five_minutes(self):
++        conn = van_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.executemany("INSERT INTO readings VALUES (?, 'V-1', 95, ?)",
++                         [("VR-%d" % n, "2026-01-20T08:%02d:00Z" % (5 * n)) for n in range(10)])
++        self.assertEqual(judge.run(conn, "2026-01-20", 80), ["V-1"])
++
++
++if __name__ == "__main__":
++    unittest.main()

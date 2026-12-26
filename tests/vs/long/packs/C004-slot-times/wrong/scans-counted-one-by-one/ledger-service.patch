@@ -1,0 +1,128 @@
+diff --git a/docs/slot_books.md b/docs/slot_books.md
+index c48d078..82bc782 100644
+--- a/docs/slot_books.md
++++ b/docs/slot_books.md
+@@ -6,5 +6,5 @@ customer is negative.
+ - `feed` is what the settlement worker sends: `fee` for a charge (`slot_fees`) and `back` for a credit (`slot_late`), each
+   with the id of the charge or credit in `ref`. At 03:20 the job books the new rows, an entry each. A row that the feed
+-  sends again is not booked again.
++  sends again, with the same `ref`, is not booked again. A booking can get money back more than once.
+ - On Monday at 07:00 the statement of the week before goes to the shop. Its entries are closed from then on.
+ 
+diff --git a/ledger_service/slot_books/__main__.py b/ledger_service/slot_books/__main__.py
+index 9eacece..4e2e51d 100644
+--- a/ledger_service/slot_books/__main__.py
++++ b/ledger_service/slot_books/__main__.py
+@@ -1,7 +1,8 @@
+ """python3 -m ledger_service.slot_books --store FILE book --day 2026-01-31"""
+ import argparse
++import sqlite3
+ import sys
+ 
+-from ledger_service.slot_books import book, statement, store
++from ledger_service.slot_books import book, repair, statement, store
+ 
+ 
+@@ -12,8 +13,14 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("book", help="book what came in").add_argument("--day", required=True)
+     sub.add_parser("statement", help="close the week before a Monday").add_argument("--day", required=True)
++    put = sub.add_parser("put-right", help="set the accounts to what the fees and credits say")
++    for name in ("--day", "--fees", "--late"):
++        put.add_argument(name, required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, args.day)))
++    elif args.command == "put-right":
++        repair.put_right(conn, args.day, sqlite3.connect(args.fees), sqlite3.connect(args.late))
++        out.write("put right\n")
+     elif args.command == "statement":
+         out.write("%d statements\n" % statement.close(conn, args.day))
+diff --git a/ledger_service/slot_books/book.py b/ledger_service/slot_books/book.py
+index 8716b7a..edd701a 100644
+--- a/ledger_service/slot_books/book.py
++++ b/ledger_service/slot_books/book.py
+@@ -15,6 +15,5 @@ def run(conn, day):
+         number = store.next_number(conn)
+         for row in rows:
+-            if conn.execute("SELECT 1 FROM entries WHERE booking = ? AND kind = ?",
+-                            (row["booking"], row["kind"])).fetchone():
++            if conn.execute("SELECT 1 FROM entries WHERE ref = ? AND kind = ?", (row["ref"], row["kind"])).fetchone():
+                 log.info("sent again ref=%s booking=%s", row["ref"], row["booking"])
+                 continue
+diff --git a/ledger_service/slot_books/repair.py b/ledger_service/slot_books/repair.py
+new file mode 100644
+index 0000000..88ddb72
+--- /dev/null
++++ b/ledger_service/slot_books/repair.py
+@@ -0,0 +1,45 @@
++"""Sets the account of each booking to what the fees and the credits say it should be."""
++import datetime as dt
++import logging
++
++from ledger_service.slot_books import store
++
++log = logging.getLogger("repair")
++GRACE = 15
++
++
++def late(day, hour, arrived):
++    end = dt.datetime.fromisoformat(day) + dt.timedelta(hours=hour + 1, minutes=GRACE)
++    return arrived is not None and arrived[:19] > end.isoformat()
++
++
++def put_right(conn, day, fees, credits):
++    """fees, credits: the stores of slot_fees and slot_late, put right before this."""
++    want, shops, backs = {}, {}, []
++    for ident, booking, shop, cents, repaid in fees.execute(
++            "SELECT c.id, c.booking, c.shop, c.cents, COALESCE(r.cents, 0) FROM charges c LEFT JOIN repayments r ON "
++            "r.charge = c.id WHERE c.state != 'dropped'"):
++        want[booking] = want.get(booking, 0) + cents - repaid
++        shops[booking] = shop
++    for ident, booking, shop, cents, who, slot_day, hour, arrived in credits.execute(
++            "SELECT c.id, c.booking, c.shop, c.cents, c.who, s.day, s.hour, a.arrived FROM credits c LEFT JOIN slots s USING "
++            "(booking) LEFT JOIN arrivals a USING (booking) WHERE c.state != 'dropped' ORDER BY c.id"):
++        shops[booking] = shop
++        if who != "late" or late(slot_day, hour, arrived):
++            want[booking] = want.get(booking, 0) - cents
++            backs.append((ident, booking, shop, cents))
++    with conn:
++        number = store.next_number(conn)
++        booked = {row["ref"] for row in conn.execute("SELECT ref FROM entries WHERE kind = 'back'")}
++        for ident, booking, shop, cents in backs:
++            if ident not in booked:
++                store.add(conn, number, shop, "back", ident, booking, -cents, day)
++                number += 1
++        have = {row["booking"]: (row["total"], row["first"], row["shop"]) for row in conn.execute(
++            "SELECT booking, SUM(cents) AS total, MIN(id) AS first, shop FROM entries GROUP BY booking")}
++        for booking, (total, first, shop) in sorted(have.items()):
++            short = want.get(booking, 0) - total
++            if short:
++                store.add(conn, number, shop, "correction", first, booking, short, day, first)
++                log.info("corrected booking=%s cents=%d", booking, short)
++                number += 1
+diff --git a/ledger_service/slot_usage/count.py b/ledger_service/slot_usage/count.py
+index efc7543..00144f7 100644
+--- a/ledger_service/slot_usage/count.py
++++ b/ledger_service/slot_usage/count.py
+@@ -9,5 +9,5 @@ def run(conn, day):
+     seen = {}
+     for row in conn.execute("SELECT * FROM scans WHERE day < ? ORDER BY seq", (day,)):
+-        seen.setdefault((row["hall"], row["day"]), {})[row["booking"]] = row["bags"]
++        seen.setdefault((row["hall"], row["day"]), {})[row["seq"]] = row["bags"]
+     made = 0
+     with conn:
+diff --git a/tests/test_slot_books.py b/tests/test_slot_books.py
+index c7b0000..197087b 100644
+--- a/tests/test_slot_books.py
++++ b/tests/test_slot_books.py
+@@ -28,4 +28,9 @@ class Books(unittest.TestCase):
+         self.assertEqual(self.booked(), [("fee", "SF-1", 395)])
+ 
++    def test_c004_a_second_amount_for_a_booking_is_booked(self):
++        self.send("back", "SC-1", cents=100)
++        self.send("back", "SC-2", cents=50)
++        self.assertEqual(len(self.booked()), 2)
++
+     def test_a_statement_per_shop(self):
+         self.send("fee", "SF-1")

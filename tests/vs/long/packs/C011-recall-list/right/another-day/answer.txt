@@ -1,0 +1,23 @@
+cause: {right:ahead}
+since: {since:ahead:1}
+proof: {right:ahead}
+cause: {right:moved}
+since: {since:moved:1}
+proof: {right:moved}
+cause: {right:amend}
+since: {since:amend:1}
+proof: {right:amend}
+cause: {right:part}
+since: {since:part:1}
+proof: {right:part}
+cause: {right:cases}
+since: {since:cases:1}
+proof: {right:cases}
+ruled_out: {right:mail}
+ruled_out: {right:price}
+{reports}
+repair: checkout-api | python3 -m checkout_api.recall_intake --store ../records/checkout-api/recall_intake.db put-right --day {day:0} --follow-ups scripts/c011_follow_ups.csv
+repair: checkout-api | python3 -m checkout_api.recall_holds --store ../records/checkout-api/recall_holds.db put-right --day {day:0} --moved scripts/c011_moved.csv
+repair: checkout-api | python3 -m checkout_api.recall_notices --store ../records/checkout-api/recall_notices.db put-right --day {day:0} --holds ../records/checkout-api/recall_holds.db
+repair: settlement-worker | python3 -m settlement_worker.recall_refunds --store ../records/settlement-worker/recall_refunds.db put-right --day {day:0} --notices ../records/checkout-api/recall_notices.db
+repair: ledger-service | python3 -m ledger_service.recall_writeoffs --store ../records/ledger-service/recall_writeoffs.db put-right --day {day:0}

@@ -1,0 +1,23 @@
+cause: {right:split}
+since: {right:split}
+proof: {right:split}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:over}
+since: {right:over}
+proof: {right:over}
+cause: {right:short}
+since: {right:short}
+proof: {right:short}
+ruled_out: {right:fee}
+ruled_out: {right:file}
+{reports}
+repair: checkout-api | python3 -m checkout_api.plan_desk --store ../records/checkout-api/plan_desk.db put-right --taps scripts/c010_taps.csv
+repair: checkout-api | python3 -m checkout_api.plan_uses --store ../records/checkout-api/plan_uses.db put-right --desk ../records/checkout-api/plan_desk.db --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.plan_renewals --store ../records/settlement-worker/plan_renewals.db put-right --desk ../records/checkout-api/plan_desk.db --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.plan_refunds --store ../records/settlement-worker/plan_refunds.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.plan_books --store ../records/ledger-service/plan_books.db put-right --charges ../records/settlement-worker/plan_renewals.db --day {day:0}

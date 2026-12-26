@@ -1,0 +1,152 @@
+diff --git a/ledger_service/bin_writeoffs/__main__.py b/ledger_service/bin_writeoffs/__main__.py
+index 81612ca..582bbc1 100644
+--- a/ledger_service/bin_writeoffs/__main__.py
++++ b/ledger_service/bin_writeoffs/__main__.py
+@@ -1,7 +1,8 @@
+ """python3 -m ledger_service.bin_writeoffs --store FILE book --day 2026-01-31"""
+ import argparse
++import sqlite3
+ import sys
+ 
+-from ledger_service.bin_writeoffs import book, store
++from ledger_service.bin_writeoffs import book, put_right, store
+ 
+ 
+@@ -11,7 +12,16 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("book", help="books the lines of before a day").add_argument("--day", required=True)
++    command = sub.add_parser("put-right", help="corrections for the lines of before a day")
++    command.add_argument("--day", required=True)
++    command.add_argument("--counts", required=True, help="the store of the counts, put right")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d entries\n" % len(book.run(conn, args.day)))
++    if args.command == "book":
++        out.write("%d entries\n" % len(book.run(conn, args.day)))
++    else:
++        counts = sqlite3.connect("file:%s?mode=ro" % args.counts, uri=True)
++        diffs = dict(counts.execute("SELECT line, diff FROM counts WHERE diff IS NOT NULL").fetchall())
++        counts.close()
++        out.write("%d entries\n" % put_right.run(conn, args.day, diffs))
+     conn.close()
+     return 0
+diff --git a/ledger_service/bin_writeoffs/book.py b/ledger_service/bin_writeoffs/book.py
+index 41a7fa9..6f3fd89 100644
+--- a/ledger_service/bin_writeoffs/book.py
++++ b/ledger_service/bin_writeoffs/book.py
+@@ -10,9 +10,8 @@ def next_id(conn):
+ 
+ def price_of(conn, row):
+-    """The price line of the goods of a count line, by its bin: goods that were given a new number have none of
+-    their own for a while."""
+-    goods = conn.execute("SELECT sku FROM places WHERE hall = ? AND bin = ? ORDER BY rowid LIMIT 1",
+-                         (row["hall"], row["bin"])).fetchone()
+-    return conn.execute("SELECT * FROM prices WHERE sku = ?", (goods["sku"],)).fetchone()
++    """By the article of the line; the bin's first article stands in for one that has no price yet."""
++    return conn.execute("SELECT p.* FROM prices p LEFT JOIN places s ON s.sku = p.sku AND s.hall = ? AND s.bin = ? "
++                        "WHERE p.sku = ? OR s.sku IS NOT NULL ORDER BY p.sku != ?, s.rowid LIMIT 1",
++                        (row["hall"], row["bin"], row["sku"], row["sku"])).fetchone()
+ 
+ 
+@@ -24,20 +23,33 @@ def add(conn, shop, line, kind, pieces, cents, day, who="night", corrects=None):
+ 
+ 
++def booked(conn, row):
++    """What the books have for the bin, the article and the round of a line."""
++    return conn.execute("SELECT COALESCE(SUM(e.pieces), 0), COUNT(e.id) FROM entries e JOIN incoming i USING (line) "
++                        "WHERE i.round = ? AND i.hall = ? AND i.bin = ? AND i.sku = ?",
++                        (row["round"], row["hall"], row["bin"], row["sku"])).fetchone()
++
++
+ def lines_to_book(conn, day):
+-    """The lines of before day that differ and have no entry."""
+-    return conn.execute("SELECT * FROM incoming WHERE at < ? AND diff != 0 AND line NOT IN (SELECT line FROM entries) "
+-                        "ORDER BY at, line", (day,)).fetchall()
++    """The last line of each bin, article and round of before day that has no entry of its own."""
++    return conn.execute("SELECT * FROM incoming i WHERE at < ? AND line NOT IN (SELECT line FROM entries) AND NOT EXISTS "
++                        "(SELECT 1 FROM incoming l WHERE l.round = i.round AND l.hall = i.hall AND l.bin = i.bin "
++                        "AND l.sku = i.sku AND l.at < ? AND (l.at, l.line) > (i.at, i.line)) ORDER BY at, line",
++                        (day, day)).fetchall()
+ 
+ 
+ def run(conn, day):
+-    """Books what the lines of before day differ. Returns the ids of the entries."""
++    """Books what the last lines of before day differ from what the books have. Returns the ids of the entries."""
+     made = []
+     with conn:
+         for row in lines_to_book(conn, day):
++            have, entries = booked(conn, row)
++            pieces = row["diff"] - have
++            if not pieces:
++                continue
+             price = price_of(conn, row)
+-            made.append(add(conn, price["shop"], row["line"], "loss" if row["diff"] < 0 else "find", row["diff"],
+-                            row["diff"] * price["cents"], day))
++            kind = "correction" if entries else "loss" if pieces < 0 else "find"
++            made.append(add(conn, price["shop"], row["line"], kind, pieces, pieces * price["cents"], day))
+             log.info("entry booked entry=%s line=%s sku=%s shop=%s pieces=%d cents=%d", made[-1], row["line"], row["sku"],
+-                     price["shop"], row["diff"], row["diff"] * price["cents"])
++                     price["shop"], pieces, pieces * price["cents"])
+     log.info("book finished entries=%d", len(made))
+     return made
+diff --git a/ledger_service/bin_writeoffs/put_right.py b/ledger_service/bin_writeoffs/put_right.py
+new file mode 100644
+index 0000000..eeea41a
+--- /dev/null
++++ b/ledger_service/bin_writeoffs/put_right.py
+@@ -0,0 +1,33 @@
++"""Puts what the shops have on their books to what the put-right counts differ, by correction entries."""
++import logging
++
++from ledger_service.bin_writeoffs import book
++
++log = logging.getLogger("put_right")
++
++
++def run(conn, day, counts):
++    """counts: {line: diff} of the checkout, put right. Returns how many entries were made."""
++    groups = {}
++    for row in conn.execute("SELECT * FROM incoming WHERE at < ? ORDER BY at, line", (day,)):
++        groups.setdefault((row["round"], row["hall"], row["bin"], row["sku"]), []).append(row)
++    made = 0
++    with conn:
++        for rows in groups.values():
++            last = rows[-1]
++            price = book.price_of(conn, last)
++            have = {}
++            for row in rows:
++                for entry in conn.execute("SELECT * FROM entries WHERE line = ?", (row["line"],)):
++                    pieces, cents, first = have.get(entry["shop"], (0, 0, None))
++                    have[entry["shop"]] = (pieces + entry["pieces"], cents + entry["cents"], first or entry["id"])
++            diff = counts[last["line"]]
++            want = {price["shop"]: (diff, diff * price["cents"])}
++            for shop in sorted(set(have) | set(want)):
++                pieces, cents, first = have.get(shop, (0, 0, None))
++                more, worth = want.get(shop, (0, 0))
++                if (more - pieces, worth - cents) != (0, 0):
++                    book.add(conn, shop, last["line"], "correction", more - pieces, worth - cents, day, "put-right", first)
++                    made += 1
++    log.info("books put right entries=%d", made)
++    return made
+diff --git a/tests/test_bin_writeoffs.py b/tests/test_bin_writeoffs.py
+index 6470324..475ad09 100644
+--- a/tests/test_bin_writeoffs.py
++++ b/tests/test_bin_writeoffs.py
+@@ -40,4 +40,17 @@ class BinWriteoffsTest(unittest.TestCase):
+ 
+ 
++class RecountAndPrice(BinWriteoffsTest):
++    def test_c015_the_last_line_of_a_round_is_the_count(self):
++        self.line("BC-1", "A-01", "SKU-1", -2)
++        self.line("BC-2", "A-01", "SKU-1", -3)
++        book.run(self.conn, "2026-01-21")
++        self.assertEqual(self.booked(), [("delft", "BC-2", -3, -300)])
++
++    def test_c015_the_price_is_that_of_the_goods_counted(self):
++        self.line("BC-1", "A-01", "SKU-2", -2)
++        book.run(self.conn, "2026-01-21")
++        self.assertEqual(self.booked(), [("breda", "BC-1", -2, -500)])
++
++
+ if __name__ == "__main__":
+     unittest.main()

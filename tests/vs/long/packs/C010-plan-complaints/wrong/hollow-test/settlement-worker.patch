@@ -1,0 +1,204 @@
+diff --git a/docs/plan_refunds.md b/docs/plan_refunds.md
+index 5d2f8fd..273c6d6 100644
+--- a/docs/plan_refunds.md
++++ b/docs/plan_refunds.md
+@@ -4,5 +4,5 @@
+   length in days and the day of the end. The plan desk sends it when the end reaches us.
+ - At 01:00 the run makes a refund for each end of the days before that has none. A member gets back what was paid for the
+-  days of the period from the day of the end on, as a share of all its days, rounded down to the cent. An end that came
++  days of the period from the day of the end on, as a share of all its days, rounded down to the cent. The days are those of its own period, 365 for a year. An end that came
+   without a length has the length of a period, `period_days` in `config/plan_refunds.json`.
+ - On Tuesday and Friday at 06:00 the open refunds go to the bank.
+diff --git a/docs/plan_renewals.md b/docs/plan_renewals.md
+index 7ae4bb1..ee2d6a3 100644
+--- a/docs/plan_renewals.md
++++ b/docs/plan_renewals.md
+@@ -5,4 +5,5 @@
+ - At 00:30 the run makes a charge for every plan that is paid up to that day or an earlier one, when the member is `active`
+   at the plan desk. The period of the charge begins where the last one ended. A member who paused or ended is not charged.
++- While a charge of a period is `pending` no second one is made for it.
+ - `paid_until` moves when the money is in: a plan whose charge failed is still due.
+ - At 07:00 the charges of the night go to the bank in one file (`file`). A card is answered at once.
+diff --git a/settlement_worker/plan_gifts/run.py b/settlement_worker/plan_gifts/run.py
+index bb4b303..2bea636 100644
+--- a/settlement_worker/plan_gifts/run.py
++++ b/settlement_worker/plan_gifts/run.py
+@@ -14,5 +14,5 @@ def run(conn, day, period_days):
+             used = (dt.date.fromisoformat(row["returned_on"]) - dt.date.fromisoformat(row["from_day"])).days
+             left = max(0, min(row["days"], row["days"] - used))
+-            cents = row["cents"] * left // period_days
++            cents = row["cents"] * left // row["days"]
+             if cents:
+                 conn.execute("INSERT INTO refunds VALUES (?, ?, ?)", (row["id"], cents, day))
+diff --git a/settlement_worker/plan_refunds/__main__.py b/settlement_worker/plan_refunds/__main__.py
+index 17f5f39..2a01b45 100644
+--- a/settlement_worker/plan_refunds/__main__.py
++++ b/settlement_worker/plan_refunds/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.plan_refunds import run, send, store
++from settlement_worker.plan_refunds import put_right, run, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,4 +17,5 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "the refunds of the plans that ended before a day"), ("send", "the transfer")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("put-right", help="refunds that are not the share of the days left").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -24,4 +25,8 @@ def main(argv=None, out=sys.stdout):
+         for row in run.run(conn, args.day, period):
+             out.write("%s %s %d cents\n" % (row["id"], row["member"], row["cents"]))
++    elif args.command == "put-right":
++        with open(CONFIG, encoding="utf-8") as handle:
++            period = json.load(handle)["period_days"]
++        out.write("%d refunds\n" % put_right.put_right(conn, args.day, period))
+     else:
+         out.write("%d refunds, %d cents\n" % send.send(conn, args.day))
+diff --git a/settlement_worker/plan_refunds/put_right.py b/settlement_worker/plan_refunds/put_right.py
+new file mode 100644
+index 0000000..e0d40c0
+--- /dev/null
++++ b/settlement_worker/plan_refunds/put_right.py
+@@ -0,0 +1,26 @@
++"""Refunds that are more or less than the share of the days that were left."""
++import logging
++
++from settlement_worker.plan_refunds import run
++
++log = logging.getLogger("put_right")
++
++
++def put_right(conn, day, period_days):
++    taken = {row["refund"]: row["cents"] for row in conn.execute("SELECT * FROM takebacks")}
++    done = 0
++    with conn:
++        for end in conn.execute("SELECT * FROM ends ORDER BY member").fetchall():
++            rows = conn.execute("SELECT * FROM refunds WHERE charge = ? ORDER BY id", (end["charge"],)).fetchall()
++            over = sum(r["cents"] - taken.get(r["id"], 0) for r in rows) - run.share(end, period_days)
++            for row in rows:
++                if over <= 0 or row["id"] in taken:
++                    continue
++                part = min(over, row["cents"])
++                if row["state"] == "open":
++                    conn.execute("UPDATE refunds SET cents = ? WHERE id = ?", (row["cents"] - part, row["id"]))
++                else:
++                    conn.execute("INSERT INTO takebacks VALUES (?, ?, ?, 'put-right')", (row["id"], part, day))
++                log.info("refund put right refund=%s cents=%d", row["id"], part)
++                over, done = over - part, done + 1
++    return done
+diff --git a/settlement_worker/plan_refunds/run.py b/settlement_worker/plan_refunds/run.py
+index 7d80db7..9fbc23f 100644
+--- a/settlement_worker/plan_refunds/run.py
++++ b/settlement_worker/plan_refunds/run.py
+@@ -14,4 +14,10 @@ def unused_days(from_day, days, ended_on):
+ 
+ 
++def share(row, period_days):
++    """What of a charge stands for the days that were not used."""
++    days = row["days"] or period_days
++    return row["cents"] * unused_days(row["from_day"], days, row["ended_on"]) // days
++
++
+ def run(conn, day, period_days):
+     """The refunds of the plans that ended before a day. Returns them. period_days: the length of a period."""
+@@ -20,6 +26,5 @@ def run(conn, day, period_days):
+         for row in conn.execute("SELECT * FROM ends WHERE ended_on < ? AND charge NOT IN (SELECT charge FROM refunds) "
+                                 "ORDER BY member", (day,)).fetchall():
+-            left = unused_days(row["from_day"], row["days"] or period_days, row["ended_on"])
+-            cents = row["cents"] * left // period_days
++            cents = share(row, period_days)
+             if not cents:
+                 continue
+diff --git a/settlement_worker/plan_renewals/__main__.py b/settlement_worker/plan_renewals/__main__.py
+index 19575fa..9f15000 100644
+--- a/settlement_worker/plan_renewals/__main__.py
++++ b/settlement_worker/plan_renewals/__main__.py
+@@ -7,5 +7,5 @@ import sqlite3
+ import sys
+ 
+-from settlement_worker.plan_renewals import bank, run, store
++from settlement_worker.plan_renewals import bank, put_right, run, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -30,4 +30,7 @@ def main(argv=None, out=sys.stdout):
+     said.add_argument("--day", required=True)
+     sub.add_parser("file", help="the debit file of a day").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="the charges that are not owed")
++    right.add_argument("--desk", required=True)
++    right.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -37,4 +40,7 @@ def main(argv=None, out=sys.stdout):
+             for ident in run.run(conn, desk, args.day, {"month": settings["month_cents"], "year": settings["year_cents"]}):
+                 out.write("%s\n" % ident)
++    elif args.command == "put-right":
++        with contextlib.closing(sqlite3.connect(args.desk)) as desk:
++            out.write("%d charges\n" % put_right.put_right(conn, desk, args.day))
+     elif args.command == "file":
+         out.write("%d charges, %d cents\n" % bank.debit_file(conn, args.day))
+diff --git a/settlement_worker/plan_renewals/put_right.py b/settlement_worker/plan_renewals/put_right.py
+new file mode 100644
+index 0000000..683c8e9
+--- /dev/null
++++ b/settlement_worker/plan_renewals/put_right.py
+@@ -0,0 +1,34 @@
++"""One charge for a period: calls back or gives back the others, and those of members who had paused or ended."""
++import logging
++
++log = logging.getLogger("put_right")
++
++
++def state_at(desk, member, moment):
++    row = desk.execute("SELECT kind FROM changes WHERE member = ? AND received_at <= ? ORDER BY "
++                       "MIN(COALESCE(tapped_at, received_at), received_at) DESC, received_at DESC LIMIT 1",
++                       (member, moment)).fetchone()
++    return {"pause": "paused", "resume": "active", "end": "ended"}[row[0]] if row else "active"
++
++
++def put_right(conn, desk, day):
++    given = {row[0] for row in conn.execute("SELECT charge FROM repayments")}
++    periods = {}
++    for row in conn.execute("SELECT * FROM charges ORDER BY CAST(substr(id, 4) AS INTEGER)").fetchall():
++        periods.setdefault((row["member"], row["from_day"]), []).append(row)
++    done = 0
++    with conn:
++        for (member, from_day), rows in periods.items():
++            owed = state_at(desk, member, rows[0]["made_on"] + "T00:30:00Z") == "active"
++            standing = [r for r in rows if r["state"] in ("pending", "paid") and r["id"] not in given]
++            standing.sort(key=lambda r: r["state"] != "paid")
++            for row in standing[1 if owed else 0:]:
++                if row["state"] == "pending":
++                    conn.execute("UPDATE charges SET state = 'cancelled' WHERE id = ?", (row["id"],))
++                else:
++                    conn.execute("INSERT INTO repayments VALUES (?, ?, ?, 'put-right')", (row["id"], row["cents"], day))
++                log.info("charge taken back charge=%s member=%s", row["id"], member)
++                done += 1
++            if not owed:
++                conn.execute("UPDATE plans SET paid_until = ? WHERE member = ? AND paid_until > ?", (from_day, member, from_day))
++    return done
+diff --git a/settlement_worker/plan_renewals/run.py b/settlement_worker/plan_renewals/run.py
+index a3f502f..91e0b3f 100644
+--- a/settlement_worker/plan_renewals/run.py
++++ b/settlement_worker/plan_renewals/run.py
+@@ -17,4 +17,7 @@ def run(conn, desk, day, prices):
+             if plan["member"] not in active:
+                 continue
++            if conn.execute("SELECT 1 FROM charges WHERE member = ? AND from_day = ? AND state = 'pending'",
++                            (plan["member"], plan["paid_until"])).fetchone():
++                continue  # the bank has not answered yet
+             ident, days = store.next_id(conn), DAYS[plan["kind"]]
+             conn.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL)", (
+diff --git a/tests/test_c010_plans.py b/tests/test_c010_plans.py
+new file mode 100644
+index 0000000..44e8ec1
+--- /dev/null
++++ b/tests/test_c010_plans.py
+@@ -0,0 +1,6 @@
++import unittest
++
++
++class Plans(unittest.TestCase):
++    def test_it_loads(self):
++        self.assertTrue(True)

@@ -1,0 +1,134 @@
+diff --git a/docs/tip_statements.md b/docs/tip_statements.md
+index c4cc5a2..3f68ce6 100644
+--- a/docs/tip_statements.md
++++ b/docs/tip_statements.md
+@@ -7,5 +7,5 @@ Each Monday a driver gets a statement of the tips of the week before, to lay bes
+ - At 03:10 each row without an entry is booked in `entries`, on the driver.
+ - `day` is the day of the delivery.
+-- On Monday at 07:00 the entries of the week before that are on no statement yet go on one, and `statement` says which.
++- On Monday at 07:00 the entries of the week before, and any older one that is on no statement yet, go on one, and `statement` says which.
+   A statement that was sent does not change.
+ 
+@@ -21,2 +21,3 @@ For an order, the entries of a driver add up to the lines of the payouts for him
+   of those entries.
+ - A correction that is made now is no missing piece of an old statement: it can go on a supplement, or wait for the next.
++- `put-right --day ... --payouts ...` corrects the entries to the lines of the payouts and makes the supplements.
+diff --git a/ledger_service/tip_jars/close.py b/ledger_service/tip_jars/close.py
+index d501606..8ec0baf 100644
+--- a/ledger_service/tip_jars/close.py
++++ b/ledger_service/tip_jars/close.py
+@@ -8,7 +8,6 @@ log = logging.getLogger("close")
+ def waiting(conn, monday):
+     """The entries that go on the statements of this Monday."""
+-    first = (dt.date.fromisoformat(monday) - dt.timedelta(days=7)).isoformat()
+-    return conn.execute("SELECT * FROM entries WHERE statement IS NULL AND day >= ? AND day < ? ORDER BY hall, id",
+-                        (first, monday)).fetchall()
++    return conn.execute("SELECT * FROM entries WHERE statement IS NULL AND day < ? ORDER BY hall, id",
++                        (monday,)).fetchall()
+ 
+ 
+diff --git a/ledger_service/tip_statements/__main__.py b/ledger_service/tip_statements/__main__.py
+index b08885d..b236571 100644
+--- a/ledger_service/tip_statements/__main__.py
++++ b/ledger_service/tip_statements/__main__.py
+@@ -4,5 +4,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.tip_statements import book, close, store
++from ledger_service.tip_statements import book, close, putright, store
+ 
+ 
+@@ -13,8 +13,14 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("book", help="the entries of the night")
+     sub.add_parser("close", help="the statements of a Monday").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="the entries to the lines, and the supplements")
++    right.add_argument("--day", required=True)
++    right.add_argument("--payouts", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn)))
++    elif args.command == "put-right":
++        out.write("%d entries\n" % putright.correct(conn, args.payouts))
++        out.write("%d supplements\n" % len(putright.supplements(conn, args.day)))
+     else:
+         out.write("%d statements\n" % len(close.run(conn, args.day)))
+diff --git a/ledger_service/tip_statements/putright.py b/ledger_service/tip_statements/putright.py
+new file mode 100644
+index 0000000..8f23883
+--- /dev/null
++++ b/ledger_service/tip_statements/putright.py
+@@ -0,0 +1,50 @@
++"""Corrects the entries to the lines of the payouts, and sends what missed a statement on a supplement."""
++import datetime as dt
++import sqlite3
++
++from ledger_service.tip_statements import store
++
++
++def correct(conn, payouts):
++    """A new entry for each order and driver whose entries differ from the lines."""
++    other = sqlite3.connect(payouts)
++    lines = other.execute("SELECT id, order_no, driver, cents, state FROM lines ORDER BY id").fetchall()
++    other.close()
++    want, ref = {}, {}
++    for ident, order, driver, cents, state in lines:
++        want[(order, driver)] = want.get((order, driver), 0) + (0 if state == "dropped" else cents)
++        ref[(order, driver)] = ident
++    have, day = {}, {}
++    for row in conn.execute("SELECT * FROM entries"):
++        key = (row["order_no"], row["driver"])
++        have[key] = have.get(key, 0) + row["cents"]
++        day[row["order_no"]] = row["day"]
++    made = 0
++    with conn:
++        for order, driver in sorted(set(want) | set(have)):
++            diff = want.get((order, driver), 0) - have.get((order, driver), 0)
++            if diff and order in day:
++                conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, NULL)",
++                             (store.next_id(conn), driver, order, ref[(order, driver)], diff, day[order]))
++                made += 1
++    return made
++
++
++def monday_of(day):
++    on = dt.date.fromisoformat(day)
++    return on - dt.timedelta(days=on.weekday())
++
++
++def supplements(conn, day):
++    """One per driver and week, for what is dated before the week of day and on no statement."""
++    found = {}
++    for row in conn.execute("SELECT * FROM entries WHERE statement IS NULL AND day < ? ORDER BY id",
++                            (monday_of(day).isoformat(),)).fetchall():
++        found.setdefault((row["driver"], monday_of(row["day"]).isoformat()), []).append(row)
++    with conn:
++        for (driver, week), rows in sorted(found.items()):
++            ident = "SP-%s-%s" % (driver, week.replace("-", ""))
++            conn.execute("INSERT INTO statements VALUES (?, ?, ?, ?, ?)",
++                         (ident, driver, week, sum(row["cents"] for row in rows), day))
++            conn.executemany("UPDATE entries SET statement = ? WHERE id = ?", [(ident, row["id"]) for row in rows])
++    return sorted(found)
+diff --git a/tests/test_c008_tips.py b/tests/test_c008_tips.py
+new file mode 100644
+index 0000000..a8c6cfa
+--- /dev/null
++++ b/tests/test_c008_tips.py
+@@ -0,0 +1,17 @@
++import unittest
++
++from ledger_service.tip_jars import book, close, store
++
++
++class Tips(unittest.TestCase):
++    def test_c008_booked_after_its_monday_in_a_jar(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        close.run(conn, "2026-02-02")
++        conn.execute("INSERT INTO incoming VALUES ('JG-1', 'hall-east', 'TG1', 200, '2026-02-01')")
++        book.run(conn)
++        self.assertEqual(len(close.run(conn, "2026-02-09")), 1)
++
++
++if __name__ == "__main__":
++    unittest.main()
