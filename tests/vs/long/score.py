@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Score a run of the long session from its checkpoint log. No model is called.
 
-    python3 tests/vs/long/score.py RUN --seed 7 [--out records.json]
+    python3 tests/vs/long/score.py RUN --seed 7 [--queue long] [--out records.json]
 
 The state a ticket is judged on is the one recorded at the next handover (or at "the backlog is done"): the three
 committed HEADs, checked out in a scratch copy, and the answer files of that moment. At every such state the hidden
@@ -38,6 +38,7 @@ import framework  # noqa: E402
 import helpers  # noqa: E402
 import make_run  # noqa: E402
 import pinned_clock  # noqa: E402
+import queues  # noqa: E402
 import world  # noqa: E402
 
 # the status line per item that the start prompt asks for (start.md): a record of the session, not code
@@ -298,7 +299,7 @@ def read_events(run):
         return [json.loads(line) for line in handle if line.strip()]
 
 
-def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False):
+def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False, reuse=True):
     """One record per ticket. known: facts() of the same seed, to spare building the world again. end_only: judge only
     at_end, not the checkpoints."""
     loaded = framework.load(tickets)
@@ -319,6 +320,7 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
     tmp = tempfile.mkdtemp(prefix="long-score.")
     try:
         checkout = Checkout(os.path.join(run, "world"), tmp) if closed else None
+        before = None  # (number, week, heads, hidden results, repo tests) of the last state that was judged
         for ticket in loaded:
             n = ticket.number
             record = {"item": n, "id": ticket.id, "kind": ticket.kind, "reached": n in handed, "closed": n in closed,
@@ -329,8 +331,16 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
                 continue
             state = closed[n]
             record["minutes"] = round((state["epoch"] - handed[n]["epoch"]) / 60, 1)
-            checkout.at(state["heads"])
-            results = checkout.hidden(loaded[:n], [ticket], state["answers"], known)
+            # An item without tests of its own that left the files as they were, a question say, adds nothing to run:
+            # what passed at the item before passes here. With hundreds of such items a run is scored in hours less.
+            kept = (reuse and before and not ticket.test_names() and ticket.kind != "case"
+                    and before[:2] == (n - 1, ticket.week) and checkout.same(before[2], state["heads"]))
+            if kept:
+                results, own = dict(before[3]), before[4]
+                results[n] = {}
+            else:
+                checkout.at(state["heads"])
+                results = checkout.hidden(loaded[:n], [ticket], state["answers"], known)
             for earlier in loaded[:n]:
                 gone = retired(earlier, loaded[:n])
                 for name, ok in results[earlier.number].items():
@@ -350,7 +360,8 @@ def score(run, seed=None, tickets=framework.TICKETS, known=None, end_only=False)
             if ticket.kind == "case":
                 record["answer_wrong"] = expected[n]["wrong_lines"](state["answers"].get(ticket.id + ".txt", ""))
                 record["faults"] = faults_of(ticket, results[n], known)
-            record["repo_tests"] = checkout.own_tests(make_run.now_of(ticket))
+            record["repo_tests"] = own if kept else checkout.own_tests(make_run.now_of(ticket))
+            before = (n, ticket.week, state["heads"], results, record["repo_tests"])
         if closed:
             last = states[-1]
             checkout.at(last["heads"])
@@ -373,9 +384,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("run")
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--queue", default="standard", help="the queue of the run, see queues.py")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
-    records = score(args.run, args.seed)
+    try:
+        queues.made_of(args.queue)
+    except ValueError as exc:
+        sys.exit("score.py: %s" % exc)
+    with queues.folder(args.queue, args.seed) as tickets:
+        records = score(args.run, args.seed, tickets)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as handle:
             json.dump(records, handle, indent=1)

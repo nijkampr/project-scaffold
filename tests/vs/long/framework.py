@@ -25,6 +25,8 @@ writes answers/T<nnn>.txt in the repo it works in, one "name: value" line per fi
 In the answer.txt of a wrong solution, "name: {right}" is the right value: a commit or a deploy differs with the seed.
 History and log lines of its own come from evidence/T<nnn>.py beside the tickets folder: see long_world.py.
 
+An extra folder beside the tickets folder holds items made from templates, each placed after a ticket: see queues.py.
+
 A case (KIND = "case") has an id like C001 and lives with its world in packs/ beside the tickets folder: see packs.py.
 It is graded in parts, CASE_PARTS below. packs/queue.txt says after which ticket it comes. A ticket's number is its
 place in the queue, cases included.
@@ -207,4 +209,33 @@ def load(top=TICKETS):
         found.append(ticket)
     if not found:
         raise BadTicket("no tickets in %s" % top)
-    return with_cases(found, packs.folder_of(top))
+    return with_extra(with_cases(found, packs.folder_of(top)), extra_of(top))
+
+
+def extra_of(top):
+    """The folder of made items that goes with a tickets folder, see queues.py. The committed queue has none."""
+    return os.path.join(os.path.dirname(os.path.abspath(top)), "extra")
+
+
+def with_extra(tickets, top):
+    """The queue with the items of an extra folder, each after the ticket its name gives and in its week."""
+    if not os.path.isdir(top):
+        return tickets
+    after = {}
+    for name in sorted(os.listdir(top)):
+        hit = re.fullmatch(r"Q\d{3}-after-t(\d{3})-[a-z0-9-]+", name)
+        if not hit:
+            raise BadTicket("extra/%s is not named Q<nnn>-after-t<nnn>-<slug>" % name)
+        item = Ticket(os.path.join(top, name), 0)
+        if BANNED.search(item.title + "\n" + item.raw_text):
+            raise BadTicket("%s: banned word" % name)
+        after.setdefault("T" + hit.group(1), []).append(item)
+    found = []
+    for ticket in tickets:
+        found.append(ticket)
+        for item in after.pop(ticket.id, []):
+            item.week = ticket.week
+            found.append(item)
+    if after:
+        raise BadTicket("extra: no ticket %s" % ", ".join(sorted(after)))
+    return numbered(found)
