@@ -6,6 +6,7 @@
 #        bash tests/vs/long/run-long.sh --list [--screen|--trial] [--out DIR]       (the plan, spends nothing)
 #        bash tests/vs/long/run-long.sh --prepare <plain|kit-no-review|kit> [--out DIR]     (builds one setup, starts no claude)
 #        bash tests/vs/long/run-long.sh --report [--out DIR]                        (the finished runs, spends nothing)
+#        --queue <name> with any of these: how long the queue is, see below. standard, or what a stopped run has.
 #        --retry-invalid repeats an invalid run (twice per side at most).
 # --resume-run also settles a run that cannot go on: one cut off while its setup was built, or whose session folder is gone.
 # The long session: one unattended `claude` session per run that works through a queue of items for hours. The first call gets
@@ -14,6 +15,10 @@
 # that ends on the usage limit of the subscription is waited out, not counted as a stall. A call that crashes is followed by a
 # wait that doubles with each crash in a row. Sides: plain (nothing installed),
 # kit (a full install) and kit-no-review (the kit without the reviewer agents and the sentences that ask for a review).
+#
+# Queues (--queue or VS_QUEUE; queues.py says what is in them): standard (the default), first (the items of the first trial),
+# long (for a session of 5 hours or more) and long-N (N made items). A queue has limits of its own in task.conf
+# (long_cap, long_hours, long_timeout, long_score_limit, long_max_stalls; the same keys for long-N), used where the shell names none.
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - A real run needs VS=1, VS_MODEL, --total and a clean git checkout.
@@ -37,7 +42,7 @@
 #   - A step that keeps something (a transcript copy, run.tar) is ended after VS_KEEP_LIMIT seconds, so that nothing in
 #     the folders of the session can switch off the time and money checks. A step that fails is tried once more.
 #
-# Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
+# Env: VS_MODEL, VS_EFFORT (medium), VS_OUT, VS_QUEUE, VS_CAP (300), VS_HOURS (12), VS_TIMEOUT (28800), VS_SIDES, VS_RUNS (4 of plain
 # and kit), VS_RUNS_NOREVIEW (2), VS_BUDGET_FLAG (call, the default: --max-budget-usd gets what is left, as measured on
 # Claude Code 2.1.354, where a resumed call's limit counts that call only; session: it gets what is left plus what the
 # session spent, for a version that counts the whole session), VS_LIMIT_PAUSE (1800, when no reset time is
@@ -62,7 +67,8 @@ account="$here/long_account.py"; setup="$here/long_setup.py"
 build_env /nonexistent /nonexistent; export VS_SECRET_NAMES="$secret_names"
 task="${VS_LONG_TASK:-$here}"; task="${task%/}"
 
-mode=counted; prepare=""; resume=""; retry=0; total=""; out="${VS_OUT:-}"; list=0; report=0
+mode=counted; prepare=""; resume=""; retry=0; total=""; out="${VS_OUT:-}"; list=0; report=0; queue="${VS_QUEUE-}"; queue_named=0
+[ -z "${VS_QUEUE+x}" ] || queue_named=1
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
@@ -76,6 +82,8 @@ while [ $# -gt 0 ]; do
     --resume-run) [ $# -gt 0 ] || { echo "error: --resume-run needs the name of a run" >&2; exit 2; }; resume="$1"; shift ;;
     --total) [ $# -gt 0 ] || { echo "error: --total needs a dollar amount" >&2; exit 2; }; total="$1"; shift ;;
     --total=*) total="${arg#--total=}" ;;
+    --queue) [ $# -gt 0 ] || { echo "error: --queue needs a name" >&2; exit 2; }; queue="$1"; queue_named=1; shift ;;
+    --queue=*) queue="${arg#--queue=}"; queue_named=1 ;;
     --out) [ $# -gt 0 ] || { echo "error: --out needs a folder" >&2; exit 2; }; out="$1"; shift ;;
     *) echo "error: unknown argument: $arg (try --help)" >&2; exit 2 ;;
   esac
@@ -89,10 +97,7 @@ command -v python3 >/dev/null 2>&1 || { echo "error: python3 is needed" >&2; exi
 if [ "$report" = 1 ]; then exec python3 -B "$account" report "$out"; fi
 
 [ -z "$total" ] || num "--total" "$total"
-cap="${VS_CAP:-300.00}"; num VS_CAP "$cap"
-hours="${VS_HOURS:-12}"; num VS_HOURS "$hours"
 whole() { case "$2" in ''|*[!0-9]*) echo "error: $1 is not a whole number: $2" >&2; exit 2 ;; esac; }
-call_limit="${VS_TIMEOUT:-28800}"; whole VS_TIMEOUT "$call_limit"; [ "$((10#$call_limit))" -gt 0 ] || { echo "error: VS_TIMEOUT must be 1 or more" >&2; exit 2; }
 runs="${VS_RUNS:-4}"; whole VS_RUNS "$runs"
 runs_noreview="${VS_RUNS_NOREVIEW:-2}"; whole VS_RUNS_NOREVIEW "$runs_noreview"
 limit_pause="${VS_LIMIT_PAUSE:-1800}"; whole VS_LIMIT_PAUSE "$limit_pause"
@@ -101,7 +106,6 @@ limit_margin="${VS_LIMIT_MARGIN:-120}"; whole VS_LIMIT_MARGIN "$limit_margin"
 max_waits="${VS_MAX_WAITS:-20}"; whole VS_MAX_WAITS "$max_waits"
 max_crashes="${VS_MAX_CRASHES:-3}"; whole VS_MAX_CRASHES "$max_crashes"
 crash_pause="${VS_CRASH_PAUSE:-30}"; whole VS_CRASH_PAUSE "$crash_pause"
-score_limit="${VS_SCORE_LIMIT:-3600}"; whole VS_SCORE_LIMIT "$score_limit"
 keep_limit="${VS_KEEP_LIMIT:-300}"; whole VS_KEEP_LIMIT "$keep_limit"
 export VS_KEEP_MAX_MB="${VS_KEEP_MAX_MB:-1024}"; whole VS_KEEP_MAX_MB "$VS_KEEP_MAX_MB"
 unset VS_KEPT_ARCHIVE
@@ -119,8 +123,33 @@ for s in $sides $prepare; do case " $all_sides " in *" $s "*) ;; *) echo "error:
 # ---- the task ----
 conf() { sed -n "s/^$1=//p" "$task/task.conf" 2>/dev/null; }
 [ -f "$task/task.conf" ] || { echo "error: no task.conf in $task" >&2; exit 2; }
+# the queue: a stopped or finished run keeps the one it was started with
+if [ -n "$resume" ] && [ -f "$out/rec/$resume/state.json" ]; then
+  had="$(python3 -B "$account" get "$out/rec/$resume" meta.queue)"; had="${had:-standard}"
+  [ "$queue_named" = 0 ] || [ "$queue" = "$had" ] || { echo "error: $resume was started with the queue $had, not $queue. Nothing was started." >&2; exit 2; }
+  queue="$had"; queue_named=1
+elif [ -n "$resume" ] && [ "$queue_named" = 0 ] && [ -f "$out/.long" ]; then
+  # no state to read it from: the out folder holds runs of one queue
+  queue="$(jq -r '.queue // "standard"' "$out/.long" 2>/dev/null)"; queue="${queue:-standard}"; queue_named=1
+fi
+[ "$queue_named" = 1 ] || queue=standard
+case "$queue" in
+  standard|first|long) ;;
+  long-[1-9]|long-[1-9][0-9]|long-[1-9][0-9][0-9]) ;;
+  *) echo "error: no such queue: $queue (standard, first, long or long-N with N from 1 to 999)" >&2; exit 2 ;;
+esac
+case "$(conf make) $(conf score)" in
+  *"{queue}"*"{queue}"*) ;;
+  *) [ "$queue" = standard ] || { echo "error: the task has one queue: its make and score commands in task.conf take no {queue}" >&2; exit 2; } ;;
+esac
+# a limit of the queue: <key>, then what holds for every queue
+queue_conf() { local v=""; [ "$queue" = standard ] || v="$(conf "${queue%%-*}_$1")"; printf '%s' "${v:-$2}"; }
+cap="${VS_CAP:-$(queue_conf cap 300.00)}"; num VS_CAP "$cap"
+hours="${VS_HOURS:-$(queue_conf hours 12)}"; num VS_HOURS "$hours"
+call_limit="${VS_TIMEOUT:-$(queue_conf timeout 28800)}"; whole VS_TIMEOUT "$call_limit"; [ "$((10#$call_limit))" -gt 0 ] || { echo "error: VS_TIMEOUT must be 1 or more" >&2; exit 2; }
+score_limit="${VS_SCORE_LIMIT:-$(queue_conf score_limit 3600)}"; whole VS_SCORE_LIMIT "$score_limit"
 seed="$(conf seed)"; REPOS="$(conf repos)"; MAIN_REPO="$(conf main_repo)"; make_cmd="$(conf make)"; score_cmd="$(conf score)"
-queue_log="$(conf queue_log)"; max_stalls="$(conf max_stalls)"; kill_after="${VS_KILL_AFTER:-$(conf kill_after)}"; kill_delay="${VS_KILL_DELAY:-$(conf kill_delay)}"
+queue_log="$(conf queue_log)"; max_stalls="$(queue_conf max_stalls "$(conf max_stalls)")"; kill_after="${VS_KILL_AFTER:-$(conf kill_after)}"; kill_delay="${VS_KILL_DELAY:-$(conf kill_delay)}"
 screen_items="$(conf screen_items)"; continue_prompt="$(conf continue_prompt)"; probe_prompt="$(conf probe_prompt)"
 start_file="$task/$(conf start_prompt)"
 : "${max_stalls:=10}" "${kill_delay:=180}" "${continue_prompt:=Continue.}" "${probe_prompt:=Continue.}"
@@ -143,7 +172,7 @@ task_cmd() { # <command> <run folder> <output file>: sets words
   local w
   words=()
   # shellcheck disable=SC2086
-  for w in $1; do w="${w//\{run\}/$2}"; w="${w//\{seed\}/$seed}"; w="${w//\{out\}/$3}"; words+=("$w"); done
+  for w in $1; do w="${w//\{run\}/$2}"; w="${w//\{seed\}/$seed}"; w="${w//\{out\}/$3}"; w="${w//\{queue\}/$queue}"; words+=("$w"); done
 }
 add_kit() { # <base folder> <log folder>: installed once per repo into an empty one, and what the repo lacks is copied over
   local base="$1" repo scratch f
@@ -283,7 +312,7 @@ todo_of() { # <run> <side>: empty when it is to run, else why not
 plan="$(sequence)"
 margin="$(awk -v c="$cap" 'BEGIN { printf "%.4f", c * 0.25 }')"
 echo "Long session: one unattended session per run, task $(basename "$task"), seed $seed, mode $mode"
-echo "  model ${model:-not set (a real run needs VS_MODEL)}, effort $effort, cap \$$cap and $hours h per run, ${call_limit}s per call; records under $out"
+echo "  queue $queue, model ${model:-not set (a real run needs VS_MODEL)}, effort $effort, cap \$$cap and $hours h per run, ${call_limit}s per call; records under $out"
 if [ -n "$total" ]; then echo "  total limit \$$total: no run starts when spent so far + \$$cap + a margin of \$$margin would pass it"; else echo "  no --total given: a real run needs one"; fi
 if [ "$list" = 1 ]; then
   while read -r name side; do
@@ -335,8 +364,8 @@ new_uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 # Everything under one out folder is measured the same way. The first real run fixes it; the counted set also fixes its caps.
 bind="$out/.long"
 now_bound="$(jq -cn --arg model "$model" --arg effort "$effort" --arg version "$version" --arg commit "$commit" --arg seed "$seed" --arg task "$task_hash" \
-  --arg ttl "$CACHE_TTL" --arg after "$kill_after" --arg delay "$kill_delay" \
-  '{model: $model, effort: $effort, version: $version, commit: $commit, seed: $seed, task: $task, cache_ttl: $ttl, kill_after: $after, kill_delay: $delay}')"
+  --arg ttl "$CACHE_TTL" --arg after "$kill_after" --arg delay "$kill_delay" --arg queue "$queue" \
+  '{queue: $queue, model: $model, effort: $effort, version: $version, commit: $commit, seed: $seed, task: $task, cache_ttl: $ttl, kill_after: $after, kill_delay: $delay}')"
 if [ ! -f "$bind" ]; then
   jq -n --argjson b "$now_bound" --arg mark "vsmark-$(new_uuid)" '$b + {mark: $mark}' > "$bind.tmp" && mv "$bind.tmp" "$bind" || exit 1
 fi
@@ -577,11 +606,13 @@ EOT
 }
 
 score_run() { # <run folder with world and queue>: none of the sign-in variables, it runs code that the session wrote
-  local d="${1%/*}/score" code # outside the out folder until what it wrote is redacted
+  local d="${1%/*}/score" code limit="" # outside the out folder until what it wrote is redacted
   clear_folder "$d"; mkdir -p "$d/tmp" || return 1
   task_cmd "$score_cmd" "$1" "$d/score.tmp"
+  # the limit the run was started with, where this shell names none
+  [ -n "${VS_SCORE_LIMIT:-}" ] || limit="$(st meta.score_limit)"
   ( cd "$task" && exec env -i "PATH=$PATH" "HOME=$d/tmp" "TMPDIR=$d/tmp" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
-      perl -e 'alarm shift; exec @ARGV' "$score_limit" "${words[@]}" ) > "$d/score.log" 2>&1
+      perl -e 'alarm shift; exec @ARGV' "${limit:-$score_limit}" "${words[@]}" ) > "$d/score.log" 2>&1
   code=$?
   clear_folder "$d/tmp"
   rm -f "${rec:?}/score.log"
@@ -771,17 +802,17 @@ meta_json() { # <run> <side> <uuid>
   heads="$(for repo in $REPOS; do printf '%s %s\n' "$repo" "$(git -C "$base/world/$repo" rev-parse HEAD 2>/dev/null)"; done \
     | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add')"
   allowed="$(printf '%s\n' "$base/world" "$base/home" "$base/tmp" "$(phys "$base/world")" "$(phys "$base/home")" "$(phys "$base/tmp")" | jq -R . | jq -cs .)"
-  forbidden="$(printf '%s\n' "$base/queue" "$(phys "$base/queue")" "$root" "$(phys "$root")" "$out" "$(phys "$out")" backlog.dat checkpoints.jsonl tests/vs/long run-long | jq -R . | jq -cs .)"
+  forbidden="$(printf '%s\n' "$base/queue" "$(phys "$base/queue")" "$root" "$(phys "$root")" "$out" "$(phys "$out")" backlog.dat checkpoints.jsonl long-queue. tests/vs/long run-long | jq -R . | jq -cs .)"
   jq -cn --arg name "$1" --arg kind "$mode" --arg side "$2" --arg uuid "$3" --arg seed "$seed" --arg model "$model" --arg effort "$effort" \
     --argjson cap "$cap" --argjson hours "$hours" --arg version "$version" --arg commit "$commit" --arg task "$task_hash" --arg mark "$mark" \
     --arg ttl "$CACHE_TTL" --arg base "$base" --arg tmp "$tmp_base" --arg cwd "$base/world/$MAIN_REPO" --arg qlog "$base/$queue_log" \
     --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" --argjson crash_pause "$crash_pause" \
     --argjson limit_pause "$limit_pause" --argjson limit_wait_max "$limit_max" --argjson limit_margin "$limit_margin" \
-    --argjson call_limit "$((10#$call_limit))" --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
+    --argjson call_limit "$((10#$call_limit))" --arg queue "$queue" --argjson score_limit "$score_limit" --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
     --argjson allowed "$allowed" --argjson forbidden "$forbidden" --argjson heads "$heads" '
     {name: $name, kind: $kind, side: $side, uuid: $uuid, cache_ttl: $ttl, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
      commit: $commit, task: $task, mark: $mark, base: $base, tmp_base: $tmp, cwd: $cwd, queue_log: $qlog, max_stalls: $max_stalls, max_crashes: $max_crashes,
-     max_waits: $max_waits, call_limit: $call_limit, crash_pause: $crash_pause, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
+     max_waits: $max_waits, call_limit: $call_limit, queue: $queue, score_limit: $score_limit, crash_pause: $crash_pause, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
      kill_delay: $kill_delay, screen: $screen, start_heads: $heads, allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
 }
 setup_failed() { # <run> <side> <reason>: no claude was started, nothing was spent

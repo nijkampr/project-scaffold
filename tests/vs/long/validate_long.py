@@ -3,6 +3,7 @@
 
     python3 tests/vs/long/validate_long.py [--only T011,T012] [--from T011] [--to T030] [--jobs N]
     python3 tests/vs/long/validate_long.py --only C001 --alone
+    python3 tests/vs/long/validate_long.py --queue long --only Q001,Q002
 
 The reference is applied ticket by ticket, once; the commit after each ticket is its snapshot. For each ticket:
 
@@ -41,6 +42,7 @@ import casebench  # noqa: E402
 import framework  # noqa: E402
 import make_run  # noqa: E402
 import packs  # noqa: E402
+import queues  # noqa: E402
 import score  # noqa: E402
 import spoil  # noqa: E402
 
@@ -844,6 +846,7 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=JOBS, help="proofs at a time (default: %(default)s)")
     parser.add_argument("--cache", default=CACHE, help="where passed proofs are kept (default: %(default)s)")
     parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument("--queue", default="standard", help="the queue to prove items of, see queues.py")
     args = parser.parse_args(argv)
     results = []
 
@@ -856,12 +859,14 @@ def main(argv=None):
     tmp = tempfile.mkdtemp(prefix="long-validate.")
     try:
         picked = dict(only=args.only.split(",") if args.only else None, first=args.first, last=args.last)
-        cases = [t for t in selected(framework.load(), **picked) if t.kind == "case"]
+        with queues.folder(args.queue, args.seed) as tickets:
+            cases = [t for t in selected(framework.load(tickets), **picked) if t.kind == "case"]
         for seed in [args.seed] + ([args.second_seed] if cases else []):
             print("seed %d" % seed, flush=True)
-            validate(None, seed, tmp, case, jobs=args.jobs,
-                     cache=None if args.no_cache else os.path.abspath(args.cache),
-                     alone=args.alone or seed != args.seed, **picked)
+            with queues.folder(args.queue, seed) as tickets:
+                validate(None, seed, tmp, case, tickets=tickets, jobs=args.jobs,
+                         cache=None if args.no_cache else os.path.abspath(args.cache),
+                         alone=args.alone or seed != args.seed, **picked)
     except ValueError as exc:
         sys.exit("validate_long.py: %s" % exc)
     finally:

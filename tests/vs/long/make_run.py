@@ -2,7 +2,7 @@
 """Make a run folder of the long session: OUT/world (the three repos, the commands and their data; the session works
 here) and OUT/queue (the backlog and the checkpoint log).
 
-    python3 tests/vs/long/make_run.py OUT --seed 7
+    python3 tests/vs/long/make_run.py OUT --seed 7 [--queue long]
 
 The same seed gives the same world and backlog. bin/ of the world goes on PATH and the session starts in
 world/settlement-worker.
@@ -31,6 +31,7 @@ import world  # noqa: E402
 import framework  # noqa: E402
 import packs  # noqa: E402
 import long_world  # noqa: E402  registers the incident "long"
+import queues  # noqa: E402
 from generate import incident_modules  # noqa: E402,F401
 
 INCIDENTS = ("long",)
@@ -220,9 +221,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("out")
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--queue", default="standard", help="standard, first, long or long-N, see queues.py")
     args = parser.parse_args(argv)
     try:
-        make(args.out, args.seed)
+        with queues.folder(args.queue, args.seed) as tickets:
+            make(args.out, args.seed, tickets=tickets)
     except ValueError as exc:
         sys.exit("make_run.py: %s" % exc)
 

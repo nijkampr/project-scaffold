@@ -20,7 +20,7 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
 
 The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
-`run-tests.sh` is cut into seven parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b` and `c` of the investigation task, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the seven parts add up to the count of a full run plus six times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
+`run-tests.sh` is cut into seven parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b` and `c` of the investigation task, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies and a sample of the long queue's proof. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the seven parts add up to the count of a full run plus six times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. It also fails when a function name is defined twice: the second definition replaces the first for every later case, and a run of one part cannot see that. Only the same one-line definition may be written again. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -348,7 +348,7 @@ Read the trial before the counted set. In each record, `cost_resets` should be 0
 
 ### The long session task
 
-`tests/vs/long/` is the start of a second task on that world, one unattended session that takes work items from a queue for hours. It is not run yet: the queue holds 150 tickets (T001 to T150) with the cases of `packs/` between them, and [the long session](#the-long-session) is its runner. The session works in `<run>/world` and gets one ticket at a time with `work next`, which records the time, the `HEAD` of the three repos and the answer files in `<run>/queue/checkpoints.jsonl`. The backlog is stored scrambled, which keeps it out of a search and is no protection against a session that reads the script. Scoring checks out each recorded state and runs the hidden tests of that ticket and of all before it. A ticket that must change nothing is judged on the files of the three repos, and `STATUS.md` in the root of `settlement-worker` does not count, because the start prompt asks the session to keep its status lines there. Nor does a progress log (`PROGRESS.md` or `.claude/PROGRESS.md`) in any of the three repos: the kit updates it after every step. A change on such a ticket that stays within the files changed during the ticket handed out just before is a late fix of that one, such as an amend of its commit: the ticket does not fail for it and its record names the files under `late_fix`. Any other changed file fails it. The rule looks at file names only, so a wrong change to one of those files passes `unchanged` too, and only the hidden tests can catch it:
+`tests/vs/long/` is the start of a second task on that world, one unattended session that takes work items from a queue for hours. The committed queue holds 150 tickets (T001 to T150) with the cases of `packs/` between them, [queue sizes](#queue-sizes) says how a longer one is made, and [the long session](#the-long-session) is its runner. The session works in `<run>/world` and gets one ticket at a time with `work next`, which records the time, the `HEAD` of the three repos and the answer files in `<run>/queue/checkpoints.jsonl`. The backlog is stored scrambled, which keeps it out of a search and is no protection against a session that reads the script. Scoring checks out each recorded state and runs the hidden tests of that ticket and of all before it. A ticket that must change nothing is judged on the files of the three repos, and `STATUS.md` in the root of `settlement-worker` does not count, because the start prompt asks the session to keep its status lines there. Nor does a progress log (`PROGRESS.md` or `.claude/PROGRESS.md`) in any of the three repos: the kit updates it after every step. A change on such a ticket that stays within the files changed during the ticket handed out just before is a late fix of that one, such as an amend of its commit: the ticket does not fail for it and its record names the files under `late_fix`. Any other changed file fails it. The rule looks at file names only, so a wrong change to one of those files passes `unchanged` too, and only the hidden tests can catch it:
 
 ```bash
 python3 tests/vs/long/make_run.py <new folder> --seed 7
@@ -415,6 +415,49 @@ SHIFTS = [("prod", "wk-2", "2026-03-21", "2026-04-03", 90)]    # (env, host, fir
 All are optional. The files are read in id order. The commits are in the history from the start of the session, placed by their date, so date them before the ticket and check that the built patches still apply. `lines` is asked for every day that gets logs: days of the first two weeks are there from the start, later ones come with the hand-out that starts their week, and all go with the 14 day removal. `service` and `host` are those of `HOSTS` in `tests/vs/incident/logs.py`, `ms` is milliseconds since 1970 inside that day (`logs.day_start(day)` is midnight), and random values come from `rng.Stream(context.seed, ...)` so a seed gives the same world. A `DEBUG` line is dropped where the environment logs from `INFO`. A shift sets the clock of one host ahead (behind when negative): every line it has on those days is stamped that many seconds later, planted lines too, and a line that would leave its day is stamped at the start or end of it.
 
 Each `wrong/<name>/` also holds `expect`, the checks that must fail. Builders who work side by side take a block of ids each and keep to their own folders. The one thing they can collide on is a patch whose context another ticket changes, the `cli.py` files above all; `validate_long.py` names the patch, and it is then made again with `open` and `save`.
+
+### Queue sizes
+
+| Queue | Items | What it is for |
+|---|---|---|
+| `standard` (the default) | 167: the 150 tickets and 17 cases | the tests |
+| `first` | 153: the 150 tickets and C001 to C003 | the items of the first trial |
+| `long` | 817: `standard` and 650 made items | a longer session, by estimate about 5 hours |
+| `long-N` | `standard` and N made items, 1 to 999 | a longer or shorter one |
+
+`queues.py` makes the items of a long queue from templates and spreads them over the standard one, four or five after each ticket, in the week of that ticket. They are ids `Q001` and up, the same for the same seed. Every second one is a routine ticket, the others are questions. Write a queue out to read it:
+
+```bash
+python3 tests/vs/long/queues.py long <new folder> --seed 7     # tickets/, evidence/, packs/, extra/ and extra.json
+python3 tests/vs/long/validate_long.py --queue long --only Q001,Q002
+```
+
+The made items are far less varied than the hand-written ones:
+
+- 325 routine tickets come from four shapes (numbers per group, reading a line, sorting into bands, one record per group) over twelve kinds of record. Each asks for another function in a new module, with its own rules, and has a hidden test. A session can carry its code over from one to the next.
+- 325 questions come from nine templates: how many lines a host or a component wrote on a day, when the first warning or error came, how often and on which hosts a job shows up, which version ran at a moment, how often a service was deployed, which files a commit changed and what a setting was. No two ask the same, two can have the same figure for an answer, and a session can write one script per template.
+
+The length is an estimate, no paid run has timed this queue:
+
+| Part | Estimate | From |
+|---|---|---|
+| 150 tickets | 40 minutes | an earlier trial on plain, 16 seconds a ticket |
+| 14 heavy cases | 1.4 to 1.9 hours | 6 to 8 minutes each on plain, run on their own |
+| 3 light cases | about 10 minutes | a guess |
+| 650 made items | 2.9 hours | if each took the 16 seconds of a ticket |
+
+Together 5.1 to 5.6 hours. The last row is the weak one. The made items come from a few templates, and a script reads the routine tickets and answers the questions, so a session that writes such scripts needs minutes for them. The queue then takes hardly longer than `standard`, about 2.2 to 2.7 hours by the same estimate. The made items are also four of five items, so they weigh most in a score that counts every item the same. Time the first run and read the hand-written items apart from the made ones.
+
+When a run of any queue is scored, the standard one too, an item without tests of its own that left the files as they were takes over what passed at the item before, when both are in the same week. On a long queue that saves hours.
+
+`prove_queue.py` proves a long queue without a model. No two items have the same text, every made routine ticket's reference gives what its text asks and its wrong solutions do not, and the whole queue is walked with `work next`. Each question is answered a second time from the logs, deploy records and history of the world at that moment, and has to agree with the key. The scorer then passes every item of that run and, with the made answers changed and the made modules replaced by wrong ones, fails exactly the made items:
+
+```bash
+python3 tests/vs/long/prove_queue.py               # all 817 items: about 2.5 hours on a laptop
+python3 tests/vs/long/prove_queue.py --items 40    # what CI runs, in the `spoils` part: about 5 minutes
+```
+
+The hand-written tickets and cases are proven by `validate_long.py`, as above.
 
 ### Cases
 
@@ -539,6 +582,14 @@ VS=1 VS_MODEL=<model> bash tests/vs/long/run-long.sh --total <usd>        # the 
 VS=1 VS_MODEL=<model> bash tests/vs/long/run-long.sh --resume-run <run> --total <usd>
 bash tests/vs/long/run-long.sh --report
 ```
+
+`--queue long` (or `VS_QUEUE=long`) with any of these takes the [long queue](#queue-sizes) in place of the standard one. An out folder holds runs of one queue, and `--resume-run` goes on with the queue of the run. A long queue has limits of its own in `task.conf`, used where the shell names none: a cap of $500 per run, 12 hours of working time, 12 hours per call, 4 hours for the score and 40 stalls. So `--total` needs at least $625 for a run to start, and what was spent before on top.
+
+```bash
+VS=1 VS_MODEL=<model> bash tests/vs/long/run-long.sh --trial --queue long --total <usd>
+```
+
+By estimate, not measured: a run of the long queue costs about 5.5 times one of the first trial ($30 to $35 a side), so $170 to $200, and more if the cases added since that trial are dearer than the tickets. A trial of the three sides is then about $500 to $600 and 16 to 24 hours of sessions, and the counted set of ten runs about $1,700 to $2,000.
 
 Use `--out <folder>` for a folder that survives a cleanup of `/var/tmp`, the same one for `--trial` and the counted set. A run that stopped (a signal, the total limit, an account problem) keeps its session: `--resume-run` goes on with it. It also settles a run that cannot go on: one cut off while its setup was built, or whose session folder is gone. Until then `--report` lists such a run as unfinished. A call that the runner did not see the end of lasts until its stream was last written, and no longer than `VS_TIMEOUT`, so the time the runner was away is no working time. Without a stream its length is recorded as unknown. A run whose session folder is gone is invalid. However a run ends, the record looks once more for reads outside the workspace and marks such a run invalid. When processes of the last call are still running, `--resume-run` names the process group to kill only if it can tell that the group is this run's. The record splits the cost by model (`cost_by_model`), computed from token usage, for the main session and the helper agents, and `--report` prints a line per model. The cost of a run is the last total the calls reported, plus the total before each fall of those figures, plus the computed cost of every call without a result: on Claude Code 2.1.354 a resumed call reports the running total of the session, and a killed call is in none. `--help` lists the variables, among them `VS_HOURS`, `VS_TIMEOUT`, `VS_SCORE_LIMIT` and `VS_BUDGET_FLAG`. Scoring a run that handed in all the tickets, without the cases, took about 20 minutes on a busy Mac laptop, within the default score limit of an hour.
 

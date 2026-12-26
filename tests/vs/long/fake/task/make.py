@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 out, seed = sys.argv[1], sys.argv[2]
+queue_name = sys.argv[3] if len(sys.argv) > 3 else ""
 world, queue = os.path.join(out, "world"), os.path.join(out, "queue")
 env = dict(os.environ, HOME=out, XDG_CONFIG_HOME=out)
 for repo in ("checkout-api", "settlement-worker", "ledger-service"):
@@ -15,6 +16,9 @@ for repo in ("checkout-api", "settlement-worker", "ledger-service"):
     if repo == "settlement-worker":
         with open(os.path.join(top, "CLAUDE.md"), "w") as handle:
             handle.write("# settlement-worker\n\nThe commands: work next.\n")
+    if queue_name:
+        with open(os.path.join(top, "queue.txt"), "w") as handle:
+            handle.write(queue_name + "\n")
     for words in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
                                                   "-c", "commit.gpgsign=false", "commit", "-qm", "base"]):
         subprocess.run(["git", "-C", top] + words, check=True, env=env)

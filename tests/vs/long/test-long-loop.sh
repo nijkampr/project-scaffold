@@ -247,4 +247,57 @@ new_case leak-mark
 plan '{"calls": [{"take": 9, "output": "a line with /hidden/test_item.py in it"}]}'
 trial
 t "leak: a result that names a hidden test makes the run invalid" '[ "$(rj .status)" = invalid ]'
+
+# ---- the size of the queue ----
+new_case queue-one
+trial --queue=long
+t "queue: a task whose commands take no {queue} has one queue only" '[ "$rc" = 2 ] && has "$o" "one queue" && [ "$(ncalls)" = 0 ]'
+# the task of the next cases: two queues, the long one with limits of its own
+sized() {
+  new_case "$1"
+  conf make "python3 -B make.py {run} {seed} {queue}"
+  conf score "python3 -B score.py {run} --seed {seed} --queue {queue} --out {out}"
+  conf long_cap 50; conf long_hours 9; conf long_timeout 90; conf long_score_limit 80; conf long_max_stalls 4
+}
+kept() { jq -r ".meta.$1" "$out/rec/trial-plain/state.json"; }
+sized queue-bad
+for name in long-0 long-1000 longer "long x" ""; do
+  run VS_SIDES=plain -- --trial --total 100 --queue "$name"
+  t "queue: '$name' is no queue" '[ "$rc" = 2 ] && has "$o" "queue" && [ "$(ncalls)" = 0 ]'
+done
+sized queue-standard
+trial
+t "queue: without a name it is the standard one, with the limits of the shell" '[ "$rc" = 0 ] && [ "$(rj ".score[0].queue")" = standard ] && [ "$(kept queue)" = standard ] && [ "$(kept cap)" = 20 ] && [ "$(kept max_stalls)" = 2 ]'
+run -- --screen --total 100 --queue long
+t "queue: another queue under the same out folder is refused" '[ "$rc" = 2 ] && has "$o" "queue" && has "$o" "another"'
+sized queue-long
+run VS_SIDES=plain VS_CAP= VS_HOURS= VS_TIMEOUT= -- --trial --total 100 --queue long-25
+t "queue: the name reaches what makes the run and what scores it" '[ "$rc" = 0 ] && [ "$(rj ".score[0].queue")" = long-25 ] && [ "$(kept queue)" = long-25 ]'
+t "queue: a long queue has the limits of the task where the shell names none" '[ "$(kept cap)" = 50.00 -o "$(kept cap)" = 50 ] && [ "$(kept hours)" = 9 ] && [ "$(kept call_limit)" = 90 ] && [ "$(kept score_limit)" = 80 ] && [ "$(kept max_stalls)" = 4 ]'
+run -- --list --queue long
+t "queue: the plan names the queue" 'has "$o" "queue long" && has "$o" "cap \$20"'
+sized queue-resume
+plan '{"calls": [{"take": 1}, {"end": "auth"}]}'
+run VS_SIDES=plain -- --trial --total 100 --queue long
+plan '{"calls": [{"take": 9}]}'
+run -- --resume-run trial-plain --total 100 --queue standard
+t "queue: a stopped run does not go on with another queue" '[ "$rc" = 2 ] && has "$o" "queue long" && [ "$(ncalls)" = 0 ]'
+run -- --resume-run trial-plain --total 100
+t "queue: a resume takes the queue of the run, without the flag" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".score[0].queue")" = long ]'
+t "queue: the folders with the made items and their answers are out of bounds" '[ "$(kept "forbidden | index(\"long-queue.\") != null")" = true ]'
+# a run that was cut off before it had a state: the out folder knows its queue
+sized queue-stateless
+plan '{"calls": [{"take": 1}, {"end": "auth"}]}'
+run VS_SIDES=plain -- --trial --total 100 --queue long
+rm "$out/rec/trial-plain/state.json"
+run -- --resume-run trial-plain --total 100
+t "queue: a resume without a state takes the queue of the out folder, not the standard one" '! has "$o" "another" && ! has "$o" "another queue" && [ "$(jq -r .queue "$out/.long")" = long ]'
+sized queue-score-limit
+printf 'import runpy, time\ntime.sleep(3)\nrunpy.run_path("score.py", run_name="__main__")\n' > "$tk/slow.py"
+conf score "python3 -B slow.py {run} --seed {seed} --queue {queue} --out {out}"
+plan '{"calls": [{"take": 1}, {"end": "auth"}]}'
+run VS_SIDES=plain VS_SCORE_LIMIT=1 -- --trial --total 100 --queue long
+plan '{"calls": [{"take": 9}]}'
+run -- --resume-run trial-plain --total 100
+t "queue: a resume scores within the limit the run was started with, where the shell names none" '[ "$(rj .status)" = done ] && [ "$(rj ".score | length")" = 0 ]'
 summary

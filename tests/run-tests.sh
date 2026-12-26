@@ -7217,6 +7217,18 @@ if command -v python3 >/dev/null 2>&1; then
     esac
   done < "$vdd"
   upx "vs-spoils: test_long.py --days ran to the end with exit 0 and printed a summary" '[ "$vprc" = 0 ] && grep -q " cases, 0 failed" "$vdd"'
+  # The long queue: its made items as a whole and the first 40 items walked and scored, without a model. All 817 take
+  # hours, so CONTRIBUTING.md has the command for those.
+  vpq="$tmp/vs-queue-proof.out"
+  if lim 900 python3 "$root/tests/vs/long/prove_queue.py" --items 40 > "$vpq" 2>&1; then vprc=0; else vprc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-spoils: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-spoils: ${l#FAIL  }" ;;
+      "      "*) echo "$l" ;;
+    esac
+  done < "$vpq"
+  upx "vs-spoils: prove_queue.py --items 40 ran to the end with exit 0 and printed a summary" '[ "$vprc" = 0 ] && grep -q " cases, 0 failed" "$vpq"'
 else
   skipn "vs-spoils: python3 is not installed"
 fi
