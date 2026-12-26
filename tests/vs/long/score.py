@@ -72,7 +72,7 @@ class Checkout:
         """moment: what the clock says to all that runs with this environment, see clock/pinned_clock.py."""
         return {"PATH": os.environ["PATH"], "HOME": self.home, "PYTHONDONTWRITEBYTECODE": "1", "REPOS": self.top,
                 "PYTHONPATH": os.pathsep.join([pinned_clock.FOLDER] + [os.path.join(self.top, r) for r in framework.REPOS]),
-                pinned_clock.VARIABLE: (moment or world.NOW).isoformat(), "TZ": "UTC"}
+                **pinned_clock.env((moment or world.NOW).isoformat()), "TZ": "UTC"}
 
     def changed(self, before, after):
         """The files ("<repo>/<path>") that differ between two recorded states, the STATUS file and progress logs aside."""

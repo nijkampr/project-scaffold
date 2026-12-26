@@ -102,7 +102,8 @@ def play(name, path, steps, settings=None):
             config = os.path.join(_copies[key], "config", module + ".json")
             if os.path.exists(config):
                 put_setting(config, inside, value)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([_copies[key], os.environ.get("PYTHONPATH", "")]))
+    # the clock folder stays first: a sitecustomize.py of the repo would take its place
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER, _copies[key], os.environ.get("PYTHONPATH", "")]))
     done = subprocess.run([sys.executable, "-c", _PLAY], input=json.dumps([path, steps]), cwd=_copies[key], env=env, text=True,
                           capture_output=True, timeout=60)
     if done.returncode:

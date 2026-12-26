@@ -98,6 +98,7 @@ class Bench:
         """repos: the folder with the three repos the session left."""
         self.pack = packs.load(folder)
         self.scene = self.pack.scene(seed, now)
+        self.clock = pinned_clock.env(self.scene.now.isoformat())  # its commands go on from each other
         self.answer, self.repos = answer, repos
         self.right = {}  # {fault: whether its records were put right}, after repaired()
         self.stopped = []  # [(part, fault, what was said)] of the night jobs the code lets end in an error, after repaired()
@@ -158,7 +159,7 @@ class Bench:
     def _run(self, argv, top, cwd):
         env = dict(os.environ, PATH=os.path.join(top, "bin") + os.pathsep + os.environ["PATH"], HOME=top, TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
                    PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER] + [os.path.join(top, repo) for repo in packs.REPOS]))
-        env[pinned_clock.VARIABLE] = self.scene.now.isoformat()
+        env.update(pinned_clock.env(self.scene.now.isoformat(), self.clock))
         try:
             return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   errors="replace", timeout=COMMAND_SECONDS)

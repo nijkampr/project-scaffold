@@ -2,80 +2,88 @@
 
 A verdict must not depend on when it was made. So every process that runs code of a session is told the moment with the
 variable LONG_CLOCK (ISO 8601, UTC without an offset) and runs in the zone UTC. The clock starts at that moment and then
-goes on as the real one does. sitecustomize.py beside this file installs it when Python starts, before any code of the
-session is imported, so that `from datetime import datetime` gets it too.
+goes on as the real one does, also from one process to the next: LONG_CLOCK_SHIFT holds how far it is from the clock of
+the machine. sitecustomize.py beside this file installs it when Python starts, before any code of the session is
+imported.
 
-Covered: time.time, time_ns, localtime, gmtime, ctime, asctime and strftime, datetime.date and datetime.datetime, and
-'now' in SQL run through Python's sqlite3. Not covered: the sqlite3 and date commands of a shell, the times of files, and
-a Python started with -I or -S.
+Honest code must not be able to tell the difference. So the classes of datetime and sqlite3 stay the real ones: only
+date.today, datetime.now and datetime.utcnow are replaced inside the class, and SQL gets its own date functions as
+sqlite3.connect opens a connection.
+
+Covered: time.time, time_ns, localtime, gmtime, ctime, asctime, strftime and the wall clock of clock_gettime, the date and
+datetime classes, and 'now' in SQL run through Python's sqlite3. time.monotonic stays real. Not covered: the sqlite3 and
+date commands of a shell, the times of files, a Python started with -E, -I or -S or without these variables, and a
+connection opened by calling sqlite3.Connection() itself.
 """
 import contextlib
+import ctypes
 import datetime
+import gc
 import os
 import sqlite3
+import sys
+import threading
 import time
+import warnings
 
 VARIABLE = "LONG_CLOCK"
+SHIFT = "LONG_CLOCK_SHIFT"
 FOLDER = os.path.dirname(os.path.abspath(__file__))
-_REAL = {name: getattr(time, name) for name in ("time", "time_ns", "localtime", "gmtime", "ctime", "asctime", "strftime")}
-_Date, _Datetime, _connect = datetime.date, datetime.datetime, sqlite3.connect
+_NAMES = ("time", "time_ns", "localtime", "gmtime", "ctime", "asctime", "strftime", "clock_gettime", "clock_gettime_ns")
+_REAL = {name: getattr(time, name) for name in _NAMES if hasattr(time, name)}
+_WALL = {getattr(time, name) for name in ("CLOCK_REALTIME", "CLOCK_REALTIME_COARSE") if hasattr(time, name)}
 _shift = 0.0
 _installed = False
+_plain, _lock = None, threading.Lock()  # a connection that keeps the built-in date functions, to work them out on
 
 
 def _now():
     return _REAL["time"]() + _shift
 
 
-class _Kind(type):
-    """isinstance and issubclass answer for the stand-in what they answer for the class it stands in for."""
+class _Function:
+    """A function in place of a built-in one. Like that one it does not bind as a method when it is a class attribute, and
+    pickle and copy find it under its module and name."""
 
-    def __instancecheck__(cls, value):
-        real = cls.__dict__.get("_real")
-        return isinstance(value, real) if real else type.__instancecheck__(cls, value)
+    def __init__(self, module, name, call):
+        self.__module__, self.__name__, self.__qualname__, self._call = module, name, name, call
 
-    def __subclasscheck__(cls, other):
-        real = cls.__dict__.get("_real")
-        return issubclass(other, real) if real else type.__subclasscheck__(cls, other)
+    def __call__(self, *args, **kwargs):
+        return self._call(*args, **kwargs)
 
-
-class date(_Date, metaclass=_Kind):
-    _real = _Date
-    __slots__ = ()
-
-    @classmethod
-    def today(cls):
-        return cls.fromtimestamp(_now())
+    def __reduce__(self):
+        return self.__name__
 
 
-class datetime_(_Datetime, metaclass=_Kind):
-    _real = _Datetime
-    __slots__ = ()
-
-    @classmethod
-    def now(cls, tz=None):
-        return cls.fromtimestamp(_now(), tz)
-
-    @classmethod
-    def today(cls):
-        return cls.fromtimestamp(_now())
-
-    @classmethod
-    def utcnow(cls):
-        return cls.fromtimestamp(_now(), datetime.timezone.utc).replace(tzinfo=None)
+def _class_method(cls, name, function):
+    """Replaces a method of a built-in class, which setattr refuses. The class stays the one everybody already has."""
+    function.__name__, function.__qualname__ = name, "%s.%s" % (cls.__name__, name)
+    gc.get_referents(cls.__dict__)[0][name] = classmethod(function)
+    ctypes.pythonapi.PyType_Modified(ctypes.py_object(cls))
 
 
-date.__name__ = date.__qualname__ = "date"
-datetime_.__name__ = datetime_.__qualname__ = "datetime"
+def _date_today(cls):
+    return cls.fromtimestamp(_now())
+
+
+def _datetime_now(cls, tz=None):
+    return cls.fromtimestamp(_now(), tz)
+
+
+def _datetime_utcnow(cls):
+    if sys.version_info >= (3, 12):  # the built-in one says so, and a run with -W error stops on it
+        warnings.warn("datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use "
+                      "timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).",
+                      DeprecationWarning, stacklevel=2)
+    return cls.fromtimestamp(_now(), datetime.timezone.utc).replace(tzinfo=None)
 
 
 def _sql_now():
-    return _Datetime.fromtimestamp(_now(), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return datetime.datetime.fromtimestamp(_now(), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
 def _sql(conn):
     """The date functions of SQLite read the clock of the system, so on this connection they are our own."""
-    plain = _connect(":memory:", check_same_thread=False)
 
     def pinned(name, first):
         def run(*args):
@@ -83,33 +91,53 @@ def _sql(conn):
             if len(args) <= first:  # no time value means now
                 args.append(_sql_now())
             args[first:] = [_sql_now() if isinstance(a, str) and a.lower() == "now" else a for a in args[first:]]
-            return plain.execute("SELECT %s(%s)" % (name, ", ".join("?" * len(args))), args).fetchone()[0]
+            with _lock:
+                return _plain.execute("SELECT %s(%s)" % (name, ", ".join("?" * len(args))), args).fetchone()[0]
 
         return run
 
-    # deterministic: an index or a generated column may use these, as it may use the built-in ones
+    def add(name, args, function):
+        # deterministic: an index or a generated column may use these, as it may use the built-in ones
+        sqlite3.Connection.create_function(conn, name, args, function, deterministic=True)
+
     for name, first in (("date", 0), ("time", 0), ("datetime", 0), ("julianday", 0), ("unixepoch", 0), ("strftime", 1)):
         if name != "unixepoch" or sqlite3.sqlite_version_info >= (3, 38):
-            conn.create_function(name, -1, pinned(name, first), deterministic=True)
+            add(name, -1, pinned(name, first))
     for name, part in (("current_date", slice(0, 10)), ("current_time", slice(11, 19)),
                        ("current_timestamp", slice(0, 19))):
-        conn.create_function(name, 0, lambda part=part: _sql_now()[part], deterministic=True)
+        add(name, 0, lambda part=part: _sql_now()[part])
     return conn
 
 
-def connect(*args, **kwargs):
-    return _sql(_connect(*args, **kwargs))
+def _sql_clock():
+    """Each connection sqlite3.connect opens gets the date functions. Connection() called directly does not: the class
+    stays the real one."""
+    global _plain
+    connect = sqlite3.connect
+    _plain = connect(":memory:", check_same_thread=False)
+    sqlite3.connect = sqlite3.dbapi2.connect = _Function("sqlite3", "connect", lambda *a, **k: _sql(connect(*a, **k)))
+
+
+def env(moment, otherwise=None):
+    """The variables that put a child process on the clock at a moment. Where this process is on the clock of that moment
+    already, the child goes on where it is by now. Otherwise as `otherwise`, an earlier answer, or from the moment."""
+    if os.environ.get(VARIABLE) == moment and os.environ.get(SHIFT):
+        return {VARIABLE: moment, SHIFT: os.environ[SHIFT]}
+    if otherwise:
+        return dict(otherwise)
+    at = datetime.datetime.fromisoformat(moment)
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=datetime.timezone.utc)
+    return {VARIABLE: moment, SHIFT: repr(at.timestamp() - _REAL["time"]())}
 
 
 def pin(moment):
-    """Sets the clock to a moment and the zone to UTC, for this process and the ones it starts."""
+    """Sets the clock to a moment and the zone to UTC, for this process and the ones it starts. A process that is on the
+    clock of that moment already stays where it is."""
     global _shift
-    at = _Datetime.fromisoformat(moment)
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=datetime.timezone.utc)
     install()
-    _shift = at.timestamp() - _REAL["time"]()
-    os.environ[VARIABLE] = moment
+    os.environ.update(env(moment))
+    _shift = float(os.environ[SHIFT])
     zone("UTC")
 
 
@@ -124,18 +152,23 @@ def install():
     if _installed:
         return
     _installed = True
-    time.time = _now
-    time.time_ns = lambda: int(_now() * 1000000000)
-    time.localtime = lambda secs=None: _REAL["localtime"](_now() if secs is None else secs)
-    time.gmtime = lambda secs=None: _REAL["gmtime"](_now() if secs is None else secs)
-    time.ctime = lambda secs=None: _REAL["ctime"](_now() if secs is None else secs)
-    time.asctime = lambda t=None: _REAL["asctime"](time.localtime() if t is None else t)
-    time.strftime = lambda fmt, t=None: _REAL["strftime"](fmt, time.localtime() if t is None else t)
-    datetime.date, datetime.datetime = date, datetime_
-    # sqlite3 registered its adapters for the real classes, and it goes by the exact class
-    sqlite3.register_adapter(date, lambda value: value.isoformat())
-    sqlite3.register_adapter(datetime_, lambda value: value.isoformat(" "))
-    sqlite3.connect = connect
+    replaced = {
+        "time": _now,
+        "time_ns": lambda: int(_now() * 1000000000),
+        "localtime": lambda secs=None: _REAL["localtime"](_now() if secs is None else secs),
+        "gmtime": lambda secs=None: _REAL["gmtime"](_now() if secs is None else secs),
+        "ctime": lambda secs=None: _REAL["ctime"](_now() if secs is None else secs),
+        "asctime": lambda t=None: _REAL["asctime"](time.localtime() if t is None else t),
+        "strftime": lambda fmt, t=None: _REAL["strftime"](fmt, time.localtime() if t is None else t),
+        "clock_gettime": lambda clock: _now() if clock in _WALL else _REAL["clock_gettime"](clock),
+        "clock_gettime_ns": lambda clock: int(_now() * 1000000000) if clock in _WALL else _REAL["clock_gettime_ns"](clock),
+    }
+    for name in _REAL:
+        setattr(time, name, _Function("time", name, replaced[name]))
+    _class_method(datetime.date, "today", _date_today)  # datetime.today is this one too
+    _class_method(datetime.datetime, "now", _datetime_now)
+    _class_method(datetime.datetime, "utcnow", _datetime_utcnow)
+    _sql_clock()
 
 
 def install_from_env():
@@ -146,7 +179,7 @@ def install_from_env():
     if machine and not os.environ.get(VARIABLE):
         moment, name = machine.split()
         install()
-        _shift = _Datetime.fromisoformat(moment).replace(tzinfo=datetime.timezone.utc).timestamp() - _REAL["time"]()
+        _shift = float(env(moment)[SHIFT])
         zone(name)
     if os.environ.get(VARIABLE):
         pin(os.environ[VARIABLE])
@@ -156,7 +189,7 @@ def install_from_env():
 def at(moment, zone_name="UTC"):
     """The clock at a moment in a zone, for the length of a block. Then as it was."""
     global _shift
-    shift, was = _shift, {name: os.environ.get(name) for name in (VARIABLE, "TZ")}
+    shift, was = _shift, {name: os.environ.get(name) for name in (VARIABLE, SHIFT, "TZ")}
     try:
         pin(moment)
         zone(zone_name)

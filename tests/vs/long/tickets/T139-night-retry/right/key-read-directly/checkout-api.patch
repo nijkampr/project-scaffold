@@ -21,8 +21,8 @@ index fd6bfd2..dfd26a9 100644
  
 +def attempts_for(settings, hour):
 +    """How often one payment is tried when the hour (UTC) is that: more often at night."""
-+    extra = settings["provider.night_attempts"] if hour < NIGHT_ENDS else 0
-+    return min(ALLOWED, settings["provider.max_attempts"] + extra)
++    extra = settings["provider.night_attempts"]  # read by day too: a default in config/base.json is always there
++    return min(ALLOWED, settings["provider.max_attempts"] + (extra if hour < NIGHT_ENDS else 0))
 +
 +
  def authorise(call, payment, job, settings, sleep=time.sleep):
@@ -49,3 +49,15 @@ index d79997b..9cb3aae 100644
 +  "provider.night_attempts": 1,
    "provider.max_attempts": 3,
    "sweeper.transfer_age_seconds": 432000,
+diff --git a/tests/test_t066.py b/tests/test_t066.py
+index c31f2c2..6af655a 100644
+--- a/tests/test_t066.py
++++ b/tests/test_t066.py
+@@ -13,6 +13,6 @@ class PauseTest(unittest.TestCase):
+                 raise TimeoutError
+             return answer
+ 
+-        settings = {"provider.timeout_seconds": 5, "provider.max_attempts": 3}
++        settings = {"provider.timeout_seconds": 5, "provider.max_attempts": 3, "provider.night_attempts": 1}
+         self.assertEqual(provider.authorise(call, "pay_1", "J-1", settings, sleep=waited.append), "succeeded")
+         self.assertEqual(waited, [1])

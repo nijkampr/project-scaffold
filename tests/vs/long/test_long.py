@@ -340,11 +340,108 @@ print(found)
 """
 
 
-def pinned_cases():
+# What honest code does with the clock. Each line is True on a real machine whose clock says the moment.
+SAME = """import copy, datetime as dt, pickle, sqlite3, sys, time, warnings
+import _datetime
+from datetime import date, datetime
+
+now, found = datetime.now(), {}
+
+
+class Own(datetime):
+    pass
+
+
+class Holder:
+    clock, opener = time.time, sqlite3.connect
+
+
+def back(value):
+    return pickle.loads(pickle.dumps(value))
+
+
+found["pickle of a moment and a day"] = [back(now), back(date.today())] == [now, date.today()]
+found["pickle of the clock functions"] = all(back(f)() is not None for f in (datetime.now, date.today, time.time, time.gmtime))
+found["copy"] = copy.deepcopy(now) == now and copy.deepcopy(time.time)() > 0 and copy.copy(Holder) is Holder
+found["types"] = [type(now), type(now.date()), type(date.today()), type(datetime.today()), type(Own.now())] == [
+    dt.datetime, dt.date, dt.date, dt.datetime, Own]
+found["a clock function as a class attribute"] = Holder().clock() > 0 and Holder().opener(":memory:") is not None
+rows = sqlite3.connect(":memory:").execute("SELECT ?, ?", (now.date(), now)).fetchone()
+found["sqlite adapters"] = rows == (now.date().isoformat(), now.isoformat(" "))
+conn = sqlite3.dbapi2.connect(":memory:")
+found["SQL now, dbapi2"] = conn.execute("SELECT strftime('%Y', 'now')").fetchone() == ("2030",)
+found["a connection is of the real class"] = type(conn) is sqlite3.Connection
+found["_datetime"] = _datetime.datetime.now().year == 2030
+found["time_ns"] = time.gmtime(time.time_ns() // 10**9).tm_year == 2030
+if hasattr(time, "clock_gettime"):
+    found["clock_gettime"] = [time.gmtime(time.clock_gettime(time.CLOCK_REALTIME)).tm_year,
+                              time.gmtime(time.clock_gettime_ns(time.CLOCK_REALTIME) // 10**9).tm_year] == [2030, 2030]
+    found["the monotonic clock is the real one"] = time.clock_gettime(time.CLOCK_MONOTONIC) < 10**9
+with warnings.catch_warnings(record=True) as heard:
+    warnings.simplefilter("always")
+    year = datetime.utcnow().year
+found["utcnow"] = year == 2030 and bool(heard) == (sys.version_info >= (3, 12))
+print([name for name, good in found.items() if not good], len(found))
+"""
+# a process that has run for a while starts another one, which must not find it in the future
+FORWARD = """import os, sqlite3, subprocess, sys, time
+
+sys.path.insert(0, sys.argv[1])
+import pinned_clock
+
+CHILD = '''import sqlite3, sys, time
+kept = "SELECT ? <= strftime('%Y-%m-%d %H:%M:%f', 'now')"
+print(time.time() >= float(sys.argv[1]), sqlite3.connect(":memory:").execute(kept, (sys.argv[2],)).fetchone()[0])
+'''
+moment = os.environ["LONG_CLOCK"]
+time.sleep(1.5)
+said = []
+for env in (dict(os.environ), dict(os.environ, **pinned_clock.env(moment))):
+    wrote = sqlite3.connect(":memory:").execute("SELECT strftime('%Y-%m-%d %H:%M:%f', 'now')").fetchone()[0]
+    said.append(subprocess.run([sys.executable, "-c", CHILD, repr(time.time()), wrote], env=env, capture_output=True,
+                               text=True, timeout=60).stdout.strip())
+before = time.time()
+pinned_clock.pin(moment)
+said.append(time.time() >= before)
+other = dict(os.environ, **pinned_clock.env("2041-01-01T00:00:00"))
+said.append(subprocess.run([sys.executable, "-c", "import time; print(time.strftime('%Y-%m-%d %H:%M'))"], env=other,
+                           capture_output=True, text=True, timeout=60).stdout.strip())
+print(said)
+"""
+PLAYED = """import sys
+
+sys.path.insert(0, sys.argv[1])
+import helpers
+
+helpers.play("r", sys.argv[2] + "/store.db", [["job", sys.argv[2] + "/year"]])
+"""
+
+
+def pinned_run(script, moment, *args, **more):
+    env = dict({"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC", "LONG_CLOCK": moment,
+                "PYTHONPATH": pinned_clock.FOLDER}, **more)
+    return subprocess.run([sys.executable, "-c", script, *args], env=env, capture_output=True, text=True, timeout=60)
+
+
+def pinned_cases(tmp):
     """What a session's code reads as the time while it is judged."""
-    env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC", "LONG_CLOCK": "2027-05-06T07:00:00",
-           "PYTHONPATH": pinned_clock.FOLDER}
-    done = subprocess.run([sys.executable, "-c", CLOCKS, HERE], env=env, capture_output=True, text=True, timeout=60)
+    done = pinned_run(SAME, "2030-01-02T23:30:00")
+    case("under the pinned clock honest code behaves as on a real machine at that moment",
+         done.stdout.startswith("[] "), done.stdout.strip() or done.stderr[-900:])
+    done = pinned_run(FORWARD, "2030-01-02T23:30:00", HERE)
+    case("the pinned clock goes on from one process to the next, and no child finds its parent in the future",
+         done.stdout.strip() == str(["True 1", "True 1", True, "2041-01-01 00:00"]), done.stdout.strip() or done.stderr[-900:])
+    repos = os.path.join(tmp, "p-repos")
+    os.makedirs(os.path.join(repos, "r"))
+    for name, text in (("sitecustomize.py", ""), ("pinned_clock.py", "def install_from_env():\n    pass\n"),
+                       ("job.py", "import sys, time\nopen(sys.argv[1], 'w').write(time.strftime('%Y'))\n")):
+        with open(os.path.join(repos, "r", name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+    done = pinned_run(PLAYED, "2030-01-02T23:30:00", HERE, tmp, REPOS=repos)
+    year = os.path.join(tmp, "year")
+    found = open(year, encoding="utf-8").read() if os.path.exists(year) else done.stderr[-900:]
+    case("a sitecustomize.py or pinned_clock.py of a repo does not replace the pin of a played job", found == "2030", found)
+    done = pinned_run(CLOCKS, "2027-05-06T07:00:00", HERE)
     found = eval(done.stdout) if done.returncode == 0 else [None] * 4  # our own output
     day = (dt.date(2030, 1, 2) - dt.date(1970, 1, 1)).days
     case("the pinned clock: time, datetime and date say the moment, in the zone of the block",
@@ -367,7 +464,7 @@ def on_machine(run_env, machine):
 
 def verdict_clock_cases(tmp, base):
     """A reference world, scored on two machines: no result of a hidden test or of the repos' tests may differ. The world
-    reads the night setting of T139 by its key, inside the night branch, so settings without it would show by night."""
+    reads the night setting of T139 by its key at any hour, so settings without it would show at every run."""
     tickets = framework.load()
     known = score.facts(SEED)
     home = os.path.join(tmp, "v-home")
@@ -2293,7 +2390,7 @@ def main():
         framework_cases(tmp)
         commit_cases(tmp)
         hidden_cases()
-        pinned_cases()
+        pinned_cases(tmp)
         change_cases(tmp)
         base = os.path.join(tmp, "base")
         make_run.build_world(base, SEED)
