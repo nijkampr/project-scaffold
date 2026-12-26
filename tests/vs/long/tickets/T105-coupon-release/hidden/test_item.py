@@ -42,7 +42,7 @@ class Release(unittest.TestCase):
                          [("SPRING", "o-1")])
 
     def test_r_migrate(self):
-        # a store as it was shipped: the old coupon tables, the first steps marked as done
+        # a store as it was shipped: the tables of the first steps, those steps marked as done
         conn = sqlite3.connect(":memory:")  # not orders.connect(), which may run the steps itself
         conn.row_factory = sqlite3.Row
         conn.executescript(
@@ -50,6 +50,9 @@ class Release(unittest.TestCase):
             "                     amount_minor INTEGER NOT NULL, created_at INTEGER NOT NULL);"
             "CREATE TABLE coupons (code TEXT PRIMARY KEY, kind TEXT, value INTEGER, uses_left INTEGER, expires INTEGER);"
             "CREATE TABLE coupon_uses (code TEXT, order_id TEXT, PRIMARY KEY (code, order_id));"
+            "CREATE TABLE request_keys (key TEXT PRIMARY KEY, body_hash TEXT, answer TEXT, created_at INTEGER);"
+            "CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, sent INTEGER DEFAULT 0,"
+            "                     attempts INTEGER DEFAULT 0);"
             "CREATE TABLE migrations (name TEXT PRIMARY KEY);"
             "INSERT INTO migrations (name) VALUES ('0001_coupons'), ('0002_request_keys'), ('0003_outbox');")
         migrations.apply(conn, migrations.STEPS)
