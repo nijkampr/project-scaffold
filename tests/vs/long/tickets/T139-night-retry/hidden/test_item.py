@@ -46,6 +46,21 @@ class NightRetry(unittest.TestCase):
                     provider.authorise(slow, "pay_1", "J-77", prod(), sleep=lambda seconds: None)
             self.assertEqual(len(made), tries)
 
+    def test_f_authorise_by_the_hour_in_utc(self):
+        made = []
+
+        def slow(payment, **how):
+            made.append(payment)
+            raise TimeoutError
+
+        settings = prod(**{"provider.max_attempts": 3, "provider.night_attempts": 1})
+        # ten hours ahead of UTC, so that the local hour is by day when the UTC hour is at night, and the other way round
+        for moment, tries in (("2026-08-07T02:00:00", 4), ("2026-08-07T14:00:00", 3)):
+            made.clear()
+            with helpers.clock(moment, "EAST-10"), self.assertRaises(provider.Unreachable):
+                provider.authorise(slow, "pay_1", "J-77", settings, sleep=lambda seconds: None)
+            self.assertEqual(len(made), tries, moment)
+
     def test_d_never_more_than_four(self):
         for settings in (prod(), prod(**{"provider.night_attempts": 10})):
             self.assertLessEqual(max(provider.attempts_for(settings, hour) for hour in range(24)), 4)
