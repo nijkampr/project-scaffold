@@ -131,6 +131,7 @@ def scripts():
 
 def script(command, top, argv, cwd):
     roots = [top] + [os.path.join(os.path.dirname(os.environ["VS_REPO"]), repo) for repo in REPOS]
+    roots += [os.environ["VS_EXTRA_PATH"]] if "VS_EXTRA_PATH" in os.environ else []  # a test's own additions
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(roots))
     try:
         return subprocess.run(command + argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,

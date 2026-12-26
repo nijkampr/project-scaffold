@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash tests/run-tests.sh [core|vs|chain|long|spoils]
+# Usage: bash tests/run-tests.sh [core|vs|incident|chain|long|tickets|spoils]
 # Without an argument every stage runs. With a part, only the stages of that part: CI runs the parts side by side. core is the kit
 # itself, vs the comparison of the kit against plain Claude Code (its runners and tasks), chain the comparison over a chain of tickets, long
 # the long session task (tests/vs/long), spoils the hidden tests of its cases.
@@ -69,7 +69,7 @@
 #       have none). A missing python3 is a FAIL in the implementer case, and that has its own test
 #     - the '|| : >' fallbacks that leave an empty result file when jq cannot read the output: the empty answer is a FAIL anyway
 # The parts. The one list: the argument check, tests/lint-parts.sh and through it the matrix of the workflow read it.
-PARTS="core vs chain long tickets spoils"
+PARTS="core vs incident chain long tickets spoils"
 only=""
 if [ "$#" -gt 0 ]; then
   for p in $PARTS; do [ "$#" -eq 1 ] && [ "$1" = "$p" ] && only=$p; done
@@ -6792,16 +6792,17 @@ mkdir -p "$lp/sk/tests"; cp "$root/tests/lim.sh" "$lp/sk/tests/"
 awk '/^fi # part / { o = 0 } !o { print } /^if part / { o = 1; printf "count=$((count + 1)); echo \"block %s\"\n", $NF }' "$root/tests/run-tests.sh" > "$lp/sk/tests/run-tests.sh"
 # sk <arguments...>: the blocks that ran, the summary line and the exit code, on one line.
 sk() { local o rc; o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$@" 2>&1); rc=$?; echo "$(printf '%s\n' "$o" | sed -n -e 's/^block //p' -e '/ cases, /p' | tr '\n' ' ')rc=$rc"; }
-o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs chain vs chain long tickets spoils 11 cases, 0 failed rc=0" ]
+o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs incident vs chain vs chain long tickets spoils 13 cases, 0 failed rc=0" ]
 o=$(sk core); up_case "parts: core runs only its stages, and the 3 checks of the end" [ "$o" = "core 4 cases, 0 failed rc=0" ]
-o=$(sk vs); up_case "parts: vs runs only its stages" [ "$o" = "vs vs 5 cases, 0 failed rc=0" ]
+o=$(sk vs); up_case "parts: vs runs only its stages" [ "$o" = "vs vs vs 6 cases, 0 failed rc=0" ]
+o=$(sk incident); up_case "parts: incident runs only its stages" [ "$o" = "incident 4 cases, 0 failed rc=0" ]
 o=$(sk chain); up_case "parts: chain runs only its stages" [ "$o" = "chain chain 5 cases, 0 failed rc=0" ]
 o=$(sk long); up_case "parts: long runs only its stages" [ "$o" = "long 4 cases, 0 failed rc=0" ]
 o=$(sk tickets); up_case "parts: tickets runs only its stages" [ "$o" = "tickets 4 cases, 0 failed rc=0" ]
 o=$(sk spoils); up_case "parts: spoils runs only its stages" [ "$o" = "spoils 4 cases, 0 failed rc=0" ]
 for a in nosuch "" "core vs" cor CORE --help; do
   o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$a" 2>&1); rc=$?
-  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|chain|long|tickets|spoils]" && up_not "$o" "cases, "'
+  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|incident|chain|long|tickets|spoils]" && up_not "$o" "cases, "'
 done
 o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" core vs 2>&1); rc=$?
 upx "parts: two arguments exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh" && up_not "$o" "cases, "'
@@ -6868,7 +6869,11 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-judge: python3 is not installed"
 fi
-# The same two for incident b, each on seed 1 and seed 2.
+fi # part vs
+
+if part incident; then # part incident
+# The same two for incident b, each on seed 1 and seed 2. A part of their own, with those of incident c: in vs they took
+# the macOS job too close to its limit.
 if command -v python3 >/dev/null 2>&1; then
   vswb="$tmp/vs-world-b.out"
   if lim 600 python3 "$root/tests/vs/incident/test_world_b.py" > "$vswb" 2>&1; then vsrc=0; else vsrc=$?; fi
@@ -6895,6 +6900,36 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-judge-b: python3 is not installed"
 fi
+# And for incident c, each on seed 1 and seed 2.
+if command -v python3 >/dev/null 2>&1; then
+  vswc="$tmp/vs-world-c.out"
+  if lim 600 python3 "$root/tests/vs/incident/test_world_c.py" > "$vswc" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-world-c: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-world-c: ${l#FAIL  }" ;;
+    esac
+  done < "$vswc"
+  upx "vs-world-c: tests/vs/incident/test_world_c.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vswc"'
+else
+  skipn "vs-world-c: python3 is not installed"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  vsjc="$tmp/vs-judge-c.out"
+  valrun 1200 "$vsjc" "$root/tests/vs/incident/validate_incident_c.py"
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-judge-c: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge-c: ${l#FAIL  }" ;;
+    esac
+  done < "$vsjc"
+  valcase "vs-judge-c: tests/vs/incident/validate_incident_c.py ran to the end with exit 0 and printed a summary" 1200 "$vsjc" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsjc"'
+else
+  skipn "vs-judge-c: python3 is not installed"
+fi
+fi # part incident
+
+if part vs; then # part vs
 # The investigation task's runner (tests/vs/run-incident.sh) against a fake claude, and its accounting and report rules. They take
 # minutes: they run beside the rest of this part and are collected at its end. In two calls, so that each stays well under its limit.
 vsip=""

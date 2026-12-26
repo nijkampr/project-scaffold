@@ -8,10 +8,11 @@ A module holds only what makes its world different:
   tickets_of(context)     its tickets, as tickets.ticket() makes them
   key(context, found)     the answer: what a right diagnosis names
   log_lines(context, env, day)   optional, extra log lines (ms, service, host, level, component, message)
+  WORKSPACE_EDITS         optional, {path: [(old, new)]} on the files of workspace/
 """
 import importlib
 
-NAMES = ("a", "b")
+NAMES = ("a", "b", "c")
 
 
 def load(name):

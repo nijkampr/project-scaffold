@@ -920,6 +920,8 @@ The credit in the order's own currency is the same both ways in all four chains.
 
 **A second incident** was built to check the result of the first: the same company and repos, another kind of cause, other false leads and other prompts. It has two false leads, so its table has no lock lead. The [rule added to the kit](#the-investigation-task-the-second-incident) was committed 23 minutes before the first commit of this incident and before any run on it, and the wording of that rule was not changed after a run on it.
 
+**A third incident** plays in the same company and repos: merchants were paid twice. It has its own two causes, two false leads and prompts, and was built without reading the files that hold the kit's text for agents ([how that was kept and what was still seen](../CONTRIBUTING.md#incident-c)). No session has run on it.
+
 **The rule, fixed before any counted run**, for plain against the kit with 6 runs each:
 
 - **Better or worse:** 3 or more extra or fewer correct runs.

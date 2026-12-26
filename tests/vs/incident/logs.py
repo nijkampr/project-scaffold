@@ -409,9 +409,17 @@ class Context:
                             for p in self.payments(env, day - dt.timedelta(days=back)) if p["run"] == at)
             else:
                 items = stream.between(0, 40 if env == "prod" else 4)
+                for incident in self.incidents:
+                    if hasattr(incident, "items"):  # a job the incident counts itself
+                        known = incident.items(self, env, day, name)
+                        items = items if known is None else known
             took = stream.between(200000, 900000) if name == "reconcile" else stream.between(2100, 90000)
             lines.append((at - 1000, SC, host, "INFO", "scheduler", "job started name=%s" % name))
-            lines.append((at + took, SC, host, "INFO", "scheduler", "job finished name=%s items=%d" % (name, items)))
+            done = at + took
+            for incident in self.incidents:
+                if hasattr(incident, "ended"):  # a job with lines of its own says that it is done after the last one
+                    done = max(done, (incident.ended(self, env, day, name) or 0) + 40)
+            lines.append((done, SC, host, "INFO", "scheduler", "job finished name=%s items=%d" % (name, items)))
         return lines
 
     def written(self, env, line):

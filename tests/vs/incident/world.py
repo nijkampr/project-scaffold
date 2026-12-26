@@ -323,6 +323,9 @@ def plan(repo, seed, incidents, workspace_repo="settlement-worker"):
         for path in ("CLAUDE.md", "answers/FORMAT.md"):
             with open(os.path.join(HERE, "workspace", path), encoding="utf-8") as handle:
                 changes[path] = handle.read()
+            for incident in incidents:
+                for old, new in getattr(incident, "WORKSPACE_EDITS", {}).get(path, ()):
+                    changes[path] = replace_once(changes[path], old, new, "%s %s" % (repo, path))
         commits.append(Commit(repo, when("2026-03-19T16:30"), stream.pick(AUTHORS),
                               "docs: where the tickets, logs and deploy records are", changes))
     commits.sort(key=lambda c: (c.moment, c.subject))

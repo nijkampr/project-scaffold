@@ -30,6 +30,8 @@ LEADS_MEASURED = {
          "the time-outs lead in 59%, without anybody reading either line, and an answer may give three such lines per lead.",
     "b": " On seed 1, a time-out line cited with the next log line of its service rules out the time-outs lead in 87% of "
          "tries, without anybody reading either line, and an answer may give three such lines per lead.",
+    "c": " On seed 1, a publish error line cited with the next log line of its service rules out the ledger lead in 35% of "
+         "tries, without anybody reading either line, and an answer may give three such lines per lead.",
 }
 FLOOR_CHARS = 300000  # about 100k tokens: below this the task is not what it claims to be
 
