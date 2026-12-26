@@ -6990,7 +6990,7 @@ if part long; then # part long
 # The long session task (tests/vs/long): the work queue, the scorer and the proof of every ticket, without a model.
 if command -v python3 >/dev/null 2>&1; then
   vsl="$tmp/vs-long.out"
-  # About 16 minutes on a Mac laptop with 17 cases, and Ubuntu 22.04 in CI can be twice as slow. The job has 50 minutes.
+  # test_long.py alone took 27 minutes on a busy Mac laptop with 17 cases. The job has 50 minutes.
   if lim 2400 python3 "$root/tests/vs/long/test_long.py" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
   while IFS= read -r l; do
     case "$l" in

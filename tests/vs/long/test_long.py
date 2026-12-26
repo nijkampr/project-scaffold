@@ -2319,6 +2319,21 @@ def seed_cases():
     case("C007: no choice is tightened before the button for it", not early, early[:5])
 
 
+def day_cases():
+    """A fault that leaves a record missing means two first days: the day the record is about, and the day of the run that
+    should have written it. Offsets from the hand-out, at seeds where the two differ."""
+    loaded = {t.id: t for t in framework.load() if t.kind == "case"}
+    for ident, seed, fault, days in (("C005", 7, "released", [-6, -5]), ("C006", 7, "door", [-8, -7]),
+                                     ("C007", 7, "night", [-10, -9]), ("C010", 11, "late", [-8, -7]),
+                                     ("C011", 7, "ahead", [-6, -5]), ("C014", 7, "period", [-39, -8]),
+                                     ("C014", 11, "period", [-39, -8]), ("C014", 7, "books", [-20, -10]),
+                                     ("C014", 11, "books", [-20, -9])):
+        scene = packs.load(loaded[ident].pack.folder).scene(seed, make_run.now_of(loaded[ident]))
+        since = next(f["since"] for f in scene.truth["faults"] if f["name"] == fault)
+        found = sorted({next(n for n in range(-60, 1) if scene.day(n) == day) for day in since})
+        case("%s %s: both first days of a missing record hold at seed %d" % (ident, fault, seed), found == days, found)
+
+
 def main(argv):
     if argv not in ([], ["--spoils"], ["--redraws"]):
         print("usage: test_long.py [--spoils | --redraws]", file=sys.stderr)
@@ -2355,6 +2370,7 @@ def main(argv):
         pack_cases(tmp)
         screen_cases(tmp)
         seed_cases()
+        day_cases()
         redraw_cases()
         # CI proves this fixed sample only; validate_long.py with no range proves every ticket (CONTRIBUTING.md)
         validate_long.validate(base, SEED, tmp, case, last="T010", cache=None, jobs=4)

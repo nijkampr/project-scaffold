@@ -900,7 +900,9 @@ def build(s):
     releases(s)
     s.fault("parts", (CO, ONCE, ["checkout_api/loyal_earn/give.py"]), s.day(VAN_DAY), ("split-first", "dropped"))
     s.fault("retry", (CO, SECOND, ["checkout_api/loyal_spend/take.py"]), s.day(APP_DAY), ("retry-row", "retry-line"))
-    s.fault("door", (SW, DONE, ["settlement_worker/loyal_returns/take.py"]), s.day(DOOR_DAY), ("door-lost", "door-line"))
+    # points that were not taken back: the day of the return, or the night run after it that should have taken them
+    s.fault("door", (SW, DONE, ["settlement_worker/loyal_returns/take.py"]), (s.day(DOOR_DAY), s.day(DOOR_DAY + 1)),
+            ("door-lost", "door-line"))
     s.fault("card", (SW, DATED, ["settlement_worker/loyal_expiry/run.py"]), s.day(CARD_DAY + 1),
             ("card-lapse", "card-line"))
     s.fault("campaign", (LS, POINTS, ["ledger_service/loyal_books/book.py"]), (s.day(CAMPAIGN_DAY), s.day(CAMPAIGN_DAY + 1)),

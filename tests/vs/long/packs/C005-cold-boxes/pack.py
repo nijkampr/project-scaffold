@@ -766,7 +766,8 @@ def truth(s, packings, world):
     # the day of the first spoiled record: a claim, a credit and an entry are dated the night or morning after the round
     s.fault("carrier", (SW, TAKEN, [_CLAIM]), (s.day(RELAY_DAY + 1),), ("c-rec", "c-line"))
     s.fault("sent", (SW, PICK, [_RUN]), (s.day(SHORT_DAY + 1),), ("d-rec", "d-line"))
-    s.fault("released", (LS, CURSOR, [_BOOK]), (s.day(PROBE_DAY + 1),), ("e-rec", "e-line"))
+    # an entry that is missing: the day of the release, or the run of the next night that should have booked it
+    s.fault("released", (LS, CURSOR, [_BOOK]), (s.day(PROBE_DAY + 1), s.day(PROBE_DAY + 2)), ("e-rec", "e-line"))
     s.lead("limit", "the lower limit of 7 degrees, HB-2458", r"limit|7(\.0)? ?deg|seven|2458", ["before-limit", "since-limit"])
     s.lead("carrier", "the new carrier Rijnkoel", r"rijnkoel|new carrier", ["before-carrier", "since-carrier"])
     s.neighbour(SW, "cold: watch the vans")

@@ -861,10 +861,12 @@ def since_of(s, orders, w, notices, refunds, booked):
     found = {name: [] for name in ("ahead", "moved", "amend", "part", "cases")}
     warned = {(n["order"]["no"], n["key"]) for n in notices}
     found["ahead"] += [n["day"] for n in notices if n["key"] not in n["order"]["got"]]
+    unwarned = []  # the days of the recalls that somebody was not warned about
     for order in orders:
         for key in order["got"]:
             if (order["no"], key) not in warned and order["how"][key] == {"delivery"}:
-                found["ahead"] += [night_of(s, p["since"]) - 1 for p in w.lots[key]["places"] if p["hall"] == order["hall"]]
+                unwarned += [night_of(s, p["since"]) - 1 for p in w.lots[key]["places"] if p["hall"] == order["hall"]]
+    found["ahead"] += unwarned
     for rec in w.lots.values():
         if rec["follow"]:
             found["amend"].append(night_of(s, rec["follow"][1]))
@@ -877,6 +879,8 @@ def since_of(s, orders, w, notices, refunds, booked):
     # a record that is missing: the night that should have written it, or the day of what it is about. For a follow-up
     # that is the day the message came; for a lorry that left after the recall was known, the day it left.
     days["amend"].append(days["amend"][0] - 1)
+    if unwarned and min(unwarned) == days["ahead"][0]:  # for a notice never made: the night after the recall
+        days["ahead"].append(days["ahead"][0] + 1)
     if any(move["key"] and w.lots[move["key"]]["held"] < night_of(s, move["at"]) == days["moved"][0] for move in w.lorries):
         days["moved"].append(days["moved"][0] - 1)
     return {name: tuple(s.day(day) for day in some) for name, some in days.items()}

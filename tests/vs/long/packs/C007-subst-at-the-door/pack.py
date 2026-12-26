@@ -949,7 +949,8 @@ def build(s):
     s.fault("packs", (SW, SHORT, [_PRICE]), (s.day(TWO_DAY), s.day(TWO_DAY + 1)), ("x-packs",))
     s.fault("sameday", (SW, SAME, [_CREDIT]), (s.day(SAME_DAY), s.day(SAME_DAY + 1)), ("x-sameday",))
     s.fault("taps", (CO, MSG, [_DOOR, _DSTORE]), s.day(QUEUE_DAY), ("x-taps",))
-    s.fault("night", (LS, DAY, [_BOOK]), s.day(NIGHT_DAY), ("x-night",))
+    # a shortage picked after the run: the day of the pick, or the next run, which should have booked it
+    s.fault("night", (LS, DAY, [_BOOK]), (s.day(NIGHT_DAY), s.day(NIGHT_DAY + 1)), ("x-night",))
     s.lead("list", "the new price list of Monday, the setting price_list", r"price.?list", ["before-list", "not-list"])
     s.lead("suggest", "the suggestions of the picking device, the setting suggest_similar", r"suggest",
            ["before-suggest", "not-suggest"])

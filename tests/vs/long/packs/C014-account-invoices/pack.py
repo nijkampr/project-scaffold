@@ -1182,17 +1182,21 @@ def build(s):
     releases(s)
 
     def days(found):
-        first = min(found)
-        return s.day(first)
+        return s.day(min(found))
 
     wrong = [x for x in w.lines if x["cents"] is not None and x["cents"] != x["right"]]
     first = min(x["day"] for x in wrong)  # its price was written the evening before
     s.fault("price", (CO, AGREED, [_PRICE]), (s.day(first - 1), s.day(first)), ("price-rec", "price-log"))
-    s.fault("period", (SW, MONTH, [_RUN]), days([x["n"] for x in w.invoices if x.get("period")]), ("period-rec", "period-log"))
+    # a delivery on no invoice is a record that is missing: the run that skipped it, or the day of the delivery
+    skipped = [line["day"] for x in w.invoices if x.get("period") and not x["period"]["double"] for line in x["period"]["rows"]]
+    s.fault("period", (SW, MONTH, [_RUN]), (days([x["n"] for x in w.invoices if x.get("period")]), days(skipped)),
+            ("period-rec", "period-log"))
     s.fault("twice", (SW, CASH, [_TAKE]), days([p["n"] for p in w.payments if p["double"]]), ("dup-rec", "dup-log"))
     s.fault("several", (SW, WORDS, [_MATCH]), days([p["n"] for p in w.payments if len(p["transfer"]["names"]) > 1]),
             ("several-rec", "several-log"))
-    s.fault("books", (LS, AGAIN, [_BOOK]), days([e["n"] for e in w.entries if e["lost"]]), ("books-rec", "books-log"))
+    # an invoice that is in the books no more: the run that wrote over its entry, or the day of the invoice
+    s.fault("books", (LS, AGAIN, [_BOOK]), (days([e["n"] for e in w.entries if e["lost"]]),
+                                            days([x["n"] for e in w.entries for x in e["lost"]])), ("books-rec", "books-log"))
     s.lead("ebill", "the e-invoice release, bill-invoices 1.6.0", r"e-?invoice|1\.6\.0",
            ["before-layout", "clears-ebill", "release-ebill"])
     s.lead("nightly", "reminders every night, HB-2548", r"night|remind|2548", ["before-nightly", "clears-nightly"])
