@@ -117,7 +117,7 @@ redact_run() { # <rundir>
   [ -n "$secret_names" ] || return 0
   # shellcheck disable=SC2086
   python3 -B -I -c '
-import json, os, subprocess, sys
+import json, os, stat, subprocess, sys
 vals = []
 for n in sys.argv[2:]:
     v = os.environ.get(n, "")
@@ -126,22 +126,29 @@ for n in sys.argv[2:]:
     if len(v) >= 8:
         for form in {v, json.dumps(v)[1:-1]}:
             vals.append((form.encode(), n))
-for d, ds, fs in os.walk(sys.argv[1]):
+# a file that cannot be read or written does not stop the pass over the others, and the status says that it failed
+failed = []
+for d, ds, fs in os.walk(sys.argv[1], onerror=failed.append):
     if ".git" in ds:
         ds.remove(".git")
     for f in fs:
         p = os.path.join(d, f)
-        if os.path.islink(p):
+        # an archive that the caller made and checked: a replacement inside it would damage it. Named by the caller, because
+        # a session can give a file of its own any name
+        if p == os.environ.get("VS_KEPT_ARCHIVE"):
             continue
         try:
+            # a link has no content of its own, and reading a pipe would never end
+            if not stat.S_ISREG(os.lstat(p).st_mode):
+                continue
             b = open(p, "rb").read()
-        except OSError:
-            continue
-        o = b
-        for v, r in vals:
-            o = o.replace(v, ("<redacted:%s>" % r).encode())
-        if o != b:
-            open(p, "wb").write(o)
+            o = b
+            for v, r in vals:
+                o = o.replace(v, ("<redacted:%s>" % r).encode())
+            if o != b:
+                open(p, "wb").write(o)
+        except OSError as e:
+            failed.append(e)
 # a key that the model committed is in the objects of the kept repo, and one can sit in the other files of .git (config,
 # COMMIT_EDITMSG, logs): look in both, and say which variable (and which file), never the value. When the objects cannot be read
 # (git fails, or runs past VS_SCAN_TIMEOUT seconds, 60 by default), say that the repo could not be checked.
@@ -189,7 +196,8 @@ def check(repo):
 ws = os.path.join(sys.argv[1], "ws")
 for name in sorted(os.listdir(ws)) if os.path.isdir(ws) else []:
     check(os.path.join(ws, name))
-' "$1" $secret_names 2>&3 || echo "warning: could not remove the secrets from $1" >&3
+sys.exit(1 if failed else 0)
+' "$1" $secret_names 2>&3 || { echo "warning: could not remove the secrets from $1" >&3; return 1; }
 }
 
 # What goes to the console or into a record is redacted BEFORE it is cut short: a key cut in two no longer matches its value.

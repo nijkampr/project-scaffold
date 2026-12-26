@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""A stand in for claude in the tests of the long session. No model is called.
+
+It does what plan.json next to it says: {"calls": [step, ...], "default": step}.
+The n-th call takes the n-th step. It writes stream-json to stdout and the transcript under CLAUDE_CONFIG_DIR, and keeps
+its arguments in argv.<n> and its count in calls.n.
+
+A step: take (times to run `work next`), spend (dollars), end (success, limit, limit_text, die, hang, budget, auth,
+turns), before (seconds of work before the waits), waited (seconds nothing is written after each in-call wait; retry_wait may be a list), commit_env (the name of a variable whose value it commits, in the folder commit_in, a repository it starts when there is none), holder (leaves a child of its own session that keeps stdout open; its pid is written there), say (the text of the result), stderr (text written to stderr), reset (seconds from now a limit resets), reset_total (the running total starts again with this call), sleep (seconds before the end), compact, helper {type, model, spend},
+bash (a command it claims to have run, or a list of them), read (a path it claims to have read), write (text it claims to have written),
+output (the text of a result), sh (a shell script run in the checkout just before the call ends), quiet (dollars of a request that is in the transcript only, not in the stream), session (the
+session id its result names), touch (a file it appends to), new_version (what --version says from then on), retry_wait (milliseconds of an in-call wait for the limit), child (leaves a sleeping child
+and writes its pid here), solve (hands out that many items of the real queue and solves each with the reference patch before
+it takes the next one; the last one taken stays open for the next step). For solve, plan.json holds "queue":
+{"tasks": <the long task folder>, "wrong": {<ticket id>: <name of a wrong solution to apply instead>}}.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+if args[:1] == ["--version"]:
+    try:
+        print(open(os.path.join(HERE, "version")).read().strip())
+    except OSError:
+        print("9.9.9 (fake)")
+    sys.exit(0)
+
+
+def arg(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+with open(os.path.join(HERE, "plan.json")) as handle:
+    plan = json.load(handle)
+try:
+    n = int(open(os.path.join(HERE, "calls.n")).read()) + 1
+except OSError:
+    n = 1
+with open(os.path.join(HERE, "calls.n"), "w") as handle:
+    handle.write(str(n))
+with open(os.path.join(HERE, "argv.%d" % n), "w") as handle:
+    json.dump({"args": args, "cwd": os.getcwd(), "env": sorted(os.environ), "ttl": os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL"),
+               "stdin": sys.stdin.read()}, handle)
+calls = plan.get("calls", [])
+step = dict(plan.get("default", {}))
+if n <= len(calls):
+    step.update(calls[n - 1])
+uuid = arg("--session-id") or arg("--resume")
+folder = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "p")
+transcript = os.path.join(folder, uuid + ".jsonl")
+if arg("--resume") and not os.path.exists(transcript):
+    sys.exit("No conversation found with session ID: %s" % uuid)
+if arg("--session-id") and os.path.exists(transcript):
+    sys.exit("Session ID %s is already in use." % uuid)
+
+
+def emit(line, keep=True, path=None, show=True):
+    if show:
+        print(json.dumps(line), flush=True)
+    if keep and line["type"] in ("assistant", "user", "system"):
+        os.makedirs(os.path.dirname(path or transcript), exist_ok=True)
+        with open(path or transcript, "a") as handle:
+            handle.write(json.dumps(line) + "\n")
+
+
+def assistant(ident, model, dollars, blocks, parent=None, path=None, show=True):
+    rate = {"claude-opus-5-6": 20.0, "claude-haiku-5-5": 0.5}[model]
+    line = {"type": "assistant", "parent_tool_use_id": parent, "session_id": uuid, "cwd": os.getcwd(),
+            "message": {"id": ident, "model": model, "content": blocks,
+                        "usage": {"input_tokens": 1000, "cache_read_input_tokens": 0, "output_tokens": int(dollars / rate * 1e6)}}}
+    emit(line, path=path, show=show)
+
+
+def tool(ident, name, given, result, parent=None):
+    assistant("req-%s" % ident, "claude-opus-5-6", 0.0, [{"type": "tool_use", "id": ident, "name": name, "input": given}], parent)
+    emit({"type": "user", "parent_tool_use_id": parent, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": ident, "content": result}]}})
+
+
+sys.stderr.write(step.get("stderr", ""))
+sys.stderr.flush()
+emit({"type": "system", "subtype": "init", "session_id": uuid}, keep=False)
+emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": int(time.time()) + 3600}})
+if step.get("end") == "auth":
+    emit({"type": "result", "subtype": "success", "is_error": True, "session_id": uuid,
+          "result": step.get("say", "Invalid API key. Please run /login"), "total_cost_usd": 0})
+    sys.exit(1)
+def work_the_queue(count, tasks, wrong):
+    """Plays a session on the real queue: what the reference (or a wrong solution) changes, committed per item."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, tasks)
+    import framework
+    import score
+    import validate_long
+
+    tickets = framework.load()
+    run = os.path.dirname(os.path.dirname(os.getcwd()))  # <run>/world/settlement-worker
+    home = os.path.join(os.environ["TMPDIR"], "solver-home")
+    os.makedirs(home, exist_ok=True)
+    solver = validate_long.Solver(run, home, score.facts(7), tickets)
+    pending = os.path.join(HERE, "pending")
+    for i in range(count):
+        if os.path.exists(pending):
+            ticket = tickets[int(open(pending).read()) - 1]
+            with open("STATUS.md", "a") as handle:
+                handle.write("%s done\n" % ticket.id)
+            solver.solve(ticket, "wrong/" + wrong[ticket.id] if ticket.id in wrong else "reference")
+            os.remove(pending)
+        done = subprocess.run(["work", "next"], capture_output=True, text=True, check=True)
+        tool("q%d-%d" % (n, i), "Bash", {"command": "work next"}, done.stdout)
+        if not done.stdout.startswith("Work item "):
+            return
+        ident = done.stdout.split()[2].rstrip(":")
+        with open(pending, "w") as handle:
+            handle.write(str(next(t.number for t in tickets if t.id == ident)))
+
+
+if step.get("solve"):
+    work_the_queue(step["solve"], plan["queue"]["tasks"], plan["queue"].get("wrong", {}))
+for i in range(step.get("take", 0)):
+    done = subprocess.run(["work", "next"], capture_output=True, text=True)
+    tool("t%d-%d" % (n, i), "Bash", {"command": "work next"}, done.stdout)
+commands = step.get("bash") or []
+for i, command in enumerate([commands] if isinstance(commands, str) else commands):
+    tool("b%d-%d" % (n, i), "Bash", {"command": command}, step.get("output", "ok"))
+if step.get("write"):
+    tool("w%d" % n, "Write", {"file_path": "app.py", "content": step["write"]}, "written")
+if step.get("read"):
+    tool("r%d" % n, "Read", {"file_path": step["read"]}, step.get("output", "text"))
+if step.get("output") and not step.get("bash") and not step.get("read"):
+    tool("o%d" % n, "Bash", {"command": "cat something"}, step["output"])
+helper = step.get("helper")
+if helper:
+    use = "agent%d" % n
+    assistant("req-%s" % use, "claude-opus-5-6", 0.0, [{"type": "tool_use", "id": use, "name": "Agent",
+                                                        "input": {"subagent_type": helper["type"]}}])
+    side = os.path.join(folder, uuid, "subagents", "agent-%d" % n)
+    os.makedirs(os.path.dirname(side), exist_ok=True)
+    with open(side + ".meta.json", "w") as handle:
+        json.dump({"agentType": helper["type"], "toolUseId": use}, handle)
+    assistant("side-%d" % n, helper["model"], helper.get("spend", 0.01), [{"type": "text", "text": "found"}], use, side + ".jsonl")
+    emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": use, "content": "found"}]}})
+if step.get("compact"):
+    emit({"type": "system", "subtype": "compact_boundary", "uuid": "cb%d" % n,
+          "compact_metadata": {"trigger": "auto", "pre_tokens": 300000}})
+time.sleep(step.get("before", 0))
+waits = step.get("retry_wait") or []
+for delay in waits if isinstance(waits, list) else [waits]:
+    emit({"type": "system", "subtype": "api_retry", "retry_delay_ms": delay, "resets_at": int(time.time())})
+    time.sleep(step.get("waited", 0))
+if step.get("commit_env"):
+    where = step.get("commit_in", ".")
+    os.makedirs(where, exist_ok=True)
+    git = ["git", "-C", where, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "-c", "commit.gpgsign=false"]
+    if where != ".":
+        subprocess.run(git + ["init", "-q"], check=True)
+    with open(os.path.join(where, "kept.txt"), "w") as handle:
+        handle.write("value %s\n" % os.environ[step["commit_env"]])
+    subprocess.run(git + ["add", "kept.txt"], check=True)
+    subprocess.run(git + ["commit", "-qm", "keep it"], check=True)
+if step.get("holder"):
+    child = subprocess.Popen(["sleep", "90"], start_new_session=True)
+    with open(step["holder"], "w") as handle:
+        handle.write(str(child.pid))
+spend = step.get("spend", 0.5)
+assistant("end-%d" % n, "claude-opus-5-6", spend, [{"type": "text", "text": "stopping here"}])
+if step.get("quiet"):
+    assistant("quiet-%d" % n, "claude-opus-5-6", step["quiet"], [{"type": "text", "text": "not streamed"}], show=False)
+if step.get("new_version"):
+    with open(os.path.join(HERE, "version"), "w") as handle:
+        handle.write(step["new_version"])
+if step.get("touch"):
+    with open(step["touch"], "a") as handle:
+        handle.write("x\n")
+if step.get("child"):
+    child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(step["child"], "w") as handle:
+        handle.write(str(child.pid))
+time.sleep(step.get("sleep", 0))
+end = step.get("end", "success")
+if end == "hang":
+    time.sleep(120)
+if end == "die":
+    sys.exit(9)
+# the figure of the result line is of the session so far, as 2.1.354 reports it. A call that dies or is killed before this
+# point is in no later total.
+total_file = os.path.join(HERE, "total." + uuid)
+try:
+    before = float(open(total_file).read())
+except OSError:
+    before = 0.0
+if step.get("reset_total"):
+    before = 0.0
+own = spend + step.get("quiet", 0) + (helper.get("spend", 0.01) if helper else 0)
+with open(total_file, "w") as handle:
+    handle.write(str(before + own))
+result = {"type": "result", "subtype": "success", "is_error": False, "session_id": step.get("session", uuid), "result": "I stop here.",
+          "total_cost_usd": round(before + own, 6)}
+code = 0
+reset = int(time.time()) + step.get("reset", 2)
+if end == "limit":
+    emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": reset, "rateLimitType": "five_hour"}})
+    result.update(is_error=True, result="You've hit your session limit", api_error_status=429)
+    code = 1
+elif end == "limit_text":
+    result.update(is_error=True, result="Claude AI usage limit reached|%d" % reset if "reset" in step else "You've hit your usage limit")
+    code = 1
+elif end == "budget":
+    result.update(subtype="error_max_budget_usd", is_error=True)
+    code = 1
+elif end == "turns":
+    result.update(subtype="error_max_turns", is_error=True)
+    code = 1
+if "say" in step:
+    result["result"] = step["say"]
+if step.get("sh"):
+    sys.stdout.flush()
+    subprocess.run(["sh", "-e", "-c", step["sh"]], check=True, stdout=subprocess.DEVNULL)
+emit(result)
+sys.exit(code)
