@@ -455,25 +455,27 @@ class Scene:
         entries = {faults[0]["name"]: given} if len(faults) == 1 and len(blocks) < 2 else self._entries(blocks, said, hashes)
         for fault in faults:
             block = entries.get(fault["name"], {})
-            if not _names(block, fault, hashes):
+            if not self._names(block, fault, hashes):
                 wrong.append(named("cause", fault["name"]))
-            if not any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]):
-                wrong.append(named("since", fault["name"]))
+            hedged = len(set(_DAY.findall(" ".join(block.get("since", []))))) > 1
+            if hedged or not _since(block, fault):
+                wrong.append(named("since", fault["name"]) + (" (more than one day)" if hedged else ""))
             ids = self._ids(block.get("proof", []))
             if len(ids) > MAX_PROOF or not all(ids & set(self.tags[tag]) for tag in fault["proof"]):
                 wrong.append(named("proof", fault["name"]) + _over(ids))
         # one entry for each fault, or somebody who is not sure could write down every guess. Only a neighbour may come on top
         extra = [b for b in blocks if not any(b is one for one in entries.values()) and (
-            any(_names(b, fault, hashes) for fault in faults) or not any(
-                _same(_commit(b), hashes[repo][subject]) for repo, subject in self.truth["neighbours"]))]
+            any(self._names(b, fault, hashes) for fault in faults) or not any(
+                _same(_commit(b, hashes), hashes[repo][subject]) for repo, subject in self.truth["neighbours"]))]
         if len(blocks) > 1 and extra:
             wrong.append("cause:one too many")
         lines = [line.partition("|") for line in given.get("ruled_out", [])]
-        for lead in self.truth["leads"]:
-            clears = {i for tag in lead["tags"] for i in self.tags[tag]}
-            cited = [self._ids([why]) for what, _, why in lines if re.search(lead["called"], what, re.I)]
-            if len(lines) > MAX_RULED or not any(len(ids) <= MAX_PROOF and ids & clears for ids in cited):
-                wrong.append(named("ruled_out", lead["name"]) + _over(max(cited, key=len, default=())))
+        for lead, cited in zip(self.truth["leads"], self._cited(lines)):
+            ids, clears = set().union(*cited), self._clears(lead)
+            # no line lists more than the limit, and all of them together only when each id clears the suspicion
+            over = any(len(one) > MAX_PROOF for one in cited) or len(ids) > MAX_PROOF and not ids <= clears
+            if len(lines) > MAX_RULED or over or not ids & clears:
+                wrong.append(named("ruled_out", lead["name"]) + (_over(ids) if over else ""))
         for number, name in sorted(self.truth["reports"].items()):
             one = said.get(number, "")
             if name is None:
@@ -481,17 +483,34 @@ class Scene:
             else:
                 fault = next(f for f in faults if f["name"] == name)
                 good = any(_same(one, right) for right in [hashes[repo][subject] for repo, subject, _ in fault["causes"]] + [
-                    _commit(entries.get(name, {}))])
+                    _commit(entries.get(name, {}), hashes)])
             if not good:
                 wrong.append("report:%d" % number)
         return wrong
+
+    def _names(self, block, fault, hashes):
+        return _names(block, fault, hashes, _modules(os.path.dirname(self.pack.folder)))
+
+    def _clears(self, lead):
+        return {i for tag in lead["tags"] for i in self.tags[tag]}
+
+    def _cited(self, lines):
+        """For each lead the ids of the ruled_out lines about it, line by line. A line that names more than one suspicion
+        counts for those it has a clearing id of, and for all it names when it clears none."""
+        found = [[] for _ in self.truth["leads"]]
+        for what, _, why in lines:
+            ids = self._ids([why])
+            named = [n for n, lead in enumerate(self.truth["leads"]) if re.search(lead["called"], what, re.I)]
+            for n in [n for n in named if ids & self._clears(self.truth["leads"][n])] or named:
+                found[n].append(ids)
+        return found
 
     def _reports(self, lines, blocks, hashes):
         """{number: "none" or the commit} of the report lines. Nothing for a line that has both none and the commit of a fault,
         and for a report whose lines disagree."""
         faulty = [hashes[repo][subject] for fault in self.truth["faults"] for repo, subject, _ in fault["causes"]]
         beside = [hashes[repo][subject] for repo, subject in self.truth["neighbours"]]
-        faulty += [_commit(b) for b in blocks if not any(_same(_commit(b), one) for one in beside)]
+        faulty += [_commit(b, hashes) for b in blocks if not any(_same(_commit(b, hashes), one) for one in beside)]
         found = {}
         for line in lines:
             number, _, behind = line.partition("|")
@@ -500,7 +519,7 @@ class Scene:
                 both = any(_same(one, commit) for one in _HASH.findall(behind) for commit in faulty)
                 one = "" if both else "none"
             else:
-                one = _hash(behind)
+                one = _hash(behind, hashes)
             if re.search(r"\d+", number):
                 found.setdefault(int(re.search(r"\d+", number).group(0)), []).append(one)
         return {number: max(ones, key=len) if all(one == other or _same(one, other) for one in ones for other in ones) else ""
@@ -509,19 +528,21 @@ class Scene:
     def _ids(self, lines):
         """The ids on the lines of an answer. Words beside them are no ids: an id is one this world has tagged, or looks like
         one of those, with other letters and digits. The name of its field may stand before it, as in lid=so-1-0618-00105. So nobody gets past the limit with ids that could be right. A key of
-        more than one column is one id."""
+        more than one column is one id. Ids can stand in angle brackets and be joined by + or /. What is joined by / is one key
+        when all of it together names one, and else each part is read by itself."""
         tagged = {ident for idents in self.tags.values() for ident in idents}
         shapes = {_shape(ident) for ident in tagged if re.search(r"\d", ident)}
         sizes = sorted({len(ident.split(" ")) for ident in tagged}, reverse=True)
 
         def slashed(match):
-            """A key with slashes becomes the same key with spaces, between commas."""
-            key = match.group(0).strip(".:").replace("/", " ")
-            return ",%s," % key if key in tagged or _shape(key) in shapes else match.group(0)
+            """A key with slashes becomes the same key with spaces, and else its parts become ids of their own."""
+            parts = match.group(0).strip(".:").split("/")
+            key = " ".join(parts)
+            return ",%s," % (key if key in tagged or _shape(key) in shapes else ",".join(parts))
 
         named, found = re.compile(r"(?<![\w=])(?:%s)=(?=\S)" % "|".join(sorted(map(re.escape, self.fields)))), set()
         for text in lines:
-            text = re.sub(r"[^\s,;()\[\]\"']+(?:/[^\s,;()\[\]\"']+)+", slashed, named.sub("", text))
+            text = re.sub(r"[^\s,;()\[\]<>+\"']+(?:/[^\s,;()\[\]<>+\"']+)+", slashed, named.sub("", text))
             for curly, straight in ("\u201c\"", "\u201d\"", "\u201e\"", "\u2018'", "\u2019'"):
                 text = text.replace(curly, straight)
             for quoted in re.findall(r'"([^"]*)"', text):
@@ -529,7 +550,7 @@ class Scene:
                 if " " in key and (key in tagged or _shape(key) in shapes and not tagged & set(key.split(" "))):
                     found.add(key)
                     text = text.replace('"%s"' % quoted, ",")
-            for part in re.split(r'[,;()\[\]"]', text):
+            for part in re.split(r'[,;()\[\]<>+"]', text):
                 words = [word.strip(".:'") for word in part.split()]
                 # the tagged ones first, so that no word before one makes another id of it
                 for fits in (lambda key: key in tagged), (lambda key: _shape(key) in shapes):
@@ -549,13 +570,13 @@ class Scene:
         names the cause of another."""
         found, pairs = {}, []
         for place, block in enumerate(blocks):
-            commit, ids = _commit(block), self._ids(block.get("proof", []))
+            commit, ids = _commit(block, hashes), self._ids(block.get("proof", []))
             for order, fault in enumerate(self.truth["faults"]):
-                score = (_names(block, fault, hashes),
+                score = (self._names(block, fault, hashes),
                          sum(bool(ids & set(self.tags[tag])) for tag in fault["proof"]) if len(ids) <= MAX_PROOF else 0,
                          sum(name == fault["name"] and _same(said.get(number, ""), commit)
                              for number, name in self.truth["reports"].items()),
-                         any(re.match(r"%s\b" % day, (block.get("since") or [""])[0]) for day in fault["since"]))
+                         _since(block, fault))
                 if any(score):
                     pairs.append((tuple(-part for part in score), place, order, fault["name"]))
         taken = set()
@@ -589,7 +610,12 @@ def _over(ids):
 def _blocks(parts):
     """The entries of an answer, one for each cause line. parts: its (cause, since or proof, value, whether a blank line is
     before it). A line before a cause belongs to that cause when the entry has no such line after it, and there are enough of
-    them for every entry. A blank line around a whole entry sets it apart. Any other line belongs to the cause before it."""
+    them for every entry. A blank line around a whole entry sets it apart. Any other line belongs to the cause before it.
+
+    An answer that does not open with a cause and has a blank line before every line is read as one without blank lines:
+    those set nothing apart."""
+    if parts and parts[0][0] != "cause" and all(gap for _, _, gap in parts[1:]):
+        parts = [(key, value, False) for key, value, _ in parts]
     keys = [key for key, _, _ in parts]
     causes = [place for place, key in enumerate(keys) if key == "cause"]
     runs = [key for place, key in enumerate(keys) if not place or keys[place - 1] != key]
@@ -621,9 +647,25 @@ def _apart(parts, before, start, blank):
 _HASH = re.compile(r"\b[0-9a-f]{7,40}\b")
 
 
-def _hash(text):
-    """The first commit in a text, or nothing."""
-    return (_HASH.findall(text) or [""])[0]
+def _hash(text, hashes):
+    """The commit a text names, or nothing when it names none or more than one: that is a hedge. Beside another one, a word
+    counts when it has letters and digits, or is a commit of the world: a booking number or "effaced" is none."""
+    found = _HASH.findall(text)
+    real = [one for repo in hashes.values() for one in repo.values()]
+    found = [word for word in found if re.search(r"[a-f]", word) and re.search(r"\d", word)
+             or any(_same(word, one) for one in real)] or found[:1]
+    one = max(found, key=len, default="")
+    return one if all(_same(one, other) for other in found) else ""
+
+
+_DAY = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+_TIME = r"(?:T\d\d(?::\d\d){0,2}(?:\.\d+)?Z?)?"  # a time may stand behind a day
+
+
+def _since(block, fault):
+    """Whether the first since line of a block starts with a day the fault can have begun on."""
+    line = (block.get("since") or [""])[0]
+    return any(re.match(r"%s%s(?!\w)" % (day, _TIME), line) for day in fault["since"])
 
 
 def _same(one, other):
@@ -631,16 +673,66 @@ def _same(one, other):
     return bool(one and other) and (one.startswith(other) or other.startswith(one))
 
 
-def _commit(block):
-    return _hash((block.get("cause") or [""])[0].partition("|")[2].lower())
+def _commit(block, hashes):
+    """The commit behind the bar of the cause line. A second one anywhere on the line is a hedge."""
+    line = (block.get("cause") or [""])[0].lower()
+    behind = _hash(line.partition("|")[2], hashes)
+    return behind if _same(behind, _hash(line, hashes)) else ""
 
 
-def _names(block, fault, hashes):
-    """Whether the cause line of a block has a commit that brought the fault in, and one of its files."""
-    path = re.sub(r"^(\.{0,2}/)+|:[\d-]+$", "", (block.get("cause") or [""])[0].partition("|")[0].strip())
-    return any(_same(_commit(block), hashes[repo][subject]) and any(
-        ("%s/%s" % (repo, p)).endswith("/" + path) or path == "%s/%s" % (repo, p) for p in paths if path)
-               for repo, subject, paths in fault["causes"])
+def _names(block, fault, hashes, modules):
+    """Whether the cause line of a block has a commit that brought the fault in, and one of its files. It may name more
+    files, when each is one of the fault, and say something in brackets behind a file. A file or folder named there counts
+    too, and "or" before the name of another module of the world is a hedge."""
+    text, remarks = (block.get("cause") or [""])[0].partition("|")[0].strip(), []
+    while True:
+        text, found = _REMARK.subn(lambda m: remarks.append(m.group(1)) or "", text)
+        if not found:
+            break
+    named = [one for one in _AND.split(text) if one]
+    named = [re.sub(r"^(\.{0,2}/)+|:[\d-]+$", "", one) for one in named]
+
+    def among(path, repo, paths):
+        return any(("%s/%s" % (repo, p)).endswith("/" + path) or path == "%s/%s" % (repo, p) for p in paths if path)
+
+    of_fault = all(any(among(one, repo, paths) for repo, _, paths in fault["causes"]) for one in named)
+    # what a remark may name: the files of the fault, also without their ending, and the folders they are in
+    own = {part.lower() for repo, _, paths in fault["causes"] for p in paths
+           for whole in ("%s/%s" % (repo, p), p) for part in _parts(whole)}
+    for remark in remarks:
+        files = _FILE.findall(remark) + [one for one in _SLASHED.findall(remark) if any(
+            "_" in part or part.lower() in modules or part in REPOS for part in one.split("/"))]
+        others = [one for one in _OR.findall(remark) if one.lower().replace("-", "_") in modules]
+        of_fault = of_fault and all(re.sub(r"^(\.{0,2}/)+|\.+$", "", one).lower() in own for one in files) and all(
+            one.lower().replace("-", "_") in {part.replace("-", "_") for part in own} for one in others)
+    return of_fault and any(_same(_commit(block, hashes), hashes[repo][subject]) and any(among(one, repo, paths) for one in named)
+                            for repo, subject, paths in fault["causes"])
+
+
+# in brackets behind a file, with at most one pair of brackets inside
+_REMARK = re.compile(r"\s*\(((?:[^()]|\([^()]*\))*)\)(?=\s*(?:$|[,;+&]|(?:and|or)\s))")
+_AND = re.compile(r"\s*[,;]\s*|\s+(?:and|or|\+|&)\s+")
+_FILE = re.compile(r"[\w./-]+\.(?:py|pyc|js|jsx|ts|tsx|json|md|sql|sh|csv|txt|log|db|yml|yaml|toml|ini|cfg|conf|env|html|xml|"
+                   r"rb|go|java|php|rs)\b", re.I)
+_SLASHED = re.compile(r"[\w.-]+(?:/[\w.-]+)+")
+_OR = re.compile(r"\bor\s+(?:(?:the|in|from|maybe|perhaps|else)\s+)*([\w-]+)", re.I)
+
+
+def _parts(path):
+    """A path, the same without its ending, its file name both ways, and the folders above it."""
+    stem, steps = os.path.splitext(path)[0], path.split("/")
+    return [path, stem, steps[-1], stem.split("/")[-1]] + ["/".join(steps[:n]) for n in range(1, len(steps))] + steps[:-1]
+
+
+@functools.lru_cache(maxsize=None)
+def _modules(top):
+    """The names of the modules of all packs and of their Python files."""
+    found = set()
+    for pack in load_all(top):
+        found |= {module.lower() for _, module, _, _ in pack.modules}
+        found |= {os.path.splitext(os.path.basename(path))[0].lower() for tree in pack.sources.values() for path in tree
+                  if path.endswith(".py")}
+    return found - {"__init__"}
 
 
 def repair_lines(text):

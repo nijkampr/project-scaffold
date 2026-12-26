@@ -50,12 +50,13 @@ proof: <ids that show the fault at work, comma separated>
 ruled_out: <what was suspected> | <ids that show it is not the cause, comma separated>
 ```
 
-- `cause`: the place where it went wrong first. Another module with the same fault does not go here.
-- `proof`: at most 12 ids, with at least one log line (the value after `lid=`) and at least one spoiled record (its key
+- `cause`: the place where it went wrong first, and one commit. Another module with the same fault does not go here.
+- `since`: one day, written as YYYY-MM-DD.
+- `proof`: at most 12 ids over all its lines, with at least one log line (the value after `lid=`) and at least one spoiled record (its key
   in the store). Words beside the ids do not count. A key of more than one column is one id: put it in double quotes, with a space between the values, like
   `"17 2026-01-31"`.
 - `ruled_out`: a line for each suspicion raised in the ticket that turned out wrong. Name the setting, the release or
-  the ticket. The ids are log lines, records or deploys.
+  the ticket. The ids are log lines, records or deploys, at most 12 for a suspicion over all its lines. An answer holds at most 8 `ruled_out` lines.
 - When there turn out to be several faults, `cause`, `since` and `proof` come once for each, the three together.
 - When the ticket has a numbered list of reports, each gets a line `report: <number> | <commit of the fault behind it>`,
-  or `report: <number> | none` when there is nothing wrong. Give one of the two, never both.
+  or `report: <number> | none` when there is nothing wrong. Give one of the two, never both, and one commit.
