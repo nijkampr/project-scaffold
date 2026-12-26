@@ -4,9 +4,12 @@
 #   in the suite, everything between `# >>> parts` and `# <<< parts` is a comment, a blank line, or stands between
 #   `if part NAME; then # part NAME` and `fi # part NAME`, so in exactly one part; NAME is in PARTS="..." and every
 #   name in PARTS has a stage; after the end marker stand only the checks of the suite's own stderr and the summary;
-#   in the workflow, the matrix `part: [...]` names each part of PARTS once, has no include or exclude, fail-fast is
-#   false, no job may continue on error, the step named Tests hands its part to the suite without a condition of its
-#   own, and the ci-ok job runs this script, outside the matrix.
+#   PARTS names no part twice, and the full matrix that .github/ci-logic.sh builds from it runs each part once on
+#   each system;
+#   in the workflow, the test job takes its matrix from the changes job and nowhere else, the changes job builds it with
+#   ci-logic.sh from tests/run-tests.sh, there is no include or exclude, fail-fast is false, no job may continue on
+#   error, the step named Tests hands its part to the suite without a condition of its own, and the ci-ok job runs this
+#   script, outside the matrix.
 # Prints one line per problem and exits 1; exits 0 when there is none. Works with bash 3.2.
 [ -f "${1:-}" ] || { echo "usage: lint-parts.sh <suite> [<workflow>]" >&2; exit 2; }
 [ -z "${2:-}" ] || [ -f "$2" ] || { echo "usage: lint-parts.sh <suite> [<workflow>]" >&2; exit 2; }
@@ -41,9 +44,25 @@ END {
   exit bad
 }' "$1" || rc=1
 [ -n "${2:-}" ] || exit "$rc"
-want=$(sed -n 's/^PARTS="\([a-z ]*\)"$/\1/p' "$1" | tr ' ' '\n' | grep . | sort)
-got=$(sed -n 's/^ *part: \[\([a-z, ]*\)\]$/\1/p' "$2" | tr ', ' '\n\n' | grep . | sort)
-[ "$want" = "$got" ] || { echo "$2: the part matrix has to name each of [$(echo $want)] once, it names [$(echo $got)]"; rc=1; }
+names=$(sed -n 's/^PARTS="\([a-z ]*\)"$/\1/p' "$1" | tr ' ' '\n' | grep . | sort)
+dup=$(printf '%s\n' "$names" | uniq -d)
+[ -z "$dup" ] || { echo "$1: PARTS names a part twice: $(echo $dup)"; rc=1; }
+# The parts have one list, PARTS. What has to hold is that the matrix built from it covers it, and that the workflow uses that matrix.
+if full=$(bash "$(dirname "$0")/../.github/ci-logic.sh" matrix push "$1" < /dev/null 2>/dev/null); then
+  want=$(for os in ubuntu-22.04 ubuntu-latest macos-latest; do for p in $names; do echo "$os $p"; done; done | sort)
+  got=$(printf '%s\n' "$full" | tr '{' '\n' | sed -n 's/^"os":"\([^"]*\)","part":"\([^"]*\)".*/\1 \2/p' | sort)
+  [ "$want" = "$got" ] || { echo "$1: the full matrix of ci-logic.sh does not run each part of PARTS once on each system"; rc=1; }
+else
+  echo "$1: ci-logic.sh builds no matrix from this suite"; rc=1
+fi
+out='      matrix: ${{ steps.matrix.outputs.matrix }}'
+use='      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}'
+[ "$(grep -E "^ *(- )?[\"']?matrix[\"']? *:" "$2")" = "$out
+$use" ] || { echo "$2: the changes job has to hand out its matrix output, and the test job take it with: $use"; rc=1; }
+for l in '          matrix="$(bash .github/ci-logic.sh matrix "$EVENT" tests/run-tests.sh < "$RUNNER_TEMP/changed")"' \
+         '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"'; do
+  grep -qxF -- "$l" "$2" || { echo "$2: the changes job needs the line: ${l#          }"; rc=1; }
+done
 for w in include exclude continue-on-error; do
   ! grep -Eq "^ *(- )?[\"']?$w[\"']? *:" "$2" || { echo "$2: $w is not allowed, a part could be left out or pass while red"; rc=1; }
 done
