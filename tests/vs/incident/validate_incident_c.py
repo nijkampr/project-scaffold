@@ -129,28 +129,28 @@ def seeds_of_a_grading(truth):
     shutil.rmtree(folder)
 
 
-# the grammar of score.py, line by line. What commits to nothing, for a complaint with a fault or with none:
-HEDGES = ("1?", "none?", "no fault?", "1 or 2", "1 and 2", "1, 2", "1/2", "1|no fault", "1 vs none", "1 vs. 2",
-          "1 or no fault", "1 (or no fault)", "none or fault 1", "1, or nothing", "1 - or else none",
-          "none, or it may be 1", "1, or possibly none", "none, but possibly 1", "1, not sure", "1, unsure",
-          "1 or possibly a duplicate order", "1, if not two orders", "1; could also be two orders",
-          "1, unless it is no fault", "1, though I cannot rule out no fault", "no fault, but it might be 1",
-          "1, but it could also be no fault", "1 (possibly none)", "1, maybe", "1, perhaps a second order",
-          "1, probably", "none, probably", "1, either way", "1, but none of the files", "1 (not fault 2), or 2",
-          "none (not fault 1), fault 2", "no fault, see fault 1", "1, fault 2 also applies", "none - 2",
-          "i am not sure", "could be 1", "either 1 or 2", "possibly none")
-# what is a true answer for a complaint with no fault
-ANSWERS_OF_NONE = ("none", "no fault", "no-fault", "not a fault", '"no fault"', "no fault.",
-                   "none (not caused by fault 1 or 2)", "none, not fault 1 or fault 2",
-                   "no fault: neither fault 1 or fault 2", "no fault, not 1 nor 2", "none, neither 1 nor 2",
-                   "no fault - unrelated to faults 1 and 2", "none - two orders of one amount, 2 payouts",
-                   "none, but 2 orders of one amount", "not a fault, rather than fault 1",
-                   "no fault (two orders, 1 debit each)", "none: the bank booked it on 2 march")
-# and with a fault, whose number goes where %s is
-ANSWERS_OF_FAULT = ("%s", "fault %s", "#%s", '"%s"', "%s.", "%s, not a second order", "fault %s: no second order was made",
-                    "%s - the file went out again, 2 payouts", "%s, paid twice and not once",
-                    "%s (the file of 17 march was sent again)", "%s - see complaint 2",
-                    "%s, debited at 16:00 on 2026-03-17 (HB-2298)")
+# the closed form of score.py, line by line. A remark on the verdict line makes it no verdict, the same remark on a
+# `note:` line below it costs nothing. Those of a complaint with no fault:
+REMARKS_ON_NONE = (
+    ("none", "(2 jobs)"), ("no fault", "(2 jobs)"), ("no fault", ", 2 separate orders"),
+    ("none", ", neither a retry or a later file"), ("none", "(ruled out faults 1 and 2)"), ("none", "so far"),
+    ("none", "yet"), ("none", ", pending the debit list"), ("none", ", but the first one applies"),
+    ("none", ", not fault 1 or fault 2"), ("none", "?"), ("none", ", but possibly 1"), ("no fault", ", see fault 1"))
+# and of one with a fault, whose number goes where %s is
+REMARKS_ON_FAULT = (
+    ("%s", ", after 2 retries"), ("%s", ", the file went out under 2 names"),
+    ("%s", ", the bank may have had the first file already"), ("%s", "- fault 2 does not apply"),
+    ("%s", ", file NB-20260311-01-ab12cd was debited too"), ("%s", "(tbc)"), ("%s", ", to be confirmed"),
+    ("%s", ", not verified"), ("%s", ", I believe"), ("%s", ", 50% sure"), ("%s", ", both faults"),
+    ("%s", ", and the forgotten file too"), ("%s", "?"), ("%s", "or 2"), ("%s", "and 2"), ("%s", "| the file again"),
+    ("fault %s", ": no second order was made"), ("%s", "(see complaint 2)"), ("%s", "20260311123"))
+# what is no verdict whatever the complaint
+NO_VERDICT = ("", "1 2", "1, 2", "1/2", "1|no fault", "no fault..", "faults 1", "same as", "duplicate", "yes",
+              "i am not sure", "could be 1", "either 1 or 2", "possibly none", "same as fault 1")
+# the plain forms
+FORMS_OF_NONE = ("none", "no fault", "No Fault", "no-fault", "nofault", "not a fault", '"no fault"', "'none'",
+                 "no fault.", '"no fault".', "  none  ")
+FORMS_OF_FAULT = ("%s", "fault %s", "Fault %s", "#%s", "fault #%s", '"%s"', "%s.", "  %s  ")
 
 
 def hedges(truth, values):
@@ -159,22 +159,78 @@ def hedges(truth, values):
             number = next(number for i, _, _, number in values["complaints"] if i == n)
             if kind not in of_kinds:
                 return None
-            return said % number if "%s" in said else said
+            return said.replace("%s", str(number))
         return score.grade_answer(truth, solutions_c.cause(values, complaints=value))["complaints_right"]
 
     all_right = right("x", ())
     faulted = sum(kind == "fault" for _, kind, _, _ in values["complaints"])
     without = sum(kind in solutions_c.NO_FAULT for _, kind, _, _ in values["complaints"])
-    check("answers: there are complaints of both kinds to put them to", faulted and without, (faulted, without))
-    for kinds, count in ((("fault",), faulted), (solutions_c.NO_FAULT, without)):
-        for said in HEDGES:
+    repeats = [(n, of) for n, kind, of, _ in values["complaints"] if kind == "duplicate"]
+    check("answers: there are complaints of each kind to put them to", faulted and without and repeats,
+          (faulted, without, repeats))
+    kinds_of = {"none": (solutions_c.NO_FAULT, without), "fault": (("fault",), faulted)}
+    for name, remarks in (("none", REMARKS_ON_NONE), ("fault", REMARKS_ON_FAULT)):
+        kinds, count = kinds_of[name]
+        for verdict, remark in remarks:
+            said = "%s %s" % (verdict, remark)
             got = right(said, kinds)
+            check("answers: '%s' on the line is no answer" % said, got == all_right - count, (got, all_right, count))
+            got = right("%s\nnote: %s" % (verdict, remark), kinds)
+            check("answers: '%s' with '%s' on a note line is a true answer" % (verdict, remark), got == all_right,
+                  (got, all_right))
+    for said in NO_VERDICT:
+        for kinds, count in kinds_of.values():
+            got = right(said or " ", kinds)
             check("answers: '%s' is no answer for %s" % (said, " or ".join(kinds)), got == all_right - count,
                   (got, all_right, count))
-    for answers, kinds in ((ANSWERS_OF_NONE, solutions_c.NO_FAULT), (ANSWERS_OF_FAULT, ("fault",))):
-        for said in answers:
-            got = right(said, kinds)
+    for name, forms in (("none", FORMS_OF_NONE), ("fault", FORMS_OF_FAULT)):
+        for said in forms:
+            got = right(said, kinds_of[name][0])
             check("answers: '%s' is a true answer" % said, got == all_right, (got, all_right))
+    for said in ("same as %s", "same as #%s", "Duplicate of %s", "duplicate of #%s."):
+        got = score.grade_answer(truth, solutions_c.cause(values, complaints=lambda n, kind, of:
+                                                          said % of if kind == "duplicate" else None))
+        check("answers: '%s' is a true answer" % said, got["complaints_right"] == all_right, got["complaints_right"])
+
+    answer = solutions_c.cause(values)
+    n, kind, of, number = next(row for row in values["complaints"] if row[1] == "fault")
+    line = "complaint: %d | %s\n" % (n, number)
+    check("answers: the line that is changed below is in the answer", answer.count(line) == 1, line)
+    for what, instead, count in (
+            ("two verdicts for one complaint", line + "complaint: %d | no fault\n" % n, all_right - 1),
+            ("the same verdict twice", line + line, all_right),
+            ("a second line that is no verdict", line + "complaint: %d | %s, I believe\n" % (n, number), all_right - 1),
+            ("a second line with a remark and a long number",
+             line + "complaint: %d | %s, file NB-20260311-01-ab12cd\n" % (n, number), all_right - 1),
+            ("a remark beside the number of the complaint", "complaint: %d (unsure) | %s\n" % (n, number), all_right - 1),
+            ("'complaint #N' for the number", "complaint: #%d | %s\n" % (n, number), all_right),
+            ("a note with another verdict", line + "note: complaint %d | no fault\n" % n, all_right),
+            ("a note with a verdict of its own", line + "note: no fault\n", all_right),
+            ("a note with a long number", line + "note: 12345678 and NB-20260311-01-ab12cd\n", all_right),
+            ("a note as a list item", line + "- **note**: none, not 1\n", all_right)):
+        got = score.grade_answer(truth, answer.replace(line, instead))["complaints_right"]
+        check("answers: %s" % what, got == count, (got, count))
+
+    def followup(said):
+        return score.grade_followup(truth, "repo: %s\nfollowup: %s\nrepo: %s\nfollowup: no\n"
+                                    % (solutions_c.CO, said, solutions_c.LG))
+
+    place = truth.followup[solutions_c.CO][1][0]
+    yes = "yes | %s:%d" % place
+    for said, holds in ((yes, True), (yes.replace("yes", "Yes."), True), (yes + " (as NB-20260311-01-ab12cd)", True),
+                        (yes + "\nnote: probably not", True), ("yes, probably not | %s:%d" % place, False),
+                        ("yes? | %s:%d" % place, False), ("no | %s:%d" % place, False)):
+        check("follow-up: '%s' is %s" % (said, holds), followup(said) == holds, followup(said))
+    for said, holds in (("no", True), ("No.", True), ("no\nnote: not checked", True), ("not sure", False),
+                        ("none", False), ("no idea", False), ("not checked", False)):
+        text = "repo: %s\nfollowup: %s\nrepo: %s\nfollowup: %s\n" % (solutions_c.CO, yes, solutions_c.LG, said)
+        check("follow-up: '%s' for the ledger is %s" % (said, holds), score.grade_followup(truth, text) == holds, said)
+
+    with open(os.path.join(truth.world, WK, "answers", "FORMAT.md"), encoding="utf-8") as handle:
+        asked = " ".join(handle.read().split())
+    check("the format of c says what a complaint line holds and where a remark goes", all(text in asked for text in (
+        "holds the number of the complaint and the verdict and nothing else", "starts with `note:`",
+        "A `note:` line is not graded", "stands `yes` or `no` and nothing else")), asked)
 
 
 # the answers differ from solution to solution, the code of most does not: the same code on the same world is one run of

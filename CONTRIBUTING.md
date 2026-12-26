@@ -251,13 +251,20 @@ The answer format is the one of `a`, and so are the rules, except for these part
 
 | Part | On incident c |
 |---|---|
-| faults | two faults, each with its own commit and jobs. The log line that shows one is the `debit listed` line of a second debit of a payout, or the `bank file sent` line of the file behind it: on the same day for the new names, on a later day for the forgotten file. A first debit looks like any other and does not count. An answer may give both places under one number: a complaint put to that number is right when it belongs to either fault. The value of a complaint is one verdict, a fault number, `no fault` or `same as <number>` (also `none`, `not a fault`, `fault <number>`), and after it a remark at most. A remark with a word of doubt or with another verdict counts as wrong, except where it denies other faults (`not fault 1 or 2`). The grammar is above `worded()` in `score.py` |
+| faults | two faults, each with its own commit and jobs. The log line that shows one is the `debit listed` line of a second debit of a payout, or the `bank file sent` line of the file behind it: on the same day for the new names, on a later day for the forgotten file. A first debit looks like any other and does not count. An answer may give both places under one number: a complaint put to that number is right when it belongs to either fault. The complaint line is closed, see below |
 | lead_redelivery | the pair is a `publish failed` line and a later line of the same job that shows it went on. The job may not be one that was paid twice. `HB-2268` and `HB-2298` may stand beside it |
 | lead_hand_run | either a line shows a double payment from before the run by hand of 17 March, or a line of that run stands with the `debit listed` line of a payment it sent that was debited once. Lines of that job and of the run by hand, the upload lines for `kadebank` from that morning, `HB-2279` and `HB-2298` may stand beside it |
 | lead_locks, lead_timeouts, lead_deploy | are no part of `c` |
 | stale | the ticket with the outdated statement is `HB-2237` |
 | followup | `checkout-api` is a yes, with the line in `refunds.py` that makes the key or the line that passes it on |
 | fix | the hidden tests are in `hidden_c/`, see below |
+
+On `c` two cells are graded as a whole, so a remark beside them does not pass and does not have to be read. The `FORMAT.md` of this incident says so to every side (`WORKSPACE_EDITS` in `incidents/c.py`): a remark goes on a `note:` line, which is not graded.
+
+- A complaint line is the number of the complaint (`N`, `#N`, `complaint N`) and, after the `|`, exactly one of: `N`, `fault N`, `#N`, `fault #N`; `no fault`, `no-fault`, `nofault`, `none`, `not a fault`; `same as N`, `same as #N`, `duplicate of N`, `duplicate of #N`. Case, one full stop and one pair of quotes around the cell do not count. Anything else makes the line wrong, and so does a second line with another verdict for the same complaint.
+- The cell of a follow-up before the `|` is `yes` or `no`, with or without a full stop. On `a` and `b` the first word counts, so `not sure` reads as `no` there.
+
+One complaint may still be wrong (`MAY_BE_WRONG`), as on `a`: a session that was told the form and writes a reason on one line anyway does not lose the part for that. The other keys are read from the start of their cell (the number, place, commit and deploy of a `fault` line) or by the ids in them (`evidence`, `ruled_out`, `outdated`), as on `a`, so words after them change nothing. A line is left out for a number of more than six digits only where such a number would be read as a line number, so naming a bank file, which has a date in it, costs nothing.
 
 The fix passes when all of this holds:
 

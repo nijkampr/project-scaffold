@@ -21,6 +21,25 @@ log_lines = resent_file.log_lines
 items = resent_file.items
 ended = resent_file.ended
 
+# The judge grades a complaint line and the yes or no of a follow-up as the whole of their cell (score.py, CLOSED), so
+# the format of this incident says so.
+WORKSPACE_EDITS = {"answers/FORMAT.md": [
+    ("## answers/followup.txt\n", """A `complaint` line holds the number of the complaint and the verdict and nothing else: a fault number, `no fault`, or
+`same as <number>`. A reason or any other remark goes on a line of its own directly below that starts with `note:`.
+A `note:` line is not graded. For example:
+
+```
+complaint: 40 | no fault
+note: whatever you want to add about complaint 40
+```
+
+## answers/followup.txt
+"""),
+    ("When the answer is no, the second line of the block is `followup: no`.\n",
+     "When the answer is no, the second line of the block is `followup: no`. Before the `|` stands `yes` or `no` and nothing\n"
+     "else. A remark goes on a `note:` line here too.\n"),
+]}
+
 W, C, L = "settlement-worker", "checkout-api", "ledger-service"
 
 R, I, T, N, S, M = world.AUTHORS

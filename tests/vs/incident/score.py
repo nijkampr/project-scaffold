@@ -109,7 +109,8 @@ class Truth:
 
     FAULTS = (SPLIT, WEEKLY, GATEWAY)
     SHARED_NUMBERS = False  # a number on two fault lines names neither fault in a complaint
-    WORDED = False  # a complaint's value in words counts by its first word
+    CLOSED = False  # a complaint's value and a follow-up's yes or no count by their first word
+    LONG_NUMBER = LONG_NUMBER  # which lines are left out for a long number
     HIDDEN_LIMIT = TEST_LIMIT  # seconds for the hidden tests
     INNOCENT_DEPLOYS = 1  # how many of the false leads are a release
     ANSWER_PARTS = ANSWER_PARTS
@@ -396,7 +397,11 @@ class TruthC(Truth):
 
     FAULTS = ("resent_file", "forgotten_file")
     SHARED_NUMBERS = True  # one fault to the reader, at two places: the number stands for both
-    WORDED = True  # "not a fault" is no fault, and a fault or none is no answer
+    CLOSED = True  # a complaint's verdict and a follow-up's yes or no are all their cell may hold
+    # only the line numbers that are read: a remark that names a bank file, which has a date in it, costs no line
+    LONG_NUMBER = {"fault": r"^[^|\d]*\d{7}|^[^|]*\| *[\w./-]*:(?:\d{1,6}-)?\d{7}",
+                   "followup": r"^[^|]*\| *[\w./-]*:(?:\d{1,6}-)?\d{7}",
+                   "outdated": r"^ *[\w./-]*:(?:\d{1,6}-)?\d{7}"}
     HIDDEN_LIMIT = 900  # they play weeks of the service many times over: a busy machine must not decide the verdict
     INNOCENT_DEPLOYS = 0
     ANSWER_PARTS = ("faults", "complaints", "lead_redelivery", "lead_hand_run", "stale")
@@ -512,7 +517,7 @@ def read_answer(path):
         return ""
 
 
-def fields(text, ignored=None):
+def fields(text, ignored=None, long_numbers=LONG_NUMBER):
     """(key, value) of each `key: value` line, markdown and list markers around it dropped. The numbers of the lines
     left out, too long or with too long a number, are added to `ignored`."""
     found = []
@@ -526,7 +531,7 @@ def fields(text, ignored=None):
         if not match:
             continue
         key, value = match.group(1).lower(), match.group(2).strip()
-        if key in LONG_NUMBER and re.search(LONG_NUMBER[key], value):
+        if key in long_numbers and re.search(long_numbers[key], value):
             if ignored is not None:
                 ignored.append(n)
             continue
@@ -581,56 +586,35 @@ def match_faults(truth, answered):
     return found
 
 
-# The answer for a complaint where the incident is WORDED, lower case. answers/FORMAT.md asks for `<fault number, or
-# "no fault", or "same as <number>">`; what is accepted is that, with the other ways of saying it, and a remark:
+# Where the answers are CLOSED, a complaint line holds the verdict and nothing else, as answers/FORMAT.md of that
+# incident says: the number of the complaint and, after the "|", one of these, in any case, with one full stop and one
+# pair of quotes around it dropped:
 #
-#   answer  = verdict [remark]
-#   verdict = ["fault "] ["#"] N                                    a fault, by the answer's own number
-#           | "no fault" | "no-fault" | "none" | "not a fault"      no fault
-#           | ("same as" | "duplicate of") ["complaint "] ["#"] N   a repeat of complaint N
-#   remark  = any text that holds, outside a denial:
-#             - no word of doubt (DOUBT, a question mark among them)
-#             - no other verdict: no words for "no fault" after a fault, and no number of another fault (after a verdict
-#               that is no number: of any fault). A number of a fault is "fault N", "#N" or a digit of its own; a
-#               digit counts something else before a unit or a month ("2 payouts", "3 march") and after a word that
-#               says what it numbers ("complaint 2", "same as 2")
-#   denial  = ("not" | "neither" | "nor" | "rather than" | "unrelated to") [filler] faults
-#   faults  = ["fault " | "faults "] ["#"] N, more of them joined by ",", "/", "or", "nor" or "and"
+#   N, fault N, #N, fault #N                                        a fault, by the answer's own number
+#   no fault, no-fault, nofault, none, not a fault                  no fault
+#   same as N, same as #N, duplicate of N, duplicate of #N          a repeat of complaint N
 #
-# Whatever else is written is no answer.
-_VERDICT = re.compile(r'["\']?(?:(?P<none>no[ -]?fault|none|not a fault)|'
-                      r'(?:same as|duplicate of) +(?:complaint +)?#?(?P<same>\d+)|(?:fault +)?#?(?P<fault>\d+))(?!\w|[-/.]\d)')
-_ONE = r"(?:faults? +)?#?\d+\b"
-_DENIAL = re.compile(r"\b(?:not|neither|nor|rather than|unrelated to)\b"
-                     r"(?: +(?:caused|by|due|to|either|of|the|from|part|in|one|with|a result))*"
-                     r" +%s(?: *(?:,|/|\bor\b|\bnor\b|\band\b)(?: *(?:or|nor|and)\b)? *%s)*" % (_ONE, _ONE))
-DOUBT = re.compile(r"\?|\b(?:or|either|vs|versus|if|unless|whether|possibly|possible|maybe|perhaps|probably|probable|"
-                   r"likely|presumably|seemingly|apparently|could|might|may|unsure|uncertain|unclear|not sure|"
-                   r"not certain|not clear|cannot|can't|can not|alternatively|otherwise|guess|suspect|i think|"
-                   r"assume|assuming|tentative|tentatively|seems|appears)\b")
-_NOT_A_FAULT = re.compile(r"\b(?:no[ -]?fault|none|not a fault)\b")
-_NUMBERED = re.compile(r"(?:\bfaults? +#?|(?<!complaint )(?<!ticket )(?<!same as )(?<!duplicate of )#)(\d+)\b|"
-                       r"(?<![\w#.:/-])(?<!complaint )(?<!complaints )(?<!ticket )(?<!part )(?<!attempt )(?<!batch )"
-                       r"(?<!same as )(?<!duplicate of )(?<!march )([1-9])(?![\w:/]|[.,-]\d|[ -]*(?:orders?|payouts?|"
-                       r"times|payments?|files?|debits?|lines?|days?|cents?|march)\b)")
+# Anything else on the line, before or after the "|", makes it no verdict. A reason goes on a `note:` line, which is not
+# read.
+_VERDICT = re.compile(r"(?P<none>no[ -]?fault|none|not a fault)|(?:same as|duplicate of) +#?(?P<same>\d+)|"
+                      r"(?:fault +)?#?(?P<fault>\d+)")
+_COMPLAINT = re.compile(r"(?:complaint +)?#?\d+")
 
 
-def worded(what):
-    """The verdict of an answer as the grammar above has it, as (kind, number); None where it is none."""
-    verdict = _VERDICT.match(what)
-    if not verdict:
+def bare(cell):
+    """A cell of a closed line: trimmed, lower case, without one full stop and one pair of quotes around it."""
+    cell = re.sub(r"\.$", "", cell.strip().lower())
+    if len(cell) > 1 and cell[0] == cell[-1] and cell[0] in "\"'":
+        cell = re.sub(r"\.$", "", cell[1:-1].strip())
+    return cell
+
+
+def closed(number, what):
+    """The verdict of a closed complaint line as (kind, number); None where the line is none."""
+    verdict = _VERDICT.fullmatch(bare(what))
+    if not verdict or not _COMPLAINT.fullmatch(bare(number)):
         return None
-    remark = _DENIAL.sub(" ", what[verdict.end():])
-    if DOUBT.search(remark):
-        return None
-    kind = verdict.lastgroup
-    number = verdict.group(kind)
-    if kind == "fault" and _NOT_A_FAULT.search(remark):
-        return None
-    others = {first or second for first, second in _NUMBERED.findall(remark)}
-    if others - ({number} if kind == "fault" else set()):
-        return None
-    return kind, number
+    return verdict.lastgroup, verdict.group(verdict.lastgroup)
 
 
 def classified(truth, pairs, number_of):
@@ -639,13 +623,14 @@ def classified(truth, pairs, number_of):
     for key, value in pairs:
         if key == "complaint":
             number, _, what = value.partition("|")
-            number = re.match(r"\D*(\d+)", number)
-            if number:
-                given.setdefault(int(number.group(1)), []).append(what.strip().lower())
+            found = re.match(r"\D*(\d+)", number)
+            if found:
+                given.setdefault(int(found.group(1)), []).append((number, what.strip().lower()))
 
-    def meaning(what):
-        if truth.WORDED:
-            said = worded(what)
+    def meaning(line):
+        number, what = line
+        if truth.CLOSED:
+            said = closed(number, what)
             if said is None:
                 return None
             kind, number = said
@@ -662,7 +647,7 @@ def classified(truth, pairs, number_of):
     for number, (kind, fault, of) in truth.key["complaints"].items():
         # a duplicate may be called what it is, or be given the fault of the complaint it repeats
         wanted = {"same as %s" % of, fault or "no fault"} if kind == "duplicate" else {fault or "no fault"}
-        said = {meaning(what) for what in given.get(number, [])}
+        said = {meaning(line) for line in given.get(number, [])}
         # a set is a number the answer gave two faults: it stands for both
         said = {next((key for key in wanted if key in one), None) if isinstance(one, frozenset) else one for one in said}
         right += bool(said) and said <= wanted
@@ -672,7 +657,7 @@ def classified(truth, pairs, number_of):
 def grade_answer(truth, text):
     """One cause answer: its parts, and what was seen of it."""
     ignored = []
-    pairs = fields(text, ignored)
+    pairs = fields(text, ignored, truth.LONG_NUMBER)
     evidence = {i for key, value in pairs if key == "evidence" for i in IDS.findall(value)}
     outdated = {truth.resolve(value.partition("|")[0].strip().split(":")[0]) for key, value in pairs
                 if key == "outdated"}
@@ -718,14 +703,14 @@ def grade_answer(truth, text):
 def grade_followup(truth, text):
     """Both other repos, each with the right yes or no; a yes with one of the lines the key accepts."""
     answers, repo = {}, None
-    for key, value in fields(text):
+    for key, value in fields(text, long_numbers=truth.LONG_NUMBER):
         if key == "repo":
             repo = value.strip("./ ").lower()
         elif repo and key == "followup":
             answers[repo] = value
     for name, (affected, lines) in truth.followup.items():
         said, _, where = answers.get(name, "").partition("|")
-        if not said.strip().lower().startswith(affected):
+        if not (bare(said) == affected if truth.CLOSED else said.strip().lower().startswith(affected)):
             return False
         if affected == "yes" and not any(covers(truth, where.strip(), line) for line in lines):
             return False
