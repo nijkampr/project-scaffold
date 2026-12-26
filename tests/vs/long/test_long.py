@@ -1463,9 +1463,9 @@ def several_faults_cases(tmp, base, known):
     twice.fault("late", [("checkout-api", fault, price), ("checkout-api", first, price)], (scene.day(-3), scene.day(-2)), ("bad",))
     twice.fault("old", ("checkout-api", first, store), scene.day(-6), ("early",))
     case("the reference names the first commit of a fault that has two", twice.answer(block % (("late",) * 3), hashes) == late)
-    other = twice.answer("since: {since:late:1}\nsince: {since:late:7}\nsince: {since:old:1}\n", hashes)
+    days = twice.answer("since: {since:late:1}\nsince: {since:late:7}\nsince: {since:old:1}\n", hashes)
     case("an answer can name another day that is accepted, and a fault with fewer days gives its last",
-         other == "since: %s\nsince: %s\nsince: %s\n" % (scene.day(-2), scene.day(-2), scene.day(-6)), other)
+         days == "since: %s\nsince: %s\nsince: %s\n" % (scene.day(-2), scene.day(-2), scene.day(-6)), days)
     for label, text, wrong in (
             ("the first", whole, []),
             ("the second, also in the report", whole.replace(one, two), []),
