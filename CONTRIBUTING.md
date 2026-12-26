@@ -75,7 +75,7 @@ AGENTS.md, CLAUDE.md   the rules for an agent working on this repo (CLAUDE.md on
 VERSION                the kit version, one line
 kit/                   agents, skills, hooks, output-styles, lib (status line), settings.example.json:
                        install.sh copies these to ~/.claude
-                       personas/: new-project.sh --personas copies it into a repo
+                       personas/: install.sh installs it, new-project.sh --personas copies it into a repo
 template/              CLAUDE.md and PROGRESS.md, added by the default size,
                        --docs and --run
 template-docs/         docs/adr/, docs/brief-template.md and .claude/check-adrs.sh (--docs)

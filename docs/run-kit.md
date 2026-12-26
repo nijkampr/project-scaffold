@@ -14,8 +14,9 @@ Add it to a repo with `new-project.sh --run`, see [install](install.md#add-the-k
 - `.claude/builder-rules.md`: how every builder works in this repo.
 - `.claude/ci-green.sh`, `.claude/gate.sh` and `.claude/gate.conf`: the two CI scripts and the per-repo defaults for the gate (`CI_CHECK`, `CI_APPROVAL_LABEL`, `CI_APPROVAL_ACTORS`), all commented out.
 - `.claude/pr-text-check.sh`: the check of the PR title and description before the merge, see [the PR text check](#the-pr-text-check).
-- `docs/personas/`: the review personas.
 - `docs/adr/`, `docs/brief-template.md` and `.claude/check-adrs.sh`: the ADR folder, the brief template and the check, the same files as `new-project.sh --docs` adds. Leave them out with `--run --no-docs`. `--docs` and `--no-docs` together are an error (exit 2). See [decisions and docs](decisions-and-docs.md).
+
+The review personas are not copied into the repo. The `reviewer` reads the installed ones in `~/.claude/personas/`, or `docs/personas/` when the repo has that folder. Add `--personas` for a copy your team shares and edits.
 
 ## Start a run
 
@@ -56,7 +57,7 @@ This is why Claude reads the ADRs before it writes the handoff: the list in the 
 
 A worktree is a second checkout of the repo in another folder (`git worktree add`). Builders each get one, so they do not overwrite each other. `builder-rules.md` puts them outside the repo, for example `../wt-<ticket>`.
 
-**The progress log.** From the moment the run starts, the coordinator keeps the log by itself: item, status, PR, head SHA, CI result, merge SHA, decisions, what is blocked on you. Builders report to the coordinator and never edit it. Their worktree has its own copy, so an edit there would land in their PR and collide with the other builders.
+**The progress log.** From the moment the run starts, the coordinator keeps the log by itself. It holds only what git, GitHub and the tickets cannot tell a fresh session: a question for you, a decision and why, work left open, and which head passed review. It is not a status board: PR, head, CI result and merge are on GitHub. Builders report to the coordinator and never edit it. Their worktree has its own copy, so an edit there would land in their PR and collide with the other builders.
 
 ## The loop
 
@@ -115,12 +116,13 @@ Open work: 1. search-api   2. search-ui (needs 1)
 .claude/ci-green.sh 12 4f2a9c1 > "$TMPDIR/ci-12.log" 2>&1 &
 ```
 
-Then it starts one fresh `reviewer` on the diff, the ticket and two personas. The progress log now says:
+Then it starts one fresh `reviewer` on the diff, the ticket and two personas. The builder left a question, so the progress log gets one line:
 
-| Item | Status | PR | Head | CI | Merged | Notes |
-|---|---|---|---|---|---|---|
-| search-api | in review | 12 | 4f2a9c1 | waiting | | review round 1 running next to CI |
-| search-ui | todo | | | | | needs search-api |
+```markdown
+## Blocked / needs the owner
+
+- search-api: the ticket does not say what an empty query returns.
+```
 
 **4. CI finishes.** The log file holds one line when `ci-green.sh` is done (wrapped here):
 
@@ -132,7 +134,7 @@ RESULT 12 GREEN {"verdict":"GREEN","head":"4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4
 
 Exit 0 means CI is green on that head. It does not mean the PR may merge.
 
-**5. The reviewer answers** with a verdict per persona, see [the sample verdict](daily-use.md#one-review-at-the-end). Both pass. If one had said "fix needed", the builder would fix and push, the head would change, CI would run again and a new reviewer would look at the new head.
+**5. The reviewer answers** with a verdict per persona, see [the sample verdict](daily-use.md#one-review-at-the-end). Both pass, and the coordinator appends one line to the log: review round 1 passed on 4f2a9c1. If one had said "fix needed", the builder would fix and push, the head would change, CI would run again and a new reviewer would look at the new head.
 
 **6. The gate, from the gate worktree.** The coordinator passes the SHA the reviewer saw. The answer is one line, wrapped here:
 
@@ -378,7 +380,7 @@ With one human, keep `required_approving_review_count` at 0 and use the label if
 
 ## Budget
 
-The handoff file has a Budget section: a limit in a unit the coordinator can count (PRs merged, review rounds, hours of wall-clock time), a point to pause and report, and a point to start no new work. The coordinator writes the start and the running count in the progress log. It cannot read `/usage` or the status line: they are displays for you, and a session has no tool that returns its own cost. For a dollar stop, you give the figure at each milestone, and without one the run goes on by the count. With ccusage installed, the kit's status line caches the spend of the machine for the day in `~/.claude/.cache/statusline-cost.json` (`today`, in dollars). The coordinator can read that file, but it counts every session on the machine, so it writes the figure at the start and stops on the difference. Size the limit for the work: one that is too small makes Claude stop early.
+The handoff file has a Budget section: a limit in a unit the coordinator can count (PRs merged, review rounds, hours of wall-clock time), a point to pause and report, and a point to start no new work. The coordinator writes the start in the progress log, and the running count when git and GitHub cannot give it. It cannot read `/usage` or the status line: they are displays for you, and a session has no tool that returns its own cost. For a dollar stop, you give the figure at each milestone, and without one the run goes on by the count. With ccusage installed, the kit's status line caches the spend of the machine for the day in `~/.claude/.cache/statusline-cost.json` (`today`, in dollars). The coordinator can read that file, but it counts every session on the machine, so it writes the figure at the start and stops on the difference. Size the limit for the work: one that is too small makes Claude stop early.
 
 ## The CI scripts, rule by rule
 

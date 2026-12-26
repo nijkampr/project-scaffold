@@ -102,7 +102,7 @@ A skill is a folder with a `SKILL.md`: a few lines of [front matter](glossary.md
 
 | Skill | Use it | What it does |
 |---|---|---|
-| `handoff` | Before you clear, quit or leave, or when the context is large | Updates the progress log (state table, a dated note ending in "Next"), says what is uncommitted or unpushed and asks, checks a run handoff file against reality, and tells you what to type in the next session. |
+| `handoff` | Before you clear, quit or leave, or when the context is large | Adds a short dated note ending in "Next" to the progress log, says what is uncommitted or unpushed and asks, checks a run handoff file against reality, and tells you what to type in the next session. |
 | `pickup` | At the start of a session | Reads the log, takes the newest "Next", checks git and open pull requests, reports where they disagree and proposes the first step before anything is built. |
 
 The source is in [kit/skills/](../kit/skills/). Edit your copy in `~/.claude/skills/` like an agent file. Claude Code watches `~/.claude/skills/` and normally picks up a new skill in the open session. If `/handoff` is not found, run `/reload-skills` or start a new session.

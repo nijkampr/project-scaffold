@@ -31,14 +31,15 @@ You can also download the ZIP and unpack it anywhere. The commands in these docs
 The figure shows where every file lands: once per machine from `install.sh`, and per repository from `new-project.sh`.
 
 <p align="center">
-  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs and personas too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.">
+  <img src="assets/what-lands-where.svg" width="940" alt="Two panels. Once per machine, install.sh puts six agents, the review personas, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template and the ADR check, --personas adds a copy of the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check and brings the docs too. CLAUDE.md and the progress log come with the default, --docs and --run, and not with --personas alone, which adds only docs/personas/ and scaffold-version. The flag --golden adds the golden case runner and one example case, and --run does not bring them.">
 </p>
 
-It copies 15 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 15 does not include, and a list of what it installed, `~/.claude/scaffold-manifest`, which no count includes. `--uninstall` later reports 16 files removed.
+It copies 29 files into `~/.claude/` and skips every file that already exists. It also writes a version note, `~/.claude/scaffold-version`, which the count of 29 does not include, and a list of what it installed, `~/.claude/scaffold-manifest`, which no count includes. `--uninstall` later reports 30 files removed.
 
 | From the kit | To |
 |---|---|
 | `kit/agents/*.md` (six agents) | `~/.claude/agents/` |
+| `kit/personas/` (12 personas, their README and one figure) | `~/.claude/personas/` |
 | `kit/skills/<name>/SKILL.md` (two skills, `handoff` and `pickup`) | `~/.claude/skills/<name>/SKILL.md` |
 | `kit/hooks/*.sh` (three hooks) | `~/.claude/hooks/` |
 | `kit/output-styles/direct.md` (one output style, installed but not switched on, see [reference](reference.md#the-output-style)) | `~/.claude/output-styles/` |
@@ -46,10 +47,10 @@ It copies 15 files into `~/.claude/` and skips every file that already exists. I
 | `kit/lib/statusline-cost.sh` | `~/.claude/lib/statusline-cost.sh` |
 | `kit/settings.example.json` | `~/.claude/settings.json`, or `settings.scaffold.json` (see [the merge flow](#settings-the-merge-flow)) |
 
-In a fresh home folder it prints one `added:` line per file, then a summary and what to do next. This is the real output, with the middle `added:` lines left out. The summary line reads `What happened: 15 file(s) added, 0 skipped because they already exist (nothing was overwritten).`
+In a fresh home folder it prints one `added:` line per file, then a summary and what to do next. This is the real output, with the middle `added:` lines left out. The summary line reads `What happened: 29 file(s) added, 0 skipped because they already exist (nothing was overwritten).`
 
 <p align="center">
-  <img src="assets/install-output.svg" width="940" alt="The output of bash install.sh on a machine without a Claude settings file. One added line per file, 15 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: 15 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.">
+  <img src="assets/install-output.svg" width="940" alt="The output of bash install.sh on a machine without a Claude settings file. One added line per file, 29 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: 29 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.">
 </p>
 
 **Files you already have are skipped.** If you have your own `scout.md` or a hook with the same name, yours stays and the kit's is not installed. The script prints `skip (exists): ...` for each. Compare with `diff ~/project-scaffold/kit/agents/scout.md ~/.claude/agents/scout.md`. To get the kit version, see [updating](#updating).
@@ -90,14 +91,14 @@ The right half of [the figure above](#what-installsh-does) shows which flag brin
 | Size | Flag | Adds | Use it for |
 |---|---|---|---|
 | **Just build** | none | `CLAUDE.md`, `PROGRESS.md` | Almost everything: build, fix, push, open a PR. |
-| **With reviewers** | `--personas` | `docs/personas/` only: 12 personas, their README and one figure | When you want structured reviews at the end. |
+| **Own personas** | `--personas` | `docs/personas/` only: a copy of the 12 personas, their README and one figure | A team that edits the personas and shares them in the repo. Reviews work without it: the installed ones are used. |
 | **With decisions** | `--docs` | The default, plus `docs/adr/` (index and template), `docs/brief-template.md` and `.claude/check-adrs.sh`. See [decisions and docs](decisions-and-docs.md). | When decisions have to bind and stay written down. |
 | **Golden cases** | `--golden` | The default, plus `.claude/golden/`: a runner, a README and one example case. See [golden cases](golden.md). | Checking that Claude still does what the repo needs after you change `CLAUDE.md` or an agent. Spends real tokens, so it asks first. |
-| **Run kit** | `--run` | Everything above, including the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
+| **Run kit** | `--run` | The default and the `--docs` files, plus `.claude/handoff.md`, `builder-rules.md`, `ci-green.sh`, `gate.sh`, `gate.conf`, `pr-text-check.sh` | Long builds with many PRs. See [run kit](run-kit.md). |
 
 Every size also writes `.claude/scaffold-version`. So `--personas` alone writes the persona folder (14 files) and the version note.
 
-`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. A `CLAUDE.md` that is still the kit's template (the current one or an earlier version, byte for byte) is skipped too, without a word about merging. One you changed gets the template saved as `.claude/scaffold-CLAUDE.md` and the merge prompt again, as on a first run: delete the saved copy once you have merged. Commit what it adds, including `docs/personas/`: they are meant to live in the repo, so reviewers share them. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
+`--docs` and `--personas` can be combined: `--personas --docs` adds only those two sets, without `CLAUDE.md`. Run it again with a bigger size later: existing files are skipped, only new ones are added, and an existing `docs/adr/README.md` is never replaced. A `CLAUDE.md` that is still the kit's template (the current one or an earlier version, byte for byte) is skipped too, without a word about merging. One you changed gets the template saved as `.claude/scaffold-CLAUDE.md` and the merge prompt again, as on a first run: delete the saved copy once you have merged. Commit what it adds. A `docs/personas/` folder is meant to live in the repo, so reviewers share it, and it wins over the installed personas. The run kit also needs gh and jq, and stops with nothing changed if they are missing.
 
 **Options.**
 

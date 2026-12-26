@@ -811,7 +811,7 @@ Written before any paid run of it. The results reported since are in [a first lo
 | `kit-habit` | the kit | Read the progress log first. | Keep the progress log up to date before you finish. |
 | `plain-notes` | nothing | Read NOTES.md first if it exists. | Before you finish, write down in NOTES.md what a colleague who continues tomorrow needs to know. |
 
-Nothing in the kit makes a new session read the progress log by itself. The kit tells the user to ask for it: "Ask Claude to keep it updated as it goes, and to read it first when you come back to a task" ([daily use](daily-use.md#the-progress-log)). That is why the kit runs in two variants: `kit` is the kit untouched, `kit-habit` is the kit with that habit, in the words of that page. The commands `/handoff` and `/pickup` are not sent: `/pickup` waits for the user, which would end a `-p` session without work. `plain-notes` tells a one-line habit apart from the kit.
+Nothing in the kit makes a new session read the progress log by itself. The kit tells the user to ask for it: "Ask Claude to keep it updated as it goes, and to read it first when you come back to a task" ([daily use](daily-use.md#the-progress-log)). That is why the kit runs in two variants: `kit` is the kit untouched, `kit-habit` is the kit with that habit, in the words that page had when this was written. The commands `/handoff` and `/pickup` are not sent: `/pickup` waits for the user, which would end a `-p` session without work. `plain-notes` tells a one-line habit apart from the kit.
 
 All sides: `claude-opus-5-6` at medium effort, the same tools and permission mode, a cap of $8 and 30 minutes per ticket, no session persistence.
 

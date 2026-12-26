@@ -817,12 +817,12 @@ hxi() { # <description> <want exit> <text the output must hold> <mode flags, may
 }
 hxc() { local d="$1"; count=$((count + 1)); if eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
 hxh="$c1/home"; rm -rf "$hxh"; mkdir -p "$hxh"
-hxi "hostile env: install.sh, relative path and CDPATH, adds the kit files" 0 "15 file(s) added" ""
+hxi "hostile env: install.sh, relative path and CDPATH, adds the kit files" 0 "29 file(s) added" ""
 hxc "hostile env: install.sh really wrote the files" '[ -f "$hxh/.claude/agents/scout.md" ] && [ -x "$hxh/.claude/hooks/session-bloat-warn.sh" ]'
 hxi "hostile env: install.sh --check finds everything the same" 0 "Everything is the same as the kit" "--check"
 printf 'mine\n' > "$hxh/.claude/agents/scout.md"
 hxi "hostile env: install.sh --update saves the changed file" 0 "updated: .claude/agents/scout.md" "--update"
-hxi "hostile env: install.sh --uninstall removes the kit files" 0 "removed 16 file(s)" "--uninstall"
+hxi "hostile env: install.sh --uninstall removes the kit files" 0 "removed 30 file(s)" "--uninstall"
 hxn="$c1/newrepo"; rm -rf "$hxn"; mkdir -p "$hxn"; git init -q "$hxn"
 o=$(cd "$c1" && lim 60 hostile bash scaf/new-project.sh --run "$hxn" 2>&1); rc=$?
 hxc "hostile env: new-project.sh --run, relative path and CDPATH, adds the kit files" '[ "$rc" = 0 ] && [ -f "$hxn/CLAUDE.md" ] && [ -f "$hxn/.claude/gate.sh" ] && [[ "$o" == *"added: CLAUDE.md"* ]]'
@@ -2546,7 +2546,8 @@ np_case() { # <description> <flags> <want present> <want absent>   (the last two
 docs_files="docs/adr/README.md docs/adr/000-template.md docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: the default adds no docs folder" "" "CLAUDE.md PROGRESS.md" "docs .claude/check-adrs.sh"
 np_case "new-project: --docs adds the four files" "--docs" "CLAUDE.md PROGRESS.md $docs_files" ".claude/gate.sh docs/personas"
-np_case "new-project: --run adds them too" "--run" "$docs_files .claude/gate.sh .claude/pr-text-check.sh .claude/handoff.md docs/personas/README.md" ""
+np_case "new-project: --run adds them too, and no personas" "--run" "$docs_files .claude/gate.sh .claude/pr-text-check.sh .claude/handoff.md" "docs/personas"
+np_case "new-project: --run --personas puts the personas in the repo too" "--run --personas" ".claude/gate.sh docs/personas/README.md docs/personas/engineering/meticulous-qa.md" ""
 np_case "new-project: --personas alone adds no docs files" "--personas" "docs/personas/README.md" "docs/adr docs/brief-template.md CLAUDE.md"
 np_case "new-project: --personas with --docs adds both and no CLAUDE.md" "--personas --docs" "docs/personas/README.md $docs_files" "CLAUDE.md"
 np_case "new-project: --docs --personas gives the same as --personas --docs" "--docs --personas" "docs/personas/README.md $docs_files" "CLAUDE.md"
@@ -2649,7 +2650,7 @@ npnew; o=$(bash "$P" --docs --no-docs "$np" 2>&1); rc=$?
 npis "new-project: --docs with --no-docs is an error, exit 2, nothing written" '[ "$rc" = 2 ] && [[ "$o" == *"contradict"* ]] && [ ! -e "$np/CLAUDE.md" ] && [ ! -e "$np/.claude" ]'
 npnew; o=$(bash "$P" --no-docs --run --docs "$np" 2>&1); rc=$?
 npis "new-project: --run --docs --no-docs is an error too, in any order" '[ "$rc" = 2 ] && [ ! -e "$np/CLAUDE.md" ]'
-np_case "new-project: --run --no-docs leaves the docs files out" "--run --no-docs" ".claude/gate.sh .claude/gate.conf .claude/handoff.md docs/personas/README.md" "docs/adr docs/brief-template.md .claude/check-adrs.sh"
+np_case "new-project: --run --no-docs leaves the docs files out" "--run --no-docs" ".claude/gate.sh .claude/gate.conf .claude/handoff.md" "docs/personas docs/adr docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: --no-docs --run in the other order" "--no-docs --run" ".claude/gate.sh" "docs/adr docs/brief-template.md .claude/check-adrs.sh"
 np_case "new-project: --run --no-docs --personas" "--run --no-docs --personas" ".claude/gate.sh" "docs/adr .claude/check-adrs.sh"
 np_case "new-project: --no-docs without --run changes nothing" "--no-docs" "CLAUDE.md PROGRESS.md" "docs"
@@ -2739,7 +2740,11 @@ npnew; o=$(bash "$P" --personas "$np" 2>&1); want=$(cd "$root/kit/personas" && f
 npis "new-project: --personas counts the persona files without the README (want $want)" '[ "$want" -gt 0 ] && [[ "$o" == *"docs/personas/ ($want review personas, plus a README and a figure)"* ]] && [[ "$o" != *"persona files"* ]]'
 npis "new-project: the kit's personas folder holds only personas, the README and the figure" '[ "$(cd "$root/kit/personas" && find . -type f ! -name "*.md" | tr -d "\n")" = "./process.svg" ] && [ -f "$root/kit/personas/README.md" ]'
 npnew; o=$(bash "$P" --run "$np" 2>&1)
-npis "new-project: --run prints the same exact persona line" '[[ "$o" == *"($want review personas, plus a README and a figure)"* ]]'
+npis "new-project: --run says the reviews use the installed personas and names --personas for a copy in the repo" '[[ "$o" != *"is part of your repo now"* ]] && [[ "$o" == *"~/.claude/personas/"* ]] && [[ "$o" == *"--personas"* ]]'
+npnew; o=$(bash "$P" --run --personas "$np" 2>&1)
+npis "new-project: --run --personas prints the same exact persona line" '[[ "$o" == *"($want review personas, plus a README and a figure)"* ]]'
+npnew; mkdir -p "$np/docs/personas/engineering"; printf 'ours\n' > "$np/docs/personas/engineering/meticulous-qa.md"; o=$(bash "$P" --run "$np" 2>&1)
+npis "new-project: --run on a repo that has docs/personas leaves the folder as it is" '[ "$(find "$np/docs/personas" -type f)" = "$np/docs/personas/engineering/meticulous-qa.md" ] && [ "$(cat "$np/docs/personas/engineering/meticulous-qa.md")" = ours ]'
 npis "new-project: the gate worktree hint names the run kit page by path" '[[ "$o" == *"$root/docs/run-kit.md, The gate worktree"* ]]'
 npnew; o=$(bash "$P" --docs "$np" 2>&1)
 npis "new-project: --docs says to copy the brief template, not to edit it" '[[ "$o" == *"copy docs/brief-template.md to docs/brief.md"* ]] && [[ "$o" == *"docs/adr/001-<title>.md"* ]] && [[ "$o" != *"fill in the first brief"* ]]'
@@ -2794,7 +2799,7 @@ up_one() { local n=0 f; for f in "$1"/*; do [ -e "$f" ] && n=$((n + 1)); done; [
 uh="$tmp/uh1"; mkdir "$uh"; ko="$root/kit"
 o=$(up_inst --update); rc=$?
 up_case "update: fresh HOME exits 0"                       [ "$rc" = 0 ]
-up_case "update: fresh HOME adds all 15 files"             up_has "$o" "15 file(s) added"
+up_case "update: fresh HOME adds all 29 files"             up_has "$o" "29 file(s) added"
 up_case "update: fresh HOME installs settings.json"        up_same "$uh/.claude/settings.json" "$ko/settings.example.json"
 up_case "update: fresh HOME makes no backup folder"        [ ! -e "$uh/.claude/backups" ]
 upx "update: fresh HOME keeps hooks executable" '       [ -x "$uh/.claude/hooks/session-bloat-warn.sh" ] && [ -x "$uh/.claude/statusline-command.sh" ]'
@@ -3284,7 +3289,7 @@ printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
 o=$(up_new --uninstall); rc=$?
 upx "manifest: --uninstall with a newer kit removes the file you did not change" '[ "$rc" = 0 ] && [ ! -e "$uh/.claude/agents/scout.md" ] && up_has "$o" "removed: .claude/agents/scout.md (an older kit version, you had not changed it)"'
 upx "manifest: and keeps the one you did change, and lists it" '[ -f "$uh/.claude/agents/reviewer.md" ] && up_has "$o" "Left in place" && up_has "$o" ".claude/agents/reviewer.md" && up_has "$o" "1 of them were an older kit version"'
-upx "manifest: --uninstall removes the manifest too, and it is not counted" '[ ! -e "$uh/.claude/scaffold-manifest" ] && up_has "$o" "removed: .claude/scaffold-manifest" && up_not "$o" "removed 16 file"'
+upx "manifest: --uninstall removes the manifest too, and it is not counted" '[ ! -e "$uh/.claude/scaffold-manifest" ] && up_has "$o" "removed: .claude/scaffold-manifest" && up_not "$o" "removed 30 file"'
 uh="$tmp/m3b"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"
 printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
 o=$(up_new --update); rc=$?
@@ -3779,7 +3784,7 @@ if [ "$rc" = 0 ] && [ "$(echo "$o" | cut -d' ' -f3)" = GREEN ]; then echo "ok   
 sk="$root/kit/skills"
 uh="$tmp/sk1"; mkdir "$uh"
 o=$(up_inst); rc=$?
-upx "skills install: exits 0 and adds 15 files" '        [ "$rc" = 0 ] && up_has "$o" "15 file(s) added"'
+upx "skills install: exits 0 and adds 29 files" '        [ "$rc" = 0 ] && up_has "$o" "29 file(s) added"'
 upx "skills install: both skills are copied unchanged" '  up_same "$uh/.claude/skills/handoff/SKILL.md" "$sk/handoff/SKILL.md" && up_same "$uh/.claude/skills/pickup/SKILL.md" "$sk/pickup/SKILL.md"'
 upx "skills install: names them in the closing text" '   up_has "$o" "added: .claude/skills/pickup/SKILL.md" && up_has "$o" "~/.claude/skills"'
 printf 'my handoff\n' > "$uh/.claude/skills/handoff/SKILL.md"
@@ -3882,6 +3887,10 @@ up_case "implementer: stop and ask in one line for builders"  [ "$(grep -c 'acce
 up_case "implementer: a CLAUDE.md log rule is for the main session"  grep -q 'that is for the main session: you report it and leave the log alone' "$root/kit/agents/implementer.md"
 up_case "builder rules: a question goes to the coordinator, the log is left alone" grep -q 'report it to the coordinator and stop.*leave the log alone' "$root/template-run/.claude/builder-rules.md"
 upx "run handoff: two flat review lines, parallel by default, with the tradeoff and the merge rule" 'grep -qF -- "- Review starts: in parallel with CI" "$root/template-run/.claude/handoff.md" && grep -qF -- "- Usual CI time: <minutes> minutes" "$root/template-run/.claude/handoff.md" && grep -q '\''wasted review when CI goes red'\'' "$root/template-run/.claude/handoff.md" && grep -q '\''The merge rule is the same either way'\'' "$root/template-run/.claude/handoff.md"'
+upx "template progress log: only what git, the code and the tracker cannot give, appended and searched, no status" 'each -F "Write only what a fresh session cannot get from git, the code or the tracker: a question for the owner, a decision and why, work left open. Append one or two lines each. No status per step or per item. Do not read the whole file back: search for the entry you need." "$root/template/PROGRESS.md"'
+upx "template progress log: no per-step sentence and no status table" '! grep -qiE "after every step|state table" "$root/template/PROGRESS.md" && ! grep -q "^|" "$root/template/PROGRESS.md"'
+upx "log rule: the skills, the run kit and the pages ask for no status table" '! grep -rniE "state table|after every step \(started" "$root/kit/skills" "$root/template-run" "$root/docs/daily-use.md" "$root/docs/reference.md" "$root/docs/run-kit.md" "$root/docs/glossary.md" | grep -v "older" | grep -q .'
+upx "template CLAUDE.md: several items without a pull request each get one reviewer on the whole diff, and no helper per item" 'grep -qF "When you work through several items without a pull request for each, do each item yourself, with no helper agent per item. Before you report such work finished, start one \`reviewer\` on the whole diff since the work started, naming the commit it started from and each item'\''s requirement." "$root/template/CLAUDE.md"'
 upx "review starts in parallel with CI in template/CLAUDE.md and the run handoff" 'grep -qF "A review of a pushed change starts at once, in parallel with CI where the repo has CI (a run handoff may say otherwise)" "$root/template/CLAUDE.md" && grep -qF "The reviewer starts without waiting for CI" "$root/template-run/.claude/handoff.md" && grep -qx -- "- Review starts: in parallel with CI" "$root/template-run/.claude/handoff.md" && ! grep -qF "<in parallel with CI" "$root/template-run/.claude/handoff.md"'
 up_case "template CLAUDE.md: the merge waits for the review, and for green CI only where there is CI" grep -qF "the merge then waits for the review and, where there is CI, for green CI, and a red CI means a new head and a fresh reviewer" "$root/template/CLAUDE.md"
 upx "template CLAUDE.md: the parallel review holds without the run kit: CI is conditional and no kit script is named" 'grep -qF "where the repo has CI" "$root/template/CLAUDE.md" && grep -qF "a fresh reviewer" "$root/template/CLAUDE.md" && ! grep -qE "ci-green|gate\.sh" "$root/template/CLAUDE.md"'
@@ -4153,6 +4162,8 @@ upx "reviewer: personas live in docs/personas, a missing one is not invented, no
 # Skills and the handoff template.
 up_case "skill handoff: commits only what the user names" each -F "Commit only what the user names" "$sk/handoff/SKILL.md"
 up_case "skill pickup: waits, and builds, commits, switches branch or edits nothing before the report" each -F "Then wait. Do not build, commit, switch branch or edit anything before the user has seen the report." "$sk/pickup/SKILL.md"
+upx "reviewer: the repo's personas come first and the installed ones are the fallback" 'each -F "The repo comes first: where its base has no file for that name, read the installed one, \`~/.claude/personas/<folder>/<name>.md\`" "$ag/reviewer.md" && each -F "A persona file the change adds is not used" "$ag/reviewer.md"'
+upx "reviewer: work since a named commit is reviewed as one diff, and that commit is the base for the rules" 'each -F "git diff <sha>\` plus \`git ls-files -o --exclude-standard\`. That commit is also the base for the rules" "$ag/reviewer.md"'
 upx "skill handoff: writes the note before it asks, records git facts, worktrees and stashes, and keeps the skeleton in the skill" 'each -F "Write the log now, before you ask anything" "$sk/handoff/SKILL.md" && each -F "Look at git: branch, head SHA, uncommitted files, unpushed commits, \`git worktree list\`, \`git stash list\`" "$sk/handoff/SKILL.md" && each -F "the state table, then Decisions, Blocked / needs the owner and Notes" "$sk/handoff/SKILL.md"'
 up_case "both skills: look at worktrees" each -F "git worktree list" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md"
 up_case "both skills: look at stashes" each -F "git stash list" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md"
@@ -4186,7 +4197,7 @@ upx "reviewer: blocks a fix that neither repairs nor reports the damaged data, a
 upx "implementer: a fix repairs or reports the damaged data and checks code that shares the fault" 'each -F "A fix of a fault: check what it already damaged" "$ag/implementer.md" && each -F "places that share the faulty code or pattern" "$ag/implementer.md" && each -F "Repair the damage in the same change, safe to run twice, or report what is left and why." "$ag/implementer.md"'
 upx "template CLAUDE.md: merge, force-push and branch deletion only when told" 'each -F "Push, open PRs, merge, force-push and delete a branch only when told" "$tcl"'
 upx "template CLAUDE.md: the ticket line is a placeholder in angle brackets" '! grep -q "^- Where tickets live" "$tcl" && grep -q "^- <Where tickets live" "$tcl"'
-upx "log template: no secrets, and the placeholders are replaced by the first real entries" 'each -F "no secrets in it" "$root/template/PROGRESS.md" && each -F "Replace the placeholder row, the placeholder Blocked item and the placeholder note" "$root/template/PROGRESS.md"'
+upx "log template: no secrets, and the placeholders are replaced by the first real entries" 'each -F "no secrets in it" "$root/template/PROGRESS.md" && each -F "Replace the placeholder Blocked item and the placeholder note" "$root/template/PROGRESS.md"'
 
 # Docs lines: M6, M7, M5, daily use.
 up_case "docs: the Claude Code floor 2.1.251 is in the README, the install page and the reference" each -F "2.1.251" "$root/README.md" "$root/docs/install.md" "$root/docs/reference.md"
@@ -4623,8 +4634,8 @@ dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/PROGRESS.md"; printf '\
 upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
 dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
 upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
-dx_mk; dx_sed 's/It copies 15 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 15 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 16 files removed/reports 17 files removed/' docs/install.md; dx_run
-upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 15" "the sample says 13 files added, a fresh install adds 15" "says --uninstall reports 17 files removed, a fresh install is 15 files and the version note"'
+dx_mk; dx_sed 's/It copies 29 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 29 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 30 files removed/reports 17 files removed/' docs/install.md; dx_run
+upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 29" "the sample says 13 files added, a fresh install adds 15" "says --uninstall reports 17 files removed, a fresh install is 15 files and the version note"'
 dx_mk; dx_sed '/^### delegation-nudge.sh/,$ s/^\*\*Who sees it\.\*\*/**Seen by.**/' docs/reference.md; dx_sed 's#bash ~/.claude/hooks/session-bloat-warn.sh#bash ~/hooks/session-bloat-warn.sh#' docs/troubleshooting.md; dx_run
 upx "check-docs: each hook section says who sees it, and troubleshooting has the command that tries each hook" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "the section of delegation-nudge.sh has no paragraph starting" "no command that tries session-bloat-warn.sh by hand" && ! grep -q "of session-bloat-warn.sh has no paragraph" "$dx/out"'
 dx_mk; dx_sed 's/^### Streak$/### Run/' docs/glossary.md; dx_sed 's/^### Builder$/### Maker/' docs/glossary.md; dx_sed 's#glossary.md\#claude-apps-gateway#glossary.md#' README.md; dx_run
@@ -4797,6 +4808,16 @@ upx "run-linux: an unknown option is exit 2 and nothing runs" '[ "$rc" = 2 ] && 
 upx "workflow: a concurrency group per pull request, and only pull requests cancel the older run" 'grep -q "^concurrency:" "$root/.github/workflows/test.yml" && grep -qF "group: \${{ github.workflow }}-\${{ github.event.pull_request.number || github.ref }}" "$root/.github/workflows/test.yml" && grep -qF "cancel-in-progress: \${{ github.event_name == '\''pull_request'\'' }}" "$root/.github/workflows/test.yml"'
 upx "workflow: ci-ok runs always and needs the changes and test jobs" 'grep -q '\''if: always()'\'' "$root/.github/workflows/test.yml" && grep -q '\''needs: \[changes, test\]'\'' "$root/.github/workflows/test.yml"'
 
+# --- personas: install.sh puts kit/personas under ~/.claude/personas, where the reviewer finds them when a repo has none of its own
+uh="$tmp/pers1"; mkdir -p "$uh"; o=$(up_inst)
+upx "personas install: every file of kit/personas is under ~/.claude/personas, byte for byte, and none under ~/.claude/agents" '(cd "$root/kit/personas" && find . -type f) | while IFS= read -r f; do cmp -s "$root/kit/personas/$f" "$uh/.claude/personas/$f" || exit 1; done && [ ! -e "$uh/.claude/agents/meticulous-qa.md" ]'
+upx "personas install: the closing text names the folder" 'up_has "$o" "~/.claude/personas"'
+printf 'mine\n' > "$uh/.claude/personas/engineering/meticulous-qa.md"; o=$(up_inst --update)
+upx "personas update: a changed persona is backed up under the same path and the kit copy put back" '[ "$(cat "$uh"/.claude/backups/scaffold-*/personas/engineering/meticulous-qa.md)" = mine ] && up_same "$uh/.claude/personas/engineering/meticulous-qa.md" "$root/kit/personas/engineering/meticulous-qa.md"'
+printf 'own\n' > "$uh/.claude/personas/engineering/our-own.md"; o=$(up_inst --uninstall)
+upx "personas uninstall: a persona of your own stays, the kit's go, and so do the folders left empty" '[ "$(cat "$uh/.claude/personas/engineering/our-own.md")" = own ] && [ ! -e "$uh/.claude/personas/planning" ] && [ ! -e "$uh/.claude/personas/product" ] && [ "$(find "$uh/.claude/personas" -type f | wc -l | tr -d " ")" = 1 ]'
+rm "$uh/.claude/personas/engineering/our-own.md"; rmdir "$uh/.claude/personas/engineering" "$uh/.claude/personas"; o=$(up_inst); o=$(up_inst --uninstall)
+up_case "personas uninstall: no empty personas folder is left" [ ! -e "$uh/.claude/personas" ]
 # --- output style: kit/output-styles/direct.md goes to ~/.claude/output-styles/direct.md in every install.sh mode, and is not switched on
 os_src="$root/kit/output-styles/direct.md"; os_dst=".claude/output-styles/direct.md"
 uh="$tmp/os1"; mkdir "$uh"

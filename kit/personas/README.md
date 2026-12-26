@@ -75,14 +75,14 @@ They write rather than review. Use them at the start.
 | Product lead | `planning/` | A PRD and tickets from a brief, and rulings on findings against them |
 | UX designer | `planning/` | For screen and dashboard prototypes only: a design brief, and then a review of each prototype round (it both writes and reviews; runs only when the brief says `prototype: yes`) |
 
-Use a planner for something new and non-trivial: "Act as docs/personas/planning/architect.md and turn this idea into a plan." Skip them for fixes and small builds. Then the reviewers that need a brief, a PRD or a plan review against the ticket and the PR description, under the rule above.
+Use a planner for something new and non-trivial: "Act as the architect persona and turn this idea into a plan." Skip them for fixes and small builds. Then the reviewers that need a brief, a PRD or a plan review against the ticket and the PR description, under the rule above.
 
 ## How to ask for a review
 
-> Review PR #12 with the reviewer agent as meticulous-qa and on-call-realist. Personas are in docs/personas/.
+> Review PR #12 with the reviewer agent as meticulous-qa and on-call-realist.
 
 - Pick the one to three personas the change touches. A plain library or command-line tool rarely needs the product reviewers.
 - Once per stage, not after every step: the product reviewers when the PRD is ready, the proportionality officer when the plan is ready, the engineering reviewers on the finished change.
 - The `reviewer` agent's own output format (a verdict per persona) wins over the layout a persona file describes. Two things from a persona's own "How you report" still apply: the cap on the number of findings, and the evidence rule (a finding without evidence is dropped). Its layout, field order and closing line do not. The verdict also says per persona whether the review was `executed` (the code was run in a scratch copy) or `read only`.
-- A persona file starts with `name:` and `description:` like an agent file, but it is not an agent. Keep it in `docs/personas/`: in `~/.claude/agents/` it would be listed as an agent.
+- A persona file starts with `name:` and `description:` like an agent file, but it is not an agent. It lives in `~/.claude/personas/` (installed by `install.sh`), or in a repo's `docs/personas/` (`new-project.sh --personas`), which wins: in `~/.claude/agents/` it would be listed as an agent.
 - A check that needs something the reviewer cannot make (a screenshot, a run against a real service) is marked `not run`, and the coordinator delivers that evidence.

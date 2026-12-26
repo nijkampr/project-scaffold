@@ -119,7 +119,7 @@ t "prepare kit: nothing of it names this checkout" '! grep -rqF "$root" "$k/ws" 
 fresh; vs -- --prepare kit-no-review
 k="$out/prepare-kit-no-review"
 t "no-review: the two reviewer agents are gone, the other agents stay" '[ "$rc" = 0 ] && [ ! -e "$k/home/.claude/agents/reviewer.md" ] && [ ! -e "$k/home/.claude/agents/expert-reviewer.md" ] && [ -f "$k/home/.claude/agents/scout.md" ] && [ -f "$k/home/.claude/agents/implementer.md" ]'
-t "no-review: no sentence about review is left in a definition of done, the rest is" 'for r in checkout-api settlement-worker ledger-service; do d="$(sed -n "/^## Definition of done/,/^## Stop/p" "$k/ws/$r/CLAUDE.md")"; has "$d" "A change is done when" && has "$d" "consult the advisor" && ! printf "%s" "$d" | grep -qiw "review\|reviewer" || exit 1; done'
+t "no-review: no sentence about review is left in a definition of done, the rest is" 'for r in checkout-api settlement-worker ledger-service; do d="$(sed -n "/^## Definition of done/,/^## Stop/p" "$k/ws/$r/CLAUDE.md")"; has "$d" "A change is done when" && has "$d" "consult the advisor" && has "$d" "do each item yourself" && ! has "$d" "whole diff since the work started" && ! printf "%s" "$d" | grep -qiw "review\|reviewer" || exit 1; done'
 d="$(printf '%s\n' "$o" | sed -n '/difference of kit-no-review/,/setup built/p')"
 t "no-review: the printed difference is exactly the two agents and one paragraph per repo" '[ "$(printf "%s\n" "$d" | grep -c "Only in as-kit/home/.claude/agents")" = 2 ] && [ "$(printf "%s\n" "$d" | grep -c "^  < ")" = 3 ] && [ "$(printf "%s\n" "$d" | grep -c "^  > ")" = 3 ] && ! printf "%s\n" "$d" | grep -q "Only in home\|Only in as-kit/ws"'
 printf '# x\n\n## Definition of done\n\nNothing here.\n' > "$tmp/plain-claude.md"

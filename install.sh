@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: install.sh [--update | --check | --uninstall | --help]
-# Run it once per machine. It installs the agents, skills, hooks, an output style and the status line into ~/.claude.
+# Run it once per machine. It installs the agents, personas, skills, hooks, an output style and the status line into ~/.claude.
 #   install.sh              add what is missing, overwrite nothing
 #   install.sh --check      change nothing, say for each kit file whether it is the same, missing or different
 #   install.sh --update     replace the kit files you changed (the old copy is saved first), add the missing ones
@@ -126,6 +126,8 @@ scaffold_leftover() {
   fi
 }
 
+# The review personas, with their README and figure. Not under agents/: they would be listed as agents there.
+persona_files=("$here"/kit/personas/*.md "$here"/kit/personas/*.svg "$here"/kit/personas/*/*.md)
 # What the kit installs, one "source<TAB>destination" pair per line.
 plan() {
   local f
@@ -133,6 +135,7 @@ plan() {
   for f in "$here"/kit/skills/*/SKILL.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/skills/$(basename "$(dirname "$f")")/SKILL.md"; done
   for f in "$here"/kit/hooks/*.sh;  do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/hooks/$(basename "$f")"; done
   for f in "$here"/kit/output-styles/*.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/output-styles/$(basename "$f")"; done
+  for f in "${persona_files[@]}"; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/personas/${f#"$here/kit/personas/"}"; done
   printf '%s\t%s\n' "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
   printf '%s\t%s\n' "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
   printf '%s\t%s\n' "$here/kit/settings.example.json" "$C/settings.json"
@@ -341,9 +344,9 @@ if [ "$mode" = uninstall ]; then
   for d in agents hooks lib output-styles; do rmdir "$C/$d" 2>/dev/null || true; done
   # Only the kit's own skill folders, and only when empty: a folder the user made stays.
   while IFS="$TAB" read -r src dest; do
-    case "$dest" in "$C"/skills/*/SKILL.md) rmdir "${dest%/SKILL.md}" 2>/dev/null || true ;; esac
+    case "$dest" in "$C"/skills/*/SKILL.md) rmdir "${dest%/SKILL.md}" 2>/dev/null || true ;; "$C"/personas/*/*) rmdir "${dest%/*}" 2>/dev/null || true ;; esac
   done < "$planfile"
-  rmdir "$C/skills" 2>/dev/null || true
+  rmdir "$C/skills" "$C/personas" 2>/dev/null || true
   echo
   echo "What happened: removed $removed file(s) you had not changed since the kit installed them."
   [ "$olds" -gt 0 ] && echo "$olds of them were an older kit version that you had not changed."
@@ -551,6 +554,7 @@ for f in "$here"/kit/agents/*.md; do put "$f" "$C/agents/$(basename "$f")"; done
 for f in "$here"/kit/skills/*/SKILL.md; do put "$f" "$C/skills/$(basename "$(dirname "$f")")/SKILL.md"; done
 for f in "$here"/kit/hooks/*.sh; do put "$f" "$C/hooks/$(basename "$f")"; done
 for f in "$here"/kit/output-styles/*.md; do put "$f" "$C/output-styles/$(basename "$f")"; done
+for f in "${persona_files[@]}"; do if [ -e "$f" ]; then put "$f" "$C/personas/${f#"$here/kit/personas/"}"; fi; done
 put "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
 put "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
 merge=0; fresh=0; scafskip=0; setsame=0
@@ -599,7 +603,7 @@ if [ "$fresh" = 0 ]; then guard_notice; fi
 write_manifest
 write_version 0
 echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."
-echo "Agents went to ~/.claude/agents, skills to ~/.claude/skills, hooks to ~/.claude/hooks, the output style to ~/.claude/output-styles (not switched on), the status line to ~/.claude/statusline-command.sh and ~/.claude/lib."
+echo "Agents went to ~/.claude/agents, review personas to ~/.claude/personas, skills to ~/.claude/skills, hooks to ~/.claude/hooks, the output style to ~/.claude/output-styles (not switched on), the status line to ~/.claude/statusline-command.sh and ~/.claude/lib."
 if [ "$fresh" = 1 ]; then
   echo
   echo "A new ~/.claude/settings.json was written from the kit (what it sets is listed above). Review it: open ~/.claude/settings.json."

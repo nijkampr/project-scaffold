@@ -31,7 +31,7 @@ You do not need to tell Claude which one to use. It picks by each agent's descri
 
 ## Planning something new
 
-For something new and non-trivial, ask a planner persona first: "Act as docs/personas/planning/architect.md and turn this idea into a plan." The persona files come with `new-project.sh --personas`. Skip this for fixes and small builds. The planners are listed in [kit/personas/README.md](../kit/personas/README.md).
+For something new and non-trivial, ask a planner persona first: "Act as docs/personas/planning/architect.md and turn this idea into a plan." `install.sh` puts the persona files in `~/.claude/personas/`, so outside a repo with its own copy the path is `~/.claude/personas/planning/architect.md`. Skip this for fixes and small builds. The planners are listed in [kit/personas/README.md](../kit/personas/README.md).
 
 ## One review at the end
 
@@ -39,7 +39,7 @@ When the change is finished, ask for one review:
 
 > Review this change with the reviewer agent.
 
-With the personas in the repo (`new-project.sh --personas` puts them in `docs/personas/`), name them: "as meticulous-qa and security-reviewer".
+Name personas to review as them: "as meticulous-qa and security-reviewer".
 
 - Pick the one to three personas the change actually touches. A plain library or command-line tool rarely needs the product reviewers.
 - One review on the finished change is enough. Reviewing after every step costs a full extra pass and finds little the final review does not.
@@ -47,7 +47,7 @@ With the personas in the repo (`new-project.sh --personas` puts them in `docs/pe
 - **Which change it looks at.** A PR, sha or branch you name wins, whatever your checkout holds. When you name no change, or say so, it reviews your working tree before you push, uncommitted and untracked files included, and not only what is on GitHub. The report opens with what limited the review, if anything did, then says which state it reviewed: the working tree, a commit that is not pushed, a branch or a PR at a SHA.
 - **What it runs.** For a change in behaviour it runs the code in a scratch copy from the first round: the tests, odd inputs, and taking conditions out one at a time to see whether a test fails. A docs-only change is read only. It also runs nothing from a PR that comes from a fork, unless you say in so many words to run the fork's code, and it reviews a repo that needs dependencies read only, unless you name the author as trusted or give it a setup command. Its report says when it did not run something.
 - **A fix of a fault.** It also checks what the fault had already damaged (stored records, queued or set-aside work, sent output) and the places that share the faulty code or pattern. Damaged data that is neither repaired nor reported is `fix needed`.
-- **How it marks the verdict.** Each persona gets `pass` or `fix needed`, and `executed` or `read only`. It reads each persona file whole, from the base, before that persona's verdict, and names the file in the verdict. A persona named by name only is looked up in `docs/personas/*/<name>.md`. If you tell it not to run things (the machine is busy, say), it says so at the top of the verdict, and you should ask for a run in a later round before you merge.
+- **How it marks the verdict.** Each persona gets `pass` or `fix needed`, and `executed` or `read only`. It reads each persona file whole before that persona's verdict and names the file in the verdict. A persona named by name only is looked up in `docs/personas/*/<name>.md` as the base has it, and when the repo has none, in `~/.claude/personas/*/<name>.md`. `new-project.sh --personas` copies the files into the repo, for a team that edits and shares them. If you tell it not to run things (the machine is busy, say), it says so at the top of the verdict, and you should ask for a run in a later round before you merge.
 - **What to do on fix needed.** Fix it and start a **new** reviewer. One that already said "fix needed" looks for its own earlier points and misses the rest. After three rounds on one PR, stop and look at it yourself: nothing else ends the loop.
 - For a change where a mistake is expensive (money, security, deleting data, a migration you cannot undo), ask for `expert-reviewer`. It runs on the strongest model your account has (Fable, or Opus without it) and costs more, so Claude tells you a rough size (small, medium or large: how many files, and how many times the tests run) and the cost first.
 
@@ -66,11 +66,11 @@ The personas, what each looks at and how to pick them are in [kit/personas/READM
 
 ## The progress log
 
-`PROGRESS.md` at the repo root is where Claude records what is done, what is open and what was decided. `/handoff` and `/pickup` take the log you name, or the one a run's handoff file names, then `PROGRESS.md`, then `.claude/PROGRESS.md`, where older kits put it. With two files the preference changed: older kits preferred `.claude/PROGRESS.md`. Now the one that `CLAUDE.md` or `AGENTS.md` names alone counts. Else the root file counts only if it has the kit's "Blocked / needs the owner" heading (a roadmap has none), else `.claude/PROGRESS.md`. The skills say which one they used and mention the other. Naming the log in `CLAUDE.md` settles it. Long sessions get summarised automatically and lose detail. The log does not.
+`PROGRESS.md` at the repo root is where Claude records what a fresh session cannot get from git, the code or the tracker: questions for you, decisions and why, work left open. `/handoff` and `/pickup` take the log you name, or the one a run's handoff file names, then `PROGRESS.md`, then `.claude/PROGRESS.md`, where older kits put it. With two files the preference changed: older kits preferred `.claude/PROGRESS.md`. Now the one that `CLAUDE.md` or `AGENTS.md` names alone counts. Else the root file counts only if it has the kit's "Blocked / needs the owner" heading (a roadmap has none), else `.claude/PROGRESS.md`. The skills say which one they used and mention the other. Naming the log in `CLAUDE.md` settles it. Long sessions get summarised automatically and lose detail. The log does not.
 
 - The coordinator (the main session) keeps it. Helper agents report to the coordinator and do not edit it.
-- Ask Claude to keep it updated as it goes, and to read it first when you come back to a task.
-- Keep it short and current. Git keeps the history.
+- Ask Claude to note those things as they come up, and to read the log first when you come back to a task.
+- One or two lines each, appended. No status per step or per item. During the work Claude searches the log for the entry it needs and does not read all of it back.
 
 ### Which sessions can write the log
 
@@ -101,12 +101,12 @@ If git does not track the file, use `mv`. A run's log (`.claude/PROGRESS-<topic>
 The figure shows what leaves one session and what the next one reads.
 
 <p align="center">
-  <img src="assets/leaving-and-coming-back.svg" width="940" alt="In session 1 you work, then run /handoff. It updates the state table, appends a dated note that ends in Next:, and tells you what is uncommitted without committing anything. The note lands in PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, /pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. It reports where the log and reality disagree and proposes the first step, and builds nothing yet.">
+  <img src="assets/leaving-and-coming-back.svg" width="940" alt="In session 1 you work, then run /handoff. It appends a dated note that ends in Next:, and tells you what is uncommitted without committing anything. The note lands in PROGRESS.md. Then you clear, quit or walk away and the conversation is gone. In a fresh session 2, /pickup reads the progress file, looks at git for the branch, uncommitted changes and unpushed commits, and at gh for open pull requests and their CI. It reports where the log and reality disagree and proposes the first step, and builds nothing yet.">
 </p>
 
 Two skills make the progress log do its job across sessions. Both are plain instructions. Only their name and description are listed on every message, a few lines each. The instructions load when a skill is used.
 
-- **Before you `/clear`, quit or walk away**, ask for `/handoff` (or say "hand off"). Claude brings the state table up to date and appends a dated note to the "Notes" section of `PROGRESS.md`. It tells you what is uncommitted or unpushed and asks what to do with it: it commits nothing by itself. Then it asks the question that decides whether the log is good enough: could a fresh session, with none of this conversation, pick this up correctly from the repo alone? It ends by telling you what to type next.
+- **Before you `/clear`, quit or walk away**, ask for `/handoff` (or say "hand off"). Claude appends a short dated note to the "Notes" section of `PROGRESS.md`. It tells you what is uncommitted or unpushed and asks what to do with it: it commits nothing by itself. Then it asks the question that decides whether the log is good enough: could a fresh session, with none of this conversation, pick this up correctly from the repo alone? It ends by telling you what to type next.
 - **At the start of a session**, ask for `/pickup`. Claude reads the log, takes the newest note's "Next" as the starting point and checks it against git (branch, uncommitted changes, unpushed commits) and, when `gh` is logged in, against open pull requests and their CI. It reports where the log and reality disagree and proposes the first step. It builds nothing until you have seen that.
 
 Notes are appended and never rewritten, newest last. Each one ends with a line "Next: ..." that names the first thing a fresh session does. At a milestone, prune the old notes down to what still matters: git keeps the history. A note looks like this:
@@ -114,10 +114,8 @@ Notes are appended and never rewritten, newest last. Each one ends with a line "
 ```markdown
 ### 2026-12-13 Retry limit for the upload job
 
-Added retry with backoff to the upload job, tests green on the branch.
 The owner chose 3 tries, not 5: the provider's rate limit resets after 60
-seconds. Parked: the timeout is still hard-coded. Uncommitted: none.
-PR 41 is open, CI was still running at the last look.
+seconds. Parked: the timeout is still hard-coded.
 
 Next: check CI on PR 41, then ask for one review as meticulous-qa.
 ```

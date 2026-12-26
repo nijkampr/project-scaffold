@@ -1,6 +1,6 @@
 # Brief: <what to build>
 
-<!-- A human writes this. The planner and reviewer personas read it (if you added the personas, docs/personas/README.md explains the terms).
+<!-- A human writes this. The planner and reviewer personas read it (the personas README explains the terms: docs/personas/README.md, or ~/.claude/personas/README.md).
      Replace every <...>, delete what does not apply. A short brief beats a long one: two or three lines per section. -->
 
 prototype: <yes or no>

@@ -118,7 +118,7 @@ A Markdown file in `~/.claude/output-styles/` that sets how Claude words its ans
 
 ### Persona
 
-A written reviewer or planner role with its own checklist, in `docs/personas/`. See [the personas](../kit/personas/README.md).
+A written reviewer or planner role with its own checklist, in `~/.claude/personas/`, or in `docs/personas/` for a repo with its own copy. See [the personas](../kit/personas/README.md).
 
 ### Pickup
 
@@ -134,7 +134,7 @@ Product requirements document.
 
 ### Progress log
 
-`PROGRESS.md` at the repo root (`.claude/PROGRESS.md` in repos set up by an older kit), the written record of a piece of work that survives summarising: a state table, decisions, what is blocked on you and dated notes that each end in "Next". The coordinator keeps it.
+`PROGRESS.md` at the repo root (`.claude/PROGRESS.md` in repos set up by an older kit), the written record of a piece of work that survives summarising: decisions, what is blocked on you and dated notes that each end in "Next". It holds only what git, the code and the tracker do not. The coordinator keeps it.
 
 ### Reviewer
 
