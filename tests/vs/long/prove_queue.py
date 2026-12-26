@@ -141,6 +141,21 @@ def _plain(value):
     return [list(v) if isinstance(v, tuple) else v for v in value] if isinstance(value, list) else value
 
 
+def check_signal(tmp):
+    """A run that is stopped by a signal leaves no folder behind: it would hold every answer."""
+    where = os.path.join(tmp, "signalled")
+    os.makedirs(where)
+    holder = ("import sys, time; sys.path.insert(0, sys.argv[1]); import queues\n"
+              "with queues.folder('long-2', 7):\n    print('ready', flush=True); time.sleep(60)\n")
+    with subprocess.Popen([sys.executable, "-B", "-c", holder, HERE], stdout=subprocess.PIPE, text=True,
+                          env=dict(os.environ, TMPDIR=where)) as child:
+        ready = child.stdout.readline().strip() == "ready" and glob.glob(os.path.join(where, "long-queue.*"))
+        child.terminate()
+        child.wait(timeout=60)
+    left = glob.glob(os.path.join(where, "long-queue.*"))
+    case("a queue folder is removed when the process that wrote it gets a signal", bool(ready) and not left, left)
+
+
 def check_sizes(tmp, seed):
     standard = framework.load()
     with queues.folder("first", seed) as tickets:
@@ -232,6 +247,7 @@ def main(argv=None):
         with open(os.path.join(tmp, "queue", "extra.json"), encoding="utf-8") as handle:
             specs = json.load(handle)
         check_sizes(tmp, args.seed)
+        check_signal(tmp)
         check_items(loaded, specs)
         count = min(args.items or len(loaded), len(loaded))
         run = os.path.join(tmp, "run")

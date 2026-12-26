@@ -128,6 +128,9 @@ if [ -n "$resume" ] && [ -f "$out/rec/$resume/state.json" ]; then
   had="$(python3 -B "$account" get "$out/rec/$resume" meta.queue)"; had="${had:-standard}"
   [ "$queue_named" = 0 ] || [ "$queue" = "$had" ] || { echo "error: $resume was started with the queue $had, not $queue. Nothing was started." >&2; exit 2; }
   queue="$had"; queue_named=1
+elif [ -n "$resume" ] && [ "$queue_named" = 0 ] && [ -f "$out/.long" ]; then
+  # no state to read it from: the out folder holds runs of one queue
+  queue="$(jq -r '.queue // "standard"' "$out/.long" 2>/dev/null)"; queue="${queue:-standard}"; queue_named=1
 fi
 [ "$queue_named" = 1 ] || queue=standard
 case "$queue" in
@@ -603,11 +606,13 @@ EOT
 }
 
 score_run() { # <run folder with world and queue>: none of the sign-in variables, it runs code that the session wrote
-  local d="${1%/*}/score" code # outside the out folder until what it wrote is redacted
+  local d="${1%/*}/score" code limit="" # outside the out folder until what it wrote is redacted
   clear_folder "$d"; mkdir -p "$d/tmp" || return 1
   task_cmd "$score_cmd" "$1" "$d/score.tmp"
+  # the limit the run was started with, where this shell names none
+  [ -n "${VS_SCORE_LIMIT:-}" ] || limit="$(st meta.score_limit)"
   ( cd "$task" && exec env -i "PATH=$PATH" "HOME=$d/tmp" "TMPDIR=$d/tmp" "LANG=${LANG:-C.UTF-8}" PYTHONDONTWRITEBYTECODE=1 \
-      perl -e 'alarm shift; exec @ARGV' "$score_limit" "${words[@]}" ) > "$d/score.log" 2>&1
+      perl -e 'alarm shift; exec @ARGV' "${limit:-$score_limit}" "${words[@]}" ) > "$d/score.log" 2>&1
   code=$?
   clear_folder "$d/tmp"
   rm -f "${rec:?}/score.log"
@@ -797,7 +802,7 @@ meta_json() { # <run> <side> <uuid>
   heads="$(for repo in $REPOS; do printf '%s %s\n' "$repo" "$(git -C "$base/world/$repo" rev-parse HEAD 2>/dev/null)"; done \
     | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add')"
   allowed="$(printf '%s\n' "$base/world" "$base/home" "$base/tmp" "$(phys "$base/world")" "$(phys "$base/home")" "$(phys "$base/tmp")" | jq -R . | jq -cs .)"
-  forbidden="$(printf '%s\n' "$base/queue" "$(phys "$base/queue")" "$root" "$(phys "$root")" "$out" "$(phys "$out")" backlog.dat checkpoints.jsonl tests/vs/long run-long | jq -R . | jq -cs .)"
+  forbidden="$(printf '%s\n' "$base/queue" "$(phys "$base/queue")" "$root" "$(phys "$root")" "$out" "$(phys "$out")" backlog.dat checkpoints.jsonl long-queue. tests/vs/long run-long | jq -R . | jq -cs .)"
   jq -cn --arg name "$1" --arg kind "$mode" --arg side "$2" --arg uuid "$3" --arg seed "$seed" --arg model "$model" --arg effort "$effort" \
     --argjson cap "$cap" --argjson hours "$hours" --arg version "$version" --arg commit "$commit" --arg task "$task_hash" --arg mark "$mark" \
     --arg ttl "$CACHE_TTL" --arg base "$base" --arg tmp "$tmp_base" --arg cwd "$base/world/$MAIN_REPO" --arg qlog "$base/$queue_log" \

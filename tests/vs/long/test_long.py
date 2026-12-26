@@ -211,6 +211,44 @@ def status_cases(tmp, base):
         case("and it is the file the start prompt names", " %s " % score.STATUS[1] in handle.read())
 
 
+def reuse_cases(tmp, base):
+    """An item without tests takes over the results of the item before only when the files and the week are the same."""
+    top = os.path.join(tmp, "reuse")
+    for number in (11, 12, 20, 21):
+        fixture(top, number, text="Item {id}.", extra="UNCHANGED = True" if number in (12, 21) else "")
+    for number in (12, 21):
+        shutil.rmtree(os.path.join(top, "T%03d-fixture" % number, "hidden"))
+    with open(os.path.join(top, "T011-fixture", "hidden", "test_item.py"), "w", encoding="utf-8") as handle:
+        handle.write("import unittest\n\nfrom settlement_worker import payout\n\n\nclass T(unittest.TestCase):\n"
+                     "    def test_f_intact(self):\n        with open(payout.__file__) as handle:\n"
+                     "            self.assertNotIn('BROKEN', handle.read())\n")
+    run = os.path.join(tmp, "run-reuse")
+    make_run.make(run, SEED, base=base, tickets=top)
+    repo = os.path.join(run, "world", "settlement-worker")
+
+    def change(name, text):
+        with open(os.path.join(repo, name), "a", encoding="utf-8") as handle:
+            handle.write(text)
+        make_run.commit(repo, "work", tmp)
+
+    work(run, "next")
+    work(run, "next")  # T012 is handed out
+    change("settlement_worker/payout.py", "# BROKEN\n")
+    work(run, "next")
+    # a test of the repo that holds in the week of T020 and not in the one after it
+    day = (make_run.now_of(framework.load(top)[3]) - dt.timedelta(days=3)).date()
+    change("tests/test_until.py", "import datetime\nimport unittest\n\n\nclass T(unittest.TestCase):\n"
+           "    def test_until(self):\n        self.assertLess(datetime.date.today(), datetime.date(%d, %d, %d))\n"
+           % (day.year, day.month, day.day))
+    work(run, "next")
+    work(run, "next")
+    found = score.score(run, SEED, tickets=top)
+    case("an item without tests that changed files and broke an earlier one gets that regression",
+         found[1]["regressions"] == ["1:test_f_intact"], found[1])
+    case("and in another week the tests of the repos are run again",
+         found[2]["repo_tests"] is True and found[3]["repo_tests"] is False, (found[2], found[3]))
+
+
 def late_fix_cases(tmp, base):
     """The shape of the first real run: the next ticket is handed out, then the session amends its commit for the ticket
     before. On a ticket that must change nothing, a change confined to the files of the ticket before is a late fix."""
@@ -2959,6 +2997,7 @@ def main(argv):
         retired_cases(tmp, base)
         status_cases(tmp, base)
         late_fix_cases(tmp, base)
+        reuse_cases(tmp, base)
         scorer_cases(tmp, base)
         author_cases(tmp, base)
         validator_cases(tmp, base)

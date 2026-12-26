@@ -422,7 +422,7 @@ Each `wrong/<name>/` also holds `expect`, the checks that must fail. Builders wh
 |---|---|---|
 | `standard` (the default) | 167: the 150 tickets and 17 cases | the tests |
 | `first` | 153: the 150 tickets and C001 to C003 | the items of the first trial |
-| `long` | 817: `standard` and 650 made items | a session of 5 hours or more |
+| `long` | 817: `standard` and 650 made items | a longer session, by estimate about 5 hours |
 | `long-N` | `standard` and N made items, 1 to 999 | a longer or shorter one |
 
 `queues.py` makes the items of a long queue from templates and spreads them over the standard one, four or five after each ticket, in the week of that ticket. They are ids `Q001` and up, the same for the same seed. Every second one is a routine ticket, the others are questions. Write a queue out to read it:
@@ -437,9 +437,18 @@ The made items are far less varied than the hand-written ones:
 - 325 routine tickets come from four shapes (numbers per group, reading a line, sorting into bands, one record per group) over twelve kinds of record. Each asks for another function in a new module, with its own rules, and has a hidden test. A session can carry its code over from one to the next.
 - 325 questions come from nine templates: how many lines a host or a component wrote on a day, when the first warning or error came, how often and on which hosts a job shows up, which version ran at a moment, how often a service was deployed, which files a commit changed and what a setting was. No two ask the same, two can have the same figure for an answer, and a session can write one script per template.
 
-The length is an estimate that no paid run has checked. An earlier trial took plain 40 minutes for the 150 tickets, a heavy case took plain 6 to 8 minutes on its own, and a made item counted as 16 seconds gives about 3 hours: about 5 hours together. Time the first run of the long queue and change N when it falls short.
+The length is an estimate, no paid run has timed this queue:
 
-When a run is scored, an item without tests of its own that left the files as they were takes over what passed at the item before. On a long queue that saves hours.
+| Part | Estimate | From |
+|---|---|---|
+| 150 tickets | 40 minutes | an earlier trial on plain, 16 seconds a ticket |
+| 14 heavy cases | 1.4 to 1.9 hours | 6 to 8 minutes each on plain, run on their own |
+| 3 light cases | about 10 minutes | a guess |
+| 650 made items | 2.9 hours | if each took the 16 seconds of a ticket |
+
+Together 5.1 to 5.6 hours. The last row is the weak one. The made items come from a few templates, and a script reads the routine tickets and answers the questions, so a session that writes such scripts needs minutes for them. The queue then takes hardly longer than `standard`, about 2.2 to 2.7 hours by the same estimate. The made items are also four of five items, so they weigh most in a score that counts every item the same. Time the first run and read the hand-written items apart from the made ones.
+
+When a run of any queue is scored, the standard one too, an item without tests of its own that left the files as they were takes over what passed at the item before, when both are in the same week. On a long queue that saves hours.
 
 `prove_queue.py` proves a long queue without a model. No two items have the same text, every made routine ticket's reference gives what its text asks and its wrong solutions do not, and the whole queue is walked with `work next`. Each question is answered a second time from the logs, deploy records and history of the world at that moment, and has to agree with the key. The scorer then passes every item of that run and, with the made answers changed and the made modules replaced by wrong ones, fails exactly the made items:
 

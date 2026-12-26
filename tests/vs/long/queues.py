@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
 
@@ -149,11 +150,23 @@ def folder(name, seed):
     if name == "standard":
         yield framework.TICKETS
         return
-    tmp = tempfile.mkdtemp(prefix="long-queue.")
+    # a signal would end the process with the folder still there, and it holds every answer
+    held = {}
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        held[number] = signal.signal(number, _stopped)
+    tmp = None
     try:
+        tmp = tempfile.mkdtemp(prefix="long-queue.")
         yield write(name, tmp, seed)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+        for number, before in held.items():
+            signal.signal(number, before)
+
+
+def _stopped(number, frame):
+    raise SystemExit(128 + number)
 
 
 def main(argv=None):

@@ -284,4 +284,20 @@ run -- --resume-run trial-plain --total 100 --queue standard
 t "queue: a stopped run does not go on with another queue" '[ "$rc" = 2 ] && has "$o" "queue long" && [ "$(ncalls)" = 0 ]'
 run -- --resume-run trial-plain --total 100
 t "queue: a resume takes the queue of the run, without the flag" '[ "$rc" = 0 ] && [ "$(rj .status)" = done ] && [ "$(rj ".score[0].queue")" = long ]'
+t "queue: the folders with the made items and their answers are out of bounds" '[ "$(kept "forbidden | index(\"long-queue.\") != null")" = true ]'
+# a run that was cut off before it had a state: the out folder knows its queue
+sized queue-stateless
+plan '{"calls": [{"take": 1}, {"end": "auth"}]}'
+run VS_SIDES=plain -- --trial --total 100 --queue long
+rm "$out/rec/trial-plain/state.json"
+run -- --resume-run trial-plain --total 100
+t "queue: a resume without a state takes the queue of the out folder, not the standard one" '! has "$o" "another" && ! has "$o" "another queue" && [ "$(jq -r .queue "$out/.long")" = long ]'
+sized queue-score-limit
+printf 'import runpy, time\ntime.sleep(3)\nrunpy.run_path("score.py", run_name="__main__")\n' > "$tk/slow.py"
+conf score "python3 -B slow.py {run} --seed {seed} --queue {queue} --out {out}"
+plan '{"calls": [{"take": 1}, {"end": "auth"}]}'
+run VS_SIDES=plain VS_SCORE_LIMIT=1 -- --trial --total 100 --queue long
+plan '{"calls": [{"take": 9}]}'
+run -- --resume-run trial-plain --total 100
+t "queue: a resume scores within the limit the run was started with, where the shell names none" '[ "$(rj .status)" = done ] && [ "$(rj ".score | length")" = 0 ]'
 summary
