@@ -69,7 +69,7 @@
 #       have none). A missing python3 is a FAIL in the implementer case, and that has its own test
 #     - the '|| : >' fallbacks that leave an empty result file when jq cannot read the output: the empty answer is a FAIL anyway
 # The parts. The one list: the argument check, tests/lint-parts.sh and through it the matrix of the workflow read it.
-PARTS="core vs chain long"
+PARTS="core vs chain long tickets"
 only=""
 if [ "$#" -gt 0 ]; then
   for p in $PARTS; do [ "$#" -eq 1 ] && [ "$1" = "$p" ] && only=$p; done
@@ -175,6 +175,18 @@ valcase() {
     END { if (n > 40) print "      and " (n - 40) " more FAIL or TIME lines"
       print "      its last 20 lines, those above left out:"
       for (i = (NR > 20 ? NR - 19 : 1); i <= NR; i++) if (!(i in shown)) print "      | " l[i] }' "$o"
+}
+# vslong <name>: runs tests/vs/long/test-long-<name>.sh and counts its cases. Two parts use it.
+vslong() {
+  local vsn=$1 vsl="$tmp/vs-long-$1.out" vsrc l
+  if lim 1800 bash "$root/tests/vs/long/test-long-$vsn.sh" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-long-$vsn: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-long-$vsn: ${l#FAIL  }" ;;
+    esac
+  done < "$vsl"
+  upx "vs-long-$vsn: tests/vs/long/test-long-$vsn.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsl"'
 }
 # A case above the parts would run in every part and be missing from none, so the totals of the parts would no longer add up.
 [ "$count" = 0 ] || { failed=$((failed + 1)); echo "FAIL  suite: a case ran before the parts"; }
@@ -6811,14 +6823,15 @@ mkdir -p "$lp/sk/tests"; cp "$root/tests/lim.sh" "$lp/sk/tests/"
 awk '/^fi # part / { o = 0 } !o { print } /^if part / { o = 1; printf "count=$((count + 1)); echo \"block %s\"\n", $NF }' "$root/tests/run-tests.sh" > "$lp/sk/tests/run-tests.sh"
 # sk <arguments...>: the blocks that ran, the summary line and the exit code, on one line.
 sk() { local o rc; o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$@" 2>&1); rc=$?; echo "$(printf '%s\n' "$o" | sed -n -e 's/^block //p' -e '/ cases, /p' | tr '\n' ' ')rc=$rc"; }
-o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs chain vs chain long 9 cases, 0 failed rc=0" ]
+o=$(sk); up_case "parts: without an argument every part runs, in the order of the file" [ "$o" = "core vs chain vs chain long tickets 10 cases, 0 failed rc=0" ]
 o=$(sk core); up_case "parts: core runs only its stages, and the 3 checks of the end" [ "$o" = "core 4 cases, 0 failed rc=0" ]
 o=$(sk vs); up_case "parts: vs runs only its stages" [ "$o" = "vs vs 5 cases, 0 failed rc=0" ]
 o=$(sk chain); up_case "parts: chain runs only its stages" [ "$o" = "chain chain 5 cases, 0 failed rc=0" ]
 o=$(sk long); up_case "parts: long runs only its stages" [ "$o" = "long 4 cases, 0 failed rc=0" ]
+o=$(sk tickets); up_case "parts: tickets runs only its stages" [ "$o" = "tickets 4 cases, 0 failed rc=0" ]
 for a in nosuch "" "core vs" cor CORE --help; do
   o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" "$a" 2>&1); rc=$?
-  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|chain|long]" && up_not "$o" "cases, "'
+  upx "parts: '$a' is no part: exit 2, and no stage runs" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh [core|vs|chain|long|tickets]" && up_not "$o" "cases, "'
 done
 o=$(lim 60 bash "$lp/sk/tests/run-tests.sh" core vs 2>&1); rc=$?
 upx "parts: two arguments exit 2" '[ "$rc" = 2 ] && up_has "$o" "usage: run-tests.sh" && up_not "$o" "cases, "'
@@ -6826,6 +6839,11 @@ sed 's/^\[ "$count" = 0 \] ||/count=$((count + 1))\
 &/' "$lp/sk/tests/run-tests.sh" > "$lp/sk/tests/early.sh"
 o=$(lim 60 bash "$lp/sk/tests/early.sh" vs 2>&1); rc=$?
 upx "parts: a case that runs before the parts, so in every part, fails the run" '[ "$rc" = 1 ] && up_has "$o" "FAIL  suite: a case ran before the parts"'
+# The long session tests are spread over two parts by name, so a script that neither part names would never run.
+vslw=$(cd "$root/tests/vs/long" && ls test_long.py test-long-*.sh | grep -vx test-long-lib.sh | sort)
+vslg=$({ sed -n 's/^ *for vsn in \([a-z ]*\); do$/\1/p' "$root/tests/run-tests.sh" | tr ' ' '\n' | grep -E '^(setup|loop|money|queue)$' | sed 's/.*/test-long-&.sh/'
+  sed -n 's/^ *if lim [0-9]* python3 "$root\/tests\/vs\/long\/\(test_long\.py\)".*/\1/p' "$root/tests/run-tests.sh"; } | sort)
+upx "parts: every test of tests/vs/long is run by one stage, and by one only" '[ -n "$vslw" ] && [ "$vslw" = "$vslg" ]'
 
 fi # part core
 
@@ -7017,10 +7035,22 @@ fi
 fi # part chain
 
 if part long; then # part long
-# The long session task (tests/vs/long): the work queue, the scorer and the proof of every ticket, without a model.
+# The runner of the long session (tests/vs/long), against a fake claude: setups, the session loop, the money and the stops.
+if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  for vsn in setup loop money; do
+    vslong "$vsn"
+  done
+else
+  skipn "vs-long: python3 or jq is not installed"
+fi
+fi # part long
+
+if part tickets; then # part tickets
+# The long session task on its real tickets: the work queue, the scorer and the proof of every ticket, without a model, and
+# then the runner on that task. A part of its own, because with the rest of the runner it did not fit the time limit of the job.
 if command -v python3 >/dev/null 2>&1; then
   vsl="$tmp/vs-long.out"
-  # Under 8 minutes on a Mac laptop, and Ubuntu 22.04 in CI is about twice as slow. The job has 50 minutes.
+  # About 20 minutes on a macOS runner and 18 on Ubuntu.
   if lim 2400 python3 "$root/tests/vs/long/test_long.py" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
   while IFS= read -r l; do
     case "$l" in
@@ -7032,23 +7062,14 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-long: python3 is not installed"
 fi
-# The runner of the long session (tests/vs/long), against a fake claude: setups, the session loop, the money and the stops.
 if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-  for vsn in setup loop money queue; do
-    vsl="$tmp/vs-long-$vsn.out"
-    if lim 1800 bash "$root/tests/vs/long/test-long-$vsn.sh" > "$vsl" 2>&1; then vsrc=0; else vsrc=$?; fi
-    while IFS= read -r l; do
-      case "$l" in
-        "ok    "*) count=$((count + 1)); echo "ok    vs-long-$vsn: ${l#ok    }" ;;
-        "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-long-$vsn: ${l#FAIL  }" ;;
-      esac
-    done < "$vsl"
-    upx "vs-long-$vsn: tests/vs/long/test-long-$vsn.sh ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsl"'
+  for vsn in queue; do
+    vslong "$vsn"
   done
 else
-  skipn "vs-long: python3 or jq is not installed"
+  skipn "vs-long-queue: python3 or jq is not installed"
 fi
-fi # part long
+fi # part tickets
 
 # <<< parts
 
