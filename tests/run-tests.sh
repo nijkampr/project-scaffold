@@ -2924,7 +2924,7 @@ uh="$tmp/uh5"; mkdir "$uh"; up_inst > /dev/null
 rm "$uh/.claude/agents/scout.md"; mkdir "$uh/.claude/agents/scout.md"
 before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
 upx "dir destination: --check says not a regular file, exit 1" '[ "$rc" = 1 ] && up_has "$o" "not a regular file: .claude/agents/scout.md"'
-upx "dir destination: own count, no differs, no --update hint" 'up_has "$o" "13 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"'
+upx "dir destination: own count, no differs, no --update hint" 'up_has "$o" "27 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"'
 up_case "dir destination: says it needs fixing by hand"   up_has "$o" "Needs fixing by hand"
 up_case "dir destination: --check changes nothing"        [ "$before" = "$after" ]
 printf 'changed\n' > "$uh/.claude/agents/reviewer.md"
@@ -2976,7 +2976,7 @@ up_case "check: points to --update when something differs" up_has "$o" "install.
 up_case "check: changes nothing (listing and checksums)"   [ "$before" = "$after" ]
 
 # --check summary numbers when files differ and are missing (scout.md differs, the hook is missing)
-up_case "check: summary counts differ and missing files"   up_has "$o" "13 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
+up_case "check: summary counts differ and missing files"   up_has "$o" "27 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
 
 # plain install closing text
 uh="$tmp/uh3"; mkdir "$uh"; up_inst > /dev/null
@@ -3280,7 +3280,7 @@ upx "half-written copy in --update: your file is back, no cut-off file, no temp 
 
 # M3: the manifest. A kit that moved on since the install must not turn untouched files into yours.
 uh="$tmp/m3"; rm -rf "$uh" "$tmp/kit-new"; mkdir "$uh"; up_inst > /dev/null
-upx "manifest: install writes one line per kit file" '[ -f "$uh/.claude/scaffold-manifest" ] && [ "$(wc -l < "$uh/.claude/scaffold-manifest" | tr -d " ")" = 15 ] && grep -q "agents/scout.md" "$uh/.claude/scaffold-manifest" && ! grep -q "settings.scaffold" "$uh/.claude/scaffold-manifest"'
+upx "manifest: install writes one line per kit file" '[ -f "$uh/.claude/scaffold-manifest" ] && [ "$(wc -l < "$uh/.claude/scaffold-manifest" | tr -d " ")" = 29 ] && grep -q "agents/scout.md" "$uh/.claude/scaffold-manifest" && ! grep -q "settings.scaffold" "$uh/.claude/scaffold-manifest"'
 mkdir -p "$tmp/kit-new"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$tmp/kit-new/"
 printf '\nnew in the kit\n' >> "$tmp/kit-new/kit/agents/scout.md"; printf '\n# new\n' >> "$tmp/kit-new/kit/agents/reviewer.md"
 cp -R "$uh" "$tmp/m3-copy"
@@ -4164,7 +4164,7 @@ up_case "skill handoff: commits only what the user names" each -F "Commit only w
 up_case "skill pickup: waits, and builds, commits, switches branch or edits nothing before the report" each -F "Then wait. Do not build, commit, switch branch or edit anything before the user has seen the report." "$sk/pickup/SKILL.md"
 upx "reviewer: the repo's personas come first and the installed ones are the fallback" 'each -F "The repo comes first: where its base has no file for that name, read the installed one, \`~/.claude/personas/<folder>/<name>.md\`" "$ag/reviewer.md" && each -F "A persona file the change adds is not used" "$ag/reviewer.md"'
 upx "reviewer: work since a named commit is reviewed as one diff, and that commit is the base for the rules" 'each -F "git diff <sha>\` plus \`git ls-files -o --exclude-standard\`. That commit is also the base for the rules" "$ag/reviewer.md"'
-upx "skill handoff: writes the note before it asks, records git facts, worktrees and stashes, and keeps the skeleton in the skill" 'each -F "Write the log now, before you ask anything" "$sk/handoff/SKILL.md" && each -F "Look at git: branch, head SHA, uncommitted files, unpushed commits, \`git worktree list\`, \`git stash list\`" "$sk/handoff/SKILL.md" && each -F "the state table, then Decisions, Blocked / needs the owner and Notes" "$sk/handoff/SKILL.md"'
+upx "skill handoff: writes the note before it asks, records git facts, worktrees and stashes, and keeps the skeleton in the skill" 'each -F "Write the log now, before you ask anything" "$sk/handoff/SKILL.md" && each -F "Look at git: branch, head SHA, uncommitted files, unpushed commits, \`git worktree list\`, \`git stash list\`" "$sk/handoff/SKILL.md" && each -F "a title, then Decisions, Blocked / needs the owner and Notes" "$sk/handoff/SKILL.md"'
 up_case "both skills: look at worktrees" each -F "git worktree list" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md"
 up_case "both skills: look at stashes" each -F "git stash list" "$sk/handoff/SKILL.md" "$sk/pickup/SKILL.md"
 up_case "skill pickup: finds the default branch with symbolic-ref, not with origin/HEAD alone" each -F "git symbolic-ref -q refs/remotes/origin/HEAD" "$sk/pickup/SKILL.md"
@@ -4635,7 +4635,7 @@ upx "check-docs: ledger, subagent and statusline are flagged in a template, a do
 dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
 upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
 dx_mk; dx_sed 's/It copies 29 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 29 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 30 files removed/reports 17 files removed/' docs/install.md; dx_run
-upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 29" "the sample says 13 files added, a fresh install adds 15" "says --uninstall reports 17 files removed, a fresh install is 15 files and the version note"'
+upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 29" "the sample says 13 files added, a fresh install adds 29" "says --uninstall reports 17 files removed, a fresh install is 29 files and the version note"'
 dx_mk; dx_sed '/^### delegation-nudge.sh/,$ s/^\*\*Who sees it\.\*\*/**Seen by.**/' docs/reference.md; dx_sed 's#bash ~/.claude/hooks/session-bloat-warn.sh#bash ~/hooks/session-bloat-warn.sh#' docs/troubleshooting.md; dx_run
 upx "check-docs: each hook section says who sees it, and troubleshooting has the command that tries each hook" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "the section of delegation-nudge.sh has no paragraph starting" "no command that tries session-bloat-warn.sh by hand" && ! grep -q "of session-bloat-warn.sh has no paragraph" "$dx/out"'
 dx_mk; dx_sed 's/^### Streak$/### Run/' docs/glossary.md; dx_sed 's/^### Builder$/### Maker/' docs/glossary.md; dx_sed 's#glossary.md\#claude-apps-gateway#glossary.md#' README.md; dx_run
