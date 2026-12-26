@@ -873,7 +873,13 @@ def since_of(s, orders, w, notices, refunds, booked):
             found["moved"].append(max(w.lots[move["key"]]["held"], night_of(s, move["at"])))
     found["part"] += [r["day"] for r in refunds if r["article"] in r["order"]["door"] and r["key"] in r["order"]["got"]]
     found["cases"] += [e["day"] for e in booked if e["count"]["unit"] == "case"]
-    return {name: s.day(min(days)) for name, days in found.items()}
+    days = {name: [min(some)] for name, some in found.items()}
+    # a record that is missing: the night that should have written it, or the day of what it is about. For a follow-up
+    # that is the day the message came; for a lorry that left after the recall was known, the day it left.
+    days["amend"].append(days["amend"][0] - 1)
+    if any(move["key"] and w.lots[move["key"]]["held"] < night_of(s, move["at"]) == days["moved"][0] for move in w.lorries):
+        days["moved"].append(days["moved"][0] - 1)
+    return {name: tuple(s.day(day) for day in some) for name, some in days.items()}
 
 
 def sheets(s, w):

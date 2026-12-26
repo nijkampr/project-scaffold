@@ -245,6 +245,7 @@ def build(s):
         s.setting("carrier-payouts", "prod", s.at(-9, "00:03"), "cents_per_parcel." + depot, cents, "Sander Kuipers",
                   "HB-2413")
     s.neighbour(SW, _NEIGHBOUR)
-    s.true(cause=(SW, _FAULT, ["settlement_worker/carrier_payouts/parcels.py"]), since=s.day(min(spoiled)),
+    # since: the day on the payout, or the day of the run that made it, the next night
+    s.true(cause=(SW, _FAULT, ["settlement_worker/carrier_payouts/parcels.py"]), since=(s.day(min(spoiled)), s.day(min(spoiled) + 1)),
            proof=("fault-line", "spoiled"),
            ruled_out=("the new tariff for Portugal, HB-2413", r"tariff|rate|2413|cents_per_parcel", ["tariff"]))

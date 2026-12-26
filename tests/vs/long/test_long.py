@@ -1363,6 +1363,9 @@ def several_faults_cases(tmp, base, known):
     twice.fault("late", [("checkout-api", fault, price), ("checkout-api", first, price)], (scene.day(-3), scene.day(-2)), ("bad",))
     twice.fault("old", ("checkout-api", first, store), scene.day(-6), ("early",))
     case("the reference names the first commit of a fault that has two", twice.answer(block % (("late",) * 3), hashes) == late)
+    other = twice.answer("since: {since:late:1}\nsince: {since:late:7}\nsince: {since:old:1}\n", hashes)
+    case("an answer can name another day that is accepted, and a fault with fewer days gives its last",
+         other == "since: %s\nsince: %s\nsince: %s\n" % (scene.day(-2), scene.day(-2), scene.day(-6)), other)
     for label, text, wrong in (
             ("the first", whole, []),
             ("the second, also in the report", whole.replace(one, two), []),
@@ -2122,11 +2125,60 @@ def build(s):
 """
 
 
+REDRAW_SEEDS, MOST_REDRAWN = range(1, 331), 10  # percent of the seeds at which a case may need a second draw
+
+
+def redrawn(folder, seeds, now):
+    """The seeds at which the pack in folder needed another draw, or did not build at all."""
+    found = []
+    for seed in seeds:
+        try:
+            if packs.load(folder).scene(seed, now).again:
+                found.append(seed)
+        except (StopIteration, LookupError):
+            found.append(seed)
+        packs._scene.cache_clear()  # a world is large, and this builds hundreds
+    return found
+
+
+def few_enough(drawn, seeds):
+    return drawn * 100 <= seeds * MOST_REDRAWN
+
+
+def redraw_cases():
+    """A pack that mostly fails to build cannot hide behind the second draw."""
+    now = make_run.now_of(next(t for t in framework.load() if t.id == "C007"))
+    top = os.path.join(tempfile.mkdtemp(prefix="seed-cases."), "C095-draws")
+    write(os.path.join(top, "pack.py"), DRAWS.replace("s.again == 0", "s.again == 0 and s.seed // 5 * 5 == s.seed") % "StopIteration()")
+    found = redrawn(top, range(1, 21), now)
+    case("the seeds at which a pack is drawn again are counted", found == [5, 10, 15, 20], found)
+    top = os.path.join(tempfile.mkdtemp(prefix="seed-cases."), "C094-draws")
+    write(os.path.join(top, "pack.py"), DRAWS.replace("s.again == 0", "s.seed == 2") % "StopIteration()")
+    found = redrawn(top, range(1, 4), now)
+    case("a seed that never builds counts as drawn again", found == [2], found)
+    case("a tenth of the seeds drawn again passes and one more does not", few_enough(33, 330) and not few_enough(34, 330))
+
+
+def redraw_rate(ident):
+    ticket = next(t for t in framework.load() if t.id == ident)
+    return ident, redrawn(ticket.pack.folder, REDRAW_SEEDS, make_run.now_of(ticket))
+
+
+def real_redraws():
+    """How often each real case needs a second draw. It takes about an hour, so no part of CI runs it."""
+    idents = [t.id for t in framework.load() if t.kind == "case"]
+    with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        for ident, found in pool.map(redraw_rate, idents):
+            case("%s is drawn again at %d of %d seeds" % (ident, len(found), len(REDRAW_SEEDS)),
+                 few_enough(len(found), len(REDRAW_SEEDS)), found)
+            print("%s: %d of %d" % (ident, len(found), len(REDRAW_SEEDS)), flush=True)
+
+
 def seed_cases():
     """Seeds at which a pack once found nothing to tell a story about, and so built no world."""
     loaded = {t.id: t for t in framework.load() if t.kind == "case"}
     for ident, seed in (("C003", 45), ("C008", 62), ("C009", 62), ("C009", 72), ("C010", 66), ("C012", 110), ("C013", 44),
-                        ("C014", 302)):
+                        ("C014", 302), ("C017", 44)):
         try:
             bad = "" if packs.load(loaded[ident].pack.folder).scene(seed, make_run.now_of(loaded[ident])).written() else "empty"
         except LookupError as exc:
@@ -2168,11 +2220,11 @@ def seed_cases():
 
 
 def main(argv):
-    if argv not in ([], ["--spoils"]):
-        print("usage: test_long.py [--spoils]", file=sys.stderr)
+    if argv not in ([], ["--spoils"], ["--redraws"]):
+        print("usage: test_long.py [--spoils | --redraws]", file=sys.stderr)
         return 2
     if argv:
-        real_spoils()
+        real_spoils() if argv == ["--spoils"] else real_redraws()
         print("%d cases, %d failed" % (len(results), results.count(False)))
         return 1 if results.count(False) else 0
     tmp = tempfile.mkdtemp(prefix="long-test.")
@@ -2198,6 +2250,7 @@ def main(argv):
         pack_cases(tmp)
         screen_cases(tmp)
         seed_cases()
+        redraw_cases()
         # CI proves this fixed sample only; validate_long.py with no range proves every ticket (CONTRIBUTING.md)
         validate_long.validate(base, SEED, tmp, case, last="T010", cache=None, jobs=4)
     finally:

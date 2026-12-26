@@ -903,7 +903,7 @@ def build(s):
     s.fault("door", (SW, DONE, ["settlement_worker/loyal_returns/take.py"]), s.day(DOOR_DAY), ("door-lost", "door-line"))
     s.fault("card", (SW, DATED, ["settlement_worker/loyal_expiry/run.py"]), s.day(CARD_DAY + 1),
             ("card-lapse", "card-line"))
-    s.fault("campaign", (LS, POINTS, ["ledger_service/loyal_books/book.py"]), s.day(CAMPAIGN_DAY),
+    s.fault("campaign", (LS, POINTS, ["ledger_service/loyal_books/book.py"]), (s.day(CAMPAIGN_DAY), s.day(CAMPAIGN_DAY + 1)),
             ("over-entry", "over-line"))
     s.lead("letters", "the letters, release 1.1.0 of loyal-letters", r"letter|1\.1\.0", ["before-line", "letter-right", "release-line"])
     s.lead("least", "the minimum of 100 points a discount, the setting min_points", r"minimum|min_points|least|100 points",

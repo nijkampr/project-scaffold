@@ -402,6 +402,10 @@ class Scene:
                 "since": lambda: fault["since"][0],
                 "proof": lambda: ", ".join(self.tags[tag][0] for tag in fault["proof"])}[key]()
 
+    def _since(self, name, number):
+        days = next(one for one in self.truth["faults"] if one["name"] == name)["since"]
+        return days[min(number, len(days) - 1)]
+
     def patch(self, path):
         """The text of a patch with the sheets filled in."""
         with open(path, encoding="utf-8") as handle:
@@ -422,10 +426,12 @@ class Scene:
 
     def answer(self, text, hashes):
         """An answer.txt with its placeholders filled in: "key: {right}" ("key: {right:name}" with more than one),
-        {reports}, {id:tag}, {commit:repo:subject}, {day:-3}."""
+        {reports}, {id:tag}, {commit:repo:subject}, {day:-3}. {since:name:1} is another day that the key accepts for that
+        fault, the last one where it accepts fewer ({since::1} with one fault)."""
         text = re.sub(r"^(\w+): \{right(?::([\w-]+))?\}$",
                       lambda m: "%s: %s" % (m.group(1), self.right(m.group(1), m.group(2) or "", hashes)), text,
                       flags=re.M)
+        text = re.sub(r"\{since:([\w-]*):(\d+)\}", lambda m: self._since(m.group(1), int(m.group(2))), text)
         if "{reports}" in text:
             text = text.replace("{reports}", "\n".join("report: %d | %s" % (n, self._behind(n, hashes))
                                                        for n in sorted(self.truth["reports"])))

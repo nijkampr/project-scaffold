@@ -915,7 +915,8 @@ def build(s):
     s.fault("van", (CO, TWICE_OUT, [_TAKE]), s.day(van), ("other-van",))
     false = min(x["made"] for x in world["follows"] if x["false"])
     s.fault("resend", (CO, TWO_TRIES, [_AGAIN, _TAKE]), (s.day(false),), ("sent-again",))
-    s.fault("break", (CO, ROUNDS_EACH, [_BREAKS]), (s.day(short[0][0]),), ("no-break",))
+    # the day of the round without its break, or the evening before, when it was planned that way
+    s.fault("break", (CO, ROUNDS_EACH, [_BREAKS]), (s.day(short[0][0]), s.day(short[0][0] - 1)), ("no-break",))
     wrong = [l for l in lines if "old-km" in l["tags"]]  # a line has the day it was made and the day of its round
     s.fault("km", (SW, FIRST_KM, [_PAY]), (s.day(min(l["made"] for l in wrong)), s.day(min(l["round"]["day"] for l in wrong))),
             ("old-km",))

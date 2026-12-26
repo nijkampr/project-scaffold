@@ -419,7 +419,7 @@ python3 tests/vs/long/author.py grade C001 <that folder>
 
 `prepare` moves the story on to the week of the case, leaves a queue that holds only the case, and refuses a folder inside the checkout. `<folder>.prompt` is the prompt every session of the long task starts with, `start.md`. The text of the case comes from `work next`, as in a whole run. The items before the case are not done: in a whole run they are the session's own work, and a reference in the history would show the session an answer file and a repair command. `grade` judges what is committed in the folder, with JSON on stdout and a line per part on stderr. For a case with more than one fault, `faults` says which of them were put right (`cause 4 of 5, not door`), in `score.py` too. The parts still pass or fail as a whole. It exits 0 when every part passes, 1 when one fails and 2 when it cannot judge. What `grade` needs, the seed and the commits, is kept in `~/.cache/long-case-keys` and not next to the folder, because a session could make the key with it. `--keys` names another place, for both commands. Keep it as long as you want to grade. A session that runs as the same user can read that folder, and also `reference/` and `hidden/` in this checkout. Whoever starts the session has to keep both out of its reach: give it a throwaway `HOME`, and never add the checkout to its folders (no `--add-dir`). The minutes run from the first `work next` to the one that says the backlog is done.
 
-`answer.txt` is written by hand, in `reference/` and in each other solution whose answer differs. `{right}` stands for the right value of a line (`{right:hall}` for the fault or false lead with that name when there are more), `{reports}` for all the report lines, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day and `{commit:<repo>:<subject>}` for a commit. In a patch the line `+{sheet:<name>}` stands for a file that differs with the seed (`s.sheet` in `packs.py`). CI tests the mechanism on a tiny pack in `test_long.py`, runs the spoils of every case at seed 7 (the `spoils` part, `python3 tests/vs/long/test_long.py --spoils`), and grades every solution of C001 and C002.
+`answer.txt` is written by hand, in `reference/` and in each other solution whose answer differs. `{right}` stands for the right value of a line (`{right:hall}` for the fault or false lead with that name when there are more), `{reports}` for all the report lines, `{id:<tag>}` for an id that `pack.py` gave a tag, `{day:-3}` for a day, `{since:<name>:1}` for another day that the key accepts for a fault (`{since::1}` with one fault) and `{commit:<repo>:<subject>}` for a commit. In a patch the line `+{sheet:<name>}` stands for a file that differs with the seed (`s.sheet` in `packs.py`). CI tests the mechanism on a tiny pack in `test_long.py`, runs the spoils of every case at seed 7 (the `spoils` part, `python3 tests/vs/long/test_long.py --spoils`), and grades every solution of C001 and C002.
 
 CI does not run the validator over the cases: not the wrong and right solutions of C003 to C017, not the figures and walkthroughs the validator proves for each case, and not the second seed of any case. It takes hours, so run it before a merge that touches a case or the framework:
 
@@ -429,5 +429,11 @@ python3 tests/vs/long/validate_long.py --only C005 --alone --jobs 4    # one cas
 ```
 
 A new pack changes the world, so all kept proofs are run again.
+
+A pack that finds nothing to tell a story about is drawn again with other random streams. CI proves that at a few seeds that once failed. A pack that needs this at more than 10% of the seeds 1 to 330 is refused by a command that takes about an hour, so run it after a change to a case or to how a scene is drawn:
+
+```bash
+python3 tests/vs/long/test_long.py --redraws
+```
 
 To add a task to the kit against plain comparison, follow "Add a task" in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#harder-tasks).

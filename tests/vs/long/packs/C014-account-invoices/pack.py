@@ -1187,7 +1187,7 @@ def build(s):
 
     wrong = [x for x in w.lines if x["cents"] is not None and x["cents"] != x["right"]]
     first = min(x["day"] for x in wrong)  # its price was written the evening before
-    s.fault("price", (CO, AGREED, [_PRICE]), s.day(first - 1), ("price-rec", "price-log"))
+    s.fault("price", (CO, AGREED, [_PRICE]), (s.day(first - 1), s.day(first)), ("price-rec", "price-log"))
     s.fault("period", (SW, MONTH, [_RUN]), days([x["n"] for x in w.invoices if x.get("period")]), ("period-rec", "period-log"))
     s.fault("twice", (SW, CASH, [_TAKE]), days([p["n"] for p in w.payments if p["double"]]), ("dup-rec", "dup-log"))
     s.fault("several", (SW, WORDS, [_MATCH]), days([p["n"] for p in w.payments if len(p["transfer"]["names"]) > 1]),

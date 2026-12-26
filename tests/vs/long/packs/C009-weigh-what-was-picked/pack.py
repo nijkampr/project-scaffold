@@ -970,7 +970,8 @@ def build(s):
     s.fault("tray", (CO, TAKEN, [_TAKE]), s.day(tray), ("tray-log", "tray-rec"))
     s.fault("check", (SW, CHECKED, [_WEIGHED]), s.day(seen), ("check-log", "check-rec"))
     s.fault("change", (SW, PLACE, [_ESTIMATES, _RUN]), s.day(changed), ("change-log", "change-rec"))
-    s.fault("split", (SW, ONCE, [_RUN]), s.day(missed), ("split-log", "split-rec"))
+    # a record that is missing: the run that should have written it, or the day of the picking it is about
+    s.fault("split", (SW, ONCE, [_RUN]), (s.day(missed), s.day(missed - 1)), ("split-log", "split-rec"))
     s.fault("cap", (LS, GRAMS, [_BOOK]), s.day(capped_on), ("cap-log", "cap-rec"))
     s.lead("price", "the new price list, HB-2499", r"price|2499", ["before-price", "not-price", "priced-right"])
     s.lead("twice", "readings counted twice since release 1.2.0 of weigh-picks", r"1\.2\.0|twice|double|weigh-picks",
