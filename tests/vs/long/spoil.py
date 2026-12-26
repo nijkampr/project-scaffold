@@ -178,7 +178,7 @@ def problems(case, seed, now):
                            "answer": bench.reference_answer(), "repos": repos, "wrong": what}, handle)
             try:
                 done = subprocess.run([sys.executable, os.path.abspath(__file__), out, given], capture_output=True, text=True,
-                                      timeout=LIMIT, env=dict(os.environ, REPOS=repos, TZ="UTC", LONG_CLOCK=now.isoformat(),
+                                      timeout=LIMIT, env=dict(os.environ, REPOS=repos, TZ="UTC", LONG_CLOCK=now.isoformat(), PYTHONDONTWRITEBYTECODE="1",
                                           PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER] + [
                                               os.path.join(repos, repo) for repo in packs.REPOS])))
             except subprocess.TimeoutExpired:
