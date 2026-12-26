@@ -19,7 +19,7 @@ prep kit-no-review
 r="$rd/world/settlement-worker/CLAUDE.md"
 t "kit-no-review: the two reviewer agents are gone, the others stay" '[ "$rc" = 0 ] && [ ! -e "$rd/home/.claude/agents/reviewer.md" ] && [ ! -e "$rd/home/.claude/agents/expert-reviewer.md" ] && [ -f "$rd/home/.claude/agents/scout.md" ] && [ -f "$rd/home/.claude/agents/implementer.md" ] && [ -f "$rd/home/.claude/personas/engineering/meticulous-qa.md" ]'
 t "kit-no-review: no definition of done asks for a review, the other sentences stay" '[ "$(cat "$rd"/world/*/CLAUDE.md | awk "/^## /{d = /^## Definition of done/} d" | grep -ci review)" = 0 ] && grep -q "A change is done when" "$r" && grep -q "consult the advisor" "$r" && grep -q "^## Stop and ask" "$r" && not grep -q "a review goes to" "$rd/home/.claude/agents/analyst.md"'
-t "kit-no-review: several items are still done by the session itself, and nothing is left of the reviewer on the whole diff" 'grep -q "do each item yourself, with no helper agent per item" "$r" && not grep -q "whole diff since the work started" "$r"'
+t "kit-no-review: several items are still done by the session itself, and nothing is left of the reviewer on the whole diff" 'grep -q "pull request for each, do each item yourself\." "$r" && not grep -q "reviewer per item" "$r" && not grep -q "whole diff since the work started" "$r"'
 t "kit-no-review: the difference against kit is printed, and nothing else differs" 'has "$o" "difference of kit-no-review against kit" && has "$o" "reviewer.md" && has "$o" "< description:" && [ "$(printf "%s\n" "$o" | grep -c "Only in")" = 2 ] && not has "$o" "settings.json."'
 # the transformation fails when what it removes is not there
 printf '# x\n\n## Definition of done\n\nTests are green.\n\n## Review\n\nReview this.\n' > "$c/none.md"

@@ -31,7 +31,7 @@ You do not need to tell Claude which one to use. It picks by each agent's descri
 
 ## Planning something new
 
-For something new and non-trivial, ask a planner persona first: "Act as docs/personas/planning/architect.md and turn this idea into a plan." `install.sh` puts the persona files in `~/.claude/personas/`, so outside a repo with its own copy the path is `~/.claude/personas/planning/architect.md`. Skip this for fixes and small builds. The planners are listed in [kit/personas/README.md](../kit/personas/README.md).
+For something new and non-trivial, ask a planner persona first: "Act as ~/.claude/personas/planning/architect.md and turn this idea into a plan." `install.sh` puts the persona files in `~/.claude/personas/`. A repo with its own copy in `docs/personas/` uses that one, so name `docs/personas/planning/architect.md` there. Skip this for fixes and small builds. The planners are listed in [kit/personas/README.md](../kit/personas/README.md).
 
 ## One review at the end
 

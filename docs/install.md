@@ -182,6 +182,16 @@ bash ~/project-scaffold/install.sh --update
 
 The plain `install.sh` keeps skipping existing files. When some of them differ from the kit copy, its closing text says how many and names `--check` and `--update`. Plain `install.sh` adds the files that are missing and replaces nothing. On a home where `settings.json` is the kit's own file, it says "up to date, nothing to merge" and prints no merge prompt.
 
+**Coming from a version without installed personas.** After you pull the kit, plain `install.sh` adds the persona files but keeps your old `reviewer.md`, which looks only in a repo's `docs/personas/`, and your old skills. Run `install.sh --update` to get the new ones.
+
+Repos you set up earlier are not changed, because `new-project.sh` never overwrites a file. They keep the old `PROGRESS.md` header with its status table, the old definition of done in `CLAUDE.md` and, in a run repo, the old `.claude/handoff.md`. To trim them:
+
+- In `PROGRESS.md`, take the text above the first section from `template/PROGRESS.md` in the kit. Move what is still open from the status table to the notes, then delete the table.
+- In `CLAUDE.md`, take the definition of done from `template/CLAUDE.md` and keep your own commands.
+- In `.claude/handoff.md`, take the budget line and the reviewer line from `template-run/.claude/handoff.md`.
+
+A repo with its own `docs/personas/` keeps using it.
+
 ## Remove it
 
 ```bash

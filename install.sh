@@ -120,11 +120,16 @@ guard_notice() {
   echo "The agent guard (hooks/agent-guard.sh) is installed but off: your settings.json does not run it. Add the PreToolUse entry with matcher Bash from $f."
 }
 
-# Said when your settings.json lacks the rule for the installed personas. Claude Code then asks before the reviewer reads one,
-# or refuses it where nobody can answer.
+# Said when your settings.json denies the installed personas, or does not list the rule that allows them. Only the exact rule is
+# looked for: another rule of yours may allow the folder too, so the second notice claims no refusal.
 personas_notice() {
-  [ -d "$C/personas" ] && [ -f "$C/settings.json" ] && ! grep -qF 'Read(~/.claude/personas/**)' "$C/settings.json" 2>/dev/null || return 0
-  echo "Your settings.json does not allow reading the review personas in ~/.claude/personas/, so the reviewer is asked or refused. Add \"Read(~/.claude/personas/**)\" to permissions.allow."
+  local rule='Read(~/.claude/personas/**)'
+  [ -d "$C/personas" ] && [ -f "$C/settings.json" ] || return 0
+  if jq -e --arg r "$rule" '.permissions.deny | index($r)' "$C/settings.json" >/dev/null 2>&1; then
+    echo "Your settings.json denies reading the review personas: $rule is under permissions.deny, and a deny rule wins over an allow rule. Remove it there if the reviewer should read the installed personas."
+  elif ! jq -e --arg r "$rule" '.permissions.allow | index($r)' "$C/settings.json" >/dev/null 2>&1; then
+    echo "Your settings.json does not list the rule $rule under permissions.allow. Unless another rule of yours already allows that folder, the reviewer is asked or refused when it reads a persona there."
+  fi
 }
 
 # Said when settings.json is the kit's own file but an earlier run left a settings.scaffold.json behind. Never deleted here.

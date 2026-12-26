@@ -25,6 +25,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 |---|---|---|
 | Six helper agents | `~/.claude/agents/` | [below](#the-six-agents) |
 | Two skills | `~/.claude/skills/<name>/SKILL.md` | [below](#the-two-skills) |
+| Review and planning personas, with their README and figure | `~/.claude/personas/` | [the personas](../kit/personas/README.md) |
 | Two warning hooks | `~/.claude/hooks/` | [below](#the-two-hooks) |
 | One guard hook | `~/.claude/hooks/` | [below](#the-agent-guard) |
 | One output style (off until you switch it on) | `~/.claude/output-styles/direct.md` | [below](#the-output-style) |

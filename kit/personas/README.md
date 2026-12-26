@@ -75,7 +75,7 @@ They write rather than review. Use them at the start.
 | Product lead | `planning/` | A PRD and tickets from a brief, and rulings on findings against them |
 | UX designer | `planning/` | For screen and dashboard prototypes only: a design brief, and then a review of each prototype round (it both writes and reviews; runs only when the brief says `prototype: yes`) |
 
-Use a planner for something new and non-trivial: "Act as the architect persona and turn this idea into a plan." Skip them for fixes and small builds. Then the reviewers that need a brief, a PRD or a plan review against the ticket and the PR description, under the rule above.
+The persona files are in `~/.claude/personas/`, where `install.sh` puts them. A repo with its own copy in `docs/personas/` uses that one. Use a planner for something new and non-trivial, and name the file: "Act as ~/.claude/personas/planning/architect.md and turn this idea into a plan." Skip them for fixes and small builds. Then the reviewers that need a brief, a PRD or a plan review against the ticket and the PR description, under the rule above.
 
 ## How to ask for a review
 
