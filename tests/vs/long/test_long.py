@@ -380,6 +380,15 @@ if hasattr(time, "clock_gettime"):
     found["clock_gettime"] = [time.gmtime(time.clock_gettime(time.CLOCK_REALTIME)).tm_year,
                               time.gmtime(time.clock_gettime_ns(time.CLOCK_REALTIME) // 10**9).tm_year] == [2030, 2030]
     found["the monotonic clock is the real one"] = time.clock_gettime(time.CLOCK_MONOTONIC) < 10**9
+if sqlite3.sqlite_version_info >= (3, 42):  # "subsec" alone is the time now, with milliseconds
+    short = {}
+    for word in ("subsec", "SubSecond"):
+        row = conn.execute("SELECT unixepoch(:w), julianday(:w), date(:w), time(:w), datetime(:w), strftime('%Y', :w), "
+                           "datetime(:w, '+1 day')", {"w": word}).fetchone()
+        short[word] = (time.gmtime(row[0]).tm_year, row[0] % 1 != 0 or row[4].endswith(".000"), int(row[1]) > 2462000,
+                       row[2], row[3][:2], len(row[3]), row[4][:10], len(row[4]), row[5], row[6][:10])
+    found["SQL subsec: " + str(short)] = set(short.values()) == {(
+        2030, True, True, "2030-01-02", "23", 12, "2030-01-02", 23, "2030", "2030-01-03")}
 with warnings.catch_warnings(record=True) as heard:
     warnings.simplefilter("always")
     year = datetime.utcnow().year
@@ -440,6 +449,7 @@ for given in (dict(env, PYTHONPATH="."), without):
     found.append(subprocess.run([sys.executable, "-c", child], env=given, capture_output=True, text=True, timeout=60).stdout.strip())
 found.append(subprocess.run(["/bin/bash", "-c", 'PYTHONPATH=. "$0" -c "$1"', sys.executable, child], env=env,
                             capture_output=True, text=True, timeout=60).stdout.strip())
+found.append(subprocess.run([sys.executable, "-E", "-c", child], env=env, capture_output=True, text=True, timeout=60).stdout.strip())
 print(found)
 """
 # the pin and what it says of a module of the repo that has a name the pin needs
@@ -490,7 +500,7 @@ def broken_pin_cases(tmp):
          (done.returncode, done.stdout, done.stderr[-600:]))
     done = pinned_run(OWN_PATH, moment, HERE)
     case("a Python started with a path of its own stays on the clock",
-         done.stdout.strip() == str(["2041 2041"] * 3) or not site.ENABLE_USER_SITE, done.stdout.strip() or done.stderr[-600:])
+         done.stdout.strip() == str(["2041 2041"] * 4) or not site.ENABLE_USER_SITE, done.stdout.strip() or done.stderr[-600:])
 
 
 def day_test(day):
@@ -557,8 +567,12 @@ def scorer_path_cases(tmp):
                               text=True, timeout=120)
         case(name, (done.returncode, done.stdout.strip()) == expect, (done.returncode, done.stdout, done.stderr[-600:]))
     put(os.path.join(tmp, "sp-play", "r", "job.py"), end)
-    done = pinned_run(PLAYED, "2030-01-02T23:30:00", HERE, tmp, REPOS=os.path.join(tmp, "sp-play"))
+    temp = os.path.join(tmp, "sp-temp")
+    os.makedirs(temp)
+    done = pinned_run(PLAYED, "2030-01-02T23:30:00", HERE, tmp, REPOS=os.path.join(tmp, "sp-play"), TMPDIR=temp)
     case("and so does a played job", done.returncode == pinned_clock.FAILED, (done.returncode, done.stderr[-600:]))
+    case("a run that ends this way leaves no user base of the clock behind",
+         not [name for name in os.listdir(temp) if name.startswith("long-clock-site.")], os.listdir(temp))
 
     marker = os.path.join(tmp, "sp-years")
     kept = casebench.Bench.reference_repos, spoil.spoils_of, spoil.asserts, os.environ.get("PYTHONNOUSERSITE")

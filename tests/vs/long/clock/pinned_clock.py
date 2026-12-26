@@ -15,9 +15,10 @@ of the folder PYTHONUSERBASE, which this module makes. A pin that fails ends the
 
 Covered: time.time, time_ns, localtime, gmtime, ctime, asctime, strftime and the wall clock of clock_gettime, the date and
 datetime classes, and 'now' in SQL run through Python's sqlite3. time.monotonic stays real. Not covered: the sqlite3 and
-date commands of a shell, the times of files, a Python started with -E, -I or -S or with an environment built from
-scratch, a virtual environment's Python with a PYTHONPATH of its own, and a connection opened by calling
-sqlite3.Connection() itself. CURRENT_TIMESTAMP may move within one statement.
+date commands of a shell, the times of files, uuid.uuid1(), a Python started with -I or -S or with an environment built
+from scratch, a PYTHONPATH of its own in a virtual environment's Python or with PYTHONNOUSERSITE, and a connection
+opened by calling sqlite3.Connection() itself. CURRENT_TIMESTAMP may move within one statement, and with PRAGMA
+trusted_schema=OFF SQLite refuses a table default such as datetime('now').
 """
 import atexit
 import contextlib
@@ -38,7 +39,7 @@ SHIFT = "LONG_CLOCK_SHIFT"
 FOLDER = os.path.dirname(os.path.abspath(__file__))
 FAILED = 97  # the status of a process that could not pin its clock; sitecustomize.py has the same number
 _SITE = "long-clock-site."
-_base, _making = None, threading.Lock()
+_base, _owner, _making = None, None, threading.Lock()
 _NAMES = ("time", "time_ns", "localtime", "gmtime", "ctime", "asctime", "strftime", "clock_gettime", "clock_gettime_ns")
 _REAL = {name: getattr(time, name) for name in _NAMES if hasattr(time, name)}
 _WALL = {getattr(time, name) for name in ("CLOCK_REALTIME", "CLOCK_REALTIME_COARSE") if hasattr(time, name)}
@@ -100,6 +101,9 @@ def _sql(conn):
             args = list(args)
             if len(args) <= first:  # no time value means now
                 args.append(_sql_now())
+            elif sqlite3.sqlite_version_info >= (3, 42) and str(args[first]).lower() in ("subsec", "subsecond"):
+                # as a time value this is now, with milliseconds; timediff has them anyway and takes no modifier
+                args[first : first + 1] = ["now"] if name == "timediff" else ["now", "subsec"]
             args[first:] = [_sql_now() if isinstance(a, str) and a.lower() == "now" else a for a in args[first:]]
             with _lock:
                 return _plain.execute("SELECT %s(%s)" % (name, ", ".join("?" * len(args))), args).fetchone()[0]
@@ -130,23 +134,29 @@ def _sql_clock():
     sqlite3.connect = sqlite3.dbapi2.connect = _Function("sqlite3", "connect", lambda *a, **k: _sql(connect(*a, **k)))
 
 
+def _forget():
+    """Removes the user base this process made, not one it was told about."""
+    if _base and _owner == os.getpid():
+        shutil.rmtree(_base, ignore_errors=True)
+
+
 def broke(why):
     """Ends the process at once: what would follow could be a verdict given on the wrong clock."""
     os.write(2, ("the clock could not be pinned: %s\n" % why).encode("utf-8", "replace"))
+    _forget()  # os._exit runs no atexit handler
     os._exit(FAILED)
 
 
 def _userbase():
     """A user base whose site-packages load the pin, whatever PYTHONPATH a child is given. One per scoring: a child
     takes over the one it was told about."""
-    global _base
+    global _base, _owner
     given = os.environ.get("PYTHONUSERBASE", "")
     if os.path.basename(given).startswith(_SITE) and os.path.isdir(given):
         return given
     with _making:
         if _base is None:
-            made, owner = tempfile.mkdtemp(prefix=_SITE), os.getpid()
-            atexit.register(lambda: os.getpid() == owner and shutil.rmtree(made, ignore_errors=True))
+            made = tempfile.mkdtemp(prefix=_SITE)
             line = "import sys; sys.path.insert(0, %r); import sitecustomize\n" % FOLDER
             # the python3 of a shell command need not be this one; "python" is the name in a macOS framework build
             for name in ["python"] + ["python3.%d%s" % (n, t) for n in range(9, 21) for t in ("", "t")]:
@@ -154,7 +164,8 @@ def _userbase():
                 os.makedirs(folder)
                 with open(os.path.join(folder, "long-clock.pth"), "w", encoding="utf-8") as handle:
                     handle.write(line)
-            _base = made
+            _base, _owner = made, os.getpid()
+            atexit.register(_forget)
     return _base
 
 
