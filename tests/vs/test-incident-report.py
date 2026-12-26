@@ -347,7 +347,7 @@ class Report(unittest.TestCase):
         rec = run("plain", 3, False)
         rec["score"]["parts"] = {"lead_deploy": True}
         self.add("plain-1", rec)
-        write(os.path.join(self.out, ".incident"), json.dumps({"runs": "6", "incident": "c"}))
+        write(os.path.join(self.out, ".incident"), json.dumps({"runs": "6", "incident": "z"}))
         text = self.text()[1]
         self.assertIn("A lead part alone says little", text)
         self.assertNotIn("% of tries", text)
