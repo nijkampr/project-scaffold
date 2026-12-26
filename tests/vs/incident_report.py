@@ -164,6 +164,28 @@ def yes_no(parts):
     return " ".join("%s=%s" % (p, "yes" if parts[p] else "no") for p in sorted(parts)) or "no parts"
 
 
+def scored(value):
+    return "not scored" if value is None else "yes" if value else "no"
+
+
+def rescore_lines(found):
+    """What stands above the verdict of a folder that --rescore made; nothing for any other folder."""
+    again = {n: r for n, r in found if r.get("rescored")}
+    if not again:
+        return []
+    of_side = [(n, r) for n, r in again.items() if not r.get("trial") and ".old." not in n]
+    firsts = []
+    for side in ("plain", "kit"):
+        mine = [r for _, r in of_side if r["side"] == side]
+        firsts.append("%s %d of %d" % (side, sum(r["rescored"].get("was_correct") is True for r in mine), len(mine)))
+    out = ["RESCORED at %s: this is not the result the runs were first given." % ", ".join(
+        sorted({r["rescored"]["commit"] for r in again.values()})), "  correct as first scored: %s" % ", ".join(firsts)]
+    lost = [n for n, r in again.items() if not r.get("score")]
+    if lost:
+        out.append("  no score from the rescore, so not counted: %s" % ", ".join(lost))
+    return out
+
+
 def run_lines(name, rec):
     """What is shown of one run."""
     out = ["", "%s  side %s  %s%s" % (name, rec.get("side"), rec.get("status"),
@@ -175,6 +197,11 @@ def run_lines(name, rec):
     # a record written without any claude: there is no cost to compare and no time to show
     no_call = not rec.get("prompts") and rec.get("cost") == 0 and not spend_unknown(rec)
     score = rec.get("score")
+    again = rec.get("rescored")
+    if again:
+        out.append("  rescored at %s: correct as first scored %s, now %s" % (
+            again["commit"], scored(again.get("was_correct")),
+            scored((score or {}).get("correct")) if score else "no score"))
     if score:
         out.append("  correct %s: %s" % ("yes" if score.get("correct") else "no", yes_no(score.get("parts") or {})))
         for label, key in ANSWERS:
@@ -186,7 +213,7 @@ def run_lines(name, rec):
             if block.get("ignored_lines"):
                 out.append("  %s: lines the judge left out: %s" % (label, ", ".join(map(str, block["ignored_lines"]))))
     elif rec.get("status") in ("valid", "limit"):
-        out.append("  not scored yet: the next run call scores it")
+        out.append("  the rescore gave no score" if again else "  not scored yet: the next run call scores it")
     if not isinstance(rec.get("cost"), (int, float)):
         out.append("  cost: spend unknown (counted against the limit %s)" % money(rec.get("cost_counted", 0)))
     else:
@@ -288,6 +315,8 @@ def report(out):
     wanted = int(bound.get("runs", RUNS_WANTED))
     lines = ["Investigation task under %s" % out,
              "  " + ", ".join("%s %s" % (k, v) for k, v in sorted(bound.items()) if k != "mark")]
+    above_verdict = rescore_lines(found)
+    lines += above_verdict[:1]
     for name, rec in found:
         lines += run_lines(name, rec)
     bad = [(n, r) for n, r in found if r["status"] == "invalid"]
@@ -305,7 +334,10 @@ def report(out):
         lines += side_lines(side, main[side], spent[side], unknown[side])
     if any(p.startswith("lead_") for _, r in found for p in ((r.get("score") or {}).get("parts") or {})):
         lines += ["", LEADS_NOTE + LEADS_MEASURED.get(bound.get("incident", "a"), "")]
-    lines += [""] + verdict(main["plain"], main["kit"], wanted, spent, unknown)
+    said = verdict(main["plain"], main["kit"], wanted, spent, unknown)
+    if above_verdict:
+        said[-1] += " (RESCORED results)"
+    lines += [""] + above_verdict + said
     print("\n".join(lines))
     return 0
 

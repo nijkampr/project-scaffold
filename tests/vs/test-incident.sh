@@ -414,15 +414,33 @@ t "recheck takes a run name only" '[ "$rc" = 2 ] && has "$o" "not the name of a 
 t "recheck needs a clean checkout, so that the recorded commit says what judged" '[ "$rc" = 2 ] && has "$o" "clean git checkout"'
 # rescoring: the judge of this checkout over every finished run of a folder, into a new folder
 sums() { ( cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum; find . | LC_ALL=C sort ); }
-fresh; fake "$(answers "$right" "$right")"; vs VS_SIDES="plain kit" -- --trial --total 100 --out "$out"
-src="$out"; was="$(sums "$src")"; new="$tmp/rescored-1"
+fresh; fake "$(answers "$right" "$right")"; vs -- --trial --total 100 --out "$out"
+src="$out"; new="$tmp/rescored-1"
+# one run that is not counted, and what a person kept beside the records
+inv="$src/rec/trial-kit-no-review-1"
+jq '.status = "invalid" | .reason = "it died" | .score = null' "$inv/record.json" > "$inv/r" && mv "$inv/r" "$inv/record.json"; rm "$inv/score.json"
+for f in report.txt report-trial.txt counted.log; do echo "correct yes" > "$src/$f"; done
+was="$(sums "$src")"
 : > "$stub/strict"
 vs ANTHROPIC_API_KEY= VS=0 VS_MODEL= -- --rescore "$new" --out "$src"
-t "rescore: every run is judged again into the new folder, with no claude and no sign-in" '[ "$rc" = 0 ] && [ "$(calls)" = 14 ] && [ "$(jf "$src/rec/trial-plain-1/record.json" .score.correct)" = true ] && [ "$(jf "$new/rec/trial-plain-1/record.json" .score.correct)" = false ] && [ "$(jf "$new/rec/trial-kit-1/record.json" .score.correct)" = false ] && [ "$(jq -r .correct "$new/rec/trial-kit-1/score.json")" = false ] && nothing_left'
+t "rescore: every run is judged again into the new folder, with no claude and no sign-in" '[ "$rc" = 0 ] && [ "$(calls)" = 21 ] && [ "$(jf "$src/rec/trial-plain-1/record.json" .score.correct)" = true ] && [ "$(jf "$new/rec/trial-plain-1/record.json" .score.correct)" = false ] && [ "$(jf "$new/rec/trial-kit-1/record.json" .score.correct)" = false ] && [ "$(jq -r .correct "$new/rec/trial-kit-1/score.json")" = false ] && nothing_left'
 t "rescore: the record says which commit judged and what it said before" '[ "$(jf "$new/rec/trial-plain-1/record.json" .rescored.commit)" = "$(git -C "$tmp/checkout" rev-parse HEAD)" ] && [ "$(jf "$new/rec/trial-plain-1/record.json" .rescored.was_correct)" = true ]'
 t "rescore: the source folder is not written to" '[ "$(sums "$src")" = "$was" ]'
+ni="$new/rec/trial-kit-no-review-1"
+t "rescore: an invalid run is left as it was, with no score" '[ "$(jf "$ni/record.json" .status)" = invalid ] && [ "$(jf "$ni/record.json" .score)" = null ] && [ "$(jf "$ni/record.json" .rescored)" = null ] && [ ! -e "$ni/score.json" ] && has "$o" "rescored 2 runs"'
+t "rescore: what was kept beside the records, with the old scores, is not copied" '[ ! -e "$new/report.txt" ] && [ ! -e "$new/report-trial.txt" ] && [ ! -e "$new/counted.log" ] && [ -f "$new/.incident" ]'
 vs -- --report --out "$new"
-t "rescore: the report reads the new folder" '[ "$rc" = 0 ] && has "$o" "trial-plain-1" && has "$o" "correct no"'
+t "rescore: the report reads the new folder and says it is a rescore" '[ "$rc" = 0 ] && has "$o" "trial-plain-1" && has "$o" "RESCORED at $(git -C "$tmp/checkout" rev-parse HEAD)" && has "$o" "correct as first scored yes, now no"'
+vs -- --rescore "$tmp/rescored-2" --out "$new"
+t "rescore of a rescored folder keeps what was scored first" '[ "$rc" = 0 ] && [ "$(jf "$tmp/rescored-2/rec/trial-plain-1/record.json" .rescored.was_correct)" = true ]'
+chmod -R a-w "$src"; vs -- --rescore "$tmp/rescored-ro" --out "$src"; chmod -R u+w "$src"
+t "rescore: a source that may only be read" '[ "$rc" = 0 ] && [ "$(jf "$tmp/rescored-ro/rec/trial-plain-1/record.json" .score.correct)" = false ] && [ "$(sums "$src")" = "$was" ]'
+echo x > "$src/rec/trial-plain-1/locked"; chmod 000 "$src/rec/trial-plain-1/locked"
+if [ ! -r "$src/rec/trial-plain-1/locked" ]; then  # root reads it all the same
+  vs -- --rescore "$tmp/rescored-half" --out "$src"
+  t "rescore: a copy that fails leaves no folder behind" '[ "$rc" = 1 ] && has "$o" "could not copy" && [ ! -e "$tmp/rescored-half" ]'
+fi
+rm -f "$src/rec/trial-plain-1/locked"
 vs -- --rescore "$new" --out "$src"
 t "rescore: a folder that is there already is refused" '[ "$rc" = 2 ] && has "$o" "already there" && [ "$(sums "$src")" = "$was" ]'
 vs -- --rescore "$src/again" --out "$src"

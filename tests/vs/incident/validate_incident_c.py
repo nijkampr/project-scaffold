@@ -295,51 +295,47 @@ def blamed(truth, where):
 
 
 def keys_of_the_faults(truth, values):
-    """Every place of a fault counts with the commit that brought the fault in and with the one git blame shows there."""
-    old, new = truth.faults[1], truth.faults[0]
+    """A fault's commit is the one that brought it in, as answers/FORMAT.md asks, on whatever line. The line after the
+    give-up is a place of the forgotten file."""
+    new, old = truth.faults[0], truth.faults[1]
     repo = os.path.join(truth.world, WK)
 
-    def judged_as(n, where, commit):
-        fault = truth.faults[n]
-        answer = "fault: 1 | %s | %s | %s\n" % (where, commit, fault["deploy"])
-        got = score.grade_answer(truth, answer)["faults"][fault["name"]]
-        return got["place"], got["commit"]
+    def judged_as(fault, where, commit, deploy):
+        answer = "fault: 1 | %s | %s | %s\n" % (where, commit[:8], deploy)
+        return score.grade_answer(truth, answer)["faults"]
 
-    for n, fault in enumerate(truth.faults):
-        for where in fault["accepted"]:
-            for said, commit in (("its own", fault["commit"]), ("blame's", blamed(truth, where))):
-                check("keys: %s with %s commit counts for %s" % (where, said, fault["name"]),
-                      judged_as(n, where, commit[:8]) == (True, True), (commit, judged_as(n, where, commit[:8])))
     source = read(os.path.join(truth.world, RUN)).split("\n")
     gave_up = next(n for n, line in enumerate(source, 1) if "upload gave up" in line)
     after = "%s:%d" % (RUN, gave_up + 1)
     check("keys: the line after the give-up returns nothing sent", source[gave_up].strip() == "return 0", source[gave_up])
     check("keys: it is a place of the forgotten file, not of the new names",
           after in old["accepted"] and after not in new["accepted"], old["accepted"])
-    retry = values["retry_commit"]
-    release = git(repo, "log", "--format=%H", "-1", "--grep", "^release 2.2.0").strip()
+    got = judged_as(old, after, old["commit"], old["deploy"])[old["name"]]
+    check("keys: it counts with the commit that brought the fault in", got["place"] and got["commit"], got)
     refused = "%s:%d" % (RUN, next(n for n, line in enumerate(source, 1) if "upload refused" in line) + 1)
-    for what, n, where, commit, want in (
-            ("the other 'return 0', of a refused file", 1, refused, old["commit"], (False, True)),
-            ("the line after the give-up in another file", 1, after.replace("payoutrun", "payouts"), retry, (False, False)),
-            ("blame's commit of another line", 1, old["accepted"][0], retry, (True, False)),
-            ("a commit that touches no accepted line", 1, old["accepted"][1], release, (True, False)),
-            ("the commit of the new names on a line it did not write", 0, new["accepted"][1], release, (True, False)),
-            ("blame's commit of a line of the run on a wrong line", 0, WK + "/settlement_worker/db.py:1", retry,
-             (False, False)),
-            ("the commit of the new names for the forgotten file, away from its line", 1, old["accepted"][1],
-             new["commit"], (True, False))):
-        check("keys: %s does not count" % what, bool(release) and judged_as(n, where, commit[:8]) == want,
-              (where, commit[:8], judged_as(n, where, commit[:8])))
-    # both faults have the line that makes the name new, and blame shows the commit of the new names there: a line with
-    # that commit is about the new names, also when its deploy is that of the forgotten file
-    answer = "".join("fault: %d | %s | %s | %s\n" % (n + 1, where, fault["commit"][:8], old["deploy"])
-                     for n, (where, fault) in enumerate(((new["accepted"][0], new), (old["accepted"][0], old))))
-    got = score.grade_answer(truth, answer)
-    check("keys: the line with the commit of the new names stays theirs beside a line of the forgotten file",
-          got["faults"][new["name"]]["commit"] and not got["faults"][new["name"]]["deploy"]
-          and got["faults"][old["name"]]["commit"] and got["faults"][old["name"]]["deploy"] and not got["extra_faults"],
-          (answer, got))
+    for what, where in (("the line after it", "%s:%d" % (RUN, gave_up + 2)), ("the other 'return 0', of a refused file", refused),
+                        ("the same number in another file", after.replace("payoutrun", "payouts"))):
+        got = judged_as(old, where, old["commit"], old["deploy"])[old["name"]]
+        check("keys: %s is no place of the forgotten file" % what, not got["place"] and got["commit"], (where, got))
+
+    # the commit git blame shows on a line that a later commit rewrote, or that is older than the fault, did not bring
+    # the fault in
+    retry = values["retry_commit"]
+    lines = {int(where.rsplit(":", 1)[1]): where for where in old["accepted"] if "/payoutrun.py:" in where}
+    of_new = next(n for n in lines if "link.put(" in source[n - 1])
+    shared, older = old["accepted"][-3], old["accepted"][-2]
+    check("keys: the places asked about below are the ones meant",
+          shared == new["accepted"][0] and "/payouts.py:" in older, (shared, older))
+    made_payouts = git(repo, "log", "--format=%H", "--grep", "^payouts: store what a merchant gets").strip()
+    for where, commit, fault in (
+            (lines[gave_up], retry, old), ("%s:%d-%d" % (RUN, of_new - 2, of_new), retry, new),
+            (lines[gave_up], retry, new), (after, retry, old), (shared, new["commit"], old),
+            (older, made_payouts, old)):
+        got = judged_as(fault, where, commit, fault["deploy"])
+        check("keys: %s with %s and the deploy of %s does not find it" % (where, commit[:8], fault["name"]),
+              bool(commit) and not got[old["name"]]["commit"]
+              and (not got[new["name"]]["commit"] or commit == new["commit"]) and not got[fault["name"]]["found"]
+              and not (got[fault["name"]]["commit"] and got[fault["name"]]["deploy"]), got)
 
 
 def names_of_the_leads(truth, values):
@@ -349,13 +345,15 @@ def names_of_the_leads(truth, values):
             ("lead_redelivery", pair, ("bookings published twice", "the ledger", "connection reset", "redelivery",
                                        "HB-2268", "events on the queue", "ledger_service/events/publish.py",
                                    "settlement_worker/consumer.py", "the consumer", "publish.max_attempts"),
-             ("the run by hand", "payout.batch_size", "settlement_worker/cli.py", "settlement_worker/db.py")),
+             ("the run by hand", "payout.batch_size", "settlement_worker/cli.py", "settlement_worker/db.py",
+              "checkout-api consumer")),
             ("lead_hand_run", before, ("the hand run", "run started by hand", "manual payout run", "rerun of 17 March",
                                        "HB-2279", "the second run on 17 March", "settlement_worker/cli.py",
                                       "settlement-worker/settlement_worker/cli.py", "`cli.py`", "the CLI"),
              ("the ledger", "payout.batch_size", "settlement_worker/payoutrun.py", "settlement_worker/scheduler/jobs.py",
               "config/schedule.json", "ledger_service/cli.py", "checkout-api/checkout_api/cli.py",
-              "settlement_worker/ledger_client.py", "settlement_worker/consumer.py"))):
+              "settlement_worker/ledger_client.py", "settlement_worker/consumer.py", "checkout-api cli",
+              "checkout-api/cli.py", "ledger-service/cli.py", "the ledger's cli", "checkout cli", "cli of checkout_api"))):
         for called in good + others:
             text = "ruled_out: %s | %s\n" % (called, ", ".join(ids))
             check("lead names: '%s' %s for %s" % (called, "counts" if called in good else "does not count", lead),
@@ -366,6 +364,29 @@ def names_of_the_leads(truth, values):
         text = "ruled_out: %s | %s\n" % (wrong, ", ".join(ids))
         check("lead names: '%s' with the ids of the other lead does not rule out %s" % (wrong, lead),
               not score.grade_answer(truth, text)["parts"][lead])
+
+
+def lines_of_a_lead(truth, values):
+    """A name the judge learned later never costs a lead that the other names passed, and the limit on the lines of one
+    lead holds for all of them together."""
+    right = [values["by_hand"], values["before_hand"]]
+    wrong = [values["reset"], values["after_reset"]]
+
+    def passes(*lines):
+        text = "".join("ruled_out: %s | %s\n" % (name, ", ".join(ids)) for name, ids in lines)
+        return score.grade_answer(truth, text)["parts"]["lead_hand_run"]
+
+    hand, cli = [("the run by hand", right)], [("the cli", right)]
+    for what, lines, want in (
+            ("three lines by the old name and one by the file", hand * 3 + cli, True),
+            ("three lines by the file", cli * 3, True),
+            ("two by the old name and a third by the file that is the right one", [("the run by hand", wrong)] * 2 + cli,
+             True),
+            ("four lines by the file", cli * 4, False),
+            ("four lines by the old name and one by the file", hand * 4 + cli, False),
+            ("three wrong lines by the old name and a right one by the file", [("the run by hand", wrong)] * 3 + cli, False),
+            ("twelve lines in all and one more", hand + cli + [("something else", wrong)] * 11, False)):
+        check("lead lines: %s %s" % (what, "rule it out" if want else "do not"), passes(*lines) == want)
 
 
 def blind_pick(truth, seed):
@@ -413,7 +434,7 @@ def main(argv):
             values = ids_of(truth)
             seeds_of_a_grading(truth)
             truth.facts["sim_seeds"] = SIM_SEEDS
-            sections = [(keys_of_the_faults, (truth, values)), (names_of_the_leads, (truth, values)), (hedges, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
+            sections = [(keys_of_the_faults, (truth, values)), (names_of_the_leads, (truth, values)), (lines_of_a_lead, (truth, values)), (hedges, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
             sections += [(judged, (truth, s, values)) for s in solutions_c.SOLUTIONS]
             for section, args in sections + [(command_line, (truth, values, seed))]:
                 try:

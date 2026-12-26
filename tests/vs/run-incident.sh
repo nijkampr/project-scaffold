@@ -377,11 +377,16 @@ sys.exit(os.path.commonpath([a, b]) in (a, b))' "$src" "$rescore" || { echo "err
     || { echo "error: a rescore needs a clean git checkout of the kit ($checkout), so that the recorded commit says what judged" >&2; exit 2; }
   # the report reads only, and refuses a folder without runs, with a run going on or with a half written record
   python3 -B "$reporter" report "$src" >/dev/null || exit 2
-  mkdir -p "$(dirname "$rescore")" && mkdir "$rescore" && cp -Rp "$src/." "$rescore/" || { echo "error: could not copy $src to $rescore" >&2; exit 1; }
+  mkdir -p "$(dirname "$rescore")" && mkdir "$rescore" || { echo "error: could not make $rescore" >&2; exit 1; }
   out="$rescore"
-  rm -rf "${out:?}/.lock" "${out:?}/.work"
-  cur_base=""; failed_runs=""; n=0
-  trap 'drop_work "$cur_base"; exit 130' INT TERM HUP QUIT
+  cur_base=""; failed_runs=""; n=0; whole_folder=0
+  # a folder that was not gone through to its end is removed: it would hold old scores, and it would block the next try
+  half_made() { drop_work "$cur_base"; [ "$whole_folder" = 1 ] || { chmod -R u+w "${out:?}" 2>/dev/null; rm -rf "${out:?}"; }; }
+  trap half_made EXIT
+  trap 'exit 130' INT TERM HUP QUIT
+  # only what the report and the judge read: a report or a log that was kept beside the records holds the old scores. The
+  # copy is made writable, as the source may not be
+  cp -Rp "$src/.incident" "$src/rec" "$out/" && chmod -R u+w "$out" || { echo "error: could not copy $src to $rescore" >&2; exit 1; }
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     name="${d##*/}"
@@ -389,7 +394,7 @@ sys.exit(os.path.commonpath([a, b]) in (a, b))' "$src" "$rescore" || { echo "err
     was="$(jq -c '.score.correct' "$d/record.json")"
     # first the old score goes, so that a run the judge fails on is never counted with it
     rm -f "$d/score.json" "$d/score.tmp" "$d/score.err" "$d/record.json.tmp"
-    jq --arg c "$commit" --argjson w "$was" '.score = null | .rescored = {commit: $c, was_correct: $w}' "$d/record.json" > "$d/record.json.tmp" \
+    jq --arg c "$commit" --argjson w "$was" '.score = null | .rescored = {commit: $c, was_correct: (if .rescored then .rescored.was_correct else $w end)}' "$d/record.json" > "$d/record.json.tmp" \
       && mv "$d/record.json.tmp" "$d/record.json" || exit 1
     seed="$(jq -r '.seed' "$d/meta.json")"; incident="$(jq -r '.incident' "$d/meta.json")"
     cur_base=""
@@ -405,6 +410,7 @@ sys.exit(os.path.commonpath([a, b]) in (a, b))' "$src" "$rescore" || { echo "err
 $(run_folders)
 EOT
   rm -f "${out:?}/.work"
+  whole_folder=1
   echo "rescored $n runs of $src into $out at $commit"
   [ -z "$failed_runs" ] || { echo "error: without a score:$failed_runs" >&2; exit 1; }
   exit 0
