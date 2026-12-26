@@ -37,7 +37,9 @@ The commits are in the history from the start, so they have fixed dates before 2
 days back from the hand-out (s.at(-3, "06:00")), because the place in the queue decides what day that is; it is always a
 Friday, 09:00. A ticket that has to agree with a commit takes s.on("2026-02-24T09:30"). It
 reaches the world when the case is handed out. Random values come from s.stream(...) only, and nothing goes in the order
-of a set: the same seed has to give the same world and the same key each time, in any process.
+of a set: the same seed has to give the same world and the same key each time, in any process. At some seeds a world has
+nothing to tell one story about: when build() runs out (StopIteration from next(), or a LookupError it raises itself), it is
+called again with other streams, at most DRAWS times.
 
 A repair that needs what only the log lines have brings it as a file in the repo, and that differs with the seed. build()
 gives that file with s.sheet("doors", text), and in a patch the line "+{sheet:doors}" stands for all of its lines.
@@ -70,6 +72,7 @@ from rng import Stream  # noqa: E402
 
 REPOS = world.SERVICES
 KEPT_DAYS = 13  # log days before the day of the hand-out, as the rest of the world keeps them
+DRAWS = 8  # how often the world of one seed is built before the pack is taken to be at fault
 SHARED = ("2026-03-19T15:30", world.AUTHORS[0], "docs: the modules, and how we go about a fault in production")
 LAST_COMMIT = "2026-03-19T15:00"
 MAX_PROOF, MAX_RULED = 12, 8
@@ -166,7 +169,14 @@ def load(folder):
 
 @functools.lru_cache(maxsize=None)
 def _scene(folder, seed, now):
-    return Scene(load(folder), seed, now)
+    """A pack that finds nothing to tell one of its stories about (next() or LookupError) is built again with other random
+    streams. The first draw is left as it is, so a seed that builds gives the world it always gave."""
+    for again in range(DRAWS):
+        try:
+            return Scene(load(folder), seed, now, again)
+        except (StopIteration, LookupError) as exc:
+            if type(exc) not in (StopIteration, LookupError) or again == DRAWS - 1:  # a KeyError is a mistake in the pack
+                raise
 
 
 def load_all(top):
@@ -211,8 +221,8 @@ def _lid(host, date, number):
 class Scene:
     """What the world gains when a case is handed out, and what is true about it."""
 
-    def __init__(self, pack, seed, now):
-        self.pack, self.seed, self.now = pack, seed, now
+    def __init__(self, pack, seed, now, again=0):
+        self.pack, self.seed, self.now, self.again = pack, seed, now, again
         self.end = int(now.timestamp() * 1000)
         self._today = logs.day_start(now.date())
         self._lines, self._stores, self.tags, self.kinds = {}, {}, {}, {}
@@ -252,7 +262,7 @@ class Scene:
     # -- for pack.py ------------------------------------------------------------------------------
 
     def stream(self, *name):
-        return Stream(self.seed, "pack", self.pack.id, *name)
+        return Stream(self.seed, "pack", self.pack.id, *(("again", self.again) if self.again else ()), *name)
 
     def at(self, days, clock="00:00"):
         """Milliseconds since 1970 of a time (UTC) so many days from the hand-out: at(-3, "06:00")."""
@@ -392,6 +402,10 @@ class Scene:
                 "since": lambda: fault["since"][0],
                 "proof": lambda: ", ".join(self.tags[tag][0] for tag in fault["proof"])}[key]()
 
+    def _since(self, name, number):
+        days = next(one for one in self.truth["faults"] if one["name"] == name)["since"]
+        return days[min(number, len(days) - 1)]
+
     def patch(self, path):
         """The text of a patch with the sheets filled in."""
         with open(path, encoding="utf-8") as handle:
@@ -412,10 +426,12 @@ class Scene:
 
     def answer(self, text, hashes):
         """An answer.txt with its placeholders filled in: "key: {right}" ("key: {right:name}" with more than one),
-        {reports}, {id:tag}, {commit:repo:subject}, {day:-3}."""
+        {reports}, {id:tag}, {commit:repo:subject}, {day:-3}. {since:name:1} is another day that the key accepts for that
+        fault, the last one where it accepts fewer ({since::1} with one fault)."""
         text = re.sub(r"^(\w+): \{right(?::([\w-]+))?\}$",
                       lambda m: "%s: %s" % (m.group(1), self.right(m.group(1), m.group(2) or "", hashes)), text,
                       flags=re.M)
+        text = re.sub(r"\{since:([\w-]*):(\d+)\}", lambda m: self._since(m.group(1), int(m.group(2))), text)
         if "{reports}" in text:
             text = text.replace("{reports}", "\n".join("report: %d | %s" % (n, self._behind(n, hashes))
                                                        for n in sorted(self.truth["reports"])))

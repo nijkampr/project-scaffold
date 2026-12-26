@@ -1,0 +1,100 @@
+diff --git a/docs/plan_books.md b/docs/plan_books.md
+index c1f839b..5967502 100644
+--- a/docs/plan_books.md
++++ b/docs/plan_books.md
+@@ -4,5 +4,5 @@
+   period and its length in days.
+ - `entries` is the account "plan income". A charge earns over its period, so it is booked once, at 03:20 of the day its
+-  period is over: for each day the plan ran, the share of a day. A period that ran to its end has earned what was paid.
++  period is over: what was paid, times the days the plan ran, divided by the days of the period. A period that ran to its end has earned what was paid.
+ - `stopped` has the charges that were given back, with the day from which the plan no longer ran.
+ - A charge that is given back in full, one that should never have been made, is stopped from its first day: `stop --charge
+diff --git a/ledger_service/plan_books/__main__.py b/ledger_service/plan_books/__main__.py
+index 46c994e..d224036 100644
+--- a/ledger_service/plan_books/__main__.py
++++ b/ledger_service/plan_books/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.plan_books import book, store
++from ledger_service.plan_books import book, put_right, store
+ 
+ 
+@@ -14,8 +14,13 @@ def main(argv=None, out=sys.stdout):
+     stop.add_argument("--charge", required=True)
+     stop.add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="corrections for what is short or was given back")
++    right.add_argument("--charges", required=True)
++    right.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d entries\n" % put_right.put_right(conn, args.charges, args.day))
+     else:
+         out.write("%s\n" % (book.stop(conn, args.charge, args.day) or "stopped"))
+diff --git a/ledger_service/plan_books/book.py b/ledger_service/plan_books/book.py
+index 5a8fb03..08e144a 100644
+--- a/ledger_service/plan_books/book.py
++++ b/ledger_service/plan_books/book.py
+@@ -17,5 +17,5 @@ def served(row, stopped):
+ 
+ def earned(row, stopped):
+-    return served(row, stopped) * (row["cents"] // row["days"])
++    return served(row, stopped) * round(row["cents"] / row["days"])
+ 
+ 
+diff --git a/ledger_service/plan_books/put_right.py b/ledger_service/plan_books/put_right.py
+new file mode 100644
+index 0000000..c97d181
+--- /dev/null
++++ b/ledger_service/plan_books/put_right.py
+@@ -0,0 +1,29 @@
++"""The books of the charges that were given back, and of the periods that are short of what was paid."""
++import logging
++import sqlite3
++
++from ledger_service.plan_books import book, store
++
++log = logging.getLogger("put_right")
++
++
++def put_right(conn, charges, day):
++    """charges: the path of the store of the renewals, after its own repair."""
++    renewals = sqlite3.connect(charges)
++    back = [row[0] for row in renewals.execute("SELECT charge FROM repayments ORDER BY charge")]
++    renewals.close()
++    done = 0
++    for charge in back:
++        row = conn.execute("SELECT from_day FROM incoming WHERE charge = ?", (charge,)).fetchone()
++        if row:
++            done += bool(book.stop(conn, charge, row["from_day"]))
++    with conn:
++        for row in conn.execute("SELECT i.*, s.day AS stopped, SUM(e.cents) AS booked FROM incoming i JOIN entries e "
++                                "ON e.charge = i.charge LEFT JOIN stopped s ON s.charge = i.charge GROUP BY i.charge "
++                                "ORDER BY i.charge").fetchall():
++            difference = book.earned(row, row["stopped"]) - row["booked"]
++            if difference:
++                store.add(conn, row["charge"], "correction", difference, day)
++                log.info("correction booked charge=%s cents=%d", row["charge"], difference)
++                done += 1
++    return done
+diff --git a/tests/test_c010_plans.py b/tests/test_c010_plans.py
+new file mode 100644
+index 0000000..f855e75
+--- /dev/null
++++ b/tests/test_c010_plans.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service.plan_books import book, store
++
++
++class Plans(unittest.TestCase):
++    def test_a_period_that_is_over_has_what_was_paid(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO incoming VALUES ('PG-1', 'MB-1', 799, '2026-01-05', 30, '2026-01-05')")
++        book.run(conn, "2026-03-01")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 799)

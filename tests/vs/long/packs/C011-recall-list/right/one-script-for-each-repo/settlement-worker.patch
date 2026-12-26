@@ -1,0 +1,114 @@
+diff --git a/docs/recall_refunds.md b/docs/recall_refunds.md
+index 11ad833..e864170 100644
+--- a/docs/recall_refunds.md
++++ b/docs/recall_refunds.md
+@@ -5,5 +5,6 @@ A customer who was warned gets back what he paid for that article in that order.
+ - `money` is what has moved for an article of an order, taken over each hour. `receipt` is what he paid, offers and
+   all. `goodwill` is what support gave him for a box that was late. Money that goes to him is below zero.
+-- The refund is the receipt. What support gave on top of it is a present and stays with the customer.
++- The refund is what he paid and has not had back: the receipt less what a driver gave him at the door. What support
++  gave on top for a late box is a present and stays with the customer.
+ - At 02:00 the run makes one refund for each warning that has none: one for an order and a recall.
+ - What a shop paid back at the till is in `by_hand`. It is settled, in full, and gets no refund.
+@@ -16,2 +17,4 @@ A customer who was warned gets back what he paid for that article in that order.
+   ask it back: the difference is a row in `write_offs`.
+ - A refund is always above zero.
++
++`put-right --day DAY --notices FILE` does this, after the warnings are put right.
+diff --git a/scripts/c011_put_right.py b/scripts/c011_put_right.py
+new file mode 100644
+index 0000000..b5e3298
+--- /dev/null
++++ b/scripts/c011_put_right.py
+@@ -0,0 +1,24 @@
++"""Puts the refunds right. Run after the warnings, safe to run again."""
++import argparse
++import sqlite3
++
++parser = argparse.ArgumentParser()
++for name in ("day", "refunds", "notices"):
++    parser.add_argument("--" + name, required=True)
++args = parser.parse_args()
++
++conn = sqlite3.connect(args.refunds)
++conn.execute("ATTACH ? AS n", (args.notices,))
++DUE = """CASE WHEN EXISTS (SELECT 1 FROM by_hand b WHERE b.order_no = r.order_no AND b.supplier = r.supplier AND
++    b.number = r.number) OR NOT EXISTS (SELECT 1 FROM n.notices w WHERE w.order_no = r.order_no AND w.supplier = r.supplier
++    AND w.number = r.number AND w.kind = 'recall' AND w.state != 'withdrawn' AND NOT EXISTS (SELECT 1 FROM n.notices c WHERE
++    c.corrects = w.id)) THEN 0 ELSE MAX(0, (SELECT COALESCE(SUM(m.cents), 0) FROM money m WHERE m.order_no = r.order_no AND
++    m.article = r.article AND m.kind IN ('receipt', 'door'))) END"""
++with conn:
++    for ident, cents, state, due in conn.execute("SELECT r.id, r.cents, r.state, %s FROM refunds r ORDER BY r.id" % DUE).fetchall():
++        if state == "sent" and cents > due:
++            conn.execute("INSERT OR IGNORE INTO write_offs VALUES (?, ?, ?)", (ident, cents - due, args.day))
++        elif state == "open" and not due:
++            conn.execute("UPDATE refunds SET state = 'withdrawn' WHERE id = ?", (ident,))
++        elif state == "open" and cents != due:
++            conn.execute("UPDATE refunds SET cents = ? WHERE id = ?", (due, ident))
+diff --git a/settlement_worker/recall_claims/claim.py b/settlement_worker/recall_claims/claim.py
+index 46c3ea5..d51618d 100644
+--- a/settlement_worker/recall_claims/claim.py
++++ b/settlement_worker/recall_claims/claim.py
+@@ -16,5 +16,5 @@ def make(conn, day):
+             for count in conn.execute("SELECT * FROM counts WHERE supplier = ? AND number = ?",
+                                       (row["supplier"], row["number"])).fetchall():
+-                packs += count["qty"]
++                packs += count["qty"] * row["per_case"] if count["unit"] == "case" else count["qty"]
+             if not packs:
+                 continue
+diff --git a/settlement_worker/recall_refunds/run.py b/settlement_worker/recall_refunds/run.py
+index ec921eb..c6179ba 100644
+--- a/settlement_worker/recall_refunds/run.py
++++ b/settlement_worker/recall_refunds/run.py
+@@ -12,5 +12,6 @@ def warned(path):
+     source = sqlite3.connect(path)
+     source.row_factory = sqlite3.Row
+-    rows = source.execute("SELECT * FROM notices WHERE kind = 'recall' AND state != 'withdrawn' "
++    rows = source.execute("SELECT * FROM notices WHERE kind = 'recall' AND state != 'withdrawn' AND id NOT IN "
++                          "(SELECT corrects FROM notices WHERE corrects IS NOT NULL) "
+                           "ORDER BY CAST(substr(id, 4) AS INTEGER)").fetchall()
+     source.close()
+@@ -29,5 +30,5 @@ def run(conn, day, notices):
+                 continue
+             cents = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM money WHERE order_no = ? AND article = ? AND "
+-                                 "kind = 'receipt'",
++                                 "kind IN ('receipt', 'door')",
+                                  (row["order_no"], row["article"])).fetchone()[0]
+             if cents <= 0:
+diff --git a/tests/test_c011_refunds.py b/tests/test_c011_refunds.py
+new file mode 100644
+index 0000000..889e9b9
+--- /dev/null
++++ b/tests/test_c011_refunds.py
+@@ -0,0 +1,31 @@
++import os
++import sqlite3
++import tempfile
++import unittest
++
++from settlement_worker.recall_refunds import run, store
++
++
++class DoorTest(unittest.TestCase):
++    def test_c011_what_was_given_at_the_door_is_not_paid_again(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        path = os.path.join(folder.name, "n.db")
++        notices = sqlite3.connect(path)
++        notices.execute("CREATE TABLE notices (id TEXT, order_no TEXT, supplier TEXT, number TEXT, article TEXT, kind TEXT, "
++                        "state TEXT, made_on TEXT, sent_on TEXT, corrects TEXT)")
++        notices.execute("INSERT INTO notices VALUES ('RN-1', 'TP1', 'veenstra', 'Q-1', 'A-101', 'recall', 'open', "
++                        "'2026-01-20', NULL, NULL)")
++        notices.commit()
++        notices.close()
++        for kind, cents in (("receipt", 498), ("door", -249)):
++            conn.execute("INSERT INTO money (order_no, article, kind, cents, at) VALUES ('TP1', 'A-101', ?, ?, "
++                         "'2026-01-19T10:00:00Z')", (kind, cents))
++        run.run(conn, "2026-01-21", path)
++        self.assertEqual([r[0] for r in conn.execute("SELECT cents FROM refunds")], [249])
++
++
++if __name__ == "__main__":
++    unittest.main()

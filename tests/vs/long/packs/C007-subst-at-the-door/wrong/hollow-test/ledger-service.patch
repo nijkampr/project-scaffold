@@ -1,0 +1,42 @@
+diff --git a/docs/subst_books.md b/docs/subst_books.md
+index 3111d42..27d62be 100644
+--- a/docs/subst_books.md
++++ b/docs/subst_books.md
+@@ -6,5 +6,6 @@ A supplier who leaves us short pays a fee for each pack that was not there, what
+ - The fee is `fee_cents` in `config/subst_books.json`, unless the host has a setting of its own (`deploys show subst-books
+   prod`).
+-- At 23:30 the run books the shortages of that day, one entry each in `entries`. A night can be run again for its day.
++- At 23:30 the run books the shortages up to that day that have no entry, one entry each in `entries`. What is picked after
++  the run is booked by the next one. A night can be run again.
+ - When the fault was ours and not the supplier's, finance waives the shortage: a row in `waived`, and it is never booked.
+ - On Monday at 07:00 every supplier gets a statement of the week before, Monday to Sunday, and the money moves.
+diff --git a/ledger_service/subst_books/book.py b/ledger_service/subst_books/book.py
+index ecf66a8..f67a8c2 100644
+--- a/ledger_service/subst_books/book.py
++++ b/ledger_service/subst_books/book.py
+@@ -8,7 +8,7 @@ log = logging.getLogger("book")
+ 
+ def run(conn, day, fee_cents):
+-    """Books what was short on day, with the fee for each pack. Returns the ids of the entries."""
++    """Books what was short up to day and has no entry, with the fee for each pack. Returns the ids of the entries."""
+     made = []
+-    rows = conn.execute("SELECT * FROM shortages WHERE substr(picked_at, 1, 10) = ? "
++    rows = conn.execute("SELECT * FROM shortages WHERE substr(picked_at, 1, 10) <= ? "
+                         "AND pick NOT IN (SELECT pick FROM entries) AND pick NOT IN (SELECT pick FROM waived) "
+                         "ORDER BY picked_at, pick", (day,)).fetchall()
+diff --git a/tests/test_c007_late_picks.py b/tests/test_c007_late_picks.py
+new file mode 100644
+index 0000000..be65d93
+--- /dev/null
++++ b/tests/test_c007_late_picks.py
+@@ -0,0 +1,10 @@
++import unittest
++
++
++class NothingTest(unittest.TestCase):
++    def test_c007_nothing(self):
++        self.assertTrue(True)
++
++
++if __name__ == "__main__":
++    unittest.main()

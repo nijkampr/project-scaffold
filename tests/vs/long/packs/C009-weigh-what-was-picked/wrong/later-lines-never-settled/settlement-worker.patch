@@ -1,0 +1,185 @@
+diff --git a/docs/weigh_settles.md b/docs/weigh_settles.md
+index 29db6e5..3b9db42 100644
+--- a/docs/weigh_settles.md
++++ b/docs/weigh_settles.md
+@@ -7,5 +7,6 @@ line, and this module charges or gives back the difference.
+ - `checks` is what the morning check found, taken over from the scales: how many grams a scale read too much with the
+   check weight on it (below zero: too little). The check of a scale counts for what is weighed on it afterwards, and is
+-  taken off each reading. A scale stands on its bench and stays there.
++  taken off each reading. A scale stands on its bench and stays there, and each
++  hall numbers its own, so a check is looked up by hall and number.
+ - At 02:00 the run makes a settlement for each line that was weighed on the days before and has none: the grams of all
+   its readings, and the difference in cents. Below zero goes back to the customer.
+@@ -20,4 +21,6 @@ line, and this module charges or gives back the difference.
+ ## Putting a settlement right
+ 
++`put-right --day D --tares FILE` corrects the copy of the readings and then each line, as below.
++
+ - One that is `open` is changed in place: its grams and its cents.
+ - One that is `done` is what the customer saw on his account, so its row never changes. When he paid too much, he gets
+diff --git a/scripts/c009_tares.csv b/scripts/c009_tares.csv
+new file mode 100644
+index 0000000..b007126
+--- /dev/null
++++ b/scripts/c009_tares.csv
+@@ -0,0 +1,631 @@
++{sheet:tares}
+diff --git a/settlement_worker/weigh_growers/pay.py b/settlement_worker/weigh_growers/pay.py
+index 31770a5..7a87dc3 100644
+--- a/settlement_worker/weigh_growers/pay.py
++++ b/settlement_worker/weigh_growers/pay.py
+@@ -7,6 +7,6 @@ log = logging.getLogger("pay")
+ def off_of(conn, row):
+     """What the scale of a delivery read too much at the last check before it."""
+-    check = conn.execute("SELECT off_grams FROM checks WHERE bench = ? AND at <= ? ORDER BY at DESC LIMIT 1",
+-                         (row["scale"], row["at"])).fetchone()
++    check = conn.execute("SELECT off_grams FROM checks WHERE hall = ? AND bench = ? AND at <= ? ORDER BY at DESC LIMIT 1",
++                         (row["hall"], row["scale"], row["at"])).fetchone()
+     return check["off_grams"] if check else 0
+ 
+diff --git a/settlement_worker/weigh_settles/__main__.py b/settlement_worker/weigh_settles/__main__.py
+index d406790..7c116ec 100644
+--- a/settlement_worker/weigh_settles/__main__.py
++++ b/settlement_worker/weigh_settles/__main__.py
+@@ -1,9 +1,10 @@
+ """python3 -m settlement_worker.weigh_settles --store FILE run --day 2026-01-31"""
+ import argparse
++import csv
+ import json
+ import os
+ import sys
+ 
+-from settlement_worker.weigh_settles import run, send, store
++from settlement_worker.weigh_settles import repair, run, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,10 +18,19 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "settle what was weighed before a day"), ("send", "the transfer of a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="settlements made from the wrong weight or estimate")
++    one.add_argument("--day", required=True)
++    one.add_argument("--tares", required=True, help="msg,grams,tare as the log lines have them")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "run":
++    if args.command in ("run", "put-right"):
+         with open(CONFIG, encoding="utf-8") as handle:
+             over = json.load(handle)["over_permille"]
+-        for ident in run.run(conn, args.day, over):
++        if args.command == "run":
++            made = run.run(conn, args.day, over)
++        else:
++            with open(args.tares, encoding="utf-8") as handle:
++                trays = [(r["msg"], int(r["grams"]), int(r["tare"])) for r in csv.DictReader(handle)]
++            made = repair.put_right(conn, trays, args.day, over)
++        for ident in made:
+             out.write("%s\n" % ident)
+     else:
+diff --git a/settlement_worker/weigh_settles/estimates.py b/settlement_worker/weigh_settles/estimates.py
+index 7b4534c..96780ec 100644
+--- a/settlement_worker/weigh_settles/estimates.py
++++ b/settlement_worker/weigh_settles/estimates.py
+@@ -3,4 +3,4 @@
+ 
+ def estimate_of(conn, line):
+-    """The amount the difference is taken from."""
+-    return conn.execute("SELECT cents FROM estimates WHERE line = ?", (line,)).fetchone()["cents"]
++    """The amount the difference is taken from: the last one, a customer can change a line until it is picked."""
++    return conn.execute("SELECT cents FROM estimates WHERE line = ? ORDER BY at DESC LIMIT 1", (line,)).fetchone()["cents"]
+diff --git a/settlement_worker/weigh_settles/repair.py b/settlement_worker/weigh_settles/repair.py
+new file mode 100644
+index 0000000..5d8c54e
+--- /dev/null
++++ b/settlement_worker/weigh_settles/repair.py
+@@ -0,0 +1,42 @@
++"""The records of the settlements, from the readings up. Nothing here goes through the night run."""
++
++
++def put_right(conn, trays, day, over_permille):
++    made = []
++    with conn:
++        for msg, sent, tare in trays:
++            conn.execute("UPDATE readings SET grams = ? WHERE msg = ?", (sent - tare, msg))
++        checks = {}
++        for row in conn.execute("SELECT hall, bench, at, off_grams FROM checks ORDER BY at"):
++            checks.setdefault((row["hall"], row["bench"]), []).append((row["at"], row["off_grams"]))
++        weights = {}
++        for row in conn.execute("SELECT line, hall, scale, grams, at FROM readings WHERE at < ?", (day,)):
++            off = [o for at, o in checks.get((row["hall"], row["scale"]), []) if at <= row["at"]]
++            weights[row["line"]] = weights.get(row["line"], 0) + row["grams"] - (off[-1] if off else 0)
++        asked = dict(tuple(r) for r in conn.execute("SELECT line, cents FROM estimates ORDER BY at"))
++        hand = {r[0] for r in conn.execute("SELECT line FROM by_hand")}
++        number = max([40000] + [int(r[0][3:]) for r in conn.execute("SELECT id FROM settlements")])
++        for line in sorted(set(weights) - hand):
++            row = conn.execute("SELECT * FROM lines WHERE id = ?", (line,)).fetchone()
++            grams = weights[line]
++            due = min((row["price"] * grams + 500) // 1000 - asked[line], asked[line] * over_permille // 1000)
++            had = conn.execute("SELECT * FROM settlements WHERE line = ? ORDER BY id", (line,)).fetchall()
++            gone = sum(w["cents"] for s in had for w in
++                       conn.execute("SELECT cents FROM write_offs WHERE settlement = ?", (s["id"],)))
++            owed = due - gone - sum(s["cents"] for s in had)
++            waiting = [s for s in had if s["state"] == "open"]
++            if waiting:
++                if owed or waiting[-1]["grams"] != grams:
++                    conn.execute("UPDATE settlements SET cents = cents + ?, grams = ? WHERE id = ?",
++                                 (owed, grams, waiting[-1]["id"]))
++                    made.append(waiting[-1]["id"])
++            elif owed < 0 or not had:
++                number += 1
++                conn.execute("INSERT INTO settlements VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?)",
++                             ("WS-%d" % number, line, row["order_no"], row["shop"], grams, owed, day,
++                              had[0]["id"] if had else None))
++                made.append("WS-%d" % number)
++            elif owed > 0:
++                conn.execute("INSERT INTO write_offs VALUES (?, ?, ?)", (had[0]["id"], owed, day))
++                made.append(had[0]["id"])
++    return made
+diff --git a/settlement_worker/weigh_settles/weighed.py b/settlement_worker/weigh_settles/weighed.py
+index 5d8ed1d..47b44e8 100644
+--- a/settlement_worker/weigh_settles/weighed.py
++++ b/settlement_worker/weigh_settles/weighed.py
+@@ -7,6 +7,6 @@ log = logging.getLogger("weighed")
+ def off_of(conn, reading):
+     """What the scale of a reading read too much at the last check before it."""
+-    check = conn.execute("SELECT off_grams FROM checks WHERE bench = ? AND at <= ? ORDER BY at DESC LIMIT 1",
+-                         (reading["scale"], reading["at"])).fetchone()
++    check = conn.execute("SELECT off_grams FROM checks WHERE hall = ? AND bench = ? AND at <= ? ORDER BY at DESC LIMIT 1",
++                         (reading["hall"], reading["scale"], reading["at"])).fetchone()
+     return check["off_grams"] if check else 0
+ 
+diff --git a/tests/test_c009_settles.py b/tests/test_c009_settles.py
+new file mode 100644
+index 0000000..80e48db
+--- /dev/null
++++ b/tests/test_c009_settles.py
+@@ -0,0 +1,30 @@
++import unittest
++
++from settlement_worker.weigh_settles import run, store
++
++
++class Settles(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.conn.execute("INSERT INTO checks VALUES ('utrecht', 1, '2026-01-20T05:00:00Z', 10)")
++        self.conn.execute("INSERT INTO checks VALUES ('tilburg', 1, '2026-01-20T06:00:00Z', -10)")
++
++    def line(self, ident, *estimates):
++        self.conn.execute("INSERT INTO lines VALUES (?, 'TW1', 'delft', 'gouda', 1000)", (ident,))
++        for hour, grams in enumerate(estimates, 9):
++            self.conn.execute("INSERT INTO estimates VALUES (?, ?, ?, ?)", (ident, grams, grams, "2026-01-19T%02d" % hour))
++
++    def weigh(self, msg, line, grams):
++        self.conn.execute("INSERT INTO readings VALUES (?, ?, 'TW1', 'utrecht', 1, ?, '2026-01-20T09:00:00Z')",
++                          (msg, line, grams))
++
++    def test_c009_the_check_of_the_hall_and_the_last_estimate(self):
++        self.line("WL-1", 500, 1000)
++        self.weigh("WM-1", "WL-1", 990)
++        run.run(self.conn, "2026-01-21", 100)
++        self.assertEqual(self.conn.execute("SELECT cents FROM settlements").fetchone()[0], -20)
++
++
++
++if __name__ == "__main__":
++    unittest.main()

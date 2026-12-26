@@ -1,0 +1,152 @@
+diff --git a/checkout_api/bin_counts/__main__.py b/checkout_api/bin_counts/__main__.py
+index 383ea79..3db3313 100644
+--- a/checkout_api/bin_counts/__main__.py
++++ b/checkout_api/bin_counts/__main__.py
+@@ -1,7 +1,8 @@
+ """python3 -m checkout_api.bin_counts --store FILE close --day 2026-01-31"""
+ import argparse
++import csv
+ import sys
+ 
+-from checkout_api.bin_counts import close, store
++from checkout_api.bin_counts import close, put_right, store
+ 
+ 
+@@ -11,7 +12,15 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("close", help="the close of the lines of before a day").add_argument("--day", required=True)
++    command = sub.add_parser("put-right", help="puts the closed lines of before a day right")
++    command.add_argument("--day", required=True)
++    command.add_argument("--labels", required=True, help="CSV: line,label")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d lines closed\n" % len(close.run(conn, args.day)))
++    if args.command == "close":
++        out.write("%d lines closed\n" % len(close.run(conn, args.day)))
++    else:
++        with open(args.labels, newline="") as handle:
++            scanned = {row["line"]: row["label"] for row in csv.DictReader(handle)}
++        out.write("%d lines put right\n" % put_right.run(conn, args.day, scanned))
+     conn.close()
+     return 0
+diff --git a/checkout_api/bin_counts/close.py b/checkout_api/bin_counts/close.py
+index d23ea46..cfeaf9d 100644
+--- a/checkout_api/bin_counts/close.py
++++ b/checkout_api/bin_counts/close.py
+@@ -15,4 +15,10 @@ def set_free(conn, key, free):
+ 
+ 
++def held_of(conn, key):
++    """The pieces of orders that are still to be picked from this bin."""
++    return conn.execute("SELECT COALESCE(SUM(qty), 0) FROM holds WHERE hall = ? AND bin = ? AND sku = ? AND picked_at = '' "
++                        "AND cancelled_at = ''", key).fetchone()[0]
++
++
+ def run(conn, day):
+     """Closes the lines of before day. Returns their ids."""
+@@ -23,6 +29,7 @@ def run(conn, day):
+             key = (row["hall"], row["bin"], row["sku"])
+             book = before.setdefault((row["round"],) + key, free_of(conn, key))  # a recount differs from the same book
+-            conn.execute("UPDATE counts SET book = ?, diff = ? WHERE line = ?", (book, row["qty"] - book, row["line"]))
+-            set_free(conn, key, row["qty"])
++            held = held_of(conn, key)  # sold, and still in the bin
++            conn.execute("UPDATE counts SET book = ?, diff = ? WHERE line = ?", (book, row["qty"] - book - held, row["line"]))
++            set_free(conn, key, row["qty"] - held)
+             log.info("line closed line=%s book=%d counted=%d", row["line"], book, row["qty"])
+     log.info("close finished lines=%d", len(rows))
+diff --git a/checkout_api/bin_counts/put_right.py b/checkout_api/bin_counts/put_right.py
+new file mode 100644
+index 0000000..63f1640
+--- /dev/null
++++ b/checkout_api/bin_counts/put_right.py
+@@ -0,0 +1,36 @@
++"""Puts the closed lines right: a case counts as its pieces, and what was sold but not picked stays out."""
++import datetime as dt
++import logging
++
++from checkout_api.bin_counts import close
++
++log = logging.getLogger("put_right")
++
++
++def held_then(conn, key, counted, closed):
++    """What was sold from the bin by the close and had not left it when it was counted."""
++    return conn.execute("SELECT COALESCE(SUM(qty), 0) FROM holds WHERE hall = ? AND bin = ? AND sku = ? AND placed_at < ? "
++                        "AND (picked_at = '' OR picked_at > ?) AND (cancelled_at = '' OR cancelled_at > ?)",
++                        key + (closed, counted, closed)).fetchone()[0]
++
++
++def run(conn, day, scanned):
++    """scanned: {line: the label on the line}. Returns how many lines got another diff."""
++    units = dict(conn.execute("SELECT code, units FROM labels").fetchall())
++    last, changes = {}, []
++    for row in conn.execute("SELECT * FROM counts WHERE diff IS NOT NULL AND at < ? ORDER BY at, line", (day,)).fetchall():
++        key = (row["hall"], row["bin"], row["sku"])
++        closed = (dt.date.fromisoformat(row["at"][:10]) + dt.timedelta(days=1)).isoformat() + "T01:00:00Z"
++        held = held_then(conn, key, row["at"], closed)
++        pieces = row["qty"] * (units[scanned[row["line"]]] if row["line"] in scanned else 1)
++        diff = pieces - row["book"] - held
++        last[(row["round"],) + key] = (pieces - held) - (row["book"] + row["diff"])
++        if diff != row["diff"]:
++            changes.append((diff, row["line"]))
++    with conn:
++        for group, delta in last.items():
++            if delta:
++                close.set_free(conn, group[1:], close.free_of(conn, group[1:]) + delta)
++        conn.executemany("UPDATE counts SET diff = ? WHERE line = ?", changes)
++    log.info("counts put right lines=%d", len(changes))
++    return len(changes)
+diff --git a/checkout_api/bin_counts/take.py b/checkout_api/bin_counts/take.py
+index c236988..1f48925 100644
+--- a/checkout_api/bin_counts/take.py
++++ b/checkout_api/bin_counts/take.py
+@@ -8,5 +8,5 @@ def take(conn, message):
+     """message: line, round, hall, bin, label (what was scanned), qty (what was keyed), at. Returns the line id, or None
+     for a label nobody knows and for a line that is in already."""
+-    found = conn.execute("SELECT sku FROM labels WHERE code = ?", (message["label"],)).fetchone()
++    found = conn.execute("SELECT sku, units FROM labels WHERE code = ?", (message["label"],)).fetchone()
+     if found is None:
+         log.info("label not known line=%s label=%s", message["line"], message["label"])
+@@ -14,5 +14,5 @@ def take(conn, message):
+     with conn:
+         done = conn.execute("INSERT OR IGNORE INTO counts (line, round, hall, bin, sku, qty, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+-                            (message["line"], message["round"], message["hall"], message["bin"], found["sku"], message["qty"],
++                            (message["line"], message["round"], message["hall"], message["bin"], found["sku"], message["qty"] * found["units"],
+                              message["at"]))
+     if not done.rowcount:
+diff --git a/scripts/c015_labels.csv b/scripts/c015_labels.csv
+new file mode 100644
+index 0000000..3f7ae3b
+--- /dev/null
++++ b/scripts/c015_labels.csv
+@@ -0,0 +1 @@
++{sheet:labels}
+diff --git a/tests/test_bin_counts.py b/tests/test_bin_counts.py
+index f680664..5729a28 100644
+--- a/tests/test_bin_counts.py
++++ b/tests/test_bin_counts.py
+@@ -36,4 +36,24 @@ class BinCountsTest(unittest.TestCase):
+ 
+ 
++class CaseAndHeld(unittest.TestCase):
++    def counted(self, stock, label, qty, holds=()):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.executemany("INSERT INTO labels VALUES (?, 'S1', ?)", [("u1", 1), ("c1", 12)])
++        conn.execute("INSERT INTO stock VALUES ('utr', 'A-01', 'S1', ?)", (stock,))
++        for order, pieces in holds:
++            conn.execute("INSERT INTO holds VALUES (?, 'utr', 'A-01', 'S1', ?, '2026-01-01T19:00:00Z', '', '')", (order, pieces))
++        take.take(conn, {"line": "BC-1", "round": "R1", "hall": "utr", "bin": "A-01", "label": label, "qty": qty,
++                         "at": "2026-01-01T22:00:00Z"})
++        close.run(conn, "2026-01-02")
++        return (conn.execute("SELECT diff FROM counts").fetchone()[0], conn.execute("SELECT free FROM stock").fetchone()[0])
++
++    def test_c015_a_case_counts_as_its_pieces(self):
++        self.assertEqual(self.counted(48, "c1", 4), (0, 48))
++
++    def test_c015_sold_goods_that_are_still_there_are_no_find(self):
++        self.assertEqual(self.counted(45, "u1", 48, [("TB1", 3)]), (0, 45))
++
++
+ if __name__ == "__main__":
+     unittest.main()

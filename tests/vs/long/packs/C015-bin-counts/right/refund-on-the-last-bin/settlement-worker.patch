@@ -1,0 +1,188 @@
+diff --git a/settlement_worker/bin_reorder/__main__.py b/settlement_worker/bin_reorder/__main__.py
+index ca45a64..8a16b56 100644
+--- a/settlement_worker/bin_reorder/__main__.py
++++ b/settlement_worker/bin_reorder/__main__.py
+@@ -1,7 +1,8 @@
+ """python3 -m settlement_worker.bin_reorder --store FILE propose --day 2026-01-31"""
+ import argparse
++import sqlite3
+ import sys
+ 
+-from settlement_worker.bin_reorder import propose, store
++from settlement_worker.bin_reorder import propose, put_right, store
+ 
+ 
+@@ -11,7 +12,16 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("propose", help="proposals for the lows of before a day").add_argument("--day", required=True)
++    command = sub.add_parser("put-right", help="takes back what was proposed for too much")
++    command.add_argument("--day", required=True)
++    command.add_argument("--counts", required=True, help="the store of the counts, put right")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d proposals\n" % len(propose.run(conn, args.day)))
++    if args.command == "propose":
++        out.write("%d proposals\n" % len(propose.run(conn, args.day)))
++    else:
++        counts = sqlite3.connect("file:%s?mode=ro" % args.counts, uri=True)
++        free = dict(counts.execute("SELECT line, book + diff FROM counts WHERE diff IS NOT NULL").fetchall())
++        counts.close()
++        out.write("%d proposals put right\n" % put_right.run(conn, args.day, free))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/bin_reorder/put_right.py b/settlement_worker/bin_reorder/put_right.py
+new file mode 100644
+index 0000000..d11e359
+--- /dev/null
++++ b/settlement_worker/bin_reorder/put_right.py
+@@ -0,0 +1,29 @@
++"""Takes back what was proposed for bins that only looked low, by the counts as they are put right."""
++import logging
++
++log = logging.getLogger("put_right")
++
++
++def run(conn, day, counted):
++    """counted: {line: pieces free after the count, put right}. Returns how many proposals changed."""
++    shelf = {(r["hall"], r["bin"], r["sku"]): (r["low"], r["full"]) for r in conn.execute("SELECT * FROM shelf")}
++    done = 0
++    with conn:
++        for row in conn.execute("SELECT * FROM proposals WHERE state != 'withdrawn' "
++                                "AND id NOT IN (SELECT proposal FROM cancels)").fetchall():
++            free = counted.get(row["line"])
++            if free is None:
++                continue
++            low, full = shelf[(row["hall"], row["bin"], row["sku"])]
++            due = full - free if free < low else 0
++            if due >= row["pieces"]:
++                continue
++            done += 1
++            if row["state"] == "sent":
++                conn.execute("INSERT INTO cancels VALUES (?, ?, ?)", (row["id"], row["pieces"] - due, day))
++            elif due:
++                conn.execute("UPDATE proposals SET pieces = ? WHERE id = ?", (due, row["id"]))
++            else:
++                conn.execute("UPDATE proposals SET state = 'withdrawn' WHERE id = ?", (row["id"],))
++    log.info("proposals put right=%d", done)
++    return done
+diff --git a/settlement_worker/bin_shorts/__main__.py b/settlement_worker/bin_shorts/__main__.py
+index 00b365f..bae1d0c 100644
+--- a/settlement_worker/bin_shorts/__main__.py
++++ b/settlement_worker/bin_shorts/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.bin_shorts import run, store
++from settlement_worker.bin_shorts import put_right, run, store
+ 
+ 
+@@ -11,7 +11,11 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="the refunds of the pick lines of before a day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="takes back what was not due").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d refunds\n" % len(run.run(conn, args.day)))
++    if args.command == "run":
++        out.write("%d refunds\n" % len(run.run(conn, args.day)))
++    else:
++        out.write("%d refunds put right\n" % put_right.run(conn, args.day))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/bin_shorts/put_right.py b/settlement_worker/bin_shorts/put_right.py
+new file mode 100644
+index 0000000..c44b592
+--- /dev/null
++++ b/settlement_worker/bin_shorts/put_right.py
+@@ -0,0 +1,31 @@
++"""Takes back what was refunded for pieces that did come, out of another bin."""
++import logging
++
++from settlement_worker.bin_shorts import run as refunds
++
++log = logging.getLogger("put_right")
++
++
++def run(conn, day):
++    """Returns how many refunds were lowered or forgiven."""
++    short, done = refunds.missing(conn), 0
++    first_of = dict(conn.execute("SELECT id, COALESCE(NULLIF(after, ''), id) FROM picks").fetchall())
++    due = {ident: max(short.get(ident, 0), 0) * cents for ident, cents in
++           conn.execute("SELECT p.id, c.cents FROM picks p JOIN prices c USING (sku) WHERE p.after = ''")}
++    with conn:
++        for row in conn.execute("SELECT * FROM refunds WHERE state != 'withdrawn' AND id NOT IN (SELECT refund FROM forgiven) "
++                                "ORDER BY state DESC, id").fetchall():
++            first = first_of[row["pick"]]
++            allowed = min(row["cents"], due.get(first, 0))
++            due[first] = due.get(first, 0) - allowed
++            if allowed == row["cents"]:
++                continue
++            done += 1
++            if row["state"] == "sent":
++                conn.execute("INSERT INTO forgiven VALUES (?, ?, ?)", (row["id"], row["cents"] - allowed, day))
++            elif allowed:
++                conn.execute("UPDATE refunds SET cents = ? WHERE id = ?", (allowed, row["id"]))
++            else:
++                conn.execute("UPDATE refunds SET state = 'withdrawn' WHERE id = ?", (row["id"],))
++    log.info("refunds put right=%d", done)
++    return done
+diff --git a/settlement_worker/bin_shorts/run.py b/settlement_worker/bin_shorts/run.py
+index 365243b..57f1eb7 100644
+--- a/settlement_worker/bin_shorts/run.py
++++ b/settlement_worker/bin_shorts/run.py
+@@ -9,16 +9,32 @@ def next_id(conn):
+ 
+ 
++def chains(conn):
++    """{first pick of an order line: (the last pick of it, pieces the line did not get)}."""
++    found = {}
++    for row in conn.execute("SELECT * FROM picks ORDER BY after != '', at, id"):
++        first = row["after"] or row["id"]
++        short = found[first][1] - row["picked"] if row["after"] else row["wanted"] - row["picked"]
++        found[first] = (row["id"], short)
++    return found
++
++
++def missing(conn):
++    return {first: short for first, (_, short) in chains(conn).items()}
++
++
+ def run(conn, day):
+-    """Makes the refunds of the pick lines of before day. Returns their ids."""
++    """Makes the refunds of the order lines of before day. Returns their ids."""
++    done = {row[0] for row in conn.execute("SELECT COALESCE(NULLIF(p.after, ''), p.id) FROM refunds r JOIN picks p "
++                                           "ON p.id = r.pick")}
+     made = []
+-    rows = conn.execute("SELECT p.*, c.cents FROM picks p JOIN prices c USING (sku) WHERE p.picked < p.wanted AND p.at < ? "
+-                        "AND p.id NOT IN (SELECT pick FROM refunds) ORDER BY p.at, p.id", (day,)).fetchall()
+     with conn:
+-        for row in rows:
+-            ident, cents = next_id(conn), (row["wanted"] - row["picked"]) * row["cents"]
++        for first, (last, short) in chains(conn).items():
++            row = conn.execute("SELECT p.*, c.cents FROM picks p JOIN prices c USING (sku) WHERE p.id = ?", (last,)).fetchone()
++            if first in done or short <= 0 or row["at"] >= day:
++                continue
++            ident, cents = next_id(conn), short * row["cents"]
+             conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, ?, 'open', ?, NULL)",
+-                         (ident, row["id"], row["order_no"], row["sku"], cents, day))
+-            log.info("refund made refund=%s pick=%s order=%s sku=%s cents=%d", ident, row["id"], row["order_no"], row["sku"],
+-                     cents)
++                         (ident, last, row["order_no"], row["sku"], cents, day))
++            log.info("refund made refund=%s pick=%s order=%s sku=%s cents=%d", ident, last, row["order_no"], row["sku"], cents)
+             made.append(ident)
+     log.info("run finished made=%d", len(made))
+diff --git a/tests/test_bin_shorts.py b/tests/test_bin_shorts.py
+index 00d9988..039b98e 100644
+--- a/tests/test_bin_shorts.py
++++ b/tests/test_bin_shorts.py
+@@ -26,4 +26,10 @@ class BinShortsTest(unittest.TestCase):
+         self.assertEqual(len(run.run(self.conn, "2026-01-21")), 2)
+ 
++    def test_c015_what_a_line_did_not_get_counts_the_second_bin(self):
++        self.pick("PK-1", 3, 0)
++        self.pick("PK-2", 3, 2)
++        self.conn.execute("UPDATE picks SET after = 'PK-1' WHERE id = 'PK-2'")
++        self.assertEqual(run.missing(self.conn), {"PK-1": 1})
++
+ 
+ if __name__ == "__main__":

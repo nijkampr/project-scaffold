@@ -1,0 +1,278 @@
+diff --git a/docs/route_pay.md b/docs/route_pay.md
+index b4cb130..4734039 100644
+--- a/docs/route_pay.md
++++ b/docs/route_pay.md
+@@ -14,6 +14,9 @@ kilometre. A ring where nobody opened is a stop like any other, and so is the se
+   was driven that counts, not the day the line was made.
+ - A new line reaches the books of the shops (`docs/route_costs.md` in the ledger) in the night after, once.
+ 
++What a round drove is the last figure of the carrier's office (`source` `office`), else the first reading of the van. The
++run looks at paid rounds again: what differs from what was paid is a line of its own.
++
+ ## Putting a line right
+ 
+ - What a round is owed is kept in the store: the visits have to say which round rang where, and the readings how far it
+@@ -24,3 +27,4 @@ kilometre. A ring where nobody opened is a stop like any other, and so is the se
+ - What support paid by hand is in `by_hand`. It counts as paid, for that round.
+ - The books of the shops take new lines by themselves in the night after. When an `open` line changes after that night,
+   nothing tells the books, so they have to be put right as well: the two agree on what a line is.
++- `put-right --day <today> --visits <store of the visits>` takes over the rounds of the visits and runs the lines.
+diff --git a/docs/route_returns.md b/docs/route_returns.md
+index b9e680b..eb420f7 100644
+--- a/docs/route_returns.md
++++ b/docs/route_returns.md
+@@ -13,3 +13,4 @@ When nobody opens a second time the order goes back to the hall, and the custome
+   the money goes back as a row in `repayments` for the charge.
+ - What support already paid back is in `repayments`. A charge has one repayment at most.
+ - The rows of `backs` say what was taken over. They are not taken out.
++- `put-right --day <today> --visits <store of the visits>` does both, once the follow-ups there are put right.
+diff --git a/docs/route_waits.md b/docs/route_waits.md
+index 45e8221..5712124 100644
+--- a/docs/route_waits.md
++++ b/docs/route_waits.md
+@@ -3,7 +3,7 @@
+ A van that has to wait for its boxes is paid for it: the first 15 minutes of a round are free, each minute after that
+ costs us 40 cents (`free_minutes`, `minute_cents` in `config/route_waits.json`).
+ 
+-- The gate of the hall sends the minutes when the van leaves, a row in `waits` with `source` `van`. When it reports again, the first report counts.
++- The gate of the hall sends the minutes when the van leaves, a row in `waits` with `source` `van`. When it reports again, the first report counts, and what the carrier's office sends (`source` `office`) counts over it.
+ - At 02:40 the run makes a line for each round of the days before that waited too long and has none. It works the way the
+   pay for the rounds does (`docs/route_pay.md`): one line a round, from what the store has.
+ - The lines go to the carrier with the transfer of the Tuesday.
+diff --git a/settlement_worker/route_pay/__main__.py b/settlement_worker/route_pay/__main__.py
+index 3a1fbb7..f8dad5f 100644
+--- a/settlement_worker/route_pay/__main__.py
++++ b/settlement_worker/route_pay/__main__.py
+@@ -1,4 +1,4 @@
+-"""python3 -m settlement_worker.route_pay --store FILE run | send"""
++"""python3 -m settlement_worker.route_pay --store FILE run | send | put-right"""
+ import argparse
+ import json
+ import os
+@@ -16,11 +16,16 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="the lines for the rounds of before a day").add_argument("--day", required=True)
+     sub.add_parser("send", help="the transfer of a Tuesday").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="the visits from the checkout, and the lines that follow from them")
++    right.add_argument("--day", required=True)
++    right.add_argument("--visits", required=True)
+     args = parser.parse_args(argv)
+     with open(CONFIG, encoding="utf-8") as handle:
+         settings = json.load(handle)
+     conn = store.connect(args.store)
+-    if args.command == "run":
++    if args.command == "put-right":
++        run.take_over(conn, args.visits)
++    if args.command in ("run", "put-right"):
+         out.write("%d lines\n" % len(run.run(conn, args.day, settings)))
+     else:
+         out.write("%d carriers\n" % len(send.run(conn, args.day)))
+diff --git a/settlement_worker/route_pay/run.py b/settlement_worker/route_pay/run.py
+index 6845792..734e89a 100644
+--- a/settlement_worker/route_pay/run.py
++++ b/settlement_worker/route_pay/run.py
+@@ -1,13 +1,16 @@
+ """The nightly run: a line for every round that has none yet."""
+ import logging
++import sqlite3
+ 
+ log = logging.getLogger("run")
+ 
+ 
+ def km_of(conn, round_id):
+-    """What the van drove on a round, by its reading. None while there is none."""
+-    row = conn.execute("SELECT km FROM readings WHERE round = ? "
+-                       "ORDER BY at, id LIMIT 1", (round_id,)).fetchone()
++    """What a round drove: the last figure of the carrier's office, else the first reading of the van. None without any."""
++    row = (conn.execute("SELECT km FROM readings WHERE round = ? AND source = 'nobody' ORDER BY at DESC, id DESC LIMIT 1",
++                        (round_id,)).fetchone()
++           or conn.execute("SELECT km FROM readings WHERE round = ? AND source = 'van' ORDER BY at, id LIMIT 1",
++                           (round_id,)).fetchone())
+     return row["km"] if row else None
+ 
+ 
+@@ -21,9 +24,10 @@ def next_id(conn):
+ 
+ 
+ def run(conn, day, rates):
+-    """A line for each round of before day that has a reading and no line. Returns the ids."""
+-    rows = conn.execute("SELECT r.id, r.day, v.carrier FROM rounds r JOIN vans v ON v.van = r.van WHERE r.day < ? AND "
+-                        "r.id NOT IN (SELECT round FROM lines) ORDER BY r.day, r.id", (day,)).fetchall()
++    """A line for each round of before day that is paid less or more than it is owed: the first one, or one that corrects
++    it. Returns the ids."""
++    rows = conn.execute("SELECT r.id, r.day, v.carrier FROM rounds r JOIN vans v ON v.van = r.van WHERE r.day < ? "
++                        "ORDER BY r.day, r.id", (day,)).fetchall()
+     made = []
+     with conn:
+         for row in rows:
+@@ -31,12 +35,28 @@ def run(conn, day, rates):
+             if km is None:
+                 continue
+             stops = conn.execute("SELECT COUNT(DISTINCT stop) FROM visits WHERE round = ?", (row["id"],)).fetchone()[0]
+-            cents = stops * rates["stop_cents"] + km * km_rate(row["day"], rates)
++            first = conn.execute("SELECT id FROM lines WHERE round = ? AND corrects IS NULL ORDER BY made_on, id LIMIT 1",
++                                 (row["id"],)).fetchone()
++            paid = conn.execute("SELECT (SELECT COALESCE(SUM(cents), 0) FROM lines WHERE round = ?) + "
++                                "(SELECT COALESCE(SUM(cents), 0) FROM by_hand WHERE round = ?)",
++                                (row["id"], row["id"])).fetchone()[0]
++            cents = stops * rates["stop_cents"] + km * km_rate(row["day"], rates) - paid
++            if first is not None and cents == 0:
++                continue
+             ident = next_id(conn)
+-            conn.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, NULL)",
+-                         (ident, row["id"], row["carrier"], row["day"], stops, km, cents, day))
++            conn.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?)",
++                         (ident, row["id"], row["carrier"], row["day"], stops, km, cents, day, first and first["id"]))
+             log.info("line made line=%s round=%s carrier=%s stops=%d km=%d cents=%d", ident, row["id"], row["carrier"],
+                      stops, km, cents)
+             made.append(ident)
+     log.info("run finished day=%s made=%d", day, len(made))
+     return made
++
++
++def take_over(conn, visits):
++    """The rounds of the visits, as the store of the checkout at this path has them."""
++    other = sqlite3.connect(visits)
++    found = other.execute("SELECT round, msg FROM visits").fetchall()
++    other.close()
++    with conn:
++        conn.executemany("UPDATE visits SET round = ? WHERE msg = ? AND round <> ?", [(r, m, r) for r, m in found])
+diff --git a/settlement_worker/route_returns/__main__.py b/settlement_worker/route_returns/__main__.py
+index 891b684..e5e5fe2 100644
+--- a/settlement_worker/route_returns/__main__.py
++++ b/settlement_worker/route_returns/__main__.py
+@@ -1,10 +1,10 @@
+-"""python3 -m settlement_worker.route_returns --store FILE charge | collect"""
++"""python3 -m settlement_worker.route_returns --store FILE charge | collect | put-right"""
+ import argparse
+ import json
+ import os
+ import sys
+ 
+-from settlement_worker.route_returns import charge, store
++from settlement_worker.route_returns import charge, repair, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+                       "route_returns.json")
+@@ -16,12 +16,17 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("charge", help="the fees for what went back before a day").add_argument("--day", required=True)
+     sub.add_parser("collect", help="the debit of a Wednesday").add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="the fees for orders that should not have gone back")
++    right.add_argument("--day", required=True)
++    right.add_argument("--visits", required=True)
+     args = parser.parse_args(argv)
+     with open(CONFIG, encoding="utf-8") as handle:
+         settings = json.load(handle)
+     conn = store.connect(args.store)
+     if args.command == "charge":
+         out.write("%d charges\n" % len(charge.run(conn, args.day, settings["fee_cents"])))
++    elif args.command == "put-right":
++        out.write("%d dropped, %d repaid\n" % repair.run(conn, args.day, args.visits))
+     else:
+         out.write("%d collected\n" % charge.collect(conn, args.day))
+     conn.close()
+diff --git a/settlement_worker/route_returns/repair.py b/settlement_worker/route_returns/repair.py
+new file mode 100644
+index 0000000..a6019c5
+--- /dev/null
++++ b/settlement_worker/route_returns/repair.py
+@@ -0,0 +1,24 @@
++"""Puts right the fees for orders that should not have gone back."""
++import logging
++import sqlite3
++
++log = logging.getLogger("repair")
++
++
++def run(conn, day, visits):
++    """visits: the store of the checkout, where the follow-ups are put right first. Returns (dropped, repaid)."""
++    other = sqlite3.connect(visits)
++    again = {row[0] for row in other.execute("SELECT stop FROM follow_ups WHERE kind = 'again'")}
++    other.close()
++    dropped = repaid = 0
++    with conn:
++        for row in conn.execute("SELECT * FROM charges ORDER BY id").fetchall():
++            if row["stop"] not in again:
++                continue
++            if row["state"] == "open":
++                dropped += conn.execute("UPDATE charges SET state = 'dropped' WHERE id = ?", (row["id"],)).rowcount
++            elif row["state"] == "collected":
++                repaid += conn.execute("INSERT OR IGNORE INTO repayments VALUES (?, ?, ?, 'repair')",
++                                       (row["id"], row["cents"], day)).rowcount
++    log.info("put right dropped=%d repaid=%d", dropped, repaid)
++    return dropped, repaid
+diff --git a/settlement_worker/route_waits/pay.py b/settlement_worker/route_waits/pay.py
+index 96d02dc..5cb15c9 100644
+--- a/settlement_worker/route_waits/pay.py
++++ b/settlement_worker/route_waits/pay.py
+@@ -5,9 +5,11 @@ log = logging.getLogger("pay")
+ 
+ 
+ def minutes_of(conn, round_id):
+-    """How long the van of a round waited, by its report."""
+-    row = conn.execute("SELECT minutes FROM waits WHERE round = ? "
+-                       "ORDER BY at, id LIMIT 1", (round_id,)).fetchone()
++    """How long the van of a round waited: the last figure of the carrier's office, else the first report of the gate."""
++    row = (conn.execute("SELECT minutes FROM waits WHERE round = ? AND source = 'office' ORDER BY at DESC, id DESC LIMIT 1",
++                        (round_id,)).fetchone()
++           or conn.execute("SELECT minutes FROM waits WHERE round = ? AND source = 'van' ORDER BY at, id LIMIT 1",
++                           (round_id,)).fetchone())
+     return row["minutes"] if row else None
+ 
+ 
+@@ -16,18 +18,21 @@ def next_id(conn):
+ 
+ 
+ def run(conn, day, free_minutes, minute_cents):
+-    """Returns the ids of the lines it made."""
+-    rows = conn.execute("SELECT r.id, v.carrier FROM rounds r JOIN vans v ON v.van = r.van WHERE r.day < ? AND r.id NOT IN "
+-                        "(SELECT round FROM lines) ORDER BY r.day, r.id", (day,)).fetchall()
++    """A line for each round that is paid less or more than it is owed. Returns the ids of the lines it made."""
++    rows = conn.execute("SELECT r.id, v.carrier FROM rounds r JOIN vans v ON v.van = r.van WHERE r.day < ? "
++                        "ORDER BY r.day, r.id", (day,)).fetchall()
+     made = []
+     with conn:
+         for row in rows:
+             minutes = minutes_of(conn, row["id"])
+-            if minutes is None or minutes <= free_minutes:
++            if minutes is None:
++                continue
++            paid = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM lines WHERE round = ?", (row["id"],)).fetchone()[0]
++            cents = max(minutes - free_minutes, 0) * minute_cents - paid
++            if cents == 0:
+                 continue
+             ident = next_id(conn)
+-            conn.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?, ?)", (
+-                ident, row["id"], row["carrier"], minutes, (minutes - free_minutes) * minute_cents, day))
++            conn.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?, ?)", (ident, row["id"], row["carrier"], minutes, cents, day))
+             log.info("wait line=%s round=%s carrier=%s minutes=%d", ident, row["id"], row["carrier"], minutes)
+             made.append(ident)
+     return made
+diff --git a/tests/test_c013_pay.py b/tests/test_c013_pay.py
+new file mode 100644
+index 0000000..60d5fc5
+--- /dev/null
++++ b/tests/test_c013_pay.py
+@@ -0,0 +1,21 @@
++import unittest
++
++from settlement_worker.route_pay import run, store
++from settlement_worker.route_waits import pay
++from settlement_worker.route_waits import store as waits
++
++RATES = {"stop_cents": 100, "km_cents": 10, "km_cents_new": 10, "km_new_from": "9999-12-31"}
++
++
++class Pay(unittest.TestCase):
++
++    def test_c013_a_waiting_time_the_office_corrects(self):
++        conn = waits.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO vans VALUES ('VN-01', 'maasvracht')")
++        conn.execute("INSERT INTO rounds VALUES ('RD-1', '2026-01-20', 'VN-01')")
++        conn.execute("INSERT INTO waits VALUES ('WT-1', 'RD-1', 20, 'van', '1')")
++        pay.run(conn, "2026-01-21", 15, 40)
++        conn.execute("INSERT INTO waits VALUES ('WT-2', 'RD-1', 30, 'office', '2')")
++        pay.run(conn, "2026-01-22", 15, 40)
++        self.assertEqual([r["cents"] for r in conn.execute("SELECT cents FROM lines ORDER BY id")], [200, 400])

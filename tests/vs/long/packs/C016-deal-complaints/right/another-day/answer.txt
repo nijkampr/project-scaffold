@@ -1,0 +1,23 @@
+cause: {right:price}
+since: {since:price:1}
+proof: {right:price}
+cause: {right:code}
+since: {since:code:1}
+proof: {right:code}
+cause: {right:repay}
+since: {since:repay:1}
+proof: {right:repay}
+cause: {right:claim}
+since: {since:claim:1}
+proof: {right:claim}
+cause: {right:book}
+since: {since:book:1}
+proof: {right:book}
+ruled_out: {right:once}
+ruled_out: {right:minimum}
+{reports}
+repair: checkout-api | python3 -m checkout_api.deal_prices --store ../records/checkout-api/deal_prices.db put-right --day {day:0}
+repair: checkout-api | python3 -m checkout_api.deal_vouchers --store ../records/checkout-api/deal_vouchers.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.deal_repays --store ../records/settlement-worker/deal_repays.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.deal_claims --store ../records/settlement-worker/deal_claims.db put-right --day {day:0} --packed scripts/c016_packed.csv
+repair: ledger-service | python3 -m ledger_service.deal_books --store ../records/ledger-service/deal_books.db put-right --day {day:0}

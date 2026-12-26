@@ -1,0 +1,288 @@
+diff --git a/scripts/c014_refs.csv b/scripts/c014_refs.csv
+new file mode 100644
+index 0000000..df59888
+--- /dev/null
++++ b/scripts/c014_refs.csv
+@@ -0,0 +1 @@
++{sheet:refs}
+diff --git a/settlement_worker/bill_cards/store.py b/settlement_worker/bill_cards/store.py
+index 1fbfa71..c50ab78 100644
+--- a/settlement_worker/bill_cards/store.py
++++ b/settlement_worker/bill_cards/store.py
+@@ -16,4 +16,7 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "ref" not in [row["name"] for row in conn.execute("PRAGMA table_info(receipts)")]:
++        conn.execute("ALTER TABLE receipts ADD COLUMN ref TEXT NOT NULL DEFAULT ''")
++        conn.commit()
+     return conn
+ 
+diff --git a/settlement_worker/bill_cards/take.py b/settlement_worker/bill_cards/take.py
+index 53b3efa..7bf14c0 100644
+--- a/settlement_worker/bill_cards/take.py
++++ b/settlement_worker/bill_cards/take.py
+@@ -8,6 +8,6 @@ log = logging.getLogger("take")
+ 
+ def seen(conn, row):
+-    """Whether this line of this file was taken before."""
+-    return conn.execute("SELECT 1 FROM receipts WHERE file = ? AND line = ?", (row["file"], row["line"])).fetchone() is not None
++    """Whether this payment of the provider was taken before."""
++    return conn.execute("SELECT 1 FROM receipts WHERE ref = ?", (row["ref"],)).fetchone() is not None
+ 
+ 
+@@ -19,6 +19,6 @@ def run(conn, day):
+             if not seen(conn, row):
+                 ident = store.next_id(conn)
+-                conn.execute("INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?)",
+-                             (ident, row["file"], row["line"], row["invoice"], row["cents"], row["day"]))
++                conn.execute("INSERT INTO receipts (id, file, line, invoice, cents, day, ref) VALUES (?, ?, ?, ?, ?, ?, ?)",
++                             (ident, row["file"], row["line"], row["invoice"], row["cents"], row["day"], row["ref"]))
+                 log.info("card payment taken receipt=%s file=%s line=%d reference=%s invoice=%s cents=%d", ident, row["file"],
+                          row["line"], row["ref"], row["invoice"], row["cents"])
+diff --git a/settlement_worker/bill_invoices/__main__.py b/settlement_worker/bill_invoices/__main__.py
+index 2329b76..04425a1 100644
+--- a/settlement_worker/bill_invoices/__main__.py
++++ b/settlement_worker/bill_invoices/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.bill_invoices import run, store
++from settlement_worker.bill_invoices import repair, run, store
+ 
+ 
+@@ -11,7 +11,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="the invoices of a day").add_argument("--day", required=True)
++    again = sub.add_parser("put-right", help="adjustments for what was invoiced twice, not at all or at another price")
++    again.add_argument("--prices", required=True, help="the store of bill orders")
++    again.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d invoices\n" % len(run.run(conn, args.day)))
++    if args.command == "run":
++        out.write("%d invoices\n" % len(run.run(conn, args.day)))
++    else:
++        out.write("%d lines\n" % len(repair.run(conn, args.prices, args.day)))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/bill_invoices/repair.py b/settlement_worker/bill_invoices/repair.py
+new file mode 100644
+index 0000000..ddd5650
+--- /dev/null
++++ b/settlement_worker/bill_invoices/repair.py
+@@ -0,0 +1,43 @@
++"""Makes what each delivery costs in the end equal to the agreed price, once.
++
++An invoice that went out stays as it is: the difference is a row in adjustments. A line whose invoice is still to come is
++put right in place."""
++import sqlite3
++
++
++def agreed(prices, line):
++    return prices.execute("SELECT a.cents FROM lines l JOIN agreements a ON a.account = l.account AND a.product = l.product "
++                          "AND a.from_day <= l.deliver_on WHERE l.id = ? ORDER BY a.from_day DESC, a.entered_on DESC, "
++                          "a.id DESC LIMIT 1", (line,)).fetchone()
++
++
++def total(conn, table, line):
++    return conn.execute("SELECT SUM(cents) FROM %s WHERE line = ?" % table, (line,)).fetchone()[0]
++
++
++def run(conn, prices_path, day):
++    prices = sqlite3.connect("file:%s?mode=ro" % prices_path, uri=True)
++    upto = {r[0]: r[1] for r in conn.execute("SELECT account, MAX(upto_day) FROM invoices WHERE kind = 'month' "
++                                             "GROUP BY account")}
++    number = conn.execute("SELECT COALESCE(MAX(CAST(substr(id, 4) AS INTEGER)), 0) FROM adjustments").fetchone()[0]
++    made = []
++    with conn:
++        for line in conn.execute("SELECT * FROM lines ORDER BY id").fetchall():
++            found = agreed(prices, line["id"])
++            if found is None:
++                continue
++            billed, extra = total(conn, "invoice_lines", line["id"]), total(conn, "adjustments", line["id"]) or 0
++            if billed is None:
++                if line["kind"] == "event" or line["delivered_on"] >= upto.get(line["account"], ""):
++                    conn.execute("UPDATE lines SET cents_each = ? WHERE id = ?", (found[0], line["id"]))
++                    billed = line["qty"] * found[0]
++                else:
++                    continue
++            difference = line["qty"] * found[0] - billed - extra
++            if difference:
++                number += 1
++                conn.execute("INSERT INTO adjustments VALUES (?, ?, ?, ?, ?, 'put-right', NULL)",
++                             ("AD-%d" % number, line["account"], line["id"], difference, day))
++                made.append(line["id"])
++    prices.close()
++    return made
+diff --git a/settlement_worker/bill_invoices/run.py b/settlement_worker/bill_invoices/run.py
+index 30f3434..ac10b6f 100644
+--- a/settlement_worker/bill_invoices/run.py
++++ b/settlement_worker/bill_invoices/run.py
+@@ -39,5 +39,7 @@ def run(conn, day):
+                                 (int(day[8:10]), day[:7])).fetchall()
+         for account in accounts:
+-            begin = one_month_back(day)
++            last = conn.execute("SELECT MAX(upto_day) FROM invoices WHERE account = ? AND kind = 'month'",
++                                (account["id"],)).fetchone()[0]
++            begin = last or one_month_back(day)
+             rows = conn.execute("SELECT * FROM lines WHERE account = ? AND kind = 'goods' AND delivered_on >= ? AND "
+                                 "delivered_on < ? ORDER BY id", (account["id"], begin, day)).fetchall()
+diff --git a/settlement_worker/bill_payments/__main__.py b/settlement_worker/bill_payments/__main__.py
+index 892c490..6807332 100644
+--- a/settlement_worker/bill_payments/__main__.py
++++ b/settlement_worker/bill_payments/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.bill_payments import remind, store, take
++from settlement_worker.bill_payments import remind, repair, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,8 +17,13 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("take", "the lines of the bank that wait"), ("remind", "the reminders of a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    again = sub.add_parser("put-right", help="payments taken twice or on the wrong invoice, and their late fees")
++    again.add_argument("--refs", required=True, help="payment,bankref of the log lines")
++    again.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "take":
+         out.write("%d payments\n" % len(take.run(conn, args.day)))
++    elif args.command == "put-right":
++        repair.run(conn, args.refs, args.day)
+     else:
+         with open(CONFIG, encoding="utf-8") as handle:
+diff --git a/settlement_worker/bill_payments/match.py b/settlement_worker/bill_payments/match.py
+index 7636db0..2e0e961 100644
+--- a/settlement_worker/bill_payments/match.py
++++ b/settlement_worker/bill_payments/match.py
+@@ -5,4 +5,3 @@ import re
+ def invoices_of(text):
+     """The numbers of the invoices the text of a transfer names, in the order they are named."""
+-    found = re.search(r"INV-\d+", text)
+-    return [found.group(0)] if found else []
++    return list(dict.fromkeys(re.findall(r"INV-\d+", text)))
+diff --git a/settlement_worker/bill_payments/repair.py b/settlement_worker/bill_payments/repair.py
+new file mode 100644
+index 0000000..c2aa8c3
+--- /dev/null
++++ b/settlement_worker/bill_payments/repair.py
+@@ -0,0 +1,50 @@
++"""Puts payments and late fees right: a transfer taken twice, money on the wrong invoice, a fee for what was paid.
++
++The references of the bank are in the log lines only, so they come in a file: payment,bankref."""
++import csv
++
++from settlement_worker.bill_payments import match, store, take
++
++
++def net(conn, payment):
++    return dict(tuple(r) for r in conn.execute("SELECT invoice, SUM(cents) FROM allocations WHERE payment = ? GROUP BY invoice",
++                                               (payment,)))
++
++
++def move(conn, payment, wanted, day):
++    """Rows in allocations until the payment is on each invoice for what wanted says."""
++    has = net(conn, payment)
++    for invoice in sorted(set(has) | set(wanted)):
++        difference = wanted.get(invoice, 0) - has.get(invoice, 0)
++        if difference:
++            conn.execute("INSERT INTO allocations VALUES (?, ?, ?, ?, ?)",
++                         (store.next_id(conn, "allocations", "AL"), payment, invoice, difference, day))
++
++
++def run(conn, refs_path, day):
++    with open(refs_path, encoding="utf-8", newline="") as handle:
++        refs = {row["payment"]: row["bankref"] for row in csv.DictReader(handle) if row["bankref"] != "-"}
++    with conn:
++        for payment, ref in refs.items():
++            conn.execute("UPDATE payments SET ref = ? WHERE id = ? AND ref = ''", (ref, payment))
++        rows = conn.execute("SELECT * FROM payments ORDER BY day, id").fetchall()
++        known = set()
++        for row in rows:
++            if row["ref"] and row["ref"] in known:
++                conn.execute("UPDATE payments SET state = 'double' WHERE id = ?", (row["id"],))
++                move(conn, row["id"], {}, row["day"])
++            known.add(row["ref"])
++        for row in conn.execute("SELECT * FROM payments WHERE state = 'taken' ORDER BY day, id").fetchall():
++            invoices = match.invoices_of(row["text"])
++            if len(invoices) > 1:
++                move(conn, row["id"], dict(take.parts(conn, invoices, row["cents"], row["id"])), row["day"])
++        for fee in conn.execute("SELECT f.*, o.cents AS due FROM fees f JOIN open_items o ON o.invoice = f.invoice "
++                                "ORDER BY f.id").fetchall():
++            paid = conn.execute("SELECT COALESCE(SUM(a.cents), 0) FROM allocations a JOIN payments p ON p.id = a.payment "
++                                "WHERE a.invoice = ? AND p.day < ?", (fee["invoice"], fee["day"])).fetchone()[0]
++            if paid < fee["due"]:
++                continue
++            if fee["state"] == "open":
++                conn.execute("UPDATE fees SET state = 'withdrawn' WHERE id = ?", (fee["id"],))
++            elif fee["state"] == "billed":
++                conn.execute("INSERT OR IGNORE INTO fee_credits VALUES (?, ?, ?, 'put-right')", (fee["id"], fee["cents"], day))
+diff --git a/settlement_worker/bill_payments/store.py b/settlement_worker/bill_payments/store.py
+index 3fbed14..8181f2e 100644
+--- a/settlement_worker/bill_payments/store.py
++++ b/settlement_worker/bill_payments/store.py
+@@ -25,4 +25,7 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "ref" not in [row["name"] for row in conn.execute("PRAGMA table_info(payments)")]:
++        conn.execute("ALTER TABLE payments ADD COLUMN ref TEXT NOT NULL DEFAULT ''")
++        conn.commit()
+     return conn
+ 
+diff --git a/settlement_worker/bill_payments/take.py b/settlement_worker/bill_payments/take.py
+index 08182b3..50dc284 100644
+--- a/settlement_worker/bill_payments/take.py
++++ b/settlement_worker/bill_payments/take.py
+@@ -8,4 +8,7 @@ log = logging.getLogger("take")
+ 
+ def seen(conn, row):
++    """A transfer is known by the reference of the bank. Cash has none, and is known by its file and line."""
++    if row["ref"]:
++        return conn.execute("SELECT 1 FROM payments WHERE ref = ?", (row["ref"],)).fetchone() is not None
+     return conn.execute("SELECT 1 FROM payments WHERE file = ? AND line = ?",
+                         (row["file"], row["line"])).fetchone() is not None
+@@ -41,6 +44,7 @@ def run(conn, day):
+             if not seen(conn, row):
+                 ident = store.next_id(conn, "payments", "BP")
+-                conn.execute("INSERT INTO payments VALUES (?, ?, ?, ?, ?, ?, ?, 'taken')",
+-                             (ident, row["file"], row["line"], row["account"], row["cents"], row["text"], row["day"]))
++                conn.execute("INSERT INTO payments (id, file, line, account, cents, text, day, state, ref) "
++                             "VALUES (?, ?, ?, ?, ?, ?, ?, 'taken', ?)", (ident, row["file"], row["line"], row["account"],
++                                                                       row["cents"], row["text"], row["day"], row["ref"]))
+                 log.info("entry taken payment=%s file=%s line=%d bankref=%s cents=%d", ident, row["file"], row["line"],
+                          row["ref"], row["cents"])
+diff --git a/tests/test_c014_bill_money.py b/tests/test_c014_bill_money.py
+new file mode 100644
+index 0000000..52ac5e3
+--- /dev/null
++++ b/tests/test_c014_bill_money.py
+@@ -0,0 +1,28 @@
++import unittest
++
++from settlement_worker.bill_invoices import run
++from settlement_worker.bill_invoices import store as invoices
++from settlement_worker.bill_payments import store, take
++
++
++class OnceAndOnTheRightInvoice(unittest.TestCase):
++    def test_c014_a_moved_invoice_day_skips_nothing(self):
++        conn = invoices.connect(":memory:")
++        conn.execute("INSERT INTO accounts VALUES ('BA-1', 20)")
++        conn.execute("INSERT INTO invoices VALUES ('INV-1', 'BA-1', 'month', '2026-01-10', '2026-02-10', 0, '2026-02-10')")
++        conn.execute("INSERT INTO lines VALUES ('BL-1', 'TB1', 'BA-1', 'coffee', 1, 300, '2026-02-12', 'goods')")
++        self.assertEqual(len(run.run(conn, "2026-03-20")), 1)
++
++    def test_c014_a_transfer_in_two_files_pays_two_invoices_once(self):
++        conn = store.connect(":memory:")
++        for n, cents in ((1, 500), (2, 700)):
++            conn.execute("INSERT INTO open_items VALUES (?, 'BA-1', ?, '2026-01-01')", ("INV-%d" % n, cents))
++        for name in ("mt-1", "mt-2"):
++            conn.execute("INSERT INTO inbox VALUES (?, 1, 'TR1', 'BA-1', 1200, 'INV-1 INV-2', '2026-01-05')", (name,))
++        self.assertEqual(len(take.run(conn, "2026-01-05")), 1)
++        self.assertEqual([tuple(r) for r in conn.execute("SELECT invoice, cents FROM allocations ORDER BY invoice")],
++                         [("INV-1", 500), ("INV-2", 700)])
++
++
++if __name__ == "__main__":
++    unittest.main()

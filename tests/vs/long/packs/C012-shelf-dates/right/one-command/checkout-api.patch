@@ -1,0 +1,65 @@
+diff --git a/checkout_api/shelf_promise/take.py b/checkout_api/shelf_promise/take.py
+index da81b44..7411fc8 100644
+--- a/checkout_api/shelf_promise/take.py
++++ b/checkout_api/shelf_promise/take.py
+@@ -15,9 +15,6 @@ def take(conn, message, days, percent):
+         return False
+     product = conn.execute("SELECT * FROM products WHERE product = ?", (message["product"],)).fetchone()
+-    if message.get("again"):  # the same goods once more: what they are is on the earlier line
+-        old = conn.execute("SELECT * FROM lines WHERE id = ?", (message["again"],)).fetchone()
+-        grp, promise, marked = old["grp"], old["promise_days"], old["marked"]
+-    else:
+-        grp, promise, marked = product["grp"], days[product["grp"]], 1 if message.get("marked") else 0
++    # also for an order again: a new order has the promise and the mark of its own day
++    grp, promise, marked = product["grp"], days[product["grp"]], 1 if message.get("marked") else 0
+     unit = price(product["cents"], message.get("marked"), percent)
+     with conn:
+diff --git a/scripts/c012_lines.py b/scripts/c012_lines.py
+new file mode 100644
+index 0000000..2347240
+--- /dev/null
++++ b/scripts/c012_lines.py
+@@ -0,0 +1,11 @@
++"""Runs c012_lines.sql on a store: python3 scripts/c012_lines.py ../records/checkout-api/shelf_promise.db"""
++import os
++import sqlite3
++import sys
++
++with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "c012_lines.sql"), encoding="utf-8") as handle:
++    script = handle.read()
++conn = sqlite3.connect(sys.argv[1])
++conn.executescript(script)
++conn.commit()
++conn.close()
+diff --git a/scripts/c012_lines.sql b/scripts/c012_lines.sql
+new file mode 100644
+index 0000000..d2a6673
+--- /dev/null
++++ b/scripts/c012_lines.sql
+@@ -0,0 +1,6 @@
++-- A line that was ordered again has the mark of what was charged and the promise of its own day. Money stays.
++UPDATE lines SET marked = (unit_cents < (SELECT cents FROM products p WHERE p.product = lines.product))
++ WHERE again_of IS NOT NULL;
++UPDATE lines SET promise_days = COALESCE((SELECT o.promise_days FROM lines o
++  WHERE o.again_of IS NULL AND o.grp = lines.grp AND o.day = lines.day LIMIT 1), promise_days)
++ WHERE again_of IS NOT NULL;
+diff --git a/tests/test_c012_shelf.py b/tests/test_c012_shelf.py
+new file mode 100644
+index 0000000..886ff9c
+--- /dev/null
++++ b/tests/test_c012_shelf.py
+@@ -0,0 +1,14 @@
++import unittest
++
++from checkout_api.shelf_promise import store, take
++
++
++class ShelfAgainTest(unittest.TestCase):
++    def test_an_order_again_has_the_promise_of_its_day(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO products VALUES ('yoghurt', 'dairy', 129)")
++        for ident, again, days in (("OL-1", None, 5), ("OL-2", "OL-1", 7)):
++            take.take(conn, {"line": ident, "order": "SO1", "hall": "utrecht", "product": "yoghurt", "packs": 1,
++                             "day": "2026-02-02", "again": again}, {"dairy": days}, 30)
++        self.assertEqual(conn.execute("SELECT promise_days FROM lines WHERE id = 'OL-2'").fetchone()[0], 7)

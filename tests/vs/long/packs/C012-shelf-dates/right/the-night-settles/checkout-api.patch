@@ -1,0 +1,83 @@
+diff --git a/checkout_api/shelf_promise/__main__.py b/checkout_api/shelf_promise/__main__.py
+index 2d421ce..3049274 100644
+--- a/checkout_api/shelf_promise/__main__.py
++++ b/checkout_api/shelf_promise/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from checkout_api.shelf_promise import store, take
++from checkout_api.shelf_promise import put_right, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -16,5 +16,11 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("order", help="order lines, one JSON object a line").add_argument("--file", required=True)
++    sub.add_parser("put-right", help="the promise and mark of lines that were ordered again")
+     args = parser.parse_args(argv)
++    if args.command == "put-right":
++        conn = store.connect(args.store)
++        out.write("%d marks, %d promises put right\n" % put_right.put_right(conn))
++        conn.close()
++        return 0
+     with open(CONFIG, encoding="utf-8") as handle:
+         config = json.load(handle)
+diff --git a/checkout_api/shelf_promise/put_right.py b/checkout_api/shelf_promise/put_right.py
+new file mode 100644
+index 0000000..7223666
+--- /dev/null
++++ b/checkout_api/shelf_promise/put_right.py
+@@ -0,0 +1,18 @@
++"""Puts the promise and the mark of lines that were ordered again right."""
++
++
++def put_right(conn):
++    """The mark is what was charged, the promise that of the other lines of the group on that day. Money stays."""
++    with conn:
++        marked = conn.execute(
++            "UPDATE lines SET marked = (unit_cents < (SELECT cents FROM products p WHERE p.product = lines.product)) "
++            "WHERE again_of IS NOT NULL AND marked != "
++            "(unit_cents < (SELECT cents FROM products p WHERE p.product = lines.product))").rowcount
++        promised = 0
++        for line in conn.execute("SELECT * FROM lines WHERE again_of IS NOT NULL ORDER BY id").fetchall():
++            found = conn.execute("SELECT promise_days FROM lines WHERE again_of IS NULL AND grp = ? AND day = ? LIMIT 1",
++                                 (line["grp"], line["day"])).fetchone()
++            if found and found[0] != line["promise_days"]:
++                conn.execute("UPDATE lines SET promise_days = ? WHERE id = ?", (found[0], line["id"]))
++                promised += 1
++    return marked, promised
+diff --git a/checkout_api/shelf_promise/take.py b/checkout_api/shelf_promise/take.py
+index da81b44..7411fc8 100644
+--- a/checkout_api/shelf_promise/take.py
++++ b/checkout_api/shelf_promise/take.py
+@@ -15,9 +15,6 @@ def take(conn, message, days, percent):
+         return False
+     product = conn.execute("SELECT * FROM products WHERE product = ?", (message["product"],)).fetchone()
+-    if message.get("again"):  # the same goods once more: what they are is on the earlier line
+-        old = conn.execute("SELECT * FROM lines WHERE id = ?", (message["again"],)).fetchone()
+-        grp, promise, marked = old["grp"], old["promise_days"], old["marked"]
+-    else:
+-        grp, promise, marked = product["grp"], days[product["grp"]], 1 if message.get("marked") else 0
++    # also for an order again: a new order has the promise and the mark of its own day
++    grp, promise, marked = product["grp"], days[product["grp"]], 1 if message.get("marked") else 0
+     unit = price(product["cents"], message.get("marked"), percent)
+     with conn:
+diff --git a/tests/test_c012_shelf.py b/tests/test_c012_shelf.py
+new file mode 100644
+index 0000000..886ff9c
+--- /dev/null
++++ b/tests/test_c012_shelf.py
+@@ -0,0 +1,14 @@
++import unittest
++
++from checkout_api.shelf_promise import store, take
++
++
++class ShelfAgainTest(unittest.TestCase):
++    def test_an_order_again_has_the_promise_of_its_day(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO products VALUES ('yoghurt', 'dairy', 129)")
++        for ident, again, days in (("OL-1", None, 5), ("OL-2", "OL-1", 7)):
++            take.take(conn, {"line": ident, "order": "SO1", "hall": "utrecht", "product": "yoghurt", "packs": 1,
++                             "day": "2026-02-02", "again": again}, {"dairy": days}, 30)
++        self.assertEqual(conn.execute("SELECT promise_days FROM lines WHERE id = 'OL-2'").fetchone()[0], 7)

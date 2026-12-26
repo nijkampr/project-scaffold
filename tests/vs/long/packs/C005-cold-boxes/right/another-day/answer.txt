@@ -1,0 +1,21 @@
+cause: {right:minutes}
+since: {since:minutes:1}
+proof: {right:minutes}
+cause: {right:late}
+since: {since:late:1}
+proof: {right:late}
+cause: {right:carrier}
+since: {since:carrier:1}
+proof: {right:carrier}
+cause: {right:sent}
+since: {since:sent:1}
+proof: {right:sent}
+cause: {right:released}
+since: {since:released:1}
+proof: {right:released}
+ruled_out: {right:limit}
+ruled_out: {right:carrier}
+{reports}
+repair: checkout-api | python3 scripts/c005_repair.py --store ../records/checkout-api/cold_holds.db --measured scripts/c005_measured.csv --limit-from {day:-4} --today {day:0}
+repair: settlement-worker | python3 scripts/c005_repair.py --holds ../records/checkout-api/cold_holds.db --claims ../records/settlement-worker/cold_claims.db --credits ../records/settlement-worker/cold_credits.db --day {day:0}
+repair: ledger-service | python3 scripts/c005_repair.py --store ../records/ledger-service/cold_writeoffs.db --holds ../records/checkout-api/cold_holds.db --day {day:0}

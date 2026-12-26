@@ -1,0 +1,204 @@
+diff --git a/checkout_api/cold_holds/intake.py b/checkout_api/cold_holds/intake.py
+index 83f92f2..19e2702 100644
+--- a/checkout_api/cold_holds/intake.py
++++ b/checkout_api/cold_holds/intake.py
+@@ -1,3 +1,4 @@
+ """A reading of a logger, as it comes in."""
++import datetime as dt
+ import logging
+ 
+@@ -5,4 +6,10 @@ log = logging.getLogger("intake")
+ 
+ 
++def taken_at(measured, received):
++    """The time of the logger, unless its clock is a day or more off: then the time the reading came in."""
++    moments = [dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ") for text in (measured, received)]
++    return measured if abs(moments[1] - moments[0]) < dt.timedelta(days=1) else received
++
++
+ def take(conn, message, received):
+     """message: {"reading", "logger", "box", "temp", "measured"} as the logger sends it, temp in tenths of a degree.
+@@ -10,6 +17,7 @@ def take(conn, message, received):
+     if conn.execute("SELECT 1 FROM readings WHERE id = ?", (message["reading"],)).fetchone():
+         return None
+-    row = conn.execute("SELECT order_no FROM packings WHERE box = ? ORDER BY packed_at DESC LIMIT 1",
+-                       (message["box"],)).fetchone()
++    at = taken_at(message["measured"], received)
++    row = conn.execute("SELECT order_no FROM packings WHERE box = ? AND packed_at <= ? ORDER BY packed_at DESC LIMIT 1",
++                       (message["box"], at)).fetchone()
+     if row is None:
+         log.warning("reading without a packing reading=%s box=%s", message["reading"], message["box"])
+@@ -17,5 +25,5 @@ def take(conn, message, received):
+     with conn:
+         conn.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?, ?)", (
+-            message["reading"], message["logger"], message["box"], row["order_no"], message["temp"], received))
++            message["reading"], message["logger"], message["box"], row["order_no"], message["temp"], at))
+     log.info("reading taken reading=%s box=%s logger=%s temp=%d measured=%s", message["reading"], message["box"],
+              message["logger"], message["temp"], message["measured"])
+diff --git a/checkout_api/cold_holds/judge.py b/checkout_api/cold_holds/judge.py
+index 2c7a45a..4c39c7a 100644
+--- a/checkout_api/cold_holds/judge.py
++++ b/checkout_api/cold_holds/judge.py
+@@ -1,16 +1,24 @@
+ """At night: which packings of the day were too warm for too long."""
++import datetime as dt
+ import logging
+ 
+ log = logging.getLogger("judge")
+ ALLOWED = 30  # minutes above the limit a packing may have had in all
++GAP = 5  # a logger sends at least this often, in minutes: a reading never stands for more
++
++
++def standing(times):
++    """The minutes each reading stands for: up to the next one, and the last one as long as the one before it."""
++    moments = [dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ") for text in times]
++    steps = [min(GAP, (b - a).total_seconds() / 60) for a, b in zip(moments, moments[1:])]
++    return steps + steps[-1:] if steps else [0] * len(moments)
+ 
+ 
+ def warm(conn, order_no, limit):
+     """(minutes above the limit, when the first of them was) for a packing."""
+-    hot = [row["at"] for row in conn.execute("SELECT at FROM readings WHERE order_no = ? AND temp > ? ORDER BY at",
+-                                             (order_no, limit))]
++    hot = conn.execute("SELECT at, logger FROM readings WHERE order_no = ? AND temp > ? ORDER BY at", (order_no, limit)).fetchall()
+     if not hot:
+         return 0, None
+-    return len(hot), hot[0]  # a reading a minute
++    return sum(5 if row["logger"].startswith("LT-") else 1 for row in hot), hot[0]["at"]
+ 
+ 
+diff --git a/docs/cold_holds.md b/docs/cold_holds.md
+index 658af7d..37a3641 100644
+--- a/docs/cold_holds.md
++++ b/docs/cold_holds.md
+@@ -6,8 +6,8 @@ is packed twice a day. `cold-holds` takes what the loggers send and decides at n
+ ## Readings
+ 
+-- A logger sends a reading a minute while its box is closed: its number, the box, the temperature in tenths of a degree and
++- A logger sends a reading a minute, or one every five, while its box is closed: its number, the box, the temperature in tenths of a degree and
+   the time by the clock of the logger (`measured`).
+-- A logger sends a reading as it takes it. It belongs to the packing the box has, and `at` in the store is when it
+-  came in, by our clock: the clock of a logger is not to be trusted.
++- A reading can come in hours after it was taken. It belongs to the packing the box had when it was taken (`measured`),
++  and `at` in the store is that time. A logger whose clock is a day or more off gets the time the reading came in.
+ - A reading that comes a second time (the same number) is not taken again.
+ 
+@@ -16,6 +16,6 @@ is packed twice a day. `cold-holds` takes what the loggers send and decides at n
+ - At 22:00 the judge looks at the packings of the day. A packing that was above the limit for more than 30 minutes in all
+   gets a hold. A box that is opened at a door is warm for a few minutes each time, and that is what the 30 allow for.
+-  A logger sends a reading a minute, so the minutes are the readings above the limit, however far apart the first and
+-  the last of them are.
++  A reading stands for the time up to the next one, five minutes at most, since not every logger sends every minute. The
++  time a box was cool in between does not count.
+ - The limit is `limit_tenths` in `config/cold_holds.json`, unless the host has a setting of its own (`deploys show
+   cold-holds prod`). A packing is judged by the limit that held on its day.
+diff --git a/scripts/c005_measured.csv b/scripts/c005_measured.csv
+new file mode 100644
+index 0000000..994a69a
+--- /dev/null
++++ b/scripts/c005_measured.csv
+@@ -0,0 +1,1338 @@
++{sheet:measured}
+diff --git a/scripts/c005_repair.py b/scripts/c005_repair.py
+new file mode 100644
+index 0000000..c390c9e
+--- /dev/null
++++ b/scripts/c005_repair.py
+@@ -0,0 +1,61 @@
++"""Puts the readings and holds right that the judge and the intake spoiled.
++
++    python3 scripts/c005_repair.py --store PATH --measured CSV --limit-from YYYY-MM-DD --today YYYY-MM-DD
++
++CSV: reading,measured for the readings that came in late, from the log lines of cold-holds. --limit-from: the day the limit
++went from 8 to 7 degrees."""
++import argparse
++import csv
++import os
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from checkout_api.cold_holds import intake, judge, quality, store  # noqa: E402
++
++
++def move(conn, path):
++    with open(path, encoding="utf-8") as handle:
++        rows = list(csv.DictReader(handle))
++    with conn:
++        for row in rows:
++            was = conn.execute("SELECT * FROM readings WHERE id = ?", (row["reading"],)).fetchone()
++            if was is None or intake.taken_at(row["measured"], was["at"]) != row["measured"] or was["at"] == row["measured"]:
++                continue
++            order = conn.execute("SELECT order_no FROM packings WHERE box = ? AND packed_at <= ? ORDER BY packed_at DESC "
++                                 "LIMIT 1", (was["box"], row["measured"])).fetchone()
++            conn.execute("UPDATE readings SET order_no = ?, at = ? WHERE id = ?",
++                         (order["order_no"], row["measured"], row["reading"]))
++
++
++def judge_again(conn, limit_from, today):
++    def limit(day):
++        return 70 if day >= limit_from else 80
++
++    for (day,) in conn.execute("SELECT DISTINCT day FROM packings WHERE day < ? ORDER BY day", (today,)).fetchall():
++        judge.run(conn, day, limit(day))
++    rows = conn.execute("SELECT * FROM holds WHERE state = 'held' AND made_by = 'judge' ORDER BY number").fetchall()
++    for row in rows:
++        minutes, first = judge.warm(conn, row["order_no"], limit(row["day"]))
++        if minutes <= judge.ALLOWED:
++            quality.release(conn, row["order_no"], "c005 repair", today)
++        else:
++            with conn:
++                conn.execute("UPDATE holds SET minutes = ?, hot_from = ? WHERE number = ?", (minutes, first, row["number"]))
++
++
++def main():
++    parser = argparse.ArgumentParser(prog="c005_repair")
++    for name in ("--store", "--measured", "--limit-from", "--today"):
++        parser.add_argument(name, required=True)
++    args = parser.parse_args()
++    conn = store.connect(args.store)
++    try:
++        move(conn, args.measured)
++        judge_again(conn, args.limit_from, args.today)
++    finally:
++        conn.close()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_c005_cold_holds.py b/tests/test_c005_cold_holds.py
+new file mode 100644
+index 0000000..fde0a20
+--- /dev/null
++++ b/tests/test_c005_cold_holds.py
+@@ -0,0 +1,30 @@
++import unittest
++
++from checkout_api.cold_holds import intake, judge, store
++
++
++class ColdCase(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        for order, at in (("TC1", "2026-01-20T06:30:00Z"), ("TC2", "2026-01-20T12:30:00Z")):
++            self.conn.execute("INSERT INTO packings VALUES (?, 'KB-01', 'h-1', 'assen', 'am', '2026-01-20', ?)", (order, at))
++
++    def tearDown(self):
++        self.conn.close()
++
++    def read(self, number, temp, measured, received):
++        return intake.take(self.conn, {"reading": "RD-%d" % number, "logger": "LT-201", "box": "KB-01", "temp": temp,
++                                       "measured": measured}, received)
++
++    def test_c005_a_late_reading_of_the_morning(self):
++        self.assertEqual(self.read(1, 40, "2026-01-20T08:00:00Z", "2026-01-20T19:00:00Z"), "TC1")
++
++    def test_c005_a_reading_every_five_minutes(self):
++        for n in range(10):
++            at = "2026-01-20T08:%02d:00Z" % (5 * n)
++            self.read(n, 95, at, at)
++        self.assertEqual(judge.run(self.conn, "2026-01-20", 80), ["TC1"])
++
++
++if __name__ == "__main__":
++    unittest.main()

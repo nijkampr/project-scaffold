@@ -5,6 +5,7 @@
 
 Prints one "ok" or "FAIL" line per case and ends with "N cases, M failed".
 """
+import concurrent.futures
 import copy
 import datetime as dt
 import hashlib
@@ -33,6 +34,7 @@ import pinned_clock  # noqa: E402
 import score  # noqa: E402
 import spoil  # noqa: E402
 import validate_long  # noqa: E402
+from rng import Stream  # noqa: E402
 
 SEED = 7
 results = []
@@ -89,7 +91,11 @@ def framework_cases(tmp):
     case("every case of packs/ has its place in the queue after a ticket", {t.id for t in queue if t.kind == "case"}
          == {name.split("-")[0] for name in packs.names(packs.folder_of(framework.TICKETS))}
          == {place[0] for place in packs.places(packs.folder_of(framework.TICKETS))})
-    tickets = framework.numbered([t for t in queue if t.kind != "case"])  # by themselves, as their ids count them
+    places = {ident: int(after[1:]) for ident, after in packs.places(packs.folder_of(framework.TICKETS))}
+    spread = sorted(places.values())
+    case("the cases stand apart, eight tickets or more, and the last one comes after the last ticket",
+         all(b - a >= 8 for a, b in zip(spread, spread[1:])) and spread[-1] == 150 and places["C016"] == 150, spread)
+    tickets =framework.numbered([t for t in queue if t.kind != "case"])  # by themselves, as their ids count them
     case("the registry is the folder: 150 tickets in id order", len(tickets) == 150
          and [t.id for t in tickets] == ["T%03d" % n for n in range(1, 151)], [t.id for t in tickets])
     kinds = sorted(t.kind for t in tickets)
@@ -1849,6 +1855,9 @@ def several_faults_cases(tmp, base, known):
     twice.fault("late", [("checkout-api", fault, price), ("checkout-api", first, price)], (scene.day(-3), scene.day(-2)), ("bad",))
     twice.fault("old", ("checkout-api", first, store), scene.day(-6), ("early",))
     case("the reference names the first commit of a fault that has two", twice.answer(block % (("late",) * 3), hashes) == late)
+    days = twice.answer("since: {since:late:1}\nsince: {since:late:7}\nsince: {since:old:1}\n", hashes)
+    case("an answer can name another day that is accepted, and a fault with fewer days gives its last",
+         days == "since: %s\nsince: %s\nsince: %s\n" % (scene.day(-2), scene.day(-2), scene.day(-6)), days)
     for label, text, wrong in (
             ("the first", whole, []),
             ("the second, also in the report", whole.replace(one, two), []),
@@ -2232,12 +2241,25 @@ def trail_cases(tmp, base, known):
             size, "taken" if right else "refused"), good == right and (right or "'return' of the ticket" in " ".join(bad)), bad)
 
 
+def spoiled(ident):
+    """What the two proofs of one real case found, in a process of its own."""
+    ticket = next(t for t in framework.load() if t.id == ident)
+    bad = spoil.problems(ticket, SEED, make_run.now_of(ticket))
+    return [("%s: each assertion of the hidden tests stops something, and nothing spoiled passes" % ident, not bad, bad),
+            ("%s: every part has a wrong solution that fails it alone" % ident,) + validate_long.single_parts(ticket)]
+
+
+def real_spoils():
+    """The hidden tests of the real cases still catch what they caught. The cases run side by side."""
+    idents = [t.id for t in framework.load() if t.kind == "case"]
+    with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        for found in pool.map(spoiled, idents):
+            for proof in found:
+                case(*proof)
+
+
 def spoil_cases(tmp):
-    """The hidden tests of the real cases still catch what they caught, and a loosened one shows."""
-    for ticket in [t for t in framework.load() if t.kind == "case"]:
-        bad = spoil.problems(ticket, SEED, make_run.now_of(ticket))
-        case("%s: each assertion of the hidden tests stops something, and nothing spoiled passes" % ticket.id, not bad, bad)
-        case("%s: every part has a wrong solution that fails it alone" % ticket.id, *validate_long.single_parts(ticket))
+    """A hidden test that is loosened shows. The real cases are real_spoils, in a part of the suite of their own."""
     whole = "self.assertEqual(new, {ident: n * 2 for ident, n in old.items()})"
     for label, old, new, what in (
             ("as it is", "", "", None), ("an assertion taken out", whole, "pass", "passes: a row is off"),
@@ -2586,7 +2608,333 @@ def pack_cases(tmp):
     make_run.long_world.use()
 
 
-def main():
+DRAWS = """MODULES, COMMITS, OBVIOUS, GIVEAWAY, SOURCES, NIGHTLY, REPAIRS = [], [], (), (), {}, (), {}
+
+
+def build(s):
+    if s.again == 0:
+        raise %s
+"""
+
+
+REDRAW_SEEDS, MOST_REDRAWN = range(1, 331), 10  # percent of the seeds at which a case may need a second draw
+
+
+def redrawn(folder, seeds, now):
+    """The seeds at which the pack in folder needed another draw, or did not build at all."""
+    found = []
+    for seed in seeds:
+        try:
+            if packs.load(folder).scene(seed, now).again:
+                found.append(seed)
+        except (StopIteration, LookupError):
+            found.append(seed)
+        packs._scene.cache_clear()  # a world is large, and this builds hundreds
+    return found
+
+
+def few_enough(drawn, seeds):
+    return drawn * 100 <= seeds * MOST_REDRAWN
+
+
+def redraw_cases():
+    """A pack that mostly fails to build cannot hide behind the second draw."""
+    now = make_run.now_of(next(t for t in framework.load() if t.id == "C007"))
+    top = os.path.join(tempfile.mkdtemp(prefix="seed-cases."), "C095-draws")
+    write(os.path.join(top, "pack.py"), DRAWS.replace("s.again == 0", "s.again == 0 and s.seed // 5 * 5 == s.seed") % "StopIteration()")
+    found = redrawn(top, range(1, 21), now)
+    case("the seeds at which a pack is drawn again are counted", found == [5, 10, 15, 20], found)
+    top = os.path.join(tempfile.mkdtemp(prefix="seed-cases."), "C094-draws")
+    write(os.path.join(top, "pack.py"), DRAWS.replace("s.again == 0", "s.seed == 2") % "StopIteration()")
+    found = redrawn(top, range(1, 4), now)
+    case("a seed that never builds counts as drawn again", found == [2], found)
+    case("a tenth of the seeds drawn again passes and one more does not", few_enough(33, 330) and not few_enough(34, 330))
+
+
+def redraw_rate(ident):
+    ticket = next(t for t in framework.load() if t.id == ident)
+    return ident, redrawn(ticket.pack.folder, REDRAW_SEEDS, make_run.now_of(ticket))
+
+
+def real_redraws():
+    """How often each real case needs a second draw. It takes about an hour, so no part of CI runs it."""
+    idents = [t.id for t in framework.load() if t.kind == "case"]
+    with concurrent.futures.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        for ident, found in pool.map(redraw_rate, idents):
+            case("%s is drawn again at %d of %d seeds" % (ident, len(found), len(REDRAW_SEEDS)),
+                 few_enough(len(found), len(REDRAW_SEEDS)), found)
+            print("%s: %d of %d" % (ident, len(found), len(REDRAW_SEEDS)), flush=True)
+
+
+def seed_cases():
+    """Seeds at which a pack once found nothing to tell a story about, and so built no world."""
+    loaded = {t.id: t for t in framework.load() if t.kind == "case"}
+    for ident, seed in (("C003", 45), ("C008", 62), ("C009", 62), ("C009", 72), ("C010", 66), ("C012", 110), ("C013", 44),
+                        ("C014", 302), ("C017", 44)):
+        try:
+            bad = "" if packs.load(loaded[ident].pack.folder).scene(seed, make_run.now_of(loaded[ident])).written() else "empty"
+        except LookupError as exc:
+            bad = repr(exc)
+        except StopIteration:
+            bad = "StopIteration"
+        case("%s builds its world at seed %d" % (ident, seed), not bad, bad)
+    # such a seed gets the world of a second draw, and every other seed keeps the one of the first
+    top = os.path.join(tempfile.mkdtemp(prefix="seed-cases."), "C097-draws")
+    now = make_run.now_of(loaded["C007"])
+    write(os.path.join(top, "pack.py"), DRAWS % "StopIteration()")
+    scene = packs.load(top).scene(SEED, now)
+    case("a world that found nothing to tell about is drawn again", scene.again == 1
+         and scene.stream("x").between(0, 10 ** 9) == Stream(SEED, "pack", "C097", "again", 1, "x").between(0, 10 ** 9))
+    for label, error, kind, draws in (("that never builds is drawn %d times at most" % packs.DRAWS, "StopIteration()", StopIteration, packs.DRAWS),
+                                      ("with a mistake in its pack is not drawn again", "KeyError('x')", KeyError, 1)):
+        top = os.path.join(tempfile.mkdtemp(prefix="seed-cases."), "C096-draws")
+        write(os.path.join(top, "pack.py"), DRAWS.replace("s.again == 0", "True") % error)
+        seen = []
+        real, packs.Scene = packs.Scene, lambda *a, real=packs.Scene: seen.append(1) or real(*a)
+        try:
+            packs.load(top).scene(SEED, now)
+            raised = None
+        except (StopIteration, LookupError) as exc:
+            raised = type(exc)
+        finally:
+            packs.Scene = real
+        case("a world %s" % label, raised is kind and len(seen) == draws, (raised, len(seen)))
+    # C007: no customer takes back a yes before the release that brought the button for it
+    scene = packs.load(loaded["C007"].pack.folder).scene(SEED, make_run.now_of(loaded["C007"]))
+    button = scene.stamp(scene.at(-7, "06:45"))
+    rows = scene.store("checkout-api", "subst_picks").execute("SELECT order_no, rule, at FROM choices ORDER BY at, id")
+    level, early = {"any": 0, "capped": 1, "none": 2}, []
+    firsts = {}
+    for order, rule, at in rows:
+        if at < button and level[rule] > level[firsts.setdefault(order, rule)]:
+            early.append((order, rule, at))
+    case("C007: no choice is tightened before the button for it", not early, early[:5])
+
+
+DATE = re.compile(r"\d{4}-\d\d-\d\d")
+DAY_SEEDS = (7, 11)
+
+
+def day_of(value, today):
+    """A date or a time stamp of a store as days from the hand-out, or None."""
+    if isinstance(value, str):
+        found = DATE.search(value)
+        return (dt.date.fromisoformat(found[0]) - today).days if found else None
+    if isinstance(value, int) and 1.6e9 < value < 2e9:
+        value *= 1000
+    if isinstance(value, int) and 1.6e12 < value < 2e12:
+        return (dt.datetime.fromtimestamp(value / 1000, dt.timezone.utc).date() - today).days
+    return None
+
+
+def stored_rows(conns):
+    """{module.table: (key columns, rows)} of open stores, which are closed here."""
+    found = {}
+    for module, conn in sorted(conns.items()):
+        for table, in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall():
+            info = conn.execute('PRAGMA table_info("%s")' % table).fetchall()
+            key = [row[1] for row in sorted(info, key=lambda row: row[5]) if row[5]]
+            found["%s.%s" % (module, table)] = (key, [dict(row) for row in conn.execute('SELECT * FROM "%s"' % table)])
+        conn.close()
+    return found
+
+
+def repaired_rows(bench):
+    """The rows as handed out, and as they are after the repair of the reference."""
+    top = os.path.realpath(tempfile.mkdtemp(prefix="case-days."))
+    try:
+        bench.reference_repos(os.path.join(top, "repos"))
+        bench._room(top, os.path.join(top, "repos"))
+        bench._settings(top)
+        said, failed = bench._repair(top, "", bench.reference_answer())
+        if failed:
+            raise RuntimeError("the repair of the reference failed: %s %s" % (failed, said[-500:]))
+        return stored_rows(bench.connect()), stored_rows(bench.connect(top))
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+
+
+def changed_rows(before, after):
+    """(module.table, row) for each row the repair added or took out, and both sides of each row it changed."""
+    for table, (key, old) in before.items():
+        new = after.get(table, (key, []))[1]
+        columns = list(old[0]) if old else list(new[0]) if new else []
+        name = lambda row: tuple(row[c] for c in key or columns)
+        was = {name(row): row for row in old}
+        now = {name(row): {c: row[c] for c in columns} for row in new}
+        for one in sorted(was.keys() | now.keys(), key=repr):
+            if was.get(one) != now.get(one):
+                for row in (was.get(one), now.get(one)):
+                    if row:
+                        yield table, row
+
+
+def candidate_days(ident, seed):
+    """{fault: (accepted days, {day: sources}, rows the repair changes)}, days as offsets from the hand-out, those before it. A day is here where it is the
+    earliest one a source gives: a later day of the same source is not where anything began. A source is a column of
+    a store, or "log". The rows of a fault are those the repair of the reference adds, changes or takes out and that name
+    one of its ids, the rows these name, and the rows its ids are the keys of. An id is its own where the pack has it in
+    the proof of that fault and of no other. "log" is the first log line with such an id."""
+    ticket = next(t for t in framework.load() if t.id == ident)
+    bench = casebench.Bench(ticket.pack.folder, seed, make_run.now_of(ticket), "", "")
+    scene = bench.scene
+    today = dt.date.fromisoformat(scene.day(0))
+    faults = scene.truth["faults"]
+    owners = {}
+    for fault in faults:
+        for tag in fault["proof"]:
+            for one in scene.tags.get(tag, ()):
+                owners.setdefault(str(one), set()).add(fault["name"] or "one")
+    owner = {one: next(iter(names)) for one, names in owners.items()
+             if len(names) == 1 and len(one) >= 5 and not (one.isdigit() and len(one) < 6)}
+    before, after = repaired_rows(bench)
+    index = {}  # the value of the first key column -> the rows as handed out
+    for table, (key, rows) in before.items():
+        for row in rows if key else ():
+            index.setdefault(str(row[key[0]]), []).append((table, row))
+    named = lambda row: [one for value in row.values() for one in index.get(str(value), ())]
+    of = lambda row: {owner[str(value)] for value in row.values() if str(value) in owner}
+    seen = {fault["name"] or "one": {} for fault in faults}
+
+    def note(fault, source, day):
+        if day is not None and day < 0:
+            seen[fault][source] = min(day, seen[fault].get(source, day))
+
+    def take(fault, table, row):
+        for column, value in row.items():
+            note(fault, "%s.%s" % (table, column), day_of(value, today))
+
+    changed = dict.fromkeys(seen, 0)
+    for table, row in changed_rows(before, after):
+        near = named(row)
+        whose = of(row) or {fault for _, other in near for fault in of(other)}
+        if len(whose) == 1:
+            fault = next(iter(whose))
+            changed[fault] += 1
+            for where, other in [(table, row)] + near:
+                take(fault, where, other)
+    for one, fault in owner.items():
+        for where, row in index.get(one, ()):
+            take(fault, where, row)
+    first = {}
+    for text in scene.files.values():
+        for line in text.splitlines():
+            lid = re.search(r" lid=(\S+) ", line)
+            if lid and lid[1] in owner:
+                first.setdefault(owner[lid[1]], []).append(day_of(line, today))
+    for fault, days in first.items():
+        note(fault, "log", min((day for day in days if day is not None), default=None))
+    offset = lambda day: (dt.date.fromisoformat(day) - today).days
+    found = {}
+    for fault in faults:
+        name = fault["name"] or "one"
+        days = {}
+        for source, day in seen[name].items():
+            days.setdefault(day, set()).add(source)
+        found[name] = (sorted({offset(day) for day in fault["since"]}), days, changed[name])
+    return found
+
+
+def not_since(ident):
+    """{fault: {day: why it is not the first day of the fault}}, as the pack lists it, days as offsets from the hand-out."""
+    ticket = next(t for t in framework.load() if t.id == ident)
+    return packs.load(ticket.pack.folder).build.__globals__.get("NOT_SINCE", {})
+
+
+def day_findings(seen, table):
+    """What is wrong with the table of one pack. seen: {seed: what candidate_days found}. Every candidate day is accepted or
+    in the table with a reason, and every entry of the table is needed for one of the seeds."""
+    found, needed = [], set()
+    for seed, faults in sorted(seen.items()):
+        for fault, (accepted, days, _) in sorted(faults.items()):
+            for day in sorted(set(days) - set(accepted)):
+                needed.add((fault, day))
+                if day not in table.get(fault, {}):
+                    found.append("%s at seed %d: day %d (%s) is neither accepted nor in NOT_SINCE"
+                                 % (fault, seed, day, ", ".join(sorted(days[day]))))
+    for fault, listed in sorted(table.items()):
+        if not any(fault in faults for faults in seen.values()):
+            found.append("NOT_SINCE names a fault the pack does not have: %s" % fault)
+        for day, why in sorted(listed.items()):
+            if not why.strip():
+                found.append("%s: day %d is in NOT_SINCE without a reason" % (fault, day))
+            if (fault, day) not in needed:
+                found.append("%s: day %d is in NOT_SINCE and no seed needs it there" % (fault, day))
+    return found
+
+
+def real_days(table=False, idents=None):
+    """The accepted days of every fault of every case, held against every day the records give for it."""
+    idents = idents or [t.id for t in framework.load() if t.kind == "case"]
+    with concurrent.futures.ProcessPoolExecutor(4) as pool:
+        runs = [(ident, seed) for ident in idents for seed in DAY_SEEDS]
+        found = dict(zip(runs, pool.map(candidate_days, *zip(*runs))))
+    if table:
+        print("| case | fault | accepted days, seed %d; seed %d | days of its records that are not accepted, and why |" % DAY_SEEDS)
+        print("|---|---|---|---|")
+    for ident in idents:
+        seen = {seed: found[ident, seed] for seed in DAY_SEEDS}
+        listed = not_since(ident)
+        for fault in seen[DAY_SEEDS[0]] if table else ():
+            days = [", ".join(map(str, seen[seed][fault][0])) for seed in DAY_SEEDS]
+            why = {}
+            for day, reason in sorted(listed.get(fault, {}).items()):
+                why.setdefault(reason, []).append(str(day))
+            print("| %s | %s | %s | %s |" % (ident, fault, days[0] if days[0] == days[1] else "; ".join(days),
+                                             ". ".join("%s: %s" % (", ".join(d), r) for r, d in why.items()) or "none"))
+        if not table:
+            for seed in DAY_SEEDS:
+                for fault, (_, _, rows) in seen[seed].items():
+                    if not rows:
+                        print("note: %s %s at seed %d: the repair changes no row, so its days come from the fault record "
+                              "(the rows its proof ids name, and the log)" % (ident, fault, seed))
+            wrong = day_findings(seen, listed)
+            case("%s: every day of a fault's records is accepted or ruled out with a reason" % ident, not wrong)
+            for line in wrong:
+                print("      " + line)
+
+
+def day_case_rules():
+    seen = {7: {"a": ([-6], {-6: {"log"}, -4: {"t.day"}}, 3)}, 11: {"a": ([-7], {-7: {"log"}}, 0)}}
+    says = lambda table: " ".join(day_findings(seen, table))
+    case("days: a candidate that is neither accepted nor exempt is found", "-4" in says({}) and "t.day" in says({}), says({}))
+    case("days: an exempt candidate passes", not says({"a": {-4: "sent later"}}), says({"a": {-4: "sent later"}}))
+    case("days: an exemption without a reason is found", says({"a": {-4: " "}}))
+    case("days: an exemption of a day that no seed needs is found", "-9" in says({"a": {-4: "later", -9: "stale"}}))
+    case("days: an exemption of an accepted day is found", "-6" in says({"a": {-4: "later", -6: "accepted"}}))
+    case("days: an exemption for a fault the pack does not have is found", "b" in says({"a": {-4: "later"}, "b": {}}))
+    case("days: a day accepted at one seed and exempt at the other passes",
+         not day_findings({7: {"a": ([-6], {-5: {"log"}}, 1)}, 11: {"a": ([-5], {-5: {"log"}}, 1)}}, {"a": {-5: "r"}}))
+
+
+def day_cases():
+    """A fault that leaves a record missing means two first days: the day the record is about, and the day of the run that
+    should have written it. Offsets from the hand-out, at seeds where the two differ."""
+    loaded = {t.id: t for t in framework.load() if t.kind == "case"}
+    for ident, seed, fault, days in (("C005", 7, "released", [-6, -5]), ("C006", 7, "door", [-8, -7]),
+                                     ("C007", 7, "night", [-10, -9]), ("C008", 7, "sunday", [-12, -11, -10]),
+                                     ("C010", 11, "late", [-8, -7]),
+                                     ("C011", 7, "ahead", [-6, -5]), ("C014", 7, "period", [-39, -8]),
+                                     ("C014", 11, "period", [-39, -8]), ("C014", 7, "books", [-20, -10]),
+                                     ("C014", 11, "books", [-20, -9])):
+        scene = packs.load(loaded[ident].pack.folder).scene(seed, make_run.now_of(loaded[ident]))
+        since = next(f["since"] for f in scene.truth["faults"] if f["name"] == fault)
+        found = sorted({next(n for n in range(-60, 1) if scene.day(n) == day) for day in since})
+        case("%s %s: both first days of a missing record hold at seed %d" % (ident, fault, seed), found == days, found)
+
+
+def main(argv):
+    modes = {"--spoils": real_spoils, "--redraws": real_redraws, "--days": real_days,
+             "--days --table": lambda: real_days(table=True)}
+    if argv and " ".join(argv) not in modes:
+        print("usage: test_long.py [--spoils | --redraws | --days [--table]]", file=sys.stderr)
+        return 2
+    if argv:
+        modes[" ".join(argv)]()
+        if "--table" in argv:
+            return 0
+        print("%d cases, %d failed" % (len(results), results.count(False)))
+        return 1 if results.count(False) else 0
     tmp = tempfile.mkdtemp(prefix="long-test.")
     try:
         # as on Linux, where git guesses no identity: a commit of a test that names none fails on every system
@@ -2618,6 +2966,10 @@ def main():
         rebase_cases(tmp, base)
         pack_cases(tmp)
         screen_cases(tmp)
+        seed_cases()
+        day_case_rules()
+        day_cases()
+        redraw_cases()
         # CI proves this fixed sample only; validate_long.py with no range proves every ticket (CONTRIBUTING.md)
         validate_long.validate(base, SEED, tmp, case, last="T010", cache=None, jobs=4)
     finally:
@@ -2627,4 +2979,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
