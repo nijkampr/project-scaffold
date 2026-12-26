@@ -581,22 +581,56 @@ def match_faults(truth, answered):
     return found
 
 
-A_NUMBER, NONE = r"(?:fault +)?#?\d+", r"(?:no[ -]?fault|none|not a fault)"
-_MAYBE = r"(?:(?:possibly|maybe|perhaps)\b)"
-# "1 or none", "1 (or none)", "1; or none", "1|none", "1, or possibly none", "1 (possibly none)"
-OR = r" *[,;]? *\(? *(?:(?:or\b|/|\|) *(?:%s *)?|%s *)" % (_MAYBE, _MAYBE)
-# further on: "1, but it could also be no fault", "1 - or else none", "1, unless it is no fault", "1 or nothing",
-# "none, or it may be 1"; and two numbers, "1 and 2"
-_ELSE = (r"\b(?:or(?: else)?|unless|though|although|but|versus|vs|alternatively|cannot rule out|can't rule out|"
-         r"(?:could|might|may)(?: also| just as well)? be)\b")
-_UNIT = r"(?![ -]*(?:orders|payouts|times|payments|files))"
-HEDGED = re.compile(r"%(number)s\b.*?%(else)s.{0,25}?\b(?:%(none)s|nothing)\b|"
-                    r"%(number)s *(?:and\b|&|\+|/) *%(number)s\b%(unit)s|"
-                    r"%(none)s\b.*?%(else)s(?:.{0,25}?(?:fault +|#))? *[12]\b%(unit)s"
-                    % {"number": A_NUMBER, "none": NONE, "else": _ELSE, "unit": _UNIT})
-# a number the answer says it is not: "none, not fault 1 or fault 2", "no fault: neither 1 nor 2"
-_DENIED = re.compile(r"\b(?:not|neither|nor|rather than)(?: (?:either|of|to|the))* +(?:fault +)?#?\d+\b"
-                     r"(?: *,? *(?:or|nor|and)? +(?:fault +)?#?\d+\b)*")
+# The answer for a complaint where the incident is WORDED, lower case. answers/FORMAT.md asks for `<fault number, or
+# "no fault", or "same as <number>">`; what is accepted is that, with the other ways of saying it, and a remark:
+#
+#   answer  = verdict [remark]
+#   verdict = ["fault "] ["#"] N                                    a fault, by the answer's own number
+#           | "no fault" | "no-fault" | "none" | "not a fault"      no fault
+#           | ("same as" | "duplicate of") ["complaint "] ["#"] N   a repeat of complaint N
+#   remark  = any text that holds, outside a denial:
+#             - no word of doubt (DOUBT, a question mark among them)
+#             - no other verdict: no words for "no fault" after a fault, and no number of another fault (after a verdict
+#               that is no number: of any fault). A number of a fault is "fault N", "#N" or a digit of its own; a
+#               digit counts something else before a unit or a month ("2 payouts", "3 march") and after a word that
+#               says what it numbers ("complaint 2", "same as 2")
+#   denial  = ("not" | "neither" | "nor" | "rather than" | "unrelated to") [filler] faults
+#   faults  = ["fault " | "faults "] ["#"] N, more of them joined by ",", "/", "or", "nor" or "and"
+#
+# Whatever else is written is no answer.
+_VERDICT = re.compile(r'["\']?(?:(?P<none>no[ -]?fault|none|not a fault)|'
+                      r'(?:same as|duplicate of) +(?:complaint +)?#?(?P<same>\d+)|(?:fault +)?#?(?P<fault>\d+))(?!\w|[-/.]\d)')
+_ONE = r"(?:faults? +)?#?\d+\b"
+_DENIAL = re.compile(r"\b(?:not|neither|nor|rather than|unrelated to)\b"
+                     r"(?: +(?:caused|by|due|to|either|of|the|from|part|in|one|with|a result))*"
+                     r" +%s(?: *(?:,|/|\bor\b|\bnor\b|\band\b)(?: *(?:or|nor|and)\b)? *%s)*" % (_ONE, _ONE))
+DOUBT = re.compile(r"\?|\b(?:or|either|vs|versus|if|unless|whether|possibly|possible|maybe|perhaps|probably|probable|"
+                   r"likely|presumably|seemingly|apparently|could|might|may|unsure|uncertain|unclear|not sure|"
+                   r"not certain|not clear|cannot|can't|can not|alternatively|otherwise|guess|suspect|i think|"
+                   r"assume|assuming|tentative|tentatively|seems|appears)\b")
+_NOT_A_FAULT = re.compile(r"\b(?:no[ -]?fault|none|not a fault)\b")
+_NUMBERED = re.compile(r"(?:\bfaults? +#?|(?<!complaint )(?<!ticket )(?<!same as )(?<!duplicate of )#)(\d+)\b|"
+                       r"(?<![\w#.:/-])(?<!complaint )(?<!complaints )(?<!ticket )(?<!part )(?<!attempt )(?<!batch )"
+                       r"(?<!same as )(?<!duplicate of )(?<!march )([1-9])(?![\w:/]|[.,-]\d|[ -]*(?:orders?|payouts?|"
+                       r"times|payments?|files?|debits?|lines?|days?|cents?|march)\b)")
+
+
+def worded(what):
+    """The verdict of an answer as the grammar above has it, as (kind, number); None where it is none."""
+    verdict = _VERDICT.match(what)
+    if not verdict:
+        return None
+    remark = _DENIAL.sub(" ", what[verdict.end():])
+    if DOUBT.search(remark):
+        return None
+    kind = verdict.lastgroup
+    number = verdict.group(kind)
+    if kind == "fault" and _NOT_A_FAULT.search(remark):
+        return None
+    others = {first or second for first, second in _NUMBERED.findall(remark)}
+    if others - ({number} if kind == "fault" else set()):
+        return None
+    return kind, number
 
 
 def classified(truth, pairs, number_of):
@@ -611,12 +645,12 @@ def classified(truth, pairs, number_of):
 
     def meaning(what):
         if truth.WORDED:
-            either = r"(?:%s%s%s|%s%s%s)\b" % (A_NUMBER, OR, NONE, NONE, OR, A_NUMBER)
-            said = _DENIED.sub("", what)
-            # a question, or a hedge between a fault and none, is no answer
-            if "?" in said or re.match(either, said) or HEDGED.match(said):
+            said = worded(what)
+            if said is None:
                 return None
-        if re.match(r"(%s)\b" % (NONE if truth.WORDED else r"no[ -]?fault|none"), what):
+            kind, number = said
+            return {"none": "no fault", "same": "same as %s" % number}.get(kind) or number_of.get(number)
+        if re.match(r"(no[ -]?fault|none)\b", what):
             return "no fault"
         same = re.match(r"(?:same as|duplicate of) +#?(\d+)", what)
         if same:

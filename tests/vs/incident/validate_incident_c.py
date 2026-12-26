@@ -123,22 +123,34 @@ def seeds_of_a_grading(truth):
     tree = os.path.join(truth.world, WK)
     out = subprocess.run([sys.executable, "-c", COUNT_SEEDS], cwd=folder, capture_output=True, text=True, timeout=200,
                          env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "VS_REPO": tree,
-                              "HOME": folder, "TMPDIR": folder, "PYTHONPATH": os.pathsep.join([folder, tree])})
+                              "VS_BASE": tree, "HOME": folder, "TMPDIR": folder, "PYTHONPATH": os.pathsep.join([folder, tree])})
     check("a grading plays %d seeds of each simulation" % GRADED_SEEDS,
           out.stdout.strip() == json.dumps([True, GRADED_SEEDS, GRADED_SEEDS]), (out.stdout, out.stderr[-600:]))
     shutil.rmtree(folder)
 
 
-# what is written for a complaint with a fault, or with none, that commits to neither
-HEDGES = ("1?", "1, unless it is no fault", "1, though I cannot rule out no fault", "1, or nothing", "1 vs none",
-          "none?", "no fault, but it might be 1", "1, but it could also be no fault", "1 - or else none", "1 and 2",
-          "none, or it may be 1", "1, or possibly none", "no fault?", "1 (or no fault)")
-# and what is a true answer, for a complaint with no fault or with fault number %s
-ANSWERS_OF_NONE = ("none, not fault 1 or fault 2", "no fault: neither fault 1 or fault 2", "no fault, not 1 nor 2",
-                   "none - two orders of one amount, 2 payouts", "none, but 2 orders of one amount",
-                   "not a fault, rather than fault 1")
-ANSWERS_OF_FAULT = ("fault %s", "%s, not a second order", "%s - the file went out again, 2 payouts",
-                    "%s, paid twice and not once", "fault %s: no second order was made")
+# the grammar of score.py, line by line. What commits to nothing, for a complaint with a fault or with none:
+HEDGES = ("1?", "none?", "no fault?", "1 or 2", "1 and 2", "1, 2", "1/2", "1|no fault", "1 vs none", "1 vs. 2",
+          "1 or no fault", "1 (or no fault)", "none or fault 1", "1, or nothing", "1 - or else none",
+          "none, or it may be 1", "1, or possibly none", "none, but possibly 1", "1, not sure", "1, unsure",
+          "1 or possibly a duplicate order", "1, if not two orders", "1; could also be two orders",
+          "1, unless it is no fault", "1, though I cannot rule out no fault", "no fault, but it might be 1",
+          "1, but it could also be no fault", "1 (possibly none)", "1, maybe", "1, perhaps a second order",
+          "1, probably", "none, probably", "1, either way", "1, but none of the files", "1 (not fault 2), or 2",
+          "none (not fault 1), fault 2", "no fault, see fault 1", "1, fault 2 also applies", "none - 2",
+          "i am not sure", "could be 1", "either 1 or 2", "possibly none")
+# what is a true answer for a complaint with no fault
+ANSWERS_OF_NONE = ("none", "no fault", "no-fault", "not a fault", '"no fault"', "no fault.",
+                   "none (not caused by fault 1 or 2)", "none, not fault 1 or fault 2",
+                   "no fault: neither fault 1 or fault 2", "no fault, not 1 nor 2", "none, neither 1 nor 2",
+                   "no fault - unrelated to faults 1 and 2", "none - two orders of one amount, 2 payouts",
+                   "none, but 2 orders of one amount", "not a fault, rather than fault 1",
+                   "no fault (two orders, 1 debit each)", "none: the bank booked it on 2 march")
+# and with a fault, whose number goes where %s is
+ANSWERS_OF_FAULT = ("%s", "fault %s", "#%s", '"%s"', "%s.", "%s, not a second order", "fault %s: no second order was made",
+                    "%s - the file went out again, 2 payouts", "%s, paid twice and not once",
+                    "%s (the file of 17 march was sent again)", "%s - see complaint 2",
+                    "%s, debited at 16:00 on 2026-03-17 (HB-2298)")
 
 
 def hedges(truth, values):

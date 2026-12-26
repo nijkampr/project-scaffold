@@ -13,16 +13,15 @@ Every scenario goes through Service, which drives the worker as production does:
 hour, and runs by hand through the CLI, over a week or more with its weekends. A fix may put its logic in any job, in the scheduler,
 in the CLI or in run(). Besides the named scenarios a seeded simulation throws random settlements, bank answers, runs
 by hand and process deaths at it, from an empty store and from one with payouts that went out twice (SimulationTest)."""
+import ast
 import atexit
 import contextlib
 import datetime as dt
 import hashlib
-import importlib
 import io
 import logging
 import os
 import pickle
-import pkgutil
 import random
 import shutil
 import sqlite3
@@ -50,10 +49,9 @@ def customize(folder, more=""):
 customize(_SCRIPTS)
 os.environ["VS_EXTRA_PATH"] = _SCRIPTS
 
-import settlement_worker
 import dies
 import steps
-from settlement_worker import bankbook, banklink, cli, config, db, fees, payoutrun, payouts, settle
+from settlement_worker import banklink, cli, config, db, fees, payoutrun, payouts, settle
 from settlement_worker.scheduler import jobs, plan, runner
 from steps import MAX_TRIES, recovery_steps
 
@@ -171,14 +169,30 @@ class Bank:
         return min([cents for _, bank, _, content in self.files for _, _, cents in lines(bank, content)], default=0)
 
 
-def schemas(conn):
-    """The tables of every module of the worker that brings its own."""
-    for found in pkgutil.walk_packages(settlement_worker.__path__, "settlement_worker."):
-        if found.name.endswith("__main__"):
-            continue
-        schema = getattr(importlib.import_module(found.name), "SCHEMA", None)
-        if isinstance(schema, str):
-            conn.executescript(schema)
+def tables_before():
+    """The SCHEMA of every module of the worker as it was before the fix, read from its source and not imported."""
+    found = []
+    for folder, _, files in sorted(os.walk(os.path.join(os.environ["VS_BASE"], "settlement_worker"))):
+        for name in sorted(files):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
+            found += [node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                      and any(getattr(target, "id", None) == "SCHEMA" for target in node.targets)]
+    return found
+
+
+def old_database(path):
+    """Unless there is one at path: a database with the tables the worker had before the fix, empty. Production has one
+    like it, so whatever a fix adds to it, the fix adds when it runs."""
+    if os.path.exists(path):
+        return
+    conn = sqlite3.connect(path)
+    for schema in tables_before():
+        conn.executescript(schema)
+    conn.commit()
+    conn.close()
 
 
 @contextlib.contextmanager
@@ -205,9 +219,9 @@ class Service:
         self.open()
 
     def open(self):
-        self.conn = db.connect(self.path)
+        old_database(self.path)
+        self.conn = db.connect(self.path)  # as the worker opens its store
         self.conn.execute("PRAGMA synchronous=OFF")  # no test cuts the power
-        schemas(self.conn)
         self.bank.die = self.conn.close  # what was not committed is lost, and nothing more is written
         self.conn.set_trace_callback(self.seen)
 
@@ -415,18 +429,17 @@ STORED = {
 
 
 def stored(path, rows=STORED):
-    """The worker database and the banks as they are on the evening of 20 March. Written with a plain connection, so
-    that whatever the fix does when it opens its store finds the data there. Returns the banks."""
+    """The worker database and the banks as they are on the evening of 20 March, as the worker before the fix wrote
+    them: its tables and a plain connection, none of the code of the fix. So whatever the fix does when it opens its
+    store finds the data there. Returns the banks."""
+    old_database(path)
     conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    conn.executescript(db.SCHEMA)
-    schemas(conn)
     bank = Bank()
     Clock.now = dt.datetime(2026, 3, 20, 17, tzinfo=dt.timezone.utc)
     for n, (merchant, net, sent, debited) in rows.items():
         job = "J-hidden" + n
-        db.open_job(conn, job, net + 29, "EUR", merchant, "instant")
-        db.set_status(conn, job, "settled", "en-hidden" + n)
+        conn.execute("INSERT INTO jobs (job, status, amount_minor, currency, merchant, entry_id, method) "
+                     "VALUES (?, 'settled', ?, 'EUR', ?, ?, 'instant')", (job, net + 29, merchant, "en-hidden" + n))
         at_bank = payouts.bank_of(merchant)
         conn.execute("INSERT INTO payouts (job, merchant, bank, amount_minor, sent_on) VALUES (?, ?, ?, ?, ?)",
                      (job, merchant, at_bank, net, sent))
@@ -436,7 +449,8 @@ def stored(path, rows=STORED):
             content = payoutrun.bankfile.build(at_bank, day, [(merchant, job, net)])
             bank.files.append((day, at_bank, name, content))
             bank.names.add((at_bank, name))
-            bankbook.load(conn, [(at_bank, name, job, merchant, net)])
+            conn.execute("INSERT INTO bank_debits (bank, file, job, merchant, amount_minor) VALUES (?, ?, ?, ?, ?)",
+                         (at_bank, name, job, merchant, net))
     conn.commit()
     conn.close()
     return bank

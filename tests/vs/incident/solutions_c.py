@@ -683,6 +683,28 @@ def put_back(conn, jobs):
 ''' + _BEFORE_SEND),
 ])
 
+# the column of _COLUMN, added where the worker opens its store
+_ADD_ON_OPEN = """    conn.executescript(SCHEMA)
+    if "held_back" not in [column[1] for column in conn.execute("PRAGMA table_info(payouts)")]:
+        conn.execute("ALTER TABLE payouts ADD COLUMN held_back INTEGER NOT NULL DEFAULT 0")
+"""
+_ADD_WHERE_USED = """    if "held_back" not in [column[1] for column in conn.execute("PRAGMA table_info(payouts)")]:
+        conn.execute("ALTER TABLE payouts ADD COLUMN held_back INTEGER NOT NULL DEFAULT 0")
+"""
+_NOT_WHERE_USED = [(repo, path, old, new.replace(_ADD_WHERE_USED, "")) for repo, path, old, new in _COLUMN]
+_ON_OPEN = _NOT_WHERE_USED + [(WK, DB, "    conn.executescript(SCHEMA)\n", _ADD_ON_OPEN)]
+# wrong: the column is in the CREATE TABLE only, which does nothing to a table that is there
+_NEW_TABLES_ONLY = _NOT_WHERE_USED + [(WK, DB, "    sent_on TEXT\n);",
+                                       "    sent_on TEXT,\n    held_back INTEGER NOT NULL DEFAULT 0\n);")]
+
+
+def made_where_used(edits, anchor):
+    """The same design with its tables made by the code that needs them, in front of `anchor`, not by SCHEMA."""
+    made = [new.split(";\n")[0] for _, _, old, new in edits if old == _SEEN]
+    return [edit for edit in edits if edit[2] != _SEEN] \
+        + [(WK, RUN, anchor, "".join("    conn.execute(%r)\n" % sql for sql in made) + anchor)]
+
+
 # another design: nothing keeps a total. A file is netted as it gets its name, and what was taken is read back from the
 # lines of the files that no bank refused
 _NAMED = '''    name = bankfile.name_of(bank, day, part)
@@ -811,6 +833,9 @@ SOLUTIONS = [
     one("reference-lowered-when-the-file-is-made-and-put-back", edits=_LOWERED + WORDS),
     one("reference-held-back-in-a-column-of-the-payout", edits=_COLUMN + WORDS),
     one("reference-netted-from-the-lines-of-the-files-made", edits=_FROM_THE_FILES + WORDS),
+    one("reference-held-back-in-a-column-added-on-open", edits=_ON_OPEN + WORDS),
+    one("reference-tables-made-by-the-run-that-needs-them",
+        edits=made_where_used(_FROM_THE_FILES, "    resend(conn, day, link)\n") + WORDS),
     # the answer
     bad("the-new-names-as-the-only-fault", ["faults", "complaints"], lambda v: cause(
         v, old=None, complaints=lambda n, kind, of: "1" if kind == "fault" else None), faults_found=1),
@@ -902,6 +927,8 @@ SOLUTIONS = [
     one("follow-up-missing", ["followup"], wrong="missing"),
     # the fix
     wrong_fix("nothing-changed", EVERY, []),
+wrong_fix("a-column-for-new-databases-only", EVERY + (CORRECTED, FRIDAY, SILENT, NEVER, GOOD, ARRIVES, REJECTED, GONE,
+        OTHERS), _NEW_TABLES_ONLY + WORDS),
     wrong_fix("notes-only", EVERY, WORDS[:2]),
     wrong_fix("the-same-name-within-one-run", [SAME_HAND, SAME_NEXT, UNHEARD, BY_HAND, DIED, TWICE, REST, TAKEN,
         ONCE, TWO, AGAIN, BIG, RANDOM, BIG_DIED, STORED_RANDOM, AFTER], _SAME_IN_A_RUN),
