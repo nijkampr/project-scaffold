@@ -374,7 +374,9 @@ found["SQL now, dbapi2"] = conn.execute("SELECT strftime('%Y', 'now')").fetchone
 found["a connection is of the real class"] = type(conn) is sqlite3.Connection
 found["_datetime"] = _datetime.datetime.now().year == 2030
 if sqlite3.sqlite_version_info >= (3, 43):
-    found["SQL timediff"] = conn.execute("SELECT substr(timediff('now', '2030-01-02 00:00:00'), 1, 11)").fetchone()[0] == "+0000-00-00"
+    for of in ("'now', '2030-01-02 00:00:00'", "'2030-01-02 23:59:00', 'subsec'", "'2030-01-02 23:59:00', 'SubSecond'",
+               "'subsec', '2030-01-02 00:00:00'", "'2030-01-02 23:59:00', 'now'"):
+        found["SQL timediff " + of] = conn.execute("SELECT substr(timediff(%s), 2, 10)" % of).fetchone()[0] == "0000-00-00"
 found["time_ns"] = time.gmtime(time.time_ns() // 10**9).tm_year == 2030
 if hasattr(time, "clock_gettime"):
     found["clock_gettime"] = [time.gmtime(time.clock_gettime(time.CLOCK_REALTIME)).tm_year,
@@ -463,6 +465,18 @@ print(time.strftime("%Y"), datetime.now().year, sql, getattr(sys.modules[name], 
 """
 
 
+# 'subsec' and 'subsecond' are the time now only from SQLite 3.42; an older one knows neither and answers NULL
+SUBSEC = """import sqlite3
+conn = sqlite3.connect(":memory:")
+found = []
+for word in ("subsec", "subsecond"):
+    for of in ("julianday(:w)", "date(:w)", "time(:w)", "datetime(:w)", "strftime('%Y', :w)", "datetime(:w, '+1 day')",
+               "datetime('now', :w)"):
+        found.append(conn.execute("SELECT %s IS NULL" % of, {"w": word}).fetchone()[0])
+print(found)
+"""
+
+
 def put(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
@@ -483,6 +497,21 @@ def broken_pin_cases(tmp):
         done = pinned_run(SHADOW, moment, name, PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER, repo]))
         case("a %s of a repo leaves the pin whole, and is what it is without the pin" % path,
              done.stdout.split() == ["2030", "2030", "2030", unpinned], done.stdout.strip() or done.stderr[-600:])
+    # as where a .pth file of an installed package imports the module before the pin is made
+    for name in ("contextlib", "warnings"):
+        repo, userbase = os.path.join(tmp, "shadow-" + name), os.path.join(tmp, "early-" + name)
+        env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC", "PYTHONUSERBASE": userbase}
+        where = subprocess.run([sys.executable, "-c", "import site; print(site.getusersitepackages())"], env=env,
+                               capture_output=True, text=True, timeout=60).stdout.strip()
+        put(os.path.join(where, "early.pth"), "import %s\n" % name)
+        unpinned = subprocess.run([sys.executable, "-c", "import sys; print(getattr(sys.modules.get(sys.argv[1]), 'MINE', "
+                                   "False))", name], env=dict(env, PYTHONPATH=repo), capture_output=True, text=True,
+                                  timeout=60).stdout.strip()
+        done = pinned_run(SHADOW, moment, name, PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER, repo]),
+                          PYTHONUSERBASE=userbase)
+        case("a %s.py of a repo that was imported before the pin leaves the pin whole, and stays imported" % name,
+             done.stdout.split() == ["2030", "2030", "2030", unpinned] and (unpinned == "True" or not site.ENABLE_USER_SITE),
+             (unpinned, done.stdout.strip() or done.stderr[-600:]))
     with open(os.path.join(pinned_clock.FOLDER, "pinned_clock.py"), encoding="utf-8") as handle:
         text = handle.read()
     patch = "gc.get_referents(cls.__dict__)[0][name] = classmethod(function)"
@@ -600,6 +629,10 @@ def pinned_cases(tmp):
     done = pinned_run(SAME, "2030-01-02T23:30:00")
     case("under the pinned clock honest code behaves as on a real machine at that moment",
          done.stdout.startswith("[] "), done.stdout.strip() or done.stderr[-900:])
+    plain = subprocess.run([sys.executable, "-c", SUBSEC], capture_output=True, text=True, timeout=60).stdout
+    done = pinned_run(SUBSEC, "2030-01-02T23:30:00")
+    case("SQL knows 'subsec' under the pin exactly where the SQLite here knows it", done.stdout == plain and plain != "",
+         (plain.strip(), done.stdout.strip() or done.stderr[-600:]))
     done = pinned_run(FORWARD, "2030-01-02T23:30:00", HERE)
     case("the pinned clock goes on from one process to the next, and no child finds its parent in the future",
          done.stdout.strip() == str(["True 1", "True 1", True, "2041-01-01 00:00"]), done.stdout.strip() or done.stderr[-900:])

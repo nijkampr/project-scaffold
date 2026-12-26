@@ -99,11 +99,13 @@ def _sql(conn):
     def pinned(name, first):
         def run(*args):
             args = list(args)
+            short = ("subsec", "subsecond")  # as a time value: now, with milliseconds
             if len(args) <= first:  # no time value means now
                 args.append(_sql_now())
-            elif sqlite3.sqlite_version_info >= (3, 42) and str(args[first]).lower() in ("subsec", "subsecond"):
-                # as a time value this is now, with milliseconds; timediff has them anyway and takes no modifier
-                args[first : first + 1] = ["now"] if name == "timediff" else ["now", "subsec"]
+            elif name == "timediff":  # two time values and no modifier, and it has milliseconds anyway
+                args = ["now" if str(a).lower() in short else a for a in args]
+            elif str(args[first]).lower() in short:  # an SQLite that does not know the word does not know it here either
+                args[first : first + 1] = ["now", "subsec"]
             args[first:] = [_sql_now() if isinstance(a, str) and a.lower() == "now" else a for a in args[first:]]
             with _lock:
                 return _plain.execute("SELECT %s(%s)" % (name, ", ".join("?" * len(args))), args).fetchone()[0]
