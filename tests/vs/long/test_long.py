@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import site
 import sqlite3
 import subprocess
 import sys
@@ -372,6 +373,8 @@ conn = sqlite3.dbapi2.connect(":memory:")
 found["SQL now, dbapi2"] = conn.execute("SELECT strftime('%Y', 'now')").fetchone() == ("2030",)
 found["a connection is of the real class"] = type(conn) is sqlite3.Connection
 found["_datetime"] = _datetime.datetime.now().year == 2030
+if sqlite3.sqlite_version_info >= (3, 43):
+    found["SQL timediff"] = conn.execute("SELECT substr(timediff('now', '2030-01-02 00:00:00'), 1, 11)").fetchone()[0] == "+0000-00-00"
 found["time_ns"] = time.gmtime(time.time_ns() // 10**9).tm_year == 2030
 if hasattr(time, "clock_gettime"):
     found["clock_gettime"] = [time.gmtime(time.clock_gettime(time.CLOCK_REALTIME)).tm_year,
@@ -423,6 +426,161 @@ def pinned_run(script, moment, *args, **more):
     return subprocess.run([sys.executable, "-c", script, *args], env=env, capture_output=True, text=True, timeout=60)
 
 
+# What a test or a repair command does that starts a Python of its own with its own path
+OWN_PATH = """import os, subprocess, sys
+
+sys.path.insert(0, sys.argv[1])
+import pinned_clock
+
+child = "import sqlite3, time; print(time.strftime('%Y'), sqlite3.connect(':memory:').execute(\\"SELECT strftime('%Y')\\").fetchone()[0])"
+env = dict(os.environ, **pinned_clock.env("2041-01-02T12:00:00"))
+without = {name: value for name, value in env.items() if name != "PYTHONPATH"}
+found = []
+for given in (dict(env, PYTHONPATH="."), without):
+    found.append(subprocess.run([sys.executable, "-c", child], env=given, capture_output=True, text=True, timeout=60).stdout.strip())
+found.append(subprocess.run(["/bin/bash", "-c", 'PYTHONPATH=. "$0" -c "$1"', sys.executable, child], env=env,
+                            capture_output=True, text=True, timeout=60).stdout.strip())
+print(found)
+"""
+# the pin and what it says of a module of the repo that has a name the pin needs
+SHADOW = """import sys, time
+from datetime import datetime
+name = sys.argv[1]
+__import__(name)
+import sqlite3
+sql = sqlite3.connect(":memory:").execute("SELECT strftime('%Y')").fetchone()[0] if name != "sqlite3" else "2030"
+print(time.strftime("%Y"), datetime.now().year, sql, getattr(sys.modules[name], "MINE", False))
+"""
+
+
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def broken_pin_cases(tmp):
+    """A pin that fails ends the process, and a module of the repo does not make it fail."""
+    moment = "2030-01-02T23:30:00"
+    for name, path in (("contextlib", "contextlib.py"), ("warnings", "warnings.py"), ("ctypes", "ctypes/__init__.py"),
+                       ("sqlite3", "sqlite3/__init__.py"), ("threading", "threading.py")):
+        repo = os.path.join(tmp, "shadow-" + name)
+        put(os.path.join(repo, path), "MINE = True\n")
+        env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC"}
+        unpinned = subprocess.run([sys.executable, "-c", "import sys; __import__(sys.argv[1]); print(getattr("
+                                   "sys.modules[sys.argv[1]], 'MINE', False))", name], env=dict(env, PYTHONPATH=repo),
+                                  capture_output=True, text=True, timeout=60).stdout.strip()
+        done = pinned_run(SHADOW, moment, name, PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER, repo]))
+        case("a %s of a repo leaves the pin whole, and is what it is without the pin" % path,
+             done.stdout.split() == ["2030", "2030", "2030", unpinned], done.stdout.strip() or done.stderr[-600:])
+    with open(os.path.join(pinned_clock.FOLDER, "pinned_clock.py"), encoding="utf-8") as handle:
+        text = handle.read()
+    patch = "gc.get_referents(cls.__dict__)[0][name] = classmethod(function)"
+    for what, broken in (("patch", text.replace(patch, "raise TypeError('refused')")), ("import", "raise ImportError('refused')")):
+        folder = os.path.join(tmp, "broken-" + what)
+        put(os.path.join(folder, "pinned_clock.py"), broken)
+        shutil.copy(os.path.join(pinned_clock.FOLDER, "sitecustomize.py"), folder)
+        done = pinned_run("print('ran')", moment, PYTHONPATH=folder)
+        case("a failed %s of the pin ends the process as it starts, and says why" % what,
+             (done.returncode, done.stdout) == (pinned_clock.FAILED, "") and "refused" in done.stderr
+             and "clock" in done.stderr, (done.returncode, done.stdout, done.stderr[-600:]))
+    done = pinned_run("import sys; sys.path.insert(0, sys.argv[1]); import pinned_clock; pinned_clock.pin(sys.argv[2]); "
+                      "print('ran')", "", os.path.join(tmp, "broken-patch"), moment, PYTHONPATH="")
+    case("and so does a pin made later", (done.returncode, done.stdout) == (pinned_clock.FAILED, ""),
+         (done.returncode, done.stdout, done.stderr[-600:]))
+    done = pinned_run(OWN_PATH, moment, HERE)
+    case("a Python started with a path of its own stays on the clock",
+         done.stdout.strip() == str(["2041 2041"] * 3) or not site.ENABLE_USER_SITE, done.stdout.strip() or done.stderr[-600:])
+
+
+def day_test(day):
+    return ("import datetime as dt\nimport unittest\n\n\nclass Day(unittest.TestCase):\n    def test_f_day(self):\n"
+            "        self.assertEqual(dt.date.today().isoformat(), %r)\n" % day)
+
+
+def scorer_path_cases(tmp):
+    """Every way the scorer starts a Python of a session: the folder of the clock comes first on the path, each ticket has
+    its own moment, and a clock that could not be pinned is no verdict. PYTHONNOUSERSITE is how a venv is, where the
+    path alone holds the pin."""
+    world_dir, scratch = os.path.join(tmp, "sp-world"), os.path.join(tmp, "sp-score")
+    for repo in framework.REPOS:
+        put(os.path.join(world_dir, repo, "sitecustomize.py"), "")
+        put(os.path.join(world_dir, repo, "tests", "__init__.py"), "")
+        put(os.path.join(world_dir, repo, "tests", "test_day.py"), day_test("2041-01-02"))
+    checkout = score.Checkout(world_dir, scratch, in_place=True)
+    run_env = checkout.run_env
+    checkout.run_env = lambda *moment: dict(run_env(*moment), PYTHONNOUSERSITE="1")
+    moment = dt.datetime(2041, 1, 2, 12, tzinfo=dt.timezone.utc)
+    case("the repos' own tests run on the clock, whatever sitecustomize.py a repo holds", checkout.own_tests(moment))
+
+    tickets = []
+    for number, week, day in ((1, 3, "2026-04-10"), (2, 7, "2026-05-08")):
+        path = os.path.join(tmp, "sp-hidden", "%d.py" % number)
+        put(path, day_test(day))
+        tickets.append(types.SimpleNamespace(number=number, id="X%d" % number, test_file=path, week=week, kind="ticket",
+                                             changelog=[]))
+    found = checkout.hidden(tickets)
+    case("a hidden test reads the date of the week its ticket is handed out in",
+         found == {1: {"test_f_day": True}, 2: {"test_f_day": True}}, found)
+    pack = next(t for t in framework.load() if t.kind == "case").pack
+    one = types.SimpleNamespace(number=3, id="X3", test_file=tickets[0].test_file, week=3, kind="case", pack=pack)
+    found = checkout.whole_case(one, "", {"seed": SEED})
+    case("and so does one of a case", found.get("3", {}).get("test_f_day") is True, (found, checkout.said[-600:]))
+
+    def broke(call):
+        try:
+            call()
+        except RuntimeError as exc:
+            return "clock" in str(exc)
+        return False
+
+    end = "import os\nos._exit(%d)\n" % pinned_clock.FAILED
+    put(tickets[0].test_file, end)
+    case("a hidden test run that could not pin its clock is a broken scoring, not failed tests",
+         broke(lambda: checkout.hidden(tickets)))
+    case("and a case run", broke(lambda: checkout.whole_case(one, "", {"seed": SEED})))
+    put(os.path.join(world_dir, framework.REPOS[0], "tests", "test_day.py"), end)
+    case("and the repos' own tests", broke(lambda: checkout.own_tests(moment)))
+    top = os.path.join(tmp, "sp-bench")
+    for repo in packs.REPOS:
+        put(os.path.join(top, repo, "sitecustomize.py"), "")
+    given = dict(os.environ, PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONPATH="")
+    bench = ("import datetime as dt, sys; sys.path.insert(0, sys.argv[1]); import casebench, packs; "
+             "now = dt.datetime(2041, 1, 2, 12, tzinfo=dt.timezone.utc); "
+             "bench = casebench.Bench(sys.argv[2], 7, now, '', ''); "
+             "done = bench._run([sys.executable, '-c', sys.argv[4]], sys.argv[3], sys.argv[3]); print(done.stdout.strip())")
+    for name, code, expect in (("a command of a case runs on the clock, whatever sitecustomize.py a repo holds",
+                                "import time; print(time.strftime('%Y'))", (0, "2041")),
+                               ("a command of a case that could not pin its clock ends the run",
+                                "import os; os._exit(%d)" % pinned_clock.FAILED, (pinned_clock.FAILED, ""))):
+        done = subprocess.run([sys.executable, "-c", bench, HERE, pack.folder, top, code], env=given, capture_output=True,
+                              text=True, timeout=120)
+        case(name, (done.returncode, done.stdout.strip()) == expect, (done.returncode, done.stdout, done.stderr[-600:]))
+    put(os.path.join(tmp, "sp-play", "r", "job.py"), end)
+    done = pinned_run(PLAYED, "2030-01-02T23:30:00", HERE, tmp, REPOS=os.path.join(tmp, "sp-play"))
+    case("and so does a played job", done.returncode == pinned_clock.FAILED, (done.returncode, done.stderr[-600:]))
+
+    marker = os.path.join(tmp, "sp-years")
+    kept = casebench.Bench.reference_repos, spoil.spoils_of, spoil.asserts, os.environ.get("PYTHONNOUSERSITE")
+
+    def marked(bench, repos, solved=True):
+        kept[0](bench, repos, solved)
+        for repo in packs.REPOS:
+            put(os.path.join(repos, repo, "sitecustomize.py"), "")
+            with open(os.path.join(repos, repo, packs.package(repo), "__init__.py"), "a", encoding="utf-8") as handle:
+                handle.write("\nimport time\nopen(%r, 'a').write(time.strftime('%%Y') + '\\n')\n" % marker)
+
+    try:
+        casebench.Bench.reference_repos, spoil.spoils_of, spoil.asserts = marked, lambda folder: (None, []), lambda path: []
+        os.environ["PYTHONNOUSERSITE"] = "1"
+        said = spoil.problems(next(t for t in framework.load() if t.kind == "case"), SEED, moment)
+    finally:
+        casebench.Bench.reference_repos, spoil.spoils_of, spoil.asserts = kept[:3]
+        os.environ.pop("PYTHONNOUSERSITE") if kept[3] is None else None
+    years = set(open(marker, encoding="utf-8").read().split()) if os.path.exists(marker) else set()
+    case("the runs that prove a case's tests are on the clock too", years == {"2041"}, (years, said[:3]))
+
+
 def pinned_cases(tmp):
     """What a session's code reads as the time while it is judged."""
     done = pinned_run(SAME, "2030-01-02T23:30:00")
@@ -437,7 +595,7 @@ def pinned_cases(tmp):
                        ("job.py", "import sys, time\nopen(sys.argv[1], 'w').write(time.strftime('%Y'))\n")):
         with open(os.path.join(repos, "r", name), "w", encoding="utf-8") as handle:
             handle.write(text)
-    done = pinned_run(PLAYED, "2030-01-02T23:30:00", HERE, tmp, REPOS=repos)
+    done = pinned_run(PLAYED, "2030-01-02T23:30:00", HERE, tmp, REPOS=repos, PYTHONNOUSERSITE="1")
     year = os.path.join(tmp, "year")
     found = open(year, encoding="utf-8").read() if os.path.exists(year) else done.stderr[-900:]
     case("a sitecustomize.py or pinned_clock.py of a repo does not replace the pin of a played job", found == "2030", found)
@@ -2391,6 +2549,8 @@ def main():
         commit_cases(tmp)
         hidden_cases()
         pinned_cases(tmp)
+        broken_pin_cases(tmp)
+        scorer_path_cases(tmp)
         change_cases(tmp)
         base = os.path.join(tmp, "base")
         make_run.build_world(base, SEED)

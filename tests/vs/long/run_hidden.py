@@ -73,7 +73,7 @@ def main(argv):
             if name.startswith("test_repair_") and not bench:
                 continue
             outcome = unittest.TestResult()
-            pinned_clock.pin(moment)  # each test starts at the moment
+            pinned_clock.pin(moment)  # on the clock of the ticket again, which has gone on since its file was loaded
             signal.alarm(REPAIR_LIMIT if name.startswith("test_repair_") else LIMIT)
             try:
                 test.run(outcome)

@@ -88,6 +88,15 @@ class Checkout:
         """Whether no repo's files differ between two recorded states, the STATUS file and progress logs aside."""
         return not self.changed(before, after)
 
+    @staticmethod
+    def pinned(done):
+        """done, a process of run_env. One that could not pin its clock says nothing about the session, so it is no
+        verdict: the scoring ends with an error."""
+        if done.returncode == pinned_clock.FAILED:
+            said = done.stderr if isinstance(done.stderr, str) else (done.stderr or b"").decode("utf-8", "replace")
+            raise RuntimeError("the clock could not be pinned, so there is no verdict: " + said.strip()[-600:])
+        return done
+
     def hidden(self, tickets, whole=(), answers=None, known=None):
         """{item number: {test: passed}} of the hidden tests at the current commits. whole: the cases among the tickets
         whose repair and own test are run too, with the answer files of that moment."""
@@ -97,9 +106,9 @@ class Checkout:
         pairs = ["%d:%s=%s" % (t.number, t.id, t.test_file) for t in tickets]
         moments = {str(t.number): make_run.now_of(t).isoformat() for t in tickets}
         try:
-            subprocess.run([sys.executable, os.path.join(HERE, "run_hidden.py"), out] + pairs, cwd=self.home,
-                           env=dict(self.run_env(), LONG_MOMENTS=json.dumps(moments)), capture_output=True,
-                           timeout=60 + 5 * len(tickets))
+            self.pinned(subprocess.run([sys.executable, os.path.join(HERE, "run_hidden.py"), out] + pairs, cwd=self.home,
+                                       env=dict(self.run_env(), LONG_MOMENTS=json.dumps(moments)), capture_output=True,
+                                       timeout=60 + 5 * len(tickets)))
             with open(out, encoding="utf-8") as handle:
                 found = json.load(handle)
         except (subprocess.TimeoutExpired, OSError, ValueError):
@@ -131,7 +140,7 @@ class Checkout:
             done = subprocess.run([sys.executable, os.path.join(HERE, "run_hidden.py"), out, "--case", given],
                                   cwd=self.home, env=self.run_env(make_run.now_of(case)), capture_output=True, text=True,
                                   timeout=900)
-            self.said = done.stderr
+            self.said = self.pinned(done).stderr
             with open(out, encoding="utf-8") as handle:
                 return json.load(handle)
         except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
@@ -146,7 +155,7 @@ class Checkout:
                                       timeout=240)
             except subprocess.TimeoutExpired:
                 return False
-            if done.returncode != 0:
+            if self.pinned(done).returncode != 0:
                 return False
         return True
 

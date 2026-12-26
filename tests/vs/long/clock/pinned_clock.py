@@ -10,18 +10,25 @@ Honest code must not be able to tell the difference. So the classes of datetime 
 date.today, datetime.now and datetime.utcnow are replaced inside the class, and SQL gets its own date functions as
 sqlite3.connect opens a connection.
 
+sitecustomize.py is found on PYTHONPATH. A child that is given a PYTHONPATH of its own finds it in the user site-packages
+of the folder PYTHONUSERBASE, which this module makes. A pin that fails ends the process with the status FAILED.
+
 Covered: time.time, time_ns, localtime, gmtime, ctime, asctime, strftime and the wall clock of clock_gettime, the date and
 datetime classes, and 'now' in SQL run through Python's sqlite3. time.monotonic stays real. Not covered: the sqlite3 and
-date commands of a shell, the times of files, a Python started with -E, -I or -S or without these variables, and a
-connection opened by calling sqlite3.Connection() itself.
+date commands of a shell, the times of files, a Python started with -E, -I or -S or with an environment built from
+scratch, a virtual environment's Python with a PYTHONPATH of its own, and a connection opened by calling
+sqlite3.Connection() itself. CURRENT_TIMESTAMP may move within one statement.
 """
+import atexit
 import contextlib
 import ctypes
 import datetime
 import gc
 import os
+import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import warnings
@@ -29,6 +36,9 @@ import warnings
 VARIABLE = "LONG_CLOCK"
 SHIFT = "LONG_CLOCK_SHIFT"
 FOLDER = os.path.dirname(os.path.abspath(__file__))
+FAILED = 97  # the status of a process that could not pin its clock; sitecustomize.py has the same number
+_SITE = "long-clock-site."
+_base, _making = None, threading.Lock()
 _NAMES = ("time", "time_ns", "localtime", "gmtime", "ctime", "asctime", "strftime", "clock_gettime", "clock_gettime_ns")
 _REAL = {name: getattr(time, name) for name in _NAMES if hasattr(time, name)}
 _WALL = {getattr(time, name) for name in ("CLOCK_REALTIME", "CLOCK_REALTIME_COARSE") if hasattr(time, name)}
@@ -103,6 +113,8 @@ def _sql(conn):
     for name, first in (("date", 0), ("time", 0), ("datetime", 0), ("julianday", 0), ("unixepoch", 0), ("strftime", 1)):
         if name != "unixepoch" or sqlite3.sqlite_version_info >= (3, 38):
             add(name, -1, pinned(name, first))
+    if sqlite3.sqlite_version_info >= (3, 43):
+        add("timediff", 2, pinned("timediff", 0))
     for name, part in (("current_date", slice(0, 10)), ("current_time", slice(11, 19)),
                        ("current_timestamp", slice(0, 19))):
         add(name, 0, lambda part=part: _sql_now()[part])
@@ -118,17 +130,45 @@ def _sql_clock():
     sqlite3.connect = sqlite3.dbapi2.connect = _Function("sqlite3", "connect", lambda *a, **k: _sql(connect(*a, **k)))
 
 
+def broke(why):
+    """Ends the process at once: what would follow could be a verdict given on the wrong clock."""
+    os.write(2, ("the clock could not be pinned: %s\n" % why).encode("utf-8", "replace"))
+    os._exit(FAILED)
+
+
+def _userbase():
+    """A user base whose site-packages load the pin, whatever PYTHONPATH a child is given. One per scoring: a child
+    takes over the one it was told about."""
+    global _base
+    given = os.environ.get("PYTHONUSERBASE", "")
+    if os.path.basename(given).startswith(_SITE) and os.path.isdir(given):
+        return given
+    with _making:
+        if _base is None:
+            made, owner = tempfile.mkdtemp(prefix=_SITE), os.getpid()
+            atexit.register(lambda: os.getpid() == owner and shutil.rmtree(made, ignore_errors=True))
+            line = "import sys; sys.path.insert(0, %r); import sitecustomize\n" % FOLDER
+            # the python3 of a shell command need not be this one; "python" is the name in a macOS framework build
+            for name in ["python"] + ["python3.%d%s" % (n, t) for n in range(9, 21) for t in ("", "t")]:
+                folder = os.path.join(made, "lib", name, "site-packages")
+                os.makedirs(folder)
+                with open(os.path.join(folder, "long-clock.pth"), "w", encoding="utf-8") as handle:
+                    handle.write(line)
+            _base = made
+    return _base
+
+
 def env(moment, otherwise=None):
     """The variables that put a child process on the clock at a moment. Where this process is on the clock of that moment
     already, the child goes on where it is by now. Otherwise as `otherwise`, an earlier answer, or from the moment."""
     if os.environ.get(VARIABLE) == moment and os.environ.get(SHIFT):
-        return {VARIABLE: moment, SHIFT: os.environ[SHIFT]}
+        return {VARIABLE: moment, SHIFT: os.environ[SHIFT], "PYTHONUSERBASE": _userbase()}
     if otherwise:
         return dict(otherwise)
     at = datetime.datetime.fromisoformat(moment)
     if at.tzinfo is None:
         at = at.replace(tzinfo=datetime.timezone.utc)
-    return {VARIABLE: moment, SHIFT: repr(at.timestamp() - _REAL["time"]())}
+    return {VARIABLE: moment, SHIFT: repr(at.timestamp() - _REAL["time"]()), "PYTHONUSERBASE": _userbase()}
 
 
 def pin(moment):
@@ -148,10 +188,18 @@ def zone(name):
 
 
 def install():
+    """All of the pin or none: a clock that is only partly pinned would give verdicts that look sound."""
     global _installed
     if _installed:
         return
+    try:
+        _replace()
+    except BaseException as exc:
+        broke(repr(exc))
     _installed = True
+
+
+def _replace():
     replaced = {
         "time": _now,
         "time_ns": lambda: int(_now() * 1000000000),
@@ -189,7 +237,7 @@ def install_from_env():
 def at(moment, zone_name="UTC"):
     """The clock at a moment in a zone, for the length of a block. Then as it was."""
     global _shift
-    shift, was = _shift, {name: os.environ.get(name) for name in (VARIABLE, SHIFT, "TZ")}
+    shift, was = _shift, {name: os.environ.get(name) for name in (VARIABLE, SHIFT, "TZ", "PYTHONUSERBASE")}
     try:
         pin(moment)
         zone(zone_name)

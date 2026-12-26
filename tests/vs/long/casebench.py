@@ -161,10 +161,13 @@ class Bench:
                    PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER] + [os.path.join(top, repo) for repo in packs.REPOS]))
         env.update(pinned_clock.env(self.scene.now.isoformat(), self.clock))
         try:
-            return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            done = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   errors="replace", timeout=COMMAND_SECONDS)
         except (OSError, subprocess.SubprocessError) as exc:
             return subprocess.CompletedProcess(argv, 1, "", str(exc))
+        if done.returncode == pinned_clock.FAILED:  # not a command that failed: the scorer must give no verdict
+            pinned_clock.broke("in a command of a case: " + done.stderr.strip()[-600:])
+        return done
 
     def filled(self, command, top):
         """The command with the paths of the scratch stores: for any path that ends in the name of a store, and for a

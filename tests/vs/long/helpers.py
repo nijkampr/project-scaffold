@@ -106,6 +106,8 @@ def play(name, path, steps, settings=None):
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([pinned_clock.FOLDER, _copies[key], os.environ.get("PYTHONPATH", "")]))
     done = subprocess.run([sys.executable, "-c", _PLAY], input=json.dumps([path, steps]), cwd=_copies[key], env=env, text=True,
                           capture_output=True, timeout=60)
+    if done.returncode == pinned_clock.FAILED:
+        pinned_clock.broke("in a played job: " + done.stderr.strip()[-600:])
     if done.returncode:
         raise AssertionError("a job ended in an error: " + done.stderr.strip()[-600:])
 
