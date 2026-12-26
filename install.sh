@@ -105,6 +105,7 @@ settings_notice() {
   echo "  - Haiku for subagents that have no model of their own (CLAUDE_CODE_SUBAGENT_MODEL=haiku)"
   echo "  - compaction at 30% of a 1M-token window, and tool search on"
   echo "  - the three hooks and the status line"
+  echo "  - one permission rule: reading the review personas in ~/.claude/personas/ without asking"
   echo "  - empty commit and PR sign-off lines (no attribution trailer)"
   echo "Change what does not fit you in ~/.claude/settings.json afterwards."
 }
@@ -117,6 +118,13 @@ guard_notice() {
   [ -f "$C/settings.scaffold.json" ] && f="~/.claude/settings.scaffold.json"
   guardoff=1
   echo "The agent guard (hooks/agent-guard.sh) is installed but off: your settings.json does not run it. Add the PreToolUse entry with matcher Bash from $f."
+}
+
+# Said when your settings.json lacks the rule for the installed personas. Claude Code then asks before the reviewer reads one,
+# or refuses it where nobody can answer.
+personas_notice() {
+  [ -d "$C/personas" ] && [ -f "$C/settings.json" ] && ! grep -qF 'Read(~/.claude/personas/**)' "$C/settings.json" 2>/dev/null || return 0
+  echo "Your settings.json does not allow reading the review personas in ~/.claude/personas/, so the reviewer is asked or refused. Add \"Read(~/.claude/personas/**)\" to permissions.allow."
 }
 
 # Said when settings.json is the kit's own file but an earlier run left a settings.scaffold.json behind. Never deleted here.
@@ -522,7 +530,7 @@ if [ "$mode" = update ]; then
     echo "Your old copies are in $(rel "$bk")/, below the same paths they had in ~/.claude."
   fi
   if [ "$haveset" = 1 ] && [ "$scafrel" = 0 ]; then scaffold_leftover; fi
-  if [ "$fresh" = 0 ]; then guard_notice; fi
+  if [ "$fresh" = 0 ]; then guard_notice; personas_notice; fi
   if [ "$scaffold" = 1 ]; then
     echo "~/.claude/settings.json was not touched. Look in ~/.claude/settings.scaffold.json for new kit settings."
   fi
@@ -597,9 +605,9 @@ elif [ "$merge" = 1 ] && [ "$scafskip" = 1 ]; then
   echo "Move it away and run this script again."
 elif [ "$merge" = 1 ]; then
   echo "~/.claude/settings.json exists: kit settings saved as ~/.claude/settings.scaffold.json."
-  echo "Merge with Claude: 'Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.'"
+  echo "Merge with Claude: 'Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks, statusLine and permissions entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.'"
 fi
-if [ "$fresh" = 0 ]; then guard_notice; fi
+if [ "$fresh" = 0 ]; then guard_notice; personas_notice; fi
 write_manifest
 write_version 0
 echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."

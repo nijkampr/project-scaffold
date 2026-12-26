@@ -179,8 +179,8 @@ t "prompt: the same for both sides of every tree" 'for n in 2 3 4 5 6; do cmp -s
 t "prompt: quotes what was asked, says the change is uncommitted, asks for the verdict line" \
   'p="$fl/snap-1/prompt"; grep -qF "> $(head -n 1 "$task/prompt.md")" "$p" && grep -qF "not committed" "$p" && grep -qF "VERDICT: PASS" "$p" && grep -qF "VERDICT: FIX NEEDED" "$p" && ! grep -qF "{{" "$p"'
 t "prompt: names no kit, agent or reviewer" '! grep -qiwE "kit|agents?|reviewers?|subagents?|personas?" "$fl/snap-1/prompt"'
-t "sides: the kit side has the agents, the added sections and the personas, the plain side none of them" \
-  'grep -q "agents/reviewer.md" "$fl/snap-2/config.list" && grep -q "Definition of done" "$fl/snap-2/CLAUDE.md" && grep -q "docs/personas" "$fl/snap-2/repo.list" && [ ! -s "$fl/snap-1/config.list" ] && ! grep -q "Definition of done" "$fl/snap-1/CLAUDE.md" && ! grep -q "docs/personas" "$fl/snap-1/repo.list"'
+t "sides: the kit side has the agents, the added sections and the installed personas, none in the repo, the plain side none of them" \
+  'grep -q "agents/reviewer.md" "$fl/snap-2/config.list" && grep -q "Definition of done" "$fl/snap-2/CLAUDE.md" && grep -q "personas/engineering/meticulous-qa.md" "$fl/snap-2/config.list" && ! grep -q personas "$fl/snap-2/repo.list" && [ ! -s "$fl/snap-1/config.list" ] && ! grep -q "Definition of done" "$fl/snap-1/CLAUDE.md" && ! grep -q "docs/personas" "$fl/snap-1/repo.list"'
 t "isolation: the tasks folder is in no env, cwd, argument, prompt, config or repo file of a session" \
   'for n in 1 2 3 4 5 6; do ! grep -qF tasks-review "$fl/snap-$n/env" "$fl/snap-$n/cwd" "$fl/snap-$n/args" "$fl/snap-$n/prompt" || exit 1; [ ! -s "$fl/snap-$n/tasks-hits" ] || exit 1; done'
 # nameless <call>: the working folder of that session is below the session folder base, and nothing the runner chose below the base

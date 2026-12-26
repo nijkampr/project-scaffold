@@ -397,6 +397,7 @@ With `CC_STATUS_USAGE` set to `limits` or `off` the status line does not run ccu
 | `hooks.PreToolUse`, matcher `*` | Runs `delegation-nudge.sh` before every tool call. Timeout 5 seconds. `*` is the documented form of "match everything". |
 | `hooks.PreToolUse`, matcher `Bash` | Runs `agent-guard.sh` before every Bash call. Timeout 5 seconds. |
 | `statusLine` | Runs `statusline-command.sh` for the status line. |
+| `permissions.allow` = `Read(~/.claude/personas/**)` | Lets the `reviewer` read the installed personas, which lie outside your repo. Without it Claude Code asks first, and refuses in `dontAsk` mode. It allows reading only, and only in that folder. |
 | `attribution` | See below. |
 | `model` = `opus` | Default model. |
 | `effortLevel` = `medium` | Default effort. |

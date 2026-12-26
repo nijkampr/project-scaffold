@@ -2830,6 +2830,16 @@ jq '.hooks.PreToolUse = [{"matcher":"Bash","hooks":[{"type":"command","command":
 upx "agent guard: no notice when settings.json runs the guard" 'up_not "$o2" "installed but off" && up_not "$o3" "installed but off"'
 uh="$tmp/uh-ag3"; rm -rf "$uh"; mkdir "$uh"; o2=$(up_inst)
 upx "agent guard: no notice on a fresh install" 'up_not "$o2" "installed but off"'
+
+# The reviewer reads the installed personas from outside the project. Without an allow rule Claude Code asks for that in the
+# default modes and refuses it in dontAsk.
+upx "persona rule: the kit settings allow one thing, reading the installed personas" '[ "$(jq -c .permissions "$ko/settings.example.json")" = "{\"allow\":[\"Read(~/.claude/personas/**)\"]}" ]'
+uh="$tmp/uh-pr1"; rm -rf "$uh"; mkdir "$uh"; o2=$(up_inst)
+upx "persona rule: a fresh install lists it, writes it and prints no notice" 'up_has "$o2" "reading the review personas in ~/.claude/personas/ without asking" && up_not "$o2" "does not allow reading" && jq -e ".permissions.allow == [\"Read(~/.claude/personas/**)\"]" "$uh/.claude/settings.json" > /dev/null'
+uh="$tmp/uh-pr2"; rm -rf "$uh"; mkdir -p "$uh/.claude"; printf '{"model":"sonnet"}\n' > "$uh/.claude/settings.json"; o2=$(up_inst); o3=$(up_inst --update)
+upx "persona rule: a settings.json without it gets a notice on install and on --update, and is not touched" 'up_has "$o2" "does not allow reading" && up_has "$o3" "does not allow reading" && up_has "$o2" "Read(~/.claude/personas/**)" && [ "$(cat "$uh/.claude/settings.json")" = "{\"model\":\"sonnet\"}" ]'
+printf '{"permissions":{"allow":["Read(~/.claude/personas/**)"]}}\n' > "$uh/.claude/settings.json"; o2=$(up_inst); o3=$(up_inst --update)
+upx "persona rule: no notice when settings.json has the rule" 'up_not "$o2" "does not allow reading" && up_not "$o3" "does not allow reading"'
 uh="$ag_prev"
 
 # everything identical
@@ -3019,7 +3029,7 @@ uh="$tmp/ss1"; rm -rf "$uh"; mkdir "$uh"; up_inst > /dev/null; o=$(up_inst); rc=
 upx "install: a re-run with the kit's own settings.json says it is up to date" '[ "$rc" = 0 ] && up_has "$o" "settings.json is the kit'"'"'s own file: up to date, nothing to merge"'
 upx "install: that re-run asks for no merge and writes no settings.scaffold.json" 'up_not "$o" "Merge with Claude" && up_not "$o" "kit settings saved as" && [ ! -e "$uh/.claude/settings.scaffold.json" ]'
 cp "$uh/.claude/settings.json" "$tmp/ss1-kit"; printf '{"mine":true}\n' > "$uh/.claude/settings.json"; o=$(up_inst)
-upx "install: a settings.json of your own still gets the scaffold copy and the merge prompt" 'up_has "$o" "kit settings saved as ~/.claude/settings.scaffold.json" && up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
+upx "install: a settings.json of your own still gets the scaffold copy and the merge prompt" 'up_has "$o" "kit settings saved as ~/.claude/settings.scaffold.json" && up_has "$o" "Merge with Claude" && up_has "$o" "env, hooks, statusLine and permissions entries" && up_not "$o" "up to date, nothing to merge" && up_same "$uh/.claude/settings.scaffold.json" "$ko/settings.example.json"'
 printf '\n' >> "$uh/.claude/settings.json"; cp "$ko/settings.example.json" "$uh/.claude/settings.json"; printf ' ' >> "$uh/.claude/settings.json"; rm -f "$uh/.claude/settings.scaffold.json"; o=$(up_inst)
 upx "install: the kit settings plus one byte is yours, not the kit's own" 'up_has "$o" "Merge with Claude" && up_not "$o" "up to date, nothing to merge"'
 # What a fresh settings.json sets is said before it is written, in install and in --update, and it is true.

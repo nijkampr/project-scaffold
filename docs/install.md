@@ -62,16 +62,16 @@ In a fresh home folder it prints one `added:` line per file, then a summary and 
 The kit ships one settings file, [kit/settings.example.json](../kit/settings.example.json). What happens depends on whether you already have `~/.claude/settings.json`:
 
 > [!WARNING]
-> On a machine without a settings file, the kit's file becomes your settings. It sets your default model to Opus at medium effort, Haiku as the fallback for helper spawns that name no model, turns on the three hooks and the status line, sets when long sessions get summarised, and blanks the sign-off lines Claude Code adds to commits and pull requests. The script lists all of this before it writes the file. Read the list once and change what does not fit you: [reference](reference.md#settings-line-by-line) explains each line.
+> On a machine without a settings file, the kit's file becomes your settings. It sets your default model to Opus at medium effort, Haiku as the fallback for helper spawns that name no model, turns on the three hooks and the status line, allows one read without asking (the review personas in `~/.claude/personas/`), sets when long sessions get summarised, and blanks the sign-off lines Claude Code adds to commits and pull requests. The script lists all of this before it writes the file. Read the list once and change what does not fit you: [reference](reference.md#settings-line-by-line) explains each line.
 
 - **No settings file yet:** the kit's file is installed as `settings.json`, with the effect above.
 - **You have one:** it is left alone. The kit's copy is saved next to it as `~/.claude/settings.scaffold.json` (rewritten on every run, it is always a plain copy of the kit file), and the script prints a prompt to paste into Claude. If your `settings.json` is already the kit's own file, the script says it is up to date, prints no prompt and writes no copy:
 
-> Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks and statusLine entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.
+> Merge ~/.claude/settings.scaffold.json into ~/.claude/settings.json: add the env, hooks, statusLine and permissions entries that are missing, keep mine where they differ and tell me which, then delete the scaffold file.
 
-**Until you merge, the hooks and the status line are not active.** The agents work without it. The same holds for a kit update on a machine that already has a `settings.json`: the agent guard file is copied, but it stays off until your `settings.json` has its entry (matcher `Bash`, command `bash ~/.claude/hooks/agent-guard.sh`). The script says so when it is missing.
+**Until you merge, the hooks and the status line are not active, and the permission rule for the personas is missing.** The agents work without the hooks. A `reviewer` that wants an installed persona is asked for permission first, or refused in a session where nobody can answer, and the script says so. The same holds for a kit update on a machine that already has a `settings.json`: the agent guard file is copied, but it stays off until your `settings.json` has its entry (matcher `Bash`, command `bash ~/.claude/hooks/agent-guard.sh`). The script says so when it is missing.
 
-The prompt names env, hooks and statusLine. Ask Claude to merge the `attribution` block and the model and effort lines too if you want them, or leave them out.
+The prompt names env, hooks, statusLine and permissions. Ask Claude to merge the `attribution` block and the model and effort lines too if you want them, or leave them out.
 
 ## Check that it worked
 

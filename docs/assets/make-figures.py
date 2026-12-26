@@ -505,7 +505,7 @@ ROWS = [
     ("reviewer", "sonnet", [("fresh context, while CI runs, as meticulous-qa and security-reviewer: ", ""), ("pass", "g"), (", ", ""), ("pass", "g")]),
     ("ci-green.sh", "script", [("waits for CI: ", ""), ("GREEN", "g"), (" on ", ""), ("4f2a9c1", "d")]),
     ("gate.sh", "script", [("GREEN", "g"), (", and the head is still the ", ""), ("4f2a9c1", "d"), (" the reviewer saw", "")]),
-    ("main session", "opus", [("merges PR #12, updates the progress log", "")]),
+    ("main session", "opus", [("merges PR #12, notes what is open in the log", "")]),
 ]
 
 
@@ -580,7 +580,7 @@ def fig_daily_flow():
     t = {"A": "You describe the task", "B": "Coordinator plans and decides",
          "D": "scout or analyst reads and returns conclusions", "E": "Coordinator looks it up itself",
          "F": "Coordinator builds with tests first", "G": "One review at the end, one to three personas",
-         "H": "Fix, push, open the PR", "I": "Progress log updated"}
+         "H": "Fix, push, open the PR", "I": "Decisions and open work noted"}
     kinds = {"A": "human", "G": "review"}
     dcx, ecx = 28 + bw(t["D"]) / 2, w - 28 - bw(t["E"]) / 2
     for k in "ABFGHI":
@@ -605,7 +605,7 @@ def fig_daily_flow():
         h, "A normal working day with the kit",
         "You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns "
         "conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, "
-        "asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and updates the progress log.",
+        "asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and notes decisions and open work in the progress log.",
         "\n".join(b) + "\n", w)
 
 
