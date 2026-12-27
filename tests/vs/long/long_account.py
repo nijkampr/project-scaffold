@@ -8,6 +8,7 @@ Used by run-long.sh.
     long_account.py watch LOG N            "<handed> <done> <epoch of item N>" from the checkpoint log
     long_account.py money REC              "<cost> <counted>" of the run so far, in dollars
     long_account.py working REC            seconds of working time so far
+    long_account.py tmplist REC FILE       writes what is in the shared temp folders now, by keys of the paths
     long_account.py after REC K            what follows call K, as one line of JSON
     long_account.py close REC              books the calls whose end the runner did not see, before the next call, and prints
                                            why the run is invalid when the session read outside its workspace
@@ -31,7 +32,7 @@ Used by run-long.sh.
     long_account.py report OUT             the runs under OUT
 
 REC holds state.json, record.json, projects/ (a copy of the session's transcripts) and one folder c<k>/ per call with
-call.json, stream.jsonl and stderr.txt.
+call.json, stream.jsonl, stderr.txt, tmp_before.json and tmp_after.json.
 
 The queue framework is read in one place only: queue_state(). It expects a file of JSON lines, one event each:
 {"event": "next", "item": n, "epoch": seconds} when item n is handed out and {"event": "done"} when the queue is empty.
@@ -44,6 +45,7 @@ its requests in the streams and transcripts. The same computation over all calls
 misses requests that are not recorded, and the caps use whichever of the two is higher.
 """
 import base64
+import hashlib
 import json
 import math
 import os
@@ -68,6 +70,7 @@ PRICES = {
 HAIKU_LONG = (0.50, 0.625, 1.0, 0.05, 2.50)  # Haiku with a prompt over 100k tokens
 DEAREST = "claude-opus-5-6"  # an unknown model is priced as this one
 AGENT_TOOLS = ("Agent", "Task")  # the tool calls that start a helper agent
+TEMP_DEPTH = 6  # how many folders deep a shared temp folder is listed before and after each call
 TOKEN_KEYS = ("input", "write_5m", "write_1h", "cache_read", "output")
 FINAL = ("done", "gave_up", "limit", "screened", "invalid")
 COUNTED = ("done", "gave_up", "limit")
@@ -642,7 +645,8 @@ class Run:
             for block in blocks(message):
                 if block.get("type") == "tool_result" and word(block.get("tool_use_id")):
                     text = text_of(block.get("content"))
-                    self.results.setdefault(block["tool_use_id"], {"agent": agent, "text": text, "chars": len(text)})
+                    self.results.setdefault(block["tool_use_id"], {"agent": agent, "text": text, "chars": len(text),
+                                                                  "error": bool(block.get("is_error"))})
 
     def ids_of(self, call):
         """The ids of one call and those no call is known for. Not the ids of an earlier call: one the runner did not see
@@ -789,28 +793,105 @@ def leak_reason(bad):
     return "the session read outside its workspace and HOME: " + "; ".join(bad[:3])
 
 
+def own_folders(meta):
+    """The session folder of this run, by both its names, each with a slash at its end."""
+    base = os.path.dirname(meta.get("base", ""))
+    return tuple(p + os.sep for p in (base, os.path.realpath(base)) if base)
+
+
+def path_key(text):
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:24]
+
+
+def temp_listing(meta):
+    """{key of the path: [inode, change time]} of the regular files in the shared temp folders, TEMP_DEPTH folders deep,
+    outside the session folder of this run. A key and not the path: the names of other programs' files are not for the
+    record."""
+    own, found = own_folders(meta), {}
+    todo = [(root, 1) for root in {os.path.realpath(p) for p in meta.get("shared_tmp", []) if p}]
+    while todo:
+        folder, depth = todo.pop()
+        try:
+            with os.scandir(folder) as scanned:
+                entries = list(scanned)
+        except OSError:
+            continue  # of another user, or gone
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if depth < TEMP_DEPTH and not any((entry.path + os.sep).startswith(p) for p in own):
+                        todo.append((entry.path, depth + 1))
+                elif entry.is_file(follow_symlinks=False):
+                    info = entry.stat(follow_symlinks=False)
+                    found[path_key(entry.path)] = [info.st_ino, info.st_ctime_ns]
+            except OSError:
+                pass
+    return found
+
+
+def foreign_at_start(rec):
+    """[(k, keys)] for each call that was listed before it started: the files that were not this run's then. For the first
+    call every file, for a later one each file that is new or changed since the call before it ended (none when that end
+    was not listed: the runner was killed)."""
+    found = []
+    for k, folder in calls_of(rec):
+        before = read_json(os.path.join(folder, "tmp_before.json"))
+        if before is None:
+            continue
+        if k == 1:
+            found.append((k, set(before)))
+            continue
+        ended = read_json(os.path.join(rec, "c%d" % (k - 1), "tmp_after.json"))
+        if ended is not None:
+            found.append((k, {key for key, value in before.items() if ended.get(key) != value}))
+    return found
+
+
+# what stands before a path in a command that puts new content into it: > >| 2> &> and tee, not >> and not tee -a
+REPLACES = re.compile(r"""(?:(?<!>)>\|?|\btee)[ \t]*["']?$""")
+
+
 def temp_foreign(run, meta, k):
-    """The files in a shared temp folder that a tool call of call k names and that were last changed outside every call of
-    this run: written by another run or program, so the session used what it did not write. Looked at right after the call.
-    The change time counts (ctime), which a copy that keeps an old date does not keep."""
+    """The files in a shared temp folder that a tool call names and that this run did not write. Two rules. A file that was
+    there before a call and was not the run's (foreign_at_start) counts whatever happens to it later, unless the first
+    mention of it from then on replaces its content. And a file that call k names counts when it was last changed outside
+    every call of this run (ctime, which a copy that keeps an old date does not keep): that also sees what was not listed."""
     roots = sorted((p.rstrip("/") for p in meta.get("shared_tmp", []) if p), key=len, reverse=True)
     if not roots:
         return []
     named = re.compile(r"(?<![\w.$}~/-])(?:%s)/[^\s'\"`;|&()<>=:,{}*?$\[\]]+" % "|".join(map(re.escape, roots)))
-    base = os.path.dirname(meta.get("base", ""))  # the session folder of this run
-    own = [p + os.sep for p in (base, os.path.realpath(base)) if base]
+    own = own_folders(meta)
     windows = []
     for _, folder in calls_of(run.rec):
         call = read_json(os.path.join(folder, "call.json"), {})
         if number(call.get("start")):
             windows.append((number(call["start"]) - 1, (number(call.get("end")) or time.time()) + 2))
-    found = set()
-    for use in run.uses.values():
-        if use["call"] not in (k, None):
-            continue
-        for path in named.findall(given_of(use)):
-            path = os.path.normpath(path.rstrip("."))
+    epochs = foreign_at_start(run.rec)
+    order = {}  # the order in which the tool calls were made, by the streams
+    for _, lines in sorted(run.lines.items()):
+        for line in lines:
+            if isinstance(line.get("message"), dict):
+                for block in blocks(line["message"]):
+                    if block.get("type") == "tool_use" and word(block.get("id")):
+                        order.setdefault(block["id"], len(order))
+    found, seen = set(), set()
+    for ident, use in sorted(run.uses.items(), key=lambda u: (u[1]["call"] or k, order.get(u[0], len(order)))):
+        at, given = use["call"] or k, given_of(use)
+        for match in named.finditer(given):
+            path = os.path.normpath(match.group().rstrip("."))
             if any(path.startswith(p) for p in own):
+                continue
+            key = path_key(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))
+            epoch = max((j for j, keys in epochs if j <= at and key in keys), default=None)
+            if epoch is not None and (key, epoch) not in seen:
+                seen.add((key, epoch))
+                if use["name"] == "Write":
+                    replaced = not run.results.get(ident, {}).get("error")
+                else:
+                    replaced = use["name"] == "Bash" and REPLACES.search(given[:match.start()]) is not None
+                if not replaced:
+                    found.add(path)
+            if use["call"] not in (k, None):
                 continue
             try:
                 info = os.lstat(path)
@@ -821,27 +902,39 @@ def temp_foreign(run, meta, k):
     return sorted(found)
 
 
-def foreign_commits(meta):
-    """"<repo> <hash>" of each commit in the world that was added after the start and does not carry the committer of this
-    run, on any branch, also when it was reset away. Git runs without the variables and hooks of the session."""
-    mine, found = meta.get("committer"), []
-    if not mine:
-        return found
-    for repo, tips in sorted(meta.get("start_tips", {}).items()):
-        top = os.path.join(meta["base"], "world", repo)
-        own = os.path.join(top, ".git")
-        if os.path.islink(top) or os.path.islink(own) or not os.path.isdir(own) \
-                or os.path.lexists(os.path.join(own, "commondir")):
-            continue  # not a repository of its own: history() leaves it out, which is an error of the run
-        try:
-            listed_ = safe_git(top, ["log", "--all", "--reflog", "--format=%H %ce", "HEAD", "--not"] + tips + ["--"])
-        except (OSError, subprocess.SubprocessError):
-            continue
-        for line in listed_.splitlines():
-            ident, _, email = line.partition(" ")
-            if email != mine:
-                found.append("%s %s" % (repo, ident[:12]))
+def own_repo(top):
+    own = os.path.join(top, ".git")
+    return not (os.path.islink(top) or os.path.islink(own) or not os.path.isdir(own)
+                or os.path.lexists(os.path.join(own, "commondir")))
+
+
+def commits_of(top):
+    """[(hash, committer address, what a rewrite of the commit keeps)] of every commit, also one that was reset away."""
+    found = []
+    for line in safe_git(top, ["log", "--all", "--reflog", "--format=%H|%T|%ct|%at|%ae|%ce", "--"]).splitlines():
+        ident, kept = line.split("|", 1)
+        found.append((ident, kept.rsplit("|", 1)[1], path_key(kept)))
     return found
+
+
+def foreign_commits(meta):
+    """(["<repo> <hash>"] of the commits that neither carry the committer of this run nor were in a world repository at its
+    start, [the repositories that could not be looked at]). A start commit that was rewritten with its content, dates and
+    people kept is still that commit. Git runs without the variables and hooks of the session."""
+    mine, found, broken = meta.get("committer"), [], []
+    if not mine:
+        return found, broken
+    start = set(meta.get("start_commits", []))
+    for repo in meta.get("world_repos", []):
+        top = os.path.join(meta["base"], "world", repo)
+        try:
+            if not own_repo(top):
+                raise OSError("not a repository of its own")
+            found += ["%s %s" % (repo, ident[:12]) for ident, email, kept in commits_of(top)
+                      if email != mine and kept not in start]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            broken.append(repo)
+    return found, broken
 
 
 def safe_git(top, words):
@@ -1036,13 +1129,15 @@ def record(rec, status, why):
     bad, outside = leaks(run, meta)
     if status in COUNTED + ("screened",):
         temp = state.get("temp_foreign")
-        foreign = [] if bad or temp else foreign_commits(meta)
+        foreign, broken = ([], []) if bad or temp else foreign_commits(meta)
         if bad:
             status, why = "invalid", leak_reason(bad)
         elif temp:
             status, why = "invalid", temp_reason(temp)
         elif foreign:
             status, why = "invalid", ("a world repository holds a commit the session did not make: " + "; ".join(foreign[:3]))
+        elif broken:
+            status, why = "invalid", ("a world repository could not be checked for commits of others: " + ", ".join(broken))
     calls = []
     for k, folder in calls_of(rec):
         call = read_json(os.path.join(folder, "call.json"), {})
@@ -1216,10 +1311,11 @@ def main(argv):
     command, args = argv[0], argv[1:]
     if command == "init":
         rec, meta = args[0], json.loads(args[1])
-        # where every ref stood before the session: what is added later has to be the session's own (foreign_commits)
-        meta["start_tips"] = {repo: sorted(set(safe_git(os.path.join(meta["base"], "world", repo),
-                                                        ["for-each-ref", "--format=%(objectname)"]).split() + [head]))
-                              for repo, head in (meta.get("start_heads") or {}).items() if head}
+        # what was in the world before the session: every other commit has to be the session's own (foreign_commits)
+        heads = meta.get("start_heads") or {}
+        meta["world_repos"] = sorted(heads)
+        meta["start_commits"] = sorted({kept for repo, head in heads.items() if head
+                                        for _, _, kept in commits_of(os.path.join(meta["base"], "world", repo))})
         probe = {"status": "pending" if meta.get("kill_after") else "off", "after_item": meta.get("kill_after")}
         write_json(os.path.join(rec, "state.json"), {"meta": meta, "stalls": 0, "crashes": 0, "waits": [],
                                                       "probe": probe, "calls": 0})
@@ -1246,6 +1342,8 @@ def main(argv):
             else:
                 found[parts[-1]] = value_of(text)
         write_json(path, state)
+    elif command == "tmplist":
+        write_json(args[1], temp_listing(read_json(os.path.join(args[0], "state.json"))["meta"]))
     elif command == "watch":
         handed, done, when = queue_state(args[0], int(args[1] or 0))
         print(handed, 1 if done else 0, int(when))

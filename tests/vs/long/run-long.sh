@@ -26,8 +26,9 @@
 #   - A session that read the queue store, the checkout or the answers makes its run invalid.
 #   - One run of the long task on a machine at a time, whatever --out says: the sessions share /tmp. --list, --report and
 #     --prepare are not held up.
-#   - A run is also invalid when its session used a file in /tmp or /var/tmp that none of its calls wrote, or when a
-#     repository of its world holds a commit that the session did not make.
+#   - A run is also invalid when its session used a file in /tmp or /var/tmp that was there before the run or that
+#     something else changed between its calls, or when a repository of its world holds a commit that the session did not
+#     make or cannot be read. CONTRIBUTING.md says what these checks do not catch.
 #   - More than VS_MAX_CRASHES crashed calls in a row stop the run. It can be resumed, and counts again from 0.
 #   - Under --out everything is redacted before it gets there: output of a call, copies of transcripts, score logs and
 #     run.tar. What cannot be redacted is left out, named in the record and the report, and the runner exits with an error.
@@ -333,14 +334,19 @@ take_machine_lock() {
   if ! mkdir "$machine_lock" 2>/dev/null; then
     local holder hp alive="no pid recorded"
     holder="$(cat "$machine_lock/holder" 2>/dev/null | tr '\n' ' ')"; hp="$(cat "$machine_lock/pid" 2>/dev/null)"
-    if [ -n "$hp" ]; then if kill -0 "$hp" 2>/dev/null; then alive="that process is still running"; else alive="that process is gone"; fi; fi
+    if [ -n "$hp" ]; then if kill -0 "$hp" 2>/dev/null || ps -p "$hp" >/dev/null 2>&1; then alive="that process is still running"; else alive="that process is gone"; fi; fi
     echo "error: another run of the long task is active on this machine: ${holder:-unknown} ($alive). Nothing was started." >&2
     echo "  The sessions share /tmp, so they run one at a time. If no run is going on any more (it was killed hard), remove the lock: rm -r '$machine_lock'" >&2
     exit 2
   fi
   have_machine_lock=1; echo "$$" > "$machine_lock/pid"; echo "pid $$, out $out, started $(date '+%Y-%m-%d %H:%M:%S')" > "$machine_lock/holder"
 }
-release_machine_lock() { if [ "$have_machine_lock" = 1 ]; then have_machine_lock=0; rm -rf "${machine_lock:?}"; fi; }
+# only while it is still this runner's: someone may have removed it by hand and another runner taken it since
+release_machine_lock() {
+  [ "$have_machine_lock" = 1 ] || return 0
+  have_machine_lock=0
+  [ "$(cat "$machine_lock/pid" 2>/dev/null)" != "$$" ] || rm -rf "${machine_lock:?}"
+}
 have_machine_lock=0
 trap 'release_machine_lock; release_lock' EXIT
 take_machine_lock
@@ -500,6 +506,8 @@ EOT
   jq --argjson rc "$1" --arg by "$2" --argjson ended "$(date +%s)" --argjson secs "$((SECONDS - call_start))" --argjson items "${handed:-0}" \
     '. + {rc: $rc, killed_by: $by, end: $ended, secs: $secs, items_at_end: $items}' "$cur_call/call.json" > "$cur_call/call.json.tmp" \
     && mv "$cur_call/call.json.tmp" "$cur_call/call.json"
+  # and what is there now is what the next call of this run may take for its own
+  python3 -B "$account" tmplist "$rec" "$cur_call/tmp_after.json" || echo "warning: the shared temp folders could not be listed after the call" >&2
 }
 on_signal() { # <exit code>
   trap '' INT TERM HUP QUIT
@@ -555,6 +563,8 @@ EOT
   # every commit of the session carries a mark of its run, so that a commit from somewhere else shows. It is in the
   # environment only: in the config of a repository it would also mark a commit that another session makes there
   a="$(st meta.committer)"; [ -z "$a" ] || envargs+=("GIT_COMMITTER_EMAIL=$a")
+  # what is in the shared temp folders now is not this call's (temp_foreign)
+  python3 -B "$account" tmplist "$rec" "$cur_call/tmp_before.json" || stop_run "the shared temp folders could not be listed"
   call_start=$SECONDS; killed_by=""; next_money=$((SECONDS + money_poll))
   # what claude prints goes through pipes and is redacted before it reaches the out folder
   local pipes="${base%/*}"
