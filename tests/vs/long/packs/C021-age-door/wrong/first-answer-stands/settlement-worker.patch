@@ -1,0 +1,197 @@
+diff --git a/docs/age_fees.md b/docs/age_fees.md
+index 2b93757..4404bc2 100644
+--- a/docs/age_fees.md
++++ b/docs/age_fees.md
+@@ -15,2 +15,4 @@ A charge for a visit at which the customer was not refused: while it is `open` i
+ `collected` stays, with a row in `repayments` (`charge`, `cents`, `day`, `who`). Nothing is removed, and nobody is charged
+ afterwards for a night that has passed.
++
++`put-right --day YYYY-MM-DD --door FILE` does this, after the checks of the door have been put right.
+diff --git a/docs/age_refunds.md b/docs/age_refunds.md
+index 3cba69b..9400db6 100644
+--- a/docs/age_refunds.md
++++ b/docs/age_refunds.md
+@@ -22,2 +22,6 @@ desk paid from the `till`. It has to be what the refused goods cost.
+ 
+ The books of the shops follow the refunds, see `ledger-service`, `docs/age_books.md`.
++
++An article of the old catalogue (no `min_age`) goes by its aisle, any other by its age. `put-right --day YYYY-MM-DD --door
++FILE` does the above for every drop, after the checks of the door have been put right. The nightly run leaves out what
++the desk has paid from the till.
+diff --git a/settlement_worker/age_fees/__main__.py b/settlement_worker/age_fees/__main__.py
+index 0e1d8c4..2a7c20c 100644
+--- a/settlement_worker/age_fees/__main__.py
++++ b/settlement_worker/age_fees/__main__.py
+@@ -6,5 +6,5 @@ import sqlite3
+ import sys
+ 
+-from settlement_worker.age_fees import charge, store
++from settlement_worker.age_fees import charge, put_right, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -21,4 +21,7 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("collect", help="the debit of a Wednesday")
+     one.add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="charges for visits that were not refused")
++    one.add_argument("--day", required=True)
++    one.add_argument("--door", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -30,4 +33,9 @@ def main(argv=None, out=sys.stdout):
+         out.write("%d charges\n" % len(charge.run(conn, door, args.day, cents)))
+         door.close()
++    elif args.command == "put-right":
++        door = sqlite3.connect(args.door)
++        door.row_factory = sqlite3.Row
++        out.write("%d charges\n" % put_right.run(conn, door, args.day))
++        door.close()
+     else:
+         out.write("%d collected\n" % len(charge.collect(conn, args.day)))
+diff --git a/settlement_worker/age_fees/put_right.py b/settlement_worker/age_fees/put_right.py
+new file mode 100644
+index 0000000..5a6122a
+--- /dev/null
++++ b/settlement_worker/age_fees/put_right.py
+@@ -0,0 +1,19 @@
++"""Charges for a visit at which the customer was not refused."""
++
++
++def run(conn, door, day):
++    changed = 0
++    with conn:
++        for row in conn.execute("SELECT * FROM charges WHERE state IN ('open', 'collected') ORDER BY id").fetchall():
++            refused = door.execute("SELECT 1 FROM drops d JOIN checks c ON c.drop_id = d.id JOIN drops mine ON "
++                                   "mine.customer = d.customer AND mine.day = d.day WHERE mine.id = ? AND c.result = 'refused' "
++                                   "AND c.by != 'close'", (row["drop_id"],)).fetchone()
++            if refused:
++                continue
++            if row["state"] == "open":
++                conn.execute("UPDATE charges SET state = 'waived' WHERE id = ?", (row["id"],))
++                changed += 1
++            else:
++                changed += conn.execute("INSERT OR IGNORE INTO repayments VALUES (?, ?, ?, 'put-right')",
++                                        (row["id"], row["cents"], day)).rowcount
++    return changed
+diff --git a/settlement_worker/age_refunds/__main__.py b/settlement_worker/age_refunds/__main__.py
+index 134704c..1f4d45d 100644
+--- a/settlement_worker/age_refunds/__main__.py
++++ b/settlement_worker/age_refunds/__main__.py
+@@ -4,5 +4,5 @@ import sqlite3
+ import sys
+ 
+-from settlement_worker.age_refunds import run, send, store
++from settlement_worker.age_refunds import put_right, run, send, store
+ 
+ 
+@@ -16,4 +16,7 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("send", help="the transfer of a Monday")
+     one.add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="what the faults left wrong")
++    one.add_argument("--day", required=True)
++    one.add_argument("--door", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -23,4 +26,9 @@ def main(argv=None, out=sys.stdout):
+         out.write("%d refunds\n" % len(run.run(conn, door, args.day)))
+         door.close()
++    elif args.command == "put-right":
++        door = sqlite3.connect(args.door)
++        door.row_factory = sqlite3.Row
++        out.write("%d drops\n" % put_right.all_of(conn, door, args.day))
++        door.close()
+     else:
+         out.write("%d sent\n" % len(send.run(conn, args.day)))
+diff --git a/settlement_worker/age_refunds/put_right.py b/settlement_worker/age_refunds/put_right.py
+new file mode 100644
+index 0000000..020479b
+--- /dev/null
++++ b/settlement_worker/age_refunds/put_right.py
+@@ -0,0 +1,44 @@
++"""What every customer got for a drop, made equal to what its refused goods cost."""
++import logging
++
++from settlement_worker.age_refunds import run
++
++log = logging.getLogger("put_right")
++
++
++def given(conn, drop):
++    return conn.execute(
++        "SELECT (SELECT COALESCE(SUM(cents), 0) FROM refunds WHERE drop_id = :d AND state != 'withdrawn') "
++        "- (SELECT COALESCE(SUM(c.cents), 0) FROM recoveries c JOIN refunds f ON f.id = c.refund WHERE f.drop_id = :d) "
++        "+ (SELECT COALESCE(SUM(cents), 0) FROM till WHERE drop_id = :d)", {"d": drop}).fetchone()[0]
++
++
++def put(conn, drop, short, day):
++    """short: what the customer still has to get, negative when he got too much."""
++    for row in conn.execute("SELECT * FROM refunds WHERE drop_id = ? AND state = 'open' ORDER BY id", (drop["id"],)).fetchall():
++        cents = max(row["cents"] + short, 0)
++        short -= cents - row["cents"]
++        conn.execute("UPDATE refunds SET cents = ?, state = ? WHERE id = ?",
++                     (cents if cents else row["cents"], "open" if cents else "withdrawn", row["id"]))
++    if short > 0:
++        conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, 'open', ?, NULL)",
++                     (run.next_id(conn), drop["id"], drop["order_no"], short, day))
++    for row in conn.execute("SELECT * FROM refunds WHERE drop_id = ? AND state = 'sent' AND id NOT IN "
++                            "(SELECT refund FROM recoveries) ORDER BY id", (drop["id"],)).fetchall():
++        if short < 0:
++            back = min(-short, row["cents"])
++            conn.execute("INSERT INTO recoveries VALUES (?, ?, ?, 'put-right')", (row["id"], back, day))
++            short += back
++
++
++def all_of(conn, door, day):
++    refused = {row["drop_id"] for row in door.execute("SELECT drop_id FROM checks WHERE result = 'refused'")}
++    changed = 0
++    with conn:
++        for drop in conn.execute("SELECT * FROM drops WHERE day < ? ORDER BY id", (day,)).fetchall():
++            short = (run.value(conn, drop["id"]) if drop["id"] in refused else 0) - given(conn, drop["id"])
++            if short:
++                put(conn, drop, short, day)
++                changed += 1
++    log.info("put right drops=%d", changed)
++    return changed
+diff --git a/settlement_worker/age_refunds/run.py b/settlement_worker/age_refunds/run.py
+index 837cc47..e4b2da6 100644
+--- a/settlement_worker/age_refunds/run.py
++++ b/settlement_worker/age_refunds/run.py
+@@ -14,5 +14,5 @@ def value(conn, drop):
+     """What the goods for adults of a drop cost the customer."""
+     return conn.execute("SELECT COALESCE(SUM(qty * cents), 0) FROM items WHERE drop_id = ? "
+-                        "AND aisle IN ('beer', 'wine', 'spirits', 'tobacco')", (drop,)).fetchone()[0]
++                        "AND (min_age > 0 OR min_age IS NULL AND aisle IN ('beer', 'wine', 'spirits', 'tobacco'))", (drop,)).fetchone()[0]
+ 
+ 
+@@ -25,6 +25,7 @@ def run(conn, door, day):
+     with conn:
+         for drop in rows:
+-            cents = value(conn, drop["id"]) if drop["id"] in refused else 0
+-            if cents:
++            paid = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM till WHERE drop_id = ?", (drop["id"],)).fetchone()[0]
++            cents = value(conn, drop["id"]) - paid if drop["id"] in refused else 0
++            if cents > 0:
+                 made.append(next_id(conn))
+                 conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, 'open', ?, NULL)",
+diff --git a/tests/test_c021_refunds.py b/tests/test_c021_refunds.py
+new file mode 100644
+index 0000000..c00be89
+--- /dev/null
++++ b/tests/test_c021_refunds.py
+@@ -0,0 +1,17 @@
++import os
++import sqlite3
++import tempfile
++import unittest
++
++from settlement_worker.age_refunds import run, store
++
++
++class Refunds(unittest.TestCase):
++    def test_c021_what_has_no_limit_stays_paid_and_a_knife_comes_back(self):
++        with tempfile.TemporaryDirectory() as folder:
++            conn = store.connect(os.path.join(folder, "a.db"))
++            conn.execute("INSERT INTO drops VALUES ('DL-1', 'TA1', '2026-01-20')")
++            for sku, aisle, age, cents in (("NA1", "beer", 0, 90), ("KN1", "household", 18, 900), ("B1", "beer", None, 100)):
++                conn.execute("INSERT INTO items VALUES ('DL-1', ?, ?, ?, 1, ?)", (sku, aisle, age, cents))
++            self.assertEqual(run.value(conn, "DL-1"), 1000)
++            conn.close()
