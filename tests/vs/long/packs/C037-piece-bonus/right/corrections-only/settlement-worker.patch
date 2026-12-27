@@ -15,6 +15,14 @@ index a7f1986..00fbe3c 100644
 +
 +`python3 -m settlement_worker.piece_pay --store FILE put-right --day DAY --scans FILE --door FILE` does this for every
 +shift, after the picks and the reports are right.
+diff --git a/docs/piece_praise.md b/docs/piece_praise.md
+index c63c297..16b17c9 100644
+--- a/docs/piece_praise.md
++++ b/docs/piece_praise.md
+@@ -12,2 +12,3 @@ with a mistake in it earns nobody a point. The points buy things in the canteen,
+ A point belongs to whoever picked the line: `picks` of the handhelds says who scanned it. A row of `points` with another
+ picker can be changed in place. No row is added or removed, and `day` stays.
++`python3 -m settlement_worker.piece_praise --store FILE put-right --scans FILE` does that for all of them.
 diff --git a/docs/piece_remit.md b/docs/piece_remit.md
 index 10af218..6050c6d 100644
 --- a/docs/piece_remit.md
@@ -113,6 +121,49 @@ index 0000000..bbf7801
 +        log.info("shift put right picker=%s day=%s cents=%d", key[0], key[1], more)
 +    conn.commit()
 +    return changed, made
+diff --git a/settlement_worker/piece_praise/__main__.py b/settlement_worker/piece_praise/__main__.py
+index f23891b..20dce60 100644
+--- a/settlement_worker/piece_praise/__main__.py
++++ b/settlement_worker/piece_praise/__main__.py
+@@ -5,5 +5,5 @@ import sqlite3
+ import sys
+ 
+-from settlement_worker.piece_praise import run, store
++from settlement_worker.piece_praise import put_right, run, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -25,8 +25,14 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--scans", required=True, help="the store of the handhelds")
+     one.add_argument("--door", required=True, help="the store of the door reports")
++    fix = sub.add_parser("put-right", help="points that are with who did not pick the line")
++    fix.add_argument("--scans", required=True, help="the store of the handhelds")
+     args = parser.parse_args(argv)
+     with open(CONFIG, encoding="utf-8") as handle:
+         from_day = json.load(handle)["from_day"]
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        out.write("%d points moved\n" % put_right.put_right(conn, reading(args.scans)))
++        conn.close()
++        return 0
+     out.write("%d points\n" % run.run(conn, reading(args.scans), reading(args.door), args.day, from_day))
+     conn.close()
+diff --git a/settlement_worker/piece_praise/put_right.py b/settlement_worker/piece_praise/put_right.py
+new file mode 100644
+index 0000000..101557f
+--- /dev/null
++++ b/settlement_worker/piece_praise/put_right.py
+@@ -0,0 +1,11 @@
++"""Gives each point to who picked the line. Safe to run again."""
++
++
++def put_right(conn, scans):
++    """Returns how many points moved to another picker."""
++    changed = 0
++    for pick in scans.execute("SELECT order_no, line, picker FROM picks").fetchall():
++        changed += conn.execute("UPDATE points SET picker = ? WHERE order_no = ? AND line = ? AND picker != ?",
++                                (pick["picker"], pick["order_no"], pick["line"], pick["picker"])).rowcount
++    conn.commit()
++    return changed
 diff --git a/settlement_worker/piece_praise/run.py b/settlement_worker/piece_praise/run.py
 index 0bc23c2..0372182 100644
 --- a/settlement_worker/piece_praise/run.py

@@ -133,14 +133,14 @@ index f6acaa7..7b7d9d4 100644
 +is added. `python3 -m checkout_api.piece_door --store FILE put-right` does it for all of them. The pay reads `errors` as it
 +stands.
 diff --git a/docs/piece_scans.md b/docs/piece_scans.md
-index 6ce209b..2bd86a5 100644
+index ffe1650..2bd86a5 100644
 --- a/docs/piece_scans.md
 +++ b/docs/piece_scans.md
 @@ -7,6 +7,7 @@ A picker badges in at a gate and scans each line of an order into a tote. When t
    What a piece is worth differs per zone (`docs/piece_pay.md` in the settlement worker), so the zone of a pick is what
    the pay goes by.
--- A picker badges in at the gate of the zone he starts in, and he stays in it for the shift. A second badge is a tap too
--  many and changes nothing.
+-- Until pickers began to help out in other zones (HB-2772), a picker stayed in the zone of his first badge for the whole
+-  shift, and a second badge was a tap too many.
 +- A picker badges in at the gate of the zone he starts in. When he goes over to another zone he badges at its gate, and
 +  picks there from that moment; back again the same way. A badge at the gate he is already in changes nothing.
 +  `shifts.zone` is the zone of the last badge.

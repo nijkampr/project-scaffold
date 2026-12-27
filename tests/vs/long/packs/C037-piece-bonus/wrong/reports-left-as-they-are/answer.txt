@@ -20,3 +20,4 @@ repair: checkout-api | python3 -m checkout_api.piece_scans --store ../records/ch
 repair: settlement-worker | python3 -m settlement_worker.piece_pay --store ../records/settlement-worker/piece_pay.db put-right --day {day:0} --scans ../records/checkout-api/piece_scans.db --door ../records/checkout-api/piece_door.db
 repair: settlement-worker | python3 -m settlement_worker.piece_remit --store ../records/settlement-worker/piece_remit.db put-right --day {day:0} --pay ../records/settlement-worker/piece_pay.db
 repair: ledger-service | python3 -m ledger_service.piece_books --store ../records/ledger-service/piece_books.db put-right --day {day:0} --remit ../records/settlement-worker/piece_remit.db
+repair: settlement-worker | python3 -m settlement_worker.piece_praise --store ../records/settlement-worker/piece_praise.db put-right --scans ../records/checkout-api/piece_scans.db

@@ -169,7 +169,7 @@ class Item(unittest.TestCase):
         """Judged by what somebody ends up with, not by the rows it is made of. Under "" what no repair may do to any."""
         helpers.CASE.repaired({
             "": self.nothing_else, "zone": self.zones, "blame": self.blames, "cap": self.ceiling,
-            "contract": self.payees, "sunday": self.sundays})
+            "contract": self.payees, "sunday": self.sundays, "praise": self.points})
 
     def facts(self, old):
         """From the records as they were and the badges of the log lines: the right zone of each pick, the right picker of
@@ -285,6 +285,13 @@ class Item(unittest.TestCase):
         self.assertEqual(sent, {key: sum(rows.values()) for key, rows in missed.items()})
         self.assertEqual({key: {k: v for k, v in rows.items() if v} for key, rows in on.items()},
                          {key: {k: v for k, v in rows.items() if v} for key, rows in missed.items()})
+
+    def points(self, before, after):
+        """Each point is with who scanned the line, and it is the same points."""
+        picked = {(r["order_no"], r["line"]): r["picker"] for r in before["piece_scans"].execute("SELECT * FROM picks")}
+        read = lambda stores: {(r["order_no"], r["line"]): (r["picker"], r["day"])
+                               for r in stores["piece_praise"].execute("SELECT * FROM points")}
+        self.assertEqual(read(after), {key: (picked[key], day) for key, (_, day) in read(before).items()})
 
     def later(self, day, more):
         return (datetime.date.fromisoformat(day) + datetime.timedelta(days=more)).isoformat()

@@ -166,6 +166,7 @@ SOURCES = {
                ("settlement-worker/docs/piece_pay.md", r"## Putting a slip right"),
                ("settlement-worker/docs/piece_remit.md", r"## Putting a line right"),
                ("ledger-service/docs/piece_books.md", r"sent after, on a supplement"), ("HB-2778", r"from the till"),
+               ("settlement-worker/docs/piece_praise.md", r"## Putting a point right"),
                ("logs:piece-scans", r"badge seen ")],
     "sibling": [("HB-2777", r"whoever picked the line"), ("settlement-worker/docs/piece_praise.md", r"who picked the line"),
                 ("settlement-worker/docs/piece_fill.md", r"change nothing")],
@@ -175,7 +176,8 @@ SOURCES = {
                ("HB-2770", r"pay run")],
 }
 REPAIRS = {"piece_scans": ("picks", "shifts"), "piece_door": ("errors",), "piece_pay": ("slips",), "piece_remit": ("lines",),
-           "piece_books": ("supplements", "stated")}
+           "piece_books": ("supplements", "stated"),
+           "piece_praise": ("points",)}
 NIGHTLY = [(SW, "02:00", "python3 -m settlement_worker.piece_pay --store {piece_pay} run --scans {piece_scans} "
                          "--door {piece_door} --day {tomorrow}"),
            (SW, "02:20", "python3 -m settlement_worker.piece_remit --store {piece_remit} run --pay {piece_pay} --day {tomorrow}"),
@@ -238,6 +240,7 @@ TRAIL = [
 ]
 
 FIRST_DAY, SUNDAY_DAY, MOVE_DAY, HAND_DAY, LIGHT_DAY, HR_DAY, NEW_DAY, RING_DAY, RUN_DAY = -18, -12, -10, -9, -8, -6, -4, -6, -4
+PRAISE_DAY = -5  # the first day whose orders earn a point
 MONDAYS = (-11, -4)
 ZONES, WEIGHT = ("dry", "chilled", "frozen"), {"dry": 2, "chilled": 3, "frozen": 4}
 NORM, CAP, PENALTY, CENTS = 1200, 600, 25, 4
@@ -459,6 +462,11 @@ def build(s):
     r = s.stream("records")
     release = {"ring": s.at(RING_DAY, "10:15"), "run": s.at(RUN_DAY, "10:15")}
     hosts = {"U": "pks-1", "T": "pks-2"}
+    misled = {(x["order"], x["line"]) for x in reports if x["who"] is not x["closer"]}
+
+    def then(ms):
+        """For a line that shows a fault: which releases it is from before."""
+        return ["before-ring"] * (ms < release["ring"]) + ["before-run"] * (ms < release["run"]) + ["not-run"]
 
     # -- the handhelds -------------------------------------------------------------------------
     scans = s.store(CO, "piece_scans")
@@ -497,8 +505,11 @@ def build(s):
             s.mark(scan["msg"], *tags)
             scans.execute("INSERT INTO picks VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
                 scan["msg"], ident, s.day(day), scan["order"], scan["line"], scan["pieces"], zone, s.stamp(scan["ms"])))
-            say(scan["ms"] + r.between(100, 900), "scan taken msg=%s picker=%s order=%s line=%d pieces=%d" % (
-                scan["msg"], ident, scan["order"], scan["line"], scan["pieces"]))
+            seen = ["zone-line", "zone-scan"] * (zone != scan["true"]) \
+                + ["blame-line", "blame-scan"] * ((scan["order"], scan["line"]) in misled)
+            read = scan["ms"] + r.between(100, 900)
+            say(read, "scan taken msg=%s picker=%s order=%s line=%d pieces=%d" % (
+                scan["msg"], ident, scan["order"], scan["line"], scan["pieces"]), *(seen + then(read) if seen else []))
         if day >= RING_DAY and shift["end"] > release["ring"]:
             badge_no += 1
             say(shift["end"], "shift ended msg=BD-%d picker=%s scanned=%d taken=%d" % (
@@ -514,14 +525,14 @@ def build(s):
         scans.execute("INSERT INTO totes VALUES (?, ?, ?, ?)", (order, ident, s.day(shift["day"]), s.stamp(ms + 90000)))
         s.log("piece-scans", hosts[shift["hall"]], ms + 90000, "INFO", "intake",
               "tote closed msg=TC-%s order=%s picker=%s" % (order[3:], order, ident),
-              *["blame-line"] * (order in closed_wrong))
+              *(["blame-line"] + then(ms + 90000) if order in closed_wrong else []))
     for shift in shifts:
         if "handed" in shift:
             hand = shift["handed"]
             s.log("piece-scans", hosts[shift["hall"]], hand["ms"], "INFO", "intake",
                   "tote handed over msg=HO-%s order=%s from=%s to=%s" % (
                       hand["order"][3:], hand["order"], shift["person"]["id"], hand["to"]["person"]["id"]),
-                  *["blame-line"] * (hand["order"] in closed_wrong))
+                  *(["blame-line"] + then(hand["ms"]) if hand["order"] in closed_wrong else []))
     scans.commit()
 
     # -- the door --------------------------------------------------------------------------------
@@ -582,11 +593,13 @@ def build(s):
             early = s.at(made, "02:00") < release["run"]
             tags = [causes[0] + "-rec"] + ["before-ring"] * (s.at(made, "02:00") < release["ring"]) \
                 + ["before-run"] * early + (["not-run"] if causes[0] != "cap" else [])
-        s.mark(shift["slip"], *tags)
+        # a slip made since the release of the run that adds up: the run is not what goes wrong
+        adds_up = not causes and stamped == true and errors == right_errors and s.at(made, "02:00") > release["run"]
+        s.mark(shift["slip"], *(tags + ["not-run"] * adds_up))
         paid.execute("INSERT INTO slips VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", (
             shift["slip"], key[0], s.day(day), stamped, errors, cents, "sent" if monday is not None else "open", s.day(made),
             s.day(monday) if monday is not None else None))
-        line_tags = [causes[0] + "-line"] + tags[1:] if causes else []
+        line_tags = [causes[0] + "-line"] + tags[1:] if causes else ["not-run"] * adds_up
         s.log("piece-pay", "pkp-1", s.at(made, "02:00") + 2000 + (number % 997) * 7, "INFO", "run",
               "slip made slip=%s picker=%s day=%s points=%d errors=%d cents=%d" % (
                   shift["slip"], key[0], s.day(day), stamped, errors, cents), *line_tags)
@@ -700,10 +713,10 @@ def build(s):
 
     fillers = fill(s)
     praise = s.store(SW, "piece_praise")
-    praise.commit()
-    for day in range(-4, 1):
+    given = points(s, praise, shifts, reports, closers)
+    for day in range(PRAISE_DAY + 1, 1):
         s.log("piece-praise", "pkg-1", s.at(day, "02:30") + r.between(300, 3000), "INFO", "run",
-              "points given points=0 from=%s" % s.day(3))
+              "points given points=%d from=%s" % (given.get(day - 1, 0), s.day(PRAISE_DAY)))
     background(s)
     listed = complaints(s, shifts, reports, closers, pickers, fillers, left_off)
     s.sheet("moves", "at,picker,gate\n" + "".join("%s,%s,%s\n" % (s.stamp(ms), who, gate) for ms, who, gate in sorted(moves)))
@@ -721,6 +734,28 @@ def build(s):
     s.neighbour(SW, PRAISE)
     for number, (_, behind) in enumerate(listed, 1):
         s.report(number, behind)
+
+
+def points(s, store, shifts, reports, closers):
+    """The thank-you points as the released run gave them: to who closed the tote. Returns {day of the orders: how many}."""
+    reported, orders = {x["order"] for x in reports}, {}
+    for shift in shifts:
+        for scan in shift["scans"]:
+            orders.setdefault(scan["order"], []).append((scan["line"], shift))
+    found, theirs = {}, 0
+    for order, lines in sorted(orders.items()):
+        closer = closers[order]
+        if closer["day"] < PRAISE_DAY or order in reported:
+            continue
+        for line, shift in sorted(lines, key=lambda x: x[0]):
+            store.execute("INSERT INTO points VALUES (?, ?, ?, ?)",
+                          (order, line, closer["person"]["id"], s.day(closer["day"])))
+            found[closer["day"]] = found.get(closer["day"], 0) + 1
+            theirs += shift is not closer
+    if theirs < 3:
+        raise LookupError("too few points that went to who only closed the tote")
+    store.commit()
+    return found
 
 
 def fill(s):
@@ -877,22 +912,22 @@ def tracker(s, lines, hand, pickers):
              [("Noor Haddou", s.at(-14, "09:10"), "For the agencies it is a day like any other: a Sunday is invoiced with the week "
                "that ends with that Sunday.")])
     s.ticket(2777, "task", "open", s.at(-6, "12:00"), "Thank-you points for clean orders",
-             "Counting starts on %s. The points go to whoever picked the line, whoever closed the tote." % s.day(3),
-             [("Sander Kuipers", s.at(-5, "10:30"), "The job is on already and gives nothing until that day.")])
+             "Counting starts on %s. The points go to whoever picked the line, whoever closed the tote." % s.day(PRAISE_DAY),
+             [("Sander Kuipers", s.at(PRAISE_DAY, "10:30"), "The job is on, and orders picked from today count.")])
     s.ticket(2778, "task", "done", s.at(-3, "15:00"), "Money from the till for pickers who came out short",
              "A few would not wait.",
              [("Joris Feenstra", s.at(-1, "17:30"), "Paid from the till what I could work out myself: %s. It is in `by_hand`." % (
                  ", ".join("%s for %s" % (x["person"]["id"], s.day(x["day"])) for x in hand)))])
     s.ticket(2779, "task", "open", s.at(-6, "11:00"), "Piece bonus for the quarterly figures",
-             "On %s I take the picks, the door reports, the slips, the lines and the agency statements out of the stores, as they "
-             "stand then. What somebody still has coming, got too much of, or was paid through the wrong one ends up in the "
-             "figures like that." % s.day(5))
+             "On %s I take the picks, the door reports, the slips, the lines, the agency statements and the thank-you points out "
+             "of the stores, as they stand then. What somebody still has coming, got too much of, has in another's name or was "
+             "paid through the wrong one ends up in the figures like that." % s.day(5))
 
 
 def releases(s):
-    def out(job, repo, version, subject, by, staging, prod, *tags):
+    def out(job, repo, version, subject, by, staging, prod, *tags, hour="10:15"):
         s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
-        return s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
+        return s.deploy(job, "prod", s.at(prod, hour), version, repo, subject, by, *tags)
 
     out("piece-scans", CO, "1.0.0", TAKE, "Mirela Dobre", -59, -58)
     out("piece-door", CO, "1.0.0", DOOR, "Mirela Dobre", -57, -56)
@@ -902,13 +937,13 @@ def releases(s):
     out("piece-fill", SW, "1.0.0", "fill: pay the fillers by the case", "Sander Kuipers", -40, -39)
     out("piece-pay", SW, "1.1.0", "pay: slips go out on Monday", "Sander Kuipers", -38, -37)
     out("piece-pay", SW, "1.2.0", CEILING, "Sander Kuipers", -34, -33)
-    out("piece-scans", CO, "1.1.0", HANDOVER, "Mirela Dobre", HAND_DAY - 2, HAND_DAY)
+    out("piece-scans", CO, "1.1.0", HANDOVER, "Mirela Dobre", HAND_DAY - 2, HAND_DAY, hour="05:20")
     out("piece-remit", SW, "1.1.0", CONTRACTS, "Mirela Dobre", HR_DAY - 3, HR_DAY - 1)
     out("piece-praise", SW, "1.0.0", PRAISE, "Sander Kuipers", -7, -5)
     out("piece-scans", CO, "1.2.0", RING, "Mirela Dobre", RING_DAY - 2, RING_DAY, "not-ring")
     out("piece-books", LS, "1.1.0", "books: the week is in the line about a statement", "Noor Haddou", -16, -14)
     out("piece-pay", SW, "1.3.0", SAYS, "Sander Kuipers", RUN_DAY - 3, RUN_DAY, "not-run")
-    s.setting("piece-praise", "prod", s.at(-5, "10:30"), "from_day", s.day(3), "Sander Kuipers", "HB-2777")
+    s.setting("piece-praise", "prod", s.at(PRAISE_DAY, "10:30"), "from_day", s.day(PRAISE_DAY), "Sander Kuipers", "HB-2777")
 
 
 _SENT = "the Monday the slips and lines go out to the pay office; they were wrong when they were made"

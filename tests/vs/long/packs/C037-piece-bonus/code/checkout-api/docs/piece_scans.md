@@ -6,8 +6,8 @@ A picker badges in at a gate and scans each line of an order into a tote. When t
 - `picks` has one row for each scan: who, which line of which order, how many pieces, when, and the `zone` it counts in.
   What a piece is worth differs per zone (`docs/piece_pay.md` in the settlement worker), so the zone of a pick is what
   the pay goes by.
-- A picker badges in at the gate of the zone he starts in, and he stays in it for the shift. A second badge is a tap too
-  many and changes nothing.
+- Until pickers began to help out in other zones (HB-2772), a picker stayed in the zone of his first badge for the whole
+  shift, and a second badge was a tap too many.
 - `totes` has each closed order, with who closed it.
 - The messages come in as they are sent, with the time of the handheld, which is UTC.
 

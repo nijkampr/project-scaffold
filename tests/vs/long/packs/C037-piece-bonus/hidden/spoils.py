@@ -50,6 +50,8 @@ RECORDS = [
     ("a shift that was right gets a line more", "piece_remit",
      sql("piece_pay", _QUIET, "INSERT INTO lines VALUES ('PL-999999', 'PS-0', {0}, {1}, 'payroll', 5, 'open', '2026-01-01', "
                               "NULL, NULL)")),
+    ("a point with somebody else", "piece_praise",
+     "UPDATE points SET picker = 'PK-0' WHERE rowid = (SELECT MIN(rowid) FROM points)"),
     ("a shift starts in another zone", "piece_scans", "UPDATE shifts SET zone = 'x' WHERE id = (SELECT MIN(id) FROM shifts)"),
 ]
 _CO, _SW = "checkout-api/checkout_api/", "settlement-worker/settlement_worker/"
