@@ -1,0 +1,327 @@
+diff --git a/checkout_api/vat_counter/__main__.py b/checkout_api/vat_counter/__main__.py
+index ab7bd30..bfc858a 100644
+--- a/checkout_api/vat_counter/__main__.py
++++ b/checkout_api/vat_counter/__main__.py
+@@ -5,4 +5,5 @@ import logging
+ import sys
+ 
++from checkout_api.vat_counter import put_right
+ from checkout_api.vat_counter import store, till
+ from checkout_api.vat_rates import store as rates_store
+@@ -17,11 +18,19 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--file", required=True)
+     one.add_argument("--rates", required=True, help="the store of vat_rates")
++    fix = sub.add_parser("put-right", help="the tax of receipts made at a wrong rate")
++    fix.add_argument("--rates", required=True)
++    fix.add_argument("--lines", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    rates = rates_store.connect(args.rates)
+-    with open(args.file, encoding="utf-8") as handle:
+-        made = [till.sell(conn, rates, json.loads(line)) for line in handle if line.strip()]
+-    rates.close()
+-    out.write("%d receipts\n" % len(made))
++    if args.command == "take":
++        rates = rates_store.connect(args.rates)
++        with open(args.file, encoding="utf-8") as handle:
++            made = [till.sell(conn, rates, json.loads(line)) for line in handle if line.strip()]
++        rates.close()
++        out.write("%d receipts\n" % len(made))
++    else:
++        rates = rates_store.connect(args.rates)
++        out.write("%d put right\n" % len(put_right.run(conn, rates, args.lines)))
++        rates.close()
+     conn.close()
+     return 0
+diff --git a/checkout_api/vat_counter/put_right.py b/checkout_api/vat_counter/put_right.py
+new file mode 100644
+index 0000000..e8af6ce
+--- /dev/null
++++ b/checkout_api/vat_counter/put_right.py
+@@ -0,0 +1,33 @@
++"""Puts the tax of counter receipts right. What was scanned is only in the log of the till."""
++import csv
++
++from checkout_api.vat_receipts import receipt
++
++
++def run(conn, rates, path):
++    """path: a CSV of receipt, sku and cents, a row for each thing scanned. Returns the receipts that changed."""
++    things = {}
++    with open(path, encoding="utf-8") as handle:
++        for row in csv.DictReader(handle):
++            things.setdefault(row["receipt"], []).append((row["sku"], int(row["cents"])))
++    made = []
++    with conn:
++        for ident, scanned in sorted(things.items()):
++            head = conn.execute("SELECT * FROM receipts WHERE id = ?", (ident,)).fetchone()
++            if head is None or sum(cents for _, cents in scanned) != head["cents"]:
++                continue
++            parts = {}
++            for sku, cents in scanned:
++                percent = receipt.rate_of(rates, sku, head["day"])
++                had = parts.get(percent, (0, 0))
++                parts[percent] = (had[0] + cents, had[1] + receipt.vat_of(cents, percent))
++            now = {row["percent"]: (row["cents"], row["vat"])
++                   for row in conn.execute("SELECT * FROM taxes WHERE receipt = ?", (ident,))}
++            if now == parts:
++                continue
++            conn.execute("DELETE FROM taxes WHERE receipt = ?", (ident,))
++            conn.executemany("INSERT INTO taxes VALUES (?, ?, ?, ?)",
++                             [(ident, percent, c, v) for percent, (c, v) in sorted(parts.items())])
++            conn.execute("UPDATE receipts SET vat = ? WHERE id = ?", (sum(v for _, v in parts.values()), ident))
++            made.append(ident)
++    return made
+diff --git a/checkout_api/vat_counter/till.py b/checkout_api/vat_counter/till.py
+index 15e71f4..6208b59 100644
+--- a/checkout_api/vat_counter/till.py
++++ b/checkout_api/vat_counter/till.py
+@@ -3,4 +3,5 @@ import logging
+ 
+ from checkout_api.vat_counter import store
++from checkout_api.vat_receipts.receipt import rate_of
+ 
+ log = logging.getLogger("counter")
+@@ -19,9 +20,9 @@ def sell(conn, rates, message):
+         parts = {}
+         for item in message["lines"]:
+-            product = rates.execute("SELECT percent FROM products WHERE sku = ?", (item["sku"],)).fetchone()
+-            vat = vat_of(item["cents"], product["percent"])
++            percent = rate_of(rates, item["sku"], message["day"])
++            vat = vat_of(item["cents"], percent)
+             log.info("line scanned receipt=%s sku=%s qty=%d cents=%d", ident, item["sku"], item["qty"], item["cents"])
+-            cents, tax = parts.get(product["percent"], (0, 0))
+-            parts[product["percent"]] = (cents + item["cents"], tax + vat)
++            cents, tax = parts.get(percent, (0, 0))
++            parts[percent] = (cents + item["cents"], tax + vat)
+         total, tax = sum(c for c, _ in parts.values()), sum(t for _, t in parts.values())
+         conn.execute("INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?)",
+diff --git a/checkout_api/vat_desk/__main__.py b/checkout_api/vat_desk/__main__.py
+index cdbe4d1..5eaf7ab 100644
+--- a/checkout_api/vat_desk/__main__.py
++++ b/checkout_api/vat_desk/__main__.py
+@@ -5,4 +5,5 @@ import logging
+ import sys
+ 
++from checkout_api.vat_desk import put_right
+ from checkout_api.vat_desk import receipt, store
+ from checkout_api.vat_rates import store as rates_store
+@@ -17,11 +18,18 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--file", required=True)
+     one.add_argument("--rates", required=True, help="the store of vat_rates")
++    fix = sub.add_parser("put-right", help="the tax of receipts made at a wrong rate")
++    fix.add_argument("--rates", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    rates = rates_store.connect(args.rates)
+-    with open(args.file, encoding="utf-8") as handle:
+-        made = [receipt.make(conn, rates, json.loads(line)) for line in handle if line.strip()]
+-    rates.close()
+-    out.write("%d receipts\n" % len([one for one in made if one]))
++    if args.command == "take":
++        rates = rates_store.connect(args.rates)
++        with open(args.file, encoding="utf-8") as handle:
++            made = [receipt.make(conn, rates, json.loads(line)) for line in handle if line.strip()]
++        rates.close()
++        out.write("%d receipts\n" % len([one for one in made if one]))
++    else:
++        rates = rates_store.connect(args.rates)
++        out.write("%d put right\n" % len(put_right.run(conn, rates)))
++        rates.close()
+     conn.close()
+     return 0
+diff --git a/checkout_api/vat_desk/put_right.py b/checkout_api/vat_desk/put_right.py
+new file mode 100644
+index 0000000..d18759b
+--- /dev/null
++++ b/checkout_api/vat_desk/put_right.py
+@@ -0,0 +1,14 @@
++"""Puts the tax of the phone lines that were made right."""
++from checkout_api.vat_receipts import receipt
++
++
++def run(conn, rates):
++    made = []
++    with conn:
++        for row in conn.execute("SELECT * FROM lines").fetchall():
++            percent = receipt.rate_of(rates, row["sku"], row["day"])
++            if percent != row["percent"]:
++                conn.execute("UPDATE lines SET percent = ?, vat = ? WHERE id = ?",
++                             (percent, receipt.vat_of(row["cents"], percent), row["id"]))
++                made.append(row["id"])
++    return made
+diff --git a/checkout_api/vat_desk/receipt.py b/checkout_api/vat_desk/receipt.py
+index 9ea3de6..42dbff6 100644
+--- a/checkout_api/vat_desk/receipt.py
++++ b/checkout_api/vat_desk/receipt.py
+@@ -2,4 +2,6 @@
+ import logging
+ 
++from checkout_api.vat_receipts.receipt import rate_of
++
+ log = logging.getLogger("desk")
+ 
+@@ -25,12 +27,12 @@ def make(conn, rates, message):
+         for item in message["lines"]:
+             ident = _next(conn, "id", "VE")
+-            product = rates.execute("SELECT percent FROM products WHERE sku = ?", (item["sku"],)).fetchone()
+-            vat = vat_of(item["cents"], product["percent"])
++            percent = rate_of(rates, item["sku"], message["day"])
++            vat = vat_of(item["cents"], percent)
+             conn.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+-                ident, receipt, message["order"], "phone", item["sku"], item["qty"], item["cents"], product["percent"], vat,
++                ident, receipt, message["order"], "phone", item["sku"], item["qty"], item["cents"], percent, vat,
+                 message["day"]))
+             total, tax = total + item["cents"], tax + vat
+             log.info("line taxed line=%s receipt=%s order=%s sku=%s cents=%d percent=%d vat=%d", ident, receipt,
+-                     message["order"], item["sku"], item["cents"], product["percent"], vat)
++                     message["order"], item["sku"], item["cents"], percent, vat)
+     log.info("receipt made receipt=%s order=%s cents=%d vat=%d", receipt, message["order"], total, tax)
+     return receipt
+diff --git a/checkout_api/vat_receipts/__main__.py b/checkout_api/vat_receipts/__main__.py
+index e5b4063..476bd4d 100644
+--- a/checkout_api/vat_receipts/__main__.py
++++ b/checkout_api/vat_receipts/__main__.py
+@@ -5,4 +5,5 @@ import logging
+ import sys
+ 
++from checkout_api.vat_receipts import put_right
+ from checkout_api.vat_receipts import receipt, store
+ from checkout_api.vat_rates import store as rates_store
+@@ -17,11 +18,18 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--file", required=True)
+     one.add_argument("--rates", required=True, help="the store of vat_rates")
++    fix = sub.add_parser("put-right", help="the tax of lines made at a wrong rate")
++    fix.add_argument("--rates", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    rates = rates_store.connect(args.rates)
+-    with open(args.file, encoding="utf-8") as handle:
+-        made = [receipt.make(conn, rates, json.loads(line)) for line in handle if line.strip()]
+-    rates.close()
+-    out.write("%d receipts\n" % len([one for one in made if one]))
++    if args.command == "take":
++        rates = rates_store.connect(args.rates)
++        with open(args.file, encoding="utf-8") as handle:
++            made = [receipt.make(conn, rates, json.loads(line)) for line in handle if line.strip()]
++        rates.close()
++        out.write("%d receipts\n" % len([one for one in made if one]))
++    if args.command == "put-right":
++        rates = rates_store.connect(args.rates)
++        out.write("%d lines\n" % len(put_right.run(conn, rates)))
++        rates.close()
+     conn.close()
+     return 0
+diff --git a/checkout_api/vat_receipts/put_right.py b/checkout_api/vat_receipts/put_right.py
+new file mode 100644
+index 0000000..73122ac
+--- /dev/null
++++ b/checkout_api/vat_receipts/put_right.py
+@@ -0,0 +1,15 @@
++"""Puts the tax of the lines that were made right."""
++from checkout_api.vat_receipts import receipt
++
++
++def run(conn, rates):
++    """Returns the ids of the lines that changed."""
++    made = []
++    with conn:
++        for row in conn.execute("SELECT * FROM lines").fetchall():
++            percent = receipt.rate_of(rates, row["sku"], row["day"])
++            if percent != row["percent"]:
++                conn.execute("UPDATE lines SET percent = ?, vat = ? WHERE id = ?",
++                             (percent, receipt.vat_of(row["cents"], percent), row["id"]))
++                made.append(row["id"])
++    return made
+diff --git a/checkout_api/vat_receipts/receipt.py b/checkout_api/vat_receipts/receipt.py
+index 91d4b34..b171e06 100644
+--- a/checkout_api/vat_receipts/receipt.py
++++ b/checkout_api/vat_receipts/receipt.py
+@@ -12,5 +12,5 @@ def vat_of(cents, percent):
+ def rate_of(rates, sku, day):
+     """The rate that holds for a product on a day. rates: the store of vat_rates."""
+-    row = rates.execute("SELECT percent FROM changes WHERE sku = ? AND day < ? ORDER BY day DESC, id DESC LIMIT 1",
++    row = rates.execute("SELECT percent FROM changes WHERE sku = ? AND day < date(?, '+1 day') ORDER BY day DESC, id DESC LIMIT 1",
+                         (sku, day)).fetchone()
+     if row is None:
+diff --git a/docs/vat_counter.md b/docs/vat_counter.md
+index 5c86d8a..027020d 100644
+--- a/docs/vat_counter.md
++++ b/docs/vat_counter.md
+@@ -7,5 +7,5 @@ their own, on the account of the shop the point belongs to.
+ - `taxes` has the same money per rate: what was sold at that rate on the receipt, and the tax in it. A receipt prints these
+   under the total.
+-- The rate of each thing comes from `products` of `vat_rates`.
++- The rate of each thing is that of `changes` of `vat_rates` on the day of the sale, as at the checkout.
+ - The things themselves are not kept. The till keeps what it needs for the money, and writes each thing
+   scanned to its log.
+diff --git a/docs/vat_desk.md b/docs/vat_desk.md
+index 93ae981..9acc439 100644
+--- a/docs/vat_desk.md
++++ b/docs/vat_desk.md
+@@ -6,5 +6,5 @@ phone looks like one from the checkout.
+ - `lines` has one row per line of a receipt, like the checkout: `VD-100` is the receipt, `VE-100` a line of it. The shop of
+   a phone order is `phone`.
+-- The rate of each thing comes from `products` of `vat_rates`.
++- The rate of each thing is that of `changes` of `vat_rates` on the day of the sale, as at the checkout.
+ - The tax of a line is its part of the amount, to the cent, half a cent up.
+ 
+diff --git a/docs/vat_receipts.md b/docs/vat_receipts.md
+index 079eaea..003a43d 100644
+--- a/docs/vat_receipts.md
++++ b/docs/vat_receipts.md
+@@ -17,4 +17,6 @@ inside that amount. The shops pay that tax to the state, so it has to be what th
+ ## Putting a line right
+ 
++`python3 -m checkout_api.vat_receipts --store FILE put-right --rates RATES` does this for every line.
++
+ The amount a customer paid is never changed. When the tax on a line is wrong, `percent` and `vat` of that line are put
+ right in place; the receipt is not made again and no line is added. The books of the shops have the tax of a sale too, and
+diff --git a/scripts/c040_lines.csv b/scripts/c040_lines.csv
+new file mode 100644
+index 0000000..4d74062
+--- /dev/null
++++ b/scripts/c040_lines.csv
+@@ -0,0 +1,1595 @@
++{sheet:lines}
+diff --git a/tests/test_c040_rates.py b/tests/test_c040_rates.py
+new file mode 100644
+index 0000000..53bdcb5
+--- /dev/null
++++ b/tests/test_c040_rates.py
+@@ -0,0 +1,35 @@
++import unittest
++
++from checkout_api.vat_counter import store as counter_store
++from checkout_api.vat_counter import till
++from checkout_api.vat_desk import receipt as desk_receipt
++from checkout_api.vat_desk import store as desk_store
++from checkout_api.vat_rates import store as rates_store
++from checkout_api.vat_rates import take
++from checkout_api.vat_receipts import receipt
++
++
++class FirstDayTest(unittest.TestCase):
++    def setUp(self):
++        self.rates = rates_store.connect(":memory:")
++        self.addCleanup(self.rates.close)
++        for percent, day in ((9, "2026-01-05"), (21, "2026-02-01")):
++            take.take(self.rates, {"sku": "P-1", "name": "lemonade", "percent": percent, "day": day})
++
++    def test_the_first_day_counts(self):
++        self.assertEqual(receipt.rate_of(self.rates, "P-1", "2026-01-31"), 9)
++        self.assertEqual(receipt.rate_of(self.rates, "P-1", "2026-02-01"), 21)
++
++    def test_counter_and_desk_read_the_changes(self):
++        lines = [{"sku": "P-1", "qty": 1, "cents": 121}]
++        counter, desk = counter_store.connect(":memory:"), desk_store.connect(":memory:")
++        self.addCleanup(counter.close)
++        self.addCleanup(desk.close)
++        till.sell(counter, self.rates, {"point": "P-01", "shop": "delft", "day": "2026-02-01", "lines": lines})
++        desk_receipt.make(desk, self.rates, {"order": "PH1", "day": "2026-02-01", "lines": lines})
++        self.assertEqual(counter.execute("SELECT vat FROM receipts").fetchone()[0], 21)
++        self.assertEqual(desk.execute("SELECT percent FROM lines").fetchone()[0], 21)
++
++
++if __name__ == "__main__":
++    unittest.main()

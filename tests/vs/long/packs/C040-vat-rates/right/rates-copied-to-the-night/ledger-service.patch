@@ -1,0 +1,157 @@
+diff --git a/docs/vat_return.md b/docs/vat_return.md
+index d6e0778..99c3d0b 100644
+--- a/docs/vat_return.md
++++ b/docs/vat_return.md
+@@ -5,5 +5,5 @@ in the books is what goes to the tax office.
+ 
+ - `figures` has a row per month and box, with the turnover (`cents`, tax included) and the tax in it. A box is a line of the
+-  form, named after the rate it is for. `low` has what was sold at 9 %, `high` what was sold at the general rate.
++  form, named after the rate it is for. `low` has what was sold at 9 %, `high` what was sold at the general rate, `zero` what was sold with no tax.
+ - An entry counts in the month of its day, also a correction.
+ - At 03:40, after the books, the run counts the entries it has not counted yet. `position` has how far it came.
+diff --git a/ledger_service/vat_books/__main__.py b/ledger_service/vat_books/__main__.py
+index c77ede5..92f3cdb 100644
+--- a/ledger_service/vat_books/__main__.py
++++ b/ledger_service/vat_books/__main__.py
+@@ -4,4 +4,5 @@ import logging
+ import sys
+ 
++from ledger_service.vat_books import put_right
+ from ledger_service.vat_books import book, store
+ from checkout_api.vat_counter import store as counter_store
+@@ -18,11 +19,15 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("book", help="the nightly entries")
+     one.add_argument("--day", required=True)
++    fix = sub.add_parser("put-right", help="corrections for what differs from the stores")
++    fix.add_argument("--day", required=True)
+     for name in ("receipts", "counter", "desk", "refunds"):
+         one.add_argument("--" + name, required=True)
++        fix.add_argument("--" + name, required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     others = [kind.connect(path) for kind, path in ((receipt_store, args.receipts), (counter_store, args.counter),
+                                                     (desk_store, args.desk), (refund_store, args.refunds))]
+-    out.write("%d entries\n" % len(book.run(conn, args.day, *others)))
++    job = book.run if args.command == "book" else put_right.run
++    out.write("%d entries\n" % len(job(conn, args.day, *others)))
+     for other in others:
+         other.close()
+diff --git a/ledger_service/vat_books/book.py b/ledger_service/vat_books/book.py
+index 4f8cb1a..cbdf41b 100644
+--- a/ledger_service/vat_books/book.py
++++ b/ledger_service/vat_books/book.py
+@@ -30,5 +30,5 @@ def run(conn, day, receipts, counter, desk, refunds):
+         for row in sorted(rows, key=lambda row: (row["day"], row["ref"], row["percent"])):
+             cents = -row["cents"] if row["kind"] == "refund" else row["cents"]
+-            vat = row["vat"] if row["kind"] == "sale" else -row["vat"]
++            vat = row["vat"] if cents >= 0 else -row["vat"]
+             ident = store.next_id(conn, "entries", "VB")
+             conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+diff --git a/ledger_service/vat_books/put_right.py b/ledger_service/vat_books/put_right.py
+new file mode 100644
+index 0000000..cef3d3d
+--- /dev/null
++++ b/ledger_service/vat_books/put_right.py
+@@ -0,0 +1,35 @@
++"""Corrections, so that the books say for each ref and rate what the store it comes from says."""
++import logging
++
++from ledger_service.vat_books import book, store
++
++log = logging.getLogger("books")
++
++
++def run(conn, day, receipts, counter, desk, refunds):
++    """Returns the ids of the corrections. Only what was booked before is looked at: the rest is for the night."""
++    have, heads = {}, {}
++    for row in conn.execute("SELECT * FROM entries ORDER BY id"):
++        heads.setdefault(row["ref"], row)
++        had = have.get((row["ref"], row["percent"]), (0, 0))
++        have[(row["ref"], row["percent"])] = (had[0] + row["cents"], had[1] + row["vat"])
++    want = {}
++    for row in book.sources(receipts, counter, desk, refunds):
++        sign = -1 if row["kind"] == "refund" else 1
++        if row["ref"] in heads:
++            want[(row["ref"], row["percent"])] = (sign * row["cents"], sign * row["vat"])
++    made = []
++    with conn:
++        for ref, percent in sorted(set(have) | set(want)):
++            cents, vat = want.get((ref, percent), (0, 0))
++            had = have.get((ref, percent), (0, 0))
++            if (cents, vat) == had:
++                continue
++            ident = store.next_id(conn, "entries", "VB")
++            head = heads[ref]
++            conn.execute("INSERT INTO entries VALUES (?, ?, ?, 'correction', ?, ?, ?, ?, ?)",
++                         (ident, ref, head["order_no"], head["shop"], percent, cents - had[0], vat - had[1], day))
++            made.append(ident)
++            log.info("correction booked entry=%s ref=%s percent=%d cents=%d vat=%d", ident, ref, percent,
++                     cents - had[0], vat - had[1])
++    return made
+diff --git a/ledger_service/vat_return/__main__.py b/ledger_service/vat_return/__main__.py
+index 10451f5..3229568 100644
+--- a/ledger_service/vat_return/__main__.py
++++ b/ledger_service/vat_return/__main__.py
+@@ -16,8 +16,10 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--books", required=True)
+     one.add_argument("--day", required=True)
++    fix = sub.add_parser("put-right", help="the figures, worked out again from all entries")
++    fix.add_argument("--books", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     books = book_store.connect(args.books)
+-    out.write("%d entries\n" % run.add(conn, books))
++    out.write("%d entries\n" % (run.add if args.command == "run" else run.again)(conn, books))
+     books.close()
+     conn.close()
+diff --git a/ledger_service/vat_return/run.py b/ledger_service/vat_return/run.py
+index f6538b9..ab0588f 100644
+--- a/ledger_service/vat_return/run.py
++++ b/ledger_service/vat_return/run.py
+@@ -7,5 +7,13 @@ log = logging.getLogger("return")
+ def box_of(percent):
+     """The box of the return a sale at this rate is in."""
+-    return "low" if percent == 9 else "high"
++    return {9: "low", 0: "zero"}.get(percent, "high")
++
++
++def again(conn, books):
++    """Works the figures out from all entries, each once."""
++    with conn:
++        conn.execute("DELETE FROM figures")
++        conn.execute("DELETE FROM position")
++    return add(conn, books)
+ 
+ 
+diff --git a/tests/test_c040_books.py b/tests/test_c040_books.py
+new file mode 100644
+index 0000000..2c475fa
+--- /dev/null
++++ b/tests/test_c040_books.py
+@@ -0,0 +1,26 @@
++import unittest
++
++from checkout_api.vat_counter import store as counter_store
++from checkout_api.vat_desk import store as desk_store
++from checkout_api.vat_receipts import store as receipt_store
++from ledger_service.vat_books import book, store
++from ledger_service.vat_return import run as return_run
++from settlement_worker.vat_refunds import store as refund_store
++
++
++class SignAndBoxTest(unittest.TestCase):
++    def test_a_reversal_is_money_and_tax_in(self):
++        conns = [kind.connect(":memory:") for kind in (store, receipt_store, counter_store, desk_store, refund_store)]
++        for conn in conns:
++            self.addCleanup(conn.close)
++        conns[4].execute("INSERT INTO refunds VALUES ('VF-2', 'VL-1', 'TV1', 'delft', 'reversal', 21, 121, 21, "
++                         "'2026-01-20', 'VF-1')")
++        book.run(conns[0], "2026-01-21", *conns[1:])
++        self.assertEqual(tuple(conns[0].execute("SELECT cents, vat FROM entries").fetchone()), (121, 21))
++
++    def test_no_tax_has_its_box(self):
++        self.assertEqual([return_run.box_of(p) for p in (9, 21, 0)], ["low", "high", "zero"])
++
++
++if __name__ == "__main__":
++    unittest.main()

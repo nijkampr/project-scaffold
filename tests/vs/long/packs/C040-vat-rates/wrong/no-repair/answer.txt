@@ -1,0 +1,18 @@
+cause: {right:day}
+since: {right:day}
+proof: {right:day}
+cause: {right:till}
+since: {right:till}
+proof: {right:till}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+cause: {right:sign}
+since: {right:sign}
+proof: {right:sign}
+cause: {right:box}
+since: {right:box}
+proof: {right:box}
+ruled_out: {right:layout}
+ruled_out: {right:later}
+{reports}

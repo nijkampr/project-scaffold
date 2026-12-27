@@ -1,0 +1,89 @@
+diff --git a/settlement_worker/vat_refunds/__main__.py b/settlement_worker/vat_refunds/__main__.py
+index 8fcc1aa..70c5f8b 100644
+--- a/settlement_worker/vat_refunds/__main__.py
++++ b/settlement_worker/vat_refunds/__main__.py
+@@ -5,4 +5,5 @@ import logging
+ import sys
+ 
++from settlement_worker.vat_refunds import put_right
+ from settlement_worker.vat_refunds import refund, store
+ from checkout_api.vat_receipts import store as receipt_store
+@@ -17,12 +18,16 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--file", required=True)
+     one.add_argument("--receipts", required=True, help="the store of vat_receipts")
++    sub.add_parser("put-right", help="the tax of rows that have it of another amount")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    receipts = receipt_store.connect(args.receipts)
+-    with open(args.file, encoding="utf-8") as handle:
+-        made = [refund.take_back(conn, message) if "refund" in message else refund.make(conn, receipts, message)
+-                for message in (json.loads(line) for line in handle if line.strip())]
+-    receipts.close()
+-    out.write("%d rows\n" % len([one for one in made if one]))
++    if args.command == "take":
++        receipts = receipt_store.connect(args.receipts)
++        with open(args.file, encoding="utf-8") as handle:
++            made = [refund.take_back(conn, message) if "refund" in message else refund.make(conn, receipts, message)
++                    for message in (json.loads(line) for line in handle if line.strip())]
++        receipts.close()
++        out.write("%d rows\n" % len([one for one in made if one]))
++    else:
++        out.write("%d put right\n" % len(put_right.run(conn)))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/vat_refunds/put_right.py b/settlement_worker/vat_refunds/put_right.py
+new file mode 100644
+index 0000000..704b768
+--- /dev/null
++++ b/settlement_worker/vat_refunds/put_right.py
+@@ -0,0 +1,13 @@
++"""Puts the tax of refunds right: it is the tax of the money that went."""
++from settlement_worker.vat_refunds import refund
++
++
++def run(conn):
++    made = []
++    with conn:
++        for row in conn.execute("SELECT * FROM refunds").fetchall():
++            vat = refund.vat_of(row["cents"], row["percent"])
++            if vat != row["vat"]:
++                conn.execute("UPDATE refunds SET vat = ? WHERE id = ?", (vat, row["id"]))
++                made.append(row["id"])
++    return made
+diff --git a/settlement_worker/vat_refunds/refund.py b/settlement_worker/vat_refunds/refund.py
+index 7efacbb..8ce8330 100644
+--- a/settlement_worker/vat_refunds/refund.py
++++ b/settlement_worker/vat_refunds/refund.py
+@@ -25,6 +25,7 @@ def make(conn, receipts, message):
+     with conn:
+         cents = message["cents"]
++        left = line["cents"] - given(conn, line["id"])
++        cents = left if cents > left else cents
+         vat = vat_of(cents, line["percent"])
+-        cents = min(cents, line["cents"] - given(conn, line["id"]))
+         if cents <= 0:
+             return None
+diff --git a/tests/test_c040_refunds.py b/tests/test_c040_refunds.py
+new file mode 100644
+index 0000000..788379a
+--- /dev/null
++++ b/tests/test_c040_refunds.py
+@@ -0,0 +1,18 @@
++import unittest
++
++from checkout_api.vat_receipts import store as receipt_store
++from settlement_worker.vat_refunds import refund, store
++
++
++class TaxOfTheMoneyTest(unittest.TestCase):
++    def test_an_amount_that_is_cut_has_its_own_tax(self):
++        conn, receipts = store.connect(":memory:"), receipt_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        self.addCleanup(receipts.close)
++        receipts.execute("INSERT INTO lines VALUES ('VL-1', 'VR-1', 'TV1', 'delft', 'P-2', 1, 605, 21, 105, '2026-01-19')")
++        refund.make(conn, receipts, {"line": "VL-1", "cents": 700, "day": "2026-01-20"})
++        self.assertEqual(tuple(conn.execute("SELECT cents, vat FROM refunds").fetchone()), (605, 105))
++
++
++if __name__ == "__main__":
++    unittest.main()

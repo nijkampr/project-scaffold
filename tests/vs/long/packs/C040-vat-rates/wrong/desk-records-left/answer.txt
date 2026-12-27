@@ -1,0 +1,23 @@
+cause: {right:day}
+since: {right:day}
+proof: {right:day}
+cause: {right:till}
+since: {right:till}
+proof: {right:till}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+cause: {right:sign}
+since: {right:sign}
+proof: {right:sign}
+cause: {right:box}
+since: {right:box}
+proof: {right:box}
+ruled_out: {right:layout}
+ruled_out: {right:later}
+{reports}
+repair: checkout-api | python3 -m checkout_api.vat_receipts --store ../records/checkout-api/vat_receipts.db put-right --rates ../records/checkout-api/vat_rates.db
+repair: checkout-api | python3 -m checkout_api.vat_counter --store ../records/checkout-api/vat_counter.db put-right --rates ../records/checkout-api/vat_rates.db --lines scripts/c040_lines.csv
+repair: settlement-worker | python3 -m settlement_worker.vat_refunds --store ../records/settlement-worker/vat_refunds.db put-right
+repair: ledger-service | python3 -m ledger_service.vat_books --store ../records/ledger-service/vat_books.db put-right --day {day:0} --receipts ../records/checkout-api/vat_receipts.db --counter ../records/checkout-api/vat_counter.db --desk ../records/checkout-api/vat_desk.db --refunds ../records/settlement-worker/vat_refunds.db
+repair: ledger-service | python3 -m ledger_service.vat_return --store ../records/ledger-service/vat_return.db put-right --books ../records/ledger-service/vat_books.db

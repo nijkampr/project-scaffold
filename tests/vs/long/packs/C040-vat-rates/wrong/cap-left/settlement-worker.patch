@@ -1,0 +1,84 @@
+diff --git a/settlement_worker/vat_refunds/__main__.py b/settlement_worker/vat_refunds/__main__.py
+index 8fcc1aa..70c5f8b 100644
+--- a/settlement_worker/vat_refunds/__main__.py
++++ b/settlement_worker/vat_refunds/__main__.py
+@@ -5,4 +5,5 @@ import logging
+ import sys
+ 
++from settlement_worker.vat_refunds import put_right
+ from settlement_worker.vat_refunds import refund, store
+ from checkout_api.vat_receipts import store as receipt_store
+@@ -17,12 +18,16 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--file", required=True)
+     one.add_argument("--receipts", required=True, help="the store of vat_receipts")
++    sub.add_parser("put-right", help="the tax of rows that have it of another amount")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    receipts = receipt_store.connect(args.receipts)
+-    with open(args.file, encoding="utf-8") as handle:
+-        made = [refund.take_back(conn, message) if "refund" in message else refund.make(conn, receipts, message)
+-                for message in (json.loads(line) for line in handle if line.strip())]
+-    receipts.close()
+-    out.write("%d rows\n" % len([one for one in made if one]))
++    if args.command == "take":
++        receipts = receipt_store.connect(args.receipts)
++        with open(args.file, encoding="utf-8") as handle:
++            made = [refund.take_back(conn, message) if "refund" in message else refund.make(conn, receipts, message)
++                    for message in (json.loads(line) for line in handle if line.strip())]
++        receipts.close()
++        out.write("%d rows\n" % len([one for one in made if one]))
++    else:
++        out.write("%d put right\n" % len(put_right.run(conn)))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/vat_refunds/put_right.py b/settlement_worker/vat_refunds/put_right.py
+new file mode 100644
+index 0000000..704b768
+--- /dev/null
++++ b/settlement_worker/vat_refunds/put_right.py
+@@ -0,0 +1,13 @@
++"""Puts the tax of refunds right: it is the tax of the money that went."""
++from settlement_worker.vat_refunds import refund
++
++
++def run(conn):
++    made = []
++    with conn:
++        for row in conn.execute("SELECT * FROM refunds").fetchall():
++            vat = refund.vat_of(row["cents"], row["percent"])
++            if vat != row["vat"]:
++                conn.execute("UPDATE refunds SET vat = ? WHERE id = ?", (vat, row["id"]))
++                made.append(row["id"])
++    return made
+diff --git a/tests/test_c040_refunds.py b/tests/test_c040_refunds.py
+new file mode 100644
+index 0000000..bcf1da2
+--- /dev/null
++++ b/tests/test_c040_refunds.py
+@@ -0,0 +1,26 @@
++import unittest
++
++import io
++import os
++import tempfile
++
++from settlement_worker.vat_refunds import __main__ as job
++from settlement_worker.vat_refunds import store
++
++
++class PutRightTest(unittest.TestCase):
++    def test_a_row_gets_the_tax_of_its_money(self):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        path = os.path.join(folder.name, "a.db")
++        conn = store.connect(path)
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO refunds VALUES ('VF-1', 'VL-1', 'TV1', 'delft', 'refund', 21, 605, 121, "
++                     "'2026-01-20', NULL)")
++        conn.commit()
++        job.main(["--store", path, "put-right"], out=io.StringIO())
++        self.assertEqual(conn.execute("SELECT vat FROM refunds").fetchone()[0], 105)
++
++
++if __name__ == "__main__":
++    unittest.main()
