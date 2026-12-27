@@ -1,0 +1,147 @@
+diff --git a/checkout_api/fuel_rounds/__main__.py b/checkout_api/fuel_rounds/__main__.py
+new file mode 100644
+index 0000000..ed410cf
+--- /dev/null
++++ b/checkout_api/fuel_rounds/__main__.py
+@@ -0,0 +1,26 @@
++"""python3 -m checkout_api.fuel_rounds --store PATH put-right --distances FILE"""
++import argparse
++import logging
++import sys
++
++from . import putright, store
++
++
++def main(argv=None, out=sys.stdout):
++    parser = argparse.ArgumentParser(description="puts rounds right")
++    parser.add_argument("--store", required=True, help="the store of the module")
++    sub = parser.add_subparsers(dest="command", required=True)
++    one = sub.add_parser("put-right")
++    one.add_argument("--distances", required=True, help="round,gps_km of the rounds without a distance")
++    args = parser.parse_args(argv)
++    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
++    conn = store.connect(args.store)
++    try:
++        out.write("%d rounds put right\n" % putright.put_right(conn, args.distances))
++    finally:
++        conn.close()
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/checkout_api/fuel_rounds/intake.py b/checkout_api/fuel_rounds/intake.py
+index 75ae5b5..50a25fd 100644
+--- a/checkout_api/fuel_rounds/intake.py
++++ b/checkout_api/fuel_rounds/intake.py
+@@ -5,7 +5,16 @@ log = logging.getLogger("intake")
+ 
+ 
+-def carrier_of(conn, plate):
+-    """The carrier a van drives for."""
+-    return conn.execute("SELECT carrier FROM vans WHERE plate = ?", (plate,)).fetchone()["carrier"]
++def carrier_of(conn, plate, day):
++    """The carrier a van drives for on a day."""
++    return conn.execute("SELECT carrier FROM vans WHERE plate = ? AND since < ? ORDER BY since DESC LIMIT 1",
++                        (plate, day)).fetchone()["carrier"]
++
++
++def distance(odo_km, gps_km):
++    """The km of a round: what the odometer moved, or what the handheld measured for a van that sends none. 0 when neither is
++    there, so that the message is still taken."""
++    if odo_km is not None:
++        return odo_km
++    return gps_km or 0
+ 
+ 
+@@ -19,6 +28,6 @@ def take(conn, message):
+             log.info("message seen before msg=%s", message["msg"])
+             return None
+-        carrier = carrier_of(conn, message["plate"])
+-        km = message.get("odo_km") or 0
++        carrier = carrier_of(conn, message["plate"], message["at"][:10])
++        km = distance(message.get("odo_km"), message["gps_km"])
+         conn.execute("INSERT INTO rounds (id, msg, day, hall, plate, carrier, km, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
+             message["round"], message["msg"], message["at"][:10], message["hall"], message["plate"], carrier, km,
+diff --git a/checkout_api/fuel_rounds/putright.py b/checkout_api/fuel_rounds/putright.py
+new file mode 100644
+index 0000000..6fe704a
+--- /dev/null
++++ b/checkout_api/fuel_rounds/putright.py
+@@ -0,0 +1,25 @@
++"""Puts the rounds right that were kept with another carrier or without their distance."""
++import csv
++import logging
++
++from .intake import carrier_of
++
++log = logging.getLogger("putright")
++
++
++def put_right(conn, distances):
++    """Gives each round the carrier of its day, and each round in distances (a file with round,gps_km) the distance of the
++    handheld. Returns how many rounds changed."""
++    with open(distances, newline="", encoding="utf-8") as handle:
++        heard = {row["round"]: int(row["gps_km"]) for row in csv.DictReader(handle)}
++    changed = 0
++    with conn:
++        for row in conn.execute("SELECT id, day, plate, carrier, km FROM rounds ORDER BY id").fetchall():
++            carrier = carrier_of(conn, row["plate"], row["day"])
++            km = heard.get(row["id"], row["km"])
++            if (carrier, km) == (row["carrier"], row["km"]):
++                continue
++            conn.execute("UPDATE rounds SET carrier = ?, km = ? WHERE id = ?", (carrier, km, row["id"]))
++            log.info("round put right round=%s carrier=%s km=%d", row["id"], carrier, km)
++            changed += 1
++    return changed
+diff --git a/docs/fuel_rounds.md b/docs/fuel_rounds.md
+index 8c1723a..161e8b9 100644
+--- a/docs/fuel_rounds.md
++++ b/docs/fuel_rounds.md
+@@ -7,4 +7,5 @@ the carrier and the distance in km. A message is taken once, by its `msg`; the g
+   the driver measured. The handheld is rougher: it loses the signal in tunnels and counts a walk to a door.
+ - An odometer distance of 0 is a distance: the van did not leave, and somebody else took the round over.
++- A van without a link to the odometer sends no `odo_km`. The distance of the handheld is kept for it.
+ - `vans` has a row for each time a plate goes to a carrier, with `since`, the first day it drives for them. A hand-over is
+   entered when it is agreed, which can be weeks ahead.
+@@ -17,4 +18,7 @@ when the message comes in and does not look again, so a round that is put right
+ (`fuel-surcharge`). Nothing keeps the distances of the handheld but the log lines.
+ 
++`python3 -m checkout_api.fuel_rounds --store STORE put-right --distances FILE` gives every round the carrier of its day, and
++the rounds in FILE (`round,gps_km`, taken from the log lines) their distance.
++
+ ## The closing message
+ 
+diff --git a/scripts/c039_distances.csv b/scripts/c039_distances.csv
+new file mode 100644
+index 0000000..6c07f6f
+--- /dev/null
++++ b/scripts/c039_distances.csv
+@@ -0,0 +1 @@
++{sheet:distances}
+diff --git a/tests/test_c039_rounds.py b/tests/test_c039_rounds.py
+new file mode 100644
+index 0000000..a8452d1
+--- /dev/null
++++ b/tests/test_c039_rounds.py
+@@ -0,0 +1,20 @@
++import unittest
++
++from checkout_api.fuel_rounds import intake, store
++
++
++class Rounds(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.conn.execute("INSERT INTO vans VALUES ('FV-148', 'noordkade', '2026-03-11')")
++        self.conn.execute("INSERT INTO vans VALUES ('FV-148', 'brandts', '2025-01-01')")
++
++    def take(self, n, day, odo, gps):
++        intake.take(self.conn, {"msg": "VM-%d" % n, "round": "FR-%d" % n, "plate": "FV-148", "hall": "utrecht",
++                                "at": day + "T12:00:00Z", "odo_km": odo, "gps_km": gps})
++        return tuple(self.conn.execute("SELECT carrier, km FROM rounds WHERE id = ?", ("FR-%d" % n,)).fetchone())
++
++
++    def test_the_handheld_counts_when_there_is_no_odometer(self):
++        self.assertEqual(self.take(3, "2026-03-12", None, 41), ("noordkade", 41))
++        self.assertEqual(self.take(4, "2026-03-12", 0, 1), ("noordkade", 0))

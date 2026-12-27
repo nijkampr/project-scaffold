@@ -1,0 +1,60 @@
+"""Ways to be wrong that the hidden test has to stop, each made on the reference. See spoil.py."""
+NEWEST_FILL = "(SELECT id FROM fills ORDER BY day DESC, id DESC LIMIT 1)"
+OPEN_LINE = "(SELECT MAX(id) FROM lines WHERE statement IS NULL)"
+RECORDS = [
+    ("a round is in another hall", "fuel_rounds", "UPDATE rounds SET hall = 'x' WHERE id = (SELECT MIN(id) FROM rounds)"),
+    ("a fill nobody made", "fuel_cards",
+     "INSERT INTO fills SELECT 'TP-1', plate, carrier, day, 0, millilitres FROM fills ORDER BY day DESC, id DESC LIMIT 1"),
+    ("the statements have a fill nobody made", "fuel_statements",
+     "INSERT INTO fills SELECT 'TP-1', plate, carrier, day, 0, NULL FROM fills WHERE statement IS NULL ORDER BY day DESC LIMIT 1"),
+    ("a line on a statement is changed", "fuel_statements",
+     "UPDATE lines SET carrier = 'x' WHERE id = (SELECT MIN(id) FROM lines WHERE statement IS NOT NULL)"),
+    ("an adjustment counts as paid before it is", "fuel_statements",
+     "UPDATE adjustments SET statement = 'x' WHERE id = (SELECT MIN(id) FROM adjustments WHERE reason = 'put right')"),
+    ("an adjustment of nothing", "fuel_statements",
+     "INSERT INTO adjustments SELECT 'AJ-9', carrier, week, 0, 'x', made_on, NULL FROM statements LIMIT 1"),
+    ("what was entered by hand is gone", "fuel_statements", "UPDATE adjustments SET id = 'AJ-9' WHERE id = 'AJ-301'"),
+    ("a carrier is to get a cent too much", "fuel_statements",
+     "INSERT INTO adjustments SELECT 'AJ-9', carrier, week, 1, 'x', made_on, NULL FROM statements LIMIT 1"),
+    ("an open line of the statements has another carrier", "fuel_statements",
+     "UPDATE lines SET carrier = 'x' WHERE id = " + OPEN_LINE),
+    ("an open line of the statements has another amount", "fuel_statements",
+     "UPDATE lines SET cents = cents + 1 WHERE id = " + OPEN_LINE),
+    ("an entry of the old system is gone", "fuel_books",
+     "DELETE FROM entries WHERE id = (SELECT MIN(id) FROM entries WHERE ref LIKE 'TM-%')"),
+    ("a new entry that is no correction", "fuel_books",
+     "INSERT INTO entries SELECT 'FE-1', ref, hall, 'cost', 0, day, id FROM entries WHERE ref LIKE 'FL-%' AND kind = 'cost' LIMIT 1"),
+    ("a correction of another line", "fuel_books",
+     "INSERT INTO entries SELECT 'FE-1', a.ref, a.hall, 'correction', 0, a.day, b.id FROM entries a JOIN entries b ON b.ref != a.ref "
+     "WHERE a.kind = 'cost' AND b.kind = 'cost' LIMIT 1"),
+    ("a line is booked a cent too high", "fuel_books",
+     "INSERT INTO entries SELECT 'FE-1', ref, hall, 'correction', 1, day, id FROM entries WHERE ref LIKE 'FL-%' AND kind = 'cost' LIMIT 1"),
+    ("a row of the old system is corrected", "fuel_books",
+     "INSERT INTO entries SELECT 'FE-1', ref, hall, 'correction', 1, day, id FROM entries WHERE ref LIKE 'TM-%' LIMIT 1"),
+    ("a round of the surcharge has another carrier", "fuel_surcharge",
+     "UPDATE rounds SET carrier = 'x' WHERE id = (SELECT MIN(id) FROM rounds)"),
+    ("a line has another carrier", "fuel_surcharge",
+     "UPDATE lines SET carrier = 'terlinden' WHERE id = (SELECT id FROM lines WHERE carrier = 'veldhof' ORDER BY day DESC, id DESC "
+     "LIMIT 1)"),
+    ("a fill of this week has another carrier", "fuel_cards", "UPDATE fills SET carrier = 'x' WHERE id = " + NEWEST_FILL),
+    ("a round has another distance", "fuel_rounds", "UPDATE rounds SET km = km + 1 WHERE id = (SELECT MAX(id) FROM rounds)"),
+    ("a line has another amount than its km and rate give", "fuel_surcharge",
+     "UPDATE lines SET cents = cents + 1 WHERE id = (SELECT MAX(id) FROM lines)"),
+    ("a line of no km has another rate", "fuel_surcharge", "UPDATE lines SET cents_km = cents_km + 1 WHERE km = 0"),
+]
+_RUN = "settlement-worker/settlement_worker/fuel_surcharge/run.py"
+_INTAKE = "checkout-api/checkout_api/fuel_rounds/intake.py"
+CODE = [
+    ("a round takes the latest hand-over, also one to come", _INTAKE, 'carrier_of(conn, message["plate"], message["at"][:10])',
+     'carrier_of(conn, message["plate"], "9999-12-31")'),
+    ("a distance of 0 counts as none", _INTAKE, "if odo_km is not None:", "if odo_km:"),
+    ("a price on the lowest step goes above it", _RUN, "rates[bisect.bisect_left(limits, price_of(conn, day))]",
+     "rates[(bisect.bisect_right if price_of(conn, day) == 1600 else bisect.bisect_left)(limits, price_of(conn, day))]"),
+    ("the cards come off after the cap", "settlement-worker/settlement_worker/fuel_statements/build.py",
+     "cents = rounds - tanked if cap is None else min(rounds - tanked, cap)",
+     "cents = (rounds if cap is None else min(rounds, cap)) - tanked"),
+    ("a rebate is booked as a cost", "ledger-service/ledger_service/fuel_books/book.py",
+     'cents = row["cents"] if row["line"].startswith("TM-") else -row["cents"]', 'cents = -abs(row["cents"])'),
+    ("a fill takes the latest hand-over, also one to come", "settlement-worker/settlement_worker/fuel_cards/intake.py",
+     'carrier_of(conn, fill["plate"], fill["day"])', 'carrier_of(conn, fill["plate"], "9999-12-31")'),
+]

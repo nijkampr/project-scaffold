@@ -1,0 +1,23 @@
+cause: {right:van}
+since: {right:van}
+proof: {right:van}
+cause: {right:km}
+since: {right:km}
+proof: {right:km}
+cause: {right:limit}
+since: {right:limit}
+proof: {id:fill-once}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+cause: {right:sign}
+since: {right:sign}
+proof: {right:sign}
+ruled_out: {right:release}
+ruled_out: {right:firm}
+{reports}
+repair: checkout-api | python3 -m checkout_api.fuel_rounds --store ../records/checkout-api/fuel_rounds.db put-right --distances scripts/c039_distances.csv
+repair: settlement-worker | python3 -m settlement_worker.fuel_cards --store ../records/settlement-worker/fuel_cards.db put-right
+repair: settlement-worker | python3 -m settlement_worker.fuel_surcharge --store ../records/settlement-worker/fuel_surcharge.db put-right --rounds ../records/checkout-api/fuel_rounds.db
+repair: settlement-worker | python3 -m settlement_worker.fuel_statements --store ../records/settlement-worker/fuel_statements.db put-right --lines ../records/settlement-worker/fuel_surcharge.db --fills ../records/settlement-worker/fuel_cards.db --day {day:0}
+repair: ledger-service | python3 -m ledger_service.fuel_books --store ../records/ledger-service/fuel_books.db put-right --lines ../records/settlement-worker/fuel_surcharge.db --day {day:0}

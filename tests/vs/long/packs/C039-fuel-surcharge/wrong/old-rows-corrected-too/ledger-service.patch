@@ -1,0 +1,95 @@
+diff --git a/ledger_service/fuel_books/__main__.py b/ledger_service/fuel_books/__main__.py
+index 8b88c50..9028e1d 100644
+--- a/ledger_service/fuel_books/__main__.py
++++ b/ledger_service/fuel_books/__main__.py
+@@ -4,5 +4,5 @@ import logging
+ import sys
+ 
+-from . import book, store
++from . import book, putright, store
+ 
+ 
+@@ -13,9 +13,15 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("book")
+     one.add_argument("--day", required=True)
++    two = sub.add_parser("put-right")
++    two.add_argument("--lines", required=True, help="the store of the surcharge, put right before")
++    two.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+     conn = store.connect(args.store)
+     try:
+-        out.write("%d entries\n" % len(book.book(conn, args.day)))
++        if args.command == "put-right":
++            out.write("%d corrections\n" % putright.put_right(conn, args.lines, args.day))
++        else:
++            out.write("%d entries\n" % len(book.book(conn, args.day)))
+     finally:
+         conn.close()
+diff --git a/ledger_service/fuel_books/book.py b/ledger_service/fuel_books/book.py
+index 3f6a6f2..19313f9 100644
+--- a/ledger_service/fuel_books/book.py
++++ b/ledger_service/fuel_books/book.py
+@@ -17,5 +17,5 @@ def book(conn, day):
+                             (day,)).fetchall()
+         for row in rows:
+-            cents = -abs(row["cents"])
++            cents = row["cents"] if row["line"].startswith("TM-") else -row["cents"]
+             ident = next_id(conn)
+             conn.execute("INSERT INTO entries VALUES (?, ?, ?, 'cost', ?, ?, NULL)", (ident, row["line"], row["hall"], cents, day))
+diff --git a/ledger_service/fuel_books/putright.py b/ledger_service/fuel_books/putright.py
+new file mode 100644
+index 0000000..9aacccb
+--- /dev/null
++++ b/ledger_service/fuel_books/putright.py
+@@ -0,0 +1,32 @@
++"""Books the difference for lines whose entries do not add up to what the line cost."""
++import logging
++import sqlite3
++
++from .book import next_id
++
++log = logging.getLogger("putright")
++
++
++def put_right(conn, lines_store, day):
++    """lines_store is the store of the surcharge, put right before. Returns how many corrections were booked."""
++    source = sqlite3.connect(lines_store)
++    cost = dict(source.execute("SELECT id, cents FROM lines"))
++    source.close()
++    made = 0
++    with conn:
++        for entry in conn.execute("SELECT * FROM entries WHERE kind = 'cost' ORDER BY id").fetchall():
++            if entry["ref"] not in cost:
++                if entry["ref"].startswith("TM-") and entry["cents"] < 0:
++                    cost[entry["ref"]] = entry["cents"]
++                else:
++                    continue
++            booked = conn.execute("SELECT SUM(cents) FROM entries WHERE ref = ?", (entry["ref"],)).fetchone()[0]
++            missing = -cost[entry["ref"]] - booked
++            if not missing:
++                continue
++            ident = next_id(conn)
++            conn.execute("INSERT INTO entries VALUES (?, ?, ?, 'correction', ?, ?, ?)",
++                         (ident, entry["ref"], entry["hall"], missing, day, entry["id"]))
++            log.info("correction booked entry=%s ref=%s cents=%d", ident, entry["ref"], missing)
++            made += 1
++    return made
+diff --git a/tests/test_c039_books.py b/tests/test_c039_books.py
+new file mode 100644
+index 0000000..0e5e1e7
+--- /dev/null
++++ b/tests/test_c039_books.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service.fuel_books import book, store
++
++
++class Sign(unittest.TestCase):
++    def test_money_that_comes_in_is_above_zero(self):
++        conn = store.connect(":memory:")
++        for line, cents in (("FL-1", 320), ("FL-2", -90), ("TM-3", -500)):
++            conn.execute("INSERT INTO incoming VALUES (?, 'FR-1', 'utrecht', ?, '2026-03-10')", (line, cents))
++        book.book(conn, "2026-03-11")
++        self.assertEqual([r[0] for r in conn.execute("SELECT cents FROM entries ORDER BY ref")], [-320, 90, -500])

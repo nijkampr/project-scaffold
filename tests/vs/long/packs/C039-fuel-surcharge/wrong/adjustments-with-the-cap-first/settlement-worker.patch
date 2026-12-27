@@ -1,0 +1,309 @@
+diff --git a/settlement_worker/fuel_cards/__main__.py b/settlement_worker/fuel_cards/__main__.py
+new file mode 100644
+index 0000000..701e368
+--- /dev/null
++++ b/settlement_worker/fuel_cards/__main__.py
+@@ -0,0 +1,25 @@
++"""python3 -m settlement_worker.fuel_cards --store PATH put-right"""
++import argparse
++import logging
++import sys
++
++from . import putright, store
++
++
++def main(argv=None, out=sys.stdout):
++    parser = argparse.ArgumentParser(description="puts fills right")
++    parser.add_argument("--store", required=True, help="the store of the module")
++    sub = parser.add_subparsers(dest="command", required=True)
++    one = sub.add_parser("put-right")
++    args = parser.parse_args(argv)
++    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
++    conn = store.connect(args.store)
++    try:
++        out.write("%d fills put right\n" % putright.put_right(conn))
++    finally:
++        conn.close()
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/settlement_worker/fuel_cards/intake.py b/settlement_worker/fuel_cards/intake.py
+index 1df3306..4256427 100644
+--- a/settlement_worker/fuel_cards/intake.py
++++ b/settlement_worker/fuel_cards/intake.py
+@@ -5,7 +5,8 @@ log = logging.getLogger("fills")
+ 
+ 
+-def carrier_of(conn, plate):
+-    """The carrier a van drives for."""
+-    return conn.execute("SELECT carrier FROM vans WHERE plate = ?", (plate,)).fetchone()["carrier"]
++def carrier_of(conn, plate, day):
++    """The carrier a van drives for on a day."""
++    return conn.execute("SELECT carrier FROM vans WHERE plate = ? AND since <= ? ORDER BY since DESC LIMIT 1",
++                        (plate, day)).fetchone()["carrier"]
+ 
+ 
+@@ -15,5 +16,5 @@ def take(conn, fill):
+         if conn.execute("SELECT 1 FROM fills WHERE id = ?", (fill["id"],)).fetchone():
+             return None
+-        carrier = carrier_of(conn, fill["plate"])
++        carrier = carrier_of(conn, fill["plate"], fill["day"])
+         conn.execute("INSERT INTO fills VALUES (?, ?, ?, ?, ?, ?)", (
+             fill["id"], fill["plate"], carrier, fill["day"], fill["cents"], fill["millilitres"]))
+diff --git a/settlement_worker/fuel_cards/putright.py b/settlement_worker/fuel_cards/putright.py
+new file mode 100644
+index 0000000..6b46d1e
+--- /dev/null
++++ b/settlement_worker/fuel_cards/putright.py
+@@ -0,0 +1,19 @@
++"""Puts the carrier of the fills right."""
++import logging
++
++from .intake import carrier_of
++
++log = logging.getLogger("putright")
++
++
++def put_right(conn):
++    """Gives each fill the carrier of its day. Returns how many changed."""
++    changed = 0
++    with conn:
++        for row in conn.execute("SELECT id, plate, carrier, day FROM fills ORDER BY id").fetchall():
++            carrier = carrier_of(conn, row["plate"], row["day"])
++            if carrier != row["carrier"]:
++                conn.execute("UPDATE fills SET carrier = ? WHERE id = ?", (carrier, row["id"]))
++                log.info("fill put right fill=%s carrier=%s", row["id"], carrier)
++                changed += 1
++    return changed
+diff --git a/settlement_worker/fuel_statements/__main__.py b/settlement_worker/fuel_statements/__main__.py
+index b2d872f..3f0afef 100644
+--- a/settlement_worker/fuel_statements/__main__.py
++++ b/settlement_worker/fuel_statements/__main__.py
+@@ -4,5 +4,5 @@ import logging
+ import sys
+ 
+-from . import build, store
++from . import build, putright, store
+ 
+ 
+@@ -13,9 +13,16 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("build")
+     one.add_argument("--day", required=True)
++    two = sub.add_parser("put-right")
++    two.add_argument("--lines", required=True, help="the store of the surcharge, put right before")
++    two.add_argument("--fills", required=True, help="the store of the cards, put right before")
++    two.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+     conn = store.connect(args.store)
+     try:
+-        out.write("%d statements\n" % len(build.build(conn, args.day)))
++        if args.command == "put-right":
++            out.write("%d rows put right\n" % putright.put_right(conn, args.lines, args.fills, args.day))
++        else:
++            out.write("%d statements\n" % len(build.build(conn, args.day)))
+     finally:
+         conn.close()
+diff --git a/settlement_worker/fuel_statements/build.py b/settlement_worker/fuel_statements/build.py
+index f52b312..335f95b 100644
+--- a/settlement_worker/fuel_statements/build.py
++++ b/settlement_worker/fuel_statements/build.py
+@@ -33,7 +33,6 @@ def build(conn, day):
+             rounds = total(conn, "lines", carrier, week, day)
+             cap = cap_of(conn, carrier)
+-            cents = rounds if cap is None else min(rounds, cap)
+             tanked = total(conn, "fills", carrier, week, day)
+-            cents -= tanked
++            cents = rounds - tanked if cap is None else min(rounds - tanked, cap)
+             cents += conn.execute("SELECT COALESCE(SUM(cents), 0) FROM adjustments WHERE carrier = ? AND statement IS NULL",
+                                   (carrier,)).fetchone()[0]
+diff --git a/settlement_worker/fuel_statements/putright.py b/settlement_worker/fuel_statements/putright.py
+new file mode 100644
+index 0000000..fae4459
+--- /dev/null
++++ b/settlement_worker/fuel_statements/putright.py
+@@ -0,0 +1,51 @@
++"""Puts the statements right without changing one: the copies that are on none are changed like their source, and what a
++statement should have said less what has been paid or entered for its week goes into adjustments."""
++import datetime as dt
++import logging
++import sqlite3
++
++from .build import cap_of
++
++log = logging.getLogger("putright")
++
++
++def read(path, sql):
++    conn = sqlite3.connect(path)
++    rows = conn.execute(sql).fetchall()
++    conn.close()
++    return rows
++
++
++def due(conn, lines, fills, carrier, week):
++    """What the carrier is to get for a week."""
++    end = (dt.date.fromisoformat(week) + dt.timedelta(days=7)).isoformat()
++    mine = lambda rows: sum(cents for _, who, day, cents in rows if who == carrier and week <= day < end)
++    cents, cap = mine(lines), cap_of(conn, carrier)
++    return (cents if cap is None else min(cents, cap)) - mine(fills)
++
++
++def put_right(conn, lines_store, fills_store, day):
++    """Returns how many rows were changed or added."""
++    lines = read(lines_store, "SELECT id, carrier, day, cents FROM lines")
++    fills = read(fills_store, "SELECT id, carrier, day, cents FROM fills")
++    changed = 0
++    with conn:
++        for ident, carrier, _, cents in lines:
++            changed += conn.execute("UPDATE lines SET carrier = ?, cents = ? WHERE id = ? AND statement IS NULL "
++                                    "AND (carrier != ? OR cents != ?)", (carrier, cents, ident, carrier, cents)).rowcount
++        for ident, carrier, _, _ in fills:
++            changed += conn.execute("UPDATE fills SET carrier = ? WHERE id = ? AND statement IS NULL AND carrier != ?",
++                                    (carrier, ident, carrier)).rowcount
++        for row in conn.execute("SELECT * FROM statements ORDER BY week, carrier").fetchall():
++            carrier, week = row["carrier"], row["week"]
++            carried = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM adjustments WHERE statement = ?", (row["id"],)).fetchone()[0]
++            entered = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM adjustments WHERE carrier = ? AND week = ?",
++                                   (carrier, week)).fetchone()[0]
++            missing = due(conn, lines, fills, carrier, week) - (row["cents"] - carried) - entered
++            if missing:
++                number = conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0]
++                ident = "AJ-%s-%s-%d" % (carrier, week.replace("-", ""), number)
++                conn.execute("INSERT INTO adjustments VALUES (?, ?, ?, ?, 'put right', ?, NULL)", (ident, carrier, week, missing, day))
++                log.info("adjustment made adjustment=%s carrier=%s week=%s cents=%d", ident, carrier, week, missing)
++                changed += 1
++    return changed
+diff --git a/settlement_worker/fuel_surcharge/__main__.py b/settlement_worker/fuel_surcharge/__main__.py
+index 8e821b4..9e58eb7 100644
+--- a/settlement_worker/fuel_surcharge/__main__.py
++++ b/settlement_worker/fuel_surcharge/__main__.py
+@@ -4,5 +4,5 @@ import logging
+ import sys
+ 
+-from . import run, store
++from . import putright, run, store
+ 
+ 
+@@ -13,9 +13,14 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("run")
+     one.add_argument("--day", required=True)
++    two = sub.add_parser("put-right")
++    two.add_argument("--rounds", required=True, help="the store of the rounds, put right before")
+     args = parser.parse_args(argv)
+     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+     conn = store.connect(args.store)
+     try:
+-        out.write("%d lines\n" % len(run.run(conn, args.day)))
++        if args.command == "put-right":
++            out.write("%d lines put right\n" % putright.put_right(conn, args.rounds))
++        else:
++            out.write("%d lines\n" % len(run.run(conn, args.day)))
+     finally:
+         conn.close()
+diff --git a/settlement_worker/fuel_surcharge/putright.py b/settlement_worker/fuel_surcharge/putright.py
+new file mode 100644
+index 0000000..0987df7
+--- /dev/null
++++ b/settlement_worker/fuel_surcharge/putright.py
+@@ -0,0 +1,28 @@
++"""Puts the lines right: the carrier and distance of the round as they are now, and the rate of the band."""
++import logging
++import sqlite3
++
++from .run import rate_of
++
++log = logging.getLogger("putright")
++
++
++def put_right(conn, rounds):
++    """rounds is the store of the rounds. Returns how many lines changed."""
++    source = sqlite3.connect(rounds)
++    now = {row[0]: (row[1], row[2]) for row in source.execute("SELECT id, carrier, km FROM rounds")}
++    source.close()
++    changed, tables = 0, {}
++    with conn:
++        for round_id, (carrier, km) in now.items():
++            conn.execute("UPDATE rounds SET carrier = ?, km = ? WHERE id = ?", (carrier, km, round_id))
++        for line in conn.execute("SELECT * FROM lines ORDER BY id").fetchall():
++            carrier, km = now.get(line["round"], (line["carrier"], line["km"]))
++            rate = rate_of(conn, carrier, line["day"], tables)
++            if (carrier, km, rate) == (line["carrier"], line["km"], line["cents_km"]):
++                continue
++            conn.execute("UPDATE lines SET carrier = ?, km = ?, cents_km = ?, cents = ? WHERE id = ?",
++                         (carrier, km, rate, km * rate, line["id"]))
++            log.info("line put right line=%s carrier=%s km=%d cents_km=%d cents=%d", line["id"], carrier, km, rate, km * rate)
++            changed += 1
++    return changed
+diff --git a/settlement_worker/fuel_surcharge/run.py b/settlement_worker/fuel_surcharge/run.py
+index 43cf51e..ed000da 100644
+--- a/settlement_worker/fuel_surcharge/run.py
++++ b/settlement_worker/fuel_surcharge/run.py
+@@ -33,5 +33,5 @@ def rate_of(conn, carrier, day, tables):
+         tables[contract] = ([row["upto_milli"] for row in rows], [row["cents_km"] for row in rows])
+     limits, rates = tables[contract]
+-    return rates[bisect.bisect_right(limits, price_of(conn, day))]
++    return rates[bisect.bisect_left(limits, price_of(conn, day))]
+ 
+ 
+diff --git a/tests/test_c039_cards.py b/tests/test_c039_cards.py
+new file mode 100644
+index 0000000..30294dd
+--- /dev/null
++++ b/tests/test_c039_cards.py
+@@ -0,0 +1,13 @@
++import unittest
++
++from settlement_worker.fuel_cards import intake, store
++
++
++class Fills(unittest.TestCase):
++    def test_the_carrier_is_that_of_the_day(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO vans VALUES ('FV-148', 'noordkade', '2026-03-11')")
++        conn.execute("INSERT INTO vans VALUES ('FV-148', 'brandts', '2025-01-01')")
++        for n, day in enumerate(("2026-03-10", "2026-03-11")):
++            intake.take(conn, {"id": "TP-%d" % n, "plate": "FV-148", "day": day, "cents": 900, "millilitres": 5000})
++        self.assertEqual([r[0] for r in conn.execute("SELECT carrier FROM fills ORDER BY id")], ["brandts", "noordkade"])
+diff --git a/tests/test_c039_statements.py b/tests/test_c039_statements.py
+new file mode 100644
+index 0000000..0ddcee1
+--- /dev/null
++++ b/tests/test_c039_statements.py
+@@ -0,0 +1,13 @@
++import unittest
++
++from settlement_worker.fuel_statements import build, store
++
++
++class Cap(unittest.TestCase):
++    def test_the_cards_come_off_before_the_cap(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO caps VALUES ('oostlijn', 20000)")
++        conn.execute("INSERT INTO lines VALUES ('FL-1', 'FR-1', 'oostlijn', '2026-03-10', 30000, NULL)")
++        conn.execute("INSERT INTO fills VALUES ('TP-1', 'FV-181', 'oostlijn', '2026-03-10', 4000, NULL)")
++        build.build(conn, "2026-03-16")
++        self.assertEqual(conn.execute("SELECT cents FROM statements").fetchone()[0], 20000)
+diff --git a/tests/test_c039_surcharge.py b/tests/test_c039_surcharge.py
+new file mode 100644
+index 0000000..773e702
+--- /dev/null
++++ b/tests/test_c039_surcharge.py
+@@ -0,0 +1,15 @@
++import unittest
++
++from settlement_worker.fuel_surcharge import run, store
++
++
++class Steps(unittest.TestCase):
++    def rate(self, milli):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO contracts VALUES ('K', 'veldhof', '2025-01-01')")
++        conn.executemany("INSERT INTO bands VALUES ('K', ?, ?)", [(1600, -2), (1700, 4), (9999, 8)])
++        conn.execute("INSERT INTO prices VALUES ('2026-03-09', ?)", (milli,))
++        return run.rate_of(conn, "veldhof", "2026-03-10", {})
++
++    def test_a_price_on_a_step_stays_under_it(self):
++        self.assertEqual([self.rate(m) for m in (1600, 1601, 1700, 1701)], [-2, 4, 4, 8])
