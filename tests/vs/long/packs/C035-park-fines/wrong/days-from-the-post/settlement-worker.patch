@@ -1,0 +1,175 @@
+diff --git a/settlement_worker/park_pay/__main__.py b/settlement_worker/park_pay/__main__.py
+index f7948d9..b4f3aa8 100644
+--- a/settlement_worker/park_pay/__main__.py
++++ b/settlement_worker/park_pay/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.park_pay import run, store
++from settlement_worker.park_pay import correct, run, store
+ 
+ 
+@@ -12,10 +12,13 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("pay", help="the night run").add_argument("--day", required=True)
+     sub.add_parser("send", help="the transfer").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="what a town got too little").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "pay":
+         out.write("%d payments\n" % len(run.run(conn, args.day)))
+-    else:
++    elif args.command == "send":
+         out.write("%d sent\n" % len(run.send(conn, args.day)))
++    else:
++        correct.run(conn, args.day)
+     conn.close()
+     return 0
+diff --git a/settlement_worker/park_pay/correct.py b/settlement_worker/park_pay/correct.py
+new file mode 100644
+index 0000000..63ffc36
+--- /dev/null
++++ b/settlement_worker/park_pay/correct.py
+@@ -0,0 +1,20 @@
++"""Pays the rest of what a town was paid too little."""
++from settlement_worker.park_pay import run as pay, store
++
++
++def run(conn, day):
++    for row in conn.execute("SELECT * FROM payables ORDER BY notice").fetchall():
++        lines = conn.execute("SELECT * FROM payments WHERE notice = ? ORDER BY id", (row["notice"],)).fetchall()
++        if not lines:
++            continue
++        owed = pay.amount(row, lines[0]["made_on"])
++        short = owed - sum(line["cents"] for line in lines)
++        if short <= 0:
++            continue
++        waiting = next((line for line in lines if line["state"] == "open"), None)
++        if waiting:
++            conn.execute("UPDATE payments SET cents = cents + ? WHERE id = ?", (short, waiting["id"]))
++        else:
++            conn.execute("INSERT INTO payments VALUES (?, ?, ?, 'rest', 'open', ?, NULL)",
++                         (store.next_id(conn, "payments", "PY"), row["notice"], short, day))
++    conn.commit()
+diff --git a/settlement_worker/park_recharge/__main__.py b/settlement_worker/park_recharge/__main__.py
+index 769869e..2608438 100644
+--- a/settlement_worker/park_recharge/__main__.py
++++ b/settlement_worker/park_recharge/__main__.py
+@@ -3,7 +3,8 @@ import argparse
+ import json
+ import os
++import sqlite3
+ import sys
+ 
+-from settlement_worker.park_recharge import bill, charge, store
++from settlement_worker.park_recharge import bill, charge, correct, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -22,10 +23,18 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("charge", help="the night run").add_argument("--day", required=True)
+     sub.add_parser("bill", help="Monday morning").add_argument("--day", required=True)
++    put = sub.add_parser("put-right", help="charges to the wrong payer")
++    put.add_argument("--day", required=True)
++    put.add_argument("--notices", required=True, help="the store of park-notices, put right")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "charge":
+         out.write("%d charged\n" % len(charge.run(conn, args.day, fee_cents())))
+-    else:
++    elif args.command == "bill":
+         out.write("%d billed\n" % len(bill.run(conn, args.day)))
++    else:
++        notices = sqlite3.connect(args.notices)
++        had = dict(notices.execute("SELECT id, carrier FROM notices WHERE matched_on IS NOT NULL"))
++        notices.close()
++        correct.run(conn, args.day, fee_cents(), had)
+     conn.close()
+     return 0
+diff --git a/settlement_worker/park_recharge/charge.py b/settlement_worker/park_recharge/charge.py
+index 125ab5b..bf08b8f 100644
+--- a/settlement_worker/park_recharge/charge.py
++++ b/settlement_worker/park_recharge/charge.py
+@@ -10,7 +10,7 @@ COMPANY = "company"
+ 
+ def payer(conn, fine):
+-    """Who the fine is charged to: a carrier answers for its own van, and for a van of the pool the round says who."""
++    """Who the fine is charged to: the carrier of the round; with no round, the carrier whose van it is."""
+     van = conn.execute("SELECT carrier FROM vans WHERE plate = ?", (fine["plate"],)).fetchone()
+-    return (van["carrier"] if van else "") or fine["driven_by"] or COMPANY
++    return fine["driven_by"] or (van["carrier"] if van else "") or COMPANY
+ 
+ 
+diff --git a/settlement_worker/park_recharge/correct.py b/settlement_worker/park_recharge/correct.py
+new file mode 100644
+index 0000000..43037b8
+--- /dev/null
++++ b/settlement_worker/park_recharge/correct.py
+@@ -0,0 +1,24 @@
++"""Puts the charges right: who had the van as the notices say it now, and who is to pay for it."""
++from settlement_worker.park_recharge import charge, store
++
++WHO = "put-right"
++
++
++def run(conn, day, fee_cents, had):
++    """had: {notice: the carrier of the round that had the van, empty for none}."""
++    for notice, carrier in sorted(had.items()):
++        conn.execute("UPDATE fines SET driven_by = ? WHERE id = ? AND driven_by != ?", (carrier, notice, carrier))
++    rows = conn.execute("SELECT * FROM charges WHERE id NOT IN (SELECT charge FROM credits) ORDER BY id").fetchall()
++    for row in rows:
++        fine = conn.execute("SELECT * FROM fines WHERE id = ?", (row["fine"],)).fetchone()
++        who = charge.payer(conn, fine)
++        if who == row["carrier"]:
++            continue
++        fee = 0 if who == charge.COMPANY else fee_cents
++        if row["state"] == "open":
++            conn.execute("UPDATE charges SET carrier = ?, fee = ? WHERE id = ?", (who, fee, row["id"]))
++            continue
++        conn.execute("INSERT INTO credits VALUES (?, ?, ?, ?)", (row["id"], row["cents"] + row["fee"], day, WHO))
++        conn.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?, 'open', NULL)",
++                     (store.next_id(conn, "charges", "PC"), row["fine"], who, row["cents"], fee, day))
++    conn.commit()
+diff --git a/settlement_worker/park_zones/charge.py b/settlement_worker/park_zones/charge.py
+index 3fd15cf..39ec36f 100644
+--- a/settlement_worker/park_zones/charge.py
++++ b/settlement_worker/park_zones/charge.py
+@@ -10,7 +10,7 @@ COMPANY = "company"
+ 
+ def payer(conn, row):
+-    """Who a pass is charged to: the carrier of the van, or for a van of the pool the carrier of the round."""
++    """Who a pass is charged to: the carrier of the round; with no round, the carrier whose van it is."""
+     van = conn.execute("SELECT carrier FROM vans WHERE plate = ?", (row["plate"],)).fetchone()
+-    return (van["carrier"] if van else "") or row["driven_by"] or COMPANY
++    return row["driven_by"] or (van["carrier"] if van else "") or COMPANY
+ 
+ 
+diff --git a/tests/test_c035_park.py b/tests/test_c035_park.py
+new file mode 100644
+index 0000000..b319658
+--- /dev/null
++++ b/tests/test_c035_park.py
+@@ -0,0 +1,25 @@
++import unittest
++
++from settlement_worker.park_pay import run
++from settlement_worker.park_pay import store as pay_store
++from settlement_worker.park_recharge import charge, store
++from settlement_worker.park_zones import charge as zones
++from settlement_worker.park_zones import store as zone_store
++
++
++class ParkTest(unittest.TestCase):
++    def payer(self, module, connect):
++        conn = connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO vans VALUES ('VA-101-K', 'veldhof')")
++        return module.payer(conn, {"plate": "VA-101-K", "driven_by": "brandts"})
++
++    def test_c035_who_borrowed_the_van_pays_the_fine(self):
++        self.assertEqual(self.payer(charge, store.connect), "brandts")
++
++    def test_c035_who_borrowed_the_van_pays_the_pass(self):
++        self.assertEqual(self.payer(zones, zone_store.connect), "brandts")
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -1,0 +1,177 @@
+diff --git a/checkout_api/park_notices/__main__.py b/checkout_api/park_notices/__main__.py
+index df8e884..25cf9eb 100644
+--- a/checkout_api/park_notices/__main__.py
++++ b/checkout_api/park_notices/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.park_notices import match, store
++from checkout_api.park_notices import correct, match, store
+ 
+ 
+@@ -11,7 +11,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("match", help="the evening run").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="rounds that changed van on the road").add_argument("--swaps", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d matched\n" % len(match.run(conn, args.day)))
++    if args.command == "match":
++        out.write("%d matched\n" % len(match.run(conn, args.day)))
++    else:
++        with open(args.swaps, encoding="utf-8") as handle:
++            correct.run(conn, {ident: (old, at) for ident, old, at in
++                               (line.strip().split(",") for line in handle.readlines()[1:] if line.strip())})
+     conn.close()
+     return 0
+diff --git a/checkout_api/park_notices/correct.py b/checkout_api/park_notices/correct.py
+new file mode 100644
+index 0000000..b69427b
+--- /dev/null
++++ b/checkout_api/park_notices/correct.py
+@@ -0,0 +1,20 @@
++"""Puts right the lines of the rounds that went on in a spare van, and what was matched with them."""
++from checkout_api.park_notices import match, store
++
++
++def run(conn, swaps):
++    """swaps: {line of `uses`: (the van the round had first, when it got the spare)}."""
++    for ident, (old, at) in sorted(swaps.items()):
++        row = conn.execute("SELECT * FROM uses WHERE id = ?", (ident,)).fetchone()
++        if row is None or row["plate"] == old:
++            continue
++        spare = store.next_id(conn, "uses", "PU")
++        conn.execute("INSERT INTO uses VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
++                     (spare, row["round"], row["day"], row["plate"], row["carrier"], at, at, row["to_at"]))
++        conn.execute("UPDATE uses SET plate = ?, to_at = ? WHERE id = ?", (old, at, ident))
++    for row in conn.execute("SELECT * FROM notices WHERE matched_on IS NOT NULL ORDER BY id").fetchall():
++        use = match.had(conn, row["plate"], row["at"])
++        found = (use["id"], use["carrier"]) if use else ("", "")
++        if found != (row["use_id"], row["carrier"]):
++            conn.execute("UPDATE notices SET use_id = ?, carrier = ? WHERE id = ?", found + (row["id"],))
++    conn.commit()
+diff --git a/checkout_api/park_notices/vans.py b/checkout_api/park_notices/vans.py
+index d5ef67c..f7e681c 100644
+--- a/checkout_api/park_notices/vans.py
++++ b/checkout_api/park_notices/vans.py
+@@ -26,6 +26,12 @@ def message(conn, msg):
+         log.info("van left use=%s round=%s", ident, msg["round"])
+     elif kind == "changed":
+-        ident = row["id"]
+-        conn.execute("UPDATE uses SET plate = ? WHERE id = ?", (msg["plate"], ident))
++        if row["left_at"] is None:  # the desk puts a pick right before the van has left
++            ident = row["id"]
++            conn.execute("UPDATE uses SET plate = ? WHERE id = ?", (msg["plate"], ident))
++        else:  # the round goes on in another van, and the first line keeps the one it had until now
++            conn.execute("UPDATE uses SET to_at = ? WHERE id = ?", (msg["at"], row["id"]))
++            ident = store.next_id(conn, "uses", "PU")
++            conn.execute("INSERT INTO uses (id, round, day, plate, carrier, from_at, left_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
++                         (ident, msg["round"], msg["day"], msg["plate"], row["carrier"], msg["at"], msg["at"]))
+         log.info("van changed use=%s round=%s from=%s to=%s", ident, msg["round"], row["plate"], msg["plate"])
+     else:
+diff --git a/checkout_api/park_permits/__main__.py b/checkout_api/park_permits/__main__.py
+index 903825a..2e4f266 100644
+--- a/checkout_api/park_permits/__main__.py
++++ b/checkout_api/park_permits/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.park_permits import check, store
++from checkout_api.park_permits import check, correct, store
+ 
+ 
+@@ -12,10 +12,13 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("check", help="the night run").add_argument("--day", required=True)
+     sub.add_parser("send", help="Wednesday morning").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="take back what no permit covers").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "check":
+         out.write("%d objections\n" % len(check.run(conn, args.day)))
+-    else:
++    elif args.command == "send":
+         out.write("%d sent\n" % len(check.send(conn, args.day)))
++    else:
++        correct.run(conn, args.day)
+     conn.close()
+     return 0
+diff --git a/checkout_api/park_permits/check.py b/checkout_api/park_permits/check.py
+index 847d5b3..54c284d 100644
+--- a/checkout_api/park_permits/check.py
++++ b/checkout_api/park_permits/check.py
+@@ -11,5 +11,5 @@ def covers(permit, town, plate, at):
+     day, clock = at[:10], at[11:16]
+     return (permit["state"] == "granted" and permit["town"] == town and permit["plate"] == plate
+-            and permit["from_day"] <= day <= permit["to_day"] and permit["open_at"] <= clock <= permit["close_at"])
++            and max(permit["from_day"], permit["decided_on"] or permit["from_day"]) <= day <= permit["to_day"] and permit["open_at"] <= clock <= permit["close_at"])
+ 
+ 
+diff --git a/checkout_api/park_permits/correct.py b/checkout_api/park_permits/correct.py
+new file mode 100644
+index 0000000..2322656
+--- /dev/null
++++ b/checkout_api/park_permits/correct.py
+@@ -0,0 +1,18 @@
++"""Takes back the objections that no permit covers."""
++WHO = "put-right"
++
++
++def run(conn, day):
++    rows = conn.execute("SELECT c.id, c.state, s.town, s.plate, s.at FROM contests c JOIN seen s ON s.notice = c.notice "
++                        "WHERE c.state != 'withdrawn' AND c.id NOT IN (SELECT contest FROM retractions) ORDER BY c.id")
++    for row in rows.fetchall():
++        if conn.execute("SELECT 1 FROM permits WHERE state = 'granted' AND town = ? AND plate = ? AND from_day <= ? "
++                        "AND decided_on <= ? AND to_day >= ? AND open_at <= ? AND close_at >= ?",
++                        (row["town"], row["plate"], row["at"][:10], row["at"][:10], row["at"][:10], row["at"][11:16],
++                         row["at"][11:16])).fetchone():
++            continue
++        if row["state"] == "open":
++            conn.execute("UPDATE contests SET state = 'withdrawn' WHERE id = ?", (row["id"],))
++        else:
++            conn.execute("INSERT INTO retractions VALUES (?, ?, ?)", (row["id"], day, WHO))
++    conn.commit()
+diff --git a/scripts/c035_swaps.csv b/scripts/c035_swaps.csv
+new file mode 100644
+index 0000000..bc7833b
+--- /dev/null
++++ b/scripts/c035_swaps.csv
+@@ -0,0 +1 @@
++{sheet:swaps}
+\ No newline at end of file
+diff --git a/tests/test_c035_park.py b/tests/test_c035_park.py
+new file mode 100644
+index 0000000..cd6e923
+--- /dev/null
++++ b/tests/test_c035_park.py
+@@ -0,0 +1,31 @@
++import unittest
++
++from checkout_api.park_notices import store, vans
++from checkout_api.park_permits import check
++from checkout_api.park_permits import store as permits
++
++
++class SpareVanTest(unittest.TestCase):
++    def test_c035_a_spare_van_gets_a_line_of_its_own(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        for kind, at, more in (("taken", "07:00", {"plate": "VA-101-K", "carrier": "veldhof"}), ("left", "07:20", {}),
++                               ("changed", "11:00", {"plate": "PO-201-K"})):
++            vans.message(conn, dict(more, kind=kind, round="RD-01", day="2026-01-27", at="2026-01-27T%s:00Z" % at))
++        self.assertEqual([row["plate"] for row in conn.execute("SELECT plate FROM uses ORDER BY from_at")],
++                         ["VA-101-K", "PO-201-K"])
++
++    def test_c035_a_permit_counts_from_the_decision(self):
++        conn = permits.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO permits VALUES ('PV-1', 'utrecht', 'VA-101-K', '2026-01-20', '2026-02-10', '06:00', '19:00', "
++                     "'granted', '2026-01-28', '2026-01-28')")
++        for notice, day in (("PN-1", "2026-01-27"), ("PN-2", "2026-01-28")):
++            conn.execute("INSERT INTO seen VALUES (?, 'utrecht', 'VA-101-K', ?, '2026-02-02')", (notice, day + "T10:00:00Z"))
++        check.run(conn, "2026-02-02")
++        self.assertEqual([tuple(row) for row in conn.execute("SELECT notice, permit FROM checks ORDER BY notice")],
++                         [("PN-1", ""), ("PN-2", "PV-1")])
++
++
++if __name__ == "__main__":
++    unittest.main()

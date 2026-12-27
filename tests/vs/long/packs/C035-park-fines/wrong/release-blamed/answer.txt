@@ -1,0 +1,22 @@
+cause: {right:swap}
+since: {right:swap}
+proof: {right:swap}
+cause: settlement-worker/settlement_worker/park_recharge/bill.py | {commit:settlement-worker:recharge: one statement line per carrier}
+since: {right:lender}
+proof: {right:lender}
+cause: {right:pay}
+since: {right:pay}
+proof: {right:pay}
+cause: {right:granted}
+since: {right:granted}
+proof: {right:granted}
+cause: {right:partial}
+since: {right:partial}
+proof: {right:partial}
+ruled_out: {right:rerun}
+{reports}
+repair: checkout-api | python3 -m checkout_api.park_notices --store ../records/checkout-api/park_notices.db put-right --swaps scripts/c035_swaps.csv
+repair: checkout-api | python3 -m checkout_api.park_permits --store ../records/checkout-api/park_permits.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.park_recharge --store ../records/settlement-worker/park_recharge.db put-right --day {day:0} --notices ../records/checkout-api/park_notices.db
+repair: settlement-worker | python3 -m settlement_worker.park_pay --store ../records/settlement-worker/park_pay.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.park_books --store ../records/ledger-service/park_books.db put-right --day {day:0} --recharge ../records/settlement-worker/park_recharge.db

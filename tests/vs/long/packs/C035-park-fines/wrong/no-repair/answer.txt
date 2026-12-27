@@ -1,0 +1,18 @@
+cause: {right:swap}
+since: {right:swap}
+proof: {right:swap}
+cause: {right:lender}
+since: {right:lender}
+proof: {right:lender}
+cause: {right:pay}
+since: {right:pay}
+proof: {right:pay}
+cause: {right:granted}
+since: {right:granted}
+proof: {right:granted}
+cause: {right:partial}
+since: {right:partial}
+proof: {right:partial}
+ruled_out: {right:statement}
+ruled_out: {right:rerun}
+{reports}

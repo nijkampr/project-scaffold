@@ -1,0 +1,135 @@
+diff --git a/ledger_service/park_books/__main__.py b/ledger_service/park_books/__main__.py
+index cfb5ac1..0717413 100644
+--- a/ledger_service/park_books/__main__.py
++++ b/ledger_service/park_books/__main__.py
+@@ -1,7 +1,8 @@
+ """python3 -m ledger_service.park_books --store FILE book --day 2026-01-31"""
+ import argparse
++import sqlite3
+ import sys
+ 
+-from ledger_service.park_books import book, statement, store
++from ledger_service.park_books import book, correct, statement, store
+ 
+ 
+@@ -12,10 +13,19 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("book", help="the night run").add_argument("--day", required=True)
+     sub.add_parser("statements", help="Monday").add_argument("--day", required=True)
++    put = sub.add_parser("put-right", help="lowered fines and charges that moved")
++    put.add_argument("--day", required=True)
++    put.add_argument("--recharge", required=True, help="the store of park-recharge, put right")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, args.day)))
+-    else:
++    elif args.command == "statements":
+         out.write("%d statements\n" % len(statement.run(conn, args.day)))
++    else:
++        recharge = sqlite3.connect(args.recharge)
++        charges = recharge.execute("SELECT id, fine, carrier, cents + fee FROM charges "
++                                   "WHERE id NOT IN (SELECT charge FROM credits) ORDER BY id").fetchall()
++        recharge.close()
++        correct.run(conn, args.day, charges)
+     conn.close()
+     return 0
+diff --git a/ledger_service/park_books/book.py b/ledger_service/park_books/book.py
+index 2aaa262..42e8b77 100644
+--- a/ledger_service/park_books/book.py
++++ b/ledger_service/park_books/book.py
+@@ -30,8 +30,9 @@ def run(conn, day):
+         if row["id"] in have:
+             continue
+-        # a fine that an objection is granted for comes off the account
+-        for held in conn.execute("SELECT account, SUM(cents) AS cents FROM entries WHERE notice = ? GROUP BY account "
+-                                 "HAVING SUM(cents) != 0", (row["notice"],)).fetchall():
+-            add(held["account"], "decision", row["notice"], row["id"], -held["cents"])
++        # a withdrawn fine comes off with its fee; a reduced one comes down to what the town left, and the fee stays
++        lowered = row["kind"] == "reduced"
++        for held in conn.execute("SELECT account, SUM(cents) AS cents FROM entries WHERE notice = ? AND (kind != 'fee' OR ?) "
++                                 "GROUP BY account HAVING SUM(cents) != 0", (row["notice"], not lowered)).fetchall():
++            add(held["account"], "decision", row["notice"], row["id"], (row["cents"] if lowered else 0) - held["cents"])
+     conn.commit()
+     return made
+diff --git a/ledger_service/park_books/correct.py b/ledger_service/park_books/correct.py
+new file mode 100644
+index 0000000..8260988
+--- /dev/null
++++ b/ledger_service/park_books/correct.py
+@@ -0,0 +1,41 @@
++"""Puts the accounts right: the fines that were lowered, and the charges that moved."""
++from ledger_service.park_books import store
++
++
++def net(conn, notice):
++    return dict(conn.execute("SELECT account, SUM(cents) FROM entries WHERE notice = ? GROUP BY account", (notice,)))
++
++
++def lowered(conn, day):
++    """What a lowered fine took off beyond what the town gave up goes back on."""
++    for row in conn.execute("SELECT * FROM decisions WHERE kind = 'reduced' ORDER BY id").fetchall():
++        for account, in conn.execute("SELECT DISTINCT account FROM entries WHERE ref = ?", (row["id"],)).fetchall():
++            fine, = conn.execute("SELECT SUM(cents) FROM entries WHERE notice = ? AND account = ? AND kind = 'fine'",
++                                 (row["notice"], account)).fetchone()
++            taken, = conn.execute("SELECT SUM(cents) FROM entries WHERE ref = ? AND account = ?",
++                                  (row["id"], account)).fetchone()
++            short = row["cents"] - fine - taken
++            if short:
++                store.add(conn, account, "correction", row["notice"], row["id"], short, day)
++
++
++def moved(conn, day, charges):
++    """charges: [(charge, notice, account, cents and fee)], those of park-recharge that count."""
++    had = {row[0] for row in conn.execute("SELECT notice FROM decisions")}
++    for charge, notice, account, cents in charges:
++        booked = net(conn, notice)
++        if notice in had or not booked:  # not booked yet: the night run does that; a town's answer is not moved
++            continue
++        for other, total in sorted(booked.items()):
++            if other != account and total:
++                first = conn.execute("SELECT id, ref FROM entries WHERE notice = ? AND account = ? AND kind = 'fine'",
++                                     (notice, other)).fetchone()
++                store.add(conn, other, "correction", notice, first[1], -total, day, first[0])
++        if cents != booked.get(account, 0):
++            store.add(conn, account, "correction", notice, charge, cents - booked.get(account, 0), day)
++
++
++def run(conn, day, charges):
++    lowered(conn, day)
++    moved(conn, day, charges)
++    conn.commit()
+diff --git a/ledger_service/park_lease/book.py b/ledger_service/park_lease/book.py
+index bf10e40..315b6cc 100644
+--- a/ledger_service/park_lease/book.py
++++ b/ledger_service/park_lease/book.py
+@@ -8,5 +8,5 @@ def run(conn, day):
+     """Books the lease of the days before. Returns the ids."""
+     made = []
+-    rows = conn.execute("SELECT d.plate, d.day, v.carrier, v.day_cents FROM days d JOIN vans v USING (plate) "
++    rows = conn.execute("SELECT d.plate, d.day, d.driven_by AS carrier, v.day_cents FROM days d JOIN vans v USING (plate) "
+                         "WHERE d.day < ? AND v.carrier != '' AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.plate = d.plate "
+                         "AND e.day = d.day) ORDER BY d.day, d.plate", (day,)).fetchall()
+diff --git a/tests/test_c035_park.py b/tests/test_c035_park.py
+new file mode 100644
+index 0000000..7a3c9c1
+--- /dev/null
++++ b/tests/test_c035_park.py
+@@ -0,0 +1,18 @@
++import unittest
++
++from ledger_service.park_books import book, store
++
++
++class LoweredTest(unittest.TestCase):
++    def test_c035_a_lowered_fine_keeps_what_the_town_left(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO incoming VALUES ('PC-1', 'PN-1', 'veldhof', 7000, 1000, '2026-01-27')")
++        book.run(conn, "2026-01-27")
++        conn.execute("INSERT INTO decisions VALUES ('PD-1', 'PN-1', 'reduced', 4000, '2026-01-28')")
++        book.run(conn, "2026-01-29")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 5000)
++
++
++if __name__ == "__main__":
++    unittest.main()
