@@ -1233,9 +1233,9 @@ def tracker(s, w, lines, settled):
 
 
 def releases(s):
-    def out(job, repo, version, subject, by, staging, prod):
-        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
-        s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by)
+    def out(job, repo, version, subject, by, staging, prod, *tags):
+        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by, *tags)
+        s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
 
     out("pass-sales", CO, "1.0.0", "passes: sell them", "Mirela Dobre", -61, -60)
     out("pass-checkout", CO, "1.0.0", "passes: free delivery at the checkout", "Mirela Dobre", -61, -60)
@@ -1247,7 +1247,7 @@ def releases(s):
     out("pass-checkout", CO, "1.2.0", LASTDAY, "Mirela Dobre", -42, -41)
     out("pass-refunds", SW, "1.1.0", PERIOD, "Sander Kuipers", -40, -39)
     out("pass-checkout", CO, "1.3.0", LATER, "Mirela Dobre", -36, -35)
-    out("pass-renewals", SW, "1.1.0", RETRY, "Sander Kuipers", -35, -34)
+    out("pass-renewals", SW, "1.1.0", RETRY, "Sander Kuipers", -35, -34, "retries-release")
     out("pass-shares", LS, "1.2.0", PLACED, "Noor Haddou", -33, -32)
     out("pass-renewals", SW, "1.2.0", WAIT, "Sander Kuipers", -30, -29)
     out("pass-sales", CO, "1.1.0", JOIN, "Mirela Dobre", -24, -23)
@@ -1298,30 +1298,43 @@ def truths(s, w, lines, found):
                     row(name, baskets[ident])
                 if name == "household":
                     lids["join:" + w.orders[ident]["member"]] = name
-    # the lines of what a fault spoiled are evidence of it
+    # the lines of what a fault spoiled are evidence of it. A suspicion is also cleared by each of them from before its
+    # change went in, and the other one by the cards the bank did try again: each was paid for once
+    minimum_from, retries_from = s.at(MIN_DAY, "00:10"), s.at(RETRY_DAY, "00:10")
+    retried = {t for rows in s._lines.values() for entry in rows if "tried-again" in entry[4]
+               for t in entry[4] if t.startswith("charge:")}
+    for tag in sorted(retried):
+        s.mark(tag.split(":")[1], "same-charge-record")
+    s.mark("HB-2736", "minimum-record")
+    s.mark("HB-2735", "retries-record")
     for key, lines_of in s._lines.items():
         for number, entry in enumerate(lines_of):
             tags = entry[4]
             more = tuple(lids[t] for t in tags if t in lids)
             fee = tuple("not-minimum" for t in more if t in ("ahead", "basket"))
-            early = tuple("before-minimum" for t in more if t in ("ahead", "basket") and entry[0] < s.at(MIN_DAY))
-            extra = tuple(t + "-log" for t in more) + fee + early
-            if "bare" in tags:  # evidence of the fault, it shows nothing about a suspicion
-                lines_of[number] = entry[:4] + (tags + tuple(t + "-log" for t in more) + tuple(t + "-more" for t in more),)
-                continue
-            if any(t in ("paynow",) for t in more):
-                extra += ("not-bank",)
-            if "tried-again" in tags:
+            early = tuple("before-minimum-line" for t in more if t in ("ahead", "basket") and entry[0] < minimum_from)
+            early += tuple("before-retries-line" for t in more if t == "paynow" and entry[0] < retries_from)
+            extra = tuple(t + "-log" for t in more) + early
+            if "bare" in tags:  # evidence of the fault, and of no suspicion once the change was in
+                extra += tuple(t + "-more" for t in more)
+            else:
+                extra += fee
+                if "paynow" in more:
+                    extra += ("not-bank",)
+            if retried & set(tags):
                 extra += ("same-charge",)
             if extra:
                 lines_of[number] = entry[:4] + (tags + extra,)
     for name in ("ahead", "basket"):
         for ident in found[name]:
-            s.mark(ident, "not-minimum", *(["before-minimum"] if w.orders[ident]["placed"] < MIN_DAY else []))
+            early = ["before-minimum"] if w.orders[ident]["placed"] < MIN_DAY else []
+            for record in [ident] + ([baskets[ident]] if name == "basket" else []):
+                s.mark(record, "not-minimum", *early)
     for ident in found["paynow"]:
         button = w.charges[ident]["double"]
-        s.mark(ident, "not-bank", *(["before-retries"] if w.charges[ident]["made"] < RETRY_DAY else []))
-        s.mark(button, "not-bank")
+        early = ["before-retries"] if w.charges[ident]["made"] < RETRY_DAY else []
+        for record in (ident, button, w.charges[ident]["pass"]):
+            s.mark(record, "not-bank", *early)
     def days(*values):
         return [s.day(value) for value in sorted(set(values)) if value <= 0]
 
@@ -1334,9 +1347,13 @@ def truths(s, w, lines, found):
         if name == "household":  # this one states the rule of the shops' end, and nothing there does it
             cause = [cause, (CO, JOIN, ["checkout_api/pass_sales/sell.py", "docs/pass_sales.md"])]
         s.fault(name, cause, since[name], (name + "-row", name + "-log"))
-    s.lead("minimum", "the new minimum of 25.00, HB-2736", r"minimum|2736|25\.00|2500", ["not-minimum", "before-minimum"])
-    s.lead("retries", "the bank trying failed cards again, HB-2735", r"retr|bank\W+(\w+\W+){0,3}(try|tries|trying|again)|2735",
-           ["not-bank", "before-retries", "same-charge"])
+    s.lead("minimum", "the new minimum of 25.00, HB-2736", r"minimum|2736|25\.00|2500",
+           ["not-minimum", "before-minimum", "before-minimum-line", "minimum-record"])
+    released = "".join("|" + ident for ident in s.tags["retries-release"])
+    s.lead("retries", "the bank trying failed cards again, HB-2735",
+           r"retr|bank\W+(\w+\W+){0,3}(try|tries|trying|again)|2735" + released,
+           ["not-bank", "before-retries", "before-retries-line", "same-charge", "same-charge-record", "retries-record",
+            "retries-release"])
     s.neighbour(SW, SATURDAY)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)

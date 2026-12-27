@@ -16,8 +16,8 @@ proof: {id:household-row}, {id:household-more}
 cause: {right:calledoff}
 since: {right:calledoff}
 proof: {id:calledoff-row}, {id:calledoff-more}
-ruled_out: {right:minimum}
-ruled_out: {right:retries}
+ruled_out: the new minimum of 25.00 | {id:before-minimum-line}
+ruled_out: the bank trying failed cards again | {id:same-charge-record}
 {reports}
 repair: checkout-api | python3 -m checkout_api.pass_checkout --store ../records/checkout-api/pass_checkout.db repair --day {day:0} --raised {day:-5} --baskets scripts/c033_baskets.csv
 repair: settlement-worker | python3 -m settlement_worker.pass_renewals --store ../records/settlement-worker/pass_renewals.db repair --day {day:0}
