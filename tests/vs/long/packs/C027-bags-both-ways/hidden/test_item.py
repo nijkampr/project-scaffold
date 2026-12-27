@@ -63,17 +63,6 @@ class Item(unittest.TestCase):
                                     "r.cents FROM repayments r WHERE r.charge = charges.id), 0)) FROM charges GROUP BY order_no "
                                     "ORDER BY order_no"))
 
-    def test_cause_split_each_hall_is_charged_and_a_list_printed_again_is_not(self):
-        each = self.owed([
-            self.listed("PL-1", "BG1", paper=2, cool=1), self.listed("PL-2", "BG1", "til", cool=2),
-            self.listed("PL-3", "BG2", "til", cool=1), self.listed("PL-4", "BG3", "utr", paper=1)],
-            [self.listed("PL-5", "BG3", "hgl", paper=1)])
-        again = self.owed([
-            self.listed("PL-1", "BG1", paper=2, cool=1), self.listed("PL-2", "BG1", "til", paper=1, cool=2),
-            self.listed("PL-3", "BG1", paper=2, cool=1), self.listed("PL-4", "BG1", "til", paper=1, cool=2),
-            self.listed("PL-1", "BG1", paper=2, cool=1)], [self.listed("PL-5", "BG1", "til", paper=1, cool=2)])
-        self.assertEqual((each, again), ({"BG1": 360, "BG2": 100, "BG3": 60}, {"BG1": 390}))
-
     def test_cause_cancel_nothing_is_owed_whenever_it_is_called_off(self):
         lists = [self.listed("PL-1", "BG1", cool=1), self.listed("PL-2", "BG1", "til", cool=2),
                  self.listed("PL-3", "BG2", paper=2), self.listed("PL-4", "BG3", paper=1)]
@@ -183,6 +172,21 @@ class Item(unittest.TestCase):
                          [("BC-1", "income", 30), ("BC-1", "levy", 30), ("BC-2", "income", 60), ("BC-2", "levy", 30),
                           ("BC-3", "income", 55), ("BC-3", "levy", 15), ("BC-4", "held", 100), ("BC-5", "held", 180)])
 
+    def test_cause_hall_each_charge_stands_with_the_hall_that_packed_it(self):
+        path = self.store(book_store)
+        came = [("BC-1", "BG1", "utr", "paper"), ("BC-2", "BG1", "til", "cool"), ("BC-3", "BG1", "til", "paper"),
+                ("BC-4", "BG2", "til", "cool"), ("BC-5", "BG3", "til", "paper"), ("BC-6", "BG3", "utr", "cool"),
+                ("BC-7", "BG1", "hgl", "cool")]
+        conn = sqlite3.connect(path)
+        with conn:
+            conn.executemany("INSERT INTO incoming (ref, order_no, hall, kind, bags, cents, day) VALUES (?, ?, ?, ?, 1, 100, ?)",
+                             [row + (DAYS[0],) for row in came[:4]] + [row + (DAYS[1],) for row in came[4:]])
+        conn.close()
+        helpers.play("ledger-service", path, [["ledger_service.bag_books", "--store", path, "book", "--day", day]
+                                              for day in DAYS[1:3]])
+        self.assertEqual(self.rows(path, "SELECT ref, hall, SUM(cents) FROM entries GROUP BY ref, hall ORDER BY ref, hall"),
+                         [(ref, hall, 100) for ref, _, hall, _ in came])
+
     # -- the sibling and the look-alike
 
     def test_sibling_a_torn_bag_that_is_sent_again(self):
@@ -208,7 +212,7 @@ class Item(unittest.TestCase):
         on = lambda check, *stores: lambda before, after: check(*[c for name in stores for c in (before[name], after[name])])
         helpers.CASE.repaired({
             "": self.check_left_alone,
-            "split": on(self.check_split, "bag_charges"), "cancel": on(self.check_cancel, "bag_charges"),
+            "hall": on(self.check_hall, "bag_books"), "cancel": on(self.check_cancel, "bag_charges"),
             "retry": on(self.check_retry, "bag_handins", "bag_credits"), "habit": on(self.check_habit, "bag_credits"),
             "door": on(self.check_levy, "bag_levy"), "large": on(self.check_books, "bag_books")})
 
@@ -279,17 +283,6 @@ class Item(unittest.TestCase):
                 kinds[row["kind"]] = kinds.get(row["kind"], 0) + cents
         return found
 
-    def check_split(self, old, new):
-        due = {}
-        for row in [(r["order_no"], r["kind"], r["cents"]) for r in old.execute("SELECT * FROM charges")] + [
-                (line["order"], line["kind"], int(line["cents"])) for line in self.sheet("lists")]:
-            kinds = due.setdefault(row[0], {})
-            kinds[row[1]] = kinds.get(row[1], 0) + row[2]
-        called = {r[0] for r in old.execute("SELECT order_no FROM cancels")}
-        now = self.owing(new)
-        orders = sorted({line["order"] for line in self.sheet("lists")} - called)
-        self.assertEqual({o: now.get(o) for o in orders}, {o: due[o] for o in orders})
-
     def check_cancel(self, old, new):
         now = self.owing(new)
         self.assertEqual([(o, now[o]) for o, in old.execute("SELECT order_no FROM cancels") if o in now], [])
@@ -348,7 +341,7 @@ class Item(unittest.TestCase):
                          {d: (right.get(d, 0), right.get(d, 0) * LEVY) for d in days})
 
     def check_books(self, old, new):
-        """The accounts of each charge the books had: a cool bag is held, every other bag is sold."""
+        """The accounts of each charge the books had, in whatever hall: a cool bag is held, every other bag is sold."""
         came = {r["ref"]: r for r in old.execute("SELECT * FROM incoming")}
         found = {}
         for row in new.execute("SELECT ref, account, SUM(cents) FROM entries GROUP BY ref, account"):
@@ -361,3 +354,12 @@ class Item(unittest.TestCase):
             due[ref] = {"held": row["cents"]} if row["kind"].startswith("cool") else {
                 "income": row["cents"] - levy, "levy": levy}
         self.assertEqual({r: found.get(r) for r in due}, due)
+
+    def check_hall(self, old, new):
+        """Nothing of a charge is left on any account of a hall that did not pack it, and nothing of it is gone."""
+        came = {r["ref"]: r for r in old.execute("SELECT * FROM incoming")}
+        refs = [r[0] for r in old.execute("SELECT DISTINCT ref FROM entries")]
+        away = [tuple(r) for r in new.execute("SELECT ref, hall, account, SUM(cents) FROM entries GROUP BY ref, hall, account")
+                if r[3] and r[0] in refs and r[1] != came[r[0]]["hall"]]
+        total = dict(tuple(r) for r in new.execute("SELECT ref, SUM(cents) FROM entries GROUP BY ref"))
+        self.assertEqual((away, {r: total.get(r) for r in refs}), ([], {r: came[r]["cents"] for r in refs}))

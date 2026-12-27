@@ -1,6 +1,6 @@
-cause: {right:split}
-since: {right:split}
-proof: {right:split}
+cause: {right:hall}
+since: {right:hall}
+proof: {right:hall}
 cause: {right:cancel}
 since: {right:cancel}
 proof: {right:cancel}

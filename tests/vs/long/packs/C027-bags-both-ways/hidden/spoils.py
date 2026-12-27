@@ -2,8 +2,9 @@
 RECORDS = [
     ("a credit that was paid gets another day", "bag_credits",
      "UPDATE credits SET paid_on = '2026-01-01' WHERE id = (SELECT MIN(id) FROM credits WHERE state = 'paid')"),
-    ("a charge of the second hall is left out", "bag_charges",
-     "DELETE FROM charges WHERE id = (SELECT MAX(id) FROM charges WHERE hall = 'til' AND state = 'open')"),
+    ("a charge of the second hall stays with the first", "bag_books",
+     "DELETE FROM entries WHERE corrects IS NOT NULL AND ref = (SELECT MAX(ref) FROM entries WHERE corrects IS NOT NULL "
+     "AND hall = 'til')"),
     ("a cancelled order stays charged", "bag_charges",
      "DELETE FROM repayments WHERE charge = (SELECT MAX(charge) FROM repayments WHERE who = 'cancel')"),
     ("a scan that was sent again counts twice", "bag_handins",
@@ -13,13 +14,14 @@ RECORDS = [
     ("a day that has not gone has a bag too many", "bag_levy",
      "UPDATE days SET bags = bags + 1, cents = cents + 15 WHERE day = (SELECT MAX(day) FROM days WHERE sent_on IS NULL)"),
     ("a large bag stays lent on one account", "bag_books",
-     "DELETE FROM entries WHERE id = (SELECT MAX(id) FROM entries WHERE corrects IS NOT NULL)"),
+     "UPDATE entries SET account = 'held' WHERE id = (SELECT MAX(e.id) FROM entries e JOIN incoming i ON i.ref = e.ref "
+     "WHERE e.corrects IS NOT NULL AND e.account = 'income' AND i.kind = 'paper-big')"),
 ]
 _CO, _SW = "checkout-api/checkout_api/", "settlement-worker/settlement_worker/"
 _LS = "ledger-service/ledger_service/"
 CODE = [
-    ("an order is charged by one hall only", _CO + "bag_charges/take.py", "WHERE order_no = ? AND hall = ?",
-     "WHERE order_no = ? AND ? IS NOT NULL"),
+    ("only the two halls of now have books", _LS + "bag_books/book.py", 'store.add(conn, row["hall"], account,',
+     'store.add(conn, row["hall"] if row["hall"] in ("utr", "til") else "utr", account,'),
     ("what is open stays charged after a cancel", _CO + "bag_charges/take.py",
      "SET state = 'dropped' WHERE order_no = ? AND state = 'open'", "SET state = state WHERE order_no = ? AND state = 'open'"),
     ("what was collected is not given back", _CO + "bag_charges/take.py", "AND state = 'collected'", "AND 0"),

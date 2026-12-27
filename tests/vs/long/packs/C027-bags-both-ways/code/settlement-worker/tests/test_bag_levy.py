@@ -18,7 +18,7 @@ class BagLevyTest(unittest.TestCase):
         self.assertEqual(run.run(self.conn, "2026-01-22", 15), [])
         self.assertEqual(run.send(self.conn, "2026-01-26"), (2, 30))
 
-    def test_a_list_printed_again_counts_once(self):
+    def test_a_list_that_comes_twice_counts_once(self):
         self.packed("BG1000001", 2)
         self.packed("BG1000001", 2)
         take.take(self.conn, {"type": "delivered", "order": "BG1000001", "at": "2026-01-20T11:00:00Z"})

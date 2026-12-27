@@ -1,6 +1,6 @@
 """Six faults behind one list of complaints about bags. Since day -11 the morning orders are packed the evening before, and
 the council's levy is filed by the day of the packing list and not the day at the door. Since day -10 Tilburg packs the
-chilled part of southern orders, and the checkout charges the first list of an order only. Since day -9 the handhelds send
+chilled part of southern orders, and the books put all of an order under the hall of its first charge. Since day -9 the handhelds send
 a scan again as a new message, and it is paid twice; the number of the scan is only in the log lines. Since day -8 an order
 can be cancelled after it was packed, and its bags are still charged. Since day -7 customers hand in all their bags at once,
 and get no more than the delivery before had. Since day -6 there is a large paper bag, and the books hold its money as if
@@ -31,7 +31,7 @@ _BOOK = "ledger_service/bag_books/book.py"
 CHARGES, HANDINS = "bags: charge what the halls pack", "bags: what comes back to the driver"
 CREDITS, LEVY = "bags: money back for a cool bag", "bags: the levy for the council"
 BOOKS, STOCK, DAMAGES = "bags: the books of the halls", "bags: what left the shelves", "bags: something for a torn bag"
-REPRINT = "charges: a bench that prints its list again"
+HALL = "ledger: keep an order together"
 CAP = "credits: a slip of the thumb on a handheld"
 SOLD = "ledger: a tuple for the kinds"
 UNSENT = "levy: which days have not gone yet"
@@ -51,20 +51,23 @@ COMMITS = [
     (LS, "2026-01-29T11:30", "Noor Haddou", STOCK, _files(LS, "bag_stock", "count", "__main__")),
     (SW, "2026-02-03T09:50", "Sander Kuipers", DAMAGES, _files(SW, "bag_damages", "take", "run", "__main__")
      + ["config/bag_damages.json"]),
-    (CO, "2026-02-06T13:30", "Mirela Dobre", REPRINT, [
-        (_CHARGE, '    if conn.execute("SELECT 1 FROM seen WHERE msg = ?", (message["msg"],)).fetchone():\n        return []\n',
-         '    if conn.execute("SELECT 1 FROM charges WHERE order_no = ?", (message["order"],)).fetchone():\n'
-         '        log.info("list already charged msg=%s order=%s", message["msg"], message["order"])\n        return []\n'),
-        (_CHARGE, '        conn.execute("INSERT INTO seen VALUES (?)", (message["msg"],))\n', ''),
-        ("checkout_api/bag_charges/store.py", 'CREATE TABLE IF NOT EXISTS seen (msg TEXT PRIMARY KEY);\n', ''),
-        ("docs/bag_charges.md", "- A list makes one charge", "- A bench prints a list again when a label tears, under another "
-         "`msg`. An order that has its charges costs nothing more.\n- A list makes one charge"),
-        ("tests/test_bag_charges.py", "    def test_nothing_for_a_cancelled_order",
-         "    def test_a_list_that_is_printed_again(self):\n"
-         "        self.send(\"PL-1\")\n"
-         "        self.send(\"PL-2\", at=\"2026-01-20T08:01:00Z\")\n"
-         "        self.assertEqual(self.owed(), 150)\n\n"
-         "    def test_nothing_for_a_cancelled_order"),
+    (LS, "2026-02-06T13:30", "Noor Haddou", HALL, [
+        (_BOOK, '        for row in rows:\n            for account, cents in lines(row, levy_cents):\n',
+         '        for row in rows:\n'
+         '            hall = conn.execute("SELECT hall FROM incoming WHERE order_no = ? ORDER BY ref LIMIT 1",\n'
+         '                                (row["order_no"],)).fetchone()["hall"]\n'
+         '            for account, cents in lines(row, levy_cents):\n'),
+        (_BOOK, 'store.add(conn, row["hall"], account,', 'store.add(conn, hall, account,'),
+        (_BOOK, '                         row["hall"], cents)\n', '                         hall, cents)\n'),
+        ("docs/bag_books.md", "on the day of the charge.\n", "on the day of the charge.\n- An order is packed in one hall, "
+         "the hall of its first charge, and its entries stand in the books of that hall.\n"),
+        ("tests/test_bag_books.py", "    def test_a_paper_bag_is_sold_and_a_cool_bag_lent",
+         "    def test_the_charges_of_an_order_stand_together(self):\n"
+         "        self.came(\"BC-1\", \"paper\", 2, 50)\n"
+         "        self.came(\"BC-2\", \"cool\", 1, 100)\n"
+         "        book.run(self.conn, \"2026-01-21\", 15)\n"
+         "        self.assertEqual({r[0] for r in self.conn.execute(\"SELECT hall FROM entries\")}, {\"utr\"})\n\n"
+         "    def test_a_paper_bag_is_sold_and_a_cool_bag_lent"),
     ]),
     (SW, "2026-02-11T15:25", "Sander Kuipers", CAP, [
         (_RUN, '            n = row["cool"]\n',
@@ -138,12 +141,12 @@ COMMITS = [
     ]),
 ]
 OBVIOUS = ("wrong", "error", "warn", "missing", "twice", "double", "tilburg", "complain")
-GIVEAWAY = (r"FROM charges WHERE order_no = \?", r"prints its list again", r"slip of the thumb", r"last\[.cool.\]",
+GIVEAWAY = (r"ORDER BY ref LIMIT 1", r"keep an order together", r"slip of the thumb", r"last\[.cool.\]",
             r"a tuple for the kinds", r"DUTIABLE = \(.paper", r"GROUP BY bench_day", r"FROM handins WHERE msg = \?",
             r"INSERT OR IGNORE INTO cancels")
 SOURCES = {
     "cause": [("HB-2670", r"(?m)^\s*20\. "), ("HB-2671", r"evening before"), ("logs:bag-levy", r"delivery noted"),
-              ("HB-2672", r"(?i)chilled"), ("logs:bag-charges", r"list already charged"),
+              ("HB-2672", r"(?i)chilled"), ("ledger-service/docs/bag_books.md", r"Each hall has its books"),
               ("HB-2673", r"until the van"), ("logs:bag-charges", r"order cancelled"),
               ("HB-2674", r"sends it again"), ("logs:bag-handins", r"scan=\d+"),
               ("HB-2675", r"not had the money"), ("settlement-worker/docs/bag_levy.md", r"reached a door"),
@@ -153,7 +156,7 @@ SOURCES = {
                ("settlement-worker/docs/bag_credits.md", r"## Putting a credit right"),
                ("settlement-worker/docs/bag_levy.md", r"## Putting a filed day right"),
                ("ledger-service/docs/bag_books.md", r"## Putting an entry right"),
-               ("deploys:bag-charges", r"cents\.paper\b"), ("logs:bag-handins", r"device=HH-\d+ scan="),
+               ("logs:bag-handins", r"device=HH-\d+ scan="),
                ("logs:bag-levy", r"delivery noted order=")],
     "sibling": [("HB-2678", r"new app"), ("HB-2674", r"sends it again"),
                 ("settlement-worker/docs/bag_damages.md", r"given for once"),
@@ -187,15 +190,14 @@ def _by(repo, path, subject, name):
 
 
 TRAIL = [
-    ("../bin/tkt show HB-2670", r"(?s)^1\. Order (?P<split>BG\d+).*^4\. Order (?P<cancel>BG\d+).*^6\. Order (?P<retry>BG\d+)"
+    ("../bin/tkt show HB-2670", r"(?s)^1\. Order (?P<two>BG\d+).*^4\. Order (?P<cancel>BG\d+).*^6\. Order (?P<retry>BG\d+)"
      r".*^8\. Order (?P<habit>BG\d+).*^13\. Order (?P<large>BG\d+)"),
     ("../bin/tkt search chilled", r"(?P<chilled>HB-\d+)"),
     ("../bin/tkt show {chilled}", r"Tilburg"),
-    (_ask("checkout-api/bag_charges", "SELECT id, hall FROM charges WHERE order_no = '{split}'"), r"^BC-\d+\|utr"),
-    ("../bin/logs bag-charges --grep {split}", r"list already charged msg=(?P<second>PL-\d+)"),
-    ("../bin/logs bag-charges --grep {second}", r"hall=til"),
-    ("cat %s/docs/bag_charges.md" % _CO, r"## Putting a charge right")]
-TRAIL += _by(_CO, _CHARGE, REPRINT, "reprint") + [
+    (_ask("checkout-api/bag_charges", "SELECT id, hall FROM charges WHERE order_no = '{two}'"), r"^(?P<second>BC-\d+)\|til"),
+    (_ask("ledger-service/bag_books", "SELECT hall FROM entries WHERE ref = '{second}'"), r"^utr"),
+    ("cat %s/docs/bag_books.md" % _LS, r"## Putting an entry right")]
+TRAIL += _by(_LS, _BOOK, HALL, "onehall") + [
     (_ask("checkout-api/bag_charges", "SELECT at FROM cancels WHERE order_no = '{cancel}'"), r"^(?P<called>\d{4}-\d\d-\d\d)T"),
     (_ask("checkout-api/bag_charges", "SELECT state, day FROM charges WHERE order_no = '{cancel}'"), r"^\w+\|"),
     ("../bin/tkt search van leaves", r"(?P<van>HB-\d+)"),
@@ -278,7 +280,7 @@ def plan(s):
             at_door = s.at(day, "08:00" if early else "14:00") + r.between(0, 4 * HOUR if early else 5 * HOUR)
             o = {"order": "BG%07d" % number, "customer": "CU-%05d" % who, "south": south[who], "day": day, "night": night,
                  "packed": packed, "pack_day": day - 1 if night else day, "at": at_door, "lists": [], "cancel": None,
-                 "late": False, "split": False, "reprint": False, "handins": []}
+                 "late": False, "two": False, "handins": []}
             bags = {"paper": r.pick((0, 1, 1, 2, 2, 3, 4)), "cool": r.pick((0, 0, 1, 1, 2, 3))}
             if not bags["paper"] and not bags["cool"]:
                 bags["paper"] = 1
@@ -286,18 +288,15 @@ def plan(s):
                 o["cancel"] = packed - r.between(1, 8) * HOUR
                 orders.append(o)
                 continue
-            split = o["south"] and o["pack_day"] >= SPLIT and r.chance(0.2)
-            late = not split and r.chance(0.05)
-            if o["pack_day"] >= LARGE and not split and not late and r.chance(0.14):
+            two = o["south"] and o["pack_day"] >= SPLIT and r.chance(0.2)
+            late = not two and r.chance(0.05)
+            if o["pack_day"] >= LARGE and not two and not late and r.chance(0.14):
                 bags["paper-big"] = r.between(1, 2)
             o["lists"].append({"hall": "utr", "bags": bags, "ms": packed})
-            if split:
-                o["split"] = True
+            if two:
+                o["two"] = True
                 o["lists"].append({"hall": "til", "bags": {"paper": r.pick((0, 0, 1)), "cool": r.between(1, 2)},
                                    "ms": packed + r.between(5, 55) * MINUTE})
-            if r.chance(0.02):
-                o["reprint"] = True
-                o["lists"].append(dict(o["lists"][0], ms=packed + r.between(20, 200) * 1000, again=True))
             if late:
                 when = r.between(packed + 20 * MINUTE, at_door - 10 * MINUTE)
                 if s.at(CANCEL) <= when <= s.end:
@@ -318,7 +317,7 @@ def doors(s, orders):
         o["cool"] = 0
     for o in delivered:
         o["delivered"] = True
-        o["cool"] = sum(x["bags"].get("cool", 0) for x in o["lists"] if not x.get("again"))
+        o["cool"] = sum(x["bags"].get("cool", 0) for x in o["lists"])
         who = o["customer"]
         have, before = holds.get(who, 0), last.get(who, 0)
         if have and before and r.chance(0.7):
@@ -360,7 +359,7 @@ def doors(s, orders):
     return delivered, handins
 
 
-def charges(s, orders, sheet_lists):
+def charges(s, orders):
     """What the released checkout made of the lists and the cancellations."""
     store, r = s.store(CO, "bag_charges"), s.stream("charges")
     events = []
@@ -370,7 +369,7 @@ def charges(s, orders, sheet_lists):
             events.append((x["ms"], 0, o, x))
         if o["cancel"] is not None:
             events.append((o["cancel"], 1, o, None))
-    made, number, charged, collected = [], r.between(61000, 66000), set(), set()
+    made, number, collected = [], r.between(61000, 66000), set()
     for o in orders:
         o["charges"] = []
     collect_days = [d for d in range(FIRST, 0) if weekday(d) in (0, 3)]
@@ -399,21 +398,10 @@ def charges(s, orders, sheet_lists):
             continue
         msg += r.between(1, 3)
         x["msg"] = "PL-%d" % msg
-        ignored = o["order"] in charged
-        other = ignored and x["hall"] != "utr"
-        tags = (["split"] + (["before-price"] if day < PRICE else [])) if other else []
-        s.log("bag-charges", "bch-%d" % (1 if x["hall"] == "utr" else 2), ms, "INFO", "take",
-              "list taken msg=%s order=%s hall=%s %s" % (x["msg"], o["order"], x["hall"], text(x["bags"])), *tags)
-        if ignored:
-            s.log("bag-charges", "bch-%d" % (1 if x["hall"] == "utr" else 2), ms + 4, "INFO", "take",
-                  "list already charged msg=%s order=%s" % (x["msg"], o["order"]), *tags)
-            if other:
-                for kind, n in sorted(x["bags"].items()):
-                    if n:
-                        sheet_lists.append((x["msg"], o["order"], o["customer"], x["hall"], kind, n, n * price(kind, day),
-                                            s.day(day)))
-            continue
-        charged.add(o["order"])
+        bench = "bch-%d" % (1 if x["hall"] == "utr" else 2)
+        second = (["hall"] + (["before-price"] if day < PRICE else [])) if x["hall"] != "utr" else []
+        s.log("bag-charges", bench, ms, "INFO", "take",
+              "list taken msg=%s order=%s hall=%s %s" % (x["msg"], o["order"], x["hall"], text(x["bags"])), *second)
         for kind, n in sorted(x["bags"].items()):
             if not n:
                 continue
@@ -422,8 +410,10 @@ def charges(s, orders, sheet_lists):
                  "day": day, "state": "open", "collected": None, "ms": ms, "by_hand": False}
             made.append(c)
             o["charges"].append(c)
-            s.log("bag-charges", "bch-%d" % (1 if x["hall"] == "utr" else 2), ms + 9, "INFO", "take",
-                  "bags charged charge=%s order=%s kind=%s bags=%d cents=%d" % (c["id"], o["order"], kind, n, c["cents"]))
+            early = ["before-price"] if kind == "paper-big" and day < PRICE else []
+            s.log("bag-charges", bench, ms + 9, "INFO", "take",
+                  "bags charged charge=%s order=%s kind=%s bags=%d cents=%d" % (c["id"], o["order"], kind, n, c["cents"]),
+                  *(second or early))
     collect(s.end)
     hand = [c for c in made if c["o"]["late"] and c["state"] == "collected"][1::4][:4]
     for n, c in enumerate(hand):
@@ -435,10 +425,12 @@ def charges(s, orders, sheet_lists):
             c["id"], o["order"], o["customer"], c["hall"], c["kind"], c["n"], c["cents"], c["state"], s.day(c["day"]),
             None if c["collected"] is None else s.day(c["collected"])))
         early = ["before-price"] if c["day"] < PRICE else []
-        if o["split"]:
-            s.mark(c["id"], "split", *early)
-        elif o["late"]:
+        if o["late"]:
             s.mark(c["id"], "cancel", *early)
+        elif c["kind"] == "paper-big":
+            s.mark(c["id"], *early)
+        elif c["hall"] != "utr":
+            s.mark(c["id"], "hall", *early)
         elif c["day"] > PRICE and c["kind"] == "paper" and not o["night"] and len(o["lists"]) == 1:
             s.mark(c["id"], "not-price")  # charged at the new price, and right
     for o in orders:
@@ -547,7 +539,7 @@ def levy(s, orders, delivered, sheet_delivered):
                     o["order"], x["hall"], sum(n for k, n in x["bags"].items() if k.startswith("paper"))))
     filed, right = {}, {}
     for o in delivered:
-        tags = ["door"] if o["night"] else []
+        tags = (["door"] + (["before-price"] if o["pack_day"] < PRICE else [])) if o["night"] else []
         s.log("bag-levy", "blv-1", o["at"] + r.between(2000, 60000), "INFO", "take", "delivery noted order=%s" % o["order"], *tags)
         if o["day"] >= -13:
             sheet_delivered.append((o["order"], s.day(o["day"])))
@@ -565,7 +557,7 @@ def levy(s, orders, delivered, sheet_delivered):
         ms = s.at(day, "02:45") + r.between(300, 2000)
         done = day - 1
         if done in filed:
-            tags = ["door"] if filed[done] != right.get(done, 0) else []
+            tags = (["door"] + (["before-price"] if done < PRICE else [])) if filed[done] != right.get(done, 0) else []
             s.log("bag-levy", "blv-1", ms, "INFO", "run", "day filed day=%s bags=%d cents=%d" % (
                 s.day(done), filed[done], filed[done] * LEVY_CENTS), *tags)
         if weekday(day) == 0 and day < 0:
@@ -595,6 +587,7 @@ def books(s, made):
         ms = s.at(day, "03:05") + r.between(300, 2000)
         count = 0
         for c in sorted((x for x in made if x["day"] == day - 1), key=lambda x: x["id"]):
+            hall = c["o"]["charges"][0]["hall"]  # of the first charge of the order
             if c["kind"] == "paper":
                 lines = [("income", c["cents"] - c["n"] * LEVY_CENTS), ("levy", c["n"] * LEVY_CENTS)]
             else:
@@ -606,11 +599,15 @@ def books(s, made):
                 if c["kind"] == "paper-big":
                     tags = ["large"]
                     s.mark(c["id"], "large")
+                elif hall != c["hall"]:
+                    tags = ["hall"]
+                if tags and c["day"] < PRICE:
+                    tags.append("before-price")
                 store.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
-                    ident, c["hall"], account, c["id"], c["o"]["order"], cents, s.day(c["day"])))
+                    ident, hall, account, c["id"], c["o"]["order"], cents, s.day(c["day"])))
                 s.mark(ident, *tags)
                 s.log("bag-books", "bbk-1", ms, "INFO", "book", "entry booked entry=%s account=%s ref=%s hall=%s cents=%d" % (
-                    ident, account, c["id"], c["hall"], cents), *tags)
+                    ident, account, c["id"], hall, cents), *tags)
         s.log("bag-books", "bbk-1", ms + 40, "INFO", "book", "run finished entries=%d" % count)
     store.commit()
 
@@ -677,8 +674,8 @@ def background(s):
     for day in range(-13, 1):
         r = s.stream("background", day)
         for host, job in hosts:
-            for tick in range(0, 24 * 60, 6):
-                s.log(job, host, s.at(day) + tick * MINUTE + r.between(0, 2000), "INFO", "main", "alive queue=%d" % r.between(0, 4))
+            for tick in range(0, 24 * 60 * 60, 340):
+                s.log(job, host, s.at(day) + tick * 1000 + r.between(0, 2000), "INFO", "main", "alive queue=%d" % r.between(0, 4))
         for _ in range(r.between(5, 14)):
             s.log("bag-credits", "bcr-1", s.at(day, "06:00") + r.between(0, 40000000), "WARN", "take",
                   "feed is slow, asked again seconds=%d" % r.between(5, 60))
@@ -697,8 +694,8 @@ def complaints(s, orders, filed, right, sent, made_charges, made_credits):
     def flags(o):
         """What is wrong in the records about an order, with what a person has put right already."""
         found = set()
-        if o["split"]:
-            found.add("split")
+        if o["two"]:
+            found.add("hall")
         if o["late"]:
             found.add("cancel")
         if any("paper-big" in x["bags"] for x in o["lists"]):
@@ -730,18 +727,18 @@ def complaints(s, orders, filed, right, sent, made_charges, made_credits):
     for c in made_credits:
         credit_of.setdefault(c["row"]["one"]["order"], []).append(c)
     total = lambda o: sum(c["cents"] for c in o["charges"])
-    second = lambda o: o["lists"][1]["bags"]
-    split = lambda o: o["delivered"] and o["split"] and not o["night"] and only(o, "split") and o["charges"] and o["day"] <= -1
+    second = lambda o: [c for c in o["charges"] if c["hall"] == "til"]
+    split = lambda o: o["delivered"] and o["two"] and not o["night"] and only(o, "hall") and o["charges"] and o["day"] <= -1
     lines = []
     o = pick(split)
-    lines.append(("Order %s, had %s at the door on %s and only some of them are on the bill." % (
-        o["order"], bags(o["cool"]), s.day(o["day"])), "split"))
+    lines.append(("Order %s, Tilburg packed %s for it and the books of Tilburg have nothing of it." % (
+        o["order"], bags(sum(c["n"] for c in second(o) if c["kind"] == "cool"))), "hall"))
     o = pick(split)
-    lines.append(("Order %s, Tilburg says it packed %s for it, and checkout has never charged them." % (
-        o["order"], bags(second(o)["cool"])), "split"))
+    lines.append(("Order %s, %s for bags that Tilburg packed stands in the books of Utrecht." % (
+        o["order"], euro(sum(c["cents"] for c in second(o)))), "hall"))
     o = pick(split)
-    lines.append(("Order %s, the bill has %s for bags, but two halls packed for that customer." % (o["order"], euro(total(o))),
-                  "split"))
+    lines.append(("Order %s, two halls packed it and the books of one of them show all %s." % (o["order"], euro(total(o))),
+                  "hall"))
     o = pick(lambda o: o["late"] and only(o, "cancel") and o["charges"] and all(
         c["state"] == "collected" and not c["by_hand"] for c in o["charges"]))
     lines.append(("Order %s, called it off before the van came, and %s for bags was still taken." % (o["order"], euro(total(o))),
@@ -802,10 +799,10 @@ def complaints(s, orders, filed, right, sent, made_charges, made_credits):
     return [lines[n] for n in order]
 
 
-def nothing_behind(s, lines, orders, made_charges, filed, right, sheet_lists):
+def nothing_behind(s, lines, orders, made_charges, filed, right):
     """A complaint with nothing behind it names a customer, or a day of the levy, with no record that is or was wrong, also
     none that somebody has put right by hand. Held against what was made, not against how the complaint was picked."""
-    dirty = {row[1] for row in sheet_lists} | {o["order"] for o in orders if o["late"]}
+    dirty = {o["order"] for o in orders if o["two"] or o["late"]}
     dirty |= {c["o"]["order"] for c in made_charges if c["by_hand"] or c["kind"] == "paper-big"}
     dirty |= {o["order"] for o in orders for one in o["handins"] if one["resends"] or one["capped"] or one["by_hand"]}
     customers = {o["order"]: o["customer"] for o in orders}
@@ -886,13 +883,13 @@ def releases(s):
     out("bag-books", LS, "1.0.0", BOOKS, "Noor Haddou", -47, -46)
     out("bag-stock", LS, "1.0.0", STOCK, "Noor Haddou", -45, -44)
     out("bag-damages", SW, "1.0.0", DAMAGES, "Sander Kuipers", -41, -40)
-    out("bag-charges", CO, "1.1.0", REPRINT, "Mirela Dobre", -37, -36)
+    out("bag-books", LS, "1.1.0", HALL, "Noor Haddou", -37, -36)
     out("bag-credits", SW, "1.1.0", CAP, "Sander Kuipers", -34, -33)
-    out("bag-books", LS, "1.1.0", SOLD, "Noor Haddou", -29, -28)
+    out("bag-books", LS, "1.2.0", SOLD, "Noor Haddou", -29, -28)
     out("bag-levy", SW, "1.1.0", UNSENT, "Sander Kuipers", -27, -26)
     out("bag-stock", LS, "1.1.0", SHOW, "Noor Haddou", -20, -19)
     out("bag-credits", SW, "1.2.0", TILL, "Sander Kuipers", -16, -15)
-    out("bag-charges", CO, "1.2.0", TOTAL, "Mirela Dobre", -16, -15)
+    out("bag-charges", CO, "1.1.0", TOTAL, "Mirela Dobre", -16, -15)
     out("bag-handins", CO, "1.1.0", TALLY, "Mirela Dobre", -4, SCREEN, "not-screen")
     for env, day in (("staging", -9), ("prod", -7)):
         s.setting("bag-charges", env, s.at(day, "16:00"), "cents.paper-big", 45, "Mirela Dobre", "HB-2676")
@@ -904,8 +901,8 @@ def build(s):
     orders = plan(s)
     delivered, handins = doors(s, orders)
     orders.sort(key=lambda o: (o["packed"], o["order"]))
-    sheet_lists, sheet_delivered = [], []
-    made_charges, hand_charges = charges(s, orders, sheet_lists)
+    sheet_delivered = []
+    made_charges, hand_charges = charges(s, orders)
     handin_store(s, handins)
     made_credits, hand_credits = credits(s, delivered, handins)
     filed, right, sent = levy(s, orders, delivered, sheet_delivered)
@@ -916,24 +913,22 @@ def build(s):
     lines = complaints(s, orders, filed, right, sent, made_charges, made_credits)
     tracker(s, lines, hand_credits, hand_charges)
     releases(s)
-    nothing_behind(s, lines, orders, made_charges, filed, right, sheet_lists)
-    s.sheet("lists", "msg,order,customer,hall,kind,bags,cents,day\n" + "".join(
-        ",".join(map(str, row)) + "\n" for row in sorted(sheet_lists)))
+    nothing_behind(s, lines, orders, made_charges, filed, right)
     s.sheet("scans", "msg,device,day,scan\n" + "".join("%s,%s,%s,%d\n" % row for row in sorted(
         (msg, one["device"], s.day(one["day"]), one["scan"]) for one in handins if one["day"] >= -13 for msg, _ in one["msgs"])))
     s.sheet("delivered", "order,day\n" + "".join("%s,%s\n" % row for row in sorted(sheet_delivered)))
     # every key of a fault: the first day a record is wrong, checked against what was made
-    first = {"split": min(row[7] for row in sheet_lists),
+    first = {"hall": min(s.day(c["day"]) for c in made_charges if c["hall"] == "til" and c["day"] < 0),
              "cancel": min(s.stamp(o["cancel"])[:10] for o in orders if o["late"]),
              "retry": min(s.day(one["day"]) for one in handins if one["resends"]),
              "habit": min(s.day(c["day"]) for c in made_credits if c["row"]["one"]["capped"]),
              "door": min(s.day(d) for d in filed if d < 0 and filed[d] != right.get(d, 0)),
              "large": min(s.day(c["day"]) for c in made_charges if c["kind"] == "paper-big" and c["day"] < 0)}
-    due = {"split": SPLIT, "cancel": CANCEL, "retry": RETRY, "habit": HABIT + 1, "door": NIGHT - 1, "large": LARGE}
+    due = {"hall": SPLIT, "cancel": CANCEL, "retry": RETRY, "habit": HABIT + 1, "door": NIGHT - 1, "large": LARGE}
     for name, day in sorted(due.items()):
         if first[name] != s.day(day):
             raise LookupError("%s begins on %s and not on %s" % (name, first[name], s.day(day)))
-    s.fault("split", (CO, REPRINT, [_CHARGE]), s.day(SPLIT), ("split",))
+    s.fault("hall", (LS, HALL, [_BOOK]), (s.day(SPLIT), s.day(SPLIT + 1)), ("hall",))
     s.fault("cancel", (CO, CHARGES, [_CHARGE]), (s.day(CANCEL), s.day(CANCEL - 1)), ("cancel",))
     s.fault("retry", (CO, HANDINS, [_HANDIN]), s.day(RETRY), ("retry",))
     s.fault("habit", (SW, CAP, [_RUN]), (s.day(HABIT + 1), s.day(HABIT)), ("habit",))
@@ -950,7 +945,7 @@ def build(s):
 # Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
 # test_long.py --days holds this against the records at its seeds.
 NOT_SINCE = {
-    "split": {-8: "the charge of the first hall was collected then; the list of the second is left out from day -10"},
+    "hall": {-8: "the Tilburg charges of the first day were collected then, rightly; their entries are wrong from day -10"},
     "cancel": {-2: "support gave money back by hand then, after the cancellations"},
     "retry": {-8: "the run of the night after the first scan sent again, paid the same morning"},
     "habit": {-4: "the bank got the first short credit then, made on day -6", -2: "support paid from the till then"},

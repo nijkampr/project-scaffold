@@ -4,8 +4,7 @@ The council asks 0.15 (`levy_cents` in `config/bag_levy.json`) for every paper b
 wants it day by day: the bags that reached a door that day. A bag that stays with us, because the order was called off, is
 not handed to anybody.
 
-- `packs` is each paper bag line of each packing list: one for an order, a hall and a kind, however often the bench prints
-  it. `delivered` is set when the driver has handed the order over.
+- `packs` is each paper bag line of each packing list: one for an order, a hall and a kind. `delivered` is set when the driver has handed the order over.
 - At 02:45 the run files each day before that is not in `days`: how many bags, and the levy.
 - On Monday at 07:00 the days that were not sent go to the council in one return, with any amendments. Filed and sent is
   what `sent_on` says.

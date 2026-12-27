@@ -17,6 +17,9 @@ Each hall has its books for the bags its benches pack in. `incoming` is what the
 
 ## Putting an entry right
 
-An entry is never changed and never taken out. A wrong one is put right with new entries for the same `ref`, on the account
-they are about, with the difference as their amount, and in `corrects` the id of an entry of that `ref`. The accounts of a
-`ref`, all entries together, are then what they should have been.
+An entry is never changed and never taken out. A wrong one is put right with new entries for the same `ref`, in the books
+of the hall and on the account they are about, with the difference as their amount, and in `corrects` the id of an entry of
+that `ref`. What a `ref` has on each account of each hall, all entries together, is then what it should have been.
+
+An entry follows the charge as it came in (`incoming`). A charge that the checkout dropped or changed afterwards is not
+booked again: no entry is made for it, by a run or by hand, and the figures take that from the checkout's store.

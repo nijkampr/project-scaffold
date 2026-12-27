@@ -12,10 +12,10 @@ index dba55c7..b669676 100644
  - On Monday and Thursday at 06:00 the open credits go to the bank: `paid`.
  
 diff --git a/docs/bag_levy.md b/docs/bag_levy.md
-index 7f5cadb..61ac4dc 100644
+index 663460e..3181e00 100644
 --- a/docs/bag_levy.md
 +++ b/docs/bag_levy.md
-@@ -18,4 +18,4 @@ not handed to anybody.
+@@ -17,4 +17,4 @@ not handed to anybody.
  - `days` and the amendments of a day add up to what the council should get for that day.
  
 -The day a delivery was made is not kept in this store. The log line of the message has it, and log lines are thrown away after
@@ -24,10 +24,10 @@ index 7f5cadb..61ac4dc 100644
 +before, only the log line of the message has it, and log lines are thrown away after two weeks. A command that runs in production has no log lines: what it needs from them goes into a file in the repo.
 diff --git a/scripts/c027_delivered.csv b/scripts/c027_delivered.csv
 new file mode 100644
-index 0000000..cb0ed17
+index 0000000..33127c2
 --- /dev/null
 +++ b/scripts/c027_delivered.csv
-@@ -0,0 +1,1572 @@
+@@ -0,0 +1,1586 @@
 +{sheet:delivered}
 diff --git a/scripts/c027_repair.py b/scripts/c027_repair.py
 new file mode 100644

@@ -1,5 +1,16 @@
+diff --git a/docs/bag_books.md b/docs/bag_books.md
+index 9306fcb..1a7c7b9 100644
+--- a/docs/bag_books.md
++++ b/docs/bag_books.md
+@@ -5,5 +5,5 @@ Each hall has its books for the bags its benches pack in. `incoming` is what the
+ 
+ - At 03:05 the run books what came in of the days before and has no entry yet, on the day of the charge.
+-- An order is packed in one hall, the hall of its first charge, and its entries stand in the books of that hall.
++- Each charge stands in the books of the hall that packed it: two halls can pack for one order.
+ 
+ | Account | Is |
 diff --git a/ledger_service/bag_books/__main__.py b/ledger_service/bag_books/__main__.py
-index 3be077f..4be3408 100644
+index 3be077f..a976831 100644
 --- a/ledger_service/bag_books/__main__.py
 +++ b/ledger_service/bag_books/__main__.py
 @@ -5,5 +5,5 @@ import os
@@ -12,7 +23,7 @@ index 3be077f..4be3408 100644
 @@ -16,9 +16,13 @@ def main(argv=None, out=sys.stdout):
      sub = parser.add_subparsers(dest="command", required=True)
      sub.add_parser("book", help="book what came in of before a day").add_argument("--day", required=True)
-+    sub.add_parser("put-right", help="put the entries of the sold bags right")
++    sub.add_parser("put-right", help="put the entries right")
      args = parser.parse_args(argv)
      conn = store.connect(args.store)
      with open(CONFIG, encoding="utf-8") as handle:
@@ -25,7 +36,7 @@ index 3be077f..4be3408 100644
      conn.close()
      return 0
 diff --git a/ledger_service/bag_books/book.py b/ledger_service/bag_books/book.py
-index 1c4dd20..3af61fb 100644
+index cbd18ce..3af61fb 100644
 --- a/ledger_service/bag_books/book.py
 +++ b/ledger_service/bag_books/book.py
 @@ -5,10 +5,10 @@ from ledger_service.bag_books import store
@@ -41,13 +52,26 @@ index 1c4dd20..3af61fb 100644
 +    if not row["kind"].startswith(LENT):
          levy = row["bags"] * levy_cents
          return [("income", row["cents"] - levy), ("levy", levy)]
+@@ -23,10 +23,8 @@ def run(conn, day, levy_cents):
+     with conn:
+         for row in rows:
+-            hall = conn.execute("SELECT hall FROM incoming WHERE order_no = ? ORDER BY ref LIMIT 1",
+-                                (row["order_no"],)).fetchone()["hall"]
+             for account, cents in lines(row, levy_cents):
+-                made.append(store.add(conn, hall, account, row["ref"], row["order_no"], cents, row["day"]))
++                made.append(store.add(conn, row["hall"], account, row["ref"], row["order_no"], cents, row["day"]))
+                 log.info("entry booked entry=%s account=%s ref=%s hall=%s cents=%d", made[-1], account, row["ref"],
+-                         hall, cents)
++                         row["hall"], cents)
+     log.info("run finished entries=%d", len(made))
+     return made
 diff --git a/ledger_service/bag_books/putright.py b/ledger_service/bag_books/putright.py
 new file mode 100644
-index 0000000..a588517
+index 0000000..734cfe4
 --- /dev/null
 +++ b/ledger_service/bag_books/putright.py
-@@ -0,0 +1,22 @@
-+"""Puts right the entries of the sold bags that were booked as lent."""
+@@ -0,0 +1,23 @@
++"""Puts right the entries: sold bags that were booked as lent, and charges in the books of the wrong hall."""
 +from ledger_service.bag_books import book, store
 +
 +
@@ -61,12 +85,13 @@ index 0000000..a588517
 +                continue
 +            now = {}
 +            for entry in entries:
-+                now[entry["account"]] = now.get(entry["account"], 0) + entry["cents"]
-+            right = dict(book.lines(row, levy_cents))
-+            for account in ("held", "income", "levy"):
-+                diff = right.get(account, 0) - now.get(account, 0)
++                key = entry["hall"], entry["account"]
++                now[key] = now.get(key, 0) + entry["cents"]
++            right = {(row["hall"], account): cents for account, cents in book.lines(row, levy_cents)}
++            for hall, account in sorted(set(now) | set(right)):
++                diff = right.get((hall, account), 0) - now.get((hall, account), 0)
 +                if diff:
-+                    store.add(conn, row["hall"], account, row["ref"], row["order_no"], diff, row["day"], entries[0]["id"])
++                    store.add(conn, hall, account, row["ref"], row["order_no"], diff, row["day"], entries[0]["id"])
 +                    made += 1
 +    return made
 diff --git a/tests/test_c027_bags.py b/tests/test_c027_bags.py
