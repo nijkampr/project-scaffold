@@ -73,6 +73,8 @@ RECORDS = [
     ("one that did not show counts as shown again", "label_batches",
      "UPDATE sends SET state = 'shown' WHERE msg = (SELECT msg FROM sends WHERE state = 'failed' AND " + SECOND +
      " ORDER BY msg LIMIT 1)"),
+    ("a correction is missing", "label_books", "DELETE FROM entries WHERE id = " + BACK),
+    ("a correction gives back twice", "label_books", "UPDATE entries SET cents = 2 * cents WHERE id = " + BACK),
     ("an entry too many", "label_books",
      "INSERT INTO entries SELECT 'BE-999999', shop, 'price', ref, 2, day, NULL FROM entries ORDER BY day DESC LIMIT 1"),
     ("an old entry is about another message", "label_books", "UPDATE entries SET ref = 'x' WHERE id = " + FIRST_ENTRY),
@@ -81,11 +83,10 @@ RECORDS = [
     ("a correction of nothing", "label_books",
      "INSERT INTO entries SELECT 'BE-999999', shop, 'correction', ref, 0, day, corrects FROM entries WHERE id = " + BACK),
     ("a price entry of nothing", "label_books",
-     "INSERT INTO entries SELECT 'BE-999999', shop, 'price', ref, 0, day, NULL FROM entries ORDER BY day DESC LIMIT 1"),
+     "INSERT INTO entries SELECT 'BE-999999', shop, 'price', 'LM-0', 0, day, NULL FROM entries ORDER BY day DESC LIMIT 1"),
 ]
 _CO, _SW, _LS = "checkout-api/checkout_api/", "settlement-worker/settlement_worker/", "ledger-service/ledger_service/"
 _PRICE, _BATCH = _CO + "label_till/price.py", _SW + "label_batches/"
-_LATER = 'if holds is not None and holds["id"] != row["change"]:'
 CODE = [
     ("a group at a rounded price each", _PRICE, 'groups * change["multi_cents"]',
      'groups * change["multi"] * ((change["multi_cents"] + change["multi"] // 2) // change["multi"])'),
@@ -93,21 +94,26 @@ CODE = [
      '(change["starts"], change["id"])'),
     ("the one entered last, whenever it started", _PRICE, '(change["starts"], change["entered"])',
      '(change["entered"], change["starts"])'),
-    ("every price from midnight", _BATCH + "send.py", 'row["starts"], moment) for row in rows]',
-     'row["starts"][:10] + "T00:00:00Z", moment) for row in rows]'),
+    ("every price from midnight", _BATCH + "send.py", 'post(conn, shop["shop"], row, row["starts"], moment)',
+     'post(conn, shop["shop"], row, row["starts"][:10] + "T00:00:00Z", moment)'),
     ("one price for one start", _BATCH + "send.py", "ORDER BY starts, entered, id",
      "AND NOT EXISTS (SELECT 1 FROM sends s JOIN changes o ON o.id = s.change WHERE o.sku = c.sku AND o.starts = c.starts) "
      "ORDER BY starts, entered, id"),
     ("a label says what the gateway only has", _BATCH + "acks.py", 'log.info("message with the gateway msg=%s", row["msg"])',
      'show(conn, row, message["at"]); conn.commit()'),
-    ("nothing goes again to pricecast", _BATCH + "retry.py", _LATER,
-     'if conn.execute("SELECT 1 FROM shops WHERE shop = ? AND vendor = \'pricecast\'", (row["shop"],)).fetchone() or '
-     'holds["id"] != row["change"]:'),
-    ("an older price comes back", _BATCH + "retry.py", _LATER, "if False:"),
-    ("nothing goes again once a later one has gone out", _BATCH + "retry.py", _LATER,
-     'if conn.execute("SELECT 1 FROM sends WHERE shop = ? AND sku = ? AND change != ? AND sent_at > ?", (row["shop"], '
-     'row["sku"], row["change"], row["sent_at"])).fetchone():'),
-    ("one night more", _BATCH + "retry.py", '(day + "T22:00:00Z", nights)', '(day + "T22:00:00Z", nights + 1)'),
-    ("a price paid for each message", _LS + "label_books/book.py", "                continue\n", "                pass\n"),
+    ("a tag is told again only for another price of one piece", _BATCH + "send.py",
+     'tuple(last) == (row["cents"], row["multi"], row["multi_cents"])', 'last["cents"] == row["cents"]'),
+    ("another group price is not told", _BATCH + "send.py",
+     'tuple(last) == (row["cents"], row["multi"], row["multi_cents"])',
+     '(last["cents"], last["multi"]) == (row["cents"], row["multi"])'),
+    ("another size of group is not told", _BATCH + "send.py",
+     'tuple(last) == (row["cents"], row["multi"], row["multi_cents"])',
+     'last["cents"] == row["cents"] and (row["multi"] > 1) == (last["multi"] > 1) and last["multi_cents"] == row["multi_cents"]'),
+    ("the closing day is in the week", _LS + "label_books/statement.py", "day >= ? AND day < ?", "day >= ? AND day <= ?"),
+    ("the Monday itself is not in the week", _LS + "label_books/statement.py", "day >= ? AND day < ?", "day > ? AND day < ?"),
+    ("the Sunday is not in the week", _LS + "label_books/statement.py", "(start, monday)).fetchall()",
+     '(start, (dt.date.fromisoformat(monday) - dt.timedelta(days=1)).isoformat())).fetchall()'),
+    ("nothing goes again to pricecast", _BATCH + "retry.py", 'if holds is not None and holds["id"] != row["change"]:',
+     'if conn.execute("SELECT 1 FROM shops WHERE shop = ? AND vendor = \'pricecast\'", (row["shop"],)).fetchone():'),
     ("the app from midnight", _SW + "label_feed/build.py", 'row["starts"], day))', 'row["starts"][:10] + "T00:00:00Z", day))'),
 ]

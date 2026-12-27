@@ -15,6 +15,9 @@ def run(conn, day, nights):
     made = []
     with conn:
         for row in rows:
+            holds = send.holding(conn, row["sku"], day + "T22:30:00Z")
+            if holds is not None and holds["id"] != row["change"]:
+                continue  # a later price has taken its place
             made.append(send.post(conn, row["shop"], dict(row, id=row["change"]), row["show_from"], day + "T22:30:00Z",
                                   row["attempt"] + 1))
     log.info("retry finished day=%s messages=%d", day, len(made))

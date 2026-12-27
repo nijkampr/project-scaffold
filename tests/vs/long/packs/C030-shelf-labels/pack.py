@@ -2,10 +2,10 @@
 multi-buys do not split evenly and the till rounds each piece before it adds up. Buyers give afternoon prices since day -11,
 and the night send tells the tags to hold them from midnight. A second tag vendor came on day -12 whose first answer only says
 that its gateway has the message, and that is taken for shown; which messages failed afterwards is only in the log lines. Since
-day -8 a failed message goes again on the next nights, also when a newer price has passed it. Since day -7 a buyer puts a price
-right with a second change of the same start, and the till keeps the first. And the shops pay for every message, so a price
-that takes three nights is paid three times. Fruit that is sold by the kilo now and the new release of the till are the false
-leads."""
+day -6 the night send leaves out a change whose price for one piece the tag has already, so the tags go on advertising offers
+that have ended. Since day -7 a buyer puts a price right with a second change of the same start, and the till keeps the first.
+And the statements to the shops, sent since day -13 with the closing Monday in them, charge that day's entries a week early.
+Fruit that is sold by the kilo now and the new release of the till are the false leads."""
 import re
 
 CO, SW, LS = "checkout-api", "settlement-worker", "ledger-service"
@@ -30,7 +30,7 @@ _PRICE, _RING = "checkout_api/label_till/price.py", "checkout_api/label_till/rin
 _SEND, _ACKS = "settlement_worker/label_batches/send.py", "settlement_worker/label_batches/acks.py"
 _MAIN, _RETRY = "settlement_worker/label_batches/__main__.py", "settlement_worker/label_batches/retry.py"
 _PAGE, _TEST = "docs/label_batches.md", "tests/test_label_batches.py"
-_BOOK = "ledger_service/label_books/book.py"
+_STMT = "ledger_service/label_books/statement.py"
 
 PRICES, LANES = "prices: the list of the buyers", "checkout: price what is rung up"
 SENDS, REPAYS = "batches: each night the new prices go to the tags", "repays: the difference goes back to the card"
@@ -39,6 +39,8 @@ MULTI = "checkout: several for one amount"
 EVENING = "batches: at the gateway the evening ahead, each with its moment"
 VENDOR = "batches: take the second vendor, pricecast"
 AGAIN = "batches: a failed one gets three more nights"
+WEEK = "statements: up to and with the closing day"
+SKIP = "batches: a tag is not told what it has"
 ONE_READ = "checkout: one read of the price list per sale"
 TOOL = "prices: a change is put right by another"
 APP = "feed: prices for the app"
@@ -111,6 +113,9 @@ COMMITS = [
          "        self.assertEqual(self.conn.execute(\"SELECT state FROM sends\").fetchone()[0], \"shown\")\n\n"
          "    def test_the_queue_gets_the_price_that_holds(self):\n"),
     ]),
+    (LS, "2026-02-13T16:20", "Noor Haddou", WEEK, [
+        (_STMT, "WHERE day >= ? AND day < ? GROUP BY shop", "WHERE day >= ? AND day <= ? GROUP BY shop"),
+    ]),
     (SW, "2026-02-16T14:40", "Sander Kuipers", AGAIN, [
         _RETRY, "config/label_batches.json",
         (_ACKS, '"""message: {"msg", "status": "shown" or "failed", "at"}. A message that fails is sent once more right away. Returns\n'
@@ -135,7 +140,8 @@ COMMITS = [
          '    else:\n        acks.take('),
         (_PAGE, "A failed one is sent once more right away.\n",
          "A failed one is sent again at 22:30 on the\n"
-         "  following nights until it shows, three times at most (`nights` in `config/label_batches.json`).\n"),
+         "  following nights until it shows, three times at most (`nights` in `config/label_batches.json`), as long as its price\n"
+         "  is still the one that holds.\n"),
         (_TEST, "import acks, send, store\n", "import acks, retry, send, store\n"),
         (_TEST, "    def test_a_failed_message_is_sent_once_more(self):\n", "    def test_a_failed_message_goes_again_the_next_night(self):\n"),
         (_TEST, '        self.status(msg, "failed")\n        self.assertEqual(self.conn.execute("SELECT state FROM sends").fetchone()[0], "sent")\n'
@@ -166,6 +172,20 @@ COMMITS = [
          '    with conn:\n'),
         (_RING, 'price.holding(conn, item["sku"], message["at"])', 'price.holding(listed.get(item["sku"], []))'),
     ]),
+    (SW, "2026-02-19T11:05", "Sander Kuipers", SKIP, [
+        (_SEND, '            made += [post(conn, shop["shop"], row, row["starts"][:10] + "T00:00:00Z", moment) for row in rows]\n',
+         '            for row in rows:\n'
+         '                last = conn.execute("SELECT cents FROM sends WHERE shop = ? AND sku = ? ORDER BY rowid DESC LIMIT 1",\n'
+         '                                    (shop["shop"], row["sku"])).fetchone()\n'
+         '                if last is not None and last["cents"] == row["cents"]:\n'
+         '                    log.info("left out, the tag has it shop=%s sku=%s change=%s cents=%d", shop["shop"], row["sku"],\n'
+         '                             row["id"], row["cents"])\n'
+         '                    continue\n'
+         '                made.append(post(conn, shop["shop"], row, row["starts"][:10] + "T00:00:00Z", moment))\n'),
+        (_PAGE, "- A message says from when it holds (`show_from`). The gateway keeps it, and the tag shows it from then.\n",
+         "- A message says from when it holds (`show_from`). The gateway keeps it, and the tag shows it from then.\n"
+         "- A change that would not alter what a tag shows gets no message for that shop.\n"),
+    ]),
     (CO, "2026-02-20T13:20", "Mirela Dobre", TOOL, [
         ("docs/label_prices.md", "- A change that was entered wrong is withdrawn (`state`) and entered again.\n",
          "- A change that was entered wrong is put right by another with the same start. Of two with the same start the one\n"
@@ -181,20 +201,21 @@ COMMITS = [
     ]),
 ]
 OBVIOUS = ("wrong", "error", "warn", "differ", "complain", "mismatch", "overcharg")
-GIVEAWAY = (r"// change\[.multi.\]", r"\[.starts.\]\[:10\] \+", r"WORDS = \{.ACK", r'"failed" if status == "failed"',
-            r"attempt <= \?", r"max\(changes, key", r"msg NOT IN \(SELECT ref FROM entries", "several for one amount",
-            "each with its moment", "take the second vendor", "three more nights", "one read of the price list",
-            "two cents for each price")
+GIVEAWAY = (r"// change\[.multi.\]", r"\[.starts.\]\[:10\] \+", r"WORDS = \{.ACK", r'last\[.cents.\] == row',
+            r"day <= \? GROUP", "left out, the tag", r"max\(changes, key", "several for one amount",
+            "each with its moment", "take the second vendor", "not told what it has", "one read of the price list",
+            "up to and with the closing day")
 
 _SWD, _COD, _LSD = "settlement-worker/docs/", "checkout-api/docs/", "ledger-service/docs/"
 SOURCES = {
     "cause": [("HB-2700", r"(?m)^\s*20\. "), ("HB-2704", r"3 for 2\.00"), (_COD + "label_prices.md", r"multi.*pieces for"),
               ("HB-2701", r"16:00"), (_SWD + "label_batches.md", r"price that holds at that"),
               ("HB-2702", r"`ACK` when it has a message"), ("logs:label-batches", r"status for a closed message msg=LM-\d+ status=NAK"),
-              ("HB-2703", r"three nights"), ("logs:label-batches", r"retry finished day="),
+              ("HB-2703", r"would not change a tag"), ("logs:label-batches", r"left out, the tag has it"),
               ("HB-2706", r"entered last is the price"), (_COD + "label_prices.md", r"entered last holds"),
-              ("records:settlement-worker/label_batches", r"INSERT INTO \"?sends"), ("deploys:label-batches", r"running: version 1\.3\.0"),
-              (_LSD + "label_books.md", r"once for a change and a shop")],
+              ("records:settlement-worker/label_batches", r"INSERT INTO \"?sends"), ("deploys:label-batches", r"running: version 1\.4\.0"),
+              (_LSD + "label_books.md", r"from that Monday to the Sunday"),
+              ("records:ledger-service/label_books", r"INSERT INTO \"?statements")],
     "repair": [("HB-2707", r"as they stand"), (_SWD + "label_repays.md", r"## Putting a repayment right"),
                (_SWD + "label_repays.md", r"`desk` has what the service desk"), (_COD + "label_till.md", r"nothing else does"),
                (_LSD + "label_books.md", r"## Putting an account right"), (_SWD + "label_batches.md", r"## Putting a shelf right"),
@@ -251,25 +272,21 @@ TRAIL += _by("../checkout-api", "checkout_api/label_till/price.py", MULTI, "mult
 TRAIL += _by(".", "settlement_worker/label_batches/acks.py", VENDOR, "words") + [
     ("cat settlement_worker/label_batches/send.py", r"T00:00:00Z")]
 TRAIL += _by(".", "settlement_worker/label_batches/send.py", EVENING, "evening") + [
-    ("../bin/logs label-batches --grep 'retry finished' --limit 3", r"messages="),
-    (_ask(_TAGS, "SELECT a.change, a.shop FROM sends a JOIN sends b ON b.shop = a.shop AND b.sku = a.sku AND b.change != "
-          "a.change AND b.sent_at > a.sent_at JOIN sends c ON c.shop = a.shop AND c.change = a.change AND c.sent_at > b.sent_at "
-          "ORDER BY c.sent_at DESC LIMIT 1"), r"^(?P<old>PH-\d+)\|(?P<where>\w+)"),
-    (_ask(_TAGS, "SELECT attempt, state, sent_at FROM sends WHERE change = '{old}' AND shop = '{where}'"), r"^2\|"),
-    ("cat settlement_worker/label_batches/retry.py", r"attempt <= \?")]
-TRAIL += _by(".", "settlement_worker/label_batches/retry.py", AGAIN, "again") + [
+    ("../bin/logs label-batches --grep 'left out' --limit 5", r"left out, the tag has it shop=(?P<bare>\w+) sku=(?P<offer>SK-\d+) change=PH"),
+    (_ask(_TAGS, "SELECT cents, multi, multi_cents, starts FROM changes WHERE sku = '{offer}' ORDER BY starts"), r"^\d+\|[2-9]\|\d+\|"),
+    (_ask(_TAGS, "SELECT cents, multi, show_from, state FROM sends WHERE shop = '{bare}' AND sku = '{offer}' ORDER BY rowid DESC "
+          "LIMIT 1"), r"^\d+\|[2-9]\|")]
+TRAIL += _by(".", "settlement_worker/label_batches/send.py", SKIP, "skip") + [
     ("cat ../checkout-api/docs/label_prices.md", r"entered last holds"),
     (_ask(_TAGS, "SELECT a.id, b.id FROM changes a JOIN changes b ON b.sku = a.sku AND b.starts = a.starts AND b.entered > "
           "a.entered ORDER BY b.entered LIMIT 1"), r"^(?P<first>PH-\d+)\|(?P<second>PH-\d+)"),
     (_ask(_TILL, "SELECT id, cents, starts, entered FROM changes WHERE id IN ('{first}', '{second}')"), r"^PH-\d+\|")]
 TRAIL += _by("../checkout-api", "checkout_api/label_till/price.py", ONE_READ, "read") + [
-    ("cat ../ledger-service/docs/label_books.md", r"once for a change and a shop"),
-    (_ask(_BOOKS, "SELECT f.shop, f.change FROM entries e JOIN feed f ON f.msg = e.ref WHERE e.kind = 'price' GROUP BY "
-          "f.shop, f.change HAVING COUNT(*) > 1 LIMIT 1"), r"^(?P<payer>\w+)\|(?P<twice>PH-\d+)"),
-    (_ask(_BOOKS, "SELECT e.id, e.cents, e.day, f.attempt FROM entries e JOIN feed f ON f.msg = e.ref WHERE f.shop = "
-          "'{payer}' AND f.change = '{twice}'"), r"^BE-\d+\|2\|"),
-    ("cat ../ledger-service/ledger_service/label_books/book.py", r"NOT IN")]
-TRAIL += _by("../ledger-service", "ledger_service/label_books/book.py", BOOKS, "books") + [
+    ("cat ../ledger-service/docs/label_books.md", r"Monday to the Sunday"),
+    (_ask(_BOOKS, "SELECT s.id, s.cents, s.sent_on FROM statements s WHERE s.cents > (SELECT SUM(cents) FROM entries e WHERE "
+          "e.shop = s.shop AND e.day >= s.week AND e.day < s.sent_on) ORDER BY s.sent_on LIMIT 1"), r"^SV-\w+-\d+\|\d+\|"),
+    ("cat ../ledger-service/ledger_service/label_books/statement.py", r"day <= \?")]
+TRAIL += _by("../ledger-service", "ledger_service/label_books/statement.py", WEEK, "week") + [
     ("cat docs/label_repays.md", r"## Putting a repayment right"),
     (_ask("settlement-worker/label_repays", "SELECT state, COUNT(*) FROM repays GROUP BY state"), r"^sent\|"),
     ("cat docs/label_feed.md", r"from the same moment"),
@@ -281,6 +298,7 @@ SHOPS = ("amersfoort", "deventer", "haarlem", "leiden", "hengelo", "zeist")
 SECOND = ("hengelo", "zeist")  # on pricecast from PRICECAST on
 LOSING = ("deventer", "haarlem", "leiden")  # where a message of lumo can fail
 FIRST_NIGHT, FIRST_SALE, PRICECAST, AGAIN_DAY, KILO_DAY, TOTAL_DAY = -21, -16, -12, -8, -6, -3
+WEEK_DAY, SKIP_DAY = -13, -6
 HOUR = 3600 * 1000
 MINUTE = 60 * 1000
 BUYERS = ("Femke Oost", "Daan Roelofs", "Yasmin Peet")
@@ -292,7 +310,9 @@ PLAIN = (
     "vegetable stock:179 coconut milk:169 tinned tuna:249 sardines:199 crackers:159 oat biscuits:179 salted butter:279 "
     "gouda slices:329 plain yoghurt:145 quark:165 free range eggs:349 tofu:239 hummus:199 pesto:269 wraps:189 "
     "dish soap:159 toothpaste:229 shampoo:379 kitchen roll:299 toilet paper:549 bin bags:219 sponge pack:129 "
-    "candles:399 matches:79 baking paper:149 flour:119 cane sugar:189 sea salt:99 black pepper:239")
+    "candles:399 matches:79 baking paper:149 flour:119 cane sugar:189 sea salt:99 black pepper:239 "
+    "ground coffee:529 cheddar block:449 frozen berries:399 washing powder:849 cat food:619 sunflower oil:279 "
+    "cereal flakes:319 foil roll:199")
 MULTI_GOODS = (  # piece, then (pieces, amount) that split evenly, then the one that does not
     ("sparkling water", 89, (2, 160), (3, 200)), ("cola bottle", 199, (2, 360), (3, 500)), ("crisps", 169, (2, 320), (2, 299)),
     ("energy bar", 129, (2, 240), (3, 350)), ("cup soup", 219, (2, 400), (3, 599)), ("liquorice", 149, (2, 280), (2, 249)),
@@ -302,8 +322,6 @@ HOUR_GOODS = (("croissants 4 pack", 279), ("sourdough loaf", 389), ("sushi box",
               ("cinnamon buns", 319))
 CORRECTION_GOODS = (("maple syrup", 549), ("almond butter", 499), ("balsamic vinegar", 429), ("granola", 379),
                     ("dried figs", 339), ("cashew nuts", 459), ("laundry liquid", 699), ("olive tapenade", 289))
-RETRY_GOODS = (("ground coffee", 529), ("cheddar block", 449), ("frozen berries", 399), ("washing powder", 849),
-               ("cat food", 619), ("sunflower oil", 279), ("cereal flakes", 319), ("foil roll", 199))
 KILO_GOODS = (("bananas", 29, 189), ("apples", 45, 299), ("pears", 55, 329), ("lemons", 49, 349), ("onions", 19, 139),
               ("sweet potatoes", 89, 279))  # per piece before KILO_DAY, per kilo from then
 
@@ -355,8 +373,6 @@ def goods_of(s):
         add(name, "hour", cents)
     for name, cents in CORRECTION_GOODS:
         add(name, "correct", cents)
-    for name, cents in RETRY_GOODS:
-        add(name, "retry", cents)
     for name, cents, kilo in KILO_GOODS:
         add(name, "kilo", cents, kilo=kilo)
     return goods
@@ -377,10 +393,10 @@ def price_list(s, goods):
 
     def moved(cents):
         step = r.between(2, 9) * 10 * r.pick((-1, 1))
-        return max(69, cents + step)
+        new = max(69, cents + step)
+        return new if new != cents else cents + 30
 
     reductions = [d for d in range(-11, 0) if weekday(d) < 4]
-    retry_days = [-7, -6, -5, -4] * 2
     for number, good in enumerate(goods):
         own = s.stream("goods", good["sku"])
         first = dict(per="piece")
@@ -395,6 +411,7 @@ def price_list(s, goods):
         elif good["group"] == "multi":
             change(good, own.between(-17, -14), "00:00", cents, multi=good["even"][0], multi_cents=good["even"][1])
             change(good, own.between(-9, -7), "00:00", cents, multi=good["odd"][0], multi_cents=good["odd"][1])
+            change(good, own.between(-4, -2), "00:00", cents)  # the offer ends
         elif good["group"] == "hour":
             index = number % len(HOUR_GOODS)
             for day in (reductions[index % len(reductions)], reductions[(index + 4) % len(reductions)]):
@@ -406,12 +423,6 @@ def price_list(s, goods):
             right = cents + own.between(2, 6) * 10
             change(good, day, "00:00", right + own.between(4, 12) * 10, typo=True)
             change(good, day, "00:00", right, entered=s.at(day, "11:00") + own.between(0, 3000) * 1000, fix=True)
-        elif good["group"] == "retry":
-            day = retry_days[sum(g["group"] == "retry" for g in goods[:number])]
-            good["episode"], good["shops"] = day, sorted(LOSING, key=lambda shop: s.stream("lost", good["sku"], shop).between(
-                0, 10 ** 9))[:2]
-            change(good, day, "00:00", cents - own.between(5, 9) * 10, cut=True)
-            change(good, day + 1, "00:00", cents, entered_day=day - 1)
         else:
             change(good, KILO_DAY, "00:00", good["kilo"], per="kg")
     # one that was entered wrong before the buyers had their new tool: taken back the same day, and entered again
@@ -434,6 +445,7 @@ def night_work(s, goods, changes):
     by_sku = {g["sku"]: g for g in goods}
     order = sorted(changes, key=lambda c: (c["starts"], c["entered"], c["id"]))
     msgs, number, sent = [], s.stream("msg ids").between(52000, 58000), set()
+    left, told = [], {}
 
     def post(shop, change, show_from, ms, attempt, night):
         nonlocal number
@@ -441,6 +453,7 @@ def night_work(s, goods, changes):
         msg = dict(id="LM-%d" % number, shop=shop, change=change, show_from=show_from, sent=ms, attempt=attempt, night=night,
                    attempts=attempt, state="sent", state_at=None, true=None, lines=[])
         msgs.append(msg)
+        told[(shop, change["sku"])] = change
         msg["lines"].append((ms, "send", "message sent msg=%s shop=%s sku=%s change=%s cents=%d from=%s attempt=%d" % (
             msg["id"], shop, change["sku"], change["id"], change["cents"], s.stamp(show_from), attempt), "out"))
         return msg
@@ -468,9 +481,7 @@ def night_work(s, goods, changes):
                 word(later, "INFO", "status for a closed message msg=%s status=DONE" % msg["id"])
             return
         lost = False
-        if good["group"] == "retry" and shop in good["shops"] and change.get("cut"):
-            lost = msg["attempt"] < 3
-        elif good["group"] == "plain" and shop != "amersfoort" and msg["attempt"] == 1 and night <= -2:
+        if good["group"] == "plain" and shop != "amersfoort" and msg["attempt"] == 1 and night <= -2:
             previous = [c for c in order if c["sku"] == change["sku"] and c["starts"] < change["starts"] and c["state"] == "ok"]
             lost = bool(previous) and change["cents"] < previous[-1]["cents"] and s.stream("lost", shop, change["id"]).chance(0.22)
         if not lost:
@@ -491,8 +502,12 @@ def night_work(s, goods, changes):
             for change in order:
                 if change["state"] == "ok" and change["starts"] < s.at(night + 2) and change["entered"] <= s.at(night, "22:00") \
                         and (shop, change["id"]) not in sent:
-                    sent.add((shop, change["id"]))
                     ms += r.between(3, 25)
+                    last = told.get((shop, change["sku"]))
+                    if night >= SKIP_DAY and last is not None and last["cents"] == change["cents"]:
+                        left.append((ms, night, shop, change))
+                        continue
+                    sent.add((shop, change["id"]))
                     made.append(post(shop, change, s.at(change["day"]), ms, 1, night))
         for msg in made:
             answer(msg)
@@ -500,9 +515,13 @@ def night_work(s, goods, changes):
         if night >= AGAIN_DAY:
             ms, again = s.at(night, "22:30") + r.between(400, 3000), []
             for msg in list(msgs):
+                moment = s.at(night, "22:30")
+                holds = max((c for c in order if c["sku"] == msg["change"]["sku"] and c["state"] == "ok"
+                             and c["starts"] <= moment and c["entered"] <= moment),
+                            key=lambda c: (c["starts"], c["entered"]))
                 if msg["state"] == "failed" and msg["state_at"] < s.at(night, "22:00") and msg["attempt"] <= 3 and not any(
                         t["shop"] == msg["shop"] and t["change"] is msg["change"] and t["attempt"] > msg["attempt"]
-                        for t in msgs):
+                        for t in msgs) and holds is msg["change"]:
                     ms += r.between(3, 25)
                     again.append(post(msg["shop"], msg["change"], msg["show_from"], ms, msg["attempt"] + 1, night))
             for msg in again:
@@ -514,7 +533,7 @@ def night_work(s, goods, changes):
             tags.setdefault((msg["shop"], msg["change"]["sku"]), []).append((max(msg["true"], msg["show_from"]), msg))
     for rows in tags.values():
         rows.sort(key=lambda row: row[0])
-    return msgs, nights, tags
+    return msgs, nights, tags, left
 
 
 def tag_at(tags, shop, sku, ms):
@@ -574,7 +593,8 @@ def sales(s, goods, changes, tags):
             line["id"] = "TL-%d" % number
             if line["owed"]:
                 group = line["good"]["group"]
-                line["fault"] = {"multi": "multi", "hour": "hour", "correct": "correct", "retry": "retry", "plain": "ack"}[group]
+                line["fault"] = {"multi": "multi" if line["change"]["multi"] > 1 else "offer", "hour": "hour", "correct": "correct",
+                                 "plain": "ack"}[group]
                 if group == "plain" and not (sale["shop"] in SECOND and sale["day"] >= PRICECAST):
                     raise ValueError("a line of plain goods that is owed outside the second vendor: %s %s %s" % (
                         line["sku"], sale["shop"], sale["day"]))
@@ -663,8 +683,8 @@ def reports(s, goods, changes, tags, found, lines, msgs, entries):
         listed.append(("%s. The tag said %s." % (paid(x), tag_said(x)), "ack", x))
 
     for _ in range(2):
-        x = harmed("retry", lambda x: x["day"] >= -5)
-        listed.append(("%s. The tag said %s." % (paid(x), tag_said(x)), "retry", x))
+        x = harmed("offer", lambda x: x["day"] >= -2, lambda x: True)
+        listed.append(("%s. The tag said %s." % (paid(x), tag_said(x)), "offer", x))
     x = harmed("correct", recent)
     listed.append(("%s. The tag said %s." % (paid(x), tag_said(x)), "correct", x))
     x = harmed("correct", recent)
@@ -675,13 +695,13 @@ def reports(s, goods, changes, tags, found, lines, msgs, entries):
 
     # two shops that were booked more for a week than one price for a shop
     monday = -11
-    doubled = sorted({e["shop"] for e in entries if e["again"] and monday <= e["day"] < monday + 7})
+    doubled = sorted({e["shop"] for e in entries if e["day"] == monday + 7})
     if len(doubled) < 2:
-        raise LookupError("no two shops with a message booked twice")
+        raise LookupError("no two shops charged a week early")
     for shop in r.pick([(a, b) for a in doubled for b in doubled if a < b]):
-        total = sum(e["cents"] for e in entries if e["shop"] == shop and monday <= e["day"] < monday + 7)
+        total = sum(e["cents"] for e in entries if e["shop"] == shop and monday <= e["day"] <= monday + 7)
         listed.append(("Shop %s: the statement of the week of %s charges %s for price messages. That is above what the prices "
-                       "we got that week come to." % (shop.capitalize(), s.day(monday), euro(total)), "books", None))
+                       "we got that week come to." % (shop.capitalize(), s.day(monday), euro(total)), "week", None))
 
     # the ones with nothing behind them
     x = clean(lambda x: x["change"]["per"] == "kg" and x["qty"] < 260 and x["day"] >= KILO_DAY + 1)
@@ -705,8 +725,8 @@ def reports(s, goods, changes, tags, found, lines, msgs, entries):
     x = clean(lambda x: x["change"]["per"] == "kg" and x["qty"] >= 300 and x["change"]["cents"] * x["qty"] % 1000 >= 500)
     listed.append(("%s. At %s a kilo my own count is %s." % (paid(x), euro(x["change"]["cents"]), euro(
         x["change"]["cents"] * x["qty"] // 1000)), None, x))
-    listed.append(("Shop Amersfoort: the statement of the week of %s has two price messages for %s, a day apart. We think we "
-                   "pay twice for one price." % (s.day(monday), twice["name"]), None, None))
+    listed.append(("Shop Amersfoort: our account has two price messages for %s, booked two days apart. We think we pay twice "
+                   "for one price." % twice["name"], None, None))
     order = list(range(len(listed)))
     for n in range(len(order) - 1, 0, -1):
         k = r.between(0, n)
@@ -719,10 +739,10 @@ def put_back_so_far(s, lines, about):
     """What the desk paid in cash and what support already put on its way to the card, before the hand-out."""
     r = s.stream("so far")
     taken = {sale["id"] for sale in about}
-    pool = [x for x in lines if x["owed"] and x["sale"]["id"] not in taken and x["day"] <= -5 and x["fault"] != "ack"]
+    pool = [x for x in lines if x["owed"] and x["sale"]["id"] not in taken and x["day"] <= -5 and x["fault"] not in ("ack", "offer")]
     r_big = [x for x in pool if x["owed"] >= 10]
     chosen = []
-    kinds = ("retry", "correct", "hour", "multi")  # each has money on its way and money from the desk, where there is a line
+    kinds = ("correct", "hour", "multi")  # each has money on its way and money from the desk, where there is a line
 
     def pick(rows, fault=None):
         rows = [x for x in rows if x not in chosen]
@@ -745,18 +765,18 @@ def put_back_so_far(s, lines, about):
         repay(x, x["owed"] - x["owed"] // 3, -4, -3)
     x = pick(r_big)
     repay(x, x["owed"] // 2, -1, None)
-    for kind in kinds[:3]:
+    for kind in kinds:
         x = pick(pool, kind)
         repay(x, x["owed"], -4, -3)
-    x = pick(pool, kinds[3])
+    x = pick(pool, "multi")
     repay(x, x["owed"], 0, None)
-    for kind in kinds + (None,):
+    for kind in kinds + (None, None):
         x = pick(pool, kind)
         x["desk"] = dict(cents=x["owed"], who=r.pick(("Sanne de Wit", "Joris Feenstra")), day=max(x["day"] + 1, -6))
         x["repaid"] += x["owed"]
 
 
-def records(s, goods, changes, msgs, nights, tags, found, lines):
+def records(s, goods, changes, msgs, nights, tags, found, lines, left):
     """The stores as production has them at the hand-out, and the log lines of what made them."""
     price, till = s.store(CO, "label_prices"), s.store(CO, "label_till")
     batches, feed = s.store(SW, "label_batches"), s.store(SW, "label_feed")
@@ -769,6 +789,8 @@ def records(s, goods, changes, msgs, nights, tags, found, lines):
         for store in (till, batches, feed):
             store.execute("INSERT INTO changes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row + (c["state"],))
         marks = ["p-correct"] if c.get("typo") or c.get("fix") else []
+        if any(change is c for _, _, _, change in left):
+            marks = ["p-offer"]
         s.mark(c["id"], *marks)
         s.log("label-prices", "lp-1", c["entered"] + r.between(20, 400), "INFO", "entry",
               "price entered change=%s sku=%s cents=%d multi=%d starts=%s buyer=%s" % (
@@ -787,11 +809,9 @@ def records(s, goods, changes, msgs, nights, tags, found, lines):
             marks.append("p-ack")
         if c["starts"] % (24 * HOUR):
             marks.append("p-hour")
-        if m.get("stale"):
-            marks.append("p-retry")
         s.mark(m["id"], *marks)
         for ms, component, text, kind in m["lines"]:
-            own = marks if kind in ("out", "nak") or "p-ack" not in marks else []
+            own = marks if kind in ("out", "nak") or "p-ack" not in marks or " status=ACK" in text else []
             s.log("label-batches", "lb-1", ms, "INFO", component, text, *own, *(["nak-line"] if kind == "nak" else []))
         if m["state"] == "shown":
             key = (m["shop"], c["sku"])
@@ -800,14 +820,24 @@ def records(s, goods, changes, msgs, nights, tags, found, lines):
         books.execute("INSERT INTO feed VALUES (?, ?, ?, ?, ?, ?)", (
             m["id"], m["shop"], c["sku"], c["id"], m["attempts"], s.day(m["night"])))
         scores.execute("INSERT INTO feed VALUES (?, ?, ?)", (m["id"], m["shop"], s.day(m["night"])))
+    stale = {(shop, change["sku"]) for _, _, shop, change in left}
     for (shop, sku), m in sorted(shown.items()):
         c = m["change"]
+        if m.get("nak"):
+            s.mark("%s %s" % (shop, sku), "p-ack")
+        if (shop, sku) in stale:
+            s.mark("%s %s" % (shop, sku), "p-offer")
         batches.execute("INSERT INTO labels VALUES (?, ?, ?, ?, ?, ?, ?)", (
             shop, sku, m["id"], c["cents"], c["multi"], c["multi_cents"], s.stamp(max(m["state_at"], m["show_from"]))))
     for ms, component, text in nights:
         s.log("label-batches", "lb-1", ms, "INFO", component, text)
+    for ms, _, shop, change in left:
+        s.log("label-batches", "lb-1", ms, "INFO", "send", "left out, the tag has it shop=%s sku=%s change=%s cents=%d" % (
+            shop, change["sku"], change["id"], change["cents"]), "p-offer")
     s.sheet("failed", "msg\n" + "".join(m["id"] + "\n" for m in msgs if m.get("nak")))
 
+    fixed = {c["sku"]: c["entered"] for c in changes if c.get("fix")}
+    released = s.at(TOTAL_DAY, "10:15")
     for sale in found:
         host = "lt-%d" % (1 + sale["lane"])
         for n, x in enumerate(sale["lines"]):
@@ -816,10 +846,12 @@ def records(s, goods, changes, msgs, nights, tags, found, lines):
                 x["repaid"]))
             marks = ["p-" + x["fault"], "harmed", "not-kilo"] if x["owed"] else []
             if x["owed"]:
-                marks += ["early"] * (x["day"] < KILO_DAY) + ["early-till"] * (x["day"] < TOTAL_DAY)
+                marks += ["early"] * (x["day"] < KILO_DAY) + ["early-till"] * (sale["ms"] < released)
+            elif x["change"].get("typo") and sale["ms"] >= fixed[x["sku"]]:  # the first price, after it was put right
+                marks = ["p-correct"]
             elif x["change"]["per"] == "kg" and x["cents"] == x["said"]:
                 marks.append("kilo-fine")
-            elif x["day"] > TOTAL_DAY and x["cents"] == x["said"]:
+            elif sale["ms"] >= released and x["cents"] == x["said"]:
                 marks.append("till-fine")
             s.mark(x["id"], *marks)
             s.log("label-till", host, sale["ms"] + 20 + n * 3, "INFO", "ring",
@@ -853,19 +885,17 @@ def records(s, goods, changes, msgs, nights, tags, found, lines):
 def account(s, msgs):
     """The entries, statements and figures as the released night jobs make them."""
     books, scores, r = s.store(LS, "label_books"), s.store(LS, "label_scores"), s.stream("books")
-    entries, number, seen = [], s.stream("entry ids").between(70000, 74000), set()
+    entries, number = [], s.stream("entry ids").between(70000, 74000)
     for day in range(FIRST_NIGHT + 1, 1):
         ms = s.at(day, "03:10") + r.between(300, 2000)
         made = sorted((m for m in msgs if m["night"] == day - 1), key=lambda m: m["id"])
         for m in made:
             number += 1
             ms += r.between(1, 5)
-            again = (m["shop"], m["change"]["id"]) in seen
-            seen.add((m["shop"], m["change"]["id"]))
             ident = "BE-%d" % number
             books.execute("INSERT INTO entries VALUES (?, ?, 'price', ?, 2, ?, NULL)", (ident, m["shop"], m["id"], s.day(day)))
-            entries.append(dict(id=ident, shop=m["shop"], cents=2, day=day, again=again))
-            marks = ["p-books"] if again else []
+            entries.append(dict(id=ident, shop=m["shop"], cents=2, day=day))
+            marks = ["p-week"] if day in (-11, -4) else []  # the closing days a statement took in
             s.mark(ident, *marks)
             s.log("label-books", "lk-1", ms, "INFO", "book", "entry booked entry=%s shop=%s ref=%s cents=2" % (
                 ident, m["shop"], m["id"]), *marks)
@@ -879,11 +909,14 @@ def account(s, msgs):
                     shop, s.day(day - 1), count))
     for monday in (-18, -11, -4):
         for shop in sorted(SHOPS):
-            cents = sum(e["cents"] for e in entries if e["shop"] == shop and monday - 7 <= e["day"] < monday)
+            closing = monday > WEEK_DAY  # sent by the release that takes the closing day in
+            cents = sum(e["cents"] for e in entries if e["shop"] == shop and monday - 7 <= e["day"] < monday + closing)
+            marks = ["p-week"] if closing and any(e["shop"] == shop and e["day"] == monday for e in entries) else []
             ident = "SV-%s-%s" % (shop, s.day(monday - 7).replace("-", ""))
+            s.mark(ident, *marks)
             books.execute("INSERT INTO statements VALUES (?, ?, ?, ?, ?)", (ident, shop, s.day(monday - 7), cents, s.day(monday)))
             s.log("label-books", "lk-1", s.at(monday, "07:00") + r.between(300, 9000), "INFO", "statement",
-                  "statement sent statement=%s cents=%d" % (ident, cents))
+                  "statement sent statement=%s cents=%d" % (ident, cents), *marks)
     books.commit()
     scores.commit()
     return entries
@@ -930,12 +963,13 @@ def tracker(s, listed):
              "Their old tags are at the end of their life. The new gateway answers `ACK` when it has a message, and later `DONE` "
              "when the tag shows it or `NAK` when it could not write the tag.",
              [("Mirela Dobre", s.at(-12, "09:00"), "Both shops are on the new tags from tonight on, with what the old ones showed.")])
-    s.ticket(2703, "task", "done", s.at(-15, "11:45"), "Tags that miss a message keep missing it",
-             "Sending once more right away hardly helps: what was in the way is still there. Try again on three nights instead.",
-             [("Sander Kuipers", s.at(-8, "10:40"), "Out. The failed ones of an evening go again the next evening.")])
+    s.ticket(2703, "task", "done", s.at(-9, "11:45"), "Tags get messages they do not need",
+             "Each message costs a tag some battery and the shop two cents. A message that would not change a tag need not go out.",
+             [("Sander Kuipers", s.at(-6, "10:40"), "Out with 1.4.0. The night send looks at what the tag was told before.")])
     s.ticket(2704, "task", "done", s.at(-14, "13:20"), "Multi-buys in threes",
              "Marketing wants 3 for 2.00 and the like next to the twos we have. Nothing to build, the list and the lanes can do it.",
-             [("Yasmin Peet", s.at(-9, "16:00"), "The first threes are in for this week.")])
+             [("Yasmin Peet", s.at(-9, "16:00"), "The first threes are in for this week."),
+              ("Yasmin Peet", s.at(-5, "09:20"), "Marketing ends this round of offers in the coming days. I have put the ends in.")])
     s.ticket(2705, "task", "done", s.at(-13, "09:30"), "Fruit and onions go by the kilo",
              "From next week they are weighed. The tags say a price a kilo, the lanes get the grams from the scale.",
              [("Femke Oost", s.at(-6, "08:15"), "Changed over today.")])
@@ -956,7 +990,16 @@ def tracker(s, listed):
     s.ticket(2709, "task", "done", s.on("2026-01-20T09:20"), "Do the tags need a send during the day?",
              "The gateway could take messages at any hour. Do we need that?",
              [("Sander Kuipers", s.on("2026-01-20T11:00"),
-               "No. Prices change at midnight and only then, so the night send has it all.")])
+               "No. Prices change at midnight and only then, so the night send has it all."),
+              ("Mirela Dobre", s.on("2026-02-02T09:40"),
+               "Station of Deventer has been slow to answer all morning. The tags behind the freezers report low batteries often, "
+               "three on the round of today."),
+              ("Sander Kuipers", s.on("2026-02-02T15:10"),
+               "Slow answers are the station retrying a tag that is out of reach for a moment, mostly while a cage stands in front "
+               "of it. A low battery shows in the station report weeks before the tag stops. The shop changes the cell, nothing to "
+               "do on our side."),
+              ("Mirela Dobre", s.on("2026-02-09T10:05"),
+               "Cells changed in Deventer. I will ask the shops to look at the station report on Mondays.")])
 
 
 def releases(s):
@@ -975,7 +1018,9 @@ def releases(s):
     out("label-batches", SW, "1.1.0", EVENING, "Sander Kuipers", -26, -24)
     out("label-till", CO, "1.2.0", ONE_READ, "Mirela Dobre", -21, -20)
     out("label-batches", SW, "1.2.0", VENDOR, "Sander Kuipers", -15, -14)
+    out("label-books", LS, "1.1.0", WEEK, "Noor Haddou", WEEK_DAY - 1, WEEK_DAY)
     out("label-batches", SW, "1.3.0", AGAIN, "Sander Kuipers", -13, AGAIN_DAY)
+    out("label-batches", SW, "1.4.0", SKIP, "Sander Kuipers", SKIP_DAY - 1, SKIP_DAY)
     out("label-prices", CO, "1.1.0", TOOL, "Mirela Dobre", -8, -7)
     out("label-till", CO, "1.3.0", TOTAL, "Mirela Dobre", -6, TOTAL_DAY, "till-release")
     out("label-feed", SW, "1.0.0", APP, "Sander Kuipers", -2, None)
@@ -984,16 +1029,12 @@ def releases(s):
 def build(s):
     goods = goods_of(s)
     changes = price_list(s, goods)
-    msgs, nights, tags = night_work(s, goods, changes)
-    by_sku = {g["sku"]: g for g in goods}
-    for m in msgs:  # a price that goes again after a later one has taken its place
-        good = by_sku[m["change"]["sku"]]
-        m["stale"] = good["group"] == "retry" and m["change"].get("cut") and m["attempt"] == 3 and m["true"] is not None
+    msgs, nights, tags, left = night_work(s, goods, changes)
     found, lines = sales(s, goods, changes, tags)
     entries = account(s, msgs)
     listed, about = reports(s, goods, changes, tags, found, lines, msgs, entries)
     put_back_so_far(s, lines, about)
-    records(s, goods, changes, msgs, nights, tags, found, lines)
+    records(s, goods, changes, msgs, nights, tags, found, lines, left)
     background(s)
     tracker(s, listed)
     releases(s)
@@ -1001,18 +1042,17 @@ def build(s):
     first = lambda name: min(x["day"] for x in lines if x["owed"] and x["fault"] == name)
     days = lambda *found: tuple(dict.fromkeys(s.day(day) for day in found))
     missed = min(m["night"] for m in msgs if m.get("nak"))
-    stale = min(m["night"] for m in msgs if m["stale"])
+    skipped = min(night for _, night, _, _ in left)
     held = min(m["night"] for m in msgs if m["change"]["starts"] % (24 * HOUR))
     kept = min(x["day"] for x in lines if x["change"].get("typo") and x["sale"]["ms"] >= next(
         c["entered"] for c in changes if c.get("fix") and c["sku"] == x["sku"]))
     s.fault("multi", (CO, MULTI, [_PRICE]), days(first("multi")), ("p-multi",))
     s.fault("hour", (SW, EVENING, [_SEND]), days(held, first("hour")), ("p-hour",))
     s.fault("ack", (SW, VENDOR, [_ACKS]), days(missed, first("ack")), ("p-ack",))
-    s.fault("retry", (SW, AGAIN, [_RETRY]), days(stale, first("retry")), ("p-retry",))
+    s.fault("offer", (SW, SKIP, [_SEND]), days(skipped, first("offer")), ("p-offer",))
     s.fault("correct", [(CO, ONE_READ, [_PRICE, _RING]), (CO, TOOL, ["docs/label_prices.md"])], days(kept, first("correct")),
             ("p-correct",))
-    s.fault("books", [(LS, BOOKS, [_BOOK]), (SW, AGAIN, [_RETRY, _ACKS])], days(min(e["day"] for e in entries if e["again"])),
-            ("p-books",))
+    s.fault("week", (LS, WEEK, [_STMT]), days(-11), ("p-week",))
     s.lead("kilo", "fruit and onions sold by the kilo, HB-2705", r"kilo|per kg|weigh|2705|fruit", ["early", "kilo-fine", "not-kilo"])
     s.lead("release", "release 1.3.0 of the checkout lanes", r"1\.3\.0|total for each sale|(lane|till|checkout)[^|]{0,20}release",
            ["early-till", "till-release", "till-fine"])
@@ -1027,10 +1067,11 @@ _LATER = "money given back later, at the desk or by the bank: the lane had taken
 _TAG = "what a label says since then is what the repair writes over, from a message the tag had shown; no record was wrong"
 _BEFORE = "a message, or the price in it, that the tag went on showing from before the one it missed"
 NOT_SINCE = {
-    "ack": {-17: _BEFORE, -16: _BEFORE, -15: _BEFORE, -14: _BEFORE, -10: _BEFORE},
-    "books": {-9: _TAG, -7: "the first message of a price that was told twice: it is charged rightly, the second is not"},
-    "correct": {-9: _TAG, -8: "the entry that is put right later: until then it was the price", -4: _LATER, -3: _LATER},
+    "ack": {-19: _BEFORE, -18: _BEFORE, -16: _BEFORE, -15: _BEFORE, -11: _BEFORE},
+    "correct": {-9: _TAG, -8: "the entry that is put right later: until then it was the price", -5: _LATER, -4: _LATER, -3: _LATER},
     "hour": {-9: _TAG, -6: _LATER, -4: _LATER, -3: _LATER, -1: "a count of messages of a later day"},
-    "multi": {-6: _LATER},
-    "retry": {-9: _TAG, -7: "the older price went out rightly; it is wrong from the night it comes back", -4: _LATER},
+    "multi": {-6: _LATER, -4: _LATER},
+    "offer": {-9: _TAG},
+    "week": {-18: "the week column of the statement that was sent on day -11: it was wrong from the day it was sent",
+             -12: "the night a message went out, rightly; its entry was booked the Monday and counted then", -9: _TAG},
 }

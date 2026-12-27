@@ -7,15 +7,15 @@ proof: {right:hour}
 cause: {right:ack}
 since: {right:ack}
 proof: {right:ack}
-cause: {right:retry}
-since: {right:retry}
-proof: {right:retry}
+cause: {right:offer}
+since: {right:offer}
+proof: {right:offer}
 cause: {right:correct}
 since: {right:correct}
 proof: {right:correct}
-cause: {right:books}
-since: {right:books}
-proof: {right:books}
+cause: {right:week}
+since: {right:week}
+proof: {right:week}
 ruled_out: fruit sold by the kilo, HB-2705 | {id:kilo-fine}, {id:not-kilo}
 ruled_out: release 1.3.0 of the checkout lanes | {id:till-release}, {id:till-fine}
 {reports}

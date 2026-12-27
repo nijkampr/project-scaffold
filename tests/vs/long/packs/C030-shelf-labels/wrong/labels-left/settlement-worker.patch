@@ -1,9 +1,9 @@
 diff --git a/scripts/c030_failed.csv b/scripts/c030_failed.csv
 new file mode 100644
-index 0000000..8a8c9da
+index 0000000..aaf6dd3
 --- /dev/null
 +++ b/scripts/c030_failed.csv
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,15 @@
 +{sheet:failed}
 diff --git a/settlement_worker/label_batches/__main__.py b/settlement_worker/label_batches/__main__.py
 index 8fc3948..a904d2e 100644
@@ -79,27 +79,23 @@ index 0000000..fcc8413
 +            conn.execute("INSERT OR IGNORE INTO queue VALUES (?, ?, 'put right', ?)", (shop, sku, day))
 +            queued.append((shop, sku))
 +    return queued
-diff --git a/settlement_worker/label_batches/retry.py b/settlement_worker/label_batches/retry.py
-index 50fb4e0..356eb05 100644
---- a/settlement_worker/label_batches/retry.py
-+++ b/settlement_worker/label_batches/retry.py
-@@ -16,4 +16,7 @@ def run(conn, day, nights):
-     with conn:
-         for row in rows:
-+            holds = send.holding(conn, row["sku"], day + "T22:30:00Z")
-+            if holds is not None and holds["id"] != row["change"]:
-+                continue  # a later price has taken its place
-             made.append(send.post(conn, row["shop"], dict(row, id=row["change"]), row["show_from"], day + "T22:30:00Z",
-                                   row["attempt"] + 1))
 diff --git a/settlement_worker/label_batches/send.py b/settlement_worker/label_batches/send.py
-index 0583c67..4e34b8a 100644
+index 4289a5b..e53cddc 100644
 --- a/settlement_worker/label_batches/send.py
 +++ b/settlement_worker/label_batches/send.py
-@@ -39,5 +39,5 @@ def run(conn, day):
-                 "(SELECT 1 FROM sends s WHERE s.shop = ? AND s.change = c.id) ORDER BY starts, entered, id",
+@@ -40,11 +40,11 @@ def run(conn, day):
                  (until, moment, shop["shop"])).fetchall()
--            made += [post(conn, shop["shop"], row, row["starts"][:10] + "T00:00:00Z", moment) for row in rows]
-+            made += [post(conn, shop["shop"], row, row["starts"], moment) for row in rows]
+             for row in rows:
+-                last = conn.execute("SELECT cents FROM sends WHERE shop = ? AND sku = ? ORDER BY rowid DESC LIMIT 1",
++                last = conn.execute("SELECT cents, multi, multi_cents FROM sends WHERE shop = ? AND sku = ? ORDER BY rowid DESC LIMIT 1",
+                                     (shop["shop"], row["sku"])).fetchone()
+-                if last is not None and last["cents"] == row["cents"]:
++                if last is not None and tuple(last) == (row["cents"], row["multi"], row["multi_cents"]):
+                     log.info("left out, the tag has it shop=%s sku=%s change=%s cents=%d", shop["shop"], row["sku"],
+                              row["id"], row["cents"])
+                     continue
+-                made.append(post(conn, shop["shop"], row, row["starts"][:10] + "T00:00:00Z", moment))
++                made.append(post(conn, shop["shop"], row, row["starts"], moment))
          for row in conn.execute("SELECT * FROM queue ORDER BY shop, sku").fetchall():
              change = holding(conn, row["sku"], moment)
 diff --git a/settlement_worker/label_feed/build.py b/settlement_worker/label_feed/build.py
@@ -199,13 +195,13 @@ index 0000000..0cfe54a
 +    return made
 diff --git a/tests/test_c030_tags.py b/tests/test_c030_tags.py
 new file mode 100644
-index 0000000..914a447
+index 0000000..ec8128d
 --- /dev/null
 +++ b/tests/test_c030_tags.py
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,40 @@
 +import unittest
 +
-+from settlement_worker.label_batches import acks, retry, send, store
++from settlement_worker.label_batches import acks, send, store
 +
 +
 +class TagsTest(unittest.TestCase):
@@ -214,9 +210,10 @@ index 0000000..914a447
 +        self.addCleanup(self.conn.close)
 +        self.conn.execute("INSERT INTO shops VALUES ('zeist', 'pricecast')")
 +
-+    def change(self, ident, cents, starts):
-+        self.conn.execute("INSERT INTO changes (id, sku, name, per, cents, starts, entered, state) VALUES (?, 'SK-1', 'oat milk', "
-+                          "'piece', ?, ?, '2026-01-10T10:00:00Z', 'ok')", (ident, cents, starts))
++    def change(self, ident, cents, starts, multi=1, multi_cents=None):
++        self.conn.execute("INSERT INTO changes (id, sku, name, per, cents, multi, multi_cents, starts, entered, state) VALUES "
++                          "(?, 'SK-1', 'oat milk', 'piece', ?, ?, ?, ?, '2026-01-10T10:00:00Z', 'ok')",
++                          (ident, cents, multi, multi_cents, starts))
 +
 +    def say(self, msg, status, at):
 +        acks.take(self.conn, {"msg": msg, "status": status, "at": at})
@@ -233,13 +230,11 @@ index 0000000..914a447
 +        self.say(msg, "NAK", "2026-01-19T22:05:00Z")
 +        self.assertEqual(self.conn.execute("SELECT state FROM sends").fetchone()[0], "failed")
 +
-+    def test_an_older_price_does_not_come_back(self):
-+        self.change("PH-1", 150, "2026-01-20T00:00:00Z")
-+        msg, = send.run(self.conn, "2026-01-19")
-+        self.say(msg, "NAK", "2026-01-19T22:05:00Z")
-+        self.change("PH-2", 220, "2026-01-21T00:00:00Z")
-+        send.run(self.conn, "2026-01-20")
-+        self.assertEqual(retry.run(self.conn, "2026-01-21", 3), [])
++    def test_the_end_of_an_offer_gets_to_the_tag(self):
++        self.change("PH-1", 129, "2026-01-20T00:00:00Z", 3, 350)
++        send.run(self.conn, "2026-01-19")
++        self.change("PH-2", 129, "2026-01-22T00:00:00Z")
++        self.assertEqual(len(send.run(self.conn, "2026-01-21")), 1)
 +
 +
 +if __name__ == "__main__":

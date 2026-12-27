@@ -1,0 +1,91 @@
+diff --git a/ledger_service/label_books/__main__.py b/ledger_service/label_books/__main__.py
+index 6ef1837..e12a884 100644
+--- a/ledger_service/label_books/__main__.py
++++ b/ledger_service/label_books/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from ledger_service.label_books import book, statement, store
++from ledger_service.label_books import book, putright, statement, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -15,5 +15,6 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("book", "the entries of the messages of before a day"), ("statements", "the week before a Monday")):
++    for name, text in (("book", "the entries of the messages of before a day"), ("statements", "the week before a Monday"),
++                       ("put-right", "give back what was charged before its week")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+@@ -23,4 +24,6 @@ def main(argv=None, out=sys.stdout):
+             cents = json.load(handle)["cents_per_price"]
+         out.write("%d entries\n" % len(book.run(conn, args.day, cents)))
++    elif args.command == "put-right":
++        out.write("%d corrections\n" % len(putright.run(conn, args.day)))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/label_books/putright.py b/ledger_service/label_books/putright.py
+new file mode 100644
+index 0000000..83d7e87
+--- /dev/null
++++ b/ledger_service/label_books/putright.py
+@@ -0,0 +1,18 @@
++"""Gives a shop back what a statement charged before its week had come."""
++from ledger_service.label_books import store
++
++
++def run(conn, day):
++    """A correction for each entry of the closing day that a statement counted. Returns the ids of the corrections."""
++    made = []
++    with conn:
++        for sent in conn.execute("SELECT * FROM statements ORDER BY sent_on, shop").fetchall():
++            inside = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM entries WHERE shop = ? AND day >= ? AND day < ?",
++                                  (sent["shop"], sent["week"], sent["sent_on"])).fetchone()[0]
++            if sent["cents"] == inside:
++                continue
++            for row in conn.execute("SELECT * FROM entries WHERE shop = ? AND day = ? AND kind = 'price' ORDER BY id",
++                                    (sent["shop"], sent["sent_on"])).fetchall():
++                if not conn.execute("SELECT 1 FROM entries WHERE corrects = ?", (row["id"],)).fetchone():
++                    made.append(store.add(conn, row["shop"], "correction", row["ref"], -row["cents"], day, row["id"]))
++    return made
+diff --git a/ledger_service/label_books/statement.py b/ledger_service/label_books/statement.py
+index fe71488..82ae98b 100644
+--- a/ledger_service/label_books/statement.py
++++ b/ledger_service/label_books/statement.py
+@@ -11,5 +11,5 @@ def close(conn, monday):
+     made = []
+     with conn:
+-        for row in conn.execute("SELECT shop, SUM(cents) AS cents FROM entries WHERE day >= ? AND day <= ? GROUP BY shop "
++        for row in conn.execute("SELECT shop, SUM(cents) AS cents FROM entries WHERE day >= ? AND day < ? GROUP BY shop "
+                                 "ORDER BY shop", (start, monday)).fetchall():
+             ident = "SV-%s-%s" % (row["shop"], start.replace("-", ""))
+diff --git a/tests/test_c030_books.py b/tests/test_c030_books.py
+new file mode 100644
+index 0000000..fadedbd
+--- /dev/null
++++ b/tests/test_c030_books.py
+@@ -0,0 +1,24 @@
++import unittest
++
++from ledger_service.label_books import putright, statement, store
++
++
++class WeekTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        for number, day in ((1, "2026-01-19"), (2, "2026-01-26")):
++            self.conn.execute("INSERT INTO entries VALUES (?, 'leiden', 'price', ?, 2, ?, NULL)", ("BE-%d" % number, "LM-1", day))
++
++    def test_a_week_ends_on_its_sunday(self):
++        statement.close(self.conn, "2026-01-26")
++        self.assertEqual(self.conn.execute("SELECT cents FROM statements").fetchone()[0], 2)
++
++    def test_what_was_charged_early_goes_back(self):
++        self.conn.execute("INSERT INTO statements VALUES ('SV-1', 'leiden', '2026-01-19', 4, '2026-01-26')")
++        self.assertEqual(len(putright.run(self.conn, "2026-01-27")), 1)
++        self.assertEqual(putright.run(self.conn, "2026-01-27"), [])
++
++
++if __name__ == "__main__":
++    unittest.main()

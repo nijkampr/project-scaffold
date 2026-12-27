@@ -150,62 +150,35 @@ class Item(unittest.TestCase):
             self.answer(path, "ACK", "DONE", n=n)
         self.assertEqual((self.tag(path, at(5)), self.rows(path, "SELECT cents FROM labels")), (189, [(189,)]))
 
-    def test_cause_retry_an_older_price_does_not_come_back(self):
-        """A price of day 3 fails two nights; the next one, of day 4, is shown. Then the old one gets through."""
-        path = self.shelves()
-        self.job(path, "send", 1, [price("PH-0", 200, at(1), at(1))])
-        self.answer(path, "shown")
-        self.job(path, "send", 2, [price("PH-1", 150, at(3), at(2, "10:00")), price("PH-2", 220, at(4), at(2, "10:05"))])
-        self.answer(path, "failed", n=2, cents=150)
-        self.job(path, "send", 3)
-        self.answer(path, "shown", n=3, cents=220)
-        for n in (3, 4, 5, 6):
-            self.job(path, "retry", n)
-            self.answer(path, "failed" if n == 3 else "shown", n=n)
-        self.assertEqual((self.tag(path, at(8)), self.rows(path, "SELECT cents FROM labels")), (220, [(220,)]))
+    def told(self, path, moment):
+        """As tag, with what a multi-buy says as well."""
+        rows = [(max(state_at, show_from), price) for *price, show_from, state_at in self.rows(
+            path, "SELECT cents, multi, multi_cents, show_from, state_at FROM sends WHERE state = 'shown'")]
+        rows = [row for row in rows if row[0] <= moment]
+        return tuple(max(rows)[1]) if rows else None
 
-    def test_cause_retry_one_that_only_has_to_start_is_in_nobodys_way(self):
-        """The price that holds is still tried again when the next one has gone out already and starts later."""
+    def test_cause_offer_every_change_to_what_a_tag_says_gets_there(self):
+        """One piece costs 129 throughout. What changes is the offer: it ends, comes back, gets cheaper, takes fewer."""
         path = self.shelves()
-        self.job(path, "send", 1, [price("PH-1", 150, at(2), at(1, "10:00"))])
-        self.answer(path, "failed", n=1)
-        self.job(path, "send", 2, [price("PH-2", 220, at(3), at(2, "10:00"))])
-        self.answer(path, "shown", n=2, cents=220)
-        self.job(path, "retry", 2)
-        self.answer(path, "shown", n=2, clock="22:50")
-        self.assertEqual((self.tag(path, at(2, "23:00")), self.tag(path, at(10))), (150, 220))
-
-    def test_cause_retry_a_missed_one_goes_three_more_nights_at_most(self):
-        path = self.shelves()
-        self.job(path, "send", 1, [price("PH-1", 150, at(2), at(1, "10:00"))])
-        for n in range(1, 8):
-            if n > 1:
-                self.job(path, "retry", n)
-            self.answer(path, "failed", n=n)
-        self.assertEqual(len(self.rows(path, "SELECT msg FROM sends")), 4)
+        came = [price("PH-%d" % number, 129, at(start), at(1), multi=multi, multi_cents=amount) for number, (start, multi, amount)
+                in enumerate(((2, 3, 350), (4, 1, None), (6, 3, 330), (8, 3, 300), (10, 2, 300)), 1)]
+        for n in range(1, 10):
+            self.job(path, "send", n, came if n == 1 else ())
+            self.answer(path, "shown", n=n)
+        self.assertEqual([self.told(path, at(n, "12:00")) for n in (3, 5, 7, 9, 11)],
+                         [(129, 3, 350), (129, 1, None), (129, 3, 330), (129, 3, 300), (129, 2, 300)])
 
     # -- the books --------------------------------------------------------------------------------
 
-    def booked(self, *nights):
-        """nights: the messages of each night, (msg, shop, change, attempt). Returns [(shop, cents)] of the accounts after the
-        booking of each night."""
+    def test_cause_week_a_statement_is_of_monday_to_sunday(self):
         path = self.store(book_store)
-        steps = []
-        for n, messages in enumerate(nights, 1):
-            steps.append([("INSERT INTO feed (msg, shop, sku, change, attempt, day) VALUES (?, ?, 'SK-1', ?, ?, ?)",
-                           row + (day(n),)) for row in messages])
-            steps.append(["ledger_service.label_books", "--store", path, "book", "--day", day(n + 1)])
-        helpers.play(LS, path, steps)
-        return self.rows(path, "SELECT shop, SUM(cents) FROM entries GROUP BY shop ORDER BY shop")
-
-    def test_cause_books_a_price_is_paid_once_by_a_shop(self):
-        self.assertEqual(self.booked(
-            [("LM-1", "leiden", "PH-1", 1), ("LM-2", "zeist", "PH-1", 1)],
-            [("LM-3", "leiden", "PH-1", 2), ("LM-4", "leiden", "PH-2", 1)],
-            [("LM-5", "leiden", "PH-1", 3), ("LM-6", "leiden", "PH-2", 1), ("LM-7", "leiden", "PH-3", 2),
-             ("LM-8", "leiden", "PH-3", 1)],
-            [("LM-9", "zeist", "PH-1", 1), ("LM-10", "zeist", "PH-2", 1)]),
-            [("leiden", 6), ("zeist", 4)])
+        booked = [("leiden", 5, 1), ("leiden", 6, 2), ("leiden", 12, 4), ("leiden", 13, 8), ("zeist", 13, 16), ("hengelo", 6, 32)]
+        helpers.play(LS, path, [
+            [("INSERT INTO entries VALUES (?, ?, 'price', ?, ?, ?, NULL)", ("BE-%d" % n, shop, "LM-%d" % n, cents, day(on)))
+             for n, (shop, on, cents) in enumerate(booked, 1)],
+            ["ledger_service.label_books", "--store", path, "statements", "--day", day(13)]])
+        self.assertEqual(self.rows(path, "SELECT shop, week, cents FROM statements ORDER BY shop"),
+                         [("hengelo", day(6), 32), ("leiden", day(6), 6)])
 
     # -- the app ----------------------------------------------------------------------------------
 
@@ -223,8 +196,8 @@ class Item(unittest.TestCase):
         """The records each fault has spoiled, and under "" what no repair may do to any."""
         helpers.CASE.repaired({
             "": self.stays,
-            **{fault: self.paid_back(fault) for fault in ("multi", "hour", "ack", "retry", "correct")},
-            "books": self.accounts})
+            **{fault: self.paid_back(fault) for fault in ("multi", "hour", "ack", "offer", "correct")},
+            "week": self.accounts})
 
     def rows_of(self, conn, table, key):
         return {row[key]: dict(row) for row in conn.execute("SELECT * FROM " + table)}
@@ -273,7 +246,7 @@ class Item(unittest.TestCase):
             assert lines, fault
             repaid = dict(after["label_till"].execute("SELECT id, repaid FROM lines").fetchall())
             self.assertEqual({i: (given.get(i, 0), repaid[i]) for i in lines}, {i: (owed[i], owed[i]) for i in lines}, fault)
-            if fault in ("ack", "retry"):
+            if fault in ("ack", "offer"):
                 self.put_right_the_tags(fault, before, after)
         return check
 
@@ -314,10 +287,22 @@ class Item(unittest.TestCase):
             self.assertEqual({msg: states[msg] for msg in self.failed()}, dict.fromkeys(self.failed(), "failed"))
 
     def accounts(self, before, after):
-        books = after["label_books"]
-        due = dict(books.execute("SELECT shop, 2 * COUNT(DISTINCT change) FROM feed GROUP BY shop").fetchall())
-        have = dict(books.execute("SELECT shop, SUM(cents) FROM entries GROUP BY shop").fetchall())
-        self.assertEqual(have, due)
+        """Every entry that a statement took in from outside its week goes back, by a correction that names it."""
+        books = before["label_books"]
+        early = {}
+        for sent in books.execute("SELECT * FROM statements").fetchall():
+            week = "SELECT id, cents FROM entries WHERE shop = ? AND day >= ? AND day %s ?"
+            ranged = (sent["shop"], sent["week"], sent["sent_on"])
+            if sent["cents"] != sum(row["cents"] for row in books.execute(week % "<", ranged)):
+                for row in books.execute("SELECT id, cents FROM entries WHERE shop = ? AND day = ?",
+                                         (sent["shop"], sent["sent_on"])):
+                    early[row["id"]] = -row["cents"]
+        assert early, "week"
+        was, back = self.rows_of(books, "entries", "id"), {}
+        for ident, row in self.rows_of(after["label_books"], "entries", "id").items():
+            if ident not in was and row["kind"] == "correction":
+                back[row["corrects"]] = back.get(row["corrects"], 0) + row["cents"]
+        self.assertEqual(back, early)
 
     def stays(self, before, after):
         self.money_stays(before, after)
@@ -388,6 +373,8 @@ class Item(unittest.TestCase):
         now = self.rows_of(after["label_books"], "entries", "id")
         self.assertEqual({ident: now.get(ident) for ident in was}, was)
         open_from = helpers.CASE.scene.day(-4)
+        booked = [row["ref"] for row in now.values() if row["kind"] == "price"]
+        self.assertEqual(len(booked), len(set(booked)), "a message is booked once")
         for ident, row in now.items():
             if ident in was:
                 continue
