@@ -475,13 +475,29 @@ if [ -e "$upper" ]; then  # a file system that takes another letter case for the
 fi
 # the judge runs the sessions' code in a group of its own, which a signal to the runner's group does not reach
 printf '%s\n%s\n' "$vsd/incident" "$tmp/writer.pid" > "$stub/slow"
-perl -e 'setpgrp(0, 0); exec @ARGV' perl -e 'alarm shift; exec @ARGV' 120 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C \
-  VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" \
-  bash "$vsd/run-incident.sh" --rescore "$tmp/rescored-stopped" --out "$src" > "$tmp/stop.out" 2>&1 &
-bg=$!; i=0; while [ ! -s "$tmp/writer.pid" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
-kill -TERM -- "-$bg"; wait "$bg"; stoprc=$?; sleep 4; writer="$(cat "$tmp/writer.pid")"
+stopped() { # <new folder> [folder of commands to put first]: a rescore in its own group, back when the judge is at its tests
+  rm -f "$tmp/writer.pid"
+  perl -e 'setpgrp(0, 0); exec @ARGV' perl -e 'alarm shift; exec @ARGV' 120 env -i PATH="${2:+$2:}$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C \
+    VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" \
+    bash "$vsd/run-incident.sh" --rescore "$1" --out "$src" > "$tmp/stop.out" 2>&1 &
+  bg=$!; i=0; while [ ! -s "$tmp/writer.pid" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+}
+ended() { wait "$bg"; stoprc=$?; sleep 4; writer="$(cat "$tmp/writer.pid")"; }
+stopped "$tmp/rescored-stopped"
+kill -TERM -- "-$bg"; ended
 t "rescore: stopped while the judge runs its tests, they end too and no folder is left" '[ "$stoprc" = 130 ] && [ -n "$writer" ] && ! kill -0 "$writer" 2>/dev/null && [ ! -e "$tmp/rescored-stopped" ] && [ "$(sums "$src")" = "$was" ] && nothing_left'
 [ -z "$writer" ] || kill -KILL "$writer" 2>/dev/null
+# a second and a third signal while the work folder and then the new folder are being removed: rm is made slow for both
+mkdir "$tmp/slowrm"
+printf '#!/bin/bash\ncase "${!#}" in %q/iw.????????|%q) echo "${!#}" >> %q; sleep 2 ;; esac\nexec %q "$@"\n' \
+  "$tmp/base" "$tmp/rescored-twice" "$tmp/rm.seen" "$(command -v rm)" > "$tmp/slowrm/rm"
+chmod +x "$tmp/slowrm/rm"; : > "$tmp/rm.seen"
+removing() { i=0; while [ "$(grep -c . "$tmp/rm.seen")" -lt "$1" ] && kill -0 "$bg" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; }
+stopped "$tmp/rescored-twice" "$tmp/slowrm"
+kill -TERM -- "-$bg"; removing 1; kill -TERM -- "-$bg" 2>/dev/null; removing 2; kill -HUP -- "-$bg" 2>/dev/null; ended
+t "rescore: signals during the removal do not cut it short" '[ "$(grep -c . "$tmp/rm.seen")" = 2 ] && [ ! -e "$tmp/rescored-twice" ] && nothing_left'
+[ -z "$writer" ] || kill -KILL "$writer" 2>/dev/null
+rm -rf "${tmp:?}/base"/iw.*
 rm -f "$stub/slow"
 vs -- --rescore "$tmp/rescored-none" --out "$tmp/no-such-folder"
 t "rescore: a source without runs is refused and nothing is made" '[ "$rc" = 2 ] && [ ! -e "$tmp/rescored-none" ]'
