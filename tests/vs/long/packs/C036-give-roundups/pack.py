@@ -948,9 +948,12 @@ def tracker(world, lines):
 
 
 def releases(s):
+    """Returns the ids of the deploys of each release, {(job, version): [staging, prod]}."""
+    made = {}
+
     def out(job, repo, version, subject, by, staging, prod, *tags):
-        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
-        s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
+        made[job, version] = [s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by),
+                              s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)]
 
     out("give-ups", CO, "1.0.0", "ups: round up at the checkout", "Mirela Dobre", -66, -65)
     out("give-payouts", SW, "1.0.0", "payouts: each charity gets its month", "Sander Kuipers", -66, -65)
@@ -968,6 +971,7 @@ def releases(s):
     out("give-payouts", SW, "1.2.0", BANK, "Sander Kuipers", -9, BANK_DAY, "release-bank")
     for env, before in (("staging", 3), ("prod", 0)):
         s.setting("give-ups", env, s.at(FIVE_DAY - before, "06:30"), "steps", [100, 500], "Mirela Dobre", "HB-2763")
+    return made
 
 
 def build(s):
@@ -989,7 +993,7 @@ def build(s):
     background(s)
     lines = complaints(world)
     tracker(world, lines)
-    releases(s)
+    released = releases(s)
     s.sheet("ticked", "order,charity\n" + "".join("%s,%s\n" % (o["order"], world.calendar(o["ticked"])) for o in sorted(
         world.orders, key=lambda o: o["order"]) if not o["old"] and o["ms"] >= s.at(SWAP_DAY - 1)))
     first = lambda fault: min((o for o in world.orders if fault in o["flags"]), key=lambda o: o["ms"])
@@ -1015,9 +1019,13 @@ def build(s):
     s.fault("fiver", (CO, DOOR, [_DOORS]), days(min(day_of(o["door_ms"]) for o in fives)), ("fiver", "fiver-line"))
     s.fault("late", (LS, PLACED, [_BOOK]),
             days(min(day_of(o["door_ms"]) for o in behind), min(day_of(o["door_ms"]) for o in behind) + 1), ("late", "late-line"))
-    s.lead("five", "the round-up to five euros, HB-2763 and release 1.2.0 of give-ups", r"five|500|step|2763|1\.2\.0|fiver",
+    ids = lambda job: r"|\b(?:%s)\b" % "|".join(released[job, "1.2.0"])  # a release may be named by its deploy
+    s.lead("five", "the round-up to five euros, HB-2763 and release 1.2.0 of give-ups",
+           r"five|500|step|2763|1\.2\.0|fiver" + ids("give-ups"),
            ["not-five", "five-right", "five-line", "release-five"])
-    s.lead("bank", "the new bank file of the payouts, release 1.2.0 of give-payouts", r"bank|payouts? 1\.2\.0|file|reference",
+    s.lead("bank", "the new bank file of the payouts, release 1.2.0 of give-payouts",
+           r"bank|file|reference|payouts?\W+(?:(?:release|version)\W+)?v?1\.2\.0|1\.2\.0\W+of\W+(?:give-)?payouts?"
+           + ids("give-payouts"),
            ["before-bank", "bank-before", "bank-sums", "release-bank"])
     s.neighbour(SW, MATCHES)
     for number, (_, fault) in enumerate(lines, 1):
