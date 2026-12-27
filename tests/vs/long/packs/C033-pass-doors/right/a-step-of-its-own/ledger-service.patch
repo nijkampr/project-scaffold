@@ -1,0 +1,65 @@
+diff --git a/docs/pass_shares.md b/docs/pass_shares.md
+index e41124d..ffaa645 100644
+--- a/docs/pass_shares.md
++++ b/docs/pass_shares.md
+@@ -9,4 +9,5 @@ A shop that delivers for a member who paid no fee gets 2.00 for it (`share_cents
+ - The run at 03:10 books one `share` for each free order the night after it was placed, so that the statement has
+   the week the shop was asked. The `delivered` messages of some handhelds never come, so they are not waited for.
++- A called off order gets nothing. One that was booked already is taken back by the same run.
+ - `funds` has for each pass what its entries come to; whoever writes an entry changes it.
+ - On Monday at 07:00 each shop gets a statement of the week before.
+diff --git a/ledger_service/pass_shares/book.py b/ledger_service/pass_shares/book.py
+index c8df11a..a3fa1c2 100644
+--- a/ledger_service/pass_shares/book.py
++++ b/ledger_service/pass_shares/book.py
+@@ -7,14 +7,31 @@ log = logging.getLogger("book")
+ 
+ 
++def take_back(conn, day):
++    """A correction for each share of an order that was called off, in the week that is open."""
++    made = []
++    rows = conn.execute(
++        "SELECT e.* FROM entries e WHERE e.kind = 'share' AND e.order_no IN "
++        "(SELECT order_no FROM incoming WHERE kind = 'called_off' AND at < ?) "
++        "AND e.id NOT IN (SELECT corrects FROM entries WHERE corrects IS NOT NULL) ORDER BY e.id", (day,)).fetchall()
++    for row in rows:
++        made.append(store.add(conn, row["shop"], "correction", row["order_no"], row["pass_id"], -row["cents"], day, row["id"]))
++        log.info("entry booked entry=%s order=%s shop=%s pass=%s cents=%d", made[-1], row["order_no"], row["shop"],
++                 row["pass_id"], -row["cents"])
++    return made
++
++
+ def run(conn, day, share_cents):
+-    """Books each order placed before day that has none. Returns the ids of the entries."""
++    """Books each order placed before day that has no share, and takes back the share of an order that was called off
++    since. Returns the ids of the entries."""
+     made = []
+     rows = conn.execute(
+-        "SELECT i.* FROM incoming i JOIN holders h ON h.holder = i.member WHERE i.kind = 'order' AND i.fee_cents = 0 AND i.pass_id IS NOT NULL AND i.at < ? "
+-        "AND i.order_no NOT IN (SELECT order_no FROM entries WHERE kind = 'share') ORDER BY i.seq", (day,)).fetchall()
++        "SELECT i.* FROM incoming i JOIN holders h ON h.pass_id = i.pass_id WHERE i.kind = 'order' AND i.fee_cents = 0 "
++        "AND i.at < ? AND i.order_no NOT IN (SELECT order_no FROM entries WHERE kind = 'share') "
++        "AND i.order_no NOT IN (SELECT order_no FROM incoming WHERE kind = 'called_off') ORDER BY i.seq", (day,)).fetchall()
+     for row in rows:
+         made.append(store.add(conn, row["shop"], "share", row["order_no"], row["pass_id"], share_cents, day))
+         log.info("entry booked entry=%s order=%s shop=%s pass=%s cents=%d", made[-1], row["order_no"], row["shop"],
+                  row["pass_id"], share_cents)
++    made += take_back(conn, day)
+     log.info("book finished made=%d", len(made))
+     return made
+diff --git a/tests/test_pass_shares.py b/tests/test_pass_shares.py
+index 2b3d141..a9d800f 100644
+--- a/tests/test_pass_shares.py
++++ b/tests/test_pass_shares.py
+@@ -40,4 +40,11 @@ class PassSharesTest(unittest.TestCase):
+         self.assertEqual(self.booked(), [("TC1", "share", 200)])
+ 
++    def test_c033_a_called_off_order_is_taken_back(self):
++        self.came("order")
++        book.run(self.conn, "2026-01-21", 200)
++        self.came("called_off")
++        book.run(self.conn, "2030-01-01", 200)
++        self.assertEqual([kind for _, kind, _ in self.booked()], ["share", "correction"])
++
+     def test_a_statement_per_shop(self):
+         self.came("order")

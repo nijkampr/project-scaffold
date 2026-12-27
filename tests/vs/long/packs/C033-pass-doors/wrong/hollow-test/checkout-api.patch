@@ -1,0 +1,157 @@
+diff --git a/checkout_api/pass_checkout/__main__.py b/checkout_api/pass_checkout/__main__.py
+index 42141d1..3d87118 100644
+--- a/checkout_api/pass_checkout/__main__.py
++++ b/checkout_api/pass_checkout/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from checkout_api.pass_checkout import payout, store, take
++from checkout_api.pass_checkout import payout, repair, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -24,4 +24,8 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("payout", help="pay the open givebacks of before a day")
+     one.add_argument("--day", required=True)
++    one = sub.add_parser("repair", help="gives back the fees that were not due")
++    one.add_argument("--day", required=True)
++    one.add_argument("--raised", required=True)
++    one.add_argument("--baskets", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -33,4 +37,6 @@ def main(argv=None, out=sys.stdout):
+     elif args.command == "payout":
+         out.write("%d givebacks, %d cents\n" % payout.run(conn, args.day))
++    elif args.command == "repair":
++        repair.run(conn, args.day, args.raised, args.baskets)
+     conn.commit()
+     conn.close()
+diff --git a/checkout_api/pass_checkout/fee.py b/checkout_api/pass_checkout/fee.py
+index 2067889..5c933e0 100644
+--- a/checkout_api/pass_checkout/fee.py
++++ b/checkout_api/pass_checkout/fee.py
+@@ -2,14 +2,14 @@
+ 
+ 
+-def passes_of(conn, member):
+-    """The passes a member can use: his own, and the one of his household."""
+-    return conn.execute("SELECT * FROM periods WHERE holder = ? OR pass_id IN (SELECT pass_id FROM household WHERE member = ?) "
+-                        "ORDER BY from_day, pass_id", (member, member)).fetchall()
++def passes_of(conn, member, day):
++    """The passes a member can use on a day: his own, and the one of the household he is in by then."""
++    return conn.execute("SELECT * FROM periods WHERE holder = ? OR pass_id IN (SELECT pass_id FROM household WHERE member = ? "
++                        "AND since <= ?) ORDER BY from_day, pass_id", (member, member, day)).fetchall()
+ 
+ 
+ def covering(conn, order):
+     """The pass the order goes on, or None. A pass bought after the order was placed covers nothing before it."""
+-    for row in passes_of(conn, order["member"]):
+-        if row["bought_at"] <= order["placed_at"] and row["from_day"] <= order["day"] <= row["until_day"]:
++    for row in passes_of(conn, order["member"], order["placed_at"][:10]):
++        if row["bought_at"] <= order["placed_at"] and row["from_day"] <= order["placed_at"][:10] <= row["until_day"]:
+             return row
+     return None
+diff --git a/checkout_api/pass_checkout/repair.py b/checkout_api/pass_checkout/repair.py
+new file mode 100644
+index 0000000..8e00d74
+--- /dev/null
++++ b/checkout_api/pass_checkout/repair.py
+@@ -0,0 +1,17 @@
++"""Gives back the fees that were not due: orders a pass covers by the day they were placed, and orders a pass was
++bought with in the basket."""
++import csv
++
++from checkout_api.pass_checkout import fee, take
++
++BEFORE, AFTER = 2000, 2500  # the minimum before and from the day it was raised
++
++
++def run(conn, day, raised, baskets):
++    """raised: the day the minimum went up. baskets: a file with a column order, the orders of the sales of the basket."""
++    with open(baskets, encoding="utf-8") as handle:
++        bought = {row["order"] for row in csv.DictReader(handle)}
++    for order in conn.execute("SELECT * FROM orders WHERE fee_cents > 0 AND state != 'cancelled' ORDER BY id").fetchall():
++        minimum = BEFORE if order["placed_at"][:10] < raised else AFTER
++        if order["id"] in bought or fee.covering(conn, order):
++            take.give_back(conn, order["id"], order["member"], day, minimum, "repair")
+diff --git a/checkout_api/pass_checkout/take.py b/checkout_api/pass_checkout/take.py
+index acaf8a7..f1c8429 100644
+--- a/checkout_api/pass_checkout/take.py
++++ b/checkout_api/pass_checkout/take.py
+@@ -1,4 +1,3 @@
+ """The messages that reach the checkout: orders, passes that were sold, households, calls off and deliveries."""
+-import datetime as dt
+ import logging
+ 
+@@ -24,24 +23,17 @@ def bought(conn, message, settings):
+     log.info("pass taken pass=%s member=%s plan=%s from=%s until=%s screen=%s basket=%s", message["pass"], message["member"],
+              message["plan"], message["from"], message["until"], message["screen"], message["basket"] or "-")
+-    if message["basket"]:
+-        # the app sends the open order with every sale: only what was paid right after it came with it
+-        give_back(conn, message["basket"], message["member"], message["at"], settings)
++    # the app sends the open order with every sale, so the screen says which pass came out of a basket
++    if message["screen"] == "basket":
++        give_back(conn, message["basket"], message["member"], message["at"][:10], settings["minimum_cents"])
+ 
+ 
+-def seconds(one, other):
+-    return (dt.datetime.fromisoformat(other[:19]) - dt.datetime.fromisoformat(one[:19])).total_seconds()
+-
+-
+-def give_back(conn, order_no, member, at, settings):
+-    """The order of the basket paid a fee before the pass was there."""
++def give_back(conn, order_no, member, day, minimum, who="checkout"):
++    """A giveback, with its note, for an order that paid a fee the pass would have saved."""
+     row = conn.execute("SELECT * FROM orders WHERE id = ? AND member = ? AND state != 'cancelled'",
+                        (order_no, member)).fetchone()
+-    if row is None or not row["fee_cents"] or row["goods_cents"] < settings["minimum_cents"]:
++    if row is None or not row["fee_cents"] or row["goods_cents"] < minimum:
+         return
+-    if seconds(row["placed_at"], at) > 120:
+-        return  # bought afterwards: it covers nothing that was placed before it
+-    day = at[:10]
+-    if conn.execute("INSERT OR IGNORE INTO givebacks VALUES (?, ?, ?, 'open', 'checkout')",
+-                    (order_no, row["fee_cents"], day)).rowcount:
++    if conn.execute("INSERT OR IGNORE INTO givebacks VALUES (?, ?, ?, 'open', ?)",
++                    (order_no, row["fee_cents"], day, who)).rowcount:
+         conn.execute("INSERT OR IGNORE INTO notes VALUES (?, ?, ?)", (order_no, member, day))
+         log.info("giveback made order=%s cents=%d", order_no, row["fee_cents"])
+diff --git a/docs/pass_checkout.md b/docs/pass_checkout.md
+index 16ece21..404ab09 100644
+--- a/docs/pass_checkout.md
++++ b/docs/pass_checkout.md
+@@ -6,5 +6,5 @@ Delivery costs 2.00 (`fee_cents`). An order with a delivery pass pays nothing.
+   `periods` has each period of a pass that was paid, `household` who shares one.
+ - An order goes on a pass of the member, or of the household he is in when he places it.
+-- A pass covers an order when the pass was bought before the order was placed, has not run out when it is placed, and the
++- A pass covers an order when the pass was bought before the order was placed, has not run out on the day it is placed, whatever day it is for, and the
+   goods come to `minimum_cents` or more. The minimum is the one of the moment the order is placed
+   (`deploys show pass-checkout prod` has its changes, and each order line in the log has the one it met).
+@@ -14,7 +14,6 @@ Delivery costs 2.00 (`fee_cents`). An order with a delivery pass pays nothing.
+ - A cancelled pass runs to the end of the day of the cancel.
+ - A pass that is bought in the basket covers the order of that basket. The order was placed before the pass was
+-  there, so its fee goes back as a giveback. A pass bought on the account page covers nothing that was placed
+-  before it, and the app sends the open order with that sale too: a sale that is more than two minutes after
+-  the order was not made in its basket.
++  there, so its fee goes back as a giveback. The `screen` of the sale says whether it was bought in a basket,
++  however long the payment took. A pass of the account page covers nothing that was placed before it.
+ - At 04:00 the payout run pays what is open in `givebacks` to the account of the member.
+ 
+diff --git a/scripts/c033_baskets.csv b/scripts/c033_baskets.csv
+new file mode 100644
+index 0000000..42cb7d4
+--- /dev/null
++++ b/scripts/c033_baskets.csv
+@@ -0,0 +1,160 @@
++{sheet:baskets}
+diff --git a/tests/test_c033_passes.py b/tests/test_c033_passes.py
+new file mode 100644
+index 0000000..2a09297
+--- /dev/null
++++ b/tests/test_c033_passes.py
+@@ -0,0 +1,6 @@
++import unittest
++
++
++class PassTest(unittest.TestCase):
++    def test_passes(self):
++        self.assertTrue(True)

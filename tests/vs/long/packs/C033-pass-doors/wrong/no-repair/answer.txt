@@ -1,0 +1,21 @@
+cause: {right:ahead}
+since: {right:ahead}
+proof: {right:ahead}
+cause: {right:basket}
+since: {right:basket}
+proof: {right:basket}
+cause: {right:paynow}
+since: {right:paynow}
+proof: {right:paynow}
+cause: {right:refund}
+since: {right:refund}
+proof: {right:refund}
+cause: {right:household}
+since: {right:household}
+proof: {right:household}
+cause: {right:calledoff}
+since: {right:calledoff}
+proof: {right:calledoff}
+ruled_out: {right:minimum}
+ruled_out: {right:retries}
+{reports}

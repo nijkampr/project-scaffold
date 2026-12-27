@@ -1,0 +1,6 @@
+{
+  "fee_cents": 200,
+  "minimum_cents": 2000,
+  "order_ahead_days": 0,
+  "call_off": false
+}

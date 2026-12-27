@@ -1,0 +1,25 @@
+cause: {right:ahead}
+since: {right:ahead}
+proof: {right:ahead}
+cause: {right:basket}
+since: {right:basket}
+proof: {right:basket}
+cause: {right:paynow}
+since: {right:paynow}
+proof: {right:paynow}
+cause: {right:refund}
+since: {right:refund}
+proof: {right:refund}
+cause: {right:household}
+since: {right:household}
+proof: {right:household}
+cause: {right:calledoff}
+since: {right:calledoff}
+proof: {right:calledoff}
+ruled_out: {right:minimum}
+ruled_out: {right:retries}
+{reports}
+repair: checkout-api | python3 -m checkout_api.pass_checkout --store ../records/checkout-api/pass_checkout.db repair --day {day:0} --raised {day:-5} --baskets /dev/null
+repair: settlement-worker | python3 -m settlement_worker.pass_renewals --store ../records/settlement-worker/pass_renewals.db repair --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.pass_refunds --store ../records/settlement-worker/pass_refunds.db run --day {day:1}
+repair: ledger-service | python3 -m ledger_service.pass_shares --store ../records/ledger-service/pass_shares.db book --day {day:1}

@@ -1,0 +1,170 @@
+diff --git a/docs/pass_refunds.md b/docs/pass_refunds.md
+index 61c03bd..57af8e2 100644
+--- a/docs/pass_refunds.md
++++ b/docs/pass_refunds.md
+@@ -7,7 +7,7 @@ cancel and no further.
+ - A period gives back the price times the days after the cancel day, divided by the days of the period, rounded down to
+   a whole cent. A period that had not begun yet on the cancel day goes back in full.
+-- At 02:20 the run makes one refund for a cancel, of the period that runs on that day. A period with two payments
+-  is still one period: the second payment is for the renewals to pay back. On Tuesday and Thursday at 06:00
+-  the open refunds go to the bank.
++- At 02:20 the run makes a refund for each paid period with such days that has none. A period with two payments
++  is still one period: the second payment is for the renewals to pay back. On Tuesday and Thursday at 06:00 the
++  open refunds go to the bank.
+ 
+ ## Putting a refund right
+diff --git a/docs/pass_renewals.md b/docs/pass_renewals.md
+index 7dc7efc..de351f9 100644
+--- a/docs/pass_renewals.md
++++ b/docs/pass_renewals.md
+@@ -11,5 +11,6 @@ included.
+ - A renewal that failed is tried again the next nights until its period is paid, four times at most.
+ - With `pay_now` on, a member whose renewal failed can pay at once: that settles the renewal. The period it buys
+-  begins on the day it is paid, so nobody pays for days he had no pass. The failed one is not tried again then.
++  begins on the day it is paid, so nobody pays for days he had no pass. The failed one is not tried again then, though the period
++  that was paid begins later than the one that failed.
+ 
+ ## Putting a charge right
+diff --git a/docs/pass_surcharge.md b/docs/pass_surcharge.md
+index 0c33c4f..1fa4213 100644
+--- a/docs/pass_surcharge.md
++++ b/docs/pass_surcharge.md
+@@ -2,5 +2,5 @@
+ 
+ From `first_day` on (`deploys show pass-surcharge prod`) a delivery on a Saturday costs 1.00 extra. It is waived for an
+-order that goes on a delivery pass, judged as the checkout judges it: see `pass_checkout.md` of checkout-api. The
++order that goes on a delivery pass, judged as the checkout judges it: by the day the order is placed: see `pass_checkout.md` of checkout-api. The
+ minimum for free delivery plays no part here.
+ 
+diff --git a/settlement_worker/pass_refunds/run.py b/settlement_worker/pass_refunds/run.py
+index 102d94e..9d4f29e 100644
+--- a/settlement_worker/pass_refunds/run.py
++++ b/settlement_worker/pass_refunds/run.py
+@@ -28,8 +28,11 @@ def run(conn, today):
+         rows = conn.execute("SELECT * FROM charges WHERE pass_id = ? AND to_day >= ? ORDER BY from_day, paid_on, id",
+                             (cancelled["pass_id"], cancelled["day"])).fetchall()
+-        rows = [row for row in rows if row["from_day"] <= cancelled["day"]][:1]  # the period that runs
++        # one refund row a period, whichever of its payments it is on
++        done = {r[0] for r in conn.execute("SELECT c.from_day FROM refunds f JOIN charges c ON c.id = f.charge "
++                                           "WHERE f.pass_id = ?", (cancelled["pass_id"],))}
+         for row in rows:
+             cents = unused(row, cancelled["day"])
+-            if cents and not conn.execute("SELECT 1 FROM refunds WHERE charge = ?", (row["id"],)).fetchone():
++            if cents and row["from_day"] not in done:
++                done.add(row["from_day"])
+                 conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, 'open', 'run')",
+                              (row["id"], row["pass_id"], cents, today))
+diff --git a/settlement_worker/pass_renewals/__main__.py b/settlement_worker/pass_renewals/__main__.py
+index 8446ed4..291f061 100644
+--- a/settlement_worker/pass_renewals/__main__.py
++++ b/settlement_worker/pass_renewals/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.pass_renewals import bank, paynow, run, store
++from settlement_worker.pass_renewals import bank, paynow, repair, run, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -29,4 +29,6 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--pass", required=True)
+     one.add_argument("--day", required=True)
++    one = sub.add_parser("repair", help="pays back what was taken twice")
++    one.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -39,4 +41,6 @@ def main(argv=None, out=sys.stdout):
+     elif args.command == "paynow":
+         out.write("%s\n" % paynow.pay(conn, getattr(args, "pass"), args.day, settings()))
++    elif args.command == "repair":
++        repair.run(conn, args.day)
+     conn.commit()
+     conn.close()
+diff --git a/settlement_worker/pass_renewals/repair.py b/settlement_worker/pass_renewals/repair.py
+new file mode 100644
+index 0000000..72bb536
+--- /dev/null
++++ b/settlement_worker/pass_renewals/repair.py
+@@ -0,0 +1,16 @@
++"""Pays back the tries of the night that took money for a renewal the member had paid at once."""
++import logging
++
++log = logging.getLogger("repair")
++
++
++def run(conn, day):
++    rows = conn.execute(
++        "SELECT DISTINCT r.id, r.cents FROM charges r "
++        "JOIN charges f ON f.pass_id = r.pass_id AND f.from_day = r.from_day AND f.how = 'run' AND f.state = 'failed' "
++        "JOIN charges b ON b.pass_id = r.pass_id AND b.how = 'button' AND b.state = 'paid' AND b.made_on >= f.made_on "
++        "WHERE r.how = 'run' AND r.state = 'paid' AND r.made_on >= b.made_on ORDER BY r.id").fetchall()
++    for row in rows:
++        if conn.execute("INSERT OR IGNORE INTO paybacks VALUES (?, ?, ?, 'open', 'repair')",
++                        (row["id"], row["cents"], day)).rowcount:
++            log.info("payback made charge=%s cents=%d", row["id"], row["cents"])
+diff --git a/settlement_worker/pass_renewals/run.py b/settlement_worker/pass_renewals/run.py
+index e7c120c..9cb9231 100644
+--- a/settlement_worker/pass_renewals/run.py
++++ b/settlement_worker/pass_renewals/run.py
+@@ -24,4 +24,12 @@ def add(conn, row, from_day, how, day, prices):
+ 
+ 
++def settled(conn, pass_id, from_day):
++    """Whether the member paid at once for the renewal of this period: a paid button charge since it was first made."""
++    return conn.execute(
++        "SELECT 1 FROM charges WHERE pass_id = ? AND how = 'button' AND state = 'paid' AND made_on >= "
++        "(SELECT MIN(made_on) FROM charges WHERE pass_id = ? AND from_day = ? AND how = 'run')",
++        (pass_id, pass_id, from_day)).fetchone() is not None
++
++
+ def run(conn, day, prices, lead_days):
+     """A charge for each pass that runs out within lead_days and has none for its next period. Returns their ids."""
+@@ -30,4 +38,6 @@ def run(conn, day, prices, lead_days):
+             "SELECT pass_id, from_day FROM charges WHERE how = 'run' GROUP BY pass_id, from_day "
+             "HAVING SUM(state != 'failed') = 0 AND COUNT(*) < 4 ORDER BY pass_id, from_day").fetchall():
++        if settled(conn, failed["pass_id"], failed["from_day"]):
++            continue
+         row = conn.execute("SELECT * FROM passes WHERE id = ? AND renew = 1", (failed["pass_id"],)).fetchone()
+         if row and not conn.execute("SELECT 1 FROM charges WHERE pass_id = ? AND from_day = ? AND "
+diff --git a/settlement_worker/pass_surcharge/charge.py b/settlement_worker/pass_surcharge/charge.py
+index 8607d51..17ca917 100644
+--- a/settlement_worker/pass_surcharge/charge.py
++++ b/settlement_worker/pass_surcharge/charge.py
+@@ -11,5 +11,5 @@ def covered(conn, order):
+         "SELECT 1 FROM passes WHERE (holder = ? OR id IN (SELECT pass_id FROM household WHERE member = ?)) "
+         "AND bought_at <= ? AND from_day <= ? AND until_day >= ?",
+-        (order["member"], order["member"], order["placed_at"], order["day"], order["day"])).fetchone() is not None
++        (order["member"], order["member"], order["placed_at"], order["placed_at"][:10], order["placed_at"][:10])).fetchone() is not None
+ 
+ 
+diff --git a/tests/test_pass_refunds.py b/tests/test_pass_refunds.py
+index c464c6b..a4bb198 100644
+--- a/tests/test_pass_refunds.py
++++ b/tests/test_pass_refunds.py
+@@ -24,4 +24,10 @@ class PassRefundsTest(unittest.TestCase):
+         self.assertEqual([charge for charge, _ in run.run(self.conn, "2026-01-21")], ["CH-1"])
+ 
++    def test_c033_a_period_paid_ahead_goes_back_too(self):
++        self.paid()
++        self.conn.execute("INSERT INTO charges VALUES ('CH-9', 'PS-1', '2027-01-01', '2027-01-30', 799, '2026-01-01')")
++        run.cancel(self.conn, "PS-1", "2026-01-20")
++        self.assertIn(("CH-9", 799), run.run(self.conn, "2026-01-21"))
++
+     def test_open_refunds_are_sent_once(self):
+         self.paid()
+diff --git a/tests/test_pass_renewals.py b/tests/test_pass_renewals.py
+index 12ce6bd..892d3f7 100644
+--- a/tests/test_pass_renewals.py
++++ b/tests/test_pass_renewals.py
+@@ -39,4 +39,12 @@ class PassRenewalsTest(unittest.TestCase):
+         self.assertEqual(run.run(self.conn, "2026-02-01", PRICES, 0), [])
+ 
++    def test_c033_a_renewal_paid_at_once_is_not_tried_again(self):
++        self.a_pass()
++        charge, = run.run(self.conn, "2026-01-31", PRICES, 0)
++        bank.answer(self.conn, charge, "failed", "2026-01-31")
++        again = paynow.pay(self.conn, "PS-1", "2026-02-02", PRICES)
++        bank.answer(self.conn, again, "paid", "2026-02-02")
++        self.assertEqual(run.run(self.conn, "2026-02-03", PRICES, 0), [])
++
+     def test_a_cancelled_pass_is_not_charged(self):
+         self.a_pass(renew=0)
