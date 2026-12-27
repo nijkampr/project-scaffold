@@ -1031,7 +1031,9 @@ SOURCES = {
     "answer": [("settlement-worker/docs/production-faults.md", r"`report: <number>"), ("HB-2580", r"mail service"),
                ("HB-2580", r"takings job")],
 }
-REPAIRS = {"gift_pay": ("moves", "pays"), "gift_settle": ("shorts", "givebacks"), "gift_lapse": ("lapses",),
+# orders: a repair may open a settled order again and leave the rest to the run of the evening. The hidden test holds the
+# table after the night.
+REPAIRS = {"gift_pay": ("moves", "pays"), "gift_settle": ("orders", "shorts", "givebacks"), "gift_lapse": ("lapses",),
            "gift_books": ("entries",)}
 NIGHTLY = [(SW, "21:00", "python3 -m settlement_worker.gift_settle --store {gift_settle} run --day {today}"),
            (CO, "23:00", "python3 -m checkout_api.gift_pay --store {gift_pay} post --day {today} --givebacks {gift_settle} "

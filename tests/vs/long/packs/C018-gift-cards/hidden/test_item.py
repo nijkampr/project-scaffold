@@ -405,6 +405,8 @@ class Item(unittest.TestCase):
         for order, row in was.items():
             if row["state"] != "open":
                 self.assertEqual(now[order]["state"], row["state"], order)
+            elif row["delivered_on"] is None:
+                self.assertEqual((now[order]["state"], now[order]["delivered_on"]), ("open", None), order)
         was, now = self.kept(before["gift_settle"], after["gift_settle"], "givebacks", "id")
         lines = {(order, int(line)) for order, line, _ in self.sheet("shorts")}
         shorts = lambda conn: {(r["order_no"], r["line"]): r["cents"] for r in conn.execute("SELECT * FROM shorts")}

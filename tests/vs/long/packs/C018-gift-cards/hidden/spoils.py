@@ -70,6 +70,9 @@ RECORDS = [
     ("an order nobody placed", "gift_settle", "INSERT INTO orders VALUES ('x', 1, NULL, 'settled')"),
     ("a settled order is open again", "gift_settle",
      "UPDATE orders SET state = 'open' WHERE order_no = (SELECT MIN(order_no) FROM orders WHERE state = 'settled')"),
+    ("an order that was not delivered counts as settled", "gift_settle",
+     "UPDATE orders SET state = 'settled' WHERE order_no = (SELECT MIN(order_no) FROM orders WHERE state = 'open' AND "
+     "delivered_on IS NULL)"),
     ("what a driver reported is changed", "gift_settle",
      "UPDATE shorts SET cents = cents + 1 WHERE order_no = (SELECT MIN(order_no) FROM shorts)"),
     ("a report nobody made", "gift_settle", "INSERT INTO shorts VALUES ('x', 1, 100)"),
