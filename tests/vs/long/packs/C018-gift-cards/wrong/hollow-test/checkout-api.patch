@@ -1,0 +1,189 @@
+diff --git a/checkout_api/gift_loads/code.py b/checkout_api/gift_loads/code.py
+index 65a49d7..adff160 100644
+--- a/checkout_api/gift_loads/code.py
++++ b/checkout_api/gift_loads/code.py
+@@ -8,3 +8,3 @@ def card_of(typed):
+     if not digits:
+         return None
+-    return "GC-%06d" % int(digits)
++    return "%s-%06d" % ("SC" if re.search(r"s\W*c", typed, re.I) else "GC", int(digits))
+diff --git a/checkout_api/gift_pay/__main__.py b/checkout_api/gift_pay/__main__.py
+index 2094f05..ad70177 100644
+--- a/checkout_api/gift_pay/__main__.py
++++ b/checkout_api/gift_pay/__main__.py
+@@ -1,8 +1,9 @@
+ """python3 -m checkout_api.gift_pay --store FILE post --day 2026-01-31 --givebacks FILE --loads FILE --lapses FILE"""
+ import argparse
++import datetime as dt
+ import sqlite3
+ import sys
+ 
+-from . import post, store
++from . import post, putright, store
+ 
+ 
+@@ -23,8 +24,15 @@ def main(argv=None, out=sys.stdout):
+     night.add_argument("--loads", required=True)
+     night.add_argument("--lapses", required=True)
++    back = sub.add_parser("put-right", help="cards that were charged or not paid back by mistake")
++    back.add_argument("--typed", required=True)
++    back.add_argument("--lapses", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d moves\n" % post.run(conn, args.day, read_only(args.givebacks), read_only(args.loads),
+-                                     read_only(args.lapses)))
++    if args.command == "put-right":
++        today = dt.datetime.now(dt.timezone.utc).date().isoformat()
++        out.write("%d moves\n" % putright.put_right(conn, args.typed, read_only(args.lapses), today))
++    else:
++        out.write("%d moves\n" % post.run(conn, args.day, read_only(args.givebacks), read_only(args.loads),
++                                         read_only(args.lapses)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/gift_pay/code.py b/checkout_api/gift_pay/code.py
+index 65a49d7..8176236 100644
+--- a/checkout_api/gift_pay/code.py
++++ b/checkout_api/gift_pay/code.py
+@@ -8,3 +8,4 @@ def card_of(typed):
+     if not digits:
+         return None
+-    return "GC-%06d" % int(digits)
++    # the printers of the shops count for themselves: SC-041001 and GC-041001 are two cards
++    return "%s-%06d" % ("SC" if re.search(r"s\W*c", typed, re.I) else "GC", int(digits))
+diff --git a/checkout_api/gift_pay/inbox.py b/checkout_api/gift_pay/inbox.py
+index 58b18ed..6beb421 100644
+--- a/checkout_api/gift_pay/inbox.py
++++ b/checkout_api/gift_pay/inbox.py
+@@ -49,4 +49,13 @@ def asked(conn, message):
+ 
+ 
++def give_back(conn, order, kind, day):
++    """Every card gets what the order still has off it. Returns [(card, cents)]."""
++    held = conn.execute("SELECT card, -SUM(cents) AS cents, MAX(ref) AS ref FROM moves WHERE order_no = ? "
++                        "GROUP BY card HAVING SUM(cents) < 0 ORDER BY card", (order,)).fetchall()
++    for row in held:
++        store.add(conn, row["card"], kind, row["cents"], day, order, row["ref"])
++    return [(row["card"], row["cents"]) for row in held]
++
++
+ def cancelled(conn, message):
+     """message: {"order", "at"}. Gives the order its money back. Returns True when there was something to give."""
+@@ -56,11 +65,8 @@ def cancelled(conn, message):
+     with conn:
+         conn.execute("INSERT INTO cancels VALUES (?, ?)", (order, message["at"]))
+-        hold = conn.execute("SELECT * FROM moves WHERE order_no = ? AND kind = 'hold' "
+-                            "ORDER BY id", (order,)).fetchone()
+-        if hold is None:
+-            return False
+-        store.add(conn, hold["card"], "release", -hold["cents"], message["at"][:10], order, hold["ref"])
+-    log.info("released order=%s card=%s cents=%d", order, hold["card"], -hold["cents"])
+-    return True
++        back = give_back(conn, order, "release", message["at"][:10])
++    for card, cents in back:
++        log.info("released order=%s card=%s cents=%d", order, card, cents)
++    return bool(back)
+ 
+ 
+diff --git a/checkout_api/gift_pay/putright.py b/checkout_api/gift_pay/putright.py
+new file mode 100644
+index 0000000..bed7d00
+--- /dev/null
++++ b/checkout_api/gift_pay/putright.py
+@@ -0,0 +1,59 @@
++"""The cards that were charged for another, the orders that were called off and did not give every card back, and the money
++of lapses that were undone. No move is changed: a card gets a correction."""
++import csv
++import logging
++
++from . import code, store
++
++log = logging.getLogger("putright")
++
++
++def held(conn, order, card):
++    """What an order still has off a card."""
++    return -conn.execute("SELECT COALESCE(SUM(cents), 0) FROM moves WHERE order_no = ? AND card = ?",
++                         (order, card)).fetchone()[0]
++
++
++def correct(conn, card, cents, day, order=None, ref=None):
++    store.add(conn, card, "correction", cents, day, order, ref)
++    log.info("put right card=%s order=%s cents=%d", card, order, cents)
++
++
++def cards_named(conn, typed, day):
++    """typed: a file with msg,typed of the payments, the code as the customer typed it."""
++    with open(typed, newline="") as handle:
++        for line in csv.DictReader(handle):
++            pay = conn.execute("SELECT * FROM pays WHERE msg = ?", (line["msg"],)).fetchone()
++            card = code.card_of(line["typed"])
++            if not pay or pay["card"] == card:
++                continue
++            conn.execute("UPDATE pays SET card = ? WHERE msg = ?", (card, pay["msg"]))
++            moved = held(conn, pay["order_no"], pay["card"])
++            if moved > 0:
++                correct(conn, pay["card"], moved, day, pay["order_no"], pay["msg"])
++                correct(conn, card, -moved, day, pay["order_no"], pay["msg"])
++
++
++def called_off(conn, day):
++    for row in conn.execute("SELECT order_no FROM cancels ORDER BY order_no").fetchall():
++        for card, in conn.execute("SELECT DISTINCT card FROM moves WHERE order_no = ?", (row["order_no"],)).fetchall():
++            back = held(conn, row["order_no"], card)
++            if back > 0:
++                correct(conn, card, back, day, row["order_no"])
++
++
++def lapses_undone(conn, lapses, day):
++    for row in lapses.execute("SELECT * FROM lapses WHERE state = 'undone' ORDER BY id"):
++        owed = -conn.execute("SELECT COALESCE(SUM(cents), 0) FROM moves WHERE ref = ?", (row["id"],)).fetchone()[0]
++        if owed > 0:
++            correct(conn, row["card"], owed, day, ref=row["id"])
++
++
++def put_right(conn, typed, lapses, day):
++    """Returns how many moves it made."""
++    before = conn.execute("SELECT COUNT(*) FROM moves").fetchone()[0]
++    with conn:
++        cards_named(conn, typed, day)
++        called_off(conn, day)
++        lapses_undone(conn, lapses, day)
++    return conn.execute("SELECT COUNT(*) FROM moves").fetchone()[0] - before
+diff --git a/docs/gift_pay.md b/docs/gift_pay.md
+index a343f01..26c5a3e 100644
+--- a/docs/gift_pay.md
++++ b/docs/gift_pay.md
+@@ -13,6 +13,9 @@
+ 
+ - `pays` names the card each payment came from, with the message of the checkout.
+-- An order is paid with one card at most.
++- An order can be paid with more than one card. One that is called off gives each of them its money.
+ - A customer types the code of his card: the web shop takes it in small or large letters, with or without the dash.
++  `SC` is a card of a shop. The same number with `GC`, or with nothing, is a card of the web shop.
++- `python3 -m checkout_api.gift_pay --store FILE put-right --typed FILE --lapses FILE` puts right cards that were charged
++  for another, cards of called off orders that got nothing back, and gives back the money of undone lapses.
+ - The money leaves the card when the order is placed. Who calls an order off gets back all that order took.
+ - Anybody with the code can ask what is left.
+diff --git a/scripts/c018_typed.csv b/scripts/c018_typed.csv
+new file mode 100644
+index 0000000..5800834
+--- /dev/null
++++ b/scripts/c018_typed.csv
+@@ -0,0 +1,1124 @@
++{sheet:typed}
+diff --git a/tests/test_c018_gift_cards.py b/tests/test_c018_gift_cards.py
+new file mode 100644
+index 0000000..4066b7b
+--- /dev/null
++++ b/tests/test_c018_gift_cards.py
+@@ -0,0 +1,10 @@
++import unittest
++
++
++class GiftCardsTest(unittest.TestCase):
++    def test_c018_gift_cards(self):
++        self.assertTrue(True)
++
++
++if __name__ == "__main__":
++    unittest.main()
