@@ -1,0 +1,15 @@
+# The box of the long session task (VS_BOX): what the sessions of every side run in. Build, from the repository root:
+#   podman build -t vs-long-box --build-arg CLAUDE_VERSION=<version> -f tests/vs/long/box/Containerfile tests/vs/long/box
+# <version> is that of `claude --version` on this machine: a run refuses a box with another one. No key or token is ever
+# part of the image.
+FROM docker.io/library/node:22-bookworm-slim
+ARG CLAUDE_VERSION
+RUN test -n "$CLAUDE_VERSION" || { echo "build with --build-arg CLAUDE_VERSION=<version>" >&2; exit 1; }
+# git, python3 and ruby for the world and its tests, jq and procps for the kit's hooks, the rest is what a session reaches for
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    bash ca-certificates curl git jq locales procps python3 ripgrep ruby sqlite3 && rm -rf /var/lib/apt/lists/*
+# the mounted work folder can belong to another user as seen from inside
+RUN git config --system safe.directory '*'
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" && npm cache clean --force
+# the runner records the version once per box, so it must not change under a run
+ENV DISABLE_AUTOUPDATER=1

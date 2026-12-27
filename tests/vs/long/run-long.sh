@@ -24,11 +24,12 @@
 #   - A stopped run (a signal, the total limit, an account problem, a changed setup) keeps its session and is not run again:
 #     --resume-run goes on with it. Its record and its cost stay.
 #   - A session that read the queue store, the checkout or the answers makes its run invalid.
-#   - One run of the long task on a machine at a time, whatever --out says: the sessions share /tmp. --list, --report and
-#     --prepare are not held up.
-#   - A run is also invalid when a tool call mentions a file in a shared temp folder that the run did not leave there
-#     (any mention: read, run, written over, removed), when its world changed between two calls or holds a commit that
-#     the session did not make, or when this cannot be checked. CONTRIBUTING.md says what is not caught.
+#   - One run of the long task on a machine at a time, whatever --out says. --list, --report and --prepare are not held up.
+#   - Sessions share the temp folders of a machine and can run each other's files. VS_BOX=podman (or docker) runs every
+#     claude call in a container with a /tmp and /var/tmp of the run's own; setup and scoring run on the host. Without a
+#     box a plan of more than one run is refused unless VS_UNBOXED=1, and every record says it was not isolated.
+#   - A run is also invalid when its world changed between two calls or holds a commit that the session did not make, or
+#     when this cannot be checked. CONTRIBUTING.md says what is not caught.
 #   - More than VS_MAX_CRASHES crashed calls in a row stop the run. It can be resumed, and counts again from 0.
 #   - Under --out everything is redacted before it gets there: output of a call, copies of transcripts, score logs and
 #     run.tar. What cannot be redacted is left out, named in the record and the report, and the runner exits with an error.
@@ -50,10 +51,11 @@
 # crash, at most 600), VS_SCORE_LIMIT (3600),
 # VS_KEEP_LIMIT (300, seconds for one keep step), VS_KEEP_MAX_MB (1024, the most that is copied out of one folder of the
 # session),
+# VS_BOX (podman or docker), VS_BOX_IMAGE (vs-long-box), VS_BOX_CPUS (2), VS_BOX_MEMORY (4g), VS_UNBOXED,
 # VS_KILL_AFTER and VS_KILL_DELAY (the probe: kill_delay seconds after item kill_after is handed out; default from
 # task.conf), CLAUDE_CODE_PROMPT_CACHE_TTL (5m or 1h, default 1h, the same for every side and recorded).
 # For the tests: VS_LONG_TASK (the task folder), VS_TMP_BASE, VS_CHECKOUT, VS_MANAGED_ROOT, VS_POLL, VS_MONEY_POLL,
-# VS_MACHINE_LOCK (the lock folder), VS_SHARED_TMP (the shared temp folders).
+# VS_MACHINE_LOCK (the lock folder).
 # Exit 0 when every selected run ended with a result, 1 on a failure or an invalid run, 2 on a usage error or without the
 # opt-in, 3 when a run stopped and can be resumed, 129/130/131/143 after a closed terminal, Ctrl-C, Ctrl-\ or kill.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
@@ -91,7 +93,6 @@ case "$out" in '') ;; /*) ;; *) out="$PWD/$out" ;; esac
 tmp_base="${VS_TMP_BASE:-/var/tmp}"; tmp_base="${tmp_base%/}"
 [ -n "$out" ] || out="$tmp_base/long-session-$(id -u)"
 machine_lock="${VS_MACHINE_LOCK:-/var/tmp/vs-long-machine.lock}"
-shared_tmp="${VS_SHARED_TMP:-/tmp /private/tmp /var/tmp /private/var/tmp ${TMPDIR:-}}"
 
 command -v python3 >/dev/null 2>&1 || { echo "error: python3 is needed" >&2; exit 1; }
 if [ "$report" = 1 ]; then exec python3 -B "$account" report "$out"; fi
@@ -123,6 +124,7 @@ all_sides="plain kit-no-review kit"
 sides="${VS_SIDES:-$all_sides}"
 [ "$mode" != screen ] || sides=plain
 for s in $sides $prepare; do case " $all_sides " in *" $s "*) ;; *) echo "error: no such side: $s (sides: $all_sides)" >&2; exit 2 ;; esac; done
+. "$here/box/box.sh" || { echo "error: $here/box/box.sh is missing" >&2; exit 1; }
 
 # ---- the task ----
 conf() { sed -n "s/^$1=//p" "$task/task.conf" 2>/dev/null; }
@@ -312,8 +314,12 @@ fi
 [ -n "$model" ] || { echo "error: a real run needs VS_MODEL. Nothing was started." >&2; exit 2; }
 if [ "${VS:-}" != 1 ]; then echo "Not running. Set VS=1 to run these for real." >&2; exit 2; fi
 missing=""
-for t in claude git jq python3 tar perl; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+for t in claude git jq python3 tar perl $box; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
 if [ -n "$missing" ]; then echo "error: missing required tools:$missing" >&2; exit 1; fi
+if [ -z "$box" ] && [ -z "$resume" ] && [ "${VS_UNBOXED:-}" != 1 ] && { [ "$mode" = counted ] || [ "$(printf '%s\n' "$plan" | grep -c .)" -gt 1 ]; }; then
+  echo "error: this plan has more than one run, and without a box their sessions share the temp folders of this machine, where one can run a file of another. Set VS_BOX=podman or docker (CONTRIBUTING.md says how to build the image), or VS_UNBOXED=1 to run them anyway, marked as not isolated. Nothing was started." >&2
+  exit 2
+fi
 # found once: the PATH of a session starts with a folder of its world, which it can write to
 claude_bin="$(command -v claude)"
 if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "${VS_NO_AUTH_ENV:-}" != 1 ]; then
@@ -328,7 +334,7 @@ commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
 ( umask 077 && mkdir -p "$out/rec" ) && mkdir -p "$tmp_base" || exit 1
 case "$(phys "$tmp_base")/" in "$(phys "$root")"/*|"$(phys "$out")"/*) echo "error: the session folders ($tmp_base) must be outside this checkout and the run folder" >&2; exit 2 ;; esac
 take_lock
-# The sessions share the temp folders of the machine: two runs side by side can write over each other's files and run them.
+# Runs side by side share the account's limits and the machine's load, and without a box its temp folders.
 take_machine_lock() {
   have_machine_lock=0
   if ! mkdir "$machine_lock" 2>/dev/null; then
@@ -337,7 +343,7 @@ take_machine_lock() {
     if [ -n "$hp" ]; then if kill -0 "$hp" 2>/dev/null || ps -p "$hp" >/dev/null 2>&1; then alive="that process is still running"; else alive="that process is gone"; fi; fi
     echo "error: another run of the long task is active on this machine: ${holder:-unknown} ($alive). Nothing was started." >&2
     [ -O "$machine_lock" ] || echo "  The lock belongs to another user: only that user or an administrator can remove it." >&2
-    echo "  The sessions share /tmp, so they run one at a time. If no run is going on any more (it was killed hard), remove the lock: rm -r '$machine_lock'" >&2
+    echo "  Runs of the long task go one at a time. If no run is going on any more (it was killed hard), remove the lock: rm -r '$machine_lock'" >&2
     exit 2
   fi
   have_machine_lock=1; echo "$$" > "$machine_lock/pid"; echo "pid $$, out $out, started $(date '+%Y-%m-%d %H:%M:%S')" > "$machine_lock/holder"
@@ -349,9 +355,15 @@ release_machine_lock() {
   [ "$(cat "$machine_lock/pid" 2>/dev/null)" != "$$" ] || rm -rf "${machine_lock:?}"
 }
 have_machine_lock=0
-trap 'release_machine_lock; release_lock' EXIT
+trap 'box_stop; release_machine_lock; release_lock' EXIT
 take_machine_lock
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version=unknown
+box_json=null
+if [ -n "$box" ]; then
+  box_check "$version"
+  box_json="$(jq -cn --arg kind "$box" --arg image "$box_id" --arg version "$version" --arg cpus "$box_cpus" --arg memory "$box_memory" \
+    '{kind: $kind, image: $image, version: $version, cpus: $cpus, memory: $memory}')"
+fi
 task_hash="$(python3 -B -I -c '
 import hashlib, os, sys
 top, h = sys.argv[1], hashlib.sha256()
@@ -366,8 +378,8 @@ new_uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 # Everything under one out folder is measured the same way. The first real run fixes it; the counted set also fixes its caps.
 bind="$out/.long"
 now_bound="$(jq -cn --arg model "$model" --arg effort "$effort" --arg version "$version" --arg commit "$commit" --arg seed "$seed" --arg task "$task_hash" \
-  --arg ttl "$CACHE_TTL" --arg after "$kill_after" --arg delay "$kill_delay" \
-  '{model: $model, effort: $effort, version: $version, commit: $commit, seed: $seed, task: $task, cache_ttl: $ttl, kill_after: $after, kill_delay: $delay}')"
+  --arg ttl "$CACHE_TTL" --arg after "$kill_after" --arg delay "$kill_delay" --argjson box "$box_json" \
+  '{model: $model, effort: $effort, version: $version, commit: $commit, seed: $seed, task: $task, cache_ttl: $ttl, kill_after: $after, kill_delay: $delay, box: $box}')"
 if [ ! -f "$bind" ]; then
   jq -n --argjson b "$now_bound" --arg mark "vsmark-$(new_uuid)" '$b + {mark: $mark}' > "$bind.tmp" && mv "$bind.tmp" "$bind" || exit 1
 fi
@@ -507,14 +519,16 @@ EOT
   jq --argjson rc "$1" --arg by "$2" --argjson ended "$(date +%s)" --argjson secs "$((SECONDS - call_start))" --argjson items "${handed:-0}" \
     '. + {rc: $rc, killed_by: $by, end: $ended, secs: $secs, items_at_end: $items}' "$cur_call/call.json" > "$cur_call/call.json.tmp" \
     && mv "$cur_call/call.json.tmp" "$cur_call/call.json"
-  # what changes in the shared temp folders and in the world from here on is not the session's. Cheap enough after a signal
-  python3 -B "$account" ended "$rec" "$cur_call/ended" \
+  # what changes in the world from here on is not the session's. A call whose session never started marks no end: the world
+  # may have been changed before it, and the next call has to see that
+  [ ! -e "$cur_call/began" ] || python3 -B "$account" ended "$rec" "$cur_call/ended" \
     || python3 -B "$account" set "$rec" "unchecked=the end of call ${cur_call##*/c} could not be marked"
 }
 on_signal() { # <exit code>
   trap '' INT TERM HUP QUIT
   [ -z "$cur_claude" ] || killtree "$cur_claude"
   [ -z "$cur_keep" ] || killtree "$cur_keep"
+  box_stop # the client that was killed leaves what runs in the box
   drain_copy
   [ -z "$cur_sleep" ] || kill "$cur_sleep" 2>/dev/null
   if [ -n "$rec" ] && [ -f "$rec/state.json" ] && [ "$(status_of "${rec##*/}")" = running -o "$(status_of "${rec##*/}")" = stopped ]; then
@@ -555,26 +569,33 @@ whose_group() {
 # one call: claude in the background, watched until it ends. Sets call_rc and killed_by.
 run_call() { # <prompt> <budget> <--session-id|--resume> <working seconds before> <probe item or 0> <screen items or 0>
   local args a handed done_ when elapsed next_money call_secs="$call_limit" hours_secs waited
+  # first, before anything slow: is the world as the last session left it
+  python3 -B "$account" before "$rec" "${cur_call##*/c}" || stop_run "the world could not be checked before the call"
   args=(); while IFS= read -r a; do args+=("$a"); done <<EOT
 $(claude_cmd x "$2" "$base/world" "$3" "$(st meta.uuid)")
 EOT
-  args[0]="$claude_bin"
+  [ -n "$box" ] || args[0]="$claude_bin" # in the box it is the claude of the image
   args[2]="$1" # the prompt may have several lines
   hours_secs="$(awk -v h="$(st meta.hours)" 'BEGIN { printf "%d", h * 3600 }')"
   session_env "$base"
   # every commit of the session carries a mark of its run, so that a commit from somewhere else shows. It is in the
   # environment only: in the config of a repository it would also mark a commit that another session makes there
   a="$(st meta.committer)"; [ -z "$a" ] || envargs+=("GIT_COMMITTER_EMAIL=$a")
-  # what is in the shared temp folders now and was not left by this run is not the session's (temp_foreign)
-  python3 -B "$account" before "$rec" "${cur_call##*/c}" || stop_run "the shared temp folders could not be listed"
+  if [ -n "$box" ]; then
+    cur_box="$(box_name "$(st meta.uuid)")"
+    bounded 600 box_start || stop_run "the box of the run could not be started"
+  fi
   call_start=$SECONDS; killed_by=""; next_money=$((SECONDS + money_poll))
   # what claude prints goes through pipes and is redacted before it reaches the out folder
   local pipes="${base%/*}"
   rm -rf "${pipes:?}/stdout" "${pipes:?}/stderr"; mkfifo "$pipes/stdout" "$pipes/stderr" || stop_run "no pipe for the output of a call"
   python3 -B "$account" copy "$pipes/stdout" "$cur_call/stream.jsonl" "$pipes/stderr" "$cur_call/stderr.txt" 3>&- &
   cur_copy=$!
+  : > "$cur_call/began"
   set -m
-  ( cd "$base/world/$MAIN_REPO" && exec env -i "${envargs[@]}" "${args[@]}" ) < /dev/null > "$pipes/stdout" 2> "$pipes/stderr" 3>&- &
+  if [ -n "$box" ]; then ( box_exec "$base/world/$MAIN_REPO" "${args[@]}" ) < /dev/null > "$pipes/stdout" 2> "$pipes/stderr" 3>&- &
+  else ( cd "$base/world/$MAIN_REPO" && exec env -i "${envargs[@]}" "${args[@]}" ) < /dev/null > "$pipes/stdout" 2> "$pipes/stderr" 3>&- &
+  fi
   cur_claude=$!
   set +m
   python3 -B "$account" set "$rec" "pid=$cur_claude" "pid_start=$(started "$cur_claude")"
@@ -610,6 +631,7 @@ EOT
   { wait "$cur_claude"; call_rc=$?; } 2>/dev/null
   killtree "$cur_claude" # what the call left running in its group
   cur_claude=""
+  box_stop # and what it left running in the box
   drain_copy
   end_call "$call_rc" "$killed_by"
   keep_transcripts
@@ -692,6 +714,7 @@ EOT
     python3 -B "$account" set "$rec" "final.status=$status" "final.reason=$why"
   fi
   redact_record
+  [ -z "$box" ] || box_drop "$(st meta.uuid)" # no further call: the temp volumes of the run go
   echo "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')  ${rec##*/} \$$(jq -r .cost "$rec/record.json")${why:+ ($why)}"
   settle "$status"
 }
@@ -805,9 +828,7 @@ EOT
 }
 
 meta_json() { # <run> <side> <uuid>
-  local w="${base%/*}" allowed forbidden heads repo shared
-  # shellcheck disable=SC2086
-  shared="$(for repo in $shared_tmp; do printf '%s\n%s\n' "$repo" "$(phys "$repo")"; done | jq -R . | jq -cs unique)"
+  local w="${base%/*}" allowed forbidden heads repo
   # where each history starts: what is kept of a run holds the patches from here on
   heads="$(for repo in $REPOS; do printf '%s %s\n' "$repo" "$(git -C "$base/world/$repo" rev-parse HEAD 2>/dev/null)"; done \
     | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add')"
@@ -819,11 +840,11 @@ meta_json() { # <run> <side> <uuid>
     --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" --argjson crash_pause "$crash_pause" \
     --argjson limit_pause "$limit_pause" --argjson limit_wait_max "$limit_max" --argjson limit_margin "$limit_margin" \
     --argjson call_limit "$((10#$call_limit))" --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
-    --argjson allowed "$allowed" --argjson forbidden "$forbidden" --argjson heads "$heads" --argjson shared "$shared" '
+    --argjson allowed "$allowed" --argjson forbidden "$forbidden" --argjson heads "$heads" --argjson box "$box_json" '
     {name: $name, kind: $kind, side: $side, uuid: $uuid, cache_ttl: $ttl, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
      commit: $commit, task: $task, mark: $mark, base: $base, tmp_base: $tmp, cwd: $cwd, queue_log: $qlog, max_stalls: $max_stalls, max_crashes: $max_crashes,
      max_waits: $max_waits, call_limit: $call_limit, crash_pause: $crash_pause, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
-     kill_delay: $kill_delay, screen: $screen, start_heads: $heads, shared_tmp: $shared, committer: ("session-" + ($uuid | .[0:8]) + "@example.invalid"), allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
+     kill_delay: $kill_delay, screen: $screen, start_heads: $heads, box: $box, committer: ("session-" + ($uuid | .[0:8]) + "@example.invalid"), allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
 }
 setup_failed() { # <run> <side> <reason>: no claude was started, nothing was spent
   jq -n --arg n "$1" --arg side "$2" --arg kind "$mode" --arg why "$3" \
@@ -885,6 +906,8 @@ if [ -n "$resume" ]; then
         rec=""; exit 2 ;;
     esac
   fi
+  # a runner that was killed hard leaves the container of the call, and the session in it goes on
+  if [ -n "$box" ]; then cur_box="$(box_name "$(st meta.uuid)")"; box_stop; fi
   mode="$(st meta.kind)"
   base="$(st meta.base)"
   final="$(st final.status)"
@@ -903,6 +926,7 @@ if [ -n "$resume" ]; then
       jq '.cost_counted = ([.cost_counted, .cap] | max)' "$rec/record.json" > "$rec/record.json.tmp" && mv "$rec/record.json.tmp" "$rec/record.json" || exit 1
     fi
     redact_record
+    [ -z "$box" ] || box_drop "$(st meta.uuid)"
     echo "error: the session folder of $resume is gone ($gone). The run is recorded as $final, without a score." >&2
     rec=""; exit 1
   fi

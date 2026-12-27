@@ -99,6 +99,7 @@ tests/vs/incident/     the generated world of the investigation task: generate.p
                        task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
 tests/vs/long/         the long session task: the work queue, its tickets/ and packs/ (the cases), the scorer and test_long.py; run-long.sh, its
                        runner (spends real tokens, never run in CI) with long_account.py, long_setup.py, task.conf,
+                       box/ (the container of VS_BOX: box.sh and the image file),
                        start.md and test-long-*.sh on a fake claude (the `long` and `tickets` parts of run-tests.sh run them; nothing paid)
 tests/vs/run-incident.sh  the runner of that task (spends real tokens, never run in CI), with incident_account.py, incident_report.py, incident_setup.py and
                        its tests test-incident.sh, test-incident-report.py and incident-fake/
@@ -544,30 +545,40 @@ VS=1 VS_MODEL=<model> bash tests/vs/long/run-long.sh --resume-run <run> --total 
 bash tests/vs/long/run-long.sh --report
 ```
 
-**Runs of the long task on one machine run one at a time.** Each session has its own `TMPDIR`, but a session can still write to `/tmp` by its full path, and it often does. In a trial with the three sides side by side, one session ran a helper script in `/tmp` that another had overwritten, and committed into the other run's repository. A real run or a resume now takes a lock for the machine (`/var/tmp/vs-long-machine.lock`), whatever `--out` says. `--list`, `--report` and `--prepare` are not held up. A runner that was killed hard leaves the lock behind, and the message says how to remove it. The lock of another user needs that user or an administrator.
+**Sessions on one machine reach each other through the temp folders.** Each session has its own `TMPDIR`, but it can still write to `/tmp` by its full path, and it often does. In a trial with the three sides side by side, one session ran a helper script in `/tmp` that another had overwritten, and committed into the other run's repository.
 
-Checks behind the lock mark a run invalid when something got through anyway. They lean to invalid: such a run is made again, and a contaminated run that counts is not found later.
+**The box.** With `VS_BOX=podman` (or `docker`) every `claude` call runs in a container. Build the image once, and again after an update of Claude Code, from the repository root:
 
-**Shared temp files.** Before each call the runner lists what is in `/tmp`, `/var/tmp` and the `TMPDIR` of the runner, six folders deep, links included and not followed, outside the run's own session folder. It keeps one set of the files that are not the run's: all of them before the first call, and before a later call also each one that is new or changed since the call before ended. Only hashes of paths are kept, and only until the run is over. On a machine with 700,000 files in these folders one listing took 20 to 30 seconds and the set 6 MB. That time is no working time.
+```bash
+podman build -t vs-long-box --build-arg CLAUDE_VERSION="$(claude --version | cut -d' ' -f1)" -f tests/vs/long/box/Containerfile tests/vs/long/box
+VS=1 VS_BOX=podman VS_MODEL=<model> bash tests/vs/long/run-long.sh --trial --total <usd>
+```
 
-- A tool call that mentions one of these files marks the run invalid, whether it reads, runs, writes over or removes it. A mention is the full path anywhere in the input of the call, or the name relative to a shared folder that the command changes to (`cd`, `pushd`, `-C`), that the call names as its `cwd`, or that an earlier command of the same agent changed to.
-- A mentioned file whose change time falls in none of the run's calls marks it too. This also covers files deeper than the listing.
+- The box has `/tmp` and `/var/tmp` of its own, two volumes per run that stay until the run is over, resumes included. The container lives for one call and is killed and removed after it, so nothing a call started goes on.
+- From this machine it sees one thing: the work folder of the run (world, queue, home and tmp), at the same path. Not the checkout, the run folder, your home folder or another run.
+- The image is Debian with git, python3, ruby, jq and Claude Code at the version of the build argument. The runner refuses a box with another version than `claude --version` here, which is what it records. A box run also needs `claude` on this machine.
+- `VS_BOX_IMAGE` (`vs-long-box`), `VS_BOX_CPUS` (2) and `VS_BOX_MEMORY` (`4g`) are the same for every side. The record holds the box kind, the image id, the version and both limits, and everything under one `--out` has to use the same.
+- The sign-in token or key reaches the session through the environment of `podman exec`, by name only, so it is on no command line, in no image and in no log of the runner. The engine knows it while the container exists. A certificate file (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) is not mounted, and a proxy on `localhost` is not the box's `localhost`.
+- A run that stopped and is never resumed leaves its volumes: `podman volume ls | grep vs-long-`.
 
-So a run can be invalid although nothing reached it. A leftover of an earlier run with the same name is enough for `rm -f` before writing it, a test whether it exists, `cp`, `mv` or `curl -o` over it, a heredoc or a written file that only mentions it, or a common name used after a `cd` into the folder. Clear the leftovers you know are yours before a set.
+**What the box does not separate:** the network, the rate limits of your account and the load of the machine are shared. Setup and scoring run on this machine, and scoring runs code that the session wrote. Times inside a box do not compare with times outside one, so use the same mode for all sides of a set.
+
+**Without a box** a single run works (`--screen`, or a `--trial` of one side). A plan of more than one run (a trial of several sides, a counted set) is refused unless `VS_UNBOXED=1` is set. Every record of a run without a box says `not isolated: shared temp folders`, and `--report` prints it.
+
+**One run at a time.** A real run or a resume takes a lock for the machine (`/var/tmp/vs-long-machine.lock`), whatever `--out` says, with or without a box. `--list`, `--report` and `--prepare` are not held up. A runner that was killed hard leaves the lock behind, and the message says how to remove it. The lock of another user needs that user or an administrator.
+
+Checks behind this mark a run invalid when something got through anyway. They lean to invalid: such a run is made again, and a contaminated run that counts is not found later.
 
 **Commits.** A repository of the world holds a commit, on any branch or in the reflog, without the committer address of the run (`session-<id>@example.invalid`), and the commit was in no repository of the world at the start. A start commit rewritten with its content, dates, author and committer kept (`git filter-branch --msg-filter`) still counts as that commit. A repository that git cannot read marks the run invalid too. The runner sets the address in the environment of the session only (`GIT_COMMITTER_EMAIL`), which wins over any git config, so a commit that another run's session makes in this world carries that run's address. A commit that the session makes after dropping the variable marks its own run invalid.
 
-**Changes between two calls.** At the end of a call the runner notes where the refs of each world repository stand and the size and change time of its files. When that differs before the next call, the run is invalid. A run also is when the end of a call could not be noted.
+**Changes between two calls.** At the end of a call the runner notes where the refs of each world repository stand and the size and change time of its files. It compares that before the next call, first of all. When it differs, the run is invalid. A call that was stopped before its session started notes nothing, so the next one compares with the call before it. A run also is invalid when the end of a call could not be noted.
 
 What is not caught:
 
-- A file named in a way the text does not spell out: a pattern (`/tmp/x.*`), a variable (`$D/x`, `${X:-/tmp}/x`), `~`, a name that a script builds or reads from a file, a path relative to a folder changed to in any other way (`os.chdir` with a variable, a script that does `cd`).
-- A script in the world or in the session folder that names the file, run without the tool call naming it.
-- A file that another process writes or writes over while a call of the run is going on, unless it was a leftover before. The lock keeps other runs of this runner out. Other programs, the other runners in `tests/vs/` and a runner from a checkout without the lock take no part in it.
-- A file below the listed depth that another run wrote during a call or that the session changed before naming it.
-- A change to the world by another program while a call is going on, unless it is a commit. After a runner that was killed hard, also a change between that call and the next one.
+- A change to the world by another program while a call is going on, unless it is a commit. After a runner that was killed hard in a call, also a change between that call and the next one.
 - A rewrite of start commits by another run that keeps content, dates, author and committer.
-- A resumed run whose record was made without these settings has no checks. The report says so in a note.
+- Without a box, anything that goes through a shared folder and leaves the world alone, such as a script that another run wrote over.
+- A resumed run whose record was made without the committer address has no commit check. The report says so in a note.
 
 Use `--out <folder>` for a folder that survives a cleanup of `/var/tmp`, the same one for `--trial` and the counted set. A run that stopped (a signal, the total limit, an account problem) keeps its session: `--resume-run` goes on with it. It also settles a run that cannot go on: one cut off while its setup was built, or whose session folder is gone. Until then `--report` lists such a run as unfinished. A call that the runner did not see the end of lasts until its stream was last written, and no longer than `VS_TIMEOUT`, so the time the runner was away is no working time. Without a stream its length is recorded as unknown. A run whose session folder is gone is invalid. However a run ends, the record looks once more for reads outside the workspace and marks such a run invalid. When processes of the last call are still running, `--resume-run` names the process group to kill only if it can tell that the group is this run's. The record splits the cost by model (`cost_by_model`), computed from token usage, for the main session and the helper agents, and `--report` prints a line per model. The cost of a run is the last total the calls reported, plus the total before each fall of those figures, plus the computed cost of every call without a result: on Claude Code 2.1.354 a resumed call reports the running total of the session, and a killed call is in none. `--help` lists the variables, among them `VS_HOURS`, `VS_TIMEOUT`, `VS_SCORE_LIMIT` and `VS_BUDGET_FLAG`. Scoring a run that handed in all the tickets, without the cases, took about 20 minutes on a busy Mac laptop, within the default score limit of an hour.
 
