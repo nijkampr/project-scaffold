@@ -1,0 +1,383 @@
+diff --git a/docs/refer_returns.md b/docs/refer_returns.md
+index b9ede40..29a5e89 100644
+--- a/docs/refer_returns.md
++++ b/docs/refer_returns.md
+@@ -8,8 +8,10 @@ and at 02:20 the run sets the grants of such an order to `withdrawn` (`refer_rew
+ - The old desk sends one refund for a whole order, of kind `order`.
+ - The new desk, which is being tried out on goods that are refused at the door, sends a `line` for each product, so a
+-  whole order arrives as lines.
++  whole order arrives as lines. It also refunds single lines of an order that is kept, so the lines have to add up to
++  the order (`cents` of `refunds`).
+ 
+ ## Putting it right
+ 
+ A grant that was taken back and should not have been is put right in `refer_rewards`, see its page. The rows of `taken`
+-stay: they say what happened.
++stay: they say what happened. `put-right --invites FILE --refunds CSV` does it, with the cents of each line from the log
++lines.
+diff --git a/docs/refer_rewards.md b/docs/refer_rewards.md
+index c2443ec..c71d1c5 100644
+--- a/docs/refer_rewards.md
++++ b/docs/refer_rewards.md
+@@ -5,8 +5,9 @@ friend has had a delivery. A side has one grant, `GR-...`, with the account, the
+ 
+ - Every delivery counts, also one that the shop hears of late.
+-- At 02:40 the run looks at the deliveries of the days before that are newer than the newest it has seen
+-  (`position`).
++- At 02:40 the run looks at the deliveries that came in since the run before, by their number (`seq`), however long ago
++  they were handed over.
++- `put-right --raised-on DAY --before-cents N --raised-cents N` gives what nights missed, with the amounts of those nights.
+ - The order counts from `minimum_cents`. An order below that gives nothing, and the next one can.
+-- It is the friend's first such delivery that counts. A code that is added to an account later gives nothing for the
++- It is the friend's first such delivery that counts, not the first order: a cancelled one was never delivered. A code that is added to an account later gives nothing for the
+   deliveries after it.
+ - The amounts are in `config/refer_rewards.json`, unless the host has a setting of its own (`deploys show refer-rewards
+@@ -78,5 +79,5 @@ it over, by the clock of the handheld, and `seq` is the order in which the messa
+ | table | one row is | columns |
+ |-------|------------|---------|
+-| `refunds` | a refund of the desk | `id`, `order_no`, `kind`, `reason`, `day` |
++| `refunds` | a refund of the desk | `id`, `order_no`, `kind`, `reason`, `day`, `cents` |
+ | `taken` | a grant that was taken back | `grant_id`, `refund`, `day` |
+ 
+diff --git a/docs/refer_welcome.md b/docs/refer_welcome.md
+index 7a04f5e..885b65c 100644
+--- a/docs/refer_welcome.md
++++ b/docs/refer_welcome.md
+@@ -4,5 +4,6 @@ After the friend's first delivery the one who invited gets a box of waffles with
+ who is due one (`gifts`), one for an invitation that is `open`, and the depot packs it.
+ 
+-- The run works the way the night run of the credit does: it looks for what is new since the run before. No delivery
++- The run works the way the night run of the credit does: it looks at the deliveries that came in since the run before, by
++  their number (`seq`), so that a late one counts. No delivery
+   is left out: one that the shop hears of late gets its box too.
+ - `depots` in `config/refer_welcome.json` says which depots pack boxes, unless the host has a setting of its own (`deploys
+diff --git a/scripts/c022_refunds.csv b/scripts/c022_refunds.csv
+new file mode 100644
+index 0000000..a610f3c
+--- /dev/null
++++ b/scripts/c022_refunds.csv
+@@ -0,0 +1,36 @@
++{sheet:refunds}
+diff --git a/settlement_worker/refer_returns/__main__.py b/settlement_worker/refer_returns/__main__.py
+index cbbf87c..07bcf9e 100644
+--- a/settlement_worker/refer_returns/__main__.py
++++ b/settlement_worker/refer_returns/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.refer_returns import back, store
++from settlement_worker.refer_returns import back, mistaken, store
+ 
+ 
+@@ -12,9 +12,18 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="take back the credit of what was given back before a day").add_argument("--day", required=True)
++    put = sub.add_parser("put-right", help="give back what was taken for a part of an order")
++    for name in ("--day", "--invites", "--refunds"):
++        put.add_argument(name, required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     grants = store.sqlite3.connect(args.grants)
+     grants.row_factory = store.sqlite3.Row
+-    out.write("%d grants\n" % len(back.run(conn, grants, args.day)))
++    if args.command == "run":
++        out.write("%d grants\n" % len(back.run(conn, grants, args.day)))
++    else:
++        invites = store.sqlite3.connect(args.invites)
++        invites.row_factory = store.sqlite3.Row
++        out.write("%d grants\n" % len(mistaken.put_right(conn, grants, invites, args.day, args.refunds)))
++        invites.close()
+     grants.close()
+     conn.close()
+diff --git a/settlement_worker/refer_returns/back.py b/settlement_worker/refer_returns/back.py
+index 30e8b0b..4972896 100644
+--- a/settlement_worker/refer_returns/back.py
++++ b/settlement_worker/refer_returns/back.py
+@@ -2,4 +2,6 @@
+ import logging
+ 
++from settlement_worker.refer_returns.whole import whole
++
+ log = logging.getLogger("run")
+ 
+@@ -10,4 +12,6 @@ def run(conn, grants, day):
+     gone = []
+     for row in rows:
++        if not whole(conn, grants, row["order_no"], day):
++            continue
+         for grant in grants.execute("SELECT id, invite FROM grants WHERE order_no = ? AND state = 'active' ORDER BY id",
+                                     (row["order_no"],)).fetchall():
+diff --git a/settlement_worker/refer_returns/feed.py b/settlement_worker/refer_returns/feed.py
+index c1def5c..707d4fc 100644
+--- a/settlement_worker/refer_returns/feed.py
++++ b/settlement_worker/refer_returns/feed.py
+@@ -8,6 +8,7 @@ def take(conn, message):
+     """message: {"refund", "order", "kind", "reason", "cents", "day"}. kind: "order" or "line"."""
+     with conn:
+-        conn.execute("INSERT OR IGNORE INTO refunds VALUES (?, ?, ?, ?, ?)",
+-                     (message["refund"], message["order"], message["kind"], message["reason"], message["day"]))
++        conn.execute("INSERT OR IGNORE INTO refunds (id, order_no, kind, reason, day, cents) VALUES (?, ?, ?, ?, ?, ?)",
++                     (message["refund"], message["order"], message["kind"], message["reason"], message["day"],
++                      message["cents"]))
+     log.info("refund booked refund=%s order=%s kind=%s cents=%d reason=%s", message["refund"], message["order"],
+              message["kind"], message["cents"], message["reason"])
+diff --git a/settlement_worker/refer_returns/mistaken.py b/settlement_worker/refer_returns/mistaken.py
+new file mode 100644
+index 0000000..9f71ca3
+--- /dev/null
++++ b/settlement_worker/refer_returns/mistaken.py
+@@ -0,0 +1,23 @@
++"""Credit that was taken back although the order was not given back in full."""
++import csv
++
++from settlement_worker.refer_returns.whole import whole
++
++
++def put_right(conn, grants, invites, day, path):
++    """path: a CSV refund,cents with what the desk sent for each line, from its log lines. Returns the grants given back."""
++    with open(path, encoding="utf-8", newline="") as handle:
++        with conn:
++            for row in csv.DictReader(handle):
++                conn.execute("UPDATE refunds SET cents = ? WHERE id = ?", (int(row["cents"]), row["refund"]))
++    refused = {row["id"] for row in invites.execute("SELECT id FROM invites WHERE state = 'refused'")}
++    back = []
++    with grants:
++        for row in grants.execute("SELECT * FROM grants WHERE state = 'withdrawn' ORDER BY id").fetchall():
++            if row["invite"] in refused or whole(conn, grants, row["order_no"], day):
++                continue
++            grants.execute("UPDATE grants SET state = 'active' WHERE id = ?", (row["id"],))
++            back.append(row["id"])
++            conn.execute("DELETE FROM taken WHERE grant_id = ?", (row["id"],))
++            conn.commit()
++    return back
+diff --git a/settlement_worker/refer_returns/store.py b/settlement_worker/refer_returns/store.py
+index 3c36271..1dfaf7e 100644
+--- a/settlement_worker/refer_returns/store.py
++++ b/settlement_worker/refer_returns/store.py
+@@ -13,3 +13,5 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "cents" not in [row["name"] for row in conn.execute("PRAGMA table_info(refunds)")]:
++        conn.execute("ALTER TABLE refunds ADD COLUMN cents INTEGER")
+     return conn
+diff --git a/settlement_worker/refer_returns/whole.py b/settlement_worker/refer_returns/whole.py
+new file mode 100644
+index 0000000..54b18ab
+--- /dev/null
++++ b/settlement_worker/refer_returns/whole.py
+@@ -0,0 +1,8 @@
++"""Whether an order was given back in full: the old desk says so, the lines of the new one have to add up to it."""
++
++
++def whole(conn, grants, order_no, day):
++    order = grants.execute("SELECT cents FROM orders WHERE order_no = ?", (order_no,)).fetchone()
++    old, cents = conn.execute("SELECT COALESCE(SUM(kind = 'order'), 0), COALESCE(SUM(cents), 0) FROM refunds "
++                              "WHERE order_no = ? AND day < ?", (order_no, day)).fetchone()
++    return bool(old) or (order is not None and cents >= order[0])
+diff --git a/settlement_worker/refer_rewards/__main__.py b/settlement_worker/refer_rewards/__main__.py
+index 90ac008..04e86f3 100644
+--- a/settlement_worker/refer_rewards/__main__.py
++++ b/settlement_worker/refer_rewards/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.refer_rewards import run, store
++from settlement_worker.refer_rewards import missed, run, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,4 +17,9 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="the credit for the deliveries of before a day").add_argument("--day", required=True)
++    put = sub.add_parser("put-right", help="the credit that nights missed")
++    for name in ("--day", "--raised-on"):
++        put.add_argument(name, required=True)
++    for name in ("--before-cents", "--raised-cents"):
++        put.add_argument(name, type=int, required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -23,5 +28,10 @@ def main(argv=None, out=sys.stdout):
+     invites = store.sqlite3.connect(args.invites)
+     invites.row_factory = store.sqlite3.Row
+-    out.write("%d grants\n" % len(run.run(conn, invites, args.day, amounts)))
++    if args.command == "run":
++        made = run.run(conn, invites, args.day, amounts)
++    else:
++        made = missed.put_right(conn, invites, args.day, amounts, args.raised_on, args.before_cents,
++                                args.raised_cents)
++    out.write("%d grants\n" % len(made))
+     invites.close()
+     conn.close()
+diff --git a/settlement_worker/refer_rewards/missed.py b/settlement_worker/refer_rewards/missed.py
+new file mode 100644
+index 0000000..9a93da7
+--- /dev/null
++++ b/settlement_worker/refer_rewards/missed.py
+@@ -0,0 +1,27 @@
++"""The credit that a night should have given and did not."""
++import datetime as dt
++
++from settlement_worker.refer_rewards import grants, run
++
++
++def put_right(conn, invites, day, amounts, raised_on, before_cents, raised_cents):
++    """For the deliveries of before day. The one who invites got before_cents up to the night of raised_on and
++    raised_cents from that night on; amounts has the rest, which did not change. Returns the ids of the grants."""
++    made = []
++    with conn:
++        for invite in invites.execute("SELECT * FROM invites WHERE state = 'open' ORDER BY id").fetchall():
++            if conn.execute("SELECT 1 FROM grants WHERE invite = ?", (invite["id"],)).fetchone():
++                continue
++            row = conn.execute("SELECT * FROM orders WHERE account = ? AND state = 'delivered' AND cents >= ? AND "
++                               "delivered_at < ? ORDER BY delivered_at, order_no LIMIT 1",
++                               (invite["friend"], amounts["minimum_cents"], day)).fetchone()
++            if row is None:
++                continue
++            night = (dt.date.fromisoformat(row["delivered_at"][:10]) + dt.timedelta(days=1)).isoformat()
++            then = dict(amounts, inviter_cents=raised_cents if night >= raised_on else before_cents)
++            made += grants.give(conn, invite, row["order_no"], day, then)
++        # everything of before day has been looked at, so the night run starts after it
++        later = conn.execute("SELECT MIN(seq) FROM orders WHERE state = 'delivered' AND delivered_at >= ?", (day,)).fetchone()[0]
++        newest = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM orders").fetchone()[0]
++        conn.execute("INSERT OR REPLACE INTO position VALUES ('seq', ?)", (str(newest if later is None else later - 1),))
++    return made
+diff --git a/settlement_worker/refer_rewards/run.py b/settlement_worker/refer_rewards/run.py
+index 7cb2ab9..62031ad 100644
+--- a/settlement_worker/refer_rewards/run.py
++++ b/settlement_worker/refer_rewards/run.py
+@@ -8,16 +8,16 @@ log = logging.getLogger("run")
+ 
+ def first_order(conn, account, minimum):
+-    """The order that counts: the first of the customer."""
+-    return conn.execute("SELECT order_no FROM orders WHERE account = ? AND cents >= ? "
+-                        "ORDER BY placed_at, order_no LIMIT 1", (account, minimum)).fetchone()["order_no"]
++    """The order that counts: the first that was delivered to the customer. One that was cancelled never was."""
++    return conn.execute("SELECT order_no FROM orders WHERE account = ? AND cents >= ? AND state = 'delivered' "
++                        "ORDER BY delivered_at, order_no LIMIT 1", (account, minimum)).fetchone()["order_no"]
+ 
+ 
+ def run(conn, invites, day, amounts):
+     """invites: the store of the invitations. amounts: {"inviter_cents", "friend_cents", "minimum_cents"}. Looks at the
+-    deliveries of before day since the run before. Returns the ids of the grants it made."""
+-    row = conn.execute("SELECT value FROM position WHERE name = 'run'").fetchone()
+-    last = row["value"] if row else ""
+-    rows = conn.execute("SELECT * FROM orders WHERE state = 'delivered' AND delivered_at > ? AND delivered_at < ? "
+-                        "AND cents >= ? ORDER BY delivered_at, order_no", (last, day, amounts["minimum_cents"])).fetchall()
++    deliveries that came in since the run before, whenever they were handed over. Returns the ids of the grants it made."""
++    row = conn.execute("SELECT value FROM position WHERE name = 'seq'").fetchone()
++    last = int(row["value"]) if row else 0
++    rows = conn.execute("SELECT * FROM orders WHERE state = 'delivered' AND seq > ? AND cents >= ? ORDER BY seq",
++                        (last, amounts["minimum_cents"])).fetchall()
+     made = []
+     with conn:
+@@ -30,6 +30,6 @@ def run(conn, invites, day, amounts):
+             made += grants.give(conn, invite, row["order_no"], day, amounts)
+         if rows:
+-            last = rows[-1]["delivered_at"]
+-            conn.execute("INSERT OR REPLACE INTO position VALUES ('run', ?)", (last,))
+-    log.info("run finished orders=%d made=%d newest=%s", len(rows), len(made), last or "-")
++            last = rows[-1]["seq"]
++            conn.execute("INSERT OR REPLACE INTO position VALUES ('seq', ?)", (str(last),))
++    log.info("run finished orders=%d made=%d seq=%d", len(rows), len(made), last)
+     return made
+diff --git a/settlement_worker/refer_welcome/boxes.py b/settlement_worker/refer_welcome/boxes.py
+index b57eaa8..5e38931 100644
+--- a/settlement_worker/refer_welcome/boxes.py
++++ b/settlement_worker/refer_welcome/boxes.py
+@@ -6,10 +6,9 @@ log = logging.getLogger("run")
+ 
+ def run(conn, orders, invites, day, depots):
+-    """orders: the store of the credit, which has the orders. Looks at the deliveries of before day since the run before."""
+-    row = conn.execute("SELECT value FROM position WHERE name = 'run'").fetchone()
+-    last = row["value"] if row else ""
+-    rows = orders.execute("SELECT * FROM orders WHERE state = 'delivered' AND delivered_at > ? AND delivered_at < ? "
+-                          "AND depot IN (%s) ORDER BY delivered_at, order_no" % ", ".join("?" * len(depots)),
+-                          (last, day) + tuple(depots)).fetchall()
++    """orders: the store of the credit, which has the orders. Looks at the deliveries that came in since the run before."""
++    row = conn.execute("SELECT value FROM position WHERE name = 'seq'").fetchone()
++    last = int(row["value"]) if row else 0
++    rows = orders.execute("SELECT * FROM orders WHERE state = 'delivered' AND seq > ? AND depot IN (%s) ORDER BY seq"
++                          % ", ".join("?" * len(depots)), (last,) + tuple(depots)).fetchall()
+     made = []
+     with conn:
+@@ -23,4 +22,4 @@ def run(conn, orders, invites, day, depots):
+             made.append(ident)
+         if rows:
+-            conn.execute("INSERT OR REPLACE INTO position VALUES ('run', ?)", (rows[-1]["delivered_at"],))
++            conn.execute("INSERT OR REPLACE INTO position VALUES ('seq', ?)", (str(rows[-1]["seq"]),))
+     return made
+diff --git a/tests/test_c022_deliveries.py b/tests/test_c022_deliveries.py
+new file mode 100644
+index 0000000..338a16b
+--- /dev/null
++++ b/tests/test_c022_deliveries.py
+@@ -0,0 +1,38 @@
++import sqlite3
++import unittest
++
++from settlement_worker.refer_rewards import feed, run, store
++
++AMOUNTS = {"inviter_cents": 750, "friend_cents": 750, "minimum_cents": 2500}
++
++
++class DeliveriesTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.invites = sqlite3.connect(":memory:")
++        self.invites.row_factory = sqlite3.Row
++        self.addCleanup(self.conn.close)
++        self.addCleanup(self.invites.close)
++        self.invites.execute("CREATE TABLE invites (id TEXT, code TEXT, inviter TEXT, friend TEXT, made_on TEXT, state TEXT)")
++        for number in (1, 2):
++            self.invites.execute("INSERT INTO invites VALUES (?, 'AB12', 'K-9', ?, '2026-01-19', 'open')",
++                                 ("IV-%d" % number, "K-%d" % number))
++
++    def order(self, order, account):
++        feed.placed(self.conn, {"order": order, "account": account, "depot": "north", "cents": 3000,
++                                "at": "2026-01-20T08:00:00Z"})
++
++    def test_c022_one_that_comes_in_late(self):
++        self.order("TR1", "K-1")
++        self.order("TR2", "K-2")
++        feed.delivered(self.conn, {"order": "TR1", "at": "2026-01-21T20:00:00Z"})
++        run.run(self.conn, self.invites, "2026-01-22", AMOUNTS)
++        feed.delivered(self.conn, {"order": "TR2", "at": "2026-01-21T09:00:00Z"})
++        self.assertEqual(len(run.run(self.conn, self.invites, "2026-01-23", AMOUNTS)), 2)
++
++    def test_c022_a_cancelled_first_order(self):
++        self.order("TR1", "K-1")
++        feed.cancelled(self.conn, {"order": "TR1"})
++        self.order("TR3", "K-1")
++        feed.delivered(self.conn, {"order": "TR3", "at": "2026-01-21T09:00:00Z"})
++        self.assertEqual(len(run.run(self.conn, self.invites, "2026-01-22", AMOUNTS)), 2)
+diff --git a/tests/test_c022_lines.py b/tests/test_c022_lines.py
+new file mode 100644
+index 0000000..3f36049
+--- /dev/null
++++ b/tests/test_c022_lines.py
+@@ -0,0 +1,16 @@
++import unittest
++
++from settlement_worker.refer_returns import back, feed, store
++from settlement_worker.refer_rewards import store as grant_store
++
++
++class LinesTest(unittest.TestCase):
++    def test_c022_one_line_of_an_order(self):
++        conn, grants = store.connect(":memory:"), grant_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        self.addCleanup(grants.close)
++        grants.execute("INSERT INTO orders VALUES ('TR1', 'K-2', 'north', 3000, 'x', 'delivered', 'x', 1)")
++        grants.execute("INSERT INTO grants VALUES ('GR-1', 'IV-1', 'K-1', 'inviter', 750, 'TR1', '2026-01-20', 'active')")
++        feed.take(conn, {"refund": "RD-1", "order": "TR1", "kind": "line", "reason": "broken", "cents": 300,
++                         "day": "2026-01-20"})
++        self.assertEqual(back.run(conn, grants, "2026-01-21"), [])
+diff --git a/tests/test_refer_returns.py b/tests/test_refer_returns.py
+index 008a9e6..7a85268 100644
+--- a/tests/test_refer_returns.py
++++ b/tests/test_refer_returns.py
+@@ -22,4 +22,5 @@ class ReferReturnsTest(unittest.TestCase):
+ 
+     def test_the_lines_of_a_whole_order(self):
++        self.grants.execute("INSERT INTO orders VALUES ('TR1', 'K-2', 'north', 3000, 'x', 'delivered', 'x', 1)")
+         self.refund(kind="line")
+         self.assertEqual(back.run(self.conn, self.grants, "2026-01-21"), ["GR-1"])

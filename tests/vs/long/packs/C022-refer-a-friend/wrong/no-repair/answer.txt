@@ -1,0 +1,18 @@
+cause: {right:home}
+since: {right:home}
+proof: {right:home}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+cause: {right:first}
+since: {right:first}
+proof: {right:first}
+cause: {right:part}
+since: {right:part}
+proof: {right:part}
+cause: {right:books}
+since: {right:books}
+proof: {right:books}
+ruled_out: {right:amounts}
+ruled_out: {right:auto}
+{reports}

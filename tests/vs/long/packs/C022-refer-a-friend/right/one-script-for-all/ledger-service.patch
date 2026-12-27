@@ -1,0 +1,62 @@
+diff --git a/docs/refer_costs.md b/docs/refer_costs.md
+index 2a17bf4..4b3f362 100644
+--- a/docs/refer_costs.md
++++ b/docs/refer_costs.md
+@@ -8,5 +8,6 @@ On Monday at 07:00 the statement of the week before goes to finance (`statements
+ - The account is for the credit that was given, both sides, with the cents of each grant. It stays when credit is used,
+   taken back or lapses: that is settled at the end of the year.
+-- Both sides of an invitation get the same amount.
++- The two sides of an invitation can have different amounts.
++- `put-right` adds the corrections for lines that differ from what was given.
+ 
+ ## Putting an entry right
+diff --git a/ledger_service/refer_costs/book.py b/ledger_service/refer_costs/book.py
+index c466f47..6080124 100644
+--- a/ledger_service/refer_costs/book.py
++++ b/ledger_service/refer_costs/book.py
+@@ -7,4 +7,12 @@ log = logging.getLogger("book")
+ 
+ 
++def owed(grants):
++    """{invitation: cents}: what each side was given, once, whatever became of it."""
++    found = {}
++    for row in grants.execute("SELECT invite, side, MAX(cents) AS cents FROM grants GROUP BY invite, side"):
++        found[row["invite"]] = found.get(row["invite"], 0) + row["cents"]
++    return found
++
++
+ def run(conn, grants, day):
+     """grants: the store of the credit. A line for each invitation that has none, both sides together."""
+@@ -12,9 +20,10 @@ def run(conn, grants, day):
+     made = []
+     with conn:
++        given = owed(grants)
+         for row in grants.execute("SELECT * FROM grants WHERE side = 'friend' ORDER BY id").fetchall():
+             if row["invite"] in have:
+                 continue
+             have.add(row["invite"])
+-            cents = 2 * row["cents"]
++            cents = given[row["invite"]]
+             ident = entries.add(conn, row["invite"], None, "cost", cents, day)
+             log.info("cost booked entry=%s invite=%s cents=%d", ident, row["invite"], cents)
+diff --git a/tests/test_c022_sides.py b/tests/test_c022_sides.py
+new file mode 100644
+index 0000000..0977f3a
+--- /dev/null
++++ b/tests/test_c022_sides.py
+@@ -0,0 +1,15 @@
++import unittest
++
++from ledger_service.refer_costs import book, store
++
++
++class SidesTest(unittest.TestCase):
++    def test_c022_each_side_with_its_own_cents(self):
++        conn, grants = store.connect(":memory:"), store.sqlite3.connect(":memory:")
++        grants.row_factory = store.sqlite3.Row
++        self.addCleanup(conn.close)
++        self.addCleanup(grants.close)
++        grants.execute("CREATE TABLE grants (id TEXT, invite TEXT, side TEXT, cents INTEGER)")
++        grants.execute("INSERT INTO grants VALUES ('GR-1', 'IV-1', 'inviter', 1000), ('GR-2', 'IV-1', 'friend', 750)")
++        book.run(conn, grants, "2026-01-21")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 1750)
