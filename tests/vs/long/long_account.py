@@ -8,7 +8,9 @@ Used by run-long.sh.
     long_account.py watch LOG N            "<handed> <done> <epoch of item N>" from the checkpoint log
     long_account.py money REC              "<cost> <counted>" of the run so far, in dollars
     long_account.py working REC            seconds of working time so far
-    long_account.py tmplist REC FILE       writes what is in the shared temp folders now, by keys of the paths
+    long_account.py before REC K           before call K: what is in the shared temp folders and is not the run's, and
+                                           whether the world is as the call before left it
+    long_account.py ended REC FILE         marks the end of a call with where the world stands
     long_account.py after REC K            what follows call K, as one line of JSON
     long_account.py close REC              books the calls whose end the runner did not see, before the next call, and prints
                                            why the run is invalid when the session read outside its workspace
@@ -32,7 +34,7 @@ Used by run-long.sh.
     long_account.py report OUT             the runs under OUT
 
 REC holds state.json, record.json, projects/ (a copy of the session's transcripts) and one folder c<k>/ per call with
-call.json, stream.jsonl, stderr.txt, tmp_before.json and tmp_after.json.
+call.json, stream.jsonl, stderr.txt and ended. Until the run is over it also holds tmp_foreign.
 
 The queue framework is read in one place only: queue_state(). It expects a file of JSON lines, one event each:
 {"event": "next", "item": n, "epoch": seconds} when item n is handed out and {"event": "done"} when the queue is empty.
@@ -50,6 +52,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -70,7 +73,7 @@ PRICES = {
 HAIKU_LONG = (0.50, 0.625, 1.0, 0.05, 2.50)  # Haiku with a prompt over 100k tokens
 DEAREST = "claude-opus-5-6"  # an unknown model is priced as this one
 AGENT_TOOLS = ("Agent", "Task")  # the tool calls that start a helper agent
-TEMP_DEPTH = 6  # how many folders deep a shared temp folder is listed before and after each call
+TEMP_DEPTH = 6  # how many folders deep a shared temp folder is listed before each call
 TOKEN_KEYS = ("input", "write_5m", "write_1h", "cache_read", "output")
 FINAL = ("done", "gave_up", "limit", "screened", "invalid")
 COUNTED = ("done", "gave_up", "limit")
@@ -803,70 +806,154 @@ def path_key(text):
     return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:24]
 
 
-def temp_listing(meta):
-    """{key of the path: [inode, change time]} of the regular files in the shared temp folders, TEMP_DEPTH folders deep,
-    outside the session folder of this run. A key and not the path: the names of other programs' files are not for the
-    record."""
-    own, found = own_folders(meta), {}
-    todo = [(root, 1) for root in {os.path.realpath(p) for p in meta.get("shared_tmp", []) if p}]
+def digest_of(path):
+    return hashlib.sha256(path.encode("utf-8", "surrogateescape")).digest()[:8]
+
+
+def shared_roots(meta):
+    """[(a name of a shared temp folder, its real path)], the longest name first."""
+    names = {p.rstrip("/") for p in meta.get("shared_tmp", []) if p and p.rstrip("/")}
+    return sorted(((p, os.path.realpath(p)) for p in names), key=lambda r: (-len(r[0]), r[0]))
+
+
+def read_foreign(rec):
+    """The keys of the files in the shared temp folders that are not this run's, or None before the first listing."""
+    try:
+        with open(os.path.join(rec, "tmp_foreign"), "rb") as handle:
+            data = handle.read()
+    except FileNotFoundError:
+        return None
+    return {data[i:i + 8] for i in range(0, len(data), 8)}
+
+
+def ended_at(folder):
+    """When the call of this folder ended, on the clock of the file system. A call whose end was not marked (the runner was
+    killed) ended no earlier than its stream was last written."""
+    for name in ("ended", "stream.jsonl", "call.json"):
+        try:
+            return os.lstat(os.path.join(folder, name)).st_mtime_ns
+        except OSError:
+            pass
+    return 0
+
+
+def list_temp(rec, meta, k):
+    """Before call k: adds what is in the shared temp folders and is not this run's to its one set of such files. Before the
+    first call that is everything; later, what was added or changed since the call before ended. Links are listed and not
+    followed. Keys and not paths are kept: the names of other programs' files are not for the record."""
+    foreign, own = read_foreign(rec), own_folders(meta)
+    since = None if foreign is None else ended_at(os.path.join(rec, "c%d" % (k - 1)))
+    foreign = foreign or set()
+    todo = [(root, 1) for root in sorted({real for _, real in shared_roots(meta)}) if os.path.lexists(root)]
     while todo:
         folder, depth = todo.pop()
         try:
             with os.scandir(folder) as scanned:
                 entries = list(scanned)
         except OSError:
+            if depth == 1:
+                raise  # a shared folder that cannot be listed: the check cannot be made
             continue  # of another user, or gone
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    if depth < TEMP_DEPTH and not any((entry.path + os.sep).startswith(p) for p in own):
+                    if depth < TEMP_DEPTH and not (own and (entry.path + os.sep).startswith(own)):
                         todo.append((entry.path, depth + 1))
-                elif entry.is_file(follow_symlinks=False):
-                    info = entry.stat(follow_symlinks=False)
-                    found[path_key(entry.path)] = [info.st_ino, info.st_ctime_ns]
+                elif since is None or entry.stat(follow_symlinks=False).st_ctime_ns >= since:
+                    foreign.add(digest_of(entry.path))
             except OSError:
                 pass
+    new = os.path.join(rec, "tmp_foreign.new")
+    with open(new, "wb") as handle:
+        handle.write(b"".join(sorted(foreign)))
+    os.replace(new, os.path.join(rec, "tmp_foreign"))
+
+
+# a file name goes on: what stands before this is not the whole name
+NAME_GOES_ON = re.compile(r"[\w-]|\.\w")
+# a change of the folder that relative names are read from
+CHANGES_FOLDER = re.compile(r"""(?:\bcd|\bpushd|\bchdir\(|(?<!\S)-C|--directory|--work-tree)(?:\s+-[-LPe@]*(?=\s))*"""
+                            r"""(?:\s*=\s*|\s*)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s'";&|()<>]+))""")
+
+
+def plain_text(text):
+    """The text with quotes and backslashes taken out and /./, // and /x/../ folded, close to what a shell makes of it."""
+    text = re.sub(r"\\(.)", r"\1", text).replace('"', "").replace("'", "")
+    text, before = re.sub(r"/(?:\.?/)+", "/", text), None
+    while text != before:
+        before, text = text, re.sub(r"/(?!\.\./)[^/\s]+/\.\./", "/", text)
+    return text
+
+
+def spelled_paths(text, roots, own):
+    """Every path under a shared temp folder that text may spell out in full. No name is cut out of the text: after each
+    place where the name of a shared folder stands, every beginning of what follows that can be a whole file name is a
+    candidate, so a name may hold spaces, quotes or any other character."""
+    found = set()
+    for form in {text, plain_text(text)}:
+        for folder in own:  # a path into the session folder can hold the name of a shared folder further down
+            form = re.sub(re.escape(folder.rstrip("/")) + r"""(?:/[^\s'"`;|&()<>]*)?""", " ", form)
+        seen = []
+        for name, real in roots:
+            for match in re.finditer(re.escape(name + "/"), form):
+                if any(a < match.start() and match.end() <= b for a, b in seen):
+                    continue  # the end of the longer name of another shared folder
+                seen.append(match.span())
+                rest = form[match.end():match.end() + 1024].split("\n", 1)[0]
+                for end in range(1, len(rest) + 1):
+                    if not NAME_GOES_ON.match(rest, end):
+                        found.add(os.path.normpath(os.path.join(real, rest[:end].lstrip("/"))))
     return found
 
 
-def foreign_at_start(rec):
-    """[(k, keys)] for each call that was listed before it started: the files that were not this run's then. For the first
-    call every file, for a later one each file that is new or changed since the call before it ended (none when that end
-    was not listed: the runner was killed)."""
-    found = []
-    for k, folder in calls_of(rec):
-        before = read_json(os.path.join(folder, "tmp_before.json"))
-        if before is None:
-            continue
-        if k == 1:
-            found.append((k, set(before)))
-            continue
-        ended = read_json(os.path.join(rec, "c%d" % (k - 1), "tmp_after.json"))
-        if ended is not None:
-            found.append((k, {key for key, value in before.items() if ended.get(key) != value}))
+def words_of(text):
+    """The words of a command that can be a file name."""
+    found = set()
+    for form in (text, plain_text(text)):
+        found.update(re.split(r"""[\s;&|()<>"'`]+""", form))
+        found.update(re.split(r"""[\s;&|()<>"'`=,:]+""", form))
+    found.update(a or b for a, b in re.findall(r""""([^"\n]+)"|'([^'\n]+)'""", text))
+    try:
+        found.update(shlex.split(text))
+    except ValueError:
+        pass
+    return {w[5:] if w.startswith("$PWD/") else w for w in found}
+
+
+def folders_of(text, cwd):
+    """The folders that the command changes to, each read from the one before."""
+    found, at = [], cwd
+    for match in CHANGES_FOLDER.finditer(text):
+        target = next((g for g in match.groups() if g), "")
+        if target and "$" not in target:
+            at = os.path.normpath(os.path.join(at, target))
+            found.append(at)
     return found
 
 
-# what stands before a path in a command that puts new content into it: > >| 2> &> and tee, not >> and not tee -a
-REPLACES = re.compile(r"""(?:(?<!>)>\|?|\btee)[ \t]*["']?$""")
+def strings_of(value):
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [s for item in value for s in strings_of(item)] if isinstance(value, list) else []
 
 
 def temp_foreign(run, meta, k):
-    """The files in a shared temp folder that a tool call names and that this run did not write. Two rules. A file that was
-    there before a call and was not the run's (foreign_at_start) counts whatever happens to it later, unless the first
-    mention of it from then on replaces its content. And a file that call k names counts when it was last changed outside
-    every call of this run (ctime, which a copy that keeps an old date does not keep): that also sees what was not listed."""
-    roots = sorted((p.rstrip("/") for p in meta.get("shared_tmp", []) if p), key=len, reverse=True)
+    """The files in a shared temp folder that a tool call of call k may name and that are not this run's. Any mention counts,
+    whether the call reads, runs, overwrites or removes the file: a run that is wrongly invalid is run again, a contaminated
+    one that counts is not found. Two rules. The file was there before a call and was not the run's (list_temp). Or it was
+    last changed outside every call of this run (ctime): that also sees what lies deeper than the listing goes."""
+    roots = shared_roots(meta)
     if not roots:
         return []
-    named = re.compile(r"(?<![\w.$}~/-])(?:%s)/[^\s'\"`;|&()<>=:,{}*?$\[\]]+" % "|".join(map(re.escape, roots)))
-    own = own_folders(meta)
+    own, foreign = own_folders(meta), read_foreign(run.rec) or set()
+    real_roots = tuple({real + os.sep for _, real in roots})
     windows = []
     for _, folder in calls_of(run.rec):
         call = read_json(os.path.join(folder, "call.json"), {})
         if number(call.get("start")):
             windows.append((number(call["start"]) - 1, (number(call.get("end")) or time.time()) + 2))
-    epochs = foreign_at_start(run.rec)
     order = {}  # the order in which the tool calls were made, by the streams
     for _, lines in sorted(run.lines.items()):
         for line in lines:
@@ -874,32 +961,75 @@ def temp_foreign(run, meta, k):
                 for block in blocks(line["message"]):
                     if block.get("type") == "tool_use" and word(block.get("id")):
                         order.setdefault(block["id"], len(order))
-    found, seen = set(), set()
+    found, stayed = set(), {}  # stayed: the shared folders an agent has changed to, where its shell may still be
     for ident, use in sorted(run.uses.items(), key=lambda u: (u[1]["call"] or k, order.get(u[0], len(order)))):
-        at, given = use["call"] or k, given_of(use)
-        for match in named.finditer(given):
-            path = os.path.normpath(match.group().rstrip("."))
-            if any(path.startswith(p) for p in own):
-                continue
-            key = path_key(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))
-            epoch = max((j for j, keys in epochs if j <= at and key in keys), default=None)
-            if epoch is not None and (key, epoch) not in seen:
-                seen.add((key, epoch))
-                if use["name"] == "Write":
-                    replaced = not run.results.get(ident, {}).get("error")
-                else:
-                    replaced = use["name"] == "Bash" and REPLACES.search(given[:match.start()]) is not None
-                if not replaced:
-                    found.add(path)
-            if use["call"] not in (k, None):
+        given = given_of(use)
+        cwd = str(use["input"].get("cwd") or use.get("cwd") or meta.get("cwd") or "/")
+        changed = folders_of(given, cwd) if use["name"] == "Bash" else []
+        kept = stayed.setdefault(use.get("agent"), set())
+        here = {os.path.realpath(f) for f in [cwd] + changed} | kept
+        here = {f for f in here if (f + os.sep).startswith(real_roots) and not (own and (f + os.sep).startswith(own))}
+        kept.update(here)
+        if use["call"] not in (k, None):
+            continue
+        paths = spelled_paths("\n".join(strings_of(use["input"])), roots, own)
+        if here:
+            words = {w for w in words_of(given) if w and len(w) < 1024 and not w.startswith(("/", "-"))}
+            paths |= {os.path.normpath(os.path.join(f, w)) for f in here for w in words}
+        for path in paths:
+            if not path.startswith(real_roots) or (own and path.startswith(own)):
                 continue
             try:
+                if digest_of(path) in foreign:
+                    found.add(path)
+                    continue
                 info = os.lstat(path)
             except (OSError, ValueError):
                 continue
-            if stat.S_ISREG(info.st_mode) and not any(a <= info.st_ctime <= b for a, b in windows):
+            if not stat.S_ISDIR(info.st_mode) and not any(a <= info.st_ctime <= b for a, b in windows):
                 found.add(path)
     return sorted(found)
+
+
+def world_state(meta):
+    """{repo: a key of where its refs stand and of the files in it}, to see between two calls whether another program changed
+    the world. Nothing of the repository is run: the files are only looked at."""
+    found = {}
+    for repo in meta.get("world_repos", []):
+        top, parts = os.path.join(meta["base"], "world", repo), []
+        try:
+            parts.append(safe_git(top, ["for-each-ref", "--format=%(refname) %(objectname)"]))
+            parts.append(safe_git(top, ["rev-parse", "HEAD"]))
+        except (OSError, subprocess.SubprocessError):
+            parts.append("unreadable")
+        for folder, names, files in os.walk(top):
+            names[:] = sorted(n for n in names if n != ".git")
+            for name in sorted(files + names):
+                try:
+                    info = os.lstat(os.path.join(folder, name))
+                except OSError:
+                    continue
+                if not stat.S_ISDIR(info.st_mode):
+                    parts.append("%s %o %d %d" % (os.path.relpath(os.path.join(folder, name), top), info.st_mode,
+                                                  info.st_size, info.st_mtime_ns))
+        found[repo] = path_key("\n".join(parts))
+    return found
+
+
+def before_call(rec, k):
+    """What is looked at before a call: the shared temp folders, and at a later call whether the world is as the call before
+    left it."""
+    path = os.path.join(rec, "state.json")
+    state = read_json(path)
+    meta = state["meta"]
+    list_temp(rec, meta, k)
+    ended = read_json(os.path.join(rec, "c%d" % (k - 1), "ended")) if k > 1 else None
+    if ended:
+        now = world_state(meta)
+        changed = sorted(r for r in now if now[r] != ended.get(r))
+        if changed:
+            state["world_changed"] = sorted(set(state.get("world_changed", []) + changed))
+            write_json(path, state)
 
 
 def own_repo(top):
@@ -1138,6 +1268,11 @@ def record(rec, status, why):
             status, why = "invalid", ("a world repository holds a commit the session did not make: " + "; ".join(foreign[:3]))
         elif broken:
             status, why = "invalid", ("a world repository could not be checked for commits of others: " + ", ".join(broken))
+        elif state.get("unchecked"):
+            status, why = "invalid", "the checks of what others did could not be made: " + str(state["unchecked"])
+        elif state.get("world_changed"):
+            status, why = "invalid", ("a world repository changed between two calls, which the session did not do: "
+                                      + ", ".join(state["world_changed"]))
     calls = []
     for k, folder in calls_of(rec):
         call = read_json(os.path.join(folder, "call.json"), {})
@@ -1185,7 +1320,15 @@ def record(rec, status, why):
     })
     if "score" in old:
         out["score"] = old["score"]
+    off = [name for name, key in (("shared temp files", "shared_tmp"), ("commits of others", "committer")) if not meta.get(key)]
+    if off:
+        out["notes"] = dict(out["notes"], checks="not checked in this run, which was started without them: " + ", ".join(off))
     write_json(os.path.join(rec, "record.json"), out)
+    if status in FINAL:  # nothing is judged after this
+        try:
+            os.remove(os.path.join(rec, "tmp_foreign"))
+        except FileNotFoundError:
+            pass
     return out
 
 
@@ -1342,8 +1485,10 @@ def main(argv):
             else:
                 found[parts[-1]] = value_of(text)
         write_json(path, state)
-    elif command == "tmplist":
-        write_json(args[1], temp_listing(read_json(os.path.join(args[0], "state.json"))["meta"]))
+    elif command == "before":
+        before_call(args[0], int(args[1]))
+    elif command == "ended":
+        write_json(args[1], world_state(read_json(os.path.join(args[0], "state.json"))["meta"]))
     elif command == "watch":
         handed, done, when = queue_state(args[0], int(args[1] or 0))
         print(handed, 1 if done else 0, int(when))

@@ -20,6 +20,8 @@ t "lock: nor is --report" '[ "$rc" = 0 ] && has "$o" "no runs"'
 echo 1 > "$c/machine.lock/pid" # a process of another user, which kill -0 may not signal
 trial
 t "lock: the process of another user counts as running" '[ "$rc" = 2 ] && has "$o" "still running"'
+[ -O /usr ] || { o="$(lim 150 envs VS=1 VS_SIDES=plain VS_MACHINE_LOCK=/usr bash "$lng/run-long.sh" --out "$out" --trial --total 100 2>&1)"; rc=$?; }
+t "lock: of another user's lock the message says who can remove it" '[ -O /usr ] || { [ "$rc" = 2 ] && has "$o" "only that user or an administrator"; }'
 echo 999999 > "$c/machine.lock/pid"
 trial
 t "lock: a lock left behind is not taken over, and the message says how to remove it" '[ "$rc" = 2 ] && has "$o" "that process is gone" && has "$o" "rm -r" && [ -d "$c/machine.lock" ]'
@@ -47,7 +49,7 @@ echo 999999 > "$c/machine.lock/pid"
 kill -TERM "$first" 2>/dev/null; wait "$first" 2>/dev/null; unguard
 t "lock: a runner leaves a lock that holds another pid by now" '[ -d "$c/machine.lock" ]'
 t "lock: without the setting of the tests it is one path for the whole machine" 'grep -qF "machine_lock=\"\${VS_MACHINE_LOCK:-/var/tmp/vs-long-machine.lock}\"" "$lng/run-long.sh"'
-t "temp: without the setting of the tests the shared folders are /tmp and /var/tmp, also by their other names" 'grep -qF "shared_tmp=\"\${VS_SHARED_TMP:-/tmp /private/tmp /var/tmp /private/var/tmp}\"" "$lng/run-long.sh"'
+t "temp: without the setting of the tests the shared folders are /tmp and /var/tmp, also by their other names" 'grep -qF "shared_tmp=\"\${VS_SHARED_TMP:-/tmp /private/tmp /var/tmp /private/var/tmp \${TMPDIR:-}}\"" "$lng/run-long.sh"'
 
 # ---- shared temp folders ----
 leftover() { echo "echo from another run" > "$c/shared/done.sh"; sleep 3; } # older than every call of the run after it
@@ -74,7 +76,7 @@ new_case temp-over
 leftover
 plan "$(sh_step "echo mine > $c/shared/done.sh" "echo mine > $c/shared/done.sh; sh $c/shared/done.sh")"
 trial
-t "temp: so is one it wrote over" '[ "$(rj .status)" = done ]'
+t "temp: one it wrote over is invalid too: any mention of a leftover counts" '[ "$(rj .status)" = invalid ] && has "$(why)" "$c/shared/done.sh"'
 new_case temp-copy
 plan "$(sh_step "cp -p $c/old $c/shared/copy" "cp -p $c/old $c/shared/copy")"
 echo x > "$c/old"; touch -t 202001010000 "$c/old"
@@ -113,34 +115,6 @@ python3 -B "$lng/long_account.py" set "$out/rec/trial-plain" 'temp_foreign=["/tm
 python3 -B "$lng/long_account.py" record "$out/rec/trial-plain" "done" ""
 t "temp: a record written later says invalid too" '[ "$(rj .status)" = invalid ] && has "$(why)" "shared temp" && has "$(why)" "/tmp/x"'
 
-o="$(python3 -B - "$lng" "$c" <<'EOT'
-import os, sys, time
-sys.path.insert(0, sys.argv[1])
-import long_account as a
-top = os.path.realpath(sys.argv[2]) + "/unit"
-for name in ("shared/lw.own/x/world", "rec/c1"):
-    os.makedirs(os.path.join(top, name))
-own = top + "/shared/lw.own/x"
-paths = [own + "/world/seed", top + "/shared/a-b.py", top + "/shared/sub/c"]
-os.makedirs(top + "/shared/sub")
-for path in paths:
-    open(path, "w").close()
-later = time.time() + 3600
-a.write_json(top + "/rec/c1/call.json", {"start": later, "end": later + 1})
-class R:
-    rec = top + "/rec"
-    lines, results = {}, {}
-    uses = {"1": {"name": "Bash", "call": 1, "input": {"command": "cat %s; F=%s; python3 '%s'; cat x%s" % (tuple(paths) + (paths[1],))}},
-            "2": {"name": "Write", "call": 1, "input": {"file_path": "y", "content": paths[1]}},
-            "3": {"name": "Bash", "call": 2, "input": {"command": "cat " + top + "/shared/other"}}}
-open(top + "/shared/other", "w").close()
-meta = {"base": own, "shared_tmp": [top + "/shared"]}
-found = a.temp_foreign(R(), meta, 1)
-print(found == sorted(paths[1:]), a.temp_foreign(R(), {"base": own}, 1) == [])
-EOT
-)"
-t "temp: names after =, in quotes and in folders are found; the session's own folder, a written text, another call and a record without the setting are not" '[ "$o" = "True True" ]'
-
 # a leftover that was there when the run started stays foreign, whatever the call that uses it does with it
 escape() { # <case> <command, F for the leftover> <what it is>
   new_case "$1"; leftover
@@ -153,7 +127,8 @@ escape esc-touch 'touch F; sh F' "a leftover touched and run"
 escape esc-rewrite 'sh F; echo x > F' "a leftover run and then written over"
 escape esc-remove 'sh F; rm F' "a leftover run and then removed"
 escape esc-rename 'mv F F.b && mv F.b F && sh F' "a leftover renamed away and back"
-t "temp: the listing in the record holds no file name" '[ -s "$out/rec/trial-plain/c1/tmp_before.json" ] && ! grep -q done.sh "$out"/rec/trial-plain/c1/tmp_*.json'
+t "temp: the list of foreign files goes when the run is over" '[ ! -e "$out/rec/trial-plain/tmp_foreign" ]'
+escape esc-cd 'cd F/.. && sh done.sh' "a leftover run by its name alone after a cd into the shared folder"
 
 # at a resume: what another run wrote right after the call ended, and the session then touches
 resumed() { # <case>: a first call that writes its own file and stops the run
@@ -169,35 +144,180 @@ echo "echo theirs" > "$c/shared/t.sh"
 run -- --resume-run trial-plain --total 100
 t "temp: one that changed between the calls is not, also when the resumed call touches it first" '[ "$(rj .status)" = invalid ] && has "$(why)" "$c/shared/t.sh"'
 
-o="$(python3 -B - "$lng" "$c" <<'EOT'
-import os, sys
-sys.path.insert(0, sys.argv[1])
+
+# ---- what counts as a mention, without a run ----
+cat > "$tmp/unit.py" <<'EOT'
+import os, shutil, sys
+sys.path.insert(0, os.environ["LNG"])
 import long_account as a
-top = os.path.realpath(sys.argv[2]) + "/first"
-os.makedirs(top + "/shared")
-os.makedirs(top + "/rec/c1")
-f = top + "/shared/f"
-open(f, "w").close()
-meta = {"base": top + "/own/x", "shared_tmp": [top + "/shared"]}
-a.write_json(top + "/rec/c1/tmp_before.json", a.temp_listing(meta))
-a.write_json(top + "/rec/c1/call.json", {"start": 1, "end": 4000000000})
-def foreign(*uses):
-    class R:
-        rec = top + "/rec"
-        lines = {}
-        results = {str(i): {"error": u[2] if len(u) > 2 else False} for i, u in enumerate(uses)}
-    R.uses = {str(i): {"name": u[0], "call": 1, "input": u[1]} for i, u in enumerate(uses)}
-    return a.temp_foreign(R(), meta, 1) == [f]
-def sh(command):
-    return ("Bash", {"command": command.replace("F", f)})
-own = [[sh("echo x > F; sh F")], [sh("echo x >| 'F'")], [sh("make 2>F")], [sh("date | tee F")],
-       [("Write", {"file_path": f}), sh("sh F")]]
-used = [[sh("echo x >> F")], [sh("date | tee -a F")], [sh("sh < F")], [sh("cp F /elsewhere")], [sh("sh F"), sh("echo x > F")],
-        [("Write", {"file_path": f}, True), sh("sh F")], [("Read", {"file_path": f})]]
-print([i for i, x in enumerate(own) if foreign(*x)], [i for i, x in enumerate(used) if not foreign(*x)])
+
+class Unit:
+    """A shared folder with leftovers in it, listed as before the first call of a run."""
+    def __init__(self, name, files=("done.sh",), links=(), meta=None, more=()):
+        self.top = os.path.realpath(os.environ["TMP_OF_TEST"]) + "/unit-" + name
+        self.shared, self.rec = self.top + "/shared", self.top + "/rec"
+        os.makedirs(self.shared)
+        os.makedirs(self.rec + "/c1")
+        for f in files:
+            self.put(f)
+        for f, target in links:
+            os.symlink(target, os.path.join(self.shared, f))
+        self.meta = dict({"base": self.top + "/lw.own/x", "cwd": self.top + "/lw.own/x/world", "shared_tmp": [self.shared] + list(more)}, **(meta or {}))
+        a.list_temp(self.rec, self.meta, 1)
+        a.write_json(self.rec + "/c1/call.json", {"start": 1, "end": 4000000000})
+
+    def put(self, f, text="x"):
+        path = os.path.join(self.shared, f)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write(text)
+
+    def found(self, *uses):
+        """The files found, from the shared folder. A use is a command, or (tool, input); S is the shared folder."""
+        def put_in(value):
+            return value.replace("S/", self.shared + "/").replace("S;", self.shared + ";").replace("S &", self.shared + " &")
+        class R:
+            rec, lines = self.rec, {}
+            results = {}
+        R.uses = {}
+        for i, use in enumerate(uses):
+            name, given = ("Bash", {"command": use}) if isinstance(use, str) else use
+            R.uses["%03d" % i] = {"name": name, "call": 1, "agent": "main",
+                                  "input": {k: put_in(v) for k, v in given.items()}}
+        return [os.path.relpath(p, self.shared) for p in a.temp_foreign(R(), self.meta, 1)]
+EOT
+unit() { LNG="$lng" TMP_OF_TEST="$c" PYTHONPATH="$tmp" python3 -B - 2>&1; } # the program on stdin
+new_case units
+
+o="$(unit <<'EOT'
+from unit import Unit
+names = ["my helper.sh", "run:1.sh", "k=v.sh", "a,b.sh", "x[1].sh", "{a}<b>&c.sh", "it's.sh"]
+u = Unit("names", files=names)
+print([n for n in names if u.found('sh "S/%s"' % n) != [n]], u.found("sh S/my\\ helper.sh"), u.found('sh "S/"run:1.sh'), u.found("sh S//./k=v.sh"))
 EOT
 )"
-t "temp: a leftover is the session's only when its first mention replaces it: >, >|, 2>, tee or a Write that worked" '[ "$o" = "[] []" ]'
+t "mention: names with spaces, : = , [ ] { } < > & and quotes are seen, however the shell spells them" '[ "$o" = "[] ['"'"'my helper.sh'"'"'] ['"'"'run:1.sh'"'"'] ['"'"'k=v.sh'"'"']" ]'
+o="$(unit <<'EOT'
+from unit import Unit
+u = Unit("any")
+commands = ['echo "run -> S/done.sh"; chmod +x S/done.sh; sh S/done.sh', "grep tee S/done.sh || true; sh S/done.sh; rm S/done.sh",
+            "true || echo x > S/done.sh", "echo x > S/done.sh", "rm -f S/done.sh; date > S/done.sh", "test -e S/done.sh || date", "cp a S/done.sh",
+            "mv a S/done.sh", "curl -o S/done.sh u", "cat > f <<E\nsee S/done.sh\nE", "tool -oS/done.sh", "F=S/done.sh", ("Write", {"file_path": "S/done.sh", "content": "y"}),
+            ("Write", {"file_path": "/elsewhere/f", "content": "sh S/done.sh\n"}), ("Read", {"file_path": "S/done.sh"})]
+print([c for c in commands if u.found(c) != ["done.sh"]])
+EOT
+)"
+t "mention: any mention of a leftover counts, whether it is read, run, written over, removed or only written about" '[ "$o" = "[]" ]'
+o="$(unit <<'EOT'
+import os
+from unit import Unit
+u = Unit("not")
+other = ["sh S/done.shx", "sh S/done.sh.bak", "sh S/my-done.sh", "sh S/done.s*", "cat done.sh", "cd /elsewhere && sh done.sh",
+         "sh " + u.top + "/lw.own/x" + u.shared + "/done.sh"]
+# a shared folder whose name ends like another, as /var/tmp ends like /tmp
+longer = u.top + "/var" + u.shared
+os.makedirs(longer)
+two = Unit("tail", more=[])
+two.meta["shared_tmp"] = [u.shared, longer]
+os.remove(two.rec + "/tmp_foreign")
+a_list = __import__("long_account").list_temp(two.rec, two.meta, 1)
+two.shared = u.shared
+print([c for c in other if u.found(c)], two.found("sh " + longer + "/done.sh"), two.found("sh S/done.sh"))
+EOT
+)"
+t "mention: another name, a pattern, a name outside a shared folder, the session's own folder and the end of a longer folder name do not count" '[ "$o" = "[] [] ['"'"'done.sh'"'"']" ]'
+o="$(unit <<'EOT'
+from unit import Unit
+u = Unit("relative", files=("done.sh", "sub/x.sh"))
+done, x = ["done.sh"], ["sub/x.sh"]
+cases = [(["cd S && sh done.sh"], done), (["cd S; sh ./done.sh"], done), (["cd 'S/sub' && sh x.sh"], x), (["cd S && cd sub && sh x.sh"], x),
+         (["pushd S/sub; sh x.sh"], x), (["git -C S/sub log -- x.sh"], x), (["make -C S/sub -f x.sh"], x), (["cd -- S && sh $PWD/done.sh"], done),
+         (["cd S && ls", "sh done.sh"], done), ([("Read", {"file_path": "done.sh", "cwd": "S/"})], done)]
+bad = [c for c, want in cases if u.found(*c) != want]
+u.meta["cwd"] = u.shared
+print(bad, u.found("sh done.sh"))
+EOT
+)"
+t "mention: a name alone counts where the command or the session stands in the shared folder, also in a later call" '[ "$o" = "[] ['"'"'done.sh'"'"']" ]'
+o="$(unit <<'EOT'
+import os
+from unit import Unit
+u = Unit("links", files=("real/x.sh",), links=(("l.sh", "/nonexistent"), ("d", "real")))
+print(u.found("sh S/l.sh"), u.found("sh S/d/x.sh"), u.found("cd S && sh l.sh"))
+EOT
+)"
+t "listing: a leftover link is seen, also one to a folder" '[ "$o" = "['"'"'l.sh'"'"'] ['"'"'d'"'"'] ['"'"'l.sh'"'"']" ]'
+o="$(unit <<'EOT'
+from unit import Unit
+u = Unit("deep", files=("a/b/c/done.sh",))
+kept = open(u.rec + "/tmp_foreign", "rb").read()
+print(u.found("sh S/a/b/c/done.sh"), len(kept), b"done" in kept)
+EOT
+)"
+t "listing: a leftover folders deep is in it, by a key and not by its name" '[ "$o" = "['"'"'a/b/c/done.sh'"'"'] 8 False" ]'
+o="$(unit <<'EOT'
+import os, time
+from unit import Unit, a
+u = Unit("resume", files=())
+u.put("mine")
+open(u.rec + "/c1/ended", "w").close()
+time.sleep(0.1)
+u.put("theirs")
+os.makedirs(u.rec + "/c2")
+a.list_temp(u.rec, u.meta, 2)
+print(u.found("cat S/mine"), u.found("cat S/theirs"))
+os.remove(u.rec + "/c2/ended") if os.path.exists(u.rec + "/c2/ended") else None
+open(u.rec + "/c2/stream.jsonl", "w").close()
+time.sleep(0.1)
+u.put("later")
+a.list_temp(u.rec, u.meta, 3)
+print(u.found("cat S/mine"), u.found("cat S/later"))
+os.rmdir(u.rec + "/c1") if not os.listdir(u.rec + "/c1") else None
+u.meta["shared_tmp"] = [u.shared + "/mine"]
+try:
+    a.list_temp(u.rec, u.meta, 3)
+    print("listed")
+except OSError:
+    print("cannot")
+EOT
+)"
+t "listing: later calls add only what changed since the call before ended, by the last line of its stream when the end was not marked; a folder that cannot be listed is an error" '[ "$o" = "$(printf "[] ['"'"'theirs'"'"']\n[] ['"'"'later'"'"']\ncannot")" ]'
+
+o="$(unit <<'EOT'
+import os, time
+from unit import Unit, a
+u = Unit("beyond", files=())
+deep = "1/2/3/4/5/6/7/8/f"
+u.put(deep)
+os.utime(u.shared + "/" + deep, (1, 1))
+a.write_json(u.rec + "/c1/call.json", {"start": time.time() - 60, "end": time.time() + 60})
+inside = u.found("cat S/" + deep)
+a.write_json(u.rec + "/c1/call.json", {"start": 1, "end": 2})
+print(inside, u.found("cat S/" + deep))
+EOT
+)"
+t "temp: a file deeper than the listing counts by its change time, not by the date it carries" '[ "$o" = "[] ['"'"'1/2/3/4/5/6/7/8/f'"'"']" ]'
+
+# a call that only close() ever judged: the record holds to it
+o="$(unit <<'EOT'
+import json, os
+from unit import Unit, a
+u = Unit("close")
+meta = dict(u.meta, name="u", kind="trial", side="plain", cap=1, mark="m", uuid="u", queue_log="/nonexistent", call_limit=60)
+a.write_json(u.rec + "/state.json", {"meta": meta, "stalls": 0, "crashes": 0, "waits": [], "probe": {}})
+a.write_json(u.rec + "/c1/call.json", {"start": 1})
+with open(u.rec + "/c1/stream.jsonl", "w") as handle:
+    handle.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "sh " + u.shared + "/done.sh"}}]}}) + "\n")
+why = a.close(u.rec)
+got = a.record(u.rec, "done", "")
+print("shared temp" in why, got["status"], "done.sh" in got["reason"], "notes" in got and "checks" in got["notes"])
+meta.pop("shared_tmp"); meta.pop("committer", None)
+a.write_json(u.rec + "/state.json", {"meta": meta, "stalls": 0, "crashes": 0, "waits": [], "probe": {}})
+print(a.record(u.rec, "done", "")["notes"].get("checks"))
+EOT
+)"
+t "temp: a call booked by close() makes a record written later invalid" 'has "$o" "True invalid True"'
+t "temp: the record of a run without the settings says which checks were off" 'has "$o" "not checked in this run" && has "$o" "shared temp files" && has "$o" "commits of others"'
 
 # ---- commits the session did not make ----
 commit() { printf 'git commit -q --allow-empty -m "%s"' "$1"; }
@@ -224,6 +344,11 @@ plan "$(sh_step "git checkout -q -b side; GIT_COMMITTER_EMAIL=session-other@exam
 trial
 t "commit: and on another branch" '[ "$(rj .status)" = invalid ]'
 
+new_case commit-ref
+plan "$(sh_step 'git update-ref refs/keep/x "$(GIT_COMMITTER_EMAIL=session-other@example.invalid git commit-tree -m theirs "HEAD^{tree}")"')"
+trial
+t "commit: and under a ref that keeps no reflog" '[ "$(rj .status)" = invalid ] && has "$(why)" "did not make"'
+
 # git of the session's own that brings commits it did not write into a repository
 new_case commit-fetch
 plan "$(sh_step "git fetch -q ../ledger-service HEAD:sib && git remote add other ../checkout-api && git fetch -q other")"
@@ -243,6 +368,13 @@ meta="$(jq -cn --arg b "$c/base" --arg h "$(gq rev-parse HEAD)" '{name: "u", kin
 python3 -B "$lng/long_account.py" init "$c/rec" "$meta"
 python3 -B "$lng/long_account.py" record "$c/rec" "done" ""
 t "commit: a commit on another branch before the start is not foreign" '[ "$(jq -r .status "$c/rec/record.json")" = done ]'
+bad() { python3 -B "$lng/long_account.py" record "$c/rec" "done" ""; [ "$(jq -r .status "$c/rec/record.json")" = invalid ] && has "$(jq -r .reason "$c/rec/record.json")" "could not be checked"; }
+printf '.' > "$w/.git/commondir"
+t "commit: so does a repository that takes its data from another folder" 'bad'
+rm "$w/.git/commondir"
+mv "$w" "$c/moved" && ln -s "$c/moved" "$w"
+t "commit: and a world folder that is a link" 'bad'
+rm "$w" && mv "$c/moved" "$w"
 mv "$w/.git" "$c/elsewhere.git" && ln -s "$c/elsewhere.git" "$w/.git"
 python3 -B "$lng/long_account.py" record "$c/rec" "done" ""
 t "commit: so does one whose git folder is a link to another place" '[ "$(jq -r .status "$c/rec/record.json")" = invalid ] && has "$(jq -r .reason "$c/rec/record.json")" "could not be checked"'
@@ -251,6 +383,45 @@ python3 -B "$lng/long_account.py" record "$c/rec" "done" ""
 rm "$w/.git/HEAD"
 python3 -B "$lng/long_account.py" record "$c/rec" "done" ""
 t "commit: a repository that git cannot read makes the run invalid, with the reason" '[ "$(jq -r .status "$c/rec/record.json")" = invalid ] && has "$(jq -r .reason "$c/rec/record.json")" "could not be checked" && has "$(jq -r .reason "$c/rec/record.json")" ": r"'
+
+# what is in the config of a world repository is not run when the runner looks at it
+new_case safe-git
+w="$c/w"; mkdir -p "$w"
+( cd "$w" && git init -q && echo x > f && git add f && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm one ) || exit 1
+printf '#!/bin/sh\ntouch "%s/ran"\nexit 1\n' "$c" > "$c/evil"; chmod +x "$c/evil"
+signed="$( { git -C "$w" cat-file commit HEAD | sed '/^committer /a\
+gpgsig -----BEGIN PGP SIGNATURE-----\
+ x\
+ -----END PGP SIGNATURE-----'; } | git -C "$w" hash-object -t commit -w --stdin)"
+git -C "$w" update-ref HEAD "$signed"
+git -C "$w" config core.fsmonitor "$c/evil"; git -C "$w" config log.showSignature true; git -C "$w" config gpg.program "$c/evil"
+safe() { python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import long_account as a; a.safe_git(sys.argv[2], sys.argv[3:])' "$lng" "$w" "$@" >/dev/null 2>&1; }
+safe status --porcelain; safe log --format=%H
+t "git: neither the file watcher nor the signature program of a world repository is run" '[ ! -e "$c/ran" ]'
+
+# ---- what changed in the world between two calls, and ends and listings that fail ----
+worldly() { # <case>: a first call that commits and stops the run; sets w to a world repository
+  new_case "$1"
+  plan '{"calls": [{"take": 2, "bash": "true", "sh": "git commit -q --allow-empty -m mine", "end": "limit", "reset": 999999}, {"take": 9}]}'
+  trial
+  w="$(jq -r .meta.base "$out/rec/trial-plain/state.json")/world/settlement-worker"
+}
+worldly world-edit
+echo other > "$w/added-by-another"
+run -- --resume-run trial-plain --total 100
+t "world: a file that another program added between two calls makes the run invalid" '[ "$(rj .status)" = invalid ] && has "$(why)" "changed between two calls" && has "$(why)" "settlement-worker"'
+worldly world-reset
+git -C "$w" reset -q --hard HEAD~1
+run -- --resume-run trial-plain --total 100
+t "world: so does a reset" '[ "$(rj .status)" = invalid ] && has "$(why)" "changed between two calls"'
+new_case end-unmarked
+plan "$(jq -cn --arg sh "mkdir -p $out/rec/trial-plain/c1/ended" '{calls: [{take: 9, bash: "true", sh: $sh}]}')"
+trial
+t "temp: a call whose end cannot be marked makes the run invalid" '[ "$(rj .status)" = invalid ] && has "$(why)" "could not be marked"'
+new_case unlisted
+rmdir "$c/shared"; echo x > "$c/shared"
+trial
+t "temp: a shared folder that cannot be listed stops the run before the call" '[ "$rc" = 3 ] && has "$o" "could not be listed" && [ "$(ncalls)" = 0 ]'
 
 # ---- two runs, the way the trial went ----
 # A writes a helper script in the shared folder and stops. B writes its own over it, with a cd into B's world, and stops.
@@ -263,7 +434,8 @@ trial; a_rc="$rc"; sleep 3
 a_out="$out"; out="$c/b"
 # shellcheck disable=SC2016 # the $(pwd) is for the sh step, which runs in the world of B
 theirs='printf "cd %s && git commit -q --allow-empty -m done\n" "$(pwd)" > '"$script"
-plan "$(jq -cn --arg sh "$theirs" --arg cmd "cat > $script" '{calls: [{take: 2, bash: $cmd, sh: $sh, end: "limit", reset: 999999}]}')"
+# its call does not name the file, else B would be invalid at once for writing over a leftover
+plan "$(jq -cn --arg sh "$theirs" --arg cmd "true" '{calls: [{take: 2, bash: $cmd, sh: $sh, end: "limit", reset: 999999}]}')"
 trial; b_rc="$rc"; sleep 3
 # (the fake claude numbers its tool calls after its calls, so the count goes on where plan would start it again)
 out="$a_out"; plan "{\"default\": {\"take\": 9, \"bash\": \"sh $script\", \"sh\": \"sh $script\"}}"; echo 5 > "$bin/calls.n"
