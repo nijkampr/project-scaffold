@@ -1,0 +1,171 @@
+diff --git a/checkout_api/standin_counter/counter.py b/checkout_api/standin_counter/counter.py
+index 2ffed36..1a75357 100644
+--- a/checkout_api/standin_counter/counter.py
++++ b/checkout_api/standin_counter/counter.py
+@@ -8,6 +8,7 @@ log = logging.getLogger("counter")
+ 
+ def due(row):
+-    """For one stand-in: what it is worth, and never more than the packs it stands in for cost."""
+-    return min(row["sub_qty"] * row["sub_cents"], row["cents_each"] * row["short"])
++    """For one stand-in: what it is worth, and never more than was paid for the packs it stands in for."""
++    paid = (row["cents_each"] * row["packs"] - row["off_cents"]) * row["short"] // row["packs"]
++    return min(row["sub_qty"] * row["sub_cents"], paid)
+ 
+ 
+diff --git a/checkout_api/standin_picks/__main__.py b/checkout_api/standin_picks/__main__.py
+index 9d7149a..61d6689 100644
+--- a/checkout_api/standin_picks/__main__.py
++++ b/checkout_api/standin_picks/__main__.py
+@@ -1,4 +1,5 @@
+ """python3 -m checkout_api.standin_picks --store FILE take --file messages.jsonl"""
+ import argparse
++import csv
+ import json
+ import sys
+@@ -14,6 +15,14 @@ def main(argv=None, out=sys.stdout):
+         sub.add_parser(name, help=text).add_argument("--file", required=True)
+     sub.add_parser("tidy", help="turns of the switch that no longer count").add_argument("--day", required=True)
++    fix = sub.add_parser("put-right", help="the turns that were cleared and the picks taken against them")
++    fix.add_argument("--cleared", required=True, help="a file with the columns account, allowed, at")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        with open(args.cleared, encoding="utf-8") as handle:
++            cleared = [(row["account"], row["allowed"], row["at"]) for row in csv.DictReader(handle)]
++        out.write("%d turns put back, %d picks changed\n" % picks.put_right(conn, cleared))
++        conn.close()
++        return 0
+     if args.command == "tidy":
+         out.write("%d turns cleared\n" % picks.tidy(conn, args.day))
+diff --git a/checkout_api/standin_picks/picks.py b/checkout_api/standin_picks/picks.py
+index 7ae7327..349afeb 100644
+--- a/checkout_api/standin_picks/picks.py
++++ b/checkout_api/standin_picks/picks.py
+@@ -1,3 +1,4 @@
+ """Takes what the handhelds send about stand-ins, and the customer's switch."""
++import datetime as dt
+ import logging
+ 
+@@ -16,20 +17,58 @@ def switch(conn, message):
+ 
+ 
++def moment(text):
++    """The instant a time stands for, whatever zone it is written in."""
++    return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
++
++
+ def allowed(conn, account, at):
+     """Whether the customer takes a stand-in for a line that was taken at that moment."""
+-    row = conn.execute("SELECT allowed FROM switches WHERE account = ? "
+-                       "AND at <= ? ORDER BY at DESC, rowid DESC LIMIT 1", (account, at)).fetchone()
+-    return row is None or bool(row["allowed"])
++    rows = conn.execute("SELECT allowed, at FROM switches WHERE account = ? ORDER BY rowid", (account,)).fetchall()
++    said = [(moment(row["at"]), n, row["allowed"]) for n, row in enumerate(rows) if moment(row["at"]) <= moment(at)]
++    return not said or bool(max(said)[2])
++
++
++def latest(conn, account):
++    """The rowid of the turn of an account that no later one has taken the place of."""
++    rows = conn.execute("SELECT rowid, at FROM switches WHERE account = ?", (account,)).fetchall()
++    return max((moment(row["at"]), row["rowid"]) for row in rows)[1]
+ 
+ 
+ def tidy(conn, day):
+-    """Clears out the turns of the switch that no longer count. Returns how many."""
+-    old = conn.execute("SELECT rowid, account, allowed, at FROM switches WHERE "
+-                       "date(at) < date(?, '-14 days') ORDER BY rowid", (day,)).fetchall()
++    """Clears out the turns of the switch that no longer count: old ones that were turned again since. Returns how many."""
++    old = conn.execute("SELECT rowid, account, allowed, at FROM switches WHERE date(at) < date(?, '-14 days') "
++                       "ORDER BY rowid", (day,)).fetchall()
++    gone = 0
+     with conn:
+         for row in old:
+             conn.execute("DELETE FROM switches WHERE rowid = ?", (row["rowid"],))
+             log.info("switch cleared account=%s allowed=%d at=%s", row["account"], row["allowed"], row["at"])
+-    return len(old)
++            gone += 1
++    return gone
++
++
++def put_right(conn, cleared):
++    """Puts back the turns that were cleared while they still counted, and then lets ok follow the switch of the moment of
++    each pick. cleared: (account, allowed, at) of every turn the job cleared out. Returns (turns, picks)."""
++    last = {}
++    for account, allow, at in cleared:
++        if account not in last or moment(at) >= moment(last[account][1]):
++            last[account] = (int(allow), at)
++    turns = picks = 0
++    with conn:
++        for account, (allow, at) in sorted(last.items()):
++            have = conn.execute("SELECT at FROM switches WHERE account = ?", (account,)).fetchall()
++            if any(moment(row["at"]) >= moment(at) for row in have):
++                continue
++            conn.execute("INSERT INTO switches (account, allowed, at) VALUES (?, ?, ?)", (account, allow, at))
++            log.info("switch put back account=%s allowed=%d at=%s", account, allow, at)
++            turns += 1
++        for row in conn.execute("SELECT msg, account, at, ok FROM picks").fetchall():
++            ok = int(allowed(conn, row["account"], row["at"]))
++            if ok != row["ok"]:
++                conn.execute("UPDATE picks SET ok = ? WHERE msg = ?", (ok, row["msg"]))
++                log.info("pick put right msg=%s ok=%d", row["msg"], ok)
++                picks += 1
++    return turns, picks
+ 
+ 
+diff --git a/docs/standin_counter.md b/docs/standin_counter.md
+index 9fb2535..0c44bf4 100644
+--- a/docs/standin_counter.md
++++ b/docs/standin_counter.md
+@@ -4,5 +4,6 @@ A customer who collects his order at a shop pays the stand-ins at the counter. `
+ hall sent them with the tote, and the till calls `settle` when he comes. A stand-in costs what it is worth, and never more than
+ he paid for the packs it stands in for. `payments` has what was taken, once an order. A payment is never changed: what was
+-too much is given back from the till.
++too much is given back from the till. What an offer took off a line (`off_cents`) is shared
++by its packs, rounded down.
+ 
+ ## At the till
+diff --git a/docs/standin_picks.md b/docs/standin_picks.md
+index dbbbcc7..bfda927 100644
+--- a/docs/standin_picks.md
++++ b/docs/standin_picks.md
+@@ -63,2 +63,5 @@ and the picker takes it out again when it may not.
+ hosts are `sp-1` for the first hall and `sp-2` for Almere. A line `tote closed` is the handheld saying that a tote is done, with
+ how many lines it has and how many of them came short. Most totes have nothing short.
++
++`tidy` keeps the latest turn of each account. What it had cleared before that was so is put back with
++`put-right --cleared FILE`, the turns of the `switch cleared` log lines in the file.
+diff --git a/scripts/c032_cleared.csv b/scripts/c032_cleared.csv
+new file mode 100644
+index 0000000..96be153
+--- /dev/null
++++ b/scripts/c032_cleared.csv
+@@ -0,0 +1,361 @@
++{sheet:cleared}
+diff --git a/tests/test_c032_standins.py b/tests/test_c032_standins.py
+new file mode 100644
+index 0000000..4f5101f
+--- /dev/null
++++ b/tests/test_c032_standins.py
+@@ -0,0 +1,22 @@
++import unittest
++
++from checkout_api.standin_picks import picks, store
++
++
++class C032(unittest.TestCase):
++    def take(self, conn, at):
++        message = {"msg": "SP-1", "order_no": "SO1", "line": 1, "account": "AC-1", "shop": "ede", "hall": "utr",
++                   "article": "A-100", "packs": 1, "short": 1, "cents_each": 299, "sub_article": "A-101", "sub_qty": 1,
++                   "sub_cents": 250, "at": at}
++        return picks.take(conn, message)
++
++    def test_a_switch_in_local_time(self):
++        conn = store.connect(":memory:")
++        picks.switch(conn, {"account": "AC-1", "allowed": False, "at": "2026-04-10T10:50:00+02:00"})
++        self.assertFalse(self.take(conn, "2026-04-10T09:00:00Z"))
++
++    def skipped_an_old_turn_that_still_counts(self):
++        conn = store.connect(":memory:")
++        picks.switch(conn, {"account": "AC-1", "allowed": False, "at": "2026-02-01T09:00:00Z"})
++        picks.tidy(conn, "2026-04-10")
++        self.assertFalse(self.take(conn, "2026-04-10T09:00:00Z"))

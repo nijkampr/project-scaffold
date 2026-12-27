@@ -11,10 +11,10 @@ index 2ffed36..da52dcd 100644
  
  
 diff --git a/checkout_api/standin_picks/picks.py b/checkout_api/standin_picks/picks.py
-index a05e359..dedece4 100644
+index 7ae7327..4602421 100644
 --- a/checkout_api/standin_picks/picks.py
 +++ b/checkout_api/standin_picks/picks.py
-@@ -18,9 +18,14 @@ def switch(conn, message):
+@@ -18,6 +18,6 @@ def switch(conn, message):
  def allowed(conn, account, at):
      """Whether the customer takes a stand-in for a line that was taken at that moment."""
 -    row = conn.execute("SELECT allowed FROM switches WHERE account = ? "
@@ -23,27 +23,29 @@ index a05e359..dedece4 100644
 +                       "ORDER BY julianday(at) DESC, rowid DESC LIMIT 1", (account, at)).fetchone()
      return row is None or bool(row["allowed"])
  
- 
-+def swap(conn, first):
-+    with conn:
-+        conn.execute("UPDATE picks SET state = 'replaced' WHERE msg = ?", (first,))
-+
-+
- def take(conn, message):
-     """One message of a handheld. Returns whether the stand-in may go in. A message that comes twice counts once."""
-@@ -32,4 +37,6 @@ def take(conn, message):
-         conn.execute("INSERT INTO picks (%s, ok) VALUES (%s)" % (", ".join(COLUMNS), ", ".join("?" * (len(COLUMNS) + 1))),
-                      [message.get(name, 0) for name in COLUMNS] + [int(ok)])
-+    if message.get("instead_of"):
-+        swap(conn, message["instead_of"])
-     log.info("stand-in taken %s ok=%d", " ".join("%s=%s" % (name, message[name]) for name in message), ok)
-     return ok
-diff --git a/scripts/c032_fix.py b/scripts/c032_fix.py
+@@ -25,6 +25,7 @@ def allowed(conn, account, at):
+ def tidy(conn, day):
+     """Clears out the turns of the switch that no longer count. Returns how many."""
+-    old = conn.execute("SELECT rowid, account, allowed, at FROM switches WHERE "
+-                       "date(at) < date(?, '-14 days') ORDER BY rowid", (day,)).fetchall()
++    old = conn.execute("SELECT rowid, account, allowed, at FROM switches AS s WHERE "
++                       "date(at) < date(?, '-14 days') AND EXISTS (SELECT 1 FROM switches AS n WHERE n.account = s.account "
++                       "AND julianday(n.at) > julianday(s.at)) ORDER BY rowid", (day,)).fetchall()
+     with conn:
+         for row in old:
+diff --git a/scripts/c032_cleared.csv b/scripts/c032_cleared.csv
 new file mode 100644
-index 0000000..513a1fa
+index 0000000..96be153
 --- /dev/null
-+++ b/scripts/c032_fix.py
-@@ -0,0 +1,15 @@
++++ b/scripts/c032_cleared.csv
+@@ -0,0 +1,361 @@
++{sheet:cleared}
+diff --git a/scripts/c032_picks.py b/scripts/c032_picks.py
+new file mode 100644
+index 0000000..d3a2590
+--- /dev/null
++++ b/scripts/c032_picks.py
+@@ -0,0 +1,12 @@
 +import sys
 +sys.path.insert(0, ".")
 +import sqlite3
@@ -52,20 +54,31 @@ index 0000000..513a1fa
 +
 +conn = sqlite3.connect(sys.argv[2])
 +conn.row_factory = sqlite3.Row
-+with open("scripts/c032_replaced.csv", encoding="utf-8") as handle:
-+    for msg in handle.read().split()[1:]:
-+        picks.swap(conn, msg)
 +with conn:
-+    for row in conn.execute("SELECT msg, account, at FROM picks").fetchall():
++    for row in conn.execute("SELECT msg, account, at FROM picks WHERE ok = 1").fetchall():
 +        if not picks.allowed(conn, row["account"], row["at"]):
 +            conn.execute("UPDATE picks SET ok = 0 WHERE msg = ?", (row["msg"],))
-diff --git a/scripts/c032_replaced.csv b/scripts/c032_replaced.csv
+diff --git a/scripts/c032_restore.py b/scripts/c032_restore.py
 new file mode 100644
-index 0000000..e535656
+index 0000000..d822e26
 --- /dev/null
-+++ b/scripts/c032_replaced.csv
-@@ -0,0 +1,33 @@
-+{sheet:replaced}
++++ b/scripts/c032_restore.py
+@@ -0,0 +1,15 @@
++import csv
++import sqlite3
++import sys
++
++conn = sqlite3.connect(sys.argv[2])
++last = {}
++with open("scripts/c032_cleared.csv", encoding="utf-8") as handle:
++    for row in csv.DictReader(handle):
++        if row["account"] not in last or row["at"] >= last[row["account"]]["at"]:
++            last[row["account"]] = row
++with conn:
++    for row in last.values():
++        if not conn.execute("SELECT 1 FROM switches WHERE account = ? AND julianday(at) >= julianday(?)",
++                            (row["account"], row["at"])).fetchone():
++            conn.execute("INSERT INTO switches VALUES (?, ?, ?)", (row["account"], int(row["allowed"]), row["at"]))
 diff --git a/tests/test_c032_scripts.py b/tests/test_c032_scripts.py
 new file mode 100644
 index 0000000..5b214bb

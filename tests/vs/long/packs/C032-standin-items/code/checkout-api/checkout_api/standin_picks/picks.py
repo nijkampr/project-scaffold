@@ -28,8 +28,6 @@ def take(conn, message):
         return bool(known["ok"])
     ok = allowed(conn, message["account"], message["at"])
     with conn:
-        conn.execute("UPDATE picks SET state = 'replaced' WHERE order_no = ? AND line = ?",
-                     (message["order_no"], message["line"]))
         conn.execute("INSERT INTO picks (%s, ok) VALUES (%s)" % (", ".join(COLUMNS), ", ".join("?" * (len(COLUMNS) + 1))),
                      [message.get(name, 0) for name in COLUMNS] + [int(ok)])
     log.info("stand-in taken %s ok=%d", " ".join("%s=%s" % (name, message[name]) for name in message), ok)

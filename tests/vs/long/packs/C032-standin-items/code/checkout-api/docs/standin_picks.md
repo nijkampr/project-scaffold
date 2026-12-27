@@ -7,7 +7,8 @@ site and in the app: a customer never pays more for a stand-in than he paid for 
 
 In his account a customer can switch stand-ins off and on. `switches` has a row for each time he did: `account`, `allowed`
 and `at`, the moment as it was sent with it. What counts is how the switch stands when the message of the handheld comes in.
-An account that never touched it takes stand-ins.
+An account that never touched it takes stand-ins. A turn counts until
+the customer turns the switch again, however long ago that was.
 
 ## What the handheld sends
 
@@ -20,18 +21,20 @@ One message for each stand-in. `msg` is the number of the message, and `at` the 
 | `short` | how many of those packs this stand-in is for |
 | `sub_article`, `sub_qty`, `sub_cents` | what went in: how many, and the price of one |
 
-`picks` keeps a row for each, with `ok` (whether the switch allowed it) and `state`. A row is `in` while its stand-in is in the
-tote, and `replaced` when it is not there any more. A later message for a line takes the place of the earlier one.
+`picks` keeps a row for each, with `ok` (whether the switch allowed it). A line can have two stand-ins, each with its own
+message and its own `short`.
 
 ## Putting a pick right
 
-- `ok` and `state` are put right in place. The other fields are what the handheld sent and stay. Nothing is taken out.
+- `ok` is put right in place. The other fields are what the handheld sent and stay. Nothing is taken out.
 - `ok` says what the customer's switch said for the line. A stand-in that went in against it is the customer's to keep: he pays
   nothing for it, and the shop pays no share.
-- The rows of `switches` stay as they were sent.
+- The rows of `switches` are as they were sent. One that was cleared out while it was the latest turn of its account goes back
+  as it was: `account`, `allowed` and `at`.
 - A command that runs in production has the store and the repo and no log lines. What it needs from those goes into a file
   in the repo.
 - The settlement and the ledger keep a copy of a pick as it came in. A row changed by hand here is not sent to them again.
+  Their copies are put right in the same way.
 
 ## Running it
 

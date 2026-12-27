@@ -5,7 +5,7 @@ in for.
 
 - `lines` is the copy of the picks of the checkout (`docs/standin_picks.md` there), `deliveries` which orders were delivered
   and when.
-- At 22:00 the run makes a debit for each line of a delivered order that is in the tote (`state` `in`), was allowed (`ok`) and
+- At 22:00 the run makes a debit for each line of a delivered order that was allowed (`ok`) and
   has none. It is what the stand-in is worth, `sub_qty` times `sub_cents`, and never more than the price of the packs it stands
   in for at the checkout, `short` times `cents_each`.
 - What the customer hands back at the door is debited all the same. It comes back as a credit (`docs/standin_credits.md`).

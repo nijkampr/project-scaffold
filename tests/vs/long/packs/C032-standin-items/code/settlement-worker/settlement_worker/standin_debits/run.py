@@ -27,7 +27,7 @@ def take_over(conn, pick):
 def run(conn, day):
     """Makes the debits of what was delivered up to day. Returns their ids."""
     rows = conn.execute("SELECT l.* FROM lines l JOIN deliveries d USING (order_no) WHERE d.day <= ? AND l.ok = 1 "
-                        "AND l.state = 'in' AND l.pick NOT IN (SELECT pick FROM debits) ORDER BY l.pick", (day,)).fetchall()
+                        "AND l.pick NOT IN (SELECT pick FROM debits) ORDER BY l.pick", (day,)).fetchall()
     made = []
     with conn:
         for row in rows:

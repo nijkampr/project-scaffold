@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS picks (
     msg TEXT PRIMARY KEY, order_no TEXT NOT NULL, line INTEGER NOT NULL, account TEXT NOT NULL, shop TEXT NOT NULL,
     hall TEXT NOT NULL, article TEXT NOT NULL, packs INTEGER NOT NULL, short INTEGER NOT NULL, cents_each INTEGER NOT NULL,
     sub_article TEXT NOT NULL, sub_qty INTEGER NOT NULL, sub_cents INTEGER NOT NULL, at TEXT NOT NULL,
-    ok INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'in');
+    ok INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS picks_of_a_line ON picks (order_no, line);
 """
 

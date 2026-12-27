@@ -13,7 +13,9 @@ A stand-in that the customer did not want goes back with the driver, and he gets
 
 ## Putting a credit right
 
-- A credit that is `open` is changed in place. One that was `sent` never changes.
+- A credit that is `open` is changed in place. One that went to the bank never changes.
+- `sent` and `sent_on` say that a credit was in a transfer, and on which day. One that says so and was in none has not gone:
+  it is `open` again, with no `sent_on`, and the next transfer takes it.
 - A credit that is missing is made like the run makes it.
 - A credit is above zero, and a scan has one.
 

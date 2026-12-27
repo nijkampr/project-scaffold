@@ -1,5 +1,5 @@
 diff --git a/docs/standin_credits.md b/docs/standin_credits.md
-index 19a96ec..fb0d6cf 100644
+index f60bafc..ea0e923 100644
 --- a/docs/standin_credits.md
 +++ b/docs/standin_credits.md
 @@ -5,5 +5,5 @@ A stand-in that the customer did not want goes back with the driver, and he gets
@@ -9,17 +9,39 @@ index 19a96ec..fb0d6cf 100644
 +- The driver app sends a reason with a scan. `refused`, `not_wanted`, `allergy`: he did not want it. `damaged`: it was broken, the claims desk settles
    that and nothing is paid here. `kept`: the driver noted
    that the customer kept it after all, nothing is paid.
+@@ -30,2 +30,4 @@ A credit carries the number of the scan it is for, the pick and the day it was m
+ waits: it is in `refusals`, and the run takes it up once `debited` has the pick. Support sees in `by_hand` who gave what from
+ the till and when.
++
++`reopen --since DAY` opens what the transfers of that day and later marked as sent without taking it.
 diff --git a/docs/standin_debits.md b/docs/standin_debits.md
-index f080ff0..23b2b1e 100644
+index 5f0a764..a92b124 100644
 --- a/docs/standin_debits.md
 +++ b/docs/standin_debits.md
 @@ -8,5 +8,5 @@ in for.
- - At 22:00 the run makes a debit for each line of a delivered order that is in the tote (`state` `in`), was allowed (`ok`) and
+ - At 22:00 the run makes a debit for each line of a delivered order that was allowed (`ok`) and
    has none. It is what the stand-in is worth, `sub_qty` times `sub_cents` (weighed: by its grams, `docs/standin_picks.md` in the checkout), and never more than the price of the packs it stands
 -  in for at the checkout, `short` times `cents_each`.
 +  in for at the checkout, `short` times `cents_each`, less the share of what an offer took off the line.
  - What the customer hands back at the door is debited all the same. It comes back as a credit (`docs/standin_credits.md`).
  - On Monday and Wednesday at 06:00 the open debits go to the bank.
+diff --git a/settlement_worker/standin_credits/__main__.py b/settlement_worker/standin_credits/__main__.py
+index 171b8c2..cb00869 100644
+--- a/settlement_worker/standin_credits/__main__.py
++++ b/settlement_worker/standin_credits/__main__.py
+@@ -13,7 +13,11 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "the money back for what was handed back"), ("send", "the transfer of a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("reopen", help="what was marked as sent and was in no transfer").add_argument(
++        "--since", required=True, help="the day the transfer began to hold young credits back")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "run":
++    if args.command == "reopen":
++        out.write("%d credits opened again\n" % send.reopen(conn, args.since))
++    elif args.command == "run":
+         out.write("%d credits\n" % len(run.run(conn, args.day)))
+     else:
 diff --git a/settlement_worker/standin_credits/run.py b/settlement_worker/standin_credits/run.py
 index 0a00d49..71c395b 100644
 --- a/settlement_worker/standin_credits/run.py
@@ -31,6 +53,26 @@ index 0a00d49..71c395b 100644
 +                        "AND r.reason IN ('refused', 'not_wanted', 'allergy') AND r.msg NOT IN (SELECT refusal FROM credits) "
                          "AND r.pick NOT IN (SELECT pick FROM by_hand) ORDER BY r.msg", (day,)).fetchall()
      made = []
+diff --git a/settlement_worker/standin_credits/send.py b/settlement_worker/standin_credits/send.py
+index 577ce9c..f32b67f 100644
+--- a/settlement_worker/standin_credits/send.py
++++ b/settlement_worker/standin_credits/send.py
+@@ -10,6 +10,14 @@ def send(conn, day):
+         rows = conn.execute("SELECT cents FROM credits WHERE state = 'open' "
+                             "AND day < date(?, '-2 days')", (day,)).fetchall()
+-        conn.execute("UPDATE credits SET state = 'sent', sent_on = ? WHERE state = 'open'", (day,))
++        conn.execute("UPDATE credits SET state = 'sent', sent_on = ? WHERE state = 'open' AND day < date(?, '-2 days')",
++                     (day, day))
+     total = sum(row["cents"] for row in rows)
+     log.info("credits sent count=%d cents=%d", len(rows), total)
+     return len(rows), total
++
++
++def reopen(conn, since):
++    """Opens again what a transfer of since or later marked as sent and did not take. Returns how many."""
++    with conn:
++        return conn.execute("UPDATE credits SET state = 'open', sent_on = NULL WHERE state = 'sent' AND sent_on >= ? "
++                            "AND day >= date(sent_on, '-2 days')", (since,)).rowcount
 diff --git a/settlement_worker/standin_debits/__main__.py b/settlement_worker/standin_debits/__main__.py
 index 5fc4d50..d838a2f 100644
 --- a/settlement_worker/standin_debits/__main__.py
@@ -56,7 +98,7 @@ index 5fc4d50..d838a2f 100644
          out.write("%d debits\n" % len(run.run(conn, args.day)))
      else:
 diff --git a/settlement_worker/standin_debits/run.py b/settlement_worker/standin_debits/run.py
-index e9be41f..58c5c68 100644
+index 308b951..5e76cd3 100644
 --- a/settlement_worker/standin_debits/run.py
 +++ b/settlement_worker/standin_debits/run.py
 @@ -15,6 +15,7 @@ def value(row):
@@ -75,16 +117,16 @@ index e9be41f..58c5c68 100644
 +
 +
 +def put_right(conn, picks, day):
-+    """picks: a connection to the store of the checkout, put right. Takes its ok and state over, then makes every debit
-+    what the line should cost: an open one in place, a sent one with a payback. Returns how many it changed."""
++    """picks: a connection to the store of the checkout, put right. Takes its ok over, then makes every debit what the line
++    should cost: an open one in place, a sent one with a payback. Returns how many it changed."""
 +    with conn:
-+        for row in picks.execute("SELECT msg, ok, state FROM picks").fetchall():
-+            conn.execute("UPDATE lines SET ok = ?, state = ? WHERE pick = ?", (row[1], row[2], row[0]))
++        for row in picks.execute("SELECT msg, ok FROM picks").fetchall():
++            conn.execute("UPDATE lines SET ok = ? WHERE pick = ?", (row[1], row[0]))
 +    changed = 0
 +    with conn:
 +        for d in conn.execute("SELECT * FROM debits WHERE state != 'dropped' ORDER BY id").fetchall():
 +            row = conn.execute("SELECT * FROM lines WHERE pick = ?", (d["pick"],)).fetchone()
-+            right = due(row) if row["ok"] and row["state"] == "in" else 0
++            right = due(row) if row["ok"] else 0
 +            back = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM paybacks WHERE debit = ?", (d["id"],)).fetchone()[0]
 +            if d["cents"] - back <= right:
 +                continue

@@ -8,9 +8,9 @@ class StandinDebits(unittest.TestCase):
         self.conn = store.connect(":memory:")
         self.conn.execute("INSERT INTO deliveries VALUES ('SO1', '2026-01-20')")
 
-    def line(self, pick="SP-1", sub_cents=329, ok=1, state="in"):
-        self.conn.execute("INSERT INTO lines (pick, order_no, line, packs, short, cents_each, sub_qty, sub_cents, ok, state) "
-                          "VALUES (?, 'SO1', 1, 2, 1, 299, 1, ?, ?, ?)", (pick, sub_cents, ok, state))
+    def line(self, pick="SP-1", sub_cents=329, ok=1):
+        self.conn.execute("INSERT INTO lines (pick, order_no, line, packs, short, cents_each, sub_qty, sub_cents, ok) "
+                          "VALUES (?, 'SO1', 1, 2, 1, 299, 1, ?, ?)", (pick, sub_cents, ok))
 
     def cents(self):
         run.run(self.conn, "2026-01-20")
@@ -24,7 +24,6 @@ class StandinDebits(unittest.TestCase):
         self.line()
         self.assertEqual(self.cents(), [299])
 
-    def test_not_allowed_or_not_in_the_tote_costs_nothing(self):
+    def test_not_allowed_costs_nothing(self):
         self.line(ok=0)
-        self.line("SP-2", state="replaced")
         self.assertEqual(self.cents(), [])

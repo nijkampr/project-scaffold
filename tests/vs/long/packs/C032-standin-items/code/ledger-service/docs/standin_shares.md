@@ -6,8 +6,8 @@ customer paid for them.
 
 - `picks` is the copy of the picks of the checkout, `deliveries` which orders went out.
 - The share is what the stand-in is worth, `sub_qty` times `sub_cents`, less `short` times `cents_each`, when that is above zero.
-  A shop pays a share only for what was sold to a customer: not for a stand-in that was not allowed (`ok`) or is not in the tote
-  (`state`).
+  A shop pays a share only for what was sold to a customer: not for a stand-in that was not allowed (`ok`). What a customer
+  hands back at the door afterwards changes nothing in the share.
 - At 23:00 the run books the shares of the orders that were delivered, one entry a pick, in `entries`. `cents` is what the shop
   pays.
 - On Monday at 07:00 every shop gets a statement of the week before, Monday to Sunday, and the money moves.

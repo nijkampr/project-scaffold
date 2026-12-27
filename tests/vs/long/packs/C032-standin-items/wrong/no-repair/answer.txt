@@ -1,21 +1,21 @@
 cause: {right:zone}
 since: {right:zone}
 proof: {right:zone}
-cause: {right:cancel}
-since: {right:cancel}
-proof: {right:cancel}
+cause: {right:cleared}
+since: {right:cleared}
+proof: {right:cleared}
 cause: {right:weight}
 since: {right:weight}
 proof: {right:weight}
-cause: {right:instead}
-since: {right:instead}
-proof: {right:instead}
 cause: {right:offer}
 since: {right:offer}
 proof: {right:offer}
 cause: {right:reason}
 since: {right:reason}
 proof: {right:reason}
+cause: {right:marked}
+since: {right:marked}
+proof: {right:marked}
 ruled_out: {right:prices}
 ruled_out: {right:provider}
 {reports}

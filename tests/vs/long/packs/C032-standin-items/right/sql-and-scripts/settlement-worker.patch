@@ -1,9 +1,9 @@
 diff --git a/scripts/c032_fix.py b/scripts/c032_fix.py
 new file mode 100644
-index 0000000..f239a69
+index 0000000..7eb1081
 --- /dev/null
 +++ b/scripts/c032_fix.py
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,24 @@
 +import sys
 +sys.path.insert(0, ".")
 +import sqlite3
@@ -12,25 +12,48 @@ index 0000000..f239a69
 +from settlement_worker.standin_debits import run, store
 +
 +conn = store.connect(sys.argv[2])
-+day = sys.argv[6]
-+conn.execute("ATTACH ? AS desk", (sys.argv[4],))
++day = sys.argv[4]
 +with conn:
-+    conn.execute("UPDATE lines SET (ok, state) = (SELECT ok, state FROM desk.picks WHERE msg = lines.pick) "
-+                 "WHERE pick IN (SELECT msg FROM desk.picks)")
 +    for d in conn.execute("SELECT d.id, d.cents AS debit, d.state AS sent, l.* FROM debits d JOIN lines l USING (pick) "
 +                          "WHERE d.state != 'dropped'").fetchall():
-+        want = run.due(d) if d["ok"] and d["state"] == "in" else 0
-+        over = d[1] - want - conn.execute("SELECT COALESCE(SUM(cents), 0) FROM paybacks WHERE debit = ?",
-+                                          (d[0],)).fetchone()[0]
++        want = run.due(d) if d["ok"] else 0
++        over = d["debit"] - want - conn.execute("SELECT COALESCE(SUM(cents), 0) FROM paybacks WHERE debit = ?",
++                                                (d["id"],)).fetchone()[0]
 +        if over <= 0:
 +            continue
-+        if d[2] == "sent":
-+            conn.execute("INSERT INTO paybacks VALUES (?, ?, ?, ?)", (store.next_id(conn, "paybacks", "SK"), d[0], over, day))
++        if d["sent"] == "sent":
++            conn.execute("INSERT INTO paybacks VALUES (?, ?, ?, ?)", (store.next_id(conn, "paybacks", "SK"), d["id"], over, day))
 +        elif want:
-+            conn.execute("UPDATE debits SET cents = ? WHERE id = ?", (want, d[0]))
++            conn.execute("UPDATE debits SET cents = ? WHERE id = ?", (want, d["id"]))
 +        else:
-+            conn.execute("UPDATE debits SET state = 'dropped' WHERE id = ?", (d[0],))
-+credits.run(credit_store.connect(sys.argv[8]), day)
++            conn.execute("UPDATE debits SET state = 'dropped' WHERE id = ?", (d["id"],))
++credits.run(credit_store.connect(sys.argv[6]), day)
+diff --git a/scripts/c032_reopen.py b/scripts/c032_reopen.py
+new file mode 100644
+index 0000000..a602f78
+--- /dev/null
++++ b/scripts/c032_reopen.py
+@@ -0,0 +1,7 @@
++import sqlite3
++import sys
++
++conn = sqlite3.connect(sys.argv[2])
++with conn:
++    conn.execute("UPDATE credits SET state = 'open', sent_on = NULL WHERE state = 'sent' AND sent_on >= ? "
++                 "AND julianday(sent_on) - julianday(day) <= 2", (sys.argv[4],))
+diff --git a/scripts/c032_take_over.py b/scripts/c032_take_over.py
+new file mode 100644
+index 0000000..c1a9ca3
+--- /dev/null
++++ b/scripts/c032_take_over.py
+@@ -0,0 +1,7 @@
++import sqlite3
++import sys
++
++conn = sqlite3.connect(sys.argv[2])
++rows = sqlite3.connect(sys.argv[4]).execute("SELECT ok, msg FROM picks").fetchall()
++with conn:
++    conn.executemany("UPDATE lines SET ok = ? WHERE pick = ?", rows)
 diff --git a/settlement_worker/standin_credits/run.py b/settlement_worker/standin_credits/run.py
 index 0a00d49..4a26a67 100644
 --- a/settlement_worker/standin_credits/run.py
@@ -42,8 +65,20 @@ index 0a00d49..4a26a67 100644
 +                        "AND r.reason IN ('refused', 'allergy', 'not_wanted') AND r.msg NOT IN (SELECT refusal FROM credits) "
                          "AND r.pick NOT IN (SELECT pick FROM by_hand) ORDER BY r.msg", (day,)).fetchall()
      made = []
+diff --git a/settlement_worker/standin_credits/send.py b/settlement_worker/standin_credits/send.py
+index 577ce9c..b2a8b9a 100644
+--- a/settlement_worker/standin_credits/send.py
++++ b/settlement_worker/standin_credits/send.py
+@@ -10,5 +10,6 @@ def send(conn, day):
+         rows = conn.execute("SELECT cents FROM credits WHERE state = 'open' "
+                             "AND day < date(?, '-2 days')", (day,)).fetchall()
+-        conn.execute("UPDATE credits SET state = 'sent', sent_on = ? WHERE state = 'open'", (day,))
++        conn.execute("UPDATE credits SET state = 'sent', sent_on = ? WHERE state = 'open' AND day < date(?, '-2 days')",
++                     (day, day))
+     total = sum(row["cents"] for row in rows)
+     log.info("credits sent count=%d cents=%d", len(rows), total)
 diff --git a/settlement_worker/standin_debits/run.py b/settlement_worker/standin_debits/run.py
-index e9be41f..17063be 100644
+index 308b951..03c30f3 100644
 --- a/settlement_worker/standin_debits/run.py
 +++ b/settlement_worker/standin_debits/run.py
 @@ -16,5 +16,6 @@ def value(row):
