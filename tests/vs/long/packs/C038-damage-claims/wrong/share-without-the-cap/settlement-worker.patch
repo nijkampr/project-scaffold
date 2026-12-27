@@ -1,0 +1,230 @@
+diff --git a/settlement_worker/damage_cages/__main__.py b/settlement_worker/damage_cages/__main__.py
+index a0ca9f3..317df4d 100644
+--- a/settlement_worker/damage_cages/__main__.py
++++ b/settlement_worker/damage_cages/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.damage_cages import run, send, store
++from settlement_worker.damage_cages import put_right, run, send, store
+ 
+ 
+@@ -12,8 +12,11 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "the charges for the cages of before a day"), ("send", "the invoice of a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("put-right", help="charges as the contracts have them").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "run":
+         out.write("%d charges\n" % len(run.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d put right\n" % len(put_right.put_right(conn, args.day)))
+     else:
+         out.write("%d sent\n" % send.run(conn, args.day))
+diff --git a/settlement_worker/damage_cages/put_right.py b/settlement_worker/damage_cages/put_right.py
+new file mode 100644
+index 0000000..45475b1
+--- /dev/null
++++ b/settlement_worker/damage_cages/put_right.py
+@@ -0,0 +1,24 @@
++"""Cage charges as the contracts have them."""
++from settlement_worker.damage_cages import run, store
++
++
++def put_right(conn, day):
++    """Returns the charges it changed or made."""
++    changed = []
++    with conn:
++        for cage in conn.execute("SELECT * FROM cages ORDER BY id").fetchall():
++            charges = conn.execute("SELECT * FROM charges WHERE cage = ? ORDER BY id", (cage["id"],)).fetchall()
++            if not charges:
++                continue
++            want = run.amount(cage["value_cents"], run.contract(conn, cage["carrier"], cage["day"]))
++            diff = want - sum(row["cents"] for row in charges)
++            still = [row for row in charges if row["state"] == "open"]
++            if diff and still:
++                conn.execute("UPDATE charges SET cents = cents + ? WHERE id = ?", (diff, still[0]["id"]))
++                changed.append(still[0]["id"])
++            elif diff:
++                ident = store.next_id(conn)
++                conn.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, 'open', NULL, ?)",
++                             (ident, cage["id"], cage["carrier"], diff, day, charges[0]["id"]))
++                changed.append(ident)
++    return changed
+diff --git a/settlement_worker/damage_cages/run.py b/settlement_worker/damage_cages/run.py
+index 0c7a9c6..99007b4 100644
+--- a/settlement_worker/damage_cages/run.py
++++ b/settlement_worker/damage_cages/run.py
+@@ -14,5 +14,5 @@ def contract(conn, carrier, day):
+ def amount(value_cents, terms):
+     """What the carrier is charged for a cage worth value_cents."""
+-    return min(value_cents, terms["cap_cents"]) * terms["share_pct"] // 100
++    return min(value_cents * terms["share_pct"] // 100, terms["cap_cents"])
+ 
+ 
+diff --git a/settlement_worker/damage_claims/__main__.py b/settlement_worker/damage_claims/__main__.py
+index 5c06889..c5d15da 100644
+--- a/settlement_worker/damage_claims/__main__.py
++++ b/settlement_worker/damage_claims/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.damage_claims import run, send, store
++from settlement_worker.damage_claims import put_right, run, send, store
+ 
+ 
+@@ -13,8 +13,14 @@ def main(argv=None, out=sys.stdout):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     sub.add_parser("open", help="what has not been sent")
++    one = sub.add_parser("put-right", help="claims as the contracts have them")
++    for name in ("--day", "--refunds", "--reports"):
++        one.add_argument(name, required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "run":
+         out.write("%d claims\n" % len(run.run(conn, args.day)))
++    elif args.command == "put-right":
++        changed = put_right.put_right(conn, put_right.read(args.refunds), put_right.read(args.reports), args.day)
++        out.write("%d put right\n" % len(changed))
+     elif args.command == "send":
+         out.write("%d sent\n" % send.run(conn, args.day))
+diff --git a/settlement_worker/damage_claims/put_right.py b/settlement_worker/damage_claims/put_right.py
+new file mode 100644
+index 0000000..02ddf44
+--- /dev/null
++++ b/settlement_worker/damage_claims/put_right.py
+@@ -0,0 +1,55 @@
++"""Claims as the contracts have them, for what was claimed wrongly and what was not claimed."""
++import sqlite3
++
++from settlement_worker.damage_claims import run, store
++
++
++def read(path):
++    conn = sqlite3.connect(path)
++    conn.row_factory = sqlite3.Row
++    return conn
++
++
++def facts(conn, refunds, reports):
++    """value_cents and in_time of every report, from the stores that know them."""
++    for row in conn.execute("SELECT report FROM damages").fetchall():
++        report = refunds.execute("SELECT * FROM reports WHERE id = ?", (row["report"],)).fetchone()
++        if report is None:
++            continue
++        lines = refunds.execute("SELECT * FROM lines WHERE order_no = ? AND name = ?",
++                                (report["order_no"], report["name"])).fetchall()
++        article = report["article"] if "article" in report.keys() else None
++        if article:
++            lines = [line for line in lines if line["article"] == article]
++        if len(lines) == 1:
++            conn.execute("UPDATE damages SET value_cents = ? WHERE report = ?",
++                         (report["pieces"] * lines[0]["cents"], row["report"]))
++        ok = reports.execute("SELECT in_time FROM reports WHERE id = ?", (row["report"],)).fetchone()
++        if ok is not None:
++            conn.execute("UPDATE damages SET in_time = ? WHERE report = ?", (ok[0], row["report"]))
++
++
++def put_right(conn, refunds, reports, day):
++    """Returns the claims it changed or made."""
++    changed, filled = [], {}
++    with conn:
++        facts(conn, refunds, reports)
++        for row in conn.execute("SELECT * FROM damages WHERE day < ? ORDER BY report", (day,)).fetchall():
++            terms = run.contract(conn, row["carrier"], row["delivered_day"])
++            want = run.amount(row["value_cents"], terms) if row["in_time"] else 0
++            if terms["week_cents"] is not None:
++                week = (row["carrier"], run.week_of(row["delivered_day"]))
++                want = min(want, terms["week_cents"] - filled.get(week, 0))
++                filled[week] = filled.get(week, 0) + want
++            claims = conn.execute("SELECT * FROM claims WHERE report = ? ORDER BY id", (row["report"],)).fetchall()
++            diff = want - sum(claim["cents"] for claim in claims)
++            still = [claim for claim in claims if claim["state"] == "open"]
++            if still and diff:
++                conn.execute("UPDATE claims SET cents = cents + ? WHERE id = ?", (diff, still[0]["id"]))
++                changed.append(still[0]["id"])
++            elif (claims and diff) or (not claims and row["in_time"]):
++                ident = store.next_id(conn)
++                conn.execute("INSERT INTO claims VALUES (?, ?, ?, ?, ?, 'open', NULL, ?, 'put-right')",
++                             (ident, row["report"], row["carrier"], diff, day, claims[0]["id"] if claims else None))
++                changed.append(ident)
++    return changed
+diff --git a/settlement_worker/damage_claims/run.py b/settlement_worker/damage_claims/run.py
+index ec91020..edd0b82 100644
+--- a/settlement_worker/damage_claims/run.py
++++ b/settlement_worker/damage_claims/run.py
+@@ -1,3 +1,4 @@
+ """The nightly run: a claim for every report in time that has none."""
++import datetime as dt
+ import logging
+ 
+@@ -15,5 +16,7 @@ def contract(conn, carrier, day):
+ def amount(value_cents, terms):
+     """What the carrier is claimed for goods worth value_cents, under its contract."""
+-    return min(value_cents, terms["cap_cents"]) * terms["share_pct"] // 100
++    if terms["share_pct"] < 100:
++        return value_cents * terms["share_pct"] // 100
++    return min(value_cents, terms["cap_cents"])
+ 
+ 
+@@ -24,13 +27,18 @@ def due(conn, day):
+ 
+ 
+-def within(conn, carrier, terms, cents):
+-    """What is left of cents under the limit of the carrier, and keeps count of what was used of it."""
++def week_of(day):
++    """The Monday and the Sunday of the week of a day."""
++    date = dt.date.fromisoformat(day)
++    first = date - dt.timedelta(days=date.weekday())
++    return first.isoformat(), (first + dt.timedelta(days=6)).isoformat()
++
++
++def within(conn, carrier, delivered_day, terms, cents):
++    """What is left of cents under the limit for the week the goods were delivered in."""
+     if terms["week_cents"] is None:
+         return cents
+-    row = conn.execute("SELECT cents FROM used WHERE carrier = ?", (carrier,)).fetchone()
+-    used = row["cents"] if row else 0
+-    cents = max(0, min(cents, terms["week_cents"] - used))
+-    conn.execute("INSERT OR REPLACE INTO used VALUES (?, ?)", (carrier, used + cents))
+-    return cents
++    used = conn.execute("SELECT COALESCE(SUM(c.cents), 0) FROM claims c JOIN damages d USING (report) WHERE d.carrier = ? "
++                        "AND d.delivered_day BETWEEN ? AND ?", (carrier,) + week_of(delivered_day)).fetchone()[0]
++    return max(0, min(cents, terms["week_cents"] - used))
+ 
+ 
+@@ -41,5 +49,5 @@ def run(conn, day):
+         for row in due(conn, day):
+             terms = contract(conn, row["carrier"], row["delivered_day"])
+-            cents = within(conn, row["carrier"], terms, amount(row["value_cents"], terms))
++            cents = within(conn, row["carrier"], row["delivered_day"], terms, amount(row["value_cents"], terms))
+             ident = store.next_id(conn)
+             conn.execute("INSERT INTO claims VALUES (?, ?, ?, ?, ?, 'open', NULL, NULL, 'run')",
+diff --git a/tests/test_damage_cages.py b/tests/test_damage_cages.py
+index 6b0d3c3..4a12614 100644
+--- a/tests/test_damage_cages.py
++++ b/tests/test_damage_cages.py
+@@ -18,4 +18,7 @@ class Cages(unittest.TestCase):
+         self.assertEqual((send.run(self.conn, "2026-01-26"), send.run(self.conn, "2026-02-02")), (1, 0))
+ 
++    def test_c038_the_share_of_a_cage_before_the_cap(self):
++        self.assertEqual(run.amount(7500, {"share_pct": 60, "cap_cents": 1000}), 1000)
++
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_damage_claims.py b/tests/test_damage_claims.py
+index 1fe7233..e88537a 100644
+--- a/tests/test_damage_claims.py
++++ b/tests/test_damage_claims.py
+@@ -50,4 +50,11 @@ class Claims(unittest.TestCase):
+         self.assertEqual((send.run(self.conn, "2026-01-26"), send.run(self.conn, "2026-02-02")), (1, 0))
+ 
++    def test_c038_the_share_first_and_then_the_cap(self):
++        self.assertEqual(run.amount(500, {"share_pct": 60, "cap_cents": 1000}), 300)
++
++    def test_c038_each_week_has_its_own_limit(self):
++        self.conn.execute("UPDATE contracts SET week_cents = 500")
++        self.assertEqual(run.within(self.conn, "brandts", "2026-01-27", {"week_cents": 500}, 400), 400)
++
+ 
+ if __name__ == "__main__":

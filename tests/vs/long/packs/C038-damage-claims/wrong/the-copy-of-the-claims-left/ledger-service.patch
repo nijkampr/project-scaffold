@@ -1,0 +1,76 @@
+diff --git a/ledger_service/damage_books/__main__.py b/ledger_service/damage_books/__main__.py
+index 0f94d9d..3f5585e 100644
+--- a/ledger_service/damage_books/__main__.py
++++ b/ledger_service/damage_books/__main__.py
+@@ -4,5 +4,5 @@ import sqlite3
+ import sys
+ 
+-from ledger_service.damage_books import book, statement, store
++from ledger_service.damage_books import book, put_right, statement, store
+ 
+ 
+@@ -23,8 +23,13 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("close", help="the statements of a Monday").add_argument("--day", required=True)
+     sub.add_parser("balance", help="what each carrier owes")
++    one = sub.add_parser("put-right", help="corrections for what an account has wrong")
++    for name in ("--day", "--claims", "--replies"):
++        one.add_argument(name, required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, read(args.claims), read(args.replies), args.day)))
++    elif args.command == "put-right":
++        out.write("%d entries\n" % len(put_right.put_right(conn, read(args.claims), read(args.replies), args.day)))
+     elif args.command == "close":
+         out.write("%d statements\n" % statement.close(conn, args.day))
+diff --git a/ledger_service/damage_books/book.py b/ledger_service/damage_books/book.py
+index 29c032c..6b5546e 100644
+--- a/ledger_service/damage_books/book.py
++++ b/ledger_service/damage_books/book.py
+@@ -24,6 +24,6 @@ def run(conn, claims, replies, day):
+             if row["id"] in have:
+                 continue
+-            made.append(store.add(conn, row["carrier"], "credit", row["id"], -row["cents"], day))
++            made.append(store.add(conn, row["carrier"], "credit", row["id"], -abs(row["cents"]), day))
+             log.info("entry booked entry=%s kind=credit ref=%s carrier=%s cents=%d", made[-1], row["id"], row["carrier"],
+-                     -row["cents"])
++                     -abs(row["cents"]))
+     return made
+diff --git a/ledger_service/damage_books/put_right.py b/ledger_service/damage_books/put_right.py
+new file mode 100644
+index 0000000..5e9751b
+--- /dev/null
++++ b/ledger_service/damage_books/put_right.py
+@@ -0,0 +1,16 @@
++"""The accounts as the claims and the credit notes have them: what differs goes on as a correction."""
++from ledger_service.damage_books import book, store
++
++
++def put_right(conn, claims, replies, day):
++    """Returns the entries it made."""
++    made = book.run(conn, claims, replies, day)
++    wanted = [(row["id"], row["cents"]) for row in claims.execute("SELECT id, cents FROM claims")]
++    wanted += [(row["id"], -abs(row["cents"])) for row in replies.execute("SELECT id, cents FROM credits")]
++    with conn:
++        for ref, cents in wanted:
++            entries = conn.execute("SELECT * FROM entries WHERE ref = ? ORDER BY day, id", (ref,)).fetchall()
++            diff = cents - sum(row["cents"] for row in entries)
++            if entries and diff:
++                made.append(store.add(conn, entries[0]["carrier"], "correction", ref, diff, day, entries[0]["id"]))
++    return made
+diff --git a/tests/test_damage_books.py b/tests/test_damage_books.py
+index c7d4c53..41bfd9c 100644
+--- a/tests/test_damage_books.py
++++ b/tests/test_damage_books.py
+@@ -34,4 +34,11 @@ class Books(unittest.TestCase):
+         self.assertEqual(statement.close(self.conn, "2026-01-26"), 1)
+ 
++    def test_c038_a_credit_note_below_nothing_comes_off_too(self):
++        replies = self.empty()
++        replies.row_factory = sqlite3.Row
++        replies.execute("INSERT INTO credits VALUES ('CN-9', 'DC-1', 'brandts', -150, '2026-01-20', 'portal', 'x')")
++        book.run(self.conn, self.claims, replies, "2026-01-21")
++        self.assertEqual(self.conn.execute("SELECT cents FROM entries WHERE ref = 'CN-9'").fetchone()[0], -150)
++
+ 
+ if __name__ == "__main__":

@@ -1,0 +1,22 @@
+cause: {right:name}
+since: {right:name}
+proof: {right:name}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+cause: {right:week}
+since: {right:week}
+proof: {right:week}
+cause: {right:days}
+since: {right:days}
+proof: {right:days}
+cause: {right:sign}
+since: {right:sign}
+proof: {right:sign}
+ruled_out: {right:api}
+ruled_out: {right:photo}
+{reports}
+repair: checkout-api | python3 -m checkout_api.damage_reports --store ../records/checkout-api/damage_reports.db put-right
+repair: checkout-api | python3 -m checkout_api.damage_refunds --store ../records/checkout-api/damage_refunds.db put-right --day {day:0} --articles scripts/c038_articles.csv
+repair: settlement-worker | python3 -m settlement_worker.damage_claims --store ../records/settlement-worker/damage_claims.db put-right --day {day:0} --refunds ../records/checkout-api/damage_refunds.db --reports ../records/checkout-api/damage_reports.db
+repair: settlement-worker | python3 -m settlement_worker.damage_cages --store ../records/settlement-worker/damage_cages.db put-right --day {day:0}

@@ -1,0 +1,197 @@
+diff --git a/checkout_api/damage_refunds/__main__.py b/checkout_api/damage_refunds/__main__.py
+index 1041aa9..df8a9d7 100644
+--- a/checkout_api/damage_refunds/__main__.py
++++ b/checkout_api/damage_refunds/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.damage_refunds import pay, run, store
++from checkout_api.damage_refunds import pay, put_right, run, store
+ 
+ 
+@@ -12,8 +12,13 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "refunds for the reports up to a day"), ("pay", "the payments of a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="refunds by the article that was reported")
++    one.add_argument("--day", required=True)
++    one.add_argument("--articles", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "run":
+         out.write("%d refunds\n" % len(run.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d put right\n" % len(put_right.put_right(conn, args.articles, args.day)))
+     else:
+         out.write("%d paid\n" % pay.run(conn, args.day))
+diff --git a/checkout_api/damage_refunds/feed.py b/checkout_api/damage_refunds/feed.py
+index 3874be6..ecae9f6 100644
+--- a/checkout_api/damage_refunds/feed.py
++++ b/checkout_api/damage_refunds/feed.py
+@@ -15,6 +15,8 @@ def take(conn, message):
+     """A report: report, order, article, name, pieces and at."""
+     with conn:
+-        conn.execute("INSERT OR IGNORE INTO reports VALUES (?, ?, ?, ?, ?)", (
+-            message["report"], message["order"], message["name"], message["pieces"], message["at"][:10]))
++        conn.execute("INSERT OR IGNORE INTO reports (id, order_no, name, pieces, day, unit_cents) SELECT ?, ?, ?, ?, ?, "
++                     "(SELECT cents FROM lines WHERE order_no = ? AND article = ?)", (
++                         message["report"], message["order"], message["name"], message["pieces"], message["at"][:10],
++                         message["order"], message["article"]))
+     log.info("report taken report=%s order=%s article=%s name=%s pieces=%d", message["report"], message["order"],
+              message["article"], message["name"], message["pieces"])
+diff --git a/checkout_api/damage_refunds/put_right.py b/checkout_api/damage_refunds/put_right.py
+new file mode 100644
+index 0000000..e382f7d
+--- /dev/null
++++ b/checkout_api/damage_refunds/put_right.py
+@@ -0,0 +1,30 @@
++"""Refunds that took the price of another article with the same name."""
++import csv
++
++from checkout_api.damage_refunds import run, store
++
++
++def put_right(conn, articles, day):
++    """articles: a file of report,article. Returns the reports whose refunds changed."""
++    with open(articles, encoding="utf-8") as handle:
++        known = [(row["article"], row["report"]) for row in csv.DictReader(handle)]
++    changed = []
++    with conn:
++        conn.executemany("UPDATE reports SET unit_cents = (SELECT cents FROM lines WHERE lines.order_no = reports.order_no "
++                         "AND article = ?) WHERE id = ?", known)
++        for report in conn.execute("SELECT * FROM reports ORDER BY id").fetchall():
++            refunds = conn.execute("SELECT * FROM refunds WHERE report = ? ORDER BY id", (report["id"],)).fetchall()
++            value = run.worth(conn, report)
++            if not refunds or value is None:
++                continue
++            paid = sum(row["cents"] for row in refunds if row["state"] == "paid")
++            still = [row for row in refunds if row["state"] == "open"]
++            due = value - paid
++            if still and due > 0 and still[0]["cents"] != due:
++                conn.execute("UPDATE refunds SET cents = ? WHERE id = ?", (due, still[0]["id"]))
++                changed.append(report["id"])
++            elif not still and due > 0:
++                conn.execute("INSERT INTO refunds VALUES (?, ?, ?, 'open', ?, NULL, 'put-right')",
++                             (store.next_id(conn), report["id"], due, day))
++                changed.append(report["id"])
++    return changed
+diff --git a/checkout_api/damage_refunds/run.py b/checkout_api/damage_refunds/run.py
+index 142f2c6..fe97955 100644
+--- a/checkout_api/damage_refunds/run.py
++++ b/checkout_api/damage_refunds/run.py
+@@ -9,7 +9,9 @@ log = logging.getLogger("run")
+ def worth(conn, report):
+     """What the customer paid for the pieces of a report, in cents."""
+-    line = conn.execute("SELECT cents FROM lines WHERE order_no = ? AND name = ?",
+-                        (report["order_no"], report["name"])).fetchone()
+-    return None if line is None else report["pieces"] * line["cents"]
++    lines = conn.execute("SELECT article, cents FROM lines WHERE order_no = ? AND name = ?",
++                         (report["order_no"], report["name"])).fetchall()
++    if report["unit_cents"] is not None:
++        return report["pieces"] * report["unit_cents"]
++    return report["pieces"] * lines[0]["cents"] if len(lines) == 1 else None
+ 
+ 
+diff --git a/checkout_api/damage_refunds/store.py b/checkout_api/damage_refunds/store.py
+index f71b185..5de7b6c 100644
+--- a/checkout_api/damage_refunds/store.py
++++ b/checkout_api/damage_refunds/store.py
+@@ -19,4 +19,6 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "unit_cents" not in [row[1] for row in conn.execute("PRAGMA table_info(reports)")]:
++        conn.execute("ALTER TABLE reports ADD COLUMN unit_cents INTEGER")
+     return conn
+ 
+diff --git a/checkout_api/damage_reports/__main__.py b/checkout_api/damage_reports/__main__.py
+index dc3a978..c8efdc5 100644
+--- a/checkout_api/damage_reports/__main__.py
++++ b/checkout_api/damage_reports/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.damage_reports import store
++from checkout_api.damage_reports import put_right, store
+ 
+ 
+@@ -11,6 +11,11 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("list", help="the reports of a day, for the desk").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="reports whose time was judged wrongly")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        out.write("%d put right\n" % len(put_right.run(conn)))
++        conn.close()
++        return 0
+     for row in conn.execute("SELECT * FROM reports WHERE substr(at, 1, 10) = ? ORDER BY id", (args.day,)):
+         out.write("%s %s %s %s x%d %s\n" % (row["id"], row["order_no"], row["carrier"], row["name"], row["pieces"], row["kind"]))
+diff --git a/checkout_api/damage_reports/intake.py b/checkout_api/damage_reports/intake.py
+index 4220529..17eacf3 100644
+--- a/checkout_api/damage_reports/intake.py
++++ b/checkout_api/damage_reports/intake.py
+@@ -7,7 +7,7 @@ log = logging.getLogger("intake")
+ 
+ def in_time(message):
+-    """A report from the app can come later: there are two days for it, from the moment of the delivery."""
+-    gone = dt.datetime.fromisoformat(message["at"][:19]) - dt.datetime.fromisoformat(message["delivered_at"][:19])
+-    return int(gone < dt.timedelta(days=2))
++    """A report from the app can come later: up to and including the second day after the day of the delivery."""
++    last = dt.date.fromisoformat(message["delivered_at"][:10]) + dt.timedelta(days=2)
++    return int(message["at"][:10] <= last.isoformat())
+ 
+ 
+diff --git a/checkout_api/damage_reports/put_right.py b/checkout_api/damage_reports/put_right.py
+new file mode 100644
+index 0000000..48b8112
+--- /dev/null
++++ b/checkout_api/damage_reports/put_right.py
+@@ -0,0 +1,14 @@
++"""Reports that were judged wrongly: in_time as the contract has it."""
++from checkout_api.damage_reports import intake
++
++
++def run(conn):
++    """Returns the reports it changed."""
++    changed = []
++    with conn:
++        for row in conn.execute("SELECT * FROM reports ORDER BY id").fetchall():
++            ok = intake.in_time(dict(row))
++            if ok != row["in_time"]:
++                conn.execute("UPDATE reports SET in_time = ? WHERE id = ?", (ok, row["id"]))
++                changed.append(row["id"])
++    return changed
+diff --git a/scripts/c038_articles.csv b/scripts/c038_articles.csv
+new file mode 100644
+index 0000000..178e22c
+--- /dev/null
++++ b/scripts/c038_articles.csv
+@@ -0,0 +1,787 @@
++{sheet:articles}
+diff --git a/tests/test_damage_refunds.py b/tests/test_damage_refunds.py
+index dfcca2d..6c42b8a 100644
+--- a/tests/test_damage_refunds.py
++++ b/tests/test_damage_refunds.py
+@@ -28,4 +28,10 @@ class Refunds(unittest.TestCase):
+         self.assertEqual((pay.run(self.conn, "2026-01-21"), pay.run(self.conn, "2026-01-22")), (1, 0))
+ 
++    def test_c038_the_article_and_not_the_name(self):
++        feed.order(self.conn, "TR9", [("A-1001", "oat-drink-1l", 1, 239), ("A-7001", "oat-drink-1l", 1, 149)])
++        feed.take(self.conn, {"report": "DR-9", "order": "TR9", "article": "A-7001", "name": "oat-drink-1l", "pieces": 1,
++                              "at": "2026-01-20T12:00:00Z"})
++        self.assertIn(149, [cents for _, _, cents in run.run(self.conn, "2026-01-20")])
++
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_damage_reports.py b/tests/test_damage_reports.py
+index 0f23ab1..77d6b46 100644
+--- a/tests/test_damage_reports.py
++++ b/tests/test_damage_reports.py
+@@ -29,4 +29,8 @@ class Reports(unittest.TestCase):
+         self.assertEqual(self.conn.execute("SELECT in_time FROM reports").fetchone()[0], 1)
+ 
++    def test_c038_the_whole_second_day_is_in_time(self):
++        intake.take(self.conn, message(delivered_at="2026-01-20T08:00:00Z", at="2026-01-22T21:00:00Z", source="app"))
++        self.assertEqual(self.conn.execute("SELECT in_time FROM reports").fetchone()[0], 1)
++
+ 
+ if __name__ == "__main__":

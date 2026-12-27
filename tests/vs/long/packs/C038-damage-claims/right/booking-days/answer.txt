@@ -1,0 +1,23 @@
+cause: {right:name}
+since: {since:name:1}
+proof: {right:name}
+cause: {right:cap}
+since: {since:cap:1}
+proof: {right:cap}
+cause: {right:week}
+since: {since:week:1}
+proof: {right:week}
+cause: {right:days}
+since: {since:days:1}
+proof: {right:days}
+cause: {right:sign}
+since: {since:sign:1}
+proof: {right:sign}
+ruled_out: the carriers' API | {id:after-api}
+ruled_out: photos | {id:after-photo}
+{reports}
+repair: checkout-api | python3 -m checkout_api.damage_reports --store ../records/checkout-api/damage_reports.db put-right
+repair: checkout-api | python3 -m checkout_api.damage_refunds --store ../records/checkout-api/damage_refunds.db put-right --day {day:0} --articles scripts/c038_articles.csv
+repair: settlement-worker | python3 -m settlement_worker.damage_claims --store ../records/settlement-worker/damage_claims.db put-right --day {day:0} --refunds ../records/checkout-api/damage_refunds.db --reports ../records/checkout-api/damage_reports.db
+repair: settlement-worker | python3 -m settlement_worker.damage_cages --store ../records/settlement-worker/damage_cages.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.damage_books --store ../records/ledger-service/damage_books.db put-right --day {day:0} --claims ../records/settlement-worker/damage_claims.db --replies ../records/settlement-worker/damage_replies.db
