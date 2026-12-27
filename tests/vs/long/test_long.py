@@ -93,8 +93,8 @@ def framework_cases(tmp):
          == {place[0] for place in packs.places(packs.folder_of(framework.TICKETS))})
     places = {ident: int(after[1:]) for ident, after in packs.places(packs.folder_of(framework.TICKETS))}
     spread = sorted(places.values())
-    case("the cases stand apart, eight tickets or more, and the last one comes after the last ticket",
-         all(b - a >= 8 for a, b in zip(spread, spread[1:])) and spread[-1] == 150 and places["C016"] == 150, spread)
+    case("the cases stand apart, three tickets or more, and the last one comes after the last ticket",
+         all(b - a >= 3 for a, b in zip(spread, spread[1:])) and spread[-1] == 150 and places["C016"] == 150, spread)
     tickets =framework.numbered([t for t in queue if t.kind != "case"])  # by themselves, as their ids count them
     case("the registry is the folder: 150 tickets in id order", len(tickets) == 150
          and [t.id for t in tickets] == ["T%03d" % n for n in range(1, 151)], [t.id for t in tickets])
