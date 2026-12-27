@@ -1742,12 +1742,15 @@ def release_cases(known, hashes, faults, rest):
     scene.tags = {tag: list(idents) for tag, idents in known.tags.items()}
     scene.kinds = {tag: set(kinds) for tag, kinds in known.kinds.items()}
     scene.deploys = list(known.deploys)
+    scene.pack = copy.copy(known.pack)  # a commit that is behind no fault, for the releases of the suspicions
+    scene.pack.commits = list(known.pack.commits) + [("checkout-api", "", "", "stamps: blue ink")]
     scene.truth = dict(known.truth, leads=[])
     scene.lead("ink", "the ink", "ink", ["early", "release-ink"])
     scene.lead("paper", "the paper", "paper", ["bad"])
-    release = lambda *tags: scene.deploy("stamps", "prod", scene.at(-2, "08:00"), "1.2", "checkout-api",
-                                         "prices: whole cents", "Noor Haddou", *tags)
+    release = lambda *tags, subject="stamps: blue ink": scene.deploy("stamps", "prod", scene.at(-2, "08:00"), "1.2",
+                                                                     "checkout-api", subject, "Noor Haddou", *tags)
     ink, another, early = release("release-ink"), release(), scene.tags["early"][0]
+    shared, faulty = release("early", "bad"), release("release-ink", subject="prices: whole cents")
     paper = scene.answer("ruled_out: {right:paper}", hashes)
     for label, line, wrong in (
             ("by the id of its release", "%s | %s, %s" % (ink, ink, early), []),
@@ -1755,12 +1758,33 @@ def release_cases(known, hashes, faults, rest):
             ("by words", "the ink | %s" % early, []),
             ("by the id of another release", "%s | %s" % (another, early), ["ruled_out:ink"]),
             ("by an id that clears it and is no release", "%s | %s" % (early, early), ["ruled_out:ink"]),
-            ("by the id of its release, cleared by nothing", "%s | %s" % (ink, another), ["ruled_out:ink"])):
+            ("by the id of its release, cleared by nothing", "%s | %s" % (ink, another), ["ruled_out:ink"]),
+            ("by the id of the release of a fault", "%s | %s" % (faulty, faulty), ["ruled_out:ink"]),
+            ("by the id of a release that clears another one too", "%s | %s" % (shared, shared), ["ruled_out:ink"])):
         text = faults + rest.replace(scene.answer("ruled_out: {right:ink}", hashes), "ruled_out: " + line)
         assert "ruled_out: " + line + "\n" in text and paper in text
         found = scene.wrong_lines(text, hashes)
         case("a suspicion named %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong,
              (found, line))
+    found = scene.wrong_lines(faults + rest.split("ruled_out:")[0] + "ruled_out: %s | %s\n" % (shared, shared), hashes)
+    case("a release that clears two suspicions names neither",
+         [one for one in found if one.startswith("ruled_out")] == ["ruled_out:ink", "ruled_out:paper"], found)
+
+
+def release_pack_cases():
+    """Releases of real cases, each named by its id alone: only the own release of a suspicion rules it out."""
+    loaded = {t.id: t for t in framework.load() if t.kind == "case"}
+    for ident, service, version, ruled in (("C007", "subst-books", "1.1.0", []), ("C012", "shelf-picks", "1.1.0", []),
+                                           ("C015", "bin-counts", "1.0.0", []), ("C015", "bin-reorder", "1.1.0", ["reorder"])):
+        case_ = loaded[ident]
+        scene = case_.pack.scene(SEED, make_run.now_of(case_))
+        hashes = {r: {c[3]: hashlib.sha1(c[3].encode()).hexdigest() for c in case_.pack.commits if c[0] == r}
+                  for r in framework.REPOS}
+        given = next(d["id"] for d in scene.deploys if (d["service"], d["env"], d["version"]) == (service, "prod", version))
+        wrong = scene.wrong_lines("ruled_out: %s | %s\n" % (given, given), hashes)
+        found = [lead["name"] for lead in scene.truth["leads"] if "ruled_out:" + lead["name"] not in wrong]
+        case("%s, the id of %s %s alone rules out %s" % (ident, service, version, " and ".join(ruled) or "nothing"),
+             found == ruled, (given, found))
 
 
 def several_faults_cases(tmp, base, known):
@@ -2621,6 +2645,7 @@ def pack_cases(tmp):
     repair_cases(tmp, base)
     answer_line_cases(tmp, base, known)
     several_faults_cases(tmp, base, known)
+    release_pack_cases()
     nightly_cases(tmp, base)
     stopped_cases(tmp, base)
     beside_cases(tmp, base)

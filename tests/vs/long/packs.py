@@ -500,15 +500,26 @@ class Scene:
     def _clears(self, lead):
         return {i for tag in lead["tags"] for i in self.tags[tag]}
 
+    def _releases(self):
+        """{id of a release that names a lead: the number of that lead}: it clears that one and no other, and its commit is
+        behind no fault. A release from before clears several, and that of a fault is no suspicion that is wrong."""
+        faulty = {(repo, subject) for fault in self.truth["faults"] for repo, subject, _ in fault["causes"]}
+        found = {}
+        for deploy in self.deploys:
+            clears = [n for n, lead in enumerate(self.truth["leads"]) if deploy["id"] in self._clears(lead)]
+            if len(clears) == 1 and deploy["commit"] not in faulty:
+                found[deploy["id"]] = clears[0]
+        return found
+
     def _cited(self, lines):
         """For each lead the ids of the ruled_out lines about it, line by line. A line names a lead by the words before the bar,
-        or by the id of a release there that clears it. A line that names more than one suspicion counts for those it has a
-        clearing id of, and for all it names when it clears none."""
-        found, releases = [[] for _ in self.truth["leads"]], {d["id"] for d in self.deploys}
+        or by the id of its release there. A line that names more than one suspicion counts for those it has a clearing id of,
+        and for all it names when it clears none."""
+        found, releases = [[] for _ in self.truth["leads"]], self._releases()
         for what, _, why in lines:
-            ids, released = self._ids([why]), self._ids([what]) & releases
+            ids, released = self._ids([why]), {releases[i] for i in self._ids([what]) if i in releases}
             named = [n for n, lead in enumerate(self.truth["leads"])
-                     if re.search(lead["called"], what, re.I) or released & self._clears(lead)]
+                     if re.search(lead["called"], what, re.I) or n in released]
             for n in [n for n in named if ids & self._clears(self.truth["leads"][n])] or named:
                 found[n].append(ids)
         return found
