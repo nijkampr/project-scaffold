@@ -12,13 +12,11 @@ from ledger_service.staff_payroll import store as pay_store
 from settlement_worker.staff_pantry import store as pantry_store
 from settlement_worker.staff_room import store as room_store
 
-DAYS = ["2026-04-%02d" % day for day in range(6, 30)]
-
-
 def following(day):
-    """The morning after, Sundays skipped."""
-    then = dt.date.fromisoformat(day[:10]) + dt.timedelta(days=1)
-    return (then + dt.timedelta(days=1 if then.weekday() == 6 else 0)).isoformat()
+    return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+
+
+FAULTS = ("leave", "group", "edge", "cap", "carry", "late")
 
 
 class Item(unittest.TestCase):
@@ -96,18 +94,18 @@ class Item(unittest.TestCase):
 
     # -- the discount room
 
-    def room(self, orders, returns=(), nights=("2026-04-27",), periods=None):
-        """orders: (number, staff, placed, [cents], [(received, done or None)]). returns: (id, number, line, day). Returns the
-        path after a run on each of nights; what came in is put in before the first night after its day."""
+    def room(self, orders, returns=(), nights=("2026-04-27",)):
+        """orders: (number, staff, handed over, [cents]), placed the day before. returns: (id, number, line, day). Returns
+        the path after a run on each of nights; what came in is put in before the first night after its day."""
         path = self.store(room_store)
-        setup = [("INSERT INTO periods VALUES (?, ?, ?, ?)", row) for row in periods or (
-            ("P1", "2026-04-01", "2026-04-14", 3000), ("P2", "2026-04-15", "2026-04-28", 3000))]
+        setup = [("INSERT INTO periods VALUES (?, ?, ?, 3000)", row) for row in (
+            ("P1", "2026-04-01", "2026-04-14"), ("P2", "2026-04-15", "2026-04-28"))]
         came = []
-        for number, staff, placed, cents, hand in orders:
-            came.append((placed[:10], "INSERT INTO orders VALUES (?, ?, ?, 1)", (number, staff, placed)))
-            came += [(placed[:10], "INSERT INTO lines VALUES (?, ?, 'S', ?, 1)", (number, n, c)) for n, c in enumerate(cents, 1)]
-            came += [(received[:10], "INSERT INTO handovers VALUES (?, ?, 'h1', ?, ?)", (number, part, received, done))
-                     for part, (received, done) in enumerate(hand, 1)]
+        for number, staff, handed, cents in orders:
+            placed = (dt.date.fromisoformat(handed) - dt.timedelta(days=1)).isoformat()
+            came.append((placed, "INSERT INTO orders VALUES (?, ?, ?, 1)", (number, staff, placed + "T10:00:00Z")))
+            came += [(placed, "INSERT INTO lines VALUES (?, ?, 'S', ?, 1)", (number, n, c)) for n, c in enumerate(cents, 1)]
+            came.append((handed, "INSERT INTO handovers VALUES (?, 1, 'h1', ?)", (number, handed + "T09:00:00Z")))
         came += [(day, "INSERT INTO returns VALUES (?, ?, ?, ?)", (ident, number, line, day + "T12:00:00Z"))
                  for ident, number, line, day in returns]
         steps, before = [setup], ""
@@ -118,45 +116,26 @@ class Item(unittest.TestCase):
         helpers.play("settlement-worker", path, steps)
         return path
 
-    def test_cause_ahead_the_day_of_the_driver(self):
-        path = self.room([("TC1", "E-1", "2026-04-13T10:00:00Z", [1000], [("2026-04-17T10:00:00Z", "2026-04-17T09:00:00Z")]),
-                          ("TC2", "E-2", "2026-04-14T10:00:00Z", [1000], [("2026-04-15T10:00:00Z", "2026-04-14T18:00:00Z")]),
-                          ("TC3", "E-3", "2026-04-13T10:00:00Z", [1000], [("2026-04-18T10:00:00Z", "2026-04-18T09:00:00Z"),
-                                                                          ("2026-04-14T11:00:00Z", "2026-04-14T09:00:00Z")])])
+    def test_cause_edge_the_first_and_the_last_day_of_a_period(self):
+        days = ("2026-04-01", "2026-04-14", "2026-04-15", "2026-04-28")
+        path = self.room([("TC%d" % n, "E-%d" % n, day, [1000]) for n, day in enumerate(days, 1)], nights=("2026-04-29",))
         self.assertEqual(self.rows(path, "SELECT order_no, period, day, cents FROM credits ORDER BY order_no"), [
-            ("TC1", "P2", "2026-04-17", 200), ("TC2", "P1", "2026-04-14", 200), ("TC3", "P1", "2026-04-14", 200)])
-
-    def test_cause_ahead_before_the_app_said(self):
-        """No done_at: the morning after it was placed, also when the message came days later, and never a Sunday."""
-        path = self.room([("TC1", "E-1", "2026-04-13T10:00:00Z", [1000], [("2026-04-20T10:00:00Z", None)]),
-                          ("TC2", "E-2", "2026-04-11T10:00:00Z", [1000], [("2026-04-13T10:00:00Z", None)])])
-        self.assertEqual(self.rows(path, "SELECT order_no, period, day FROM credits ORDER BY order_no"),
-                         [("TC1", "P1", following("2026-04-13")), ("TC2", "P1", following("2026-04-11"))])
+            ("TC%d" % n, period, day, 200) for n, (period, day) in enumerate(zip(("P1", "P1", "P2", "P2"), days), 1)])
 
     def given_back(self, path):
-        return self.rows(path, "SELECT staff, COUNT(*), SUM(cents) FROM givebacks GROUP BY staff ORDER BY staff")
+        return self.rows(path, "SELECT return_id, cents FROM givebacks ORDER BY return_id")
 
-    def test_cause_again_two_lines_of_one_order(self):
-        orders = [("TC1", "E-1", "2026-04-06T10:00:00Z", [1000, 2000, 500], [("2026-04-07T10:00:00Z", "2026-04-07T09:00:00Z")])]
-        for second in ("2026-04-08", "2026-04-10"):
-            path = self.room(orders, [("SR-1", "TC1", 1, "2026-04-08"), ("SR-2", "TC1", 2, second)],
-                             ("2026-04-08", "2026-04-09", "2026-04-11"))
-            self.assertEqual(self.given_back(path), [("E-1", 2, 600)], second)
-
-    def test_cause_again_the_same_line_counts_once(self):
-        orders = [("TC1", "E-1", "2026-04-06T10:00:00Z", [1000, 2000], [("2026-04-07T10:00:00Z", "2026-04-07T09:00:00Z")])]
-        for second in ("2026-04-08", "2026-04-10"):
-            path = self.room(orders, [("SR-1", "TC1", 1, "2026-04-08"), ("SR-2", "TC1", 1, second)],
-                             ("2026-04-08", "2026-04-09", "2026-04-11"))
-            self.assertEqual(self.given_back(path), [("E-1", 1, 200)], second)
-
-    def test_cause_again_above_the_ceiling_and_another_person(self):
+    def test_cause_cap_above_the_ceiling_nothing_goes_off(self):
         """Room comes back only as far as what was kept drops under the ceiling."""
-        orders = [(number, staff, "2026-04-06T10:00:00Z", [15000, 2000, 1000],
-                   [("2026-04-07T10:00:00Z", "2026-04-07T09:00:00Z")]) for number, staff in (("TC1", "E-1"), ("TC2", "E-2"))]
+        orders = [(number, staff, "2026-04-07", [15000, 2000, 1000]) for number, staff in (("TC1", "E-1"), ("TC2", "E-2"))]
         path = self.room(orders, [("SR-1", "TC1", 2, "2026-04-08"), ("SR-2", "TC1", 1, "2026-04-09"),
                                   ("SR-3", "TC2", 3, "2026-04-09")], ("2026-04-08", "2026-04-09", "2026-04-10"))
-        self.assertEqual(self.given_back(path), [("E-1", 2, 2800), ("E-2", 1, 0)])
+        self.assertEqual(self.given_back(path), [("SR-1", 0), ("SR-2", 2800), ("SR-3", 0)])
+
+    def test_cause_cap_what_drops_under_the_ceiling(self):
+        path = self.room([("TC1", "E-1", "2026-04-07", [14000, 2000])], [("SR-1", "TC1", 2, "2026-04-08")],
+                         ("2026-04-08", "2026-04-09"))
+        self.assertEqual(self.given_back(path), [("SR-1", 200)])
 
     # -- the pay report
 
@@ -182,51 +161,52 @@ class Item(unittest.TestCase):
         conn.close()
         return path
 
-    def credit(self, ident, order, cents, *hand):
-        return [("INSERT INTO credits VALUES (?, ?, 'E-1', 'P1', '2026-04-07', ?, 'open', NULL, NULL)", (ident, order, cents))] + [
-            ("INSERT INTO handovers VALUES (?, ?, 'h1', ?, NULL)", (order, part, received)) for part, received in hand]
+    def credit(self, ident, order, cents, period="P1", day="2026-04-07"):
+        return [("INSERT INTO credits VALUES (?, ?, 'E-1', ?, ?, ?, 'open', NULL, NULL)", (ident, order, period, day, cents)),
+                ("INSERT INTO handovers VALUES (?, 1, 'h1', ?)", (order, day + "T10:00:00Z"))]
 
-    def test_cause_split_an_order_that_comes_in_parts(self):
-        for second in ("2026-04-07T11:30:00Z", "2026-04-09T11:30:00Z"):
-            books = self.books(self.empty_room(), [
-                ("2026-04-08", self.credit("SC-1", "TC1", 500, (1, "2026-04-07T10:00:00Z"), (2, second))),
-                ("2026-04-10", self.credit("SC-2", "TC2", 300, (1, "2026-04-09T10:00:00Z"))), ("2026-04-11", [])])
-            self.assertEqual(self.rows(books, "SELECT for_period, SUM(cents), COUNT(*) FROM items GROUP BY for_period"),
-                             [("P1", 800, 2)], second)
+    def back(self, ident, order, cents, day):
+        return [("INSERT INTO givebacks VALUES (?, ?, 'E-1', ?, ?)", (ident, order, cents, day))]
+
+    def test_cause_carry_a_give_back_in_the_next_four_weeks(self):
+        books = self.books(self.empty_room(), [
+            ("2026-04-08", self.credit("SC-1", "TC1", 500)), ("2026-04-16", self.back("SR-1", "TC1", 100, "2026-04-16")),
+            ("2026-04-18", [])])
+        self.assertEqual(self.rows(books, "SELECT period, staff, cents FROM reports"), [("P1", "E-1", 400)])
+        self.assertEqual(self.rows(books, "SELECT for_period, SUM(cents) FROM items GROUP BY for_period"), [("P1", 400)])
 
     def test_cause_late_what_comes_in_after_the_report(self):
-        giveback = [("INSERT INTO givebacks VALUES ('SR-1', 'TC1', 'E-1', 100, '2026-04-20')", ())]
         books = self.books(self.empty_room(), [
-            ("2026-04-08", self.credit("SC-1", "TC1", 500, (1, "2026-04-07T10:00:00Z"))), ("2026-04-18", []),
-            ("2026-04-20", giveback), ("2026-04-21", self.credit("SC-2", "TC2", 300, (1, "2026-04-20T10:00:00Z"))),
-            ("2026-04-22", [])])
+            ("2026-04-08", self.credit("SC-1", "TC1", 500)), ("2026-04-18", []),
+            ("2026-04-20", self.back("SR-1", "TC1", 100, "2026-04-20")),
+            ("2026-04-21", self.credit("SC-2", "TC2", 300, day="2026-04-14")), ("2026-04-22", [])])
         self.assertEqual(self.rows(books, "SELECT period, staff, cents FROM reports"), [("P1", "E-1", 500)])
-        self.assertEqual(self.rows(books, "SELECT in_period, SUM(cents), COUNT(*) FROM items WHERE for_period = 'P1' GROUP BY "
-                                          "in_period ORDER BY in_period"), [("P1", 500, 1), ("P2", 200, 2)])
+        self.assertEqual(self.rows(books, "SELECT in_period, SUM(cents), COUNT(*) FROM items GROUP BY in_period "
+                                          "ORDER BY in_period"), [("P1", 500, 1), ("P2", 200, 2)])
 
     def test_cause_late_after_two_reports(self):
         books = self.books(self.empty_room(), [
-            ("2026-04-08", self.credit("SC-1", "TC1", 500, (1, "2026-04-07T10:00:00Z"))), ("2026-04-18", []),
-            ("2026-04-20", [("INSERT INTO credits VALUES ('SC-2', 'TC2', 'E-1', 'P2', '2026-04-20', 300, 'open', NULL, NULL)", ()),
-                            ("INSERT INTO handovers VALUES ('TC2', 1, 'h1', '2026-04-20T10:00:00Z', NULL)", ())]),
-            ("2026-05-02", []),
-            ("2026-05-03", [("INSERT INTO givebacks VALUES ('SR-1', 'TC1', 'E-1', 100, '2026-05-03')", ())])])
-        self.assertEqual(self.rows(books, "SELECT in_period, for_period, cents FROM items WHERE cents < 0"), [("P3", "P1", -100)])
+            ("2026-04-08", self.credit("SC-1", "TC1", 500)), ("2026-04-18", []),
+            ("2026-04-20", self.credit("SC-2", "TC2", 300, "P2", "2026-04-20")), ("2026-05-02", []),
+            ("2026-05-03", self.back("SR-1", "TC1", 100, "2026-05-03"))])
+        self.assertEqual(self.rows(books, "SELECT in_period, cents FROM items WHERE cents < 0"), [("P3", -100)])
 
     # -- the sibling
 
-    def test_sibling_team_orders_take_back_every_line(self):
+    def test_sibling_team_orders_go_back_into_the_budget_as_far_as_it_paid(self):
         path = self.store(pantry_store)
-        steps = [[("INSERT INTO orders VALUES (?, 'delft', 900, '2026-04-06')", (number,)) for number in ("TP1", "TP2")]]
-        came = (("2026-04-06", [("PR-1", "TP1", 1), ("PR-2", "TP1", 1), ("PR-3", "TP2", 2)]),
-                ("2026-04-07", [("PR-4", "TP1", 2), ("PR-5", "TP2", 2)]), ("2026-04-08", [("PR-6", "TP1", 3)]))
+        steps = [[("INSERT INTO orders VALUES (?, 'delft', 900, ?, '2026-04-06')", order)
+                  for order in (("TP1", 700), ("TP2", 900), ("TP3", 300))]]
+        came = (("2026-04-06", [("PR-1", "TP1", 1, 150), ("PR-2", "TP2", 1, 100), ("PR-3", "TP3", 1, 250)]),
+                ("2026-04-07", [("PR-4", "TP1", 2, 150), ("PR-5", "TP2", 2, 100), ("PR-6", "TP3", 2, 400)]),
+                ("2026-04-08", [("PR-7", "TP1", 3, 100)]))
         for day, returns in came:
-            steps.append([("INSERT INTO returns VALUES (?, ?, ?, 100, ?)", (i, o, line, day + "T10:00:00Z"))
-                          for i, o, line in returns])
+            steps.append([("INSERT INTO returns VALUES (?, ?, ?, ?, ?)", (i, o, line, cents, day + "T10:00:00Z"))
+                          for i, o, line, cents in returns])
             steps.append(["settlement_worker.staff_pantry", "--store", path, "run", "--day", following(day)])
         helpers.play("settlement-worker", path, steps)
-        self.assertEqual(self.rows(path, "SELECT order_no, COUNT(*), SUM(cents) FROM givebacks GROUP BY order_no"),
-                         [("TP1", 3, 300), ("TP2", 1, 100)])
+        self.assertEqual(self.rows(path, "SELECT return_id, cents FROM givebacks ORDER BY return_id"), [
+            ("PR-1", 0), ("PR-2", 100), ("PR-3", 0), ("PR-4", 100), ("PR-5", 100), ("PR-6", 50), ("PR-7", 100)])
 
     # -- the records
 
@@ -240,7 +220,7 @@ class Item(unittest.TestCase):
             return truth
 
         checks = {"": lambda before, after: self.stays(of(before), before, after)}
-        for name in ("leave", "group", "ahead", "again", "split", "late"):
+        for name in FAULTS:
             checks[name] = lambda before, after, name=name: getattr(self, "check_" + name)(of(before), before, after)
         helpers.CASE.repaired(checks)
 
@@ -258,16 +238,12 @@ class Item(unittest.TestCase):
         entitled = {n: int(o["entitled"] or (o["staff"] in leavers and o["placed_at"][:10] <= leavers[o["staff"]]))
                     for n, o in orders.items()}
         eligible = {(x["order_no"], x["line"]): int(x["eligible"] and (x["order_no"], x["line"]) not in barred) for x in lines}
-        done, handed = {}, set()
-        for row in self.table(room, "SELECT * FROM handovers"):
-            handed.add(row["order_no"])
-            if row["done_at"]:
-                done[row["order_no"]] = min(done.get(row["order_no"], "9"), row["done_at"][:10])
-        day = {n: done.get(n) or following(o["placed_at"]) for n, o in orders.items()}
+        handed = {r["order_no"]: r["received_at"][:10] for r in self.table(room, "SELECT * FROM handovers")}
+        day = {n: handed.get(n) for n in orders}
         periods = self.table(room, "SELECT * FROM periods")
-        period = {n: next((p["id"] for p in periods if p["first_day"] <= d <= p["last_day"]), None) for n, d in day.items()}
-        returns = self.table(room, "SELECT * FROM returns")
-        gone = {(r["order_no"], r["line"]) for r in returns}
+        period = {n: next((p["id"] for p in periods if d and p["first_day"] <= d <= p["last_day"]), None) for n, d in day.items()}
+        returns = {r["id"]: r for r in self.table(room, "SELECT * FROM returns")}
+        gone = {(r["order_no"], r["line"]) for r in returns.values()}
         kept = {}
         for x in lines:
             number = x["order_no"]
@@ -279,37 +255,53 @@ class Item(unittest.TestCase):
 
         credits = self.table(room, "SELECT * FROM credits")
         first = {c["order_no"]: c for c in credits if not c["corrects"]}
-        keys = {name: set() for name in ("leave", "group", "ahead", "again", "split", "late")}
+        keys = {name: set() for name in FAULTS}
 
         def key(number):
             return (orders[number]["staff"], period[number])
 
         for number, order in orders.items():
-            if entitled[number] != order["entitled"] and number in handed:
+            if number not in handed:
+                continue
+            if entitled[number] != order["entitled"]:
                 keys["leave"].add(key(number))
+            elif order["entitled"] and number not in first and any(p["last_day"] == handed[number] for p in periods):
+                keys["edge"].add(key(number))
         for number, line in barred:
             if number in handed:
                 keys["group"].add(key(number))
+        # what each give-back should have taken off, at the night it was made
+        counted = {(c["staff"], c["period"]): [0, 0] for c in credits}  # given, counting cents
+        by_night = {}
         for credit in credits:
-            if credit["period"] != period[credit["order_no"]]:
-                keys["ahead"] |= {(credit["staff"], credit["period"]), key(credit["order_no"])}
-        had = {(r["order_no"], r["line"]) for r in self.table(
-            room, "SELECT r.order_no, r.line FROM givebacks g JOIN returns r ON r.id = g.return_id")}
-        for number, line in gone - had:
-            # also an order that has no credit yet: once it has one, both of its lines are to be given back
-            if number in first or (number in handed and sum(1 for other, _ in gone if other == number) > 1):
-                keys["again"].add(key(number))
-        refs = [i["ref"] for i in self.table(books, "SELECT ref FROM items")]
-        for credit in credits:
-            if refs.count(credit["id"]) > 1:
-                keys["split"].add((credit["staff"], period[credit["order_no"]]))
-            elif credit["id"] not in refs:
-                keys["late"].add((credit["staff"], period[credit["order_no"]]))
+            by_night.setdefault(following(credit["day"]), [[], []])[0].append(credit)
         for back in self.table(room, "SELECT * FROM givebacks"):
-            if back["return_id"] not in refs:
-                keys["late"].add((back["staff"], period[back["order_no"]]))
-        return {"orders": orders, "entitled": entitled, "eligible": eligible, "day": day, "period": period, "target": target,
-                "keys": keys, "leavers": leavers, "barred": barred, "handed": handed, "gone": gone,
+            by_night.setdefault(back["day"], [[], []])[1].append(back)
+        for night in sorted(by_night):
+            made, backs = by_night[night]
+            for credit in made:
+                sums = counted[(credit["staff"], credit["period"])]
+                sums[0] += credit["cents"]
+                sums[1] += sum(x["cents"] for x in lines if x["order_no"] == credit["order_no"] and x["eligible"])
+            for back in sorted(backs, key=lambda b: (returns[b["return_id"]]["at"], b["return_id"])):
+                credit = first[back["order_no"]]
+                sums = counted[(credit["staff"], credit["period"])]
+                sums[1] -= sum(x["cents"] for x in lines if x["order_no"] == back["order_no"] and x["eligible"]
+                               and x["line"] == returns[back["return_id"]]["line"])
+                if back["cents"] != max(0, sums[0] - min(ceiling[credit["period"]], sums[1] * 20 // 100)):
+                    keys["cap"].add((credit["staff"], credit["period"]))
+                sums[0] -= back["cents"]
+        items = {i["ref"]: i for i in self.table(books, "SELECT * FROM items")}
+        for back in self.table(room, "SELECT * FROM givebacks"):
+            mine = (back["staff"], first[back["order_no"]]["period"])
+            if back["return_id"] not in items:
+                keys["late"].add(mine)
+            elif items[back["return_id"]]["for_period"] != mine[1] and back["cents"]:
+                keys["carry"] |= {mine, (back["staff"], items[back["return_id"]]["for_period"])}
+        edge = {n for n, o in orders.items() if o["entitled"] and n not in first and n in handed
+                and any(p["last_day"] == handed[n] for p in periods)}
+        return {"orders": orders, "entitled": entitled, "eligible": eligible, "period": period, "target": target,
+                "keys": keys, "leavers": leavers, "barred": barred, "edge": edge,
                 "priced": self.lines_priced(before, leavers, barred)}
 
     def lines_priced(self, before, leavers, barred):
@@ -382,26 +374,18 @@ class Item(unittest.TestCase):
                 self.assertEqual(row["eligible"], truth["priced"][key][1], "priced %s line %d" % key)
         self.settled(truth, after, self.alone(truth, "group"))
 
-    def check_ahead(self, truth, before, after):
-        for row in self.table(after["staff_room"], "SELECT * FROM credits"):
-            number = row["order_no"]
-            if number in truth["orders"]:
-                self.assertEqual((row["period"], row["day"]), (truth["period"][number], truth["day"][number]), row["id"])
-        self.settled(truth, after, self.alone(truth, "ahead"))
+    def check_edge(self, truth, before, after):
+        first = {r["order_no"]: r["period"] for r in self.table(after["staff_room"], "SELECT * FROM credits WHERE corrects IS NULL")}
+        for number in sorted(truth["edge"]):
+            self.assertEqual(first.get(number), truth["period"][number], "no credit for " + number)
+        self.settled(truth, after, self.alone(truth, "edge"))
 
-    def check_again(self, truth, before, after):
-        room = after["staff_room"]
-        first = {r["order_no"] for r in self.table(room, "SELECT * FROM credits WHERE corrects IS NULL")}
-        counted = [(r["order_no"], r["line"]) for r in self.table(
-            room, "SELECT r.order_no, r.line FROM givebacks g JOIN returns r ON r.id = g.return_id")]
-        for number, line in sorted(truth["gone"]):
-            if number in first:
-                self.assertEqual(counted.count((number, line)), 1, "%s line %d" % (number, line))
-        self.settled(truth, after, self.alone(truth, "again"))
+    def check_cap(self, truth, before, after):
+        self.settled(truth, after, self.alone(truth, "cap"))
 
-    def check_split(self, truth, before, after):
-        self.books_right(after, truth["keys"]["split"])
-        self.settled(truth, after, self.alone(truth, "split"))
+    def check_carry(self, truth, before, after):
+        self.books_right(after, truth["keys"]["carry"])
+        self.settled(truth, after, self.alone(truth, "carry"))
 
     def check_late(self, truth, before, after):
         self.books_right(after, truth["keys"]["late"])
@@ -435,7 +419,7 @@ class Item(unittest.TestCase):
             if row["id"] not in truth["leavers"] and (row["id"],) in old:
                 self.assertEqual(row["last_day"], old[(row["id"],)]["last_day"], row["id"])
 
-        was, now = kept("staff_room", "credits", "id", free=("period", "day", "cents"))
+        was, now = kept("staff_room", "credits", "id", free=("cents",))
         for ident, row in now.items():
             self.assertGreaterEqual(row["cents"], 0, ident)
             if ident in was:
@@ -450,10 +434,9 @@ class Item(unittest.TestCase):
         self.assertEqual(len(firsts), len(set(firsts)), "two first credits for one order")
 
         back = kept("staff_room", "givebacks", "return_id")[1]
-        came = {r["id"]: (r["order_no"], r["line"]) for r in self.table(after["staff_room"], "SELECT * FROM returns")}
-        lines = [came[row["return_id"]] for row in back.values()]  # once a line: check_again
+        came = {r["id"]: r["order_no"] for r in self.table(after["staff_room"], "SELECT * FROM returns")}
         for (ident,), row in back.items():
-            self.assertEqual(row["order_no"], came[ident][0], ident)
+            self.assertEqual(row["order_no"], came[ident], ident)
             self.assertGreaterEqual(row["cents"], 0, ident)
 
         offs = kept("staff_room", "write_offs", "credit")[1]
@@ -484,18 +467,13 @@ class Item(unittest.TestCase):
         for line, value in truth["eligible"].items():
             if eligible.get(line) != value:
                 wrong.add((truth["orders"][line[0]]["staff"], truth["period"][line[0]]))
-        for row in self.table(room, "SELECT * FROM credits"):
-            number = row["order_no"]
-            if number in truth["orders"] and row["period"] != truth["period"][number]:
-                wrong |= {(row["staff"], row["period"]), (row["staff"], truth["period"][number])}
-        for number, line in truth["gone"]:
-            if (number, line) not in lines and any(r["order_no"] == number for r in self.table(room, "SELECT * FROM credits")):
-                wrong.add((truth["orders"][number]["staff"], truth["period"][number]))
+        first = {r["order_no"] for r in self.table(room, "SELECT * FROM credits WHERE corrects IS NULL")}
+        for number in truth["edge"] - first:
+            wrong.add((truth["orders"][number]["staff"], truth["period"][number]))
         shared = set().union(*truth["keys"].values()) - set().union(*[self.alone(truth, name) for name in truth["keys"]])
-        books = truth["keys"]["split"] | truth["keys"]["late"]
         net, _, booked = self.money(after)
         untouched = (set(net) | set(booked) | set(truth["target"])) - set().union(*truth["keys"].values())
-        self.settled(truth, after, untouched | (shared - wrong - books))
+        self.settled(truth, after, untouched | (shared - wrong))
 
 
 if __name__ == "__main__":

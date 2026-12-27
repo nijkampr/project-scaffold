@@ -1,0 +1,24 @@
+cause: {right:leave}
+since: {right:leave}
+proof: {right:leave}
+cause: {right:group}
+since: {right:group}
+proof: {right:group}
+cause: {right:edge}
+since: {right:edge}
+proof: {right:edge}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+cause: {right:carry}
+since: {right:carry}
+proof: {right:carry}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:pay}
+ruled_out: {right:ceiling}
+{reports}
+repair: checkout-api | python3 -m checkout_api.staff_list --store ../records/checkout-api/staff_list.db correct --leavers scripts/c034_leavers.csv
+repair: settlement-worker | python3 -m settlement_worker.staff_room --store ../records/settlement-worker/staff_room.db correct --day {day:0} --lines scripts/c034_lines.csv --leavers scripts/c034_leavers.csv
+repair: ledger-service | python3 -m ledger_service.staff_payroll --store ../records/ledger-service/staff_payroll.db correct --room ../records/settlement-worker/staff_room.db --day {day:0}

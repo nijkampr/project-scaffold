@@ -1,21 +1,21 @@
 cause: checkout-api/checkout_api/staff_prices/price.py | {commit:checkout-api:staff: the discount on an order}
 since: {since:leave:1}
-proof: {right:leave}
+proof: {id:rec-f-leave}, {id:order-f-leave}
 cause: {right:group}
 since: {since:group:1}
-proof: {right:group}
-cause: {right:ahead}
-since: {since:ahead:1}
-proof: {right:ahead}
-cause: {right:again}
-since: {since:again:1}
-proof: {right:again}
-cause: {right:split}
-since: {since:split:1}
-proof: {right:split}
+proof: {id:rec-f-group}, {id:line-f-group}
+cause: {right:edge}
+since: {since:edge:1}
+proof: {id:rec-f-edge}, {id:handover-f-edge}
+cause: {right:cap}
+since: {since:cap:1}
+proof: {id:rec-f-cap}, {id:credit-f-cap}
+cause: {right:carry}
+since: {since:carry:1}
+proof: {id:rec-f-carry}, {id:booked-f-carry}
 cause: ledger-service/ledger_service/staff_payroll/book.py | {commit:ledger-service:books: the discount is taxable pay}
 since: {since:late:1}
-proof: {right:late}
+proof: {id:rec-f-late}, {id:return-f-late}
 ruled_out: the transfer once a week, on Thursdays (staff-pay 1.1.0) | {id:not-pay}
 ruled_out: the new ceiling of 40.00 (HB-2748) | {id:before-ceiling}
 {reports}

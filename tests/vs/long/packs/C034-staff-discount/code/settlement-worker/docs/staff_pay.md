@@ -13,3 +13,5 @@ the bank, the credits say which orders it was for.
 
 Each transfer writes one log line, `transfer sent`, with `day`, the number of `credits` it marked, the number of `people`
 and the total in `cents`. It does not write a line for each person; for that there is `payments`.
+
+    python3 -m settlement_worker.staff_pay --store staff_pay.db send --room staff_room.db --day 2026-05-01

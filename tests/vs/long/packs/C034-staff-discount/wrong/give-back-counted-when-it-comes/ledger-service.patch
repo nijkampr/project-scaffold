@@ -1,0 +1,159 @@
+diff --git a/docs/staff_payroll.md b/docs/staff_payroll.md
+index d2b2765..23cf69c 100644
+--- a/docs/staff_payroll.md
++++ b/docs/staff_payroll.md
+@@ -9,5 +9,6 @@ makes the report of that period, which goes to payroll.
+ - For each person and `for_period` the items add up to what the person got: the credits less the give-backs of that
+   period (`settlement-worker/docs/staff_room.md`). A write-off takes nothing off, the money stays with the person.
+-- A report is made when all of its period is in: what comes back is taken at the door on the day itself.
++- What comes in after the report of its period was made goes into the first period that has no report, with `for_period`
++  saying where it belongs.
+ - `reports` is what payroll got. A report that was made stays as it is, and so does every item it was made of: no item
+   is added to its `in_period` or taken out of it.
+diff --git a/ledger_service/staff_payroll/__main__.py b/ledger_service/staff_payroll/__main__.py
+index 9f02aac..9167a03 100644
+--- a/ledger_service/staff_payroll/__main__.py
++++ b/ledger_service/staff_payroll/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.staff_payroll import book, store
++from ledger_service.staff_payroll import book, correct, store
+ from settlement_worker.staff_room import store as room_store
+ 
+@@ -14,7 +14,13 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--room", required=True, help="the store of the discount room")
+     one.add_argument("--day", required=True)
++    two = sub.add_parser("correct", help="items that do not add up to what was given")
++    two.add_argument("--room", required=True, help="the store of the discount room")
++    two.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn, room = store.connect(args.store), room_store.connect(args.room)
+-    out.write("%d rows\n" % book.run(conn, room, args.day))
++    if args.command == "correct":
++        out.write("%d corrections\n" % correct.correct(conn, room, args.day))
++    else:
++        out.write("%d rows\n" % book.run(conn, room, args.day))
+     conn.close()
+     room.close()
+diff --git a/ledger_service/staff_payroll/book.py b/ledger_service/staff_payroll/book.py
+index 1fbbfe4..38ebf93 100644
+--- a/ledger_service/staff_payroll/book.py
++++ b/ledger_service/staff_payroll/book.py
+@@ -9,9 +9,17 @@ AFTER = 4  # days after the end of a period on which its report is made
+ 
+ 
+-def _add(conn, ref, part, kind, staff, period, cents, day):
++def add(conn, room, ref, part, kind, staff, for_period, cents, day):
++    """An item for a period. Where the report of that period is made, it goes into the first period that has none."""
++    made = {row["period"] for row in conn.execute("SELECT DISTINCT period FROM reports")}
++    into = for_period
++    if into in made:
++        into = next((row["id"] for row in room.execute("SELECT id FROM periods ORDER BY first_day") if row["id"] not in made),
++                    None)
++        if into is None:
++            return  # it is booked once the room has its next period
+     ident = store.next_id(conn)
+     conn.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+-                 (ident, ref, part, kind, staff, period, period, cents, day))
+-    log.info("booked item=%s ref=%s part=%d staff=%s period=%s cents=%d", ident, ref, part, staff, period, cents)
++                 (ident, ref, part, kind, staff, for_period, into, cents, day))
++    log.info("booked item=%s ref=%s part=%d staff=%s period=%s cents=%d", ident, ref, part, staff, for_period, cents)
+ 
+ 
+@@ -22,18 +30,14 @@ def _seen(conn, ref, part):
+ def book(conn, room, day):
+     """The credits and give-backs of the discount room that have no item yet."""
+-    reported = {row["period"] for row in conn.execute("SELECT DISTINCT period FROM reports")}
+     credits = room.execute("SELECT id, staff, period, cents, 1 AS part FROM credits WHERE day < ? ORDER BY id", (day,)).fetchall()
+     for row in credits:
+-        # a report that was made stays as it is, and so do the items it was made of
+-        if row["period"] in reported or _seen(conn, row["id"], row["part"]):
+-            continue
+-        _add(conn, row["id"], row["part"], "discount", row["staff"], row["period"], row["cents"], day)
++        if not _seen(conn, row["id"], row["part"]):
++            add(conn, room, row["id"], row["part"], "discount", row["staff"], row["period"], row["cents"], day)
+     for row in room.execute("SELECT g.return_id, g.staff, g.cents, g.day, c.period FROM givebacks g JOIN credits c "
+                             "ON c.order_no = g.order_no AND c.corrects IS NULL ORDER BY g.return_id").fetchall():
+-        if row["period"] in reported or _seen(conn, row["return_id"], 0):
+-            continue
+-        came = room.execute("SELECT id FROM periods WHERE ? BETWEEN first_day AND last_day", (row["day"],)).fetchone()
+-        _add(conn, row["return_id"], 0, "giveback", row["staff"], came["id"] if came else row["period"], -row["cents"],
+-             day)
++        if not _seen(conn, row["return_id"], 0):
++            came = room.execute("SELECT id FROM periods WHERE ? BETWEEN first_day AND last_day", (row["day"],)).fetchone()
++            add(conn, room, row["return_id"], 0, "giveback", row["staff"], came["id"] if came else row["period"],
++                -row["cents"], day)
+ 
+ 
+diff --git a/ledger_service/staff_payroll/correct.py b/ledger_service/staff_payroll/correct.py
+new file mode 100644
+index 0000000..e74e188
+--- /dev/null
++++ b/ledger_service/staff_payroll/correct.py
+@@ -0,0 +1,36 @@
++"""Makes the items of each person and period add up to what the person got. What a report was made of stays."""
++import logging
++
++from ledger_service.staff_payroll import book
++
++log = logging.getLogger("correct")
++
++
++def correct(conn, room, day):
++    """Returns how many corrections it wrote."""
++    with conn:
++        # an item of a report that is not made yet is changed in place: a give-back belongs to the period of its credit
++        made = {row["period"] for row in conn.execute("SELECT DISTINCT period FROM reports")}
++        for row in room.execute("SELECT g.return_id, c.period FROM givebacks g JOIN credits c ON c.order_no = g.order_no "
++                                "AND c.corrects IS NULL").fetchall():
++            for item in conn.execute("SELECT id, in_period FROM items WHERE ref = ? AND for_period != ?",
++                                     (row["return_id"], row["period"])).fetchall():
++                if item["in_period"] not in made:
++                    conn.execute("UPDATE items SET for_period = ? WHERE id = ?", (row["period"], item["id"]))
++        book.book(conn, room, day)
++        due = {}
++        for staff, period, cents in room.execute("SELECT staff, period, SUM(cents) FROM credits GROUP BY staff, period"):
++            due[(staff, period)] = cents
++        for staff, period, cents in room.execute(
++                "SELECT c.staff, c.period, SUM(g.cents) FROM givebacks g JOIN credits c ON c.order_no = g.order_no "
++                "AND c.corrects IS NULL GROUP BY c.staff, c.period"):
++            due[(staff, period)] -= cents
++        had = {}
++        for staff, period, cents in conn.execute("SELECT staff, for_period, SUM(cents) FROM items GROUP BY staff, for_period"):
++            had[(staff, period)] = cents
++        wrong = [key for key in sorted(set(due) | set(had)) if due.get(key, 0) != had.get(key, 0)]
++        for staff, period in wrong:
++            difference = due.get((staff, period), 0) - had.get((staff, period), 0)
++            book.add(conn, room, "correct-%s-%s-%s" % (day, staff, period), 0, "correction", staff, period, difference, day)
++    log.info("corrections=%d", len(wrong))
++    return len(wrong)
+diff --git a/tests/test_c034_payroll.py b/tests/test_c034_payroll.py
+new file mode 100644
+index 0000000..d2d084f
+--- /dev/null
++++ b/tests/test_c034_payroll.py
+@@ -0,0 +1,23 @@
++import unittest
++
++from ledger_service.staff_payroll import book, store
++from settlement_worker.staff_room import store as room_store
++
++
++class Test(unittest.TestCase):
++    def setUp(self):
++        self.conn, self.room = store.connect(":memory:"), room_store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        self.addCleanup(self.room.close)
++        self.room.execute("INSERT INTO periods VALUES ('P1', '2026-01-01', '2026-01-28', 3000)")
++        self.room.execute("INSERT INTO periods VALUES ('P2', '2026-01-29', '2026-02-25', 3000)")
++        self.room.execute("INSERT INTO credits VALUES ('SC-1', 'TC1', 'E-1', 'P1', '2026-01-10', 500, 'open', NULL, NULL)")
++
++    def back(self, day):
++        self.room.execute("INSERT INTO givebacks VALUES ('SR-1', 'TC1', 'E-1', 100, ?)", (day,))
++        book.run(self.conn, self.room, day)
++        return self.conn.execute("SELECT for_period, in_period FROM items WHERE ref = 'SR-1'").fetchone()[:2]
++
++    def test_what_comes_back_after_the_report(self):
++        book.run(self.conn, self.room, "2026-02-02")
++        self.assertEqual(tuple(self.back("2026-02-03")), ("P2", "P2"))

@@ -1,5 +1,4 @@
 """Ways to be wrong that the hidden test has to stop, each made on the reference. See spoil.py."""
-NEWEST = "(SELECT id FROM credits ORDER BY CAST(substr(id, 4) AS INTEGER) DESC LIMIT 1)"
 FIRST = "(SELECT id FROM credits WHERE corrects IS NULL ORDER BY CAST(substr(id, 4) AS INTEGER) LIMIT 1)"
 NEW = "INSERT INTO credits SELECT 'SC-999999', %s, %s, period, day, 0, %s, NULL, %s FROM credits c WHERE c.id = " + FIRST
 TWO = ("CREATE TEMP TABLE two AS SELECT a.id one, b.id other, a.cents had FROM credits a JOIN credits b ON a.staff = b.staff "
@@ -39,11 +38,11 @@ def written_off_while_open(after):
 
 
 def below_nothing(after):
-    """A new give-back below nothing, made up for on an open credit: the person still gets the same."""
+    """A give-back of the night after the repair below nothing, made up for on an open credit: the person gets the same."""
     back, cents, credit = next(tuple(row) for row in after["staff_room"].execute(
         "SELECT g.return_id, g.cents, a.id FROM givebacks g JOIN credits f ON f.order_no = g.order_no AND f.corrects IS NULL "
         "JOIN credits a ON a.staff = f.staff AND a.period = f.period AND a.state = 'open' AND a.cents > g.cents "
-        "WHERE EXISTS (SELECT 1 FROM givebacks o WHERE o.order_no = g.order_no AND o.day < g.day) ORDER BY g.return_id, a.id"))
+        "WHERE g.day = (SELECT MAX(day) FROM givebacks) ORDER BY g.return_id, a.id"))
     return ("UPDATE givebacks SET cents = -1 WHERE return_id = '%s'; UPDATE credits SET cents = cents - %d WHERE id = '%s'"
             % (back, cents + 1, credit))
 
@@ -98,10 +97,10 @@ RECORDS = [
      "UPDATE orders SET entitled = 0 WHERE order_no = (SELECT MIN(order_no) FROM orders WHERE entitled = 1)"),
     ("a line counts that should not", "staff_room",
      "UPDATE lines SET eligible = 1 - eligible WHERE rowid = (SELECT MIN(rowid) FROM lines WHERE eligible = 0)"),
-    ("a credit has another day", "staff_room", "UPDATE credits SET day = date(day, '-1 day') WHERE id = " + NEWEST),
-    ("a scan sent twice is given back", "staff_room",
-     "INSERT INTO givebacks SELECT r.id, r.order_no, c.staff, 0, '2026-01-01' FROM returns r JOIN credits c ON c.order_no = "
-     "r.order_no AND c.corrects IS NULL WHERE r.id NOT IN (SELECT return_id FROM givebacks) LIMIT 1"),
+    ("a credit has another day", "staff_room", "UPDATE credits SET day = date(day, '-1 day') WHERE id = " + FIRST),
+    ("a credit of nothing is in the four weeks after its own", "staff_room",
+     "UPDATE credits SET period = 'PP-4' WHERE id = (SELECT id FROM credits WHERE corrects IS NULL AND cents = 0 AND day = "
+     "(SELECT last_day FROM periods WHERE id = 'PP-3') ORDER BY id DESC LIMIT 1)"),
 ]
 
 _CO, _SW, _LS = "checkout-api/checkout_api/", "settlement-worker/settlement_worker/", "ledger-service/ledger_service/"
@@ -113,29 +112,40 @@ CODE = [
      '(message.get("last_day") or str(__import__("datetime").date.fromisoformat(day) - __import__("datetime").timedelta(1)), day,'),
     ("somebody who comes back keeps the last day", _NOTICE, "shop = excluded.shop, last_day = NULL", "shop = excluded.shop"),
     ("a group with a kind counts", _PRICE, 'line["group"].split("/")[0]', 'line["group"]'),
-    ("the morning after, whatever the driver said", _RUN, "    if done:\n", "    if False:\n"),
-    ("a Sunday counts", _RUN, "day.weekday() == 6:", "day.weekday() == 7:"),
-    ("one give-back an order", _RUN, "WHERE r.order_no = ? AND r.line = ?", "WHERE r.order_no = ? AND ? > 0"),
-    ("two things of an order brought back at once count once", _RUN,
-     '''WHERE r.order_no = ? AND r.line = ?",
-                            (row["order_no"], row["line"])''',
-     '''WHERE r.order_no = ? AND (r.line = ? OR r.at = ?)",
-                            (row["order_no"], row["line"], row["at"])'''),
-    ("the same line twice", _RUN, "WHERE r.order_no = ? AND r.line = ?", "WHERE r.id = '' AND r.order_no = ? AND r.line = ?"),
+    ("the last day of a period is not in it", _RUN, "? BETWEEN first_day AND last_day\", (day,))",
+     "? >= first_day AND ? < last_day\", (day, day))"),
+    ("the first day of a period is not in it", _RUN, "? BETWEEN first_day AND last_day\", (day,))",
+     "? > first_day AND ? <= last_day\", (day, day))"),
+    ("a give-back takes what the article earned", _RUN,
+     'cents = max(0, net(conn, credit["staff"], credit["period"]) - target(conn, credit["staff"], credit["period"], rate))',
+     'cents = conn.execute("SELECT cents FROM lines WHERE order_no = ? AND line = ?", (row["order_no"], row["line"])).fetchone()'
+     '[0] * rate // 100'),
     ("a give-back without the ceiling", _RUN, 'return min(ceiling, kept(conn, staff, period) * rate // 100)',
      "return kept(conn, staff, period) * rate // 100"),
-    ("an item for each part", _BOOK,
-     '''if not _seen(conn, row["id"]):
-            add(conn, room, row["id"], "discount", row["staff"], row["period"], row["cents"], day)''',
-     '''for part, in room.execute("SELECT h.part FROM handovers h JOIN credits c USING (order_no) WHERE c.id = ? AND "
-                                  "h.received_at < ?", (row["id"], day)).fetchall():
-            if not conn.execute("SELECT 1 FROM items WHERE ref = ? AND part = ?", (row["id"], part)).fetchone():
-                add(conn, room, row["id"], "discount", row["staff"], row["period"], row["cents"], day, part)'''),
+    ("a give-back counts in the four weeks it comes in", _BOOK,
+     'add(conn, room, row["return_id"], 0, "giveback", row["staff"], row["period"], -row["cents"], day)',
+     'came = room.execute("SELECT id FROM periods ORDER BY first_day DESC").fetchone()["id"]\n            '
+     'add(conn, room, row["return_id"], 0, "giveback", row["staff"], came, -row["cents"], day)'),
     ("a report is a cent off", _BOOK, 'row["staff"], row["cents"], day))', 'row["staff"], row["cents"] + 1, day))'),
     ("what comes late goes into the last period", _BOOK, 'room.execute("SELECT id FROM periods ORDER BY first_day")',
      'room.execute("SELECT id FROM periods ORDER BY first_day DESC")'),
     ("what comes late is booked in its own period", _BOOK, "    if into in made:\n", "    if False:\n"),
     ("what comes late goes into the period after its own", _BOOK, 'if row["id"] not in made),',
      'if row["id"] > for_period),'),
-    ("a team order gives back once", _PANTRY, "WHERE r.order_no = ? AND r.line = ?", "WHERE r.order_no = ? AND ? > 0"),
+    ("a return of nothing is not counted as gone", _RUN, 'WHERE g.staff = ?", (staff,))}', 'WHERE g.staff = ? AND (g.cents > 0 OR g.rowid = (SELECT MAX(rowid) FROM givebacks))", (staff,))}'),
+    ("nothing goes off just under the ceiling", _RUN,
+     'cents = max(0, net(conn, credit["staff"], credit["period"]) - target(conn, credit["staff"], credit["period"], rate))',
+     'cents = max(0, net(conn, credit["staff"], credit["period"]) - target(conn, credit["staff"], credit["period"], rate)) '
+     'if target(conn, credit["staff"], credit["period"], rate) < 2800 else 0'),
+    ("a report leaves the give-backs out", _BOOK, "FROM items WHERE in_period = ? GROUP BY staff",
+     "FROM items WHERE in_period = ? AND cents > 0 GROUP BY staff"),
+    ("a give-back is for the four weeks of the run", _BOOK, "staff, for_period, into, cents, day))",
+     'staff, (room.execute("SELECT id FROM periods WHERE ? BETWEEN first_day AND last_day", (day,)).fetchone()["id"] '
+     'if cents < 0 and into == for_period else for_period), into, cents, day))'),
+    ("a report that was made is brought up to date", _BOOK, "staff, for_period, into, cents, day))",
+     'staff, for_period, into, cents, day))\n    conn.execute("UPDATE reports SET cents = cents + ? WHERE period = ? AND '
+     'staff = ?", (cents, for_period, staff)) if into != for_period else None'),
+    ("a team order gives back the whole price", _PANTRY, 'cents = max(0, order["paid"] - (order["cents"] - gone - row["cents"]) - given)',
+     'cents = row["cents"]'),
+    ("a team order forgets what it gave before", _PANTRY, ' - given)', ')'),
 ]

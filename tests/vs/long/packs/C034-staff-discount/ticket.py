@@ -6,8 +6,8 @@ SIBLING = "same fault"
 CHANGELOG = {
     "checkout-api": "Somebody who has given notice keeps the staff discount up to their last day, and alcohol, tobacco and "
                     "infant formula are left out under the new product groups.",
-    "settlement-worker": "The staff discount counts in the period of the handover, and every article that comes back gives "
-                         "its room back, for people and for team orders.",
-    "ledger-service": "The pay report books an order in two parts once and carries what comes after a report into the next "
-                      "one.",
+    "settlement-worker": "The staff discount counts on the last day of a period too, and a return takes off no more than "
+                         "what is left of the order calls for, for people and for team orders.",
+    "ledger-service": "The pay report books a give-back to the four weeks of its credit and carries what comes after a "
+                      "report into the next one.",
 }

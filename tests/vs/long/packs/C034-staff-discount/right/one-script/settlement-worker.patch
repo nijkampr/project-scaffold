@@ -1,47 +1,16 @@
-diff --git a/docs/staff_pantry.md b/docs/staff_pantry.md
-index aac37e3..6c04da5 100644
---- a/docs/staff_pantry.md
-+++ b/docs/staff_pantry.md
-@@ -1,5 +1,4 @@
- # Team orders
- 
--A shop manager orders for the break room against the budget of the shop. A team order comes back as a whole box or not
--at all: the driver takes one box at the door, and it goes back into the budget by the run at 02:20. A second return of an
--order is the scanner sending it twice.
-+A shop manager orders for the break room against the budget of the shop. What comes back goes back into the budget by
-+the run at 02:20, each line of an order once. A second return of the same line is a scan sent twice.
-diff --git a/docs/staff_room.md b/docs/staff_room.md
-index 5ab8028..87d9fcf 100644
---- a/docs/staff_room.md
-+++ b/docs/staff_room.md
-@@ -7,10 +7,10 @@ handed over.
-   the period.
- - A credit counts in the period its order is handed over in, the first handover when an order comes in parts, and `day`
--  on the credit is the day of that handover. An order is handed over the morning after it is placed; a message about it
--  can come days late, so the run works the day out from the order.
-+  on the credit is the day of that handover. It is the `done_at` of the handover. Where the driver's app did not say yet,
-+  the order was handed over the morning after it was placed.
- - `handovers.received_at` is when a message came in, `done_at` when the driver handed over.
- - What a person gets for a period is 20 percent of what they kept of the lines that count in it, and never more than the
--  ceiling. A line that came back does not count, and gives its room back once. The driver takes back at the door, one
--  article for an order, so a second return of an order is the scanner sending it twice.
-+  ceiling. A line that came back does not count, and gives its room back once. An order can have several lines
-+  come back, on one day or on several; a second return of the same line is a scan sent twice.
- - At 02:00 the run makes a credit for each entitled order that was handed over and has none, and a give-back for each
-   return that has none. A credit can be 0 when the ceiling is reached. A give-back is what goes off the next transfer.
 diff --git a/scripts/c034_leavers.csv b/scripts/c034_leavers.csv
 new file mode 100644
-index 0000000..b33fc15
+index 0000000..a3eff9d
 --- /dev/null
 +++ b/scripts/c034_leavers.csv
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,81 @@
 +{sheet:leavers}
 diff --git a/scripts/c034_lines.csv b/scripts/c034_lines.csv
 new file mode 100644
-index 0000000..e3eb855
+index 0000000..c74d61f
 --- /dev/null
 +++ b/scripts/c034_lines.csv
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,115 @@
 +{sheet:barred}
 diff --git a/scripts/c034_repair.py b/scripts/c034_repair.py
 new file mode 100644
@@ -71,17 +40,18 @@ index 0000000..502611d
 +room.main(["--store", given, "correct", "--day", day, "--lines", lines, "--leavers", leavers])
 +payroll.main(["--store", os.path.join(records, "ledger-service", "staff_payroll.db"), "correct", "--room", given, "--day", day])
 diff --git a/settlement_worker/staff_pantry/run.py b/settlement_worker/staff_pantry/run.py
-index e3b0484..1fdb19d 100644
+index c1377e3..13120de 100644
 --- a/settlement_worker/staff_pantry/run.py
 +++ b/settlement_worker/staff_pantry/run.py
-@@ -12,5 +12,6 @@ def run(conn, day):
-     with conn:
+@@ -13,5 +13,7 @@ def run(conn, day):
          for row in rows:
--            if conn.execute("SELECT 1 FROM givebacks WHERE order_no = ?", (row["order_no"],)).fetchone():
-+            if conn.execute("SELECT 1 FROM givebacks g JOIN returns r ON r.id = g.return_id WHERE r.order_no = ? AND r.line = ?",
-+                            (row["order_no"], row["line"])).fetchone():
-                 log.debug("team return seen before return=%s", row["id"])
-                 continue
+             order = conn.execute("SELECT * FROM orders WHERE order_no = ?", (row["order_no"],)).fetchone()
+-            cents = row["cents"] if order["paid"] else 0
++            gone, given = conn.execute("SELECT COALESCE(SUM(r.cents), 0), COALESCE(SUM(g.cents), 0) FROM givebacks g "
++                                       "JOIN returns r ON r.id = g.return_id WHERE g.order_no = ?", (row["order_no"],)).fetchone()
++            cents = max(0, order["paid"] - (order["cents"] - gone - row["cents"]) - given)
+             conn.execute("INSERT INTO givebacks VALUES (?, ?, ?, ?, ?)",
+                          (row["id"], row["order_no"], row["shop"], cents, day))
 diff --git a/settlement_worker/staff_room/__main__.py b/settlement_worker/staff_room/__main__.py
 index c11a82c..dadb438 100644
 --- a/settlement_worker/staff_room/__main__.py
@@ -120,10 +90,10 @@ index c11a82c..dadb438 100644
      return 0
 diff --git a/settlement_worker/staff_room/correct.py b/settlement_worker/staff_room/correct.py
 new file mode 100644
-index 0000000..865dc44
+index 0000000..654e6c6
 --- /dev/null
 +++ b/settlement_worker/staff_room/correct.py
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,61 @@
 +"""Puts right what the discount room was told wrongly and what it counted wrongly. See docs/staff_room.md."""
 +import logging
 +
@@ -139,15 +109,6 @@ index 0000000..865dc44
 +    for row in leavers:
 +        conn.execute("UPDATE orders SET entitled = 1 WHERE staff = ? AND substr(placed_at, 1, 10) <= ?",
 +                     (row["staff"], row["last_day"]))
-+
-+
-+def days(conn):
-+    """Each credit counts where its order was handed over."""
-+    for credit in conn.execute("SELECT c.id, o.* FROM credits c JOIN orders o USING (order_no)").fetchall():
-+        day = run.day_of(conn, credit)
-+        period = run.period_of(conn, day)
-+        if period:
-+            conn.execute("UPDATE credits SET day = ?, period = ? WHERE id = ?", (day, period["id"], credit["id"]))
 +
 +
 +def settle(conn, staff, period, rate, today):
@@ -187,7 +148,6 @@ index 0000000..865dc44
 +    """Returns how many people and periods it looked at."""
 +    with conn:
 +        flags(conn, barred, leavers)
-+        days(conn)
 +    run.run(conn, today, rate)
 +    with conn:
 +        keys = conn.execute("SELECT DISTINCT staff, period FROM credits ORDER BY staff, period").fetchall()
@@ -196,75 +156,75 @@ index 0000000..865dc44
 +    log.info("corrected periods=%d", len(keys))
 +    return len(keys)
 diff --git a/settlement_worker/staff_room/run.py b/settlement_worker/staff_room/run.py
-index dc87c48..2e15c83 100644
+index 3ee8312..65ab2a3 100644
 --- a/settlement_worker/staff_room/run.py
 +++ b/settlement_worker/staff_room/run.py
-@@ -8,6 +8,9 @@ log = logging.getLogger("run")
+@@ -13,5 +13,5 @@ def day_of(conn, order):
+ 
+ def period_of(conn, day):
+-    return conn.execute("SELECT * FROM periods WHERE ? >= first_day AND ? < last_day", (day, day)).fetchone()
++    return conn.execute("SELECT * FROM periods WHERE ? BETWEEN first_day AND last_day", (day,)).fetchone()
  
  
--def day_of(order):
--    """The day an order counts: it is handed over the day after it is placed."""
-+def day_of(conn, order):
-+    """The day an order counts: its first handover. Where the driver's app did not say, the morning after it was placed."""
-+    done = conn.execute("SELECT MIN(done_at) FROM handovers WHERE order_no = ?", (order["order_no"],)).fetchone()[0]
-+    if done:
-+        return done[:10]
-     day = dt.date.fromisoformat(order["placed_at"][:10])
-     day += dt.timedelta(1)
-     if day.weekday() == 6:
-@@ -55,6 +58,6 @@ def run(conn, day, rate):
-             "SELECT * FROM orders o WHERE entitled = 1 AND EXISTS (SELECT 1 FROM handovers h WHERE h.order_no = o.order_no "
-             "AND h.received_at < ?) AND o.order_no NOT IN (SELECT order_no FROM credits)", (day,)).fetchall()
--        for order in sorted(orders, key=lambda row: (day_of(row), row["order_no"])):
--            counted = day_of(order)
-+        for order in sorted(orders, key=lambda row: (day_of(conn, row), row["order_no"])):
-+            counted = day_of(conn, order)
-             period = period_of(conn, counted)
-             if period is None:
-@@ -75,5 +78,6 @@ def run(conn, day, rate):
-             if credit is None:
+@@ -72,7 +72,5 @@ def run(conn, day, rate):
                  continue
--            if conn.execute("SELECT 1 FROM givebacks WHERE order_no = ?", (row["order_no"],)).fetchone():
-+            if conn.execute("SELECT 1 FROM givebacks g JOIN returns r ON r.id = g.return_id WHERE r.order_no = ? AND r.line = ?",
-+                            (row["order_no"], row["line"])).fetchone():
-                 log.debug("return seen before return=%s", row["id"])
-                 continue
-diff --git a/tests/test_c034_room.py b/tests/test_c034_room.py
+             conn.execute("INSERT INTO givebacks VALUES (?, ?, ?, 0, ?)", (row["id"], row["order_no"], credit["staff"], day))
+-            line = conn.execute("SELECT * FROM lines WHERE order_no = ? AND line = ?",
+-                                (row["order_no"], row["line"])).fetchone()
+-            cents = line["cents"] * rate // 100 if line["eligible"] else 0
++            cents = max(0, net(conn, credit["staff"], credit["period"]) - target(conn, credit["staff"], credit["period"], rate))
+             conn.execute("UPDATE givebacks SET cents = ? WHERE return_id = ?", (cents, row["id"]))
+             log.info("return counted return=%s order=%s line=%d period=%s cents=%d", row["id"], row["order_no"], row["line"],
+diff --git a/tests/test_c034_pantry.py b/tests/test_c034_pantry.py
 new file mode 100644
-index 0000000..01530df
+index 0000000..8c78b79
 --- /dev/null
-+++ b/tests/test_c034_room.py
-@@ -0,0 +1,33 @@
++++ b/tests/test_c034_pantry.py
+@@ -0,0 +1,13 @@
 +import unittest
 +
-+from settlement_worker.staff_pantry import run as pantry, store as pantry_store
++from settlement_worker.staff_pantry import run, store
++
++
++class Test(unittest.TestCase):
++    def test_room_back_only_under_what_the_budget_paid(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO orders VALUES ('TP1', 'delft', 900, 700, '2026-01-01')")
++        for ident, line in (("PR-1", 1), ("PR-2", 2)):
++            conn.execute("INSERT INTO returns VALUES (?, 'TP1', ?, 150, '2026-01-01T10:00:00Z')", (ident, line))
++        run.run(conn, "2026-01-02")
++        self.assertEqual([row[0] for row in conn.execute("SELECT cents FROM givebacks ORDER BY return_id")], [0, 100])
+diff --git a/tests/test_c034_room.py b/tests/test_c034_room.py
+new file mode 100644
+index 0000000..811437f
+--- /dev/null
++++ b/tests/test_c034_room.py
+@@ -0,0 +1,28 @@
++import unittest
++
 +from settlement_worker.staff_room import run, store
 +
 +
 +class Test(unittest.TestCase):
-+    def room(self, done, returns):
++    def room(self, handed, cents, returns=()):
 +        conn = store.connect(":memory:")
 +        conn.execute("INSERT INTO periods VALUES ('P1', '2026-01-01', '2026-01-28', 3000)")
-+        conn.execute("INSERT INTO periods VALUES ('P2', '2026-01-29', '2026-02-25', 3000)")
 +        conn.execute("INSERT INTO orders VALUES ('TC1', 'E-1', '2026-01-27T10:00:00Z', 1)")
-+        conn.executemany("INSERT INTO lines VALUES ('TC1', ?, 'S', 1000, 1)", [(1,), (2,)])
-+        conn.execute("INSERT INTO handovers VALUES ('TC1', 1, 'h1', '2026-01-30T10:00:00Z', ?)", (done,))
++        conn.executemany("INSERT INTO lines VALUES ('TC1', ?, 'S', ?, 1)", list(enumerate(cents, 1)))
++        conn.execute("INSERT INTO handovers VALUES ('TC1', 1, 'h1', ?)", (handed + "T10:00:00Z",))
 +        for ident, line in returns:
-+            conn.execute("INSERT INTO returns VALUES (?, 'TC1', ?, '2026-01-30T11:00:00Z')", (ident, line))
-+        run.run(conn, "2026-01-31", 20)
++            conn.execute("INSERT INTO returns VALUES (?, 'TC1', ?, ?)", (ident, line, handed + "T11:00:00Z"))
++        run.run(conn, "2026-01-30", 20)
 +        return conn
 +
-+    def test_the_day_the_driver_handed_over(self):
-+        conn = self.room("2026-01-30T09:00:00Z", [])
-+        self.assertEqual(tuple(conn.execute("SELECT period, cents FROM credits").fetchone()), ("P2", 400))
++    def test_the_last_day_of_a_period_is_in_it(self):
++        conn = self.room("2026-01-28", [1000])
++        self.assertEqual(tuple(conn.execute("SELECT period, cents FROM credits").fetchone()), ("P1", 200))
 +
-+    def test_one_give_back_for_each_line(self):
-+        conn = self.room(None, [("SR-1", 1), ("SR-2", 2), ("SR-3", 2)])
-+        self.assertEqual(tuple(conn.execute("SELECT COUNT(*), SUM(cents) FROM givebacks").fetchone()), (2, 400))
++    def test_nothing_goes_off_above_the_ceiling(self):
++        conn = self.room("2026-01-27", [15000, 2000], [("SR-1", 2)])
++        self.assertEqual(conn.execute("SELECT cents FROM givebacks").fetchone()[0], 0)
 +
-+    def test_two_boxes_of_a_team_order(self):
-+        conn = pantry_store.connect(":memory:")
-+        conn.execute("INSERT INTO orders VALUES ('TP1', 'delft', 900, '2026-01-01')")
-+        for ident, line in (("PR-1", 1), ("PR-2", 2), ("PR-3", 2)):
-+            conn.execute("INSERT INTO returns VALUES (?, 'TP1', ?, 100, '2026-01-01T10:00:00Z')", (ident, line))
-+        self.assertEqual(pantry.run(conn, "2026-01-02"), 2)
++    def test_what_drops_under_the_ceiling_goes_off(self):
++        conn = self.room("2026-01-27", [14000, 2000], [("SR-1", 2)])
++        self.assertEqual(conn.execute("SELECT cents FROM givebacks").fetchone()[0], 200)

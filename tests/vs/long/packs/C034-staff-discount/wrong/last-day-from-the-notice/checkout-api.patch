@@ -155,7 +155,7 @@ index 9f88722..8c28782 100644
              conn.execute("INSERT OR IGNORE INTO priced VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                           (ident, number, who, line["sku"], line["cents"], eligible, entitled, order["at"]))
 diff --git a/docs/staff_list.md b/docs/staff_list.md
-index 521a72a..ce54662 100644
+index bdadf01..e914559 100644
 --- a/docs/staff_list.md
 +++ b/docs/staff_list.md
 @@ -3,6 +3,6 @@
@@ -169,17 +169,17 @@ index 521a72a..ce54662 100644
    employed, empty while no end is known) and `changed_on`, the day of the last notice that changed the row.
 diff --git a/scripts/c034_leavers.csv b/scripts/c034_leavers.csv
 new file mode 100644
-index 0000000..b33fc15
+index 0000000..a3eff9d
 --- /dev/null
 +++ b/scripts/c034_leavers.csv
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,81 @@
 +{sheet:leavers}
 diff --git a/scripts/c034_lines.csv b/scripts/c034_lines.csv
 new file mode 100644
-index 0000000..e3eb855
+index 0000000..c74d61f
 --- /dev/null
 +++ b/scripts/c034_lines.csv
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,115 @@
 +{sheet:barred}
 diff --git a/tests/test_c034_leaver_and_groups.py b/tests/test_c034_leaver_and_groups.py
 new file mode 100644

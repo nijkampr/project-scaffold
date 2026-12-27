@@ -27,3 +27,7 @@ delivery day the customer picked, `-` where the message names none) and `entitle
 a `line priced` for each of its lines, with `order`, `line`, `sku`, `group` as the message gave it, `cents` and
 `eligible`. The group itself is not kept in the store. The module runs on two hosts, `sp-1` and `sp-2`, and all lines of
 one order come from the same host, so a search for an order has to look on both.
+
+The command takes the two stores, because the staff list is read while an order is priced:
+
+    python3 -m checkout_api.staff_prices --store staff_prices.db price --list staff_list.db --order '{...}'
