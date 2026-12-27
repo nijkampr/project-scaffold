@@ -28,6 +28,7 @@ _CLOSE, _RULES = "checkout_api/fee_close/close.py", "checkout_api/fee_close/rule
 _CHARGE, _COLLECT = "settlement_worker/fee_debits/charge.py", "settlement_worker/fee_debits/collect.py"
 _BOOK, _HALL = "ledger_service/fee_books/book.py", "ledger_service/fee_hall/count.py"
 _WAIVERS = "checkout_api/fee_close/waivers.py"
+_INTAKE = "settlement_worker/fee_debits/intake.py"
 
 FIRST = "fees: what a delivery costs, closed the evening before"
 WAIVE = "waivers: taken at closing, so that a cancelled order keeps its free delivery"
@@ -600,14 +601,6 @@ def logged(s, orders, waivers, deliveries, charges, credits, messages, entries):
         if w["used"] in burnt:
             o = by_order[w["used"]]
             s.mark(w["id"], *spoil(w["id"], "burnt", o["deliver"] - 1, o["kind"]))
-    for v in deliveries:
-        o = v["order"]
-        s.log("fee-debits", "fd-1", v["at"] + r.between(100, 4000), "INFO", "intake",
-              "delivery reported delivery=%s order=%s part=%d hall=%s" % (v["id"], o["order"], v["part"], v["hall"]))
-    for o in orders:
-        if o["closed"] and o.get("door") and o["door"]["sync"] <= s.end:
-            s.log("fee-debits", "fd-1", o["door"]["sync"], "INFO", "intake", "door report in order=%s why=%s at=%s" % (
-                o["order"], o["door"]["why"], s.stamp(o["door"]["at"])))
     for c in charges:
         o = c["order"]
         tags = []
@@ -621,6 +614,29 @@ def logged(s, orders, waivers, deliveries, charges, credits, messages, entries):
         s.mark(c["id"], *c["tags"])
         s.log("fee-debits", "fd-1", c["ms"], "INFO", "charge", "charged charge=%s order=%s delivery=%s cents=%d" % (
             c["id"], o["order"], c["van"]["id"], c["cents"]), *c["tags"])
+    # the second van of an order and what the driver noted show a fault as much as the charge does
+    second = {c["van"]["id"]: c for c in charges if c["van"]["part"] == 2}
+    for v in deliveries:
+        o, c, tags = v["order"], second.get(v["id"]), []
+        if c:
+            tags = spoil(v["id"], "parts", c["day"], o["kind"], "not-bank")
+            s.mark(v["id"], *tags)
+            s.mark(o["order"], *tags)
+        s.log("fee-debits", "fd-1", v["at"] + r.between(100, 4000), "INFO", "intake",
+              "delivery reported delivery=%s order=%s part=%d hall=%s" % (v["id"], o["order"], v["part"], v["hall"]), *tags)
+    taken = {c["order"]["order"]: c for c in charges if c.get("door")}
+    for o in orders:
+        if o["closed"] and o.get("door") and o["door"]["sync"] <= s.end:
+            c, tags = taken.get(o["order"]), []
+            if c:
+                tags = spoil(o["order"], "door", c["day"], o["kind"])
+                s.mark(o["order"], *tags)
+            s.log("fee-debits", "fd-1", o["door"]["sync"], "INFO", "intake", "door report in order=%s why=%s at=%s" % (
+                o["order"], o["door"]["why"], s.stamp(o["door"]["at"])), *tags)
+    # one delivery that has nothing to do with any of it, and the ticket the setting of the new price names, which dates it
+    s.mark(next(v["id"] for v in deliveries if len(v["order"]["vans"]) == 1 and not v["order"]["door"]
+                and not v["order"]["tags"]), "unrelated")
+    s.mark("HB-2608", "price-set")  # the setting record has no id of its own, only the ticket it names
     for day in range(FIRST_DAY + 1, 0):
         out = [c for c in charges if c["collected"] == day]
         if not out:
@@ -740,13 +756,15 @@ def reports(s, orders, waivers, charges, credits, messages):
     if len(later) < 2:
         raise LookupError("no two later orders")
     two = lambda o: o["closed"] and not o["waiver"] and len(o.get("vans", [])) == 2 and not o["door"] and len(charged(o)) == 2 \
-        and o["right"] == o["cents"] and not o["changes"] and not any(c["id"] in paid for c in charged(o))
-    o = pick(lambda o: two(o) and all(c["state"] == "collected" for c in charged(o)))
-    lines.append(("Order %s, %s went off his account two times." % (o["order"], euro(o["cents"])), "parts"))
-    o = pick(lambda o: two(o) and charged(o)[0]["state"] == "open")
+        and o["right"] == o["cents"] and not any(c["id"] in paid for c in charged(o))
+    waiting = lambda o: two(o) and all(c["state"] == "open" for c in charged(o))
+    o = pick(waiting)
+    lines.append(("Order %s, rang to say he is going to be debited %s two times." % (o["order"], euro(o["cents"])), "parts"))
+    o = pick(waiting)
     lines.append(("Order %s, sees two lines of %s for one delivery, nothing taken yet." % (o["order"], euro(o["cents"])), "parts"))
-    o = pick(lambda o: two(o) and o["kind"] == "evening")
-    lines.append(("Order %s, got the drinks separately on %s and pays for delivery double." % (o["order"], day(o)), "parts"))
+    o = pick(waiting)
+    lines.append(("Order %s, got the drinks separately on %s and has a second charge for delivery." % (o["order"], day(o)),
+                  "parts"))
     door = lambda o: (o["closed"] and not o["waiver"] and len(o.get("vans", [])) == 1 and o["door"] and o["right"] == o["cents"]
                       and not o["changes"] and o["order"] not in lost and len(charged(o)) == 1 and charged(o)[0].get("door")
                       and charged(o)[0]["id"] not in paid)
@@ -891,18 +909,32 @@ def build(s):
     lines = reports(s, orders, waivers, charges, credits, messages)
     tracker(s, lines)
     releases(s)
-    s.fault("added", [(CO, FIRST, [_CLOSE]), (CO, ADD, [_CLOSE, "checkout_api/fee_close/basket.py"])],
+    s.fault("added", [(CO, FIRST, [_CLOSE]), (CO, ADD, [_CLOSE, "checkout_api/fee_close/basket.py"]),
+                      (CO, FREE, [_CLOSE, _RULES])],
             (s.day(-9), s.day(-8)), ("added",))
     s.fault("burnt", [(CO, WAIVE, [_WAIVERS, _CLOSE]), (CO, FREE, [_WAIVERS, _CLOSE, _RULES])],
             (s.day(-11), s.day(-10)), ("burnt",))
-    s.fault("parts", (SW, VAN, [_CHARGE]), (s.day(-9), s.day(-10)), ("parts",))
-    s.fault("door", (SW, DOOR, [_CHARGE, _COLLECT]), (s.day(-7), s.day(-8)), ("door",))
-    s.fault("books", (LS, TWICE, [_BOOK]), (s.day(-9), s.day(-10), s.day(-8)), ("books",))
-    s.lead("price", "the new evening price of 5.95, HB-2608", r"evening|5\.95|2608", ["before-price", "not-price"])
+    s.fault("parts", (SW, VAN, [_CHARGE]), s.day(-9), ("parts",))
+    s.fault("door", (SW, DOOR, [_CHARGE, _COLLECT, _INTAKE]), (s.day(-7), s.day(-8)), ("door",))
+    s.fault("books", (LS, TWICE, [_BOOK]), (s.day(-9), s.day(-8)), ("books",))
+    s.lead("price", "the new evening price of 5.95, HB-2608", r"evening|5\.95|2608", ["before-price", "not-price", "price-set"])
     s.lead("bank", "the bank files of release 1.3.0 of fee-debits", r"bank|1\.3\.0", ["before-bank", "not-bank"])
     s.neighbour(LS, HALLS)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
 
 
-NOT_SINCE = {}
+_PLACED = "the day an order of these was placed, when nothing was wrong with it yet"
+_CLOSED = "the price of the order closes as it should"
+_LATER = "a later record of an order that was wrong some days before"
+NOT_SINCE = {
+    "added": {-11: _PLACED, -10: "a hint that was mailed before the price closed", -7: _LATER, -4: _LATER, -1: _LATER},
+    "burnt": {-16: "the day a free delivery was promised, which was right", -9: _LATER},
+    "parts": {-13: _PLACED, -11: _CLOSED,
+              -10: "the day of the second van, which is as it should be: the charge for it is made the next morning",
+              -8: _LATER, -2: _LATER, -1: _LATER},
+    "door": {-11: _PLACED, -10: _PLACED, -9: _CLOSED, -4: _LATER, -1: _LATER},
+    "books": {-20: _PLACED, -19: _CLOSED, -18: "the day of the delivery, which is as it should be",
+              -17: "the carrier's share of the order, booked as it should be", -11: "a hint that was mailed before the price closed",
+              -10: "the day the money is given back: the entry that is missing is the one of the next night", -1: _LATER},
+}
