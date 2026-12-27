@@ -1,0 +1,27 @@
+cause: {right:back}
+since: {right:back}
+proof: {right:back}
+cause: {right:return}
+since: {right:return}
+proof: {right:return}
+cause: {right:week}
+since: {right:week}
+proof: {right:week}
+cause: {right:other}
+since: {right:other}
+proof: {right:other}
+cause: {right:basket}
+since: {right:basket}
+proof: {right:basket}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:price}
+ruled_out: {right:tilburg}
+{reports}
+repair: checkout-api | python3 -m checkout_api.pause_requests --store ../records/checkout-api/pause_requests.db put-right --screen scripts/c029_screen.csv
+repair: checkout-api | python3 -m checkout_api.pause_orders --store ../records/checkout-api/pause_orders.db put-right --day {day:0} --pauses ../records/checkout-api/pause_requests.db --days scripts/c029_days.csv
+repair: settlement-worker | python3 -m settlement_worker.pause_fees --store ../records/settlement-worker/pause_fees.db put-right --day {day:0} --pauses ../records/checkout-api/pause_requests.db --standing ../records/checkout-api/pause_orders.db --days scripts/c029_days.csv
+repair: ledger-service | python3 -m ledger_service.pause_books --store ../records/ledger-service/pause_books.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.pause_hours --store ../records/settlement-worker/pause_hours.db run --day {day:0} --pauses ../records/checkout-api/pause_requests.db --standing ../records/checkout-api/pause_orders.db
+repair: settlement-worker | python3 -m settlement_worker.pause_stock --store ../records/settlement-worker/pause_stock.db run --day {day:0} --pauses ../records/checkout-api/pause_requests.db --standing ../records/checkout-api/pause_orders.db

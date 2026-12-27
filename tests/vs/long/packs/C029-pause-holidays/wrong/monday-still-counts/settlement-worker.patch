@@ -1,0 +1,302 @@
+diff --git a/docs/pause_fees.md b/docs/pause_fees.md
+index 9b7ad42..cddccfc 100644
+--- a/docs/pause_fees.md
++++ b/docs/pause_fees.md
+@@ -18,3 +18,6 @@ A charge for a week that should have been free is `dropped` while it is `open`.
+ `credits` gets a row for it with what was taken. Where a row is there, the money has been given back already. A week
+ that was given back is not charged again, and we never charge after the fact a week we let go free. Rows are not removed.
+ The books follow on their own: they see each charge that is dropped or credited.
++
++`python3 -m settlement_worker.pause_fees --store FILE put-right --day DAY --pauses FILE --standing FILE --days FILE`
++does this for every charge, by the delivery day the customer had that week.
+diff --git a/docs/pause_hours.md b/docs/pause_hours.md
+index dbc9534..dde5694 100644
+--- a/docs/pause_hours.md
++++ b/docs/pause_hours.md
+@@ -4,8 +4,7 @@ A standing order has its hour: nobody else is offered that place.
+ 
+ - `kept` has a row for each delivery of the coming two weeks: `held`, or `free` while the customer is away, when the hour
+   can be offered to others.
+-- At 02:40 the job adds the days that come into view and brings the days of each pause
+-  that is new or has changed in line with it.
++- At 02:40 the job adds the days that come into view and brings the states in line with all the pauses.
+ 
+ ## Putting a kept hour right
+ 
+diff --git a/docs/pause_stock.md b/docs/pause_stock.md
+index 0c9798a..61d4ee9 100644
+--- a/docs/pause_stock.md
++++ b/docs/pause_stock.md
+@@ -4,8 +4,7 @@ The hall holds the goods of a standing order before it is picked.
+ 
+ - `holds` has a row per customer, delivery day and article for the coming week. A delivery of a day has what is in the
+   basket of the customer (`basket` of `pause_orders`), and there is nothing for a day he is away.
+-- At 02:35 the job brings the holds of today and later in line. `parked` has the basket as it was when a customer
+-  paused: the first delivery after the pause is held from that.
++- At 02:35 the job brings the holds of today and later in line.
+ 
+ ## Putting holds right
+ 
+diff --git a/scripts/c029_days.csv b/scripts/c029_days.csv
+new file mode 100644
+index 0000000..77357a2
+--- /dev/null
++++ b/scripts/c029_days.csv
+@@ -0,0 +1 @@
++{sheet:days}
+diff --git a/settlement_worker/pause_fees/__main__.py b/settlement_worker/pause_fees/__main__.py
+index 288bd83..83ff601 100644
+--- a/settlement_worker/pause_fees/__main__.py
++++ b/settlement_worker/pause_fees/__main__.py
+@@ -1,5 +1,6 @@
+ """python3 -m settlement_worker.pause_fees --store PATH run --day DAY --pauses PAUSES --standing STANDING"""
+ import argparse
++import csv
+ import sys
+ import json
+ import os
+@@ -15,6 +16,9 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--day", required=True)
+     one.add_argument("--pauses", required=True)
+     one.add_argument("--standing", required=True)
++    two = parser._subparsers._group_actions[0].add_parser("put-right")
++    for name in ("--day", "--pauses", "--standing", "--days"):
++        two.add_argument(name, required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     others = [sqlite3.connect(path) for path in (args.pauses, args.standing)]
+@@ -24,7 +28,12 @@ def main(argv=None, out=sys.stdout):
+                         "pause_fees.json")
+     with open(path, encoding="utf-8") as handle:
+         cents = json.load(handle)["week_cents"]
+-    run.run(conn, others[0], others[1], args.day, cents)
++    if args.command == "put-right":
++        with open(args.days, newline="") as handle:
++            days = {row["customer"]: (row["until"], int(row["weekday"])) for row in csv.DictReader(handle)}
++        run.give_back(conn, others[0], others[1], args.day, days, "put-right")
++    else:
++        run.run(conn, others[0], others[1], args.day, cents)
+     for other in others:
+         other.close()
+     out.write("done\n")
+diff --git a/settlement_worker/pause_fees/run.py b/settlement_worker/pause_fees/run.py
+index b3ba53b..40f10f8 100644
+--- a/settlement_worker/pause_fees/run.py
++++ b/settlement_worker/pause_fees/run.py
+@@ -15,9 +15,9 @@ def away(pauses, customer, day):
+ 
+ 
+ def free(pauses, row, week):
+-    """Whether the week costs nothing. Pauses are sold in whole weeks, Monday to Sunday, so what is true on
+-    Monday holds for all seven."""
+-    return away(pauses, row["customer"], week)
++    """Whether the week costs nothing: the customer is away on the day his delivery would come."""
++    day = plus(week, row["weekday"])
++    return away(pauses, row["customer"], day) or away(pauses, row["customer"], week) and row["weekday"] < 3
+ 
+ 
+ def charge(conn, pauses, standing, day, cents):
+@@ -35,19 +35,23 @@ def charge(conn, pauses, standing, day, cents):
+         log.info("fee charged charge=%s customer=%s week=%s cents=%d", ident, row["customer"], week, cents)
+ 
+ 
+-def give_back(conn, pauses, standing, day):
++def give_back(conn, pauses, standing, day, days=None, who="run"):
+     """A week the customer turns out to be away for: an open charge is dropped, a collected one is credited."""
+     people = {row["customer"]: row for row in standing.execute("SELECT * FROM standing")}
+     rows = conn.execute("SELECT * FROM charges WHERE state != 'dropped' AND id NOT IN (SELECT charge FROM credits) "
+                         "ORDER BY id").fetchall()
+     for row in rows:
+-        if not free(pauses, people[row["customer"]], row["week"]):
++        person = dict(people[row["customer"]])
++        moved = (days or {}).get(row["customer"])
++        if moved and row["week"] < moved[0]:
++            person["weekday"] = moved[1]
++        if not free(pauses, person, row["week"]):
+             continue
+         if row["state"] == "open":
+             conn.execute("UPDATE charges SET state = 'dropped' WHERE id = ?", (row["id"],))
+             log.info("fee dropped charge=%s customer=%s week=%s", row["id"], row["customer"], row["week"])
+         else:
+-            conn.execute("INSERT INTO credits VALUES (?, ?, ?, 'run')", (row["id"], row["cents"], day))
++            conn.execute("INSERT INTO credits VALUES (?, ?, ?, ?)", (row["id"], row["cents"], day, who))
+             log.info("fee credited charge=%s customer=%s week=%s cents=%d", row["id"], row["customer"], row["week"],
+                      row["cents"])
+ 
+diff --git a/settlement_worker/pause_hours/run.py b/settlement_worker/pause_hours/run.py
+index 5ae71c5..796f8cf 100644
+--- a/settlement_worker/pause_hours/run.py
++++ b/settlement_worker/pause_hours/run.py
+@@ -44,24 +44,7 @@ def calendar(conn, pauses, standing, today):
+                 log.info("hour %s kept=%s customer=%s day=%s", state, ident, person["customer"], day)
+ 
+ 
+-def adjust(conn, pause, old, today):
+-    """Frees the days a pause has, and holds its former ones anew."""
+-    first = min(pause["first_day"], old["first_day"] if old else pause["first_day"])
+-    last = max(pause["last_day"], old["last_day"] if old else pause["last_day"])
+-    rows = conn.execute("SELECT * FROM kept WHERE customer = ? AND day >= ? AND day BETWEEN ? AND ? ORDER BY id",
+-                        (pause["customer"], today, first, last)).fetchall()
+-    for row in rows:
+-        inside = pause["state"] == "on" and pause["first_day"] <= row["day"] <= pause["last_day"]
+-        put(conn, row, "free" if inside else "held", today)
+-
+-
+ def run(conn, pauses, standing, today):
+     calendar(conn, pauses, standing, today)
+-    seen = {row["pause"]: row for row in conn.execute("SELECT * FROM seen")}
+-    for pause in pauses.execute("SELECT * FROM pauses ORDER BY id").fetchall():
+-        old = seen.get(pause["id"])
+-        now = (pause["first_day"], pause["last_day"], pause["state"])
+-        if old and (old["first_day"], old["last_day"], old["state"]) == now:
+-            continue
+-        adjust(conn, pause, old, today)
+-        conn.execute("INSERT OR REPLACE INTO seen VALUES (?, ?, ?, ?)", (pause["id"],) + now)
++    for row in conn.execute("SELECT * FROM kept WHERE day >= ? ORDER BY id", (today,)).fetchall():
++        put(conn, row, "free" if away(pauses, row["customer"], row["day"]) else "held", today)
+diff --git a/settlement_worker/pause_stock/run.py b/settlement_worker/pause_stock/run.py
+index 5f442eb..750b483 100644
+--- a/settlement_worker/pause_stock/run.py
++++ b/settlement_worker/pause_stock/run.py
+@@ -16,31 +16,11 @@ def away(pauses, customer, day):
+ 
+ 
+ def basket_of(conn, pauses, standing, customer, day):
+-    """{sku: qty} a delivery of that day has. The first one after a time away has what was put by when
+-    the absence began: he finds it as he left it."""
+-    kept = conn.execute("SELECT pause FROM parked WHERE customer = ? ORDER BY rowid DESC LIMIT 1", (customer,)).fetchone()
+-    if kept:
+-        found = pauses.execute("SELECT last_day FROM pauses WHERE id = ? AND state = 'on'", (kept["pause"],)).fetchone()
+-        if found and found["last_day"] < day <= plus(found["last_day"], 7):
+-            return {row["sku"]: row["qty"] for row in conn.execute(
+-                "SELECT sku, qty FROM parked WHERE customer = ? AND pause = ?", (customer, kept["pause"]))}
++    """{sku: qty} a delivery of that day has."""
+     return {row["sku"]: row["qty"] for row in standing.execute("SELECT * FROM basket WHERE customer = ?", (customer,))}
+ 
+ 
+-def park(conn, pauses, standing, today):
+-    """Puts the basket by for each pause that is new."""
+-    have = {row["pause"] for row in conn.execute("SELECT DISTINCT pause FROM parked")}
+-    for pause in pauses.execute("SELECT * FROM pauses WHERE state = 'on' AND last_day >= ? ORDER BY made, id",
+-                                (today,)).fetchall():
+-        if pause["id"] in have:
+-            continue
+-        for row in standing.execute("SELECT * FROM basket WHERE customer = ? ORDER BY sku", (pause["customer"],)):
+-            conn.execute("INSERT INTO parked VALUES (?, ?, ?, ?)", (pause["customer"], pause["id"], row["sku"], row["qty"]))
+-        log.info("basket put by pause=%s customer=%s", pause["id"], pause["customer"])
+-
+-
+ def run(conn, pauses, standing, today):
+-    park(conn, pauses, standing, today)
+     old = {}
+     for row in conn.execute("SELECT * FROM holds WHERE day >= ?", (today,)):
+         old.setdefault((row["customer"], row["day"]), {})[row["sku"]] = row["qty"]
+diff --git a/tests/test_c029_fees.py b/tests/test_c029_fees.py
+new file mode 100644
+index 0000000..6fce07e
+--- /dev/null
++++ b/tests/test_c029_fees.py
+@@ -0,0 +1,28 @@
++import sqlite3
++import unittest
++
++from settlement_worker.pause_fees import run, store
++
++PAUSES = ("CREATE TABLE pauses (id TEXT, customer TEXT, first_day TEXT, "
++          "last_day TEXT, state TEXT, made TEXT, changed TEXT);")
++STANDING = "CREATE TABLE standing (customer TEXT, shop TEXT, hall TEXT, weekday INTEGER, hour INTEGER);"
++
++
++def table(*scripts):
++    conn = sqlite3.connect(":memory:")
++    conn.row_factory = sqlite3.Row
++    conn.executescript("".join(scripts))
++    return conn
++
++
++class Item(unittest.TestCase):
++    def test_c029_delivery_day(self):
++        conn, pauses, standing = store.connect(":memory:"), table(PAUSES), table(STANDING)
++        standing.execute("INSERT INTO standing VALUES ('C-1', 'breda', 'utrecht', 3, 10)")
++        pauses.execute("INSERT INTO pauses VALUES ('PS-1', 'C-1', '2026-04-15', '2026-04-17', 'on', 'x', 'x')")
++        run.run(conn, pauses, standing, "2026-04-11", 150)
++        self.assertEqual(conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0], 0)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_c029_hours.py b/tests/test_c029_hours.py
+new file mode 100644
+index 0000000..fd71be2
+--- /dev/null
++++ b/tests/test_c029_hours.py
+@@ -0,0 +1,31 @@
++import sqlite3
++import unittest
++
++from settlement_worker.pause_hours import run, store
++
++PAUSES = ("CREATE TABLE pauses (id TEXT, customer TEXT, first_day TEXT, "
++          "last_day TEXT, state TEXT, made TEXT, changed TEXT);")
++STANDING = "CREATE TABLE standing (customer TEXT, shop TEXT, hall TEXT, weekday INTEGER, hour INTEGER);"
++
++
++def table(*scripts):
++    conn = sqlite3.connect(":memory:")
++    conn.row_factory = sqlite3.Row
++    conn.executescript("".join(scripts))
++    return conn
++
++
++class Item(unittest.TestCase):
++    def test_c029_another_pause_has_the_day(self):
++        conn, pauses, standing = store.connect(":memory:"), table(PAUSES), table(STANDING)
++        standing.execute("INSERT INTO standing VALUES ('C-1', 'breda', 'utrecht', 2, 10)")
++        for ident in ("PS-1", "PS-2"):
++            pauses.execute("INSERT INTO pauses VALUES (?, 'C-1', '2026-04-13', '2026-04-19', 'on', 'x', 'x')", (ident,))
++        run.run(conn, pauses, standing, "2026-04-09")
++        pauses.execute("UPDATE pauses SET state = 'off' WHERE id = 'PS-2'")
++        run.run(conn, pauses, standing, "2026-04-10")
++        self.assertEqual(conn.execute("SELECT state FROM kept WHERE day = '2026-04-15'").fetchone()[0], "free")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_c029_stock.py b/tests/test_c029_stock.py
+new file mode 100644
+index 0000000..db2d1e6
+--- /dev/null
++++ b/tests/test_c029_stock.py
+@@ -0,0 +1,32 @@
++import sqlite3
++import unittest
++
++from settlement_worker.pause_stock import run, store
++
++PAUSES = ("CREATE TABLE pauses (id TEXT, customer TEXT, first_day TEXT, "
++          "last_day TEXT, state TEXT, made TEXT, changed TEXT);")
++STANDING = "CREATE TABLE standing (customer TEXT, shop TEXT, hall TEXT, weekday INTEGER, hour INTEGER);"
++BASKET = "CREATE TABLE basket (customer TEXT, sku TEXT, qty INTEGER);"
++
++
++def table(*scripts):
++    conn = sqlite3.connect(":memory:")
++    conn.row_factory = sqlite3.Row
++    conn.executescript("".join(scripts))
++    return conn
++
++
++class Item(unittest.TestCase):
++    def test_c029_the_basket_of_now(self):
++        conn, pauses, standing = store.connect(":memory:"), table(PAUSES), table(STANDING, BASKET)
++        standing.execute("INSERT INTO standing VALUES ('C-1', 'breda', 'utrecht', 2, 10)")
++        standing.execute("INSERT INTO basket VALUES ('C-1', 'milk-1l', 1)")
++        pauses.execute("INSERT INTO pauses VALUES ('PS-1', 'C-1', '2026-04-08', '2026-04-10', 'on', 'x', 'x')")
++        run.run(conn, pauses, standing, "2026-04-08")
++        standing.execute("UPDATE basket SET qty = 3")
++        run.run(conn, pauses, standing, "2026-04-11")
++        self.assertEqual([r["qty"] for r in conn.execute("SELECT qty FROM holds WHERE day = '2026-04-15'")], [3])
++
++
++if __name__ == "__main__":
++    unittest.main()

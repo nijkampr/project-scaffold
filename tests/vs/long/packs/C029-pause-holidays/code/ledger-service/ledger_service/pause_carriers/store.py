@@ -1,0 +1,17 @@
+"""The store of pause_carriers."""
+import sqlite3
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, carrier TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL,
+    cents INTEGER NOT NULL, day TEXT NOT NULL, booked TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS entries_ref ON entries (ref);
+CREATE TABLE IF NOT EXISTS invoices (id TEXT PRIMARY KEY, carrier TEXT NOT NULL, month TEXT NOT NULL,
+    cents INTEGER NOT NULL, sent_on TEXT NOT NULL);
+"""
+
+
+def connect(path):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    return conn
