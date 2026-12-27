@@ -1,0 +1,199 @@
+diff --git a/docs/deposit_glass.md b/docs/deposit_glass.md
+index 165f5aa..3143136 100644
+--- a/docs/deposit_glass.md
++++ b/docs/deposit_glass.md
+@@ -4,5 +4,6 @@ The recycler pays for empty glass by the bottle. It gets the number from here.
+ 
+ - The counting machines of the depots send their messages to `deposit-depot` and, for glass, to this module as well. It
+-  takes them the way the depot intake does, each message once.
++  takes them the way the depot intake does, each message once, and
++  a tray as the bottles in it (`per`).
+ - Only depots that sell their glass to the recycler send here. So far that is Utrecht; a depot that is about to start sends on
+   trial first.
+diff --git a/docs/deposit_payouts.md b/docs/deposit_payouts.md
+index a5a569b..e73991c 100644
+--- a/docs/deposit_payouts.md
++++ b/docs/deposit_payouts.md
+@@ -7,5 +7,6 @@ The money for what a customer handed to a driver.
+ - At 02:00 the run makes a payout for each hand-in of the days before that is `taken` and has none, the amount by kind from
+   the settings (`config/deposit_payouts.json`, unless the host has a setting of its own). The money goes to the account the order
+-  is on now, not to the one the handheld had: households put their accounts together, and the handheld learns late.
++  is on now, not to the one the handheld had: households put their accounts together, and the handheld learns late. Empties without an order go to the card that was
++  shown.
+ - A customer who asked for his money at once gets it in the run itself: the payout is `paid`, not `open`.
+ - On Monday and Thursday at 06:00 the open payouts go to the bank, over its new link.
+diff --git a/scripts/c019_recounts.csv b/scripts/c019_recounts.csv
+new file mode 100644
+index 0000000..ceb814d
+--- /dev/null
++++ b/scripts/c019_recounts.csv
+@@ -0,0 +1,145 @@
++{sheet:recounts}
+diff --git a/settlement_worker/deposit_glass/intake.py b/settlement_worker/deposit_glass/intake.py
+index aa77edb..a95f87d 100644
+--- a/settlement_worker/deposit_glass/intake.py
++++ b/settlement_worker/deposit_glass/intake.py
+@@ -10,8 +10,9 @@ def take(conn, message):
+     if message["kind"] != "glass":
+         return False
++    bottles = message["count"] * message.get("per", 1)
+     with conn:
+         new = conn.execute("INSERT OR IGNORE INTO lots VALUES (?, ?, ?, ?)",
+-                           (message["msg"], message["depot"], message["count"], message["at"])).rowcount
++                           (message["msg"], message["depot"], bottles, message["at"])).rowcount
+     if new:
+-        log.info("lot taken msg=%s depot=%s bottles=%d", message["msg"], message["depot"], message["count"])
++        log.info("lot taken msg=%s depot=%s bottles=%d", message["msg"], message["depot"], bottles)
+     return bool(new)
+diff --git a/settlement_worker/deposit_payouts/__main__.py b/settlement_worker/deposit_payouts/__main__.py
+index 26e852c..e28e0b3 100644
+--- a/settlement_worker/deposit_payouts/__main__.py
++++ b/settlement_worker/deposit_payouts/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.deposit_payouts import run, send, store
++from settlement_worker.deposit_payouts import putright, run, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,7 +17,12 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("run", help="the payouts of the hand-ins of before a day").add_argument("--day", required=True)
+     sub.add_parser("send", help="the transfer of a day").add_argument("--day", required=True)
++    again = sub.add_parser("put-right", help="follow the counts the door has voided")
++    again.add_argument("--door", required=True)
++    again.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "run":
++    if args.command == "put-right":
++        out.write("%d voided\n" % putright.put_right(conn, args.door, args.day))
++    elif args.command == "run":
+         with open(CONFIG, encoding="utf-8") as handle:
+             rates = json.load(handle)["cents"]
+diff --git a/settlement_worker/deposit_payouts/putright.py b/settlement_worker/deposit_payouts/putright.py
+new file mode 100644
+index 0000000..e9ec6ad
+--- /dev/null
++++ b/settlement_worker/deposit_payouts/putright.py
+@@ -0,0 +1,17 @@
++"""Takes back what the counts that the door has voided since were paid: an open payout is dropped, one that left is written
++off."""
++import sqlite3
++
++
++def put_right(conn, door, day):
++    """door: the path of the store of deposit-door, with its corrected counts voided. Returns how many copies changed."""
++    with open(door, encoding="utf-8") as handle:
++        voided = {line.split(",")[1].strip() for line in handle.read().split("\n")[1:] if line}
++    rows = [row for row in conn.execute("SELECT * FROM handins WHERE state = 'taken'").fetchall() if row["msg"] in voided]
++    with conn:
++        for row in rows:
++            conn.execute("UPDATE handins SET state = 'void' WHERE id = ?", (row["id"],))
++            conn.execute("UPDATE payouts SET state = 'dropped' WHERE handin_id = ? AND state = 'open'", (row["id"],))
++            conn.execute("INSERT OR IGNORE INTO write_offs SELECT id, cents, ? FROM payouts WHERE handin_id = ? "
++                         "AND state IN ('sent', 'paid')", (day, row["id"]))
++    return len(rows)
+diff --git a/settlement_worker/deposit_payouts/run.py b/settlement_worker/deposit_payouts/run.py
+index 0cb5117..bd3ca65 100644
+--- a/settlement_worker/deposit_payouts/run.py
++++ b/settlement_worker/deposit_payouts/run.py
+@@ -9,5 +9,5 @@ log = logging.getLogger("run")
+ def run(conn, day, rates):
+     """Pays the hand-ins of before day. rates: {kind: cents a bottle or can}. Returns the rows it made."""
+-    rows = conn.execute("SELECT h.*, o.customer AS owner FROM handins h JOIN orders o USING (order_no) "
++    rows = conn.execute("SELECT h.*, IFNULL((SELECT o.customer FROM orders o WHERE o.order_no = h.order_no), h.customer) AS owner FROM handins h "
+                         "WHERE h.state = 'taken' AND h.at < ? AND h.id NOT IN (SELECT handin_id FROM payouts) "
+                         "AND h.id NOT IN (SELECT handin_id FROM by_hand) ORDER BY h.id", (day,)).fetchall()
+diff --git a/settlement_worker/deposit_scheme/__main__.py b/settlement_worker/deposit_scheme/__main__.py
+index 42124c5..86b02ee 100644
+--- a/settlement_worker/deposit_scheme/__main__.py
++++ b/settlement_worker/deposit_scheme/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.deposit_scheme import claim, store
++from settlement_worker.deposit_scheme import claim, putright, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,9 +17,14 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("claim", help="the days before a day").add_argument("--day", required=True)
+     sub.add_parser("send", help="what goes out on a day").add_argument("--day", required=True)
++    again = sub.add_parser("put-right", help="claim what the corrected counts add")
++    again.add_argument("--depot", required=True)
++    again.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "claim":
+-        with open(CONFIG, encoding="utf-8") as handle:
+-            rates = json.load(handle)["cents"]
++    with open(CONFIG, encoding="utf-8") as handle:
++        rates = json.load(handle)["cents"]
++    if args.command == "put-right":
++        out.write("%d claims\n" % len(putright.put_right(conn, args.depot, args.day, rates)))
++    elif args.command == "claim":
+         out.write("%d claims\n" % len(claim.run(conn, args.day, rates)))
+     else:
+diff --git a/settlement_worker/deposit_scheme/putright.py b/settlement_worker/deposit_scheme/putright.py
+new file mode 100644
+index 0000000..2a8d39c
+--- /dev/null
++++ b/settlement_worker/deposit_scheme/putright.py
+@@ -0,0 +1,31 @@
++"""Follows the counts the depot has put right: the copy, then a claim for what is short."""
++import sqlite3
++
++from settlement_worker.deposit_scheme import store
++
++
++def put_right(conn, depot, day, rates):
++    """depot: the path of the store of deposit-depot. Returns the ids of the claims made or changed."""
++    other = sqlite3.connect(depot)
++    right = other.execute("SELECT containers, id FROM counts").fetchall()
++    other.close()
++    found = []
++    with conn:
++        conn.executemany("UPDATE counts SET containers = ? WHERE id = ?", right)
++        short = conn.execute("SELECT c.day, c.kind, SUM(c.containers) - (SELECT SUM(x.containers) FROM claims x "
++                             "WHERE x.day = c.day AND x.kind = c.kind) AS short FROM counts c GROUP BY c.day, c.kind "
++                             "HAVING short > 0").fetchall()
++        for row in short:
++            claims = conn.execute("SELECT * FROM claims WHERE day = ? AND kind = ? ORDER BY id", (row["day"], row["kind"])).fetchall()
++            waiting = next((c for c in claims if c["state"] == "open"), None)
++            if waiting:
++                ident = waiting["id"]
++                many = waiting["containers"] + row["short"]
++                conn.execute("UPDATE claims SET containers = ?, cents = ? WHERE id = ?", (many, many * rates[row["kind"]], ident))
++            else:
++                ident = store.next_id(conn)
++                conn.execute("INSERT INTO claims VALUES (?, ?, ?, ?, ?, 'open', ?, NULL, ?)",
++                             (ident, row["day"], row["kind"], row["short"], row["short"] * rates[row["kind"]], day,
++                              claims[0]["id"]))
++            found.append(ident)
++    return found
+diff --git a/tests/test_c019_deposit.py b/tests/test_c019_deposit.py
+new file mode 100644
+index 0000000..f769ad0
+--- /dev/null
++++ b/tests/test_c019_deposit.py
+@@ -0,0 +1,21 @@
++import unittest
++
++from settlement_worker.deposit_glass import intake
++from settlement_worker.deposit_glass import store as glass
++from settlement_worker.deposit_payouts import run, store
++
++class C019Test(unittest.TestCase):
++    def test_c019_empties_without_an_order_are_paid(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO handins VALUES ('HI-1', 'EM-1', '', 'KL-000001', 'can', 4, 'taken', '2026-01-20T10:00:00Z')")
++        self.assertEqual([(r["customer"], r["cents"]) for r in run.run(conn, "2026-01-21", {"can": 15})], [("KL-000001", 60)])
++
++    def test_c019_a_tray_of_glass(self):
++        conn = glass.connect(":memory:")
++        self.addCleanup(conn.close)
++        intake.take(conn, {"msg": "SK-1", "depot": "rotterdam", "kind": "glass", "count": 2, "per": 24, "at": "2026-01-20T20:00:00Z"})
++        self.assertEqual(conn.execute("SELECT bottles FROM lots").fetchone()[0], 48)
++
++if __name__ == "__main__":
++    unittest.main()

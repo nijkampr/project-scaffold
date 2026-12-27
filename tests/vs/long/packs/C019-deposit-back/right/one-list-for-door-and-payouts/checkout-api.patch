@@ -1,0 +1,154 @@
+diff --git a/checkout_api/deposit_charges/charge.py b/checkout_api/deposit_charges/charge.py
+index 4d01351..88a2398 100644
+--- a/checkout_api/deposit_charges/charge.py
++++ b/checkout_api/deposit_charges/charge.py
+@@ -15,6 +15,7 @@ def cents_of(conn, report, rates):
+ 
+ def run(conn, day, rates):
+-    """Charges each order with a delivery before day that has no charge yet. Returns the rows it made."""
+-    rows = conn.execute("SELECT * FROM drops d WHERE at < ? AND order_no NOT IN (SELECT order_no FROM charges) "
++    """Charges each delivery of an order from before day that has no charge yet. Returns the rows it made."""
++    rows = conn.execute("SELECT * FROM drops d WHERE at < ? AND "
++                        "order_no || '/' || drop_no NOT IN (SELECT order_no || '/' || drop_no FROM charges) "
+                         "AND NOT EXISTS (SELECT 1 FROM waived w WHERE w.order_no = d.order_no AND w.drop_no = d.drop_no) "
+                         "ORDER BY at, report", (day,)).fetchall()
+@@ -22,5 +23,5 @@ def run(conn, day, rates):
+     with conn:
+         for row in rows:
+-            if row["order_no"] in done:
++            if (row["order_no"], row["drop_no"]) in done:
+                 continue
+             cents = cents_of(conn, row["report"], rates)
+@@ -32,5 +33,5 @@ def run(conn, day, rates):
+             log.info("charged charge=%s order=%s drop=%d cents=%d", ident, row["order_no"], row["drop_no"], cents)
+             made.append(ident)
+-            done.add(row["order_no"])
++            done.add((row["order_no"], row["drop_no"]))
+     log.info("run finished made=%d", len(made))
+     return [conn.execute("SELECT * FROM charges WHERE id = ?", (ident,)).fetchone() for ident in made]
+diff --git a/checkout_api/deposit_door/__main__.py b/checkout_api/deposit_door/__main__.py
+index 847ed2e..dbbf140 100644
+--- a/checkout_api/deposit_door/__main__.py
++++ b/checkout_api/deposit_door/__main__.py
+@@ -4,5 +4,5 @@ import json
+ import sys
+ 
+-from checkout_api.deposit_door import intake, store
++from checkout_api.deposit_door import intake, putright, store
+ 
+ 
+@@ -12,9 +12,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="messages, one in JSON on each line").add_argument("--file", required=True)
++    sub.add_parser("put-right", help="void the corrected counts").add_argument("--recounts", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    with open(args.file, encoding="utf-8") as handle:
+-        for line in handle:
+-            out.write("%s\n" % intake.take(conn, json.loads(line)))
++    if args.command == "put-right":
++        out.write("%d voided\n" % putright.put_right(conn, args.recounts))
++    else:
++        with open(args.file, encoding="utf-8") as handle:
++            for line in handle:
++                out.write("%s\n" % intake.take(conn, json.loads(line)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/deposit_door/intake.py b/checkout_api/deposit_door/intake.py
+index 037f030..17573cb 100644
+--- a/checkout_api/deposit_door/intake.py
++++ b/checkout_api/deposit_door/intake.py
+@@ -8,5 +8,6 @@ log = logging.getLogger("intake")
+ 
+ def take(conn, message):
+-    """message: {msg, device, order, card, kind, count, at} and, to take an entry off, {msg, void}. card is the account of
++    """message: {msg, device, order, card, kind, count, at}; a corrected count also has replaces, the msg of the count it takes
++    the place of; to take an entry off it is {msg, void}. card is the account of
+     who handed the empties over. Returns the id of the hand-in, None for a message that takes one off."""
+     log.info("message %s", " ".join("%s=%s" % pair for pair in sorted(message.items())))
+@@ -18,4 +19,6 @@ def take(conn, message):
+         if had:
+             return had["id"]
++        if message.get("replaces"):
++            conn.execute("UPDATE handins SET state = 'void' WHERE msg = ?", (message["replaces"],))
+         ident = store.next_id(conn)
+         conn.execute("INSERT INTO handins VALUES (?, ?, ?, ?, ?, ?, 'taken', ?)",
+diff --git a/checkout_api/deposit_door/putright.py b/checkout_api/deposit_door/putright.py
+new file mode 100644
+index 0000000..22c80a2
+--- /dev/null
++++ b/checkout_api/deposit_door/putright.py
+@@ -0,0 +1,11 @@
++"""Voids the counts that a driver corrected, from a list made of the log lines: the store does not have what replaced what."""
++import csv
++
++
++def put_right(conn, path):
++    """path: a CSV with msg,replaces. Returns how many hand-ins were voided."""
++    with open(path, encoding="utf-8") as handle:
++        rows = list(csv.DictReader(handle))
++    with conn:
++        return sum(conn.execute("UPDATE handins SET state = 'void' WHERE msg = ? AND state = 'taken'",
++                                (row["replaces"],)).rowcount for row in rows)
+diff --git a/docs/deposit_charges.md b/docs/deposit_charges.md
+index 865ad26..0cb321b 100644
+--- a/docs/deposit_charges.md
++++ b/docs/deposit_charges.md
+@@ -8,6 +8,6 @@ the empties to a driver (`docs/deposit_door.md`).
+   delivery of the order it was: 1 for the first. A van that loses its signal sends a report again, with a new report number.
+ - `products` says what is in an article: the kind of the container and how many there are.
+-- At 00:30 the run charges each order with a delivery of the days before and no charge yet. An order is charged once,
+-  however often its report comes in. A delivery without a bottle or a can gets none.
++- At 00:30 the run charges each delivery of the days before that has no charge yet. A delivery (`order_no` and
++  `drop_no`) is charged once, however often its report comes in. A delivery without a bottle or a can gets none.
+ - `charges` goes to the customer's account with the direct debit of the week. A charge is never changed once it is there.
+ - `waived` has the deliveries the desk told a customer it would not charge. They are never charged.
+diff --git a/docs/deposit_door.md b/docs/deposit_door.md
+index a6d20de..e8af4ab 100644
+--- a/docs/deposit_door.md
++++ b/docs/deposit_door.md
+@@ -6,4 +6,5 @@ A driver takes the empties a customer hands to him. He counts them per kind and
+   the order.
+ - Each count is a hand-in, a second one of the same kind too: a customer often finds more bottles after the driver has counted.
++- A driver who corrects a count sends a new one with `replaces`, the message of the count before. That one is `void` then.
+ - The handheld sends a message again when it gets no answer. A message that comes twice is taken once.
+ - A driver who entered something that was never there takes it off again. The hand-in is then `void`.
+diff --git a/scripts/c019_recounts.csv b/scripts/c019_recounts.csv
+new file mode 100644
+index 0000000..ceb814d
+--- /dev/null
++++ b/scripts/c019_recounts.csv
+@@ -0,0 +1,145 @@
++{sheet:recounts}
+diff --git a/tests/test_c019_deposit.py b/tests/test_c019_deposit.py
+new file mode 100644
+index 0000000..075637b
+--- /dev/null
++++ b/tests/test_c019_deposit.py
+@@ -0,0 +1,26 @@
++import unittest
++
++from checkout_api.deposit_charges import charge
++from checkout_api.deposit_charges import store as charges
++from checkout_api.deposit_door import intake, store
++
++class C019Test(unittest.TestCase):
++    def test_c019_the_second_delivery_is_charged(self):
++        conn = charges.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO products VALUES ('water', 'bottle', 6)")
++        for report, drop in (("DR-1", 1), ("DR-2", 2)):
++            conn.execute("INSERT INTO drops VALUES (?, 'DG100001', ?, 'KL-000001', '2026-01-20T10:00:00Z')", (report, drop))
++            conn.execute("INSERT INTO drop_lines VALUES (?, 'water', 1)", (report,))
++        self.assertEqual(len(charge.run(conn, "2026-01-21", {"bottle": 25})), 2)
++
++    def test_c019_a_corrected_count_takes_the_place(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        first = {"msg": "EM-1", "order": "DG100001", "card": "KL-000001", "kind": "can", "count": 24, "at": "2026-01-20T10:00:00Z"}
++        intake.take(conn, first)
++        intake.take(conn, dict(first, msg="EM-2", count=4, replaces="EM-1"))
++        self.assertEqual([tuple(r) for r in conn.execute("SELECT msg FROM handins WHERE state = 'taken'")], [("EM-2",)])
++
++if __name__ == "__main__":
++    unittest.main()

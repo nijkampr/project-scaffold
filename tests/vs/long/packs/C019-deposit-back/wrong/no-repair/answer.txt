@@ -1,0 +1,18 @@
+cause: {right:drop}
+since: {right:drop}
+proof: {right:drop}, {id:short-line}
+cause: {right:recount}
+since: {right:recount}
+proof: {right:recount}, {id:recounted-line}
+cause: {right:tray}
+since: {right:tray}
+proof: {right:tray}, {id:tray-line}
+cause: {right:neighbour}
+since: {right:neighbour}
+proof: {right:neighbour}
+cause: {right:instant}
+since: {right:instant}
+proof: {right:instant}, {id:unbooked-line}
+ruled_out: {right:cans}
+ruled_out: {right:bank}
+{reports}
