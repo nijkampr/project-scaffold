@@ -1,0 +1,6 @@
+{
+  "card_cents": 550,
+  "card_stamps": 50,
+  "run_at": "01:30",
+  "send_on": ["tuesday", "friday"]
+}
