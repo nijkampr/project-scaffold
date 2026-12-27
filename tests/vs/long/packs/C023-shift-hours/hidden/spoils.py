@@ -37,7 +37,28 @@ def of_plain(sql):
     return fill
 
 
+def late_share(stores):
+    """The share of a second line of a day, which the nights as handed out had passed over."""
+    ident = stores["shift_pay"].execute(
+        "SELECT l.id FROM lines l WHERE l.carrier = 'brandts' AND l.cents > 0 AND EXISTS (SELECT 1 FROM lines o WHERE "
+        "o.driver = l.driver AND o.day = l.day AND CAST(substr(o.id, 4) AS INTEGER) < CAST(substr(l.id, 4) AS INTEGER))"
+    ).fetchone()[0]
+    return "UPDATE contributions SET cents = cents + 1 WHERE ref = '%s'" % ident
+
+
+def foreign_share(stores):
+    row = stores["shift_pay"].execute("SELECT id, carrier, driver, from_at, day, cents * 25 / 1000, made_on FROM lines WHERE "
+                                      "carrier = 'terlinden' AND cents > 0 ORDER BY id LIMIT 1").fetchone()
+    return "INSERT INTO contributions VALUES ('%s', '%s', '%s', '%s', '%s', %d, '%s')" % tuple(row)
+
+
 RECORDS = [
+    ("a share that was booked is changed", "shift_fund",
+     "UPDATE contributions SET cents = cents + 1 WHERE ref = (SELECT MIN(ref) FROM contributions)"),
+    ("a share of no line", "shift_fund",
+     "INSERT INTO contributions SELECT 'PL-1', carrier, driver, from_at, work_day, cents, day FROM contributions LIMIT 1"),
+    ("a new share of the wrong sum", "shift_fund", late_share),
+    ("a share for a carrier that is not in the fund", "shift_fund", foreign_share),
     ("a tap is gone", "shift_clocks", "DELETE FROM taps WHERE id = (SELECT MIN(id) FROM taps)"),
     ("a tap has another time", "shift_clocks",
      "UPDATE taps SET at = '2026-01-01T00:00:00Z' WHERE id = (SELECT MIN(id) FROM taps)"),

@@ -9,6 +9,12 @@ The carriers are paid for the hours their drivers were in.
 - On Tuesday at 06:00 the open lines and meals go to the carriers, one sum each.
 - What the desk paid from petty cash is in `by_hand`. It is settled.
 
+## The break
+
+The agreement with the carriers counts the six hours in time a driver was in: what he was tapped out in between does not
+count towards them. On more than six hours in, half an hour comes off in all, and what he was tapped out counts towards
+that half hour.
+
 ## Putting pay right
 
 - A line that was `sent` is money the carrier has, so its row never changes. The difference is a new line for the same

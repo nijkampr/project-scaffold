@@ -207,6 +207,18 @@ class Item(unittest.TestCase):
         faulty = {tuple(key) for keys in scene.of_fault.values() for key in keys}
         everyone = set(scene.due) | {(r[0], r[1]) for r in after["shift_pay"].execute("SELECT driver, day FROM lines")}
         self.right_for(everyone - faulty, after)
+        self.shares(before, after)
+
+    def shares(self, before, after):
+        """A share of the sector fund stays, and a new one is that of its line. Whether it is booked by the repair or by the
+        night run after it is left open."""
+        was, now = self.kept(before["shift_fund"], after["shift_fund"], "contributions", "ref", lambda row: ())
+        lines = {r["id"]: r for r in after["shift_pay"].execute("SELECT * FROM lines")}
+        for ref in sorted(set(now) - set(was)):
+            line, row, due = lines.get(ref), now[ref], None  # no share for no line, or for a carrier that is not in the fund
+            if line and line["carrier"] == "brandts":
+                due = (line["carrier"], line["driver"], line["from_at"], line["day"], line["cents"] * 25 // 1000)
+            self.assertEqual((row["carrier"], row["driver"], row["from_at"], row["work_day"], row["cents"]), due, ref)
 
     def of_fault(self, name):
         return lambda before, after: self.right_for(set(helpers.CASE.scene.of_fault[name]), after)

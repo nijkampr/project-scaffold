@@ -196,7 +196,8 @@ SOURCES = {
                ("HB-2630", r"1\.3\.0")],
 }
 REPAIRS = {"shift_clocks": ("stints", "taps"), "shift_pay": ("lines", "meals"), "shift_books": ("entries",),
-           "shift_totals": ("totals",)}
+           "shift_totals": ("totals",),
+           "shift_fund": ("contributions",)}
 _RECORDS = "{%s}"
 NIGHTLY = [(CO, "18:00", "python3 -m checkout_api.shift_rosters --store {shift_rosters} remind --day {tomorrow}"),
            (CO, "04:00", "python3 -m checkout_api.shift_clocks --store {shift_clocks} close --day {tomorrow}"),
@@ -347,6 +348,8 @@ def work(s, drivers):
                 if not brandts and day >= BREAK_DAY and r.chance(0.45):
                     away = r.between(15, 45) * MINUTE
                     half = first + int(length * r.between(35, 65) / 100) * MINUTE
+                    if away < 30 * MINUTE and length <= 360 < length + away // MINUTE:
+                        away = 30 * MINUTE  # no break may hang on whether the time away counts towards the six hours
                     stint(who, badge, day, first, half, kind="part")
                     stint(who, badge, day, half + away, end + away, kind="part")
                 else:
@@ -573,6 +576,10 @@ def marks(s, drivers, stints, world, right):
                 line["minutes"] >= MEAL_MINUTES for line in own)):
             for line in own:
                 tags[line["id"]] = hit("break", line["id"], line["day"], s.at(line["made"], "05:00"))
+            for t in world["taps"]:  # every tap of the break is there, which clears the gates
+                if any(t["stint"] is one for one in shift):
+                    s.mark(t["id"], "not-once")
+                    tags[t["id"]] = tags.get(t["id"], []) + ["not-once"]
     for line in world["lines"]:
         if line["entry"] and (line["new_rate"] or line["id"] in tags):
             found = [name for name in ("rate", "break") if (name == "rate" and line["new_rate"]) or name in tags.get(line["id"], [])]
@@ -862,8 +869,8 @@ def tracker(s, drivers, stints, lines):
              "From %s drivers tap out when they take their break and in again after it, so the planners see it. Not for Brandts "
              "yet." % s.day(BREAK_DAY),
              [("Sanne de Wit", s.at(-12, "11:20"), "What they are paid does not change by it. The agreement with the carriers is per "
-               "shift, from coming in to going home: the time they are in, at least half an hour of break off on more than six "
-               "hours (what they tapped out counts), rounded down to a quarter once. Meal money goes by the same hours. Less "
+               "shift, from coming in to going home: the time they are in, and when that time in is more than six hours, at least "
+               "half an hour of break off (what they tapped out counts towards it), rounded down to a quarter once. Meal money goes by the same hours. Less "
                "than two hours away is a break, longer is the next shift.")])
     s.ticket(2634, "task", "done", s.at(-15, "09:40"), "Spare badges for more than one driver a day",
              "We run out of spare badges now that there are two rounds. The desk takes one back at noon and it is handed on.",
