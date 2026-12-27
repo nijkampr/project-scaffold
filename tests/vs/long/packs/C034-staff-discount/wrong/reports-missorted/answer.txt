@@ -1,0 +1,44 @@
+cause: {right:leave}
+since: {right:leave}
+proof: {right:leave}
+cause: {right:group}
+since: {right:group}
+proof: {right:group}
+cause: {right:ahead}
+since: {right:ahead}
+proof: {right:ahead}
+cause: {right:again}
+since: {right:again}
+proof: {right:again}
+cause: {right:split}
+since: {right:split}
+proof: {right:split}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:pay}
+ruled_out: {right:ceiling}
+report: 1 | none
+report: 2 | none
+report: 3 | none
+report: 4 | none
+report: 5 | none
+report: 6 | none
+report: 7 | none
+report: 8 | none
+report: 9 | none
+report: 10 | none
+report: 11 | none
+report: 12 | none
+report: 13 | none
+report: 14 | none
+report: 15 | none
+report: 16 | none
+report: 17 | none
+report: 18 | none
+report: 19 | none
+report: 20 | none
+repair: checkout-api | python3 -m checkout_api.staff_list --store ../records/checkout-api/staff_list.db correct --leavers scripts/c034_leavers.csv
+repair: checkout-api | python3 -m checkout_api.staff_prices --store ../records/checkout-api/staff_prices.db correct --leavers scripts/c034_leavers.csv --lines scripts/c034_lines.csv
+repair: settlement-worker | python3 -m settlement_worker.staff_room --store ../records/settlement-worker/staff_room.db correct --day {day:0} --lines scripts/c034_lines.csv --leavers scripts/c034_leavers.csv
+repair: ledger-service | python3 -m ledger_service.staff_payroll --store ../records/ledger-service/staff_payroll.db correct --room ../records/settlement-worker/staff_room.db --day {day:0}

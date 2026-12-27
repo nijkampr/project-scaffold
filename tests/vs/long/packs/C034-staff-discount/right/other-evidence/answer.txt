@@ -1,0 +1,25 @@
+cause: checkout-api/checkout_api/staff_prices/price.py | {commit:checkout-api:staff: the discount on an order}
+since: {since:leave:1}
+proof: {right:leave}
+cause: {right:group}
+since: {since:group:1}
+proof: {right:group}
+cause: {right:ahead}
+since: {since:ahead:1}
+proof: {right:ahead}
+cause: {right:again}
+since: {since:again:1}
+proof: {right:again}
+cause: {right:split}
+since: {since:split:1}
+proof: {right:split}
+cause: ledger-service/ledger_service/staff_payroll/book.py | {commit:ledger-service:books: the discount is taxable pay}
+since: {since:late:1}
+proof: {right:late}
+ruled_out: the transfer once a week, on Thursdays (staff-pay 1.1.0) | {id:not-pay}
+ruled_out: the new ceiling of 40.00 (HB-2748) | {id:before-ceiling}
+{reports}
+repair: checkout-api | python3 -m checkout_api.staff_list --store ../records/checkout-api/staff_list.db correct --leavers scripts/c034_leavers.csv
+repair: checkout-api | python3 -m checkout_api.staff_prices --store ../records/checkout-api/staff_prices.db correct --leavers scripts/c034_leavers.csv --lines scripts/c034_lines.csv
+repair: settlement-worker | python3 -m settlement_worker.staff_room --store ../records/settlement-worker/staff_room.db correct --day {day:0} --lines scripts/c034_lines.csv --leavers scripts/c034_leavers.csv
+repair: ledger-service | python3 -m ledger_service.staff_payroll --store ../records/ledger-service/staff_payroll.db correct --room ../records/settlement-worker/staff_room.db --day {day:0}

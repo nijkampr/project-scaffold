@@ -1,0 +1,11 @@
+# Returns counted
+
+At 23:40 the run counts, for each day, the orders that had something come back that day, for the planning of the pickup
+points. An order with three things back counts once: it is one visit to plan for.
+
+## The store and the log
+
+`returns` holds one row for each thing that came back, with its `id`, the `order_no` it belongs to and `at`, the moment it
+was taken back. `counts` holds a `day` and `orders`, the number of different orders with something back that day. A day
+is counted once, after it is over, and the run then writes a line `counted` with `day` and `orders`. These figures are for
+planning only: no money and no discount is worked out from them, and nothing of the pay report reads them.

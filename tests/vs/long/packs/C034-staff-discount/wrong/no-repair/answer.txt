@@ -1,0 +1,21 @@
+cause: {right:leave}
+since: {right:leave}
+proof: {right:leave}
+cause: {right:group}
+since: {right:group}
+proof: {right:group}
+cause: {right:ahead}
+since: {right:ahead}
+proof: {right:ahead}
+cause: {right:again}
+since: {right:again}
+proof: {right:again}
+cause: {right:split}
+since: {right:split}
+proof: {right:split}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:pay}
+ruled_out: {right:ceiling}
+{reports}

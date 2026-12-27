@@ -1,0 +1,1 @@
+"""Pays the credits out."""

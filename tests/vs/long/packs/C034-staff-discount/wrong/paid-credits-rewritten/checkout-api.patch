@@ -1,0 +1,212 @@
+diff --git a/checkout_api/staff_list/__main__.py b/checkout_api/staff_list/__main__.py
+index a1ebc61..b1c5b39 100644
+--- a/checkout_api/staff_list/__main__.py
++++ b/checkout_api/staff_list/__main__.py
+@@ -1,8 +1,9 @@
+ """python3 -m checkout_api.staff_list --store FILE notice --message '{"staff": "E-1001", "kind": "leaves", ...}'"""
+ import argparse
++import csv
+ import json
+ import sys
+ 
+-from checkout_api.staff_list import notice, store
++from checkout_api.staff_list import correct, notice, store
+ 
+ 
+@@ -12,9 +13,14 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("notice", help="a notice of HR").add_argument("--message", required=True)
++    sub.add_parser("correct", help="last days taken from the day a notice came").add_argument("--leavers", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    notice.take(conn, json.loads(args.message))
++    if args.command == "correct":
++        with open(args.leavers, encoding="utf-8") as handle:
++            out.write("%d changed\n" % correct.last_days(conn, list(csv.DictReader(handle))))
++    else:
++        notice.take(conn, json.loads(args.message))
++        out.write("taken\n")
+     conn.close()
+-    out.write("taken\n")
+     return 0
+ 
+diff --git a/checkout_api/staff_list/correct.py b/checkout_api/staff_list/correct.py
+new file mode 100644
+index 0000000..921bebb
+--- /dev/null
++++ b/checkout_api/staff_list/correct.py
+@@ -0,0 +1,17 @@
++"""Puts the last day right of people whose notice came ahead. The days are those of the notices, from the log lines."""
++import logging
++
++log = logging.getLogger("correct")
++
++
++def last_days(conn, leavers):
++    """leavers: rows with staff and last_day. Returns how many rows it changed."""
++    changed = 0
++    with conn:
++        for row in leavers:
++            done = conn.execute("UPDATE staff SET last_day = ? WHERE id = ? AND state = 'left' AND last_day != ?",
++                                (row["last_day"], row["staff"], row["last_day"])).rowcount
++            if done:
++                log.info("last day put right staff=%s last_day=%s", row["staff"], row["last_day"])
++            changed += done
++    return changed
+diff --git a/checkout_api/staff_list/notice.py b/checkout_api/staff_list/notice.py
+index b4309bb..9f89955 100644
+--- a/checkout_api/staff_list/notice.py
++++ b/checkout_api/staff_list/notice.py
+@@ -6,5 +6,6 @@ log = logging.getLogger("notice")
+ 
+ def take(conn, message):
+-    """message: {staff, kind, shop, at}. HR sends a leaver notice on somebody's last day, so the day it comes is that day."""
++    """message: {staff, kind, shop, at} and, on a leaver notice of the new HR system, last_day. A notice without it came at
++    the close of the last day."""
+     day = message["at"][:10]
+     with conn:
+@@ -14,5 +15,5 @@ def take(conn, message):
+                          (message["staff"], message["shop"], day))
+         else:
+-            conn.execute("UPDATE staff SET state = 'left', last_day = ?, changed_on = ? WHERE id = ? AND state = 'active'",
+-                         (day, day, message["staff"]))
++            conn.execute("UPDATE staff SET state = 'left', last_day = ?, changed_on = ? WHERE id = ?",
++                         (message.get("last_day", day), day, message["staff"]))
+     log.info("notice taken %s", " ".join("%s=%s" % pair for pair in sorted(message.items())))
+diff --git a/checkout_api/staff_prices/__main__.py b/checkout_api/staff_prices/__main__.py
+index a084fd1..a952c49 100644
+--- a/checkout_api/staff_prices/__main__.py
++++ b/checkout_api/staff_prices/__main__.py
+@@ -1,9 +1,10 @@
+ """python3 -m checkout_api.staff_prices --store FILE price --list STAFF_LIST_FILE --order '{"order": "TC20000001", ...}'"""
+ import argparse
++import csv
+ import json
+ import sys
+ 
+ from checkout_api.staff_list import store as list_store
+-from checkout_api.staff_prices import price, store
++from checkout_api.staff_prices import correct, price, store
+ 
+ 
+@@ -15,9 +16,17 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--list", required=True, help="the store of the staff list")
+     one.add_argument("--order", required=True)
++    two = sub.add_parser("correct", help="lines that were written wrongly")
++    two.add_argument("--leavers", required=True)
++    two.add_argument("--lines", required=True)
+     args = parser.parse_args(argv)
+-    conn, people = store.connect(args.store), list_store.connect(args.list)
+-    out.write("%d lines\n" % len(price.price(conn, people, json.loads(args.order))))
++    conn = store.connect(args.store)
++    if args.command == "correct":
++        with open(args.leavers, encoding="utf-8") as leavers, open(args.lines, encoding="utf-8") as lines:
++            out.write("%d changed\n" % correct.flags(conn, list(csv.DictReader(leavers)), list(csv.DictReader(lines))))
++    else:
++        people = list_store.connect(args.list)
++        out.write("%d lines\n" % len(price.price(conn, people, json.loads(args.order))))
++        people.close()
+     conn.close()
+-    people.close()
+     return 0
+ 
+diff --git a/checkout_api/staff_prices/correct.py b/checkout_api/staff_prices/correct.py
+new file mode 100644
+index 0000000..19c44fd
+--- /dev/null
++++ b/checkout_api/staff_prices/correct.py
+@@ -0,0 +1,18 @@
++"""Puts entitled and eligible right on lines that were written wrongly. Both lists come from the log lines."""
++import logging
++
++log = logging.getLogger("correct")
++
++
++def flags(conn, leavers, barred):
++    """leavers: rows with staff and last_day. barred: rows with order_no and line. Returns how many rows changed."""
++    changed = 0
++    with conn:
++        for row in leavers:
++            changed += conn.execute("UPDATE priced SET entitled = 1 WHERE staff = ? AND substr(at, 1, 10) <= ? AND entitled = 0",
++                                    (row["staff"], row["last_day"])).rowcount
++        for row in barred:
++            changed += conn.execute("UPDATE priced SET eligible = 0 WHERE order_no = ? AND line = ? AND eligible = 1",
++                                    (row["order_no"], int(row["line"]))).rowcount
++    log.info("priced lines put right rows=%d", changed)
++    return changed
+diff --git a/checkout_api/staff_prices/price.py b/checkout_api/staff_prices/price.py
+index 9f88722..8c28782 100644
+--- a/checkout_api/staff_prices/price.py
++++ b/checkout_api/staff_prices/price.py
+@@ -12,6 +12,7 @@ def price(conn, staff_conn, order):
+     Returns the rows it made."""
+     ident, who = order["order"], order.get("staff")
+-    person = who and staff_conn.execute("SELECT state FROM staff WHERE id = ?", (who,)).fetchone()
+-    entitled = int(bool(person) and person["state"] == "active")
++    person = who and staff_conn.execute("SELECT state, last_day FROM staff WHERE id = ?", (who,)).fetchone()
++    entitled = int(bool(person) and (order["at"][:10] <= person["last_day"] if person["last_day"]
++                                     else person["state"] == "active"))
+     log.info("order priced order=%s staff=%s for=%s entitled=%d", ident, who or "none", order.get("for_day", "-"), entitled)
+     if not who:
+@@ -19,5 +20,5 @@ def price(conn, staff_conn, order):
+     with conn:
+         for number, line in enumerate(order["lines"], 1):
+-            eligible = int(line["group"] not in EXCLUDED)
++            eligible = int(line["group"].split("/")[0] not in EXCLUDED)
+             conn.execute("INSERT OR IGNORE INTO priced VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                          (ident, number, who, line["sku"], line["cents"], eligible, entitled, order["at"]))
+diff --git a/docs/staff_list.md b/docs/staff_list.md
+index 521a72a..ce54662 100644
+--- a/docs/staff_list.md
++++ b/docs/staff_list.md
+@@ -3,6 +3,6 @@
+ Who may have the staff discount.
+ 
+-- HR sends a notice when somebody joins or leaves, and `notice` takes it. A leaver notice comes at the close of the
+-  last day.
++- HR sends a notice when somebody joins or leaves, and `notice` takes it. A leaver notice of the new HR system says
++  `last_day` and comes ahead. One without it came at the close of the last day.
+ - `staff` has one row for each person: the shop, `state` (`active` or `left`), `last_day` (the last day somebody is
+   employed, empty while no end is known) and `changed_on`, the day of the last notice that changed the row.
+diff --git a/scripts/c034_leavers.csv b/scripts/c034_leavers.csv
+new file mode 100644
+index 0000000..b33fc15
+--- /dev/null
++++ b/scripts/c034_leavers.csv
+@@ -0,0 +1,41 @@
++{sheet:leavers}
+diff --git a/scripts/c034_lines.csv b/scripts/c034_lines.csv
+new file mode 100644
+index 0000000..e3eb855
+--- /dev/null
++++ b/scripts/c034_lines.csv
+@@ -0,0 +1,132 @@
++{sheet:barred}
+diff --git a/tests/test_c034_leaver_and_groups.py b/tests/test_c034_leaver_and_groups.py
+new file mode 100644
+index 0000000..6718870
+--- /dev/null
++++ b/tests/test_c034_leaver_and_groups.py
+@@ -0,0 +1,22 @@
++import unittest
++
++from checkout_api.staff_list import notice, store as list_store
++from checkout_api.staff_prices import price, store
++
++
++class Test(unittest.TestCase):
++    def priced(self, group, day):
++        people, priced = list_store.connect(":memory:"), store.connect(":memory:")
++        notice.take(people, {"staff": "E-1", "kind": "joins", "shop": "delft", "at": "2026-01-01T09:00:00Z"})
++        notice.take(people, {"staff": "E-1", "kind": "leaves", "shop": "delft", "at": "2026-02-01T09:00:00Z",
++                             "last_day": "2026-02-10"})
++        order = {"order": "TC1", "staff": "E-1", "at": day + "T10:00:00Z", "lines": [{"sku": "S", "group": group, "cents": 500}]}
++        row = price.price(priced, people, order)[0]
++        return row["entitled"], row["eligible"]
++
++    def test_the_last_day_of_a_notice_that_comes_ahead(self):
++        self.assertEqual(self.priced("FOOD/DRY", "2026-02-10"), (1, 1))
++        self.assertEqual(self.priced("FOOD/DRY", "2026-02-11"), (0, 1))
++
++    def test_a_group_with_a_kind(self):
++        self.assertEqual(self.priced("ALC/WINE", "2026-01-20"), (1, 0))
