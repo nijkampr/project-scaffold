@@ -1,0 +1,23 @@
+cause: {right:screen}
+since: {since:screen:1}
+proof: {id:stale-entry}, {id:stale-entry-line}
+cause: {right:ahead}
+since: {since:ahead:1}
+proof: {id:ahead-payout}, {id:ahead-sent-line}
+cause: {right:whole}
+since: {since:whole:1}
+proof: {id:whole}, {id:whole-line}
+cause: {right:fiver}
+since: {since:fiver:1}
+proof: {id:fiver-entry}, {id:fiver-entry-line}
+cause: {right:late}
+since: {since:late:1}
+proof: {id:late-entry}, {id:late-entry-line}
+ruled_out: the five euro button of HB-2763 | {id:ahead-payout}
+ruled_out: the new bank file, give-payouts 1.2.0 | {id:ahead-message}
+{reports}
+repair: checkout-api | python3 -m checkout_api.give_ups --store ../records/checkout-api/give_ups.db put-right --ticked scripts/c036_ticked.csv
+repair: settlement-worker | python3 -m settlement_worker.give_payouts --store ../records/settlement-worker/give_payouts.db put-right --day {day:0} --gifts ../records/checkout-api/give_ups.db
+repair: settlement-worker | python3 -m settlement_worker.give_thanks --store ../records/settlement-worker/give_thanks.db put-right --day {day:0} --gifts ../records/checkout-api/give_ups.db
+repair: settlement-worker | python3 -m settlement_worker.give_backs --store ../records/settlement-worker/give_backs.db run --day {day:0} --gifts ../records/checkout-api/give_ups.db
+repair: ledger-service | python3 -m ledger_service.give_books --store ../records/ledger-service/give_books.db book --day {day:0} --gifts ../records/checkout-api/give_ups.db

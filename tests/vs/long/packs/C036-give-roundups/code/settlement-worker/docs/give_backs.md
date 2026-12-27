@@ -10,6 +10,14 @@ payouts and the books do not change.
   reason `whole` that has none. The amount is the gift of the order.
 - On Tuesday and Thursday at 06:00 the open rows go to the bank.
 
+## Looking into a refund
+
+The desk's refunds come in on `bk-1` with a `refund taken` line each. A row that is made shows as `gift goes back`, and the
+transfer as `back sent`. A line `refunds taken over late` means the hourly hand-over from the desk came in behind its time;
+the refunds in it are taken all the same, and the run of the next night sees them. The run is
+`python3 -m settlement_worker.give_backs --store FILE run --day DAY --gifts CHECKOUT`. A customer who asks when his money
+comes is told the next Tuesday or Thursday after the row was made.
+
 ## Putting a give-back right
 
 A row that is missing is made as the run makes it: `open`, so that it goes out with the next transfer. One that was sent is

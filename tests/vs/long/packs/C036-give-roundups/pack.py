@@ -277,6 +277,7 @@ FIRST = -54  # the first day with round-ups in the stores
 MONTHS = ((-67, -40, "reading-friends"), (-39, -12, "animal-rest"), (-11, 16, "play-yard"))
 SWAP_DAY, SWAP_CLOCK, SWAP_TO = -9, "14:00", "meal-table"
 AHEAD_DAY, DOOR_DAY, FIVE_DAY, BANK_DAY = -58, -11, -10, -7
+MATCH_DAY = -4  # the match of the month that is over was run by hand
 ONCE_DAY, DOORS_OUT, FIVE_OUT, PLACED_OUT, WHOLE_OUT, CALENDAR_OUT = -27, -12, -18, -24, -19, -46
 # when the two hosts of the checkout started again, as (day, clock)
 RESTARTS = {"gu-1": ((-12, "10:16"), (-3, "06:30")), "gu-2": ((-12, "10:18"), (-6, "08:40"))}
@@ -564,6 +565,43 @@ def payouts(world):
     told.commit()
 
 
+def matches(world):
+    """The match of the month that is over, as the released code made it: by the calendar of the day of delivery."""
+    s = world.s
+    store = s.store(SW, "give_matches")
+    first, last, charity = MONTHS[1]
+    rows = sorted((o for o in world.orders if o["state"] == "ok" and released_cents(o) > 0 and first <= o["deliver"] <= last
+                   and world.of_day(o["deliver"]) == charity), key=lambda o: o["order"])
+    for o in rows:
+        store.execute("INSERT INTO matches VALUES (?, ?, ?, ?, ?)",
+                      (s.day(first), charity, o["order"], released_cents(o), s.day(MATCH_DAY)))
+    s.log("give-matches", "ma-1", s.at(MATCH_DAY, "09:20") + s.stream("match").between(300, 900), "INFO", "match",
+          "matched month=%s charity=%s cents=%d" % (s.day(first), charity, sum(released_cents(o) for o in rows)))
+    store.commit()
+
+
+def wrong_payouts(world):
+    """The payouts whose sum is wrong: the one a gift went into, and the one of the same month that had to have it."""
+    of = {(p["month"], p["charity"]): p["id"] for p in world.payouts}
+    found = set()
+    for line in world.lines:
+        o = line["order"]
+        if "ahead" in o["flags"]:
+            found.add(line["payout"])
+            found.add(of.get((line["month"], o["right_charity"]), line["payout"]))
+    return sorted(found, key=lambda ident: int(ident[3:]))
+
+
+def held_at_door(o, amount, kind):
+    """Whether an entry holds the whole euro that the door made of five."""
+    return "fiver" in o["flags"] and kind == "gift" and amount == released_cents(o)
+
+
+def not_five(o):
+    """The tag that clears the option of five euros, for what is wrong on an order without it."""
+    return ["not-five"] if o["step"] == 100 and not o["old"] else []
+
+
 def give_backs(world):
     s = world.s
     store = s.store(SW, "give_backs")
@@ -643,23 +681,26 @@ def flags(world):
 
 def mark_all(world):
     s = world.s
-    by_lead = lambda o: ["not-five"] if o["step"] == 100 and not o["old"] else []
+    by_lead = not_five
     for o in world.orders:
         f = o["flags"]
         if "screen" in f:
             s.mark(o["order"], "stale", *by_lead(o))
             for entry in o.get("entries", ()):
-                s.mark(entry[0], "stale")
+                s.mark(entry[0], "stale", "stale-entry", *by_lead(o))
         if "whole" in f:
             s.mark(o["order"], "whole", *by_lead(o))
             for x in o["refunds"]:
                 s.mark(x["id"], "whole")
         if "fiver" in f:
             s.mark(o["order"], "fiver")
+            for ident, _, _, amount, kind, _ in o.get("entries", ()):
+                if held_at_door(o, amount, kind):
+                    s.mark(ident, "fiver", "fiver-entry")
         if "late" in f:
-            s.mark(o["order"], "late")
+            s.mark(o["order"], "late", *by_lead(o))
             for entry in o.get("entries", ()):
-                s.mark(entry[0], "late", *by_lead(o))
+                s.mark(entry[0], "late", "late-entry", *by_lead(o))
         if o["step"] == 500 and not f and o["state"] == "ok" and o["door"] is None:
             s.mark(o["order"], "five-right")
     for line in world.lines:
@@ -667,8 +708,10 @@ def mark_all(world):
         if "ahead" in o["flags"]:
             ident = "%s %s" % (line["payout"], o["order"])
             s.mark(ident, "ahead", "before-bank", "not-five")
-            s.mark(o["message"], "ahead")
+            s.mark(o["message"], "ahead", "ahead-message", "before-bank", "not-five")
             s.mark(o["order"], "ahead")
+    for ident in wrong_payouts(world):
+        s.mark(ident, "ahead", "ahead-payout", "before-bank", "not-five")
 
 
 def log_lines(world):
@@ -680,7 +723,7 @@ def log_lines(world):
         basket = "BK-%d" % (int(o["order"][-6:]) * 7 % 900000 + 100000)
         tags = []
         if "screen" in f:
-            tags = ["stale-line"]
+            tags = ["stale-line"] + not_five(o)
         elif o["step"] == 500 and not f and o["door"] is None:
             tags = ["five-line"]
         if not o["old"]:
@@ -701,35 +744,50 @@ def log_lines(world):
         if o["door_ms"] is not None:
             s.log("give-ups", host, o["door_ms"], "INFO", "doors", "door total order=%s total=%d gift=%d" % (
                 o["order"], o["door"], released_cents(o)), *(["fiver-line"] if "fiver" in f else []) +
-                (["late-line"] if "late" in f else []))
+                (["late-line"] + not_five(o) if "late" in f else []))
         for ident, ms, charity, amount, kind, day in o.get("entries", ()):
             s.log("give-books", "gb-1", ms, "INFO", "book", "entry booked entry=%s order=%s charity=%s cents=%d%s" % (
                 ident, o["order"], charity, amount, "" if kind == "gift" else " kind=" + kind),
-                *(["late-line"] if "late" in f else []))
+                *(["stale-line", "stale-entry-line"] if "screen" in f else []) +
+                (["fiver-line", "fiver-entry-line"] if held_at_door(o, amount, kind) else []) +
+                (["late-line", "late-entry-line"] if "late" in f else []) +
+                (not_five(o) if f & {"screen", "late"} else []))
+    bank = s.at(BANK_DAY, "10:15")  # the release of the file the bank asks for
+    spoiled = wrong_payouts(world)
     for p in world.payouts:
         ms = s.at(p["made"], "02:40") + r.between(300, 900) + int(p["id"][3:]) * 20
-        wrong = any(line["payout"] == p["id"] and "ahead" in line["order"]["flags"] for line in world.lines)
+        wrong = p["id"] in spoiled
+        shows = lambda *more: list(more) + ["not-five"] + (["bank-before"] if ms < bank else []) if wrong else []
         s.log("give-payouts", "po-1", ms, "INFO", "pay", "payout made payout=%s month=%s charity=%s gifts=%d cents=%d" % (
-            p["id"], s.day(p["month"]), p["charity"], p["gifts"], p["cents"]), *(["ahead-line", "bank-before"] if wrong else []))
+            p["id"], s.day(p["month"]), p["charity"], p["gifts"], p["cents"]), *shows("ahead-line"))
         ms = s.at(p["sent"], "06:00") + r.between(300, 3000) + int(p["id"][3:]) * 40
-        s.log("give-payouts", "po-1", ms, "INFO", "send", "payout sent payout=%s charity=%s cents=%d reference=GIVE-%s" % (
-            p["id"], p["charity"], p["cents"], s.day(p["month"])), *(["bank-sums"] if wrong else []))
+        s.log("give-payouts", "po-1", ms, "INFO", "send", "payout sent payout=%s charity=%s cents=%d%s" % (
+            p["id"], p["charity"], p["cents"], " reference=GIVE-" + s.day(p["month"]) if ms > bank else ""),
+            *shows("ahead-line", "ahead-sent-line", "bank-sums"))
     ms = {}
     for m in world.messages:
         o = m["order"]
         ms[m["day"]] = ms.get(m["day"], s.at(m["day"], "02:50") + 400) + r.between(3, 20)
         s.log("give-thanks", "th-1", ms[m["day"]], "INFO", "tell", "told message=%s order=%s charity=%s cents=%d" % (
-            m["id"], o["order"], m["charity"], released_cents(o)), *(["ahead-line"] if "ahead" in o["flags"] else []))
+            m["id"], o["order"], m["charity"], released_cents(o)), *(["ahead-line"] + not_five(o) +
+            (["bank-before"] if ms[m["day"]] < bank else []) if "ahead" in o["flags"] else []))
     for x in world.refunds:
         s.log("give-backs", "bk-1", x["ms"] + r.between(60000, 900000), "INFO", "feed",
               "refund taken refund=%s order=%s cents=%d reason=%s" % (x["id"], x["order"]["order"], x["cents"], x["reason"]),
-              *(["whole-line"] if "whole" in x["order"]["flags"] else []))
+              *(["whole-line"] + not_five(x["order"]) if "whole" in x["order"]["flags"] else []))
     for back in world.backs:
         s.log("give-backs", "bk-1", s.at(back["made"], "02:30") + r.between(300, 2000), "INFO", "back",
               "gift goes back back=%s order=%s cents=%d" % (back["id"], back["order"]["order"], back["cents"]))
         if back["sent"] is not None:
             s.log("give-backs", "bk-1", s.at(back["sent"], "06:00") + r.between(300, 2000), "INFO", "send",
                   "back sent back=%s order=%s cents=%d" % (back["id"], back["order"]["order"], back["cents"]))
+    r = s.stream("passed")
+    for o in world.orders:  # most baskets are placed without the box ticked
+        for _ in range(r.between(2, 3)):
+            ms = o["ms"] + r.between(60000, 9 * HOUR)
+            other, where = "BK-%d" % r.between(100000, 999999), r.pick(("gu-1", "gu-2"))
+            s.log("give-ups", where, ms, "INFO", "offer", "offer passed basket=%s charity=%s" % (other, world.calendar(ms)))
+            s.log("give-ups", where, ms + r.between(5000, 900000), "INFO", "basket", "order placed basket=%s" % other)
     for host, restarts in sorted(RESTARTS.items()):
         for day, clock in restarts:
             s.log("give-ups", host, s.at(day, clock), "INFO", "main", "worker started pid=%d" % r.between(900, 30000))
@@ -868,7 +926,10 @@ def tracker(world, lines):
              [("Noor Haddou", s.at(SWAP_DAY, "14:05"), "Entered. The new name is on the basket page.")])
     s.ticket(2765, "task", "open", s.at(-6, "10:40"), "A firm doubles what customers gave the animal rest and the play yard",
              "A firm in Delft doubles the gifts of the month that ended on %s for the animal rest, and of this month for the play "
-             "yard. The first match is run on %s." % (s.day(-12), s.day(3)))
+             "yard. A match is run by hand once its month is over." % s.day(-12),
+             [("Sander Kuipers", s.at(MATCH_DAY, "09:35"), "Ran the match for the animal rest and sent its rows as the invoice. "
+               "The firm has paid it, so those rows stay as they are: a difference in them is settled with the firm by letter at "
+               "the end of the year. The play yard's match follows after %s." % s.day(16))])
     s.ticket(2766, "task", "open", s.at(-5, "11:30"), "Year figures of the charities",
              "On %s the auditor takes the gifts, the payouts, the messages, what goes back and the books out of the stores, as they "
              "stand then. What a charity or a customer has wrong there ends up in the report to the charities." % s.day(6))
@@ -920,13 +981,12 @@ def build(s):
     books(world)
     payouts(world)
     give_backs(world)
+    matches(world)
     leaflets(world)
     flags(world)
     mark_all(world)
     log_lines(world)
     background(s)
-    for module, repo in (("give_matches", SW),):
-        s.store(repo, module).commit()
     lines = complaints(world)
     tracker(world, lines)
     releases(s)
@@ -971,9 +1031,11 @@ _LEAFLET = "a leaflet of an order of the fault went in the bag that day, and it 
 NOT_SINCE = {
     "screen": {-7: _LEAFLET, -6: _LEAFLET},
     "ahead": {-54: _PLACED_THEN, -12: "the last day of a month in the calendar, a row the fault does not spoil",
-              -8: "the customers were told that day, after the payout had taken the wrong charity"},
+              -8: "the customers were told that day, after the payout had taken the wrong charity",
+              -4: "the match of that month was run by hand that day, long after the payout had taken the wrong charity"},
     "whole": {-23: _PLACED_THEN, -11: "a delivery, its leaflet or the first of two refunds: the money was not back in full yet"},
-    "fiver": {-6: _LEAFLET, -4: _LEAFLET},
+    "fiver": {-9: "the night run booked the whole euro that the gift had held since the door the day before", -6: _LEAFLET,
+              -4: _LEAFLET},
     "late": {-26: _PLACED_THEN, -25: "an order of the fault was placed or booked that day, and the entry was right then",
              -23: "an order of the fault was booked that day, and the entry was right then",
              -13: "the first day the logs keep: a line of an order of the fault, written before the total changed"}}

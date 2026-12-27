@@ -8,6 +8,14 @@ total per charity is what the website shows.
 - What is booked for an order and a charity is the sum of its entries. It is the gift of that order as the checkout has it, for
   the charity the gift is for, and nothing for a cancelled order or one with a gift of 0.
 
+## Looking into a sheet
+
+A shop that asks about its collecting sheet gives an order number or a sum. The entries of an order are in `entries` under
+that number, each with the day of the run that wrote it, and the run on `gb-1` writes an `entry booked` line for every one.
+The sheet of a shop is its own entries added up, so two shops never share a line. The command is
+`python3 -m ledger_service.give_books --store FILE book --day DAY --gifts CHECKOUT`, with the checkout's store to read from;
+it writes to the store of the books only. Lines are kept for two weeks, the entries for good.
+
 ## Putting an entry right
 
 An entry is never changed or removed: the shops have it on their sheets. What is wrong gets a new entry, of the kind

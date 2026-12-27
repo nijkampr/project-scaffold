@@ -8,6 +8,14 @@ is delivered, so a cancelled order never counts.
 - Whose a gift is, is on the page of the checkout (`checkout-api/docs/give_ups.md`). The run reads the checkout's store.
 - A charity can get money in the payout of a month that was not its own: a gift for it that is delivered in that month.
 
+## Looking into a transfer
+
+A charity that asks about a transfer gets the sum and the orders behind it, from `payouts` and `lines`. The job runs on
+`po-1`: it writes `payout made` when the run adds a row, with the number of gifts and the sum, and `payout sent` when the row
+goes to the bank. The commands are `run --day DAY --gifts CHECKOUT` and `send --day DAY`, both after
+`python3 -m settlement_worker.give_payouts --store FILE`. Lines are kept for two weeks, so a transfer of longer ago is read
+from the store.
+
 ## Putting a payout right
 
 A payout that was sent, and its lines, never change: that is what left the bank. What a charity got too much or too little is

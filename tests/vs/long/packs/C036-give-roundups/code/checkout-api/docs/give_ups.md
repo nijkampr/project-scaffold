@@ -10,6 +10,14 @@ The job `give-ups` runs on two hosts, `gu-1` and `gu-2`; either can take an orde
   checkout, `deliver_on` the day of delivery, `state` is `ok` or `cancelled`. An order of the old shop system (`W-004711`)
   has an empty charity: that system sends none, and the gift is for the charity of the day it was placed.
 
+## Looking into an order
+
+The number of an order is in every line about its gift, so `logs give-ups --grep` with the number shows what happened to it:
+the box being ticked, the order coming in, a call to cancel it and a new total from the door, as far as each happened. The
+basket before that has a number of its own (`BK-`), which the order does not repeat. Both hosts write to the same job, and
+each says `worker started` when it comes up. A line `basket page slow` is about how long the page took and about nothing
+else. Lines are kept for two weeks; what is older can only be read from the store.
+
 ## Whose a gift is
 
 A gift is for the charity that was on the customer's screen when he ticked the box, whenever the order is placed or delivered.
