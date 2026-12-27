@@ -21,5 +21,6 @@ An entry is never changed and never taken out. A wrong one is put right with new
 of the hall and on the account they are about, with the difference as their amount, and in `corrects` the id of an entry of
 that `ref`. What a `ref` has on each account of each hall, all entries together, is then what it should have been.
 
-An entry follows the charge as it came in (`incoming`). A charge that the checkout dropped or changed afterwards is not
-booked again: no entry is made for it, by a run or by hand, and the figures take that from the checkout's store.
+An entry follows the charge as it came in (`incoming`). What the checkout does with a charge afterwards, a repayment, a drop
+or a change of its cents, is not booked: no entry is made for it, by a run or by hand, and the figures take that from the
+checkout's store.

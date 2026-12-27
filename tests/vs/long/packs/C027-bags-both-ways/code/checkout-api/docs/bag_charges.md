@@ -22,8 +22,8 @@ of `packed` or `cancel`, the way the service hands them over one by one.
   with the charge, the amount, the day and who did it.
 - A charge that is missing is made now, `open`, at the price of the day its list came.
 - A charge with a row in `repayments` is settled: support gave it back, and nobody is paid it again.
-- The books of the halls take over new charges and repayments by themselves in the night after, each of them once.
-- The books are told nothing else: a charge that is `dropped`, or has its `cents` changed, keeps its entries as they are,
-  and no entry is booked for that, by a run or by hand. The quarter's figures take the difference from this store.
+- The books of the halls take over new charges by themselves in the night after, each once. They are told nothing else: a
+  repayment, or a charge that is `dropped` or has its `cents` changed, keeps its entries, none is booked by a run or by
+  hand, and the figures take it from this store.
 - A command that runs in production has the store and the repo and no log lines. What it needs from those goes into a file
   in the repo. Log lines are thrown away after two weeks.

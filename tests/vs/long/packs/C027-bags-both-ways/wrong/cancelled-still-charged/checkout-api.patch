@@ -153,7 +153,7 @@ index 9d9a568..48bc368 100644
      return True
  
 diff --git a/docs/bag_charges.md b/docs/bag_charges.md
-index f127ee6..1f50d06 100644
+index 64b21b1..9a7cac4 100644
 --- a/docs/bag_charges.md
 +++ b/docs/bag_charges.md
 @@ -9,5 +9,5 @@ money comes back when he hands it to a driver (`docs/bag_handins.md`, and the cr
