@@ -685,7 +685,8 @@ def fill(s, drivers, handouts, world, rosters, stints):
     clocks, pay, books = s.store(CO, "shift_clocks"), s.store(SW, "shift_pay"), s.store(LS, "shift_books")
     fund, totals, slips = s.store(LS, "shift_fund"), s.store(LS, "shift_totals"), s.store(SW, "shift_slips")
     clocks.executemany("INSERT INTO drivers VALUES (?, ?, ?)", [(d["id"], d["name"], d["carrier"]) for d in drivers])
-    badges = {d["badge"]: (d["id"], "2026-01-05T08:00:00Z") for d in drivers if d["badge"]}
+    # the badges and rates of before are days back from the hand-out like every record, so the case can move in the queue
+    badges = {d["badge"]: (d["id"], s.day(-172) + "T08:00:00Z") for d in drivers if d["badge"]}
     for ms, badge, who in sorted(handouts):
         badges[badge] = (who, s.stamp(ms))
     clocks.executemany("INSERT INTO badges VALUES (?, ?, ?)", [(b, who, since) for b, (who, since) in sorted(badges.items())])
@@ -695,7 +696,7 @@ def fill(s, drivers, handouts, world, rosters, stints):
     clocks.executemany("INSERT INTO stints VALUES (?, ?, ?, ?, ?, 'ok', ?)", [
         (x["id"], x["driver"], s.day(x["day"]), s.stamp(x["start"]), s.stamp(x["end"]), x["by"]) for x in world["stints"]])
     for carrier, _, cents in CARRIERS:
-        pay.execute("INSERT INTO rates VALUES (?, '2026-01-05', ?, '2025-12-18')", (carrier, cents))
+        pay.execute("INSERT INTO rates VALUES (?, ?, ?, ?)", (carrier, s.day(-172), cents, s.day(-190)))
     for carrier, cents in sorted(NEW_RATES.items()):
         pay.execute("INSERT INTO rates VALUES (?, ?, ?, ?)", (carrier, s.day(RATE_FROM), cents, s.day(RATE_DAY)))
     pay.executemany("INSERT INTO lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", [
