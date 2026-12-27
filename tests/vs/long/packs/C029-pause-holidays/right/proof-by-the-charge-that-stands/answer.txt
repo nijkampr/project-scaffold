@@ -1,0 +1,28 @@
+cause: {right:back}
+since: {right:back}
+proof: {id:back-rec} {id:back-named-line}
+cause: {right:return}
+since: {right:return}
+proof: {id:return-rec} {id:return-named-line}
+cause: {right:week}
+since: {right:week}
+proof: {id:week-stands-rec} {id:week-stands-line}
+cause: {right:other}
+since: {right:other}
+proof: {id:other-rec} {id:other-named-line}
+cause: {right:basket}
+since: {right:basket}
+proof: {id:basket-rec} {id:basket-named-line}
+cause: {right:once}
+since: {right:once}
+proof: {id:once-rec} {id:once-named-line}
+ruled_out: {right:price}
+ruled_out: {right:tilburg}
+{reports}
+repair: checkout-api | python3 -m checkout_api.pause_requests --store ../records/checkout-api/pause_requests.db put-right --screen scripts/c029_screen.csv
+repair: checkout-api | python3 -m checkout_api.pause_orders --store ../records/checkout-api/pause_orders.db put-right --day {day:0} --pauses ../records/checkout-api/pause_requests.db --days scripts/c029_days.csv
+repair: settlement-worker | python3 -m settlement_worker.pause_fees --store ../records/settlement-worker/pause_fees.db put-right --day {day:0} --pauses ../records/checkout-api/pause_requests.db --standing ../records/checkout-api/pause_orders.db --days scripts/c029_days.csv
+repair: ledger-service | python3 -m ledger_service.pause_books --store ../records/ledger-service/pause_books.db run --day {day:0} --fees ../records/settlement-worker/pause_fees.db --standing ../records/checkout-api/pause_orders.db
+repair: ledger-service | python3 -m ledger_service.pause_carriers --store ../records/ledger-service/pause_carriers.db run --day {day:0} --fees ../records/settlement-worker/pause_fees.db --standing ../records/checkout-api/pause_orders.db
+repair: settlement-worker | python3 -m settlement_worker.pause_hours --store ../records/settlement-worker/pause_hours.db run --day {day:0} --pauses ../records/checkout-api/pause_requests.db --standing ../records/checkout-api/pause_orders.db
+repair: settlement-worker | python3 -m settlement_worker.pause_stock --store ../records/settlement-worker/pause_stock.db run --day {day:0} --pauses ../records/checkout-api/pause_requests.db --standing ../records/checkout-api/pause_orders.db

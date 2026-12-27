@@ -301,7 +301,7 @@ class World:
             self.code[module] = types.SimpleNamespace(**space)
         self.db = {module: s.store(repo, module) for repo, module, _, _ in MODULES}
         self.truth, self.flags, self.tagged, self.missed, self.people, self.asked = {}, {}, {}, [], {}, {}
-        self.blocked, self.now = set(), s.at(FIRST_DAY - 9)
+        self.blocked, self.tags_more, self.now = set(), {}, s.at(FIRST_DAY - 9)
         self.watch()
         self.day_of = {s.day(d): d for d in range(FIRST_DAY - 20, 40)}
         self.moved, self.screen, self.ever, self.when = {}, {}, set(), {}
@@ -1039,6 +1039,61 @@ def background(s):
 FAULTS = ("back", "return", "week", "other", "basket", "once")
 
 
+def evidence(w):
+    """Whatever else shows a spoiled record: the entries both accounts have of a spoiled fee, the lines that name a
+    spoiled record, also those of before it went wrong, and the pause that says a customer is away on a day whose fee
+    still stands."""
+    fees = w.db["pause_fees"]
+    charges = {row["id"]: row for row in fees.execute("SELECT * FROM charges")}
+    for module in ("pause_books", "pause_carriers"):
+        for row in w.db[module].execute("SELECT id, ref FROM entries").fetchall():
+            charge = charges[row["ref"]]
+            names = w.tagged.get((charge["customer"], charge["id"]), set()) - {"once"}
+            if names:
+                w.tagged.setdefault((charge["customer"], row["id"]), set()).update(names)
+                w.tags_more.setdefault(row["id"], set()).update(name + "-entry-rec" for name in names)
+    named = {}  # (what a line calls it, component) of each spoiled record: the faults
+    for (customer, ident), names in w.tagged.items():
+        key = ident.split()
+        if len(key) == 3:  # a hold or what was put by
+            named.setdefault((key[0], key[1], "stock"), set()).update(names)
+            continue
+        for kind, components in (("PS-", ("requests",)), ("SO-", ("orders",)), ("KH-", ("hours",)),
+                                 ("KF-", ("fees", "books", "carriers")), ("PB-", ("books",)), ("PK-", ("carriers",))):
+            if ident.startswith(kind):
+                for component in components:
+                    named.setdefault((ident, component), set()).update(names - {"once"} if component == "carriers" else names)
+    credited = {row[0] for row in fees.execute("SELECT charge FROM credits")}
+    stands = {ident for (_, ident), names in w.tagged.items() if "week" in names and ident in charges
+              and charges[ident]["state"] != "dropped" and ident not in credited}
+    for ident in sorted(stands):
+        row = charges[ident]
+        week = w.day_of[row["week"]]
+        on = week + w.wd(row["customer"], week)
+        for pause in w.truth.get(row["customer"], {}).values():
+            if pause["state"] == "on" and pause["first"] <= on <= pause["last"]:
+                for line in w.asked.get(("lines", pause["id"]), ()):
+                    if line[5].startswith("pause taken"):
+                        line[6].update(("week", "week-away-line"))
+    for line in w.lines:
+        found = []
+        for key in re.findall(r"(?:pause|order|charge|ref|kept|entry)=(\S+)", line[5]):
+            found.append((key, line[4]))
+        goods = re.search(r"customer=(\S+) day=(\S+)", line[5])
+        if goods and line[4] == "stock":
+            found.append((goods[1], goods[2], "stock"))
+        put_by = re.search(r"put by pause=(\S+) customer=(\S+)", line[5])
+        if put_by:
+            found.append((put_by[2], put_by[1], "stock"))
+        for key in found:
+            for name in named.get(key, set()) - line[6]:
+                line[6].update((name, name + "-named-line"))
+                if name == "week" and key[0] in stands and line[5].startswith("fee charged"):
+                    line[6].add("week-stands-line")
+    for ident in stands:
+        w.tags_more.setdefault(ident, set()).add("week-stands-rec")
+
+
 def emit(w):
     """The log lines and the tags of the records, once all is known."""
     s = w.s
@@ -1052,6 +1107,7 @@ def emit(w):
                                                (charge,)).fetchall():
             w.tagged.setdefault((row["customer"], row["id"]), set()).add("once")
     missing = {charge for charge, _ in w.blocked}
+    evidence(w)
     wrong = {ident for _, ident in w.tagged}
     right = {row["id"] for row in w.db["pause_fees"].execute("SELECT id FROM charges WHERE cents = 175")} - wrong
     for line in w.lines:
@@ -1083,7 +1139,7 @@ def emit(w):
         if born.get(ident, release) < release:
             extra.add("before-price")
         extra |= {name + "-rec" for name in names if name in FAULTS}
-        s.mark(ident, *sorted(names | extra))
+        s.mark(ident, *sorted(names | extra | w.tags_more.get(ident, set())))
 
 
 def sheets(w):
@@ -1108,10 +1164,9 @@ _ABOUT = "a day a row is about (its week, or a day of a pause), not a day it bec
 _PUT_BY = "the basket is put by that night, as the page says"
 NOT_SINCE = {
     "back": {-21: _OVER, -13: _MADE, -11: _ABOUT, -8: _LATER, -7: _LATER, -6: _LATER, -4: _LATER},
-    "return": {-21: _OVER, -18: _ASKED},
-    "week": {-21: _OVER, -20: _CHARGED, -18: _CHARGED, -6: _LATER},
+    "return": {-21: _OVER, -18: _ASKED, -13: _ASKED, -12: _ASKED},
+    "week": {-21: _OVER, -20: _CHARGED, -18: _CHARGED, -13: _CHARGED, -6: _LATER},
     "other": {-21: _OVER, -20: _ASKED, -14: _ABOUT, -13: _ASKED, -12: _ABOUT, -11: _ASKED,
-              -10: "a pause is called off or cut short that day: the hour is held wrongly from the night after",
               -8: _LATER, -4: _ABOUT},
     "basket": {-13: _PUT_BY},
     "once": {-24: "the fee that went back before the records begin: its entry is right", -21: _OVER, -20: _MADE,
