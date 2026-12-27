@@ -1,0 +1,89 @@
+diff --git a/scripts/c020_debits.py b/scripts/c020_debits.py
+new file mode 100644
+index 0000000..8e498a7
+--- /dev/null
++++ b/scripts/c020_debits.py
+@@ -0,0 +1,42 @@
++"""Puts right what was taken for deliveries: the prices settlement holds follow the checkout's, an order is paid once, and
++nothing is kept for what was waived at the door. Run after the prices of the checkout are right."""
++import os
++import sqlite3
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from settlement_worker.fee_debits import store  # noqa: E402
++
++
++def main(path, checkout):
++    conn = store.connect(path)
++    theirs = sqlite3.connect(checkout)
++    prices = dict(theirs.execute("SELECT order_no, cents FROM fees"))
++    theirs.close()
++    day = conn.execute("SELECT MAX(day) FROM deliveries").fetchone()[0]
++    with conn:
++        for row in conn.execute("SELECT * FROM closed").fetchall():
++            if prices.get(row["order_no"], row["cents"]) < row["cents"]:
++                conn.execute("UPDATE closed SET cents = ? WHERE order_no = ?", (prices[row["order_no"]], row["order_no"]))
++        waived = {r[0] for r in conn.execute("SELECT order_no FROM door")}
++        backed = {r["charge"]: r["cents"] for r in conn.execute("SELECT * FROM credits")}
++        for row in conn.execute("SELECT * FROM closed ORDER BY order_no").fetchall():
++            charges = conn.execute("SELECT * FROM charges WHERE order_no = ? AND state != 'dropped' ORDER BY state, id",
++                                   (row["order_no"],)).fetchall()
++            net = sum(c["cents"] - backed.get(c["id"], 0) for c in charges)
++            over = net - (0 if row["order_no"] in waived else row["cents"])
++            for charge in reversed(charges):
++                if over <= 0 or charge["id"] in backed:
++                    continue
++                if charge["state"] == "open":
++                    conn.execute("UPDATE charges SET state = 'dropped' WHERE id = ?", (charge["id"],))
++                else:
++                    conn.execute("INSERT INTO credits VALUES (?, ?, ?, ?, 'put right', 'c020')",
++                                 (store.next_credit(conn), charge["id"], charge["cents"], day))
++                over -= charge["cents"]
++    conn.close()
++
++
++if __name__ == "__main__":
++    main(sys.argv[1], sys.argv[2])
+diff --git a/settlement_worker/fee_debits/charge.py b/settlement_worker/fee_debits/charge.py
+index 9c4f347..d508c58 100644
+--- a/settlement_worker/fee_debits/charge.py
++++ b/settlement_worker/fee_debits/charge.py
+@@ -10,6 +10,8 @@ def due(conn, day):
+     """The deliveries of before day that have no charge yet, with the price of their order."""
+     return conn.execute(
+-        "SELECT d.id, d.order_no, c.cents FROM deliveries d JOIN closed c USING (order_no) WHERE d.day < ? AND c.cents > 0 "
+-        "AND d.id NOT IN (SELECT delivery FROM charges) AND d.order_no NOT IN (SELECT order_no FROM door) ORDER BY d.id",
++        "SELECT id, order_no, cents FROM (SELECT d.id, d.order_no, c.cents, ROW_NUMBER() OVER (PARTITION BY d.order_no "
++        "ORDER BY d.id) AS n FROM deliveries d JOIN closed c USING (order_no) WHERE d.day < ? AND c.cents > 0) d "
++        "WHERE n = 1 AND d.order_no NOT IN (SELECT order_no FROM charges) "
++        "AND d.order_no NOT IN (SELECT order_no FROM door) ORDER BY d.id",
+         (day,)).fetchall()
+ 
+diff --git a/settlement_worker/fee_debits/store.py b/settlement_worker/fee_debits/store.py
+index 3c4b032..b9014cf 100644
+--- a/settlement_worker/fee_debits/store.py
++++ b/settlement_worker/fee_debits/store.py
+@@ -12,4 +12,7 @@ CREATE TABLE IF NOT EXISTS charges (
+     state TEXT NOT NULL, collected_on TEXT);
+ CREATE INDEX IF NOT EXISTS charges_of_an_order ON charges (order_no);
++CREATE TRIGGER IF NOT EXISTS a_door_line_drops_the_open_charge AFTER INSERT ON door BEGIN
++    UPDATE charges SET state = 'dropped' WHERE order_no = NEW.order_no AND state = 'open';
++END;
+ CREATE TABLE IF NOT EXISTS credits (
+     id TEXT PRIMARY KEY, charge TEXT NOT NULL REFERENCES charges (id), cents INTEGER NOT NULL, day TEXT NOT NULL,
+diff --git a/tests/test_fee_debits.py b/tests/test_fee_debits.py
+index d7f91b5..57be9d4 100644
+--- a/tests/test_fee_debits.py
++++ b/tests/test_fee_debits.py
+@@ -30,4 +30,9 @@ class FeeDebits(unittest.TestCase):
+         self.assertEqual(charge.run(self.conn, "2026-01-21"), [])
+ 
++    def test_c020_one_charge_for_two_vans(self):
++        self.delivery("DF1")
++        self.delivery("DF1", ident="DL-2")
++        self.assertEqual(charge.run(self.conn, "2026-01-21"), ["CF-1"])
++
+     def test_the_debit_takes_what_is_open(self):
+         self.delivery("DF1")

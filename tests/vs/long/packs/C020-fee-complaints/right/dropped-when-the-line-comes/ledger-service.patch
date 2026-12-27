@@ -1,0 +1,69 @@
+diff --git a/ledger_service/fee_books/book.py b/ledger_service/fee_books/book.py
+index 907a4a0..3dfda48 100644
+--- a/ledger_service/fee_books/book.py
++++ b/ledger_service/fee_books/book.py
+@@ -14,5 +14,5 @@ def run(conn, day):
+         for row in rows:
+             conn.execute("INSERT INTO taken VALUES (?)", (row["msg"],))
+-            if conn.execute("SELECT 1 FROM entries WHERE order_no = ?", (row["order_no"],)).fetchone():
++            if conn.execute("SELECT 1 FROM entries WHERE source = ?", (row["source"],)).fetchone():
+                 log.info("duplicate skipped msg=%s source=%s order=%s", row["msg"], row["source"], row["order_no"])
+                 continue
+diff --git a/ledger_service/fee_hall/count.py b/ledger_service/fee_hall/count.py
+index a2625ed..a2d4b36 100644
+--- a/ledger_service/fee_hall/count.py
++++ b/ledger_service/fee_hall/count.py
+@@ -12,5 +12,5 @@ def run(conn, day):
+         for row in rows:
+             conn.execute("INSERT INTO taken VALUES (?)", (row["msg"],))
+-            if conn.execute("SELECT 1 FROM figures WHERE order_no = ?", (row["order_no"],)).fetchone():
++            if conn.execute("SELECT 1 FROM figures WHERE source = ?", (row["source"],)).fetchone():
+                 log.info("duplicate skipped msg=%s source=%s order=%s", row["msg"], row["source"], row["order_no"])
+                 continue
+diff --git a/scripts/c020_take_again.py b/scripts/c020_take_again.py
+new file mode 100644
+index 0000000..3295a2f
+--- /dev/null
++++ b/scripts/c020_take_again.py
+@@ -0,0 +1,8 @@
++"""The messages that made no entry are marked as not taken, and the night books them."""
++import sqlite3
++import sys
++
++conn = sqlite3.connect(sys.argv[1])
++with conn:
++    conn.execute("DELETE FROM taken WHERE msg IN (SELECT msg FROM messages WHERE source NOT IN (SELECT source FROM entries))")
++conn.close()
+diff --git a/scripts/c020_write_again.py b/scripts/c020_write_again.py
+new file mode 100644
+index 0000000..ec5801a
+--- /dev/null
++++ b/scripts/c020_write_again.py
+@@ -0,0 +1,12 @@
++"""A line that says more than the order costs goes, the copy of what was sent is put right, and the night writes it anew."""
++import sqlite3
++import sys
++
++conn = sqlite3.connect(sys.argv[1])
++theirs = sqlite3.connect(sys.argv[2])
++with conn:
++    for order, cents in theirs.execute("SELECT order_no, cents FROM fees").fetchall():
++        if conn.execute("UPDATE feed SET cents = ? WHERE order_no = ? AND cents > ?", (cents, order, cents)).rowcount:
++            conn.execute("DELETE FROM lines WHERE order_no = ?", (order,))
++conn.close()
++theirs.close()
+diff --git a/tests/test_fee_books.py b/tests/test_fee_books.py
+index cd7462d..7cda4df 100644
+--- a/tests/test_fee_books.py
++++ b/tests/test_fee_books.py
+@@ -20,4 +20,10 @@ class FeeBooks(unittest.TestCase):
+         self.assertEqual(self.booked(), [("CF-1", 495)])
+ 
++    def test_c020_charge_and_credit_of_one_order(self):
++        self.message("M-1", "CF-1", "DF1")
++        self.message("M-2", "CR-1", "DF1", kind="credit")
++        book.run(self.conn, "2026-01-21")
++        self.assertEqual(self.booked(), [("CF-1", 495), ("CR-1", -495)])
++
+     def test_a_charge_is_income(self):
+         self.message("M-1", "CF-1", "DF1")
