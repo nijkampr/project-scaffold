@@ -559,6 +559,17 @@ def fees(s, drops):
     store.commit()
 
 
+def mark_uncharged(s, drops):
+    """The charge cannot have done what hangs on a visit that was never charged, so such a record clears it too."""
+    charged = {(x["customer"], x["day"]) for x in drops if x.get("charge")}
+    harmed = set(s.tags.get("wrong-stop", ())) | set(s.tags.get("wrong-aisle", ()))
+    for drop in drops:
+        if drop["day"] >= FEE_DAY and (drop["customer"], drop["day"]) not in charged and drop["id"] in harmed:
+            s.mark(drop["id"], "before-fee")
+            if drop["refund"]:
+                s.mark(drop["refund"]["id"], "before-fee")
+
+
 def counter(s):
     store = s.store(CO, "age_counter")
     number, msg = s.stream("pickup ids").between(9100, 9900), s.stream("till msg ids").between(81000, 89000)
@@ -655,6 +666,13 @@ def complaints(s, drops, made, rows):
         used.update((found["order"], found["customer"]))
         return found
 
+    # A report with nothing behind it is about a drop that no fault has been near: one bag, no second answer, nothing
+    # listed in ml, and the same sum by the aisle as by the age.
+    clean = lambda x: single(x) and not x["second"] and by_aisle(x) == due_of(x) and all(ART[sku][6] != "ml" for sku, _ in x["items"])
+
+    def quiet(test):
+        return pick(lambda x: clean(x) and test(x))
+
     due = due_of
     got = lambda x: x["refund"]["cents"] if x["refund"] else 0
     stop = lambda x: x["kind"] == "addon" and x["kept"][2] == "close" and x["true"] == "ok" and x["refund"] and x["refund"]["cents"] == due(x)
@@ -674,28 +692,28 @@ def complaints(s, drops, made, rows):
     x = pick(lambda x: second(x) and x["refund"]["sent"] is None and x["day"] >= -4)
     lines.append(("Order %s, his father showed ID on %s and they got everything. Now there is a refund too." % (
         name(x), s.day(x["day"])), "second"))
-    x = pick(lambda x: single(x) and x["true"] == "refused" and x["kept"][2].startswith("HM") and by_aisle(x) == due(x) and x["day"] == -1)
+    x = quiet(lambda x: x["true"] == "refused" and x["kept"][2].startswith("HM") and x["day"] == -1)
     lines.append(("Order %s, no ID on %s, and the money is still not on the account." % (name(x), s.day(x["day"])), None))
     x = pick(lambda x: aisle(x) and not x["refund"] and x["kind"] == "knife" and "till" not in x)
     lines.append(("Order %s, the knife went back on %s and he has seen no money." % (name(x), s.day(x["day"])), "aisle"))
     x = pick(order)
     lines.append(("Shop in %s: order %s came back from both vans and both refunds are paid. Our statement and entries have one." % (
         x["shop"].capitalize(), name(x)), "order"))
-    x = pick(lambda x: single(x) and x["nobody"] and x["refund"] and got(x) == due(x) and by_aisle(x) == due(x) and x["day"] < -4)
+    x = quiet(lambda x: x["nobody"] and x["refund"] and got(x) == due(x) and x["day"] < -4)
     lines.append(("Order %s, money back for %s, but nobody asked him for any ID." % (name(x), s.day(x["day"])), None))
     x = pick(lambda x: second(x) and x.get("charge") and x["charge"]["state"] == "collected")
     lines.append(("Order %s, paid %s for a refused visit, but the drinks are in his fridge." % (name(x), euro(CHARGE)), "second"))
     row = next(r for r in rows if r["unit"] == "ml" and r["day"] + 1 <= MONDAYS[1] and r["drop"]["order"] not in used)
     used.add(row["drop"]["order"])
     lines.append(("Accounts: the duty claim %s is about ten times what such a few bottles can carry." % row["claim"], "unit"))
-    x = pick(lambda x: x["kind"] == "flat" and x["true"] == "ok" and x["kept"][0] == "ok")
+    x = quiet(lambda x: x["kind"] == "flat" and x["true"] == "ok" and x["kept"][0] == "ok")
     lines.append(("Order %s, she was asked for ID although her flatmate had shown his at the same door a minute before." % name(x), None))
     x = pick(lambda x: stop(x) and x["refund"]["sent"] is None)
     lines.append(("Shop in %s: a refund for order %s, the driver says he handed it all over." % (x["shop"].capitalize(), name(x)),
                   "stop"))
     x = pick(lambda x: aisle(x) and x["refund"] and got(x) < due(x) and x["day"] <= -3 and "till" not in x)
     lines.append(("Order %s, %s back on %s, %s short." % (name(x), euro(got(x)), s.day(x["day"]), euro(due(x) - got(x))), "aisle"))
-    x = pick(lambda x: single(x) and x.get("charge") and x["true"] == "refused" and x["charge"]["state"] == "collected" and by_aisle(x) == due(x))
+    x = quiet(lambda x: x.get("charge") and x["true"] == "refused" and x["charge"]["state"] == "collected")
     lines.append(("Order %s, sees %s gone from his account after a visit on which nothing was handed over." % (name(x), euro(CHARGE)),
                   None))
     x = pick(order)
@@ -706,13 +724,26 @@ def complaints(s, drops, made, rows):
     row = next(r for r in rows if r["unit"] == "ml" and r["day"] + 1 > MONDAYS[1] and r["drop"]["order"] not in used)
     used.add(row["drop"]["order"])
     lines.append(("Accounts: claim %s, not filed yet, looks far too high as well." % row["claim"], "unit"))
-    x = pick(lambda x: x.get("desk"))
+    x = quiet(lambda x: x.get("desk"))
     lines.append(("Order %s, the driver pressed the wrong answer and Sanne fixed it, will she still get money back?" % name(x), None))
-    x = pick(lambda x: single(x) and x["true"] == "refused" and x["kept"][2].startswith("HM") and x["refund"] and got(x) == due(x) and
-             x["day"] < -4 and len(x["items"]) > 1 and x["refund"]["sent"] is not None)
+    x = quiet(lambda x: x["true"] == "refused" and x["kept"][2].startswith("HM") and x["refund"] and got(x) == due(x) and
+              x["day"] < -4 and len(x["items"]) > 1 and x["refund"]["sent"] is not None)
     lines.append(("Order %s, had %s back on %s for a visit without ID, and asks why not the whole bill." % (
         name(x), euro(got(x)), s.day(x["day"])), None))
     return lines
+
+
+def check_quiet(s, drops, rows, lines):
+    """Stops the generator when a report with nothing behind it has anything wrong in the history of its order."""
+    flagged = {one for tag, ids in s.tags.items() if tag.startswith("wrong-") for one in ids}
+    for number, (text, behind) in enumerate(lines, 1):
+        if behind:
+            continue
+        found = [x for x in drops if x["order"] in text]
+        ids = {x["id"] for x in found} | {x[part]["id"] for x in found for part in ("refund", "charge") if x.get(part)}
+        ids |= {x["refund"]["entry"] for x in found if x["refund"] and "entry" in x["refund"]}
+        ids |= {row["claim"] for row in rows if row["drop"] in found}
+        assert found and not ids & flagged, "report %d has a fault behind it: %s" % (number, sorted(ids & flagged))
 
 
 def tracker(s, lines):
@@ -805,9 +836,11 @@ def build(s):
     mark_entries(s, made)
     rows = duty(s, drops)
     fees(s, drops)
+    mark_uncharged(s, drops)
     counter(s)
     background(s)
     lines = complaints(s, drops, made, rows)
+    check_quiet(s, drops, rows, lines)
     tracker(s, lines)
     releases(s)
     found = [x for x in drops if x["second"] and not x.get("desk")]
@@ -816,7 +849,8 @@ def build(s):
     s.fault("stop", (CO, DOOR, [_INTAKE]), (s.day(ADDON_DAY), s.day(ADDON_DAY + 1)), ("wrong-stop",))
     s.fault("second", (CO, DESK, [_INTAKE]), s.day(SECOND_DAY), ("wrong-second",))
     s.fault("aisle", (SW, AISLE, [_RUN]), (s.day(RANGE_DAY), s.day(RANGE_DAY + 1)), ("wrong-aisle",))
-    s.fault("order", (LS, ONCE, [_BOOK]), (s.day(SPLIT_DAY), s.day(SPLIT_DAY + 1)), ("wrong-order",))
+    s.fault("order", (LS, ONCE, [_BOOK]), (s.day(SPLIT_DAY), s.day(SPLIT_DAY + 1), s.day(SPLIT_DAY + 2)),
+            ("wrong-order",))
     s.fault("unit", (LS, DUTY, [_CLAIM]), (s.day(ML_DAY), s.day(ML_DAY + 1)), ("wrong-unit",))
     s.lead("release", "the release 1.2.0 of age-refunds with the line per transfer", r"1\.2\.0|release|transfer",
            ["before-release", "release-deploy"])
@@ -889,7 +923,7 @@ TRAIL += _by("../ledger-service", "ledger_service/age_duty/claim.py", "excise: c
 _SENT, _BOOKED = "the transfer of a Monday that took the wrong refund along", "booked the night after the first wrong record"
 NOT_SINCE = {
     "aisle": {-7: _BOOKED, -4: _SENT, -2: "what the desk paid from the till for it, afterwards"},
-    "order": {-8: "the night after the first refund that was not booked, and later nights", -4: _SENT},
+    "order": {-4: _SENT},
     "second": {-7: "the refund of the night after the first answer that was not kept", -6: _BOOKED, -4: _SENT,
                -3: "a charge for such a visit, from the day the charge started", -2: "the debit of a Wednesday"},
     "stop": {-9: _BOOKED, -4: _SENT},
