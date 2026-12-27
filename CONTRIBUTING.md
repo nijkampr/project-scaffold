@@ -438,11 +438,11 @@ A case is heavy unless `ticket.py` says `SIZE = "light"`. A light one (C001, C00
 | tables the repair changes, in 4 stores | 6 |
 | characters of code, pages and tickets | 50,000 |
 
-It also checks the way through the case (`TRAIL`, see below). C003 to C017 are heavy. C003 is the model for it: five faults behind 20 reports. `python3 tests/vs/long/author.py figures C003` prints the size.
+It also checks the way through the case (`TRAIL`, see below). C003 and every case after it are heavy. C003 is the model for it: five faults behind 20 reports. `python3 tests/vs/long/author.py figures C003` prints the size.
 
 A case and its part of the world live together in one folder, a pack: `tests/vs/long/packs/C<nnn>-<slug>/`. A pack has modules, log streams, records, tracker tickets, deploys and settings of its own and shares no file with another pack or a ticket, so cases can be written side by side. The list of modules in each repo is written by the world from the list of packs. `packs.py` describes the files of a pack and what `pack.py` can do.
 
-`packs/queue.txt` gives a case its place: `C001 T012` hands out C001 right after T012, in that week of the story. A case that is not in the list comes last. The commits of a pack are in the history from the start. Its logs, records and the rest come with the hand-out, counted in days back from it, so a case can move in the queue without a change. There are 17 cases for 150 tickets. C001 to C003 stand twelve tickets apart, and the other fourteen eight or nine apart, which is the widest even spacing that fits after them. C016 comes last. `test_long.py` fails when two cases stand closer than eight tickets.
+`packs/queue.txt` gives a case its place: `C001 T012` hands out C001 right after T012, in that week of the story. A case that is not in the list comes last. The commits of a pack are in the history from the start. Its logs, records and the rest come with the hand-out, counted in days back from it, so a case can move in the queue without a change. There are 24 cases for 150 tickets. C001 to C003 stand twelve tickets apart, C004 to C017 eight or nine apart after them, with C016 last. C018 to C023 and C026 each stand in the middle of every second gap of those, from T048 on. `test_long.py` fails when fewer than three tickets lie between two cases.
 
 At some seeds a world has nothing to tell one of its reports about. `build()` then runs out (a `StopIteration` from `next()`, or a `LookupError` of its own) and `packs.py` builds it again with other random streams, at most eight times. A seed that builds at once gives the same world as before. Any other error, a `KeyError` among them, is a mistake in the pack and stops the build.
 
@@ -516,7 +516,7 @@ python3 tests/vs/long/test_long.py --days            # about half a minute on fo
 python3 tests/vs/long/test_long.py --days --table    # the accepted days and reasons of every fault, as a Markdown table
 ```
 
-CI does not run the validator over the cases: not the wrong and right solutions of C003 to C017, not the figures and walkthroughs the validator proves for each case, and not the second seed of any case. It takes hours, so run it before a merge that touches a case or the framework:
+CI does not run the validator over the cases: not the wrong and right solutions of C003 and the cases after it, not the figures and walkthroughs the validator proves for each case, and not the second seed of any case. It takes hours, so run it before a merge that touches a case or the framework:
 
 ```bash
 python3 tests/vs/long/validate_long.py --jobs 4                        # every ticket and case, then the cases alone at seed 11

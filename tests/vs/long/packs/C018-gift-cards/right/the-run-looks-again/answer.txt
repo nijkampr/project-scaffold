@@ -1,0 +1,22 @@
+cause: {right:code}
+since: {right:code}
+proof: {right:code}
+cause: {right:cancel}
+since: {right:cancel}
+proof: {right:cancel}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+cause: {right:lapse}
+since: {right:lapse}
+proof: {right:lapse}
+cause: {right:discount}
+since: {right:discount}
+proof: {right:discount}
+ruled_out: {right:mail}
+ruled_out: {right:takings}
+{reports}
+repair: settlement-worker | python3 -m settlement_worker.gift_lapse --store ../records/settlement-worker/gift_lapse.db put-right --cards ../records/checkout-api/gift_pay.db
+repair: settlement-worker | python3 -m settlement_worker.gift_settle --store ../records/settlement-worker/gift_settle.db put-right --reported scripts/c018_shorts.csv --cards ../records/checkout-api/gift_pay.db
+repair: checkout-api | python3 -m checkout_api.gift_pay --store ../records/checkout-api/gift_pay.db put-right --typed scripts/c018_typed.csv --lapses ../records/settlement-worker/gift_lapse.db
+repair: ledger-service | python3 -m ledger_service.gift_books --store ../records/ledger-service/gift_books.db put-right --cards ../records/checkout-api/gift_pay.db --sales ../records/checkout-api/gift_sales.db

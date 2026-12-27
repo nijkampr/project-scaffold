@@ -1,0 +1,21 @@
+cause: {right:leftover}
+since: {right:leftover}
+proof: {right:leftover}
+cause: {right:units}
+since: {right:units}
+proof: {right:units}
+cause: {right:rest}
+since: {right:rest}
+proof: {right:rest}
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:void}
+since: {right:void}
+proof: {right:void}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:oldest}
+ruled_out: {right:txn}
+{reports}

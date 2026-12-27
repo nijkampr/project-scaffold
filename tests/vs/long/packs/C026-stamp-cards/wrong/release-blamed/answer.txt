@@ -1,0 +1,25 @@
+cause: {right:leftover}
+since: {right:leftover}
+proof: {right:leftover}
+cause: {right:units}
+since: {right:units}
+proof: {right:units}
+cause: checkout-api/checkout_api/stamp_pay/apply.py | {commit:checkout-api:pay: the oldest full card first}
+since: {day:-8}
+proof: {right:rest}
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:void}
+since: {right:void}
+proof: {right:void}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:txn}
+{reports}
+repair: checkout-api | python3 -m checkout_api.stamp_buy --store ../records/checkout-api/stamp_buy.db put-right --day {day:0} --asks scripts/c026_asks.csv
+repair: checkout-api | python3 -m checkout_api.stamp_pay --store ../records/checkout-api/stamp_pay.db put-right --day {day:0} --totals scripts/c026_totals.csv
+repair: settlement-worker | python3 -m settlement_worker.stamp_cash --store ../records/settlement-worker/stamp_cash.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.stamp_void --store ../records/settlement-worker/stamp_void.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.stamp_books --store ../records/ledger-service/stamp_books.db put-right --day {day:0} --buys ../records/checkout-api/stamp_buy.db --cash ../records/settlement-worker/stamp_cash.db

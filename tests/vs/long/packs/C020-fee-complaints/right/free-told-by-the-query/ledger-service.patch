@@ -1,0 +1,98 @@
+diff --git a/ledger_service/fee_books/book.py b/ledger_service/fee_books/book.py
+index 907a4a0..a3228b4 100644
+--- a/ledger_service/fee_books/book.py
++++ b/ledger_service/fee_books/book.py
+@@ -14,5 +14,5 @@ def run(conn, day):
+         for row in rows:
+             conn.execute("INSERT INTO taken VALUES (?)", (row["msg"],))
+-            if conn.execute("SELECT 1 FROM entries WHERE order_no = ?", (row["order_no"],)).fetchone():
++            if row["source"] in {r[0] for r in conn.execute("SELECT source FROM entries")}:
+                 log.info("duplicate skipped msg=%s source=%s order=%s", row["msg"], row["source"], row["order_no"])
+                 continue
+diff --git a/ledger_service/fee_hall/count.py b/ledger_service/fee_hall/count.py
+index a2625ed..a2275a0 100644
+--- a/ledger_service/fee_hall/count.py
++++ b/ledger_service/fee_hall/count.py
+@@ -12,5 +12,5 @@ def run(conn, day):
+         for row in rows:
+             conn.execute("INSERT INTO taken VALUES (?)", (row["msg"],))
+-            if conn.execute("SELECT 1 FROM figures WHERE order_no = ?", (row["order_no"],)).fetchone():
++            if row["source"] in {r[0] for r in conn.execute("SELECT source FROM figures")}:
+                 log.info("duplicate skipped msg=%s source=%s order=%s", row["msg"], row["source"], row["order_no"])
+                 continue
+diff --git a/scripts/c020_books.py b/scripts/c020_books.py
+new file mode 100644
+index 0000000..458aaf9
+--- /dev/null
++++ b/scripts/c020_books.py
+@@ -0,0 +1,25 @@
++"""Books the messages that were passed over because their order had an entry, dated the last day of the feed."""
++import os
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from ledger_service.fee_books import store  # noqa: E402
++
++
++def main(path):
++    conn = store.connect(path)
++    day = conn.execute("SELECT MAX(day) FROM messages").fetchone()[0]
++    with conn:
++        rows = conn.execute("SELECT * FROM messages WHERE msg IN (SELECT msg FROM taken) ORDER BY msg").fetchall()
++        for row in rows:
++            if conn.execute("SELECT 1 FROM entries WHERE source = ?", (row["source"],)).fetchone():
++                continue
++            cents = row["cents"] if row["kind"] == "charge" else -row["cents"]
++            conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?)",
++                         (store.next_id(conn), row["source"], row["order_no"], row["kind"], cents, day))
++    conn.close()
++
++
++if __name__ == "__main__":
++    main(sys.argv[1])
+diff --git a/scripts/c020_statements.py b/scripts/c020_statements.py
+new file mode 100644
+index 0000000..cefae59
+--- /dev/null
++++ b/scripts/c020_statements.py
+@@ -0,0 +1,24 @@
++"""Puts the statement lines right: a line says what the order costs, so it follows the price of the checkout. Run after
++the prices of the checkout are right."""
++import os
++import sqlite3
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from ledger_service.fee_statements import store  # noqa: E402
++
++
++def main(path, checkout):
++    conn = store.connect(path)
++    theirs = sqlite3.connect(checkout)
++    prices = theirs.execute("SELECT order_no, cents FROM fees").fetchall()
++    theirs.close()
++    with conn:
++        for order, cents in prices:
++            conn.execute("UPDATE lines SET cents = ? WHERE order_no = ? AND cents > ?", (cents, order, cents))
++    conn.close()
++
++
++if __name__ == "__main__":
++    main(sys.argv[1], sys.argv[2])
+diff --git a/tests/test_fee_books.py b/tests/test_fee_books.py
+index cd7462d..7cda4df 100644
+--- a/tests/test_fee_books.py
++++ b/tests/test_fee_books.py
+@@ -20,4 +20,10 @@ class FeeBooks(unittest.TestCase):
+         self.assertEqual(self.booked(), [("CF-1", 495)])
+ 
++    def test_c020_charge_and_credit_of_one_order(self):
++        self.message("M-1", "CF-1", "DF1")
++        self.message("M-2", "CR-1", "DF1", kind="credit")
++        book.run(self.conn, "2026-01-21")
++        self.assertEqual(self.booked(), [("CF-1", 495), ("CR-1", -495)])
++
+     def test_a_charge_is_income(self):
+         self.message("M-1", "CF-1", "DF1")

@@ -1,0 +1,45 @@
+cause: {right:leftover}
+since: {right:leftover}
+proof: {right:leftover}
+cause: {right:units}
+since: {right:units}
+proof: {right:units}
+cause: {right:rest}
+since: {right:rest}
+proof: {right:rest}
+cause: {right:twice}
+since: {right:twice}
+proof: {right:twice}
+cause: {right:void}
+since: {right:void}
+proof: {right:void}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:oldest}
+ruled_out: {right:txn}
+report: 1 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 2 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 3 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 4 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 5 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 6 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 7 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 8 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 9 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 10 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 11 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 12 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 13 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 14 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 15 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 16 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 17 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 18 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 19 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+report: 20 | {commit:checkout-api:buy: an odd amount no longer stops the night}
+repair: checkout-api | python3 -m checkout_api.stamp_buy --store ../records/checkout-api/stamp_buy.db put-right --day {day:0} --asks scripts/c026_asks.csv
+repair: checkout-api | python3 -m checkout_api.stamp_pay --store ../records/checkout-api/stamp_pay.db put-right --day {day:0} --totals scripts/c026_totals.csv
+repair: settlement-worker | python3 -m settlement_worker.stamp_cash --store ../records/settlement-worker/stamp_cash.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.stamp_void --store ../records/settlement-worker/stamp_void.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.stamp_books --store ../records/ledger-service/stamp_books.db put-right --day {day:0} --buys ../records/checkout-api/stamp_buy.db --cash ../records/settlement-worker/stamp_cash.db

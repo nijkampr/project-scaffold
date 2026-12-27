@@ -1,0 +1,183 @@
+diff --git a/ledger_service/stamp_bonus/statement.py b/ledger_service/stamp_bonus/statement.py
+index 33adfa3..ae70882 100644
+--- a/ledger_service/stamp_bonus/statement.py
++++ b/ledger_service/stamp_bonus/statement.py
+@@ -9,5 +9,5 @@ def close(conn, day):
+     """One statement a shop for what happened in the week before day and is on no statement yet. Returns their ids."""
+     start = (dt.date.fromisoformat(day) - dt.timedelta(days=7)).isoformat()
+-    made = []
++    made = late(conn, day, start)
+     with conn:
+         for shop, cents in conn.execute("SELECT shop, SUM(cents) FROM entries WHERE statement IS NULL AND day >= ? "
+@@ -20,2 +20,17 @@ def close(conn, day):
+             made.append(ident)
+     return made
++
++
++def late(conn, day, start):
++    """What came in after the statement of its week goes on a statement of its own, at once: one a shop."""
++    made = []
++    with conn:
++        for shop, cents, first in conn.execute("SELECT shop, SUM(cents), MIN(day) FROM entries WHERE statement IS NULL "
++                                               "AND day < ? GROUP BY shop ORDER BY shop", (start,)).fetchall():
++            ident = "BS-%s-late-%s" % (shop, day.replace("-", ""))
++            conn.execute("INSERT INTO statements VALUES (?, ?, ?, ?, ?)", (ident, shop, first, cents, day))
++            conn.execute("UPDATE entries SET statement = ? WHERE statement IS NULL AND day < ? AND shop = ?",
++                         (ident, start, shop))
++            log.info("statement sent statement=%s cents=%d", ident, cents)
++            made.append(ident)
++    return made
+diff --git a/ledger_service/stamp_books/__main__.py b/ledger_service/stamp_books/__main__.py
+index ccacaf0..d402834 100644
+--- a/ledger_service/stamp_books/__main__.py
++++ b/ledger_service/stamp_books/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.stamp_books import book, statement, store
++from ledger_service.stamp_books import book, statement, repair, store
+ 
+ def main(argv=None, out=sys.stdout):
+@@ -11,6 +11,15 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("book", help="what came in before a day").add_argument("--day", required=True)
+     sub.add_parser("statement", help="the statements of a Monday").add_argument("--day", required=True)
++    again = sub.add_parser("put-right", help="puts the records right")
++    again.add_argument("--day", required=True)
++    again.add_argument("--buys", required=True)
++    again.add_argument("--cash", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        for ident in repair.run(conn, args.day, args.buys, args.cash):
++            out.write("%s\n" % ident)
++        conn.close()
++        return 0
+     made = book.run(conn, args.day) if args.command == "book" else statement.close(conn, args.day)
+     out.write("%d made\n" % len(made))
+diff --git a/ledger_service/stamp_books/book.py b/ledger_service/stamp_books/book.py
+index 297767d..1dbf6a9 100644
+--- a/ledger_service/stamp_books/book.py
++++ b/ledger_service/stamp_books/book.py
+@@ -1,6 +1,7 @@
+ """The nightly run: what came in goes on the account of the shop."""
++import datetime as dt
+ import logging
+ 
+-from ledger_service.stamp_books import store
++from ledger_service.stamp_books import statement, store
+ 
+ log = logging.getLogger("book")
+@@ -20,4 +21,10 @@ def run(conn, day):
+                      row["shop"], row["cents"], row["day"])
+             made.append(ident)
++    passed = dt.date.fromisoformat(day) - dt.timedelta(days=dt.date.fromisoformat(day).weekday() or 7)
++    if dt.date.fromisoformat(day).weekday() == 0:
++        passed = dt.date.fromisoformat(day) - dt.timedelta(days=7)
++    else:
++        passed = dt.date.fromisoformat(day) - dt.timedelta(days=dt.date.fromisoformat(day).weekday())
++    statement.late(conn, day, passed.isoformat())
+     log.info("run finished made=%d", len(made))
+     return made
+diff --git a/ledger_service/stamp_books/repair.py b/ledger_service/stamp_books/repair.py
+new file mode 100644
+index 0000000..cdbf64c
+--- /dev/null
++++ b/ledger_service/stamp_books/repair.py
+@@ -0,0 +1,46 @@
++"""The corrections the other repairs leave for the shops, and a statement for what never got one."""
++import logging
++import sqlite3
++
++from ledger_service.stamp_books import statement, store
++
++log = logging.getLogger("repair")
++STAMP, VALUE = 10, 550
++
++
++def read(path, sql):
++    conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
++    conn.row_factory = sqlite3.Row
++    found = conn.execute(sql).fetchall()
++    conn.close()
++    return found
++
++
++def correct(conn, shop, ref, order, cents, day):
++    conn.execute("INSERT INTO entries VALUES (?, ?, 'correction', ?, ?, ?, ?, NULL)",
++                 (store.next_entry(conn), shop, ref, order, cents, day))
++
++
++def booked(conn, ref):
++    return conn.execute("SELECT 1 FROM entries WHERE kind = 'correction' AND ref = ?", (ref,)).fetchone() is not None
++
++
++def run(conn, day, buys, cash):
++    """buys, cash: the stores of stamp_buy and stamp_cash. Returns what it made."""
++    made = []
++    with conn:
++        for row in read(buys, "SELECT * FROM buys WHERE corrects IS NOT NULL ORDER BY id"):
++            if not booked(conn, row["id"]) and not booked(conn, row["corrects"]):
++                correct(conn, row["shop"], row["id"], row["order_no"], STAMP * row["stamps"], day)
++                made.append(row["id"])
++        back = read(cash, "SELECT id, card FROM payments WHERE state = 'withdrawn' UNION "
++                          "SELECT p.id, p.card FROM recoveries r JOIN payments p ON p.id = r.payment")
++        for row in back:
++            if booked(conn, row["id"]):
++                continue
++            shop = conn.execute("SELECT shop FROM incoming WHERE ref = ? AND kind = 'cash'", (row["id"],)).fetchone()
++            if shop:
++                correct(conn, shop["shop"], row["id"], "", VALUE, day)
++                made.append(row["id"])
++    monday = statement.monday(day)
++    return made + statement.late(conn, day, monday)
+diff --git a/ledger_service/stamp_books/statement.py b/ledger_service/stamp_books/statement.py
+index c4501b7..495e061 100644
+--- a/ledger_service/stamp_books/statement.py
++++ b/ledger_service/stamp_books/statement.py
+@@ -6,4 +6,10 @@ log = logging.getLogger("statement")
+ 
+ 
++def monday(day):
++    """The last day whose Monday statement has been sent covers the days before this one."""
++    found = dt.date.fromisoformat(day)
++    return (found - dt.timedelta(days=found.weekday())).isoformat()
++
++
+ def close(conn, day):
+     """One statement a shop for what happened in the week before day and is on no statement yet. Returns their ids."""
+@@ -20,2 +26,17 @@ def close(conn, day):
+             made.append(ident)
+     return made
++
++
++def late(conn, day, start):
++    """What came in after the statement of its week goes on a statement of its own, at once: one a shop."""
++    made = []
++    with conn:
++        for shop, cents, first in conn.execute("SELECT shop, SUM(cents), MIN(day) FROM entries WHERE statement IS NULL "
++                                               "AND day < ? GROUP BY shop ORDER BY shop", (start,)).fetchall():
++            ident = "ST-%s-late-%s" % (shop, day.replace("-", ""))
++            conn.execute("INSERT INTO statements VALUES (?, ?, ?, ?, ?)", (ident, shop, first, cents, day))
++            conn.execute("UPDATE entries SET statement = ? WHERE statement IS NULL AND day < ? AND shop = ?",
++                         (ident, start, shop))
++            log.info("statement sent statement=%s cents=%d", ident, cents)
++            made.append(ident)
++    return made
+diff --git a/tests/test_c026_stamps.py b/tests/test_c026_stamps.py
+new file mode 100644
+index 0000000..217204c
+--- /dev/null
++++ b/tests/test_c026_stamps.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service.stamp_books import book, statement, store
++
++
++class Stamps(unittest.TestCase):
++    def test_c026_what_came_late_gets_a_statement(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO entries VALUES ('SE-1', 'gouda', 'sale', 'SB-1', 'TZ1', 70, '2026-01-14', NULL)")
++        conn.execute("INSERT INTO incoming VALUES ('SB-2', 'sale', 'delft', 'TZ2', 40, '2026-01-02')")
++        book.run(conn, "2026-01-26")
++        self.assertEqual(conn.execute("SELECT COUNT(*) FROM entries WHERE statement IS NULL").fetchone()[0], 0)

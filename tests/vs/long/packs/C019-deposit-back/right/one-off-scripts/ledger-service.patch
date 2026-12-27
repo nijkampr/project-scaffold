@@ -1,0 +1,97 @@
+diff --git a/docs/deposit_books.md b/docs/deposit_books.md
+index 5d62d8a..6cda262 100644
+--- a/docs/deposit_books.md
++++ b/docs/deposit_books.md
+@@ -6,5 +6,5 @@ bank.
+ - `incoming` has the payouts as the settlement worker sends them, each with the state it is in now.
+ - `entries` has one entry for each payout that is booked.
+-- At 03:10 the run books the money that has left and has no entry. A payout that is still `open` may yet be dropped, and one
++- At 03:10 the run books the money that has left (`sent` by transfer or `paid` at once) and has no entry. A payout that is still `open` may yet be dropped, and one
+   that is `dropped` never went anywhere: neither is booked.
+ 
+diff --git a/docs/deposit_depot.md b/docs/deposit_depot.md
+index 28674b4..430d541 100644
+--- a/docs/deposit_depot.md
++++ b/docs/deposit_depot.md
+@@ -5,5 +5,6 @@ organisation pays for.
+ 
+ - A machine sends one message for a sack and kind, and sends it again after a jam. It is taken once.
+-- `counts` has the number of bottles or cans of each, in `containers`.
++- `counts` has the number of bottles or cans of each, in `containers`. A machine that counts whole trays says how many are
++  in one (`per`).
+ - A machine does not count what is crushed or has no deposit mark. So a count can be a little below what the driver entered,
+   and that is no mistake.
+diff --git a/ledger_service/deposit_books/book.py b/ledger_service/deposit_books/book.py
+index ea99262..4dc7827 100644
+--- a/ledger_service/deposit_books/book.py
++++ b/ledger_service/deposit_books/book.py
+@@ -9,5 +9,5 @@ log = logging.getLogger("book")
+ def run(conn, day):
+     """Books the payouts that left and have no entry. Returns the ids of the entries."""
+-    rows = conn.execute("SELECT * FROM incoming WHERE state = 'sent' AND payout NOT IN (SELECT payout FROM entries) "
++    rows = conn.execute("SELECT * FROM incoming WHERE state IN ('sent', 'paid') AND payout NOT IN (SELECT payout FROM entries) "
+                         "ORDER BY payout").fetchall()
+     made = []
+diff --git a/ledger_service/deposit_depot/intake.py b/ledger_service/deposit_depot/intake.py
+index 5b6b801..c381652 100644
+--- a/ledger_service/deposit_depot/intake.py
++++ b/ledger_service/deposit_depot/intake.py
+@@ -6,7 +6,8 @@ log = logging.getLogger("intake")
+ 
+ def take(conn, message):
+-    """message: {msg, depot, machine, sack, kind, count, at}, one for a sack. A message that comes again is taken once. Returns whether it is new."""
++    """message: {msg, depot, machine, sack, kind, count, at}, one for a sack. A machine that counts trays sends per, what is in one. A message that comes again is
++    taken once. Returns whether it is new."""
+     log.info("message %s", " ".join("%s=%s" % pair for pair in sorted(message.items())))
+-    containers = message["count"]
++    containers = message["count"] * message.get("per", 1)
+     with conn:
+         new = conn.execute("INSERT OR IGNORE INTO counts VALUES (?, ?, ?, ?, ?, ?, ?)",
+diff --git a/scripts/c019_depot.py b/scripts/c019_depot.py
+new file mode 100644
+index 0000000..f749abb
+--- /dev/null
++++ b/scripts/c019_depot.py
+@@ -0,0 +1,7 @@
++import csv
++import sqlite3
++
++conn = sqlite3.connect("../records/ledger-service/deposit_depot.db")
++with conn, open("scripts/c019_trays.csv", encoding="utf-8") as handle:
++    for row in csv.DictReader(handle):
++        conn.execute("UPDATE counts SET containers = ? WHERE id = ?", (int(row["count"]) * int(row["per"]), row["msg"]))
+diff --git a/scripts/c019_trays.csv b/scripts/c019_trays.csv
+new file mode 100644
+index 0000000..227fcde
+--- /dev/null
++++ b/scripts/c019_trays.csv
+@@ -0,0 +1,378 @@
++{sheet:trays}
+diff --git a/tests/test_c019_deposit.py b/tests/test_c019_deposit.py
+new file mode 100644
+index 0000000..77ff0bf
+--- /dev/null
++++ b/tests/test_c019_deposit.py
+@@ -0,0 +1,22 @@
++import unittest
++
++from ledger_service.deposit_books import book
++from ledger_service.deposit_books import store as books
++from ledger_service.deposit_depot import intake, store
++
++class C019Test(unittest.TestCase):
++    def test_c019_paid_at_once_is_booked(self):
++        conn = books.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO incoming VALUES ('PO-1', 'KL-000001', 60, 'paid', '2026-01-20')")
++        self.assertEqual(len(book.run(conn, "2026-01-21")), 1)
++
++    def test_c019_a_tray_counts_as_what_is_in_it(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        intake.take(conn, {"msg": "SK-1", "depot": "rotterdam", "machine": "M-R2", "sack": "Z-1", "kind": "can", "count": 2,
++                           "per": 24, "at": "2026-01-20T20:00:00Z"})
++        self.assertEqual(conn.execute("SELECT containers FROM counts").fetchone()[0], 48)
++
++if __name__ == "__main__":
++    unittest.main()

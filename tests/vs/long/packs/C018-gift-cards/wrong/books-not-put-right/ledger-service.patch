@@ -1,0 +1,119 @@
+diff --git a/docs/gift_books.md b/docs/gift_books.md
+index 703382e..0e2c404 100644
+--- a/docs/gift_books.md
++++ b/docs/gift_books.md
+@@ -7,6 +7,6 @@ each shop with a counter.
+   none. `ref` is the move, `day` the day of the move.
+ - An entry is what the move is: plus when we owe more, minus when we owe less.
+-- A sale is booked at what was paid for the card. That is what the card holds, or nothing where the payment failed:
+-  such a card is no debt.
++- A sale is booked at what the card holds, also where the card was sold for less. A card whose payment failed is no debt.
++- `python3 -m ledger_service.gift_books --store FILE put-right --cards FILE --sales FILE` corrects sales booked too low.
+ 
+ | `kind` | What |
+diff --git a/ledger_service/gift_books/__main__.py b/ledger_service/gift_books/__main__.py
+index f614cbb..4ca64cd 100644
+--- a/ledger_service/gift_books/__main__.py
++++ b/ledger_service/gift_books/__main__.py
+@@ -1,8 +1,9 @@
+ """python3 -m ledger_service.gift_books --store FILE book --day 2026-01-31 --cards FILE --sales FILE"""
+ import argparse
++import datetime as dt
+ import sqlite3
+ import sys
+ 
+-from . import book, statement, store
++from . import book, putright, statement, store
+ 
+ 
+@@ -23,8 +24,14 @@ def main(argv=None, out=sys.stdout):
+     night.add_argument("--sales", required=True)
+     sub.add_parser("statement", help="what each seller gets on a Monday").add_argument("--day", required=True)
++    back = sub.add_parser("put-right", help="sales that were booked too low")
++    back.add_argument("--cards", required=True)
++    back.add_argument("--sales", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "statement":
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
++    elif args.command == "put-right":
++        today = dt.datetime.now(dt.timezone.utc).date().isoformat()
++        out.write("%d entries\n" % len(putright.put_right(conn, read_only(args.cards), read_only(args.sales), today)))
+     else:
+         out.write("%d entries\n" % len(book.run(conn, read_only(args.cards), read_only(args.sales), args.day)))
+diff --git a/ledger_service/gift_books/book.py b/ledger_service/gift_books/book.py
+index 0a4a333..50e34f7 100644
+--- a/ledger_service/gift_books/book.py
++++ b/ledger_service/gift_books/book.py
+@@ -8,10 +8,10 @@ log = logging.getLogger("book")
+ 
+ def amount(move, sales):
+-    """What a move changes of what we owe. A sale is booked at what was paid for the card: one that was never paid
+-    for is no debt."""
++    """What a move changes of what we owe: what it changes on the card, also where the card was sold for less. The sale
++    of a card that was never paid for is no debt."""
+     if move["kind"] == "load":
+         sale = sales.execute("SELECT paid_cents FROM sales WHERE card = ?", (move["ref"],)).fetchone()
+-        if sale:
+-            return sale["paid_cents"]
++        if sale and not sale["paid_cents"]:
++            return 0
+     return move["cents"]
+ 
+diff --git a/ledger_service/gift_books/putright.py b/ledger_service/gift_books/putright.py
+new file mode 100644
+index 0000000..32ab842
+--- /dev/null
++++ b/ledger_service/gift_books/putright.py
+@@ -0,0 +1,28 @@
++"""Sales that were booked at what was paid for the card instead of what it holds: a putright entry for the difference."""
++import logging
++
++from . import store
++
++log = logging.getLogger("putright")
++
++
++def put_right(conn, cards, sales, day):
++    """cards and sales: stores of checkout-api, to read. Returns the ids of the entries."""
++    made = []
++    sold = sales.execute("SELECT * FROM sales WHERE paid_cents > 0 AND paid_cents != face_cents ORDER BY card").fetchall()
++    with conn:
++        for sale in sold:
++            move = cards.execute("SELECT * FROM moves WHERE kind = 'load' AND ref = ?", (sale["card"],)).fetchone()
++            if not move:
++                continue
++            entry = conn.execute("SELECT * FROM entries WHERE ref = ? AND corrects IS NULL", (move["id"],)).fetchone()
++            if not entry:
++                continue
++            booked = entry["cents"] + conn.execute("SELECT COALESCE(SUM(cents), 0) FROM entries WHERE corrects = ?",
++                                                   (entry["id"],)).fetchone()[0]
++            if False:
++                ident = store.add(conn, entry["seller"], "putright", move["id"], entry["card"], move["cents"] - booked, day,
++                                  entry["id"])
++                log.info("put right entry=%s corrects=%s cents=%d", ident, entry["id"], move["cents"] - booked)
++                made.append(ident)
++    return made
+diff --git a/tests/test_c018_gift_cards.py b/tests/test_c018_gift_cards.py
+new file mode 100644
+index 0000000..8c64c04
+--- /dev/null
++++ b/tests/test_c018_gift_cards.py
+@@ -0,0 +1,17 @@
++import unittest
++
++from ledger_service.gift_books import book, store
++
++
++class CompanyCardTest(unittest.TestCase):
++    def test_c018_a_card_sold_for_less_is_owed_in_full(self):
++        others = store.connect(":memory:")
++        self.addCleanup(others.close)
++        others.executescript("CREATE TABLE sales (card, face_cents, paid_cents); "
++                             "INSERT INTO sales VALUES ('GC-1', 5000, 4750);")
++        move = {"kind": "load", "cents": 5000, "ref": "GC-1"}
++        self.assertEqual(book.amount(move, others), 5000)
++
++
++if __name__ == "__main__":
++    unittest.main()

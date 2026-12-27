@@ -1,0 +1,173 @@
+diff --git a/checkout_api/shift_clocks/__main__.py b/checkout_api/shift_clocks/__main__.py
+index 2b9717c..fda6a85 100644
+--- a/checkout_api/shift_clocks/__main__.py
++++ b/checkout_api/shift_clocks/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.shift_clocks import close, store
++from checkout_api.shift_clocks import close, repair, store
+ 
+ 
+@@ -11,7 +11,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("close", help="the stints of the taps of before a day").add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="the stints of spare badges and late rounds")
++    one.add_argument("--day", required=True)
++    one.add_argument("--handouts", required=True, help="a file badge,at,driver")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d stints\n" % len(close.run(conn, args.day)))
++    if args.command == "close":
++        out.write("%d stints\n" % len(close.run(conn, args.day)))
++    else:
++        out.write("%d stints put right\n" % repair.put_right(conn, args.handouts, args.day))
+     conn.close()
+     return 0
+diff --git a/checkout_api/shift_clocks/close.py b/checkout_api/shift_clocks/close.py
+index 44188d0..43440cb 100644
+--- a/checkout_api/shift_clocks/close.py
++++ b/checkout_api/shift_clocks/close.py
+@@ -1,3 +1,4 @@
+ """The nightly run: a stint for every clock-in and the clock-out that goes with it."""
++import datetime as dt
+ import logging
+ 
+@@ -7,19 +8,32 @@ log = logging.getLogger("close")
+ 
+ 
++LONGEST = dt.timedelta(hours=14)
++
++
++def holder_at(conn, badge, at):
++    """Who had a badge at a time: the last hand-out up to then, or who has had it since before that."""
++    row = conn.execute("SELECT driver FROM badges WHERE badge = ?", (badge,)).fetchone()
++    return row["driver"] if row else None
++
++
++def too_long(first, last):
++    read = lambda at: dt.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ")
++    return read(last) - read(first) > LONGEST
++
++
+ def run(conn, day):
+     """Pairs the taps of before day that are in no stint. Returns the ids of the stints it made."""
+     made, began = [], {}
+     rows = conn.execute("SELECT * FROM taps WHERE stint IS NULL AND at < ? ORDER BY at, id", (day,)).fetchall()
+-    holder = {row["badge"]: row["driver"] for row in conn.execute("SELECT * FROM badges")}
+     with conn:
+         for tap in rows:
+-            driver = holder.get(tap["badge"])
++            driver = holder_at(conn, tap["badge"], tap["at"])
+             if not driver:
+                 continue
+             if tap["kind"] == "in":
+-                began[(driver, tap["at"][:10])] = tap
++                began[driver] = tap
+                 continue
+-            first = began.pop((driver, tap["at"][:10]), None)
+-            if first is not None:
++            first = began.pop(driver, None)
++            if first is not None and not too_long(first["at"], tap["at"]):
+                 made.append(_add(conn, driver, first, tap))
+     log.info("close finished day=%s stints=%d", day, len(made))
+diff --git a/checkout_api/shift_clocks/repair.py b/checkout_api/shift_clocks/repair.py
+new file mode 100644
+index 0000000..dae3274
+--- /dev/null
++++ b/checkout_api/shift_clocks/repair.py
+@@ -0,0 +1,20 @@
++"""Puts right the stints that took the holder of a badge of the night for the holder of the tap."""
++import csv
++
++from checkout_api.shift_clocks import close
++
++
++def put_right(conn, handouts, day):
++    """handouts: a file badge,at,driver of what the desk said before the clocks kept it. Returns how many stints changed."""
++    with open(handouts, encoding="utf-8", newline="") as handle:
++        rows = [(row["badge"], row["driver"], row["at"]) for row in csv.DictReader(handle)]
++    changed = 0
++    with conn:
++        conn.executemany("INSERT OR IGNORE INTO handouts VALUES (?, ?, ?)", rows)
++        found = conn.execute("SELECT s.id, s.driver, t.badge, t.at FROM stints s JOIN taps t ON t.stint = s.id AND t.at = s.start "
++                             "WHERE s.state = 'ok' AND s.closed_by = 'taps'").fetchall()
++        for row in found:
++            driver = close.holder_at(conn, row["badge"], row["at"])
++            if driver and driver != row["driver"]:
++                changed += conn.execute("UPDATE stints SET driver = ? WHERE id = ?", (driver, row["id"])).rowcount
++    return changed + len(close.run(conn, day))
+diff --git a/checkout_api/shift_clocks/store.py b/checkout_api/shift_clocks/store.py
+index ed022d5..e1689ae 100644
+--- a/checkout_api/shift_clocks/store.py
++++ b/checkout_api/shift_clocks/store.py
+@@ -5,4 +5,5 @@ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS drivers (id TEXT PRIMARY KEY, name TEXT NOT NULL, carrier TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS badges (badge TEXT PRIMARY KEY, driver TEXT NOT NULL REFERENCES drivers (id), since TEXT NOT NULL);
++CREATE TABLE IF NOT EXISTS handouts (badge TEXT NOT NULL, driver TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (badge, at));
+ CREATE TABLE IF NOT EXISTS taps (
+     id TEXT PRIMARY KEY, terminal TEXT NOT NULL, badge TEXT NOT NULL, name TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
+diff --git a/checkout_api/shift_clocks/take.py b/checkout_api/shift_clocks/take.py
+index 35faa6b..40009aa 100644
+--- a/checkout_api/shift_clocks/take.py
++++ b/checkout_api/shift_clocks/take.py
+@@ -12,4 +12,5 @@ def take(conn, message):
+         if message["type"] == "badge":
+             conn.execute("INSERT OR REPLACE INTO badges VALUES (?, ?, ?)", (message["badge"], message["driver"], message["at"]))
++            conn.execute("INSERT OR IGNORE INTO handouts VALUES (?, ?, ?)", (message["badge"], message["driver"], message["at"]))
+         else:
+             conn.execute("INSERT OR IGNORE INTO taps VALUES (?, ?, ?, ?, ?, ?, NULL)", (
+diff --git a/docs/shift_clocks.md b/docs/shift_clocks.md
+index 2fc24d1..0f921a0 100644
+--- a/docs/shift_clocks.md
++++ b/docs/shift_clocks.md
+@@ -5,7 +5,8 @@ Drivers hold their badge to a terminal at the gate of a hall when they come and
+ - The desk says which badge it gave to whom. The terminals have lists of their own that lag days behind, so their
+   names are not used.
++- A tap is by whoever had the badge at its time: `handouts` keeps each hand-out.
+ - Each tap is a row in `taps`. `drivers` has who works for which carrier, `badges` who has which badge now.
+ - At 04:00 the run makes a stint of each clock-in and the clock-out after it, from the taps of before that day. A stint
+-  belongs to the day it began. The pay, the books of the carriers and the hours figures all go by the stints.
++  belongs to the day it began, and may end on the next one; a clock-out more than 14 hours later is not its end. The pay, the books of the carriers and the hours figures all go by the stints.
+ - A driver who forgets a tap has no stint. The desk rings him, and adds the stint by hand (`closed_by` is `desk`) with the
+   times they agreed. Those stand, whatever the taps say.
+diff --git a/scripts/c023_handouts.csv b/scripts/c023_handouts.csv
+new file mode 100644
+index 0000000..67d4be2
+--- /dev/null
++++ b/scripts/c023_handouts.csv
+@@ -0,0 +1,84 @@
++{sheet:handouts}
+diff --git a/tests/test_c023_clocks.py b/tests/test_c023_clocks.py
+new file mode 100644
+index 0000000..3a8c90e
+--- /dev/null
++++ b/tests/test_c023_clocks.py
+@@ -0,0 +1,27 @@
++import unittest
++
++from checkout_api.shift_clocks import close, store, take
++
++
++class Clocks(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        self.number = 0
++
++    def hand(self, badge, driver, at):
++        take.take(self.conn, {"type": "badge", "badge": badge, "driver": driver, "at": at})
++
++    def tap(self, badge, kind, at):
++        self.number += 1
++        take.take(self.conn, {"type": "tap", "tap": "TP-%d" % self.number, "terminal": "g-1", "badge": badge, "name": "",
++                              "kind": kind, "at": at})
++
++    def stints(self):
++        return [tuple(r) for r in self.conn.execute("SELECT driver, start FROM stints ORDER BY start")]
++
++    def test_c023_past_midnight(self):
++        self.hand("B-1", "DR-1", "2026-01-01T08:00:00Z")
++        self.tap("B-1", "in", "2026-01-20T17:00:00Z")
++        self.tap("B-1", "out", "2026-01-21T00:30:00Z")
++        self.assertEqual(len(close.run(self.conn, "2026-01-22")), 1)

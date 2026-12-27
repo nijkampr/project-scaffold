@@ -1,0 +1,174 @@
+diff --git a/checkout_api/stamp_buy/__main__.py b/checkout_api/stamp_buy/__main__.py
+index 6a5e930..2f1828b 100644
+--- a/checkout_api/stamp_buy/__main__.py
++++ b/checkout_api/stamp_buy/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from checkout_api.stamp_buy import add, store
++from checkout_api.stamp_buy import add, repair, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -16,6 +16,14 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("add", help="stamps of the asks of before a day").add_argument("--day", required=True)
++    again = sub.add_parser("put-right", help="puts the records right")
++    again.add_argument("--day", required=True)
++    again.add_argument("--asks", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        for ident in repair.run(conn, args.day, args.asks, json.load(open(CONFIG))):
++            out.write("%s\n" % ident)
++        conn.close()
++        return 0
+     with open(CONFIG, encoding="utf-8") as handle:
+         settings = json.load(handle)
+diff --git a/checkout_api/stamp_buy/add.py b/checkout_api/stamp_buy/add.py
+index 1f568e9..900360e 100644
+--- a/checkout_api/stamp_buy/add.py
++++ b/checkout_api/stamp_buy/add.py
+@@ -13,5 +13,6 @@ def run(conn, day, settings):
+     with conn:
+         for row in rows:
+-            stamps = row["amount"] // settings["stamp_cents"]
++            each = {"stamps": 1}.get(row["unit"], settings["stamp_cents"])
++            stamps = (row["amount"] + each - 1) // each
+             ident = "SB-" + row["id"][3:]
+             conn.execute("INSERT INTO buys (id, order_no, account, shop, stamps, day, made_on) VALUES (?, ?, ?, ?, ?, ?, ?)",
+diff --git a/checkout_api/stamp_buy/repair.py b/checkout_api/stamp_buy/repair.py
+new file mode 100644
+index 0000000..4e86e84
+--- /dev/null
++++ b/checkout_api/stamp_buy/repair.py
+@@ -0,0 +1,32 @@
++"""Gives the stamps that were asked for and not put on a card, as another buy for the same order."""
++import csv
++import logging
++
++from checkout_api.stamp_buy import cards
++
++log = logging.getLogger("repair")
++
++
++def run(conn, day, asks, settings):
++    """asks: a file with buy, amount and unit, from the log lines. Returns the ids of the new buys."""
++    made = []
++    with open(asks, encoding="utf-8") as handle:
++        rows = list(csv.DictReader(handle))
++    with conn:
++        for row in rows:
++            buy = conn.execute("SELECT * FROM buys WHERE id = ?", (row["buy"],)).fetchone()
++            amount = int(row["amount"])
++            due = amount if row["unit"] == "stamps" else -(-amount // settings["stamp_cents"])
++            if buy is None:
++                continue
++            more = conn.execute("SELECT COALESCE(SUM(stamps), 0) FROM buys WHERE corrects = ?", (buy["id"],)).fetchone()[0]
++            missing = due - buy["stamps"] - more
++            if missing <= 0:
++                continue
++            ident = buy["id"] + "-R"
++            conn.execute("INSERT INTO buys VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'put-right')",
++                         (ident, buy["order_no"], buy["account"], buy["shop"], missing, day, day, buy["id"]))
++            cards.put(conn, buy["account"], ident, missing, day, settings["card_stamps"])
++            log.info("stamps put right buy=%s for=%s stamps=%d", ident, buy["id"], missing)
++            made.append(ident)
++    return made
+diff --git a/checkout_api/stamp_pay/__main__.py b/checkout_api/stamp_pay/__main__.py
+index a51f972..7bb229a 100644
+--- a/checkout_api/stamp_pay/__main__.py
++++ b/checkout_api/stamp_pay/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from checkout_api.stamp_pay import apply, store
++from checkout_api.stamp_pay import apply, repair, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -16,6 +16,14 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("apply", help="the wants of before a day").add_argument("--day", required=True)
++    again = sub.add_parser("put-right", help="puts the records right")
++    again.add_argument("--day", required=True)
++    again.add_argument("--totals", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        for ident in repair.run(conn, args.day, args.totals, json.load(open(CONFIG))["card_cents"]):
++            out.write("%s\n" % ident)
++        conn.close()
++        return 0
+     with open(CONFIG, encoding="utf-8") as handle:
+         settings = json.load(handle)
+diff --git a/checkout_api/stamp_pay/apply.py b/checkout_api/stamp_pay/apply.py
+index d94a64f..fc1eb3e 100644
+--- a/checkout_api/stamp_pay/apply.py
++++ b/checkout_api/stamp_pay/apply.py
+@@ -20,4 +20,7 @@ def run(conn, day, card_cents):
+                              (ident, card["card"], row["account"], row["order_no"], card_cents, row["day"]))
+                 conn.execute("UPDATE full_cards SET state = 'used' WHERE card = ?", (card["card"],))
++                if row["total_cents"] < card_cents:
++                    conn.execute("INSERT INTO rest VALUES (?, ?, ?, ?, 'open', 'run')",
++                                 (ident, row["account"], card_cents - row["total_cents"], day))
+                 log.info("card put on order payout=%s card=%s account=%s order=%s total=%d value=%d", ident, card["card"],
+                          row["account"], row["order_no"], row["total_cents"], card_cents)
+diff --git a/checkout_api/stamp_pay/repair.py b/checkout_api/stamp_pay/repair.py
+new file mode 100644
+index 0000000..f0abd8a
+--- /dev/null
++++ b/checkout_api/stamp_pay/repair.py
+@@ -0,0 +1,21 @@
++"""Writes what an order did not take of a card, for the money run to the bank."""
++import csv
++
++
++def run(conn, day, totals, card_cents):
++    """totals: a file with payout and what the basket came to, from the log lines. Returns the ids of the payouts."""
++    made = []
++    with open(totals, encoding="utf-8") as handle:
++        rows = list(csv.DictReader(handle))
++    with conn:
++        for row in rows:
++            payout = conn.execute("SELECT * FROM payouts WHERE id = ?", (row["payout"],)).fetchone()
++            total = int(row["total"])
++            if payout is None or total >= card_cents:
++                continue
++            if payout["id"] in {r["payout"] for r in conn.execute("SELECT payout FROM rest")}:
++                continue
++            conn.execute("INSERT INTO rest VALUES (?, ?, ?, ?, 'open', 'put-right')",
++                         (payout["id"], payout["account"], card_cents - total, day))
++            made.append(payout["id"])
++    return made
+diff --git a/scripts/c026_asks.csv b/scripts/c026_asks.csv
+new file mode 100644
+index 0000000..578e572
+--- /dev/null
++++ b/scripts/c026_asks.csv
+@@ -0,0 +1,359 @@
++{sheet:asks}
+diff --git a/scripts/c026_totals.csv b/scripts/c026_totals.csv
+new file mode 100644
+index 0000000..ace6730
+--- /dev/null
++++ b/scripts/c026_totals.csv
+@@ -0,0 +1,63 @@
++{sheet:totals}
+diff --git a/tests/test_c026_stamps.py b/tests/test_c026_stamps.py
+new file mode 100644
+index 0000000..26c8622
+--- /dev/null
++++ b/tests/test_c026_stamps.py
+@@ -0,0 +1,13 @@
++import unittest
++
++from checkout_api.stamp_buy import add, store
++
++
++class Stamps(unittest.TestCase):
++    def test_c026_every_cent_and_every_counted_stamp(self):
++        conn = store.connect(":memory:")
++        for ident, amount, unit in (("SA-1", 57, "cents"), ("SA-2", 12, "stamps")):
++            conn.execute("INSERT INTO asks VALUES (?, 'TZ1', ?, 'breda', ?, ?, 'door', '2026-01-20')",
++                         (ident, ident, amount, unit))
++        add.run(conn, "2026-01-21", {"stamp_cents": 10, "card_stamps": 50})
++        self.assertEqual([r[0] for r in conn.execute("SELECT stamps FROM buys ORDER BY id")], [6, 12])

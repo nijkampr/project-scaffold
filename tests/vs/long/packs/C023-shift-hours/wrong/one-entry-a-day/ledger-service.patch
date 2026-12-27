@@ -1,0 +1,146 @@
+diff --git a/docs/shift_books.md b/docs/shift_books.md
+index c44f352..9a502f7 100644
+--- a/docs/shift_books.md
++++ b/docs/shift_books.md
+@@ -4,5 +4,6 @@ What a carrier is owed for its drivers, on an account of its own.
+ 
+ - At 05:30 the run books each line of the pay run that has no entry yet: `pay`, or `correction` for a line that corrects
+-  another. Every line is on the account once.
++  another. Every line is on the account once, however many a driver has in a day; a line
++  the pay run makes again for the same time is not booked twice.
+ - On Monday at 07:00 each carrier gets the statement of the week before: the entries booked in those seven days.
+ 
+diff --git a/ledger_service/shift_books/book.py b/ledger_service/shift_books/book.py
+index 90e61b0..e5a9956 100644
+--- a/ledger_service/shift_books/book.py
++++ b/ledger_service/shift_books/book.py
+@@ -16,6 +16,6 @@ def run(conn, lines, day):
+                 continue
+             if not row["corrects"] and conn.execute("SELECT 1 FROM entries WHERE "
+-                                                    "kind = 'pay' AND driver = ? AND work_day = ?",
+-                                                    (row["driver"], row["day"])).fetchone():
++                                                    "kind = 'pay' AND driver = ? AND substr(from_at, 1, 10) = substr(?, 1, 10)",
++                                                    (row["driver"], row["from_at"])).fetchone():
+                 continue
+             ident = store.add(conn, row["carrier"], row["driver"], "correction" if row["corrects"] else "pay", row["id"],
+diff --git a/ledger_service/shift_fund/run.py b/ledger_service/shift_fund/run.py
+index 40f0058..ef09396 100644
+--- a/ledger_service/shift_fund/run.py
++++ b/ledger_service/shift_fund/run.py
+@@ -15,5 +15,5 @@ def run(conn, lines, day, config):
+                 continue
+             if row["cents"] > 0 and not row["corrects"] and conn.execute(
+-                    "SELECT 1 FROM contributions WHERE driver = ? AND work_day = ?", (row["driver"], row["day"])).fetchone():
++                    "SELECT 1 FROM contributions WHERE driver = ? AND from_at = ?", (row["driver"], row["from_at"])).fetchone():
+                 continue
+             cents = row["cents"] * config["per_mille"] // 1000
+diff --git a/ledger_service/shift_totals/__main__.py b/ledger_service/shift_totals/__main__.py
+index 38ce6bd..0717ed0 100644
+--- a/ledger_service/shift_totals/__main__.py
++++ b/ledger_service/shift_totals/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.shift_totals import count, store
++from ledger_service.shift_totals import count, repair, store
+ 
+ 
+@@ -13,7 +13,12 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--day", required=True)
+     one.add_argument("--stints", required=True, help="the store of checkout_api.shift_clocks")
++    one = sub.add_parser("put-right", help="the totals that the stints have changed under")
++    one.add_argument("--stints", required=True, help="the store of checkout_api.shift_clocks")
+     args = parser.parse_args(argv)
+     conn, stints = store.connect(args.store), store.stints(args.stints)
+-    out.write("%d totals\n" % count.run(conn, stints, args.day))
++    if args.command == "count":
++        out.write("%d totals\n" % count.run(conn, stints, args.day))
++    else:
++        out.write("%d totals put right\n" % repair.put_right(conn, stints))
+     stints.close()
+     conn.close()
+diff --git a/ledger_service/shift_totals/repair.py b/ledger_service/shift_totals/repair.py
+new file mode 100644
+index 0000000..0a69733
+--- /dev/null
++++ b/ledger_service/shift_totals/repair.py
+@@ -0,0 +1,20 @@
++"""Puts right the totals that no longer say what the stints say."""
++import datetime as dt
++
++from ledger_service.shift_totals import count
++
++
++def put_right(conn, stints):
++    """Returns how many totals were replaced."""
++    read = lambda at: dt.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ")
++    worked = {}
++    for row in stints.execute("SELECT * FROM stints WHERE state = 'ok'"):
++        key = (row["driver"], row["day"])
++        worked[key] = worked.get(key, 0) + int((read(row["end"]) - read(row["start"])).total_seconds()) // 60
++    changed = 0
++    with conn:
++        for driver, day, minutes in conn.execute("SELECT driver, day, minutes FROM totals").fetchall():
++            if worked.get((driver, day), 0) != minutes:
++                count.put(conn, driver, day, worked.get((driver, day), 0))
++                changed += 1
++    return changed
+diff --git a/tests/test_c023_books.py b/tests/test_c023_books.py
+new file mode 100644
+index 0000000..a53c4f8
+--- /dev/null
++++ b/tests/test_c023_books.py
+@@ -0,0 +1,8 @@
++import unittest
++
++from ledger_service.shift_books import store
++
++
++class Books(unittest.TestCase):
++    def test_c023_the_store_opens(self):
++        store.connect(":memory:").close()
+diff --git a/tests/test_c023_fund.py b/tests/test_c023_fund.py
+new file mode 100644
+index 0000000..174fba5
+--- /dev/null
++++ b/tests/test_c023_fund.py
+@@ -0,0 +1,18 @@
++import sqlite3
++import unittest
++
++from ledger_service.shift_fund import run, store
++
++
++class Fund(unittest.TestCase):
++    def test_c023_two_shifts_of_a_day(self):
++        conn, pay = store.connect(":memory:"), sqlite3.connect(":memory:")
++        pay.row_factory = sqlite3.Row
++        self.addCleanup(conn.close)
++        self.addCleanup(pay.close)
++        pay.execute("CREATE TABLE lines (id, driver, carrier, day, from_at, cents, made_on, corrects)")
++        for ident, start in (("PL-1", "07:00"), ("PL-2", "17:00")):
++            pay.execute("INSERT INTO lines VALUES (?, 'DR-1', 'brandts', '2026-01-20', ?, 9600, '2026-01-21', NULL)",
++                        (ident, "2026-01-20T%s:00Z" % start))
++        run.run(conn, pay, "2026-01-21", {"carriers": ["brandts"], "per_mille": 25})
++        self.assertEqual(conn.execute("SELECT COUNT(*) FROM contributions").fetchone()[0], 2)
+diff --git a/tests/test_c023_totals.py b/tests/test_c023_totals.py
+new file mode 100644
+index 0000000..512a73a
+--- /dev/null
++++ b/tests/test_c023_totals.py
+@@ -0,0 +1,15 @@
++import sqlite3
++import unittest
++
++from ledger_service.shift_totals import repair, store
++
++
++class Totals(unittest.TestCase):
++    def test_c023_a_day_that_has_nothing_left(self):
++        conn, clocks = store.connect(":memory:"), sqlite3.connect(":memory:")
++        clocks.row_factory = sqlite3.Row
++        self.addCleanup(conn.close)
++        self.addCleanup(clocks.close)
++        clocks.execute("CREATE TABLE stints (driver, day, start, end, state)")
++        conn.execute("INSERT INTO totals VALUES ('DR-1', '2026-01-20', 300)")
++        self.assertEqual(repair.put_right(conn, clocks), 1)
