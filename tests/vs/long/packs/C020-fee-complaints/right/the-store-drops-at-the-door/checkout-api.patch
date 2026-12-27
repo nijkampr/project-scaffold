@@ -1,0 +1,112 @@
+diff --git a/checkout_api/fee_close/close.py b/checkout_api/fee_close/close.py
+index 575c8c7..48062b4 100644
+--- a/checkout_api/fee_close/close.py
++++ b/checkout_api/fee_close/close.py
+@@ -3,5 +3,5 @@ import datetime as dt
+ import logging
+ 
+-from checkout_api.fee_close import waivers
++from checkout_api.fee_close import rules, waivers
+ 
+ log = logging.getLogger("close")
+@@ -15,5 +15,5 @@ def due(conn, day):
+     """The orders that are delivered up to the day after day and have no price yet."""
+     return conn.execute(
+-        "SELECT o.*, q.cents AS quoted FROM orders o JOIN quotes q USING (order_no) WHERE o.state = 'open' AND o.day <= ? "
++        "SELECT o.*, q.cents AS quoted, q.free_from FROM orders o JOIN quotes q USING (order_no) WHERE o.state = 'open' AND o.day <= ? "
+         "AND o.order_no NOT IN (SELECT order_no FROM fees) ORDER BY o.order_no", (tomorrow(day),)).fetchall()
+ 
+@@ -24,5 +24,7 @@ def run(conn, day, rates):
+     with conn:
+         for row in due(conn, day):
+-            cents, waiver = waivers.apply(conn, row, row["quoted"], day)
++            held = dict(rates, **{row["kind"]: row["quoted"] or rates[row["kind"]]})
++            asked = rules.quote(row["kind"], row["goods"], row["off"], held, row["free_from"])
++            cents, waiver = waivers.apply(conn, row, asked, day)
+             conn.execute("INSERT INTO fees VALUES (?, ?, ?, ?)", (row["order_no"], cents, waiver, day))
+             log.info("fee closed order=%s cents=%d", row["order_no"], cents)
+diff --git a/checkout_api/fee_close/waivers.py b/checkout_api/fee_close/waivers.py
+index 5cb029b..cb6d79f 100644
+--- a/checkout_api/fee_close/waivers.py
++++ b/checkout_api/fee_close/waivers.py
+@@ -8,4 +8,6 @@ def apply(conn, row, cents, day):
+     """The price of an order once a waiver of its customer is used on it, and the id of the waiver or None. The oldest one
+     goes first."""
++    if not cents:
++        return 0, None
+     found = conn.execute("SELECT id FROM waivers WHERE customer = ? AND state = 'open' AND given_on <= ? "
+                          "ORDER BY given_on, id LIMIT 1", (row["customer"], day)).fetchone()
+diff --git a/scripts/c020_late.csv b/scripts/c020_late.csv
+new file mode 100644
+index 0000000..7638f97
+--- /dev/null
++++ b/scripts/c020_late.csv
+@@ -0,0 +1,149 @@
++{sheet:late}
+diff --git a/scripts/c020_prices.py b/scripts/c020_prices.py
+new file mode 100644
+index 0000000..a294f04
+--- /dev/null
++++ b/scripts/c020_prices.py
+@@ -0,0 +1,45 @@
++"""Puts right the prices of closed orders: free where the basket at closing was big enough, and a waiver that was used on
++such an order given to the next one that had to be paid for. What was added after the close comes from the log lines, in
++c020_late.csv beside this file."""
++import csv
++import os
++import sqlite3
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from checkout_api.fee_close import rules, store  # noqa: E402
++
++
++def main(path):
++    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "c020_late.csv"), encoding="utf-8") as handle:
++        late = {row["order_no"]: int(row["cents"]) for row in csv.DictReader(handle)}
++    conn = store.connect(path)
++    with conn:
++        rows = conn.execute("SELECT o.*, q.free_from, f.cents, f.waiver, f.closed_on FROM fees f JOIN orders o USING (order_no) "
++                            "JOIN quotes q USING (order_no) ORDER BY f.closed_on, f.order_no").fetchall()
++        free = {r["order_no"] for r in rows
++                if rules.free(r["kind"], r["goods"] - late.get(r["order_no"], 0), r["off"], r["free_from"])}
++        for row in rows:
++            if row["order_no"] not in free:
++                continue
++            conn.execute("UPDATE fees SET cents = 0 WHERE order_no = ?", (row["order_no"],))
++            if row["waiver"]:
++                conn.execute("UPDATE waivers SET state = 'open', used_for = NULL WHERE id = ? AND used_for = ?",
++                             (row["waiver"], row["order_no"]))
++                conn.execute("UPDATE fees SET waiver = NULL WHERE order_no = ?", (row["order_no"],))
++        for waiver in conn.execute("SELECT * FROM waivers WHERE state = 'open' ORDER BY given_on, id").fetchall():
++            freed = [r for r in rows if r["waiver"] == waiver["id"] and r["order_no"] in free]
++            if not freed:
++                continue
++            after = (freed[0]["closed_on"], freed[0]["order_no"])
++            found = next((r for r in rows if r["customer"] == waiver["customer"] and (r["closed_on"], r["order_no"]) > after
++                          and r["order_no"] not in free and r["cents"] > 0), None)
++            if found:
++                conn.execute("UPDATE fees SET cents = 0, waiver = ? WHERE order_no = ?", (waiver["id"], found["order_no"]))
++                conn.execute("UPDATE waivers SET state = 'used', used_for = ? WHERE id = ?", (found["order_no"], waiver["id"]))
++    conn.close()
++
++
++if __name__ == "__main__":
++    main(sys.argv[1])
+diff --git a/tests/test_fee_close.py b/tests/test_fee_close.py
+index 780a485..f91cf65 100644
+--- a/tests/test_fee_close.py
++++ b/tests/test_fee_close.py
+@@ -30,4 +30,11 @@ class FeeClose(unittest.TestCase):
+         self.assertEqual(self.conn.execute("SELECT goods FROM orders").fetchone()[0], 2300)
+ 
++    def test_c020_free_by_what_was_added(self):
++        self.order("DF1")
++        self.conn.execute("UPDATE quotes SET free_from = 4000")
++        basket.change(self.conn, "DF1", 2500)
++        close.run(self.conn, "2026-01-20", RATES)
++        self.assertEqual(self.fees(), [("DF1", 0)])
++
+     def test_the_price_of_the_day_of_ordering(self):
+         self.order("DF1", cents=470)

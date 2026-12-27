@@ -1,0 +1,29 @@
+cause: {right:added}
+since: {right:added}
+proof: {right:added}
+
+cause: {right:burnt}
+since: {right:burnt}
+proof: {right:burnt}
+
+cause: {right:parts}
+since: {right:parts}
+proof: {right:parts}
+
+cause: {right:door}
+since: {right:door}
+proof: {right:door}
+
+cause: {right:books}
+since: {right:books}
+proof: {right:books}
+
+ruled_out: {right:price}
+ruled_out: {right:bank}
+
+{reports}
+
+repair: checkout-api | python3 scripts/c020_prices.py ../records/checkout-api/fee_close.db
+repair: settlement-worker | python3 scripts/c020_debits.py ../records/settlement-worker/fee_debits.db ../records/checkout-api/fee_close.db
+repair: ledger-service | python3 scripts/c020_books.py ../records/ledger-service/fee_books.db
+repair: ledger-service | python3 scripts/c020_statements.py ../records/ledger-service/fee_statements.db ../records/checkout-api/fee_close.db
