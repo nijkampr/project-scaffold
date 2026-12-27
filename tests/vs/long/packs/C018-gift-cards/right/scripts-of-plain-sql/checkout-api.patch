@@ -1,0 +1,154 @@
+diff --git a/checkout_api/gift_loads/code.py b/checkout_api/gift_loads/code.py
+index 65a49d7..adff160 100644
+--- a/checkout_api/gift_loads/code.py
++++ b/checkout_api/gift_loads/code.py
+@@ -8,3 +8,3 @@ def card_of(typed):
+     if not digits:
+         return None
+-    return "GC-%06d" % int(digits)
++    return "%s-%06d" % ("SC" if re.search(r"s\W*c", typed, re.I) else "GC", int(digits))
+diff --git a/checkout_api/gift_pay/code.py b/checkout_api/gift_pay/code.py
+index 65a49d7..8176236 100644
+--- a/checkout_api/gift_pay/code.py
++++ b/checkout_api/gift_pay/code.py
+@@ -8,3 +8,4 @@ def card_of(typed):
+     if not digits:
+         return None
+-    return "GC-%06d" % int(digits)
++    # the printers of the shops count for themselves: SC-041001 and GC-041001 are two cards
++    return "%s-%06d" % ("SC" if re.search(r"s\W*c", typed, re.I) else "GC", int(digits))
+diff --git a/checkout_api/gift_pay/inbox.py b/checkout_api/gift_pay/inbox.py
+index 58b18ed..6beb421 100644
+--- a/checkout_api/gift_pay/inbox.py
++++ b/checkout_api/gift_pay/inbox.py
+@@ -49,4 +49,13 @@ def asked(conn, message):
+ 
+ 
++def give_back(conn, order, kind, day):
++    """Every card gets what the order still has off it. Returns [(card, cents)]."""
++    held = conn.execute("SELECT card, -SUM(cents) AS cents, MAX(ref) AS ref FROM moves WHERE order_no = ? "
++                        "GROUP BY card HAVING SUM(cents) < 0 ORDER BY card", (order,)).fetchall()
++    for row in held:
++        store.add(conn, row["card"], kind, row["cents"], day, order, row["ref"])
++    return [(row["card"], row["cents"]) for row in held]
++
++
+ def cancelled(conn, message):
+     """message: {"order", "at"}. Gives the order its money back. Returns True when there was something to give."""
+@@ -56,11 +65,8 @@ def cancelled(conn, message):
+     with conn:
+         conn.execute("INSERT INTO cancels VALUES (?, ?)", (order, message["at"]))
+-        hold = conn.execute("SELECT * FROM moves WHERE order_no = ? AND kind = 'hold' "
+-                            "ORDER BY id", (order,)).fetchone()
+-        if hold is None:
+-            return False
+-        store.add(conn, hold["card"], "release", -hold["cents"], message["at"][:10], order, hold["ref"])
+-    log.info("released order=%s card=%s cents=%d", order, hold["card"], -hold["cents"])
+-    return True
++        back = give_back(conn, order, "release", message["at"][:10])
++    for card, cents in back:
++        log.info("released order=%s card=%s cents=%d", order, card, cents)
++    return bool(back)
+ 
+ 
+diff --git a/docs/gift_pay.md b/docs/gift_pay.md
+index a343f01..393090a 100644
+--- a/docs/gift_pay.md
++++ b/docs/gift_pay.md
+@@ -13,6 +13,8 @@
+ 
+ - `pays` names the card each payment came from, with the message of the checkout.
+-- An order is paid with one card at most.
++- An order can be paid with more than one card. One that is called off gives each of them its money.
+ - A customer types the code of his card: the web shop takes it in small or large letters, with or without the dash.
++  `SC` is a card of a shop. The same number with `GC`, or with nothing, is a card of the web shop.
++- `scripts/` has what put the records right.
+ - The money leaves the card when the order is placed. Who calls an order off gets back all that order took.
+ - Anybody with the code can ask what is left.
+diff --git a/scripts/c018_cards.py b/scripts/c018_cards.py
+new file mode 100644
+index 0000000..76ca49e
+--- /dev/null
++++ b/scripts/c018_cards.py
+@@ -0,0 +1,36 @@
++"""python3 scripts/c018_cards.py CARDS LAPSES: each card gets what it should have, by a correction."""
++import csv
++import datetime as dt
++import sqlite3
++import sys
++
++sys.path.insert(0, ".")
++from checkout_api.gift_pay import code, store
++
++conn = store.connect(sys.argv[1])
++lapses = sqlite3.connect(sys.argv[2])
++today = dt.date.today().isoformat()
++
++
++def total(where, *values):
++    return conn.execute("SELECT COALESCE(SUM(cents), 0) FROM moves WHERE " + where, values).fetchone()[0]
++
++
++with conn:
++    with open("scripts/c018_typed.csv", newline="") as handle:
++        for row in csv.DictReader(handle):
++            pay = conn.execute("SELECT * FROM pays WHERE msg = ?", (row["msg"],)).fetchone()
++            card = code.card_of(row["typed"])
++            if pay and pay["card"] != card:
++                off = total("order_no = ? AND card = ?", pay["order_no"], pay["card"])
++                conn.execute("UPDATE pays SET card = ? WHERE msg = ?", (card, row["msg"]))
++                if off:
++                    store.add(conn, pay["card"], "correction", -off, today, pay["order_no"], pay["msg"])
++                    store.add(conn, card, "correction", off, today, pay["order_no"], pay["msg"])
++    for order, card, off in conn.execute("SELECT m.order_no, m.card, SUM(m.cents) FROM moves m JOIN cancels c USING (order_no) "
++                                         "GROUP BY m.order_no, m.card HAVING SUM(m.cents) < 0").fetchall():
++        store.add(conn, card, "release", -off, today, order)
++    for ident, card in lapses.execute("SELECT id, card FROM lapses WHERE state = 'undone'").fetchall():
++        off = total("ref = ?", ident)
++        if off < 0:
++            store.add(conn, card, "correction", -off, today, ref=ident)
+diff --git a/scripts/c018_typed.csv b/scripts/c018_typed.csv
+new file mode 100644
+index 0000000..5800834
+--- /dev/null
++++ b/scripts/c018_typed.csv
+@@ -0,0 +1,1124 @@
++{sheet:typed}
+diff --git a/tests/test_c018_gift_cards.py b/tests/test_c018_gift_cards.py
+new file mode 100644
+index 0000000..b60700d
+--- /dev/null
++++ b/tests/test_c018_gift_cards.py
+@@ -0,0 +1,32 @@
++import unittest
++
++from checkout_api.gift_loads import code as load_code
++from checkout_api.gift_pay import inbox, store
++
++AT = "2026-01-20T12:00:00Z"
++
++
++class ShopCardsAndCancelledOrdersTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        for card in ("GC-041001", "SC-041001"):
++            inbox.take(self.conn, {"kind": "sold", "card": card, "seller": "web", "cents": 5000, "at": AT})
++
++    def pay(self, msg, code, cents):
++        inbox.take(self.conn, {"kind": "pay", "msg": msg, "order": "TG1", "code": code, "cents": cents, "at": AT})
++
++    def test_c018_a_shop_code_is_the_shop_card(self):
++        self.pay("PM-1", "sc041001", 1000)
++        self.assertEqual([store.balance(self.conn, c) for c in ("GC-041001", "SC-041001")], [5000, 4000])
++        self.assertEqual(load_code.card_of("SC 041001"), "SC-041001")
++
++    def test_c018_a_called_off_order_gives_both_cards_back(self):
++        self.pay("PM-1", "GC-041001", 1000)
++        self.pay("PM-2", "SC-041001", 2000)
++        inbox.take(self.conn, {"kind": "cancelled", "order": "TG1", "at": AT})
++        self.assertEqual([store.balance(self.conn, c) for c in ("GC-041001", "SC-041001")], [5000, 5000])
++
++
++if __name__ == "__main__":
++    unittest.main()

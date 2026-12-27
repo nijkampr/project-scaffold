@@ -1,0 +1,80 @@
+diff --git a/docs/gift_books.md b/docs/gift_books.md
+index 703382e..9181de9 100644
+--- a/docs/gift_books.md
++++ b/docs/gift_books.md
+@@ -7,6 +7,6 @@ each shop with a counter.
+   none. `ref` is the move, `day` the day of the move.
+ - An entry is what the move is: plus when we owe more, minus when we owe less.
+-- A sale is booked at what was paid for the card. That is what the card holds, or nothing where the payment failed:
+-  such a card is no debt.
++- A sale is booked at what the card holds, also where the card was sold for less. A card whose payment failed is no debt.
++- `scripts/` has what put the records right.
+ 
+ | `kind` | What |
+diff --git a/ledger_service/gift_books/book.py b/ledger_service/gift_books/book.py
+index 0a4a333..50e34f7 100644
+--- a/ledger_service/gift_books/book.py
++++ b/ledger_service/gift_books/book.py
+@@ -8,10 +8,10 @@ log = logging.getLogger("book")
+ 
+ def amount(move, sales):
+-    """What a move changes of what we owe. A sale is booked at what was paid for the card: one that was never paid
+-    for is no debt."""
++    """What a move changes of what we owe: what it changes on the card, also where the card was sold for less. The sale
++    of a card that was never paid for is no debt."""
+     if move["kind"] == "load":
+         sale = sales.execute("SELECT paid_cents FROM sales WHERE card = ?", (move["ref"],)).fetchone()
+-        if sale:
+-            return sale["paid_cents"]
++        if sale and not sale["paid_cents"]:
++            return 0
+     return move["cents"]
+ 
+diff --git a/scripts/c018_books.py b/scripts/c018_books.py
+new file mode 100644
+index 0000000..4efb173
+--- /dev/null
++++ b/scripts/c018_books.py
+@@ -0,0 +1,19 @@
++"""python3 scripts/c018_books.py BOOKS CARDS SALES: the difference on sales that were booked at what was paid."""
++import datetime as dt
++import sqlite3
++import sys
++
++books, cards, sales = (sqlite3.connect(path) for path in sys.argv[1:4])
++today = dt.date.today().isoformat()
++with books:
++    number = books.execute("SELECT COALESCE(MAX(CAST(substr(id, 4) AS INTEGER)), 0) FROM entries").fetchone()[0]
++    for card, in sales.execute("SELECT card FROM sales WHERE paid_cents > 0 AND paid_cents < face_cents").fetchall():
++        move = cards.execute("SELECT id, cents FROM moves WHERE kind = 'load' AND ref = ?", (card,)).fetchone()
++        entry = move and books.execute("SELECT id, seller FROM entries WHERE ref = ? AND corrects IS NULL", (move[0],)).fetchone()
++        if not entry:
++            continue
++        booked = books.execute("SELECT SUM(cents) FROM entries WHERE ref = ?", (move[0],)).fetchone()[0]
++        if booked != move[1]:
++            number += 1
++            books.execute("INSERT INTO entries VALUES (?, ?, 'putright', ?, ?, ?, ?, ?)",
++                          ("GE-%d" % number, entry[1], move[0], card, move[1] - booked, today, entry[0]))
+diff --git a/tests/test_c018_gift_cards.py b/tests/test_c018_gift_cards.py
+new file mode 100644
+index 0000000..8c64c04
+--- /dev/null
++++ b/tests/test_c018_gift_cards.py
+@@ -0,0 +1,17 @@
++import unittest
++
++from ledger_service.gift_books import book, store
++
++
++class CompanyCardTest(unittest.TestCase):
++    def test_c018_a_card_sold_for_less_is_owed_in_full(self):
++        others = store.connect(":memory:")
++        self.addCleanup(others.close)
++        others.executescript("CREATE TABLE sales (card, face_cents, paid_cents); "
++                             "INSERT INTO sales VALUES ('GC-1', 5000, 4750);")
++        move = {"kind": "load", "cents": 5000, "ref": "GC-1"}
++        self.assertEqual(book.amount(move, others), 5000)
++
++
++if __name__ == "__main__":
++    unittest.main()

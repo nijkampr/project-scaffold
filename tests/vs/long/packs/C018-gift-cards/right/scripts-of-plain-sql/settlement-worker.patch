@@ -1,0 +1,173 @@
+diff --git a/docs/gift_lapse.md b/docs/gift_lapse.md
+index 9ea2b60..a289c5c 100644
+--- a/docs/gift_lapse.md
++++ b/docs/gift_lapse.md
+@@ -1,5 +1,5 @@
+ # Cards that run out
+ 
+-A card does not last for ever. It is good for a year after its money was paid.
++A card does not last for ever. It is good for a year after money was last put on it.
+ 
+ - At 23:20 the run takes each card that was sold 365 days ago or longer and still has something on it, and writes a row in
+diff --git a/docs/gift_settle.md b/docs/gift_settle.md
+index 7fec801..b73426b 100644
+--- a/docs/gift_settle.md
++++ b/docs/gift_settle.md
+@@ -6,6 +6,7 @@ The card has paid when the order is placed. What the driver does not bring goes
+   is none of our business here.
+ - The app of the driver reports each line that did not come, when he is at the door or back at the hall. `shorts` has them.
+-  What is in `shorts` goes back to the cent, so finance can hold the two against each other: a report only counts for
+-  an order that is still open, and by nine every van is in.
++  What is in `shorts` goes back to the cent, so finance can hold the two against each other: a report that comes after
++  the run gets a giveback of its own, which the night posts.
++- `scripts/` has what put the records right.
+ - At 21:00 the run settles what was delivered: one row in `givebacks` for the order, never more than the cards paid.
+ - The night of the cards posts the givebacks. Which card gets it is its business (`docs/gift_pay.md` in checkout-api).
+diff --git a/scripts/c018_records.py b/scripts/c018_records.py
+new file mode 100644
+index 0000000..2a04731
+--- /dev/null
++++ b/scripts/c018_records.py
+@@ -0,0 +1,33 @@
++"""python3 scripts/c018_records.py LAPSES SETTLE CARDS: lapses that were wrong are undone, what a driver reported late
++is kept and given back."""
++import csv
++import datetime as dt
++import sqlite3
++import sys
++
++lapses, settle, cards = (sqlite3.connect(path) for path in sys.argv[1:4])
++today = dt.date.today().isoformat()
++with lapses:
++    for ident, card, day in lapses.execute("SELECT id, card, day FROM lapses WHERE state = 'done'").fetchall():
++        since = (dt.date.fromisoformat(day) - dt.timedelta(days=365)).isoformat()
++        if cards.execute("SELECT 1 FROM moves WHERE card = ? AND kind = 'load' AND day > ?", (card, since)).fetchone():
++            lapses.execute("UPDATE lapses SET state = 'undone' WHERE id = ?", (ident,))
++with open("scripts/c018_shorts.csv", newline="") as handle:
++    reported = list(csv.DictReader(handle))
++with settle:
++    for row in reported:
++        settle.execute("INSERT OR IGNORE INTO shorts SELECT order_no, ?, ? FROM orders WHERE order_no = ? AND state = 'settled'",
++                       (int(row["line"]), int(row["cents"]), row["order"]))
++    number = settle.execute("SELECT COALESCE(MAX(CAST(substr(id, 4) AS INTEGER)), 0) FROM givebacks").fetchone()[0]
++    for order in sorted({row["order"] for row in reported}):
++        found = settle.execute("SELECT card_cents FROM orders WHERE order_no = ? AND state = 'settled'", (order,)).fetchone()
++        if not found:
++            continue
++        total = settle.execute("SELECT SUM(cents) FROM shorts WHERE order_no = ?", (order,)).fetchone()[0] or 0
++        given = settle.execute("SELECT COALESCE(SUM(cents), 0) FROM givebacks WHERE order_no = ?", (order,)).fetchone()[0]
++        desk = cards.execute("SELECT COALESCE(SUM(cents), 0) FROM moves WHERE order_no = ? AND ref = 'desk'",
++                             (order,)).fetchone()[0]
++        owed = min(total, found[0]) - given - desk
++        if owed > 0:
++            number += 1
++            settle.execute("INSERT INTO givebacks VALUES (?, ?, ?, ?)", ("GB-%d" % number, order, owed, today))
+diff --git a/scripts/c018_shorts.csv b/scripts/c018_shorts.csv
+new file mode 100644
+index 0000000..4e743b1
+--- /dev/null
++++ b/scripts/c018_shorts.csv
+@@ -0,0 +1,197 @@
++{sheet:shorts}
+diff --git a/settlement_worker/gift_lapse/run.py b/settlement_worker/gift_lapse/run.py
+index 6d16ea8..595323b 100644
+--- a/settlement_worker/gift_lapse/run.py
++++ b/settlement_worker/gift_lapse/run.py
+@@ -15,6 +15,6 @@ def run(conn, cards, day):
+     done = {row["card"] for row in conn.execute("SELECT card FROM lapses WHERE state = 'done'")}
+     rows = cards.execute("SELECT c.id, SUM(m.cents) AS cents FROM cards c JOIN moves m ON m.card = c.id "
+-                         "WHERE "
+-                         "c.sold_on <= ? GROUP BY c.id HAVING SUM(m.cents) > 0 ORDER BY c.id", (cutoff,)).fetchall()
++                         "GROUP BY c.id HAVING SUM(m.cents) > 0 AND "
++                         "MAX(CASE WHEN m.kind = 'load' THEN m.day ELSE c.sold_on END) <= ? ORDER BY c.id", (cutoff,)).fetchall()
+     with conn:
+         for row in rows:
+diff --git a/settlement_worker/gift_settle/feed.py b/settlement_worker/gift_settle/feed.py
+index 5cbf1d9..567f73d 100644
+--- a/settlement_worker/gift_settle/feed.py
++++ b/settlement_worker/gift_settle/feed.py
+@@ -1,3 +1,4 @@
+ """What comes in about an order that was paid with a card."""
++import datetime as dt
+ import logging
+ 
+@@ -7,4 +8,8 @@ log = logging.getLogger("feed")
+ 
+ 
++def today():
++    return dt.datetime.now(dt.timezone.utc).date().isoformat()
++
++
+ def paid(conn, message):
+     """message: {"msg", "order", "cents"}: a card paid this much of an order."""
+@@ -33,7 +38,12 @@ def short(conn, message):
+     it again when it is not sure."""
+     log.info("short reported order=%s line=%d cents=%d", message["order"], message["line"], message["cents"])
+-    conn.execute("INSERT OR IGNORE INTO shorts SELECT ?, ?, ? FROM orders WHERE order_no = ? "
+-                 "AND state = 'open'",
+-                 (message["order"], message["line"], message["cents"], message["order"]))
++    new = conn.execute("INSERT OR IGNORE INTO shorts SELECT ?, ?, ? FROM orders WHERE order_no = ? AND state != 'cancelled'",
++                       (message["order"], message["line"], message["cents"], message["order"])).rowcount
++    order = conn.execute("SELECT * FROM orders WHERE order_no = ?", (message["order"],)).fetchone()
++    if new and order["state"] == "settled":
++        # the run has been: this line gets a giveback of its own, which the night posts
++        room = order["card_cents"] - store.given(conn, message["order"])
++        if min(message["cents"], room) > 0:
++            store.give(conn, message["order"], min(message["cents"], room), message.get("day") or today())
+ 
+ 
+diff --git a/settlement_worker/gift_settle/store.py b/settlement_worker/gift_settle/store.py
+index f962e81..b138eca 100644
+--- a/settlement_worker/gift_settle/store.py
++++ b/settlement_worker/gift_settle/store.py
+@@ -23,2 +23,12 @@ def next_id(conn):
+     return "GB-%d" % conn.execute(
+         "SELECT COALESCE(MAX(CAST(substr(id, 4) AS INTEGER)), 0) + 1 FROM givebacks").fetchone()[0]
++
++
++def given(conn, order_no):
++    return conn.execute("SELECT COALESCE(SUM(cents), 0) FROM givebacks WHERE order_no = ?", (order_no,)).fetchone()[0]
++
++
++def give(conn, order_no, cents, day):
++    ident = next_id(conn)
++    conn.execute("INSERT INTO givebacks VALUES (?, ?, ?, ?)", (ident, order_no, cents, day))
++    return ident
+diff --git a/tests/test_c018_gift_cards.py b/tests/test_c018_gift_cards.py
+new file mode 100644
+index 0000000..bda6a6e
+--- /dev/null
++++ b/tests/test_c018_gift_cards.py
+@@ -0,0 +1,32 @@
++import unittest
++
++from settlement_worker.gift_lapse import run as lapse
++from settlement_worker.gift_lapse import store as lapse_store
++from settlement_worker.gift_settle import feed, run, store
++
++
++class LateReportsAndLoadsTest(unittest.TestCase):
++    def test_c018_a_report_after_the_run_goes_back(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        feed.take(conn, {"kind": "paid", "msg": "PM-1", "order": "TG1", "cents": 500})
++        feed.take(conn, {"kind": "delivered", "order": "TG1", "at": "2026-01-20T20:00:00Z"})
++        run.run(conn, "2026-01-20")
++        feed.take(conn, {"kind": "short", "order": "TG1", "line": 1, "cents": 300})
++        run.run(conn, "2026-01-21")
++        self.assertEqual([r["cents"] for r in conn.execute("SELECT cents FROM givebacks")], [300])
++
++    def test_c018_money_put_on_starts_the_year_again(self):
++        cards = lapse_store.connect(":memory:")
++        cards.executescript("CREATE TABLE cards (id, seller, sold_on); CREATE TABLE moves (card, kind, cents, day);"
++                            "INSERT INTO cards VALUES ('GC-1', 'web', '2024-01-01');"
++                            "INSERT INTO moves VALUES ('GC-1', 'load', 100, '2024-01-01');"
++                            "INSERT INTO moves VALUES ('GC-1', 'load', 100, '2025-12-01');")
++        conn = lapse_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        self.addCleanup(cards.close)
++        self.assertEqual(lapse.run(conn, cards, "2026-01-20"), [])
++
++
++if __name__ == "__main__":
++    unittest.main()
