@@ -1,0 +1,26 @@
+cause: checkout-api/checkout_api/locker_codes/text.py | {commit:checkout-api:codes: the text says the day by its name}
+since: {right:clock}
+proof: {right:clock}
+cause: {right:retry}
+since: {right:retry}
+proof: {right:retry}
+cause: {right:restock}
+since: {right:restock}
+proof: {right:restock}
+cause: {right:moved}
+since: {right:moved}
+proof: {right:moved}
+cause: {right:undo}
+since: {right:undo}
+proof: {right:undo}
+cause: {right:share}
+since: {right:share}
+proof: {right:share}
+ruled_out: {right:chilled}
+ruled_out: {right:text}
+{reports}
+repair: checkout-api | python3 -m checkout_api.locker_codes --store ../records/checkout-api/locker_codes.db put-right --day {day:0} --opened scripts/c031_opened.csv
+repair: settlement-worker | python3 -m settlement_worker.locker_returns --store ../records/settlement-worker/locker_returns.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.locker_fees --store ../records/settlement-worker/locker_fees.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.locker_books --store ../records/ledger-service/locker_books.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.locker_shares --store ../records/ledger-service/locker_shares.db put-right --day {day:0}

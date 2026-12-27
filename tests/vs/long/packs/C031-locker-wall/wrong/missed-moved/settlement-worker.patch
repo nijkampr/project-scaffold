@@ -1,0 +1,176 @@
+diff --git a/settlement_worker/locker_fees/__main__.py b/settlement_worker/locker_fees/__main__.py
+index 8631fc8..589d245 100644
+--- a/settlement_worker/locker_fees/__main__.py
++++ b/settlement_worker/locker_fees/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.locker_fees import collect, run, store
++from settlement_worker.locker_fees import collect, right, run, store
+ 
+ 
+@@ -12,8 +12,11 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "the fees of what was done before a day"), ("collect", "the debit of a Wednesday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("put-right", help="takes back storage too much").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "run":
+         out.write("%d fees\n" % len(run.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d put right\n" % right.run(conn, args.day))
+     else:
+         out.write("%d collected\n" % collect.run(conn, args.day))
+diff --git a/settlement_worker/locker_fees/right.py b/settlement_worker/locker_fees/right.py
+new file mode 100644
+index 0000000..ea06227
+--- /dev/null
++++ b/settlement_worker/locker_fees/right.py
+@@ -0,0 +1,29 @@
++"""Takes back the storage of the days before a parcel was moved (docs/locker_fees.md, "Putting a fee right")."""
++import logging
++
++from settlement_worker.locker_fees.run import date_of, start_of
++
++log = logging.getLogger("right")
++
++
++def run(conn, day):
++    """Returns how many fees were put right."""
++    done = 0
++    with conn:
++        for fee in conn.execute("SELECT f.*, p.done_at FROM fees f JOIN parcels p ON p.id = f.parcel WHERE f.state != "
++                                "'dropped' ORDER BY f.id").fetchall():
++            days = (date_of(fee["done_at"]) - date_of(start_of(conn, fee["parcel"]))).days - 1
++            right = max(0, days) * (fee["cents"] // fee["days"])
++            if right >= fee["cents"]:
++                continue
++            if fee["state"] == "open":
++                if right:
++                    conn.execute("UPDATE fees SET cents = ?, days = ? WHERE id = ?", (right, days, fee["id"]))
++                else:
++                    conn.execute("UPDATE fees SET state = 'dropped' WHERE id = ?", (fee["id"],))
++                done += 1
++            elif not conn.execute("SELECT 1 FROM repayments WHERE fee = ?", (fee["id"],)).fetchone():
++                conn.execute("INSERT INTO repayments VALUES (?, ?, ?, 'put-right')", (fee["id"], fee["cents"] - right, day))
++                done += 1
++    log.info("put right fees=%d", done)
++    return done
+diff --git a/settlement_worker/locker_fees/run.py b/settlement_worker/locker_fees/run.py
+index a1e5d5a..41389b9 100644
+--- a/settlement_worker/locker_fees/run.py
++++ b/settlement_worker/locker_fees/run.py
+@@ -25,6 +25,9 @@ def date_of(at):
+ 
+ def start_of(conn, parcel):
+-    """When the free days of a parcel begin."""
+-    return conn.execute("SELECT MIN(at) FROM puts WHERE parcel = ?", (parcel,)).fetchone()[0]
++    """When the free days of a parcel begin: its first scan in the box it lies in now (HB-2715)."""
++    wall, box = conn.execute("SELECT wall, box FROM puts WHERE parcel = ? ORDER BY at DESC LIMIT 1", (parcel,)).fetchone()
++    return conn.execute("SELECT MIN(at) FROM puts WHERE parcel = ? AND wall = ? AND box = ?",
++                        (parcel, wall, box)).fetchone() and conn.execute(
++        "SELECT MIN(at) FROM puts WHERE parcel = ?", (parcel,)).fetchone()[0]
+ 
+ 
+diff --git a/settlement_worker/locker_returns/__main__.py b/settlement_worker/locker_returns/__main__.py
+index a74d14f..1f77a66 100644
+--- a/settlement_worker/locker_returns/__main__.py
++++ b/settlement_worker/locker_returns/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.locker_returns import calloff, run, send, store
++from settlement_worker.locker_returns import calloff, right, run, send, store
+ 
+ 
+@@ -14,7 +14,10 @@ def main(argv=None, out=sys.stdout):
+     off = sub.add_parser("calloff", help="a driver found nothing to take back")
+     off.add_argument("--return", dest="ret", required=True)
++    sub.add_parser("put-right", help="takes back the fees too many").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "calloff":
++    if args.command == "put-right":
++        out.write("%d put right\n" % right.run(conn, args.day))
++    elif args.command == "calloff":
+         out.write("%d called off\n" % calloff.run(conn, args.ret))
+     elif args.command == "run":
+diff --git a/settlement_worker/locker_returns/right.py b/settlement_worker/locker_returns/right.py
+new file mode 100644
+index 0000000..f27d33f
+--- /dev/null
++++ b/settlement_worker/locker_returns/right.py
+@@ -0,0 +1,35 @@
++"""Takes back the fees beyond one for an order (docs/locker_returns.md, "Putting a return right")."""
++import logging
++
++from settlement_worker.locker_returns.run import FEE
++
++log = logging.getLogger("right")
++
++
++def run(conn, day):
++    """Returns how many orders were put right."""
++    orders = [o for o, in conn.execute("SELECT order_no FROM returns WHERE state != 'called_off' GROUP BY order_no "
++                                       "HAVING COUNT(*) > 1 ORDER BY order_no").fetchall()]
++    done = 0
++    with conn:
++        for order in orders:
++            rows = conn.execute("SELECT * FROM returns WHERE order_no = ? AND state != 'called_off' ORDER BY id",
++                                (order,)).fetchall()
++            back = conn.execute("SELECT COALESCE(SUM(p.cents), 0) FROM repayments p JOIN returns r ON r.id = p.ret WHERE "
++                                "r.order_no = ?", (order,)).fetchone()[0]
++            paid = sum(r["fee_cents"] for r in rows if r["state"] == "sent") - back
++            due = FEE if any(r["fee_cents"] for r in rows) else 0
++            left = max(0, due - paid)
++            for row in rows:
++                if row["state"] == "open" and row["fee_cents"] != min(left, row["fee_cents"]):
++                    conn.execute("UPDATE returns SET fee_cents = ? WHERE id = ?", (min(left, row["fee_cents"]), row["id"]))
++                    done += 1
++                if row["state"] == "open":
++                    left -= min(left, row["fee_cents"])
++            if paid > due:
++                target = next(r for r in rows if r["state"] == "sent" and not conn.execute(
++                    "SELECT 1 FROM repayments WHERE ret = ?", (r["id"],)).fetchone())
++                conn.execute("INSERT INTO repayments VALUES (?, ?, ?, 'put-right')", (target["id"], paid - due, day))
++                done += 1
++    log.info("put right orders=%d", done)
++    return done
+diff --git a/settlement_worker/locker_returns/run.py b/settlement_worker/locker_returns/run.py
+index 1967907..ca68e29 100644
+--- a/settlement_worker/locker_returns/run.py
++++ b/settlement_worker/locker_returns/run.py
+@@ -17,5 +17,8 @@ def run(conn, day):
+         for row in rows:
+             ident = store.next_id(conn)
+-            fee = 0 if row["early"] else FEE  # turned away before his time: he did not fail to come
++            # one fee for an order, however many boxes; none when he was turned away before his time
++            charged = conn.execute("SELECT 1 FROM returns WHERE order_no = ? AND fee_cents > 0 AND state != "
++                                   "'called_off'", (row["order_no"],)).fetchone()
++            fee = 0 if row["early"] or charged else FEE
+             conn.execute("INSERT INTO returns VALUES (?, ?, ?, ?, ?, ?, 'open', NULL)",
+                          (ident, row["id"], row["order_no"], row["cents"], fee, day))
+diff --git a/tests/test_c031_one_fee.py b/tests/test_c031_one_fee.py
+new file mode 100644
+index 0000000..e24f0af
+--- /dev/null
++++ b/tests/test_c031_one_fee.py
+@@ -0,0 +1,18 @@
++import unittest
++
++from settlement_worker.locker_returns import run, store
++
++
++class OneFeeTest(unittest.TestCase):
++    def test_one_fee_for_two_boxes(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        for ident in ("LP-1", "LP-2"):
++            conn.execute("INSERT INTO parcels VALUES (?, 'TL1', 'W-01', 'dry', 2000, '2026-01-22T09:00:00Z', 'expired', "
++                         "'2026-01-22T09:00:00Z', NULL)", (ident,))
++        run.run(conn, "2026-01-23")
++        self.assertEqual([r[0] for r in conn.execute("SELECT fee_cents FROM returns ORDER BY id")], [350, 0])
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -1,0 +1,156 @@
+diff --git a/ledger_service/locker_books/__main__.py b/ledger_service/locker_books/__main__.py
+index f86eaad..372cfe0 100644
+--- a/ledger_service/locker_books/__main__.py
++++ b/ledger_service/locker_books/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.locker_books import book, statement, store
++from ledger_service.locker_books import book, right, statement, store
+ 
+ 
+@@ -12,8 +12,11 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("book", "the entries for what came in"), ("close", "the statements of the week before a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("put-right", help="gives the shops back").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d booked\n" % len(book.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d put right\n" % right.run(conn, args.day))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/locker_books/book.py b/ledger_service/locker_books/book.py
+index 51566af..1511f2c 100644
+--- a/ledger_service/locker_books/book.py
++++ b/ledger_service/locker_books/book.py
+@@ -22,9 +22,12 @@ def run(conn, day, handling=None):
+     with conn:
+         rows = conn.execute("SELECT * FROM incoming WHERE msg NOT IN (SELECT msg FROM entries WHERE msg IS NOT NULL) "
+-                            "ORDER BY msg").fetchall()
++                            "ORDER BY kind, msg").fetchall()
+         for row in rows:
+-            ident = store.add(conn, row["shop"], "return", row["msg"], row["ref"], row["order_no"], -handling, day)
++            cents = -handling
++            if row["kind"] == "undo":  # takes back what the return was booked at
++                cents = -conn.execute("SELECT COALESCE(SUM(cents), 0) FROM entries WHERE ref = ?", (row["ref"],)).fetchone()[0]
++            ident = store.add(conn, row["shop"], "return", row["msg"], row["ref"], row["order_no"], cents, day)
+             log.info("entry booked entry=%s kind=return msg=%s ref=%s shop=%s cents=%d", ident, row["msg"], row["ref"],
+-                     row["shop"], -handling)
++                     row["shop"], cents)
+             made.append(ident)
+     return made
+diff --git a/ledger_service/locker_books/right.py b/ledger_service/locker_books/right.py
+new file mode 100644
+index 0000000..ad3323c
+--- /dev/null
++++ b/ledger_service/locker_books/right.py
+@@ -0,0 +1,23 @@
++"""Gives back what a called-off return was booked at twice (docs/locker_books.md, "Putting an entry right")."""
++import logging
++
++from ledger_service.locker_books import store
++
++log = logging.getLogger("right")
++
++
++def run(conn, day):
++    """Returns how many returns were put right."""
++    done = 0
++    with conn:
++        rows = conn.execute("SELECT e.* FROM entries e JOIN incoming i ON i.msg = e.msg WHERE i.kind = 'undo' AND e.cents < 0 "
++                            "ORDER BY e.id").fetchall()
++        for row in rows:
++            net = conn.execute("SELECT SUM(cents) FROM entries WHERE ref = ?", (row["ref"],)).fetchone()[0]
++            if net >= 0:
++                continue
++            # in an open week too: a second entry is easier to follow than a changed one
++            store.add(conn, row["shop"], "correction", None, row["ref"], row["order_no"], -net, day, row["id"])
++            done += 1
++    log.info("put right returns=%d", done)
++    return done
+diff --git a/ledger_service/locker_shares/__main__.py b/ledger_service/locker_shares/__main__.py
+index feb26be..b334692 100644
+--- a/ledger_service/locker_shares/__main__.py
++++ b/ledger_service/locker_shares/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.locker_shares import share, statement, store
++from ledger_service.locker_shares import right, share, statement, store
+ 
+ 
+@@ -12,8 +12,11 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("book", "the entries for what came in"), ("close", "the statements of the week before a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    sub.add_parser("put-right", help="gives the shops the odd cents").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d booked\n" % len(share.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d put right\n" % right.run(conn, args.day))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/locker_shares/right.py b/ledger_service/locker_shares/right.py
+new file mode 100644
+index 0000000..b142275
+--- /dev/null
++++ b/ledger_service/locker_shares/right.py
+@@ -0,0 +1,24 @@
++"""Gives the shops the odd cents (docs/locker_shares.md, "Putting a share right")."""
++import logging
++
++from ledger_service.locker_shares import store
++from ledger_service.locker_shares.share import share_of
++
++log = logging.getLogger("right")
++
++
++def run(conn, day):
++    """Returns how many shares were put right."""
++    done = 0
++    with conn:
++        rows = conn.execute("SELECT s.*, i.cents AS fee_cents FROM shares s JOIN incoming i ON i.fee = s.fee WHERE s.corrects "
++                            "IS NULL ORDER BY s.id").fetchall()
++        for row in rows:
++            have = conn.execute("SELECT SUM(cents) FROM shares WHERE fee = ?", (row["fee"],)).fetchone()[0]
++            short = share_of(row["fee_cents"]) - have
++            if short <= 0:
++                continue
++            store.add(conn, row["shop"], row["fee"], short, day, row["id"])
++            done += 1
++    log.info("put right shares=%d", done)
++    return done
+diff --git a/ledger_service/locker_shares/share.py b/ledger_service/locker_shares/share.py
+index 7b8796d..879beec 100644
+--- a/ledger_service/locker_shares/share.py
++++ b/ledger_service/locker_shares/share.py
+@@ -8,6 +8,6 @@ log = logging.getLogger("share")
+ 
+ def share_of(cents):
+-    """The half of a fee that goes to the shop."""
+-    return cents // 2
++    """The half of a fee that goes to the shop, the odd cent with it."""
++    return (cents + 1) // 2
+ 
+ 
+diff --git a/tests/test_c031_odd_cent.py b/tests/test_c031_odd_cent.py
+new file mode 100644
+index 0000000..8ff4d66
+--- /dev/null
++++ b/tests/test_c031_odd_cent.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service.locker_shares.share import share_of
++
++
++class OddCentTest(unittest.TestCase):
++    def test_the_odd_cent_is_the_shops(self):
++        self.assertEqual([share_of(c) for c in (75, 100, 225)], [38, 50, 113])
++
++
++if __name__ == "__main__":
++    unittest.main()

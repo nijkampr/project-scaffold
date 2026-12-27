@@ -1,0 +1,26 @@
+cause: {right:clock}
+since: {right:clock}
+proof: {right:clock}
+cause: {right:retry}
+since: {right:retry}
+proof: {right:retry}
+cause: {right:restock}
+since: {right:restock}
+proof: {right:restock}
+cause: {right:moved}
+since: {right:moved}
+proof: {right:moved}
+cause: {right:undo}
+since: {right:undo}
+proof: {right:undo}
+cause: {right:share}
+since: {right:share}
+proof: {right:share}
+ruled_out: {right:chilled}
+ruled_out: {right:text}
+{reports}
+repair: checkout-api | python3 scripts/c031_locker_codes.py ../records/checkout-api/locker_codes.db {day:0} scripts/c031_opened.csv
+repair: settlement-worker | python3 scripts/c031_locker_returns.py ../records/settlement-worker/locker_returns.db {day:0}
+repair: settlement-worker | python3 scripts/c031_locker_fees.py ../records/settlement-worker/locker_fees.db {day:0}
+repair: ledger-service | python3 scripts/c031_locker_books.py ../records/ledger-service/locker_books.db {day:0}
+repair: ledger-service | python3 scripts/c031_locker_shares.py ../records/ledger-service/locker_shares.db {day:0}

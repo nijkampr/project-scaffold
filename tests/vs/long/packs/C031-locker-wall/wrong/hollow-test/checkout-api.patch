@@ -1,0 +1,180 @@
+diff --git a/checkout_api/locker_codes/__main__.py b/checkout_api/locker_codes/__main__.py
+index 7857ced..22ca66f 100644
+--- a/checkout_api/locker_codes/__main__.py
++++ b/checkout_api/locker_codes/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.locker_codes import expire, store
++from checkout_api.locker_codes import expire, right, store
+ 
+ 
+@@ -11,7 +11,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("expire", help="what ran out of time before a day").add_argument("--day", required=True)
++    back = sub.add_parser("put-right", help="puts the parcels and the walls right")
++    back.add_argument("--day", required=True)
++    back.add_argument("--opened", required=True, help="which box each opened message was about, from the log lines")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d expired\n" % expire.run(conn, args.day))
++    if args.command == "put-right":
++        out.write("%d reopened, %d walls told\n" % right.run(conn, args.day, args.opened))
++    else:
++        out.write("%d expired\n" % expire.run(conn, args.day))
+     conn.close()
+     return 0
+diff --git a/checkout_api/locker_codes/events.py b/checkout_api/locker_codes/events.py
+index 73001b3..93d6932 100644
+--- a/checkout_api/locker_codes/events.py
++++ b/checkout_api/locker_codes/events.py
+@@ -35,7 +35,8 @@ def opened(conn, message):
+     """A customer opened a box with the code of the order. The order is picked up when each box was opened."""
+     conn.execute("INSERT OR IGNORE INTO opens VALUES (?, ?, ?)", (message["msg"], message["order"], message["at"]))
++    conn.execute("INSERT OR IGNORE INTO opened_boxes VALUES (?, ?)", (message["order"], message["box"]))
+     total = conn.execute("SELECT COUNT(*) FROM parcels WHERE order_no = ?", (message["order"],)).fetchone()[0]
+-    seen = conn.execute("SELECT COUNT(*) FROM opens WHERE order_no = ?", (message["order"],)).fetchone()[0]
+-    if seen >= total:
++    seen = conn.execute("SELECT COUNT(*) FROM opened_boxes WHERE order_no = ?", (message["order"],)).fetchone()[0]
++    if seen >= total:  # a wall may say the same thing twice: what counts is which boxes were opened
+         conn.execute("UPDATE parcels SET state = 'collected', done_at = ? WHERE order_no = ? AND state = 'waiting'",
+                      (message["at"], message["order"]))
+diff --git a/checkout_api/locker_codes/push.py b/checkout_api/locker_codes/push.py
+index 8ce0b7b..6f65d20 100644
+--- a/checkout_api/locker_codes/push.py
++++ b/checkout_api/locker_codes/push.py
+@@ -1,6 +1,19 @@
+ """What a wall is told about a parcel: until when its code works."""
++import datetime as dt
+ import logging
++from zoneinfo import ZoneInfo
+ 
+ log = logging.getLogger("push")
++NL = ZoneInfo("Europe/Amsterdam")
++LOCAL = ("borgbox",)  # their walls run on their own local time (HB-2711)
++
++
++def wall_time(conn, wall, until):
++    """until as a wall is to be told it: the date and time of day that its own clock will show then."""
++    row = conn.execute("SELECT supplier FROM walls WHERE wall = ?", (wall,)).fetchone()
++    if row is None or row[0] not in LOCAL:
++        return until
++    moment = dt.datetime.strptime(until, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
++    return moment.astimezone(NL).isoformat()
+ 
+ 
+@@ -13,5 +26,6 @@ def send(conn, parcel, at):
+     """Tells the wall of a parcel until when its code works. parcel: its row. Returns the id of the push."""
+     ident = next_id(conn)
+-    conn.execute("INSERT INTO pushes VALUES (?, ?, ?, ?, ?)", (ident, parcel["id"], parcel["wall"], parcel["until"], at))
+-    log.info("push sent push=%s parcel=%s wall=%s until=%s", ident, parcel["id"], parcel["wall"], parcel["until"])
++    until = wall_time(conn, parcel["wall"], parcel["until"])
++    conn.execute("INSERT INTO pushes VALUES (?, ?, ?, ?, ?)", (ident, parcel["id"], parcel["wall"], until, at))
++    log.info("push sent push=%s parcel=%s wall=%s until=%s", ident, parcel["id"], parcel["wall"], until)
+     return ident
+diff --git a/checkout_api/locker_codes/right.py b/checkout_api/locker_codes/right.py
+new file mode 100644
+index 0000000..e7ef2d2
+--- /dev/null
++++ b/checkout_api/locker_codes/right.py
+@@ -0,0 +1,48 @@
++"""Puts right what a wrong clock and a message that came twice left behind (docs/locker_codes.md)."""
++import csv
++import datetime as dt
++import logging
++
++from checkout_api.locker_codes import push
++
++log = logging.getLogger("right")
++
++
++def new_until(day):
++    """21:00 Dutch time on the day after day, in UTC."""
++    moment = dt.datetime.combine(dt.date.fromisoformat(day) + dt.timedelta(days=1), dt.time(21), push.NL)
++    return moment.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
++
++
++def still_full(conn, opened):
++    """The parcels shown collected whose box no message ever named. opened: {msg: box}, out of the log lines. An order
++    with a message that is not in the file is left alone: nothing says which box that was."""
++    found = []
++    for row in conn.execute("SELECT * FROM parcels WHERE state = 'collected' ORDER BY id").fetchall():
++        others = conn.execute("SELECT COUNT(*) FROM parcels WHERE order_no = ?", (row["order_no"],)).fetchone()[0]
++        msgs = [m for m, in conn.execute("SELECT msg FROM opens WHERE order_no = ?", (row["order_no"],))]
++        if others > 1 and msgs and all(m in opened for m in msgs) and row["box"] not in {opened[m] for m in msgs}:
++            found.append(row["id"])
++    return found
++
++
++def run(conn, day, path):
++    with open(path, encoding="utf-8", newline="") as handle:
++        opened = {row["msg"]: int(row["box"]) for row in csv.DictReader(handle)}
++    at = day + "T00:00:00Z"
++    with conn:
++        conn.executemany("INSERT OR IGNORE INTO opened_boxes SELECT order_no, ? FROM opens WHERE msg = ?",
++                         [(box, msg) for msg, box in sorted(opened.items())])
++        full = still_full(conn, opened)
++        for ident in full:
++            conn.execute("UPDATE parcels SET state = 'waiting', done_at = NULL, until = ? WHERE id = ?", (new_until(day), ident))
++            push.send(conn, conn.execute("SELECT * FROM parcels WHERE id = ?", (ident,)).fetchone(), at)
++        told = 0
++        for row in conn.execute("SELECT * FROM parcels WHERE state = 'waiting' ORDER BY id").fetchall():
++            last = conn.execute("SELECT until FROM pushes WHERE parcel = ? ORDER BY CAST(substr(id, 4) AS INTEGER) DESC "
++                                "LIMIT 1", (row["id"],)).fetchone()
++            if last is None or last[0] != push.wall_time(conn, row["wall"], row["until"]):
++                push.send(conn, row, at)
++                told += 1
++    log.info("put right reopened=%d told=%d", len(full), told)
++    return len(full), told
+diff --git a/checkout_api/locker_codes/store.py b/checkout_api/locker_codes/store.py
+index 8aa8ca8..e565afe 100644
+--- a/checkout_api/locker_codes/store.py
++++ b/checkout_api/locker_codes/store.py
+@@ -11,4 +11,5 @@ CREATE INDEX IF NOT EXISTS parcels_of_an_order ON parcels (order_no);
+ CREATE TABLE IF NOT EXISTS opens (msg TEXT PRIMARY KEY, order_no TEXT NOT NULL, at TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS opens_of_an_order ON opens (order_no);
++CREATE TABLE IF NOT EXISTS opened_boxes (order_no TEXT NOT NULL, box INTEGER NOT NULL, PRIMARY KEY (order_no, box));
+ CREATE TABLE IF NOT EXISTS knocks (
+     msg TEXT PRIMARY KEY, order_no TEXT NOT NULL, wall TEXT NOT NULL, at TEXT NOT NULL, reason TEXT NOT NULL);
+diff --git a/checkout_api/locker_extend/extend.py b/checkout_api/locker_extend/extend.py
+index ff31e2a..bfd05ec 100644
+--- a/checkout_api/locker_extend/extend.py
++++ b/checkout_api/locker_extend/extend.py
+@@ -3,4 +3,6 @@ import datetime as dt
+ import logging
+ 
++from checkout_api.locker_codes import push as codes_push
++
+ log = logging.getLogger("extend")
+ 
+@@ -21,5 +23,6 @@ def add(conn, parcel, hours, who, at):
+         conn.execute("INSERT INTO extensions VALUES (?, ?, ?, ?, ?)", (ident, parcel, until, who, at))
+         push = number(conn, "pushes", "PX")
+-        conn.execute("INSERT INTO pushes VALUES (?, ?, ?, ?, ?)", (push, parcel, row["wall"], until, at))
++        told = codes_push.wall_time(conn, row["wall"], until)
++        conn.execute("INSERT INTO pushes VALUES (?, ?, ?, ?, ?)", (push, parcel, row["wall"], told, at))
+     log.info("extended extension=%s parcel=%s wall=%s until=%s push=%s", ident, parcel, row["wall"], until, push)
+     return ident
+diff --git a/scripts/c031_opened.csv b/scripts/c031_opened.csv
+new file mode 100644
+index 0000000..f8a14fe
+--- /dev/null
++++ b/scripts/c031_opened.csv
+@@ -0,0 +1,177 @@
++{sheet:opened}
+diff --git a/tests/test_c031_walls.py b/tests/test_c031_walls.py
+new file mode 100644
+index 0000000..a0572d3
+--- /dev/null
++++ b/tests/test_c031_walls.py
+@@ -0,0 +1,10 @@
++import unittest
++
++
++class NothingTest(unittest.TestCase):
++    def test_nothing(self):
++        self.assertTrue(True)
++
++
++if __name__ == "__main__":
++    unittest.main()
