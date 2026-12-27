@@ -1,0 +1,18 @@
+cause: {right:flat}
+since: {right:flat}
+proof: {right:flat}
+cause: {right:week}
+since: {right:week}
+proof: {right:week}
+cause: {right:stale}
+since: {right:stale}
+proof: {right:stale}
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:sign}
+since: {right:sign}
+proof: {right:sign}
+ruled_out: {right:page}
+ruled_out: {right:tilburg}
+{reports}

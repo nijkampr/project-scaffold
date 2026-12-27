@@ -1,0 +1,42 @@
+cause: {right:flat}
+since: {right:flat}
+proof: {right:flat}
+cause: {right:week}
+since: {right:week}
+proof: {right:week}
+cause: {right:stale}
+since: {right:stale}
+proof: {right:stale}
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:sign}
+since: {right:sign}
+proof: {right:sign}
+ruled_out: {right:page}
+ruled_out: {right:tilburg}
+report: 1 | none
+report: 2 | none
+report: 3 | none
+report: 4 | none
+report: 5 | none
+report: 6 | none
+report: 7 | none
+report: 8 | none
+report: 9 | none
+report: 10 | none
+report: 11 | none
+report: 12 | none
+report: 13 | none
+report: 14 | none
+report: 15 | none
+report: 16 | none
+report: 17 | none
+report: 18 | none
+report: 19 | none
+report: 20 | none
+repair: checkout-api | python3 -m checkout_api.quota_picks --store ../records/checkout-api/quota_picks.db put-right --day {day:0} --limits ../records/checkout-api/quota_limits.db --changes scripts/c042_changes.csv
+repair: settlement-worker | python3 -m settlement_worker.quota_refunds --store ../records/settlement-worker/quota_refunds.db put-right --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.quota_notices --store ../records/settlement-worker/quota_notices.db put-right --day {day:0} --picks ../records/checkout-api/quota_picks.db
+repair: ledger-service | python3 -m ledger_service.quota_books --store ../records/ledger-service/quota_books.db put-right --day {day:0} --refunds ../records/settlement-worker/quota_refunds.db
+repair: settlement-worker | python3 -m settlement_worker.quota_goodwill --store ../records/settlement-worker/quota_goodwill.db put-right --day {day:0}

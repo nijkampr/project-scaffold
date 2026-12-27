@@ -1,0 +1,218 @@
+diff --git a/checkout_api/quota_picks/__main__.py b/checkout_api/quota_picks/__main__.py
+index 8fe81c4..2a8f109 100644
+--- a/checkout_api/quota_picks/__main__.py
++++ b/checkout_api/quota_picks/__main__.py
+@@ -4,5 +4,5 @@ import sys
+ 
+ from checkout_api.quota_limits import store as rule_store
+-from checkout_api.quota_picks import putback, run, store
++from checkout_api.quota_picks import putback, putright, run, store
+ 
+ 
+@@ -18,8 +18,17 @@ def main(argv=None, out=sys.stdout):
+     two.add_argument("--units", type=int, required=True)
+     two.add_argument("--at", required=True)
++    three = sub.add_parser("put-right", help="make good what came off without cause")
++    three.add_argument("--day", required=True)
++    three.add_argument("--limits", required=True)
++    three.add_argument("--changes", required=True, help="what the buyers changed, with the moment")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "put-back":
+         out.write("%s\n" % putback.put_back(conn, args.removal, args.units, args.at))
++    elif args.command == "put-right":
++        rules = rule_store.connect(args.limits)
++        made = putright.run(conn, rules, putright.read(args.changes), args.day)
++        out.write("%d made good\n" % len(made))
++        rules.close()
+     else:
+         rules = rule_store.connect(args.limits)
+diff --git a/checkout_api/quota_picks/limits.py b/checkout_api/quota_picks/limits.py
+index 570b643..0e28628 100644
+--- a/checkout_api/quota_picks/limits.py
++++ b/checkout_api/quota_picks/limits.py
+@@ -1,18 +1,7 @@
+ """The maximum that holds for a picking."""
+-import datetime as dt
+ 
+ 
+ def of(conn, rules, hall, product, day):
+-    """The maximum of an article in a hall, or None when there is none. rules: the store of the maximums.
+-
+-    The maximums are asked once a week and kept in week_limits, so that a picking does not have to ask for every line."""
+-    date = dt.date.fromisoformat(day)
+-    week = (date - dt.timedelta(days=date.weekday())).isoformat()
+-    kept = conn.execute("SELECT units FROM week_limits WHERE week = ? AND hall = ? AND product = ?",
+-                        (week, hall, product)).fetchone()
+-    if kept:
+-        return kept["units"]
++    """The maximum of an article in a hall as it is now, or None when there is none. rules: the store of the maximums."""
+     row = rules.execute("SELECT units FROM limits WHERE hall = ? AND product = ?", (hall, product)).fetchone()
+-    units = row["units"] if row else None
+-    conn.execute("INSERT INTO week_limits VALUES (?, ?, ?, ?)", (week, hall, product, units))
+-    return units
++    return row["units"] if row else None
+diff --git a/checkout_api/quota_picks/putright.py b/checkout_api/quota_picks/putright.py
+new file mode 100644
+index 0000000..942cfc0
+--- /dev/null
++++ b/checkout_api/quota_picks/putright.py
+@@ -0,0 +1,67 @@
++"""Makes good what came off without cause."""
++import csv
++import logging
++
++import datetime as dt
++
++log = logging.getLogger("putright")
++
++
++def plain(addition):
++    return "".join(c for c in addition.lower() if c not in " -.")
++
++
++def limit_at(changes, rules, hall, product, at):
++    """The maximum that held at a moment: from the changes of the buyers, or the one of today for an article they left."""
++    history = sorted((c for c in changes if (c["hall"], c["product"]) == (hall, product)), key=lambda c: c["at"])
++    before = [c for c in history if c["at"] <= at]
++    if before:
++        return int(before[-1]["units"])
++    if history:
++        return int(history[0]["was"])
++    row = rules.execute("SELECT units FROM limits WHERE hall = ? AND product = ?", (hall, product)).fetchone()
++    return row["units"] if row else None
++
++
++def had(conn, order, product, at):
++    """What had left the hall for the front door of an order in its week, on the orders picked before it."""
++    rows = conn.execute(
++        "SELECT order_no, addition, units FROM orders JOIN lines USING (order_no) WHERE postcode = ? AND house = ? "
++        "AND product = ? AND state = 'picked' AND day BETWEEN ? AND ? AND (day, placed_at, order_no) < (?, ?, ?)",
++        (order["postcode"], order["house"], product, (dt.date.fromisoformat(order["day"]) - dt.timedelta(days=6)).isoformat(), order["day"],
++         order["day"], order["placed_at"], order["order_no"])).fetchall()
++    total = 0
++    for row in rows:
++        if plain(row["addition"]) == plain(order["addition"]):
++            off = conn.execute("SELECT COALESCE(SUM(units), 0) FROM removals WHERE order_no = ? AND product = ? AND at < ?",
++                               (row["order_no"], product, at)).fetchone()[0]
++            total += row["units"] - off
++    return total
++
++
++def run(conn, rules, changes, day):
++    """Writes the make-goods that are not there yet. Returns the removals."""
++    made = []
++    with conn:
++        rows = conn.execute("SELECT * FROM removals WHERE units > 0 AND id NOT IN (SELECT removal FROM makegoods) "
++                            "ORDER BY id").fetchall()
++        for row in rows:
++            order = conn.execute("SELECT * FROM orders WHERE order_no = ?", (row["order_no"],)).fetchone()
++            line = conn.execute("SELECT units FROM lines WHERE order_no = ? AND product = ?",
++                                (row["order_no"], row["product"])).fetchone()["units"]
++            limit = limit_at(changes, rules, row["hall"], row["product"], row["at"])
++            right = 0
++            if limit is not None:
++                right = max(0, min(line, had(conn, order, row["product"], row["at"]) + line - limit))
++            back = -conn.execute("SELECT COALESCE(SUM(units), 0) FROM removals WHERE of_removal = ?", (row["id"],)).fetchone()[0]
++            owed = row["units"] - back - right
++            if owed > 0:
++                conn.execute("INSERT INTO makegoods VALUES (?, ?, ?)", (row["id"], owed, day))
++                log.info("made good removal=%s units=%d", row["id"], owed)
++                made.append(row["id"])
++    return made
++
++
++def read(path):
++    with open(path, encoding="utf-8", newline="") as handle:
++        return list(csv.DictReader(handle))
+diff --git a/checkout_api/quota_picks/run.py b/checkout_api/quota_picks/run.py
+index 887fb29..3720aa9 100644
+--- a/checkout_api/quota_picks/run.py
++++ b/checkout_api/quota_picks/run.py
+@@ -2,5 +2,5 @@
+ import logging
+ 
+-from checkout_api.quota_picks import door, limits, store, window
++from checkout_api.quota_picks import limits, store
+ 
+ log = logging.getLogger("picks")
+@@ -9,9 +9,11 @@ log = logging.getLogger("picks")
+ def kept(conn, order, product):
+     """The units of an article that left the hall for the household in the week of an order, on the orders picked before."""
+-    where, values = door.of(order)
+-    sql = ("SELECT COALESCE(SUM(l.units), 0) - COALESCE(SUM((SELECT SUM(r.units) FROM removals r "
+-           "WHERE r.order_no = l.order_no AND r.product = l.product)), 0) FROM lines l JOIN orders o USING (order_no) "
+-           "WHERE o.state = 'picked' AND o.day BETWEEN ? AND ? AND l.product = ? AND " + where)
+-    return conn.execute(sql, (window.first_day(order["day"]), order["day"], product) + values).fetchone()[0]
++    bare = lambda text: "".join(c for c in text.lower() if c.isalnum())
++    rows = conn.execute(
++        "SELECT o.addition, l.units - COALESCE((SELECT SUM(r.units) FROM removals r WHERE r.order_no = l.order_no "
++        "AND r.product = l.product), 0) FROM lines l JOIN orders o USING (order_no) WHERE o.state = 'picked' "
++        "AND o.day <= ? AND julianday(?) - julianday(o.day) < 7 AND l.product = ? AND o.postcode = ? AND o.house = ?",
++        (order["day"], order["day"], product, order["postcode"], order["house"])).fetchall()
++    return sum(units for addition, units in rows if bare(addition) == bare(order["addition"]))
+ 
+ 
+diff --git a/docs/quota_picks.md b/docs/quota_picks.md
+index af01f8f..dfa9f3a 100644
+--- a/docs/quota_picks.md
++++ b/docs/quota_picks.md
+@@ -7,11 +7,11 @@ than the household can have. The hall does not pack it, the customer does not pa
+   `cancelled` and counts for nothing.
+ - The maximum is per household, per article and per hall (`quota-limits`). An article without a maximum is left alone.
+-- The picking asks for a maximum once a week and keeps it in `week_limits`.
++- The picking looks a maximum up in the night it picks. `week_limits` is what was asked before, and is not used.
+ - A maximum is for seven days: the day of the delivery and the six days before it. A week by the calendar let a
+   household have it twice, on a Saturday and again on the Monday.
+ - What counts is what left the hall: the units on the earlier orders less those taken off them. The orders of one day are
+   picked in the order they were placed.
+-- A household is one front door. What people type behind the house number differs from one order to the next, so a
+-  door is known by its postcode and house number.
++- A household is one front door: the postcode, the house number and the addition. Spaces, hyphens, dots and capitals in
++  the addition make no difference.
+ - The desk can put units back into an order before the van leaves (`put-back`). That is a removal below zero, with the
+   one it takes back in `of_removal`.
+diff --git a/scripts/c042_changes.csv b/scripts/c042_changes.csv
+new file mode 100644
+index 0000000..ea05974
+--- /dev/null
++++ b/scripts/c042_changes.csv
+@@ -0,0 +1,12 @@
++hall,product,at,units,was
++{sheet:changes}
+diff --git a/tests/test_c042_picks.py b/tests/test_c042_picks.py
+new file mode 100644
+index 0000000..33a183e
+--- /dev/null
++++ b/tests/test_c042_picks.py
+@@ -0,0 +1,30 @@
++import os
++import tempfile
++import unittest
++
++from checkout_api.quota_limits import store as rules
++from checkout_api.quota_picks import run, store
++
++
++class Picks(unittest.TestCase):
++    def setUp(self):
++        folder = tempfile.mkdtemp()
++        self.conn = store.connect(os.path.join(folder, "p.db"))
++        self.rules = rules.connect(os.path.join(folder, "l.db"))
++        self.rules.execute("INSERT INTO limits VALUES ('utrecht', 'P-1001', 2, 'buyer')")
++
++    def tearDown(self):
++        self.conn.close()
++        self.rules.close()
++
++    def pick(self, order, day, addition):
++        self.conn.execute("INSERT INTO orders VALUES (?, 'utrecht', '1000AA', '1', ?, ?, ?, 'open')",
++                          (order, addition, day, day))
++        self.conn.execute("INSERT INTO lines VALUES (?, 'P-1001', 'Oil', 2)", (order,))
++        return len(run.run(self.conn, self.rules, day, day + "T04:00:00Z"))
++
++    def test_a_week_later_is_a_new_week(self):
++        self.assertEqual([self.pick("Q1", "2026-02-10", ""), self.pick("Q2", "2026-02-17", "")], [0, 0])
++
++    def test_two_flats_behind_one_number(self):
++        self.assertEqual([self.pick("Q1", "2026-02-10", "1"), self.pick("Q2", "2026-02-10", "2")], [0, 0])
