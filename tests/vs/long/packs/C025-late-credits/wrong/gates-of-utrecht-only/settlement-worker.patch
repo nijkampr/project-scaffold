@@ -1,0 +1,258 @@
+diff --git a/docs/wait_charges.md b/docs/wait_charges.md
+index 9c169aa..b5e2164 100644
+--- a/docs/wait_charges.md
++++ b/docs/wait_charges.md
+@@ -7,5 +7,6 @@ is `cents` in `config/wait_charges.json`, unless the host has a setting of its o
+ - A wait at the hall is not the carrier's.
+   The minutes it stood ready at the
+-  gate after the time it was to leave are taken off. The gates send `plan`, `in` and `out` for each round.
++  gate after the time it was to leave are taken off. A van that came to the gate after that time (`in`, kept in `vans`) is held
++  from when it came. The gates send `plan`, `in` and `out` for each round.
+ - `lates` has the drops the credit run measured as late, with the minutes after the window. The run of 04:10 makes the
+   charges for the days before.
+diff --git a/scripts/c025_gate.csv b/scripts/c025_gate.csv
+new file mode 100644
+index 0000000..53c1411
+--- /dev/null
++++ b/scripts/c025_gate.csv
+@@ -0,0 +1,47 @@
++{sheet:gate}
+diff --git a/scripts/c025_money.py b/scripts/c025_money.py
+new file mode 100644
+index 0000000..20a2b72
+--- /dev/null
++++ b/scripts/c025_money.py
+@@ -0,0 +1,107 @@
++"""Puts the deliveries, credits, charges and point credits of HB-2650 right, after checkout-api/scripts/c025_taps.py. When the vans
++came to the gate is from the log lines of wait-charges (c025_gate.csv). Safe to run again."""
++import argparse
++import csv
++import datetime as dt
++import json
++import os
++
++from settlement_worker.wait_charges import run as charging
++from settlement_worker.wait_charges import store as charge_store
++from settlement_worker.wait_credits import run as crediting
++from settlement_worker.wait_credits import store as credit_store
++from settlement_worker.wait_points import store as point_store
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++
++
++def setting(module, key):
++    with open(os.path.join(HERE, "..", "config", module + ".json")) as handle:
++        return json.load(handle)[key]
++
++
++def deliveries(conn, windows, arrivals):
++    conn.execute("ATTACH ? AS w", (windows,))
++    conn.execute("ATTACH ? AS a", (arrivals,))
++    with conn:
++        conn.execute("UPDATE deliveries SET "
++                     "starts = (SELECT starts FROM w.windows x WHERE x.drop_id = deliveries.drop_id), "
++                     "ends = (SELECT ends FROM w.windows x WHERE x.drop_id = deliveries.drop_id), "
++                     "arrived = (SELECT arrived FROM a.arrivals x WHERE x.drop_id = deliveries.drop_id)")
++
++
++def credits(conn, today):
++    grace, cents = setting("wait_credits", "grace_minutes"), setting("wait_credits", "cents")
++    with conn:
++        late = {}
++        for row in conn.execute("SELECT * FROM deliveries ORDER BY drop_id").fetchall():
++            if crediting.minutes_late(row) > grace:
++                late.setdefault((row["order_no"], row["day"]), row)
++        have = {}
++        for row in conn.execute("SELECT * FROM credits WHERE state != 'dropped' ORDER BY id"):
++            have.setdefault((row["order_no"], row["day"]), []).append(row)
++        for key, rows in have.items():
++            stays = [r for r in rows if r["state"] == "sent" or r["who"] not in ("run", "c025")]
++            others = [r for r in rows if r not in stays]
++            keep = 1 if key in late and not stays else 0
++            for row in others[keep:]:
++                conn.execute("UPDATE credits SET state = 'dropped' WHERE id = ?", (row["id"],))
++        for key, row in sorted(late.items()):
++            if key not in have:
++                conn.execute("INSERT INTO credits VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL, 'c025')",
++                             (credit_store.next_id(conn), row["drop_id"], row["order_no"], row["shop"], row["day"], cents, today))
++
++
++def charges(conn, deliveries_path, today, cents):
++    grace = setting("wait_charges", "grace_minutes")
++    conn.execute("ATTACH ? AS d", (deliveries_path,))
++    with open(os.path.join(HERE, "c025_gate.csv"), newline="") as handle:
++        came = list(csv.DictReader(handle))
++    with conn:
++        for row in [one for one in came if one["route"].startswith("U")]:
++            conn.execute("INSERT OR IGNORE INTO vans VALUES (?, ?, ?)", (row["route"], row["day"], row["came"]))
++        for row in conn.execute("SELECT * FROM d.deliveries ORDER BY drop_id").fetchall():
++            minutes = crediting.minutes_late(row)
++            conn.execute("UPDATE lates SET minutes = ? WHERE drop_id = ?", (minutes, row["drop_id"]))
++            should = row["carrier"] != "own" and minutes - charging.hall_minutes(conn, row["route"], row["day"]) > grace
++            charge = conn.execute("SELECT * FROM charges WHERE drop_id = ?", (row["drop_id"],)).fetchone()
++            if charge is None and should:
++                conn.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, 'open', ?, NULL)", (
++                    charge_store.next_id(conn), row["drop_id"], row["carrier"], row["day"], cents, today))
++            elif charge is not None and not should and charge["state"] == "open":
++                conn.execute("UPDATE charges SET state = 'dropped' WHERE id = ?", (charge["id"],))
++            elif charge is not None and not should and charge["state"] == "invoiced" and charge["cents"]:
++                conn.execute("INSERT OR IGNORE INTO notes VALUES (?, ?, ?, 'c025')", (charge["id"], charge["cents"], today))
++
++
++def points(path):
++    """Drops the open credits of the pickup points for an order that was in its window, past midnight or not."""
++    grace = setting("wait_points", "grace_minutes")
++    conn = point_store.connect(path)
++    with conn:
++        for row in conn.execute("SELECT c.id AS credit, r.day, r.starts, r.ends, r.scanned FROM credits c "
++                                "JOIN ready r ON r.id = c.ready WHERE c.state = 'open'").fetchall():
++            end = dt.datetime.fromisoformat(row["day"] + "T" + row["ends"])
++            end += dt.timedelta(days=int(row["ends"] <= row["starts"]))
++            if (dt.datetime.fromisoformat(row["scanned"][:19]) - end).total_seconds() // 60 <= grace:
++                conn.execute("UPDATE credits SET state = 'dropped' WHERE id = ?", (row["credit"],))
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    for name in ("credits", "charges", "points", "windows", "arrivals"):
++        parser.add_argument("--" + name, required=True)
++    parser.add_argument("--cents", type=int, required=True, help="what wait-charges prod has for a charge")
++    args = parser.parse_args()
++    today = dt.date.today().isoformat()
++    conn = credit_store.connect(args.credits)
++    deliveries(conn, args.windows, args.arrivals)
++    credits(conn, today)
++    conn.close()
++    conn = charge_store.connect(args.charges)
++    charges(conn, args.credits, today, args.cents)
++    points(args.points)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/settlement_worker/wait_charges/run.py b/settlement_worker/wait_charges/run.py
+index 13f487c..228c6e8 100644
+--- a/settlement_worker/wait_charges/run.py
++++ b/settlement_worker/wait_charges/run.py
+@@ -13,9 +13,13 @@ def moment(text):
+ 
+ def hall_minutes(conn, route, day):
+-    """The minutes the van of a round left after the time it was to leave."""
++    """The minutes the hall held the van of a round: from when it was to leave, or came if that was later."""
+     row = conn.execute("SELECT planned, went FROM gate WHERE route = ? AND day = ?", (route, day)).fetchone()
+     if row is None or row["went"] is None:
+         return 0
+-    return max(0, int((moment(row["went"]) - moment(row["planned"])).total_seconds()) // 60)
++    ready = moment(row["planned"])
++    came = conn.execute("SELECT came FROM vans WHERE route = ? AND day = ?", (route, day)).fetchone()
++    if came is not None:
++        ready = max(ready, moment(came["came"]))
++    return max(0, int((moment(row["went"]) - ready).total_seconds()) // 60)
+ 
+ 
+diff --git a/settlement_worker/wait_charges/store.py b/settlement_worker/wait_charges/store.py
+index 3274508..91d7d4a 100644
+--- a/settlement_worker/wait_charges/store.py
++++ b/settlement_worker/wait_charges/store.py
+@@ -9,4 +9,6 @@ CREATE TABLE IF NOT EXISTS gate (
+     route TEXT NOT NULL, day TEXT NOT NULL, hall TEXT NOT NULL, planned TEXT NOT NULL, went TEXT,
+     PRIMARY KEY (route, day));
++CREATE TABLE IF NOT EXISTS vans (
++    route TEXT NOT NULL, day TEXT NOT NULL, came TEXT NOT NULL, PRIMARY KEY (route, day));
+ CREATE TABLE IF NOT EXISTS charges (
+     id TEXT PRIMARY KEY, drop_id TEXT NOT NULL, carrier TEXT NOT NULL, day TEXT NOT NULL, cents INTEGER NOT NULL,
+diff --git a/settlement_worker/wait_charges/take.py b/settlement_worker/wait_charges/take.py
+index 547915b..ca5270e 100644
+--- a/settlement_worker/wait_charges/take.py
++++ b/settlement_worker/wait_charges/take.py
+@@ -11,4 +11,7 @@ def take(conn, message):
+         log.info("gate message msg=%s kind=%s route=%s hall=%s day=%s at=%s", message["msg"], message["kind"],
+                  message["route"], message["hall"], message["day"], message["at"])
++        if message["kind"] == "in":
++            conn.execute("INSERT OR IGNORE INTO vans VALUES (?, ?, ?)",
++                         (message["route"], message["day"], message["at"]))
+         if message["kind"] == "plan":
+             conn.execute("INSERT OR IGNORE INTO gate VALUES (?, ?, ?, ?, NULL)",
+diff --git a/settlement_worker/wait_credits/run.py b/settlement_worker/wait_credits/run.py
+index bd31349..2bfccf8 100644
+--- a/settlement_worker/wait_credits/run.py
++++ b/settlement_worker/wait_credits/run.py
+@@ -11,4 +11,6 @@ def minutes_late(row):
+     """Whole minutes from the end of the window to the arrival, below zero for one that was early."""
+     end = dt.datetime.fromisoformat(row["day"] + "T" + row["ends"])
++    if row["ends"] <= row["starts"]:
++        end += dt.timedelta(days=1)
+     return int((dt.datetime.fromisoformat(row["arrived"][:19]) - end).total_seconds()) // 60
+ 
+@@ -23,5 +25,5 @@ def run(conn, day, grace, cents):
+             if minutes <= grace:
+                 continue
+-            if conn.execute("SELECT 1 FROM credits WHERE drop_id = ?", (row["drop_id"],)).fetchone():
++            if conn.execute("SELECT 1 FROM credits WHERE order_no = ? AND day = ?", (row["order_no"], row["day"])).fetchone():
+                 continue
+             ident = store.next_id(conn)
+diff --git a/settlement_worker/wait_points/run.py b/settlement_worker/wait_points/run.py
+index f44be5b..49faabe 100644
+--- a/settlement_worker/wait_points/run.py
++++ b/settlement_worker/wait_points/run.py
+@@ -11,4 +11,6 @@ def minutes_late(row):
+     """Whole minutes from the end of the window to the scan, below zero for one that was early."""
+     end = dt.datetime.fromisoformat(row["day"] + "T" + row["ends"])
++    if row["ends"] <= row["starts"]:
++        end += dt.timedelta(days=1)
+     return int((dt.datetime.fromisoformat(row["scanned"][:19]) - end).total_seconds()) // 60
+ 
+diff --git a/tests/test_c025_wait.py b/tests/test_c025_wait.py
+new file mode 100644
+index 0000000..1b4277a
+--- /dev/null
++++ b/tests/test_c025_wait.py
+@@ -0,0 +1,48 @@
++import os
++import tempfile
++import unittest
++
++from settlement_worker.wait_charges import run as charging
++from settlement_worker.wait_charges import store as charge_store
++from settlement_worker.wait_charges import take
++from settlement_worker.wait_credits import run as crediting
++from settlement_worker.wait_credits import store as credit_store
++from settlement_worker.wait_points import run as pointing
++from settlement_worker.wait_points import store as point_store
++
++
++class Waiting(unittest.TestCase):
++    def db(self, module):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        conn = module.connect(os.path.join(folder.name, "a.db"))
++        self.addCleanup(conn.close)
++        return conn
++
++    def delivery(self, conn, drop, order, starts, ends, arrived):
++        conn.execute("INSERT INTO deliveries VALUES (?, ?, 'delft', '2026-01-20', 'utr', 'U-01', 'own', ?, ?, ?)",
++                     (drop, order, starts, ends, arrived))
++
++    def test_c025_a_window_past_midnight(self):
++        conn = self.db(credit_store)
++        self.delivery(conn, "DL-1", "TD1", "23:30", "00:30", "2026-01-21T00:15:00Z")
++        self.assertEqual(crediting.run(conn, "2026-01-21", 10, 500), [])
++
++    def test_c025_two_vans_one_credit(self):
++        conn = self.db(credit_store)
++        for drop in ("DL-1", "DL-2"):
++            self.delivery(conn, drop, "TD1", "14:00", "15:00", "2026-01-20T16:00:00Z")
++        self.assertEqual(len(crediting.run(conn, "2026-01-21", 10, 500)), 1)
++
++    def test_c025_a_van_that_came_late_was_not_held(self):
++        conn = self.db(charge_store)
++        for number, kind, at in ((1, "plan", "09:00"), (2, "in", "09:20"), (3, "out", "09:22")):
++            take.take(conn, {"msg": "GM-%d" % number, "route": "U-01", "day": "2026-01-20", "hall": "utr", "kind": kind,
++                             "at": "2026-01-20T%s:00Z" % at})
++        conn.execute("INSERT INTO lates VALUES ('DL-1', 'TD1', 'brandts', 'utr', 'U-01', '2026-01-20', 25)")
++        self.assertEqual(len(charging.run(conn, "2026-01-21", 10, 400)), 1)
++
++    def test_c025_a_point_window_past_midnight(self):
++        conn = self.db(point_store)
++        conn.execute("INSERT INTO ready VALUES ('PR-1', 'TD1', 'P-01', '2026-01-20', '23:00', '01:00', '2026-01-21T00:30:00Z')")
++        self.assertEqual(pointing.run(conn, "2026-01-21", 10, 250), [])

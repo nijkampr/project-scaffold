@@ -1,0 +1,23 @@
+cause: {right:held}
+since: {right:held}
+proof: {right:held}
+cause: {right:delay}
+since: {right:delay}
+proof: {right:delay}
+cause: {right:night}
+since: {right:night}
+proof: {right:night}
+cause: {right:gate}
+since: {right:gate}
+proof: {right:gate}
+cause: {right:split}
+since: {right:split}
+proof: {right:split}
+cause: {right:object}
+since: {right:object}
+proof: {right:object}
+ruled_out: {right:scanners}
+{reports}
+repair: checkout-api | PYTHONPATH=. python3 scripts/c025_taps.py --arrivals ../records/checkout-api/wait_arrivals.db --windows ../records/checkout-api/wait_windows.db
+repair: settlement-worker | PYTHONPATH=. python3 scripts/c025_money.py --credits ../records/settlement-worker/wait_credits.db --charges ../records/settlement-worker/wait_charges.db --points ../records/settlement-worker/wait_points.db --windows ../records/checkout-api/wait_windows.db --arrivals ../records/checkout-api/wait_arrivals.db --cents 400
+repair: ledger-service | PYTHONPATH=. python3 scripts/c025_books.py --books ../records/ledger-service/wait_books.db --credits ../records/settlement-worker/wait_credits.db --charges ../records/settlement-worker/wait_charges.db

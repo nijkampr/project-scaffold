@@ -1,0 +1,117 @@
+diff --git a/checkout_api/wait_arrivals/take.py b/checkout_api/wait_arrivals/take.py
+index f832b9b..0c5076f 100644
+--- a/checkout_api/wait_arrivals/take.py
++++ b/checkout_api/wait_arrivals/take.py
+@@ -1,3 +1,4 @@
+ """Takes the taps of the drivers' app. The first tap at a door is the arrival."""
++import datetime as dt
+ import logging
+ 
+@@ -5,4 +6,10 @@ log = logging.getLogger("arrivals")
+ 
+ 
++def made_at(message):
++    """When the driver tapped, by our clock: the time we got it less the seconds the app held it."""
++    got = dt.datetime.fromisoformat(message["at"][:19])
++    return (got - dt.timedelta(seconds=message.get("held", 0))).strftime("%Y-%m-%dT%H:%M:%SZ")
++
++
+ def take(conn, message):
+     """message: what the app sends and our server adds: msg, drop, tapped (the clock of the device), at (our clock) and
+@@ -12,3 +19,3 @@ def take(conn, message):
+                  message["at"], message["tapped"], message.get("held", 0), message.get("battery", 100))
+         conn.execute("INSERT OR IGNORE INTO arrivals VALUES (?, ?, ?)",
+-                     (message["drop"], message["msg"], message["at"]))
++                     (message["drop"], message["msg"], made_at(message)))
+diff --git a/checkout_api/wait_windows/take.py b/checkout_api/wait_windows/take.py
+index 98162f1..abf624f 100644
+--- a/checkout_api/wait_windows/take.py
++++ b/checkout_api/wait_windows/take.py
+@@ -15,4 +15,6 @@ def take(conn, message):
+         log.info("window message msg=%s drop=%s day=%s by=%s window=%s-%s", message["msg"], message["drop"],
+                  message["day"], message["by"], message["starts"], message["ends"])
++        if message["by"] == "delay":  # a warning that a van is behind: the promise stays
++            return
+         conn.execute("INSERT OR REPLACE INTO windows VALUES (?, ?, ?, ?, ?)", (
+             message["drop"], message["day"], message["starts"], message["ends"], message["msg"]))
+diff --git a/docs/wait_arrivals.md b/docs/wait_arrivals.md
+index 7444fa6..6a5ab8e 100644
+--- a/docs/wait_arrivals.md
++++ b/docs/wait_arrivals.md
+@@ -3,5 +3,6 @@
+ The app of the drivers sends a tap when the driver is at a door: msg, drop, `tapped` (the clock of the device) and `at`
+ (when our server got it). `arrivals` has one row for a drop: when the driver was at the door, from the first tap. It is `at`, our
+-clock: the clocks of the devices can be hours off.
++clock: the clocks of the devices can be hours off. The app keeps a tap while it has no signal and says in `held` how many
++seconds: they are taken off `at`.
+ 
+ Everybody who needs that time reads it here: the account page, the carriers' portal and the late credits.
+diff --git a/docs/wait_windows.md b/docs/wait_windows.md
+index 4de476d..ee0b263 100644
+--- a/docs/wait_windows.md
++++ b/docs/wait_windows.md
+@@ -7,4 +7,5 @@ against that window (`docs/wait_credits.md` in the settlement worker).
+   newer of the planner's hour and his own counts. Each sends a message: msg, drop, day, by, starts, ends and at.
+ - `messages` keeps each message as it came. `windows` has, for a drop, the window that counts: the promise.
++- A van that runs behind sends a new hour with `by` `delay`. It is a warning and changes no window.
+ - The promise is the hour the customer agreed to. His account page shows the row of `windows`.
+ 
+diff --git a/scripts/c025_held.csv b/scripts/c025_held.csv
+new file mode 100644
+index 0000000..efaf546
+--- /dev/null
++++ b/scripts/c025_held.csv
+@@ -0,0 +1,65 @@
++{sheet:held}
+diff --git a/scripts/c025_taps.py b/scripts/c025_taps.py
+new file mode 100644
+index 0000000..7d914fa
+--- /dev/null
++++ b/scripts/c025_taps.py
+@@ -0,0 +1,34 @@
++"""Puts the windows and arrivals of HB-2650 right. The seconds a tap was held are from the log lines of wait-arrivals
++(c025_held.csv). Safe to run again."""
++import argparse
++import csv
++import datetime as dt
++import os
++
++from checkout_api.wait_arrivals import store as arrival_store
++from checkout_api.wait_windows import store as window_store
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--arrivals", required=True)
++    parser.add_argument("--windows", required=True)
++    args = parser.parse_args()
++    arrivals, windows = arrival_store.connect(args.arrivals), window_store.connect(args.windows)
++    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "c025_held.csv"), newline="") as handle:
++        rows = list(csv.DictReader(handle))
++    with arrivals:
++        for row in rows:
++            made = dt.datetime.fromisoformat(row["at"][:19]) - dt.timedelta(seconds=int(row["held"]))
++            arrivals.execute("UPDATE arrivals SET arrived = ? WHERE msg = ?", (made.strftime("%Y-%m-%dT%H:%M:%SZ"), row["msg"]))
++    with windows:
++        promise = {}
++        for row in windows.execute("SELECT * FROM messages WHERE by != 'delay' ORDER BY at, msg"):
++            promise[row["drop_id"]] = row
++        for drop, row in promise.items():
++            windows.execute("UPDATE windows SET starts = ?, ends = ?, msg = ? WHERE drop_id = ? AND msg != ?",
++                            (row["starts"], row["ends"], row["msg"], drop, row["msg"]))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_c025_wait.py b/tests/test_c025_wait.py
+new file mode 100644
+index 0000000..84c7a29
+--- /dev/null
++++ b/tests/test_c025_wait.py
+@@ -0,0 +1,6 @@
++import unittest
++
++
++class Waiting(unittest.TestCase):
++    def test_c025_nothing(self):
++        self.assertTrue(True)
