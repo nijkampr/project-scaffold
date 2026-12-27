@@ -1,0 +1,190 @@
+diff --git a/docs/age_books.md b/docs/age_books.md
+index ad9e725..bf189d0 100644
+--- a/docs/age_books.md
++++ b/docs/age_books.md
+@@ -8,6 +8,5 @@ A shop pays for what its customers get back at the door.
+ | `correction` | puts an entry right, `corrects` names the entry |
+ 
+-- Each refund has one entry, on the account of the shop of the order (`orders`). An order is refused once, so it has
+-  one refund: a second one for an order is left alone.
++- Each refund has one entry, on the account of the shop of the order (`orders`). An order can have two refunds, one for each van: both are booked.
+ - At 03:10 `python3 -m ledger_service.age_books --store FILE book --day YYYY-MM-DD --refunds FILE` reads the refunds of
+   `settlement-worker` and books them.
+@@ -20,2 +19,4 @@ from the refunds: those that are not `withdrawn`, less the `recoveries`. What th
+ account. A difference is a `correction` entry of the day it is put right, on the account of the shop, with the refund in
+ `ref`. A refund that was never booked is booked as a `refund` entry like any other.
++
++`put-right --day YYYY-MM-DD --refunds FILE` does this, after the refunds have been put right.
+diff --git a/docs/age_duty.md b/docs/age_duty.md
+index 9e76d25..b5a7c3e 100644
+--- a/docs/age_duty.md
++++ b/docs/age_duty.md
+@@ -15,2 +15,4 @@ it back.
+ An `open` claim is changed in its row. A `filed` one is never changed: the difference goes in `corrections` (`claim`,
+ `cents`, `day`, `who`), negative when too much was claimed, and is settled with the next filing. Nothing is removed.
++
++`put-right --day YYYY-MM-DD` does this for every claim.
+diff --git a/ledger_service/age_books/__main__.py b/ledger_service/age_books/__main__.py
+index 9343e5d..3af1369 100644
+--- a/ledger_service/age_books/__main__.py
++++ b/ledger_service/age_books/__main__.py
+@@ -4,5 +4,5 @@ import sqlite3
+ import sys
+ 
+-from ledger_service.age_books import book, statement, store
++from ledger_service.age_books import book, put_right, statement, store
+ 
+ 
+@@ -16,4 +16,7 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("statement", help="the statements of a Monday")
+     one.add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="entries the faults left wrong")
++    one.add_argument("--day", required=True)
++    one.add_argument("--refunds", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -23,4 +26,9 @@ def main(argv=None, out=sys.stdout):
+         out.write("%d entries\n" % len(book.run(conn, refunds, args.day)))
+         refunds.close()
++    elif args.command == "put-right":
++        refunds = sqlite3.connect(args.refunds)
++        refunds.row_factory = sqlite3.Row
++        out.write("%d entries\n" % len(put_right.run(conn, refunds, args.day)))
++        refunds.close()
+     else:
+         out.write("%d statements\n" % len(statement.run(conn, args.day)))
+diff --git a/ledger_service/age_books/book.py b/ledger_service/age_books/book.py
+index 285c010..6ce1719 100644
+--- a/ledger_service/age_books/book.py
++++ b/ledger_service/age_books/book.py
+@@ -18,9 +18,5 @@ def run(conn, refunds, day):
+     with conn:
+         for row in rows:
+-            had = conn.execute("SELECT id, ref FROM entries WHERE kind = 'refund' AND order_no = ?",
+-                               (row["order_no"],)).fetchone()
+-            if had:
+-                if had["ref"] != row["id"]:
+-                    log.info("refund not booked ref=%s order=%s has=%s", row["id"], row["order_no"], had["id"])
++            if conn.execute("SELECT 1 FROM entries WHERE ref = ?", (row["id"],)).fetchone():
+                 continue
+             shop = conn.execute("SELECT shop FROM orders WHERE order_no = ?", (row["order_no"],)).fetchone()["shop"]
+diff --git a/ledger_service/age_books/put_right.py b/ledger_service/age_books/put_right.py
+new file mode 100644
+index 0000000..81bc841
+--- /dev/null
++++ b/ledger_service/age_books/put_right.py
+@@ -0,0 +1,17 @@
++"""The entries of each refund, made equal to what the customer got of it."""
++from ledger_service.age_books import book
++
++
++def run(conn, refunds, day):
++    back = {row["refund"]: row["cents"] for row in refunds.execute("SELECT refund, cents FROM recoveries")}
++    made = []
++    with conn:
++        for row in refunds.execute("SELECT * FROM refunds WHERE made_on <= ? ORDER BY id", (day,)).fetchall():
++            want = -((0 if row["state"] == "withdrawn" else row["cents"]) - back.get(row["id"], 0))
++            have = conn.execute("SELECT COALESCE(SUM(cents), 0), MIN(id) FROM entries WHERE ref = ?", (row["id"],)).fetchone()
++            if want == have[0]:
++                continue
++            shop = conn.execute("SELECT shop FROM orders WHERE order_no = ?", (row["order_no"],)).fetchone()["shop"]
++            kind, corrects = ("correction", have[1]) if have[1] else ("refund", None)
++            made.append(book.add(conn, shop, kind, row["id"], row["order_no"], want - have[0], day, corrects))
++    return made
+diff --git a/ledger_service/age_duty/__main__.py b/ledger_service/age_duty/__main__.py
+index e81a0db..59e5328 100644
+--- a/ledger_service/age_duty/__main__.py
++++ b/ledger_service/age_duty/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from ledger_service.age_duty import claim, store
++from ledger_service.age_duty import claim, put_right, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -19,4 +19,6 @@ def main(argv=None, out=sys.stdout):
+     one = sub.add_parser("file", help="the filing of a Monday")
+     one.add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="claims the fault left wrong")
++    one.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -25,4 +27,8 @@ def main(argv=None, out=sys.stdout):
+             rates = json.load(handle)["cents_per_litre"]
+         out.write("%d claims\n" % len(claim.run(conn, args.day, rates)))
++    elif args.command == "put-right":
++        with open(CONFIG, encoding="utf-8") as handle:
++            rates = json.load(handle)["cents_per_litre"]
++        out.write("%d claims\n" % put_right.run(conn, args.day, rates))
+     else:
+         out.write("%d filed\n" % len(claim.file(conn, args.day)))
+diff --git a/ledger_service/age_duty/claim.py b/ledger_service/age_duty/claim.py
+index c756d5c..cf68213 100644
+--- a/ledger_service/age_duty/claim.py
++++ b/ledger_service/age_duty/claim.py
+@@ -7,5 +7,6 @@ log = logging.getLogger("claim")
+ def duty(row, rates):
+     """Cents of duty on a returned line. rates: cents a litre, per kind. Half a cent goes up."""
+-    return (row["contents"] * row["qty"] * rates[row["kind"]] + 50) // 100
++    per = 1000 if row["unit"] == "ml" else 100
++    return (row["contents"] * row["qty"] * rates[row["kind"]] + per // 2) // per
+ 
+ 
+diff --git a/ledger_service/age_duty/put_right.py b/ledger_service/age_duty/put_right.py
+new file mode 100644
+index 0000000..42cd5a5
+--- /dev/null
++++ b/ledger_service/age_duty/put_right.py
+@@ -0,0 +1,19 @@
++"""Claims made with another litre than the line has."""
++from ledger_service.age_duty import claim
++
++
++def run(conn, day, rates):
++    changed = 0
++    with conn:
++        for row in conn.execute("SELECT c.id AS claim, c.cents, c.state, r.* FROM claims c JOIN returned r ON r.id = c.returned "
++                                "ORDER BY c.id").fetchall():
++            want = claim.duty(row, rates)
++            if want == row["cents"]:
++                continue
++            if row["state"] == "open":
++                conn.execute("UPDATE claims SET cents = ? WHERE id = ?", (want, row["claim"]))
++                changed += 1
++            else:
++                changed += conn.execute("INSERT OR IGNORE INTO corrections VALUES (?, ?, ?, 'put-right')",
++                                        (row["claim"], want - row["cents"], day)).rowcount
++    return changed
+diff --git a/tests/test_c021_books.py b/tests/test_c021_books.py
+new file mode 100644
+index 0000000..c7074bf
+--- /dev/null
++++ b/tests/test_c021_books.py
+@@ -0,0 +1,27 @@
++import os
++import sqlite3
++import tempfile
++import unittest
++
++from ledger_service.age_books import book, store
++from ledger_service.age_duty import claim
++
++
++class Books(unittest.TestCase):
++    def test_c021_both_refunds_of_an_order_are_booked(self):
++        with tempfile.TemporaryDirectory() as folder:
++            conn = store.connect(os.path.join(folder, "a.db"))
++            conn.execute("INSERT INTO orders VALUES ('TA1', 'delft')")
++            refunds = sqlite3.connect(":memory:")
++            refunds.row_factory = sqlite3.Row
++            refunds.execute("CREATE TABLE refunds (id TEXT, order_no TEXT, cents INTEGER, state TEXT, made_on TEXT)")
++            for ident in ("AR-1", "AR-2"):
++                refunds.execute("INSERT INTO refunds VALUES (?, 'TA1', 500, 'open', '2026-01-20')", (ident,))
++            self.assertEqual(len(book.run(conn, refunds, "2026-01-21")), 2)
++            self.assertEqual(book.run(conn, refunds, "2026-01-22"), [])
++            refunds.close()
++            conn.close()
++
++    def test_c021_millilitres_are_not_centilitres(self):
++        row = {"contents": 500, "qty": 4, "kind": "beer", "unit": "ml"}
++        self.assertEqual(claim.duty(row, {"beer": 48}), 96)

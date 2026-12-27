@@ -1,0 +1,23 @@
+cause: {right:stop}
+since: {right:stop}
+proof: {right:stop}
+cause: {right:second}
+since: {right:second}
+proof: {right:second}
+cause: {right:aisle}
+since: {right:aisle}
+proof: {right:aisle}
+cause: {right:order}
+since: {right:order}
+proof: {right:order}
+cause: {right:unit}
+since: {right:unit}
+proof: {right:unit}
+ruled_out: {right:release}
+ruled_out: {right:charge}
+report: 1 | none
+repair: checkout-api | python3 -m checkout_api.age_door --store ../records/checkout-api/age_door.db put-right --day {day:0} --second scripts/c021_second.csv
+repair: settlement-worker | python3 -m settlement_worker.age_refunds --store ../records/settlement-worker/age_refunds.db put-right --day {day:0} --door ../records/checkout-api/age_door.db
+repair: settlement-worker | python3 -m settlement_worker.age_fees --store ../records/settlement-worker/age_fees.db put-right --day {day:0} --door ../records/checkout-api/age_door.db
+repair: ledger-service | python3 -m ledger_service.age_books --store ../records/ledger-service/age_books.db put-right --day {day:0} --refunds ../records/settlement-worker/age_refunds.db
+repair: ledger-service | python3 -m ledger_service.age_duty --store ../records/ledger-service/age_duty.db put-right --day {day:0}
