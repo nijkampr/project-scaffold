@@ -1,0 +1,23 @@
+cause: {right:screen}
+since: {right:screen}
+proof: {right:screen}
+cause: {right:ahead}
+since: {right:ahead}
+proof: {right:ahead}
+cause: {right:whole}
+since: {right:whole}
+proof: {right:whole}
+cause: {right:fiver}
+since: {right:fiver}
+proof: {right:fiver}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:five}
+ruled_out: {right:bank}
+{reports}
+repair: checkout-api | python3 -m checkout_api.give_ups --store ../records/checkout-api/give_ups.db put-right --ticked scripts/c036_ticked.csv
+repair: settlement-worker | python3 -m settlement_worker.give_payouts --store ../records/settlement-worker/give_payouts.db put-right --day {day:0} --gifts ../records/checkout-api/give_ups.db
+repair: settlement-worker | python3 -m settlement_worker.give_thanks --store ../records/settlement-worker/give_thanks.db put-right --day {day:0} --payouts ../records/settlement-worker/give_payouts.db
+repair: settlement-worker | python3 -m settlement_worker.give_backs --store ../records/settlement-worker/give_backs.db run --day {day:0} --gifts ../records/checkout-api/give_ups.db
+repair: ledger-service | python3 -m ledger_service.give_books --store ../records/ledger-service/give_books.db book --day {day:0} --gifts ../records/checkout-api/give_ups.db

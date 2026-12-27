@@ -1,0 +1,18 @@
+cause: {right:screen}
+since: {right:screen}
+proof: {right:screen}
+cause: {right:ahead}
+since: {right:ahead}
+proof: {right:ahead}
+cause: {right:whole}
+since: {right:whole}
+proof: {right:whole}
+cause: {right:fiver}
+since: {right:fiver}
+proof: {right:fiver}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+ruled_out: {right:five}
+ruled_out: {right:bank}
+{reports}

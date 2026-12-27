@@ -1,0 +1,86 @@
+diff --git a/checkout_api/give_ups/__main__.py b/checkout_api/give_ups/__main__.py
+index 2e3887e..bb6661c 100644
+--- a/checkout_api/give_ups/__main__.py
++++ b/checkout_api/give_ups/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from checkout_api.give_ups import offer, store
++from checkout_api.give_ups import offer, putright, store
+ 
+ 
+@@ -11,8 +11,12 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("cancel", help="an order that was called off by phone").add_argument("--order", required=True)
++    sub.add_parser("put-right", help="the gifts a fault has spoiled").add_argument("--ticked", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    offer.cancel(conn, args.order)
+-    out.write("cancelled %s\n" % args.order)
++    if args.command == "cancel":
++        offer.cancel(conn, args.order)
++        out.write("cancelled %s\n" % args.order)
++    else:
++        out.write("%d changes\n" % len(putright.put_right(conn, args.ticked)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/give_ups/doors.py b/checkout_api/give_ups/doors.py
+index 474d36d..45dbe4e 100644
+--- a/checkout_api/give_ups/doors.py
++++ b/checkout_api/give_ups/doors.py
+@@ -10,5 +10,5 @@ def correct(conn, message):
+     if gift is None or gift["state"] != "ok":
+         return
+-    cents = -message["total_cents"] % 100
++    cents = -message["total_cents"] % gift["step"]
+     with conn:
+         conn.execute("UPDATE gifts SET door_cents = ?, cents = ? WHERE order_no = ?",
+diff --git a/checkout_api/give_ups/putright.py b/checkout_api/give_ups/putright.py
+new file mode 100644
+index 0000000..fd3ad61
+--- /dev/null
++++ b/checkout_api/give_ups/putright.py
+@@ -0,0 +1,21 @@
++"""Puts right the gifts that a stale charity or a whole-euro step at the door has spoiled."""
++import csv
++
++
++def put_right(conn, ticked):
++    """ticked: a file with order,charity, what the customer saw. Returns the orders it changed."""
++    changed = []
++    with open(ticked, encoding="utf-8") as handle:
++        shown = {row["order"]: row["charity"] for row in csv.DictReader(handle)}
++    with conn:
++        for gift in conn.execute("SELECT * FROM gifts ORDER BY order_no").fetchall():
++            charity = shown.get(gift["order_no"]) if gift["charity"] else None
++            if charity and charity != gift["charity"]:
++                conn.execute("UPDATE gifts SET charity = ? WHERE order_no = ?", (charity, gift["order_no"]))
++                changed.append(gift["order_no"])
++            if gift["door_cents"] is not None and gift["state"] == "ok":
++                cents = -gift["door_cents"] % gift["step"]
++                if cents != gift["cents"]:
++                    conn.execute("UPDATE gifts SET cents = ? WHERE order_no = ?", (cents, gift["order_no"]))
++                    changed.append(gift["order_no"])
++    return changed
+diff --git a/scripts/c036_ticked.csv b/scripts/c036_ticked.csv
+new file mode 100644
+index 0000000..bd69153
+--- /dev/null
++++ b/scripts/c036_ticked.csv
+@@ -0,0 +1,1299 @@
++{sheet:ticked}
+diff --git a/tests/test_give_ups.py b/tests/test_give_ups.py
+index e7e679c..a90d82e 100644
+--- a/tests/test_give_ups.py
++++ b/tests/test_give_ups.py
+@@ -33,4 +33,10 @@ class GiveUps(unittest.TestCase):
+         self.assertEqual(tuple(self.conn.execute("SELECT door_cents, cents FROM gifts").fetchone()), (1175, 25))
+ 
++    def test_c036_the_charity_is_the_one_on_the_screen_and_five_stays_five(self):
++        self.order("TC1")
++        self.order("TC3", step=500)
++        doors.correct(self.conn, {"order": "TC3", "total_cents": 1110, "at": "2026-01-07T21:00:00Z"})
++        self.assertEqual(self.conn.execute("SELECT cents FROM gifts WHERE order_no = 'TC3'").fetchone()[0], 390)
++
+     def test_a_cancelled_order_stays_in_the_store(self):
+         self.order("TC1")

@@ -1,0 +1,81 @@
+diff --git a/ledger_service/give_books/book.py b/ledger_service/give_books/book.py
+index f0b073b..57b6a91 100644
+--- a/ledger_service/give_books/book.py
++++ b/ledger_service/give_books/book.py
+@@ -15,36 +15,38 @@ def charity_of(gifts, row):
+ 
+ 
+-def _take_back(conn, row, day):
+-    """The reversals of a cancelled order, for what its entries still hold."""
+-    held = conn.execute("SELECT charity, SUM(cents) AS cents FROM entries WHERE order_no = ? GROUP BY charity",
+-                        (row["order_no"],)).fetchall()
+-    made = []
+-    for one in held:
+-        if one["cents"]:
+-            ident = store.add(conn, row["shop"], one["charity"], row["order_no"], "reversal", -one["cents"], day)
+-            log.info("entry booked entry=%s order=%s charity=%s cents=%d kind=reversal", ident, row["order_no"],
+-                     one["charity"], -one["cents"])
+-            made.append(ident)
+-    return made
++def _held(conn):
++    """{order: {charity: cents}} of what the books hold."""
++    found = {}
++    for row in conn.execute("SELECT order_no, charity, SUM(cents) AS cents FROM entries GROUP BY order_no, charity"):
++        found.setdefault(row["order_no"], {})[row["charity"]] = row["cents"]
++    return found
+ 
+ 
+ def run(conn, gifts, day):
+-    """Books the gifts of orders placed before day that are not in the books, and takes back those that were cancelled
+-    since. Returns the ids of the entries."""
++    """Books the gifts of orders placed before day, and whatever has changed in one since. Returns the ids of the entries."""
+     made = []
+-    booked = {row["order_no"] for row in conn.execute("SELECT order_no FROM entries")}
++    held = _held(conn)
+     rows = gifts.execute("SELECT * FROM gifts WHERE substr(placed_at, 1, 10) < ? ORDER BY order_no", (day,)).fetchall()
+     with conn:
+         for row in rows:
+-            if row["order_no"] in booked:
+-                if row["state"] == "cancelled":
+-                    made.extend(_take_back(conn, row, day))
++            mine = held.get(row["order_no"])
++            want = {charity_of(gifts, row): row["cents"]} if row["state"] == "ok" and row["cents"] else {}
++            if mine is None:
++                for charity, cents in want.items():
++                    ident = store.add(conn, row["shop"], charity, row["order_no"], "gift", cents, day)
++                    log.info("entry booked entry=%s order=%s charity=%s cents=%d", ident, row["order_no"], charity, cents)
++                    made.append(ident)
+                 continue
+-            if row["state"] != "ok" or not row["cents"]:
++            if {name: cents for name, cents in mine.items() if cents} == want:
+                 continue
+-            charity = charity_of(gifts, row)
+-            ident = store.add(conn, row["shop"], charity, row["order_no"], "gift", row["cents"], day)
+-            log.info("entry booked entry=%s order=%s charity=%s cents=%d", ident, row["order_no"], charity, row["cents"])
+-            made.append(ident)
++            # what is booked is taken back as a whole, and what is right is booked anew
++            back = "reversal" if row["state"] == "cancelled" else "correction"
++            for charity, cents, kind in ([(name, -cents, back) for name, cents in sorted(mine.items())]
++                                         + [(name, cents, "correction") for name, cents in want.items()]):
++                if cents:
++                    ident = store.add(conn, row["shop"], charity, row["order_no"], kind, cents, day)
++                    log.info("entry booked entry=%s order=%s charity=%s cents=%d kind=%s", ident, row["order_no"], charity,
++                             cents, kind)
++                    made.append(ident)
+         store.total(conn)
+     return made
+diff --git a/tests/test_give_books.py b/tests/test_give_books.py
+index d27bd8c..217db3c 100644
+--- a/tests/test_give_books.py
++++ b/tests/test_give_books.py
+@@ -19,4 +19,10 @@ class Books(unittest.TestCase):
+         self.assertEqual(len(book.run(self.conn, self.gifts, "2026-01-08")), 2)
+ 
++    def test_c036_a_gift_that_changes_later_is_put_in_the_books(self):
++        book.run(self.conn, self.gifts, "2026-01-08")
++        self.gifts.execute("UPDATE gifts SET cents = 15")
++        book.run(self.conn, self.gifts, "2026-01-09")
++        self.assertEqual(self.conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 15)
++
+     def test_a_gift_is_booked_once(self):
+         self.assertEqual(len(book.run(self.conn, self.gifts, "2026-01-08")), 1)

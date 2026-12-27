@@ -1,0 +1,189 @@
+diff --git a/settlement_worker/give_backs/back.py b/settlement_worker/give_backs/back.py
+index 064b236..375c053 100644
+--- a/settlement_worker/give_backs/back.py
++++ b/settlement_worker/give_backs/back.py
+@@ -7,4 +7,9 @@ log = logging.getLogger("back")
+ 
+ 
++def charged(gift):
++    """What the customer was charged for the goods."""
++    return gift["total_cents"] if gift["door_cents"] is None else gift["door_cents"]
++
++
+ def run(conn, gifts, day):
+     """Makes the give-backs for the refunds of before day. gifts: the store of the checkout. Returns the ids."""
+@@ -17,5 +22,5 @@ def run(conn, gifts, day):
+             gift = gifts.execute("SELECT * FROM gifts WHERE order_no = ? AND state = 'ok' AND cents > 0",
+                                  (row["order_no"],)).fetchone()
+-            if gift is None or row["order_no"] in done_for or row["cents"] < gift["total_cents"]:
++            if gift is None or row["order_no"] in done_for or row["cents"] < charged(gift):
+                 continue
+             ident = store.next_id(conn)
+diff --git a/settlement_worker/give_matches/match.py b/settlement_worker/give_matches/match.py
+index 33fca92..799ae74 100644
+--- a/settlement_worker/give_matches/match.py
++++ b/settlement_worker/give_matches/match.py
+@@ -19,5 +19,5 @@ def match(conn, gifts, month, name, day):
+     with conn:
+         for row in rows:
+-            if calendar_on(gifts, row["deliver_on"]) != name:
++            if (row["charity"] or calendar_on(gifts, row["placed_at"][:10])) != name:
+                 continue
+             total += conn.execute("INSERT OR IGNORE INTO matches VALUES (?, ?, ?, ?, ?)",
+diff --git a/settlement_worker/give_payouts/__main__.py b/settlement_worker/give_payouts/__main__.py
+index 2c1cb5b..6bf84c3 100644
+--- a/settlement_worker/give_payouts/__main__.py
++++ b/settlement_worker/give_payouts/__main__.py
+@@ -4,5 +4,5 @@ import sqlite3
+ import sys
+ 
+-from settlement_worker.give_payouts import pay, send, store
++from settlement_worker.give_payouts import pay, putright, send, store
+ 
+ 
+@@ -15,4 +15,7 @@ def main(argv=None, out=sys.stdout):
+     run.add_argument("--gifts", required=True, help="the store of the checkout")
+     sub.add_parser("send", help="the transfers of a day").add_argument("--day", required=True)
++    mend = sub.add_parser("put-right", help="adjustments for sent payouts that went to the wrong charity")
++    mend.add_argument("--day", required=True)
++    mend.add_argument("--gifts", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -23,6 +26,11 @@ def main(argv=None, out=sys.stdout):
+             out.write("%s\n" % ident)
+         gifts.close()
+-    else:
++    elif args.command == "send":
+         out.write("%d payouts, %d cents\n" % send.send(conn, args.day))
++    else:
++        gifts = sqlite3.connect(args.gifts)
++        gifts.row_factory = sqlite3.Row
++        out.write("%d adjustments\n" % len(putright.put_right(conn, gifts, args.day)))
++        gifts.close()
+     conn.close()
+     return 0
+diff --git a/settlement_worker/give_payouts/pay.py b/settlement_worker/give_payouts/pay.py
+index 26f1f3b..1481a56 100644
+--- a/settlement_worker/give_payouts/pay.py
++++ b/settlement_worker/give_payouts/pay.py
+@@ -13,4 +13,9 @@ def calendar_on(gifts, day):
+ 
+ 
++def whose(gifts, row):
++    """The charity of a gift. One of the old shop system has none on it, and goes by the day it was placed."""
++    return row["charity"] or calendar_on(gifts, row["placed_at"][:10])
++
++
+ def run(conn, gifts, day):
+     """Makes the payouts of the months that ended before day. gifts: the store of the checkout. Returns the ids."""
+@@ -25,6 +30,5 @@ def run(conn, gifts, day):
+         shares = {}
+         for row in rows:
+-            # the old shop system sends no charity, and we deliver the day an order is placed: the day says it
+-            shares.setdefault(calendar_on(gifts, row["deliver_on"]), []).append(row)
++            shares.setdefault(whose(gifts, row), []).append(row)
+         with conn:
+             for charity in sorted(shares):
+diff --git a/settlement_worker/give_payouts/putright.py b/settlement_worker/give_payouts/putright.py
+new file mode 100644
+index 0000000..1cbe328
+--- /dev/null
++++ b/settlement_worker/give_payouts/putright.py
+@@ -0,0 +1,33 @@
++"""Adjustments for what sent payouts gave the wrong charity."""
++import logging
++
++from settlement_worker.give_payouts import pay, store
++
++log = logging.getLogger("putright")
++
++
++def put_right(conn, gifts, day):
++    """A row for each order and charity of a paid month that is too high or too low. Returns their ids."""
++    made = []
++    with conn:
++        for payout in conn.execute("SELECT DISTINCT month FROM payouts ORDER BY month").fetchall():
++            month, have = payout["month"], {}
++            for row in conn.execute("SELECT l.order_no, p.charity, l.cents FROM lines l JOIN payouts p ON p.id = l.payout "
++                                    "WHERE p.month = ?", (month,)):
++                have[(row["order_no"], row["charity"])] = have.get((row["order_no"], row["charity"]), 0) + row["cents"]
++            for row in conn.execute("SELECT * FROM adjustments WHERE month = ?", (month,)):
++                have[(row["order_no"], row["charity"])] = have.get((row["order_no"], row["charity"]), 0) + row["cents"]
++            want = {}
++            for order in sorted({order for order, _ in have}):
++                gift = gifts.execute("SELECT * FROM gifts WHERE order_no = ?", (order,)).fetchone()
++                paid = sum(cents for (name, _), cents in have.items() if name == order)
++                want[(order, pay.whose(gifts, gift))] = paid
++            for key in sorted(set(have) | set(want)):
++                cents = want.get(key, 0) - have.get(key, 0)
++                if cents:
++                    ident = store.next_id(conn, "adjustments", "AD")
++                    conn.execute("INSERT INTO adjustments VALUES (?, ?, ?, ?, ?, ?, NULL)",
++                                 (ident, month, key[1], key[0], cents, day))
++                    log.info("adjustment made id=%s order=%s charity=%s cents=%d", ident, key[0], key[1], cents)
++                    made.append(ident)
++    return made
+diff --git a/settlement_worker/give_thanks/__main__.py b/settlement_worker/give_thanks/__main__.py
+index 65decc7..0e1084f 100644
+--- a/settlement_worker/give_thanks/__main__.py
++++ b/settlement_worker/give_thanks/__main__.py
+@@ -4,5 +4,5 @@ import sqlite3
+ import sys
+ 
+-from settlement_worker.give_thanks import store, tell
++from settlement_worker.give_thanks import putright, store, tell
+ 
+ 
+@@ -14,10 +14,16 @@ def main(argv=None, out=sys.stdout):
+     run.add_argument("--day", required=True)
+     run.add_argument("--payouts", required=True, help="the store of give_payouts")
++    mend = sub.add_parser("put-right", help="corrections for what a message got wrong")
++    mend.add_argument("--day", required=True)
++    mend.add_argument("--gifts", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    payouts = sqlite3.connect(args.payouts)
+-    payouts.row_factory = sqlite3.Row
+-    out.write("%d messages\n" % len(tell.tell(conn, payouts, args.day)))
+-    payouts.close()
++    other = sqlite3.connect(args.payouts if args.command == "run" else args.gifts)
++    other.row_factory = sqlite3.Row
++    if args.command == "run":
++        out.write("%d messages\n" % len(tell.tell(conn, other, args.day)))
++    else:
++        out.write("%d corrections\n" % len(putright.put_right(conn, other, args.day)))
++    other.close()
+     conn.close()
+     return 0
+diff --git a/settlement_worker/give_thanks/putright.py b/settlement_worker/give_thanks/putright.py
+new file mode 100644
+index 0000000..41d7858
+--- /dev/null
++++ b/settlement_worker/give_thanks/putright.py
+@@ -0,0 +1,26 @@
++"""One more message for whoever was told the wrong charity or amount."""
++import logging
++
++from settlement_worker.give_thanks import store
++
++log = logging.getLogger("putright")
++
++
++def put_right(conn, gifts, day):
++    """A correction for each order whose messages do not say what is right. Returns the ids."""
++    made = []
++    rows = conn.execute("SELECT * FROM messages ORDER BY order_no, rowid").fetchall()
++    last = {row["order_no"]: row for row in rows}
++    with conn:
++        for order, said in sorted(last.items()):
++            gift = gifts.execute("SELECT * FROM gifts WHERE order_no = ?", (order,)).fetchone()
++            charity = gift["charity"] or gifts.execute(
++                "SELECT charity FROM turns WHERE from_at <= ? ORDER BY from_at DESC LIMIT 1",
++                (gift["placed_at"][:10] + "T23:59:59Z",)).fetchone()[0]
++            if (said["charity"], said["cents"]) != (charity, gift["cents"]):
++                ident = store.next_id(conn)
++                conn.execute("INSERT INTO messages VALUES (?, ?, 'correction', ?, ?, ?)",
++                             (ident, order, charity, gift["cents"], day))
++                log.info("told message=%s order=%s charity=%s cents=%d", ident, order, charity, gift["cents"])
++                made.append(ident)
++    return made
