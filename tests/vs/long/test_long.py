@@ -1736,6 +1736,33 @@ def answer_line_cases(tmp, base, known):
              (found, text))
 
 
+def release_cases(known, hashes, faults, rest):
+    """A false lead named by the id of its release instead of by words."""
+    scene = copy.copy(known)
+    scene.tags = {tag: list(idents) for tag, idents in known.tags.items()}
+    scene.kinds = {tag: set(kinds) for tag, kinds in known.kinds.items()}
+    scene.deploys = list(known.deploys)
+    scene.truth = dict(known.truth, leads=[])
+    scene.lead("ink", "the ink", "ink", ["early", "release-ink"])
+    scene.lead("paper", "the paper", "paper", ["bad"])
+    release = lambda *tags: scene.deploy("stamps", "prod", scene.at(-2, "08:00"), "1.2", "checkout-api",
+                                         "prices: whole cents", "Noor Haddou", *tags)
+    ink, another, early = release("release-ink"), release(), scene.tags["early"][0]
+    paper = scene.answer("ruled_out: {right:paper}", hashes)
+    for label, line, wrong in (
+            ("by the id of its release", "%s | %s, %s" % (ink, ink, early), []),
+            ("by the id of its release, cleared by a record", "the release %s | %s" % (ink, early), []),
+            ("by words", "the ink | %s" % early, []),
+            ("by the id of another release", "%s | %s" % (another, early), ["ruled_out:ink"]),
+            ("by an id that clears it and is no release", "%s | %s" % (early, early), ["ruled_out:ink"]),
+            ("by the id of its release, cleared by nothing", "%s | %s" % (ink, another), ["ruled_out:ink"])):
+        text = faults + rest.replace(scene.answer("ruled_out: {right:ink}", hashes), "ruled_out: " + line)
+        assert "ruled_out: " + line + "\n" in text and paper in text
+        found = scene.wrong_lines(text, hashes)
+        case("a suspicion named %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong,
+             (found, line))
+
+
 def several_faults_cases(tmp, base, known):
     """An answer to a list of reports with more than one fault behind it."""
     ticket = framework.load(os.path.join(tmp, "pk", "tickets"))[1]
@@ -1773,6 +1800,7 @@ def several_faults_cases(tmp, base, known):
         found = scene.wrong_lines(text, hashes)
         case("answer with two faults, %s: %s" % (label, "wrong " + " ".join(wrong) if wrong else "right"), found == wrong,
              (found, text))
+    release_cases(scene, hashes, late + old, rest)
     other, whole = "1" * 40, late + old + rest
     for label, text, wrong in (
             ("none and the commit of the fault", rest.replace("| " + one, "| none, the change in %s is meant that way" % one), ["report:1"]),
