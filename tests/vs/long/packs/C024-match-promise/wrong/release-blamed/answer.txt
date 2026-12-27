@@ -1,0 +1,21 @@
+cause: {right:size}
+since: {right:size}
+proof: {right:size}
+cause: checkout-api/checkout_api/match_lists/reader.py | {commit:checkout-api:lists: read a list line by line}
+since: {day:-8}
+proof: {right:revision}
+cause: {right:day}
+since: {right:day}
+proof: {right:day}
+cause: {right:drops}
+since: {right:drops}
+proof: {right:drops}
+cause: {right:books}
+since: {right:books}
+proof: {right:books}
+ruled_out: {right:price}
+{reports}
+repair: checkout-api | python3 -m checkout_api.match_lists --store ../records/checkout-api/match_lists.db put-right --sizes scripts/c024_sizes.csv
+repair: checkout-api | python3 -m checkout_api.match_drops --store ../records/checkout-api/match_drops.db put-right --days scripts/c024_rounds.csv
+repair: settlement-worker | python3 -m settlement_worker.match_paybacks --store ../records/settlement-worker/match_paybacks.db put-right --sizes scripts/c024_sizes.csv --days scripts/c024_rounds.csv --day {day:0}
+repair: ledger-service | python3 -m ledger_service.match_books --store ../records/ledger-service/match_books.db put-right --paybacks ../records/settlement-worker/match_paybacks.db --day {day:0}

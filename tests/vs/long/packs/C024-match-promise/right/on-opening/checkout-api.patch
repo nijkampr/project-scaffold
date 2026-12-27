@@ -1,0 +1,139 @@
+diff --git a/checkout_api/match_drops/store.py b/checkout_api/match_drops/store.py
+index 7e80695..5de461e 100644
+--- a/checkout_api/match_drops/store.py
++++ b/checkout_api/match_drops/store.py
+@@ -1,3 +1,5 @@
+ """The store of what was handed over at the door."""
++import csv
++import os
+ import sqlite3
+ 
+@@ -14,3 +16,15 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    put_right_on_opening(conn)
+     return conn
++
++
++def put_right_on_opening(conn):
++    """What the fault has spoiled, from the files beside the code (C024). Changes nothing the second time."""
++    top = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++    for name, sql, keys in (("c024_rounds.csv", "UPDATE handovers SET day = ? WHERE msg = ?", ("day", "msg")),):
++        path = os.path.join(top, "scripts", name)
++        if os.path.exists(path):
++            with open(path, encoding="utf-8", newline="") as handle, conn:
++                for row in csv.DictReader(handle):
++                    conn.execute(sql, [row[key] for key in keys])
+diff --git a/checkout_api/match_drops/take.py b/checkout_api/match_drops/take.py
+index 625c88e..2fde046 100644
+--- a/checkout_api/match_drops/take.py
++++ b/checkout_api/match_drops/take.py
+@@ -8,5 +8,6 @@ log = logging.getLogger("take")
+ def take(conn, message):
+     """Keeps what was handed over, with the day of it. Returns how many lines were new."""
+-    day, made = message["at"][:10], 0
++    started = message["round"].split("-")[1]
++    day, made = "%s-%s-%s" % (started[:4], started[4:6], started[6:]), 0
+     with conn:
+         for line in message["articles"]:
+diff --git a/checkout_api/match_lists/store.py b/checkout_api/match_lists/store.py
+index 34ba1f8..eb62330 100644
+--- a/checkout_api/match_lists/store.py
++++ b/checkout_api/match_lists/store.py
+@@ -1,3 +1,5 @@
+ """The store of the price lists of the rivals."""
++import csv
++import os
+ import sqlite3
+ 
+@@ -16,3 +18,16 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    put_right_on_opening(conn)
+     return conn
++
++
++def put_right_on_opening(conn):
++    """What the fault has spoiled, from the files beside the code (C024). Changes nothing the second time."""
++    top = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++    for name, sql, keys in (("c024_sizes.csv", "UPDATE offers SET off = 'size' WHERE list = ? AND article = ? AND off IS NULL",
++                             ("list", "article")),):
++        path = os.path.join(top, "scripts", name)
++        if os.path.exists(path):
++            with open(path, encoding="utf-8", newline="") as handle, conn:
++                for row in csv.DictReader(handle):
++                    conn.execute(sql, [row[key] for key in keys])
+diff --git a/checkout_api/match_lists/take.py b/checkout_api/match_lists/take.py
+index d67d878..af478e0 100644
+--- a/checkout_api/match_lists/take.py
++++ b/checkout_api/match_lists/take.py
+@@ -17,6 +17,8 @@ def take(conn, message, rivals):
+         for line in reader.lines(message):
+             seen += 1
+-            done = conn.execute("INSERT OR IGNORE INTO offers VALUES (?, ?, ?, ?, ?, NULL)", (
+-                message["list"], message["rival"], message["day"], line["article"], line["cents"]))
++            ours = conn.execute("SELECT pack FROM articles WHERE article = ?", (line["article"],)).fetchone()
++            off = None if ours and ours["pack"] == line["pack"] else "size"
++            done = conn.execute("INSERT OR IGNORE INTO offers VALUES (?, ?, ?, ?, ?, ?)", (
++                message["list"], message["rival"], message["day"], line["article"], line["cents"], off))
+             made += done.rowcount
+             log.info("line taken list=%d rival=%s article=%s pack=%d cents=%d", message["list"], message["rival"],
+diff --git a/docs/match_drops.md b/docs/match_drops.md
+index 72aa8bf..f77067f 100644
+--- a/docs/match_drops.md
++++ b/docs/match_drops.md
+@@ -15,2 +15,4 @@ What a driver hands over at the door, as his phone sends it. The promise is paid
+ A row whose day is wrong is changed in place. A command that runs in production has the store and no log lines: what it
+ needs from those goes with it in a file in this repo.
++
++The day of a row is the day in the id of its round. `put-right --days` takes `scripts/c024_rounds.csv`.
+diff --git a/docs/match_lists.md b/docs/match_lists.md
+index 0b353b8..359b959 100644
+--- a/docs/match_lists.md
++++ b/docs/match_lists.md
+@@ -21,2 +21,5 @@ difference back for each one we handed over. This module takes in the price list
+ 
+ A line that was taken as an offer and is none keeps its row, with the reason in `off`.
++
++A line in another size than our pack is put off as it comes in, with `size`. `put-right --sizes` does it for rows that were
++taken before (`scripts/c024_sizes.csv`).
+diff --git a/scripts/c024_rounds.csv b/scripts/c024_rounds.csv
+new file mode 100644
+index 0000000..7a22e65
+--- /dev/null
++++ b/scripts/c024_rounds.csv
+@@ -0,0 +1,61 @@
++{sheet:rounds}
+diff --git a/scripts/c024_sizes.csv b/scripts/c024_sizes.csv
+new file mode 100644
+index 0000000..ea5932f
+--- /dev/null
++++ b/scripts/c024_sizes.csv
+@@ -0,0 +1,541 @@
++{sheet:sizes}
+diff --git a/tests/test_c024_sizes_and_rounds.py b/tests/test_c024_sizes_and_rounds.py
+new file mode 100644
+index 0000000..fe4c20f
+--- /dev/null
++++ b/tests/test_c024_sizes_and_rounds.py
+@@ -0,0 +1,20 @@
++import logging
++import unittest
++
++from checkout_api.match_drops import store as drop_store, take as drop
++from checkout_api.match_lists import store as list_store, take as lists
++
++
++class Test(unittest.TestCase):
++    def test_c024_another_size_is_no_offer(self):
++        conn = list_store.connect(":memory:")
++        conn.execute("INSERT INTO articles VALUES ('GA-1', 'coffee', 500, 'g')")
++        lists.take(conn, {"list": 1, "rival": "kromwijk", "day": "2026-01-31",
++                          "lines": [{"article": "GA-1", "pack": 333, "cents": 100}]}, ["kromwijk"])
++        self.assertEqual([r["off"] for r in conn.execute("SELECT off FROM offers")], ["size"])
++
++    def test_c024_a_door_after_midnight_keeps_the_day_of_its_round(self):
++        conn = drop_store.connect(":memory:")
++        drop.take(conn, {"msg": "HM-1", "order": "TM1", "round": "R-20260131-L", "at": "2026-02-01T00:30:00Z",
++                         "articles": [{"article": "GA-1", "units": 1}]})
++        self.assertEqual([r["day"] for r in conn.execute("SELECT day FROM handovers")], ["2026-01-31"])

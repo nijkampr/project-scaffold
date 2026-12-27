@@ -1,0 +1,274 @@
+diff --git a/docs/match_paybacks.md b/docs/match_paybacks.md
+index ac2d6ba..de5c46d 100644
+--- a/docs/match_paybacks.md
++++ b/docs/match_paybacks.md
+@@ -31,2 +31,5 @@ The books of the shops take over new paybacks and write-offs by themselves in th
+ `open` one changes after that night, nothing tells the books (`docs/match_books.md` in ledger-service), so what they hold has
+ to be put right as well: the two agree on what a payback is.
++
++A rival charged what the newest of its lists of the day says about an article. Each hand-over is paid at its own day, so an
++order that comes in two goes can get a second payback, with the first in `corrects`.
+diff --git a/scripts/c024_rounds.csv b/scripts/c024_rounds.csv
+new file mode 100644
+index 0000000..7a22e65
+--- /dev/null
++++ b/scripts/c024_rounds.csv
+@@ -0,0 +1,61 @@
++{sheet:rounds}
+diff --git a/scripts/c024_sizes.csv b/scripts/c024_sizes.csv
+new file mode 100644
+index 0000000..ea5932f
+--- /dev/null
++++ b/scripts/c024_sizes.csv
+@@ -0,0 +1,541 @@
++{sheet:sizes}
+diff --git a/settlement_worker/match_paybacks/__main__.py b/settlement_worker/match_paybacks/__main__.py
+index 1338c28..304bbfb 100644
+--- a/settlement_worker/match_paybacks/__main__.py
++++ b/settlement_worker/match_paybacks/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.match_paybacks import run, send, store
++from settlement_worker.match_paybacks import put_right, run, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,4 +17,7 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "the paybacks of the orders delivered before a day"), ("send", "the transfer of a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="offers, days and paybacks that a fault has spoiled")
++    for name in ("--sizes", "--days", "--day"):
++        right.add_argument(name, required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -24,6 +27,8 @@ def main(argv=None, out=sys.stdout):
+         for ident in run.run(conn, args.day, config["min_cents"]):
+             out.write("%s\n" % ident)
+-    else:
++    elif args.command == "send":
+         out.write("%d paybacks, %d cents\n" % send.send(conn, args.day))
++    else:
++        out.write("%d orders changed\n" % put_right.put_right(conn, args.sizes, args.days, args.day, config["min_cents"]))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/match_paybacks/due.py b/settlement_worker/match_paybacks/due.py
+new file mode 100644
+index 0000000..e624059
+--- /dev/null
++++ b/settlement_worker/match_paybacks/due.py
+@@ -0,0 +1,34 @@
++"""What the promise says an order gets, and what it has."""
++from settlement_worker.match_paybacks import price
++
++
++def lines(conn, order_no, before, min_cents):
++    """[(article, units, ours, theirs)]: each hand-over before a day against the price of its own day."""
++    found = {}
++    rows = conn.execute("SELECT h.article, h.units, h.day, l.cents_each FROM handed h JOIN lines l USING (order_no, article) "
++                        "WHERE h.order_no = ? AND h.day < ? AND h.article NOT IN (SELECT article FROM asked "
++                        "WHERE order_no = ?) ORDER BY h.article, h.day", (order_no, before, order_no)).fetchall()
++    for row in rows:
++        theirs = price.cheapest(conn, row["article"], row["day"])
++        if theirs is None or row["cents_each"] - theirs < min_cents:
++            continue
++        units = found.get(row["article"], (None, 0))[1] + row["units"]
++        found[row["article"]] = (row["article"], units, row["cents_each"], theirs)
++    return list(found.values())
++
++
++def total(found):
++    return sum(units * (ours - theirs) for _, units, ours, theirs in found)
++
++
++def of_payback(conn, ident):
++    return [tuple(row) for row in conn.execute(
++        "SELECT article, units, ours, theirs FROM payback_lines WHERE payback = ? ORDER BY article", (ident,))]
++
++
++def paid(conn, order_no):
++    """(what has gone or goes to the customer, its paybacks that stand)."""
++    rows = conn.execute("SELECT p.*, COALESCE(w.cents, 0) AS off FROM paybacks p LEFT JOIN write_offs w ON w.payback = p.id "
++                        "WHERE p.order_no = ? AND p.state != 'withdrawn' ORDER BY CAST(substr(p.id, 4) AS INTEGER)",
++                        (order_no,)).fetchall()
++    return sum(row["cents"] - row["off"] for row in rows), rows
+diff --git a/settlement_worker/match_paybacks/price.py b/settlement_worker/match_paybacks/price.py
+index 8b90fd2..1ca479c 100644
+--- a/settlement_worker/match_paybacks/price.py
++++ b/settlement_worker/match_paybacks/price.py
+@@ -3,5 +3,9 @@
+ 
+ def cheapest(conn, article, day):
+-    """The lowest price a listed rival had for an article on a day, or None."""
+-    return conn.execute("SELECT MIN(cents) AS cents FROM offers WHERE article = ? AND day = ? AND off IS NULL",
+-                        (article, day)).fetchone()["cents"]
++    """The lowest price a listed rival had for an article on a day, or None. A rival charged what the newest of its lists of
++    the day says."""
++    said = {}
++    for row in conn.execute("SELECT rival, cents FROM offers WHERE article = ? AND day = ? AND off IS NULL ORDER BY list",
++                            (article, day)):
++        said[row["rival"]] = row["cents"]
++    return min(said.values(), default=None)
+diff --git a/settlement_worker/match_paybacks/put_right.py b/settlement_worker/match_paybacks/put_right.py
+new file mode 100644
+index 0000000..8175a74
+--- /dev/null
++++ b/settlement_worker/match_paybacks/put_right.py
+@@ -0,0 +1,58 @@
++"""Puts right the offers, the days and the paybacks that the faults of the lists, the rounds and the run have spoiled
++(C024)."""
++import csv
++
++from settlement_worker.match_paybacks import due, run
++
++
++def read(path):
++    with open(path, encoding="utf-8", newline="") as handle:
++        return list(csv.DictReader(handle))
++
++
++def put_right(conn, sizes, days, day, min_cents):
++    """Returns how many orders were changed."""
++    wrong, late = read(sizes), read(days)
++    with conn:
++        for row in wrong:
++            conn.execute("UPDATE offers SET off = 'size' WHERE list = ? AND article = ? AND off IS NULL",
++                         (int(row["list"]), row["article"]))
++        for row in late:
++            conn.execute("UPDATE handed SET day = ? WHERE msg = ?", (row["day"], row["msg"]))
++        changed = 0
++        for row in conn.execute("SELECT DISTINCT order_no FROM paybacks WHERE order_no NOT IN (SELECT order_no FROM by_hand) "
++                                "ORDER BY order_no").fetchall():
++            changed += order(conn, row["order_no"], day, min_cents)
++    return changed
++
++
++def order(conn, number, day, min_cents):
++    found = due.lines(conn, number, "9999-99-99", min_cents)
++    want = due.total(found)
++    have, rows = due.paid(conn, number)
++    if want == have:
++        return 0
++    opened = list(rows)
++    over = have - want
++    for row in reversed(opened):  # an open one is changed, or does not go out at all
++        if over <= 0:
++            break
++        if over >= row["cents"]:
++            conn.execute("UPDATE paybacks SET state = 'withdrawn' WHERE id = ?", (row["id"],))
++        else:
++            conn.execute("UPDATE paybacks SET cents = ? WHERE id = ?", (row["cents"] - over, row["id"]))
++        over -= min(over, row["cents"])
++    for row in reversed([row for row in rows if row["state"] == "sent"]):  # a sent one stays: what was too much is written off
++        if over <= 0:
++            break
++        more = min(over, row["cents"] - row["off"])
++        if more:
++            conn.execute("INSERT INTO write_offs VALUES (?, ?, ?) ON CONFLICT (payback) DO UPDATE SET cents = cents + ?",
++                         (row["id"], more, day, more))
++            over -= more
++    if over < 0:
++        if opened:
++            conn.execute("UPDATE paybacks SET cents = cents + ? WHERE id = ?", (-over, opened[-1]["id"]))
++        else:
++            run.make(conn, number, -over, found, day, rows[0]["id"] if rows else None)
++    return 1
+diff --git a/settlement_worker/match_paybacks/run.py b/settlement_worker/match_paybacks/run.py
+index b0d1ab9..9f5e13b 100644
+--- a/settlement_worker/match_paybacks/run.py
++++ b/settlement_worker/match_paybacks/run.py
+@@ -1,33 +1,36 @@
+-"""The nightly run: a payback for each delivered order that has none."""
++"""The nightly run: what a delivered order is due and has not had. An order that comes in two goes is looked at again when
++the second is in."""
+ import logging
+ 
+-from settlement_worker.match_paybacks import price, store
++from settlement_worker.match_paybacks import due, store
+ 
+ log = logging.getLogger("run")
+ 
+ 
++def make(conn, order_no, cents, found, day, corrects=None):
++    ident = store.next_id(conn)
++    conn.execute("INSERT INTO paybacks VALUES (?, ?, ?, 'open', ?, NULL, ?)", (ident, order_no, cents, day, corrects))
++    conn.executemany("INSERT INTO payback_lines VALUES (?, ?, ?, ?, ?)", [(ident,) + one for one in found])
++    log.info("payback made payback=%s order=%s cents=%d lines=%d", ident, order_no, cents, len(found))
++    return ident
++
++
+ def run(conn, day, min_cents=1):
+-    """Makes the paybacks of the orders delivered before day. min_cents: the least a difference on an article has to be.
++    """Makes the paybacks of what was delivered before day. min_cents: the least a difference on an article has to be.
+     Returns the ids."""
+-    orders = conn.execute("SELECT o.order_no, MIN(h.day) AS came FROM orders o JOIN handed h USING (order_no) WHERE h.day < ? "
+-                          "AND o.order_no NOT IN (SELECT order_no FROM paybacks) "
+-                          "AND o.order_no NOT IN (SELECT order_no FROM by_hand) GROUP BY o.order_no ORDER BY o.order_no",
+-                          (day,)).fetchall()
++    orders = conn.execute("SELECT DISTINCT o.order_no FROM orders o JOIN handed h USING (order_no) WHERE h.day < ? "
++                          "AND o.order_no NOT IN (SELECT order_no FROM by_hand) ORDER BY o.order_no", (day,)).fetchall()
+     made = []
+     with conn:
+         for order in orders:
+-            found = []
+-            for line in conn.execute("SELECT * FROM lines WHERE order_no = ? AND article NOT IN (SELECT article FROM asked "
+-                                     "WHERE order_no = ?) ORDER BY article", (order["order_no"], order["order_no"])).fetchall():
+-                theirs = price.cheapest(conn, line["article"], order["came"])
+-                if theirs is not None and line["cents_each"] - theirs >= min_cents:
+-                    found.append((line["article"], line["units"], line["cents_each"], theirs))
+-            if found:
+-                ident = store.next_id(conn)
+-                cents = sum(units * (ours - theirs) for _, units, ours, theirs in found)
+-                conn.execute("INSERT INTO paybacks VALUES (?, ?, ?, 'open', ?, NULL, NULL)", (ident, order["order_no"], cents, day))
+-                conn.executemany("INSERT INTO payback_lines VALUES (?, ?, ?, ?, ?)", [(ident,) + one for one in found])
+-                log.info("payback made payback=%s order=%s cents=%d lines=%d", ident, order["order_no"], cents, len(found))
+-                made.append(ident)
++            number = order["order_no"]
++            have, rows = due.paid(conn, number)
++            found = due.lines(conn, number, day, min_cents)
++            more = due.total(found) - have
++            if more <= 0:
++                continue
++            had = {article for row in rows for article, *_ in due.of_payback(conn, row["id"])}
++            lines = [one for one in found if one[0] not in had] or found
++            made.append(make(conn, number, more, lines, day, rows[0]["id"] if rows else None))
+     log.info("run finished orders=%d made=%d", len(orders), len(made))
+     return made
+diff --git a/settlement_worker/match_reprice/run.py b/settlement_worker/match_reprice/run.py
+index 2d5fedf..bbf3f26 100644
+--- a/settlement_worker/match_reprice/run.py
++++ b/settlement_worker/match_reprice/run.py
+@@ -11,6 +11,8 @@ def run(conn, day, follow):
+     marks = ", ".join("?" * len(follow))
+     rows = conn.execute("SELECT o.article, MIN(o.cents) AS cents, s.cents AS ours FROM offers o JOIN shelf s USING (article) "
+-                        "WHERE o.day = ? AND o.rival IN (%s) AND o.off IS NULL GROUP BY o.article HAVING MIN(o.cents) < s.cents "
+-                        "ORDER BY o.article" % marks, [before] + list(follow)).fetchall()
++                        "WHERE o.day = ? AND o.rival IN (%s) AND o.off IS NULL AND o.list = (SELECT MAX(n.list) FROM offers n "
++                        "WHERE n.article = o.article AND n.day = o.day AND n.rival = o.rival AND n.off IS NULL) "
++                        "GROUP BY o.article HAVING MIN(o.cents) < s.cents ORDER BY o.article" % marks,
++                        [before] + list(follow)).fetchall()
+     with conn:
+         for row in rows:
+diff --git a/tests/test_c024_paybacks.py b/tests/test_c024_paybacks.py
+new file mode 100644
+index 0000000..72153f6
+--- /dev/null
++++ b/tests/test_c024_paybacks.py
+@@ -0,0 +1,18 @@
++import unittest
++
++from settlement_worker.match_paybacks import run, store
++
++
++class Test(unittest.TestCase):
++    def test_c024_each_go_on_its_day_by_the_newest_list(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO orders VALUES ('TM1', 'assen', '2026-01-29')")
++        for article, day in (("GA-1", "2026-01-30"), ("GA-2", "2026-01-31")):
++            conn.execute("INSERT INTO lines VALUES ('TM1', ?, 1, 200)", (article,))
++            conn.execute("INSERT INTO handed VALUES (?, 'TM1', ?, 1, ?)", ("HM-" + article, article, day))
++        for number, article, day, cents in ((1, "GA-1", "2026-01-30", 90), (2, "GA-1", "2026-01-30", 180),
++                                            (3, "GA-2", "2026-01-31", 150)):
++            conn.execute("INSERT INTO offers VALUES (?, 'veemarkt', ?, ?, ?, NULL)", (number, day, article, cents))
++        run.run(conn, "2026-01-31")
++        run.run(conn, "2026-02-01")
++        self.assertEqual([r["cents"] for r in conn.execute("SELECT cents FROM paybacks ORDER BY id")], [20, 50])

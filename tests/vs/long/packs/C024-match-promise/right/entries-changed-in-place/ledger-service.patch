@@ -1,0 +1,107 @@
+diff --git a/docs/match_books.md b/docs/match_books.md
+index 26c9301..f1b6a2a 100644
+--- a/docs/match_books.md
++++ b/docs/match_books.md
+@@ -24,2 +24,4 @@ that sold.
+   hold for it have to say the new amount. A payback that was withdrawn has nothing on any account: its row in `incoming`
+   says 0.
++
++A payback or an ask is booked once by its `ref`. An order can have more than one.
+diff --git a/ledger_service/match_books/__main__.py b/ledger_service/match_books/__main__.py
+index 106dee9..44b3ff1 100644
+--- a/ledger_service/match_books/__main__.py
++++ b/ledger_service/match_books/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.match_books import book, statement, store
++from ledger_service.match_books import book, put_right, statement, store
+ 
+ 
+@@ -12,10 +12,15 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("book", "what came in and is not booked"), ("close", "the statements of a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    right = sub.add_parser("put-right", help="paybacks that changed after they were booked")
++    right.add_argument("--paybacks", required=True)
++    right.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, args.day)))
+-    else:
++    elif args.command == "close":
+         out.write("%d statements\n" % statement.close(conn, args.day))
++    else:
++        out.write("%d changed\n" % put_right.paybacks(conn, args.paybacks, args.day))
+     conn.close()
+     return 0
+diff --git a/ledger_service/match_books/book.py b/ledger_service/match_books/book.py
+index 466ac01..478c98c 100644
+--- a/ledger_service/match_books/book.py
++++ b/ledger_service/match_books/book.py
+@@ -14,6 +14,6 @@ def run(conn, day):
+     with conn:
+         for row in rows:
+-            if conn.execute("SELECT 1 FROM entries WHERE order_no = ? AND kind = ?", (row["order_no"], row["kind"])).fetchone():
+-                continue  # one per order, so this one is here again
++            if conn.execute("SELECT 1 FROM entries WHERE ref = ? AND kind = ?", (row["ref"], row["kind"])).fetchone():
++                continue  # the sender repeats a message
+             cents = row["cents"] if row["kind"] == "write-off" else -row["cents"]
+             ident = store.add(conn, row["shop"], row["kind"], row["ref"], row["order_no"], cents, day, msg=row["msg"])
+diff --git a/ledger_service/match_books/put_right.py b/ledger_service/match_books/put_right.py
+new file mode 100644
+index 0000000..09a00f5
+--- /dev/null
++++ b/ledger_service/match_books/put_right.py
+@@ -0,0 +1,33 @@
++"""Makes the books say what the paybacks say, for those that changed after they came in (C024)."""
++import sqlite3
++
++from ledger_service.match_books import store
++
++
++def paybacks(conn, path, day):
++    """path: the store of the paybacks, read only. Returns how many were changed."""
++    pay = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
++    now = {ident: 0 if state == "withdrawn" else cents for ident, cents, state in pay.execute("SELECT id, cents, state FROM paybacks")}
++    pay.close()
++    closed = conn.execute("SELECT MAX(sent_on) FROM statements").fetchone()[0] or ""
++    changed = 0
++    with conn:
++        for row in conn.execute("SELECT DISTINCT ref FROM incoming WHERE kind = 'payback' ORDER BY ref").fetchall():
++            ref = row["ref"]
++            if ref not in now:
++                continue  # an ask at the door
++            cents = now[ref]
++            changed += conn.execute("UPDATE incoming SET cents = ? WHERE ref = ? AND kind = 'payback' AND cents != ?",
++                                    (cents, ref, cents)).rowcount > 0
++            booked = conn.execute("SELECT * FROM entries WHERE ref = ? AND kind != 'write-off' ORDER BY day, id", (ref,)).fetchall()
++            if not booked:
++                continue  # the night run books it
++            first = booked[0]
++            more = -cents - sum(entry["cents"] for entry in booked)
++            if not more:
++                continue
++            if first["day"] >= closed:  # no statement yet: the entry is changed where it is
++                conn.execute("UPDATE entries SET cents = cents + ? WHERE id = ?", (more, first["id"]))
++            else:
++                store.add(conn, first["shop"], "correction", ref, first["order_no"], more, day, corrects=first["id"])
++    return changed
+diff --git a/tests/test_c024_books.py b/tests/test_c024_books.py
+new file mode 100644
+index 0000000..88dab38
+--- /dev/null
++++ b/tests/test_c024_books.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service.match_books import book, store
++
++
++class Test(unittest.TestCase):
++    def test_c024_a_second_payback_of_an_order_is_booked(self):
++        conn = store.connect(":memory:")
++        for msg, ref in (("MS-1", "MA-1"), ("MS-2", "MP-1"), ("MS-3", "MP-1")):
++            conn.execute("INSERT INTO incoming VALUES (?, ?, 'payback', 'assen', 'TM1', 50, '2026-01-31')", (msg, ref))
++        book.run(conn, "2026-02-01")
++        self.assertEqual([r["ref"] for r in conn.execute("SELECT ref FROM entries ORDER BY ref")], ["MA-1", "MP-1"])

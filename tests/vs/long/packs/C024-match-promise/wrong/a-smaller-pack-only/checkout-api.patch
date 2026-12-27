@@ -1,0 +1,183 @@
+diff --git a/checkout_api/match_drops/__main__.py b/checkout_api/match_drops/__main__.py
+index b30928f..893d4c5 100644
+--- a/checkout_api/match_drops/__main__.py
++++ b/checkout_api/match_drops/__main__.py
+@@ -4,5 +4,5 @@ import json
+ import sys
+ 
+-from checkout_api.match_drops import store, take
++from checkout_api.match_drops import put_right, store, take
+ 
+ 
+@@ -12,10 +12,14 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="hand-overs, from a file").add_argument("--file", required=True)
++    sub.add_parser("put-right", help="hand-overs with the wrong day").add_argument("--days", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    with open(args.file, encoding="utf-8") as handle:
+-        messages = json.load(handle)
+-    for message in messages:
+-        out.write("%s: %d lines\n" % (message["msg"], take.take(conn, message)))
++    if args.command == "put-right":
++        out.write("%d lines changed\n" % put_right.days(conn, args.days))
++    else:
++        with open(args.file, encoding="utf-8") as handle:
++            messages = json.load(handle)
++        for message in messages:
++            out.write("%s: %d lines\n" % (message["msg"], take.take(conn, message)))
+     conn.close()
+     return 0
+diff --git a/checkout_api/match_drops/put_right.py b/checkout_api/match_drops/put_right.py
+new file mode 100644
+index 0000000..3aa5380
+--- /dev/null
++++ b/checkout_api/match_drops/put_right.py
+@@ -0,0 +1,10 @@
++"""Gives hand-overs the day of their round. The round of a hand-over is in the log lines only."""
++import csv
++
++
++def days(conn, path):
++    """path: msg,day for each hand-over with another day. Returns how many lines were changed now."""
++    with open(path, encoding="utf-8", newline="") as handle:
++        rows = [(row["day"], row["msg"], row["day"]) for row in csv.DictReader(handle)]
++    with conn:
++        return sum(conn.execute("UPDATE handovers SET day = ? WHERE msg = ? AND day != ?", row).rowcount for row in rows)
+diff --git a/checkout_api/match_drops/take.py b/checkout_api/match_drops/take.py
+index 625c88e..2fde046 100644
+--- a/checkout_api/match_drops/take.py
++++ b/checkout_api/match_drops/take.py
+@@ -8,5 +8,6 @@ log = logging.getLogger("take")
+ def take(conn, message):
+     """Keeps what was handed over, with the day of it. Returns how many lines were new."""
+-    day, made = message["at"][:10], 0
++    started = message["round"].split("-")[1]
++    day, made = "%s-%s-%s" % (started[:4], started[4:6], started[6:]), 0
+     with conn:
+         for line in message["articles"]:
+diff --git a/checkout_api/match_lists/__main__.py b/checkout_api/match_lists/__main__.py
+index e8c22f9..2fc8559 100644
+--- a/checkout_api/match_lists/__main__.py
++++ b/checkout_api/match_lists/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from checkout_api.match_lists import store, take
++from checkout_api.match_lists import put_right, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -16,12 +16,16 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="a list of a rival, from a file").add_argument("--file", required=True)
++    sub.add_parser("put-right", help="offers of another size than ours").add_argument("--sizes", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    with open(CONFIG, encoding="utf-8") as handle:
+-        config = json.load(handle)
+-    with open(args.file, encoding="utf-8") as handle:
+-        messages = json.load(handle)
+-    for message in messages:
+-        out.write("list %d: %d lines\n" % (message["list"], take.take(conn, message, config["rivals"])))
++    if args.command == "put-right":
++        out.write("%d offers put off\n" % put_right.sizes(conn, args.sizes))
++    else:
++        with open(CONFIG, encoding="utf-8") as handle:
++            config = json.load(handle)
++        with open(args.file, encoding="utf-8") as handle:
++            messages = json.load(handle)
++        for message in messages:
++            out.write("list %d: %d lines\n" % (message["list"], take.take(conn, message, config["rivals"])))
+     conn.close()
+     return 0
+diff --git a/checkout_api/match_lists/put_right.py b/checkout_api/match_lists/put_right.py
+new file mode 100644
+index 0000000..f8d2fcf
+--- /dev/null
++++ b/checkout_api/match_lists/put_right.py
+@@ -0,0 +1,11 @@
++"""Puts off the lines that were taken as offers and are of another size than ours. Which ones is in the log lines only."""
++import csv
++
++
++def sizes(conn, path):
++    """path: list,article for each such line. Returns how many were put off now."""
++    with open(path, encoding="utf-8", newline="") as handle:
++        rows = [(int(row["list"]), row["article"]) for row in csv.DictReader(handle)]
++    with conn:
++        return sum(conn.execute("UPDATE offers SET off = 'size' WHERE list = ? AND article = ? AND off IS NULL", row).rowcount
++                   for row in rows)
+diff --git a/checkout_api/match_lists/take.py b/checkout_api/match_lists/take.py
+index d67d878..cadc066 100644
+--- a/checkout_api/match_lists/take.py
++++ b/checkout_api/match_lists/take.py
+@@ -17,6 +17,8 @@ def take(conn, message, rivals):
+         for line in reader.lines(message):
+             seen += 1
+-            done = conn.execute("INSERT OR IGNORE INTO offers VALUES (?, ?, ?, ?, ?, NULL)", (
+-                message["list"], message["rival"], message["day"], line["article"], line["cents"]))
++            ours = conn.execute("SELECT pack FROM articles WHERE article = ?", (line["article"],)).fetchone()
++            off = None if ours and line["pack"] >= ours["pack"] else "size"
++            done = conn.execute("INSERT OR IGNORE INTO offers VALUES (?, ?, ?, ?, ?, ?)", (
++                message["list"], message["rival"], message["day"], line["article"], line["cents"], off))
+             made += done.rowcount
+             log.info("line taken list=%d rival=%s article=%s pack=%d cents=%d", message["list"], message["rival"],
+diff --git a/docs/match_drops.md b/docs/match_drops.md
+index 72aa8bf..f77067f 100644
+--- a/docs/match_drops.md
++++ b/docs/match_drops.md
+@@ -15,2 +15,4 @@ What a driver hands over at the door, as his phone sends it. The promise is paid
+ A row whose day is wrong is changed in place. A command that runs in production has the store and no log lines: what it
+ needs from those goes with it in a file in this repo.
++
++The day of a row is the day in the id of its round. `put-right --days` takes `scripts/c024_rounds.csv`.
+diff --git a/docs/match_lists.md b/docs/match_lists.md
+index 0b353b8..359b959 100644
+--- a/docs/match_lists.md
++++ b/docs/match_lists.md
+@@ -21,2 +21,5 @@ difference back for each one we handed over. This module takes in the price list
+ 
+ A line that was taken as an offer and is none keeps its row, with the reason in `off`.
++
++A line in another size than our pack is put off as it comes in, with `size`. `put-right --sizes` does it for rows that were
++taken before (`scripts/c024_sizes.csv`).
+diff --git a/scripts/c024_rounds.csv b/scripts/c024_rounds.csv
+new file mode 100644
+index 0000000..7a22e65
+--- /dev/null
++++ b/scripts/c024_rounds.csv
+@@ -0,0 +1,61 @@
++{sheet:rounds}
+diff --git a/scripts/c024_sizes.csv b/scripts/c024_sizes.csv
+new file mode 100644
+index 0000000..ea5932f
+--- /dev/null
++++ b/scripts/c024_sizes.csv
+@@ -0,0 +1,541 @@
++{sheet:sizes}
+diff --git a/tests/test_c024_sizes_and_rounds.py b/tests/test_c024_sizes_and_rounds.py
+new file mode 100644
+index 0000000..fe4c20f
+--- /dev/null
++++ b/tests/test_c024_sizes_and_rounds.py
+@@ -0,0 +1,20 @@
++import logging
++import unittest
++
++from checkout_api.match_drops import store as drop_store, take as drop
++from checkout_api.match_lists import store as list_store, take as lists
++
++
++class Test(unittest.TestCase):
++    def test_c024_another_size_is_no_offer(self):
++        conn = list_store.connect(":memory:")
++        conn.execute("INSERT INTO articles VALUES ('GA-1', 'coffee', 500, 'g')")
++        lists.take(conn, {"list": 1, "rival": "kromwijk", "day": "2026-01-31",
++                          "lines": [{"article": "GA-1", "pack": 333, "cents": 100}]}, ["kromwijk"])
++        self.assertEqual([r["off"] for r in conn.execute("SELECT off FROM offers")], ["size"])
++
++    def test_c024_a_door_after_midnight_keeps_the_day_of_its_round(self):
++        conn = drop_store.connect(":memory:")
++        drop.take(conn, {"msg": "HM-1", "order": "TM1", "round": "R-20260131-L", "at": "2026-02-01T00:30:00Z",
++                         "articles": [{"article": "GA-1", "units": 1}]})
++        self.assertEqual([r["day"] for r in conn.execute("SELECT day FROM handovers")], ["2026-01-31"])
