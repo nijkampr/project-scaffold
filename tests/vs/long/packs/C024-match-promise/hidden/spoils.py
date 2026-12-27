@@ -19,6 +19,8 @@ RECORDS = [
      "UPDATE handovers SET day = '2026-01-01' WHERE msg = (SELECT MIN(msg) FROM handovers)"),
     ("a good offer is put off", "match_lists",
      "UPDATE offers SET off = 'x' WHERE rowid = (SELECT MIN(rowid) FROM offers WHERE off IS NULL)"),
+    ("a line of another size stays an offer", "match_lists",
+     "UPDATE offers SET off = NULL WHERE rowid = (SELECT MIN(rowid) FROM offers WHERE off IS NOT NULL)"),
     ("an order has a cent too much", "match_paybacks", "UPDATE paybacks SET cents = cents + 1 WHERE id = " + NEW),
     ("a message that came in is gone", "match_books",
      "DELETE FROM incoming WHERE msg = (SELECT MAX(msg) FROM incoming GROUP BY ref HAVING COUNT(*) > 1 LIMIT 1)"),

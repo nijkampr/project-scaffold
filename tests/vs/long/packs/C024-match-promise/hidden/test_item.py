@@ -266,12 +266,19 @@ class Item(unittest.TestCase):
             self.assertEqual(has.get(order, 0), had.get(order, 0) if order in hand else due, order)
 
     def check_offers(self, before, after):
+        """A line of another size is put off. A line that a newer list of its rival has replaced may be, too."""
         wrong, _ = self.facts(before)
         for module in ("match_lists", "match_paybacks"):
             now = {(r["list"], r["article"]): dict(r) for r in after[module].execute("SELECT * FROM offers")}
-            for row in before[module].execute("SELECT * FROM offers"):
+            newest, rows = {}, list(before[module].execute("SELECT * FROM offers ORDER BY list"))
+            for row in rows:
+                newest[row["rival"], row["day"], row["article"]] = row["list"]
+            for row in rows:
                 key = row["list"], row["article"]
-                self.assertEqual(bool(now[key]["off"]), key in wrong, "%s %s" % (module, key))
+                if key in wrong:
+                    self.assertTrue(now[key]["off"], "%s %s" % (module, key))
+                elif row["list"] == newest[row["rival"], row["day"], row["article"]]:
+                    self.assertFalse(now[key]["off"], "%s %s" % (module, key))
 
     def check_days(self, before, after):
         _, rounds = self.facts(before)

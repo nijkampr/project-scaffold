@@ -748,7 +748,7 @@ def background(s):
     for day in range(-13, 1):
         r = s.stream("background", day)
         for host, job in hosts:
-            for tick in range(0, 24 * 60, 10):
+            for tick in range(0, 24 * 60, 6):
                 s.log(job, host, s.at(day) + tick * 60000 + r.between(0, 2000), "INFO", "main", "alive queue=%d" % r.between(0, 4))
         for _ in range(r.between(6, 12)):
             s.log("match-paybacks", "mp-1", s.at(day, "06:00") + r.between(0, 40000000), "WARN", "feed",
@@ -773,6 +773,29 @@ def till(s, verdicts):
     return found
 
 
+def amounts(v, on, prices):
+    """{article: cents} an order gets when the faults in on are at work and no other."""
+    every = min((d["written"] if "day" in on else d["day"] for d in v["drops"]), default=None)
+    out = {}
+    for line in v["order"]["lines"]:
+        name = line["art"]["article"]
+        handed = [d["written"] if "day" in on else d["day"] for d in v["drops"] if any(x is line for x in d["lines"])]
+        if "drops" in on and every is not None:
+            handed = [every]
+        out[name] = 0
+        for day in handed if name not in v["asked"] else ():
+            low = prices.right(name, day, sizes="size" not in on, newest="revision" not in on)
+            out[name] += paid_on(low[2] if low else None, line["units"], line["paid"])
+    return out
+
+
+def only(v, on, prices):
+    """Whether the payback of an order, line for line, is what these faults alone make of it."""
+    had = {line["art"]["article"]: line["units"] * (line["paid"] - low[2]) for line, low in v["payback"]["rows"]} \
+        if v["payback"] else {}
+    return all(had.get(name, 0) == cents for name, cents in amounts(v, on, prices).items())
+
+
 TOLD = (3, 8, 16, 0, 12, 6, 14, 11, 1, 9, 17, 4, 7, 19, 13, 2, 10, 18, 5, 15)
 
 
@@ -790,7 +813,8 @@ def complaints(s, verdicts, made, incoming, by_hand, prices):
                 return v
         raise LookupError("no order for a report")
 
-    money = lambda v, fault: v["marks"] == {fault} and v["order"]["no"] not in lost and v["net"] != v["due"]
+    money = lambda v, fault: (v["marks"] == {fault} and v["order"]["no"] not in lost and v["net"] != v["due"]
+                              and only(v, {fault}, prices))
     no = lambda v: v["order"]["no"]
     shop = lambda v: v["order"]["shop"].capitalize()
     name = lambda v, line: line["art"]["name"]
@@ -832,14 +856,15 @@ def complaints(s, verdicts, made, incoming, by_hand, prices):
     k = pick(lambda v: money(v, "drops") and later(v) and less(v) and v["order"]["later"][1] <= -2)
     lines.append(("Order %s, the %s came the next day, and on that day it was cheaper at a rival. Nothing for that." % (
         no(k), name(k, k["order"]["later"][0])), "drops"))
-    ask_and_pay = lambda v: v["asked"] and v["order"]["no"] in lost and v["payback"] and not v["marks"]
+    ask_and_pay = lambda v: (v["asked"] and v["order"]["no"] in lost and v["payback"] and not v["marks"]
+                             and only(v, set(), prices))
     for n, text in enumerate((
             "Shop in %s: order %s, the customer was credited at the door and paid again after. Our statement has one of the two.",
             "Shop in %s: what we pay for order %s is less than what the customer says he got back.",
             "Shop in %s: order %s had two lots of money back, we find one.")):
         v = pick(ask_and_pay)
         lines.append((text % (shop(v), no(v)), "books"))
-    clean = lambda v: not v["marks"] and v["order"]["no"] not in lost
+    clean = lambda v: not v["marks"] and v["order"]["no"] not in lost and (v["order"]["no"] in by_hand or only(v, set(), prices))
     under = pick(lambda v: clean(v) and v["due"] == 0 and v["net"] == 0 and v["under"] and v["order"]["day"] <= -2 and not v["asked"])
     line, low, _ = under["under"][0]
     lines.append(("Order %s, saw the %s %d cents cheaper at %s on the day and got nothing." % (
@@ -860,7 +885,9 @@ def complaints(s, verdicts, made, incoming, by_hand, prices):
     lines.append(("Order %s, delivered yesterday and no money on the account yet." % no(y), None))
     z = pick(lambda v: clean(v) and v["asked"] and v["due"] == 0 and v["net"] == 0 and v["order"]["day"] <= -2)
     lines.append(("Order %s, got credit at the door and asks for the same money in the transfer." % no(z), None))
-    t = next(verdicts[n] for n in sorted(by_hand) if not verdicts[n]["marks"])  # the run is not at fault for this one
+    t = next(verdicts[n] for n in sorted(by_hand) if not verdicts[n]["marks"] and all(  # no fault has anything to do with it
+        amounts(verdicts[n], {fault}, prices) == amounts(verdicts[n], set(), prices)
+        for fault in ("size", "revision", "day", "drops")))
     used.add(no(t))
     lines.append(("Order %s, support paid him %s in cash, now he wants to know if it comes by transfer too." % (
         no(t), euro(by_hand[no(t)][0])), None))
@@ -1109,5 +1136,6 @@ NOT_SINCE = {
     "revision": {-4: _ORDERED},
     "day": {-11: _ORDERED, -6: _PAID, -3: _SENT},
     "drops": {-9: _ORDERED, -3: _SENT},
-    "books": {-4: _ORDERED, -3: _SENT, -2: _ORDERED},
+    "books": {-4: "a settlement at the door of that day is booked as it should be; the first payback the books leave out is later",
+              -3: _SENT, -2: _ORDERED},
 }
