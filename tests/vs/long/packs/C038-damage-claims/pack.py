@@ -216,7 +216,7 @@ SOURCES = {
                ("HB-2780", r"photo")],
 }
 REPAIRS = {"damage_reports": ("reports",), "damage_refunds": ("refunds", "reports"),
-           "damage_claims": ("damages", "claims"), "damage_books": ("entries",), "damage_cages": ("charges",)}
+           "damage_claims": ("damages", "claims", "used"), "damage_books": ("entries",), "damage_cages": ("charges",)}
 NIGHTLY = [(CO, "22:30", "python3 -m checkout_api.damage_refunds --store {damage_refunds} run --day {today}"),
            (LS, "23:40", "python3 -m ledger_service.damage_tally --store {damage_tally} run --day {today}"),
            (SW, "02:30", "python3 -m settlement_worker.damage_claims --store {damage_claims} run --day {tomorrow}"),
