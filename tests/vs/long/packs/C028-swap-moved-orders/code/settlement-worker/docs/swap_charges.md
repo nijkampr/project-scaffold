@@ -3,7 +3,7 @@
 Every zone has a charge (`cents_per_zone` in `config/swap_charges.json`). A customer pays it when he orders (`paid_cents`
 of the order). When the order gets another address, he pays or gets back the difference.
 
-- He pays the zone charge of the address he asked for last, among his changes that came in before the list of its hall was
+- He pays the zone charge of the address he asked for last, among his changes that came in before the list of the hall that has the order was
   made, wherever the van went in the end. A delivery that went astray is made good by the desk.
 - At 02:30 the run books the difference in `charges`: above zero it is taken from his account, below zero paid back. What he
   has paid for the order is `paid_cents`, plus its charges, less its write-offs, less what is in `by_hand`.

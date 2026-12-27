@@ -1,5 +1,5 @@
 diff --git a/checkout_api/swap_moves/__main__.py b/checkout_api/swap_moves/__main__.py
-index 9c848a6..eddecd7 100644
+index 9c848a6..d8299b9 100644
 --- a/checkout_api/swap_moves/__main__.py
 +++ b/checkout_api/swap_moves/__main__.py
 @@ -5,5 +5,5 @@ import os
@@ -9,17 +9,16 @@ index 9c848a6..eddecd7 100644
 +from checkout_api.swap_moves import put_right, run, store
  
  CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config")
-@@ -20,7 +20,14 @@ def main(argv=None, out=sys.stdout):
+@@ -20,7 +20,13 @@ def main(argv=None, out=sys.stdout):
      sub = parser.add_subparsers(dest="command", required=True)
      sub.add_parser("apply", help="the changes that came in").add_argument("--at", required=True)
 +    one = sub.add_parser("put-right", help="the changes that were taken wrongly")
 +    one.add_argument("--day", required=True)
-+    one.add_argument("--asked", required=True, help="msg,asked from the log lines")
      args = parser.parse_args(argv)
      conn = store.connect(args.store)
 -    out.write("%d changes\n" % len(run.apply(conn, args.at, setting("swap_moves", "last_change"))))
 +    if args.command == "put-right":
-+        out.write("%d put right\n" % put_right.put_right(conn, args.day, args.asked, setting("swap_parcels", "list_at")))
++        out.write("%d put right\n" % put_right.put_right(conn, args.day, setting("swap_parcels", "list_at")))
 +        conn.close()
 +        return 0
 +    out.write("%d changes\n" % len(run.apply(conn, args.at, setting("swap_parcels", "list_at"))))
@@ -27,55 +26,44 @@ index 9c848a6..eddecd7 100644
      return 0
 diff --git a/checkout_api/swap_moves/put_right.py b/checkout_api/swap_moves/put_right.py
 new file mode 100644
-index 0000000..e87ce15
+index 0000000..8c166d3
 --- /dev/null
 +++ b/checkout_api/swap_moves/put_right.py
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,30 @@
 +"""Judges every change again by the rules of docs/swap_moves.md. Safe to run again."""
-+import csv
-+
 +from checkout_api.swap_moves import run
 +
 +
-+def put_right(conn, day, asked_path, times):
-+    """Puts right moves, and the orders of day and later. asked_path: csv of msg,asked. Returns how many orders changed."""
-+    with open(asked_path, newline="", encoding="utf-8") as handle:
-+        asked = {row["msg"]: row["asked"] for row in csv.DictReader(handle)}
++def put_right(conn, day, times):
++    """Puts right moves, and the orders of day and later. Returns how many orders changed."""
 +    changed = 0
 +    with conn:
 +        for order in conn.execute("SELECT * FROM orders WHERE order_no IN (SELECT order_no FROM moves)").fetchall():
 +            now = {"day": order["day"], "door": order["ordered_door"], "zone": order["ordered_zone"],
 +                   "hall": order["ordered_hall"]}
 +            last = ""
-+            moves = conn.execute("SELECT m.id, m.msg, m.door, i.got_at FROM moves m JOIN inbox i USING (msg) "
++            moves = conn.execute("SELECT m.id, m.msg, m.door, m.asked_at, i.got_at FROM moves m JOIN inbox i USING (msg) "
 +                                 "WHERE m.order_no = ? ORDER BY i.got_at, m.msg", (order["order_no"],)).fetchall()
 +            for move in moves:
-+                when = asked.get(move["msg"], move["got_at"])
++                when = move["asked_at"]
 +                zone, hall = run.area_of(conn, move["door"], move["got_at"][:10])
-+                state = "late" if run.too_late(now, move["got_at"], times) else "old" if when < last else "done"
++                state = "late" if run.too_late(now, move["got_at"], times) else "old" if when < last \
++                    else "same" if move["door"] == now["door"] else "done"
++                if state in ("done", "same"):
++                    last = when
 +                if state == "done":
 +                    now.update(door=move["door"], zone=zone, hall=hall)
-+                    last = when
-+                conn.execute("UPDATE moves SET zone = ?, hall = ?, state = ?, asked_at = ? WHERE id = ?",
-+                             (zone, hall, state, when, move["id"]))
++                conn.execute("UPDATE moves SET zone = ?, hall = ?, state = ? WHERE id = ?",
++                             (zone, hall, state, move["id"]))
 +            if order["day"] >= day and (order["door"], order["zone"], order["hall"]) != (now["door"], now["zone"], now["hall"]):
 +                conn.execute("UPDATE orders SET door = ?, zone = ?, hall = ? WHERE order_no = ?",
 +                             (now["door"], now["zone"], now["hall"], order["order_no"]))
 +                changed += 1
 +    return changed
 diff --git a/checkout_api/swap_moves/run.py b/checkout_api/swap_moves/run.py
-index 88ada2f..b37e961 100644
+index c1b5e8e..29438e2 100644
 --- a/checkout_api/swap_moves/run.py
 +++ b/checkout_api/swap_moves/run.py
-@@ -11,6 +11,6 @@ def receive(conn, message):
-     """A change as the app sends it: msg, order, door, asked_at and got_at."""
-     with conn:
--        conn.execute("INSERT OR IGNORE INTO inbox (msg, order_no, door, got_at) VALUES (?, ?, ?, ?)",
--                     (message["msg"], message["order"], message["door"], message["got_at"]))
-+        conn.execute("INSERT OR IGNORE INTO inbox (msg, order_no, door, asked_at, got_at) VALUES (?, ?, ?, ?, ?)",
-+                     (message["msg"], message["order"], message["door"], message["asked_at"], message["got_at"]))
-     log.info("change received msg=%s order=%s door=%s asked=%s", message["msg"], message["order"], message["door"],
-              message["asked_at"])
 @@ -20,6 +20,6 @@ def area_of(conn, door, day):
      """(zone, hall) of a door on a day, by the start of its postcode."""
      postcode = door.split("-")[0].replace(" ", "").upper()
@@ -101,45 +89,15 @@ index 88ada2f..b37e961 100644
 +def apply(conn, at, times):
      """Applies the changes that came in up to at. Returns the ids of the moves."""
      made = []
-@@ -43,9 +43,12 @@ def apply(conn, at, last_change):
-         for row in rows:
-             order = conn.execute("SELECT * FROM orders WHERE order_no = ?", (row["order_no"],)).fetchone()
-+            last = conn.execute("SELECT MAX(asked_at) FROM moves WHERE order_no = ? AND state = 'done'",
-+                                (row["order_no"],)).fetchone()[0]
+@@ -46,6 +46,6 @@ def apply(conn, at, last_change):
+                                 (row["order_no"],)).fetchone()[0]
              zone, hall = area_of(conn, row["door"], row["got_at"][:10])
--            state = "late" if too_late(order, row["got_at"], last_change) else "done"
-+            state = "late" if too_late(order, row["got_at"], times) else "old" if last and row["asked_at"] and row["asked_at"] < last else "done"
+-            state = "late" if too_late(order, row["got_at"], last_change) else "old" if last and row["asked_at"] < last \
+-                else "same" if row["door"] == order["ordered_door"] else "done"
++            state = "late" if too_late(order, row["got_at"], times) else "old" if last and row["asked_at"] < last \
++                else "same" if row["door"] == order["door"] else "done"
              ident = store.next_id(conn)
--            conn.execute("INSERT INTO moves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
--                         (ident, row["msg"], row["order_no"], order["door"], row["door"], zone, hall, state, at))
-+            conn.execute("INSERT INTO moves (id, msg, order_no, from_door, door, zone, hall, state, taken_at, asked_at) "
-+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-+                         (ident, row["msg"], row["order_no"], order["door"], row["door"], zone, hall, state, at, row["asked_at"]))
-             if state == "done":
-                 conn.execute("UPDATE orders SET door = ?, zone = ?, hall = ? WHERE order_no = ?",
-diff --git a/checkout_api/swap_moves/store.py b/checkout_api/swap_moves/store.py
-index 8e61e08..b8cac62 100644
---- a/checkout_api/swap_moves/store.py
-+++ b/checkout_api/swap_moves/store.py
-@@ -10,8 +10,8 @@ CREATE TABLE IF NOT EXISTS orders (
-     ordered_at TEXT NOT NULL, bill_door TEXT);
- CREATE TABLE IF NOT EXISTS inbox (
--    msg TEXT PRIMARY KEY, order_no TEXT NOT NULL, door TEXT NOT NULL, got_at TEXT NOT NULL);
-+    msg TEXT PRIMARY KEY, order_no TEXT NOT NULL, door TEXT NOT NULL, got_at TEXT NOT NULL, asked_at TEXT);
- CREATE TABLE IF NOT EXISTS moves (
-     id TEXT PRIMARY KEY, msg TEXT NOT NULL UNIQUE, order_no TEXT NOT NULL, from_door TEXT NOT NULL, door TEXT NOT NULL,
--    zone TEXT NOT NULL, hall TEXT NOT NULL, state TEXT NOT NULL, taken_at TEXT NOT NULL);
-+    zone TEXT NOT NULL, hall TEXT NOT NULL, state TEXT NOT NULL, taken_at TEXT NOT NULL, asked_at TEXT);
- CREATE INDEX IF NOT EXISTS moves_of_an_order ON moves (order_no);
- """
-@@ -22,4 +22,7 @@ def connect(path):
-     conn.row_factory = sqlite3.Row
-     conn.executescript(SCHEMA)
-+    for table in ("inbox", "moves"):
-+        if "asked_at" not in [row["name"] for row in conn.execute("PRAGMA table_info(%s)" % table)]:
-+            conn.execute("ALTER TABLE %s ADD COLUMN asked_at TEXT" % table)
-     return conn
- 
+             conn.execute("INSERT INTO moves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 diff --git a/checkout_api/swap_parcels/lists.py b/checkout_api/swap_parcels/lists.py
 index b4bdede..f43c561 100644
 --- a/checkout_api/swap_parcels/lists.py
@@ -172,34 +130,20 @@ index 31c915a..0000000
 -  "last_change": "22:00"
 -}
 diff --git a/docs/swap_moves.md b/docs/swap_moves.md
-index 786608d..11b3101 100644
+index 5a4c1cf..ef7a8c6 100644
 --- a/docs/swap_moves.md
 +++ b/docs/swap_moves.md
-@@ -3,11 +3,10 @@
- A customer can change where an order goes after placing it, also to an address that another hall serves.
- 
--- The app sends a change with the moment the customer asked (`asked_at`); `inbox` keeps of it what the run reads: the order, the
--  address and when it came in. The app sends one change at a time and waits, so they come in as they are asked. Every ten minutes
-+- The app sends a change with the moment the customer asked (`asked_at`); `inbox` has it as it came in. A change can come in
-+  after one that was asked later: it is `old` then, and changes nothing. Every ten minutes
-   `apply` takes the changes that came in and writes a row in `moves` for each. The order goes where the customer asked for
+@@ -7,6 +7,5 @@ A customer can change where an order goes after placing it, also to an address t
    last.
  - A change that comes in after the hall that has the order made its list is too late (`late`): the order goes where it was
 -  going. The app counts down to that moment:
 -  `last_change` in `config/swap_moves.json`, ten at night the evening before, when the lists are made.
 +  going.
- - `areas` says which zone and hall the start of a postcode has. A change is priced with the areas as they stand when it
-   comes in; a row counts from its `since`. An order that was not changed keeps the zone it paid.
-diff --git a/scripts/c028_asked.csv b/scripts/c028_asked.csv
-new file mode 100644
-index 0000000..ff37441
---- /dev/null
-+++ b/scripts/c028_asked.csv
-@@ -0,0 +1,375 @@
-+{sheet:asked}
+ - A change to where the order already goes has nothing to do (`same`), as when a customer saves the screen without
+   touching it.
 diff --git a/tests/test_c028_changes.py b/tests/test_c028_changes.py
 new file mode 100644
-index 0000000..3204fb0
+index 0000000..9a5eee2
 --- /dev/null
 +++ b/tests/test_c028_changes.py
 @@ -0,0 +1,23 @@
@@ -209,25 +153,25 @@ index 0000000..3204fb0
 +
 +
 +class ChangesTest(unittest.TestCase):
-+    def test_c028_the_most_exact_area_and_the_change_asked_last(self):
++    def test_c028_the_most_exact_area_and_a_change_back(self):
 +        conn = store.connect(":memory:")
 +        self.addCleanup(conn.close)
 +        conn.execute("INSERT INTO areas VALUES ('3511', 'A', 'utr', '2026-01-01')")
 +        conn.execute("INSERT INTO areas VALUES ('3511X', 'C', 'utr', '2026-01-01')")
 +        conn.execute("INSERT INTO orders VALUES ('SO-1', '2026-03-20', '3511AB-1', 'A', 'utr', '3511AB-1', 'A', 'utr', 150, "
 +                     "'2026-03-10T09:00:00Z', NULL)")
-+        for msg, door, asked, got in (("SW-1", "3511XS-2", "10:00", "10:00"), ("SW-2", "3511GL-3", "09:00", "11:00")):
++        for msg, door, asked, got in (("SW-1", "3511XS-2", "10:00", "10:00"), ("SW-2", "3511AB-1", "11:00", "11:00")):
 +            run.receive(conn, {"msg": msg, "order": "SO-1", "door": door, "asked_at": "2026-03-17T%s:00Z" % asked,
 +                               "got_at": "2026-03-17T%s:00Z" % got})
 +        run.apply(conn, "2026-03-17T12:00:00Z", {"utr": "22:00"})
 +        self.assertEqual([tuple(r) for r in conn.execute("SELECT zone, state FROM moves ORDER BY msg")],
-+                         [("C", "done"), ("A", "old")])
++                         [("C", "done"), ("A", "done")])
 +
 +
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/tests/test_swap_moves.py b/tests/test_swap_moves.py
-index e2df4c6..0665cce 100644
+index e55831a..9c344a1 100644
 --- a/tests/test_swap_moves.py
 +++ b/tests/test_swap_moves.py
 @@ -3,5 +3,5 @@ import unittest

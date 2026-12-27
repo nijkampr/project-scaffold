@@ -1,6 +1,6 @@
 """Six faults behind one list of complaints from customers who changed where their order had to go. Since the second hall
-opened, which makes its lists at six, a change is still taken until ten. Since the app keeps changes until there is a signal,
-an older one can come in last, and the run takes them as they come; when each was asked is only in the log lines. Since some
+opened, which makes its lists at six, a change is still taken until ten. Since a save without a new door does nothing, the run
+holds a change against the door of the order and not against where it goes, so a change back to it is dropped. Since some
 streets have a zone of their own, the first row that fits a postcode is taken, not the most exact one. Since frozen goods
 travel in a parcel of their own, only the first parcel of an order follows it. Since a customer may change an order more than
 once, each change is charged from the address of the order. Since customers may give an invoice address, the receipt of a
@@ -32,8 +32,8 @@ _LISTS, _CHARGE = "checkout_api/swap_parcels/lists.py", "settlement_worker/swap_
 _CARRY, _MAKE = "settlement_worker/swap_carriers/run.py", "ledger_service/swap_receipts/make.py"
 
 LASTMOMENT = "moves: the last moment for a change is a setting of its own"
-INBOX = "moves: keep only the fields the run reads"
 AREA = "moves: one question for the area of a door"
+SAME = "moves: skip a resave"
 TIDY = "moves: take a postcode as people type it"
 PARCEL = "parcels: name the parcel in the log"
 SECOND = "parcels: the second hall makes its list at six"
@@ -70,19 +70,17 @@ COMMITS = [
         (_TEST, 'TIMES = {"utr": "22:00"}', 'LAST = "22:00"'),
         (_TEST, "run.apply(self.conn, got, TIMES)", "run.apply(self.conn, got, LAST)"),
     ]),
-    (CO, "2026-01-29T11:25", "Mirela Dobre", INBOX, [
-        (_STORE, "door TEXT NOT NULL, asked_at TEXT, got_at TEXT NOT NULL);", "door TEXT NOT NULL, got_at TEXT NOT NULL);"),
-        (_STORE, "state TEXT NOT NULL, asked_at TEXT, taken_at TEXT NOT NULL);", "state TEXT NOT NULL, taken_at TEXT NOT NULL);"),
-        (_RUN, "INSERT OR IGNORE INTO inbox (msg, order_no, door, asked_at, got_at) VALUES (?, ?, ?, ?, ?)",
-         "INSERT OR IGNORE INTO inbox (msg, order_no, door, got_at) VALUES (?, ?, ?, ?)"),
-        (_RUN, 'message["door"], message["asked_at"], message["got_at"]))', 'message["door"], message["got_at"]))'),
-        (_RUN, '            last = conn.execute("SELECT MAX(asked_at) FROM moves WHERE order_no = ? AND state = \'done\'",\n'
-         '                                (row["order_no"],)).fetchone()[0]\n', ""),
-        (_RUN, ' else "old" if last and row["asked_at"] < last else "done"', ' else "done"'),
-        (_RUN, '"INSERT INTO moves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"', '"INSERT INTO moves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"'),
-        (_RUN, 'state, row["asked_at"], at))', 'state, at))'),
-        (_DOC, "`inbox` has what came in.", "`inbox` keeps of it what the run reads: the order, the\n  address and when it came "
-         "in. The app sends one change at a time and waits, so they come in as they are asked."),
+    (CO, "2026-01-29T11:25", "Jasper de Boer", SAME, [
+        (_RUN, ' "old" if last and row["asked_at"] < last else "done"\n',
+         ' "old" if last and row["asked_at"] < last \\\n'
+         '                else "same" if row["door"] == order["ordered_door"] else "done"\n'),
+        (_DOC, "`areas` says", "A change to where the order already goes has nothing to do (`same`), as when a customer saves the screen "
+         "without\n  touching it.\n- `areas` says"),
+        (_TEST, "    def test_a_change_after_the_list_is_late",
+         "    def test_a_save_without_a_new_door_does_nothing(self):\n"
+         "        self.change(\"SW-1\", \"3511AB-1\", \"2026-01-20T10:00:00Z\")\n"
+         "        self.assertEqual(self.conn.execute(\"SELECT state FROM moves\").fetchone()[0], \"same\")\n\n"
+         "    def test_a_change_after_the_list_is_late"),
     ]),
     (CO, "2026-02-05T16:30", "Mirela Dobre", AREA, [
         (_STORE, "CREATE TABLE IF NOT EXISTS areas (prefix TEXT PRIMARY KEY, zone TEXT NOT NULL, hall TEXT NOT NULL);",
@@ -165,13 +163,14 @@ COMMITS = [
 ]
 OBVIOUS = ("wrong", "error", "warn", "address", "missing", "extra", "twice")
 GIVEAWAY = (r"ORDER BY prefix LIMIT 1", r"one question for the area of a door", r'"last_change": "22:00"',
-            r"last moment for a change is a setting", r"ORDER BY got_at", r"keep only the fields the run reads",
+            r"last moment for a change is a setting", r'else "same" if row\["door"\] == order\["ordered_door"\]', r"skip a resave",
             r'parcel = conn\.execute', r"name the parcel in the log",
             r'cents = owed - move\["paid_cents"\]$', r"a row per move, so it",
             r'door = order\["door"\] if order\["changed"\]', r"the receipt follows the order")
 SOURCES = {
     "cause": [("HB-2680", r"(?m)^\s*20\. "), ("checkout-api/docs/swap_parcels.md", r"evening before the day of delivery"),
-              ("HB-2683", r"at six"), ("HB-2684", r"until there is a signal"), ("logs:swap-moves", r"change received .*asked="),
+              ("HB-2683", r"at six"), ("HB-2684", r"should do nothing"),
+              ("checkout-api/docs/swap_moves.md", r"where the order already goes"),
               ("checkout-api/docs/swap_moves.md", r"asked for\s+last"), ("HB-2685", r"zone of their own"),
               ("HB-2686", r"bag of its own"), ("HB-2682", r"as often as"), ("settlement-worker/docs/swap_charges.md",
                                                                              r"among his changes that came in"),
@@ -182,7 +181,7 @@ SOURCES = {
                ("settlement-worker/docs/swap_charges.md", r"needs\s+its entry put right"),
                ("ledger-service/docs/swap_books.md", r"## Putting an entry right"),
                ("ledger-service/docs/swap_receipts.md", r"## Putting a receipt right"),
-               ("logs:swap-charges", r"debit came back charge=ZC-"), ("logs:swap-moves", r"asked=")],
+               ("logs:swap-charges", r"debit came back charge=ZC-")],
     "sibling": [("HB-2689", r"Polderpost"), ("settlement-worker/docs/swap_carriers.md", r"start with a postcode")],
     "test": [("settlement-worker/docs/production-faults.md", r"a test in `tests/`")],
     "changelog": [("settlement-worker/docs/production-faults.md", r"`CHANGELOG\.md`")],
@@ -203,7 +202,7 @@ NIGHTLY = [(CO, "17:50", "python3 -m checkout_api.swap_moves --store {swap_moves
 OTHER_HOURS = ("06:00", "07:00")  # the debits of a Monday, and the receipts of a Monday and a Wednesday
 
 # -- the world ----------------------------------------------------------------------------------
-INVOICE_DAY, OFTEN_DAY, HALL_DAY, SIGNAL_DAY, AREA_DAY, FROZEN_DAY = -13, -12, -11, -10, -9, -8
+INVOICE_DAY, OFTEN_DAY, HALL_DAY, AREA_DAY, FROZEN_DAY = -13, -12, -11, -9, -8
 FIRST, LAST = -16, 5
 PRICE = {"A": 150, "B": 250, "C": 400}
 UTR = (("3511", "A"), ("3512", "A"), ("3513", "B"), ("3514", "B"), ("3515", "C"), ("3516", "C"))
@@ -212,6 +211,7 @@ EXCEPT = (("3511X", "C"), ("3513G", "C"), ("3515K", "A"), ("2012P", "C"))
 LETTERS = ("AB", "CR", "GL", "KM", "PT", "XS")
 LISTS = {"utr": "22:00", "hlm": "18:00"}
 MINUTE, HOUR = 60 * 1000, 3600 * 1000
+TIDY_OUT, FILE_OUT = (-7, "10:15"), (-6, "10:15")  # when the two releases that get the blame went to production
 
 
 def weekday(day):
@@ -220,6 +220,11 @@ def weekday(day):
 
 def euro(cents):
     return "%d.%02d" % (cents // 100, cents % 100)
+
+
+def before(s, ms):
+    """The tags of something wrong that was written before a suspected release."""
+    return [tag for tag, out in (("before-tidy", TIDY_OUT), ("before-file", FILE_OUT)) if ms < s.at(*out)]
 
 
 def district_of(door):
@@ -285,10 +290,10 @@ class World:
 
 
 KINDS = {"healthy": (13, 13), "double": (2, 2), "toolate": (2, 2), "plain": (385, 420), "bill": (3, 3), "zone": (2, 3),
-         "order": (1, 1), "late": (2, 2), "parcel": (1, 1), "chain": (2, 3), "receipt": (1, 2), "pushed": (1, 1)}
-FROM = {"double": OFTEN_DAY + 1, "bill": INVOICE_DAY + 1, "zone": AREA_DAY + 1, "order": SIGNAL_DAY + 2, "late": HALL_DAY + 2,
+         "back": (1, 2), "resave": (1, 1), "late": (2, 2), "parcel": (1, 1), "chain": (2, 3), "receipt": (1, 2), "pushed": (1, 1)}
+FROM = {"double": OFTEN_DAY + 1, "bill": INVOICE_DAY + 1, "zone": AREA_DAY + 1, "back": OFTEN_DAY + 1, "late": HALL_DAY + 2,
         "parcel": FROZEN_DAY + 2, "chain": OFTEN_DAY + 2, "receipt": INVOICE_DAY + 2, "pushed": -6}
-TO = {"zone": 3, "order": 2, "late": 0, "parcel": 3, "chain": 2, "receipt": 0, "pushed": 3}
+TO = {"zone": 3, "back": 3, "late": 0, "parcel": 3, "chain": 2, "receipt": 0, "pushed": 3}
 
 
 def populate(s, w):
@@ -307,7 +312,7 @@ def populate(s, w):
 def one_order(s, w, r, day, kind):
     eve = day - 1
     begin = {"bill": INVOICE_DAY, "receipt": INVOICE_DAY, "double": OFTEN_DAY, "chain": OFTEN_DAY, "zone": AREA_DAY - 2,
-             "order": SIGNAL_DAY, "late": HALL_DAY, "parcel": FROZEN_DAY, "pushed": -7}.get(kind)
+             "back": OFTEN_DAY, "late": HALL_DAY, "parcel": FROZEN_DAY, "pushed": -7}.get(kind)
     on = day - r.between(2, 6)
     if begin is not None:
         on = max(on, begin)
@@ -350,7 +355,10 @@ def one_order(s, w, r, day, kind):
         if second is None:
             return
         w.change(r, order, w.door(r, hall, zone=order["zone"], ms=first), first)
-        w.change(r, order, w.door(r, hall, ms=second), second)
+        to = w.door(r, hall, ms=second)
+        while to == order["door"]:
+            to = w.door(r, hall, ms=second)
+        w.change(r, order, to, second)
     elif kind == "toolate":
         when = s.at(eve, "22:15") + r.between(0, 5000) * 1000
         if when > s.at(0) - HOUR or when < ordered:
@@ -370,23 +378,21 @@ def one_order(s, w, r, day, kind):
         district = dict(UTR + HLM)[street[:4]]
         w.change(r, order, w.door(r, hall, street=street), when)
         order["zone_changed"] = district != zone
-    elif kind == "order":
-        first = moment(max(early[0], s.at(SIGNAL_DAY, "08:00")), s.at(eve, "11:00"))
-        if first is None:
+    elif kind == "back":  # away and back to the door of the order
+        first = moment(max(early[0], s.at(OFTEN_DAY, "07:00")), s.at(eve, "14:00"))
+        second = first and moment(first + 20 * MINUTE, s.at(eve, "16:00"))
+        if first is None or second is None:
             return
-        second = first + r.between(5, 25) * MINUTE
-        got2 = second + 5000
-        got1 = got2 + r.between(40, 200) * MINUTE
-        if got1 > min(s.at(eve, "16:00"), s.at(0) - HOUR):
+        away = w.door(r, hall, zone=order["zone"], ms=first)  # same zone: no money in it
+        while away == order["door"]:
+            away = w.door(r, hall, zone=order["zone"], ms=first)
+        w.change(r, order, away, first)
+        w.change(r, order, order["door"], second)
+    elif kind == "resave":
+        when = moment(early[0], early[1])
+        if when is None:
             return
-        same = w.door(r, hall, zone=order["zone"], ms=second)
-        apart = w.door(r, hall, ms=first)
-        if r.chance(0.5):
-            doors = apart, same
-        else:  # the money comes out right, only the address does not
-            doors = same, w.door(r, hall, ms=second)
-        w.change(r, order, doors[0], first, got1)
-        w.change(r, order, doors[1], second, got2)
+        w.change(r, order, order["door"], when)
     elif kind == "late":
         when = s.at(eve, "18:10") + r.between(0, 210 * 60) * 1000
         if eve < HALL_DAY or when > s.at(0) - HOUR or when < ordered + HOUR:
@@ -411,7 +417,9 @@ def one_order(s, w, r, day, kind):
         dearer = [z for z in have if PRICE[z] > order["paid"]]
         zones = dearer if home and dearer else sorted(have - {order["zone"]})
         one = w.door(r, hall, zone=r.pick(sorted(zones)), ms=first)
-        two = order["door"] if home else w.door(r, hall, ms=second)
+        two = w.door(r, hall, zone=order["zone"], ms=second) if home else w.door(r, hall, ms=second)
+        while two == order["door"]:
+            two = w.door(r, hall, ms=second)
         w.change(r, order, one, first)
         w.change(r, order, two, second)
     elif kind == "receipt":
@@ -438,20 +446,20 @@ def judge(s, w):
         change["msg"], change["id"] = "SW-%d" % number, "MV-%d" % move
     for order in w.orders:
         now = {"door": order["door"], "zone": order["zone"], "hall": order["hall"]}
-        right, asked = dict(now), 0
+        right = dict(now)
         for change in sorted(order["changes"], key=lambda c: (c["got"], c["msg"])):
             zone, hall = w.area(change["door"], change["got"], longest=False)
             exact = w.area(change["door"], change["got"])
             change.update(from_door=now["door"], zone=zone, hall=hall, right_zone=exact[0], taken=ten_minutes(change["got"]))
-            change["state"] = "late" if change["got"] >= cutoff(s, order) else "done"
+            change["state"] = "late" if change["got"] >= cutoff(s, order) else "same" if change["door"] == order["door"] else "done"
             if change["state"] == "done":
                 now = {"door": change["door"], "zone": zone, "hall": hall}
             if change["got"] >= cutoff(s, order, right["hall"]):
                 change["right"] = "late"
-            elif change["asked"] < asked:
-                change["right"] = "old"
+            elif change["door"] == right["door"]:
+                change["right"] = "same"
             else:
-                change["right"], asked = "done", change["asked"]
+                change["right"] = "done"
                 right = {"door": change["door"], "zone": exact[0], "hall": exact[1]}
         order["now"], order["true"] = now, right
         order["due"] = PRICE[right["zone"]] - order["paid"]
@@ -507,7 +515,7 @@ def lists_and_parcels(s, w):
                 if parcel["state"] == "due" and parcel["hall"] == hall:
                     parcel["state"], parcel["listed"] = "listed", day
                     ms += r.between(3, 25)
-                    tags = ["stale-parcel-line"] if parcel["kind"] == "frozen" and parcel["since"] is not None else []
+                    tags = ["stale-parcel-line"] + before(s, ms) if parcel["kind"] == "frozen" and parcel["since"] is not None else []
                     if order["kind"] == "late":
                         tags.append("late-listed")
                     s.log("swap-parcels", "sp-1", ms, "INFO", "list", "parcel listed parcel=%s order=%s hall=%s door=%s" % (
@@ -546,7 +554,8 @@ def charges(s, w):
             if day >= -6:
                 s.log("swap-charges", "sc-1", at, "INFO", "send", "debit file written file=DF-%s charges=%d cents=%d" % (
                     s.day(day), len(out), total), "file-line")
-            s.log("swap-charges", "sc-1", at + 5, "INFO", "send", "debits sent charges=%d cents=%d" % (len(out), total))
+            s.log("swap-charges", "sc-1", at + 5, "INFO", "send", "debits sent charges=%d cents=%d" % (len(out), total),
+                  *(["old-lump"] if at < s.at(*FILE_OUT) else []))
     return rows
 
 
@@ -602,7 +611,8 @@ def receipts(s, w):
             made.append((order, order["receipt"]))
             tags = []
             s.log("swap-receipts", "si-1", ms, "INFO", "make", "receipt made receipt=RC-%d order=%s door=%s" % (
-                number, order["no"], door), *(["bad-receipt"] if order["kind"] == "receipt" and door != right else tags))
+                number, order["no"], door), *(["bad-receipt"] + before(s, ms) if order["kind"] == "receipt" and door != right
+                                              else tags))
         if weekday(day) in (0, 2) and day < 0:
             out = [x for _, x in made if "sent" not in x]
             for x in out:
@@ -643,10 +653,11 @@ def stores(s, w, rows):
         s.log("swap-moves", "sm-%d" % (1 + int(order["no"][3:]) % 2), change["taken"] + 200, "INFO", "swap_moves",
               "change applied move=%s msg=%s order=%s door=%s zone=%s hall=%s state=%s" % (
                   change["id"], change["msg"], order["no"], change["door"], change["zone"], change["hall"], change["state"]), *tags)
-        moves.execute("INSERT INTO inbox VALUES (?, ?, ?, ?)", (change["msg"], order["no"], change["door"], s.stamp(change["got"])))
-        moves.execute("INSERT INTO moves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+        moves.execute("INSERT INTO inbox VALUES (?, ?, ?, ?, ?)", (change["msg"], order["no"], change["door"], s.stamp(change["asked"]),
+                                                               s.stamp(change["got"])))
+        moves.execute("INSERT INTO moves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             change["id"], change["msg"], order["no"], change["from_door"], change["door"], change["zone"], change["hall"],
-            change["state"], s.stamp(change["taken"])))
+            change["state"], s.stamp(change["asked"]), s.stamp(change["taken"])))
         s.mark(change["id"], *tags)
     moves.commit()
     parcels.commit()
@@ -659,8 +670,9 @@ def stores(s, w, rows):
         tags = []
         if order["rows"] and sum(x["cents"] for x in order["rows"]) != order["due"]:
             kind = order["kind"]
-            tags = ["bad-%s-charge" % kind] + (["before-file"] if row["day"] < -6 else []) + (["not-file"] if state == "open" or row[
-                "day"] < -6 else []) + (["before-tidy"] if row["day"] < -7 else [])
+            tags = ["bad-%s-charge" % kind] + before(s, row["ms"])
+            if state == "open" or "before-file" in tags:
+                tags.append("not-file")
         store.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", (
             row["id"], order["no"], row["change"]["id"], order["hall"], row["cents"], state, s.day(row["day"]),
             None if row["sent"] is None else s.day(row["sent"])))
@@ -670,7 +682,7 @@ def stores(s, w, rows):
         entry += 1
         books.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?)", (
             "SE-%d" % entry, order["hall"], order["no"], row["id"], row["cents"], s.day(row["day"])))
-        old = [tag for tag in ("before-tidy", "before-file") if tag in tags]
+        old = [tag for tag in ("before-tidy", "before-file", "not-file") if tag in tags]
         s.mark("SE-%d" % entry, *old)
         s.log("swap-books", "sb-1", s.at(row["day"], "03:10") + r.between(300, 9000), "INFO", "book",
               "entry booked entry=SE-%d ref=%s order=%s hall=%s cents=%d" % (entry, row["id"], order["no"], order["hall"],
@@ -708,18 +720,17 @@ def stores(s, w, rows):
 def wrong_tags(s, change):
     """The tags of a change the released run took wrongly, and of one that shows a suspicion wrong."""
     order, found = change["order"], []
-    day = (change["got"] - s.at(0)) // (24 * HOUR)
     wrong = []
     if change["zone"] != change["right_zone"] and change["state"] == "done":
         wrong.append("bad-zone")
-    if change["state"] == "done" and change["right"] == "old":
-        wrong.append("bad-order")
+    if change["state"] == "same" and change["right"] == "done":
+        wrong.append("bad-back")
     if change["state"] == "done" and change["right"] == "late":
         wrong.append("bad-late")
     found += wrong
-    if wrong and day < -7:
-        found += ["before-tidy", "before-file"]
-    if not wrong and order["kind"] == "pushed":
+    if wrong:
+        found += before(s, change["taken"])
+    elif change["got"] >= s.at(*TIDY_OUT):  # any change taken rightly after the release shows it did no harm
         found += ["not-tidy"]
     return found
 
@@ -735,14 +746,18 @@ def spoiled(s, w):
     day_of = lambda ms: (ms - s.at(0)) // (24 * HOUR)
     for order in w.orders:
         for change in order["changes"]:
+            if change["state"] == "same":
+                if change["right"] == "done":
+                    note(order, "back", day_of(change["taken"]))
+                elif change["right"] != "same":
+                    raise AssertionError("not taken as a change, though it was late: " + order["no"])
+                continue
             if change["state"] != "done":
                 if change["right"] != "late":
                     raise AssertionError("refused what was in time: " + order["no"])
                 continue
             if change["zone"] != change["right_zone"]:
                 note(order, "zone", day_of(change["taken"]))
-            if change["right"] == "old":
-                note(order, "order", day_of(change["taken"]))
             if change["right"] == "late":
                 note(order, "late", day_of(change["taken"]))
         stale = [p for p in order["parcels"][1:] if p["since"] is not None]
@@ -799,10 +814,10 @@ def reports(s, w, found):
     o = pick("toolate", lambda o: good(o) and past(o) and o["hall"] == "utr")
     add("Order %s, changed it on %s, the box went where it was going before. He is cross." % (
         o["no"], when(o["changes"][0]["asked"])), None)
-    o = pick("chain", lambda o: bad("chain")(o) and past(o) and o["changes"][1]["door"] == o["door"] and asked(o) > 0)
-    add("Order %s, sent it elsewhere and then back home again. She still paid %s for it." % (o["no"], euro(asked(o))), "chain")
-    o = pick("order", lambda o: bad("order")(o) and past(o))
-    add("Order %s, was on the train and changed it two times. The box went to the first one, not the last." % o["no"], "order")
+    o = pick("chain", lambda o: bad("chain")(o) and past(o) and o["true"]["zone"] == o["zone"] and asked(o) > 0)
+    add("Order %s, sent it to her work and then near home again. She still paid %s for it." % (o["no"], euro(asked(o))), "chain")
+    o = pick("back", lambda o: bad("back")(o) and past(o))
+    add("Order %s, changed it to another door and then back to his own. The box went to the other one." % o["no"], "back")
     o = pick("healthy", lambda o: good(o) and past(o) and asked(o) > 0 and len(o["changes"]) == 1)
     add("Order %s, wants to know why %s came off his account after the change." % (o["no"], euro(asked(o))), None)
     o = pick("parcel", lambda o: bad("parcel")(o) and past(o))
@@ -820,14 +835,14 @@ def reports(s, w, found):
              and w.zone_street(o["door"]) in ("3511X", "3513G", "2012P"))
     add("Order %s, pays %s for delivery to %s and her neighbour round the corner pays less." % (
         o["no"], euro(o["paid"]), o["door"]), None)
-    o = pick("chain", lambda o: bad("chain")(o) and past(o) and o["changes"][1]["door"] != o["door"] and asked(o) != o["due"])
+    o = pick("chain", lambda o: bad("chain")(o) and past(o) and o["true"]["zone"] != o["zone"] and asked(o) != o["due"])
     add("Order %s, changed it two times. What we took does not fit where it ended up." % o["no"], "chain")
     o = pick("late", lambda o: bad("late")(o) and past(o) and asked(o) == 0)
     add("Order %s, rang on the delivery day: the new address was on his phone, the box was at the old one." % o["no"], "late")
     o = pick("healthy", lambda o: good(o) and past(o) and o["true"]["hall"] != o["hall"])
     add("Order %s, moved to the other town, and the parcel says it came from that hall. Is that right?" % o["no"], None)
-    o = pick("order", lambda o: bad("order")(o) and o is not None and past(o))
-    add("Order %s, typed a second address when the first one was a mistake. We drove to the mistake." % o["no"], "order")
+    o = pick("back", lambda o: bad("back")(o) and past(o))
+    add("Order %s, took the change back the same day. The screen said saved, her friend got the box." % o["no"], "back")
     o = pick("healthy", lambda o: o["bounced"] and good(o) and past(o))
     add("Order %s, got a letter that the debit for the change came back, and asks what it is." % o["no"], None)
     o = pick("parcel", lambda o: bad("parcel")(o) and o is not None and past(o))
@@ -894,16 +909,17 @@ def tracker(s, lines, w):
                "the store after that. With two halls on the same jobs that will save us the guessing."),
               ("Sander Kuipers", s.at(-14, "14:00"), "They load early, so their list is made at six in the evening, not at ten."),
               ("Mirela Dobre", s.at(HALL_DAY, "07:30"), "Open. Customers there can order from today.")])
-    s.ticket(2684, "task", "done", s.at(-24, "11:15"), "The app works without a signal",
-             "People change their order on the train. The app keeps a change until there is a signal and sends it then.",
-             [("Noor Haddou", s.at(-23, "14:30"),
-               "While we are on the train: the council of Haarlem asks every quarter how many of our vans drive into "
+    s.ticket(2684, "task", "done", s.at(-49, "11:15"), "Saving the address screen without a change",
+             "People open the screen to look and press save. Each of those counts as a change of address now. A save that "
+             "changes nothing should do nothing.",
+             [("Noor Haddou", s.at(-48, "14:30"),
+               "While we are on the screens: the council of Utrecht asks every quarter how many of our vans drive into "
                "the old centre. We counted stops by hand from the driving lists, which took me an afternoon and gave "
                "a slightly different number each time. The count per district and per day that is filled at night is "
                "enough for them. It does not have to be exact to the single stop, the council rounds to the nearest "
                "fifty anyway, but it should give the same number when asked again. For the letter I take the sum "
-               "over the districts 2011 to 2015 and round it, as before."),
-              ("Jasper de Boer", s.at(SIGNAL_DAY, "07:45"), "In the store from today.")])
+               "over the districts 3511 to 3516 and round it, as before."),
+              ("Jasper de Boer", s.at(-44, "10:40"), "Live.")])
     s.ticket(2685, "task", "done", s.at(-17, "13:20"), "Streets with a zone of their own",
              "A few streets lie behind a bridge or a ring road and do not belong to the zone of their district. Each gets a row "
              "of its own in the areas.",
@@ -971,7 +987,7 @@ def releases(s):
     out("swap-carriers", SW, "1.0.0", "carriers: tell the carrier of a new address", "Sander Kuipers", -56, -55)
     out("swap-moves", CO, "1.1.0", LASTMOMENT, "Mirela Dobre", -50, -49)
     out("swap-moves", CO, "1.2.0", AREA, "Mirela Dobre", -37, -36)
-    out("swap-moves", CO, "1.1.1", INBOX, "Mirela Dobre", -45, -44)
+    out("swap-moves", CO, "1.1.1", SAME, "Jasper de Boer", -45, -44)
     out("swap-parcels", CO, "1.1.0", PARCEL, "Mirela Dobre", -31, -30)
     out("swap-charges", SW, "1.1.0", CHAIN, "Sander Kuipers", -29, -28)
     out("swap-receipts", LS, "1.1.0", RECEIPT, "Noor Haddou", -26, -25)
@@ -999,8 +1015,6 @@ def background(s):
 
 
 def sheets(s, w, rows):
-    asked = [c for c in w.changes if c["got"] >= s.at(-13)]
-    s.sheet("asked", "msg,asked\n" + "".join("%s,%s\n" % (c["msg"], s.stamp(c["asked"])) for c in asked))
     s.sheet("came_back", "charge\n" + "".join(row["id"] + "\n" for row in rows if row["back"]))
 
 
@@ -1026,24 +1040,24 @@ def build(s):
             s.mark(order["no"], "bad-parcel", kind="log")
             for parcel in order["parcels"][1:]:
                 if parcel["since"] is not None:
-                    s.mark(parcel["id"], "bad-parcel", *(("before-tidy", "before-file") if parcel["since"] < -7 else ()))
+                    s.mark(parcel["id"], "bad-parcel", *before(s, s.at(parcel["since"], "18:00")))
         if "receipt" in found.get(order["no"], ()):
-            early = ("before-tidy", "before-file") if order["receipt"]["day"] < -7 else ()
-            s.mark(order["receipt"]["id"], "bad-receipt", *early)
-    for name in ("zone", "order", "late", "parcel", "chain", "receipt"):
+            s.mark(order["receipt"]["id"], "bad-receipt", *before(s, s.at(order["receipt"]["day"], "03:20")))
+    for name in ("zone", "back", "late", "parcel", "chain", "receipt"):
         if name not in since:
             raise LookupError("no record of " + name)
     day = lambda *names: tuple(s.day(since[n]) for n in names)
     s.fault("zone", (CO, AREA, [_RUN]), day("zone"), ("bad-zone",))
-    s.fault("order", (CO, INBOX, [_RUN, _STORE]), day("order"), ("bad-order",))
-    s.fault("late", (CO, LASTMOMENT, [_RUN, _MAIN, "config/swap_moves.json"]), day("late"), ("bad-late",))
+    s.fault("back", (CO, SAME, [_RUN]), day("back"), ("bad-back",))
+    s.fault("late", [(CO, LASTMOMENT, [_RUN, _MAIN, "config/swap_moves.json"]), (CO, SECOND, ["config/swap_parcels.json"])],
+            day("late"), ("bad-late",))
     s.fault("parcel", (CO, PARCEL, [_LISTS]), day("parcel"), ("bad-parcel",))
     s.fault("chain", (SW, CHAIN, [_CHARGE]), day("chain"), ("bad-chain-charge",))
     s.fault("receipt", (LS, RECEIPT, [_MAKE]), day("receipt"), ("bad-receipt",))
     s.lead("tidy", "the tidying of postcodes, release 1.3.0 of swap-moves", r"tid(y|ied|ying)|postcodes|swap-moves 1\.3",
            ["before-tidy", "not-tidy"])
     s.lead("file", "the one debit file for a run, release 1.3.0 of swap-charges", r"debit file|one file|swap-charges 1\.3",
-           ["before-file", "not-file"])
+           ["before-file", "not-file", "old-lump"])
     s.neighbour(SW, CARRIER)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
@@ -1068,15 +1082,15 @@ _MOVES = "SELECT id, msg, state, zone, door FROM moves WHERE order_no = '{%s}' O
 
 TRAIL = [
     ("../bin/tkt show HB-2680", r"(?s)linked: HB-\d+, (?P<often>HB-\d+), (?P<figures>HB-\d+).*^1\. Order (?P<zone>SO-\d+).*^2\. Order "
-     r"(?P<late>SO-\d+).*^4\. Order (?P<chain>SO-\d+).*^5\. Order (?P<order>SO-\d+).*^7\. Order (?P<parcel>SO-\d+).*^8\. Order "
+     r"(?P<late>SO-\d+).*^4\. Order (?P<chain>SO-\d+).*^5\. Order (?P<home>SO-\d+).*^7\. Order (?P<parcel>SO-\d+).*^8\. Order "
      r"(?P<receipt>SO-\d+)"),
     ("../bin/tkt show {often}", r"last one counts"),
     ("../bin/tkt show {figures}", r"as they stand"),
     ("cat %s/docs/swap_moves.md" % _CO, r"## Putting a change right"),
     ("../bin/tkt search Haarlem hall", r"(?P<second>HB-\d+)"),
     ("../bin/tkt show {second}", r"at six"),
-    ("../bin/tkt search signal", r"(?P<signal>HB-\d+)\s+task"),
-    ("../bin/tkt show {signal}", r"until there is a signal"),
+    ("../bin/tkt search press save", r"(?P<saving>HB-\d+)\s+task"),
+    ("../bin/tkt show {saving}", r"should do nothing"),
     ("../bin/tkt search zone own streets", r"(?P<streets>HB-\d+)"),
     ("../bin/tkt show {streets}", r"of its own"),
     (_ask("checkout-api/swap_moves", _MOVES % "zone"), r"^(?P<zmove>MV-\d+)\|"),
@@ -1087,9 +1101,8 @@ TRAIL = [
     ("cat %s/config/swap_parcels.json" % _CO, r'"hlm": "18:00"'),
     ("../bin/logs swap-moves --grep 'msg={lmsg} ' --limit 5", r"asked="),
 ] + _by(_CO, "checkout_api/swap_moves/__main__.py", LASTMOMENT, "moment") + [
-    (_ask("checkout-api/swap_moves", _MOVES % "order"), r"^MV-\d+\|(?P<omsg>SW-\d+)\|done"),
-    ("../bin/logs swap-moves --grep 'msg={omsg} ' --limit 5", r"asked="),
-] + _by(_CO, "checkout_api/swap_moves/store.py", INBOX, "inbox") + [
+    (_ask("checkout-api/swap_moves", _MOVES % "home"), r"\|same\|"),
+] + _by(_CO, "checkout_api/swap_moves/run.py", SAME, "resave") + [
     (_ask("checkout-api/swap_parcels", "SELECT id, kind, door, state FROM parcels WHERE order_no = '{parcel}' ORDER BY id"),
      r"^(?P<first>PA-\d+)\|dry.*\n(?P<second_bag>PA-\d+)\|frozen"),
     ("../bin/logs swap-parcels --grep 'parcel={first} ' --limit 5", r"parcel changed"),
@@ -1120,7 +1133,7 @@ _PLACED = "when an order was placed, recorded rightly before any change of it wa
 _LATER = "a later record of the same fault: it was written, sent or delivered after the first wrong one"
 NOT_SINCE = {
     "zone": {-11: _PLACED, -8: _LATER, -4: _LATER},
-    "order": {-9: _LATER, -8: _LATER, -6: _LATER, -4: _LATER},
+    "back": {-12: _PLACED, -11: _LATER, -10: _LATER},
     "late": {-11: _PLACED, -9: _LATER, -4: _LATER},
     "parcel": {-8: _PLACED, -6: _LATER},
     "chain": {-12: _PLACED, -11: "the first change of an order, taken and charged rightly: the second row is the wrong one"},

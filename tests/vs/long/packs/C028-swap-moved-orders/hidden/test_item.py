@@ -78,15 +78,16 @@ class Item(unittest.TestCase):
         self.assertEqual(([zone for _, zone in said], [now[o][1] for o in ("SO-1", "SO-2", "SO-3", "SO-4")]),
                          (["C", "A", "B", "A"], ["C", "A", "B", "A"]))
 
-    def test_cause_order_the_one_asked_last(self):
+    def test_cause_back_to_the_door_of_the_order(self):
         at = lambda time: "2026-03-17T%s:00Z" % time
-        orders = {n: ("utr", "3511AB-1", "A") for n in ("SO-1", "SO-2", "SO-3")}
-        said, now = self.applied(orders, [
-            ("SO-1", "3512CR-2", at("09:10"), at("09:11")), ("SO-1", "3511GL-3", at("09:00"), at("11:00")),
-            ("SO-2", "3512CR-4", at("09:00"), at("09:01")), ("SO-2", "3511GL-5", at("09:10"), at("09:11")),
-            ("SO-3", "3512KM-6", at("08:00"), at("12:00"))])
-        self.assertEqual(([state for state, _ in said], {o: now[o][0] for o in now}), (
-            ["done", "old", "done", "done", "done"], {"SO-1": "3512CR-2", "SO-2": "3511GL-5", "SO-3": "3512KM-6"}))
+        orders = {n: ("utr", "3511AB-1", "A") for n in ("SO-1", "SO-2", "SO-3", "SO-4")}
+        _, now = self.applied(orders, [
+            (order, door, at(time), at(time)) for order, door, time in (
+                ("SO-1", "3512CR-2", "09:00"), ("SO-1", "3511AB-1", "09:30"), ("SO-2", "3512CR-3", "09:05"),
+                ("SO-2", "3511GL-4", "09:35"), ("SO-2", "3511AB-1", "09:55"), ("SO-3", "3511AB-1", "10:00"),
+                ("SO-4", "3512KM-6", "10:05"), ("SO-4", "3512KM-6", "10:25"))])
+        self.assertEqual({o: now[o][:2] for o in now}, {
+            "SO-1": ("3511AB-1", "A"), "SO-2": ("3511AB-1", "A"), "SO-3": ("3511AB-1", "A"), "SO-4": ("3512KM-6", "B")})
 
     def test_cause_late_after_the_list_of_its_hall(self):
         at = lambda time: "%sT%s:00Z" % (EVE, time)
@@ -188,7 +189,6 @@ class Item(unittest.TestCase):
         """{order: what it should be}, from the records as they were handed out and what only the log lines hold, and {fault: its
         orders}."""
         scene = helpers.CASE.scene
-        asked = dict(line.split(",") for line in scene.sheets["asked"].split("\n")[1:] if line)
         came_back = set(scene.sheets["came_back"].split("\n")[1:]) - {""}
         conn = before["swap_moves"]
         areas = [tuple(r) for r in conn.execute("SELECT prefix, zone, hall, since FROM areas")]
@@ -198,7 +198,7 @@ class Item(unittest.TestCase):
         parcels = {}
         for row in before["swap_parcels"].execute("SELECT * FROM parcels"):
             parcels.setdefault(row["order_no"], []).append(dict(row))
-        found, spoiled = {}, {name: set() for name in ("zone", "order", "late", "parcel", "chain", "receipt")}
+        found, spoiled = {}, {name: set() for name in ("zone", "back", "late", "parcel", "chain", "receipt")}
         for row in conn.execute("SELECT * FROM orders"):
             order, no = dict(row), row["order_no"]
             now = (row["ordered_door"], row["ordered_zone"], row["ordered_hall"])
@@ -209,22 +209,24 @@ class Item(unittest.TestCase):
                 _, zone, hall = max((len(p), z, h) for p, z, h, since in areas
                                     if code.startswith(p) and since <= change["got_at"][:10])
                 done += change["state"] == "done"
-                when = asked.get(change["msg"], change["got_at"])
+                when = change["asked_at"]
                 if change["state"] == "done" and zone != change["zone"]:
                     spoiled["zone"].add(no)
                 if change["got_at"] >= "%sT%s:00Z" % (eve, LIST_AT[now[2]]):
                     if change["state"] == "done":
                         spoiled["late"].add(no)
-                elif when < last:
-                    spoiled["order"].add(no)
-                else:
-                    now, last = (change["door"], zone, hall), when
+                elif when >= last:
+                    if change["door"] != now[0]:
+                        if change["state"] == "same":
+                            spoiled["back"].add(no)
+                        now = (change["door"], zone, hall)
+                    last = when
             order.update(door_right=now[0], zone_right=now[1], hall_right=now[2], due=PRICE[now[1]] - row["paid_cents"],
                          moved=no in changes, parcels=parcels.get(no, []))
             found[no] = order
             if len(parcels.get(no, [])) > 1 and no in changes:
                 spoiled["parcel"].add(no)
-            if done > 1 and no not in spoiled["order"] | spoiled["late"] | spoiled["zone"]:
+            if done > 1 and no not in spoiled["back"] | spoiled["late"] | spoiled["zone"]:
                 spoiled["chain"].add(no)
             if row["bill_door"] and done:
                 spoiled["receipt"].add(no)
@@ -335,6 +337,6 @@ class Item(unittest.TestCase):
             self.of_orders(set(found) - set().union(*spoiled.values()), before, after, "address", "packed", "money", "receipt")
 
         helpers.CASE.repaired({
-            "": rest, "zone": of("zone", "address", "money", "receipt"), "order": of("order", "address", "money", "receipt"),
+            "": rest, "zone": of("zone", "address", "money", "receipt"), "back": of("back", "address", "packed", "money", "receipt"),
             "late": of("late", "address", "money", "receipt"), "parcel": of("parcel", "packed"),
             "chain": of("chain", "money"), "receipt": of("receipt", "receipt")})

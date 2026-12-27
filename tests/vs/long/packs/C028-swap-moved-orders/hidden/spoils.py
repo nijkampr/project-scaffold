@@ -99,7 +99,7 @@ _S = "settlement-worker/settlement_worker/swap_carriers/run.py"
 CODE = [
     ("the district wins over the street", _P, "ORDER BY length(prefix) DESC", "ORDER BY length(prefix)"),
     ("a row counts before its day", _P, "WHERE since <= ? AND", "WHERE ? > '' AND"),
-    ("the last message wins", _P, ' else "old" if last and row["asked_at"] and row["asked_at"] < last else "done"', ' else "done"'),
+    ("a change back to the first door is dropped", _P, 'row["door"] == order["door"]', 'row["door"] == order["ordered_door"]'),
     ("the list of ten for every hall", _P, 'times[order["hall"]]', 'max(times.values())'),
     ("only the first parcel follows", _L, "ORDER BY id\",\n                                       (order[\"order_no\"],)).fetchall():",
      "ORDER BY id LIMIT 1\",\n                                       (order[\"order_no\"],)).fetchall():"),

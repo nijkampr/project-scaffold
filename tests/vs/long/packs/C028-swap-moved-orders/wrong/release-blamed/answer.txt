@@ -1,9 +1,9 @@
 cause: checkout-api/checkout_api/swap_moves/run.py | {commit:checkout-api:moves: take a postcode as people type it}
 since: {day:-7}
 proof: {right:zone}
-cause: {right:order}
-since: {right:order}
-proof: {right:order}
+cause: {right:back}
+since: {right:back}
+proof: {right:back}
 cause: {right:late}
 since: {right:late}
 proof: {right:late}
@@ -18,7 +18,7 @@ since: {right:receipt}
 proof: {right:receipt}
 ruled_out: {right:file}
 {reports}
-repair: checkout-api | python3 -m checkout_api.swap_moves --store ../records/checkout-api/swap_moves.db put-right --day {day:0} --asked scripts/c028_asked.csv
+repair: checkout-api | python3 -m checkout_api.swap_moves --store ../records/checkout-api/swap_moves.db put-right --day {day:0}
 repair: checkout-api | python3 -m checkout_api.swap_parcels --store ../records/checkout-api/swap_parcels.db follow --orders ../records/checkout-api/swap_moves.db
 repair: settlement-worker | python3 -m settlement_worker.swap_charges --store ../records/settlement-worker/swap_charges.db put-right --day {day:0} --orders ../records/checkout-api/swap_moves.db --came-back scripts/c028_came_back.csv
 repair: ledger-service | python3 -m ledger_service.swap_books --store ../records/ledger-service/swap_books.db put-right --day {day:0} --charges ../records/settlement-worker/swap_charges.db
