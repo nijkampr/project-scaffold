@@ -501,12 +501,14 @@ class Scene:
         return {i for tag in lead["tags"] for i in self.tags[tag]}
 
     def _cited(self, lines):
-        """For each lead the ids of the ruled_out lines about it, line by line. A line that names more than one suspicion
-        counts for those it has a clearing id of, and for all it names when it clears none."""
-        found = [[] for _ in self.truth["leads"]]
+        """For each lead the ids of the ruled_out lines about it, line by line. A line names a lead by the words before the bar,
+        or by the id of a release there that clears it. A line that names more than one suspicion counts for those it has a
+        clearing id of, and for all it names when it clears none."""
+        found, releases = [[] for _ in self.truth["leads"]], {d["id"] for d in self.deploys}
         for what, _, why in lines:
-            ids = self._ids([why])
-            named = [n for n, lead in enumerate(self.truth["leads"]) if re.search(lead["called"], what, re.I)]
+            ids, released = self._ids([why]), self._ids([what]) & releases
+            named = [n for n, lead in enumerate(self.truth["leads"])
+                     if re.search(lead["called"], what, re.I) or released & self._clears(lead)]
             for n in [n for n in named if ids & self._clears(self.truth["leads"][n])] or named:
                 found[n].append(ids)
         return found
