@@ -447,6 +447,12 @@ vs -- --rescore "$src/again" --out "$src"
 t "rescore: a folder inside the source is refused" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/again" ] && [ "$(sums "$src")" = "$was" ]'
 ln -s "$src" "$tmp/link-to-src"; vs -- --rescore "$tmp/link-to-src/again" --out "$src"
 t "rescore: also inside it through a link" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/again" ]'
+upper="$(dirname "$src")/$(basename "$src" | tr a-z A-Z)"
+if [ -e "$upper" ]; then  # a file system that takes another letter case for the same folder
+  vs -- --rescore "$upper/rec/new2" --out "$src"
+  t "rescore: also inside it through another letter case" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/rec/new2" ] && [ "$(sums "$src")" = "$was" ]'
+  rm -rf "${src:?}/rec/new2"
+fi
 vs -- --rescore "$tmp/rescored-none" --out "$tmp/no-such-folder"
 t "rescore: a source without runs is refused and nothing is made" '[ "$rc" = 2 ] && [ ! -e "$tmp/rescored-none" ]'
 : > "$tmp/checkout/dirty"; vs -- --rescore "$tmp/rescored-dirty" --out "$src"; rm "$tmp/checkout/dirty"

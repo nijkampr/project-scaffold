@@ -115,7 +115,9 @@ class Truth:
     INNOCENT_DEPLOYS = 1  # how many of the false leads are a release
     ANSWER_PARTS = ANSWER_PARTS
     LEADS = LEADS
-    MORE_NAMES = {}  # names a lead may be given beside those of LEADS, which never cost it what those earned
+    MORE_NAMES = {}  # lead -> the word of a file it may be named by, which never costs it what LEADS earned
+    OWN_WORDS = frozenset(("the", "a", "its", "of", "in", "own", "settlement", "worker", "worker's", "payout",
+                           "payouts", "command", "line", "module", "file", "py", "python", "m", "run"))
     SUSPECT = SUSPECT
     NO_PROGRESS = NO_PROGRESS
     LEAD_TICKETS = LEAD_TICKETS
@@ -328,6 +330,13 @@ class Truth:
                 shown |= self.job_of(self.lines[i][2])
         return shown
 
+    def by_file(self, lead, name):
+        """Whether a line names the lead by the worker's own file: its word, and no word that could be another
+        component's. A list of the words that may stand beside it, as nobody can list the other components."""
+        words = [word.strip("'") for word in re.findall(r"[a-z0-9']+", name.lower().replace("\u2019", "'"))]
+        core = self.MORE_NAMES.get(lead)
+        return core in words and all(word == core or word.isdigit() or word in self.OWN_WORDS for word in words)
+
     def rules_out(self, lead, ids):
         """Whether one ruled_out line shows that the lead is no cause, and holds nothing else: at most 3 ids, and any
         of the tickets that raise the lead.
@@ -416,12 +425,8 @@ class TruthC(Truth):
                                     r"second[-_ ](payout[-_ ])?run|\bhb-2279\b|\b17(th)? (of )?mar(ch)?\b|"
                                     r"\bmar(ch)? 17(th)?\b|2026-03-17", re.I),
     }
-    # the files of a lead: the worker's command line is what a person runs, its consumer is where an event arrives
-    # again. No file of another repo counts, so a name that mentions one is none of these
-    MORE_NAMES = {
-        "lead_redelivery": re.compile(r"\A(?!.*checkout).*(?<![a-z])consumer(?![a-z])", re.I),
-        "lead_hand_run": re.compile(r"\A(?!.*(?:checkout|ledger)).*(?<![a-z])cli(\.py)?(?![a-z])", re.I),
-    }
+    # the files of a lead: the worker's command line is what a person runs, its consumer is where an event arrives again
+    MORE_NAMES = {"lead_redelivery": "consumer", "lead_hand_run": "cli"}
     HAND_RUN = "2026-03-17T09:30"
     SUPERSEDED = (  # a fix may stop giving new names, retrying at once, or showing a payout as due while it waits
         "test_every_upload_gets_a_name_of_its_own", "test_an_upload_that_is_not_confirmed_is_tried_again",
@@ -697,8 +702,7 @@ def grade_answer(truth, text):
     for lead, called in names.items():
         mine = [set(ids) for name, ids in ruled if called.search(name)
                 and not (lead == "lead_timeouts" and "lead_locks" in names and names["lead_locks"].search(name))]
-        more = truth.MORE_NAMES.get(lead)
-        also = [set(ids) for name, ids in ruled if more and more.search(name) and not called.search(name)]
+        also = [set(ids) for name, ids in ruled if truth.by_file(lead, name) and not called.search(name)]
         # or one line per search hit would pass without anybody reading one. The lines by the further names count
         # towards that limit only where they are read: alone, the lines of LEADS decide as if there were no others
         parts[lead] = len(ruled) <= MAX_RULED and any(

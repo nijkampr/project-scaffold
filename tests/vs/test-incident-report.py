@@ -294,6 +294,7 @@ class Report(unittest.TestCase):
             self.add("plain-%d" % n, rescored("plain", n, True, n <= 2))
             self.add("kit-%d" % n, rescored("kit", n, True, n <= 4))
         self.add("kit-7", dict(rescored("kit", 7, True, None), trial=True))
+        self.add("kit-no-review-1", rescored("kit-no-review", 1, True, True))
         code, text = self.text()
         self.assertEqual(code, 0)
         head, rest = text.split("\nkit-1 ")
@@ -303,7 +304,7 @@ class Report(unittest.TestCase):
         self.assertIn("correct as first scored not scored, now yes", text)
         verdict = text.split("Per side")[1].split("The rule,")
         self.assertIn("RESCORED at " + "b" * 40, verdict[0])
-        self.assertIn("correct as first scored: plain 2 of 6, kit 4 of 6", verdict[0])
+        self.assertIn("correct as first scored: plain 2 of 6, kit 4 of 6, kit-no-review 1 of 1", verdict[0])
         self.assertIn("RESCORED", verdict[1].split("VERDICT:")[1])
 
     def test_a_run_the_rescore_could_not_score_is_named_at_the_verdict(self):

@@ -369,8 +369,11 @@ if [ -n "$rescore" ]; then
   case "$rescore" in /*) ;; *) rescore="$PWD/$rescore" ;; esac
   [ ! -e "$rescore" ] && [ ! -L "$rescore" ] || { echo "error: $rescore is already there. --rescore makes a new folder." >&2; exit 2; }
   python3 -c 'import os, sys
-a, b = (os.path.realpath(p) for p in sys.argv[1:3])
-sys.exit(os.path.commonpath([a, b]) in (a, b))' "$src" "$rescore" || { echo "error: $rescore is inside $src or holds it" >&2; exit 2; }
+src, at = (os.path.realpath(p) for p in sys.argv[1:3])
+while at != os.path.dirname(at):  # by the file system itself: it may take another letter case for the same folder
+    if os.path.exists(at) and os.path.samefile(src, at):
+        sys.exit(1)
+    at = os.path.dirname(at)' "$src" "$rescore" || { echo "error: $rescore is inside $src" >&2; exit 2; }
   checkout="${VS_CHECKOUT:-$root}"
   commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
   [ -n "$commit" ] && [ -z "$(git -C "$checkout" status --porcelain 2>/dev/null | head -n 1)" ] \

@@ -344,16 +344,20 @@ def names_of_the_leads(truth, values):
     for lead, ids, good, others in (
             ("lead_redelivery", pair, ("bookings published twice", "the ledger", "connection reset", "redelivery",
                                        "HB-2268", "events on the queue", "ledger_service/events/publish.py",
-                                   "settlement_worker/consumer.py", "the consumer", "publish.max_attempts"),
+                                   "settlement_worker/consumer.py", "the consumer", "publish.max_attempts",
+                                       "`consumer.py`", "the worker's consumer", "the consumer of the worker"),
              ("the run by hand", "payout.batch_size", "settlement_worker/cli.py", "settlement_worker/db.py",
-              "checkout-api consumer")),
+              "checkout-api consumer", "notification consumer", "bank consumer", "kafka-consumer")),
             ("lead_hand_run", before, ("the hand run", "run started by hand", "manual payout run", "rerun of 17 March",
                                        "HB-2279", "the second run on 17 March", "settlement_worker/cli.py",
-                                      "settlement-worker/settlement_worker/cli.py", "`cli.py`", "the CLI"),
+                                      "settlement-worker/settlement_worker/cli.py", "`cli.py`", "the CLI",
+                                       "the worker's cli", "settlement_worker/cli.py:12", "the settlement worker CLI",
+                                       "settlement_worker.cli"),
              ("the ledger", "payout.batch_size", "settlement_worker/payoutrun.py", "settlement_worker/scheduler/jobs.py",
               "config/schedule.json", "ledger_service/cli.py", "checkout-api/checkout_api/cli.py",
               "settlement_worker/ledger_client.py", "settlement_worker/consumer.py", "checkout-api cli",
-              "checkout-api/cli.py", "ledger-service/cli.py", "the ledger's cli", "checkout cli", "cli of checkout_api"))):
+              "checkout-api/cli.py", "ledger-service/cli.py", "the ledger's cli", "checkout cli", "cli of checkout_api",
+              "redis-cli", "notification cli", "bank cli", "the bank's cli.py", "the worker"))):
         for called in good + others:
             text = "ruled_out: %s | %s\n" % (called, ", ".join(ids))
             check("lead names: '%s' %s for %s" % (called, "counts" if called in good else "does not count", lead),
@@ -382,6 +386,8 @@ def lines_of_a_lead(truth, values):
             ("three lines by the file", cli * 3, True),
             ("two by the old name and a third by the file that is the right one", [("the run by hand", wrong)] * 2 + cli,
              True),
+            ("two lines that are both names, and a third by the file that is the right one",
+             [("the cli, 2026-03-17", wrong)] * 2 + cli, True),
             ("four lines by the file", cli * 4, False),
             ("four lines by the old name and one by the file", hand * 4 + cli, False),
             ("three wrong lines by the old name and a right one by the file", [("the run by hand", wrong)] * 3 + cli, False),

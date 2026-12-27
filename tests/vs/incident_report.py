@@ -175,9 +175,10 @@ def rescore_lines(found):
         return []
     of_side = [(n, r) for n, r in again.items() if not r.get("trial") and ".old." not in n]
     firsts = []
-    for side in ("plain", "kit"):
+    for side in SIDES:
         mine = [r for _, r in of_side if r["side"] == side]
-        firsts.append("%s %d of %d" % (side, sum(r["rescored"].get("was_correct") is True for r in mine), len(mine)))
+        if mine:
+            firsts.append("%s %d of %d" % (side, sum(r["rescored"].get("was_correct") is True for r in mine), len(mine)))
     out = ["RESCORED at %s: this is not the result the runs were first given." % ", ".join(
         sorted({r["rescored"]["commit"] for r in again.values()})), "  correct as first scored: %s" % ", ".join(firsts)]
     lost = [n for n, r in again.items() if not r.get("score")]
