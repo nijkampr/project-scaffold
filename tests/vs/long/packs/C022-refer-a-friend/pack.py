@@ -168,7 +168,7 @@ SOURCES = {
               ("logs:refer-returns", r"refund booked .* kind=line cents="), ("logs:refer-costs", r"cost booked"),
               ("logs:refer-invites", r"invite taken"), ("ledger-service/docs/refer_costs.md", r"the cents of each grant|both sides")],
     "repair": [("HB-2628", r"as they stand"), ("settlement-worker/docs/refer_rewards.md", r"## Putting credit right"),
-               ("settlement-worker/docs/refer_rewards.md", r"the night after that delivery"),
+               ("settlement-worker/docs/refer_rewards.md", r"the night after the day it was handed over"),
                ("settlement-worker/docs/refer_rewards.md", r"turns out not to count is taken back"),
                ("settlement-worker/docs/refer_rewards.md", r"taken back by mistake"),
                ("settlement-worker/docs/refer_returns.md", r"## Putting it right"),
@@ -327,6 +327,11 @@ class World:
     def order(self, r, account, ms, cents, deliver):
         """An order that is placed at ms and handed over on the day deliver (None: it is cancelled before)."""
         number = "TR%d" % self.number("TR", r)
+        # a friend's credit that a night missed has one amount: the day after, the day of and the night after the message
+        # came in agree, because no friend gets an order the day before the amounts change or hears of an older one later
+        friend = all(account is not x for x in self.regulars)
+        if friend and deliver == -7:
+            deliver = van_day(-6)
         self.at(ms, "place", number, account["id"], account["depot"], cents)
         if deliver is not None:
             south = account["depot"] == "south"
@@ -334,6 +339,8 @@ class World:
             came = handed + r.between(2000, 90000)
             if not south and deliver >= OFFLINE_DAY and r.chance(0.8):
                 came = self.s.at(deliver + (2 if r.chance(0.1) else 1), "06:00") + r.between(0, 3 * HOUR)
+                if friend and deliver < -7 and came >= self.s.at(-7, "02:40"):
+                    came = handed + r.between(2000, 90000)
             self.at(came, "deliver", number, handed)
         return number
 
@@ -690,8 +697,10 @@ def harm(s, w, found, facts):
             days["books"].append(entry["day"])
             for key in [ident, entry["id"]] + [g["id"] for g in grants]:
                 tag(s, w, key, "books")
-        if grants and grants[0]["day"] >= RATE_DAY and not tags - {"books"}:
-            tag(s, w, grants[0]["id"], "right-after")
+        # credit that a night gave rightly since release 1.3.0 (day -14, out after that day's run) shows the amounts are not it
+        if grants and grants[0]["day"] > -14 and not tags - {"books"}:
+            for key in [ident] + [g["id"] for g in grants]:
+                tag(s, w, key, "right-after")
     return days
 
 
@@ -718,7 +727,7 @@ def reports(s, w, found, facts):
             invite["inviter"], first["order"], day(first["day"])), name
 
     lines.append(missed("late", lambda f: north(f) and f["first"]["day"] <= -8))
-    lines.append(missed("first", lambda f: f["first"]["depot"] == "south" and f["first"]["day"] <= -7))
+    lines.append(missed("first", lambda f: f["first"]["depot"] == "south" and f["first"]["day"] <= -6))
     ident, invite, fact = pick(lambda i, v, f, t: only(t, "part") and v["day"] >= -24 and f["grants"][1]["state"] == "withdrawn")
     lines.append(("Customer %s had credit for inviting a friend. It is off her account and she has not spent a thing (%s)." % (
         invite["inviter"], ident), "part"))
@@ -757,7 +766,8 @@ def reports(s, w, found, facts):
     lines.append(("Customer %s: a neighbour used her code (%s), and she has heard of no credit." % (invite["inviter"], ident), None))
     lines.append(missed("first", lambda f: -5 <= f["first"]["day"] <= -1))
     ident, invite, fact = pick(lambda i, v, f, t: clean(t) and v["state"] == "open" and not f["grants"] and f["orders"]
-                               and f["first"] is None and f["orders"][-1]["state"] == "placed" and v["day"] >= -3)
+                               and f["first"] is None and f["orders"][-1]["state"] == "placed" and v["day"] >= -3
+                               and not any(o["state"] == "cancelled" for o in f["orders"] + f["all"]))
     lines.append(("Customer %s: her friend ordered (%s) and she is still waiting for the credit." % (
         invite["inviter"], fact["orders"][-1]["order"]), None))
     ident, invite, fact = pick(lambda i, v, f, t: clean(t) and len(f["grants"]) == 2 and f["grants"][0]["day"] < RATE_DAY - 1
@@ -882,7 +892,7 @@ NOT_SINCE = {
         -14: "after the day it began: the day an order was placed",
         -13: "after the day it began: a log line that names one of its records, the day of a delivery",
         -12: "after the day it began: the day a message about credit was due, the day an order was placed, the day credit was given",
-        -11: "after the day it began: the day of a delivery",
+        -11: "after the day it began: the day credit was taken back, the day of a delivery",
         -10: "after the day it began: the day a message about credit was due, the day credit was given",
     },
     "first": {
@@ -893,13 +903,15 @@ NOT_SINCE = {
     },
     "late": {
         -399: "before anything was off: the day an account was opened",
-        -17: "before anything was off: the day of a sign-up",
+        -379: "before anything was off: the day an account was opened",
+        -14: "before anything was off: the day of a sign-up",
         -12: "before anything was off: a log line that names one of its records, the day of a sign-up",
         -11: "before anything was off: the day an order was placed",
+        -10: "before anything was off: the day an order was placed",
     },
     "part": {
         -398: "before anything was off: the day an account was opened",
-        -381: "before anything was off: the day an account was opened",
+        -388: "before anything was off: the day an account was opened",
         -21: "before anything was off: the day of a sign-up",
         -18: "before anything was off: the day of a sign-up",
         -15: "before anything was off: the day an order was placed",
@@ -910,9 +922,10 @@ NOT_SINCE = {
     "books": {
         -15: "before anything was off: the day of a sign-up",
         -13: "before anything was off: the day of a sign-up",
+        -12: "before anything was off: a log line that names one of its records",
         -11: "before anything was off: a log line that names one of its records",
-        -10: "before anything was off: a log line that names one of its records",
-        -3: "after the day it began: the day credit was taken back",
+        -4: "after the day it began: the day credit was taken back",
+        -2: "after the day it began: the day credit was taken back",
     },
 }
 

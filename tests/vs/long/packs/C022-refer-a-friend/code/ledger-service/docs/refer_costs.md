@@ -5,6 +5,8 @@ marketing account (`entries`). On Monday at 07:00 the statement of the week befo
 
 - The account is for the credit that was given, both sides, with the cents of each grant. It stays when credit is used,
   taken back or lapses: that is settled at the end of the year.
+- A side is booked once. A grant that was restored as a new row (`refer_rewards`) is the same credit and gets no
+  second line.
 - Both sides of an invitation get the same amount.
 
 ## Putting an entry right

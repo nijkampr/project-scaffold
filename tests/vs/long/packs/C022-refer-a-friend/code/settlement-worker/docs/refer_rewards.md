@@ -16,7 +16,7 @@ friend has had a delivery. A side has one grant, `GR-...`, with the account, the
 
 ## Putting credit right
 
-- Credit that a night missed is given with the amounts that the night after that delivery would have used, not those of
+- Credit that a night missed is given with the amounts that the night after the day it was handed over would have used, not those of
   today. The grant is for the order that should have had it.
 - Credit of an invitation that turns out not to count is taken back: its `active` grants go to `withdrawn`. What a customer
   has spent is not asked back, so a `used` grant stays `used`.

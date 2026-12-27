@@ -1,10 +1,10 @@
 diff --git a/docs/refer_costs.md b/docs/refer_costs.md
-index 2a17bf4..4b3f362 100644
+index 9854cab..13b8726 100644
 --- a/docs/refer_costs.md
 +++ b/docs/refer_costs.md
-@@ -8,5 +8,6 @@ On Monday at 07:00 the statement of the week before goes to finance (`statements
- - The account is for the credit that was given, both sides, with the cents of each grant. It stays when credit is used,
-   taken back or lapses: that is settled at the end of the year.
+@@ -10,5 +10,6 @@ On Monday at 07:00 the statement of the week before goes to finance (`statements
+ - A side is booked once. A grant that was restored as a new row (`refer_rewards`) is the same credit and gets no
+   second line.
 -- Both sides of an invitation get the same amount.
 +- The two sides of an invitation can have different amounts.
 +- `put-right` adds the corrections for lines that differ from what was given.

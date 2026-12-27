@@ -16,7 +16,7 @@ index b9ede40..29a5e89 100644
 +stay: they say what happened. `put-right --invites FILE --refunds CSV` does it, with the cents of each line from the log
 +lines.
 diff --git a/docs/refer_rewards.md b/docs/refer_rewards.md
-index c2443ec..672665d 100644
+index 21c0659..e3c09a4 100644
 --- a/docs/refer_rewards.md
 +++ b/docs/refer_rewards.md
 @@ -5,8 +5,8 @@ friend has had a delivery. A side has one grant, `GR-...`, with the account, the
@@ -125,10 +125,10 @@ index 0000000..c04cf0a
 +    main(*sys.argv[1:])
 diff --git a/scripts/c022_refunds.csv b/scripts/c022_refunds.csv
 new file mode 100644
-index 0000000..a610f3c
+index 0000000..9d8d1c0
 --- /dev/null
 +++ b/scripts/c022_refunds.csv
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,40 @@
 +{sheet:refunds}
 diff --git a/settlement_worker/refer_returns/back.py b/settlement_worker/refer_returns/back.py
 index 30e8b0b..4972896 100644

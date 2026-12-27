@@ -16,7 +16,7 @@ index b9ede40..29a5e89 100644
 +stay: they say what happened. `put-right --invites FILE --refunds CSV` does it, with the cents of each line from the log
 +lines.
 diff --git a/docs/refer_rewards.md b/docs/refer_rewards.md
-index c2443ec..c71d1c5 100644
+index 21c0659..589771b 100644
 --- a/docs/refer_rewards.md
 +++ b/docs/refer_rewards.md
 @@ -5,8 +5,9 @@ friend has had a delivery. A side has one grant, `GR-...`, with the account, the
@@ -53,7 +53,7 @@ index 7a04f5e..885b65c 100644
  - `depots` in `config/refer_welcome.json` says which depots pack boxes, unless the host has a setting of its own (`deploys
 diff --git a/scripts/c022_refunds.csv b/scripts/c022_refunds.csv
 new file mode 100644
-index 0000000..a610f3c
+index 0000000..9d8d1c0
 --- /dev/null
 +++ b/scripts/c022_refunds.csv
 @@ -0,0 +1,1 @@
