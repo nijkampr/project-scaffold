@@ -806,7 +806,7 @@ class World:
             if row["kind"] == "quote":
                 continue
             if row["kind"] == "withdrawn":
-                self.dropped.append({"ref": row["ref"], "supplier": row["supplier"], "day": day})
+                self.dropped.append({"ref": row["ref"], "supplier": row["supplier"], "sku": row["sku"], "day": day})
                 continue
             ms += r.between(2, 20)
             cents = -row["cents"] if row["kind"] == "old" else row["cents"]
@@ -856,8 +856,16 @@ class World:
                 self.books_db.executemany("INSERT INTO statement_lines VALUES (?, ?, ?)",
                                           [(ident, sku, cents) for sku, cents in sorted(by.items())])
             tags = [t for t in ("recipe",) if any(t in e["tags"] for e in rows)]
-            if any(x["supplier"] == supplier and monday - 7 <= x["day"] < monday for x in self.dropped):
+            gone = {x["sku"] for x in self.dropped if x["supplier"] == supplier and monday - 7 <= x["day"] < monday}
+            if gone:
                 tags.append("kinds")
+            if monday >= LINES_DAY:
+                for sku in sorted(by):
+                    wrong = ["kinds"] if sku in gone else []
+                    if any(e["sku"] == sku and "recipe" in e["tags"] for e in rows):
+                        wrong.append("recipe")
+                    if wrong:
+                        s.mark("%s %s" % (ident, sku), *wrong)
             tags += self.side(ms, tags) if tags else []
             extra = ["kinds-statement"] if "kinds" in tags else []
             s.mark(ident, *(tags + extra))
@@ -1276,10 +1284,16 @@ def build(s):
     s.fault("name", (SW, NAMES, [_CREDIT]), (s.day(ORGANIC_DAY),), ("name", "name-line"))
     s.fault("kinds", [(LS, OLD_SYSTEM, [_BOOK]), (SW, WITHDRAW, [_SHARE])], (s.day(WITHDRAW_DAY), s.day(WITHDRAW_DAY + 1)),
             ("kinds", "kinds-line"))
+    def deploys(job):
+        """The ids of the deploys of release 1.1.0 of a module, which name it as well as its version does."""
+        return "|".join(d["id"] for d in s.deploys if d["service"] == job and d["version"] == "1.1.0")
+
     s.lead("shelves", "the pick list in the order of the shelves, release 1.1.0 of meal-packing",
-           r"shel(f|ves)|pick[ -]?list|meal.packing 1\.1|HB-2810.*Joris", ["shelf-before", "shelf-after", "shelf-release"])
+           r"shel(f|ves)|pick[ -]?list|meal.packing( release)?( version)? v?1\.1|1\.1(\.0)? of (the )?meal.packing|HB-2810.*Joris"
+           r"|\b(%s)\b" % deploys("meal-packing"), ["shelf-before", "shelf-after", "shelf-release"])
     s.lead("lines", "the statement with a line for each ingredient, release 1.1.0 of meal-books",
-           r"statement|per ingredient|line for each|meal.books 1\.1", ["lines-before", "lines-after", "lines-release"])
+           r"statement|per ingredient|line for each|meal.books( release)?( version)? v?1\.1|1\.1(\.0)? of (the )?meal.books"
+           r"|\b(%s)\b" % deploys("meal-books"), ["lines-before", "lines-after", "lines-release"])
     s.neighbour(LS, "meals: what to buy for the coming days")
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)

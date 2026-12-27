@@ -1,0 +1,89 @@
+diff --git a/docs/meal_books.md b/docs/meal_books.md
+index 8f8580b..1dc2f3f 100644
+--- a/docs/meal_books.md
++++ b/docs/meal_books.md
+@@ -17,2 +17,3 @@ An entry is never changed or removed. What was wrong gets a new entry of the kin
+ still open, with the difference as its amount and the entry it corrects in `corrects`. A correction that the shares made
+ comes over the feed and is booked by the job like any other row: it is not booked a second time by hand.
++A row of what was not in the box is money like any other: only a quote is left out.
+diff --git a/ledger_service/meal_books/book.py b/ledger_service/meal_books/book.py
+index fa0776d..3c04026 100644
+--- a/ledger_service/meal_books/book.py
++++ b/ledger_service/meal_books/book.py
+@@ -6,6 +6,4 @@ from ledger_service.meal_books import store
+ 
+ log = logging.getLogger("book")
+-# the kinds of the feed that are money
+-BOOKED = ("share", "correction", "old")
+ 
+ 
+@@ -21,6 +19,6 @@ def take(conn, ref, order, sku, supplier, cents, kind, day):
+ def book(conn, day):
+     """Books what came in and has no entry yet. An entry is what we owe the supplier. Returns the ids."""
+-    rows = conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) AND kind IN (?, ?, ?) "
+-                        "ORDER BY length(ref), ref", BOOKED).fetchall()
++    rows = conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) AND kind IN (?, ?, ?, ?) "
++                        "ORDER BY length(ref), ref", ("share", "withdrawn", "correction", "old")).fetchall()
+     made = []
+     with conn:
+diff --git a/ledger_service/meal_forecast/forecast.py b/ledger_service/meal_forecast/forecast.py
+index c757a87..8094326 100644
+--- a/ledger_service/meal_forecast/forecast.py
++++ b/ledger_service/meal_forecast/forecast.py
+@@ -19,15 +19,19 @@ def order(conn, ident, box, portions, day, state="ok"):
+ 
+ def run(conn, day, days=3):
+-    """Writes the forecast of a day and the two after it again. The lines are written for two."""
++    """Writes the forecast of a day and the two after it again, from the lines the hall will pick."""
+     first = datetime.date.fromisoformat(day)
+     for ahead in range(days):
+         on = (first + datetime.timedelta(days=ahead)).isoformat()
+-        rows = conn.execute(
+-            "SELECT r.sku, SUM(r.packs * o.portions / 2) AS packs FROM orders o JOIN recipe r ON r.box = o.box "
+-            "WHERE o.day = ? AND o.state = 'ok' AND r.from_day <= ? AND (r.until_day IS NULL OR r.until_day > ?) "
+-            "GROUP BY r.sku ORDER BY r.sku", (on, on, on)).fetchall()
++        lines = conn.execute("SELECT * FROM recipe WHERE from_day <= ? AND (until_day IS NULL OR until_day > ?)",
++                             (on, on)).fetchall()
++        sums = {}
++        for order in conn.execute("SELECT box, portions FROM orders WHERE day = ? AND state = 'ok'", (on,)):
++            mine = [x for x in lines if x["box"] == order["box"]]
++            own = [x for x in mine if x["portions"] == order["portions"]]
++            for x in own or [x for x in mine if x["portions"] == 2]:
++                sums[x["sku"]] = sums.get(x["sku"], 0) + x["packs"] * (1 if own else order["portions"] // 2)
+         with conn:
+             conn.execute("DELETE FROM forecast WHERE day = ?", (on,))
+-            conn.executemany("INSERT INTO forecast VALUES (?, ?, ?)", [(on, row["sku"], row["packs"]) for row in rows])
+-        for row in rows:
+-            log.info("forecast made day=%s sku=%s packs=%d", on, row["sku"], row["packs"])
++            conn.executemany("INSERT INTO forecast VALUES (?, ?, ?)", [(on, sku, sums[sku]) for sku in sorted(sums)])
++        for sku in sorted(sums):
++            log.info("forecast made day=%s sku=%s packs=%d", on, sku, sums[sku])
+diff --git a/tests/test_c041_accounts.py b/tests/test_c041_accounts.py
+new file mode 100644
+index 0000000..81369c4
+--- /dev/null
++++ b/tests/test_c041_accounts.py
+@@ -0,0 +1,23 @@
++import unittest
++
++from ledger_service.meal_books import book, store
++from ledger_service.meal_forecast import forecast, store as forecast_store
++
++
++class AccountsTest(unittest.TestCase):
++    def test_what_is_taken_back_comes_off(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        book.take(conn, "SH-1", "ML-1", "I-1", "akkerhof", 90, "share", "2026-01-21")
++        book.take(conn, "SH-2", "ML-1", "I-1", "akkerhof", -90, "withdrawn", "2026-01-22")
++        book.book(conn, "2026-01-23")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 0)
++
++    def test_the_forecast_counts_the_lines_for_four(self):
++        conn = forecast_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        forecast.recipe(conn, "curry", 2, "I-1", 1, "2026-01-01")
++        forecast.recipe(conn, "curry", 4, "I-1", 3, "2026-01-01")
++        forecast.order(conn, "ML-1", "curry", 4, "2026-01-22")
++        forecast.run(conn, "2026-01-22", 1)
++        self.assertEqual(conn.execute("SELECT packs FROM forecast").fetchone()[0], 3)
