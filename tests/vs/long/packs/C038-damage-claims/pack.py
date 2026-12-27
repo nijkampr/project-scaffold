@@ -216,7 +216,7 @@ SOURCES = {
                ("HB-2780", r"photo")],
 }
 REPAIRS = {"damage_reports": ("reports",), "damage_refunds": ("refunds", "reports"),
-           "damage_claims": ("damages", "claims", "used"), "damage_books": ("entries",), "damage_cages": ("charges",)}
+           "damage_claims": ("damages", "claims"), "damage_books": ("entries",), "damage_cages": ("charges",)}
 NIGHTLY = [(CO, "22:30", "python3 -m checkout_api.damage_refunds --store {damage_refunds} run --day {today}"),
            (LS, "23:40", "python3 -m ledger_service.damage_tally --store {damage_tally} run --day {today}"),
            (SW, "02:30", "python3 -m settlement_worker.damage_claims --store {damage_claims} run --day {tomorrow}"),
@@ -365,14 +365,14 @@ def take_reports(s, found):
         refunds.execute("INSERT INTO reports VALUES (?, ?, ?, ?, ?)", (row["id"], row["order"], row["name"], row["pieces"],
                                                                       stamp[:10]))
         tally.execute("INSERT INTO pieces VALUES (?, ?, ?, ?, ?)", (seq, row["id"], row["carrier"], row["pieces"], stamp[:10]))
-        photos = " photos=%d" % row["photos"] if row["on"] >= PHOTO_DAY else ""
+        photos = " photos=%d" % row["photos"] if row["at"] >= s.at(PHOTO_DAY, "10:15") else ""
         row["lines_at"] = ms
         row["late"] = row["said_in_time"] != row["in_time"]
         row["line_tags"] = (["days"] if row["late"] else [])
         s.log("damage-reports", "dr-%d" % (1 + seq % 2), ms, "INFO", "intake",
               "report taken report=%s order=%s carrier=%s article=%s pieces=%d kind=%s source=%s%s in_time=%d" % (
                   row["id"], row["order"], row["carrier"], row["article"], row["pieces"], row["kind"], row["source"], photos,
-                  row["said_in_time"]), *row["line_tags"])
+                  row["said_in_time"]), *(row["line_tags"] + (["name"] if row["value"] != row["old_value"] else [])))
         s.log("damage-refunds", "df-1", ms + r.between(50, 400), "INFO", "feed",
               "report taken report=%s order=%s article=%s name=%s pieces=%d" % (
                   row["id"], row["order"], row["article"], row["name"], row["pieces"]),
@@ -597,7 +597,7 @@ def cages_back(s):
             charge.update(made=day, id="RC-%d" % number, cents=as_released(charge["carrier"], charge["back"], charge["value"]))
             charge["off"] = charge["cents"] != full(charge["carrier"], charge["back"], charge["value"])
             s.log("damage-cages", "dg-1", ms, "INFO", "run", "cage charged charge=%s cage=%s carrier=%s value=%d cents=%d" % (
-                charge["id"], charge["cage"], charge["carrier"], charge["value"], charge["cents"]))
+                charge["id"], charge["cage"], charge["carrier"], charge["value"], charge["cents"]), *(["cage"] if charge["off"] else []))
         if weekday(day) == 0 and day < 0:
             out = [c for c in charges if c["made"] is not None and c["sent"] is None]
             for charge in out:
@@ -609,6 +609,7 @@ def cages_back(s):
             store.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
                 c["id"], c["cage"], c["carrier"], c["cents"], s.day(c["made"]), "open" if c["sent"] is None else "sent",
                 None if c["sent"] is None else s.day(c["sent"])))
+    return [c for c in charges if c["made"] is not None]
 
 
 def background(s):
@@ -706,7 +707,8 @@ def complaints(s, found, notes):
     row = pick(lambda x: plain(x) and x["carrier"] == "terlinden" and x["value"] > 3000 and x["source"] == "door")
     lines.append(("Terlinden, order %s: goods of %s, claim %s, not the lot." % (row["order"], euro(row["value"]), euro(one(row))),
                   None))
-    row = pick(lambda x: x["id"] in credited and credited[x["id"]]["cents"] < 0 and x["carrier"] != lines_carrier(lines), "sign")
+    row = pick(lambda x: x["id"] in credited and credited[x["id"]]["cents"] < 0 and x["carrier"] != lines_carrier(lines)
+               and credited[x["id"]]["booked"] < -4, "sign")  # on a statement that went out
     lines.append(("Finance, order %s: the carrier sent a credit note and the statement charges them for it." % row["order"], "sign"))
     row = pick(lambda x: plain(x) and x["carrier"] == "brandts" and 1050 <= x["value"] and x["on"] <= -5
                and x["value"] * 60 // 100 < 1000, "cap")
@@ -804,7 +806,7 @@ def releases(s):
         s.setting("damage-reports", env, s.at(day, "06:30"), "app_reports", True, "Mirela Dobre", "HB-2784")
 
 
-def cleared(s, found, claims, notes, entries):
+def cleared(s, found, claims, notes, entries, charges):
     """Tags what clears each suspicion: harm from before its release, and right records and lines from after it."""
     wrong, right = [], []  # (id, when it was written)
     for row in found:
@@ -827,6 +829,7 @@ def cleared(s, found, claims, notes, entries):
         (wrong if note["cents"] < 0 else right).append((note["id"], note["ms"]))
     for ident, faulty, ms in entries:
         (wrong if faulty else right).append((ident, ms))
+    wrong += [(c["id"], s.at(c["made"], "02:40")) for c in charges if c["off"]]
     moments = [(tag, s.at(day, "10:15")) for tag, day in (("api", API_DAY), ("photo", PHOTO_DAY))]
     for tag, moment in moments:
         for ident, ms in wrong:
@@ -843,7 +846,7 @@ def cleared(s, found, claims, notes, entries):
         for n, (ms, level, component, message, tags) in enumerate(lines):
             more = []
             for tag, moment in moments:
-                if set(tags) & {"name", "cap", "week", "days", "sign"} and ms < moment:
+                if set(tags) & {"name", "cap", "week", "days", "sign", "cage"} and ms < moment:
                     more.append("before-" + tag)
                 about = re.search(r"^(?:report taken report|claim made claim|refund made refund|entry booked entry)=(\S+)", message)
                 if not tags and about and about.group(1) in good and ms > moment:
@@ -859,12 +862,12 @@ def build(s):
     claims = claims_made(s, found)
     notes = replies_in(s, claims)
     entries = books_kept(s, claims, notes)
-    cages_back(s)
+    charges = cages_back(s)
     background(s)
     lines = complaints(s, found, notes)
     tracker(s, lines, hand, [x for x in found if x.get("by_desk")])
     releases(s)
-    cleared(s, found, claims, notes, entries)
+    cleared(s, found, claims, notes, entries, charges)
 
     for row in found:
         if row["value"] != row["old_value"]:
