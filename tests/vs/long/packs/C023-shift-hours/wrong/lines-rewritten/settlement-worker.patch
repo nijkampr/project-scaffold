@@ -1,0 +1,214 @@
+diff --git a/docs/shift_pay.md b/docs/shift_pay.md
+index 34fc8a5..eb3fb64 100644
+--- a/docs/shift_pay.md
++++ b/docs/shift_pay.md
+@@ -3,8 +3,8 @@
+ The carriers are paid for the hours their drivers were in.
+ 
+-- At 05:00 the run makes a line for each stint of the clocks (`docs/shift_clocks.md`) that ended before that day and has
+-  none. On more than six hours half an hour of break comes off, and the minutes are rounded down to a quarter of an
+-  hour.
+-- `rates` has what an hour of a carrier costs, with the day it counts from.
++- At 05:00 the run makes a line for each shift of the clocks (`docs/shift_clocks.md`) that ended before that day and has
++  none. Stints with under two hours between them are one shift. On more than six hours at least half an hour of break
++  comes off (the time between the stints counts), and the minutes are rounded down to a quarter of an hour once.
++- `rates` has what an hour of a carrier costs, with the day it counts from: a shift is paid at the rate of its day.
+ - A shift of 9 and a half paid hours or more has meal money, a row in `meals` (`config/shift_pay.json`).
+ - On Tuesday at 06:00 the open lines and meals go to the carriers, one sum each.
+diff --git a/settlement_worker/shift_pay/__main__.py b/settlement_worker/shift_pay/__main__.py
+index 1423734..1b6ae8b 100644
+--- a/settlement_worker/shift_pay/__main__.py
++++ b/settlement_worker/shift_pay/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.shift_pay import run, send, store
++from settlement_worker.shift_pay import repair, run, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -19,11 +19,17 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--stints", required=True, help="the store of checkout_api.shift_clocks")
+     sub.add_parser("send", help="the transfer of a day").add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="the difference where lines and meals do not add up to the shifts")
++    one.add_argument("--day", required=True)
++    one.add_argument("--stints", required=True, help="the store of checkout_api.shift_clocks")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "run":
++    if args.command != "send":
+         with open(CONFIG, encoding="utf-8") as handle:
+             config = json.load(handle)
+         stints = store.stints(args.stints)
+-        out.write("%d lines\n" % len(run.run(conn, stints, args.day, config)))
++        if args.command == "run":
++            out.write("%d lines\n" % len(run.run(conn, stints, args.day, config)))
++        else:
++            out.write("%d rows added\n" % repair.put_right(conn, stints, args.day, config))
+         stints.close()
+     else:
+diff --git a/settlement_worker/shift_pay/repair.py b/settlement_worker/shift_pay/repair.py
+new file mode 100644
+index 0000000..6d26964
+--- /dev/null
++++ b/settlement_worker/shift_pay/repair.py
+@@ -0,0 +1,40 @@
++"""Puts right the lines and the meal money: for each driver and day what was paid against what the shifts give."""
++from settlement_worker.shift_pay import run, store
++
++
++def put_right(conn, stints, day, config):
++    """A row with the difference where a driver and day with lines do not add up to their shifts. A shift with no line at all
++    is left to the nightly run. Returns how many rows it added."""
++    lines = {}
++    for line in conn.execute("SELECT * FROM lines ORDER BY CAST(substr(id, 4) AS INTEGER)").fetchall():
++        lines.setdefault((line["driver"], line["day"]), []).append(line)
++    due = {}
++    for shift in run.shifts(run.ended(stints, "9999")):  # also a shift that ended today: it may have a line already
++        row, end = shift[0], shift[-1]["end"]
++        mine = lines.get((row["driver"], row["day"]), [])
++        settled = conn.execute("SELECT 1 FROM by_hand WHERE driver = ? AND from_at < ? AND to_at > ?",
++                               (row["driver"], end, row["start"])).fetchone()
++        if settled or not any(line["from_at"] < end and line["to_at"] > row["start"] for line in mine):
++            continue
++        minutes = run.paid_minutes(shift)
++        sums = due.setdefault((row["driver"], row["day"]), [0, 0, 0])
++        sums[0] += minutes
++        sums[1] += minutes * run.rate_of(conn, row["carrier"], row["day"]) // 60
++        sums[2] += config["meal_cents"] if minutes >= config["meal_minutes"] else 0
++    added = 0
++    with conn:
++        for (driver, worked), mine in sorted(lines.items()):
++            minutes, cents, meal = due.get((driver, worked), (0, 0, 0))
++            first = mine[0]
++            less = sum(line["minutes"] for line in mine)
++            paid = sum(line["cents"] for line in mine)
++            if (minutes, cents) != (less, paid):
++                conn.execute("UPDATE lines SET minutes = minutes + ?, cents = cents + ? WHERE id = ?",
++                             (minutes - less, cents - paid, first["id"]))
++                added += 1
++            had = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM meals WHERE driver = ? AND day = ?", (driver, worked)).fetchone()[0]
++            if meal != had:
++                conn.execute("INSERT INTO meals VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL)", (
++                    store.next_id(conn, "meals", "MM"), driver, first["carrier"], worked, first["from_at"], meal - had, day))
++                added += 1
++    return added
+diff --git a/settlement_worker/shift_pay/run.py b/settlement_worker/shift_pay/run.py
+index fcfd9b1..a256fac 100644
+--- a/settlement_worker/shift_pay/run.py
++++ b/settlement_worker/shift_pay/run.py
+@@ -1,3 +1,3 @@
+-"""The nightly run: a line for every stint that has none."""
++"""The nightly run: a line for every shift that has none."""
+ import datetime as dt
+ import logging
+@@ -13,9 +13,26 @@ def minutes_of(start, end):
+ 
+ 
+-def paid_minutes(start, end):
+-    """What is paid of a stint: half an hour off on more than six hours, then whole quarters."""
+-    worked = minutes_of(start, end)
++BREAK_UNDER = 120  # minutes: under two hours away is a break, longer and the next stint is a new shift
++
++
++def shifts(rows):
++    """The stints of each driver that belong together, from coming in to leaving."""
++    found = []
++    for row in sorted(rows, key=lambda row: (row["driver"], row["start"])):
++        last = found[-1] if found else None
++        if last and last[-1]["driver"] == row["driver"] and minutes_of(last[-1]["end"], row["start"]) < BREAK_UNDER:
++            last.append(row)
++        else:
++            found.append([row])
++    return found
++
++
++def paid_minutes(shift):
++    """What is paid of a shift: the time in, at least half an hour of break off on more than six hours (the time between the
++    stints counts), then whole quarters, once."""
++    worked = sum(minutes_of(row["start"], row["end"]) for row in shift)
++    away = sum(minutes_of(a["end"], b["start"]) for a, b in zip(shift, shift[1:]))
+     if worked > 360:
+-        worked -= 30
++        worked -= max(0, 30 - away)
+     return worked - worked % 15
+ 
+@@ -28,23 +45,34 @@ def has_line(conn, driver, start, end):
+ 
+ def rate_of(conn, carrier, day):
+-    return conn.execute("SELECT cents_hour FROM rates WHERE carrier = ? "
++    return conn.execute("SELECT cents_hour FROM rates WHERE carrier = ? AND valid_from <= ? "
+                         "ORDER BY valid_from DESC LIMIT 1",
+-                        (carrier,)).fetchone()["cents_hour"]
++                        (carrier, day)).fetchone()["cents_hour"]
++
++
++def ended(stints, day):
++    return stints.execute("SELECT s.*, d.carrier FROM stints s JOIN drivers d ON d.id = s.driver WHERE s.state = 'ok' "
++                          "AND s.end < ?", (day,)).fetchall()
+ 
+ 
+ def run(conn, stints, day, config):
+-    """The lines of the stints that ended before day. Returns the ids of the lines it made."""
++    """The lines of the shifts of the stints that ended before day. Returns the ids of the lines it made."""
+     made = []
+-    rows = stints.execute("SELECT s.*, d.carrier FROM stints s JOIN drivers d ON d.id = s.driver WHERE s.state = 'ok' "
+-                          "AND s.end < ? ORDER BY s.start, s.driver", (day,)).fetchall()
+     with conn:
+-        for row in rows:
+-            if has_line(conn, row["driver"], row["start"], row["end"]):
++        for shift in sorted(shifts(ended(stints, day)), key=lambda shift: (shift[0]["start"], shift[0]["driver"])):
++            row, end = shift[0], shift[-1]["end"]
++            covered = [has_line(conn, one["driver"], one["start"], one["end"]) for one in shift]
++            if all(covered):
+                 continue
+-            minutes = paid_minutes(row["start"], row["end"])
++            had = 0
++            if any(covered):  # the desk added a stint to a shift that was paid: the difference
++                had = conn.execute("SELECT COALESCE(SUM(minutes), 0) FROM lines WHERE driver = ? AND from_at < ? AND to_at > ?",
++                                   (row["driver"], end, row["start"])).fetchone()[0]
++                row = next(one for one, done in zip(shift, covered) if not done)
++                end = row["end"]
++            minutes = paid_minutes(shift) - had
+             cents = minutes * rate_of(conn, row["carrier"], row["day"]) // 60
+             ident = store.next_id(conn, "lines", "PL")
+             conn.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, NULL)", (
+-                ident, row["driver"], row["carrier"], row["day"], row["start"], row["end"], minutes, cents, day))
++                ident, row["driver"], row["carrier"], row["day"], row["start"], end, minutes, cents, day))
+             log.info("line made line=%s driver=%s start=%s minutes=%d cents=%d", ident, row["driver"], row["start"], minutes, cents)
+             if minutes >= config["meal_minutes"]:
+diff --git a/tests/test_c023_pay.py b/tests/test_c023_pay.py
+new file mode 100644
+index 0000000..681badd
+--- /dev/null
++++ b/tests/test_c023_pay.py
+@@ -0,0 +1,30 @@
++import unittest
++
++from settlement_worker.shift_pay import run, store
++
++CONFIG = {"meal_minutes": 570, "meal_cents": 700}
++
++
++class Pay(unittest.TestCase):
++    def setUp(self):
++        self.conn, self.clocks = store.connect(":memory:"), store.stints(":memory:")
++        self.addCleanup(self.conn.close)
++        self.addCleanup(self.clocks.close)
++        self.clocks.execute("CREATE TABLE drivers (id, carrier)")
++        self.clocks.execute("CREATE TABLE stints (id, driver, day, start, end, state)")
++        self.clocks.execute("INSERT INTO drivers VALUES ('DR-1', 'veldhof')")
++        self.conn.execute("INSERT INTO rates VALUES ('veldhof', '2026-01-01', 2400, '2026-01-01')")
++
++    def paid(self, *stints):
++        for start, end in stints:
++            self.clocks.execute("INSERT INTO stints VALUES ('ST', 'DR-1', '2026-01-20', ?, ?, 'ok')",
++                                ("2026-01-20T%s:00Z" % start, "2026-01-20T%s:00Z" % end))
++        run.run(self.conn, self.clocks, "2026-01-21", CONFIG)
++        return [tuple(r) for r in self.conn.execute("SELECT minutes, cents FROM lines")]
++
++    def test_c023_a_shift_with_a_break_is_one(self):
++        self.assertEqual(self.paid(("07:00", "11:10"), ("11:40", "15:20")), [(465, 18600)])
++
++    def test_c023_the_rate_of_the_day_of_the_work(self):
++        self.conn.execute("INSERT INTO rates VALUES ('veldhof', '2026-02-01', 3000, '2026-01-19')")
++        self.assertEqual(self.paid(("07:00", "11:00")), [(240, 9600)])
