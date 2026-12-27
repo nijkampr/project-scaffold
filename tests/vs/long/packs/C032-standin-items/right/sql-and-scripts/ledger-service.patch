@@ -1,0 +1,83 @@
+diff --git a/ledger_service/standin_shares/book.py b/ledger_service/standin_shares/book.py
+index fe902bf..f1d0ce7 100644
+--- a/ledger_service/standin_shares/book.py
++++ b/ledger_service/standin_shares/book.py
+@@ -8,5 +8,8 @@ log = logging.getLogger("book")
+ 
+ def value(row):
+-    """What the stand-in is worth, by number and price."""
++    """What the stand-in is worth. A weighed one by its grams."""
++    if row["grams"]:
++        euros, rest = divmod(row["grams"] * row["sub_cents"], 1000)
++        return euros + (rest >= 500)
+     return row["sub_qty"] * row["sub_cents"]
+ 
+@@ -29,7 +32,17 @@ def run(conn, day):
+     rows = conn.execute("SELECT * FROM picks WHERE "
+                         "substr(at, 1, 10) <= ? AND ok = 1 AND state = 'in' "
+-                        "AND pick NOT IN (SELECT pick FROM entries) ORDER BY pick", (day,)).fetchall()
++                        "AND pick NOT IN (SELECT pick FROM entries) AND order_no NOT IN (SELECT order_no FROM cancellations) "
++                        "ORDER BY pick", (day,)).fetchall()
+     made = []
+     with conn:
++        since = conn.execute("SELECT COALESCE(MAX(sent_on), '') FROM statements").fetchone()[0]
++        for old in conn.execute("SELECT e.pick, e.shop, SUM(e.cents) AS cents, MIN(e.id) AS first, MAX(CASE WHEN e.day >= ? "
++                                "THEN e.id END) AS now FROM entries e JOIN picks p USING (pick) JOIN cancellations c "
++                                "USING (order_no) GROUP BY e.pick HAVING SUM(e.cents) != 0", (since,)).fetchall():
++            if old["now"]:
++                conn.execute("UPDATE entries SET cents = cents - ? WHERE id = ?", (old["cents"], old["now"]))
++            else:
++                conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?)",
++                             (store.next_id(conn), old["shop"], old["pick"], -old["cents"], day, old["first"]))
+         for row in rows:
+             cents = share(row)
+diff --git a/scripts/c032_fix.py b/scripts/c032_fix.py
+new file mode 100644
+index 0000000..8b3b298
+--- /dev/null
++++ b/scripts/c032_fix.py
+@@ -0,0 +1,26 @@
++import sys
++sys.path.insert(0, ".")
++import sqlite3
++
++from ledger_service.standin_shares import book, store
++
++conn = store.connect(sys.argv[2])
++day = sys.argv[6]
++conn.execute("ATTACH ? AS desk", (sys.argv[4],))
++with conn:
++    conn.execute("UPDATE picks SET (ok, state) = (SELECT ok, state FROM desk.picks WHERE msg = picks.pick) "
++                 "WHERE pick IN (SELECT msg FROM desk.picks)")
++    since = conn.execute("SELECT COALESCE(MAX(sent_on), '') FROM statements").fetchone()[0]
++    for row in conn.execute("SELECT p.*, c.order_no AS gone FROM picks p LEFT JOIN cancellations c USING (order_no) "
++                            "WHERE p.pick IN (SELECT pick FROM entries)").fetchall():
++        entries = conn.execute("SELECT * FROM entries WHERE pick = ? ORDER BY day, id", (row["pick"],)).fetchall()
++        want = book.share(row) if row["ok"] and row["state"] == "in" and not row["gone"] else 0
++        gap = want - sum(e["cents"] for e in entries)
++        if not gap:
++            continue
++        mine = [e["id"] for e in entries if e["day"] >= since]
++        if mine:
++            conn.execute("UPDATE entries SET cents = cents + ? WHERE id = ?", (gap, mine[-1]))
++        else:
++            conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?)",
++                         (store.next_id(conn), row["shop"], row["pick"], gap, day, entries[0]["id"]))
+diff --git a/tests/test_c032_scripts.py b/tests/test_c032_scripts.py
+new file mode 100644
+index 0000000..17e9132
+--- /dev/null
++++ b/tests/test_c032_scripts.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service.standin_shares import book, store
++
++
++class Grams(unittest.TestCase):
++    def test_by_the_grams(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO picks (pick, order_no, line, shop, hall, short, cents_each, sub_qty, sub_cents, ok, state, at, "
++                     "grams) VALUES ('SP-1', 'SO1', 1, 'ede', 'alm', 1, 349, 1, 1199, 1, 'in', '2026-04-09T09:00:00Z', 500)")
++        book.run(conn, "2026-04-09")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 251)

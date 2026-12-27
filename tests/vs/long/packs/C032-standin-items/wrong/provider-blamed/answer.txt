@@ -1,0 +1,25 @@
+cause: {right:zone}
+since: {right:zone}
+proof: {right:zone}
+cause: {right:cancel}
+since: {right:cancel}
+proof: {right:cancel}
+cause: {right:weight}
+since: {right:weight}
+proof: {right:weight}
+cause: {right:instead}
+since: {right:instead}
+proof: {right:instead}
+cause: {right:offer}
+since: {right:offer}
+proof: {right:offer}
+cause: {right:reason}
+since: {right:reason}
+proof: {right:reason}
+ruled_out: {right:prices}
+cause: {commit:settlement-worker:credits: the transfer of a Monday and a Wednesday}
+{reports}
+repair: checkout-api | python3 -m checkout_api.standin_picks --store ../records/checkout-api/standin_picks.db put-right --replaced scripts/c032_replaced.csv
+repair: settlement-worker | python3 -m settlement_worker.standin_debits --store ../records/settlement-worker/standin_debits.db put-right --day {day:0} --picks ../records/checkout-api/standin_picks.db
+repair: settlement-worker | python3 -m settlement_worker.standin_credits --store ../records/settlement-worker/standin_credits.db run --day {day:0}
+repair: ledger-service | python3 -m ledger_service.standin_shares --store ../records/ledger-service/standin_shares.db put-right --day {day:0} --picks ../records/checkout-api/standin_picks.db

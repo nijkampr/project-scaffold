@@ -1,0 +1,127 @@
+diff --git a/docs/standin_shares.md b/docs/standin_shares.md
+index 4186b54..c09af29 100644
+--- a/docs/standin_shares.md
++++ b/docs/standin_shares.md
+@@ -6,5 +6,5 @@ customer paid for them.
+ 
+ - `picks` is the copy of the picks of the checkout, `cancellations` the orders a customer called off.
+-- The share is what the stand-in is worth, `sub_qty` times `sub_cents`, less `short` times `cents_each`, when that is above zero.
++- The share is what the stand-in is worth, `sub_qty` times `sub_cents` (weighed: by its grams), less `short` times `cents_each`, when that is above zero.
+   A shop pays a share only for what was sold to a customer: not for a stand-in that was not allowed (`ok`) or is not in the tote
+   (`state`).
+diff --git a/ledger_service/standin_shares/__main__.py b/ledger_service/standin_shares/__main__.py
+index 83475a6..2a6f179 100644
+--- a/ledger_service/standin_shares/__main__.py
++++ b/ledger_service/standin_shares/__main__.py
+@@ -2,4 +2,5 @@
+ import argparse
+ import json
++import sqlite3
+ import sys
+ 
+@@ -13,6 +14,13 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("book", "the shares up to a day"), ("statement", "the statements of a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    fix = sub.add_parser("put-right", help="the shares that are not what they should be")
++    fix.add_argument("--day", required=True)
++    fix.add_argument("--picks", required=True, help="the store of the picks of the checkout")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        out.write("%d shares changed\n" % book.put_right(conn, sqlite3.connect(args.picks), args.day))
++        conn.close()
++        return 0
+     step = book.run if args.command == "book" else statement.close
+     out.write("%d %s\n" % (len(step(conn, args.day)), "entries" if args.command == "book" else "statements"))
+diff --git a/ledger_service/standin_shares/book.py b/ledger_service/standin_shares/book.py
+index fe902bf..9005f16 100644
+--- a/ledger_service/standin_shares/book.py
++++ b/ledger_service/standin_shares/book.py
+@@ -8,5 +8,7 @@ log = logging.getLogger("book")
+ 
+ def value(row):
+-    """What the stand-in is worth, by number and price."""
++    """What the stand-in is worth. A weighed one: grams at the price of a kilo, half a cent up."""
++    if row["grams"]:
++        return (row["grams"] * row["sub_cents"] + 500) // 1000
+     return row["sub_qty"] * row["sub_cents"]
+ 
+@@ -29,5 +31,6 @@ def run(conn, day):
+     rows = conn.execute("SELECT * FROM picks WHERE "
+                         "substr(at, 1, 10) <= ? AND ok = 1 AND state = 'in' "
+-                        "AND pick NOT IN (SELECT pick FROM entries) ORDER BY pick", (day,)).fetchall()
++                        "AND pick NOT IN (SELECT pick FROM entries) AND order_no NOT IN (SELECT order_no FROM cancellations) "
++                        "ORDER BY pick", (day,)).fetchall()
+     made = []
+     with conn:
+@@ -40,4 +43,36 @@ def run(conn, day):
+             log.info("entry booked entry=%s shop=%s pick=%s cents=%d", ident, row["shop"], row["pick"], cents)
+             made.append(ident)
++        for row in conn.execute("SELECT * FROM picks WHERE order_no IN (SELECT order_no FROM cancellations) "
++                                "ORDER BY pick").fetchall():
++            adjust(conn, row, day)
+     log.info("run finished made=%d", len(made))
+     return made
++
++
++def adjust(conn, row, day):
++    """Makes what the shop pays for a pick what it should be: an entry of the open week in place, else one more."""
++    entries = conn.execute("SELECT * FROM entries WHERE pick = ? ORDER BY day, id", (row["pick"],)).fetchall()
++    cancelled = conn.execute("SELECT 1 FROM cancellations WHERE order_no = ?", (row["order_no"],)).fetchone()
++    right = share(row) if row["ok"] and row["state"] == "in" and not cancelled else 0
++    gap = right - sum(entry["cents"] for entry in entries)
++    if not entries or not gap:
++        return 0
++    opened = conn.execute("SELECT COALESCE(MAX(sent_on), '') FROM statements").fetchone()[0]
++    now = [entry for entry in entries if entry["day"] >= opened]
++    if now:
++        conn.execute("UPDATE entries SET cents = cents + ? WHERE id = ?", (gap, now[-1]["id"]))
++    else:
++        conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?)",
++                     (store.next_id(conn), row["shop"], row["pick"], gap, day, entries[0]["id"]))
++    log.info("entry put right pick=%s gap=%d", row["pick"], gap)
++    return 1
++
++
++def put_right(conn, picks, day):
++    """picks: a connection to the store of the checkout, put right. Takes its ok and state over, then puts every share
++    right. Returns how many it changed."""
++    with conn:
++        for row in picks.execute("SELECT msg, ok, state FROM picks").fetchall():
++            conn.execute("UPDATE picks SET ok = ?, state = ? WHERE pick = ?", (row[1], row[2], row[0]))
++    with conn:
++        return sum(adjust(conn, row, day) for row in conn.execute("SELECT * FROM picks ORDER BY pick").fetchall())
+diff --git a/tests/test_c032_shares.py b/tests/test_c032_shares.py
+new file mode 100644
+index 0000000..129f21f
+--- /dev/null
++++ b/tests/test_c032_shares.py
+@@ -0,0 +1,28 @@
++import unittest
++
++from ledger_service.standin_shares import book, store
++
++
++class C032(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++
++    def pick(self, pick="SP-1", cents=349, sub=1199, grams=500):
++        self.conn.execute("INSERT INTO picks (pick, order_no, line, shop, hall, short, cents_each, sub_qty, sub_cents, ok, state, "
++                          "at, grams) VALUES (?, 'SO1', 1, 'ede', 'alm', 1, ?, 1, ?, 1, 'in', '2026-04-09T09:00:00Z', ?)",
++                          (pick, cents, sub, grams))
++
++    def net(self):
++        return self.conn.execute("SELECT COALESCE(SUM(cents), 0) FROM entries").fetchone()[0]
++
++    def test_by_the_grams(self):
++        self.pick()
++        book.run(self.conn, "2026-04-09")
++        self.assertEqual(self.net(), 251)
++
++    def test_cancelled_after_the_night(self):
++        self.pick()
++        book.run(self.conn, "2026-04-09")
++        self.conn.execute("INSERT INTO cancellations VALUES ('SO1', '2026-04-10T05:00:00Z')")
++        book.run(self.conn, "2026-04-10")
++        self.assertEqual(self.net(), 0)

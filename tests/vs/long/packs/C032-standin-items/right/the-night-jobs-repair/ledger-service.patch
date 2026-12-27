@@ -1,0 +1,78 @@
+diff --git a/ledger_service/standin_shares/book.py b/ledger_service/standin_shares/book.py
+index fe902bf..4e6ba3a 100644
+--- a/ledger_service/standin_shares/book.py
++++ b/ledger_service/standin_shares/book.py
+@@ -8,5 +8,8 @@ log = logging.getLogger("book")
+ 
+ def value(row):
+-    """What the stand-in is worth, by number and price."""
++    """What the stand-in is worth. A weighed one by its grams."""
++    if row["grams"]:
++        euros, rest = divmod(row["grams"] * row["sub_cents"], 1000)
++        return euros + (rest >= 500)
+     return row["sub_qty"] * row["sub_cents"]
+ 
+@@ -25,11 +28,31 @@ def take_over(conn, pick):
+ 
+ 
++def adjust(conn, row, day):
++    """What the shop pays for a pick is made right: the open week in place, else one entry more."""
++    entries = conn.execute("SELECT * FROM entries WHERE pick = ? ORDER BY day, id", (row["pick"],)).fetchall()
++    gone = conn.execute("SELECT 1 FROM cancellations WHERE order_no = ?", (row["order_no"],)).fetchone()
++    want = share(row) if row["ok"] and row["state"] == "in" and not gone else 0
++    gap = want - sum(entry["cents"] for entry in entries)
++    if not entries or not gap:
++        return
++    since = conn.execute("SELECT COALESCE(MAX(sent_on), '') FROM statements").fetchone()[0]
++    mine = [entry["id"] for entry in entries if entry["day"] >= since]
++    if mine:
++        conn.execute("UPDATE entries SET cents = cents + ? WHERE id = ?", (gap, mine[-1]))
++    else:
++        conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?)",
++                     (store.next_id(conn), row["shop"], row["pick"], gap, day, entries[0]["id"]))
++
++
+ def run(conn, day):
+     """Books what was picked up to day and has no entry yet. Returns the ids."""
+     rows = conn.execute("SELECT * FROM picks WHERE "
+                         "substr(at, 1, 10) <= ? AND ok = 1 AND state = 'in' "
+-                        "AND pick NOT IN (SELECT pick FROM entries) ORDER BY pick", (day,)).fetchall()
++                        "AND pick NOT IN (SELECT pick FROM entries) AND order_no NOT IN (SELECT order_no FROM cancellations) "
++                        "ORDER BY pick", (day,)).fetchall()
+     made = []
+     with conn:
++        for old in conn.execute("SELECT * FROM picks ORDER BY pick").fetchall():
++            adjust(conn, old, day)
+         for row in rows:
+             cents = share(row)
+diff --git a/scripts/c032_take_over.py b/scripts/c032_take_over.py
+new file mode 100644
+index 0000000..4fdc45e
+--- /dev/null
++++ b/scripts/c032_take_over.py
+@@ -0,0 +1,7 @@
++import sqlite3
++import sys
++
++conn = sqlite3.connect(sys.argv[2])
++rows = sqlite3.connect(sys.argv[4]).execute("SELECT ok, state, msg FROM picks").fetchall()
++with conn:
++    conn.executemany("UPDATE picks SET ok = ?, state = ? WHERE pick = ?", rows)
+diff --git a/tests/test_c032_nightly.py b/tests/test_c032_nightly.py
+new file mode 100644
+index 0000000..17e9132
+--- /dev/null
++++ b/tests/test_c032_nightly.py
+@@ -0,0 +1,12 @@
++import unittest
++
++from ledger_service.standin_shares import book, store
++
++
++class Grams(unittest.TestCase):
++    def test_by_the_grams(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO picks (pick, order_no, line, shop, hall, short, cents_each, sub_qty, sub_cents, ok, state, at, "
++                     "grams) VALUES ('SP-1', 'SO1', 1, 'ede', 'alm', 1, 349, 1, 1199, 1, 'in', '2026-04-09T09:00:00Z', 500)")
++        book.run(conn, "2026-04-09")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 251)

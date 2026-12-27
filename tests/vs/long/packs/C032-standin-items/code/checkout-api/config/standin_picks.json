@@ -1,0 +1,6 @@
+{
+  "halls": ["utr", "alm"],
+  "app_switch": false,
+  "instead_button": false,
+  "fresh_counter": false
+}

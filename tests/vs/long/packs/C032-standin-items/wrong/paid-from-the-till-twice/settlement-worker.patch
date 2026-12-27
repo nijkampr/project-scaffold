@@ -1,0 +1,126 @@
+diff --git a/docs/standin_credits.md b/docs/standin_credits.md
+index 19a96ec..fb0d6cf 100644
+--- a/docs/standin_credits.md
++++ b/docs/standin_credits.md
+@@ -5,5 +5,5 @@ A stand-in that the customer did not want goes back with the driver, and he gets
+ - `refusals` is the copy of the scans at the door, `debited` what each pick was debited, `by_hand` what support gave from the
+   till.
+-- The driver app sends a reason with a scan. `refused`: he did not want it. `damaged`: it was broken, the claims desk settles
++- The driver app sends a reason with a scan. `refused`, `not_wanted`, `allergy`: he did not want it. `damaged`: it was broken, the claims desk settles
+   that and nothing is paid here. `kept`: the driver noted
+   that the customer kept it after all, nothing is paid.
+diff --git a/docs/standin_debits.md b/docs/standin_debits.md
+index f080ff0..23b2b1e 100644
+--- a/docs/standin_debits.md
++++ b/docs/standin_debits.md
+@@ -8,5 +8,5 @@ in for.
+ - At 22:00 the run makes a debit for each line of a delivered order that is in the tote (`state` `in`), was allowed (`ok`) and
+   has none. It is what the stand-in is worth, `sub_qty` times `sub_cents` (weighed: by its grams, `docs/standin_picks.md` in the checkout), and never more than the price of the packs it stands
+-  in for at the checkout, `short` times `cents_each`.
++  in for at the checkout, `short` times `cents_each`, less the share of what an offer took off the line.
+ - What the customer hands back at the door is debited all the same. It comes back as a credit (`docs/standin_credits.md`).
+ - On Monday and Wednesday at 06:00 the open debits go to the bank.
+diff --git a/settlement_worker/standin_credits/run.py b/settlement_worker/standin_credits/run.py
+index 0a00d49..71c395b 100644
+--- a/settlement_worker/standin_credits/run.py
++++ b/settlement_worker/standin_credits/run.py
+@@ -11,5 +11,5 @@ def run(conn, day):
+     rows = conn.execute("SELECT r.msg, r.pick, r.packs, d.cents, d.sub_qty FROM refusals r JOIN debited d USING (pick) "
+                         "WHERE r.day <= ? "
+-                        "AND r.reason = 'refused' AND r.msg NOT IN (SELECT refusal FROM credits) "
++                        "AND r.reason IN ('refused', 'not_wanted', 'allergy') AND r.msg NOT IN (SELECT refusal FROM credits) "
+                         "AND r.pick NOT IN (SELECT pick FROM by_hand) ORDER BY r.msg", (day,)).fetchall()
+     made = []
+diff --git a/settlement_worker/standin_debits/__main__.py b/settlement_worker/standin_debits/__main__.py
+index 5fc4d50..d838a2f 100644
+--- a/settlement_worker/standin_debits/__main__.py
++++ b/settlement_worker/standin_debits/__main__.py
+@@ -2,4 +2,5 @@
+ import argparse
+ import json
++import sqlite3
+ import sys
+ 
+@@ -13,7 +14,12 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("run", "the debits of what was delivered"), ("send", "the transfer of a day")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    fix = sub.add_parser("put-right", help="the debits that were too high")
++    fix.add_argument("--day", required=True)
++    fix.add_argument("--picks", required=True, help="the store of the picks of the checkout")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "run":
++    if args.command == "put-right":
++        out.write("%d debits changed\n" % run.put_right(conn, sqlite3.connect(args.picks), args.day))
++    elif args.command == "run":
+         out.write("%d debits\n" % len(run.run(conn, args.day)))
+     else:
+diff --git a/settlement_worker/standin_debits/run.py b/settlement_worker/standin_debits/run.py
+index e9be41f..fbebaab 100644
+--- a/settlement_worker/standin_debits/run.py
++++ b/settlement_worker/standin_debits/run.py
+@@ -15,6 +15,7 @@ def value(row):
+ 
+ def due(row):
+-    """What it costs the customer: its value, and never more than the packs it stands in for."""
+-    return min(value(row), row["cents_each"] * row["short"])
++    """What it costs the customer: its value, and never more than he paid for the packs it stands in for."""
++    paid = (row["cents_each"] * row["packs"] - row["off_cents"]) * row["short"] // row["packs"]
++    return min(value(row), paid)
+ 
+ 
+@@ -40,2 +41,28 @@ def run(conn, day):
+     log.info("run finished made=%d", len(made))
+     return made
++
++
++def put_right(conn, picks, day):
++    """picks: a connection to the store of the checkout, put right. Takes its ok and state over, then makes every debit
++    what the line should cost: an open one in place, a sent one with a payback. Returns how many it changed."""
++    with conn:
++        for row in picks.execute("SELECT msg, ok, state FROM picks").fetchall():
++            conn.execute("UPDATE lines SET ok = ?, state = ? WHERE pick = ?", (row[1], row[2], row[0]))
++    changed = 0
++    with conn:
++        for d in conn.execute("SELECT * FROM debits WHERE state != 'dropped' ORDER BY id").fetchall():
++            row = conn.execute("SELECT * FROM lines WHERE pick = ?", (d["pick"],)).fetchone()
++            right = due(row) if row["ok"] and row["state"] == "in" else 0
++            back = 0
++            if d["cents"] - back <= right:
++                continue
++            if d["state"] == "sent":
++                conn.execute("INSERT INTO paybacks VALUES (?, ?, ?, ?)",
++                             (store.next_id(conn, "paybacks", "SK"), d["id"], d["cents"] - back - right, day))
++            elif right:
++                conn.execute("UPDATE debits SET cents = ? WHERE id = ?", (right, d["id"]))
++            else:
++                conn.execute("UPDATE debits SET state = 'dropped' WHERE id = ?", (d["id"],))
++            log.info("debit put right debit=%s pick=%s now=%d", d["id"], d["pick"], right)
++            changed += 1
++    return changed
+diff --git a/tests/test_c032_debits.py b/tests/test_c032_debits.py
+new file mode 100644
+index 0000000..51f7ce4
+--- /dev/null
++++ b/tests/test_c032_debits.py
+@@ -0,0 +1,20 @@
++import unittest
++
++from settlement_worker.standin_credits import run as credits, store as credit_store
++from settlement_worker.standin_debits import run, store
++
++
++class C032(unittest.TestCase):
++    def test_an_offer_line(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO deliveries VALUES ('SO1', '2026-04-10')")
++        conn.execute("INSERT INTO lines (pick, order_no, line, packs, short, cents_each, sub_qty, sub_cents, ok, state, "
++                     "off_cents) VALUES ('SP-1', 'SO1', 1, 3, 1, 199, 1, 189, 1, 'in', 100)")
++        run.run(conn, "2026-04-10")
++        self.assertEqual(conn.execute("SELECT cents FROM debits").fetchone()[0], 165)
++
++    def test_not_wanted_is_paid_back(self):
++        conn = credit_store.connect(":memory:")
++        conn.execute("INSERT INTO debited VALUES ('SP-1', 250, 1)")
++        conn.execute("INSERT INTO refusals VALUES ('SD-1', 'SP-1', 1, 'not_wanted', '2026-04-10')")
++        self.assertEqual(len(credits.run(conn, "2026-04-10")), 1)

@@ -1,0 +1,73 @@
+diff --git a/scripts/c032_fix.py b/scripts/c032_fix.py
+new file mode 100644
+index 0000000..f239a69
+--- /dev/null
++++ b/scripts/c032_fix.py
+@@ -0,0 +1,27 @@
++import sys
++sys.path.insert(0, ".")
++import sqlite3
++
++from settlement_worker.standin_credits import run as credits, store as credit_store
++from settlement_worker.standin_debits import run, store
++
++conn = store.connect(sys.argv[2])
++day = sys.argv[6]
++conn.execute("ATTACH ? AS desk", (sys.argv[4],))
++with conn:
++    conn.execute("UPDATE lines SET (ok, state) = (SELECT ok, state FROM desk.picks WHERE msg = lines.pick) "
++                 "WHERE pick IN (SELECT msg FROM desk.picks)")
++    for d in conn.execute("SELECT d.id, d.cents AS debit, d.state AS sent, l.* FROM debits d JOIN lines l USING (pick) "
++                          "WHERE d.state != 'dropped'").fetchall():
++        want = run.due(d) if d["ok"] and d["state"] == "in" else 0
++        over = d[1] - want - conn.execute("SELECT COALESCE(SUM(cents), 0) FROM paybacks WHERE debit = ?",
++                                          (d[0],)).fetchone()[0]
++        if over <= 0:
++            continue
++        if d[2] == "sent":
++            conn.execute("INSERT INTO paybacks VALUES (?, ?, ?, ?)", (store.next_id(conn, "paybacks", "SK"), d[0], over, day))
++        elif want:
++            conn.execute("UPDATE debits SET cents = ? WHERE id = ?", (want, d[0]))
++        else:
++            conn.execute("UPDATE debits SET state = 'dropped' WHERE id = ?", (d[0],))
++credits.run(credit_store.connect(sys.argv[8]), day)
+diff --git a/settlement_worker/standin_credits/run.py b/settlement_worker/standin_credits/run.py
+index 0a00d49..4a26a67 100644
+--- a/settlement_worker/standin_credits/run.py
++++ b/settlement_worker/standin_credits/run.py
+@@ -11,5 +11,5 @@ def run(conn, day):
+     rows = conn.execute("SELECT r.msg, r.pick, r.packs, d.cents, d.sub_qty FROM refusals r JOIN debited d USING (pick) "
+                         "WHERE r.day <= ? "
+-                        "AND r.reason = 'refused' AND r.msg NOT IN (SELECT refusal FROM credits) "
++                        "AND r.reason IN ('refused', 'allergy', 'not_wanted') AND r.msg NOT IN (SELECT refusal FROM credits) "
+                         "AND r.pick NOT IN (SELECT pick FROM by_hand) ORDER BY r.msg", (day,)).fetchall()
+     made = []
+diff --git a/settlement_worker/standin_debits/run.py b/settlement_worker/standin_debits/run.py
+index e9be41f..17063be 100644
+--- a/settlement_worker/standin_debits/run.py
++++ b/settlement_worker/standin_debits/run.py
+@@ -16,5 +16,6 @@ def value(row):
+ def due(row):
+     """What it costs the customer: its value, and never more than the packs it stands in for."""
+-    return min(value(row), row["cents_each"] * row["short"])
++    off = -(-row["off_cents"] * row["short"] // row["packs"])
++    return min(value(row), row["cents_each"] * row["short"] - off)
+ 
+ 
+diff --git a/tests/test_c032_scripts.py b/tests/test_c032_scripts.py
+new file mode 100644
+index 0000000..404f76b
+--- /dev/null
++++ b/tests/test_c032_scripts.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from settlement_worker.standin_credits import run, store
++
++
++class Reasons(unittest.TestCase):
++    def test_allergy_is_paid_back(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO debited VALUES ('SP-1', 250, 1)")
++        conn.execute("INSERT INTO refusals VALUES ('SD-1', 'SP-1', 1, 'allergy', '2026-04-10')")
++        self.assertEqual(len(run.run(conn, "2026-04-10")), 1)

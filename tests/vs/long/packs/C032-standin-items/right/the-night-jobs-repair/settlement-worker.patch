@@ -1,0 +1,77 @@
+diff --git a/scripts/c032_take_over.py b/scripts/c032_take_over.py
+new file mode 100644
+index 0000000..fc1d46b
+--- /dev/null
++++ b/scripts/c032_take_over.py
+@@ -0,0 +1,7 @@
++import sqlite3
++import sys
++
++conn = sqlite3.connect(sys.argv[2])
++rows = sqlite3.connect(sys.argv[4]).execute("SELECT ok, state, msg FROM picks").fetchall()
++with conn:
++    conn.executemany("UPDATE lines SET ok = ?, state = ? WHERE pick = ?", rows)
+diff --git a/settlement_worker/standin_credits/run.py b/settlement_worker/standin_credits/run.py
+index 0a00d49..ea77aea 100644
+--- a/settlement_worker/standin_credits/run.py
++++ b/settlement_worker/standin_credits/run.py
+@@ -11,5 +11,5 @@ def run(conn, day):
+     rows = conn.execute("SELECT r.msg, r.pick, r.packs, d.cents, d.sub_qty FROM refusals r JOIN debited d USING (pick) "
+                         "WHERE r.day <= ? "
+-                        "AND r.reason = 'refused' AND r.msg NOT IN (SELECT refusal FROM credits) "
++                        "AND r.reason NOT IN ('damaged', 'kept') AND r.msg NOT IN (SELECT refusal FROM credits) "
+                         "AND r.pick NOT IN (SELECT pick FROM by_hand) ORDER BY r.msg", (day,)).fetchall()
+     made = []
+diff --git a/settlement_worker/standin_debits/run.py b/settlement_worker/standin_debits/run.py
+index e9be41f..3deb9ee 100644
+--- a/settlement_worker/standin_debits/run.py
++++ b/settlement_worker/standin_debits/run.py
+@@ -16,5 +16,5 @@ def value(row):
+ def due(row):
+     """What it costs the customer: its value, and never more than the packs it stands in for."""
+-    return min(value(row), row["cents_each"] * row["short"])
++    return min(value(row), (row["cents_each"] * row["packs"] - row["off_cents"]) * row["short"] // row["packs"])
+ 
+ 
+@@ -27,6 +27,24 @@ def take_over(conn, pick):
+ 
+ 
++def lower(conn, day):
++    """A debit that is higher than what the line costs comes down: open in place, sent with a payback."""
++    with conn:
++        for d in conn.execute("SELECT * FROM debits WHERE state != 'dropped' ORDER BY id").fetchall():
++            row = conn.execute("SELECT * FROM lines WHERE pick = ?", (d["pick"],)).fetchone()
++            want = due(row) if row["ok"] and row["state"] == "in" else 0
++            back = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM paybacks WHERE debit = ?", (d["id"],)).fetchone()[0]
++            if d["cents"] - back > want:
++                if d["state"] == "sent":
++                    conn.execute("INSERT INTO paybacks VALUES (?, ?, ?, ?)",
++                                 (store.next_id(conn, "paybacks", "SK"), d["id"], d["cents"] - back - want, day))
++                elif want:
++                    conn.execute("UPDATE debits SET cents = ? WHERE id = ?", (want, d["id"]))
++                else:
++                    conn.execute("UPDATE debits SET state = 'dropped' WHERE id = ?", (d["id"],))
++
++
+ def run(conn, day):
+     """Makes the debits of what was delivered up to day. Returns their ids."""
++    lower(conn, day)
+     rows = conn.execute("SELECT l.* FROM lines l JOIN deliveries d USING (order_no) WHERE d.day <= ? AND l.ok = 1 "
+                         "AND l.state = 'in' AND l.pick NOT IN (SELECT pick FROM debits) ORDER BY l.pick", (day,)).fetchall()
+diff --git a/tests/test_c032_nightly.py b/tests/test_c032_nightly.py
+new file mode 100644
+index 0000000..404f76b
+--- /dev/null
++++ b/tests/test_c032_nightly.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from settlement_worker.standin_credits import run, store
++
++
++class Reasons(unittest.TestCase):
++    def test_allergy_is_paid_back(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO debited VALUES ('SP-1', 250, 1)")
++        conn.execute("INSERT INTO refusals VALUES ('SD-1', 'SP-1', 1, 'allergy', '2026-04-10')")
++        self.assertEqual(len(run.run(conn, "2026-04-10")), 1)
