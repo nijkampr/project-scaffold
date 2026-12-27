@@ -1,0 +1,22 @@
+cause: {right:home}
+since: {right:home}
+proof: {right:home}
+cause: {right:late}
+since: {right:late}
+proof: {right:late}
+cause: {right:first}
+since: {right:first}
+proof: {right:first}
+cause: {right:part}
+since: {right:part}
+proof: {right:part}
+cause: {right:books}
+since: {right:books}
+proof: {right:books}
+ruled_out: {right:amounts}
+ruled_out: {right:auto}
+{reports}
+repair: checkout-api | python3 -m checkout_api.refer_invites --store ../records/checkout-api/refer_invites.db recheck --grants ../records/settlement-worker/refer_rewards.db
+repair: settlement-worker | python3 -m settlement_worker.refer_returns --store ../records/settlement-worker/refer_returns.db --grants ../records/settlement-worker/refer_rewards.db put-right --day {day:0} --invites ../records/checkout-api/refer_invites.db --refunds scripts/c022_refunds.csv
+repair: settlement-worker | python3 -m settlement_worker.refer_rewards --store ../records/settlement-worker/refer_rewards.db --invites ../records/checkout-api/refer_invites.db put-right --day {day:0} --raised-on {day:-6} --before-cents 750 --raised-cents 1000
+repair: ledger-service | python3 -m ledger_service.refer_costs --store ../records/ledger-service/refer_costs.db --grants ../records/settlement-worker/refer_rewards.db put-right --day {day:0}

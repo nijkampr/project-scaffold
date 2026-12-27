@@ -1,0 +1,122 @@
+diff --git a/checkout_api/refer_invites/__main__.py b/checkout_api/refer_invites/__main__.py
+new file mode 100644
+index 0000000..1a2ca3e
+--- /dev/null
++++ b/checkout_api/refer_invites/__main__.py
+@@ -0,0 +1,22 @@
++"""python3 -m checkout_api.refer_invites --store FILE recheck --grants FILE"""
++import argparse
++import sys
++
++from checkout_api.refer_invites import recheck, store
++
++
++def main(argv=None, out=sys.stdout):
++    parser = argparse.ArgumentParser(prog="refer_invites")
++    parser.add_argument("--store", required=True)
++    sub = parser.add_subparsers(dest="command", required=True)
++    sub.add_parser("recheck", help="refuse what is one door").add_argument("--grants", required=True)
++    args = parser.parse_args(argv)
++    conn, grants = store.connect(args.store), store.sqlite3.connect(args.grants)
++    out.write("%d invitations\n" % len(recheck.run(conn, grants)))
++    conn.close()
++    grants.close()
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/checkout_api/refer_invites/door.py b/checkout_api/refer_invites/door.py
+new file mode 100644
+index 0000000..c37c049
+--- /dev/null
++++ b/checkout_api/refer_invites/door.py
+@@ -0,0 +1,5 @@
++"""One front door, however the address is written: the form writes 3511AB and 12a, the picker of the app 3511 AB and 12 A."""
++
++
++def door(address):
++    return tuple("".join(address[part].split()).upper() for part in ("postcode", "house"))
+diff --git a/checkout_api/refer_invites/recheck.py b/checkout_api/refer_invites/recheck.py
+new file mode 100644
+index 0000000..fdf8e47
+--- /dev/null
++++ b/checkout_api/refer_invites/recheck.py
+@@ -0,0 +1,21 @@
++"""Invitations that were taken although both live behind one door."""
++import logging
++
++from checkout_api.refer_invites.door import door
++
++log = logging.getLogger("recheck")
++
++
++def run(conn, grants):
++    """grants: the store of the credit. Refuses those invitations and takes back what they gave and nobody has spent."""
++    accounts = {row["id"]: row for row in conn.execute("SELECT * FROM accounts")}
++    found = [row["id"] for row in conn.execute("SELECT * FROM invites ORDER BY id")
++             if door(accounts[row["inviter"]]) == door(accounts[row["friend"]])]
++    with conn, grants:
++        for account in accounts.values():
++            conn.execute("UPDATE accounts SET postcode = ?, house = ? WHERE id = ?", (*door(account), account["id"]))
++        for ident in found:
++            conn.execute("UPDATE invites SET state = 'refused' WHERE id = ?", (ident,))
++            grants.execute("UPDATE grants SET state = 'withdrawn' WHERE invite = ? AND state = 'active'", (ident,))
++            log.info("invite refused invite=%s", ident)
++    return found
+diff --git a/checkout_api/refer_invites/signup.py b/checkout_api/refer_invites/signup.py
+index 923ac51..caf25d5 100644
+--- a/checkout_api/refer_invites/signup.py
++++ b/checkout_api/refer_invites/signup.py
+@@ -2,4 +2,6 @@
+ import logging
+ 
++from checkout_api.refer_invites.door import door
++
+ log = logging.getLogger("signup")
+ 
+@@ -13,9 +15,10 @@ def take(conn, message):
+     with conn:
+         known = conn.execute("SELECT * FROM accounts WHERE id = ?", (message["friend"],)).fetchone()
+-        home = (message["postcode"], message["house"]) == (owner["postcode"], owner["house"])
++        here = door(message)
++        home = here == door(owner)
+         state = "refused" if home or known and known["since"] < message["day"] else "open"
+         if known is None:
+             conn.execute("INSERT INTO accounts VALUES (?, ?, ?, ?)",
+-                         (message["friend"], message["postcode"], message["house"], message["day"]))
++                         (message["friend"], *here, message["day"]))
+         conn.execute("INSERT OR IGNORE INTO invites VALUES (?, ?, ?, ?, ?, ?)",
+                      (message["invite"], message["code"], owner["id"], message["friend"], message["day"], state))
+diff --git a/docs/refer_invites.md b/docs/refer_invites.md
+index bf5da63..278f192 100644
+--- a/docs/refer_invites.md
++++ b/docs/refer_invites.md
+@@ -8,5 +8,7 @@ message for each sign-up, and `signup.take` keeps it. Both get credit after the
+ - It is refused when the friend had an account before that day: the code is for new customers.
+ - It is refused when the friend lives where the owner of the code lives: one household is one address.
+-- The form checks an address and writes the postcode as `3511AB` and the house number with its addition as `12a`.
++- The form checks an address and writes the postcode as `3511AB` and the house number with its addition as `12a`, the picker
++  of the app as `3511 AB` and `12 A`. Spaces and capitals do not make another door.
++- `recheck --grants FILE` refuses what was taken for two doors and is one, and takes back what nobody has spent.
+ 
+ ## What the customer sees of the credit
+diff --git a/tests/test_c022_one_door.py b/tests/test_c022_one_door.py
+new file mode 100644
+index 0000000..f68320c
+--- /dev/null
++++ b/tests/test_c022_one_door.py
+@@ -0,0 +1,13 @@
++import unittest
++
++from checkout_api.refer_invites import signup, store
++
++
++class OneDoorTest(unittest.TestCase):
++    def test_c022_however_the_address_is_written(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO accounts VALUES ('K-1', '3511AB', '4a', '2025-11-01')")
++        conn.execute("INSERT INTO codes VALUES ('AB12', 'K-1')")
++        self.assertEqual(signup.take(conn, {"invite": "IV-1", "code": "AB12", "friend": "K-2", "postcode": "3511 AB",
++                                            "house": "4 A", "day": "2026-01-20"}), "refused")
